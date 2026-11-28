@@ -124,6 +124,7 @@ fn main() {
     let mut seed_spoofed_shared_account = false;
     let mut seed_shared_account = false;
     let mut seed_path: Option<String> = None;
+    let mut seed_scale: Option<jmap_mock::ScaleSeedOptions> = None;
     let mut builder = MockServer::builder();
 
     let mut arguments = std::env::args().skip(1);
@@ -333,6 +334,35 @@ fn main() {
                 let path = next_argument(&mut arguments, "--seed needs a JSON file path");
                 seed_path = Some(path);
             }
+            "--seed-scale" => {
+                if seed_scale.is_none() {
+                    seed_scale = Some(jmap_mock::ScaleSeedOptions::default());
+                }
+            }
+            "--scale-mails" => {
+                let val = next_argument(&mut arguments, "--scale-mails needs a number");
+                let mut opts = seed_scale.unwrap_or_default();
+                opts.mails = parse_usize(val, "--scale-mails needs a number");
+                seed_scale = Some(opts);
+            }
+            "--scale-mailboxes" => {
+                let val = next_argument(&mut arguments, "--scale-mailboxes needs a number");
+                let mut opts = seed_scale.unwrap_or_default();
+                opts.mailboxes = parse_usize(val, "--scale-mailboxes needs a number");
+                seed_scale = Some(opts);
+            }
+            "--scale-contacts" => {
+                let val = next_argument(&mut arguments, "--scale-contacts needs a number");
+                let mut opts = seed_scale.unwrap_or_default();
+                opts.contacts = parse_usize(val, "--scale-contacts needs a number");
+                seed_scale = Some(opts);
+            }
+            "--scale-events" => {
+                let val = next_argument(&mut arguments, "--scale-events needs a number");
+                let mut opts = seed_scale.unwrap_or_default();
+                opts.events = parse_usize(val, "--scale-events needs a number");
+                seed_scale = Some(opts);
+            }
             "--help" | "-h" => usage(""),
             other => usage(&format!("unknown argument: {other}")),
         }
@@ -370,9 +400,19 @@ fn main() {
 
     let server = builder.port(port).start();
 
-    match seed_path {
-        Some(path) => seed_from_file(&server, &path).unwrap_or_else(|error| usage(&error)),
-        None => seed_default_data(&server, seed_spoofed_shared_account, seed_shared_account),
+    match (seed_path, seed_scale) {
+        (Some(path), _) => seed_from_file(&server, &path).unwrap_or_else(|error| usage(&error)),
+        (None, Some(scale)) => {
+            let state = server.state();
+            let mut state = state.lock().expect("state lock");
+            let account = state
+                .account_mut(&server.account_id())
+                .expect("default account exists");
+            account.seed_scale(&scale);
+        }
+        (None, None) => {
+            seed_default_data(&server, seed_spoofed_shared_account, seed_shared_account)
+        }
     }
 
     println!("jmap-mockd listening on {}", server.origin());
@@ -396,6 +436,10 @@ fn parse_u16(value: String, usage_message: &str) -> u16 {
 }
 
 fn parse_u64(value: String, usage_message: &str) -> u64 {
+    value.parse().unwrap_or_else(|_| usage(usage_message))
+}
+
+fn parse_usize(value: String, usage_message: &str) -> usize {
     value.parse().unwrap_or_else(|_| usage(usage_message))
 }
 
@@ -708,6 +752,7 @@ fn usage(error: &str) -> ! {
          [--terse-collection-create] [--id-omitting-collection-create] [--reject-collection-create] \
          [--max-delayed-send N] [--snooze-extension] [--sieve-vacation-script] [--sieve-validate-long-error] \
          [--tasks] [--disable-principal-query] [--share] [--seed PATH] \
+         [--seed-scale] [--scale-mails N] [--scale-mailboxes M] [--scale-contacts K] [--scale-events E] \
          [--hostile SCENARIO]"
     );
     std::process::exit(if error.is_empty() { 0 } else { 2 });

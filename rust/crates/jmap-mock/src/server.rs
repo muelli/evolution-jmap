@@ -150,6 +150,7 @@ pub struct MockServerBuilder {
     sieve_vacation_script: bool,
     sieve_validate_long_error: bool,
     tasks_enabled: bool,
+    scale_seed: Option<crate::scale::ScaleSeedOptions>,
     faults: Faults,
 }
 
@@ -569,6 +570,17 @@ impl MockServerBuilder {
         self.hostile(crate::hostile::HostileScenario::InvalidUtf8)
     }
 
+    /// Seed the default account with scale fixtures.
+    pub fn scale_seed(mut self, options: crate::scale::ScaleSeedOptions) -> Self {
+        self.scale_seed = Some(options);
+        self
+    }
+
+    /// Seed the default account with default scale fixtures.
+    pub fn with_scale_seed(self) -> Self {
+        self.scale_seed(crate::scale::ScaleSeedOptions::default())
+    }
+
     /// Bind localhost and serve requests in a background thread.
     pub fn start(self) -> MockServer {
         let mut state = ServerState::new();
@@ -664,6 +676,11 @@ impl MockServerBuilder {
                 .omitted_capabilities
                 .insert(CAPABILITY_TASKS.to_owned());
         }
+        if let Some(ref options) = self.scale_seed
+            && let Some(account) = state.account_mut(&jmap_proto::Id::new(DEFAULT_ACCOUNT_ID))
+        {
+            account.seed_scale(options);
+        }
         let state = Arc::new(Mutex::new(state));
 
         let server = tiny_http::Server::http(format!("127.0.0.1:{}", self.port))
@@ -746,6 +763,7 @@ impl MockServer {
             sieve_vacation_script: false,
             sieve_validate_long_error: false,
             tasks_enabled: false,
+            scale_seed: None,
             faults: Faults::default(),
         }
     }

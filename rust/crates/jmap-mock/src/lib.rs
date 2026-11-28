@@ -21,6 +21,7 @@ mod message;
 mod patch;
 mod principals;
 mod quota;
+pub mod scale;
 mod scheduling;
 mod server;
 mod setops;
@@ -31,6 +32,7 @@ mod time;
 
 pub use hostile::HostileScenario;
 pub use mail::EmailSeed;
+pub use scale::{ScaleSeedOptions, seed_scale_account};
 pub use server::{
     DEFAULT_ACCOUNT_ID, DEFAULT_ACCOUNT_NAME, DEFAULT_CALLS_IN_REQUEST, DEFAULT_OBJECTS_IN_GET,
     DEFAULT_SIZE_REQUEST, DEFAULT_SIZE_UPLOAD, Faults, MockServer, MockServerBuilder,
