@@ -289,3 +289,34 @@ jobs:
           shared-key: eds-version-matrix
           workspaces: rust
       - run: ci/eds-matrix.sh
+
+  # Line and branch coverage of the tested crates, under `cargo llvm-cov`.
+  # continue-on-error: a drop is a finding to act on, not a reason to fail
+  # the build. Gated like functional and gui-smoke: this build takes much
+  # longer than the rest of the suite, so it stays off the every-push path.
+  coverage:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'run-coverage')
+    runs-on: ubuntu-26.04
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: ci/install-deps.sh
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: coverage
+          workspaces: rust
+      - run: ci/coverage.sh coverage-summary.txt
+      - run: |
+          echo '## Coverage summary' >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          cat coverage-summary.txt >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coverage-report
+          path: |
+            coverage-summary.txt
+            rust/target/llvm-cov/coverage.lcov
+          if-no-files-found: error
