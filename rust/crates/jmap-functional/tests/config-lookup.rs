@@ -21,6 +21,9 @@
 //! `ESource` the same way as the `configure_source` call of the account
 //! assistant.
 
+use std::path::Path;
+use std::process::Output;
+
 use jmap_functional::{Session, observations, required_path};
 use jmap_mock::MockServer;
 use serde_json::json;
@@ -49,33 +52,33 @@ fn metadata(origin: &str) -> serde_json::Value {
     })
 }
 
-#[test]
-fn a_real_config_lookup_discovers_and_configures_an_oauth2_jmap_account() {
+/// Runs the client in a new session under `name`, with `servers` as the
+/// optional third argument.
+fn run_lookup(name: &str, email: &str, servers: Option<&str>) -> Output {
     let client = required_path("JMAP_FUNCTIONAL_CONFIG_LOOKUP_CLIENT");
     let module = required_path("JMAP_FUNCTIONAL_CONFIG_LOOKUP_MODULE");
+    let mut session = Session::new(Path::new(env!("CARGO_TARGET_TMPDIR")).join(name));
+    let module_dir = session.stage_config_lookup_module(&module);
+    let module_dir = module_dir
+        .to_str()
+        .expect("the session's module directory is UTF-8");
+    let mut arguments = vec![module_dir, email];
+    arguments.extend(servers);
+    session.run(&client, &arguments)
+}
 
+#[test]
+fn a_real_config_lookup_discovers_and_configures_an_oauth2_jmap_account() {
     let server = MockServer::builder()
         .oauth_authorization_server(metadata)
         .oauth_client_registration(|_request| (201, json!({"client_id": CLIENT_ID})))
         .start();
 
-    let mut session = Session::new(concat!(env!("CARGO_TARGET_TMPDIR"), "/config-lookup"));
-    let module_dir = session.stage_config_lookup_module(&module);
-
     // `server.origin()` is `http://127.0.0.1:<port>`. This is the
     // `scheme://host:port` form that `config_lookup::parse_target` reads from
     // a `servers` override. Only this form can name a plaintext test server
     // on a non-default port.
-    let output = session.run(
-        &client,
-        &[
-            module_dir
-                .to_str()
-                .expect("the session's module directory is UTF-8"),
-            EMAIL_ADDRESS,
-            server.origin(),
-        ],
-    );
+    let output = run_lookup("config-lookup", EMAIL_ADDRESS, Some(server.origin()));
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     let report = format!("--- client stdout ---\n{stdout}--- client stderr ---\n{stderr}");
@@ -149,5 +152,80 @@ fn a_real_config_lookup_discovers_and_configures_an_oauth2_jmap_account() {
         seen.get("security-method"),
         Some(&"none"),
         "the result claimed TLS against a plaintext mock\n{report}"
+    );
+}
+
+#[test]
+fn a_lookup_against_a_server_with_no_client_registration_reports_why() {
+    let server = MockServer::builder()
+        .oauth_authorization_server(|origin| {
+            let mut document = metadata(origin);
+            document
+                .as_object_mut()
+                .expect("the metadata is a JSON object")
+                .remove("registration_endpoint");
+            document
+        })
+        .start();
+
+    let output = run_lookup(
+        "config-lookup-no-registration",
+        EMAIL_ADDRESS,
+        Some(server.origin()),
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let report = format!("--- client stdout ---\n{stdout}--- client stderr ---\n{stderr}");
+    let seen = observations(&stdout);
+
+    assert!(
+        output.status.success(),
+        "the client failed with {}\n{report}",
+        output.status
+    );
+    assert_eq!(
+        seen.get("worker-finished-seen"),
+        Some(&"1"),
+        "the worker never finished\n{report}"
+    );
+    assert!(
+        seen.get("worker-error-message")
+            .is_some_and(|message| message.contains("client registration")),
+        "the assistant did not get the reason for the failure\n{report}"
+    );
+    assert_eq!(
+        seen.get("result-count"),
+        Some(&"0"),
+        "a failed lookup added a result\n{report}"
+    );
+}
+
+#[test]
+fn a_lookup_for_an_address_with_no_domain_is_silent() {
+    let output = run_lookup("config-lookup-no-domain", "vera", None);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let report = format!("--- client stdout ---\n{stdout}--- client stderr ---\n{stderr}");
+    let seen = observations(&stdout);
+
+    assert!(
+        output.status.success(),
+        "the client failed with {}\n{report}",
+        output.status
+    );
+    assert_eq!(
+        seen.get("worker-finished-seen"),
+        Some(&"1"),
+        "the worker never finished\n{report}"
+    );
+    assert_eq!(
+        seen.get("worker-error-message"),
+        None,
+        "an address that matches no server showed an error\n{report}"
+    );
+    assert_eq!(
+        seen.get("result-count"),
+        Some(&"0"),
+        "an address with no domain got a result\n{report}"
     );
 }
