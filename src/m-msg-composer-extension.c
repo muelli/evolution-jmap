@@ -23,10 +23,8 @@
 
 #include <composer/e-msg-composer.h>
 
-#if JMAP_EVO_EUI_MANAGER
 #define __E_UTIL_H_INSIDE__
 #include <e-util/e-ui-manager.h>
-#endif
 
 #include "m-msg-composer-extension.h"
 
@@ -48,8 +46,6 @@ do_action_msg_composer (MMsgComposerExtension *msg_composer_ext)
 
 	g_print ("%s: for composer '%s'\n", G_STRFUNC, gtk_window_get_title (GTK_WINDOW (composer)));
 }
-
-#if JMAP_EVO_EUI_MANAGER
 
 /* Use a separate action group for the composer actions of this extension. */
 #define GROUP_NAME "example-module-composer"
@@ -112,71 +108,6 @@ m_msg_composer_extension_add_ui (MMsgComposerExtension *msg_composer_ext,
 		msg_composer_entries, G_N_ELEMENTS (msg_composer_entries),
 		msg_composer_ext, ui_def);
 }
-
-#else /* JMAP_EVO_EUI_MANAGER */
-
-static void
-action_msg_composer_cb (GtkAction *action,
-			MMsgComposerExtension *msg_composer_ext)
-{
-	do_action_msg_composer (msg_composer_ext);
-}
-
-static GtkActionEntry msg_composer_entries[] = {
-	{ "my-msg-composer-action",
-	  "document-new",
-	  N_("M_y Message Composer Action..."),
-	  NULL,
-	  N_("My Message Composer Action"),
-	  G_CALLBACK (action_msg_composer_cb) }
-};
-
-static void
-m_msg_composer_extension_add_ui (MMsgComposerExtension *msg_composer_ext,
-				 EMsgComposer *composer)
-{
-	const gchar *ui_def =
-		"<menubar name='main-menu'>\n"
-		"  <placeholder name='pre-edit-menu'>\n"
-		"    <menu action='file-menu'>\n"
-		"      <placeholder name='external-editor-holder'>\n"
-		"        <menuitem action='my-msg-composer-action'/>\n"
-		"      </placeholder>\n"
-		"    </menu>\n"
-		"  </placeholder>\n"
-		"</menubar>\n"
-		"\n"
-		"<toolbar name='main-toolbar'>\n"
-		"  <toolitem action='my-msg-composer-action'/>\n"
-		"</toolbar>\n";
-
-	EHTMLEditor *html_editor;
-	GtkActionGroup *action_group;
-	GtkUIManager *ui_manager;
-	GError *error = NULL;
-
-	g_return_if_fail (M_IS_MSG_COMPOSER_EXTENSION (msg_composer_ext));
-	g_return_if_fail (E_IS_MSG_COMPOSER (composer));
-
-	html_editor = e_msg_composer_get_editor (composer);
-	ui_manager = e_html_editor_get_ui_manager (html_editor);
-	action_group = e_html_editor_get_action_group (html_editor, "core");
-
-	e_action_group_add_actions_localized (
-		action_group, GETTEXT_PACKAGE,
-		msg_composer_entries, G_N_ELEMENTS (msg_composer_entries), msg_composer_ext);
-
-	gtk_ui_manager_add_ui_from_string (ui_manager, ui_def, -1, &error);
-
-	if (error) {
-		g_warning ("%s: Failed to add ui definition: %s", G_STRFUNC, error->message);
-		g_error_free (error);
-	}
-
-	gtk_ui_manager_ensure_update (ui_manager);
-}
-
-#endif /* JMAP_EVO_EUI_MANAGER */
 
 static void
 m_msg_composer_extension_constructed (GObject *object)

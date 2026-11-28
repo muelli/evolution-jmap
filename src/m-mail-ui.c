@@ -125,7 +125,7 @@ do_action_mail_message (EShellView *shell_view)
 	g_clear_object (&folder);
 }
 
-/* Calculate the two conditions that enable the actions. The EUI code and the GtkUIManager code both use them. */
+/* Calculate the two conditions that enable the actions. */
 static void
 mail_update_state (EShellView *shell_view,
 		   gboolean *folder_node,
@@ -170,8 +170,6 @@ mail_update_state (EShellView *shell_view,
 		*has_message = message_list_selected_count (MESSAGE_LIST (message_list)) > 0;
 	}
 }
-
-#if JMAP_EVO_EUI_MANAGER
 
 /* Use a group name that only this module owns. The EUI manager finds an action by name in all groups. */
 #define GROUP_NAME "example-module-mail"
@@ -267,102 +265,3 @@ m_mail_ui_init (EUIManager *ui_manager,
 		NULL);
 }
 
-#else /* JMAP_EVO_EUI_MANAGER */
-
-static void
-action_mail_folder_cb (GtkAction *action,
-		       EShellView *shell_view)
-{
-	do_action_mail_folder (shell_view);
-}
-
-static void
-action_mail_message_cb (GtkAction *action,
-			EShellView *shell_view)
-{
-	do_action_mail_message (shell_view);
-}
-
-static GtkActionEntry mail_folder_context_entries[] = {
-	{ "my-mail-ui-folder-action",
-	  "folder-new",
-	  N_("M_y Maildir Folder Action..."),
-	  NULL,
-	  N_("My Maildir Folder Action"),
-	  G_CALLBACK (action_mail_folder_cb) }
-};
-
-static GtkActionEntry mail_message_menu_entries[] = {
-	{ "my-mail-ui-message-action",
-	  "document-new",
-	  N_("M_y Message Action..."),
-	  NULL,
-	  N_("My Message Action"),
-	  G_CALLBACK (action_mail_message_cb) }
-};
-
-static void
-m_mail_ui_update_actions_cb (EShellView *shell_view,
-			     gpointer user_data)
-{
-	EShellWindow *shell_window;
-	GtkActionGroup *action_group;
-	GtkUIManager *ui_manager;
-	gboolean folder_node, has_message;
-
-	mail_update_state (shell_view, &folder_node, &has_message);
-
-	shell_window = e_shell_view_get_shell_window (shell_view);
-	ui_manager = e_shell_window_get_ui_manager (shell_window);
-	action_group = e_lookup_action_group (ui_manager, "mail");
-
-	m_utils_enable_actions (action_group, mail_folder_context_entries, G_N_ELEMENTS (mail_folder_context_entries), folder_node);
-	m_utils_enable_actions (action_group, mail_message_menu_entries, G_N_ELEMENTS (mail_message_menu_entries), has_message);
-}
-
-void
-m_mail_ui_init (GtkUIManager *ui_manager,
-		EShellView *shell_view,
-		gchar **ui_definition)
-{
-	const gchar *ui_def =
-		"<menubar name='main-menu'>\n"
-		"  <placeholder name='custom-menus'>\n"
-		"    <menu action='mail-message-menu'>\n"
-		"      <placeholder name='mail-message-custom-menus'>\n"
-		"        <menuitem action=\"my-mail-ui-message-action\"/>\n"
-		"      </placeholder>\n"
-		"    </menu>\n"
-		"  </placeholder>\n"
-		"</menubar>\n"
-		"\n"
-		"<popup name=\"mail-folder-popup\">\n"
-		"  <placeholder name=\"mail-folder-popup-actions\">\n"
-		"    <menuitem action=\"my-mail-ui-folder-action\"/>\n"
-		"  </placeholder>\n"
-		"</popup>\n";
-
-	EShellWindow *shell_window;
-	GtkActionGroup *action_group;
-
-	g_return_if_fail (ui_definition != NULL);
-
-	*ui_definition = g_strdup (ui_def);
-
-	shell_window = e_shell_view_get_shell_window (shell_view);
-	action_group = e_shell_window_get_action_group (shell_window, "mail");
-
-	e_action_group_add_actions_localized (
-		action_group, GETTEXT_PACKAGE,
-		mail_folder_context_entries, G_N_ELEMENTS (mail_folder_context_entries), shell_view);
-	e_action_group_add_actions_localized (
-		action_group, GETTEXT_PACKAGE,
-		mail_message_menu_entries, G_N_ELEMENTS (mail_message_menu_entries), shell_view);
-
-	g_signal_connect (
-		shell_view, "update-actions",
-		G_CALLBACK (m_mail_ui_update_actions_cb),
-		shell_view);
-}
-
-#endif /* JMAP_EVO_EUI_MANAGER */

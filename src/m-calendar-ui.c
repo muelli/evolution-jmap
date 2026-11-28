@@ -102,8 +102,6 @@ calendar_has_selected_event (EShellView *shell_view)
 	return has_event;
 }
 
-#if JMAP_EVO_EUI_MANAGER
-
 /* Use a group name that only this module owns. The EUI manager finds an action by name in all groups. */
 #define GROUP_NAME "example-module-calendar"
 
@@ -193,97 +191,3 @@ m_calendar_ui_init (EUIManager *ui_manager,
 		NULL);
 }
 
-#else /* JMAP_EVO_EUI_MANAGER */
-
-static void
-action_calendar_event_cb (GtkAction *action,
-			  EShellView *shell_view)
-{
-	do_action_calendar_event (shell_view);
-}
-
-static void
-action_calendar_menu_cb (GtkAction *action,
-			 EShellView *shell_view)
-{
-	do_action_calendar_menu ();
-}
-
-static GtkActionEntry calendar_event_context_entries[] = {
-	{ "my-calendar-ui-event-action",
-	  "folder-new",
-	  N_("M_y Event Action..."),
-	  NULL,
-	  N_("My Event Action"),
-	  G_CALLBACK (action_calendar_event_cb) }
-};
-
-static GtkActionEntry calendar_action_menu_entries[] = {
-	{ "my-calendar-ui-action",
-	  "document-new",
-	  N_("M_y Calendar Action..."),
-	  NULL,
-	  N_("My Calendar Action"),
-	  G_CALLBACK (action_calendar_menu_cb) }
-};
-
-static void
-m_calendar_ui_update_actions_cb (EShellView *shell_view,
-				 gpointer user_data)
-{
-	EShellWindow *shell_window;
-	GtkActionGroup *action_group;
-	GtkUIManager *ui_manager;
-
-	shell_window = e_shell_view_get_shell_window (shell_view);
-	ui_manager = e_shell_window_get_ui_manager (shell_window);
-	action_group = e_lookup_action_group (ui_manager, "calendar");
-
-	m_utils_enable_actions (action_group, calendar_event_context_entries, G_N_ELEMENTS (calendar_event_context_entries), TRUE);
-	m_utils_enable_actions (action_group, calendar_action_menu_entries, G_N_ELEMENTS (calendar_action_menu_entries), calendar_has_selected_event (shell_view));
-}
-
-void
-m_calendar_ui_init (GtkUIManager *ui_manager,
-		    EShellView *shell_view,
-		    gchar **ui_definition)
-{
-	const gchar *ui_def =
-		"<menubar name='main-menu'>\n"
-		"  <placeholder name='custom-menus'>\n"
-		"    <menu action='calendar-actions-menu'>\n"
-		"      <menuitem action=\"my-calendar-ui-action\"/>\n"
-		"    </menu>\n"
-		"  </placeholder>\n"
-		"</menubar>\n"
-		"\n"
-		"<popup name=\"calendar-event-popup\">\n"
-		"  <placeholder name=\"event-popup-actions\">\n"
-		"    <menuitem action=\"my-calendar-ui-event-action\"/>\n"
-		"  </placeholder>\n"
-		"</popup>\n";
-
-	EShellWindow *shell_window;
-	GtkActionGroup *action_group;
-
-	g_return_if_fail (ui_definition != NULL);
-
-	*ui_definition = g_strdup (ui_def);
-
-	shell_window = e_shell_view_get_shell_window (shell_view);
-	action_group = e_shell_window_get_action_group (shell_window, "calendar");
-
-	e_action_group_add_actions_localized (
-		action_group, GETTEXT_PACKAGE,
-		calendar_event_context_entries, G_N_ELEMENTS (calendar_event_context_entries), shell_view);
-	e_action_group_add_actions_localized (
-		action_group, GETTEXT_PACKAGE,
-		calendar_action_menu_entries, G_N_ELEMENTS (calendar_action_menu_entries), shell_view);
-
-	g_signal_connect (
-		shell_view, "update-actions",
-		G_CALLBACK (m_calendar_ui_update_actions_cb),
-		shell_view);
-}
-
-#endif /* JMAP_EVO_EUI_MANAGER */

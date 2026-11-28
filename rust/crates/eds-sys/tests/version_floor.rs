@@ -91,3 +91,56 @@ fn every_build_file_asks_for_the_ubuntu_2604_release() {
         wrong.join(", ")
     );
 }
+
+/// Returns every file under `dir` (recursive) whose extension is in `extensions`.
+fn files_under(dir: &PathBuf, extensions: &[&str], out: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(dir).unwrap_or_else(|e| panic!("cannot list {}: {e}", dir.display()))
+    {
+        let path = entry.expect("directory entry").path();
+        if path.is_dir() {
+            files_under(&path, extensions, out);
+        } else if path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| extensions.contains(&ext))
+        {
+            out.push(path);
+        }
+    }
+}
+
+/// Evolution 3.55 brought `EUIManager`. Every supported release has it, so no
+/// source may keep a switch for the older `GtkUIManager` path.
+#[test]
+fn no_source_keeps_the_switch_for_evolution_before_3_55() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let mut files = Vec::new();
+    files_under(&root.join("rust/crates"), &["rs", "h", "c"], &mut files);
+    files_under(&root.join("src"), &["c", "h", "txt"], &mut files);
+    files.push(root.join("CMakeLists.txt"));
+    // This file names the switch to look for it.
+    let this_file = PathBuf::from(file!());
+    let switches = [
+        concat!("evolution_eui", "_manager"),
+        concat!("EVO_EUI", "_MANAGER"),
+    ];
+    let found: Vec<String> = files
+        .iter()
+        .filter(|path| !path.ends_with(&this_file))
+        .filter(|path| {
+            let text = fs::read_to_string(path).unwrap_or_default();
+            switches.iter().any(|switch| text.contains(switch))
+        })
+        .map(|path| {
+            path.strip_prefix(&root)
+                .unwrap_or(path)
+                .display()
+                .to_string()
+        })
+        .collect();
+    assert!(
+        found.is_empty(),
+        "these files still switch on Evolution before 3.55: {}",
+        found.join(", ")
+    );
+}
