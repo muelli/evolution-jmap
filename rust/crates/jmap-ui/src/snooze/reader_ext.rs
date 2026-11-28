@@ -33,21 +33,12 @@ use std::ffi::CStr;
 use std::ptr;
 
 use eds_sys::{EExtension, e_extension_get_extensible};
-#[cfg(evolution_eui_manager)]
 use evo_sys::e_mail_reader_get_ui_manager;
-#[cfg(not(evolution_eui_manager))]
-use evo_sys::{
-    E_MAIL_READER_ACTION_GROUP_STANDARD, EMailBrowser, EShellWindow, GtkUIManager,
-    e_mail_browser_get_type, e_mail_browser_get_ui_manager, e_mail_reader_get_action_group,
-    e_shell_window_get_type, e_shell_window_get_ui_manager,
-};
 use evo_sys::{EMailReader, GtkWindow, e_mail_reader_get_type, e_mail_reader_get_window};
 use glib_sys::{GType, gpointer, guint};
 use gobject_sys::{GObject, g_signal_connect_data};
 use jmap_backend_core::callback::gcallback;
 use jmap_backend_core::extension::{Extension, ExtensionObject};
-#[cfg(not(evolution_eui_manager))]
-use jmap_backend_core::marshal::checked_borrow_ptr;
 use jmap_backend_core::trampoline::guard;
 
 use crate::snooze::action;
@@ -100,54 +91,10 @@ unsafe fn constructed(extension: *mut EExtension) {
 /// # Safety
 ///
 /// `reader` must be a live `EMailReader` and `window` its live window.
-#[cfg(not(evolution_eui_manager))]
 unsafe fn try_install(window: *mut GtkWindow, reader: *mut EMailReader) {
     // SAFETY: both objects are live per the contract of this function.
-    // The window owns the manager, and the group belongs to the same window.
-    unsafe {
-        action::install(
-            window.cast(),
-            reader,
-            ui_manager_of(window),
-            e_mail_reader_get_action_group(reader, E_MAIL_READER_ACTION_GROUP_STANDARD),
-        );
-    }
-}
-
-/// # Safety
-///
-/// As the other `try_install`.
-#[cfg(evolution_eui_manager)]
-unsafe fn try_install(window: *mut GtkWindow, reader: *mut EMailReader) {
-    // SAFETY: both objects are live per the contract of this function.
-    // On 3.55 and later the reader itself answers for the manager of its
-    // window, so no window type test is necessary.
+    // The reader itself answers for the manager of its window.
     unsafe { action::install(window.cast(), reader, e_mail_reader_get_ui_manager(reader)) };
-}
-
-/// The `GtkUIManager` of a reader window, or NULL for a window this code does
-/// not know. Evolution before 3.55 has no `get_ui_manager` on `EMailReader`,
-/// and the two window types answer through different calls.
-///
-/// # Safety
-///
-/// `window` must be NULL or a live `GtkWindow`.
-#[cfg(not(evolution_eui_manager))]
-unsafe fn ui_manager_of(window: *mut GtkWindow) -> *mut GtkUIManager {
-    // SAFETY: per the contract. Each cast follows its own type test.
-    unsafe {
-        if let Some(shell_window) =
-            checked_borrow_ptr::<GtkWindow, EShellWindow>(window, e_shell_window_get_type())
-        {
-            return e_shell_window_get_ui_manager(shell_window);
-        }
-        if let Some(browser) =
-            checked_borrow_ptr::<GtkWindow, EMailBrowser>(window, e_mail_browser_get_type())
-        {
-            return e_mail_browser_get_ui_manager(browser);
-        }
-        ptr::null_mut()
-    }
 }
 
 /// This handler has three arguments. `EMailReader::update-actions` has one
