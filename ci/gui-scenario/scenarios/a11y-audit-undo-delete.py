@@ -18,8 +18,7 @@ grabs focus when shown (upstream `e-alert-bar.c` has no `grab_focus`
 call either), the same as every other Evolution info bar, so Tab from
 wherever focus already was never visits it. A fix would make this
 alert diverge from stock Evolution's own info bars, a HIG question for
-the operator, not a one-claim bug; see
-audits/ERGONOMY-A11Y-AUDIT-2026-11-01.md.
+the operator, not a one-claim bug.
 """
 
 from scenario import audit_dialog, audit_mnemonics, confirm, info_bar, main, menu_item, select_source, wait_for

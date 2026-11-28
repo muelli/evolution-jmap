@@ -96,7 +96,7 @@ mod tests {
     }
 
     /// `jmap-mail`'s `c_string` rewrites a `\r` or `\n` to U+FFFD at the
-    /// C boundary (SECURITY-AUDIT item 167(a), Area 13). Before this fix,
+    /// C boundary. Before this fix,
     /// two names differing only in that rewrite, such as `"A\rB"` and
     /// `"A\u{fffd}B"`, encoded to two paths that collided after that later
     /// rewrite: Camel saw one folder name for both mailboxes. Escaping the

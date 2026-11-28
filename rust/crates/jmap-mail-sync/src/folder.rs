@@ -516,7 +516,7 @@ impl FolderTree {
     /// shared`] stamped with `account_id` never does, even when the store's
     /// own account has no mailbox with that role. Reading a shared account's
     /// role here would file or expunge the user's own mail into a mailbox
-    /// another principal owns (SECURITY-AUDIT Area 13, S13-3).
+    /// another principal owns.
     pub fn role(&self, role: FolderRole) -> Option<&FolderInfo> {
         self.iter()
             .find(|folder| folder.role == Some(role) && folder.account_id.is_none())
@@ -1051,8 +1051,8 @@ mod tests {
 
     /// A mailbox named with a `\r` or `\n` still gets a path `find` can look
     /// up by. `jmap-mail`'s `c_string` rewrites either character to U+FFFD
-    /// when the path crosses into Camel (SECURITY-AUDIT item 167(a), Area
-    /// 13); before `encode_component` escaped them here too, the path
+    /// when the path crosses into Camel. Before `encode_component` escaped
+    /// them here too, the path
     /// `find` held never matched the one Camel echoed back.
     #[test]
     fn a_mailbox_named_with_a_control_character_has_a_path_find_can_use() {
@@ -1273,8 +1273,8 @@ mod tests {
     }
 
     /// An empty shared `Account.name` must still give a non-empty owner
-    /// path, not the bare "Shared" root with a trailing slash:
-    /// CROSS-PROTOCOL-AUDIT X5-5(a). Before the fix, `encode_component("")`
+    /// path, not the bare "Shared" root with a trailing slash. Before the
+    /// fix, `encode_component("")`
     /// returned `""`, so the owner path joined it onto `SHARED_ROOT_PATH` as
     /// `"Shared/"`.
     #[test]
@@ -1300,8 +1300,7 @@ mod tests {
 
     /// A personal mailbox named "Shared" must not collide with the synthetic
     /// "Shared" root `merge_shared` adds, and two shared accounts with the
-    /// same display name must not collide with each other either:
-    /// CROSS-PROTOCOL-AUDIT X5-5(b).
+    /// same display name must not collide with each other either.
     #[test]
     fn merge_shared_dedupes_against_a_personal_shared_folder_and_duplicate_owner_names() {
         let team_a = FolderTree::from_mailboxes(&[mailbox("sa1", "Inbox", None, 0, 0)]).unwrap();
@@ -1380,8 +1379,8 @@ mod tests {
 
     /// `role` must never answer with a shared account's folder, even when
     /// the store's own account has no mailbox with that role: a caller that
-    /// reads it for the account's own Trash or Junk (SECURITY-AUDIT Area 13,
-    /// S13-3) would file or expunge the user's own mail into a mailbox
+    /// reads it for the account's own Trash or Junk would file or expunge
+    /// the user's own mail into a mailbox
     /// another principal owns.
     #[test]
     fn role_never_answers_from_a_shared_account() {

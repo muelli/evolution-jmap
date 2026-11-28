@@ -2134,7 +2134,7 @@ fn a_message_another_client_deleted_is_reported_and_leaves_the_folder() {
 }
 
 /// A hostile or merely buggy server can answer `notFound` for an id that it
-/// still lists everywhere else (SECURITY-AUDIT-2026-11-01 row S3-3). This
+/// still lists everywhere else. This
 /// code cannot tell that apart from the genuine deletion race the test
 /// above covers, so it removes the row the same way, for a copy as much as
 /// for a move: a failed `Email/set` never touches the server's own

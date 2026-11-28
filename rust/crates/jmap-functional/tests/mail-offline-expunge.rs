@@ -6,8 +6,7 @@
 //! A separate file, and so a separate `cargo test` binary and a separate
 //! `cmake/Functional.cmake` registration, deliberately not a ninth test in
 //! `mail.rs`: that file's own suite does not reliably finish past eight
-//! tests in one binary (see `audits/OFFLINE-MATRIX-2026-11-03.md`), a gap
-//! still not root-caused. A new file sidesteps it rather than risking it.
+//! tests in one binary, a gap still not root-caused. A new file sidesteps it rather than risking it.
 
 use jmap_functional::{Keyfile, Session, SourceKind, observations, required_path};
 use jmap_mock::EmailSeed;

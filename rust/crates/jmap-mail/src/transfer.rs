@@ -135,7 +135,7 @@
 //! state ([`crate::summary::clear_summary_state`]): the next refresh lists
 //! the mailbox in full rather than asking `Email/changes` since a state the
 //! refusal never moved, and a server that still lists the message brings the
-//! row back then (SECURITY-AUDIT-2026-11-01 row S3-3).
+//! row back then.
 //!
 //! ## Stopping a transfer
 //!
@@ -346,7 +346,7 @@ unsafe extern "C" fn transfer_messages_to_sync(
                     // makes the next refresh list in full instead of asking
                     // `Email/changes` since a state this refusal never moved,
                     // so a server that still lists the message brings the row
-                    // back (SECURITY-AUDIT-2026-11-01 row S3-3).
+                    // back.
                     if matches!(filed, Err(StoreError::NoMessage(_))) {
                         crate::summary::clear_summary_state(summary);
                     }
