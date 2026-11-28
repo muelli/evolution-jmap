@@ -12,9 +12,9 @@ use std::path::PathBuf;
 
 mod feature_marker;
 
-/// The oldest supported EDS (Ubuntu 24.04, Fedora 40). The design rests on
+/// The oldest supported EDS (Ubuntu 26.04). The design rests on
 /// `e_book_meta_backend_*`, which EDS has since 3.26.
-const MIN_EDS: &str = "3.52";
+const MIN_EDS: &str = "3.56";
 
 /// All the types the backends use, and no other types. A bare `libebackend.h`
 /// pulls in libsoup, libxml2 and json-glib: minutes of generation for a
@@ -818,7 +818,7 @@ fn main() {
         "libebackend-1.2",
         "libedata-book-1.2",
         "libedata-cal-2.0",
-        // Camel is in the same tarball with the same version, so the 3.52
+        // Camel is in the same tarball with the same version, so the same
         // minimum applies.
         "camel-1.2",
     ] {

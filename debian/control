@@ -31,8 +31,8 @@ Package: evolution-jmap
 Architecture: any
 Depends: ${shlibs:Depends},
          ${misc:Depends},
-         evolution-data-server (>= 3.52),
-         evolution (>= 3.52)
+         evolution-data-server (>= 3.56),
+         evolution (>= 3.56)
 Description: JMAP support for GNOME Evolution
  Backends that let Evolution and evolution-data-server speak JMAP
  (RFC 8620/8621): an address book backend, a calendar backend, a Camel

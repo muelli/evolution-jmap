@@ -11,10 +11,9 @@
 use std::env;
 use std::path::PathBuf;
 
-/// Evolution 3.52 is the minimum supported version. Evolution 3.56 replaced
-/// GtkUIManager. A lower minimum would claim support for a release never
-/// tested against this crate.
-const MIN_EVO: &str = "3.52";
+/// Evolution 3.56 (Ubuntu 26.04) is the minimum supported version. A lower
+/// minimum would claim support for a release never tested against this crate.
+const MIN_EVO: &str = "3.56";
 
 /// EUIManager replaced GtkUIManager in Evolution 3.55.1, a development
 /// release in the 3.56 cycle. `jmap-ui` picks between
