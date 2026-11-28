@@ -406,7 +406,7 @@ pub unsafe fn set_summary_state(summary: *mut CamelFolderSummary, state: State) 
 /// Used after a filing the server refused with `notFound`: the row left is
 /// removed on this folder's own say-so, not on a listing, so a hostile or
 /// buggy server that still lists the message would otherwise leave that row
-/// gone for good (SECURITY-AUDIT-2026-11-01 row S3-3).
+/// gone for good.
 ///
 /// # Safety
 ///

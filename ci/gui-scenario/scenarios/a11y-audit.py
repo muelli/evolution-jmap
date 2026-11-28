@@ -319,9 +319,7 @@ def audit_send_later_dialog():
     # structurally identical name and rule dialogs above, opened the same
     # `gtk_dialog_run` way, walk cleanly, so the gap is specific to
     # EDateEdit itself, not this crate's code. Cause pinned down as far as
-    # this container allows (no cap_sys_ptrace for a backtrace); see
-    # audits/ERGONOMY-A11Y-AUDIT-2026-11-01.md and
-    # upstream-drafts/dateedit-tab-hang.md. Flagged to the operator for a
+    # this container allows (no cap_sys_ptrace for a backtrace). Flagged to the operator for a
     # manual evo-test check; not a one-claim fix.
     click_button(dialog, "Cancel")
     wait_for(lambda: window("Send Later") is None, "the dialog closes")
