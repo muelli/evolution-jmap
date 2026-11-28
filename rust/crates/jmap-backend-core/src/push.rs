@@ -35,16 +35,20 @@
 //!
 //! ## Lifetime
 //!
-//! The pump thread outlives no backend: [`PushRefresh::stop`] cancels the
-//! subscription and joins the thread, and `Drop` calls it. Thus, after the
-//! `PushRefresh` is gone, the action cannot run. One case cannot join: the
-//! action *itself* drops the last reference to the backend, so the finalize
-//! of the backend (and thus this `Drop`) runs on the pump thread. A join
-//! there would deadlock on itself, so in that case the thread detaches. This
-//! is safe: the thread holds nothing that `Drop` frees, and the cancellation
-//! that the thread is about to see is already set.
+//! [`PushRefresh::stop`] cancels the subscription and waits until the pump
+//! has dropped the action, and `Drop` calls it. Thus, after the `PushRefresh`
+//! is gone, the action cannot run. Then `stop` waits at most one second for
+//! the subscription to close and joins the thread. A reader in a connect
+//! or a DNS lookup cannot wake, so after that time the thread detaches and
+//! ends on its own. One case cannot join: the action *itself* drops the
+//! last reference to the backend, so the finalize of the backend (and thus
+//! this `Drop`) runs on the pump thread. A join there would deadlock on
+//! itself, so in that case the thread detaches. This is safe: the thread
+//! holds nothing that `Drop` frees, and the cancellation that the thread is
+//! about to see is already set.
 
 use std::collections::BTreeMap;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -76,6 +80,10 @@ const POLL_INTERVAL: Duration = Duration::from_millis(200);
 /// deliver data. Two minutes is safely shorter than the shortest NAT idle
 /// timeouts in common use.
 const PING_SECONDS: u32 = 120;
+
+/// How long [`PushRefresh::stop`] waits for the subscription to close after
+/// the pump has dropped the action.
+const CLOSE_WAIT: Duration = Duration::from_secs(1);
 
 /// The `Authorization` header that `client` sends now, as push headers.
 /// Returns no header for an unauthenticated client.
@@ -185,7 +193,9 @@ fn ws_supports_push(session: &Session) -> bool {
 /// A live JMAP Push subscription that refreshes one backend.
 pub struct PushRefresh {
     cancel: CancelFlag,
-    pump: Option<JoinHandle<()>>,
+    /// The pump thread, and the channel on which it reports that it dropped
+    /// the action and then the subscription.
+    pump: Option<(JoinHandle<()>, Receiver<()>)>,
     headers: SharedHeaders,
     drop_conn: Box<dyn Fn() + Send + Sync>,
     is_websocket: bool,
@@ -268,6 +278,7 @@ impl PushRefresh {
         mut recv_next: impl FnMut() -> Option<StateChange> + Send + 'static,
         refresh: impl Fn(&[String]) + Send + 'static,
     ) -> Self {
+        let (phase, phases) = mpsc::channel();
         let pump = {
             let cancel = cancel.clone();
             thread::spawn(move || {
@@ -285,11 +296,15 @@ impl PushRefresh {
                         refresh(&matched);
                     }
                 }
+                drop(refresh);
+                let _ = phase.send(());
+                drop(recv_next);
+                let _ = phase.send(());
             })
         };
         Self {
             cancel,
-            pump: Some(pump),
+            pump: Some((pump, phases)),
             headers,
             drop_conn,
             is_websocket,
@@ -398,12 +413,13 @@ impl PushRefresh {
         self.headers.set(headers);
     }
 
-    /// Stops listening and waits for the pump to finish, so that no further
-    /// refresh can start after this returns. Idempotent; `Drop` calls it.
+    /// Stops listening and waits until the pump has dropped the action, so
+    /// that no further refresh can start after this returns. Idempotent;
+    /// `Drop` calls it.
     pub fn stop(&mut self) {
         self.cancel.cancel();
         (self.drop_conn)();
-        let Some(pump) = self.pump.take() else {
+        let Some((pump, phases)) = self.pump.take() else {
             return;
         };
         if pump.thread().id() == thread::current().id() {
@@ -413,6 +429,13 @@ impl PushRefresh {
             // Detach is sufficient: the cancellation above is already set, and
             // the pump examines it before it could call `refresh` again.
             tracing::debug!("push refresh stopped from its own pump thread; detaching");
+            return;
+        }
+        // An error on the first receive means that the pump has ended already.
+        if phases.recv().is_ok()
+            && phases.recv_timeout(CLOSE_WAIT) == Err(RecvTimeoutError::Timeout)
+        {
+            tracing::debug!("the push subscription does not close; detaching its pump");
             return;
         }
         let _ = pump.join();
@@ -913,6 +936,77 @@ mod tests {
         // Idempotent: the backends call it from `disconnect_sync` and again
         // from `finalize`.
         push.stop();
+    }
+
+    /// A loopback listener whose accept queue is full, so Linux drops each
+    /// new SYN and a connect to it waits for its timeout. The fillers keep
+    /// the queue full.
+    fn listener_that_never_accepts() -> (libc::c_int, u16, Vec<std::net::TcpStream>) {
+        // SAFETY: plain socket calls on a new descriptor and local structs.
+        let (fd, port) = unsafe {
+            let fd = libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0);
+            assert!(fd >= 0, "socket failed");
+            let mut addr: libc::sockaddr_in = std::mem::zeroed();
+            addr.sin_family = libc::AF_INET as libc::sa_family_t;
+            addr.sin_addr.s_addr = u32::from(std::net::Ipv4Addr::LOCALHOST).to_be();
+            let len = std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t;
+            assert_eq!(
+                libc::bind(fd, (&raw const addr).cast(), len),
+                0,
+                "bind failed"
+            );
+            assert_eq!(libc::listen(fd, 0), 0, "listen failed");
+            let mut bound: libc::sockaddr_in = std::mem::zeroed();
+            let mut bound_len = len;
+            assert_eq!(
+                libc::getsockname(fd, (&raw mut bound).cast(), &mut bound_len),
+                0
+            );
+            (fd, u16::from_be(bound.sin_port))
+        };
+        let target = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+        let mut fillers = Vec::new();
+        for _ in 0..16 {
+            match std::net::TcpStream::connect_timeout(&target, Duration::from_millis(300)) {
+                Ok(stream) => fillers.push(stream),
+                Err(_) => return (fd, port, fillers),
+            }
+        }
+        panic!("the accept queue never filled, so a connect cannot hang here");
+    }
+
+    /// Going offline stops the push while its reader can be in a connect to
+    /// an unreachable server. EDS runs `disconnect_sync` on the serial
+    /// operation queue of the backend, so `stop` must not wait out the
+    /// connect timeout.
+    #[test]
+    fn stopping_does_not_wait_for_a_connect_that_hangs() {
+        let (fd, port, _fillers) = listener_that_never_accepts();
+        let url = format!("http://127.0.0.1:{port}/eventsource");
+        let refreshes = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&refreshes);
+        let mut push = PushRefresh::start(
+            url,
+            Vec::new(),
+            Id::new("a1"),
+            Vec::new(),
+            move |_types: &[String]| {
+                counter.fetch_add(1, Ordering::SeqCst);
+            },
+        );
+        // The reader dials at once; give it time to enter the connect.
+        thread::sleep(Duration::from_millis(300));
+
+        let started = Instant::now();
+        push.stop();
+        let waited = started.elapsed();
+        // SAFETY: `fd` is the listener that this test opened.
+        unsafe { libc::close(fd) };
+        assert!(
+            waited < Duration::from_secs(3),
+            "stop waited {waited:?} for a connect that hangs"
+        );
+        assert_eq!(refreshes.load(Ordering::SeqCst), 0);
     }
 
     /// `stop` called from inside the action. This occurs when a `refresh`
