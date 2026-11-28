@@ -51,7 +51,8 @@
 //! [`WeakBackend`](jmap_backend_core::weak::WeakBackend). If Camel releases
 //! the store between two passes, the worker stops and does not touch it. A
 //! store cannot be released *during* a pass, because the worker holds the
-//! strong reference for the full pass.
+//! strong reference for the full pass. The pass also holds the session of
+//! the store, and skips the work if the session is gone ([`run_pass`]).
 //!
 //! ## Which folders, and which types
 //!
@@ -101,8 +102,9 @@ use std::thread;
 use eds_sys::camel_store_dup_opened_folders;
 use eds_sys::{
     CamelFolder, CamelStore, CamelSubscribable, camel_folder_refresh_info_sync,
-    camel_store_folder_created, camel_store_folder_deleted, camel_store_folder_info_stale,
-    camel_subscribable_folder_subscribed, camel_subscribable_folder_unsubscribed,
+    camel_service_ref_session, camel_store_folder_created, camel_store_folder_deleted,
+    camel_store_folder_info_stale, camel_subscribable_folder_subscribed,
+    camel_subscribable_folder_unsubscribed,
 };
 use glib_sys::g_ptr_array_free;
 use glib_sys::{GError, GFALSE, GTRUE, g_clear_error};
@@ -336,6 +338,35 @@ struct WeakStore(jmap_backend_core::weak::WeakBackend);
 impl WeakStore {
     fn with_strong<R>(&self, f: impl FnOnce(*mut GObject) -> R) -> Option<R> {
         self.0.with_strong(f)
+    }
+}
+
+/// One pass of the [`FolderRefresh`] of a mail store: the work that `work`
+/// names.
+///
+/// The worker holds the store, but a store holds only a weak reference to its
+/// session. Camel queues each change report of a folder on that session.
+/// Thus the pass holds the session too, and does nothing when the session is
+/// gone. Without a session, each change report logs a critical and is lost.
+///
+/// # Safety
+///
+/// `store` must be a live `CamelStore` of this provider, with a strong
+/// reference held for the length of this call.
+pub unsafe fn run_pass(store: *mut CamelStore, work: Work) {
+    // SAFETY: a live store by the contract above, for each call. The reference
+    // to the session is released when `_session` drops, after the pass.
+    unsafe {
+        let Some(_session) = Owned::from_raw(camel_service_ref_session(store.cast())) else {
+            tracing::debug!("the mail session went away; skipping the pushed refresh");
+            return;
+        };
+        if work.refresh_messages {
+            refresh_open_folders(store);
+        }
+        if work.check_folder_list {
+            refresh_folder_list_if_structural(store);
+        }
     }
 }
 

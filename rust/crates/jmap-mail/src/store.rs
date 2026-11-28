@@ -203,13 +203,7 @@ impl JmapStore {
             // made. `self.service()` above checked that it is a `CamelService`;
             // it is this instance, so it is also a `CamelStore`. The worker
             // holds a strong reference for the full call.
-            if work.refresh_messages {
-                unsafe { crate::push::refresh_open_folders(object.cast()) };
-            }
-            // SAFETY: the same contract as above.
-            if work.check_folder_list {
-                unsafe { crate::push::refresh_folder_list_if_structural(object.cast()) };
-            }
+            unsafe { crate::push::run_pass(object.cast(), work) };
         };
         // SAFETY: `service` is this live instance as its C ancestor type. It
         // stays referenced for this call because `self` is borrowed from it.
