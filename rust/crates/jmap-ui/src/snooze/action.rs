@@ -5,18 +5,9 @@
 //! This file merges the submenu into the menu layer and sets its sensitivity.
 //! It also snoozes the selected messages when the user clicks a preset.
 //!
-//! The `evolution_eui_manager` cfg selects one of two menu layers at compile
-//! time (see `evo-sys/build.rs`):
-//!
-//! - Evolution < 3.55 uses `GtkUIManager` and a `GtkActionGroup` that the
-//!   caller supplies (the "mail" group of the window, or the standard group
-//!   of the browser).
-//! - Evolution >= 3.55 uses `EUIManager`. `install` creates and names its own
-//!   group. One call, `e_ui_manager_add_actions_with_eui_data`, adds the
-//!   actions and the menu placement.
-//!
-//! Both layers fill the same `SnoozeState` and use the same selection, gate
-//! and activation logic. Only the registration and the setters are different.
+//! The menu layer is `EUIManager`. `install` creates and names its own group.
+//! One call, `e_ui_manager_add_actions_with_eui_data`, adds the actions and
+//! the menu placement.
 //!
 //! The gate has two levels. The first level is the provider protocol of the
 //! folder, which the code reads synchronously on each `update-actions`. The
@@ -41,26 +32,14 @@ use evo_sys::{
     e_shell_get_registry, gtk_dialog_run, gtk_dialog_set_default_response, gtk_message_dialog_new,
     gtk_widget_destroy,
 };
-#[cfg(evolution_eui_manager)]
 use evo_sys::{
     EUIAction, EUIActionEntry, EUIManager, GVariant, e_ui_action_group_get_action,
     e_ui_action_set_sensitive, e_ui_action_set_tooltip, e_ui_manager_add_actions_with_eui_data,
     e_ui_manager_get_action_group,
 };
-#[cfg(not(evolution_eui_manager))]
-use evo_sys::{
-    GtkAction, GtkActionGroup, GtkUIManager, gtk_action_group_add_action, gtk_action_new,
-    gtk_action_set_sensitive, gtk_ui_manager_add_ui_from_string, gtk_ui_manager_ensure_update,
-};
-#[cfg(not(evolution_eui_manager))]
-use glib_sys::{GError, g_error_free};
 use glib_sys::{GFALSE, GTRUE, gpointer};
 use gobject_sys::{GObject, g_object_ref, g_object_unref};
-#[cfg(not(evolution_eui_manager))]
-use gobject_sys::{g_object_set, g_signal_connect_data};
 use jmap_backend_core::BACKEND_NAME;
-#[cfg(not(evolution_eui_manager))]
-use jmap_backend_core::callback::gcallback;
 use jmap_backend_core::i18n::{N_, translate, translate_static, translate_with};
 use jmap_backend_core::marshal::{read_string, take_string};
 use jmap_backend_core::object_data::ObjectData;
@@ -85,10 +64,7 @@ const OFFERED: &CStr = N_(c"The server hides the message until then and wakes it
 const SNOOZE_FAILED: &CStr = N_(c"The message could not be snoozed: %1$s");
 const NO_CLOCK: &CStr = N_(c"The local calendar could not name the chosen time.");
 
-/// The action of the submenu, for the menu layer that is compiled in.
-#[cfg(not(evolution_eui_manager))]
-type MenuAction = *mut GtkAction;
-#[cfg(evolution_eui_manager)]
+/// The action of the submenu.
 type MenuAction = *mut EUIAction;
 
 /// The snooze state of one reader window, kept in a box as qdata on the extensible.
@@ -134,11 +110,7 @@ unsafe fn state<'a>(owner: *mut GObject) -> Option<&'a RefCell<SnoozeState>> {
     unsafe { STATE.get(owner) }
 }
 
-/// The `activate` handler of one preset, in the callback shape of the
-/// compiled-in menu layer.
-#[cfg(not(evolution_eui_manager))]
-type ActivateFn = unsafe extern "C" fn(*mut GtkAction, gpointer);
-#[cfg(evolution_eui_manager)]
+/// The `activate` handler of one preset.
 type ActivateFn = unsafe extern "C" fn(*mut EUIAction, *mut GVariant, gpointer);
 
 /// The three presets. They use the [`Preset`] values of `send_later`, so that
@@ -165,37 +137,16 @@ const NEXT_MONDAY: Preset = Preset::NextMonday;
 /// `e-composer-to-meeting.c` also register their own groups.
 /// The merged `.eui` finds actions in all groups of the manager,
 /// thus the placement does not depend on this name.
-#[cfg(evolution_eui_manager)]
 const GROUP_NAME: &CStr = c"jmap-snooze";
 
 /// The submenu is a direct child of `/mail-message-popup`, the context menu
 /// of the message list, and of `/mail-preview-popup`, the context menu of the
-/// message body (3.52: `<popup name='...'>`; 3.55+: `<menu id='...'>`). A
-/// detached message window (`EMailBrowser`, "Open in New Window") shows only
-/// `mail-preview-popup` on its body, with no message list at all, so Snooze
-/// needs both popups to be reachable there.
+/// message body. A detached message window (`EMailBrowser`, "Open in New
+/// Window") shows only `mail-preview-popup` on its body, with no message list
+/// at all, so Snooze needs both popups to be reachable there.
 ///
-/// Both popups have their own placeholder for an extra action
-/// (`mail-message-popup-common-actions` and `mail-preview-popup-actions` in
-/// the installed 3.52.3 `evolution-mail.ui` and `evolution-mail-reader.ui`;
-/// `mail-preview-popup-actions` in the 3.60.2 `evolution-mail-reader.eui`).
-/// This fragment uses neither: `mail-to-task.c` also merges its submenu as a
-/// direct child of `mail-message-popup`, and its merge fragment does not set
-/// `is-popup` either.
-#[cfg(not(evolution_eui_manager))]
-const UI: &CStr = c"<popup name='mail-message-popup'>\
-<menu action='jmap-snooze-menu'>\
-<menuitem action='jmap-snooze-hour'/>\
-<menuitem action='jmap-snooze-tomorrow'/>\
-<menuitem action='jmap-snooze-monday'/>\
-</menu></popup>\
-<popup name='mail-preview-popup'>\
-<menu action='jmap-snooze-menu'>\
-<menuitem action='jmap-snooze-hour'/>\
-<menuitem action='jmap-snooze-tomorrow'/>\
-<menuitem action='jmap-snooze-monday'/>\
-</menu></popup>";
-#[cfg(evolution_eui_manager)]
+/// This fragment uses no placeholder: `mail-to-task.c` also merges its submenu
+/// as a direct child of `mail-message-popup`.
 const UI: &CStr = c"<eui>\
 <menu id='mail-message-popup'>\
 <submenu action='jmap-snooze-menu'>\
@@ -214,95 +165,14 @@ const UI: &CStr = c"<eui>\
 </eui>";
 
 /// Merges the submenu into `ui_manager` and attaches the state to `owner`.
-/// On 3.52, the caller also supplies `action_group`.
-/// On 3.55+, the function creates its own group (see `GROUP_NAME`).
-/// The function is idempotent for each owner: a second call finds the state
-/// and returns.
+/// The function creates its own group (see `GROUP_NAME`). It is idempotent
+/// for each owner: a second call finds the state and returns.
 ///
-/// # Safety
-///
-/// `owner` must be a live GObject that lives longer than `reader` and
-/// `ui_manager` (3.52: and `action_group`). All must be live and belong to the
-/// same window. Call on the main loop only.
-#[cfg(not(evolution_eui_manager))]
-pub(crate) unsafe fn install(
-    owner: *mut GObject,
-    reader: *mut EMailReader,
-    ui_manager: *mut GtkUIManager,
-    action_group: *mut GtkActionGroup,
-) {
-    if unsafe { state(owner) }.is_some() {
-        return;
-    }
-    if reader.is_null() || ui_manager.is_null() || action_group.is_null() {
-        return;
-    }
-
-    // SAFETY: the objects are live per the contract of this function.
-    // The reference of each action goes to the group.
-    let menu_action = unsafe {
-        let menu_action = gtk_action_new(
-            c"jmap-snooze-menu".as_ptr(),
-            translate_static(N_(c"S_nooze")),
-            translate_static(CHECKING),
-            ptr::null(),
-        );
-        gtk_action_set_sensitive(menu_action, GFALSE);
-        gtk_action_group_add_action(action_group, menu_action);
-
-        for (name, label, handler) in PRESETS {
-            let action = gtk_action_new(
-                name.as_ptr(),
-                translate_static(label),
-                ptr::null(),
-                ptr::null(),
-            );
-            g_signal_connect_data(
-                action.cast(),
-                c"activate".as_ptr(),
-                gcallback(*handler),
-                owner.cast(),
-                None,
-                0,
-            );
-            gtk_action_group_add_action(action_group, action);
-            g_object_unref(action.cast());
-        }
-
-        let mut error: *mut GError = ptr::null_mut();
-        gtk_ui_manager_add_ui_from_string(ui_manager, UI.as_ptr(), -1, &mut error);
-        if !error.is_null() {
-            tracing::error!(
-                message = ?read_string((*error).message),
-                "the snooze submenu could not be merged"
-            );
-            g_error_free(error);
-        }
-        gtk_ui_manager_ensure_update(ui_manager);
-        menu_action
-    };
-
-    tracing::trace!("snooze submenu merged into a JMAP-capable reader window");
-    let snooze = RefCell::new(SnoozeState {
-        reader,
-        menu_action,
-        pending: None,
-        busy: false,
-    });
-    // SAFETY: `owner` is live; the ownership of the state goes to the object data.
-    unsafe {
-        STATE.set(owner, snooze);
-        g_object_unref(menu_action.cast());
-        update_sensitivity(owner);
-    }
-}
-
 /// # Safety
 ///
 /// `owner` must be a live GObject that lives longer than `reader` and
 /// `ui_manager`. Both must be live and belong to the same window.
 /// Call on the main loop only.
-#[cfg(evolution_eui_manager)]
 pub(crate) unsafe fn install(
     owner: *mut GObject,
     reader: *mut EMailReader,
@@ -375,22 +245,13 @@ pub(crate) unsafe fn install(
     // SAFETY: `owner` is live; the ownership of the state goes to the object data.
     // `menu_action` is a borrowed reference from the group of the manager
     // (`e_ui_action_group_get_action` does not transfer a reference).
-    // Thus, unlike the 3.52 path, there is no reference to release here.
+    // Thus there is no reference to release here.
     unsafe {
         STATE.set(owner, snooze);
         update_sensitivity(owner);
     }
 }
 
-/// # Safety
-///
-/// `action` must be a live action of whichever menu layer is compiled in.
-#[cfg(not(evolution_eui_manager))]
-unsafe fn set_action_sensitive(action: MenuAction, sensitive: bool) {
-    // SAFETY: per the contract.
-    unsafe { gtk_action_set_sensitive(action, if sensitive { GTRUE } else { GFALSE }) };
-}
-#[cfg(evolution_eui_manager)]
 unsafe fn set_action_sensitive(action: MenuAction, sensitive: bool) {
     // SAFETY: per the contract.
     unsafe { e_ui_action_set_sensitive(action, if sensitive { GTRUE } else { GFALSE }) };
@@ -660,33 +521,17 @@ unsafe fn connect_source_of(reader: *mut EMailReader) -> Option<*mut ESource> {
     }
 }
 
-#[cfg(not(evolution_eui_manager))]
-unsafe extern "C" fn activate_hour(_action: *mut GtkAction, owner: gpointer) {
-    guard("snooze::hour", (), || unsafe {
-        // SAFETY: the owner is alive, because its menu sent the signal.
-        activate(owner.cast(), Preset::InOneHour);
-    });
-}
-#[cfg(evolution_eui_manager)]
 unsafe extern "C" fn activate_hour(
     _action: *mut EUIAction,
     _value: *mut GVariant,
     owner: gpointer,
 ) {
     guard("snooze::hour", (), || unsafe {
-        // SAFETY: the same as the 3.52 trampoline with this name.
+        // SAFETY: the owner is alive, because its menu sent the signal.
         activate(owner.cast(), Preset::InOneHour);
     });
 }
 
-#[cfg(not(evolution_eui_manager))]
-unsafe extern "C" fn activate_tomorrow(_action: *mut GtkAction, owner: gpointer) {
-    guard("snooze::tomorrow", (), || unsafe {
-        // SAFETY: the same as `activate_hour`.
-        activate(owner.cast(), Preset::TimeOfDay(8));
-    });
-}
-#[cfg(evolution_eui_manager)]
 unsafe extern "C" fn activate_tomorrow(
     _action: *mut EUIAction,
     _value: *mut GVariant,
@@ -698,14 +543,6 @@ unsafe extern "C" fn activate_tomorrow(
     });
 }
 
-#[cfg(not(evolution_eui_manager))]
-unsafe extern "C" fn activate_monday(_action: *mut GtkAction, owner: gpointer) {
-    guard("snooze::monday", (), || unsafe {
-        // SAFETY: the same as `activate_hour`.
-        activate(owner.cast(), NEXT_MONDAY);
-    });
-}
-#[cfg(evolution_eui_manager)]
 unsafe extern "C" fn activate_monday(
     _action: *mut EUIAction,
     _value: *mut GVariant,
@@ -835,24 +672,7 @@ fn snooze_all(link: &AccountLink, uids: &[String], until: &str) -> Result<usize,
 
 /// # Safety
 ///
-/// `action` must be a live action of whichever menu layer is compiled in.
-#[cfg(not(evolution_eui_manager))]
-unsafe fn set_tooltip(action: MenuAction, text: String) {
-    let text = CString::new(text).unwrap_or_default();
-    // SAFETY: per the contract. The property system copies the string.
-    unsafe {
-        g_object_set(
-            action.cast(),
-            c"tooltip".as_ptr(),
-            text.as_ptr(),
-            ptr::null::<std::ffi::c_char>(),
-        );
-    }
-}
-/// # Safety
-///
 /// `action` must be a live `EUIAction`.
-#[cfg(evolution_eui_manager)]
 unsafe fn set_tooltip(action: MenuAction, text: String) {
     let text = CString::new(text).unwrap_or_default();
     // SAFETY: per the contract. The setter copies the string.

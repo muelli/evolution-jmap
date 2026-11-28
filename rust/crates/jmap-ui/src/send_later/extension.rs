@@ -6,16 +6,12 @@
 //! click through the message builder of the composer to
 //! [`crate::send_later::submit::schedule_send`].
 //!
-//! `evolution_eui_manager` selects one of two menu layers at compile time
-//! (see `evo-sys/build.rs`):
-//! - Evolution < 3.55 uses `GtkUIManager` and the "core" `GtkActionGroup` of
-//!   the editor.
-//! - Evolution >= 3.55 uses `EUIManager`. It registers the actions under a
-//!   group name of this extension, not under an existing group. Upstream
-//!   `e-composer-to-meeting.c` registers its own "composer" group for this
-//!   extensible in the same way. On this layer, one call
-//!   (`e_ui_manager_add_actions_with_eui_data`) makes the actions and adds
-//!   the `.eui` fragment. The GTK layer needs two steps for this.
+//! The menu layer is `EUIManager`. The extension registers the actions under
+//! a group name of its own, not under an existing group. Upstream
+//! `e-composer-to-meeting.c` registers its own "composer" group for this
+//! extensible in the same way. One call
+//! (`e_ui_manager_add_actions_with_eui_data`) makes the actions and adds the
+//! `.eui` fragment.
 //!
 //! The gate runs again at each From change (`notify::identity-uid` of
 //! `EComposerHeaderTable`). Level 1 is the transport backend name of the
@@ -61,22 +57,13 @@ use evo_sys::{
     gtk_entry_set_activates_default, gtk_message_dialog_new, gtk_widget_destroy,
     gtk_widget_show_all, gtk_window_set_title, gtk_window_set_transient_for,
 };
-#[cfg(evolution_eui_manager)]
 use evo_sys::{
     EUIAction, EUIActionEntry, EUIActionGroup, GVariant, e_ui_action_group_get_action,
     e_ui_action_set_label, e_ui_action_set_sensitive, e_ui_action_set_tooltip,
     e_ui_manager_add_actions_with_eui_data, e_ui_manager_get_action_group, g_action_get_name,
 };
-#[cfg(not(evolution_eui_manager))]
-use evo_sys::{
-    GtkAction, GtkActionGroup, e_html_editor_get_action_group, gtk_action_get_name,
-    gtk_action_group_add_action, gtk_action_group_get_action, gtk_action_new,
-    gtk_action_set_sensitive, gtk_ui_manager_add_ui_from_string, gtk_ui_manager_ensure_update,
-};
 use gio_sys::GAsyncResult;
 use glib_sys::{GError, GFALSE, GList, GTRUE, GType, g_error_free, g_free, g_list_free, gpointer};
-#[cfg(not(evolution_eui_manager))]
-use gobject_sys::g_object_set;
 use gobject_sys::{
     GObject, GParamSpec, GTypeInstance, g_object_unref, g_signal_connect_data,
     g_type_check_instance_is_a,
@@ -118,17 +105,11 @@ const NO_CLOCK: &CStr = N_(c"The local calendar could not name the chosen time."
 const NOT_FUTURE: &CStr = N_(c"That time has already passed. Choose one in the future.");
 const SEND_TIME_NAME: &CStr = N_(c"Send time");
 
-/// The action of the submenu, for the compiled menu layer.
-#[cfg(not(evolution_eui_manager))]
-type MenuAction = *mut GtkAction;
-#[cfg(evolution_eui_manager)]
+/// The action of the submenu.
 type MenuAction = *mut EUIAction;
 
 /// The group that holds the preset actions. The code uses it to update their
 /// labels later: "Today, 18:00" is correct only until 18:00.
-#[cfg(not(evolution_eui_manager))]
-type MenuActionGroup = *mut GtkActionGroup;
-#[cfg(evolution_eui_manager)]
 type MenuActionGroup = *mut EUIActionGroup;
 
 /// The state of one composer, kept in a box as qdata on the composer.
@@ -207,37 +188,14 @@ fn action_name(preset: Preset) -> CString {
     CString::new(format!("jmap-send-later-{}", schedule::slug(preset))).unwrap_or_default()
 }
 
-/// The XML of the submenu: one item for each offered moment, plus the custom
-/// item. The function builds it, not a constant, because
+/// The `.eui` of the submenu: one item for each offered moment, plus the
+/// custom item. The function builds it, not a constant, because
 /// [`schedule::offered`] sets which moments to offer.
 ///
-/// 3.52 merges into the `pre-edit-menu`/`custom-actions-placeholder`
-/// placeholders of the `<menubar name='main-menu'>` root. The composer
-/// extensions of evolution-ews use the same pair. 3.55+ merges at the same
-/// position, under `<eui><menu id='main-menu'>`, with `id` placeholders and
-/// `<item>` in place of `<menuitem>`. A check against the in-tree composer
-/// extension `e-composer-to-meeting.c` confirms this structure. That file
-/// puts one `<item>` where this file puts a full `<submenu>`.
-#[cfg(not(evolution_eui_manager))]
-fn ui_definition() -> CString {
-    let mut items = String::new();
-    for preset in schedule::offered() {
-        items.push_str(&format!(
-            "<menuitem action='jmap-send-later-{}'/>",
-            schedule::slug(preset)
-        ));
-    }
-    items.push_str("<separator/><menuitem action='jmap-send-later-custom'/>");
-    CString::new(format!(
-        "<menubar name='main-menu'>\
-<placeholder name='pre-edit-menu'><menu action='file-menu'>\
-<placeholder name='custom-actions-placeholder'>\
-<menu action='jmap-send-later-menu'>{items}</menu>\
-</placeholder></menu></placeholder></menubar>"
-    ))
-    .unwrap_or_default()
-}
-#[cfg(evolution_eui_manager)]
+/// The submenu goes into the `pre-edit-menu`/`custom-actions-placeholder`
+/// placeholders of `main-menu`. The composer extensions of evolution-ews use
+/// the same pair. The in-tree composer extension `e-composer-to-meeting.c`
+/// has the same structure, with one `<item>` in place of a full `<submenu>`.
 fn ui_definition() -> CString {
     let mut items = String::new();
     for preset in schedule::offered() {
@@ -263,101 +221,11 @@ fn ui_definition() -> CString {
 /// The group name of this extension under `EUIManager`. In the same way,
 /// `e-composer-to-meeting.c` registers its own "composer" group for this
 /// extensible and does not use an existing group.
-#[cfg(evolution_eui_manager)]
 const GROUP_NAME: &CStr = c"jmap-send-later";
 
-/// Builds the action of the submenu and the group for its presets, through
-/// the compiled menu layer. 3.52 uses the existing "core" group and a
-/// `gtk_ui_manager_add_ui_from_string` merge. 3.55+ uses a new group, and
-/// one `e_ui_manager_add_actions_with_eui_data` call does both steps.
-///
 /// # Safety
 ///
 /// `composer` must be a live composer; `editor` must be its editor.
-#[cfg(not(evolution_eui_manager))]
-unsafe fn build_menu(
-    composer: *mut EMsgComposer,
-    editor: *mut EHTMLEditor,
-) -> Option<(MenuAction, MenuActionGroup)> {
-    // SAFETY: the contract of this function makes the editor live.
-    let ui_manager = unsafe { e_html_editor_get_ui_manager(editor) };
-    // SAFETY: as above.
-    let action_group = unsafe { e_html_editor_get_action_group(editor, c"core".as_ptr()) };
-    if ui_manager.is_null() || action_group.is_null() {
-        return None;
-    }
-
-    // SAFETY: the objects are live (checked above). The reference of each
-    // action goes to the group.
-    unsafe {
-        // The submenu action has only a label; its items have the handler.
-        let menu_action = gtk_action_new(
-            c"jmap-send-later-menu".as_ptr(),
-            translate_static(N_(c"Send _Later")),
-            translate_static(CHECKING),
-            ptr::null(),
-        );
-        gtk_action_set_sensitive(menu_action, GFALSE);
-        gtk_action_group_add_action(action_group, menu_action);
-
-        // One action for each offered moment, plus the custom item. All use
-        // `on_activate`, which gets the moment from the action name.
-        // `refresh_labels` sets the labels below and at each gate run,
-        // because the meaning of "Today, 18:00" changes.
-        let mut names: Vec<CString> = schedule::offered()
-            .iter()
-            .copied()
-            .map(action_name)
-            .collect();
-        names.push(CString::new("jmap-send-later-custom").unwrap_or_default());
-        for name in &names {
-            let is_custom = name.to_bytes().ends_with(b"-custom");
-            let action = gtk_action_new(
-                name.as_ptr(),
-                if is_custom {
-                    translate_static(N_(c"_Custom Time…"))
-                } else {
-                    ptr::null()
-                },
-                ptr::null(),
-                ptr::null(),
-            );
-            // SAFETY: the composer lives longer than the actions of its menu
-            // (the editor owns the group, and the composer owns the editor).
-            // Thus a plain pointer is safe connection data, as in evolution-ews.
-            g_signal_connect_data(
-                action.cast(),
-                c"activate".as_ptr(),
-                gcallback(on_activate as unsafe extern "C" fn(*mut GtkAction, gpointer)),
-                composer.cast(),
-                None,
-                0,
-            );
-            gtk_action_group_add_action(action_group, action);
-            // The group holds its own reference now.
-            g_object_unref(action.cast());
-        }
-        refresh_labels(action_group);
-
-        let ui = ui_definition();
-        let mut error: *mut GError = ptr::null_mut();
-        gtk_ui_manager_add_ui_from_string(ui_manager, ui.as_ptr(), -1, &mut error);
-        if !error.is_null() {
-            tracing::error!(
-                message = ?read_string((*error).message),
-                "the Send Later menu could not be merged"
-            );
-            g_error_free(error);
-        }
-        gtk_ui_manager_ensure_update(ui_manager);
-        Some((menu_action, action_group))
-    }
-}
-
-/// # Safety
-///
-/// `composer` must be a live composer; `editor` must be its editor.
-#[cfg(evolution_eui_manager)]
 unsafe fn build_menu(
     composer: *mut EMsgComposer,
     editor: *mut EHTMLEditor,
@@ -465,12 +333,6 @@ unsafe fn constructed(extension: *mut EExtension) {
             action_group,
         });
         STATE.set(composer.cast(), state);
-        // 3.52 only: the group holds a reference to the menu action. This
-        // releases the local reference from `gtk_action_new`. On 3.55+,
-        // `menu_action` is borrowed from the group, thus nothing is released.
-        #[cfg(not(evolution_eui_manager))]
-        g_object_unref(menu_action.cast());
-
         // Run the gate at each From change, and one time now for the first
         // identity.
         let table = e_msg_composer_get_header_table(composer);
@@ -529,40 +391,13 @@ unsafe fn refuse_menu(composer: *mut GObject, why: &CStr) {
 
 /// # Safety
 ///
-/// `action` must be a live action of the compiled menu layer.
-#[cfg(not(evolution_eui_manager))]
-unsafe fn set_tooltip(action: MenuAction, text: String) {
-    let text = CString::new(text).unwrap_or_default();
-    // SAFETY: the contract makes the action live; the property system copies
-    // the string.
-    unsafe {
-        g_object_set(
-            action.cast(),
-            c"tooltip".as_ptr(),
-            text.as_ptr(),
-            ptr::null::<std::ffi::c_char>(),
-        );
-    }
-}
-/// # Safety
-///
 /// `action` must be a live `EUIAction`.
-#[cfg(evolution_eui_manager)]
 unsafe fn set_tooltip(action: MenuAction, text: String) {
     let text = CString::new(text).unwrap_or_default();
     // SAFETY: the contract makes the action live; the setter copies the string.
     unsafe { e_ui_action_set_tooltip(action, text.as_ptr()) };
 }
 
-/// # Safety
-///
-/// `action` must be a live action of the compiled menu layer.
-#[cfg(not(evolution_eui_manager))]
-unsafe fn set_action_sensitive(action: MenuAction, sensitive: bool) {
-    // SAFETY: the contract makes the action live.
-    unsafe { gtk_action_set_sensitive(action, if sensitive { GTRUE } else { GFALSE }) };
-}
-#[cfg(evolution_eui_manager)]
 unsafe fn set_action_sensitive(action: MenuAction, sensitive: bool) {
     // SAFETY: the contract makes the action live.
     unsafe { e_ui_action_set_sensitive(action, if sensitive { GTRUE } else { GFALSE }) };
@@ -729,8 +564,9 @@ unsafe fn transport_of(
     (!transport.is_null()).then_some(transport)
 }
 
-/// Sets the sensitivity of the submenu and of each of its items. On 3.55+ a
-/// submenu row ignores its own action, so only the items can stop a click.
+/// Sets the sensitivity of the submenu and of each of its items. Under
+/// `EUIManager` a submenu row ignores its own action, so only the items can
+/// stop a click.
 ///
 /// # Safety
 ///
@@ -762,15 +598,6 @@ unsafe fn set_menu_sensitive(
     }
 }
 
-/// # Safety
-///
-/// `action_group` must be a live group.
-#[cfg(not(evolution_eui_manager))]
-unsafe fn group_action(action_group: MenuActionGroup, name: &CStr) -> MenuAction {
-    // SAFETY: the contract makes the group live.
-    unsafe { gtk_action_group_get_action(action_group, name.as_ptr()) }
-}
-#[cfg(evolution_eui_manager)]
 unsafe fn group_action(action_group: MenuActionGroup, name: &CStr) -> MenuAction {
     // SAFETY: the contract makes the group live.
     unsafe { e_ui_action_group_get_action(action_group, name.as_ptr()) }
@@ -827,48 +654,15 @@ unsafe fn apply_gate(
 
 /// Sets the label of each preset item from the current clock.
 ///
-/// The menu build and each gate run call this function. It cannot update a
-/// composer that stays open past one of its suggestions, because GtkAction
-/// has no "about to show" hook. Thus [`schedule::resolve`] runs again at
-/// click time. A stale *label* is only cosmetic. A stale *target* would
-/// schedule into the past.
+/// The menu build and each gate run call this function. A composer that stays
+/// open past one of its suggestions keeps a stale label. Thus
+/// [`schedule::resolve`] runs again at click time. A stale *label* is only
+/// cosmetic. A stale *target* would schedule into the past.
 ///
-/// # Safety
-///
-/// `action_group` must be a live `GtkActionGroup` that holds the actions of
-/// this submenu, on the main loop.
-#[cfg(not(evolution_eui_manager))]
-unsafe fn refresh_labels(action_group: MenuActionGroup) {
-    if action_group.is_null() {
-        return;
-    }
-    for preset in schedule::offered() {
-        let Some(occurrence) = schedule::resolve(preset) else {
-            continue;
-        };
-        let name = action_name(preset);
-        // SAFETY: the contract makes the group live. The group owns the action
-        // (the loop skips NULL), and the property system copies the label.
-        unsafe {
-            let action = gtk_action_group_get_action(action_group, name.as_ptr());
-            if action.is_null() {
-                continue;
-            }
-            let label = CString::new(occurrence.label).unwrap_or_default();
-            g_object_set(
-                action.cast(),
-                c"label".as_ptr(),
-                label.as_ptr(),
-                ptr::null::<std::ffi::c_char>(),
-            );
-        }
-    }
-}
 /// # Safety
 ///
 /// `action_group` must be a live `EUIActionGroup` that holds the actions of
 /// this submenu, on the main loop.
-#[cfg(evolution_eui_manager)]
 unsafe fn refresh_labels(action_group: MenuActionGroup) {
     if action_group.is_null() {
         return;
@@ -1077,16 +871,6 @@ unsafe fn activate_custom(composer: *mut GObject) {
 ///
 /// The GLib signal system calls this; `composer` is the data pointer of the
 /// connection.
-#[cfg(not(evolution_eui_manager))]
-unsafe extern "C" fn on_activate(action: *mut GtkAction, composer: gpointer) {
-    guard("JmapSendLaterExtension::activate", (), || {
-        // SAFETY: GLib emits on this live action; the name belongs to the
-        // action.
-        let name = unsafe { read_string(gtk_action_get_name(action)) };
-        dispatch_activation(name.as_deref(), composer);
-    });
-}
-#[cfg(evolution_eui_manager)]
 unsafe extern "C" fn on_activate(
     action: *mut EUIAction,
     _value: *mut GVariant,
