@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # This script runs ci/gui-smoke.sh against a newer Evolution than Ubuntu
-# 24.04's 3.52.
+# 26.04's 3.56.
 # It runs the same assertion: the JMAP account appears, and its inbox is
 # not empty.
 # It runs inside the pinned Fedora image that ci/rpm.sh and the EDS matrix

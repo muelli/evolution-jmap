@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # This script runs one or more ci/gui-scenario/ scenarios against a newer
-# Evolution than Ubuntu 24.04's 3.52.
+# Evolution than Ubuntu 26.04's 3.56.
 # It runs inside the pinned Fedora image that ci/rpm.sh and ci/gui-smoke-
 # fedora.sh use, which ships Evolution and EDS 3.60.
 # By default, this script uses rootless podman.

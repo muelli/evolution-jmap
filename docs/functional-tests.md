@@ -44,7 +44,7 @@ fails. The error message names the missing item.
 
 If the host does not have these packages installed, build and run the
 container image in `ci/functional/Containerfile` with rootless `podman`. Use a
-separate build directory such as `build-func` so the Ubuntu 24.04 CMake cache
+separate build directory such as `build-func` so the Ubuntu 26.04 CMake cache
 does not collide with a host `build/` directory:
 
 ```console

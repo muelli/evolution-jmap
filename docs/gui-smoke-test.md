@@ -75,7 +75,7 @@ shape. They do not need the extra layer of dogtail.
 
 ### On Evolution 3.60
 
-Ubuntu 24.04 has Evolution 3.52. To run the same test against Evolution and
+Ubuntu 26.04 has Evolution 3.56. To run the same test against Evolution and
 EDS 3.60, use this command:
 
 ```console
@@ -131,16 +131,10 @@ A synthetic click needs two things that the other scripts do not need:
   DISPLAY`.
 
 The sensitivity gate of the item in `src/m-mail-ui.c` requires a `maildir`
-provider. The item is therefore always insensitive on this JMAP account. The
-two UI managers behave differently:
-
-- With GtkUIManager (Evolution < 3.55), an insensitive item is still shown.
-  The check asserts only that the item is present.
-- With EUIManager (Evolution 3.55 and newer), a popup menu omits disabled
-  actions. The item is not shown, and this check cannot pass there.
-
-This is the expected behavior of example-module. It is not a bug. The CI job
-runs on Ubuntu 24.04 (Evolution 3.52).
+provider. The item is therefore always insensitive on this JMAP account.
+EUIManager (Evolution 3.55 and newer) omits disabled actions from a popup
+menu. The item is not shown, so this check cannot pass on a supported
+Evolution. This is the expected behavior of example-module. It is not a bug.
 
 ## Sibling check: live-Evolution populate-once caveat
 

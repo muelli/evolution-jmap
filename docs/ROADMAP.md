@@ -30,7 +30,7 @@ This list shows the rough order. No item is a commitment.
 - **Upstream work**: a named `CamelSasl` for OAuth-only providers
   (GNOME/evolution#3382).
 - **Newer Evolution/EDS**: the project builds and tests the code against the
-  pinned EDS 3.52. The `eds-version-matrix` CI job also tests a newer Fedora
+  pinned EDS 3.56 of Ubuntu 26.04. The `eds-version-matrix` CI job also tests a newer Fedora
   EDS.
 
 ## Contributing

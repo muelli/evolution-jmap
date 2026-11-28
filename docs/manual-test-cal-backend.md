@@ -23,7 +23,7 @@ either recipe alone.
 
 ## Prerequisites
 
-- Evolution Data Server 3.52 or newer, installed (the
+- Evolution Data Server 3.56 or newer, installed (the
   `evolution-data-server` package). This recipe runs
   `evolution-source-registry` and `evolution-calendar-factory`.
 - A D-Bus session bus.

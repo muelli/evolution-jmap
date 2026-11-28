@@ -15,14 +15,11 @@ does not.
 
 | EDS | Status |
 | --- | --- |
-| < 3.52 | **Not supported.** `rust/crates/eds-sys/build.rs` refuses to configure. The backends use `EBookMetaBackend` and `ECalMetaBackend`. Older releases do not have all of that API. |
-| 3.52 | **The pinned target.** The CI image installs it. `docs/functional-tests.md` runs against it. |
-| newer | **Expected to work, and checked.** No code uses an API that exists only in 3.52. A later release can move a struct. The checks below find this. |
+| < 3.56 | **Not supported.** `rust/crates/eds-sys/build.rs` and `rust/crates/evo-sys/build.rs` refuse to configure. Ubuntu 26.04 is the oldest supported platform. |
+| 3.56 | **The pinned target.** Ubuntu 26.04 ships it. The CI build installs it. `docs/functional-tests.md` runs against it. |
+| newer | **Expected to work, and checked.** No code uses an API that exists only in 3.56. A later release can move a struct. The checks below find this. |
 
-The Evolution UI modules have one more boundary. Evolution 3.55.1 replaced
-GtkUIManager with EUIManager. `rust/crates/evo-sys/build.rs` emits the
-`evolution_eui_manager` cfg. `jmap-ui` uses this cfg to select its action API
-at compile time.
+The Evolution UI modules use EUIManager, which Evolution 3.55.1 added.
 
 ## How the build finds a version mismatch
 

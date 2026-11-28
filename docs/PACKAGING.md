@@ -62,7 +62,7 @@ ready for upload.
 
 - `debian/control`: `Build-Depends` follows `ci/install-deps.sh`. It also
   contains `debhelper-compat (= 13)`, `cargo` and `rustc`. The binary package
-  `Depends` on `evolution-data-server (>= 3.52)` and `evolution (>= 3.52)`.
+  `Depends` on `evolution-data-server (>= 3.56)` and `evolution (>= 3.56)`.
 - `debian/rules`: `dh` over the CMake/Ninja build. `override_dh_auto_install`
   installs the five components above. `override_dh_shlibdeps` gives the
   private library directory of Evolution to `dpkg-shlibdeps`.

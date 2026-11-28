@@ -144,3 +144,35 @@ fn no_source_keeps_the_switch_for_evolution_before_3_55() {
         found.join(", ")
     );
 }
+
+/// No script or build container under `ci/` may use Ubuntu 24.04. Its EDS 3.52
+/// is older than the floor, so the build does not configure there.
+/// The Dovecot test server holds no EDS, so this check does not read it.
+#[test]
+fn no_ci_container_builds_on_ubuntu_24_04() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let mut files = Vec::new();
+    files_under(&root.join("ci"), &["sh", "py", "tsan"], &mut files);
+    for name in [
+        "ci/functional/Containerfile",
+        "ci/gui-scenario/Containerfile",
+    ] {
+        files.push(root.join(name));
+    }
+    let old = concat!("ubuntu:24", ".04");
+    let found: Vec<String> = files
+        .iter()
+        .filter(|path| fs::read_to_string(path).unwrap_or_default().contains(old))
+        .map(|path| {
+            path.strip_prefix(&root)
+                .unwrap_or(path)
+                .display()
+                .to_string()
+        })
+        .collect();
+    assert!(
+        found.is_empty(),
+        "these files still build on {old}: {}",
+        found.join(", ")
+    );
+}
