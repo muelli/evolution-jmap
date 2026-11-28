@@ -28,7 +28,7 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::ffi::{CStr, c_int, c_ulong};
+use std::ffi::{CStr, c_int};
 use std::ptr;
 use std::sync::Arc;
 
@@ -61,8 +61,8 @@ use gio_sys::{
 };
 use glib_sys::{GFALSE, GTRUE, GType, g_list_free_full, gpointer};
 use gobject_sys::{
-    G_TYPE_STRING, GObject, GObjectClass, GTypeInstance, GValue, g_object_ref, g_object_unref,
-    g_signal_connect_data, g_signal_handler_disconnect, g_type_check_instance_is_a,
+    G_CONNECT_DEFAULT, G_TYPE_STRING, GObject, GObjectClass, GTypeInstance, GValue, g_object_ref,
+    g_object_unref, g_signal_connect_data, g_signal_connect_object, g_type_check_instance_is_a,
     g_type_from_name, g_value_init, g_value_set_string, g_value_unset,
 };
 use jmap_backend_core::callback::gcallback;
@@ -293,38 +293,6 @@ struct UiState {
     /// initial load never finished (`link` is still `None`) never sets this:
     /// it already shows its own offline message.
     offline: bool,
-    /// The shell singleton [`build_widgets`] connected the two handlers
-    /// below to, or null if none was running yet (a headless test, or no
-    /// shell instance up). Kept only so [`Drop`] can disconnect from the
-    /// same instance.
-    shell: *mut GObject,
-    /// The `notify::online` handler id on `shell`, or 0 if never connected.
-    shell_online_handler: c_ulong,
-    /// The `notify::network-available` handler id on `shell`, or 0 if never
-    /// connected.
-    shell_network_handler: c_ulong,
-}
-
-impl Drop for UiState {
-    /// Disconnects from the shell singleton. Without this, the shell (which
-    /// outlives this page) would call back into freed memory the next time
-    /// it goes online or offline (item 180(c)).
-    fn drop(&mut self) {
-        if !self.shell.is_null() {
-            // SAFETY: `shell` is the live singleton `build_widgets` connected
-            // these handlers to; it outlives this page. A 0 id was never
-            // connected, and `g_signal_handler_disconnect` is only called
-            // for the other case.
-            unsafe {
-                if self.shell_online_handler != 0 {
-                    g_signal_handler_disconnect(self.shell, self.shell_online_handler);
-                }
-                if self.shell_network_handler != 0 {
-                    g_signal_handler_disconnect(self.shell, self.shell_network_handler);
-                }
-            }
-        }
-    }
 }
 
 /// State of the principal picker dialog ([`ask_for_principal`]), in a box as
@@ -603,6 +571,16 @@ fn mail_level_label(level: MailDelegationLevel) -> String {
 ///
 /// `page` must be a freshly initialised `JmapDelegatesPage` instance.
 unsafe fn build_widgets(page: *mut GObject) {
+    // SAFETY: the contract of this function. The shell singleton is NULL or live.
+    unsafe { build_widgets_with(page, e_shell_get_default().cast()) };
+}
+
+/// [`build_widgets`] with the shell to watch, NULL for none.
+///
+/// # Safety
+///
+/// As [`build_widgets`]. `shell` must be NULL or a live GObject.
+unsafe fn build_widgets_with(page: *mut GObject, shell: *mut GObject) {
     // SAFETY: the instance is a GtkScrolledWindow that the parent
     // initialized, as the container cast requires. GTK3 adds a viewport
     // around the box. Each widget below is new, and its container owns it.
@@ -660,40 +638,22 @@ unsafe fn build_widgets(page: *mut GObject) {
 
         gtk_widget_show_all(page.cast());
 
-        // Item 180(c): watch the shell's online state, so a page already
-        // open and loaded notices the user going offline at once instead
-        // of only on the next write. No shell instance (a headless test, or
-        // none started yet) leaves both ids at 0: nothing to watch, nothing
-        // for `Drop` to disconnect later.
-        let shell = e_shell_get_default();
-        let (shell_online_handler, shell_network_handler) = if shell.is_null() {
-            (0, 0)
-        } else {
-            (
-                g_signal_connect_data(
+        // Watch the online state of the shell, so that an open page goes
+        // read-only at once. The page's dispose removes both connections.
+        if !shell.is_null() {
+            for signal in [c"notify::online", c"notify::network-available"] {
+                g_signal_connect_object(
                     shell.cast(),
-                    c"notify::online".as_ptr(),
+                    signal.as_ptr(),
                     gcallback(
                         on_shell_online_changed
                             as unsafe extern "C" fn(*mut GObject, gpointer, gpointer),
                     ),
                     page.cast(),
-                    None,
-                    0,
-                ),
-                g_signal_connect_data(
-                    shell.cast(),
-                    c"notify::network-available".as_ptr(),
-                    gcallback(
-                        on_shell_online_changed
-                            as unsafe extern "C" fn(*mut GObject, gpointer, gpointer),
-                    ),
-                    page.cast(),
-                    None,
-                    0,
-                ),
-            )
-        };
+                    G_CONNECT_DEFAULT,
+                );
+            }
+        }
 
         STATE.set(
             page,
@@ -708,9 +668,6 @@ unsafe fn build_widgets(page: *mut GObject) {
                 delegates: Vec::new(),
                 labels: BTreeMap::new(),
                 offline: false,
-                shell: shell.cast(),
-                shell_online_handler,
-                shell_network_handler,
             }),
         );
 
@@ -893,9 +850,9 @@ unsafe fn apply_offline_change(cell: &RefCell<UiState>, offline: bool) {
     }
 }
 
-/// The shell's `notify::online` and `notify::network-available` handler
-/// (item 180(c)). Both signals share it: either firing is reason enough to
-/// recheck [`link::shell_is_offline`] and apply the change, if any.
+/// The handler of `notify::online` and `notify::network-available` on the
+/// shell. Each signal makes it read [`link::shell_is_offline`] again and
+/// apply a change.
 ///
 /// # Safety
 ///
@@ -906,8 +863,8 @@ unsafe extern "C" fn on_shell_online_changed(
     page: gpointer,
 ) {
     guard("JmapDelegatesPage::shell-notify", (), || {
-        // SAFETY: the page is live: `Drop` disconnects this handler before
-        // the page is freed.
+        // SAFETY: the page is live and not disposed. Its dispose removes this
+        // connection, and the emission holds a reference to the page.
         let Some(cell) = (unsafe { state(page.cast()) }) else {
             return;
         };
@@ -3315,5 +3272,49 @@ mod tests {
                 }
             });
         }
+    }
+    /// A hold keeps a destroyed page alive, for example through the Add
+    /// dialog. The shell must then not reach the freed children of the page.
+    #[test]
+    fn destroying_the_page_disconnects_it_from_the_shell() {
+        use gobject_sys::{
+            G_SIGNAL_MATCH_DATA, G_TYPE_OBJECT, g_object_new_with_properties, g_object_ref_sink,
+            g_signal_handler_find,
+        };
+
+        crate::gtk_test_main::run(|| {
+            // SAFETY: no arguments. GTK stays on this thread for the whole test.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            // SAFETY: a plain object stands in for the shell. The test owns
+            // one reference to it and one to the page, and releases both.
+            unsafe {
+                let shell =
+                    g_object_new_with_properties(G_TYPE_OBJECT, 0, ptr::null_mut(), ptr::null());
+                let page: *mut GObject =
+                    gtk_scrolled_window_new(ptr::null_mut(), ptr::null_mut()).cast();
+                g_object_ref_sink(page.cast());
+                build_widgets_with(page, shell);
+                let watches = || {
+                    g_signal_handler_find(
+                        shell.cast(),
+                        G_SIGNAL_MATCH_DATA,
+                        0,
+                        0,
+                        ptr::null_mut(),
+                        ptr::null_mut(),
+                        page.cast(),
+                    ) != 0
+                };
+                assert!(watches(), "the page does not watch the shell");
+                gtk_widget_destroy(page.cast());
+                let after_destroy = watches();
+                g_object_unref(page.cast());
+                g_object_unref(shell);
+                assert!(!after_destroy, "the shell still calls a destroyed page");
+            }
+        });
     }
 }
