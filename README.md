@@ -58,7 +58,7 @@ cd rust && cargo test
 ```
 
 The full build (including the Evolution module template) needs Evolution's
-development headers, 3.52 being the pinned floor.
+development headers, 3.56 or newer (Ubuntu 26.04).
 [`ci/install-deps.sh`](ci/install-deps.sh) is the authoritative list and
 installs them:
 

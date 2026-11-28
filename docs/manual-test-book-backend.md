@@ -21,7 +21,7 @@ each file in its sources directory. The test checks these items:
 
 ## Prerequisites
 
-- Evolution Data Server 3.52 or newer, installed (the
+- Evolution Data Server 3.56 or newer, installed (the
   `evolution-data-server` package). This recipe runs
   `evolution-source-registry` and `evolution-addressbook-factory`.
 - A D-Bus session bus.

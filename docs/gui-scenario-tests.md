@@ -14,10 +14,10 @@ shows. The scenarios check what the user does with the account.
 
 ## Run a scenario
 
-The scenarios run in a rootless podman container with the Evolution 3.52 of
-Ubuntu 24.04. They never use your own Evolution profile.
+The scenarios run in a rootless podman container with the Evolution 3.56 of
+Ubuntu 26.04. They never use your own Evolution profile.
 
-1. Build the tree on Ubuntu 24.04:
+1. Build the tree on Ubuntu 26.04:
 
    ```console
    $ cmake -S . -B build -G Ninja
@@ -61,7 +61,7 @@ These variables change the defaults:
 
 ### On a newer Evolution
 
-Ubuntu 24.04 has Evolution 3.52. To run a scenario against a newer Evolution,
+Ubuntu 26.04 has Evolution 3.56. To run a scenario against a newer Evolution,
 use this command:
 
 ```console

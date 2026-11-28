@@ -63,7 +63,7 @@ sudo apt install ./evolution-jmap_*_amd64.deb
   the system. `evolution-data-server`, Camel, the source registry and
   Evolution load the modules with `dlopen`. The ABI is not stable across
   releases. `dpkg-shlibdeps` derives the `Depends` from the modules, which the
-  pinned CI image builds (Ubuntu 24.04, Evolution 3.52). If the libraries are
+  pinned CI image builds (Ubuntu 26.04, Evolution 3.56). If the libraries are
   too old, `apt` refuses the package. `apt` cannot see some mismatches. In
   that case, the backend is missing from the account type list, and no error
   occurs.
@@ -151,11 +151,11 @@ Do the cosign check on `jmap-mockd`.
 ## 6. Runtime smoke test on a clean system
 
 Checksums and attestations prove that the bytes are genuine. They do not prove
-that the `.deb` works. The `Depends` target Ubuntu 24.04. Test the `.deb`
+that the `.deb` works. The `Depends` target Ubuntu 26.04. Test the `.deb`
 there, in a temporary rootless podman container:
 
 ```bash
-podman run -d --name jmap-smoke -v /path/to/release/assets:/assets:ro ubuntu:24.04 sleep infinity
+podman run -d --name jmap-smoke -v /path/to/release/assets:/assets:ro ubuntu:26.04 sleep infinity
 podman exec jmap-smoke bash -c "apt-get update -qq"
 podman exec jmap-smoke bash -c "DEBIAN_FRONTEND=noninteractive apt-get install -y evolution evolution-data-server libglib2.0-bin curl"
 podman exec jmap-smoke bash -c "cd /assets && apt-get install -y ./evolution-jmap_*_amd64.deb"

@@ -10,8 +10,8 @@ Without the matrix, the drift causes a segfault on the machine of a user.
 
 ## The two legs
 
-- **Pinned 3.52**: the `build` job in `.github/workflows/ci.yml`.
-  `ci/install-deps.sh` installs the EDS 3.52 headers of Ubuntu 24.04.
+- **Pinned 3.56**: the `build` job in `.github/workflows/ci.yml`.
+  `ci/install-deps.sh` installs the EDS 3.56 headers of Ubuntu 26.04.
   `ctest --test-dir build` includes the `rust-test-eds` and `rust-test-jmap-ui`
   targets (`cmake/Rust.cmake`). Together they run `cargo test` for `eds-sys`,
   `evo-sys` and every crate that needs EDS headers. `jmap-ui` runs on its own,
@@ -195,7 +195,7 @@ these two points:
 ## The `functional` job itself, reproduced from scratch
 
 To reproduce the gated `functional` job of `ci.yml` exactly, use a bare
-`ubuntu:24.04` container. Run `ci/install-deps.sh`,
+`ubuntu:26.04` container. Run `ci/install-deps.sh`,
 `ci/install-deps-functional.sh` and `ci/functional.sh`. The hosted runner has
 a preinstalled Rust toolchain. In the container, first install a toolchain
 with `rustup`. `ci/install-deps.sh` installs `libclang-dev`, which bindgen
@@ -293,5 +293,5 @@ vfunc assumptions) passes the matrix. Two things find such a change:
 ## Supported versions
 
 Build the plugin against the EDS that it will run with. This is the ABI
-contract of every EDS module. This repository ships for 3.52. The newer-EDS
+contract of every EDS module. This repository ships for 3.56. The newer-EDS
 leg shows what breaks next. It does not claim support.

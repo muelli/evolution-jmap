@@ -71,15 +71,13 @@ usage() {
 	exit 2
 }
 
-# The host build links against the EUIManager or GtkUIManager API by the
-# installed Evolution version (evo-sys/build.rs), so the container needs the
-# Evolution of the same major.minor. Pick the Ubuntu base by the host's
-# version, and rebuild a cached image that has a different one.
+# The host build links against the installed Evolution, so the container
+# needs the Evolution of the same major.minor. Pick the Ubuntu base by the
+# host's version, and rebuild a cached image that has a different one.
 evo_major_minor() { cut -d. -f1,2 <<<"$1"; }
 
 ubuntu_for_evolution() {
 	case "$1" in
-	3.52) echo "docker.io/library/ubuntu:24.04@sha256:561618e2c15bf2397621dd04f96926663a3b5616c189cf7e38db7e82f5c538ea" ;;
 	3.56) echo "docker.io/library/ubuntu:26.04@sha256:0d5255be560e2d2ddcfbfda88549e9e815ef29e7cd7fc62183d5709e6e2963c6" ;;
 	*) return 1 ;;
 	esac

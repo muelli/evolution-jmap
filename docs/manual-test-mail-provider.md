@@ -35,7 +35,7 @@ that the `.urls` file is installed where Camel looks.
 
 ## Prerequisites
 
-- Evolution Data Server 3.52 or newer, and Evolution, installed. This
+- Evolution Data Server 3.56 or newer, and Evolution, installed. This
   repository has no client-side test harness for mail. You therefore need the
   mail view.
 - A D-Bus session bus.

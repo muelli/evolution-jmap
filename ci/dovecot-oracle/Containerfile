@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # A stock Dovecot IMAP server, for ci/gui-scenario's planned JMAP-vs-IMAP
-# comparison (ROADMAP item 175). No TLS, PLAIN auth, Maildir storage: a
-# throwaway test fixture, not a hardened mail server.
+# comparison. No TLS, PLAIN auth, Maildir storage: a throwaway test
+# fixture, not a hardened mail server.
 #
 # Build (rootless podman, from the top of the repository):
 #   podman build -t evolution-jmap-dovecot-oracle ci/dovecot-oracle

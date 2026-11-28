@@ -29,7 +29,7 @@ this document with `e_server_side_source_new`. The test checks these items:
 
 ## Prerequisites
 
-- Evolution Data Server 3.52 or newer, installed (the
+- Evolution Data Server 3.56 or newer, installed (the
   `evolution-data-server` package). This recipe runs
   `evolution-source-registry`.
 - The address book and calendar backends, also installed

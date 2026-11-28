@@ -27,7 +27,7 @@ offered. If you edit a field, *Next* becomes sensitive or insensitive at once.
 
 ## Prerequisites
 
-- Evolution Data Server 3.52 or newer, and Evolution, installed.
+- Evolution Data Server 3.56 or newer, and Evolution, installed.
 - The components `book-backend`, `cal-backend`, `camel-provider` and
   `collection-backend` installed. They are necessary so that the account that
   step 5 commits opens. Steps 3 and 4 need only the configuration module.
