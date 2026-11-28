@@ -295,6 +295,37 @@ fn the_folder_tree_cache_is_not_readable_by_other_users() {
     );
 }
 
+/// Two listings of one account can write the folder-tree cache at the same
+/// time, for example a pushed folder change and a refresh from a window. A
+/// write must use a temporary file of its own. A shared name lets one write
+/// truncate or rename the file of the other.
+#[test]
+fn a_folder_tree_write_leaves_the_temporary_file_of_another_write() {
+    let server = MockServer::builder().start();
+    let account = Account::open();
+    account.connect(common::sync_against(&server));
+
+    let cache_dir = std::path::PathBuf::from(account.cache_dir());
+    std::fs::create_dir_all(&cache_dir).expect("the cache directory can be made");
+    let other = cache_dir.join("folder-tree.json.tmp");
+    std::fs::write(&other, "the half-written tree of another write")
+        .expect("the test can write in the cache directory");
+
+    account.jmap().folders(0).expect("the initial listing");
+
+    assert_eq!(
+        std::fs::read_to_string(&other).ok().as_deref(),
+        Some("the half-written tree of another write"),
+        "the write took the temporary file of another write"
+    );
+    let written = std::fs::read_to_string(cache_dir.join("folder-tree.json"))
+        .expect("the folder-tree cache file exists");
+    assert!(
+        written.starts_with('{'),
+        "the cache file holds the tree: {written}"
+    );
+}
+
 /// ROADMAP item 176(b): a `GNetworkMonitor` change (cable back) must
 /// reconnect the store and restart push, with no process restart. Evolution
 /// drives this at the Camel level with `camel_offline_store_set_online_sync`:

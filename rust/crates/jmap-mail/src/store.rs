@@ -152,6 +152,10 @@ pub struct JmapStore {
     /// second counter there would make its refreshes look older than they are.
     /// GObject zeroes the instance, which is a valid `AtomicU64`.
     refresh_sequence: AtomicU64,
+    /// The [`Listing::refresh_id`] of the tree that the folder-tree cache file
+    /// holds. Two listings write the file outside the `folders` lock, so the
+    /// older one can write last. The file takes only a newer tree.
+    persisted: Slot<Mutex<u64>>,
 }
 
 impl JmapStore {
@@ -651,16 +655,25 @@ impl JmapStore {
             (Some(_), None) => true,
             (None, _) => false,
         };
-        let (tree, persisted_state) = if stale {
+        let (tree, persisted_state, persisted_id) = if stale {
             match guard.as_ref() {
-                Some(current) => (Arc::clone(&current.tree), current.state.clone()),
-                None => (Arc::clone(&listing.tree), listing.state.clone()),
+                Some(current) => (
+                    Arc::clone(&current.tree),
+                    current.state.clone(),
+                    current.refresh_id,
+                ),
+                None => (
+                    Arc::clone(&listing.tree),
+                    listing.state.clone(),
+                    listing.refresh_id,
+                ),
             }
         } else {
             let tree = Arc::clone(&listing.tree);
             let state = listing.state.clone();
+            let id = listing.refresh_id;
             *guard = Some(listing);
-            (tree, state)
+            (tree, state, id)
         };
         drop(guard);
         drop(connection_guard);
@@ -668,7 +681,7 @@ impl JmapStore {
         // Outside both locks, like the request above: a slow disk must not
         // make every other caller of `folders` wait for this one.
         if !stale {
-            self.persist_folders_to_disk(&persisted_state, &tree);
+            self.persist_folders_to_disk(persisted_id, &persisted_state, &tree);
         }
         Ok(tree)
     }
@@ -733,27 +746,19 @@ impl JmapStore {
     /// `camel_data_cache`'s own directories and files (security audit item
     /// 167(a), row S7-3): a bare `create_dir_all`/`write` would leave both at
     /// the process umask, typically readable by every local account.
-    fn persist_folders_to_disk(&self, state: &State, tree: &FolderTree) {
-        use std::os::unix::fs::PermissionsExt;
-
+    ///
+    /// Two listings can write at the same time. Each write uses a temporary
+    /// file of its own, and a tree older than `refresh_id`'s last write is
+    /// not written.
+    fn persist_folders_to_disk(&self, refresh_id: u64, state: &State, tree: &FolderTree) {
         let Some(path) = self.folder_tree_cache_path() else {
             return;
         };
-        if let Some(directory) = path.parent() {
-            let _ = std::fs::create_dir_all(directory);
-            let _ = std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o700));
-        }
-        let mut tmp = path.clone().into_os_string();
-        tmp.push(".tmp");
-        let tmp = PathBuf::from(tmp);
+        let Some(persisted) = self.persisted.get() else {
+            return;
+        };
         let json = folder_tree_to_json(state, tree);
-        if std::fs::write(&tmp, json)
-            .and_then(|()| std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600)))
-            .and_then(|()| std::fs::rename(&tmp, &path))
-            .is_err()
-        {
-            tracing::debug!("writing the folder tree cache failed");
-        }
+        write_newest_tree(persisted, refresh_id, &path, &json);
     }
 
     /// The path of this account's folder-tree cache file: the Camel cache
@@ -1768,6 +1773,7 @@ impl JmapStore {
         store.folders.init(RwLock::new(None));
         store.push.init(Mutex::new(None));
         store.refresher.init(Mutex::new(None));
+        store.persisted.init(Mutex::new(0));
         store
     }
 
@@ -1793,6 +1799,32 @@ impl JmapStore {
     /// The folder listing slot, with the same condition.
     fn folder_listing(&self) -> Option<&RwLock<Option<Listing>>> {
         self.folders.get()
+    }
+}
+
+/// Writes `json` to `path` if `refresh_id` is newer than the id in `persisted`,
+/// and then keeps `refresh_id` there.
+///
+/// The lock covers the write, so two writes cannot finish in the wrong order.
+/// It is not the `folders` lock, so a slow disk does not stop a listing.
+fn write_newest_tree(persisted: &Mutex<u64>, refresh_id: u64, path: &std::path::Path, json: &str) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut newest = lock(persisted);
+    if refresh_id <= *newest {
+        return;
+    }
+    if let Some(directory) = path.parent() {
+        let _ = std::fs::create_dir_all(directory);
+        let _ = std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o700));
+    }
+    let written = path
+        .to_str()
+        .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::InvalidInput))
+        .and_then(|path| crate::cache::write_through_rename(path, json.as_bytes()));
+    match written {
+        Ok(()) => *newest = refresh_id,
+        Err(_) => tracing::debug!("writing the folder tree cache failed"),
     }
 }
 
@@ -1909,6 +1941,7 @@ unsafe impl ObjectSubclass for JmapStore {
             (*instance).folders.init(RwLock::new(None));
             (*instance).push.init(Mutex::new(None));
             (*instance).refresher.init(Mutex::new(None));
+            (*instance).persisted.init(Mutex::new(0));
         };
 
         // On a JMAP account, trash and junk are mailboxes of the account, not
@@ -1960,6 +1993,7 @@ unsafe impl ObjectSubclass for JmapStore {
         unsafe {
             (*instance).connection.clear();
             (*instance).folders.clear();
+            (*instance).persisted.clear();
         };
     }
 }
@@ -1973,4 +2007,34 @@ unsafe impl ObjectSubclass for JmapStore {
 /// *can* unload here is one that Camel can still try to instantiate.
 pub fn store_type() -> GType {
     register_static::<JmapStore>()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use super::write_newest_tree;
+
+    /// Two listings write the cache file outside the `folders` lock. The
+    /// older listing can reach the write last, and must not replace the
+    /// newer tree.
+    #[test]
+    fn an_older_listing_does_not_replace_a_newer_tree_on_disk() {
+        let directory = std::env::temp_dir().join(format!(
+            "jmap-mail-store-unit-{}-older-listing",
+            std::process::id()
+        ));
+        let path = directory.join("folder-tree.json");
+        let persisted = Mutex::new(0);
+
+        write_newest_tree(&persisted, 2, &path, "{\"newer\":true}");
+        write_newest_tree(&persisted, 1, &path, "{\"older\":true}");
+
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "{\"newer\":true}",
+            "the older listing replaced the newer tree"
+        );
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
 }

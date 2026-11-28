@@ -584,9 +584,9 @@ fn entry_path(cache: &Owned<CamelDataCache>, subdir: &CStr, key: &CStr) -> Optio
 /// no file.
 ///
 /// Plain Rust, kept outside the `camel_data_cache_atomic` gate so it has unit
-/// tests on every installed EDS, the same as [`file_has_len`].
-#[cfg_attr(camel_data_cache_atomic, allow(dead_code))]
-fn write_through_rename(path: &str, source: &[u8]) -> std::io::Result<()> {
+/// tests on every installed EDS, the same as [`file_has_len`]. The store also
+/// writes its folder-tree cache file through it.
+pub(crate) fn write_through_rename(path: &str, source: &[u8]) -> std::io::Result<()> {
     if let Some(directory) = Path::new(path).parent() {
         // Camel gives a bucket directory the access of its owner alone.
         DirBuilder::new()
@@ -615,7 +615,6 @@ fn write_through_rename(path: &str, source: &[u8]) -> std::io::Result<()> {
 /// the same [`ATOMIC_TEMP_SUFFIX_LEN`] of a file name, that the 3.62+ arm
 /// takes: `valid_key` keeps every key below that margin already. `create_new`
 /// makes the file the writer's own, so two writes at once cannot share it.
-#[cfg_attr(camel_data_cache_atomic, allow(dead_code))]
 fn create_temporary(path: &str) -> std::io::Result<(String, File)> {
     const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
 
