@@ -500,6 +500,11 @@ impl AccountState {
         );
         id
     }
+
+    /// Seed the account with scale test data.
+    pub fn seed_scale(&mut self, options: &crate::scale::ScaleSeedOptions) {
+        crate::scale::seed_scale_account(self, options);
+    }
 }
 
 /// An uploaded or seeded binary blob.
