@@ -475,3 +475,109 @@ fn hostile_scenario_eventsource_unknown() {
         "eventsource must emit event with unknown account and unknown type"
     );
 }
+
+#[test]
+fn hostile_scenario_colliding_account_object_ids() {
+    let server = MockServer::builder()
+        .hostile(HostileScenario::CollidingAccountObjectIds)
+        .start();
+
+    let (status, _, body) = http_get(server.origin(), "/.well-known/jmap");
+    assert!(status.contains("200"), "{status}");
+    let session: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert!(session["accounts"]["A1"].is_object());
+    assert!(session["accounts"]["A2"].is_object());
+
+    let req_a1 = json!({
+        "using": ["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail"],
+        "methodCalls": [["Mailbox/get", {"accountId": "A1", "ids": ["M1"]}, "c1"]]
+    });
+    let (_, _, body_a1) = http_post(
+        server.origin(),
+        "/jmap",
+        &serde_json::to_vec(&req_a1).unwrap(),
+    );
+    let resp_a1: serde_json::Value = serde_json::from_slice(&body_a1).unwrap();
+    assert_eq!(resp_a1["methodResponses"][0][1]["list"][0]["id"], "M1");
+
+    let req_a2 = json!({
+        "using": ["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail"],
+        "methodCalls": [["Mailbox/get", {"accountId": "A2", "ids": ["M1"]}, "c1"]]
+    });
+    let (_, _, body_a2) = http_post(
+        server.origin(),
+        "/jmap",
+        &serde_json::to_vec(&req_a2).unwrap(),
+    );
+    let resp_a2: serde_json::Value = serde_json::from_slice(&body_a2).unwrap();
+    assert_eq!(resp_a2["methodResponses"][0][1]["list"][0]["id"], "M1");
+}
+
+#[test]
+fn hostile_scenario_failing_advertised_capability() {
+    let server = MockServer::builder()
+        .hostile(HostileScenario::FailingAdvertisedCapability)
+        .start();
+
+    let (status, _, body) = http_get(server.origin(), "/.well-known/jmap");
+    assert!(status.contains("200"), "{status}");
+    let session: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert!(session["capabilities"]["urn:ietf:params:jmap:sieve"].is_object());
+
+    let req = json!({
+        "using": ["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:sieve"],
+        "methodCalls": [["SieveScript/get", {"accountId": "A1"}, "c1"]]
+    });
+    let (_, _, body_post) = http_post(server.origin(), "/jmap", &serde_json::to_vec(&req).unwrap());
+    let resp: serde_json::Value = serde_json::from_slice(&body_post).unwrap();
+    assert_eq!(resp["methodResponses"][0][0], "error");
+    assert_eq!(resp["methodResponses"][0][1]["type"], "serverFail");
+}
+
+#[test]
+fn hostile_scenario_invalid_utf8_method_response() {
+    let server = MockServer::builder()
+        .hostile(HostileScenario::InvalidUtf8MethodResponse)
+        .start();
+
+    let req = json!({
+        "using": ["urn:ietf:params:jmap:core"],
+        "methodCalls": [["Core/echo", {}, "c1"]]
+    });
+    let (status, _, body) = http_post(server.origin(), "/jmap", &serde_json::to_vec(&req).unwrap());
+    assert!(status.contains("200"), "{status}");
+    assert!(
+        body.contains(&0xFF),
+        "response body must contain raw invalid UTF-8 byte 0xFF"
+    );
+    assert!(
+        std::str::from_utf8(&body).is_err(),
+        "response body must fail UTF-8 parsing"
+    );
+}
+
+#[test]
+fn hostile_scenario_invalid_utf8_eventsource() {
+    let server = MockServer::builder()
+        .hostile(HostileScenario::InvalidUtf8EventSource)
+        .start();
+
+    let address = server.origin().strip_prefix("http://").expect("plain HTTP");
+    let mut stream = TcpStream::connect(address).expect("connect to mock");
+    let head = format!(
+        "GET /eventsource?closeafter=state HTTP/1.1\r\n\
+         Host: {address}\r\n\
+         Connection: close\r\n\r\n"
+    );
+    stream.write_all(head.as_bytes()).expect("write request");
+    stream.flush().expect("flush request");
+
+    let mut response_bytes = Vec::new();
+    stream
+        .read_to_end(&mut response_bytes)
+        .expect("read response");
+    assert!(
+        response_bytes.contains(&0xFF),
+        "eventsource stream must contain raw invalid UTF-8 byte 0xFF"
+    );
+}

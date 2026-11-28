@@ -53,11 +53,13 @@ fn parse_params(query: &str) -> EventSourceParams {
 /// Subscribe this request and stream events on one dedicated thread.
 pub fn spawn_and_respond(request: tiny_http::Request, query: &str, state: &Mutex<ServerState>) {
     let params = parse_params(query);
-    let (receiver, hostile_unknown) = {
+    let (receiver, hostile_unknown, hostile_invalid_utf8) = {
         let mut state = state.lock().expect("mock state lock");
         (
             state.event_source.subscribe(params.types.clone()),
             state.has_hostile(crate::hostile::HostileScenario::EventsourceUnknown),
+            state.has_hostile(crate::hostile::HostileScenario::InvalidUtf8EventSource)
+                || state.has_hostile(crate::hostile::HostileScenario::InvalidUtf8),
         )
     };
     std::thread::spawn(move || {
@@ -76,6 +78,7 @@ pub fn spawn_and_respond(request: tiny_http::Request, query: &str, state: &Mutex
             params.ping_interval,
             params.close_after_state,
             hostile_unknown,
+            hostile_invalid_utf8,
         );
     });
 }
@@ -87,7 +90,23 @@ fn stream_events(
     ping_interval: Option<Duration>,
     close_after_state: bool,
     hostile_unknown: bool,
+    hostile_invalid_utf8: bool,
 ) {
+    if hostile_invalid_utf8 {
+        let mut event = Vec::new();
+        event.extend_from_slice(
+            b"event: state\ndata: {\"@type\":\"StateChange\",\"invalid\":\"bad ",
+        );
+        event.push(0xFF);
+        event.extend_from_slice(b" utf8\"}\n\n");
+        if write_chunk(writer, &event).is_err() {
+            return;
+        }
+        if close_after_state {
+            let _ = end_chunked_body(writer);
+            return;
+        }
+    }
     if hostile_unknown {
         let event = b"event: state\ndata: {\"@type\":\"StateChange\",\"changed\":{\"unknown-account-XYZ\":{\"UnknownType123\":\"state-999\",\"SuperMaliciousType\":\"state-888\"}}}\n\n";
         if write_chunk(writer, event).is_err() {

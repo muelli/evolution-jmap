@@ -23,6 +23,11 @@ pub enum HostileScenario {
     ReplayedResponse,
     StateBackwards,
     EventsourceUnknown,
+    CollidingAccountObjectIds,
+    FailingAdvertisedCapability,
+    InvalidUtf8MethodResponse,
+    InvalidUtf8EventSource,
+    InvalidUtf8,
 }
 
 impl HostileScenario {
@@ -42,6 +47,11 @@ impl HostileScenario {
             Self::ReplayedResponse => "replayed-response",
             Self::StateBackwards => "state-backwards",
             Self::EventsourceUnknown => "eventsource-unknown",
+            Self::CollidingAccountObjectIds => "colliding-account-object-ids",
+            Self::FailingAdvertisedCapability => "failing-advertised-capability",
+            Self::InvalidUtf8MethodResponse => "invalid-utf8-method-response",
+            Self::InvalidUtf8EventSource => "invalid-utf8-eventsource",
+            Self::InvalidUtf8 => "invalid-utf8",
         }
     }
 }
@@ -95,6 +105,19 @@ impl FromStr for HostileScenario {
             "eventsource-unknown"
             | "eventsource-unknown-types"
             | "eventsource-unknown-accounts" => Ok(Self::EventsourceUnknown),
+            "colliding-account-object-ids"
+            | "colliding-account-ids"
+            | "same-object-ids-across-accounts"
+            | "colliding-ids" => Ok(Self::CollidingAccountObjectIds),
+            "failing-advertised-capability"
+            | "failing-capability"
+            | "capability-server-fail"
+            | "advertised-capability-server-fail" => Ok(Self::FailingAdvertisedCapability),
+            "invalid-utf8-method-response" | "invalid-utf8-response" | "invalid-utf8-json" => {
+                Ok(Self::InvalidUtf8MethodResponse)
+            }
+            "invalid-utf8-eventsource" | "invalid-utf8-sse" => Ok(Self::InvalidUtf8EventSource),
+            "invalid-utf8" => Ok(Self::InvalidUtf8),
             _ => Err(ParseHostileScenarioError(s.to_string())),
         }
     }

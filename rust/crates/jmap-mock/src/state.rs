@@ -136,6 +136,8 @@ pub struct ServerState {
     /// Cyrus's pre-standardization `Calendar/set` parser (CYRUS-RFC-FINDINGS.md
     /// Finding 21), which instead expects `onDestroyRemoveEvents`.
     pub calendar_destroy_rejects_remove_contents: bool,
+    /// Failing advertised capability name when simulated.
+    pub failing_capability: Option<String>,
     /// Active hostile scenarios for simulating adversarial server conditions.
     pub hostile_scenarios: BTreeSet<crate::hostile::HostileScenario>,
     /// Cached response for `HostileScenario::ReplayedResponse`.
@@ -217,6 +219,7 @@ impl ServerState {
             disable_principal_query: false,
             email_update_always_not_found: false,
             calendar_destroy_rejects_remove_contents: false,
+            failing_capability: None,
             hostile_scenarios: BTreeSet::new(),
             cached_replayed_response: None,
             hostile_state_calls: 0,

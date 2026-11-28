@@ -268,3 +268,72 @@ fn mockd_hostile_eventsource_unknown() {
     }
     assert!(found, "eventsource must push unknown account/type");
 }
+
+#[test]
+fn mockd_hostile_colliding_account_object_ids() {
+    let mockd = Mockd::spawn(&["--hostile", "colliding-account-object-ids"]);
+    let (status, _, body) = mockd.request("GET", "/.well-known/jmap", &[]);
+    assert!(status.contains("200"), "{status}");
+    let session: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert!(session["accounts"]["A1"].is_object());
+    assert!(session["accounts"]["A2"].is_object());
+}
+
+#[test]
+fn mockd_hostile_failing_advertised_capability() {
+    let mockd = Mockd::spawn(&["--hostile", "failing-advertised-capability"]);
+    let req = json!({
+        "using": ["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:sieve"],
+        "methodCalls": [["SieveScript/get", {"accountId": "A1"}, "c1"]]
+    });
+    let (status, _, body) = mockd.request("POST", "/jmap", &serde_json::to_vec(&req).unwrap());
+    assert!(status.contains("200"), "{status}");
+    let resp: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(resp["methodResponses"][0][0], "error");
+    assert_eq!(resp["methodResponses"][0][1]["type"], "serverFail");
+}
+
+#[test]
+fn mockd_hostile_invalid_utf8_method_response() {
+    let mockd = Mockd::spawn(&["--hostile", "invalid-utf8-method-response"]);
+    let req = json!({
+        "using": ["urn:ietf:params:jmap:core"],
+        "methodCalls": [["Core/echo", {}, "c1"]]
+    });
+    let address = mockd.origin.strip_prefix("http://").expect("plain HTTP");
+    let mut stream = TcpStream::connect(address).expect("connect to mock");
+    let payload = serde_json::to_vec(&req).unwrap();
+    let head = format!(
+        "POST /jmap HTTP/1.1\r\n\
+         Host: {address}\r\n\
+         Content-Type: application/json\r\n\
+         Content-Length: {}\r\n\
+         Connection: close\r\n\r\n",
+        payload.len()
+    );
+    stream.write_all(head.as_bytes()).expect("write head");
+    stream.write_all(&payload).expect("write body");
+    stream.flush().expect("flush request");
+
+    let mut response_bytes = Vec::new();
+    std::io::Read::read_to_end(&mut stream, &mut response_bytes).expect("read response");
+    assert!(response_bytes.contains(&0xFF));
+}
+
+#[test]
+fn mockd_hostile_invalid_utf8_eventsource() {
+    let mockd = Mockd::spawn(&["--hostile", "invalid-utf8-eventsource"]);
+    let address = mockd.origin.strip_prefix("http://").expect("plain HTTP");
+    let mut stream = TcpStream::connect(address).expect("connect to mock");
+    let head = format!(
+        "GET /eventsource?closeafter=state HTTP/1.1\r\n\
+         Host: {address}\r\n\
+         Connection: close\r\n\r\n"
+    );
+    stream.write_all(head.as_bytes()).expect("write request");
+    stream.flush().expect("flush request");
+
+    let mut response_bytes = Vec::new();
+    std::io::Read::read_to_end(&mut stream, &mut response_bytes).expect("read response");
+    assert!(response_bytes.contains(&0xFF));
+}
