@@ -202,3 +202,49 @@ fn drop_connection_triggers_reconnect_and_increments_reconnect_count() {
     drop(subscription);
     let _ = server_handle.join();
 }
+
+/// A server that ends each stream at once must not get a connection every half second.
+#[test]
+fn a_stream_that_ends_at_once_does_not_reset_the_backoff() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind listener");
+    let addr = listener.local_addr().expect("local addr");
+    let accepted = Arc::new(Mutex::new(Vec::<std::time::Instant>::new()));
+    let log = Arc::clone(&accepted);
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            log.lock().unwrap().push(std::time::Instant::now());
+            let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
+            let mut line = String::new();
+            while reader.read_line(&mut line).unwrap_or(0) > 0 && line != "\r\n" {
+                line.clear();
+            }
+            let _ =
+                stream.write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n");
+        }
+    });
+
+    let url = format!("http://{addr}/eventsource?types=*&closeafter=no&ping=0");
+    let cancel = CancelFlag::new();
+    let subscription =
+        EventSourceSubscription::start(url, SharedHeaders::new(Vec::new()), cancel.clone());
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while accepted.lock().unwrap().len() < 3 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "three connections expected"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+    cancel.cancel();
+    drop(subscription);
+
+    let times = accepted.lock().unwrap().clone();
+    let first_gap = times[1] - times[0];
+    let second_gap = times[2] - times[1];
+    assert!(
+        second_gap >= first_gap + Duration::from_millis(300),
+        "the backoff must grow: gaps {first_gap:?} then {second_gap:?}"
+    );
+}

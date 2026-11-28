@@ -565,3 +565,47 @@ fn websocket_push_clean_stop_terminates_promptly() {
 
     assert_eq!(sub.recv_timeout(Duration::from_millis(50)), None);
 }
+
+/// A server that closes each push connection at once must see the backoff grow.
+#[test]
+fn websocket_push_that_closes_at_once_does_not_reset_the_backoff() {
+    let accepted = Arc::new(Mutex::new(Vec::<std::time::Instant>::new()));
+    let log = Arc::clone(&accepted);
+    let ws_server = TestPushWsServer::start(move |mut ws, _| {
+        log.lock().unwrap().push(std::time::Instant::now());
+        let _ = ws.read();
+        let _ = ws.close(None);
+        while ws.read().is_ok() {}
+    });
+    let http_server = start_session_server(ws_server.ws_url());
+    let client = Client::builder()
+        .connect(http_server.origin(), Credentials::basic("user", "pass"))
+        .unwrap();
+    let timeouts = WebSocketPushTimeouts {
+        connect: Duration::from_secs(5),
+        ping_interval: Duration::from_secs(30),
+        ping_timeout: Duration::from_secs(5),
+        initial_backoff: Duration::from_millis(200),
+        max_backoff: Duration::from_secs(10),
+    };
+    let mut sub = client
+        .websocket_push_with_timeouts(&["Mailbox"], timeouts)
+        .unwrap();
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    while accepted.lock().unwrap().len() < 5 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "five connections expected"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+    sub.stop();
+
+    let times = accepted.lock().unwrap().clone();
+    let last_gap = times[4] - times[3];
+    assert!(
+        last_gap >= Duration::from_millis(500),
+        "the backoff must grow, the last gap is {last_gap:?}"
+    );
+}

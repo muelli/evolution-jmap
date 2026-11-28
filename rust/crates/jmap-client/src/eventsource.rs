@@ -296,6 +296,7 @@ fn run(
     let mut connection_attempts: u64 = 0;
     while !cancel.is_cancelled() {
         let is_reconnect = connection_attempts > 0;
+        let started = Instant::now();
         match connect_and_stream(
             &url,
             &headers.snapshot(),
@@ -305,7 +306,9 @@ fn run(
             is_reconnect,
             timeouts,
         ) {
-            Ok(()) => backoff = INITIAL_BACKOFF,
+            // Only a connection that lived for the longest backoff resets it.
+            Ok(()) if started.elapsed() >= MAX_BACKOFF => backoff = INITIAL_BACKOFF,
+            Ok(()) => tracing::debug!(url, "eventsource stream ended at once"),
             Err(error) => tracing::debug!(%error, url, "eventsource connection ended"),
         }
         connection_attempts += 1;

@@ -1270,8 +1270,13 @@ fn run_push_loop(cfg: PushLoopConfig) {
             timeouts: cfg.timeouts,
             limits: cfg.limits,
         };
+        let started = Instant::now();
         match connect_and_stream_push(config, &cfg.cancel, &cfg.sender, &cfg.ctx, is_reconnect) {
-            Ok(()) => backoff = cfg.timeouts.initial_backoff,
+            // Only a connection that lived for the longest backoff resets it.
+            Ok(()) if started.elapsed() >= cfg.timeouts.max_backoff => {
+                backoff = cfg.timeouts.initial_backoff;
+            }
+            Ok(()) => tracing::debug!(url = cfg.url, "websocket push stream ended at once"),
             Err(error) => {
                 tracing::debug!(%error, url = cfg.url, "websocket push connection ended");
             }
