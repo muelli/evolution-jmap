@@ -116,6 +116,8 @@ pub struct Faults {
     /// Reject a `Calendar/set` destroy naming `onDestroyRemoveContents` with
     /// `invalidArguments`, modeling Cyrus's pre-standardization parser.
     pub calendar_destroy_rejects_remove_contents: bool,
+    /// Failing advertised capability name.
+    pub failing_capability: Option<String>,
     /// Active hostile scenarios.
     pub hostile_scenarios: BTreeSet<crate::hostile::HostileScenario>,
 }
@@ -536,6 +538,37 @@ impl MockServerBuilder {
         self
     }
 
+    /// Opt-in mode where two accounts on one server use the same object ids.
+    pub fn colliding_account_object_ids(self) -> Self {
+        self.hostile(crate::hostile::HostileScenario::CollidingAccountObjectIds)
+    }
+
+    /// Opt-in mode where an advertised capability answers every method with serverFail.
+    pub fn failing_advertised_capability(self) -> Self {
+        self.hostile(crate::hostile::HostileScenario::FailingAdvertisedCapability)
+    }
+
+    /// Set a specific capability to answer every method with serverFail.
+    pub fn failing_capability(mut self, capability: impl Into<String>) -> Self {
+        self.faults.failing_capability = Some(capability.into());
+        self.hostile(crate::hostile::HostileScenario::FailingAdvertisedCapability)
+    }
+
+    /// Opt-in mode returning a raw invalid UTF-8 byte inside a JSON string of a method response.
+    pub fn invalid_utf8_method_response(self) -> Self {
+        self.hostile(crate::hostile::HostileScenario::InvalidUtf8MethodResponse)
+    }
+
+    /// Opt-in mode returning a raw invalid UTF-8 byte inside an SSE line.
+    pub fn invalid_utf8_eventsource(self) -> Self {
+        self.hostile(crate::hostile::HostileScenario::InvalidUtf8EventSource)
+    }
+
+    /// Opt-in mode returning raw invalid UTF-8 in method responses and SSE lines.
+    pub fn invalid_utf8(self) -> Self {
+        self.hostile(crate::hostile::HostileScenario::InvalidUtf8)
+    }
+
     /// Bind localhost and serve requests in a background thread.
     pub fn start(self) -> MockServer {
         let mut state = ServerState::new();
@@ -592,7 +625,40 @@ impl MockServerBuilder {
         state.email_update_always_not_found = self.faults.email_update_always_not_found;
         state.calendar_destroy_rejects_remove_contents =
             self.faults.calendar_destroy_rejects_remove_contents;
+        state.failing_capability = self.faults.failing_capability.clone();
         state.hostile_scenarios = self.faults.hostile_scenarios.clone();
+        if state.has_hostile(crate::hostile::HostileScenario::CollidingAccountObjectIds) {
+            let account2 = state.add_account("A2", "bob@example.com");
+            let mb2 = account2.seed_mailbox("Inbox", Some("inbox"));
+            let ab2 = account2.seed_address_book("Contacts", true);
+            let cal2 = account2.seed_calendar("Calendar", true);
+            let em2 = account2.seed_email(crate::mail::EmailSeed::new(
+                mb2.clone(),
+                ("Bob", "bob@example.com"),
+                "Mail in A2",
+                "Hello A2",
+                "2026-11-28T12:00:00Z",
+            ));
+
+            let account1 = state
+                .account_mut(&jmap_proto::Id::new(DEFAULT_ACCOUNT_ID))
+                .expect("A1 exists");
+            let mb1 = account1.seed_mailbox("Inbox", Some("inbox"));
+            let ab1 = account1.seed_address_book("Contacts", true);
+            let cal1 = account1.seed_calendar("Calendar", true);
+            let em1 = account1.seed_email(crate::mail::EmailSeed::new(
+                mb1.clone(),
+                ("Alice", "alice@example.com"),
+                "Mail in A1",
+                "Hello A1",
+                "2026-11-28T12:00:00Z",
+            ));
+
+            assert_eq!(mb1, mb2);
+            assert_eq!(ab1, ab2);
+            assert_eq!(cal1, cal2);
+            assert_eq!(em1, em2);
+        }
         if !self.tasks_enabled {
             state
                 .omitted_capabilities
@@ -1009,11 +1075,13 @@ fn handle_request(
             crate::eventsource::spawn_and_respond(request, query, state);
         }
         (tiny_http::Method::Post, "/jmap") => {
-            let (has_deep_json, has_numbers) = {
+            let (has_deep_json, has_numbers, has_invalid_utf8) = {
                 let s = state.lock().expect("mock state lock");
                 (
                     s.has_hostile(crate::hostile::HostileScenario::DeepJson),
                     s.has_hostile(crate::hostile::HostileScenario::NumbersOutOfRange),
+                    s.has_hostile(crate::hostile::HostileScenario::InvalidUtf8MethodResponse)
+                        || s.has_hostile(crate::hostile::HostileScenario::InvalidUtf8),
                 )
             };
             if has_deep_json {
@@ -1033,6 +1101,24 @@ fn handle_request(
             if has_numbers {
                 let raw = br#"{"sessionState":"1","methodResponses":[["Email/query",{"accountId":"A1","queryState":"q1","canCalculateChanges":false,"position":-1,"negativeCount":-42,"total":99999999999999999999999999999999,"ids":[]},"c1"]]}"#;
                 respond_raw(request, 200, b"application/json", raw.to_vec());
+                return;
+            }
+            if has_invalid_utf8 {
+                let mut body = Vec::new();
+                let _ = request.as_reader().read_to_end(&mut body);
+                let call_id = serde_json::from_slice::<jmap_proto::request::Request>(&body)
+                    .ok()
+                    .and_then(|r| r.method_calls.into_iter().next().map(|c| c.call_id))
+                    .unwrap_or_else(|| "c1".to_string());
+                let mut raw = Vec::new();
+                raw.extend_from_slice(
+                    br#"{"sessionState":"1","methodResponses":[["Core/echo",{"invalid":"bad "#,
+                );
+                raw.push(0xFF);
+                raw.extend_from_slice(br#" utf8"},""#);
+                raw.extend_from_slice(call_id.as_bytes());
+                raw.extend_from_slice(br#""]]}"#);
+                respond_raw(request, 200, b"application/json", raw);
                 return;
             }
             let mut body = Vec::new();

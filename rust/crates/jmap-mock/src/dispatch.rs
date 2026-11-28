@@ -98,12 +98,20 @@ pub fn handle_api(state: &mut ServerState, body: &[u8], caller: Option<&Id>) -> 
         state.method_calls.push(call.name.clone());
         let invocation = match resolve_references(call, &responses) {
             Ok(arguments) => {
-                match handle_method(state, &call.name, arguments, &created_ids, caller) {
-                    Ok(result) => {
-                        record_created_ids(&call.name, &result, &mut created_ids);
-                        Invocation::from_value(call.name.clone(), result, call.call_id.clone())
+                if is_failing_capability_method(state, &call.name) {
+                    error_invocation(
+                        MethodError::new(error::method::SERVER_FAIL)
+                            .with_description("advertised capability answers with serverFail"),
+                        &call.call_id,
+                    )
+                } else {
+                    match handle_method(state, &call.name, arguments, &created_ids, caller) {
+                        Ok(result) => {
+                            record_created_ids(&call.name, &result, &mut created_ids);
+                            Invocation::from_value(call.name.clone(), result, call.call_id.clone())
+                        }
+                        Err(method_error) => error_invocation(method_error, &call.call_id),
                     }
-                    Err(method_error) => error_invocation(method_error, &call.call_id),
                 }
             }
             Err(method_error) => error_invocation(method_error, &call.call_id),
@@ -161,6 +169,22 @@ pub fn handle_api(state: &mut ServerState, body: &[u8], caller: Option<&Id>) -> 
     );
 
     (200, response_value)
+}
+
+fn is_failing_capability_method(state: &ServerState, name: &str) -> bool {
+    if !state.has_hostile(crate::hostile::HostileScenario::FailingAdvertisedCapability) {
+        return false;
+    }
+    if let Some(cap) = &state.failing_capability {
+        match cap.as_str() {
+            jmap_proto::session::CAPABILITY_SIEVE => name.starts_with("SieveScript/"),
+            jmap_proto::session::CAPABILITY_QUOTA => name.starts_with("Quota/"),
+            jmap_proto::session::CAPABILITY_SUBMISSION => name.starts_with("EmailSubmission/"),
+            other => name.starts_with(other),
+        }
+    } else {
+        name.starts_with("SieveScript/")
+    }
 }
 
 fn error_invocation(error: MethodError, call_id: &str) -> Invocation {

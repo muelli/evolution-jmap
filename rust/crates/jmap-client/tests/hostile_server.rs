@@ -14,6 +14,7 @@ use std::time::Duration;
 use jmap_client::transport::{HttpRequest, HttpResponse, Transport, TransportError, UreqTransport};
 use jmap_client::{Client, Credentials, Error, limits};
 use jmap_mock::{HostileScenario, MockServer};
+use jmap_proto::Id;
 use jmap_proto::mail::EmailQueryFilter;
 use jmap_proto::request::Request;
 use jmap_proto::session;
@@ -445,5 +446,145 @@ fn hostile_server_eventsource_unknown_accounts_and_types_are_bounded_without_pan
             .iter()
             .any(|acc| acc == "unknown-account-XYZ"),
         "expected unknown account in state change: {changed_accounts:?}"
+    );
+}
+
+#[test]
+fn hostile_server_colliding_account_object_ids_keeps_accounts_independent() {
+    let server = MockServer::builder()
+        .hostile(HostileScenario::CollidingAccountObjectIds)
+        .start();
+    let client = Client::connect(server.origin(), Credentials::none()).unwrap();
+
+    let accounts = &client.session().accounts;
+    let acc1 = Id::new("A1");
+    let acc2 = Id::new("A2");
+    assert!(
+        accounts.contains_key(&acc1),
+        "session must contain account A1"
+    );
+    assert!(
+        accounts.contains_key(&acc2),
+        "session must contain account A2"
+    );
+
+    let m1 = client
+        .mailbox_get(&acc1)
+        .expect("mailbox_get on A1 succeeds");
+    let m2 = client
+        .mailbox_get(&acc2)
+        .expect("mailbox_get on A2 succeeds");
+    assert_eq!(m1.list.len(), 1);
+    assert_eq!(m2.list.len(), 1);
+    assert_eq!(m1.list[0].id.as_ref().map(|id| id.as_str()), Some("M1"));
+    assert_eq!(m2.list[0].id.as_ref().map(|id| id.as_str()), Some("M1"));
+
+    let e1 = client
+        .email_get(&acc1, &[Id::new("E1")], None)
+        .expect("email_get on A1 succeeds");
+    let e2 = client
+        .email_get(&acc2, &[Id::new("E1")], None)
+        .expect("email_get on A2 succeeds");
+    assert_eq!(e1.len(), 1);
+    assert_eq!(e2.len(), 1);
+    assert_eq!(e1[0].id.as_ref().map(|id| id.as_str()), Some("E1"));
+    assert_eq!(e2[0].id.as_ref().map(|id| id.as_str()), Some("E1"));
+    assert_eq!(e1[0].subject.as_deref(), Some("Mail in A1"));
+    assert_eq!(e2[0].subject.as_deref(), Some("Mail in A2"));
+
+    let ab1 = client
+        .address_books(&acc1)
+        .expect("address_books on A1 succeeds");
+    let ab2 = client
+        .address_books(&acc2)
+        .expect("address_books on A2 succeeds");
+    assert_eq!(ab1.len(), 1);
+    assert_eq!(ab2.len(), 1);
+    assert_eq!(ab1[0].id.as_ref().map(|id| id.as_str()), Some("AB1"));
+    assert_eq!(ab2[0].id.as_ref().map(|id| id.as_str()), Some("AB1"));
+
+    let cal1 = client.calendars(&acc1).expect("calendars on A1 succeeds");
+    let cal2 = client.calendars(&acc2).expect("calendars on A2 succeeds");
+    assert_eq!(cal1.len(), 1);
+    assert_eq!(cal2.len(), 1);
+    assert_eq!(cal1[0].id.as_ref().map(|id| id.as_str()), Some("CAL1"));
+    assert_eq!(cal2[0].id.as_ref().map(|id| id.as_str()), Some("CAL1"));
+}
+
+#[test]
+fn hostile_server_failing_advertised_capability_returns_server_fail() {
+    let server = MockServer::builder()
+        .hostile(HostileScenario::FailingAdvertisedCapability)
+        .start();
+    let client = Client::connect(server.origin(), Credentials::none()).unwrap();
+
+    let session = client.session();
+    assert!(
+        session.capabilities.contains_key(session::CAPABILITY_SIEVE),
+        "failing capability must be advertised in root capabilities"
+    );
+    let acc1 = Id::new("A1");
+    assert!(
+        session.accounts[&acc1]
+            .account_capabilities
+            .contains_key(session::CAPABILITY_SIEVE),
+        "failing capability must be advertised in account capabilities"
+    );
+
+    let result = client.sieve_scripts(&acc1);
+    assert!(result.is_err(), "method on failing capability must fail");
+    match result.unwrap_err() {
+        Error::Method(method_error) => {
+            assert_eq!(
+                method_error.error_type,
+                jmap_proto::error::method::SERVER_FAIL,
+                "expected serverFail, got: {}",
+                method_error.error_type
+            );
+        }
+        other => panic!("expected Error::Method, got: {other:?}"),
+    }
+}
+
+#[test]
+fn hostile_server_invalid_utf8_method_response_returns_json_error() {
+    let server = MockServer::builder()
+        .hostile(HostileScenario::InvalidUtf8MethodResponse)
+        .start();
+    let client = Client::connect(server.origin(), Credentials::none()).unwrap();
+
+    let request = Request::new([session::CAPABILITY_CORE])
+        .call("Core/echo", &serde_json::json!({}), "c1")
+        .unwrap();
+    let result = client.api_call(&request);
+    assert!(
+        result.is_err(),
+        "invalid UTF-8 in method response must fail"
+    );
+    match result.unwrap_err() {
+        Error::Json(err) => {
+            assert!(
+                err.is_syntax()
+                    || err.to_string().contains("UTF-8")
+                    || err.to_string().contains("control character"),
+                "expected JSON syntax or UTF-8 error, got: {err}"
+            );
+        }
+        other => panic!("expected Error::Json, got: {other:?}"),
+    }
+}
+
+#[test]
+fn hostile_server_invalid_utf8_eventsource_stream_fails_cleanly() {
+    let server = MockServer::builder()
+        .hostile(HostileScenario::InvalidUtf8EventSource)
+        .start();
+    let client = Client::connect(server.origin(), Credentials::none()).unwrap();
+
+    let sub = client.event_source(&[]).unwrap();
+    let change = sub.recv_timeout(Duration::from_millis(500));
+    assert!(
+        change.is_none(),
+        "invalid UTF-8 SSE line must not produce valid StateChange: {change:?}"
     );
 }
