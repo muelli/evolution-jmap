@@ -175,7 +175,8 @@ use eds_sys::{
     camel_folder_summary_add, camel_folder_summary_check_uid, camel_folder_summary_get,
     camel_folder_summary_lock, camel_folder_summary_remove_uid, camel_folder_summary_save,
     camel_folder_summary_touch, camel_folder_summary_unlock, camel_folder_unlock,
-    camel_message_info_clone, camel_message_info_set_dirty, camel_message_info_set_flags,
+    camel_message_info_clone, camel_message_info_property_lock, camel_message_info_property_unlock,
+    camel_message_info_set_dirty, camel_message_info_set_flags,
     camel_message_info_set_folder_flagged, camel_store_get_folder_sync,
 };
 use gio_sys::GCancellable;
@@ -192,14 +193,15 @@ use jmap_backend_core::error::fail_bool;
 use jmap_backend_core::marshal::{checked_borrow, read_string};
 use jmap_backend_core::owned::Owned;
 use jmap_backend_core::trampoline::guard_bool;
-use jmap_mail_sync::Filing;
+use jmap_mail_sync::{Filing, KeywordChange};
 use jmap_proto::Id;
 
 use crate::changes::Changes;
 use crate::connect::StoreError;
 use crate::folder::{JmapFolder, folder_type, parent_store};
 use crate::message_info::{
-    pending_append, pending_filing, set_pending_filing, swap_pending_filing,
+    pending_append, pending_filing, row_keywords, server_keywords, set_pending_filing,
+    swap_pending_filing,
 };
 use crate::synchronize::push_row;
 
@@ -908,8 +910,19 @@ pub(crate) unsafe fn replay_filing(
                 tracing::trace!(uid = text, "amended a filing queued during the replay");
                 return Replay::nothing();
             }
-            // SAFETY: `info` is still the live row.
-            unsafe { camel_message_info_set_folder_flagged(info.as_ptr(), GFALSE) };
+            // A click during the request left a keyword change: keep its mark.
+            // SAFETY: a live summary and its live row. Both locks are
+            // recursive, and `push_row` takes them in the same order.
+            unsafe {
+                camel_folder_summary_lock(summary);
+                camel_message_info_property_lock(info.as_ptr());
+                let written = server_keywords(info.as_ptr()).unwrap_or_default();
+                if KeywordChange::between(&written, &row_keywords(info.as_ptr())).is_empty() {
+                    camel_message_info_set_folder_flagged(info.as_ptr(), GFALSE);
+                }
+                camel_message_info_property_unlock(info.as_ptr());
+                camel_folder_summary_unlock(summary);
+            }
             tracing::trace!(uid = text, "replayed filing");
             Replay {
                 remove: leaves_here,

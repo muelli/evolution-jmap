@@ -21,9 +21,11 @@ use std::sync::Arc;
 use std::thread;
 
 use eds_sys::{
-    CAMEL_STORE_FOLDER_INFO_REFRESH, CAMEL_STORE_FOLDER_NONE, CamelFolder, CamelFolderClass,
-    CamelStoreClass, camel_folder_info_free, camel_folder_refresh_info_sync,
-    camel_folder_synchronize_sync, camel_store_get_folder_sync,
+    CAMEL_MESSAGE_SEEN, CAMEL_STORE_FOLDER_INFO_REFRESH, CAMEL_STORE_FOLDER_NONE, CamelFolder,
+    CamelFolderClass, CamelStoreClass, camel_folder_get_folder_summary, camel_folder_info_free,
+    camel_folder_refresh_info_sync, camel_folder_summary_get, camel_folder_synchronize_sync,
+    camel_message_info_get_folder_flagged, camel_message_info_set_flags,
+    camel_store_get_folder_sync,
 };
 #[cfg(camel_folder_get_uids)]
 use glib_sys::g_free;
@@ -300,4 +302,122 @@ fn a_move_queued_during_a_replay_lands_the_message_once() {
         vec!["Projects".to_owned()],
         "the message must land in the folder the user chose and nowhere else"
     );
+}
+
+/// Runs `body` on the summary row of `uid` in `folder`.
+fn with_row<T>(
+    folder: *mut CamelFolder,
+    uid: &Id,
+    body: impl FnOnce(*mut eds_sys::CamelMessageInfo) -> T,
+) -> T {
+    let key = CString::new(uid.as_str()).expect("a uid with no NUL");
+    // SAFETY: a live folder of ours, and a uid that outlives the call. The
+    // row reference that `summary_get` gives back is released below.
+    unsafe {
+        let info = camel_folder_summary_get(camel_folder_get_folder_summary(folder), key.as_ptr());
+        assert!(!info.is_null(), "the folder has no row for the message");
+        let result = body(info);
+        g_object_unref(info.cast());
+        result
+    }
+}
+
+/// A click on the queued row while the replay of its move is in flight must
+/// stay on the work list.
+///
+/// The user moves the message into the archive while offline. The archive
+/// shows the moved message at once, so the user can read it there while the
+/// walk of the archive sends the move. `replay_filing` cleared the mark of
+/// the row when the server answered, also after that click. The next walk
+/// then did not send the click.
+#[test]
+fn a_click_during_the_filing_replay_stays_on_the_work_list() {
+    let server = MockServer::builder().start();
+    let account_id = server.account_id();
+    let uid = {
+        let state = server.state();
+        let mut state = state.lock().unwrap();
+        let account = state.account_mut(&account_id).unwrap();
+        let inbox_id = account.seed_mailbox("Inbox", Some(role::INBOX));
+        account.seed_mailbox("Archive", None);
+        account.seed_email(EmailSeed::new(
+            inbox_id,
+            ("Bob", "bob@example.com"),
+            "Lunch?",
+            "One o'clock.",
+            "2026-01-15T09:30:00Z",
+        ))
+    };
+
+    let account = Account::open();
+    let client = Client::connect(server.origin(), Credentials::none()).expect("connected");
+    account.connect(MailSync::new(client, account_id.clone()));
+
+    let inbox = open(&account, "Inbox");
+    let archive = open(&account, "Archive");
+    let mut error: *mut GError = ptr::null_mut();
+    // SAFETY: a live folder of ours, and an out-parameter that is writable
+    // and currently NULL.
+    unsafe {
+        assert_ne!(
+            camel_folder_refresh_info_sync(inbox, ptr::null_mut(), &mut error),
+            GFALSE,
+            "the inbox would not refresh"
+        );
+    }
+
+    assert!(account.jmap().drop_connection());
+    move_straight(inbox, archive, &uid);
+
+    let gate = Arc::new(Gate::default());
+    let gated = Client::builder()
+        .transport(DelayedDeliveryTransport::new(
+            Arc::clone(&gate),
+            "Email/set",
+        ))
+        .connect(server.origin(), Credentials::none())
+        .expect("connected");
+    account.connect(MailSync::new(gated, account_id.clone()));
+
+    let walked = FolderPtr(archive);
+    let walk = thread::spawn(move || {
+        // Named again so the closure captures the whole `Send` wrapper.
+        let walked = walked;
+        synchronize(walked.0)
+    });
+
+    // The click lands while the server answer to the move is held.
+    gate.wait_for_start();
+    // SAFETY: a live row that `with_row` holds a reference to.
+    with_row(archive, &uid, |info| unsafe {
+        camel_message_info_set_flags(info, CAMEL_MESSAGE_SEEN, CAMEL_MESSAGE_SEEN);
+    });
+    gate.release();
+    assert!(walk.join().expect("the walking thread panicked"));
+
+    // SAFETY: as above.
+    let still_queued = with_row(archive, &uid, |info| unsafe {
+        camel_message_info_get_folder_flagged(info) != GFALSE
+    });
+    assert!(synchronize(archive), "the second walk failed");
+
+    let seen_on_server = {
+        let state = server.state();
+        let state = state.lock().unwrap();
+        let account = state.account(&account_id).unwrap();
+        let email = account.emails.get(&uid).expect("the seeded message");
+        email
+            .keywords
+            .as_ref()
+            .is_some_and(|keywords| keywords.get("$seen").copied().unwrap_or(false))
+    };
+    let landed = mailboxes_on_server(&server, &uid);
+    // SAFETY: the one reference each `open` handed back.
+    unsafe {
+        g_object_unref(inbox.cast());
+        g_object_unref(archive.cast());
+    }
+    assert_eq!(landed, vec!["Archive".to_owned()], "the move did not land");
+    assert!(still_queued, "the click left the work list unsent");
+    assert!(seen_on_server, "the click never reached the server");
 }
