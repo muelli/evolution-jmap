@@ -15,24 +15,6 @@ use std::path::PathBuf;
 /// minimum would claim support for a release never tested against this crate.
 const MIN_EVO: &str = "3.56";
 
-/// EUIManager replaced GtkUIManager in Evolution 3.55.1, a development
-/// release in the 3.56 cycle. `jmap-ui` picks between
-/// `GtkAction`/`GtkActionGroup`/`GtkUIManager` and
-/// `EUIAction`/`EUIActionGroup`/`EUIManager` at compile time. It uses the
-/// `evolution_eui_manager` cfg flag. This file emits the flag. See `main`.
-/// The two VMs this project targets sit on each side of this version
-/// boundary.
-const MIN_EVO_EUI_MANAGER: (u32, u32) = (3, 55);
-
-/// Parses the major and minor numbers from a dotted version string. This
-/// function never compares the patch level.
-fn version_major_minor(version: &str) -> (u32, u32) {
-    let mut parts = version.split('.');
-    let major = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
-    let minor = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
-    (major, minor)
-}
-
 /// This crate subclasses these classes, or reads fields from them. Bindgen
 /// must generate their real layout. It must not leave them opaque.
 ///
@@ -70,10 +52,8 @@ const ALLOWED_TYPES: &[&str] = &[
     // enum. Unlike an object, a second generated copy cannot disagree in
     // layout.
     "ECalClientSourceType",
-    // The EUIManager-era struct. jmap-ui builds an array of these by value
-    // for `e_ui_manager_add_actions_with_eui_data`. It is present only when
-    // Evolution's headers define it, from version 3.55 (see
-    // `MIN_EVO_EUI_MANAGER`).
+    // The EUIManager struct. jmap-ui builds an array of these by value
+    // for `e_ui_manager_add_actions_with_eui_data`.
     "EUIActionEntry",
     // `atk_object_set_role`'s argument. A plain C enum from `atk/atkobject.h`,
     // reached through `gtkwidget.h`'s own include of it; no layout to
@@ -156,9 +136,6 @@ const ALLOWED_FUNCTIONS: &[&str] = &[
     "e_msg_composer_get_message",
     "e_msg_composer_get_message_finish",
     "e_html_editor_get_ui_manager",
-    // This is for Evolution 3.52's composer path only. See `gtk_action_new`
-    // below for 3.55 and later.
-    "e_html_editor_get_action_group",
     // The From gate's registry, reached through the header table. The
     // header table has no registry accessor of its own (checked against
     // `e-composer-header-table.c`, which keeps an `EClientCache` instead).
@@ -167,20 +144,12 @@ const ALLOWED_FUNCTIONS: &[&str] = &[
     // The identity the From line shows. This crate re-reads it on every
     // `notify::identity-uid` signal.
     "e_composer_header_table_dup_identity_uid",
-    // The snooze surfaces. For the shell view: its GType, the name check
-    // for "is this the mail view", and (on 3.52) the window that holds the
-    // action and menu layer.
+    // The snooze surfaces. For the shell view: its GType and the name check
+    // for "is this the mail view".
     "e_shell_view_get_type",
     "e_shell_view_get_name",
     "e_shell_view_get_shell_content",
-    // Evolution 3.52's path to the composer/reader menu layer: the
-    // window's own `GtkUIManager`, and its pre-existing "mail" action
-    // group.
-    "e_shell_view_get_shell_window",
-    "e_shell_window_get_ui_manager",
-    "e_shell_window_get_action_group",
-    // Evolution 3.55 and later's path. The shell view answers for its own
-    // `EUIManager` directly. Checked against
+    // The shell view answers for its own `EUIManager`. Checked against
     // `e-rss-shell-view-extension.c`'s own use of it.
     "e_shell_view_get_ui_manager",
     // The registry the snooze gate resolves the folder's account source
@@ -192,13 +161,8 @@ const ALLOWED_FUNCTIONS: &[&str] = &[
     // waiting out a connection timeout.
     "e_shell_get_online",
     "e_shell_get_network_available",
-    // The detached message window: its own `GtkUIManager` (on 3.52), and
-    // its own `EMailReader`.
-    "e_mail_browser_get_type",
-    "e_mail_browser_get_ui_manager",
     // The reader interface both surfaces hand the snooze action. This crate
-    // reads the selection, its folder, and the action/UI group:
-    // per-surface on 3.52, or one shared accessor on 3.55 and later.
+    // reads the selection, its folder, and the `EUIManager` of its window.
     //
     // The interface is also the extensible type of the snooze extension, so
     // its accessor must be here too. `e_mail_reader_get_window` names the
@@ -221,12 +185,7 @@ const ALLOWED_FUNCTIONS: &[&str] = &[
     "e_web_view_register_element_clicked",
     "e_mail_reader_get_selected_uids",
     "e_mail_reader_ref_folder",
-    "e_mail_reader_get_action_group",
     "e_mail_reader_get_ui_manager",
-    // Tells the window of a shell reader from the window of a detached
-    // message window. Only Evolution before 3.55 needs this: there the
-    // `GtkUIManager` comes from the window, not from the reader.
-    "e_shell_window_get_type",
     // The EUIManager-era call that registers a batch of actions and merges
     // `.eui` XML in one step. It needs no pre-existing action group and no
     // separate merge step. This crate then looks up the submenu's own
@@ -348,16 +307,6 @@ const ALLOWED_GTK_FUNCTIONS: &[&str] = &[
     // The body takes the page's spare height. Everything else keeps its
     // natural size.
     "gtk_widget_set_vexpand",
-    // Scheduled-send and snooze actions on Evolution before 3.55, the
-    // GtkAction era (`evolution_eui_manager` picks the functions above on
-    // 3.55 and later). This crate builds each action one at a time, not
-    // through `gtk_action_group_add_actions`'s `GtkActionEntry` array: the
-    // blocklist keeps that struct's layout out.
-    "gtk_action_new",
-    "gtk_action_group_add_action",
-    "gtk_action_set_sensitive",
-    "gtk_ui_manager_add_ui_from_string",
-    "gtk_ui_manager_ensure_update",
     // The refusal dialog a failed scheduled send reports through, and its
     // teardown. This also closes a scheduled composer window on success.
     "gtk_message_dialog_new",
@@ -383,11 +332,6 @@ const ALLOWED_GTK_FUNCTIONS: &[&str] = &[
     // GNOME HIG wants 6px between related rows in a box. `_get` lets a
     // test confirm a box's spacing without a display.
     "gtk_box_get_spacing",
-    // One `activate` handler serves the whole submenu. It asks the action
-    // which item fired. Labels are re-filled per gate, found back from the
-    // group by name.
-    "gtk_action_get_name",
-    "gtk_action_group_get_action",
     // This module never calls these. `tests/gtk.rs` uses them to confirm
     // the opaque handles above really are these classes.
     "gtk_widget_get_type",
@@ -690,8 +634,7 @@ const BLOCKED_EVO_TYPES: &[&str] = &[
     "_?EMailBrowser[A-Za-z]*",
     "_?EMailReader",
     "_?EMailReaderInterface",
-    // The EUIManager era's own trio, from 3.55 and later (see
-    // `MIN_EVO_EUI_MANAGER`), reached only as pointers. Spelled exactly, so
+    // The EUIManager trio, reached only as pointers. Spelled exactly, so
     // `EUIActionEntry` stays generatable: jmap-ui writes its fields.
     "_?EUIManager",
     "_?EUIAction",
@@ -760,9 +703,7 @@ const EVO_HANDLES: &[&str] = &[
     "EShellContent",
     "EMailBrowser",
     "EMailReader",
-    // The EUIManager-era menu/action trio, from 3.55 and later. Listing
-    // them unconditionally is harmless: nothing constructs one on an older
-    // Evolution.
+    // The EUIManager menu/action trio.
     "EUIManager",
     "EUIAction",
     "EUIActionGroup",
@@ -798,10 +739,6 @@ const GTK_HANDLES: &[&str] = &[
     "GtkTextView",
     "GtkTextBuffer",
     "GtkContainer",
-    // The GtkAction era's trio, still what 3.52's composer merges through.
-    "GtkAction",
-    "GtkActionGroup",
-    "GtkUIManager",
     // The refusal dialog. This crate constructs, runs, and parents it
     // through three names for the same pointer.
     "GtkMessageDialog",
@@ -871,23 +808,13 @@ fn main() {
     println!("cargo:rerun-if-changed=wrapper.h");
     println!("cargo:rerun-if-changed=build.rs");
 
-    // Declares this cfg up front, regardless of which branch below fires.
-    // As of the 2024 edition's lint, rustc warns (`unexpected_cfgs`) about a
-    // custom cfg nobody declared. jmap-ui, a different crate than the one
-    // that emits this cfg, asks about it.
-    println!("cargo:rustc-check-cfg=cfg(evolution_eui_manager)");
-
     let mut clang_args = Vec::new();
     let mut link_paths: Vec<String> = Vec::new();
-    let mut evo_version: Option<String> = None;
     for pkg in ["evolution-shell-3.0", "evolution-mail-3.0"] {
         let lib = pkg_config::Config::new()
             .atleast_version(MIN_EVO)
             .probe(pkg)
             .unwrap_or_else(|e| panic!("{pkg} >= {MIN_EVO} not found: {e}"));
-        if evo_version.is_none() {
-            evo_version = Some(lib.version.clone());
-        }
         clang_args.extend(
             lib.include_paths
                 .iter()
@@ -957,22 +884,6 @@ fn main() {
             .iter()
             .map(|p| format!("-I{}", p.display())),
     );
-
-    // This decides which menu/action layer `wrapper.h`'s
-    // `JMAP_EVO_EUI_MANAGER` picks between (see `MIN_EVO_EUI_MANAGER`).
-    // jmap-ui's own `#[cfg]`s key off this value too.
-    let eui_manager = evo_version
-        .as_deref()
-        .map(version_major_minor)
-        .is_some_and(|version| version >= MIN_EVO_EUI_MANAGER);
-    clang_args.push(format!("-DJMAP_EVO_EUI_MANAGER={}", u8::from(eui_manager)));
-    if eui_manager {
-        println!("cargo:rustc-cfg=evolution_eui_manager");
-    }
-    // `cargo:rustc-cfg` reaches only this crate's own compilation. jmap-ui
-    // gets the same answer through `DEP_EVOLUTION_SHELL_EUI_MANAGER`, the
-    // same `links` channel that carries `DEP_EVOLUTION_SHELL_LIBDIRS`.
-    println!("cargo:eui_manager={}", u8::from(eui_manager));
 
     let mut builder = bindgen::Builder::default()
         .header("wrapper.h")
