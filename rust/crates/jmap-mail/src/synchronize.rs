@@ -102,7 +102,9 @@ use eds_sys::compat::{summary_dup_changed, summary_free_uids};
 use eds_sys::{
     CamelFolder, CamelFolderClass, CamelFolderSummary, camel_folder_changed,
     camel_folder_get_folder_summary, camel_folder_get_full_name, camel_folder_summary_get,
-    camel_folder_summary_remove_uid, camel_message_info_set_folder_flagged,
+    camel_folder_summary_lock, camel_folder_summary_remove_uid, camel_folder_summary_unlock,
+    camel_message_info_get_folder_flagged_stamp, camel_message_info_property_lock,
+    camel_message_info_property_unlock, camel_message_info_set_folder_flagged,
 };
 use gio_sys::GCancellable;
 use glib_sys::{GError, GFALSE, GTRUE, gboolean, gchar};
@@ -305,7 +307,9 @@ unsafe fn queued_rows(summary: *mut CamelFolderSummary) -> Vec<CString> {
 /// `camel_folder_summary_get` takes the lock itself, only for as long as it needs
 /// it. A parallel refresh can renew the remembered set of the row from a new
 /// listing. This function then overwrites it with the result of the write, the
-/// more recent of the two answers.
+/// more recent of the two answers. The user can also change the row during the
+/// request. Camel then increments `folder_flagged_stamp`, and the row keeps its
+/// mark for the next synchronisation.
 ///
 /// # Safety
 ///
@@ -335,8 +339,13 @@ pub(crate) unsafe fn push_row(
 
     // SAFETY: `info` is a live row while this function holds its reference.
     let result = unsafe {
+        // The stamp and the keywords are read together. A change of the user
+        // after this point increments the stamp.
+        camel_message_info_property_lock(info.as_ptr());
+        let stamp = camel_message_info_get_folder_flagged_stamp(info.as_ptr());
         let before = server_keywords(info.as_ptr()).unwrap_or_default();
         let after = row_keywords(info.as_ptr());
+        camel_message_info_property_unlock(info.as_ptr());
         let change = KeywordChange::between(&before, &after);
 
         let result = if change.is_empty() {
@@ -374,8 +383,16 @@ pub(crate) unsafe fn push_row(
         };
         match &result {
             Ok(()) => {
+                // IMAPX takes the same two locks in the same order. A click
+                // during the request incremented the stamp: keep its mark.
+                camel_folder_summary_lock(summary);
+                camel_message_info_property_lock(info.as_ptr());
                 set_server_keywords(info.as_ptr(), after);
-                camel_message_info_set_folder_flagged(info.as_ptr(), GFALSE);
+                if camel_message_info_get_folder_flagged_stamp(info.as_ptr()) == stamp {
+                    camel_message_info_set_folder_flagged(info.as_ptr(), GFALSE);
+                }
+                camel_message_info_property_unlock(info.as_ptr());
+                camel_folder_summary_unlock(summary);
             }
             Err(StoreError::NoMessage(_)) => {
                 camel_message_info_set_folder_flagged(info.as_ptr(), GFALSE);
