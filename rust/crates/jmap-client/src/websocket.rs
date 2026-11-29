@@ -436,14 +436,6 @@ impl WebSocketConnection {
         let mut builder = tungstenite::ClientRequestBuilder::new(req_uri)
             .with_sub_protocol(jmap_proto::websocket::SUBPROTOCOL);
 
-        let host_header =
-            if (parsed.is_tls && parsed.port == 443) || (!parsed.is_tls && parsed.port == 80) {
-                parsed.host.clone()
-            } else {
-                format!("{}:{}", parsed.host, parsed.port)
-            };
-        builder = builder.with_header("Host", host_header);
-
         if let Some(auth) = auth_header {
             builder = builder.with_header("Authorization", auth);
         }
@@ -1357,14 +1349,6 @@ fn connect_and_stream_push(
 
     let mut builder = tungstenite::ClientRequestBuilder::new(req_uri)
         .with_sub_protocol(jmap_proto::websocket::SUBPROTOCOL);
-
-    let host_header =
-        if (parsed.is_tls && parsed.port == 443) || (!parsed.is_tls && parsed.port == 80) {
-            parsed.host.clone()
-        } else {
-            format!("{}:{}", parsed.host, parsed.port)
-        };
-    builder = builder.with_header("Host", host_header);
 
     for (name, value) in config.headers {
         builder = builder.with_header(name.as_str(), value.as_str());
