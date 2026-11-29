@@ -145,8 +145,9 @@ fn no_source_keeps_the_switch_for_evolution_before_3_55() {
     );
 }
 
-/// No script or build container under `ci/` may use Ubuntu 24.04. Its EDS 3.52
-/// is older than the floor, so the build does not configure there.
+/// No script or build container under `ci/`, and not the shared CI image, may
+/// use Ubuntu 24.04. Its EDS 3.52 is older than the floor, so the build does not
+/// configure there.
 /// The Dovecot test server holds no EDS, so this check does not read it.
 #[test]
 fn no_ci_container_builds_on_ubuntu_24_04() {
@@ -154,6 +155,7 @@ fn no_ci_container_builds_on_ubuntu_24_04() {
     let mut files = Vec::new();
     files_under(&root.join("ci"), &["sh", "py", "tsan"], &mut files);
     for name in [
+        "Containerfile.ci",
         "ci/functional/Containerfile",
         "ci/gui-scenario/Containerfile",
     ] {

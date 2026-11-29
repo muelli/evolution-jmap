@@ -8,7 +8,7 @@
 # Rebuild when: the Rust pin in rust/rust-toolchain.toml changes, EDS dev
 # packages need updating, or security updates are due (schedule: weekly).
 
-FROM docker.io/library/ubuntu:24.04@sha256:561618e2c15bf2397621dd04f96926663a3b5616c189cf7e38db7e82f5c538ea
+FROM docker.io/library/ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db
 
 ENV DEBIAN_FRONTEND=noninteractive \
     RUSTUP_HOME=/opt/rustup \
