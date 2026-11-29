@@ -1858,3 +1858,39 @@ fn take_string_returns_and_frees_non_empty_string() {
         Some("test-value")
     );
 }
+
+/// Verify that keep_versions preserves cached extra data across component refreshes.
+#[test]
+fn keep_versions_updates_extra_with_previous_cached_version() {
+    let infos = [
+        info("K1", "r1", UNZONED_OBJECT),
+        info("K2", "r2", UNZONED_OBJECT),
+    ];
+    let list = marshal::info_list(&infos);
+
+    unsafe {
+        marshal::keep_versions(list, |uid| {
+            let uid_str = CStr::from_ptr(uid).to_string_lossy();
+            if uid_str == "K1" {
+                Some("v1,base-1".to_string())
+            } else {
+                None
+            }
+        });
+
+        let (_, _, _, extra_k1) = nth_info(list, 0);
+        let (_, _, _, extra_k2) = nth_info(list, 1);
+
+        assert!(extra_k1.unwrap().contains("base-1"));
+        assert_eq!(extra_k2.as_deref(), Some(UNZONED_OBJECT));
+
+        glib_sys::g_slist_free_full(list, Some(e_cal_meta_backend_info_free));
+    }
+}
+
+/// Verify that selectable_color returns None on NULL pointer without crashing.
+#[test]
+fn selectable_color_returns_none_for_null_source() {
+    let color = unsafe { marshal::selectable_color(ptr::null_mut()) };
+    assert_eq!(color, None);
+}

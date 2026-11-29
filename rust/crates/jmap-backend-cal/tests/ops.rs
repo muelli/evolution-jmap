@@ -1152,6 +1152,12 @@ fn each_sync_error_carries_the_code_evolution_routes_on() {
             unsafe { e_client_error_quark() },
             E_CLIENT_ERROR_NOT_SUPPORTED as i32,
         ),
+        // Own meeting cannot be modified or deleted by imported invitation.
+        (
+            SyncError::OwnMeeting,
+            unsafe { e_client_error_quark() },
+            eds_sys::E_CLIENT_ERROR_PERMISSION_DENIED as i32,
+        ),
     ];
 
     for (error, domain, code) in cases {
@@ -1701,4 +1707,229 @@ fn a_removal_passes_its_itip_through_to_the_server() {
         );
     }
     assert_eq!(fixture.sent(), ["CANCEL"]);
+}
+
+#[test]
+fn loading_nothing_is_an_invalid_argument_not_a_panic() {
+    let fixture = Fixture::start();
+    let mut error: *mut GError = ptr::null_mut();
+    let mut component: *mut ICalComponent = ptr::null_mut();
+
+    unsafe {
+        let ok = ops::load_component(
+            &fixture.sync(),
+            ptr::null(),
+            ptr::null(),
+            &mut component,
+            ptr::null_mut(),
+            &mut error,
+        );
+        assert_eq!(ok, GFALSE);
+        assert_error(
+            &mut error,
+            e_client_error_quark(),
+            E_CLIENT_ERROR_INVALID_ARG as i32,
+        );
+    }
+}
+
+#[test]
+fn removing_nothing_is_an_invalid_argument_not_a_panic() {
+    let fixture = Fixture::start();
+    let mut error: *mut GError = ptr::null_mut();
+
+    unsafe {
+        let ok = ops::remove_component(&fixture.sync(), ptr::null(), Itip::Suppress, &mut error);
+        assert_eq!(ok, GFALSE);
+        assert_error(
+            &mut error,
+            e_client_error_quark(),
+            E_CLIENT_ERROR_INVALID_ARG as i32,
+        );
+    }
+}
+
+#[test]
+fn saving_empty_instances_is_an_invalid_argument() {
+    let fixture = Fixture::start();
+    let mut new_uid: *mut gchar = ptr::null_mut();
+    let mut error: *mut GError = ptr::null_mut();
+
+    unsafe {
+        let ok = ops::save_component(
+            &fixture.sync(),
+            GFALSE,
+            E_CONFLICT_RESOLUTION_FAIL,
+            ptr::null(),
+            ptr::null(),
+            ptr::null_mut(),
+            Itip::Suppress,
+            &mut new_uid,
+            ptr::null_mut(),
+            &mut error,
+        );
+        assert_eq!(ok, GFALSE);
+        assert_error(
+            &mut error,
+            e_client_error_quark(),
+            E_CLIENT_ERROR_INVALID_ARG as i32,
+        );
+    }
+}
+
+#[test]
+fn free_busy_query_edge_cases_and_server_failure() {
+    let fixture = Fixture::start();
+    let sync = fixture.sync();
+    let mut out_freebusy: *mut GSList = ptr::null_mut();
+    let mut error: *mut GError = ptr::null_mut();
+
+    // 1. Empty users list falls through to parent (NothingKnown)
+    unsafe {
+        let outcome = ops::get_free_busy(
+            &sync,
+            ptr::null(),
+            WINDOW_START,
+            WINDOW_START + 86400,
+            &mut out_freebusy,
+            &mut error,
+        );
+        assert!(matches!(outcome, ops::FreeBusyOutcome::NothingKnown));
+        assert!(error.is_null());
+    }
+
+    // 2. Invalid time range falls through to parent (NothingKnown)
+    let user = CString::new("test@example.com").unwrap();
+    let users = unsafe { glib_sys::g_slist_prepend(ptr::null_mut(), user.as_ptr() as *mut _) };
+    unsafe {
+        let outcome = ops::get_free_busy(
+            &sync,
+            users,
+            i64::MAX,
+            WINDOW_START + 86400,
+            &mut out_freebusy,
+            &mut error,
+        );
+        assert!(matches!(outcome, ops::FreeBusyOutcome::NothingKnown));
+        assert!(error.is_null());
+    }
+
+    // 3. Server connection failure reports Failed and sets GError
+    drop(fixture.server);
+    unsafe {
+        let outcome = ops::get_free_busy(
+            &sync,
+            users,
+            WINDOW_START,
+            WINDOW_START + 86400,
+            &mut out_freebusy,
+            &mut error,
+        );
+        assert!(matches!(outcome, ops::FreeBusyOutcome::Failed));
+        assert!(!error.is_null());
+        glib_sys::g_clear_error(&mut error);
+        glib_sys::g_slist_free(users);
+    }
+}
+
+#[test]
+fn on_source_changed_reports_failed_when_server_fails() {
+    let fixture = Fixture::start();
+    let sync = fixture.sync();
+    drop(fixture.server);
+
+    let outcome = ops::on_source_changed(&sync, Some("#ff0000"), Some("#62a0ea"));
+    assert!(matches!(outcome, ops::ColorOutcome::Failed));
+}
+
+#[test]
+fn ops_report_errors_when_server_connection_fails() {
+    let fixture = Fixture::start();
+    let sync = fixture.sync();
+    let id = fixture.seed_default("Sprint review", "2026-03-04T09:00:00");
+    let uid = CString::new(id.to_string()).unwrap();
+    let meeting = "BEGIN:VEVENT\r\nUID:meeting-1\r\nSUMMARY:Meeting\r\nDTSTART:20260304T090000Z\r\nEND:VEVENT\r\n";
+    let comp = instance(meeting);
+    let list = instance_list(&[comp]);
+
+    drop(fixture.server);
+
+    let mut error: *mut GError = ptr::null_mut();
+
+    unsafe {
+        // 1. list_existing fails
+        let mut objects: *mut GSList = ptr::null_mut();
+        let mut tag: *mut gchar = ptr::null_mut();
+        assert_eq!(
+            ops::list_existing(&sync, &mut tag, &mut objects, &mut error),
+            GFALSE
+        );
+        assert!(!error.is_null());
+        glib_sys::g_clear_error(&mut error);
+
+        // 2. get_changes fails with Outcome::Failed
+        let tag_c = CString::new("state-1").unwrap();
+        let mut outs = ChangeOuts::default();
+        let outcome = ops::get_changes(
+            &sync,
+            tag_c.as_ptr(),
+            GFALSE,
+            &mut outs.tag,
+            &mut outs.repeat,
+            &mut outs.created,
+            &mut outs.modified,
+            &mut outs.removed,
+            &mut error,
+        );
+        assert!(matches!(outcome, Outcome::Failed), "{outcome:?}");
+        assert!(!error.is_null());
+        glib_sys::g_clear_error(&mut error);
+
+        // 3. load_component fails
+        let mut out_component: *mut ICalComponent = ptr::null_mut();
+        assert_eq!(
+            ops::load_component(
+                &sync,
+                uid.as_ptr(),
+                ptr::null(),
+                &mut out_component,
+                ptr::null_mut(),
+                &mut error,
+            ),
+            GFALSE
+        );
+        assert!(!error.is_null());
+        glib_sys::g_clear_error(&mut error);
+
+        // 4. save_component fails
+        let mut new_uid: *mut gchar = ptr::null_mut();
+        let mut new_extra: *mut gchar = ptr::null_mut();
+        assert_eq!(
+            ops::save_component(
+                &sync,
+                GFALSE,
+                E_CONFLICT_RESOLUTION_FAIL,
+                list,
+                ptr::null(),
+                ptr::null_mut(),
+                Itip::Suppress,
+                &mut new_uid,
+                &mut new_extra,
+                &mut error,
+            ),
+            GFALSE
+        );
+        assert!(!error.is_null());
+        glib_sys::g_clear_error(&mut error);
+
+        // 5. remove_component fails
+        assert_eq!(
+            ops::remove_component(&sync, uid.as_ptr(), Itip::Suppress, &mut error),
+            GFALSE
+        );
+        assert!(!error.is_null());
+        glib_sys::g_clear_error(&mut error);
+
+        drop_instances(list, &[comp]);
+    }
 }

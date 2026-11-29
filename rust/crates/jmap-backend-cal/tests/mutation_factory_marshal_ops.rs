@@ -223,6 +223,39 @@ fn ops_to_gerror_maps_all_sync_error_variants() {
         assert_eq!((*err).code, E_CLIENT_ERROR_NOT_SUPPORTED as i32);
         glib_sys::g_error_free(err);
     }
+
+    let out_of_sync = SyncError::OutOfSync("evt-sync".to_string());
+    let err = ops::to_gerror(&out_of_sync);
+    assert!(!err.is_null());
+    unsafe {
+        assert_eq!((*err).domain, e_client_error_quark());
+        assert_eq!((*err).code, eds_sys::E_CLIENT_ERROR_OUT_OF_SYNC as i32);
+        glib_sys::g_error_free(err);
+    }
+
+    let own_meeting = SyncError::OwnMeeting;
+    let err = ops::to_gerror(&own_meeting);
+    assert!(!err.is_null());
+    unsafe {
+        assert_eq!((*err).domain, e_client_error_quark());
+        assert_eq!(
+            (*err).code,
+            eds_sys::E_CLIENT_ERROR_PERMISSION_DENIED as i32
+        );
+        glib_sys::g_error_free(err);
+    }
+}
+
+#[test]
+fn marshal_stamped_includes_vevent_stamp_and_revision() {
+    let info = ComponentInfo {
+        uid: "evt-stamp".to_string(),
+        revision: "rev-42".to_string(),
+        icalendar: "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:evt-stamp\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n".to_string(),
+    };
+    let stamped = marshal::stamped(&info);
+    assert!(stamped.contains("X-JMAP-BASE:rev-42"));
+    assert!(!stamped.is_empty());
 }
 
 #[test]
