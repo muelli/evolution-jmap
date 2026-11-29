@@ -21,15 +21,16 @@ use std::sync::Arc;
 use std::thread;
 
 use eds_sys::{
-    CAMEL_MESSAGE_SEEN, CAMEL_STORE_FOLDER_INFO_REFRESH, CAMEL_STORE_FOLDER_NONE, CamelFolder,
-    CamelFolderClass, CamelStoreClass, camel_folder_get_folder_summary, camel_folder_info_free,
-    camel_folder_refresh_info_sync, camel_folder_summary_get, camel_folder_synchronize_sync,
-    camel_message_info_get_folder_flagged, camel_message_info_set_flags,
-    camel_store_get_folder_sync,
+    CAMEL_MESSAGE_SEEN, CAMEL_STORE_FOLDER_INFO_REFRESH, CAMEL_STORE_FOLDER_NONE, CamelDataWrapper,
+    CamelFolder, CamelFolderClass, CamelStoreClass, camel_data_wrapper_construct_from_data_sync,
+    camel_folder_get_folder_summary, camel_folder_info_free, camel_folder_refresh_info_sync,
+    camel_folder_summary_get, camel_folder_synchronize_sync, camel_message_info_get_folder_flagged,
+    camel_message_info_set_flags, camel_mime_message_new, camel_store_get_folder_sync,
 };
-#[cfg(camel_folder_get_uids)]
-use glib_sys::g_free;
-use glib_sys::{GError, GFALSE, GPtrArray, GTRUE, g_clear_error, g_ptr_array_free, gboolean};
+use glib_sys::{
+    GError, GFALSE, GPtrArray, GTRUE, g_clear_error, g_free, g_ptr_array_free, gboolean, gchar,
+    gssize,
+};
 use gobject_sys::{g_object_unref, g_type_class_ref, g_type_class_unref};
 use jmap_client::{Client, Credentials};
 use jmap_mail::folder::folder_type;
@@ -105,6 +106,17 @@ fn list_folders(account: &Account) {
 /// Moves `uid` through the pointer in the class, skipping the reconnect that
 /// Camel's own wrapper makes before it calls a provider offline.
 fn move_straight(source: *mut CamelFolder, destination: *mut CamelFolder, uid: &Id) {
+    transfer_straight(source, destination, uid, true);
+}
+
+/// Moves or copies `uid` through the pointer in the class, as
+/// [`move_straight`] does.
+fn transfer_straight(
+    source: *mut CamelFolder,
+    destination: *mut CamelFolder,
+    uid: &Id,
+    delete_originals: bool,
+) {
     let list = StringArray::of(&[uid]);
     let mut transferred: *mut GPtrArray = ptr::null_mut();
     let mut error: *mut GError = ptr::null_mut();
@@ -121,7 +133,7 @@ fn move_straight(source: *mut CamelFolder, destination: *mut CamelFolder, uid: &
             source,
             list.as_ptr(),
             destination,
-            gboolean::from(true),
+            gboolean::from(delete_originals),
             &mut transferred,
             ptr::null_mut(),
             &mut error,
@@ -141,7 +153,7 @@ fn move_straight(source: *mut CamelFolder, destination: *mut CamelFolder, uid: &
         g_clear_error(&mut error);
         ok
     };
-    assert_ne!(ok, GFALSE, "the offline move failed");
+    assert_ne!(ok, GFALSE, "the offline transfer failed");
 }
 
 /// Through Camel's own wrapper, the way Evolution's reconnect flush reaches
@@ -418,6 +430,242 @@ fn a_click_during_the_filing_replay_stays_on_the_work_list() {
         g_object_unref(archive.cast());
     }
     assert_eq!(landed, vec!["Archive".to_owned()], "the move did not land");
+    assert!(still_queued, "the click left the work list unsent");
+    assert!(seen_on_server, "the click never reached the server");
+}
+
+/// True if the server has `keyword` on the message `uid`.
+fn keyword_on_server(server: &MockServer, uid: &Id, keyword: &str) -> bool {
+    let account_id = server.account_id();
+    let state = server.state();
+    let state = state.lock().unwrap();
+    let account = state.account(&account_id).unwrap();
+    let email = account
+        .emails
+        .get(uid)
+        .expect("the message is on the server");
+    email
+        .keywords
+        .as_ref()
+        .is_some_and(|keywords| keywords.get(keyword).copied().unwrap_or(false))
+}
+
+/// Destroys the mailbox `id` on the server, as another client would.
+fn destroy_mailbox(server: &MockServer, id: &Id) {
+    let account_id = server.account_id();
+    let state = server.state();
+    let mut state = state.lock().unwrap();
+    let account = state.account_mut(&account_id).unwrap();
+    account.mailboxes.transaction(|mailboxes| {
+        assert!(mailboxes.destroy(id), "the seeded mailbox was not there");
+    });
+}
+
+/// A click on the source row of a copy, while the server refuses the copy,
+/// must stay on the work list.
+///
+/// The user copies the message into the archive while offline. Another
+/// client deletes the archive, so the server refuses the copy for good.
+/// `replay_filing` then cleared the mark of the row, also after a click
+/// during the request. The next walk did not send the click.
+#[test]
+fn a_click_during_a_refused_filing_replay_stays_on_the_work_list() {
+    let server = MockServer::builder().start();
+    let account_id = server.account_id();
+    let (uid, archive_id) = {
+        let state = server.state();
+        let mut state = state.lock().unwrap();
+        let account = state.account_mut(&account_id).unwrap();
+        let inbox_id = account.seed_mailbox("Inbox", Some(role::INBOX));
+        let archive_id = account.seed_mailbox("Archive", None);
+        let uid = account.seed_email(EmailSeed::new(
+            inbox_id,
+            ("Bob", "bob@example.com"),
+            "Lunch?",
+            "One o'clock.",
+            "2026-01-15T09:30:00Z",
+        ));
+        (uid, archive_id)
+    };
+
+    let account = Account::open();
+    let client = Client::connect(server.origin(), Credentials::none()).expect("connected");
+    account.connect(MailSync::new(client, account_id.clone()));
+
+    let inbox = open(&account, "Inbox");
+    let archive = open(&account, "Archive");
+    let mut error: *mut GError = ptr::null_mut();
+    // SAFETY: a live folder of ours, and an out-parameter that is writable
+    // and currently NULL.
+    unsafe {
+        assert_ne!(
+            camel_folder_refresh_info_sync(inbox, ptr::null_mut(), &mut error),
+            GFALSE,
+            "the inbox would not refresh"
+        );
+    }
+
+    assert!(account.jmap().drop_connection());
+    transfer_straight(inbox, archive, &uid, false);
+    destroy_mailbox(&server, &archive_id);
+
+    let gate = Arc::new(Gate::default());
+    let gated = Client::builder()
+        .transport(DelayedDeliveryTransport::new(
+            Arc::clone(&gate),
+            "Email/set",
+        ))
+        .connect(server.origin(), Credentials::none())
+        .expect("connected");
+    account.connect(MailSync::new(gated, account_id.clone()));
+
+    let walked = FolderPtr(inbox);
+    let walk = thread::spawn(move || {
+        // Named again so the closure captures the whole `Send` wrapper.
+        let walked = walked;
+        synchronize(walked.0)
+    });
+
+    // The click lands while the refusal of the server is held.
+    gate.wait_for_start();
+    // SAFETY: a live row that `with_row` holds a reference to.
+    with_row(inbox, &uid, |info| unsafe {
+        camel_message_info_set_flags(info, CAMEL_MESSAGE_SEEN, CAMEL_MESSAGE_SEEN);
+    });
+    gate.release();
+    assert!(
+        !walk.join().expect("the walking thread panicked"),
+        "the refusal must be reported"
+    );
+
+    // SAFETY: as above.
+    let still_queued = with_row(inbox, &uid, |info| unsafe {
+        camel_message_info_get_folder_flagged(info) != GFALSE
+    });
+    synchronize(inbox);
+    let seen_on_server = keyword_on_server(&server, &uid, "$seen");
+    // SAFETY: the one reference each `open` handed back.
+    unsafe {
+        g_object_unref(inbox.cast());
+        g_object_unref(archive.cast());
+    }
+    assert!(still_queued, "the click left the work list unsent");
+    assert!(seen_on_server, "the click never reached the server");
+}
+
+/// Appends a small message to `folder` through the pointer in the class,
+/// and gives back the uid of the new row.
+fn append_straight(folder: *mut CamelFolder) -> Id {
+    let source = b"Subject: An offline draft\r\n\r\nBody.\r\n";
+    let mut uid: *mut gchar = ptr::null_mut();
+    let mut error: *mut GError = ptr::null_mut();
+    // SAFETY: a fresh message is a valid `CamelDataWrapper`, the buffer is
+    // live for the call, referencing the class runs the class_init that
+    // installs the vfunc, and both out-parameters are writable and NULL.
+    let appended = unsafe {
+        let message = camel_mime_message_new();
+        assert_ne!(
+            camel_data_wrapper_construct_from_data_sync(
+                message.cast::<CamelDataWrapper>(),
+                source.as_ptr().cast(),
+                source.len() as gssize,
+                ptr::null_mut(),
+                &mut error,
+            ),
+            GFALSE,
+            "the fixture message would not parse"
+        );
+        let class = g_type_class_ref(folder_type()).cast::<CamelFolderClass>();
+        let vfunc = (*class)
+            .append_message_sync
+            .expect("the folder cannot append messages");
+        let ok = vfunc(
+            folder,
+            message,
+            ptr::null_mut(),
+            &mut uid,
+            ptr::null_mut(),
+            &mut error,
+        );
+        g_type_class_unref(class.cast());
+        g_object_unref(message.cast());
+        ok
+    };
+    assert_ne!(appended, GFALSE, "the offline append failed");
+    // SAFETY: a NUL-terminated string the vfunc gives to the caller.
+    let text = unsafe { std::ffi::CStr::from_ptr(uid).to_string_lossy().into_owned() };
+    // SAFETY: the same string, released the way Camel's own callers do.
+    unsafe { g_free(uid.cast()) };
+    Id::new(&text)
+}
+
+/// A click on an offline draft while its upload is in flight must stay on
+/// the work list of the row that replaces it.
+///
+/// `replay_append` builds the replacement row after the request, with the
+/// keywords it read before the request as the server copy. The click is
+/// sent because `camel_folder_summary_add` puts the new row on the work list.
+#[test]
+fn a_click_during_the_append_replay_stays_on_the_work_list() {
+    let server = MockServer::builder().start();
+    let account_id = server.account_id();
+    {
+        let state = server.state();
+        let mut state = state.lock().unwrap();
+        let account = state.account_mut(&account_id).unwrap();
+        account.seed_mailbox("Inbox", Some(role::INBOX));
+    }
+
+    let account = Account::open();
+    let client = Client::connect(server.origin(), Credentials::none()).expect("connected");
+    account.connect(MailSync::new(client, account_id.clone()));
+    let inbox = open(&account, "Inbox");
+
+    assert!(account.jmap().drop_connection());
+    let synthetic = append_straight(inbox);
+
+    let gate = Arc::new(Gate::default());
+    let gated = Client::builder()
+        .transport(DelayedDeliveryTransport::new(
+            Arc::clone(&gate),
+            "Email/import",
+        ))
+        .connect(server.origin(), Credentials::none())
+        .expect("connected");
+    account.connect(MailSync::new(gated, account_id.clone()));
+
+    let walked = FolderPtr(inbox);
+    let walk = thread::spawn(move || {
+        // Named again so the closure captures the whole `Send` wrapper.
+        let walked = walked;
+        synchronize(walked.0)
+    });
+
+    // The click lands while the answer to the import is held.
+    gate.wait_for_start();
+    // SAFETY: a live row that `with_row` holds a reference to.
+    with_row(inbox, &synthetic, |info| unsafe {
+        camel_message_info_set_flags(info, CAMEL_MESSAGE_SEEN, CAMEL_MESSAGE_SEEN);
+    });
+    gate.release();
+    assert!(walk.join().expect("the walking thread panicked"));
+
+    let landed = {
+        let state = server.state();
+        let state = state.lock().unwrap();
+        let account = state.account(&account_id).unwrap();
+        let ids: Vec<Id> = account.emails.iter().map(|(id, _)| id.clone()).collect();
+        assert_eq!(ids.len(), 1, "the append did not land once");
+        ids[0].clone()
+    };
+    // SAFETY: as above.
+    let still_queued = with_row(inbox, &landed, |info| unsafe {
+        camel_message_info_get_folder_flagged(info) != GFALSE
+    });
+    assert!(synchronize(inbox), "the second walk failed");
+    let seen_on_server = keyword_on_server(&server, &landed, "$seen");
+    // SAFETY: the one reference `open` handed back.
+    unsafe { g_object_unref(inbox.cast()) };
     assert!(still_queued, "the click left the work list unsent");
     assert!(seen_on_server, "the click never reached the server");
 }
