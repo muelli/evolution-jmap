@@ -1,0 +1,209 @@
+<!doctype html>
+<!--
+SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
+SPDX-License-Identifier: GPL-3.0-or-later
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>evolution-jmap: JMAP for GNOME Evolution</title>
+<meta name="description" content="JMAP mail, contacts and calendars for GNOME Evolution. Free software, written in Rust.">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top">
+  <div class="wrap bar">
+    <a class="brand" href="#top">evolution-jmap</a>
+    <nav aria-label="Main">
+      <a href="#features">Features</a>
+      <a href="#install">Install</a>
+      <!--@GALLERY_NAV@-->
+      <a href="#verify">Verify</a>
+      <a href="https://github.com/muelli/evolution-jmap">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+<section class="hero" id="top">
+  <div class="wrap">
+    <h1>JMAP for GNOME Evolution</h1>
+    <p class="lead">Mail, contacts and calendars over one modern protocol.
+    Written in Rust. Free software.</p>
+    <p class="cta">
+      <a class="button" href="#install">Install</a>
+      <a class="button ghost" href="https://github.com/muelli/evolution-jmap/blob/master/docs/USER-GUIDE.md">Read the user guide</a>
+    </p>
+    <p class="note">For Ubuntu 26.04 (amd64). Evolution 3.56 or newer.</p>
+  </div>
+</section>
+
+<section id="features">
+  <div class="wrap">
+    <h2>Features</h2>
+    <p>You add one JMAP account. Evolution then shows mail folders,
+    address books and calendars for it.</p>
+    <ul class="cards">
+      <li><h3>Mail, contacts, calendars</h3>
+        <p>All three work in one account. Send, receive, search, and edit
+        events and contacts.</p></li>
+      <li><h3>Sign-in</h3>
+        <p>Use a password or OAuth 2.0. Evolution can find the server
+        for you.</p></li>
+      <li><h3>Works offline</h3>
+        <p>Read cached mail offline. Evolution queues your changes and
+        sends them when the network returns.</p></li>
+      <li><h3>Push</h3>
+        <p>New mail arrives at once on servers that offer JMAP push.
+        Other servers use the refresh interval.</p></li>
+      <li><h3>Server filters</h3>
+        <p>Edit your Sieve scripts on the server. Use a rules list, or
+        edit the text.</p></li>
+      <li><h3>Vacation reply</h3>
+        <p>Turn on the automatic reply in the account settings. Set
+        dates, a subject and a message.</p></li>
+      <li><h3>Send later</h3>
+        <p>Pick a time in the composer. The server sends the message
+        for you.</p></li>
+      <li><h3>Snooze</h3>
+        <p>Hide a message until later. This needs a server with the Cyrus
+        snooze capability.</p></li>
+      <li><h3>Shared mailboxes</h3>
+        <p>Mailboxes that other people share with you appear in your folder
+        list. Evolution follows the rights of each share.</p></li>
+      <li><h3>Delegates</h3>
+        <p>Grant or revoke access to your calendars and address books by
+        level, such as Reviewer, Author or Editor. Type an email address,
+        or search on servers that allow it.</p></li>
+      <li><h3>Stars, labels, categories</h3>
+        <p>Evolution keeps the flags that other mail clients set on your
+        messages.</p></li>
+    </ul>
+    <p class="note">The servers tested most are Stalwart and Fastmail.
+    Read the <a href="https://github.com/muelli/evolution-jmap/blob/master/NEWS.md">release notes</a>
+    for known issues.</p>
+  </div>
+</section>
+
+<section id="install" class="alt">
+  <div class="wrap">
+    <h2>Install</h2>
+    <p>The APT repository is signed. Choose a channel. Each one is a suite
+    of the same repository.</p>
+
+    <h3>1. Install the signing key</h3>
+    <div class="code"><pre>sudo install -d -m 0755 /etc/apt/keyrings
+curl -fsSL @URL@evolution-jmap-archive-keyring.asc \
+  | sudo tee /etc/apt/keyrings/evolution-jmap.asc &gt;/dev/null</pre></div>
+
+    <h3>2. Check the fingerprint</h3>
+    <div class="code"><pre>gpg --show-keys --with-fingerprint /etc/apt/keyrings/evolution-jmap.asc</pre></div>
+    <p>The output must show this fingerprint:</p>
+    <p class="fpr"><code>@FINGERPRINT@</code></p>
+    <p>The <a href="https://github.com/muelli/evolution-jmap#installing-the-package">README</a>
+    shows the same fingerprint.</p>
+
+    <h3>3. Choose a channel</h3>
+    <div class="channels">
+      <article class="channel">
+        <h4>Stable</h4>
+        <p>Final releases. Latest: <code>@STABLE_VERSION@</code></p>
+        <div class="code"><pre>sudo tee /etc/apt/sources.list.d/evolution-jmap.sources &gt;/dev/null &lt;&lt;'SRC'
+Types: deb
+URIs: @URL@
+Suites: stable
+Components: main
+Signed-By: /etc/apt/keyrings/evolution-jmap.asc
+SRC
+sudo apt update
+sudo apt install evolution-jmap</pre></div>
+      </article>
+      <article class="channel">
+        <h4>Testing</h4>
+        <p>Release candidates and final releases. Latest: <code>@TESTING_VERSION@</code></p>
+        <div class="code"><pre>sudo tee /etc/apt/sources.list.d/evolution-jmap.sources &gt;/dev/null &lt;&lt;'SRC'
+Types: deb
+URIs: @URL@
+Suites: testing
+Components: main
+Signed-By: /etc/apt/keyrings/evolution-jmap.asc
+SRC
+sudo apt update
+sudo apt install evolution-jmap</pre></div>
+      </article>
+      <article class="channel">
+        <h4>Nightly</h4>
+        <p>One package for each commit on master. Latest: <code>@NIGHTLY_VERSION@</code></p>
+        <div class="code"><pre>sudo tee /etc/apt/sources.list.d/evolution-jmap.sources &gt;/dev/null &lt;&lt;'SRC'
+Types: deb
+URIs: @URL@
+Suites: stable nightly
+Components: main
+Signed-By: /etc/apt/keyrings/evolution-jmap.asc
+SRC
+sudo apt update
+sudo apt install evolution-jmap/nightly</pre></div>
+      </article>
+    </div>
+
+    <h3>Nightly packages never install by accident</h3>
+    <p>The nightly suite is marked <code>NotAutomatic</code>. APT gives it a
+    low priority. A normal <code>apt upgrade</code> never moves a stable
+    system to a nightly package. You must ask for it with
+    <code>evolution-jmap/nightly</code>. After that, <code>apt upgrade</code>
+    installs newer nightly packages (<code>ButAutomaticUpgrades</code>).
+    To go back, remove <code>nightly</code> from the <code>Suites</code> line.
+    Then install the stable version.</p>
+
+    <h3>Switch channel</h3>
+    <p>Change the <code>Suites</code> line in
+    <code>/etc/apt/sources.list.d/evolution-jmap.sources</code>. Then run
+    <code>sudo apt update</code>. After the install, restart Evolution:
+    <code>evolution --force-shutdown</code>.</p>
+  </div>
+</section>
+
+<!--@GALLERY@-->
+
+<section id="verify">
+  <div class="wrap">
+    <h2>Verify what you install</h2>
+    <p>Each package and each repository index file has a Sigstore
+    attestation. The attestation is in the public Rekor transparency log.
+    It proves that GitHub Actions built the file from this repository.
+    Each package in the repository is the same file as the one in the
+    GitHub release. You can compare the checksums.</p>
+    <div class="code"><pre>gh attestation verify evolution-jmap_*_amd64.deb --repo muelli/evolution-jmap</pre></div>
+    <p>Read
+    <a href="https://github.com/muelli/evolution-jmap/blob/master/docs/verifying-artifacts.md">how to verify artifacts</a>
+    for checksums and the cosign steps.</p>
+  </div>
+</section>
+
+<section id="links" class="alt">
+  <div class="wrap">
+    <h2>Links</h2>
+    <ul class="links">
+      <li><a href="https://github.com/muelli/evolution-jmap">Source code on GitHub</a></li>
+      <li><a href="https://github.com/muelli/evolution-jmap/releases">Releases</a></li>
+      <li><a href="https://github.com/muelli/evolution-jmap/blob/master/docs/USER-GUIDE.md">User guide</a></li>
+      <li><a href="https://github.com/muelli/evolution-jmap/blob/master/docs/apt-repository.md">APT repository details</a></li>
+      <li><a href="https://github.com/muelli/evolution-jmap/issues">Report a problem</a></li>
+    </ul>
+  </div>
+</section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <p>evolution-jmap is free software. License:
+    <a href="https://github.com/muelli/evolution-jmap/blob/master/LICENSES/GPL-3.0-or-later.txt">GPL-3.0-or-later</a>.
+    This is an independent project. It is not part of GNOME.</p>
+  </div>
+</footer>
+<script src="script.js"></script>
+</body>
+</html>
