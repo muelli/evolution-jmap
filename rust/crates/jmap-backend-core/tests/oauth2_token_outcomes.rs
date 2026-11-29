@@ -1,0 +1,216 @@
+// SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Tests what `access_token` makes of each answer that EDS can give for a token
+// fetch. An `ESource` subclass overrides the token vfunc, so each test chooses
+// the answer. A bare `ESource` gives only "not supported".
+
+use std::ffi::{CStr, CString, c_char, c_int};
+use std::ptr;
+use std::sync::OnceLock;
+
+use eds_sys::{
+    E_SOURCE_AUTHENTICATION_ERROR, E_SOURCE_AUTHENTICATION_REQUIRED, ESource, ESourceClass,
+    e_source_get_type, e_source_get_uid,
+};
+use gio_sys::{
+    G_DBUS_ERROR_SERVICE_UNKNOWN, G_DBUS_ERROR_TIMEOUT, G_IO_ERROR_CONNECTION_REFUSED,
+    GCancellable, g_dbus_error_quark, g_initable_new, g_io_error_quark,
+};
+use glib_sys::{GError, GFALSE, GTRUE, gboolean, gpointer};
+use gobject_sys::{GObject, g_object_unref, g_type_register_static_simple};
+use jmap_backend_core::connect::ConnectError;
+use jmap_backend_core::oauth2::access_token;
+
+/// The bus's own text for a dead peer, as `is_service_gone` documents it.
+const DEAD_PEER: &CStr = c"The name :1.4 was not provided by any .service files";
+
+/// The answer of the overridden vfunc for a source whose uid starts with the
+/// key. The vfunc reads the uid, so parallel tests do not share state.
+fn answer(
+    uid: &str,
+    token: *mut *mut c_char,
+    expires_in: *mut c_int,
+    error: *mut *mut GError,
+) -> gboolean {
+    let fail = |domain, code, message: &CStr| {
+        // SAFETY: `error` is the caller's out-parameter, and the call copies
+        // the message.
+        unsafe { glib_sys::g_set_error_literal(error, domain, code, message.as_ptr()) };
+        GFALSE
+    };
+    let succeed = |value: &CStr| {
+        // SAFETY: `token` and `expires_in` are the caller's out-parameters.
+        // The token is a GLib allocation that the caller frees.
+        unsafe {
+            *token = glib_sys::g_strdup(value.as_ptr());
+            *expires_in = 3600;
+        }
+        GTRUE
+    };
+    // SAFETY: the two quark functions take no arguments.
+    let (dbus, io) = unsafe { (g_dbus_error_quark(), g_io_error_quark()) };
+    match uid.split_once(':').map_or(uid, |(key, _)| key) {
+        "token" => succeed(c"token-from-eds"),
+        "empty" => succeed(c""),
+        "null-token" => GTRUE,
+        "silent-failure" => GFALSE,
+        "dbus-timeout" => fail(dbus, G_DBUS_ERROR_TIMEOUT, c"Timeout was reached"),
+        "dead-peer" => fail(dbus, G_DBUS_ERROR_SERVICE_UNKNOWN, DEAD_PEER),
+        "rejected" => fail(io, G_IO_ERROR_CONNECTION_REFUSED, c"invalid_grant"),
+        other => panic!("no scripted answer for {other}"),
+    }
+}
+
+unsafe extern "C" fn scripted_token(
+    source: *mut ESource,
+    _cancellable: *mut GCancellable,
+    token: *mut *mut c_char,
+    expires_in: *mut c_int,
+    error: *mut *mut GError,
+) -> gboolean {
+    // SAFETY: EDS calls the vfunc with a live source, whose uid it owns.
+    let uid = unsafe { CStr::from_ptr(e_source_get_uid(source)) };
+    answer(&uid.to_string_lossy(), token, expires_in, error)
+}
+
+unsafe extern "C" fn class_init(class: gpointer, _data: gpointer) {
+    // SAFETY: GLib calls this with the class struct of the type below, whose
+    // size is `ESourceClass`.
+    let class = unsafe { &mut *class.cast::<ESourceClass>() };
+    class.get_oauth2_access_token_sync = Some(scripted_token);
+}
+
+/// The `ESource` subclass with the scripted token vfunc, registered once.
+fn scripted_type() -> glib_sys::GType {
+    static TYPE: OnceLock<glib_sys::GType> = OnceLock::new();
+    *TYPE.get_or_init(|| {
+        // SAFETY: a new type name, and the sizes of the structs that the
+        // parent type uses. GLib copies the name.
+        let gtype = unsafe {
+            g_type_register_static_simple(
+                e_source_get_type(),
+                c"JmapTestScriptedTokenSource".as_ptr(),
+                size_of::<ESourceClass>() as u32,
+                Some(class_init),
+                size_of::<ESource>() as u32,
+                None,
+                0,
+            )
+        };
+        assert_ne!(gtype, 0, "registering the scripted source type failed");
+        gtype
+    })
+}
+
+/// A scripted source, released on drop.
+struct ScriptedSource(*mut ESource);
+
+impl ScriptedSource {
+    fn new(uid: &str) -> Self {
+        let uid = CString::new(uid).expect("no NUL in a test uid");
+        let mut error: *mut GError = ptr::null_mut();
+        // SAFETY: the property list is NUL-terminated, the uid outlives the
+        // call, and `ESource` is a `GInitable`, as `e_source_new_with_uid`
+        // uses it.
+        let object = unsafe {
+            g_initable_new(
+                scripted_type(),
+                ptr::null_mut(),
+                &mut error,
+                c"uid".as_ptr(),
+                uid.as_ptr(),
+                ptr::null::<c_char>(),
+            )
+        };
+        assert!(error.is_null(), "initialising the scripted source failed");
+        assert!(!object.is_null());
+        Self(object.cast())
+    }
+
+    fn token(&self) -> Result<String, ConnectError> {
+        // SAFETY: a live source and a NULL cancellable.
+        unsafe { access_token(self.0, ptr::null_mut()) }
+    }
+}
+
+impl Drop for ScriptedSource {
+    fn drop(&mut self) {
+        // SAFETY: the one reference that `new` took.
+        unsafe { g_object_unref(self.0.cast::<GObject>()) };
+    }
+}
+
+#[test]
+fn a_token_from_eds_is_returned_as_it_is() {
+    let source = ScriptedSource::new("token:a");
+    assert_eq!(source.token().expect("a token"), "token-from-eds");
+}
+
+/// An empty token would become `Authorization: Bearer ` on every request.
+#[test]
+fn an_empty_token_is_an_error_that_asks_for_consent() {
+    let source = ScriptedSource::new("empty:a");
+    let error = source.token().expect_err("an empty token is no token");
+    assert!(
+        matches!(&error, ConnectError::OAuth2(message) if message.contains("empty access token")),
+        "{error:?}"
+    );
+    assert_eq!(error.auth_result(), E_SOURCE_AUTHENTICATION_REQUIRED);
+}
+
+/// A success with no token, or a failure with no `GError`: both must give a
+/// message, not a panic.
+#[test]
+fn an_answer_with_neither_token_nor_error_says_that_no_token_is_available() {
+    for uid in ["null-token:a", "silent-failure:a"] {
+        let error = ScriptedSource::new(uid).token().expect_err("no token");
+        assert!(
+            matches!(&error, ConnectError::OAuth2(message)
+                if message == "the account has no OAuth 2.0 access token"),
+            "{uid}: {error:?}"
+        );
+    }
+}
+
+/// A D-Bus failure below EDS's OAuth 2.0 logic is the keyring's, and a new
+/// sign-in cannot fix it.
+#[test]
+fn a_dbus_timeout_is_a_secret_store_error_that_never_asks_for_consent() {
+    let error = ScriptedSource::new("dbus-timeout:a")
+        .token()
+        .expect_err("no token");
+    assert!(
+        matches!(&error, ConnectError::SecretStore(message)
+            if message.contains("secret store") && message.contains("Timeout was reached")),
+        "{error:?}"
+    );
+    assert_eq!(error.auth_result(), E_SOURCE_AUTHENTICATION_ERROR);
+}
+
+/// A dead peer is not the keyring's failure. The message names the peer.
+#[test]
+fn a_dead_peer_is_service_gone_and_names_the_peer() {
+    let error = ScriptedSource::new("dead-peer:a")
+        .token()
+        .expect_err("no token");
+    assert!(
+        matches!(&error, ConnectError::ServiceGone(message) if message.contains(DEAD_PEER.to_str().unwrap())),
+        "{error:?}"
+    );
+    assert_eq!(error.auth_result(), E_SOURCE_AUTHENTICATION_ERROR);
+}
+
+/// A rejected refresh asks for consent and keeps the stored refresh token
+/// (`REQUIRED`, not `REJECTED`). The user sees EDS's own reason.
+#[test]
+fn a_rejected_refresh_asks_for_consent_with_the_reason_from_eds() {
+    let error = ScriptedSource::new("rejected:a")
+        .token()
+        .expect_err("no token");
+    assert!(
+        matches!(&error, ConnectError::OAuth2(message) if message == "invalid_grant"),
+        "{error:?}"
+    );
+    assert_eq!(error.auth_result(), E_SOURCE_AUTHENTICATION_REQUIRED);
+}

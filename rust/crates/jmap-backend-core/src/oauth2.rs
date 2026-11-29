@@ -931,11 +931,10 @@ pub unsafe fn access_token(
         value
     };
 
-    // `read_string` answers `None` only for NULL, which `token.is_null()`
-    // already excluded. The server would reject an empty token. An error here
-    // is better than a request with `Authorization: Bearer `.
+    // `read_string` reads an empty token as `None`. The server would reject an
+    // empty token. An error here is better than a request with `Authorization: Bearer `.
     match value {
-        Some(value) if !value.is_empty() => {
+        Some(value) => {
             tracing::debug!(?account_id, expires_in, "obtained OAuth 2.0 access token");
             Ok(value)
         }
