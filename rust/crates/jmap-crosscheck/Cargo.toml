@@ -1,0 +1,24 @@
+# SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[package]
+name = "evolution-jmap-crosscheck"
+description = "Test-only cross-check of our JSContact/JSCalendar mapping against Pimalaya's vcard-rs and ical-rs, as an independent oracle"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[lib]
+name = "jmap_crosscheck"
+
+[dependencies]
+# Pinned exact: both are young (0.x, breaking releases every few weeks) and
+# used here only as a test oracle, never by a shipped crate. A pin stops an
+# upstream breaking release from failing this crate's build unannounced.
+vcard-rs = { version = "=0.6.1", features = ["jscontact"] }
+ical-rs = { version = "=0.7.3", features = ["jscalendar"] }
