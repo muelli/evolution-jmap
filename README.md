@@ -68,6 +68,18 @@ cmake --build build
 ctest --test-dir build
 ```
 
+### Installing the package
+
+For Ubuntu 26.04, a signed APT repository has the package. Set it up as
+[docs/apt-repository.md](docs/apt-repository.md) describes, then run
+`sudo apt install evolution-jmap`.
+
+The fingerprint of the repository signing key is:
+
+```
+41FC C42D D98E DAB7 3131  7DA4 E5A7 D513 5E2D 3305
+```
+
 ### Building the package
 
 The modules also install as one Debian package, built from that same
