@@ -43,7 +43,8 @@ fi
 podman_args=(--security-opt seccomp=unconfined)
 
 if ! podman image exists "$image"; then
-    podman build "${podman_args[@]}" -f ci/Containerfile.tsan -t "$image" ci
+    ci/pull-image.sh tsan "$image" \
+        || podman build "${podman_args[@]}" -f ci/Containerfile.tsan -t "$image" ci
 fi
 
 # The build and the crate downloads stay in build/, so the next run uses them.

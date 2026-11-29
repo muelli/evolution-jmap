@@ -101,6 +101,10 @@ prepare_image() {
 	if podman image exists "$image" && [ "$(evo_major_minor "$(image_evolution "$image")")" = "$wanted" ]; then
 		return 0
 	fi
+	if "$ROOT/ci/pull-image.sh" gui-scenario "$image" &&
+		[ "$(evo_major_minor "$(image_evolution "$image")")" = "$wanted" ]; then
+		return 0
+	fi
 	echo "gui-scenario: building image $image for Evolution $wanted"
 	podman build --build-arg "UBUNTU=$base" -f "$ROOT/ci/gui-scenario/Containerfile" -t "$image" "$ROOT/ci" || exit 2
 	if [ "$(evo_major_minor "$(image_evolution "$image")")" != "$wanted" ]; then

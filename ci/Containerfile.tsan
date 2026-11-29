@@ -29,6 +29,9 @@ ENV DEBIAN_FRONTEND=noninteractive \
     CC=clang \
     CXX=clang++
 
+# The mirrors fail now and then.
+RUN echo 'Acquire::Retries "5";' > /etc/apt/apt.conf.d/80-retries
+
 RUN apt-get update -q && apt-get install -y --no-install-recommends \
         ca-certificates \
         clang \
@@ -141,6 +144,8 @@ ENV DEBIAN_FRONTEND=noninteractive \
     RUSTUP_HOME=/opt/rustup \
     CARGO_HOME=/opt/cargo \
     PATH=/opt/cargo/bin:/usr/local/bin:/usr/bin:/bin
+
+RUN echo 'Acquire::Retries "5";' > /etc/apt/apt.conf.d/80-retries
 
 # The same development packages as Containerfile.ci. The instrumented files
 # go over them in the next step.
