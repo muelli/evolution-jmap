@@ -19,7 +19,10 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 ## `src/marshal.rs`
 
-- Zero missed mutants (9 of 9 viable mutants caught by test suites).
+- Zero missed mutants (11 of 11 viable mutants caught by test suites).
+- 2 previously missed mutants in `stamped` killed by `tests/mutation_factory_marshal_ops.rs`:
+  - `replace stamped -> String with String::new()`
+  - `replace stamped -> String with "xyzzy".into()`
 
 ## `src/ops.rs`
 

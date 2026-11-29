@@ -10,13 +10,13 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use eds_sys::{
-    E_CAL_OPERATION_FLAG_NONE, EBackendClass, ECalBackendSyncClass, ECalMetaBackend,
-    ECalMetaBackendClass, ECalMetaBackendInfo, ICalComponent, e_backend_get_type,
-    e_cal_meta_backend_get_type, e_cal_meta_backend_info_free,
+    E_CAL_OPERATION_FLAG_NONE, E_CONFLICT_RESOLUTION_FAIL, EBackendClass, ECalBackendSyncClass,
+    ECalMetaBackend, ECalMetaBackendClass, ECalMetaBackendInfo, ICalComponent, e_backend_get_type,
+    e_cal_component_new_from_string, e_cal_meta_backend_get_type, e_cal_meta_backend_info_free,
 };
 use glib_sys::{
-    GError, GFALSE, GSList, GTRUE, g_free, g_slist_free_full, g_slist_length, g_slist_nth_data,
-    gchar,
+    GError, GFALSE, GSList, GTRUE, g_free, g_slist_free, g_slist_free_full, g_slist_length,
+    g_slist_nth_data, gboolean, gchar,
 };
 use gobject_sys::{
     GTypeQuery, g_type_class_peek, g_type_class_ref, g_type_class_unref, g_type_name,
@@ -386,6 +386,204 @@ fn a_connected_backend_dispatches_load_component_to_the_sync_layer() {
         let icalendar = marshal::ical_from_component(component).expect("rendered");
         assert!(icalendar.contains("SUMMARY:Sprint review"), "{icalendar}");
         marshal::component_unref(component);
+    }
+}
+
+#[test]
+fn a_connected_backend_dispatches_save_component_to_the_sync_layer() {
+    let fixture = Fixture::start();
+    let class = Class::get();
+    let mut backend = Detached::new();
+    backend.0.store_connection(fixture.sync());
+
+    let vevent = "BEGIN:VEVENT\r\nUID:sprint-1@localhost\r\nSUMMARY:Sprint 1\r\nDTSTART:20260304T090000Z\r\nDURATION:PT1H\r\nEND:VEVENT\r\n";
+    let text = CString::new(vevent).unwrap();
+    let comp = unsafe { e_cal_component_new_from_string(text.as_ptr()) };
+    assert!(!comp.is_null());
+    let instances = unsafe { glib_sys::g_slist_prepend(ptr::null_mut(), comp.cast()) };
+
+    let mut new_uid: *mut gchar = ptr::null_mut();
+    let mut new_extra: *mut gchar = ptr::null_mut();
+    let mut error: *mut GError = ptr::null_mut();
+
+    unsafe {
+        let save = class.vfuncs().save_component_sync.unwrap();
+        assert_eq!(
+            save(
+                backend.as_ptr(),
+                GFALSE,
+                E_CONFLICT_RESOLUTION_FAIL,
+                instances,
+                ptr::null(),
+                E_CAL_OPERATION_FLAG_NONE,
+                &mut new_uid,
+                &mut new_extra,
+                ptr::null_mut(),
+                &mut error,
+            ),
+            GTRUE
+        );
+        assert!(error.is_null());
+        assert!(!new_uid.is_null());
+        assert!(!new_extra.is_null());
+
+        g_free(new_uid.cast());
+        g_free(new_extra.cast());
+        g_slist_free(instances);
+        gobject_sys::g_object_unref(comp.cast());
+    }
+}
+
+#[test]
+fn a_connected_backend_dispatches_remove_component_to_the_sync_layer() {
+    let fixture = Fixture::start();
+    let id = fixture.seed_default("Sprint review", "2026-03-04T09:00:00");
+    let uid = CString::new(id.to_string()).unwrap();
+
+    let class = Class::get();
+    let mut backend = Detached::new();
+    backend.0.store_connection(fixture.sync());
+
+    let mut error: *mut GError = ptr::null_mut();
+
+    unsafe {
+        let remove = class.vfuncs().remove_component_sync.unwrap();
+        assert_eq!(
+            remove(
+                backend.as_ptr(),
+                E_CONFLICT_RESOLUTION_FAIL,
+                uid.as_ptr(),
+                ptr::null(),
+                ptr::null(),
+                E_CAL_OPERATION_FLAG_NONE,
+                ptr::null_mut(),
+                &mut error,
+            ),
+            GTRUE
+        );
+        assert!(error.is_null());
+    }
+}
+
+#[test]
+fn a_connected_backend_dispatches_get_changes_to_the_sync_layer() {
+    let fixture = Fixture::start();
+    let _id = fixture.seed_default("Sprint review", "2026-03-04T09:00:00");
+
+    let class = Class::get();
+    let mut backend = Detached::new();
+    backend.0.store_connection(fixture.sync());
+
+    let mut new_tag: *mut gchar = ptr::null_mut();
+    let mut repeat: gboolean = GTRUE;
+    let mut created: *mut GSList = ptr::null_mut();
+    let mut modified: *mut GSList = ptr::null_mut();
+    let mut removed: *mut GSList = ptr::null_mut();
+    let mut error: *mut GError = ptr::null_mut();
+
+    let (state, _) = fixture.sync().list_existing().unwrap();
+    let tag = CString::new(state.as_str()).unwrap();
+
+    unsafe {
+        let changes = class.vfuncs().get_changes_sync.unwrap();
+        assert_eq!(
+            changes(
+                backend.as_ptr(),
+                tag.as_ptr(),
+                GFALSE,
+                &mut new_tag,
+                &mut repeat,
+                &mut created,
+                &mut modified,
+                &mut removed,
+                ptr::null_mut(),
+                &mut error,
+            ),
+            GTRUE
+        );
+        assert!(error.is_null());
+        assert!(!new_tag.is_null());
+        assert_eq!(repeat, GFALSE);
+
+        g_free(new_tag.cast());
+        g_slist_free_full(created, Some(e_cal_meta_backend_info_free));
+        g_slist_free_full(modified, Some(e_cal_meta_backend_info_free));
+        g_slist_free_full(removed, Some(e_cal_meta_backend_info_free));
+    }
+}
+
+#[test]
+fn a_connected_backend_re_connect_reuses_existing_connection() {
+    let fixture = Fixture::start();
+    let class = Class::get();
+    let mut backend = Detached::new();
+    backend.0.store_connection(fixture.sync());
+
+    let mut auth_result = eds_sys::E_SOURCE_AUTHENTICATION_ERROR;
+    let mut error: *mut GError = ptr::null_mut();
+
+    unsafe {
+        let connect = class.vfuncs().connect_sync.unwrap();
+        assert_eq!(
+            connect(
+                backend.as_ptr(),
+                ptr::null(),
+                &mut auth_result,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                &mut error,
+            ),
+            GTRUE
+        );
+        assert!(error.is_null());
+        assert_eq!(auth_result, eds_sys::E_SOURCE_AUTHENTICATION_ACCEPTED);
+    }
+}
+
+#[test]
+fn a_connected_backend_dispatches_get_free_busy_to_the_sync_layer() {
+    let fixture = Fixture::start();
+    let class = Class::get();
+    let mut backend = Detached::new();
+    backend.0.store_connection(fixture.sync());
+
+    let user = CString::new("olga@example.com").unwrap();
+    let users = unsafe { glib_sys::g_slist_prepend(ptr::null_mut(), user.as_ptr() as *mut _) };
+
+    let mut out_freebusy: *mut GSList = ptr::null_mut();
+    let mut error: *mut GError = ptr::null_mut();
+
+    unsafe {
+        let get_fb = class.sync_vfuncs().get_free_busy_sync.unwrap();
+        get_fb(
+            backend.as_ptr().cast(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            users,
+            1_788_220_800,
+            1_788_307_200,
+            &mut out_freebusy,
+            &mut error,
+        );
+        assert!(error.is_null());
+        g_slist_free(users);
+        if !out_freebusy.is_null() {
+            g_slist_free_full(out_freebusy, Some(glib_sys::g_free));
+        }
+    }
+}
+
+#[test]
+fn a_connected_backend_source_changed_evaluates_without_panic() {
+    let fixture = Fixture::start();
+    let class = Class::get();
+    let mut backend = Detached::new();
+    backend.0.store_connection(fixture.sync());
+
+    unsafe {
+        let source_changed = class.vfuncs().source_changed.unwrap();
+        source_changed(backend.as_ptr());
     }
 }
 
