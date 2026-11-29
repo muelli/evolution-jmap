@@ -341,3 +341,169 @@ END:VCALENDAR\r\n";
         Some(3600)
     );
 }
+
+#[test]
+fn vtimezone_ignores_non_observance_subcomponents() {
+    // VTIMEZONE with custom or unknown subcomponent alongside observances.
+    let ics = "\
+BEGIN:VCALENDAR\r\n\
+VERSION:2.0\r\n\
+PRODID:-//Test//EN\r\n\
+BEGIN:VTIMEZONE\r\n\
+TZID:Custom/IgnoreNonObservance\r\n\
+BEGIN:X-CUSTOM\r\n\
+X-FOO:BAR\r\n\
+END:X-CUSTOM\r\n\
+BEGIN:STANDARD\r\n\
+DTSTART:20200101T000000\r\n\
+TZOFFSETFROM:+0100\r\n\
+TZOFFSETTO:+0100\r\n\
+END:STANDARD\r\n\
+END:VTIMEZONE\r\n\
+END:VCALENDAR\r\n";
+
+    let cal = parse_ical(ics).expect("parse ics");
+    let observances = get_observances(&cal);
+
+    assert_eq!(
+        jmap_ical::event::zone_offset_at(&observances, "2026-06-01T12:00:00"),
+        Some(3600)
+    );
+}
+
+#[test]
+fn vtimezone_rrule_byday_and_bymonthday_weekday_among() {
+    // Observance with both BYDAY and BYMONTHDAY:
+    // Sunday among days 1..=7 of March (first Sunday of March).
+    // March 1, 2026 is a Sunday.
+    let ics = "\
+BEGIN:VCALENDAR\r\n\
+VERSION:2.0\r\n\
+PRODID:-//Test//EN\r\n\
+BEGIN:VTIMEZONE\r\n\
+TZID:Custom/WeekdayAmong\r\n\
+BEGIN:STANDARD\r\n\
+DTSTART:20201025T030000\r\n\
+TZOFFSETFROM:+0200\r\n\
+TZOFFSETTO:+0100\r\n\
+RRULE:FREQ=YEARLY;BYDAY=-1SU;BYMONTH=10\r\n\
+END:STANDARD\r\n\
+BEGIN:DAYLIGHT\r\n\
+DTSTART:20200301T020000\r\n\
+TZOFFSETFROM:+0100\r\n\
+TZOFFSETTO:+0200\r\n\
+RRULE:FREQ=YEARLY;BYDAY=SU;BYMONTHDAY=1,2,3,4,5,6,7;BYMONTH=3\r\n\
+END:DAYLIGHT\r\n\
+END:VTIMEZONE\r\n\
+END:VCALENDAR\r\n";
+
+    let cal = parse_ical(ics).expect("parse ics");
+    let observances = get_observances(&cal);
+
+    // In 2026, March 1 is Sunday. Before 01:00:00 UTC (02:00 local with +0100), standard (+0100 = 3600s).
+    assert_eq!(
+        jmap_ical::event::zone_offset_at(&observances, "2026-03-01T00:59:59"),
+        Some(3600)
+    );
+    // At and after transition, daylight (+0200 = 7200s).
+    assert_eq!(
+        jmap_ical::event::zone_offset_at(&observances, "2026-03-01T01:00:00"),
+        Some(7200)
+    );
+
+    // If multiple matching days occur in BYMONTHDAY (days 1..=14 contain both Mar 1 and Mar 8),
+    // Falls::Set returns None (unsupported rule), so offset resolution returns None.
+    let ics_multi = ics.replace(
+        "BYMONTHDAY=1,2,3,4,5,6,7",
+        "BYMONTHDAY=1,2,3,4,5,6,7,8,9,10,11,12,13,14",
+    );
+    let cal_multi = parse_ical(&ics_multi).expect("parse ics");
+    let obs_multi = get_observances(&cal_multi);
+    assert_eq!(
+        jmap_ical::event::zone_offset_at(&obs_multi, "2026-06-01T12:00:00"),
+        None
+    );
+}
+
+#[test]
+fn vtimezone_rrule_without_byday_and_bymonthday_falls_on_start_day() {
+    // When neither BYDAY nor BYMONTHDAY is specified in the yearly rule,
+    // the observance falls on DTSTART's day of the month every year.
+    let ics = "\
+BEGIN:VCALENDAR\r\n\
+VERSION:2.0\r\n\
+PRODID:-//Test//EN\r\n\
+BEGIN:VTIMEZONE\r\n\
+TZID:Custom/OfStartDay\r\n\
+BEGIN:STANDARD\r\n\
+DTSTART:20201025T030000\r\n\
+TZOFFSETFROM:+0200\r\n\
+TZOFFSETTO:+0100\r\n\
+RRULE:FREQ=YEARLY;BYDAY=-1SU;BYMONTH=10\r\n\
+END:STANDARD\r\n\
+BEGIN:DAYLIGHT\r\n\
+DTSTART:20200315T020000\r\n\
+TZOFFSETFROM:+0100\r\n\
+TZOFFSETTO:+0200\r\n\
+RRULE:FREQ=YEARLY;BYMONTH=3\r\n\
+END:DAYLIGHT\r\n\
+END:VTIMEZONE\r\n\
+END:VCALENDAR\r\n";
+
+    let cal = parse_ical(ics).expect("parse ics");
+    let observances = get_observances(&cal);
+
+    // On 2026-03-15 at 00:59:59 UTC, standard offset.
+    assert_eq!(
+        jmap_ical::event::zone_offset_at(&observances, "2026-03-15T00:59:59"),
+        Some(3600)
+    );
+    // On 2026-03-15 at 01:00:00 UTC, daylight offset (+0200 = 7200s).
+    assert_eq!(
+        jmap_ical::event::zone_offset_at(&observances, "2026-03-15T01:00:00"),
+        Some(7200)
+    );
+}
+
+#[test]
+fn vtimezone_invalid_month_falls_never() {
+    // Observance with out-of-range month in DTSTART fails length_of and returns Falls::Never,
+    // causing onsets resolution to return None.
+    let ics = "\
+BEGIN:VCALENDAR\r\n\
+VERSION:2.0\r\n\
+PRODID:-//Test//EN\r\n\
+BEGIN:VTIMEZONE\r\n\
+TZID:Custom/InvalidMonth\r\n\
+BEGIN:STANDARD\r\n\
+DTSTART:20200101T000000\r\n\
+TZOFFSETFROM:+0100\r\n\
+TZOFFSETTO:+0100\r\n\
+END:STANDARD\r\n\
+BEGIN:DAYLIGHT\r\n\
+DTSTART:20209901T020000\r\n\
+TZOFFSETFROM:+0100\r\n\
+TZOFFSETTO:+0200\r\n\
+RRULE:FREQ=YEARLY;BYDAY=1SU\r\n\
+END:DAYLIGHT\r\n\
+END:VTIMEZONE\r\n\
+END:VCALENDAR\r\n";
+
+    let cal = parse_ical(ics).expect("parse ics");
+    let observances = get_observances(&cal);
+
+    // DAYLIGHT rule fails to generate valid onsets, so zone_offset_at returns None.
+    assert_eq!(
+        jmap_ical::event::zone_offset_at(&observances, "2026-06-01T12:00:00"),
+        None
+    );
+
+    // BYMONTHDAY=0 is invalid per RFC 5545 and causes Day::named to return None.
+    let ics_zero_day = ics.replace("BYDAY=1SU", "BYDAY=SU;BYMONTHDAY=0");
+    let cal_zero_day = parse_ical(&ics_zero_day).expect("parse ics");
+    let obs_zero_day = get_observances(&cal_zero_day);
+    assert_eq!(
+        jmap_ical::event::zone_offset_at(&obs_zero_day, "2026-06-01T12:00:00"),
+        None
+    );
+}

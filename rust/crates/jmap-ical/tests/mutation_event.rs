@@ -252,3 +252,238 @@ fn to_nday_parses_multi_digit_ordinals() {
     assert_eq!(explicit_plus.day, "tu");
     assert_eq!(explicit_plus.nth_of_period, Some(53));
 }
+
+#[test]
+fn drawn_conference_rejects_non_object_features() {
+    let mut locations = BTreeMap::new();
+    locations.insert(
+        "v1".to_string(),
+        json!({
+            "@type": "Location",
+            "uri": "https://meet.example.com/test",
+            "features": "audio-video"
+        }),
+    );
+    let mut event = CalendarEvent::default();
+    event.id = Some("ev1".into());
+    event.uid = Some("uid1".into());
+    event.start = Some("2026-06-01T10:00:00".into());
+    event.duration = Some("PT1H".into());
+    event.locations = Some(locations);
+
+    let ics = jmap_ical::event::event_to_ical(&event);
+    assert!(
+        !ics.contains("CONFERENCE"),
+        "conference with non-object features must not emit CONFERENCE line"
+    );
+}
+
+#[test]
+fn drawn_alarm_rejects_non_offset_trigger() {
+    let mut alerts = BTreeMap::new();
+    alerts.insert(
+        "alert1".to_string(),
+        json!({
+            "@type": "Alert",
+            "trigger": {
+                "@type": "CustomTrigger",
+                "offset": "-PT15M"
+            },
+            "action": "display"
+        }),
+    );
+    let mut event = CalendarEvent::default();
+    event.id = Some("ev1".into());
+    event.uid = Some("uid1".into());
+    event.start = Some("2026-06-01T10:00:00".into());
+    event.duration = Some("PT1H".into());
+    event.alerts = Some(alerts);
+
+    let ics = jmap_ical::event::event_to_ical(&event);
+    assert!(
+        !ics.contains("BEGIN:VALARM"),
+        "non-OffsetTrigger alert must not emit VALARM"
+    );
+}
+
+#[test]
+fn participant_sort_key_handles_large_suffix_without_overflow() {
+    // When a participant key ends with digits exceeding usize::MAX,
+    // participant_sort_key falls back to returning the key without panic.
+    let mut participants = BTreeMap::new();
+    participants.insert(
+        "p1".to_string(),
+        json!({
+            "@type": "Participant",
+            "calendarAddress": "mailto:first@example.com",
+            "roles": { "attendee": true }
+        }),
+    );
+    participants.insert(
+        "p99999999999999999999999999999999999999".to_string(),
+        json!({
+            "@type": "Participant",
+            "calendarAddress": "mailto:overflow@example.com",
+            "roles": { "attendee": true }
+        }),
+    );
+    let mut event = CalendarEvent::default();
+    event.id = Some("ev1".into());
+    event.uid = Some("uid1".into());
+    event.start = Some("2026-06-01T10:00:00".into());
+    event.duration = Some("PT1H".into());
+    event.participants = Some(participants);
+
+    let ics = jmap_ical::event::event_to_ical(&event);
+    assert!(ics.contains("mailto:overflow@example.com"));
+}
+
+#[test]
+fn itip_of_emits_custom_time_zone_vtimezone_component() {
+    // RFC 5545 3.2.19: iTIP messages with custom time zones must include VTIMEZONE components.
+    let mut zones = BTreeMap::new();
+    zones.insert(
+        "/Custom/Zone".to_string(),
+        json!({
+            "@type": "TimeZone",
+            "tzId": "/Custom/Zone",
+            "standard": [{
+                "@type": "TimeZoneRule",
+                "start": "1970-01-01T00:00:00",
+                "offsetFrom": "+01:00",
+                "offsetTo": "+01:00"
+            }]
+        }),
+    );
+    let mut event = CalendarEvent::default();
+    event.id = Some("ev1".into());
+    event.uid = Some("uid1".into());
+    event.start = Some("2026-06-01T10:00:00".into());
+    event.duration = Some("PT1H".into());
+    event.time_zone = Some("/Custom/Zone".into());
+    event.time_zones = Some(zones);
+
+    let comp = jmap_ical::event::instance_calendar(&event, "REQUEST", "2026-06-01T10:00:00");
+    let itip = comp.to_ics();
+    assert!(
+        itip.contains("BEGIN:VTIMEZONE"),
+        "iTIP message must include custom VTIMEZONE definition"
+    );
+    assert!(
+        itip.contains("TZID:/Custom/Zone"),
+        "iTIP message must reference custom TZID"
+    );
+}
+
+#[test]
+fn dated_supports_unmodeled_property_names() {
+    let entry = jmap_ical::event::dated("X-CUSTOM-DATE", &["20260101T120000".into()], false, None);
+    assert_eq!(
+        entry.name,
+        calcard::icalendar::ICalendarProperty::Other("X-CUSTOM-DATE".into())
+    );
+}
+
+#[test]
+fn parse_ical_handles_unexpected_closing_delimiter() {
+    // END delimiter with no preceding BEGIN returns nesting mismatch error.
+    let ics = "END:VEVENT\r\n";
+    let res = jmap_ical::event::parse_ical(ics);
+    assert!(res.is_err());
+}
+
+#[test]
+fn entry_text_and_param_text_variant_coverage() {
+    let ics = concat!(
+        "BEGIN:VCALENDAR\r\n",
+        "VERSION:2.0\r\n",
+        "CALSCALE:GREGORIAN\r\n",
+        "METHOD:REQUEST\r\n",
+        "BEGIN:VEVENT\r\n",
+        "UID:variant-test\r\n",
+        "DTSTART:20260101T100000\r\n",
+        "ATTENDEE;SCHEDULE-AGENT=SERVER;SCHEDULE-FORCE-SEND=TRUE;CUTYPE=INDIVIDUAL:mailto:user@example.com\r\n",
+        "X-CUSTOM;X-BOOL=FALSE;X-URI=https://example.com;FBTYPE=BUSY-TENTATIVE;RELTYPE=PARENT;VALUE=DATE-TIME;LINKREL=ALTERNATE:test-value\r\n",
+        "END:VEVENT\r\n",
+        "END:VCALENDAR\r\n",
+    );
+    let cal = jmap_ical::event::parse_ical(ics).expect("parse cal");
+    let cal_comp = &cal.components[0];
+    for entry in &cal_comp.entries {
+        let _ = jmap_ical::event::entry_text(entry);
+    }
+    let vevent = cal
+        .components
+        .iter()
+        .find(|c| c.component_type.as_str().eq_ignore_ascii_case("VEVENT"))
+        .expect("vevent");
+    for entry in &vevent.entries {
+        let _ = jmap_ical::event::entry_text(entry);
+        for param in &entry.params {
+            let _ = jmap_ical::event::param_text(&param.value);
+        }
+    }
+}
+
+#[test]
+fn normalize_keyword_collapses_consecutive_spaces() {
+    assert_eq!(
+        jmap_ical::event::normalize_keyword("hello   world"),
+        "hello world"
+    );
+    assert_eq!(
+        jmap_ical::event::normalize_keyword("  leading  and   trailing  "),
+        "leading and trailing"
+    );
+}
+
+#[test]
+fn participant_cn_whitespace_only_is_omitted() {
+    // When CN parameter on ORGANIZER is whitespace-only, name is omitted.
+    let ics = concat!(
+        "BEGIN:VCALENDAR\r\n",
+        "VERSION:2.0\r\n",
+        "BEGIN:VEVENT\r\n",
+        "UID:cn-space-test\r\n",
+        "DTSTART:20260101T100000\r\n",
+        "ORGANIZER;CN=\"   \":mailto:organizer@example.com\r\n",
+        "END:VEVENT\r\n",
+        "END:VCALENDAR\r\n",
+    );
+    let event = jmap_ical::event::ical_to_event(ics).expect("parse ics");
+    let participants = event.participants.as_ref().expect("participants");
+    let organizer = participants
+        .values()
+        .find(|p| {
+            p.get("calendarAddress").and_then(|v| v.as_str())
+                == Some("mailto:organizer@example.com")
+        })
+        .expect("organizer participant");
+    assert_eq!(organizer.get("name"), None);
+}
+
+#[test]
+fn timestamp_conversions_edge_cases() {
+    // from_utc_date_time requires exactly 16 bytes (15 local + 'Z') with 'T' at index 8.
+    assert_eq!(jmap_ical::event::from_utc_date_time("20260101Z"), None);
+    assert_eq!(
+        jmap_ical::event::from_utc_date_time("20260101_120000Z"),
+        None
+    );
+
+    // instance_shows_without_time returns true when id cannot convert to ical date time.
+    let event = CalendarEvent::default();
+    assert!(jmap_ical::event::instance_shows_without_time(
+        &event,
+        "not-a-date",
+        &json!({})
+    ));
+}
+
+#[test]
+fn resolve_canonical_time_zone_rejects_unknown_prefix_path() {
+    assert_eq!(
+        jmap_ical::event::resolve_canonical_time_zone("/prefix/NonExistent/Area/Zone"),
+        None
+    );
+}
