@@ -12,18 +12,8 @@
 // values that are not OAuth 2.0). This file only proves that this crate
 // reads the right field into that same, already-tested, function.
 //
-// Fetching a token itself (`oauth2::access_token`) is not driven by a test
-// here, unlike `jmap-backend-core/tests/oauth2.rs`, which drives
-// `e_source_get_oauth2_access_token_sync` against a bare `ESource`.
-// `camel_session_get_oauth2_access_token_sync` is a `CamelSessionClass`
-// vtable slot that the base `CamelSession` leaves unimplemented. Only
-// `EMailSession`, Evolution's own subclass, fills it in. This is confirmed
-// by reading `libemail-engine/e-mail-session.c` upstream. It relays
-// straight to `e_source_get_oauth2_access_token_sync`, which that EDS-side
-// test already covers. Calling it on the plain `CamelSession` this crate's
-// other tests construct (see `tests/common`) would not exercise a failure
-// path. It would trip Camel's own `g_return_val_if_fail` on a NULL vfunc,
-// a property of that test double, not of production Evolution.
+// `tests/oauth2_token_outcomes.rs` drives the token fetch itself
+// (`oauth2::access_token`) through a session with a scripted token vfunc.
 
 use std::ffi::CString;
 use std::ptr;
