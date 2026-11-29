@@ -29,13 +29,17 @@ use std::ptr;
 
 use common::{Account, Transport};
 use eds_sys::{
-    CamelNetworkSettings, CamelService, CamelServiceClass, camel_network_settings_set_host,
-    camel_network_settings_set_port, camel_network_settings_set_user, camel_service_get_name,
-    camel_service_ref_settings, camel_transport_get_type,
+    CAMEL_NETWORK_SECURITY_METHOD_NONE, CamelNetworkSettings, CamelService, CamelServiceClass,
+    camel_network_settings_set_host, camel_network_settings_set_port,
+    camel_network_settings_set_security_method, camel_network_settings_set_user,
+    camel_service_connect_sync, camel_service_disconnect_sync, camel_service_get_name,
+    camel_service_ref_session, camel_service_ref_settings, camel_session_set_online,
+    camel_transport_get_type,
 };
-use glib_sys::{GFALSE, GTRUE};
+use glib_sys::{GError, GFALSE, GTRUE};
 use gobject_sys::{
-    G_TYPE_INVALID, g_type_class_ref, g_type_class_unref, g_type_from_name, g_type_is_a,
+    G_TYPE_INVALID, g_object_unref, g_type_class_ref, g_type_class_unref, g_type_from_name,
+    g_type_is_a,
 };
 use jmap_backend_core::source::ConnectTarget;
 use jmap_backend_core::subclass::ObjectSubclass;
@@ -197,6 +201,53 @@ fn disconnecting_drops_whatever_the_authentication_installed() {
     authenticate(&*transport, &config(&server), Credentials::none()).expect("authenticated");
     assert!(transport.drop_connection());
     assert!(!transport.is_connected());
+}
+
+/// `camel_service_connect_sync` and `camel_service_disconnect_sync` reach
+/// `JmapTransport` through the generic `Connected` glue of `crate::service`,
+/// not through [`JmapTransport::install_connection`]/`drop_connection`
+/// directly. A transport with no `release_connection`/`holds_connection`
+/// slot would reuse a connection Camel already dropped, or leave one behind
+/// after shutdown.
+#[test]
+fn connecting_and_disconnecting_through_camel_reaches_the_transports_own_connection() {
+    let server = seeded();
+    let account = Account::open();
+    let transport = Transport::open(&account);
+    let port: u16 = server.origin().rsplit(':').next().unwrap().parse().unwrap();
+
+    // SAFETY: a live service, whose settings and session each release one
+    // reference, the one this call takes.
+    unsafe {
+        let settings = camel_service_ref_settings(transport.service);
+        let network = settings.cast::<CamelNetworkSettings>();
+        let host = std::ffi::CString::new("127.0.0.1").unwrap();
+        camel_network_settings_set_host(network, host.as_ptr());
+        camel_network_settings_set_port(network, port);
+        camel_network_settings_set_security_method(network, CAMEL_NETWORK_SECURITY_METHOD_NONE);
+        g_object_unref(settings.cast());
+
+        let session = camel_service_ref_session(transport.service);
+        camel_session_set_online(session, GTRUE);
+        g_object_unref(session.cast());
+    }
+
+    let mut error: *mut GError = ptr::null_mut();
+    // SAFETY: a live service, and a local out-parameter that starts as NULL.
+    let connected =
+        unsafe { camel_service_connect_sync(transport.service, ptr::null_mut(), &mut error) };
+    assert_eq!(connected, GTRUE, "the transport did not connect");
+    assert!(transport.jmap().is_connected());
+
+    // SAFETY: as above.
+    let disconnected = unsafe {
+        camel_service_disconnect_sync(transport.service, GTRUE, ptr::null_mut(), &mut error)
+    };
+    assert_eq!(disconnected, GTRUE, "the transport did not disconnect");
+    assert!(
+        !transport.jmap().is_connected(),
+        "disconnecting through Camel left the transport's own connection in place"
+    );
 }
 
 /// The store's rule applies to the transport too. Camel re-authenticates a
