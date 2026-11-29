@@ -545,6 +545,49 @@ fn a_transport_that_is_not_connected_sends_nothing() {
     assert!(fixture.outbox_is_empty());
 }
 
+/// Camel only ever dispatches this slot on a live instance of its own type,
+/// so `camel_transport_send_to_sync` never reaches it with a NULL transport.
+/// But the slot is a plain function pointer, and a caller that dispatches it
+/// directly (as this test does) could pass NULL. `JmapTransport::borrow`
+/// must report the account as not connected rather than read through it.
+#[test]
+fn a_null_transport_instance_is_not_connected() {
+    let message = Message::parsed(MESSAGE);
+    let from = Addresses::of(&[("Alice", "alice@example.com")]);
+    let recipients = Addresses::of(&[("Bob", "bob@example.com")]);
+    let mut error: *mut GError = ptr::null_mut();
+    // SAFETY: a live GType whose class installs the vfunc. The message and
+    // both address lists are live. `transport` is NULL, which is what
+    // `JmapTransport::borrow` accepts by its own contract, not Camel's
+    // dispatch guarantee (this call bypasses that, on purpose). The
+    // out-parameter is NULL, and the error is a local starting as NULL.
+    let sent = unsafe {
+        let class = g_type_class_ref(transport_type()).cast::<CamelTransportClass>();
+        let vfunc = (*class).send_to_sync.expect("the class installs one");
+        let sent = vfunc(
+            ptr::null_mut(),
+            message.0,
+            from.as_camel(),
+            recipients.as_camel(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            &mut error,
+        );
+        g_type_class_unref(class.cast());
+        sent
+    };
+
+    assert_eq!(sent, GFALSE, "a NULL transport instance sent a message");
+    // SAFETY: the pointer is NULL, or an owned error from the call above.
+    let failure = unsafe { error.as_ref() }.map(|e| (e.domain, e.code));
+    assert_eq!(
+        failure,
+        Some((service_domain(), CAMEL_SERVICE_ERROR_NOT_CONNECTED as i32))
+    );
+    // SAFETY: NULL or an owned error from the call above.
+    unsafe { g_clear_error(&mut error) };
+}
+
 #[test]
 fn an_address_the_account_cannot_send_as_is_refused_before_the_upload() {
     let fixture = Fixture::start();
