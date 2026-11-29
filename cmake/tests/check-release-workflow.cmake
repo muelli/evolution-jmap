@@ -35,6 +35,9 @@
 #    because a release made with GITHUB_TOKEN starts no other workflow. That
 #    workflow takes the signing key as a secret and deploys to Pages. If one
 #    link breaks, no error shows until a user runs `apt update`.
+#    The nightly workflow feeds the nightly suite the same way. It builds in
+#    the pinned image (3 covers the digest) and passes the version override.
+#    apt-repo.yml must keep the `nightly` release out of the other suites.
 
 cmake_minimum_required(VERSION 3.14)
 
@@ -344,9 +347,34 @@ foreach(_needle "workflow_call:" "workflow_dispatch:" "APT_SIGNING_KEY:"
 	endif()
 endforeach()
 
+set(NIGHTLY_WORKFLOW ".github/workflows/nightly-deb.yml")
+if(NOT EXISTS "${SOURCE_DIR}/${NIGHTLY_WORKFLOW}")
+	message(FATAL_ERROR "${NIGHTLY_WORKFLOW} does not exist; nothing builds nightly packages")
+endif()
+file(READ "${SOURCE_DIR}/${NIGHTLY_WORKFLOW}" _nightly_text)
+if(NOT _nightly_text MATCHES "${CI_IMAGE_REPO}@sha256:")
+	message(FATAL_ERROR "${NIGHTLY_WORKFLOW} does not build in the pinned ${CI_IMAGE_REPO} image")
+endif()
+foreach(_needle "branches: [master]" "DEB_VERSION_OVERRIDE" "ci/nightly-version.sh"
+		"gh release upload nightly" "uses: ./.github/workflows/apt-repo.yml"
+		"attest-build-provenance@")
+	string(FIND "${_nightly_text}" "${_needle}" _pos)
+	if(_pos EQUAL -1)
+		message(FATAL_ERROR "${NIGHTLY_WORKFLOW} lacks `${_needle}`")
+	endif()
+endforeach()
+if(NOT _nightly_text MATCHES "APT_SIGNING_KEY:[ \t]*\\$\\{\\{[ \t]*secrets\\.APT_SIGNING_KEY[ \t]*\\}\\}")
+	message(FATAL_ERROR "${NIGHTLY_WORKFLOW} does not pass secrets.APT_SIGNING_KEY to apt-repo.yml")
+endif()
+# The nightly release goes to the nightly suite only, never to testing.
+if(NOT _apt_text MATCHES "\"\\$tag\" = nightly[^\n]*\n[^\n]*debs/nightly/[^\n]*\n[ \t]*continue")
+	message(FATAL_ERROR "${APT_WORKFLOW} must send the nightly release to debs/nightly and skip testing")
+endif()
+
 list(GET _digests 0 _digest)
 list(LENGTH _attested _attested_count)
 message(STATUS "release workflow: attests and publishes ${_attested_count} path pattern(s): ${_attested}")
 message(STATUS "  shared CI image pinned at @${_digest} by every config that names it")
 message(STATUS "  SBOM ${_sbom_paths} attested against ${_sbom_subjects}")
+message(STATUS "  nightly packages: ${NIGHTLY_WORKFLOW} builds in the pinned image and feeds the nightly suite")
 message(STATUS "  APT repository: release calls ${APT_WORKFLOW}; -rc tags are pre-releases")

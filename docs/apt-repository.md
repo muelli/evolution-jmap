@@ -4,11 +4,15 @@ The project publishes a signed APT repository for Ubuntu 26.04 (amd64). It
 contains the `evolution-jmap` package. The URL is
 <https://muelli.github.io/evolution-jmap/>.
 
-The repository has two suites:
+The repository has three suites:
 
 - `stable`: the packages of final releases
 - `testing`: the packages of all releases, with release candidates (tags
   that contain `-rc`)
+- `nightly`: one package for each commit on `master`
+
+The [project website](https://muelli.github.io/evolution-jmap/) shows the
+same install steps.
 
 ## Install
 
@@ -58,6 +62,46 @@ versions. `apt` installs the highest version.
 
 To go back to final releases, write `Suites: stable`.
 
+## Use nightly packages
+
+A nightly package is untested software from the tip of `master`. To
+opt in, add `nightly` to the `Suites` line:
+
+```
+Suites: stable nightly
+```
+
+Then run `sudo apt update` and install from the suite by name:
+
+```bash
+sudo apt install evolution-jmap/nightly
+```
+
+The `Release` file of the `nightly` suite has the fields `NotAutomatic` and
+`ButAutomaticUpgrades`. `apt` gives all nightly packages priority 100.
+The `stable` suite has priority 500. Therefore:
+
+- `apt install evolution-jmap` and `apt upgrade` do not change a stable
+  system to a nightly package.
+- After you install a nightly package, `apt upgrade` installs the newer
+  nightly packages.
+- When a release is newer than your nightly package, `apt upgrade`
+  installs the release.
+
+To go back, remove `nightly` from the `Suites` line. Then run
+`sudo apt update` and `sudo apt install evolution-jmap=<version>` with a
+stable version. `apt-cache policy evolution-jmap` shows the versions.
+
+The version of a nightly package is `<next>~~git<time>.<commit>` after a
+final release, for example `0.8.0~~git20261129120000.9cbaabf7` after 0.7.2.
+After a release candidate, it is `0.8.0~rc1+git<time>.<commit>`. The time is
+the commit time in UTC. The version sorts above the last release and below
+the next one. A release candidate must use the version `0.8.0~rc1` in
+`CMakeLists.txt`. `cmake/tests/check-nightly-version.sh` checks the order.
+
+The repository keeps the last 30 nightly packages. Each one has a Sigstore
+attestation, like a release.
+
 ## The key
 
 The key restricts trust to this repository. `Signed-By` makes `apt` accept
@@ -69,9 +113,13 @@ tools need a dearmored keyring.
 
 ## How the repository is made
 
-The release workflow runs after each release. It downloads the `.deb` file
-of every GitHub release. It builds the repository with `ci/apt-repo.sh` and
-signs it. Then it publishes the result on GitHub Pages. The workflow also
+The release workflow runs after each release. The nightly workflow
+(`.github/workflows/nightly-deb.yml`) runs after each push to `master`. It
+builds a package and uploads it to one rolling pre-release, tagged
+`nightly`. Both workflows then call `apt-repo.yml`. This workflow downloads
+the `.deb` file of every GitHub release. The `nightly` pre-release goes into
+the `nightly` suite only. It builds the repository and the website (`website/`) with
+`ci/apt-repo.sh` and signs the repository. Then it publishes the result on GitHub Pages. The workflow also
 attests the index files (`Release`, `InRelease`, `Release.gpg` and
 `Packages*`). To verify an attestation, see
 [verifying-artifacts.md](verifying-artifacts.md).

@@ -3,8 +3,10 @@
 #
 # Publish the signed APT repository on GitHub Pages. The site is rebuilt from
 # every .deb of every GitHub release (ci/apt-repo.sh), so this run keeps no
-# state. release.yml calls it as a job: a release made with GITHUB_TOKEN does
-# not start a workflow on the `release` event. See docs/apt-repository.md.
+# state. The rolling `nightly` release feeds the nightly suite only.
+# release.yml and nightly-deb.yml call it as a job: a release made with
+# GITHUB_TOKEN does not start a workflow on the `release` event. See
+# docs/apt-repository.md.
 
 name: APT repository
 
@@ -42,10 +44,11 @@ jobs:
         run: sudo apt-get update -q && sudo apt-get install -y --no-install-recommends apt-utils
 
       # stable: final releases. testing: every release, RCs included.
+      # nightly: the rolling `nightly` pre-release, and nothing else.
       - name: Download the .deb of every release
         shell: bash
         run: |
-          mkdir -p debs/stable debs/testing
+          mkdir -p debs/stable debs/testing debs/nightly
           gh release list --exclude-drafts --limit 1000 \
             --json tagName,isPrerelease --jq '.[] | [.tagName, .isPrerelease] | @tsv' \
             | while IFS=$'\t' read -r tag prerelease; do
@@ -54,10 +57,14 @@ jobs:
                 grep -q '\.deb$' <<<"$names" || continue
                 mkdir "debs/$tag"
                 gh release download "$tag" --pattern '*.deb' --dir "debs/$tag"
+                if [ "$tag" = nightly ]; then
+                  cp "debs/$tag"/*.deb debs/nightly/
+                  continue
+                fi
                 cp "debs/$tag"/*.deb debs/testing/
                 if [ "$prerelease" != true ]; then cp "debs/$tag"/*.deb debs/stable/; fi
               done
-          ls debs/stable debs/testing
+          ls debs/stable debs/testing debs/nightly
 
       - name: Build the signed repository
         env:

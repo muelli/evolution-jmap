@@ -2,26 +2,31 @@
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# Build the signed APT repository (a static site) from release .deb files.
+# Build the signed APT repository and the project website (a static site).
 #
 #   ci/apt-repo.sh DEBS_DIR SITE_DIR
 #
 # DEBS_DIR/stable/*.deb is the set for the "stable" suite (final releases).
 # DEBS_DIR/testing/*.deb is the set for "testing" (all releases, with RCs).
+# DEBS_DIR/nightly/*.deb is the set for "nightly" (one package per master
+# commit). Its Release file has NotAutomatic, so apt never selects it unless
+# the user asks, and ButAutomaticUpgrades, so an installed nightly upgrades.
 # SITE_DIR must not exist or must be empty. The site is rebuilt from scratch.
 # APT_SIGNING_KEY holds the armored, passphrase-less OpenPGP secret key.
 # APT_REPO_URL (optional) is the public URL, used on the index page only.
+# The website comes from website/ (see ci/website-build.py).
 set -euo pipefail
 
 debs="${1:?usage: apt-repo.sh DEBS_DIR SITE_DIR}"
 site="${2:?usage: apt-repo.sh DEBS_DIR SITE_DIR}"
 : "${APT_SIGNING_KEY:?APT_SIGNING_KEY is empty: set the repository secret}"
 url="${APT_REPO_URL:-https://muelli.github.io/evolution-jmap/}"
-suites="stable testing"
+suites="stable testing nightly"
+website="$(cd "$(dirname "$0")/../website" && pwd)"
 
 die() { echo "apt-repo: $*" >&2; exit 1; }
 
-for tool in apt-ftparchive dpkg-deb gpg gzip; do
+for tool in apt-ftparchive dpkg-deb gpg gzip python3; do
     command -v "$tool" >/dev/null || die "$tool is not installed"
 done
 for suite in $suites; do
@@ -43,7 +48,9 @@ printf '%s\n' "$APT_SIGNING_KEY" | gpg --batch --quiet --import 2>/dev/null \
 fpr="$(gpg --batch --with-colons --list-secret-keys | awk -F: '/^fpr:/ {print $10; exit}')"
 [ -n "$fpr" ] || die "APT_SIGNING_KEY holds no secret key"
 
-# One pool for both suites. The same file name must mean the same bytes.
+# One pool for all suites. The same file name must mean the same bytes.
+# The file name is made from the control fields: GitHub changes some
+# characters (for example "~") in the names of release assets.
 pool="$site/pool/main"
 archs=""
 for suite in $suites; do
@@ -51,11 +58,13 @@ for suite in $suites; do
         [ -e "$deb" ] || continue
         name="$(dpkg-deb -f "$deb" Package)"
         arch="$(dpkg-deb -f "$deb" Architecture)"
+        ver="$(dpkg-deb -f "$deb" Version)"
         dir="$pool/${name:0:1}/$name"
         mkdir -p "$dir"
-        dest="$dir/$(basename "$deb")"
+        base="${name}_${ver#*:}_${arch}.deb"
+        dest="$dir/$base"
         if [ -e "$dest" ]; then
-            cmp -s "$deb" "$dest" || die "$(basename "$deb") differs between releases"
+            cmp -s "$deb" "$dest" || die "$base differs between releases"
         else
             cp "$deb" "$dest"
         fi
@@ -73,8 +82,10 @@ for suite in $suites; do
     for deb in "$debs/$suite"/*.deb; do
         [ -e "$deb" ] || continue
         name="$(dpkg-deb -f "$deb" Package)"
+        ver="$(dpkg-deb -f "$deb" Version)"
+        arch="$(dpkg-deb -f "$deb" Architecture)"
         mkdir -p "$stage/pool/main/${name:0:1}/$name"
-        cp "$deb" "$stage/pool/main/${name:0:1}/$name/"
+        cp "$deb" "$stage/pool/main/${name:0:1}/$name/${name}_${ver#*:}_${arch}.deb"
     done
 
     dist="$site/dists/$suite"
@@ -85,7 +96,14 @@ for suite in $suites; do
         gzip -9n < "$bin/Packages" > "$bin/Packages.gz"
     done
 
+    # NotAutomatic: priority 1, so apt picks the suite only on request.
+    extra=()
+    if [ "$suite" = nightly ]; then
+        extra=(-o APT::FTPArchive::Release::NotAutomatic=yes
+               -o APT::FTPArchive::Release::ButAutomaticUpgrades=yes)
+    fi
     apt-ftparchive \
+        "${extra[@]}" \
         -o APT::FTPArchive::Release::Origin=evolution-jmap \
         -o APT::FTPArchive::Release::Label=evolution-jmap \
         -o APT::FTPArchive::Release::Suite="$suite" \
@@ -107,35 +125,8 @@ done
 gpg --batch --armor --export "$fpr" > "$site/evolution-jmap-archive-keyring.asc"
 gpg --batch --export "$fpr" > "$site/evolution-jmap-archive-keyring.gpg"
 
-cat > "$site/index.html" <<EOF
-<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>evolution-jmap APT repository</title>
-</head>
-<body>
-<h1>evolution-jmap APT repository</h1>
-<p>Packages for Ubuntu 26.04 (amd64). Signing key fingerprint:</p>
-<pre>$fpr</pre>
-<p>Install the key:</p>
-<pre>sudo install -d -m 0755 /etc/apt/keyrings
-curl -fsSL ${url}evolution-jmap-archive-keyring.asc \\
-  | sudo tee /etc/apt/keyrings/evolution-jmap.asc &gt;/dev/null</pre>
-<p>Add the source (use <code>testing</code> for release candidates):</p>
-<pre>sudo tee /etc/apt/sources.list.d/evolution-jmap.sources &gt;/dev/null &lt;&lt;'SRC'
-Types: deb
-URIs: ${url}
-Suites: stable
-Components: main
-Signed-By: /etc/apt/keyrings/evolution-jmap.asc
-SRC
-sudo apt update
-sudo apt install evolution-jmap</pre>
-<p>Details: <a href="https://github.com/muelli/evolution-jmap/blob/master/docs/apt-repository.md">docs/apt-repository.md</a></p>
-</body>
-</html>
-EOF
+python3 -I "$(dirname "$0")/website-build.py" \
+    --website "$website" --site "$site" --url "$url" --fingerprint "$fpr" \
+    --debs "$debs"
 
 echo "apt-repo: wrote $site (key $fpr, architectures: $archs)"
