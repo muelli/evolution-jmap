@@ -214,3 +214,58 @@ pub fn delete_collection(client: &Client, doomed: &Doomed) -> Result<(), DeleteF
 
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use serde_json::Value;
+
+    use super::rejects_on_destroy_remove_contents;
+
+    fn invalid_arguments(names: &[&str]) -> jmap_client::Error {
+        jmap_client::Error::Method(
+            jmap_proto::error::MethodError::new(jmap_proto::error::method::INVALID_ARGUMENTS)
+                .with_extra(BTreeMap::from([(
+                    "arguments".to_owned(),
+                    Value::Array(
+                        names
+                            .iter()
+                            .map(|name| Value::String((*name).to_owned()))
+                            .collect(),
+                    ),
+                )])),
+        )
+    }
+
+    #[test]
+    fn true_only_for_invalid_arguments_naming_on_destroy_remove_contents() {
+        assert!(rejects_on_destroy_remove_contents(&invalid_arguments(&[
+            "onDestroyRemoveContents"
+        ])));
+    }
+
+    #[test]
+    fn false_for_invalid_arguments_naming_a_different_argument() {
+        // Both conditions matter: the error type alone is not enough. A
+        // server can reject Calendar/set for another argument entirely.
+        assert!(!rejects_on_destroy_remove_contents(&invalid_arguments(&[
+            "shareWith"
+        ])));
+    }
+
+    #[test]
+    fn false_for_a_different_method_error() {
+        let error = jmap_client::Error::Method(jmap_proto::error::MethodError::new(
+            jmap_proto::error::method::SERVER_FAIL,
+        ));
+        assert!(!rejects_on_destroy_remove_contents(&error));
+    }
+
+    #[test]
+    fn false_for_a_non_method_error() {
+        assert!(!rejects_on_destroy_remove_contents(
+            &jmap_client::Error::Transport("connection refused".to_owned())
+        ));
+    }
+}

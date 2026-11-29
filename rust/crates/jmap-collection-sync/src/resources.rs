@@ -587,4 +587,26 @@ mod tests {
             "accountNotSupportedByMethod must not be read as a failed listing"
         );
     }
+
+    #[test]
+    fn a_different_method_error_keeps_the_existing_children() {
+        // Unlike accountNotSupportedByMethod, a different error gives no
+        // definite answer about the share. Read it as a failed request, so
+        // the account's existing children stay instead of being cleared.
+        let account = ServiceAccount {
+            id: Id::new("shared"),
+            name: "owner@example.com".to_owned(),
+            read_only: false,
+        };
+        let error = jmap_client::Error::Method(jmap_proto::error::MethodError::new(
+            jmap_proto::error::method::SERVER_FAIL,
+        ));
+
+        let listing = shared_resources::<AddressBook>(&account, "address books", Err(error));
+
+        assert_eq!(
+            listing, None,
+            "a server failure must not be read as an empty listing"
+        );
+    }
 }
