@@ -22,6 +22,7 @@ jmap-client 0
 jmap-collection-sync 0
 jmap-config 242
 jmap-config-module 4
+jmap-crosscheck 0
 jmap-functional 1
 jmap-ical 0
 jmap-mail 717
