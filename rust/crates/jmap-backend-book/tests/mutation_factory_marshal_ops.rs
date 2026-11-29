@@ -7,9 +7,9 @@
 use std::ffi::CStr;
 
 use eds_sys::{
-    E_BOOK_CLIENT_ERROR_CONTACT_NOT_FOUND, E_CLIENT_ERROR_INVALID_ARG, EBookMetaBackendInfo,
-    e_book_backend_factory_get_type, e_book_client_error_quark, e_book_meta_backend_info_free,
-    e_client_error_quark,
+    E_BOOK_CLIENT_ERROR_CONTACT_NOT_FOUND, E_CLIENT_ERROR_INVALID_ARG, E_CLIENT_ERROR_OUT_OF_SYNC,
+    EBookMetaBackendInfo, e_book_backend_factory_get_type, e_book_client_error_quark,
+    e_book_meta_backend_info_free, e_client_error_quark,
 };
 use glib_sys::{GType, g_slist_free_full, g_slist_length, g_slist_nth_data};
 use jmap_backend_book::connect::{ACCEPTED_AUTH_RESULT, write_auth_result};
@@ -237,5 +237,42 @@ fn connect_constants_and_auth_result_writing() {
         let mut out_result = eds_sys::E_SOURCE_AUTHENTICATION_REJECTED;
         write_auth_result(&mut out_result, ACCEPTED_AUTH_RESULT);
         assert_eq!(out_result, ACCEPTED_AUTH_RESULT);
+    }
+}
+
+#[test]
+fn ops_to_gerror_photo_too_large_formats_size_and_maps_invalid_arg() {
+    let photo_err = SyncError::PhotoTooLarge {
+        photo_octets: 1_048_576,
+    };
+    let gerror = ops::to_gerror(&photo_err);
+    assert!(!gerror.is_null());
+    unsafe {
+        assert_eq!((*gerror).domain, e_client_error_quark());
+        assert_eq!((*gerror).code, E_CLIENT_ERROR_INVALID_ARG as i32);
+        let msg = CStr::from_ptr((*gerror).message).to_str().unwrap();
+        assert!(
+            (msg.contains("1.0") || msg.contains("1")) && msg.contains("MB"),
+            "expected formatted size in error message, got: {msg}"
+        );
+        assert!(
+            !msg.contains("xyzzy") && !msg.is_empty(),
+            "mutated format_size string detected"
+        );
+        glib_sys::g_error_free(gerror);
+    }
+}
+
+#[test]
+fn ops_to_gerror_out_of_sync_maps_to_out_of_sync_code() {
+    let oos_err = SyncError::OutOfSync("contact-xyz".to_string());
+    let gerror = ops::to_gerror(&oos_err);
+    assert!(!gerror.is_null());
+    unsafe {
+        assert_eq!((*gerror).domain, e_client_error_quark());
+        assert_eq!((*gerror).code, E_CLIENT_ERROR_OUT_OF_SYNC as i32);
+        let msg = CStr::from_ptr((*gerror).message).to_str().unwrap();
+        assert!(msg.contains("contact-xyz"));
+        glib_sys::g_error_free(gerror);
     }
 }

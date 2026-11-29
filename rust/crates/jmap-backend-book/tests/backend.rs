@@ -10,12 +10,13 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use eds_sys::{
+    E_CONFLICT_RESOLUTION_FAIL, E_SOURCE_AUTHENTICATION_ACCEPTED, E_SOURCE_AUTHENTICATION_REJECTED,
     EBackendClass, EBookMetaBackend, EBookMetaBackendClass, EBookMetaBackendInfo, EContact,
     e_backend_get_type, e_book_meta_backend_get_type, e_book_meta_backend_info_free,
 };
 use glib_sys::{
     GError, GFALSE, GSList, GTRUE, g_free, g_slist_free_full, g_slist_length, g_slist_nth_data,
-    gchar,
+    gboolean, gchar,
 };
 use gobject_sys::{
     GTypeQuery, g_type_class_peek, g_type_class_ref, g_type_class_unref, g_type_name,
@@ -303,6 +304,149 @@ fn a_connected_backend_dispatches_load_contact_to_the_sync_layer() {
         let vcard = marshal::vcard_from_contact(contact).expect("rendered");
         assert!(vcard.contains("FN:Vera Oldenburg"), "{vcard}");
         marshal::contact_unref(contact);
+    }
+}
+
+#[test]
+fn a_connected_backend_dispatches_save_contact_to_the_sync_layer() {
+    let fixture = Fixture::start();
+    let class = Class::get();
+    let mut backend = Detached::new();
+    backend.0.store_connection(fixture.sync());
+
+    let vcard = "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Alice Smith\r\nEND:VCARD\r\n";
+    let contact = marshal::contact_from_vcard(vcard);
+    assert!(!contact.is_null());
+
+    let mut new_uid: *mut gchar = ptr::null_mut();
+    let mut new_extra: *mut gchar = ptr::null_mut();
+    let mut error: *mut GError = ptr::null_mut();
+
+    unsafe {
+        let save = class.vfuncs().save_contact_sync.unwrap();
+        assert_eq!(
+            save(
+                backend.as_ptr(),
+                GFALSE,
+                E_CONFLICT_RESOLUTION_FAIL,
+                contact,
+                ptr::null(),
+                0,
+                &mut new_uid,
+                &mut new_extra,
+                ptr::null_mut(),
+                &mut error,
+            ),
+            GTRUE
+        );
+        assert!(error.is_null());
+        assert!(!new_uid.is_null());
+        assert!(!new_extra.is_null());
+
+        g_free(new_uid.cast());
+        g_free(new_extra.cast());
+        marshal::contact_unref(contact);
+    }
+}
+
+#[test]
+fn a_connected_backend_dispatches_remove_contact_to_the_sync_layer() {
+    let fixture = Fixture::start();
+    let id = fixture.seed_default("Vera Oldenburg", "vera@example.com");
+    let uid = CString::new(id.to_string()).unwrap();
+
+    let class = Class::get();
+    let mut backend = Detached::new();
+    backend.0.store_connection(fixture.sync());
+
+    let mut error: *mut GError = ptr::null_mut();
+
+    unsafe {
+        let remove = class.vfuncs().remove_contact_sync.unwrap();
+        assert_eq!(
+            remove(
+                backend.as_ptr(),
+                E_CONFLICT_RESOLUTION_FAIL,
+                uid.as_ptr(),
+                ptr::null(),
+                ptr::null(),
+                0,
+                ptr::null_mut(),
+                &mut error,
+            ),
+            GTRUE
+        );
+        assert!(error.is_null());
+    }
+}
+
+#[test]
+fn a_connected_backend_dispatches_get_changes_to_the_sync_layer() {
+    let fixture = Fixture::start();
+    let (state, _) = fixture.sync().list_existing().unwrap();
+    let class = Class::get();
+    let mut backend = Detached::new();
+    backend.0.store_connection(fixture.sync());
+
+    let tag = CString::new(state.as_str()).unwrap();
+    let mut new_tag: *mut gchar = ptr::null_mut();
+    let mut repeat: gboolean = GFALSE;
+    let mut created: *mut GSList = ptr::null_mut();
+    let mut modified: *mut GSList = ptr::null_mut();
+    let mut removed: *mut GSList = ptr::null_mut();
+    let mut error: *mut GError = ptr::null_mut();
+
+    unsafe {
+        let get_changes = class.vfuncs().get_changes_sync.unwrap();
+        assert_eq!(
+            get_changes(
+                backend.as_ptr(),
+                tag.as_ptr(),
+                GFALSE,
+                &mut new_tag,
+                &mut repeat,
+                &mut created,
+                &mut modified,
+                &mut removed,
+                ptr::null_mut(),
+                &mut error,
+            ),
+            GTRUE
+        );
+        assert!(error.is_null());
+        assert!(!new_tag.is_null());
+        g_free(new_tag.cast());
+    }
+}
+
+#[test]
+fn connect_sync_on_already_connected_backend_reuses_connection() {
+    let fixture = Fixture::start();
+    let class = Class::get();
+    let mut backend = Detached::new();
+    backend.0.store_connection(fixture.sync());
+    assert!(backend.0.is_connected());
+
+    let mut auth_result = E_SOURCE_AUTHENTICATION_REJECTED;
+    let mut error: *mut GError = ptr::null_mut();
+
+    unsafe {
+        let connect = class.vfuncs().connect_sync.unwrap();
+        assert_eq!(
+            connect(
+                backend.as_ptr(),
+                ptr::null(),
+                &mut auth_result,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                &mut error,
+            ),
+            GTRUE
+        );
+        assert!(error.is_null());
+        assert_eq!(auth_result, E_SOURCE_AUTHENTICATION_ACCEPTED);
+        assert!(backend.0.is_connected());
     }
 }
 

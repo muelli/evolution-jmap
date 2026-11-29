@@ -966,11 +966,134 @@ fn each_sync_error_carries_the_code_evolution_routes_on() {
             unsafe { e_client_error_quark() },
             E_CLIENT_ERROR_INVALID_ARG as i32,
         ),
+        (
+            SyncError::OutOfSync("K2".to_owned()),
+            unsafe { e_client_error_quark() },
+            E_CLIENT_ERROR_OUT_OF_SYNC as i32,
+        ),
+        (
+            SyncError::PhotoTooLarge {
+                photo_octets: 1_048_576,
+            },
+            unsafe { e_client_error_quark() },
+            E_CLIENT_ERROR_INVALID_ARG as i32,
+        ),
     ];
 
     for (error, domain, code) in cases {
         let mut gerror = ops::to_gerror(&error);
         // SAFETY: to_gerror hands ownership of a fresh GError over.
         unsafe { assert_error(&mut gerror, domain, code) };
+    }
+}
+
+#[test]
+fn loading_nothing_is_an_invalid_argument_not_a_panic() {
+    let fixture = Fixture::start();
+    let mut error: *mut GError = ptr::null_mut();
+    let mut contact: *mut EContact = ptr::null_mut();
+
+    unsafe {
+        let ok = ops::load_contact(
+            &fixture.sync(),
+            ptr::null(),
+            ptr::null(),
+            &mut contact,
+            ptr::null_mut(),
+            &mut error,
+        );
+        assert_eq!(ok, GFALSE);
+        assert_error(
+            &mut error,
+            e_client_error_quark(),
+            E_CLIENT_ERROR_INVALID_ARG as i32,
+        );
+    }
+}
+
+#[test]
+fn ops_report_errors_when_server_connection_fails() {
+    let fixture = Fixture::start();
+    let sync = fixture.sync();
+    let id = fixture.seed_default("Vera Oldenburg", "vera@example.com");
+    let uid = CString::new(id.to_string()).unwrap();
+    let contact_vcard = "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Alice\r\nEND:VCARD\r\n";
+    let contact = marshal::contact_from_vcard(contact_vcard);
+    assert!(!contact.is_null());
+
+    // Drop the server to simulate connection/transport failures
+    drop(fixture.server);
+
+    let mut error: *mut GError = ptr::null_mut();
+
+    unsafe {
+        // 1. list_existing fails
+        let mut objects: *mut GSList = ptr::null_mut();
+        let mut tag: *mut gchar = ptr::null_mut();
+        assert_eq!(
+            ops::list_existing(&sync, &mut tag, &mut objects, &mut error),
+            GFALSE
+        );
+        assert!(!error.is_null());
+        glib_sys::g_clear_error(&mut error);
+
+        // 2. get_changes fails with Outcome::Failed
+        let tag_c = CString::new("state-1").unwrap();
+        let mut outs = ChangeOuts::default();
+        let outcome = ops::get_changes(
+            &sync,
+            tag_c.as_ptr(),
+            &mut outs.tag,
+            &mut outs.repeat,
+            &mut outs.created,
+            &mut outs.modified,
+            &mut outs.removed,
+            &mut error,
+        );
+        assert!(matches!(outcome, Outcome::Failed), "{outcome:?}");
+        assert!(!error.is_null());
+        glib_sys::g_clear_error(&mut error);
+
+        // 3. load_contact fails
+        let mut out_contact: *mut EContact = ptr::null_mut();
+        assert_eq!(
+            ops::load_contact(
+                &sync,
+                uid.as_ptr(),
+                ptr::null(),
+                &mut out_contact,
+                ptr::null_mut(),
+                &mut error,
+            ),
+            GFALSE
+        );
+        assert!(!error.is_null());
+        glib_sys::g_clear_error(&mut error);
+
+        // 4. save_contact fails
+        let mut new_uid: *mut gchar = ptr::null_mut();
+        let mut new_extra: *mut gchar = ptr::null_mut();
+        assert_eq!(
+            ops::save_contact(
+                &sync,
+                GFALSE,
+                E_CONFLICT_RESOLUTION_FAIL,
+                contact,
+                ptr::null(),
+                &mut new_uid,
+                &mut new_extra,
+                &mut error,
+            ),
+            GFALSE
+        );
+        assert!(!error.is_null());
+        glib_sys::g_clear_error(&mut error);
+
+        // 5. remove_contact fails
+        assert_eq!(ops::remove_contact(&sync, uid.as_ptr(), &mut error), GFALSE);
+        assert!(!error.is_null());
+        glib_sys::g_clear_error(&mut error);
+
+        marshal::contact_unref(contact);
     }
 }
