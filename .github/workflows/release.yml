@@ -12,6 +12,8 @@
 # needs the Evolution/EDS headers the modules link against and dpkg-shlibdeps
 # to read the result. cmake/tests/check-release-workflow.cmake checks the
 # properties of this file that only a pushed tag would otherwise exercise.
+# A third job, apt-repo, republishes the signed APT repository
+# (docs/apt-repository.md).
 
 name: Release
 
@@ -149,6 +151,22 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # A tag with -rc in its name is a pre-release: the APT repository
+          # keeps it out of the stable suite.
+          flags=()
+          case "${GITHUB_REF_NAME}" in *-rc*) flags+=(--prerelease) ;; esac
           gh release create "${GITHUB_REF_NAME}" dist/* \
             --title "${GITHUB_REF_NAME}" \
-            --generate-notes
+            --generate-notes "${flags[@]}"
+
+  # After the release exists: the repository is rebuilt from all releases.
+  apt-repo:
+    needs: [release]
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/apt-repo.yml
+    secrets:
+      APT_SIGNING_KEY: ${{ secrets.APT_SIGNING_KEY }}

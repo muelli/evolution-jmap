@@ -7,7 +7,7 @@
 #   SOURCE_DIR    the checkout root, which is where the CI configs live
 #
 # Only a pushed tag runs a release workflow. Thus an error shows only when a
-# release is already half-published. The four properties below do not need a
+# release is already half-published. The five properties below do not need a
 # run, and an ordinary edit can silently break each one:
 #
 # 1. The release attests all that it publishes, and publishes all that it
@@ -29,6 +29,12 @@
 #    package the SBOM describes. An `actions/attest-sbom` step with the .deb
 #    as subject and the SBOM from dist/ lets `gh attestation verify
 #    --predicate-type https://cyclonedx.org/bom` show that.
+# 5. The release feeds the APT repository. The release creates `-rc` tags as
+#    pre-releases, because the stable suite is every release that is not a
+#    pre-release. A job calls the reusable apt-repo.yml after the release job,
+#    because a release made with GITHUB_TOKEN starts no other workflow. That
+#    workflow takes the signing key as a secret and deploys to Pages. If one
+#    link breaks, no error shows until a user runs `apt update`.
 
 cmake_minimum_required(VERSION 3.14)
 
@@ -300,8 +306,47 @@ if(NOT _sbom_is_released)
 		"signs is not the one the release publishes")
 endif()
 
+#
+# 5. The release feeds the APT repository.
+#
+set(APT_WORKFLOW ".github/workflows/apt-repo.yml")
+if(NOT EXISTS "${SOURCE_DIR}/${APT_WORKFLOW}")
+	message(FATAL_ERROR "${APT_WORKFLOW} does not exist; nothing publishes the APT repository")
+endif()
+file(READ "${SOURCE_DIR}/${APT_WORKFLOW}" _apt_text)
+
+if(NOT _release_text MATCHES "-rc[^\n]*--prerelease")
+	message(FATAL_ERROR
+		"${RELEASE_WORKFLOW} does not mark a tag with -rc as a pre-release "
+		"(--prerelease), so a release candidate would enter the stable APT suite")
+endif()
+string(FIND "${_release_text}" "\n  apt-repo:\n" _job_pos)
+if(_job_pos EQUAL -1)
+	message(FATAL_ERROR "${RELEASE_WORKFLOW} has no apt-repo job, so a release does not update the APT repository")
+endif()
+string(SUBSTRING "${_release_text}" ${_job_pos} -1 _apt_job)
+if(NOT _apt_job MATCHES "needs:[ \t]*\\[release\\]"
+		OR NOT _apt_job MATCHES "uses:[ \t]*\\./\\.github/workflows/apt-repo\\.yml")
+	message(FATAL_ERROR
+		"the apt-repo job in ${RELEASE_WORKFLOW} must `needs: [release]` and "
+		"`uses: ./.github/workflows/apt-repo.yml`")
+endif()
+if(NOT _release_text MATCHES "APT_SIGNING_KEY:[ \t]*\\$\\{\\{[ \t]*secrets\\.APT_SIGNING_KEY[ \t]*\\}\\}")
+	message(FATAL_ERROR
+		"${RELEASE_WORKFLOW} does not pass secrets.APT_SIGNING_KEY to the "
+		"apt-repo.yml call, so the repository cannot be signed")
+endif()
+foreach(_needle "workflow_call:" "workflow_dispatch:" "APT_SIGNING_KEY:"
+		"actions/deploy-pages@" "name: github-pages" "ci/apt-repo.sh")
+	string(FIND "${_apt_text}" "${_needle}" _pos)
+	if(_pos EQUAL -1)
+		message(FATAL_ERROR "${APT_WORKFLOW} lacks `${_needle}`")
+	endif()
+endforeach()
+
 list(GET _digests 0 _digest)
 list(LENGTH _attested _attested_count)
 message(STATUS "release workflow: attests and publishes ${_attested_count} path pattern(s): ${_attested}")
 message(STATUS "  shared CI image pinned at @${_digest} by every config that names it")
 message(STATUS "  SBOM ${_sbom_paths} attested against ${_sbom_subjects}")
+message(STATUS "  APT repository: release calls ${APT_WORKFLOW}; -rc tags are pre-releases")
