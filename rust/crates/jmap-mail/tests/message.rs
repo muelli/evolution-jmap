@@ -587,6 +587,161 @@ fn an_opened_message_message_id_hashes_consistently() {
     unsafe { g_object_unref(folder.cast()) };
 }
 
+/// An empty uid is not a message Camel ever handed out, and it is a
+/// different branch from a uid the account no longer holds: the vfunc never
+/// asks the store at all, the same way an empty OAuth 2.0 token is caught
+/// before any request goes out elsewhere in this crate.
+#[test]
+fn an_empty_uid_is_an_invalid_uid() {
+    let (_server, _account, folder) = with_one_message();
+    let uid = CString::new("").expect("an empty uid has no NUL to begin with");
+
+    let opened = Opened::straight(folder, &uid);
+
+    assert!(opened.message.is_null(), "an empty uid opened a message");
+    assert!(!opened.error.is_null(), "it failed without saying why");
+    // SAFETY: a live GError, and the quark accessor takes no arguments.
+    unsafe {
+        assert_eq!((*opened.error).domain, camel_folder_error_quark());
+        assert_eq!(
+            (*opened.error).code,
+            CAMEL_FOLDER_ERROR_INVALID_UID as i32,
+            "reported as {}",
+            opened.message_text()
+        );
+    }
+
+    drop(opened);
+    // SAFETY: the one reference this test took.
+    unsafe { g_object_unref(folder.cast()) };
+}
+
+/// `get_message_cached` has no uid pre-check of its own; an empty uid reaches
+/// `cached_message`'s read directly, which answers the same way as a uid
+/// never cached: a miss, not a panic.
+#[test]
+fn get_message_cached_with_an_empty_uid_is_a_miss() {
+    let (_server, _account, folder) = with_one_message();
+    let uid = CString::new("").expect("an empty uid has no NUL to begin with");
+
+    let cached = Cached::of(folder, &uid);
+
+    assert!(
+        cached.message.is_null(),
+        "an empty uid answered the lock-free path"
+    );
+
+    // SAFETY: the one reference this test took.
+    unsafe { g_object_unref(folder.cast()) };
+}
+
+/// `get_message_sync` checks the cache itself, not only through
+/// `get_message_cached`. `camel_folder_get_message_sync` (what `Opened::of`
+/// drives) never reaches that check: its own lock-free pre-check already
+/// serves a cached message before the locked vfunc runs at all. Only a
+/// caller that reaches the vfunc directly, bypassing the wrapper, drives
+/// `get_message_sync` past its first lines and into this check.
+/// `Opened::straight` is such a caller.
+#[test]
+fn get_message_sync_itself_also_serves_an_already_cached_message() {
+    let (server, _account, folder) = with_one_message();
+    let uid = the_one_uid(folder);
+
+    Opened::of(folder, &uid).expect_message();
+    drop(server);
+
+    let reopened = Opened::straight(folder, &uid);
+    let message = reopened.expect_message();
+    // SAFETY: a live message; the accessor borrows from it.
+    unsafe {
+        assert_eq!(
+            borrowed(camel_mime_message_get_subject(message)).as_deref(),
+            Some(SUBJECT),
+            "the cached message is not the one that was opened"
+        );
+    }
+
+    drop(reopened);
+    // SAFETY: the one reference this test took.
+    unsafe { g_object_unref(folder.cast()) };
+}
+
+/// A shared mailbox whose owning account id holds a byte
+/// `crate::cache::valid_key` refuses (a server can name an account anything,
+/// including an address with a dot and an `@`) gets no cache directory at
+/// all: `account_cache_dir` answers `None` for such an id, so the folder's
+/// `cache()` is `None` too. `get_message_sync` must still open the message,
+/// it just has nothing to write the download into.
+///
+/// Found: this is a real gap, not only an uncovered branch. The message
+/// opens live every time; nothing ever serves it offline. That is a loss of
+/// a convenience, not of correctness: no crash, no wrong message, no data
+/// loss. Acceptable as is.
+#[test]
+fn a_shared_mailbox_with_no_cache_key_opens_live_but_never_caches() {
+    const SHARED_SUBJECT: &str = "A message from an odd account id";
+    const SHARED_BODY: &str = "The owning account id has a dot and an at sign in it.";
+
+    let server = MockServer::builder().start();
+    let odd_owner = Id::new("owner@example.com");
+    let shared_uid = {
+        let state = server.state();
+        let mut state = state.lock().unwrap();
+        let sharer = state.add_account(odd_owner.clone(), "owner@example.com");
+        sharer.is_personal = false;
+        let mailbox = sharer.seed_mailbox("Inbox", None);
+        sharer.seed_email(EmailSeed::new(
+            mailbox,
+            ("Carol", "carol@example.com"),
+            SHARED_SUBJECT,
+            SHARED_BODY,
+            "2026-01-20T09:00:00Z",
+        ))
+    };
+
+    let account = Account::open();
+    account.connect(sync_against(&server));
+    account
+        .jmap()
+        .folders(0)
+        .expect("the shared folder was listed");
+
+    let path = CString::new("Shared/owner@example.com/Inbox").expect("a path with no NUL");
+    let mut error: *mut GError = ptr::null_mut();
+    // SAFETY: a live store and a NUL-terminated path alive across the call.
+    let folder = unsafe {
+        camel_store_get_folder_sync(
+            account.store,
+            path.as_ptr(),
+            CAMEL_STORE_FOLDER_NONE,
+            ptr::null_mut(),
+            &mut error,
+        )
+    };
+    assert!(!folder.is_null(), "the shared inbox did not open");
+
+    let uid = CString::new(shared_uid.as_str()).expect("a uid with no NUL");
+    let opened = Opened::of(folder, &uid);
+    let message = opened.expect_message();
+    let body = body_of(message);
+    assert!(
+        body.contains(SHARED_BODY),
+        "the shared inbox served the wrong message body: {body:?}"
+    );
+    drop(opened);
+
+    drop(server);
+    let reopened = Opened::straight(folder, &uid);
+    assert!(
+        reopened.message.is_null(),
+        "a message opened with no cache key still answered with the server gone"
+    );
+
+    drop(reopened);
+    // SAFETY: the one reference this test took.
+    unsafe { g_object_unref(folder.cast()) };
+}
+
 /// A shared mailbox's messages cache under the *owning* account, not the
 /// store's own, when the two accounts' message ids collide.
 ///
