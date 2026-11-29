@@ -6,7 +6,14 @@
 # defines the five install components and their directories.
 
 set(CPACK_PACKAGE_NAME "${PACKAGE_NAME}")
-set(CPACK_PACKAGE_VERSION "${VERSION}")
+# Nightly builds set the .deb version only. Everything else keeps VERSION.
+set(DEB_VERSION_OVERRIDE "" CACHE STRING "Version of the .deb, if not VERSION")
+if(DEB_VERSION_OVERRIDE)
+	set(PACKAGE_DEB_VERSION "${DEB_VERSION_OVERRIDE}")
+else()
+	set(PACKAGE_DEB_VERSION "${VERSION}")
+endif()
+set(CPACK_PACKAGE_VERSION "${PACKAGE_DEB_VERSION}")
 set(CPACK_PACKAGE_VENDOR "Tobias Mueller")
 set(CPACK_PACKAGE_CONTACT "Tobias Mueller <muelli@cryptobitch.de>")
 set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "JMAP support for GNOME Evolution")
@@ -194,7 +201,7 @@ add_test(
 		"-DBUILD_DIR=${CMAKE_BINARY_DIR}"
 		"-DSTAGE_DIR=${CMAKE_BINARY_DIR}/package-test"
 		"-DPACKAGE_NAME=${PACKAGE_NAME}"
-		"-DPACKAGE_VERSION=${VERSION}"
+		"-DPACKAGE_VERSION=${PACKAGE_DEB_VERSION}"
 		"-DPACKAGE_SUMMARY=${CPACK_PACKAGE_DESCRIPTION_SUMMARY}"
 		"-DEXPECTED=${_expected_package_files}"
 		-P "${CMAKE_SOURCE_DIR}/cmake/tests/check-deb-package.cmake"
@@ -236,6 +243,15 @@ add_test(
 		"-DSOURCE_DIR=${CMAKE_SOURCE_DIR}"
 		-P "${CMAKE_SOURCE_DIR}/cmake/tests/check-release-workflow.cmake"
 )
+
+# A nightly .deb must sort between the last release and the next one.
+find_program(BASH_EXECUTABLE bash)
+if(BASH_EXECUTABLE)
+	add_test(
+		NAME nightly-version-order
+		COMMAND ${BASH_EXECUTABLE} "${CMAKE_SOURCE_DIR}/cmake/tests/check-nightly-version.sh"
+	)
+endif()
 
 # Track C1: CI keeps the .deb lintian-clean. lintian is optional: not all build
 # machines have it (`ci/install-deps.sh` installs it for CI). Thus the test is
