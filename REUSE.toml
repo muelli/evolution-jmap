@@ -38,6 +38,9 @@ path = [
     "rust/crates/jmap-mail/libcameljmap.urls",
     "README.md",
     "docs/**",
+    # The website gallery: the manifest cannot hold a comment, and the
+    # screenshots and videos are made by this project.
+    "website/media/**",
     # Written by xgettext, which puts its own boilerplate at the top of the
     # file and would have the header rewritten on every regeneration.
     "po/evolution-jmap.pot",

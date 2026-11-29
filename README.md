@@ -72,7 +72,9 @@ ctest --test-dir build
 
 For Ubuntu 26.04, a signed APT repository has the package. Set it up as
 [docs/apt-repository.md](docs/apt-repository.md) describes, then run
-`sudo apt install evolution-jmap`.
+`sudo apt install evolution-jmap`. The repository also has a `nightly`
+suite with a package for each commit on `master`; the page explains how to
+opt in. See the [project website](https://muelli.github.io/evolution-jmap/).
 
 The fingerprint of the repository signing key is:
 
