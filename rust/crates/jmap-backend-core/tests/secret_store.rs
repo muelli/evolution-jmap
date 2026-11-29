@@ -8,6 +8,8 @@
 //! a locked keyring. Thus the proof that a direct Secret Service query *does*
 //! see it must come from a secret service that is really locked.
 //! `crate::resolver`'s live `_jmap._tcp` lookup has the same standard.
+//! A fake service ([`fake_service`]) shows only the replies that
+//! `gnome-keyring-daemon` cannot give: no reply, and a wrong property type.
 //!
 //! # Why every test here re-executes this binary
 //!
@@ -41,6 +43,8 @@ use std::fs::{self, File};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::ptr;
+use std::time::Instant;
 
 /// A parent test sets this on the child that it re-executes. It is absent in
 /// all other processes.
@@ -55,6 +59,13 @@ const ANSWER: &str = "default-collection-is-locked=";
 /// scenario below is *defined* by a difference between the two answers.
 const ANSWER_AVAILABLE: &str = "service-is-available=";
 
+/// The time in milliseconds that the probe waited for [`ANSWER`].
+const ANSWER_MS: &str = "default-collection-is-locked-ms=";
+
+/// A parent test sets this on the fake secret service that it starts. The
+/// value names the [`Fake`] behaviour.
+const FAKE: &str = "JMAP_SECRET_STORE_FAKE";
+
 /// The child part of every test below: report what the module says about the
 /// bus of this process, and nothing else.
 ///
@@ -67,10 +78,10 @@ fn probe() {
     if env::var_os(PROBE).is_none() {
         return;
     }
-    println!(
-        "{ANSWER}{:?}",
-        jmap_backend_core::secret_store::default_collection_is_locked()
-    );
+    let started = Instant::now();
+    let locked = jmap_backend_core::secret_store::default_collection_is_locked();
+    println!("{ANSWER_MS}{}", started.elapsed().as_millis());
+    println!("{ANSWER}{locked:?}");
     println!(
         "{ANSWER_AVAILABLE}{:?}",
         jmap_backend_core::secret_store::service_is_available()
@@ -442,4 +453,175 @@ fn a_running_secret_service_reports_available() {
     let root = scratch("running-available");
     assert_eq!(availability_in(&root, UNLOCK, None), "Some(true)");
     assert_eq!(keyring_daemons(&root.join("run")), Vec::<i32>::new());
+}
+
+/// The behaviours of the fake secret service. `gnome-keyring-daemon` cannot
+/// show them, but another secret service or a stopped daemon can.
+#[derive(Clone, Copy)]
+enum Fake {
+    /// The service gets `ReadAlias` and never replies, like a stopped daemon.
+    Silent,
+    /// `Locked` is a string, not a boolean.
+    StringLocked,
+}
+
+impl Fake {
+    fn from_env() -> Option<Self> {
+        match env::var(FAKE).ok()?.as_str() {
+            "silent" => Some(Self::Silent),
+            "string-locked" => Some(Self::StringLocked),
+            other => panic!("unknown {FAKE} value {other:?}"),
+        }
+    }
+}
+
+const FAKE_COLLECTION: &std::ffi::CStr = c"/org/freedesktop/secrets/collection/login";
+
+/// The two members of the Secret Service API that the module asks for.
+/// `Locked` has the type `s`, so GDBus sends a string for the string case.
+const FAKE_INTROSPECTION: &std::ffi::CStr = c"<node>
+  <interface name='org.freedesktop.Secret.Service'>
+    <method name='ReadAlias'>
+      <arg name='name' type='s' direction='in'/>
+      <arg name='collection' type='o' direction='out'/>
+    </method>
+  </interface>
+  <interface name='org.freedesktop.Secret.Collection'>
+    <property name='Locked' type='s' access='read'/>
+  </interface>
+</node>";
+
+/// The fake secret service. A setup fragment starts it in the background,
+/// and it runs until its private bus stops.
+#[test]
+#[ignore = "started by the tests below inside a private session bus"]
+fn fake_service() {
+    let Some(fake) = Fake::from_env() else {
+        return;
+    };
+    // SAFETY: a fixed introspection document, a vtable and a `Fake` that live
+    // for the whole process, and a connection that this process keeps.
+    unsafe {
+        let mut error = ptr::null_mut();
+        let connection =
+            gio_sys::g_bus_get_sync(gio_sys::G_BUS_TYPE_SESSION, ptr::null_mut(), &mut error);
+        assert!(!connection.is_null(), "the fake service has no session bus");
+        let node = gio_sys::g_dbus_node_info_new_for_xml(FAKE_INTROSPECTION.as_ptr(), &mut error);
+        assert!(!node.is_null(), "the fake introspection does not parse");
+        let vtable: &'static gio_sys::GDBusInterfaceVTable =
+            Box::leak(Box::new(gio_sys::GDBusInterfaceVTable {
+                method_call: Some(fake_method_call),
+                get_property: Some(fake_get_property),
+                set_property: None,
+                padding: [ptr::null_mut(); 8],
+            }));
+        let user_data: *mut Fake = Box::leak(Box::new(fake));
+        for (path, interface) in [
+            (
+                c"/org/freedesktop/secrets",
+                c"org.freedesktop.Secret.Service",
+            ),
+            (FAKE_COLLECTION, c"org.freedesktop.Secret.Collection"),
+        ] {
+            let info = gio_sys::g_dbus_node_info_lookup_interface(node, interface.as_ptr());
+            let id = gio_sys::g_dbus_connection_register_object(
+                connection,
+                path.as_ptr(),
+                info,
+                vtable,
+                user_data.cast(),
+                None,
+                &mut error,
+            );
+            assert_ne!(id, 0, "the fake service cannot register {interface:?}");
+        }
+        gio_sys::g_bus_own_name_on_connection(
+            connection,
+            c"org.freedesktop.secrets".as_ptr(),
+            gio_sys::G_BUS_NAME_OWNER_FLAGS_NONE,
+            None,
+            None,
+            ptr::null_mut(),
+            None,
+        );
+        // The connection has exit-on-close set, so the process ends with the bus.
+        glib_sys::g_main_loop_run(glib_sys::g_main_loop_new(ptr::null_mut(), glib_sys::GFALSE));
+    }
+}
+
+unsafe extern "C" fn fake_method_call(
+    _connection: *mut gio_sys::GDBusConnection,
+    _sender: *const std::ffi::c_char,
+    _object_path: *const std::ffi::c_char,
+    _interface: *const std::ffi::c_char,
+    _method: *const std::ffi::c_char,
+    _parameters: *mut glib_sys::GVariant,
+    invocation: *mut gio_sys::GDBusMethodInvocation,
+    user_data: glib_sys::gpointer,
+) {
+    // SAFETY: `user_data` is the leaked `Fake` of `fake_service`.
+    match unsafe { *user_data.cast::<Fake>() } {
+        // Keep the invocation and send no reply.
+        Fake::Silent => {}
+        // SAFETY: `invocation` is ours to answer. The call sinks the tuple.
+        Fake::StringLocked => unsafe {
+            let path = [glib_sys::g_variant_new_object_path(
+                FAKE_COLLECTION.as_ptr(),
+            )];
+            gio_sys::g_dbus_method_invocation_return_value(
+                invocation,
+                glib_sys::g_variant_new_tuple(path.as_ptr(), path.len()),
+            );
+        },
+    }
+}
+
+unsafe extern "C" fn fake_get_property(
+    _connection: *mut gio_sys::GDBusConnection,
+    _sender: *const std::ffi::c_char,
+    _object_path: *const std::ffi::c_char,
+    _interface: *const std::ffi::c_char,
+    _property: *const std::ffi::c_char,
+    _error: *mut *mut glib_sys::GError,
+    _user_data: glib_sys::gpointer,
+) -> *mut glib_sys::GVariant {
+    // SAFETY: a NUL-terminated string. GDBus takes the floating reference.
+    unsafe { glib_sys::g_variant_new_string(c"false".as_ptr()) }
+}
+
+/// A setup fragment that starts [`fake_service`] with `behaviour`.
+fn start_fake(behaviour: &str) -> String {
+    format!(
+        r#"{FAKE}={behaviour} "$0" --exact fake_service --ignored --nocapture >/dev/null 2>&1 &"#
+    )
+}
+
+/// A secret service that does not reply costs the user a moment, not the
+/// 25-second default timeout of GDBus. The answer is "do not know".
+#[test]
+#[ignore = "needs dbus-run-session; see the module docs"]
+fn a_secret_service_that_does_not_reply_is_not_known_within_seconds() {
+    let root = scratch("silent");
+    let stdout = run_probe(&root, &start_fake("silent"), None);
+    assert_eq!(extract(&stdout, ANSWER), "None");
+    let waited: u64 = extract(&stdout, ANSWER_MS).parse().expect("a number");
+    assert!(
+        waited < 10_000,
+        "the probe waited {waited} ms for a secret service that does not reply"
+    );
+}
+
+/// A `Locked` property that is not a boolean is "do not know", not "unlocked".
+#[test]
+#[ignore = "needs dbus-run-session; see the module docs"]
+fn a_locked_property_that_is_not_a_boolean_is_not_known() {
+    let root = scratch("string-locked");
+    let stdout = run_probe(&root, &start_fake("string-locked"), None);
+    assert_eq!(extract(&stdout, ANSWER), "None");
+    assert!(
+        !fs::read_to_string(root.join("probe.err"))
+            .expect("read the probe's stderr")
+            .contains("CRITICAL"),
+        "the probe read a string as a boolean"
+    );
 }
