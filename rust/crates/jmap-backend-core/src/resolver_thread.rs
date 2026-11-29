@@ -351,6 +351,62 @@ mod tests {
         );
     }
 
+    /// Builds a live `GSrvTarget` for a `read_target` test. Freed by the
+    /// caller with `g_srv_target_free`.
+    fn new_srv_target(hostname: &CStr, port: u16) -> *mut GSrvTarget {
+        // SAFETY: hostname is a valid NUL-terminated string. g_srv_target_new
+        // copies it; priority and weight do not affect `read_target`.
+        unsafe { gio_sys::g_srv_target_new(hostname.as_ptr(), port, 0, 0) }
+    }
+
+    #[test]
+    fn read_target_returns_none_for_a_null_target() {
+        // SAFETY: read_target checks for a null target before dereferencing.
+        assert_eq!(unsafe { read_target(ptr::null_mut()) }, None);
+    }
+
+    #[test]
+    fn read_target_returns_the_host_and_port() {
+        let target = new_srv_target(c"api.fastmail.com.", 443);
+        // SAFETY: target is a live GSrvTarget from g_srv_target_new, freed below.
+        let result = unsafe { read_target(target) };
+        // SAFETY: target is a live GSrvTarget owned by this test.
+        unsafe { gio_sys::g_srv_target_free(target) };
+        assert_eq!(
+            result,
+            Some(SrvTarget {
+                host: "api.fastmail.com".to_owned(),
+                port: 443,
+            })
+        );
+    }
+
+    #[test]
+    fn read_target_returns_none_for_a_root_hostname() {
+        let target = new_srv_target(c".", 443);
+        // SAFETY: target is a live GSrvTarget from g_srv_target_new, freed below.
+        let result = unsafe { read_target(target) };
+        // SAFETY: target is a live GSrvTarget owned by this test.
+        unsafe { gio_sys::g_srv_target_free(target) };
+        assert_eq!(
+            result, None,
+            "a root hostname means no service here, same as srv_host's own tests"
+        );
+    }
+
+    #[test]
+    fn read_target_returns_none_for_port_zero() {
+        let target = new_srv_target(c"api.fastmail.com.", 0);
+        // SAFETY: target is a live GSrvTarget from g_srv_target_new, freed below.
+        let result = unsafe { read_target(target) };
+        // SAFETY: target is a live GSrvTarget owned by this test.
+        unsafe { gio_sys::g_srv_target_free(target) };
+        assert_eq!(
+            result, None,
+            "port 0 names no service; the caller must not treat it as a usable target"
+        );
+    }
+
     /// `resolve_srv` must dispatch to a worker, and not only report "no
     /// record" itself. A failed lookup and a short-circuited one return the
     /// same `None`. Thus this test checks the round-robin counter, not the
