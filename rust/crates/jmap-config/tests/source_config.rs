@@ -28,11 +28,14 @@ use std::ptr;
 use eds_sys::EExtensionClass;
 use evo_sys::{
     E_CAL_CLIENT_SOURCE_TYPE_EVENTS, E_CAL_CLIENT_SOURCE_TYPE_MEMOS,
-    E_CAL_CLIENT_SOURCE_TYPE_TASKS, ESourceConfigBackendClass, e_book_source_config_get_type,
-    e_cal_source_config_get_type, e_source_config_backend_get_type, e_source_config_get_type,
+    E_CAL_CLIENT_SOURCE_TYPE_TASKS, ESourceConfigBackend, ESourceConfigBackendClass,
+    e_book_source_config_get_type, e_cal_source_config_get_type, e_source_config_backend_get_type,
+    e_source_config_get_type,
 };
-use glib_sys::GType;
-use gobject_sys::{g_type_class_ref, g_type_class_unref, g_type_parent};
+use glib_sys::{GFALSE, GType};
+use gobject_sys::{
+    g_object_unref, g_type_class_ref, g_type_class_unref, g_type_create_instance, g_type_parent,
+};
 use jmap_backend_core::marshal::read_string;
 use jmap_backend_core::subclass::{ObjectSubclass, register_static};
 use jmap_config::source_config::{
@@ -410,4 +413,40 @@ fn each_type_declares_the_dialog_class_its_class_init_asks_for() {
              GLib's class-init lock"
         );
     }
+}
+
+/// `cal_allow_creation` before Evolution attaches a config: the one path
+/// through it that needs no display.
+///
+/// A real candidate needs a live `ECalSourceConfig`, a `GtkBox`, which this VM
+/// cannot build. `g_type_create_instance` skips the construct properties and
+/// `constructed()`, as `jmap-backend-collection/tests/factory.rs` explains for
+/// the same `EExtension:extensible` property, so the backend it returns has
+/// `extensible` still NULL. That is exactly the case the vfunc's own doc
+/// names: "a config that Evolution has not attached yet".
+#[test]
+fn allow_creation_answers_false_with_no_config_attached() {
+    let class = Class::of::<JmapCalConfig>();
+    let allow_creation = class
+        .vfuncs()
+        .allow_creation
+        .expect("no allow_creation vfunc");
+
+    let gtype = register_static::<JmapCalConfig>();
+    // SAFETY: a registered, instantiatable type. `g_type_create_instance`
+    // gives a reference count of one and no live `extensible`.
+    let backend = unsafe { g_type_create_instance(gtype) };
+    assert!(!backend.is_null(), "g_type_create_instance returned NULL");
+
+    // SAFETY: a live instance of the class `allow_creation` belongs to, with
+    // no config attached.
+    let answer = unsafe { allow_creation(backend.cast::<ESourceConfigBackend>()) };
+    assert_eq!(
+        answer, GFALSE,
+        "allow_creation answered TRUE with no config attached"
+    );
+
+    // SAFETY: releases the reference `g_type_create_instance` gave; this ends
+    // in the ordinary dispose and finalize chain.
+    unsafe { g_object_unref(backend.cast()) };
 }
