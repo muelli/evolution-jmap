@@ -1,0 +1,118 @@
+# SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Build a .deb of every commit on master and publish it in the `nightly`
+# suite of the APT repository (docs/apt-repository.md). The packages are
+# assets of one rolling pre-release, tagged `nightly`. apt-repo.yml rebuilds
+# the repository from them. The build is the same as the package job in
+# release.yml, with a version from ci/nightly-version.sh.
+
+name: Nightly package
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+  packages: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  # Packages that stay in the rolling release.
+  KEEP_NIGHTLY: "30"
+
+jobs:
+  package:
+    runs-on: ubuntu-26.04
+    # A newer push makes an unfinished build useless.
+    concurrency:
+      group: nightly-deb-build
+      cancel-in-progress: true
+    container:
+      image: ghcr.io/muelli/evolution-jmap/ci-image@sha256:d08ea96b730fa49f419a453470ff40903a5d61e651a694a4228e00c10d7c2c52
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      # The version needs the tags, to find the last release.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Trust the workspace checkout
+        run: git config --global --add safe.directory "$(pwd)"
+
+      - name: Compute the nightly version
+        id: version
+        run: echo "version=$(ci/nightly-version.sh)" >> "$GITHUB_OUTPUT"
+
+      - name: Build and package (cacheless)
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_INSTALL_PREFIX=/usr \
+            -DDEB_VERSION_OVERRIDE='${{ steps.version.outputs.version }}'
+          cmake --build build
+          ctest --test-dir build --output-on-failure -R '^package-deb'
+          cmake --build build --target package
+          ls -l build/*.deb
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deb
+          path: build/*.deb
+          if-no-files-found: error
+
+  publish:
+    needs: [package]
+    runs-on: ubuntu-26.04
+    # Never cancel a half-finished upload.
+    concurrency:
+      group: nightly-deb-publish
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: deb
+          path: deb
+
+      - name: Attest build provenance (Sigstore/Rekor)
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: deb/*.deb
+
+      - name: Upload to the rolling nightly release
+        run: |
+          if gh release view nightly --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            # Move the tag to this commit. A tag that is not v* starts no release.
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/nightly" \
+              -f sha="$GITHUB_SHA" -F force=true >/dev/null
+          else
+            gh release create nightly --repo "$GITHUB_REPOSITORY" --prerelease \
+              --target "$GITHUB_SHA" --title "Nightly packages" \
+              --notes "Rolling pre-release. Each asset is the package of one master commit. Install from the nightly APT suite: docs/apt-repository.md"
+          fi
+          gh release upload nightly deb/*.deb --repo "$GITHUB_REPOSITORY" --clobber
+          # Keep the newest packages only.
+          gh release view nightly --repo "$GITHUB_REPOSITORY" --json assets \
+            --jq ".assets | sort_by(.createdAt) | reverse | .[$KEEP_NIGHTLY:] | .[].name" \
+            | while read -r name; do
+                gh release delete-asset nightly "$name" --repo "$GITHUB_REPOSITORY" --yes
+              done
+
+  apt-repo:
+    needs: [publish]
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/apt-repo.yml
+    secrets:
+      APT_SIGNING_KEY: ${{ secrets.APT_SIGNING_KEY }}
