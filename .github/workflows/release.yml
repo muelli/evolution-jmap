@@ -38,9 +38,9 @@ jobs:
   # distribution it was built in. Pinning it to the image CI tests in is what
   # makes that description one somebody has checked.
   package:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     container:
-      image: ghcr.io/muelli/evolution-jmap/ci-image@sha256:45706c13ccb1b5123ed81959de5d9c1c0dde9669d2e268e8b46688118695bfae
+      image: ghcr.io/muelli/evolution-jmap/ci-image@sha256:d08ea96b730fa49f419a453470ff40903a5d61e651a694a4228e00c10d7c2c52
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
@@ -81,7 +81,7 @@ jobs:
 
   release:
     needs: [package]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v4
 
