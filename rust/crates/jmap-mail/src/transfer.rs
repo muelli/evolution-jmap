@@ -910,19 +910,8 @@ pub(crate) unsafe fn replay_filing(
                 tracing::trace!(uid = text, "amended a filing queued during the replay");
                 return Replay::nothing();
             }
-            // A click during the request left a keyword change: keep its mark.
-            // SAFETY: a live summary and its live row. Both locks are
-            // recursive, and `push_row` takes them in the same order.
-            unsafe {
-                camel_folder_summary_lock(summary);
-                camel_message_info_property_lock(info.as_ptr());
-                let written = server_keywords(info.as_ptr()).unwrap_or_default();
-                if KeywordChange::between(&written, &row_keywords(info.as_ptr())).is_empty() {
-                    camel_message_info_set_folder_flagged(info.as_ptr(), GFALSE);
-                }
-                camel_message_info_property_unlock(info.as_ptr());
-                camel_folder_summary_unlock(summary);
-            }
+            // SAFETY: a live summary and its live row.
+            unsafe { clear_mark_unless_clicked(summary, info.as_ptr()) };
             tracing::trace!(uid = text, "replayed filing");
             Replay {
                 remove: leaves_here,
@@ -985,7 +974,7 @@ pub(crate) unsafe fn replay_filing(
                 if moving {
                     camel_message_info_set_flags(info.as_ptr(), CAMEL_MESSAGE_DELETED, 0);
                 }
-                camel_message_info_set_folder_flagged(info.as_ptr(), GFALSE);
+                clear_mark_unless_clicked(summary, info.as_ptr());
             }
             tracing::trace!(uid = text, "rolled back filing");
             Replay {
@@ -1008,6 +997,27 @@ pub(crate) unsafe fn replay_filing(
                 failure: Some(other),
             }
         }
+    }
+}
+
+/// Takes the row off the work list, unless a click during the request left
+/// a keyword change on it.
+///
+/// # Safety
+///
+/// `summary` must be a live summary and `info` a live row of it.
+unsafe fn clear_mark_unless_clicked(summary: *mut CamelFolderSummary, info: *mut CamelMessageInfo) {
+    // SAFETY: the contract above. Both locks are recursive, and `push_row`
+    // takes them in the same order.
+    unsafe {
+        camel_folder_summary_lock(summary);
+        camel_message_info_property_lock(info);
+        let written = server_keywords(info).unwrap_or_default();
+        if KeywordChange::between(&written, &row_keywords(info)).is_empty() {
+            camel_message_info_set_folder_flagged(info, GFALSE);
+        }
+        camel_message_info_property_unlock(info);
+        camel_folder_summary_unlock(summary);
     }
 }
 
