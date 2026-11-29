@@ -158,6 +158,61 @@ fn a_scheduled_send_from_an_address_no_identity_covers_is_refused_before_upload(
     assert_eq!(account.submissions.iter().count(), 0);
 }
 
+/// Without a Sent mailbox, `onSuccessUpdateEmail` only removes the draft
+/// keyword: there is no second mailbox to move the message into, so it
+/// stays in Drafts, as the module doc says.
+#[test]
+fn a_server_without_a_sent_mailbox_leaves_the_message_in_drafts() {
+    let server = MockServer::builder().max_delayed_send(86_400).start();
+    let account_id = server.account_id();
+    let drafts_id = {
+        let state = server.state();
+        let mut state = state.lock().unwrap();
+        let account = state.account_mut(&account_id).unwrap();
+        account.seed_identity("Alice", "alice@example.com");
+        account.seed_mailbox("Drafts", Some(role::DRAFTS))
+    };
+    let link = link_to(&server);
+
+    schedule_send(&link, MESSAGE.to_vec(), envelope(), 600).unwrap();
+
+    let state = server.state();
+    let state = state.lock().unwrap();
+    let account = state.account(&account_id).unwrap();
+    let (_, email) = account.emails.iter().next().expect("the staged message");
+    let mailboxes = email.mailbox_ids.as_ref().unwrap();
+    assert_eq!(
+        mailboxes.keys().collect::<Vec<_>>(),
+        vec![&drafts_id],
+        "the message must stay only in Drafts, its one staging mailbox: {mailboxes:?}"
+    );
+    assert!(
+        email
+            .keywords
+            .as_ref()
+            .is_none_or(|keywords| !keywords.contains_key(keyword::DRAFT)),
+        "the draft keyword must be gone once the submission is accepted"
+    );
+}
+
+/// Every network step of this conversation reports a dead server the same
+/// way, through `crate::link::describe`. This checks the first step,
+/// `mailbox_get`; the other calls (`identities`, `upload_blob`,
+/// `email_import`, `submit_email_at`) are the identical one-line delegation.
+#[test]
+fn a_dead_server_is_described_as_unreachable() {
+    let server = MockServer::builder().max_delayed_send(86_400).start();
+    let link = link_to(&server);
+    drop(server);
+
+    let refused = schedule_send(&link, MESSAGE.to_vec(), envelope(), 600)
+        .expect_err("nothing listens on the port any more");
+    assert!(
+        refused.contains("could not be reached"),
+        "must describe a transport failure: {refused}"
+    );
+}
+
 /// An RFC 8621 §6 domain wildcard covers the sender. An exact identity in a
 /// different domain that the server lists first must not win.
 #[test]
