@@ -12,7 +12,7 @@ use jmap_collection_sync::{
     ChildKind, DeleteFailure, Doomed, Fanout, Parts, Requested, create_collection,
     delete_collection,
 };
-use jmap_mock::MockServer;
+use jmap_mock::{HostileScenario, MockServer};
 use jmap_proto::Id;
 use jmap_proto::session::{CAPABILITY_CALENDARS, CAPABILITY_CONTACTS};
 use jmap_tracing_capture::capture;
@@ -192,6 +192,57 @@ fn deleting_a_calendar_on_a_server_that_rejects_remove_contents_retries_with_rem
     assert!(
         !calendar_names(&discovered(&server)).contains(&"Trips".to_owned()),
         "the calendar is still on the server"
+    );
+}
+
+#[test]
+fn deleting_a_calendar_that_fails_for_another_reason_is_not_retried() {
+    // The retry is only for Cyrus's specific invalidArguments rejection of
+    // onDestroyRemoveContents (CYRUS-RFC-FINDINGS.md Finding 21). Any other
+    // failure must propagate once, not retry with onDestroyRemoveEvents.
+    let server = MockServer::builder().start();
+    let client = client(&server);
+    let child = create_collection(&client, &requested(ChildKind::Calendar, "Trips"))
+        .expect("the mock creates calendars");
+
+    {
+        let state = server.state();
+        let mut state = state.lock().unwrap();
+        state
+            .hostile_scenarios
+            .insert(HostileScenario::FailingAdvertisedCapability);
+        // `failing_capability` special-cases Sieve, Quota and Submission; any
+        // other string is matched as a literal method-name prefix.
+        state.failing_capability = Some("Calendar/".to_owned());
+    }
+    let calendar_set_calls = |server: &MockServer| {
+        let state = server.state();
+        let state = state.lock().unwrap();
+        state
+            .method_calls
+            .iter()
+            .filter(|name| *name == "Calendar/set")
+            .count()
+    };
+    let before = calendar_set_calls(&server);
+
+    let failure = delete_collection(
+        &client,
+        &Doomed {
+            kind: ChildKind::Calendar,
+            collection_id: child.collection_id.clone(),
+        },
+    )
+    .expect_err("the mock is configured to fail every Calendar/* call");
+
+    assert!(
+        matches!(failure, DeleteFailure::Client(_)),
+        "expected the server's own refusal, got {failure:?}"
+    );
+    assert_eq!(
+        calendar_set_calls(&server) - before,
+        1,
+        "a failure unrelated to onDestroyRemoveContents must not be retried"
     );
 }
 
