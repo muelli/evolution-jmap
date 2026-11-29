@@ -74,6 +74,17 @@ sudo apt install ./evolution-jmap_*_amd64.deb
   catalogues. `cmake/Packaging.cmake` lists the exact set. The `package-deb`
   CTest test enforces it.
 
+The APT repository (see [apt-repository.md](apt-repository.md)) verifies
+the package for you: `apt` checks the signature of the index and the hash of
+each package. The release workflow also attests the index files:
+
+```bash
+gh attestation verify Release --repo muelli/evolution-jmap
+```
+
+Download `Release` from `dists/stable/` or `dists/testing/` at
+<https://muelli.github.io/evolution-jmap/>.
+
 ## 4. Reproduce the build yourself
 
 `jmap-mockd` is bit-for-bit reproducible. The `reproducible` CI job builds it
