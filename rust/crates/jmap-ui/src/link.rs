@@ -455,6 +455,34 @@ mod describe_tests {
     }
 
     #[test]
+    fn a_403_reads_as_not_allowed_not_as_a_sign_in_prompt() {
+        let error = Error::Http {
+            status: 403,
+            problem: None,
+        };
+        let text = describe(&error);
+        assert!(text.contains("not allowed"));
+        assert!(
+            !text.contains("signed in again"),
+            "{text:?} should not ask for a new sign-in: the account is not rejected"
+        );
+    }
+
+    #[test]
+    fn a_transport_error_names_the_network_detail() {
+        let error = Error::Transport("could not resolve host".into());
+        let text = describe(&error);
+        assert!(text.contains("could not be reached"));
+        assert!(text.contains("could not resolve host"));
+    }
+
+    #[test]
+    fn an_error_with_no_dedicated_sentence_falls_back_to_its_display_text() {
+        let text = describe(&Error::Cancelled);
+        assert_eq!(text, "operation cancelled");
+    }
+
+    #[test]
     fn a_rate_limited_error_keeps_the_servers_own_text_in_full() {
         let error = Error::RateLimited {
             retry_after: Some(std::time::Duration::from_secs(265)),
@@ -473,6 +501,23 @@ mod describe_tests {
             message.contains("You have exceeded the rate limit for this account"),
             "expected the server's own detail kept in full, got: {message}"
         );
+    }
+}
+
+#[cfg(test)]
+mod shell_is_offline_tests {
+    use super::shell_is_offline;
+
+    /// `cargo test` never runs inside the Evolution shell, so no shell
+    /// singleton exists. A page must read that as online: there is no
+    /// evidence of an offline shell, so it tries its network call and
+    /// reports the real failure if one occurs.
+    #[test]
+    fn with_no_shell_singleton_the_account_is_treated_as_online() {
+        // SAFETY: this test's process never calls `e_shell_get_default`'s
+        // constructor path, so the singleton stays unset; reading it is safe
+        // from any thread.
+        assert!(!unsafe { shell_is_offline() });
     }
 }
 
@@ -573,5 +618,211 @@ mod gerror_message_tests {
     #[test]
     fn a_null_error_gives_a_placeholder_text() {
         assert!(!gerror_message(std::ptr::null_mut()).is_empty());
+    }
+
+    /// A live `GError` with no message text is as uninformative as a NULL
+    /// error: the same placeholder applies.
+    #[test]
+    fn a_live_error_with_an_empty_message_gives_a_placeholder_text() {
+        // SAFETY: a static domain string, and an empty NUL-terminated
+        // message. `gerror_message` frees the error.
+        let error = unsafe {
+            g_error_new_literal(
+                g_quark_from_static_string(c"jmap-ui-test".as_ptr()),
+                1,
+                c"".as_ptr(),
+            )
+        };
+        assert!(!gerror_message(error).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod refresh_token_tests {
+    use std::ffi::{CString, c_char, c_int};
+    use std::ptr;
+    use std::sync::OnceLock;
+
+    use eds_sys::{ESource, ESourceClass, e_source_get_type, e_source_get_uid};
+    use gio_sys::GCancellable;
+    use glib_sys::{GError, GFALSE, GTRUE, GType, gboolean, gpointer};
+    use gobject_sys::g_type_register_static_simple;
+    use jmap_client::{Client, Credentials};
+    use jmap_mock::MockServer;
+
+    use super::{AccountLink, SendSource};
+    use crate::session_cache::AccountFeatures;
+
+    /// The answer of the scripted token vfunc, chosen by the uid's prefix so
+    /// that parallel tests do not share state. Mirrors
+    /// `jmap-backend-core`'s `tests/oauth2_token_outcomes.rs`, the only
+    /// other place EDS's token vfunc is scripted this way.
+    unsafe extern "C" fn scripted_token(
+        source: *mut ESource,
+        _cancellable: *mut GCancellable,
+        token: *mut *mut c_char,
+        expires_in: *mut c_int,
+        error: *mut *mut GError,
+    ) -> gboolean {
+        // SAFETY: EDS calls the vfunc with a live source, whose uid it owns.
+        let uid = unsafe { std::ffi::CStr::from_ptr(e_source_get_uid(source)) }.to_string_lossy();
+        match uid.split_once(':').map_or(&*uid, |(key, _)| key) {
+            "token" => {
+                // SAFETY: `token` and `expires_in` are the caller's
+                // out-parameters; the token is a GLib allocation the caller frees.
+                unsafe {
+                    *token = glib_sys::g_strdup(c"refreshed-token".as_ptr());
+                    *expires_in = 3600;
+                }
+                GTRUE
+            }
+            "refused" => {
+                // SAFETY: `error` is the caller's out-parameter, and the call
+                // copies the message.
+                unsafe {
+                    glib_sys::g_set_error_literal(
+                        error,
+                        gio_sys::g_io_error_quark(),
+                        gio_sys::G_IO_ERROR_CONNECTION_REFUSED,
+                        c"invalid_grant".as_ptr(),
+                    )
+                };
+                GFALSE
+            }
+            other => panic!("no scripted answer for {other}"),
+        }
+    }
+
+    unsafe extern "C" fn class_init(class: gpointer, _data: gpointer) {
+        // SAFETY: GLib calls this with the class struct of the type below,
+        // whose size is `ESourceClass`.
+        let class = unsafe { &mut *class.cast::<ESourceClass>() };
+        class.get_oauth2_access_token_sync = Some(scripted_token);
+    }
+
+    /// The `ESource` subclass with the scripted token vfunc, registered once.
+    fn scripted_type() -> GType {
+        static TYPE: OnceLock<GType> = OnceLock::new();
+        *TYPE.get_or_init(|| {
+            // SAFETY: a new type name, and the sizes of the structs that the
+            // parent type uses. GLib copies the name.
+            let gtype = unsafe {
+                g_type_register_static_simple(
+                    e_source_get_type(),
+                    c"JmapUiTestScriptedTokenSource".as_ptr(),
+                    size_of::<ESourceClass>() as u32,
+                    Some(class_init),
+                    size_of::<ESource>() as u32,
+                    None,
+                    0,
+                )
+            };
+            assert_ne!(gtype, 0, "registering the scripted source type failed");
+            gtype
+        })
+    }
+
+    /// A scripted source, adopted into a [`SendSource`] so that
+    /// `refresh_token` reads its uid through the real `oauth2::access_token`
+    /// path, released on drop.
+    fn scripted_send_source(uid: &str) -> SendSource {
+        let uid = CString::new(uid).expect("no NUL in a test uid");
+        let mut error: *mut GError = ptr::null_mut();
+        // SAFETY: the property list is NUL-terminated, the uid outlives the
+        // call, and `ESource` is a `GInitable`.
+        let object = unsafe {
+            gio_sys::g_initable_new(
+                scripted_type(),
+                ptr::null_mut(),
+                &mut error,
+                c"uid".as_ptr(),
+                uid.as_ptr(),
+                ptr::null::<c_char>(),
+            )
+        };
+        assert!(error.is_null(), "initialising the scripted source failed");
+        assert!(!object.is_null());
+        // SAFETY: a live source, and this call's only reference to it.
+        unsafe { SendSource::adopt(object.cast()) }
+    }
+
+    /// A link to the mock, with `refreshable` set to a scripted source: the
+    /// same shape `connect_account` builds for an OAuth 2.0 account.
+    fn linked_with_refreshable(server: &MockServer, uid: &str) -> AccountLink {
+        let client = Client::connect(server.origin(), Credentials::none()).unwrap();
+        let features = AccountFeatures::from_session(&client.session()).expect("a mail account");
+        AccountLink {
+            client,
+            features,
+            refreshable: Some(scripted_send_source(uid)),
+        }
+    }
+
+    #[test]
+    fn a_working_refresh_installs_the_new_token_and_reports_success() {
+        let server = MockServer::builder().start();
+        let link = linked_with_refreshable(&server, "token:a");
+        assert!(link.refresh_token());
+    }
+
+    #[test]
+    fn a_refused_refresh_reports_failure_and_does_not_panic() {
+        let server = MockServer::builder().start();
+        let link = linked_with_refreshable(&server, "refused:a");
+        assert!(!link.refresh_token());
+    }
+
+    /// `AccountLink::call` is the only path a page or a composer extension
+    /// uses; this is the retry branch that a password or API-token link
+    /// (`jmap-ui/tests/link.rs`) cannot reach, because only an OAuth 2.0
+    /// link has a token to refresh.
+    #[test]
+    fn a_401_is_retried_once_after_a_successful_refresh() {
+        let server = MockServer::builder().start();
+        let link = linked_with_refreshable(&server, "token:a");
+
+        let mut attempts = 0;
+        let answer = link.call(|_| {
+            attempts += 1;
+            if attempts == 1 {
+                Err(jmap_client::Error::Http {
+                    status: 401,
+                    problem: None,
+                })
+            } else {
+                Ok(attempts)
+            }
+        });
+
+        assert_eq!(
+            answer.ok(),
+            Some(2),
+            "the second attempt should have run and won"
+        );
+        assert_eq!(attempts, 2);
+    }
+
+    #[test]
+    fn a_401_is_sent_only_once_when_the_refresh_itself_is_refused() {
+        let server = MockServer::builder().start();
+        let link = linked_with_refreshable(&server, "refused:a");
+
+        let mut attempts = 0;
+        let answer: Result<(), jmap_client::Error> = link.call(|_| {
+            attempts += 1;
+            Err(jmap_client::Error::Http {
+                status: 401,
+                problem: None,
+            })
+        });
+
+        assert!(matches!(
+            answer,
+            Err(jmap_client::Error::Http { status: 401, .. })
+        ));
+        assert_eq!(
+            attempts, 1,
+            "a refused refresh must not be followed by a second attempt"
+        );
     }
 }
