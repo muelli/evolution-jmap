@@ -84,7 +84,7 @@ use eds_sys::{
 use glib_sys::{GError, GFALSE, GPtrArray, g_free, gboolean, gssize};
 use gobject_sys::{g_object_unref, g_type_class_ref, g_type_class_unref};
 use jmap_client::{Client, Credentials};
-use jmap_mail::folder::folder_type;
+use jmap_mail::folder::{JmapFolder, folder_type};
 use jmap_mail::message_info::pending_append;
 use jmap_mail::summary::set_summary_state;
 use jmap_mail_sync::{MailSync, MessageSummary};
@@ -284,6 +284,54 @@ impl Fixture {
             g_object_unref(info.cast());
             append.map(|append| append.mailbox().clone())
         }
+    }
+
+    /// Deletes the not-yet-uploaded bytes a pending append queued, the way
+    /// only a damaged cache directory would: `replay_append` still finds the
+    /// row and its mark, but the bytes behind them are gone.
+    fn lose_pending_append_bytes(&self, uid: &str) {
+        // SAFETY: `self.archive` is a live `JmapFolder` for the whole fixture.
+        unsafe {
+            let folder = JmapFolder::borrow(self.archive).expect("a live JmapFolder");
+            let cache = folder
+                .pending_append_cache()
+                .expect("the folder has a pending-append cache");
+            cache.remove(uid);
+        }
+    }
+
+    /// Appends through the pointer in the class, like [`Self::append_straight`],
+    /// but with the `appended_uid` out-parameter itself NULL: the shape
+    /// `message_info::report`'s own doc allows for a caller with no interest
+    /// in the new uid.
+    fn append_with_uid_ignored(
+        &self,
+        message: &Message,
+        info: *mut CamelMessageInfo,
+    ) -> (bool, *mut GError) {
+        let mut error: *mut GError = ptr::null_mut();
+        // SAFETY: referencing the class runs class_init, which installs the
+        // vfunc. The folder is an instance of that class, the message and
+        // info meet the vfunc's own contract, and the error out-parameter is
+        // writable and currently NULL. `report` documents `appended_uid`
+        // itself as nullable.
+        let ok = unsafe {
+            let class = g_type_class_ref(folder_type()).cast::<CamelFolderClass>();
+            let vfunc = (*class)
+                .append_message_sync
+                .expect("the folder cannot append messages");
+            let ok = vfunc(
+                self.archive,
+                message.0,
+                info,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                &mut error,
+            );
+            g_type_class_unref(class.cast());
+            ok
+        };
+        (ok != GFALSE, error)
     }
 
     /// Removes the mailbox the way another client would.
@@ -1188,5 +1236,139 @@ fn a_listing_that_runs_before_a_queued_append_lands_does_not_remove_its_row() {
         fixture.pending_append(&local_uid),
         Some(fixture.archive_id.clone()),
         "the row must still remember which mailbox the append is bound for"
+    );
+}
+
+/// `replay_append`'s catch-all match arm propagates a refusal that is
+/// neither a disconnect nor a permanent size refusal, instead of giving up
+/// quietly like those two: the mailbox a queued append targets is destroyed
+/// by another client while this account is offline, so the replay is
+/// refused for a reason the first attempt never saw.
+#[test]
+fn a_queued_append_whose_mailbox_is_gone_fails_the_synchronise_and_stays_queued() {
+    let fixture = Fixture::start();
+    fixture.account.jmap().drop_connection();
+
+    let appended = fixture.append_straight(&Message::parsed(MESSAGE), ptr::null_mut());
+    appended.expect_ok();
+    let local_uid = appended.reported().expect("a queued append reports a uid");
+
+    fixture.removed_elsewhere();
+
+    let client =
+        Client::connect(fixture.server.origin(), Credentials::none()).expect("connected again");
+    fixture
+        .account
+        .connect(MailSync::new(client, fixture.server.account_id()));
+
+    let (ok, error) = fixture.synchronize();
+    assert!(
+        !ok,
+        "a replay the server refuses for an unexpected reason must fail the synchronise"
+    );
+    // SAFETY: NULL or a GError this function owns.
+    unsafe {
+        if !error.is_null() {
+            glib_sys::g_error_free(error);
+        }
+    }
+
+    assert_eq!(
+        fixture.pending_append(&local_uid),
+        Some(fixture.archive_id.clone()),
+        "an unexpected refusal must keep the row queued, unlike a permanent one"
+    );
+}
+
+/// The bytes a pending append queued can be gone from the cache with the
+/// row and its mark both still in the summary: only a damaged cache
+/// directory does this. `replay_append` gives up quietly on this row, the
+/// same restraint it already takes for a server that refuses the message
+/// for good.
+#[test]
+fn a_queued_append_whose_bytes_are_gone_gives_up_without_failing_the_synchronise() {
+    let fixture = Fixture::start();
+    fixture.account.jmap().drop_connection();
+
+    let appended = fixture.append_straight(&Message::parsed(MESSAGE), ptr::null_mut());
+    appended.expect_ok();
+    let local_uid = appended.reported().expect("a queued append reports a uid");
+
+    fixture.lose_pending_append_bytes(&local_uid);
+
+    let client =
+        Client::connect(fixture.server.origin(), Credentials::none()).expect("connected again");
+    fixture
+        .account
+        .connect(MailSync::new(client, fixture.server.account_id()));
+
+    let (ok, error) = fixture.synchronize();
+    assert!(
+        ok,
+        "missing bytes for one row must not fail the whole synchronise: {}",
+        if error.is_null() {
+            "no error".to_owned()
+        } else {
+            // SAFETY: a live GError from the call above.
+            unsafe {
+                CStr::from_ptr((*error).message)
+                    .to_string_lossy()
+                    .into_owned()
+            }
+        }
+    );
+    // SAFETY: NULL or a GError this function owns.
+    unsafe {
+        if !error.is_null() {
+            glib_sys::g_error_free(error);
+        }
+    }
+
+    assert_eq!(
+        fixture.pending_append(&local_uid),
+        None,
+        "a row whose bytes are gone must give up, not retry forever"
+    );
+    assert_eq!(
+        listed(fixture.archive),
+        vec![local_uid],
+        "the row itself stays in the folder under its synthetic uid"
+    );
+}
+
+/// `message_info::report`'s out-parameter is documented optional: a caller
+/// through the raw vfunc pointer may pass NULL for `appended_uid` with no
+/// interest in the new uid. The append must still land the message.
+#[test]
+fn an_append_with_the_uid_out_parameter_null_still_lands_the_message() {
+    let fixture = Fixture::start();
+
+    let (ok, error) = fixture.append_with_uid_ignored(&Message::parsed(MESSAGE), ptr::null_mut());
+    assert!(
+        ok,
+        "the append failed with appended_uid NULL: {}",
+        if error.is_null() {
+            "no error".to_owned()
+        } else {
+            // SAFETY: a live GError from the call above.
+            unsafe {
+                CStr::from_ptr((*error).message)
+                    .to_string_lossy()
+                    .into_owned()
+            }
+        }
+    );
+    // SAFETY: NULL or a GError this function owns.
+    unsafe {
+        if !error.is_null() {
+            glib_sys::g_error_free(error);
+        }
+    }
+
+    fixture.refresh();
+    assert_eq!(
+        fixture.listing().len(),
+        1,
+        "the message must land even with no uid out-parameter"
     );
 }
