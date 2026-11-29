@@ -740,6 +740,27 @@ mod tests {
             LookupFailure::Fault
         );
     }
+
+    /// `lookup_password` passes a `FALSE` without a `GError` to this function
+    /// as well, so it must give a message, not panic on the NULL.
+    #[test]
+    fn a_null_error_gives_a_placeholder_message() {
+        // SAFETY: NULL is a documented input of this function.
+        assert_eq!(
+            unsafe { take_message(ptr::null_mut()) },
+            "EDS gave no reason"
+        );
+    }
+
+    /// The ordinary case: a real `GError`'s own message, and the error is
+    /// freed, not leaked. `ci/checks.sh`'s leak check would catch a leak here,
+    /// but a miscopied message would not fail any other test.
+    #[test]
+    fn a_real_error_gives_its_own_message_and_is_freed() {
+        let gerror = error(unsafe { g_io_error_quark() }, G_IO_ERROR_FAILED);
+        // SAFETY: a live `GError` that this call now owns and frees.
+        assert_eq!(unsafe { take_message(gerror) }, "boom");
+    }
 }
 
 #[cfg(test)]
@@ -752,6 +773,40 @@ mod kind_noun_tests {
     fn kind_noun_names_each_kind() {
         assert_eq!(kind_noun(ChildKind::AddressBook), "address book");
         assert_eq!(kind_noun(ChildKind::Calendar), "calendar");
+    }
+}
+
+#[cfg(test)]
+mod create_error_from_tests {
+    use crate::authenticate::LoginError;
+    use jmap_backend_core::source::SourceError;
+    use jmap_collection_sync::CreateFailure;
+
+    use super::*;
+
+    /// The `?` operator in `create_resource_sync` needs each of these three
+    /// conversions. Without this test, a `From` impl that maps every input to
+    /// the wrong variant still compiles.
+    #[test]
+    fn each_from_impl_keeps_its_input_reachable_through_the_right_variant() {
+        let login = CreateError::from(LoginError::Account(SourceError::MissingHost));
+        assert!(matches!(
+            login,
+            CreateError::Login(LoginError::Account(SourceError::MissingHost))
+        ));
+
+        let server = CreateError::from(CreateFailure::Unserved(ChildKind::Calendar));
+        assert!(matches!(
+            server,
+            CreateError::Server(CreateFailure::Unserved(ChildKind::Calendar))
+        ));
+
+        let client = CreateError::from(jmap_client::Error::Protocol("boom".to_owned()));
+        assert!(matches!(
+            client,
+            CreateError::Server(CreateFailure::Client(jmap_client::Error::Protocol(message)))
+            if message == "boom"
+        ));
     }
 }
 
@@ -777,6 +832,11 @@ mod create_error_display_tests {
         let unserved = CreateError::Server(CreateFailure::Unserved(ChildKind::Calendar));
         assert!(unserved.to_string().contains("calendar"));
 
+        let client = CreateError::Server(CreateFailure::Client(jmap_client::Error::Protocol(
+            "boom".to_owned(),
+        )));
+        assert_eq!(client.to_string(), "protocol error: boom");
+
         let unwritable = CreateError::Unwritable(
             ChildKind::AddressBook,
             UnwritableSetting::UnknownProperty {
@@ -790,6 +850,9 @@ mod create_error_display_tests {
 
 #[cfg(test)]
 mod create_error_to_gerror_tests {
+    use crate::authenticate::LoginError;
+    use jmap_backend_core::source::SourceError;
+
     use super::*;
 
     /// `UnknownKind` goes through `invalid_arg_gerror`, as do all variants except
@@ -807,6 +870,49 @@ mod create_error_to_gerror_tests {
             let message = read_string((*gerror).message).unwrap();
             assert_eq!(message, error.to_string());
             glib_sys::g_error_free(gerror);
+        }
+    }
+
+    /// A server `Client` failure goes through
+    /// `jmap_backend_core::error::to_gerror` instead, so its domain and code
+    /// follow the kind of `jmap_client::Error`, not `invalid_arg_gerror`.
+    /// Without this test, `to_gerror` could drop this arm back to the
+    /// `invalid_arg_gerror` default and give every server failure the same
+    /// code.
+    #[test]
+    fn a_server_client_failure_carries_the_mapped_client_error_code() {
+        let error = CreateError::Server(CreateFailure::Client(jmap_client::Error::Protocol(
+            "boom".to_owned(),
+        )));
+        let gerror = error.to_gerror();
+        assert!(!gerror.is_null());
+        // SAFETY: a newly allocated GError that this test owns.
+        unsafe {
+            assert_eq!((*gerror).domain, eds_sys::e_client_error_quark());
+            assert_eq!((*gerror).code, eds_sys::E_CLIENT_ERROR_OTHER_ERROR as i32);
+            let message = read_string((*gerror).message).unwrap();
+            assert_eq!(message, "protocol error: boom");
+            glib_sys::g_error_free(gerror);
+        }
+    }
+
+    /// `Login` delegates to `LoginError::to_gerror` instead of going through
+    /// `invalid_arg_gerror` like the `other` arm. Without this test, that
+    /// delegation could fall through to the default and give every login
+    /// failure `E_CLIENT_ERROR_INVALID_ARG`.
+    #[test]
+    fn a_login_failure_delegates_to_login_errors_own_mapping() {
+        let expected = LoginError::Account(SourceError::MissingHost).to_gerror();
+        let error = CreateError::Login(LoginError::Account(SourceError::MissingHost));
+        let gerror = error.to_gerror();
+        assert!(!gerror.is_null());
+        // SAFETY: two freshly allocated GErrors, each from the same mapping,
+        // that this test owns and frees.
+        unsafe {
+            assert_eq!((*gerror).domain, (*expected).domain);
+            assert_eq!((*gerror).code, (*expected).code);
+            glib_sys::g_error_free(gerror);
+            glib_sys::g_error_free(expected);
         }
     }
 }
