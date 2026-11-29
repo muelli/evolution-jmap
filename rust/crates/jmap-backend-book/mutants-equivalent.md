@@ -9,6 +9,10 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 - Zero missed mutants (1 unviable mutant: replacing `open_book` with `Ok(Default::default())`, as `BookSync` does not implement `Default`).
 
+## `src/capabilities.rs`
+
+- Zero missed mutants (4 of 4 viable mutants caught by test suites).
+
 ## `src/factory.rs`
 
 - Zero missed mutants (5 of 5 viable mutants caught by test suites).
@@ -19,11 +23,14 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 ## `src/marshal.rs`
 
-- Zero missed mutants (6 of 6 viable mutants caught by test suites).
+- Zero missed mutants (9 of 9 viable mutants caught by test suites).
 
 ## `src/ops.rs`
 
-- Zero missed mutants (1 of 1 viable mutants caught by test suites).
+- Zero missed mutants (3 of 3 viable mutants caught by test suites).
+- 2 previously missed mutants in `format_size` killed by `tests/mutation_factory_marshal_ops.rs`:
+  - `replace format_size -> String with String::new()`
+  - `replace format_size -> String with "xyzzy".into()`
 
 ## `src/backend.rs`
 
