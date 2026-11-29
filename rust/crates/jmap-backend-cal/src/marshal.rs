@@ -350,6 +350,9 @@ unsafe fn take_referenced_time_zones(
             if defines_time_zone(calendar, name.as_ptr()) {
                 continue;
             }
+            // Keep the lock through `i_cal_timezone_get_component` below.
+            // See `BUILTIN_ZONES`'s doc.
+            let _table = BUILTIN_ZONES.lock().unwrap_or_else(PoisonError::into_inner);
             let zone = resolve_time_zone(name.as_ptr(), zones);
             if zone.is_null() {
                 continue;
@@ -374,17 +377,17 @@ unsafe fn take_referenced_time_zones(
 /// # Safety
 ///
 /// `tzid` must be a valid NUL-terminated string; `zones` NULL or valid `ETimezoneCache`.
+/// Caller must hold `BUILTIN_ZONES`'s lock. Keep it locked while using the
+/// returned zone. A later `i_cal_timezone_get_component` call on it races too.
 unsafe fn resolve_time_zone(tzid: *const gchar, zones: *mut ETimezoneCache) -> *mut ICalTimezone {
-    // SAFETY: Caller guarantees arguments; returned timezone is borrowed from cache/table.
+    // SAFETY: Caller guarantees arguments and holds `BUILTIN_ZONES`'s lock; returned
+    // timezone is borrowed from cache/table.
     unsafe {
-        let zone = {
-            let _table = BUILTIN_ZONES.lock().unwrap_or_else(PoisonError::into_inner);
-            let zone = i_cal_timezone_get_builtin_timezone_from_tzid(tzid);
-            if zone.is_null() {
-                i_cal_timezone_get_builtin_timezone(tzid)
-            } else {
-                zone
-            }
+        let zone = i_cal_timezone_get_builtin_timezone_from_tzid(tzid);
+        let zone = if zone.is_null() {
+            i_cal_timezone_get_builtin_timezone(tzid)
+        } else {
+            zone
         };
         if !zone.is_null() || zones.is_null() {
             return zone;
@@ -404,10 +407,13 @@ pub fn load_builtin_zones() {
     unsafe { i_cal_timezone_get_builtin_timezone(c"UTC".as_ptr()) };
 }
 
-/// Serializes this crate's lookups in libical's builtin zone table.
+/// Serializes this crate's lookups and first reads of libical's builtin zone table.
 ///
 /// libical 3.0 adds a zone that `zone.tab` does not list (for example `Etc/UTC`)
 /// to that table without its lock. A parallel lookup then reads a half-written entry.
+/// A zone's first `i_cal_timezone_get_component` call has the same race. It can run
+/// at the same time as a lookup of a different zone. Both touch an internal libical
+/// cache with no lock of its own.
 static BUILTIN_ZONES: Mutex<()> = Mutex::new(());
 
 /// Checks whether `calendar` defines `tzid`.
