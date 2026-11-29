@@ -63,6 +63,7 @@ rust/crates/jmap-config/src/oauth2_service.rs
 rust/crates/jmap-config/src/oauth2_setup.rs
 rust/crates/jmap-mail/src/connect.rs
 rust/crates/jmap-mail/src/envelope.rs
+rust/crates/jmap-mail/src/oauth2.rs
 rust/crates/jmap-mail/src/provider.rs
 rust/crates/jmap-mail/src/sasl.rs
 rust/crates/jmap-ui/src/delegates/io.rs

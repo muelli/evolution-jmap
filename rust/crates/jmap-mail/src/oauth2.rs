@@ -34,6 +34,7 @@ use eds_sys::{
 };
 use gio_sys::GCancellable;
 use glib_sys::{GError, GFALSE, g_error_free};
+use jmap_backend_core::i18n::translate;
 
 use crate::connect::StoreError;
 use crate::server::{network, take_string};
@@ -107,13 +108,31 @@ pub unsafe fn access_token(
             message
         };
         return Err(StoreError::OAuth2(message.unwrap_or_else(|| {
-            "no OAuth 2.0 access token could be obtained".to_owned()
+            // TRANSLATORS: shown when the mail account gets no OAuth 2.0
+            // token and the system gives no reason.
+            translate(c"no OAuth 2.0 access token could be obtained")
         })));
     }
 
     // SAFETY: the check above makes `token` non-NULL. It is a g_malloc'd string
     // that this call owns. `take_string` copies it and frees the original.
-    Ok(unsafe { take_string(token) }.unwrap_or_default())
+    // `take_string` reads an empty token as `None`.
+    match unsafe { take_string(token) } {
+        Some(token) => Ok(token),
+        // An empty token gives `Authorization: Bearer ` on each request. The
+        // EDS side refuses it too.
+        None => {
+            tracing::debug!(
+                reason = "empty_token",
+                "empty OAuth 2.0 access token received for a mail account"
+            );
+            Err(StoreError::OAuth2(translate(
+                // TRANSLATORS: shown when the system gives the mail account an
+                // OAuth 2.0 token that is empty.
+                c"the OAuth 2.0 service returned an empty access token",
+            )))
+        }
+    }
 }
 
 /// Classifies a failed access-token fetch, traces it, and returns the message
