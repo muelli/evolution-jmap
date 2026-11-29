@@ -356,6 +356,46 @@ mod tests {
         assert!(changes.removed.is_empty());
     }
 
+    /// A delta with one created and one updated id, and a `/get` that finds neither.
+    fn classify_with_nothing_found() -> Changes<String> {
+        let own = Id::new("own");
+        let delta = ChangeSet {
+            new_state: State::new("2"),
+            created: BTreeSet::from([Id::new("created")]),
+            updated: BTreeSet::from([Id::new("updated")]),
+            destroyed: BTreeSet::new(),
+        };
+        let mut response = GetResponse::<TestObject>::new(own.clone(), "2", []);
+        response.not_found = vec![Id::new("created"), Id::new("updated")];
+        classify::<TestKind, _, jmap_client::Error>(
+            delta,
+            &own,
+            move |_ids| Ok(response),
+            |_object| Ok("rendered".to_owned()),
+        )
+        .unwrap()
+    }
+
+    /// The server destroyed an object between `/changes` and `/get`. Evolution
+    /// shows the old copy until the object is removed.
+    #[test]
+    fn classify_removes_an_updated_object_that_get_does_not_find() {
+        let changes = classify_with_nothing_found();
+        assert!(changes.changed.is_empty());
+        assert!(
+            changes.removed.contains(&"updated".to_owned()),
+            "the destroyed object stays in Evolution: {:?}",
+            changes.removed
+        );
+    }
+
+    /// A created object that is gone again was never in the cache, so there is nothing to remove.
+    #[test]
+    fn classify_does_not_remove_a_created_object_that_get_does_not_find() {
+        let changes = classify_with_nothing_found();
+        assert_eq!(changes.removed, ["updated"]);
+    }
+
     #[test]
     fn patch_since_falls_back_to_diff_when_the_base_does_not_parse() {
         let current = TestObject {
