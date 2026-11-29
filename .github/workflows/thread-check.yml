@@ -17,6 +17,7 @@ on:
 
 permissions:
   contents: read
+  packages: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -34,15 +35,16 @@ jobs:
           workspaces: rust -> ../build/thread-check-target
       - run: ci/thread-check.sh
 
-  # The job builds the image on each run (about 15 minutes). A cache does not
-  # help: GitHub removes a cache entry after 7 days without access, and the
-  # job runs every 7 days. The hosted runner has rootless podman.
+  # The job pulls the image that ci-images.yml pushes, and builds it (about 15
+  # minutes) only when the pull fails. The hosted runner has rootless podman.
   thread-check-eds:
     runs-on: ubuntu-26.04
     timeout-minutes: 240
     steps:
       - uses: actions/checkout@v4
+      - run: echo "${{ secrets.GITHUB_TOKEN }}" | podman login ghcr.io -u "${{ github.actor }}" --password-stdin
       - run: >-
+          ci/pull-image.sh tsan evolution-jmap-tsan ||
           podman build --security-opt seccomp=unconfined
           -f ci/Containerfile.tsan -t evolution-jmap-tsan ci
       # The image of the build stage holds its compilers and the staged files.

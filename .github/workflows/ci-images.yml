@@ -1,0 +1,70 @@
+# SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Builds the prebuilt images of the GUI scenario, dovecot-oracle and
+# ThreadSanitizer jobs, and pushes them to ghcr.io. The tag is a hash of the
+# files that the build reads (ci/image-tag.sh). A job skips an image that has
+# its tag already. The scheduled jobs pull these images (ci/pull-image.sh) and
+# build one only when the pull fails.
+
+name: CI images
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [master]
+    paths:
+      - ci/gui-scenario/Containerfile
+      - ci/install-deps-functional.sh
+      - ci/install-deps-gui-smoke.sh
+      - ci/dovecot-oracle/**
+      - ci/Containerfile.tsan
+      - ci/tsan/smoke.c
+      - ci/image-tag.sh
+      - .github/workflows/ci-images.yml
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build-push:
+    runs-on: ubuntu-26.04
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [gui-scenario, dovecot-oracle, tsan]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Log in to ghcr.io
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          echo "${{ secrets.GITHUB_TOKEN }}" | podman login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: Find the tag
+        id: tag
+        run: |
+          ref="ghcr.io/${{ github.repository }}/${{ matrix.image }}:$(ci/image-tag.sh ${{ matrix.image }})"
+          echo "ref=${ref}" >> "$GITHUB_OUTPUT"
+          if docker manifest inspect "${ref}" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "${ref} exists, skipping" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Build image
+        if: steps.tag.outputs.exists != 'true'
+        run: |
+          case "${{ matrix.image }}" in
+            gui-scenario) args=(-f ci/gui-scenario/Containerfile ci) ;;
+            dovecot-oracle) args=(ci/dovecot-oracle) ;;
+            tsan) args=(--security-opt seccomp=unconfined -f ci/Containerfile.tsan ci) ;;
+          esac
+          podman build --label "org.opencontainers.image.source=https://github.com/${{ github.repository }}" \
+            -t "${{ steps.tag.outputs.ref }}" "${args[@]}"
+
+      - name: Push image
+        if: steps.tag.outputs.exists != 'true'
+        run: |
+          podman push "${{ steps.tag.outputs.ref }}"
+          echo "Pushed ${{ steps.tag.outputs.ref }}" | tee -a "$GITHUB_STEP_SUMMARY"

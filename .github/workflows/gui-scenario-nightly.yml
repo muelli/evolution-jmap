@@ -4,9 +4,9 @@
 # Nightly run of every GUI scenario (ci/gui-scenario/) against jmap-mockd:
 # a real Evolution, driven through AT-SPI, in the same podman image as
 # ci/gui-scenario/run.sh builds for a local run (its base is the same
-# install scripts the gui-smoke job uses on the host). Not on every push:
-# ci/gui-scenario/run.sh builds its own image first, so this is slower
-# than the push gate and worth spending deliberately, once a day instead.
+# install scripts the gui-smoke job uses on the host). The images come from
+# ghcr.io (ci-images.yml); a failed pull makes the scripts build them. Not on
+# every push: a run is slower than the push gate, so it runs once a day.
 # Dispatch by hand with: gh workflow run gui-scenario-nightly.yml
 
 name: GUI scenario (nightly)
@@ -18,6 +18,7 @@ on:
 
 permissions:
   contents: read
+  packages: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -38,6 +39,7 @@ jobs:
           workspaces: rust
       - run: cmake -S . -B build -G Ninja
       - run: cmake --build build
+      - run: echo "${{ secrets.GITHUB_TOKEN }}" | podman login ghcr.io -u "${{ github.actor }}" --password-stdin
       - run: ci/dovecot-oracle.sh start
       - name: Run every scenario
         run: |

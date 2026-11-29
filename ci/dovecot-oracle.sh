@@ -124,7 +124,8 @@ _dovecot_oracle_start() {
 	_dovecot_oracle_require_tool podman || return 1
 
 	if ! podman image exists "${DOVECOT_ORACLE_IMAGE}"; then
-		podman build -t "${DOVECOT_ORACLE_IMAGE}" "$ROOT/ci/dovecot-oracle" || return 1
+		"$ROOT/ci/pull-image.sh" dovecot-oracle "${DOVECOT_ORACLE_IMAGE}" ||
+			podman build -t "${DOVECOT_ORACLE_IMAGE}" "$ROOT/ci/dovecot-oracle" || return 1
 	fi
 
 	if ! podman network exists "${DOVECOT_ORACLE_NETWORK}" 2>/dev/null; then

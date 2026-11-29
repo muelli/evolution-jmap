@@ -30,9 +30,12 @@ Ubuntu 26.04. They never use your own Evolution profile.
    $ ci/gui-scenario/run.sh mail-trash
    ```
 
-The first run builds the image `evolution-jmap-gui-scenario` from
-`ci/gui-scenario/Containerfile`. This takes about 5 minutes. The image is
-about 1 GB. Later runs use the image again.
+The first run gets the image `evolution-jmap-gui-scenario`. The script first
+tries to pull a prebuilt image from `ghcr.io` (`ci/pull-image.sh`). If the pull
+fails, it builds the image from `ci/gui-scenario/Containerfile`. This takes
+about 5 minutes. The image is about 1 GB. Later runs use the image again.
+The script builds the image again if its Evolution version is not the version
+of the host.
 
 The script installs the five package components of `build/` into a new
 container for each run. Then it starts these items for each scenario:
