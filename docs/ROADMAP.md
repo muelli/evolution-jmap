@@ -7,7 +7,9 @@ mock server in the repository (`jmap-mockd`).
 
 ## Where it stands
 
-v0.8.0 was released on 2026-11-30. Mail, contacts, calendars and the
+v0.8.0-rc1, the first release candidate for 0.8.0, was released on 2026-11-30.
+0.8.0 itself follows once the account-setup and OAuth 2.0 fixes found on
+Stalwart 1.2.1 land. Mail, contacts, calendars and the
 collection account work end to end in Evolution against real JMAP servers.
 This includes OAuth 2.0 sign-in, JMAP Push and server-side free/busy in the
 meeting scheduler. It also includes the creation and deletion of calendars and
