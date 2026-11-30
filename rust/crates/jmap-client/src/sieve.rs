@@ -267,8 +267,22 @@ impl Client {
     /// Activate a Sieve script, deactivating whichever one was active
     /// before (RFC 9661 §2.4 `onSuccessActivateScript`).
     pub fn sieve_script_activate(&self, account_id: &Id, id: &Id) -> Result<(), Error> {
-        let request =
-            SieveScriptSetRequest::new(SetRequest::new(account_id.clone())).activating(id.clone());
+        self.sieve_script_activate_if_in_state(account_id, id, None)
+    }
+
+    /// Activate a Sieve script guarded by `ifInState`, deactivating whichever
+    /// one was active before (RFC 9661 §2.4 `onSuccessActivateScript`).
+    pub fn sieve_script_activate_if_in_state(
+        &self,
+        account_id: &Id,
+        id: &Id,
+        if_in_state: Option<State>,
+    ) -> Result<(), Error> {
+        let mut set = SetRequest::new(account_id.clone());
+        if let Some(state) = if_in_state {
+            set = set.if_in_state(state);
+        }
+        let request = SieveScriptSetRequest::new(set).activating(id.clone());
         self.sieve_script_set(&request)?;
         Ok(())
     }
