@@ -8,8 +8,8 @@ it gets a packager past, and what it deliberately leaves open:
 Builds via dh + CMake/Ninja, reusing the same cmake/{Rust,Backends,
 Packaging}.cmake the CPack .deb (Track C1, already lintian-clean) is built
 from — debian/rules only overrides the four dh_auto_* steps CMake's
-buildsystem needs (configure with -G Ninja, build, install per-component to
-skip the demo module under src/, clean). It has been built end-to-end with
+buildsystem needs (configure with -G Ninja, build, install per-component,
+clean). It has been built end-to-end with
 `dpkg-buildpackage -us -uc -b` on the CI-image dependency set
 (ci/install-deps.sh) plus `debhelper`, which that list does not otherwise
 need (Track C1's CPack path has no dh dependency); not added to

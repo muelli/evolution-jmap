@@ -106,7 +106,7 @@ echo "== CMake/CTest suite, if EDS dev headers/cmake/ninja are present =="
 #
 # Do not narrow this step to just the packaging checks. That narrowing has
 # already let real regressions in the other legs sit red in CI unnoticed.
-if have cmake && have ninja && pkg-config --exists evolution-shell-3.0 evolution-calendar-3.0 evolution-mail-3.0 libecal-2.0 2>/dev/null; then
+if have cmake && have ninja && pkg-config --exists evolution-shell-3.0 evolution-mail-3.0 libecal-2.0 2>/dev/null; then
     # -DCMAKE_INSTALL_PREFIX=/usr matches debian/rules's own configure line.
     # Without it, CMAKE_INSTALL_PREFIX defaults to /usr/local. CMakeLists.txt's
     # LANGUAGE_SUPPORT_DIRECTORY bakes that prefix into both the translation

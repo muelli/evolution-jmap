@@ -48,7 +48,7 @@ echo "== default-members (no EDS headers needed) =="
 llvm_cov --no-report
 
 eds_headers=0
-if pkg-config --exists evolution-shell-3.0 evolution-calendar-3.0 evolution-mail-3.0 libecal-2.0 2>/dev/null; then
+if pkg-config --exists evolution-shell-3.0 evolution-mail-3.0 libecal-2.0 2>/dev/null; then
     eds_headers=1
 fi
 

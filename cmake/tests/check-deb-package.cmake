@@ -17,12 +17,10 @@
 # correct directory. This test makes sure that the installed *package* has the
 # same files and no other files.
 #
-# The "no other files" part is the important part. This build tree also
-# installs the upstream C example module into the Evolution module directory,
-# without an install component. A monolithic package ("install all") thus puts
-# a demonstration module on each machine that installs JMAP support.
-# That package installs and works, but it contains an unwanted file.
-# The file-list equality makes this a test failure.
+# The "no other files" part is the important part. An install rule without
+# a component, or a component that the package must not hold, puts an
+# unwanted file on each machine that installs JMAP support. The file-list
+# equality makes this a test failure.
 
 # Script mode uses the policies from this line, not from the project.
 # file(SIZE) needs 3.14, which is newer than the project minimum.
@@ -120,10 +118,8 @@ if(_unexpected)
 	message(FATAL_ERROR
 		"${_deb} carries files nothing in this project installs deliberately:\n"
 		"  ${_unexpected_text}\n"
-		"Either the packaging picked up an install rule that is not ours "
-		"(the C example module installs into Evolution's module directory "
-		"with no component), or a new component needs adding to both the "
-		"package and this test.")
+		"Either the packaging picked up an install rule that is not ours, "
+		"or a new component needs adding to both the package and this test.")
 endif()
 
 foreach(_file IN LISTS _actual)

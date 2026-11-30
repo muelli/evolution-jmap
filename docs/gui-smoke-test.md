@@ -46,8 +46,8 @@ The provider sends no credentials if the account has no user
 authenticate". The account would then fail to open.
 
 On some distributions, Evolution also asks **"Do you want to make Evolution
-your default email client?"**. The folder-popup and populate-once scripts
-dismiss this dialog.
+your default email client?"**. The populate-once script
+dismisses this dialog.
 
 The scripts make no assertions about these dialogs.
 
@@ -93,48 +93,10 @@ artifacts of a failed run go to `build-gui-smoke-fedora/artifacts`, or to
 ## CI
 
 The `gui-smoke` job in `.github/workflows/ci.yml`, the `gui-smoke-fedora` job
-and the three sibling jobs below run on `workflow_dispatch` or on a pull request with the label
+and the sibling job below run on `workflow_dispatch` or on a pull request with the label
 `run-gui-smoke-test`. They run on a plain `ubuntu-26.04` runner. They are
 slower than the rest of the suite. They therefore do not run on every push.
 They are not in `.gitlab-ci.yml`.
-
-## Sibling check: the example-module main menu
-
-The files are `ci/gui-smoke-example-module.sh` and
-`ci/gui-smoke-example-module-assert.py` (CI job `gui-smoke-example-module`).
-This check uses the same harness with a different assertion. The C
-`example-module` (`src/`) merges `"My Message Action..."`
-(`src/m-mail-ui.c`) into the `Message` menu of Evolution. GTK builds the menu
-widgets when the mail shell view is created. No click is necessary.
-
-This check needs `example-module` installed where Evolution looks for
-modules. Its install rule (`src/CMakeLists.txt`) has no `COMPONENT`. Use
-`cmake --install build` without `--component`.
-
-## Sibling check: the example-module folder popup
-
-The files are `ci/gui-smoke-example-module-folder-popup.sh` and
-`ci/gui-smoke-example-module-folder-popup-assert.py` (CI job
-`gui-smoke-example-module-folder-popup`). Evolution builds the
-`mail-folder-popup` menu only when the user right-clicks a folder. The script
-therefore right-clicks the row of the mock account with the synthetic pointer
-of AT-SPI. Then it looks for `"My Maildir Folder Action..."`.
-
-A synthetic click needs two things that the other scripts do not need:
-
-- **A window manager.** Without a window manager, Xvfb gives the window no
-  screen position, and `Component.getExtents` returns `G_MININT32`. The script
-  starts `openbox`.
-- **`DISPLAY` in the D-Bus activation environment.** `at-spi2-registryd` makes
-  the `XTestFakeButtonEvent` call. D-Bus activates it with its own
-  environment. The script therefore runs `dbus-update-activation-environment
-  DISPLAY`.
-
-The sensitivity gate of the item in `src/m-mail-ui.c` requires a `maildir`
-provider. The item is therefore always insensitive on this JMAP account.
-EUIManager (Evolution 3.55 and newer) omits disabled actions from a popup
-menu. The item is not shown, so this check cannot pass on a supported
-Evolution. This is the expected behavior of example-module. It is not a bug.
 
 ## Sibling check: live-Evolution populate-once caveat
 

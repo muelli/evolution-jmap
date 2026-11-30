@@ -25,10 +25,8 @@ set(CPACK_PACKAGE_HOMEPAGE_URL "https://github.com/muelli/evolution-jmap")
 set(CPACK_GENERATOR "DEB")
 
 # One package, made from named components, not from all of the install tree.
-# `src/` installs the upstream C example module into Evolution's module
-# directory with no COMPONENT. A monolithic package would thus ship a
-# demonstration module to each machine. The list of five components excludes
-# it, and cmake/tests/check-deb-package.cmake fails if it comes back.
+# An install rule without a COMPONENT thus does not go into the package, and
+# cmake/tests/check-deb-package.cmake fails if one does.
 set(CPACK_DEB_COMPONENT_INSTALL ON)
 set(CPACK_COMPONENTS_GROUPING ALL_COMPONENTS_IN_ONE)
 set(CPACK_COMPONENTS_ALL

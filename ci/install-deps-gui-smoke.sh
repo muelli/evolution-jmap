@@ -8,8 +8,8 @@
 # It installs a virtual X server (Xvfb), to run Evolution on.
 # It installs AT-SPI, to drive Evolution.
 # It installs a minimal window manager (openbox).
-# ci/gui-smoke-example-module-folder-popup.sh needs the window manager, for
-# its own real right-click test.
+# The GUI scenario tests (ci/gui-scenario/) need the window manager for real
+# clicks and key presses.
 # Without a window manager, Xvfb never gives a window an absolute screen
 # position or X input focus.
 # Without that position and focus, neither coordinate-based mouse synthesis

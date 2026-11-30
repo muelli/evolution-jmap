@@ -36,12 +36,6 @@
 #
 # What is NOT here, and why:
 #
-# - `src/*.c`. The C example module is upstream skeleton code from the GNOME
-#   Evolution wiki, and it carries its own gettext domain — the top-level
-#   CMakeLists.txt still sets `GETTEXT_PACKAGE` to `example-module`, which is
-#   not this project's domain. Its strings ("My Maildir Folder Action…") are
-#   demonstration text that will leave with the skeleton; folding them into
-#   this catalogue would hand translators strings for a module nobody ships.
 # - Anything under a crate's `tests/`. A string that exists only in a test
 #   binary is not one a user reads.
 # - Protocol constants, JMAP property names, log and trace text, and errors
