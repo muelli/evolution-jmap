@@ -41,15 +41,12 @@ This is the first release candidate for 0.8.0.
 
 - Double-clicking a contact card can lose the click during an address
   book refresh (upstream Evolution bug, evolution#3436).
-- Some strings are not yet translated into German.
 - Snoozing a message needs a server that supports the snooze capability.
 - The Delegates page shows a raw account id, instead of a name, for a
   delegate when the server has directory lookups turned off.
 - A mailbox another user has unshared with you can stay in the folder
-  list until the next periodic refresh, up to ten minutes later.
-- Turning on the Vacation Responder on a server that allows only one
-  active Sieve script at a time deactivates your own filter script, and
-  turning Vacation off again does not restore it.
+  list until the next push notice or periodic refresh. Without push,
+  that is up to ten minutes later.
 
 ## 0.7.2 (2026-11-24)
 
