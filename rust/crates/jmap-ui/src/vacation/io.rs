@@ -6,7 +6,7 @@
 
 use std::ffi::CStr;
 
-use jmap_backend_core::i18n::{N_, translate};
+use jmap_backend_core::i18n::{N_, translate, translate_with};
 use jmap_client::expect_updated;
 use jmap_proto::mail::VacationResponse;
 use jmap_proto::methods::SetRequest;
@@ -14,6 +14,18 @@ use jmap_proto::{Id, State};
 use serde_json::Value;
 
 use crate::link::{self, AccountLink};
+use crate::vacation::settings::{self, RememberedScript, VacationSettings};
+
+/// Outcome of saving the vacation responder settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SaveOutcome {
+    /// Saved successfully with no script reactivation.
+    Saved,
+    /// Vacation was disabled and the previous active Sieve script was reactivated.
+    RestoredScript { id: String, name: String },
+    /// Vacation was disabled, but the previously active script was deleted on the server.
+    ScriptGoneNotice(String),
+}
 
 /// The autoresponder as the server holds it, with the `state` of the
 /// answer.
@@ -37,18 +49,103 @@ pub const SETTINGS_CHANGED: &CStr = N_(
     c"Another program changed the autoresponder after this page loaded it. Close the account editor, open it again and make the change again.",
 );
 
+/// The notice when a remembered active Sieve script is no longer on the server.
+pub const SCRIPT_GONE: &CStr =
+    N_(c"The previously active filter script “%1$s” was deleted on the server.");
+
 /// Writes the page state to the server (`VacationResponse/set` update),
 /// guarded by `if_in_state` (RFC 8620 Section 5.3) when the page loaded one.
 pub fn save(link: &AccountLink, patch: Value, if_in_state: Option<State>) -> Result<(), String> {
+    save_with_settings(
+        link,
+        patch,
+        if_in_state,
+        &settings::InMemorySettings::default(),
+    )
+    .map(|_| ())
+}
+
+/// Writes the page state to the server, remembering or restoring the active
+/// Sieve script in `settings` when vacation is enabled or disabled.
+pub fn save_with_settings(
+    link: &AccountLink,
+    patch: Value,
+    if_in_state: Option<State>,
+    settings: &(impl VacationSettings + ?Sized),
+) -> Result<SaveOutcome, String> {
     let account = link.features.account_id.clone();
+
+    let is_enabling = patch.get("isEnabled").and_then(Value::as_bool) == Some(true);
+    let is_disabling = patch.get("isEnabled").and_then(Value::as_bool) == Some(false);
+
+    if link.features.sieve && is_enabling {
+        let (scripts, _) = link
+            .call(|client| client.sieve_scripts_with_state(&account))
+            .map_err(|error| refused(&error))?;
+        let active = scripts
+            .into_iter()
+            .find(|s| s.is_active && s.name != "vacation" && s.name != "managed" && s.id.is_some());
+        if let Some(script) = active {
+            settings.store_remembered_script(Some(&RememberedScript {
+                id: script.id.unwrap().to_string(),
+                name: script.name,
+            }));
+        }
+    }
+
     let id: Id = "singleton".into();
-    let mut request = SetRequest::<VacationResponse>::new(account).update(id.clone(), patch);
+    let mut request =
+        SetRequest::<VacationResponse>::new(account.clone()).update(id.clone(), patch);
     if let Some(state) = if_in_state {
         request = request.if_in_state(state);
     }
     link.call(|client| client.vacation_response_set(&request))
         .map_err(|error| refused(&error))
-        .and_then(|response| expect_updated(&response, &id).map_err(|error| refused(&error)))
+        .and_then(|response| expect_updated(&response, &id).map_err(|error| refused(&error)))?;
+
+    let remembered = if link.features.sieve && is_disabling {
+        settings.load_remembered_script()
+    } else {
+        None
+    };
+    if let Some(remembered) = remembered {
+        let (scripts, sieve_state) = link
+            .call(|client| client.sieve_scripts_with_state(&account))
+            .map_err(|error| refused(&error))?;
+        let no_script_active = !scripts.iter().any(|s| s.is_active);
+        if no_script_active {
+            let existing = scripts
+                .into_iter()
+                .find(|s| s.id.as_ref().map(|i| i.as_str()) == Some(remembered.id.as_str()));
+            match existing {
+                Some(script) => {
+                    let script_id = script.id.as_ref().unwrap();
+                    link.call(|client| {
+                        client.sieve_script_activate_if_in_state(
+                            &account,
+                            script_id,
+                            Some(sieve_state.clone()),
+                        )
+                    })
+                    .map_err(|error| refused(&error))?;
+                    settings.store_remembered_script(None);
+                    return Ok(SaveOutcome::RestoredScript {
+                        id: remembered.id,
+                        name: remembered.name,
+                    });
+                }
+                None => {
+                    settings.store_remembered_script(None);
+                    let notice = translate_with(SCRIPT_GONE, &[&remembered.name]);
+                    return Ok(SaveOutcome::ScriptGoneNotice(notice));
+                }
+            }
+        } else {
+            settings.store_remembered_script(None);
+        }
+    }
+
+    Ok(SaveOutcome::Saved)
 }
 
 /// The message for a refused `VacationResponse/set`.
@@ -66,8 +163,10 @@ mod tests {
     use jmap_mock::MockServer;
     use jmap_proto::Id;
     use jmap_proto::mail::VacationResponse;
+    use jmap_proto::sieve::SieveScript;
     use serde_json::json;
 
+    use super::settings::VacationSettings;
     use super::{SETTINGS_CHANGED, load, save, translate};
     use crate::link::AccountLink;
     use crate::session_cache::AccountFeatures;
@@ -165,5 +264,107 @@ mod tests {
         assert_eq!(save(&link, json!({"isEnabled": true}), None), Ok(()));
 
         assert!(singleton(&server).is_enabled);
+    }
+
+    #[test]
+    fn turning_vacation_on_and_off_restores_the_active_user_sieve_script() {
+        let server = MockServer::builder().sieve_vacation_script().start();
+        let link = link_to(&server);
+
+        let user_blob = {
+            let state = server.state();
+            let mut state = state.lock().unwrap();
+            let account = state.account_mut(&server.account_id()).unwrap();
+            account.add_blob("application/sieve", b"keep;\n".to_vec())
+        };
+        let script = link
+            .call(|client| {
+                let s = SieveScript::new("my-rules", user_blob.clone());
+                client.sieve_script_create(&link.features.account_id, &s)
+            })
+            .unwrap();
+        let script_id = script.id.expect("id");
+        link.call(|client| client.sieve_script_activate(&link.features.account_id, &script_id))
+            .unwrap();
+
+        let (scripts, _) = link
+            .call(|client| client.sieve_scripts_with_state(&link.features.account_id))
+            .unwrap();
+        let active = scripts.iter().find(|s| s.is_active).expect("active script");
+        assert_eq!(active.id.as_ref(), Some(&script_id));
+
+        let settings = super::settings::InMemorySettings::default();
+
+        let patch_on = json!({"isEnabled": true, "subject": "Away"});
+        super::save_with_settings(&link, patch_on, None, &settings).unwrap();
+
+        let (scripts_mid, _) = link
+            .call(|client| client.sieve_scripts_with_state(&link.features.account_id))
+            .unwrap();
+        let active_mid = scripts_mid
+            .iter()
+            .find(|s| s.is_active)
+            .expect("active vacation");
+        assert_eq!(active_mid.name, "vacation");
+
+        let patch_off = json!({"isEnabled": false});
+        super::save_with_settings(&link, patch_off, None, &settings).unwrap();
+
+        let (scripts_after, _) = link
+            .call(|client| client.sieve_scripts_with_state(&link.features.account_id))
+            .unwrap();
+        let active_after = scripts_after
+            .iter()
+            .find(|s| s.is_active)
+            .expect("active user script restored");
+        assert_eq!(active_after.id.as_ref(), Some(&script_id));
+        assert_eq!(active_after.name, "my-rules");
+
+        assert_eq!(settings.load_remembered_script(), None);
+    }
+
+    #[test]
+    fn turning_vacation_off_shows_notice_if_remembered_script_is_deleted() {
+        let server = MockServer::builder().sieve_vacation_script().start();
+        let link = link_to(&server);
+
+        let user_blob = {
+            let state = server.state();
+            let mut state = state.lock().unwrap();
+            let account = state.account_mut(&server.account_id()).unwrap();
+            account.add_blob("application/sieve", b"keep;\n".to_vec())
+        };
+        let script = link
+            .call(|client| {
+                let s = SieveScript::new("deleted-rules", user_blob.clone());
+                client.sieve_script_create(&link.features.account_id, &s)
+            })
+            .unwrap();
+        let script_id = script.id.expect("id");
+        link.call(|client| client.sieve_script_activate(&link.features.account_id, &script_id))
+            .unwrap();
+
+        let settings = super::settings::InMemorySettings::default();
+
+        let patch_on = json!({"isEnabled": true, "subject": "Away"});
+        super::save_with_settings(&link, patch_on, None, &settings).unwrap();
+
+        link.call(|client| client.sieve_script_destroy(&link.features.account_id, &script_id))
+            .unwrap();
+
+        let patch_off = json!({"isEnabled": false});
+        let outcome = super::save_with_settings(&link, patch_off, None, &settings).unwrap();
+
+        match outcome {
+            super::SaveOutcome::ScriptGoneNotice(notice) => {
+                assert!(
+                    notice.contains("deleted-rules"),
+                    "notice must mention the script name: {notice}"
+                );
+            }
+            other => panic!("expected ScriptGoneNotice, got {other:?}"),
+        }
+
+        assert_eq!(settings.load_remembered_script(), None);
     }
 }

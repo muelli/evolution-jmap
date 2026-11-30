@@ -34,7 +34,7 @@
 use std::cell::RefCell;
 use std::ffi::{CStr, c_int};
 use std::ptr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use eds_sys::ESource;
 use evo_sys::{
@@ -51,9 +51,9 @@ use evo_sys::{
     gtk_widget_set_sensitive, gtk_widget_set_vexpand, gtk_widget_show_all,
 };
 use gio_sys::{
-    GAsyncReadyCallback, GAsyncResult, GCancellable, GTask, g_io_error_quark, g_task_new,
-    g_task_propagate_boolean, g_task_return_boolean, g_task_return_error, g_task_run_in_thread,
-    g_task_set_task_data,
+    GAsyncReadyCallback, GAsyncResult, GCancellable, GTask, g_io_error_quark, g_task_get_task_data,
+    g_task_new, g_task_propagate_boolean, g_task_return_boolean, g_task_return_error,
+    g_task_run_in_thread, g_task_set_task_data,
 };
 use glib_sys::{GError, GFALSE, GTRUE, GType, g_error_new_literal, gboolean, gpointer};
 use gobject_sys::{
@@ -73,6 +73,7 @@ use crate::dispatch;
 use crate::link::{self, AccountLink, LoadOutcome, SendSource};
 use crate::vacation::form::VacationForm;
 use crate::vacation::io;
+use crate::vacation::settings::{self, VacationSettings};
 use crate::widget::{self, get_bool, get_text, set_bool, set_text};
 
 const NAME: &CStr = c"JmapVacationPage";
@@ -99,6 +100,7 @@ const LOAD_FAILED: &CStr = N_(c"The autoresponder could not be read: %1$s");
 /// thread only) and the account link from the load. The `Arc` shares the
 /// link with the `GTask` submit threads.
 struct UiState {
+    source: Option<SendSource>,
     link: Option<Arc<AccountLink>>,
     baseline: Option<VacationForm>,
     /// The `state` of the load's `VacationResponse/get`, sent as `ifInState`
@@ -362,6 +364,7 @@ unsafe fn build_widgets_with(page: *mut GObject, shell: *mut GObject) {
         }
 
         let ui = RefCell::new(UiState {
+            source: None,
             link: None,
             baseline: None,
             state: None,
@@ -499,6 +502,10 @@ pub unsafe fn create(connect_source: *mut ESource) -> *mut EMailConfigPage {
     // SAFETY: the source is valid, per the contract of this function. The
     // worker owns the reference and releases it.
     let source = unsafe { SendSource::adopt(g_object_ref(connect_source.cast()).cast()) };
+    let page_source = unsafe { SendSource::adopt(g_object_ref(connect_source.cast()).cast()) };
+    if let Some(cell) = unsafe { state(page) } {
+        cell.borrow_mut().source = Some(page_source);
+    }
     let work = move || {
         let outcome = if offline {
             LoadOutcome::Offline
@@ -606,6 +613,8 @@ struct SubmitJob {
     link: Arc<AccountLink>,
     patch: serde_json::Value,
     if_in_state: Option<State>,
+    source: Option<SendSource>,
+    notice: Arc<Mutex<Option<String>>>,
 }
 
 unsafe extern "C" fn drop_job(data: gpointer) {
@@ -624,9 +633,26 @@ unsafe extern "C" fn submit_thread(
     guard("JmapVacationPage::submit_thread", (), || {
         // SAFETY: `submit` attached the job. This is a borrow; the task frees it.
         let job = unsafe { &*task_data.cast::<SubmitJob>() };
-        match io::save(&job.link, job.patch.clone(), job.if_in_state.clone()) {
+        let settings: Box<dyn VacationSettings> = match &job.source {
+            Some(s) => unsafe { Box::new(settings::SourceSettings::new(s.as_ptr())) },
+            None => Box::new(settings::InMemorySettings::new()),
+        };
+        match io::save_with_settings(
+            &job.link,
+            job.patch.clone(),
+            job.if_in_state.clone(),
+            settings.as_ref(),
+        ) {
             // SAFETY: `task` is the live task of this thread function.
-            Ok(()) => unsafe { g_task_return_boolean(task, GTRUE) },
+            Ok(io::SaveOutcome::Saved | io::SaveOutcome::RestoredScript { .. }) => unsafe {
+                g_task_return_boolean(task, GTRUE)
+            },
+            Ok(io::SaveOutcome::ScriptGoneNotice(notice)) => {
+                if let Ok(mut lock) = job.notice.lock() {
+                    *lock = Some(notice);
+                }
+                unsafe { g_task_return_boolean(task, GTRUE) }
+            }
             Err(message) => {
                 let text = cstring_lossy(&message);
                 // SAFETY: a new GError; the task gets its ownership.
@@ -667,7 +693,10 @@ unsafe extern "C" fn submit(
             if ui.baseline.as_ref() == Some(&form) {
                 return None; // no changes: nothing to write
             }
-            Some((link, form, ui.state.clone()))
+            let source = ui.source.as_ref().map(|s| unsafe {
+                SendSource::adopt(gobject_sys::g_object_ref(s.as_ptr().cast()).cast())
+            });
+            Some((link, form, ui.state.clone(), source))
         });
 
         match job {
@@ -678,7 +707,7 @@ unsafe extern "C" fn submit(
                     g_object_unref(task.cast());
                 }
             }
-            Some((link, form, if_in_state)) => match form.patch() {
+            Some((link, form, if_in_state, source)) => match form.patch() {
                 Err(reason) => {
                     let text = cstring_lossy(&translate(reason));
                     // SAFETY: as above. The task gets the ownership of the error.
@@ -693,6 +722,8 @@ unsafe extern "C" fn submit(
                         link,
                         patch,
                         if_in_state,
+                        source,
+                        notice: Arc::new(Mutex::new(None)),
                     });
                     // SAFETY: the task is live and gets the ownership of the
                     // data (drop_job). run_in_thread keeps its own reference,
@@ -715,14 +746,26 @@ unsafe extern "C" fn submit(
 /// The interface vtable calls this. `result` is the `GTask` that [`submit`]
 /// made for this page. `error` is NULL or writable.
 unsafe extern "C" fn submit_finish(
-    _page: *mut EMailConfigPage,
+    page: *mut EMailConfigPage,
     result: *mut GAsyncResult,
     error: *mut *mut GError,
 ) -> gboolean {
     guard("JmapVacationPage::submit_finish", GFALSE, || {
+        let task = result.cast::<GTask>();
+        let task_data = unsafe { g_task_get_task_data(task) };
+        let notice = if task_data.is_null() {
+            None
+        } else {
+            let job = unsafe { &*task_data.cast::<SubmitJob>() };
+            job.notice.lock().ok().and_then(|mut lock| lock.take())
+        };
+        if let (Some(notice), Some(cell)) = (notice, unsafe { state(page.cast()) }) {
+            let text = cstring_lossy(&notice);
+            unsafe { gtk_label_set_text(cell.borrow().status.cast(), text.as_ptr()) };
+        }
         // SAFETY: `result` is the task from submit. The GIO contract gives
         // finish the same result that the callback received.
-        unsafe { g_task_propagate_boolean(result.cast::<GTask>(), error) }
+        unsafe { g_task_propagate_boolean(task, error) }
     })
 }
 
