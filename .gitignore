@@ -1,5 +1,6 @@
 /rust/target/
 /rust/mutants.out/
+/rust/mutants.out.old/
 /build/
 __pycache__/
 
