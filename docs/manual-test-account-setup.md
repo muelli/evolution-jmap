@@ -41,6 +41,9 @@ jmap-mockd listening on http://127.0.0.1:8080
 ```
 
 `--oauth2` turns on the RFC 8414 and RFC 7591 endpoints that step 4 needs.
+It also approves each sign-in at once: `/oauth/authorize` sends the browser back
+with a code, and `/oauth/token` gives the token `mock-access-token`. Add
+`--bearer mock-access-token` to make the mock require that token.
 If you test only the manual fields (steps 3 and 5), omit it.
 
 ## 2. Build and install the module
