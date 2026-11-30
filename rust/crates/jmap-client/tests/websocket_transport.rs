@@ -439,6 +439,143 @@ fn websocket_clean_close_and_subsequent_send_fails() {
 }
 
 #[test]
+fn websocket_shutdown_during_request_against_hostile_server_terminates_promptly() {
+    let (req_sent_tx, req_sent_rx) = std::sync::mpsc::channel();
+
+    let ws_server = TestWsServer::start(move |mut ws| {
+        // Read the client's request frame
+        if let Ok(_msg) = ws.read() {
+            let _ = req_sent_tx.send(());
+        }
+        // Hostile server: never responds, never closes the connection,
+        // even when close frames arrive from the client.
+        while let Ok(_msg) = ws.read() {
+            // Absorb frames without closing
+        }
+    });
+
+    let http_server = start_session_server(ws_server.ws_url(), Some(4));
+    let client = Client::connect(http_server.origin(), Credentials::none()).unwrap();
+    let conn = Arc::new(client.connect_websocket().expect("websocket connects"));
+
+    let conn_clone = Arc::clone(&conn);
+    let req_handle = thread::spawn(move || {
+        let req = WebSocketRequest::new(["urn:ietf:params:jmap:core"])
+            .with_id("req-in-flight")
+            .call("Core/echo", &json!({}), "c1")
+            .unwrap();
+        conn_clone.send_request(req)
+    });
+
+    // Wait for the request to reach the hostile server
+    req_sent_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("hostile server must receive request");
+
+    // Measure shutdown time while request is in flight
+    let shutdown_start = std::time::Instant::now();
+    conn.close().expect("close must succeed");
+    let shutdown_duration = shutdown_start.elapsed();
+
+    assert!(
+        shutdown_duration < Duration::from_millis(250),
+        "shutdown during in-flight request must terminate promptly, took {shutdown_duration:?}"
+    );
+
+    // The in-flight request must unblock and return an error promptly (not wait for 30s timeout)
+    let req_res = req_handle.join().expect("request thread must join cleanly");
+    assert!(
+        matches!(req_res, Err(Error::Transport(_))),
+        "in-flight request must fail with Error::Transport on shutdown, got: {req_res:?}"
+    );
+
+    // Further sends on the closed connection fail immediately
+    let post_close_req = WebSocketRequest::new(["urn:ietf:params:jmap:core"])
+        .with_id("post-close")
+        .call("Core/echo", &json!({}), "c1")
+        .unwrap();
+    let post_err = conn.send_request(post_close_req).unwrap_err();
+    assert!(matches!(post_err, Error::Transport(_)));
+
+    // Dropping the connection joins the reader thread promptly
+    let drop_start = std::time::Instant::now();
+    drop(conn);
+    let drop_duration = drop_start.elapsed();
+    assert!(
+        drop_duration < Duration::from_millis(250),
+        "dropping connection must complete promptly, took {drop_duration:?}"
+    );
+}
+
+#[test]
+fn websocket_shutdown_during_request_against_ping_flood_server_terminates_promptly() {
+    let (req_sent_tx, req_sent_rx) = std::sync::mpsc::channel();
+    let server_running = Arc::new(AtomicBool::new(true));
+    let s_running = Arc::clone(&server_running);
+
+    let ws_server = TestWsServer::start(move |mut ws| {
+        // Read the client's request frame
+        if let Ok(_msg) = ws.read() {
+            let _ = req_sent_tx.send(());
+        }
+        // Hostile server: floods pings and never responds or closes
+        while s_running.load(Ordering::Relaxed) {
+            let _ = ws.send(Message::Ping(vec![1, 2, 3].into()));
+            thread::sleep(Duration::from_millis(2));
+            if let Ok(msg) = ws.read()
+                && msg.is_close()
+            {
+                // Hostile server ignores close frame and continues flooding
+            }
+        }
+    });
+
+    let http_server = start_session_server(ws_server.ws_url(), Some(4));
+    let client = Client::connect(http_server.origin(), Credentials::none()).unwrap();
+    let conn = Arc::new(client.connect_websocket().expect("websocket connects"));
+
+    let conn_clone = Arc::clone(&conn);
+    let req_handle = thread::spawn(move || {
+        let req = WebSocketRequest::new(["urn:ietf:params:jmap:core"])
+            .with_id("req-in-flight-flood")
+            .call("Core/echo", &json!({}), "c1")
+            .unwrap();
+        conn_clone.send_request(req)
+    });
+
+    // Wait for the request to reach the hostile server
+    req_sent_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("hostile server must receive request");
+
+    // Measure shutdown time while request is in flight under ping flood
+    let shutdown_start = std::time::Instant::now();
+    conn.close().expect("close must succeed");
+    let shutdown_duration = shutdown_start.elapsed();
+
+    assert!(
+        shutdown_duration < Duration::from_millis(250),
+        "shutdown during ping flood must terminate promptly, took {shutdown_duration:?}"
+    );
+
+    let req_res = req_handle.join().expect("request thread must join cleanly");
+    assert!(
+        matches!(req_res, Err(Error::Transport(_))),
+        "in-flight request must fail with Error::Transport, got: {req_res:?}"
+    );
+
+    let drop_start = std::time::Instant::now();
+    drop(conn);
+    let drop_duration = drop_start.elapsed();
+    assert!(
+        drop_duration < Duration::from_millis(250),
+        "dropping connection must complete promptly, took {drop_duration:?}"
+    );
+
+    server_running.store(false, Ordering::Relaxed);
+}
+
+#[test]
 fn websocket_call_convenience_method() {
     let ws_server = TestWsServer::start(|mut ws| {
         while let Ok(msg) = ws.read() {
