@@ -67,6 +67,51 @@ timeout_cb (gpointer user_data)
 	return G_SOURCE_REMOVE;
 }
 
+/* Applies the values of a result to a scratch source, as the account
+ * assistant does, and prints them. This is the only way to read them:
+ * e-config-lookup-result-simple.c has no getters. */
+static gboolean
+print_result (EConfigLookup *config_lookup,
+              EConfigLookupResult *lookup_result,
+              const gchar *prefix)
+{
+	GError *error = NULL;
+	ESource *source;
+	ESourceExtension *extension;
+
+	g_print ("%sprotocol=%s\n", prefix, e_config_lookup_result_get_protocol (lookup_result));
+	g_print ("%sdisplay-name=%s\n", prefix, e_config_lookup_result_get_display_name (lookup_result));
+	g_print ("%sis-complete=%d\n", prefix, e_config_lookup_result_get_is_complete (lookup_result) ? 1 : 0);
+	g_print ("%spriority=%d\n", prefix, e_config_lookup_result_get_priority (lookup_result));
+
+	source = e_source_new (NULL, NULL, &error);
+	if (!source) {
+		functional_fail ("source-new", error);
+		return FALSE;
+	}
+	if (!e_config_lookup_result_configure_source (lookup_result, config_lookup, source)) {
+		g_printerr ("configure-source failed\n");
+		g_object_unref (source);
+		return FALSE;
+	}
+
+	extension = e_source_get_extension (source, E_SOURCE_EXTENSION_COLLECTION);
+	g_print ("%scollection-backend-name=%s\n", prefix, e_source_backend_get_backend_name (E_SOURCE_BACKEND (extension)));
+	g_print ("%scollection-identity=%s\n", prefix, e_source_collection_get_identity (E_SOURCE_COLLECTION (extension)));
+
+	extension = e_source_get_extension (source, E_SOURCE_EXTENSION_AUTHENTICATION);
+	g_print ("%sauthentication-host=%s\n", prefix, e_source_authentication_get_host (E_SOURCE_AUTHENTICATION (extension)));
+	g_print ("%sauthentication-port=%u\n", prefix, (guint) e_source_authentication_get_port (E_SOURCE_AUTHENTICATION (extension)));
+	g_print ("%sauthentication-user=%s\n", prefix, e_source_authentication_get_user (E_SOURCE_AUTHENTICATION (extension)));
+	g_print ("%sauthentication-method=%s\n", prefix, e_source_authentication_get_method (E_SOURCE_AUTHENTICATION (extension)));
+
+	extension = e_source_get_extension (source, E_SOURCE_EXTENSION_SECURITY);
+	g_print ("%ssecurity-method=%s\n", prefix, e_source_security_get_method (E_SOURCE_SECURITY (extension)));
+
+	g_object_unref (source);
+	return TRUE;
+}
+
 int
 main (int argc,
       char **argv)
@@ -78,7 +123,8 @@ main (int argc,
 	ENamedParameters *params;
 	RunState state;
 	GSource *timeout_source;
-	GSList *results;
+	GSList *results, *rlink;
+	guint ii;
 	const gchar *module_dir;
 	const gchar *email_address;
 	const gchar *servers;
@@ -151,43 +197,24 @@ main (int argc,
 	results = e_config_lookup_dup_results (config_lookup, E_CONFIG_LOOKUP_RESULT_COLLECTION, "jmap");
 	g_print ("result-count=%d\n", g_slist_length (results));
 
-	if (results) {
-		EConfigLookupResult *lookup_result = E_CONFIG_LOOKUP_RESULT (results->data);
-		ESource *source;
-		ESourceExtension *extension;
+	/* The account assistant sorts the results the same way, and enables only
+	 * the first JMAP result by default (see e-collection-account-wizard.c). */
+	results = g_slist_sort (results, e_config_lookup_result_compare);
+	for (rlink = results, ii = 0; rlink; rlink = g_slist_next (rlink), ii++) {
+		gchar *prefix;
+		gboolean printed;
 
-		g_print ("protocol=%s\n", e_config_lookup_result_get_protocol (lookup_result));
-		g_print ("display-name=%s\n", e_config_lookup_result_get_display_name (lookup_result));
-		g_print ("is-complete=%d\n", e_config_lookup_result_get_is_complete (lookup_result) ? 1 : 0);
-
-		/* Applies the values of JmapConfigLookup::add_result() to a scratch
-		 * source, as the account assistant does. This is the only way to read
-		 * them: e-config-lookup-result-simple.c has no getters. */
-		source = e_source_new (NULL, NULL, &error);
-		if (!source)
-			return functional_fail ("source-new", error);
-
-		if (!e_config_lookup_result_configure_source (lookup_result, config_lookup, source)) {
-			g_printerr ("configure-source failed\n");
+		/* The first result also prints with no prefix. */
+		if (ii == 0 && !print_result (config_lookup, rlink->data, ""))
 			return 1;
-		}
 
-		extension = e_source_get_extension (source, E_SOURCE_EXTENSION_COLLECTION);
-		g_print ("collection-backend-name=%s\n", e_source_backend_get_backend_name (E_SOURCE_BACKEND (extension)));
-		g_print ("collection-identity=%s\n", e_source_collection_get_identity (E_SOURCE_COLLECTION (extension)));
-
-		extension = e_source_get_extension (source, E_SOURCE_EXTENSION_AUTHENTICATION);
-		g_print ("authentication-host=%s\n", e_source_authentication_get_host (E_SOURCE_AUTHENTICATION (extension)));
-		g_print ("authentication-port=%u\n", (guint) e_source_authentication_get_port (E_SOURCE_AUTHENTICATION (extension)));
-		g_print ("authentication-user=%s\n", e_source_authentication_get_user (E_SOURCE_AUTHENTICATION (extension)));
-		g_print ("authentication-method=%s\n", e_source_authentication_get_method (E_SOURCE_AUTHENTICATION (extension)));
-
-		extension = e_source_get_extension (source, E_SOURCE_EXTENSION_SECURITY);
-		g_print ("security-method=%s\n", e_source_security_get_method (E_SOURCE_SECURITY (extension)));
-
-		g_object_unref (source);
-		g_slist_free_full (results, g_object_unref);
+		prefix = g_strdup_printf ("result-%u-", ii);
+		printed = print_result (config_lookup, rlink->data, prefix);
+		g_free (prefix);
+		if (!printed)
+			return 1;
 	}
+	g_slist_free_full (results, g_object_unref);
 
 	g_object_unref (config_lookup);
 	g_object_unref (registry);

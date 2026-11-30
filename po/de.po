@@ -372,6 +372,17 @@ msgstr "JMAP-Kontendetails abrufen"
 msgid "JMAP account at %1$s, using OAuth 2.0"
 msgstr "JMAP-Konto auf %1$s mit OAuth 2.0"
 
+#. TRANSLATORS: %1$s is the server this account was discovered
+#. against, shown in the account assistant's list of lookup results.
+#: rust/crates/jmap-config/src/config_lookup.rs
+#, c-format
+msgid "JMAP account at %1$s, using a password"
+msgstr "JMAP-Konto auf %1$s mit Passwort"
+
+#: rust/crates/jmap-config/src/config_lookup.rs
+msgid "JMAP account (password)"
+msgstr "JMAP-Konto (Passwort)"
+
 #: rust/crates/jmap-config/src/config_lookup.rs:548
 msgid "JMAP account (OAuth 2.0)"
 msgstr "JMAP-Konto (OAuth 2.0)"
