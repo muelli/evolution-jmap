@@ -142,6 +142,7 @@ pub mod backend;
 pub mod complete;
 pub mod config_lookup;
 pub mod defaults;
+pub mod lookup_result;
 pub mod mail;
 pub mod module;
 pub mod oauth2;
