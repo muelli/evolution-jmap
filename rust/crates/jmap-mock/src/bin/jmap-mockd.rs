@@ -19,6 +19,9 @@ use serde_json::json;
 /// Return this `client_id` from the `--oauth2` registration endpoint.
 const OAUTH2_CLIENT_ID: &str = "jmap-mockd-oauth2-client";
 
+/// `--oauth2` approves every sign-in at once with this code.
+const OAUTH2_AUTHORIZATION_CODE: &str = "jmap-mockd-authorization-code";
+
 /// Set by `handle_sigterm`, polled by `main`'s run loop.
 static STOP: AtomicBool = AtomicBool::new(false);
 
@@ -411,15 +414,18 @@ fn main() {
                 })
             })
             .oauth_client_registration(|_request| (201, json!({"client_id": OAUTH2_CLIENT_ID})))
+            .oauth_auto_approve(OAUTH2_AUTHORIZATION_CODE)
             .oauth_token(|fields| {
                 let grant_type = fields.get("grant_type").map(String::as_str);
-                if grant_type != Some("authorization_code") {
+                if !matches!(grant_type, Some("authorization_code" | "refresh_token")) {
                     return (400, json!({"error": "unsupported_grant_type"}));
                 }
+                // EDS stores the token only with all four fields.
                 (
                     200,
                     json!({
                         "access_token": "mock-access-token",
+                        "refresh_token": "mock-refresh-token",
                         "token_type": "Bearer",
                         "expires_in": 3600,
                     }),

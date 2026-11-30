@@ -53,6 +53,8 @@ struct OAuthHandlers {
     metadata: Option<Arc<MetadataFn>>,
     registration: Option<Arc<RegistrationFn>>,
     token: Option<Arc<TokenFn>>,
+    /// The code that `GET /oauth/authorize` gives back at once, if set.
+    auto_approve_code: Option<String>,
 }
 
 /// Hostile and edge-case behavior toggles for the mock server.
@@ -128,6 +130,7 @@ pub struct MockServerBuilder {
     oauth_metadata: Option<Arc<MetadataFn>>,
     oauth_registration: Option<Arc<RegistrationFn>>,
     oauth_token: Option<Arc<TokenFn>>,
+    oauth_auto_approve_code: Option<String>,
     omitted_capabilities: BTreeSet<String>,
     omit_primary_accounts: bool,
     calls_in_request: Option<u64>,
@@ -372,6 +375,15 @@ impl MockServerBuilder {
         handler: impl Fn(&BTreeMap<String, String>) -> (u16, Value) + Send + Sync + 'static,
     ) -> Self {
         self.oauth_token = Some(Arc::new(handler));
+        self
+    }
+
+    /// Approve each `GET /oauth/authorize` at once: redirect to its
+    /// `redirect_uri` with `code` and the request's `state`. Also answer
+    /// `GET /oauth/callback` with 200, so a redirect URI on the mock loads.
+    /// With this, a sign-in window completes with no user.
+    pub fn oauth_auto_approve(mut self, code: impl Into<String>) -> Self {
+        self.oauth_auto_approve_code = Some(code.into());
         self
     }
 
@@ -705,6 +717,7 @@ impl MockServerBuilder {
             metadata: self.oauth_metadata.clone(),
             registration: self.oauth_registration.clone(),
             token: self.oauth_token.clone(),
+            auto_approve_code: self.oauth_auto_approve_code.clone(),
         };
         let handle = std::thread::spawn({
             let state = Arc::clone(&state);
@@ -741,6 +754,7 @@ impl MockServer {
             oauth_metadata: None,
             oauth_registration: None,
             oauth_token: None,
+            oauth_auto_approve_code: None,
             omitted_capabilities: BTreeSet::new(),
             omit_primary_accounts: false,
             calls_in_request: Some(DEFAULT_CALLS_IN_REQUEST),
@@ -997,6 +1011,26 @@ fn handle_request(
             ),
         }
         return;
+    }
+
+    // The sign-in page and its redirect target are public, as on a real server.
+    if let Some(code) = oauth.auto_approve_code.as_deref()
+        && request.method() == &tiny_http::Method::Get
+    {
+        let (path, query) = request.url().split_once('?').unwrap_or((request.url(), ""));
+        if path == "/oauth/authorize" {
+            let location = authorization_redirect(&parse_form_body(query.as_bytes()), code);
+            let response = tiny_http::Response::empty(302).with_header(
+                tiny_http::Header::from_bytes(&b"Location"[..], location.as_bytes())
+                    .expect("a valid Location header"),
+            );
+            let _ = request.respond(response);
+            return;
+        }
+        if path == "/oauth/callback" {
+            let _ = request.respond(tiny_http::Response::from_string("signed in"));
+            return;
+        }
     }
 
     // In redirect mode, serve both discovery routes before the 401 gate.
@@ -1325,6 +1359,29 @@ fn parse_form_body(body: &[u8]) -> BTreeMap<String, String> {
             )
         })
         .collect()
+}
+
+/// The characters that RFC 3986 section 2.3 does not reserve stay as they are.
+const QUERY_VALUE: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'.')
+    .remove(b'_')
+    .remove(b'~');
+
+/// The RFC 6749 section 4.1.2 redirect for an approved authorization request:
+/// its `redirect_uri` with `code` and its `state` added to the query.
+fn authorization_redirect(query: &BTreeMap<String, String>, code: &str) -> String {
+    let redirect_uri = query.get("redirect_uri").map_or("", String::as_str);
+    let separator = if redirect_uri.contains('?') { '&' } else { '?' };
+    let mut location = format!(
+        "{redirect_uri}{separator}code={}",
+        percent_encoding::utf8_percent_encode(code, QUERY_VALUE)
+    );
+    if let Some(state) = query.get("state") {
+        location.push_str("&state=");
+        location.extend(percent_encoding::utf8_percent_encode(state, QUERY_VALUE));
+    }
+    location
 }
 
 /// Decode percent escapes in one path segment.
