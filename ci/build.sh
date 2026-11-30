@@ -3,8 +3,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # This script runs a full build.
-# It builds the whole cargo workspace and the Evolution example module with
-# CMake.
+# It builds the whole cargo workspace with CMake.
 # It then runs the test suite with CTest.
 # This script needs the EDS headers and a Rust toolchain.
 # Run ci/install-deps.sh before this script, to install the EDS headers.

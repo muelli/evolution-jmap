@@ -54,15 +54,6 @@ fn every_build_file_asks_for_the_ubuntu_2604_release() {
             .to_owned(),
         ),
         (
-            "example-module build.rs min_evo",
-            value_after(
-                &read("rust/crates/example-module/build.rs"),
-                "let min_evo = \"",
-                '"',
-            )
-            .to_owned(),
-        ),
-        (
             "CMakeLists.txt REQUIRE_EVOLUTION_VERSION",
             value_after(
                 &read("CMakeLists.txt"),
@@ -116,7 +107,6 @@ fn no_source_keeps_the_switch_for_evolution_before_3_55() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let mut files = Vec::new();
     files_under(&root.join("rust/crates"), &["rs", "h", "c"], &mut files);
-    files_under(&root.join("src"), &["c", "h", "txt"], &mut files);
     files.push(root.join("CMakeLists.txt"));
     // This file names the switch to look for it.
     let this_file = PathBuf::from(file!());

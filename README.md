@@ -22,7 +22,6 @@ operator-verified against a real JMAP server.**
 | Account-setup UI (`module-jmap-configuration.so`), incl. OAuth2 | `jmap-config(-module)` |
 | JMAP-only UI features (vacation autoresponder, scheduled send, snooze) | `jmap-ui` |
 | vCard/iCalendar mapping (JSContact/JSCalendar) | `jmap-vcard`, `jmap-ical` |
-| Evolution UI module template (Rust port of the wiki example, unused by the above) | `example-module` |
 
 Address book, calendar, mail send/receive, and OAuth2 via JMAP SRV
 autodiscovery (`_jmap._tcp`) have all round-tripped and persisted against a
@@ -147,10 +146,8 @@ rust/crates/
 │                                EConfigLookup) incl. OAuth2 discovery/registration
 ├── jmap-ui/                    vacation, scheduled send and snooze in Evolution's
 │                                own UI; rides in jmap-config-module's .so
-├── jmap-functional/             functional tests driving the built .so modules
-│                                against a real EDS registry (no display needed)
-└── example-module/              Evolution UI module template (hand-written FFI,
-                                   unrelated to the crates above)
+└── jmap-functional/             functional tests driving the built .so modules
+                                 against a real EDS registry (no display needed)
 ```
 
 Structured like [evolution-ews](https://gitlab.gnome.org/GNOME/evolution-ews)
@@ -181,6 +178,4 @@ real Fastmail for OAuth2.
 
 ## License
 
-New code: GPL-3.0-or-later. The example-module files (C sources from the
-GNOME wiki and their Rust port) remain LGPL-2.1-or-later (Red Hat
-copyright). See [REUSE.toml](REUSE.toml) and [LICENSES/](LICENSES/).
+GPL-3.0-or-later. See [REUSE.toml](REUSE.toml) and [LICENSES/](LICENSES/).

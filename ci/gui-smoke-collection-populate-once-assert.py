@@ -50,9 +50,7 @@ def find_app(names):
     the minimal rootless-podman Ubuntu container the EDS 3.52 leg uses, but
     "org.gnome.Evolution" (its GApplication id) in the full-desktop Fedora
     3.60.2 container, which has desktop-file-utils/shared-mime-info wired up
-    enough for GApplication's own D-Bus activation naming to take over —
-    same portability fix ci/gui-smoke-example-module-folder-popup-assert.py
-    already carries."""
+    enough for GApplication's own D-Bus activation naming to take over."""
     desktop = pyatspi.Registry.getDesktop(0)
     for i in range(desktop.childCount):
         app = desktop.getChildAtIndex(i)
@@ -114,8 +112,7 @@ def find_button(node, name):
     button" in the minimal rootless-podman Ubuntu container the EDS 3.52 leg
     uses, plain "button" in the full-desktop Fedora 3.60.2 container's newer
     at-spi2-core. Role is not filtered at all here (name alone is specific
-    enough for every caller), same fix
-    ci/gui-smoke-example-module-folder-popup-assert.py already carries."""
+    enough for every caller)."""
     return find_descendant(node, role=None, name=name)
 
 

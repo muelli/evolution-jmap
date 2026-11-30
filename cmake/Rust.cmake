@@ -55,8 +55,7 @@ else()
 		"timestamp) — the build will work but will not be reproducible")
 endif()
 
-# Build all workspace members (the example module needs the Evolution
-# headers). This target is part of ALL because the cdylibs that
+# Build all workspace members. This target is part of ALL because the cdylibs that
 # add_cargo_cdylib() installs are files, not CMake targets. No other target
 # builds them, and `cmake --install` would find nothing to copy.
 add_custom_target(rust-build ALL

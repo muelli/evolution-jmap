@@ -115,7 +115,7 @@ add_cargo_cdylib(jmap_backend_collection_module
 # The JMAP account configuration module. Of the five modules, only this one
 # loads into Evolution, not into a data server process. EVOLUTION_MODULE_DIR
 # is `moduledir` from evolution-shell-3.0. The top-level CMakeLists.txt sets
-# it, because the example module also installs there.
+# it.
 #
 # `module-*.so` again, and the shell dlopens each file in the directory,
 # whatever its name. The `-configuration` suffix makes this name different

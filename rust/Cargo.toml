@@ -4,7 +4,7 @@
 [workspace]
 resolver = "2"
 members = ["crates/*"]
-# example-module, eds-sys, evo-sys, jmap-backend-core, jmap-backend-book,
+# eds-sys, evo-sys, jmap-backend-core, jmap-backend-book,
 # jmap-backend-cal, jmap-mail, jmap-backend-collection, jmap-config and the
 # four `*-module` cdylib crates that hold their C entry points need
 # Evolution/EDS/Camel

@@ -135,78 +135,9 @@ jobs:
           path: ${{ runner.temp }}/gui-smoke-artifacts
           if-no-files-found: ignore
 
-  # Live-Evolution check (docs/gui-smoke-test.md): the packaged
-  # example-module's merged menu items actually appearing in a real
-  # Evolution session, not just linking cleanly. Its own small script beside
-  # gui-smoke.sh, same discipline the doc asks for: a different assertion,
-  # no shared state. Needs a plain `cmake --install build` with no
-  # --component filter, since example-module's install rule carries no
-  # COMPONENT of its own (src/CMakeLists.txt) and camel-provider alone would
-  # leave the module where Evolution never scans for it.
-  gui-smoke-example-module:
-    if: github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'run-gui-smoke-test')
-    runs-on: ubuntu-26.04
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - run: ci/install-deps.sh
-      - run: ci/install-deps-gui-smoke.sh
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: gui-smoke
-          workspaces: rust
-      - run: cmake -S . -B build -G Ninja
-      - run: cmake --build build
-      - run: sudo cmake --install build
-      - run: ci/gui-smoke-example-module.sh
-        env:
-          JMAP_MOCKD: ${{ github.workspace }}/build/cargo-target/release/jmap-mockd
-          GUI_SMOKE_ARTIFACTS: ${{ runner.temp }}/gui-smoke-example-module-artifacts
-      - uses: actions/upload-artifact@v4
-        if: failure()
-        with:
-          name: gui-smoke-example-module-artifacts
-          path: ${{ runner.temp }}/gui-smoke-example-module-artifacts
-          if-no-files-found: ignore
-
-  # Live-Evolution check: the mail-folder-popup half of the
-  # same merge, which Evolution only builds on demand when a folder's context
-  # menu is actually triggered, so (unlike the sibling job above) this drives
-  # a real right-click through AT-SPI rather than reading the tree statically.
-  # Same install recipe as gui-smoke-example-module; see
-  # ci/gui-smoke-example-module-folder-popup-assert.py for why that needs a
-  # window manager and D-Bus activation environment the other two jobs don't.
-  gui-smoke-example-module-folder-popup:
-    if: github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'run-gui-smoke-test')
-    runs-on: ubuntu-26.04
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - run: ci/install-deps.sh
-      - run: ci/install-deps-gui-smoke.sh
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: gui-smoke
-          workspaces: rust
-      - run: cmake -S . -B build -G Ninja
-      - run: cmake --build build
-      - run: sudo cmake --install build
-      - run: ci/gui-smoke-example-module-folder-popup.sh
-        env:
-          JMAP_MOCKD: ${{ github.workspace }}/build/cargo-target/release/jmap-mockd
-          GUI_SMOKE_ARTIFACTS: ${{ runner.temp }}/gui-smoke-example-module-folder-popup-artifacts
-      - uses: actions/upload-artifact@v4
-        if: failure()
-        with:
-          name: gui-smoke-example-module-folder-popup-artifacts
-          path: ${{ runner.temp }}/gui-smoke-example-module-folder-popup-artifacts
-          if-no-files-found: ignore
-
   # Live-Evolution check: a brand-new JMAP collection account's
-  # first populate must authenticate once, not twice. Same install recipe as
-  # gui-smoke-example-module; see docs/gui-smoke-test.md's
+  # first populate must authenticate once, not twice. It installs all
+  # components; see docs/gui-smoke-test.md's
   # "live-Evolution populate-once caveat" section and
   # ci/gui-smoke-collection-populate-once-assert.py for why the oracle is
   # jmap-mock's own request log rather than another AT-SPI read.
