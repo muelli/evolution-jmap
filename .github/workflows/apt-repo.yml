@@ -55,14 +55,14 @@ jobs:
                 # Old releases may have no .deb.
                 names=$(gh release view "$tag" --json assets --jq '.assets[].name')
                 grep -q '\.deb$' <<<"$names" || continue
-                mkdir "debs/$tag"
-                gh release download "$tag" --pattern '*.deb' --dir "debs/$tag"
+                mkdir -p "dl/$tag"
+                gh release download "$tag" --pattern '*.deb' --dir "dl/$tag"
                 if [ "$tag" = nightly ]; then
-                  cp "debs/$tag"/*.deb debs/nightly/
+                  cp "dl/$tag"/*.deb debs/nightly/
                   continue
                 fi
-                cp "debs/$tag"/*.deb debs/testing/
-                if [ "$prerelease" != true ]; then cp "debs/$tag"/*.deb debs/stable/; fi
+                cp "dl/$tag"/*.deb debs/testing/
+                if [ "$prerelease" != true ]; then cp "dl/$tag"/*.deb debs/stable/; fi
               done
           ls debs/stable debs/testing debs/nightly
 
