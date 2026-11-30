@@ -22,3 +22,5 @@ name = "jmap_crosscheck"
 # upstream breaking release from failing this crate's build unannounced.
 vcard-rs = { version = "=0.6.1", features = ["jscontact"] }
 ical-rs = { version = "=0.7.3", features = ["jscalendar"] }
+serde_json = { workspace = true }
+evolution-jmap-vcard = { workspace = true }
