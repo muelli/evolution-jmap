@@ -1,0 +1,115 @@
+[
+  {
+    "file": "mail-reading.png",
+    "kind": "image",
+    "source": "mail-overview/mail-reading",
+    "title": "Read your mail",
+    "caption": "A JMAP account in the mail view, with the photo of the sender from your contacts."
+  },
+  {
+    "file": "mail-shared-folders.png",
+    "kind": "image",
+    "source": "mail-overview/mail-shared-folders",
+    "title": "Shared folders",
+    "caption": "Mailboxes that other people share with you show under a Shared folder in the folder tree."
+  },
+  {
+    "file": "mail-push.webm",
+    "kind": "video",
+    "source": "mail-overview/mail-push",
+    "poster": "mail-push-poster.png",
+    "poster_at": 9.0,
+    "title": "New mail arrives at once",
+    "caption": "The server pushes new mail to Evolution, so the message list updates without a refresh."
+  },
+  {
+    "file": "sieve-editor.png",
+    "kind": "image",
+    "source": "server-filters/sieve-editor",
+    "title": "Server filters",
+    "caption": "Edit the Sieve scripts of your account in Evolution, with syntax highlighting."
+  },
+  {
+    "file": "sieve-completion.png",
+    "kind": "image",
+    "source": "server-filters/sieve-completion",
+    "title": "Sieve completion",
+    "caption": "A popup suggests Sieve commands while you type."
+  },
+  {
+    "file": "sieve-completion.webm",
+    "kind": "video",
+    "source": "server-filters/sieve-completion",
+    "poster": "sieve-completion-poster.png",
+    "poster_at": 9.0,
+    "title": "Writing a filter rule",
+    "caption": "Type a few letters, accept the suggestion and finish the rule."
+  },
+  {
+    "file": "vacation.png",
+    "kind": "image",
+    "source": "account-pages/vacation",
+    "title": "Out of office",
+    "caption": "Set up automatic replies for the time you are away. The server sends them."
+  },
+  {
+    "file": "delegates.png",
+    "kind": "image",
+    "source": "account-pages/delegates",
+    "title": "Delegates",
+    "caption": "Let a colleague work with your mail, calendar and contacts."
+  },
+  {
+    "file": "send-later-menu.png",
+    "kind": "image",
+    "source": "send-later/send-later-menu",
+    "title": "Send later",
+    "caption": "Pick a time in the File menu of the composer. The server holds the message until then."
+  },
+  {
+    "file": "send-later.webm",
+    "kind": "video",
+    "source": "send-later/send-later",
+    "poster": "send-later-poster.png",
+    "poster_at": 12.8,
+    "title": "Schedule a message",
+    "caption": "Write a message and schedule it for later. It waits in the Sent folder."
+  },
+  {
+    "file": "snooze-menu.png",
+    "kind": "image",
+    "source": "snooze/snooze-menu",
+    "title": "Snooze",
+    "caption": "Snooze a message from the context menu and see it again when it is time."
+  },
+  {
+    "file": "snooze.webm",
+    "kind": "video",
+    "source": "snooze/snooze",
+    "poster": "snooze-poster.png",
+    "poster_at": 5.0,
+    "title": "Snooze a message",
+    "caption": "The message leaves the inbox and waits in the Snoozed folder."
+  },
+  {
+    "file": "contacts.png",
+    "kind": "image",
+    "source": "contacts/contacts",
+    "title": "Contacts with photos",
+    "caption": "The address book of your account, with the photos of your contacts."
+  },
+  {
+    "file": "calendar-week.png",
+    "kind": "image",
+    "source": "calendar/calendar-week",
+    "title": "Calendar week",
+    "caption": "Your calendar in the work week view, with repeating events."
+  },
+  {
+    "file": "calendar-month.png",
+    "kind": "image",
+    "source": "calendar/calendar-month",
+    "title": "Calendar month",
+    "caption": "The same calendar in the month view."
+  }
+]

@@ -58,3 +58,11 @@ path = [
 precedence = "aggregate"
 SPDX-FileCopyrightText = "2026 Tobias Mueller <muelli@cryptobitch.de>"
 SPDX-License-Identifier = "GPL-3.0-or-later"
+
+# The file list that says which output file each showcase scenario makes. JSON
+# cannot carry a comment header.
+[[annotations]]
+path = "ci/showcase/media.json"
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 Tobias Mueller <muelli@cryptobitch.de>"
+SPDX-License-Identifier = "GPL-3.0-or-later"
