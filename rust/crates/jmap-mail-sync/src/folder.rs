@@ -1205,6 +1205,28 @@ mod tests {
         }
     }
 
+    /// A move still reshapes next to an unrelated new folder. The new
+    /// folder alone would end the loop with a non-empty delta, so the
+    /// move's own check must catch it first.
+    #[test]
+    fn change_to_reshapes_for_a_move_even_beside_a_new_folder() {
+        let before = FolderTree::from_mailboxes(&[
+            mailbox("1", "Work", None, 0, 0),
+            mailbox("2", "Personal", None, 0, 0),
+            mailbox("3", "Receipts", Some("1"), 0, 0),
+        ])
+        .unwrap();
+        let after = FolderTree::from_mailboxes(&[
+            mailbox("1", "Work", None, 0, 0),
+            mailbox("2", "Personal", None, 0, 0),
+            mailbox("3", "Receipts", Some("2"), 0, 0),
+            mailbox("4", "Drafts", None, 0, 0),
+        ])
+        .unwrap();
+
+        assert_eq!(before.change_to(&after), FolderListChange::Reshaped);
+    }
+
     /// A new folder beside a rename still reshapes: a partial delta would
     /// leave the renamed row at its old path.
     #[test]

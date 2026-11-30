@@ -222,6 +222,15 @@ impl Filing {
 mod tests {
     use super::*;
 
+    /// [`Filing::into_mailbox`] names the filing's target.
+    #[test]
+    fn into_mailbox_is_the_filing_target() {
+        let into = Id::from("mbx-into");
+        let filing = Filing::moved(Id::from("mbx-out"), into.clone());
+
+        assert_eq!(filing.into_mailbox(), &into);
+    }
+
     /// [`Filing::out_of_mailbox`] names the move's source.
     #[test]
     fn out_of_mailbox_is_the_move_source() {
