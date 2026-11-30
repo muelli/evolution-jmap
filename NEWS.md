@@ -30,6 +30,12 @@ SPDX-License-Identifier: GPL-3.0-or-later
   every half second. Going offline no longer waits up to 30 seconds for a
   push connection to an unreachable server. A push refresh pass no longer
   loses its folder changes when the account is closed during the pass.
+- OAuth 2.0 sign-in now works on Stalwart 1.2.1. Each authorization
+  request now has a random `state`, and Stalwart 1.2.1 refuses a request
+  without one. The add-on accepts an authorization code only with the
+  `state` that it sent for the account (RFC 6749, section 10.12). This
+  stops a forged redirect from connecting your account to a different
+  account on the server.
 - An empty OAuth 2.0 access token is now refused. Before, each request
   sent an empty bearer token and the refresh reported success.
 - The Delegates and Vacation pages no longer touch freed widgets when you

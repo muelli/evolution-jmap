@@ -50,16 +50,19 @@
 //!   EDS's own services with the same rule.
 //!
 //! `extract_authorization_code` and `extract_error_message` are the fourth
-//! and last pair. They have no anti-recursion guard, a real default
+//! and last pair. They have no anti-recursion guard and a real default
 //! (`e_oauth2_service_util_extract_from_uri` on the URI of the page that the
-//! browser opened), and nothing account-specific to add. Thus they stay
-//! empty, for the same reason as `can_process` and `guess_can_process`.
+//! browser opened). `extract_error_message` has nothing account-specific to
+//! add and stays empty. `extract_authorization_code` is filled as a chain
+//! link: it calls the saved default, and then refuses a code without the
+//! RFC 6749 section 10.12 `state` that this module sent for the account. EDS
+//! before 3.62 sends no `state`, and Stalwart 1.2.1 refuses a request without one.
 //!
 //! Thus seven vfuncs are filled. Each returns a `'static` constant or a borrow
 //! of [`oauth2`]'s own storage. None computes a string that must be freed.
 //! [`oauth2`]'s module docs say that this ownership shape is why that storage
 //! exists. The three `prepare_*` slots are also filled, as *additive hooks*
-//! (see the next section).
+//! (see the next section), and so is `extract_authorization_code`.
 //!
 //! ## An additive hook, not a chain link
 //!
@@ -116,7 +119,10 @@ use eds_sys::{
     EOAuth2Service, EOAuth2ServiceBase, EOAuth2ServiceBaseClass, EOAuth2ServiceInterface, ESource,
     e_oauth2_service_base_get_type, e_oauth2_service_get_type, e_source_get_uid,
 };
-use glib_sys::{GHashTable, GType, g_hash_table_replace, g_strdup, g_strndup};
+use glib_sys::{
+    GFALSE, GHashTable, GTRUE, GType, g_free, g_hash_table_lookup, g_hash_table_replace, g_strdup,
+    g_strndup, gboolean,
+};
 use jmap_backend_core::i18n::{self, N_};
 use jmap_backend_core::subclass::{InterfaceDecl, InterfaceImpl, ObjectSubclass};
 use jmap_backend_core::trampoline::guard;
@@ -245,6 +251,182 @@ unsafe impl InterfaceImpl for Vtable {
         vtable.prepare_authentication_uri_query = Some(prepare_authentication_uri_query);
         vtable.prepare_get_token_form = Some(prepare_get_token_form);
         vtable.prepare_refresh_token_form = Some(prepare_refresh_token_form);
+        // This slot holds EDS's default here, and its wrapper calls only the
+        // slot. Thus the replacement calls the saved default itself.
+        DEFAULT_EXTRACT.get_or_init(|| vtable.extract_authorization_code);
+        vtable.extract_authorization_code = Some(extract_authorization_code);
+    }
+}
+
+/// The signature of the `extract_authorization_code` slot.
+type ExtractFn = unsafe extern "C" fn(
+    *mut EOAuth2Service,
+    *mut ESource,
+    *const c_char,
+    *const c_char,
+    *const c_char,
+    *mut *mut c_char,
+) -> gboolean;
+
+/// EDS's own `extract_authorization_code`, saved before [`Vtable`] replaces it.
+static DEFAULT_EXTRACT: OnceLock<Option<ExtractFn>> = OnceLock::new();
+
+/// Accepts the code of a redirect only if the redirect carries a `state` that
+/// [`prepare_authentication_uri_query`] sent for this account (RFC 6749
+/// section 10.12). Any other code comes from a request that this account did
+/// not make.
+///
+/// A refused code gives the "failed response" result of the EDS contract:
+/// `TRUE` and no code. The prompter then closes the dialog. A `FALSE` result
+/// is not safe: the prompter can then use the full URI as the code.
+unsafe extern "C" fn extract_authorization_code(
+    service: *mut EOAuth2Service,
+    source: *mut ESource,
+    page_title: *const c_char,
+    page_uri: *const c_char,
+    page_content: *const c_char,
+    out_authorization_code: *mut *mut c_char,
+) -> gboolean {
+    guard(
+        "JmapOAuth2Service::extract_authorization_code",
+        GFALSE,
+        || unsafe {
+            let Some(Some(default)) = DEFAULT_EXTRACT.get().copied() else {
+                return GFALSE;
+            };
+            let recognised = default(
+                service,
+                source,
+                page_title,
+                page_uri,
+                page_content,
+                out_authorization_code,
+            );
+            if recognised == GFALSE || out_authorization_code.is_null() {
+                return recognised;
+            }
+            // A source without a uid got no state, as it got no PKCE challenge.
+            let Some(uid) = read_string(e_source_get_uid(source)) else {
+                return recognised;
+            };
+            let state = read_string(page_uri).and_then(|uri| response_state(&uri));
+            let accepted = state.as_deref().is_some_and(|state| {
+                issued_states()
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .was_issued(&uid, state, Instant::now())
+            });
+            if !accepted && !(*out_authorization_code).is_null() {
+                g_free((*out_authorization_code).cast());
+                *out_authorization_code = ptr::null_mut();
+                tracing::warn!(
+                    account_uid = %uid,
+                    has_state = state.is_some(),
+                    "refused an OAuth 2.0 authorization code: its state was not \
+                     sent for this account"
+                );
+            }
+            GTRUE
+        },
+    )
+}
+
+/// Returns the `state` of the authorization response in `uri`, as the EDS
+/// prompter finds the response. The query is examined first, then the
+/// fragment. The first one with a `code`, an `error` or an
+/// `error_description` is the response. Its `state` must be in that same part.
+fn response_state(uri: &str) -> Option<String> {
+    let (before_fragment, fragment) = match uri.split_once('#') {
+        Some((before, fragment)) => (before, Some(fragment)),
+        None => (uri, None),
+    };
+    let query = before_fragment.split_once('?').map(|(_, query)| query);
+    [query, fragment].into_iter().flatten().find_map(|part| {
+        let form = decode_form(part);
+        let is_response = ["code", "error", "error_description"]
+            .iter()
+            .any(|key| form.get(*key).is_some_and(|value| !value.is_empty()));
+        is_response.then(|| form.get("state").cloned().unwrap_or_default())
+    })
+}
+
+/// Decodes `application/x-www-form-urlencoded` data as libsoup's
+/// `soup_form_decode` does. A pair without `=` or with a bad escape is
+/// skipped, and the last value of a repeated name is used.
+fn decode_form(data: &str) -> HashMap<String, String> {
+    data.split('&')
+        .filter_map(|pair| {
+            let (name, value) = pair.split_once('=')?;
+            Some((form_unescape(name)?, form_unescape(value)?))
+        })
+        .collect()
+}
+
+/// Decodes one form component: `+` is a space, and `%XX` is one octet.
+fn form_unescape(text: &str) -> Option<String> {
+    let mut octets = Vec::with_capacity(text.len());
+    let mut bytes = text.bytes();
+    while let Some(byte) = bytes.next() {
+        octets.push(match byte {
+            b'+' => b' ',
+            b'%' => {
+                let high = char::from(bytes.next()?).to_digit(16)?;
+                let low = char::from(bytes.next()?).to_digit(16)?;
+                u8::try_from(high * 16 + low).ok()?
+            }
+            other => other,
+        });
+    }
+    String::from_utf8(octets).ok()
+}
+
+/// Returns a new `state`: 16 random octets in hex, as EDS 3.62's default
+/// makes. Hex is safe because some providers echo `+` or `/` incorrectly.
+fn new_state() -> String {
+    let mut octets = [0u8; 16];
+    getrandom::fill(&mut octets).expect("the operating system's random source is unavailable");
+    octets.iter().map(|octet| format!("{octet:02x}")).collect()
+}
+
+/// The `state` values sent in authorization requests, keyed by source UID.
+fn issued_states() -> &'static Mutex<States> {
+    static STATES: OnceLock<Mutex<States>> = OnceLock::new();
+    STATES.get_or_init(|| Mutex::new(States::default()))
+}
+
+/// The maximum number of `state` values kept for one account. The prompter
+/// builds a new request for each "Open in browser" and "Copy URL", and the
+/// user can complete any of them.
+const MAX_STATES_PER_ACCOUNT: usize = 8;
+
+/// The `state` values sent for each account, with the time of each request.
+/// A value stays valid for [`VERIFIER_LIFETIME`], because the prompter can
+/// give the same redirect more than one time. A `state` is not a secret after
+/// the redirect, so it is not wiped.
+#[derive(Default)]
+struct States(HashMap<String, Vec<(String, Instant)>>);
+
+impl States {
+    fn issue(&mut self, uid: String, state: String, now: Instant) {
+        self.evict_expired(now);
+        let issued = self.0.entry(uid).or_default();
+        issued.push((state, now));
+        let excess = issued.len().saturating_sub(MAX_STATES_PER_ACCOUNT);
+        issued.drain(..excess);
+    }
+
+    fn was_issued(&mut self, uid: &str, state: &str, now: Instant) -> bool {
+        self.evict_expired(now);
+        self.0
+            .get(uid)
+            .is_some_and(|issued| issued.iter().any(|(sent, _)| sent == state))
+    }
+
+    fn evict_expired(&mut self, now: Instant) {
+        self.0.retain(|_, issued| {
+            issued.retain(|(_, sent)| now.saturating_duration_since(*sent) < VERIFIER_LIFETIME);
+            !issued.is_empty()
+        });
     }
 }
 
@@ -278,6 +460,28 @@ unsafe extern "C" fn prepare_authentication_uri_query(
                 );
             }
             add_resource(source, uri_query);
+            // RFC 6749 section 10.12. A `state` that a newer EDS default
+            // already set is kept, because that prompter checks its own value.
+            let has_state = if let Some(ref uid) = uid {
+                let state =
+                    read_string(g_hash_table_lookup(uri_query, c"state".as_ptr().cast()).cast())
+                        .unwrap_or_else(|| {
+                            let state = new_state();
+                            g_hash_table_replace(
+                                uri_query,
+                                g_strdup(c"state".as_ptr()).cast(),
+                                g_strdup(cstring_lossy(&state).as_ptr()).cast(),
+                            );
+                            state
+                        });
+                issued_states()
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .issue(uid.clone(), state, Instant::now());
+                true
+            } else {
+                false
+            };
             // RFC 7636 PKCE. EDS 3.52 does not know it (its libedataserver
             // contains no `code_challenge`: checked with `strings`, not
             // assumed). A provider can require it for public clients: Fastmail
@@ -334,6 +538,7 @@ unsafe extern "C" fn prepare_authentication_uri_query(
             tracing::debug!(
                 account_uid = ?uid,
                 has_scope,
+                has_state,
                 has_pkce,
                 "prepared OAuth 2.0 authentication uri query"
             );
@@ -588,7 +793,85 @@ mod tests {
 
     use zeroize::Zeroizing;
 
-    use super::{VERIFIER_LIFETIME, Verifiers};
+    use super::{
+        MAX_STATES_PER_ACCOUNT, States, VERIFIER_LIFETIME, Verifiers, new_state, response_state,
+    };
+
+    #[test]
+    fn the_response_state_comes_from_the_part_that_holds_the_response() {
+        let state = |uri: &str| response_state(uri);
+        assert_eq!(
+            state("https://c.example/cb?code=x&state=s1").as_deref(),
+            Some("s1")
+        );
+        assert_eq!(
+            state("https://c.example/cb#code=x&state=s1").as_deref(),
+            Some("s1")
+        );
+        assert_eq!(
+            state("https://c.example/cb?error=e&state=s1").as_deref(),
+            Some("s1")
+        );
+        assert_eq!(
+            state("https://c.example/cb?state=a&code=x#state=b").as_deref(),
+            Some("a")
+        );
+        assert_eq!(
+            state("https://c.example/cb?state=a#code=x").as_deref(),
+            Some("")
+        );
+        assert_eq!(state("https://c.example/cb?code=x").as_deref(), Some(""));
+        assert_eq!(state("https://c.example/cb?state=a"), None, "no response");
+        assert_eq!(
+            state("https://c.example/cb?code=&state=a"),
+            None,
+            "an empty code"
+        );
+        assert_eq!(
+            state("org.gnome:/cb?code=x&state=a%2Bb+c").as_deref(),
+            Some("a+b c")
+        );
+        assert_eq!(
+            state("https://c.example/cb?code=x&state=%zz").as_deref(),
+            Some("")
+        );
+        assert_eq!(
+            state("https://c.example/cb?code=x&state=a&state=b").as_deref(),
+            Some("b")
+        );
+    }
+
+    #[test]
+    fn a_state_is_valid_only_for_its_account_and_its_lifetime() {
+        let then = Instant::now();
+        let mut states = States::default();
+        states.issue("uid".to_owned(), "s1".to_owned(), then);
+        assert!(states.was_issued("uid", "s1", then));
+        assert!(states.was_issued("uid", "s1", then), "not single-use");
+        assert!(!states.was_issued("other", "s1", then));
+        assert!(!states.was_issued("uid", "s2", then));
+        assert!(!states.was_issued("uid", "s1", then + VERIFIER_LIFETIME));
+    }
+
+    #[test]
+    fn only_the_newest_states_of_an_account_are_kept() {
+        let now = Instant::now();
+        let mut states = States::default();
+        for index in 0..=MAX_STATES_PER_ACCOUNT {
+            states.issue("uid".to_owned(), index.to_string(), now);
+        }
+        assert!(!states.was_issued("uid", "0", now));
+        assert!(states.was_issued("uid", "1", now));
+        assert!(states.was_issued("uid", &MAX_STATES_PER_ACCOUNT.to_string(), now));
+    }
+
+    #[test]
+    fn a_new_state_is_hex_and_different_each_time() {
+        let state = new_state();
+        assert_eq!(state.len(), 32);
+        assert!(state.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert_ne!(state, new_state());
+    }
 
     fn secret(value: &str) -> Zeroizing<String> {
         Zeroizing::new(value.to_owned())

@@ -52,6 +52,8 @@ gio-sys = { workspace = true }
 # against, and for the GObject calls (properties, bindings, signals, values,
 # references) that the subclass helpers of `jmap-backend-core` do not supply.
 gobject-sys = { workspace = true }
+# The random `state` of each OAuth 2.0 authorization request.
+getrandom = { workspace = true }
 tracing = { workspace = true }
 # `oauth2_service` stores PKCE verifiers between the two halves of a consent
 # flow. It erases them when they are replaced, redeemed or evicted.
