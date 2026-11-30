@@ -211,144 +211,269 @@ mod ureq_transport {
         }
     }
 
-    impl Transport for UreqTransport {
-        fn execute(&self, request: HttpRequest<'_>) -> Result<HttpResponse, TransportError> {
-            let mut current_url = request.url.to_string();
-            let mut current_method = request.method;
-            let mut current_headers: Vec<(String, String)> = request.headers.to_vec();
-            let mut redirect_count = 0;
+    struct RequestExecution<'a> {
+        original_url: &'a str,
+        current_method: HttpMethod,
+        current_url: String,
+        current_headers: Vec<(String, String)>,
+        body: Option<&'a [u8]>,
+        max_response_bytes: u64,
+        cancel: Option<&'a super::CancelFlag>,
+    }
 
-            loop {
-                if request.cancel.is_some_and(super::CancelFlag::is_cancelled) {
-                    return Err(TransportError::Cancelled);
+    fn execute_inner(
+        agent: &ureq::Agent,
+        mut req: RequestExecution<'_>,
+    ) -> Result<(HttpResponse, Option<Duration>), TransportError> {
+        let mut redirect_count = 0;
+
+        loop {
+            if req.cancel.is_some_and(super::CancelFlag::is_cancelled) {
+                return Err(TransportError::Cancelled);
+            }
+
+            tracing::trace!(
+                method = ?req.current_method,
+                url = %req.current_url,
+                redirect_count,
+                "sending HTTP request"
+            );
+
+            let result = match req.current_method {
+                HttpMethod::Get => {
+                    let mut builder = agent.get(&req.current_url);
+                    for (name, value) in &req.current_headers {
+                        builder = builder.header(name, value);
+                    }
+                    builder.call()
+                }
+                HttpMethod::Post => {
+                    let mut builder = agent.post(&req.current_url);
+                    for (name, value) in &req.current_headers {
+                        builder = builder.header(name, value);
+                    }
+                    builder.send(req.body.unwrap_or_default())
+                }
+            };
+
+            if req.cancel.is_some_and(super::CancelFlag::is_cancelled) {
+                return Err(TransportError::Cancelled);
+            }
+
+            let response = result.map_err(|error| {
+                tracing::debug!(url = %req.current_url, %error, "HTTP request failed");
+                TransportError::Failed(error.to_string())
+            })?;
+
+            let status = response.status().as_u16();
+
+            if matches!(status, 301..=303 | 307 | 308)
+                && redirect_count < 10
+                && let Some(location) = response
+                    .headers()
+                    .get("location")
+                    .and_then(|value| value.to_str().ok())
+            {
+                let next_url = crate::url::resolve_redirect(&req.current_url, location)
+                    .map_err(TransportError::Failed)?;
+
+                // RFC 8620 §8.1: a session on TLS never continues without it.
+                if crate::url::downgrades(&req.current_url, &next_url) {
+                    return Err(TransportError::Failed(format!(
+                        "refused a redirect from TLS to {}",
+                        crate::url::origin_of(&next_url)
+                    )));
                 }
 
-                tracing::trace!(
-                    method = ?current_method,
-                    url = %current_url,
-                    redirect_count,
-                    "sending HTTP request"
-                );
+                let same_origin = crate::url::same_origin(&req.current_url, &next_url);
+                // A 307 or 308 sends the same body again (RFC 9110
+                // Section 15.4.8 and 15.4.9). A public OAuth client sends its
+                // refresh token, or its code and PKCE verifier, in the body,
+                // so removing `Authorization` does not protect them. Never
+                // send a POST body to an origin the caller did not name.
+                if !same_origin
+                    && matches!(status, 307 | 308)
+                    && req.current_method == HttpMethod::Post
+                {
+                    return Err(TransportError::Failed(format!(
+                        "refused a {status} redirect of a request body to {}",
+                        crate::url::origin_of(&next_url)
+                    )));
+                }
+                if !same_origin {
+                    // Cross-origin redirect: strip Authorization per RFC 7235
+                    req.current_headers
+                        .retain(|(name, _)| !name.eq_ignore_ascii_case("authorization"));
+                }
 
-                let result = match current_method {
-                    HttpMethod::Get => {
-                        let mut builder = self.agent.get(&current_url);
-                        for (name, value) in &current_headers {
-                            builder = builder.header(name, value);
-                        }
-                        builder.call()
-                    }
-                    HttpMethod::Post => {
-                        let mut builder = self.agent.post(&current_url);
-                        for (name, value) in &current_headers {
-                            builder = builder.header(name, value);
-                        }
-                        builder.send(request.body.unwrap_or_default())
-                    }
-                };
+                if matches!(status, 301..=303) && req.current_method == HttpMethod::Post {
+                    req.current_method = HttpMethod::Get;
+                    req.current_headers.retain(|(name, _)| {
+                        !name.eq_ignore_ascii_case("content-type")
+                            && !name.eq_ignore_ascii_case("content-length")
+                    });
+                }
 
-                let response = result.map_err(|error| {
-                    tracing::debug!(url = %current_url, %error, "HTTP request failed");
-                    TransportError::Failed(error.to_string())
+                drop(response);
+                req.current_url = next_url;
+                redirect_count += 1;
+                continue;
+            }
+
+            if matches!(status, 301..=303 | 307 | 308) && redirect_count >= 10 {
+                return Err(TransportError::Failed("too many redirects".to_string()));
+            }
+
+            let content_type = response
+                .headers()
+                .get("content-type")
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned);
+
+            let retry_after = response
+                .headers()
+                .get("retry-after")
+                .and_then(|value| value.to_str().ok())
+                .and_then(super::parse_retry_after);
+
+            tracing::trace!(
+                status,
+                final_url = %req.current_url,
+                redirected = req.current_url != req.original_url,
+                "received HTTP response"
+            );
+
+            let body = response
+                .into_body()
+                .with_config()
+                .limit(req.max_response_bytes.saturating_add(1))
+                .read_to_vec()
+                .map_err(|error| match error {
+                    ureq::Error::BodyExceedsLimit(_) => TransportError::ResponseTooLarge {
+                        limit: req.max_response_bytes,
+                    },
+                    error => TransportError::Failed(error.to_string()),
                 })?;
 
-                let status = response.status().as_u16();
+            if req.cancel.is_some_and(super::CancelFlag::is_cancelled) {
+                return Err(TransportError::Cancelled);
+            }
 
-                if matches!(status, 301..=303 | 307 | 308)
-                    && redirect_count < 10
-                    && let Some(location) = response
-                        .headers()
-                        .get("location")
-                        .and_then(|value| value.to_str().ok())
-                {
-                    let next_url = crate::url::resolve_redirect(&current_url, location)
-                        .map_err(TransportError::Failed)?;
-
-                    // RFC 8620 §8.1: a session on TLS never continues without it.
-                    if crate::url::downgrades(&current_url, &next_url) {
-                        return Err(TransportError::Failed(format!(
-                            "refused a redirect from TLS to {}",
-                            crate::url::origin_of(&next_url)
-                        )));
-                    }
-
-                    let same_origin = crate::url::same_origin(&current_url, &next_url);
-                    // A 307 or 308 sends the same body again (RFC 9110
-                    // Section 15.4.8 and 15.4.9). A public OAuth client sends its
-                    // refresh token, or its code and PKCE verifier, in the body,
-                    // so removing `Authorization` does not protect them. Never
-                    // send a POST body to an origin the caller did not name.
-                    if !same_origin
-                        && matches!(status, 307 | 308)
-                        && current_method == HttpMethod::Post
-                    {
-                        return Err(TransportError::Failed(format!(
-                            "refused a {status} redirect of a request body to {}",
-                            crate::url::origin_of(&next_url)
-                        )));
-                    }
-                    if !same_origin {
-                        // Cross-origin redirect: strip Authorization per RFC 7235
-                        current_headers
-                            .retain(|(name, _)| !name.eq_ignore_ascii_case("authorization"));
-                    }
-
-                    if matches!(status, 301..=303) && current_method == HttpMethod::Post {
-                        current_method = HttpMethod::Get;
-                        current_headers.retain(|(name, _)| {
-                            !name.eq_ignore_ascii_case("content-type")
-                                && !name.eq_ignore_ascii_case("content-length")
-                        });
-                    }
-
-                    drop(response);
-                    current_url = next_url;
-                    redirect_count += 1;
-                    continue;
-                }
-
-                if matches!(status, 301..=303 | 307 | 308) && redirect_count >= 10 {
-                    return Err(TransportError::Failed("too many redirects".to_string()));
-                }
-
-                let content_type = response
-                    .headers()
-                    .get("content-type")
-                    .and_then(|value| value.to_str().ok())
-                    .map(str::to_owned);
-
-                let retry_after = response
-                    .headers()
-                    .get("retry-after")
-                    .and_then(|value| value.to_str().ok())
-                    .and_then(super::parse_retry_after);
-                super::set_observed_retry_after(retry_after);
-
-                tracing::trace!(
-                    status,
-                    final_url = %current_url,
-                    redirected = current_url != request.url,
-                    "received HTTP response"
-                );
-
-                let body = response
-                    .into_body()
-                    .with_config()
-                    .limit(request.max_response_bytes.saturating_add(1))
-                    .read_to_vec()
-                    .map_err(|error| match error {
-                        ureq::Error::BodyExceedsLimit(_) => TransportError::ResponseTooLarge {
-                            limit: request.max_response_bytes,
-                        },
-                        error => TransportError::Failed(error.to_string()),
-                    })?;
-
-                return Ok(HttpResponse {
+            return Ok((
+                HttpResponse {
                     status,
                     content_type,
                     body,
-                    final_url: current_url,
+                    final_url: req.current_url,
+                },
+                retry_after,
+            ));
+        }
+    }
+
+    impl Transport for UreqTransport {
+        fn execute(&self, request: HttpRequest<'_>) -> Result<HttpResponse, TransportError> {
+            let cancel = request.cancel.cloned().or_else(super::observed);
+            let Some(flag) = cancel else {
+                let (response, retry_after) = execute_inner(
+                    &self.agent,
+                    RequestExecution {
+                        original_url: request.url,
+                        current_method: request.method,
+                        current_url: request.url.to_string(),
+                        current_headers: request.headers.to_vec(),
+                        body: request.body,
+                        max_response_bytes: request.max_response_bytes,
+                        cancel: None,
+                    },
+                )?;
+                super::set_observed_retry_after(retry_after);
+                return Ok(response);
+            };
+
+            if flag.is_cancelled() {
+                return Err(TransportError::Cancelled);
+            }
+
+            let agent = self.agent.clone();
+            let original_url = request.url.to_string();
+            let method = request.method;
+            let url = request.url.to_string();
+            let headers = request.headers.to_vec();
+            let body = request.body.map(|b| b.to_vec());
+            let max_response_bytes = request.max_response_bytes;
+            let flag_for_worker = flag.clone();
+            let dispatcher = tracing::dispatcher::get_default(|d| d.clone());
+
+            let (tx, rx) = std::sync::mpsc::sync_channel(1);
+            let spawn_result = std::thread::Builder::new()
+                .name("jmap-http-worker".to_string())
+                .spawn(move || {
+                    tracing::dispatcher::with_default(&dispatcher, || {
+                        let _scope = super::CancelScope::install(&flag_for_worker);
+                        let res = execute_inner(
+                            &agent,
+                            RequestExecution {
+                                original_url: &original_url,
+                                current_method: method,
+                                current_url: url,
+                                current_headers: headers,
+                                body: body.as_deref(),
+                                max_response_bytes,
+                                cancel: Some(&flag_for_worker),
+                            },
+                        );
+                        let _ = tx.send(res);
+                    });
                 });
+
+            match spawn_result {
+                Ok(_) => loop {
+                    if flag.is_cancelled() {
+                        return Err(TransportError::Cancelled);
+                    }
+                    match rx.recv_timeout(Duration::from_millis(50)) {
+                        Ok(res) => {
+                            if flag.is_cancelled() {
+                                return Err(TransportError::Cancelled);
+                            }
+                            let (response, retry_after) = res?;
+                            super::set_observed_retry_after(retry_after);
+                            return Ok(response);
+                        }
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                            if flag.is_cancelled() {
+                                return Err(TransportError::Cancelled);
+                            }
+                            return Err(TransportError::Failed(
+                                "transport worker disconnected".to_string(),
+                            ));
+                        }
+                    }
+                },
+                Err(e) => {
+                    tracing::warn!(
+                        "failed to spawn transport worker thread: {e}; executing synchronously"
+                    );
+                    let (response, retry_after) = execute_inner(
+                        &self.agent,
+                        RequestExecution {
+                            original_url: request.url,
+                            current_method: request.method,
+                            current_url: request.url.to_string(),
+                            current_headers: request.headers.to_vec(),
+                            body: request.body,
+                            max_response_bytes: request.max_response_bytes,
+                            cancel: Some(&flag),
+                        },
+                    )?;
+                    if flag.is_cancelled() {
+                        return Err(TransportError::Cancelled);
+                    }
+                    super::set_observed_retry_after(retry_after);
+                    Ok(response)
+                }
             }
         }
     }

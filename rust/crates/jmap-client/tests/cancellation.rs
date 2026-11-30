@@ -178,3 +178,110 @@ fn a_scope_belongs_to_the_thread_that_installed_it() {
         "another thread observed this thread's scope"
     );
 }
+
+/// An operation cancelled while in flight stops promptly and does not deliver
+/// a late result.
+#[test]
+fn an_operation_cancelled_while_in_flight_stops_promptly_and_delivers_no_late_result() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind listener");
+    let port = listener.local_addr().expect("local addr").port();
+
+    let server_handle = std::thread::spawn(move || {
+        while let Ok((mut stream, _)) = listener.accept() {
+            use std::io::{Read, Write};
+            let mut buf = [0u8; 1024];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]);
+            if req.starts_with("GET /.well-known/jmap") {
+                let session = serde_json::json!({
+                    "capabilities": {
+                        "urn:ietf:params:jmap:core": {
+                            "maxSizeUpload": 50000000,
+                            "maxConcurrentUpload": 4,
+                            "maxSizeRequest": 10000000,
+                            "maxConcurrentRequests": 4,
+                            "maxCallsInRequest": 16,
+                            "maxObjectsInGet": 500,
+                            "maxObjectsInSet": 500,
+                            "collationAlgorithms": ["i;ascii-casemap", "i;octet"]
+                        }
+                    },
+                    "accounts": {
+                        "a1": {
+                            "name": "test@example.com",
+                            "isPersonal": true,
+                            "isReadOnly": false,
+                            "accountCapabilities": {}
+                        }
+                    },
+                    "primaryAccounts": {
+                        "urn:ietf:params:jmap:core": "a1"
+                    },
+                    "username": "test@example.com",
+                    "apiUrl": format!("http://127.0.0.1:{port}/api"),
+                    "downloadUrl": format!("http://127.0.0.1:{port}/download/{{accountId}}/{{blobId}}/{{name}}"),
+                    "uploadUrl": format!("http://127.0.0.1:{port}/upload/{{accountId}}"),
+                    "eventSourceUrl": format!("http://127.0.0.1:{port}/eventsource"),
+                    "state": "s-1"
+                });
+                let body = session.to_string();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            } else if req.starts_with("POST /api") {
+                // Delay response so cancellation can happen in flight
+                std::thread::sleep(std::time::Duration::from_millis(400));
+                let body = serde_json::json!({
+                    "methodResponses": [
+                        ["Core/echo", {"late": true}, "c0"]
+                    ],
+                    "sessionState": "s-1"
+                })
+                .to_string();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                break;
+            }
+        }
+    });
+
+    let client = Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(5))
+        .read_timeout(std::time::Duration::from_secs(5))
+        .timeout(std::time::Duration::from_secs(5))
+        .connect(&format!("http://127.0.0.1:{port}"), Credentials::none())
+        .expect("connected");
+
+    let flag = CancelFlag::new();
+    let flag_clone = flag.clone();
+    let cancel_thread = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        flag_clone.cancel();
+    });
+
+    let start = std::time::Instant::now();
+    let outcome = {
+        let _scope = CancelScope::install(&flag);
+        client.echo(serde_json::json!({"stop": true}))
+    };
+    let elapsed = start.elapsed();
+
+    let _ = cancel_thread.join();
+    let _ = server_handle.join();
+
+    assert!(
+        matches!(outcome, Err(Error::Cancelled)),
+        "expected Error::Cancelled, got {outcome:?}"
+    );
+    assert!(
+        elapsed < std::time::Duration::from_secs(1),
+        "in-flight cancellation must stop promptly, took {elapsed:?}"
+    );
+}
