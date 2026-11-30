@@ -12,6 +12,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-11-30
+
 ### Added
 - `--seed-scale` with `--scale-mails`, `--scale-mailboxes`,
   `--scale-contacts` and `--scale-events` in `jmap-mockd`, and
