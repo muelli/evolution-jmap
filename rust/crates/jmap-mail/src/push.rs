@@ -127,11 +127,16 @@ use crate::store::JmapStore;
 /// tests use only `Email`. A real server needs both.
 pub const PUSHED_TYPES: &[&str] = &["Email", "EmailDelivery"];
 
-/// The JMAP data type that can change the folder *list* of Camel, not with
+/// The JMAP data types that can change the folder *list* of Camel, not with
 /// the message pass of [`FolderRefresh`]. Most `Mailbox` pushes only change
 /// the counts of a delivery, so most do not. See the module docs and
 /// [`refresh_folder_list_if_structural`] for which pushes do.
-pub const FOLDER_LIST_TYPES: &[&str] = &["Mailbox"];
+///
+/// `ShareNotification` (RFC 9670 Section 4) names the grantee's own account
+/// when another user shares or revokes a mailbox with this account. The
+/// check this type requests rereads the shared accounts, which drops a
+/// revoked one from the merge ([`jmap_mail_sync::MailSync::folder_tree_with_shared`]).
+pub const FOLDER_LIST_TYPES: &[&str] = &["Mailbox", "ShareNotification"];
 
 /// The work that a merged pass on the worker of [`FolderRefresh`] must do.
 /// One `StateChange` can request one kind, both kinds or neither. For
@@ -598,6 +603,20 @@ mod tests {
     fn a_mailbox_change_marks_the_folder_list_stale_only() {
         assert_eq!(
             actions_for(&strings(&["Mailbox"])),
+            Actions {
+                mark_folder_list_stale: true,
+                request_message_refresh: false,
+            }
+        );
+    }
+
+    /// A `ShareNotification` change (RFC 9670 Section 4) also marks the
+    /// folder list stale. A share revoke pushes this type on the grantee's
+    /// own account, and the folder list must drop the revoked account.
+    #[test]
+    fn a_share_notification_marks_the_folder_list_stale_only() {
+        assert_eq!(
+            actions_for(&strings(&["ShareNotification"])),
             Actions {
                 mark_folder_list_stale: true,
                 request_message_refresh: false,
