@@ -52,7 +52,7 @@ use std::ffi::{CStr, CString};
 use std::ptr;
 
 use common::Account;
-use common::signals::{Context, emissions, uid_list, watch};
+use common::signals::{Context, emissions, events, uid_list, watch, watch_store};
 use common::sync_against;
 use eds_sys::compat::{folder_dup_uids, folder_free_uids};
 use eds_sys::{
@@ -735,4 +735,46 @@ fn a_delta_smaller_than_the_folder_is_still_followed() {
         assert_eq!(camel_folder_get_message_count(folder), 4);
         g_object_unref(folder.cast());
     }
+}
+
+/// ROADMAP item 214: the server can change `sessionState` for a reason this
+/// account subscribes to no push for. A `Send/Receive` run only refreshes
+/// already open folders, so this vfunc is the only chance to notice until the
+/// account reconnects. It must flag the folder list itself, the same signal a
+/// pushed `Mailbox` or `ShareNotification` change already causes.
+#[test]
+fn a_refresh_that_sees_a_stale_session_marks_the_folder_list_stale() {
+    let context = Context::push();
+    let mail = with_mail();
+    watch_store(mail.account.store);
+
+    {
+        let state = mail.server.state();
+        state.lock().unwrap().session_state += 1;
+    }
+
+    Refreshed::of(mail.folder).expect_ok();
+
+    let fired = events(&context);
+    let signals: Vec<&str> = fired.iter().map(|event| event.signal.as_str()).collect();
+    assert_eq!(signals, ["folder-info-stale"]);
+
+    // SAFETY: the one reference this test took from `get_folder_sync`.
+    unsafe { g_object_unref(mail.folder.cast()) };
+}
+
+/// The usual case: nothing changed the `sessionState`, so a refresh must not
+/// tell Camel to rebuild a folder list that did not change.
+#[test]
+fn a_refresh_with_no_session_change_leaves_the_folder_list_alone() {
+    let context = Context::push();
+    let mail = with_mail();
+    watch_store(mail.account.store);
+
+    Refreshed::of(mail.folder).expect_ok();
+
+    assert_eq!(events(&context), []);
+
+    // SAFETY: the one reference this test took from `get_folder_sync`.
+    unsafe { g_object_unref(mail.folder.cast()) };
 }

@@ -487,6 +487,19 @@ impl JmapStore {
         })
     }
 
+    /// True when the connected account's session is stale (RFC 8620 §2.0): a
+    /// response already carried a `sessionState` that differs from the
+    /// cached session object. `false` when the store has no connection.
+    pub fn session_is_stale(&self) -> bool {
+        let Some(connection) = self.connection() else {
+            return false;
+        };
+        let guard = read(connection);
+        guard
+            .as_ref()
+            .is_some_and(|sync| sync.client().is_session_stale())
+    }
+
     /// For tests only. It gives access to the one part of
     /// `JmapStore::refresh_credentials` that a test can reach without a
     /// `CamelService`: new credentials on the pooled connection.
