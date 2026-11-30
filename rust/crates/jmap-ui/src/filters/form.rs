@@ -23,10 +23,15 @@ use crate::filters::rules::{Folder, MANAGED_SCRIPT_NAME};
 use crate::filters::script;
 
 /// The names under which a server keeps the script of its own vacation
-/// responder: `vacation` on Stalwart, the capability URN on Cyrus. A script
-/// with one of these names belongs to the Vacation Responder page, so this
-/// page never renames, rewrites, removes or deactivates it.
-pub const VACATION_SCRIPT_NAMES: [&str; 2] = ["vacation", "urn:ietf:params:jmap:vacationresponse"];
+/// responder: `vacation` on Stalwart up to 1.1.1, `managed` on Stalwart
+/// 1.2.1 and later, the capability URN on Cyrus. A script with one of these
+/// names belongs to the Vacation Responder page, so this page never
+/// renames, rewrites, removes or deactivates it.
+pub const VACATION_SCRIPT_NAMES: [&str; 3] = [
+    "vacation",
+    "managed",
+    "urn:ietf:params:jmap:vacationresponse",
+];
 
 /// True if the vacation responder owns the script with this name.
 pub fn is_vacation_script(name: &str) -> bool {
@@ -904,6 +909,18 @@ mod tests {
         assert_eq!(form.rename(0, "other"), Err(SCRIPT_PROTECTED));
         assert_eq!(form.remove(0), Err(SCRIPT_PROTECTED));
         assert_eq!(form.set_text(0, "discard;\n"), Err(SCRIPT_PROTECTED));
+    }
+
+    #[test]
+    fn the_stalwart_1_2_1_vacation_script_name_is_also_protected() {
+        let mut form = form(vec![
+            script("v", "managed", false),
+            script("a", "work", false),
+        ]);
+
+        assert!(form.entries()[0].protected);
+        assert_eq!(form.rename(0, "other"), Err(SCRIPT_PROTECTED));
+        assert_eq!(form.remove(0), Err(SCRIPT_PROTECTED));
     }
 
     #[test]
