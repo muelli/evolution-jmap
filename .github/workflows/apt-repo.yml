@@ -57,6 +57,14 @@ jobs:
                 grep -q '\.deb$' <<<"$names" || continue
                 mkdir -p "dl/$tag"
                 gh release download "$tag" --pattern '*.deb' --dir "dl/$tag"
+                # Releases before 0.8.0 are built for Ubuntu 24.04 and cannot
+                # install on 26.04.
+                for deb in "dl/$tag"/*.deb; do
+                  if dpkg --compare-versions "$(dpkg-deb -f "$deb" Version)" lt 0.8.0~~; then
+                    rm "$deb"
+                  fi
+                done
+                ls "dl/$tag"/*.deb >/dev/null 2>&1 || continue
                 if [ "$tag" = nightly ]; then
                   cp "dl/$tag"/*.deb debs/nightly/
                   continue

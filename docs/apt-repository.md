@@ -3,6 +3,8 @@
 The project publishes a signed APT repository for Ubuntu 26.04 (amd64). It
 contains the `evolution-jmap` package. The URL is
 <https://muelli.github.io/evolution-jmap/>.
+The repository does not contain releases before 0.8.0. They are for Ubuntu
+24.04.
 
 The repository has three suites:
 
@@ -41,6 +43,7 @@ same install steps.
    URIs: https://muelli.github.io/evolution-jmap/
    Suites: stable
    Components: main
+   Architectures: amd64
    Signed-By: /etc/apt/keyrings/evolution-jmap.asc
    EOF2
    ```
