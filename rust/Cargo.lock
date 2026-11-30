@@ -512,6 +512,7 @@ dependencies = [
  "evolution-jmap-ical",
  "evolution-jmap-proto",
  "evolution-jmap-vcard",
+ "libc",
  "percent-encoding",
  "proptest",
  "serde",
