@@ -470,7 +470,9 @@ dependencies = [
 name = "evolution-jmap-crosscheck"
 version = "0.8.0-rc.1"
 dependencies = [
+ "evolution-jmap-vcard",
  "ical-rs",
+ "serde_json",
  "vcard-rs",
 ]
 

@@ -15,6 +15,32 @@
 //! upstream release from failing this crate's build; the pin is raised by
 //! hand, on purpose, when there is a reason to.
 
+use serde_json::Value;
+use vcard::tree::{cst::VcardCst, error::VcardParseError};
+
+/// Our mapping's JSContact output for a vCard text, as the oracle comparison
+/// sees it: the same JSON a [`serde_json::Value`] comparison with
+/// [`their_jscontact`] can use.
+///
+/// # Errors
+///
+/// Returns the mapping's own error when `vcard_text` does not parse.
+pub fn our_jscontact(vcard_text: &str) -> Result<Value, jmap_vcard::VCardError> {
+    let card = jmap_vcard::vcard_to_card(vcard_text)?;
+    Ok(serde_json::to_value(card).expect("a ContactCard always serializes"))
+}
+
+/// `vcard-rs`'s JSContact output for the same vCard text, as the independent
+/// oracle.
+///
+/// # Errors
+///
+/// Returns the parse error when `vcard_text` does not parse.
+pub fn their_jscontact(vcard_text: &str) -> Result<Value, VcardParseError> {
+    let cst = VcardCst::parse(vcard_text)?;
+    Ok(cst.decode().to_jscontact())
+}
+
 #[cfg(test)]
 mod tests {
     use ical::tree::cst::IcalCst;
