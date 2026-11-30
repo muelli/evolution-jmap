@@ -248,6 +248,17 @@ A few actions need the server at once. Evolution shows an "offline" message or a
 - Each Evolution process reads `EVOLUTION_JMAP_LOG` when it starts. If Evolution is running, close it first.
 - To get detailed module logs, restart Evolution with this command:
   `EVOLUTION_JMAP_LOG=debug G_MESSAGES_DEBUG=all evolution`
+- The `evolution` command starts only the mail part and the settings pages. The contacts, calendar and account backends are separate processes. The user session starts them, so they do not get a variable that you set on the `evolution` command. To get `trace` logs from all parts, do these steps:
+
+  ```bash
+  systemctl --user set-environment EVOLUTION_JMAP_LOG=trace
+  evolution --quit
+  systemctl --user restart evolution-source-registry evolution-addressbook-factory evolution-calendar-factory
+  EVOLUTION_JMAP_LOG=trace evolution
+  ```
+
+  When you are done, run `systemctl --user unset-environment EVOLUTION_JMAP_LOG`, then do the `--quit` and `restart` steps again.
+- To get `trace` logs from only one part, give a filter, for example `EVOLUTION_JMAP_LOG=warn,jmap_client=trace`. The value uses the `EnvFilter` syntax of the Rust `tracing-subscriber` crate.
 - To watch the live user-session logs, run `journalctl --user -f`.
 - At the `trace` level, the log contains the body of each JMAP request and response. These bodies contain your mail, contacts and calendar events: subjects, addresses, message previews, attachment names and the text of contacts and events. The log does not contain your password or your tokens.
 - Use `trace` only to find a problem. Set the level back to `debug` or lower when you are done.
