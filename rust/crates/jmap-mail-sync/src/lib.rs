@@ -32,6 +32,7 @@ pub mod send;
 pub mod shared;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Mutex, PoisonError};
 
 use jmap_client::Client;
 use jmap_proto::mail::{Email, EmailImport, EmailQueryFilter, Mailbox};
@@ -117,11 +118,21 @@ pub enum MessageUpdate {
 pub struct MailSync {
     client: Client,
     account_id: Id,
+    /// Each shared mail account's own state, as of the last
+    /// [`MailSync::folder_tree_with_shared`] call. [`MailSync::folder_tree_since`]
+    /// uses this to tell whether a shared account was added, dropped, or
+    /// changed on its own, without paying for a fresh `Mailbox/get` of every
+    /// shared account on every poll.
+    shared_mailbox_states: Mutex<BTreeMap<Id, State>>,
 }
 
 impl MailSync {
     pub fn new(client: Client, account_id: Id) -> Self {
-        Self { client, account_id }
+        Self {
+            client,
+            account_id,
+            shared_mailbox_states: Mutex::new(BTreeMap::new()),
+        }
     }
 
     pub fn client(&self) -> &Client {
@@ -153,23 +164,30 @@ impl MailSync {
     /// Reads each shared account's own `Mailbox/get` directly through this
     /// account's client, the same way [`MailSync::folder_tree`] reads the
     /// primary account's: a share grants access to the client's session, not
-    /// a separate connection. The returned state is this account's own; a
-    /// shared account's state is not kept, so a later change to a shared
-    /// mailbox needs a fresh call to this function, not
-    /// [`MailSync::folder_tree_since`]. Wiring this into `get_folder_info_sync`
-    /// and the store's refresh loop is its own, later claim.
+    /// a separate connection. The returned state is this account's own; each
+    /// shared account's own state goes into `shared_mailbox_states`, for
+    /// [`MailSync::folder_tree_since`] to compare a later poll against,
+    /// instead of calling this function on every poll. Wiring this into
+    /// `get_folder_info_sync` and the store's refresh loop is its own, later
+    /// claim.
     pub fn folder_tree_with_shared(&self) -> Result<(State, FolderTree), SyncError> {
         let (state, tree) = self.folder_tree()?;
         let shared = shared_mail_accounts(&self.client.session());
         if shared.is_empty() {
+            self.shared_mailbox_states
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clear();
             return Ok((state, tree));
         }
 
         let mut pairs = Vec::with_capacity(shared.len());
+        let mut states = BTreeMap::new();
         for account in shared {
             match self.client.mailbox_get(&account.id) {
                 Ok(response) => {
                     let shared_tree = FolderTree::from_mailboxes(&response.list)?;
+                    states.insert(account.id.clone(), response.state.clone());
                     pairs.push((account, shared_tree));
                 }
                 // The grantor revoked the share. The cached session still
@@ -179,7 +197,58 @@ impl MailSync {
                 Err(error) => return Err(error.into()),
             }
         }
+        *self
+            .shared_mailbox_states
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = states;
         Ok((state, tree.merge_shared(&pairs)))
+    }
+
+    /// Whether a shared mail account was added, dropped, or changed its own
+    /// mailboxes since the last [`MailSync::folder_tree_with_shared`] call.
+    ///
+    /// A `Mailbox/changes` per already-known shared account costs far less
+    /// than the full `Mailbox/get` a rebuild does, so
+    /// [`MailSync::folder_tree_since`] can skip the rebuild entirely when
+    /// neither the primary account nor any shared account moved.
+    fn shared_accounts_changed(&self) -> Result<bool, SyncError> {
+        let shared = shared_mail_accounts(&self.client.session());
+        let since: Vec<(Id, State)> = {
+            let known = self
+                .shared_mailbox_states
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if shared.len() != known.len()
+                || shared
+                    .iter()
+                    .any(|account| !known.contains_key(&account.id))
+            {
+                return Ok(true);
+            }
+            shared
+                .iter()
+                .map(|account| {
+                    let state = known
+                        .get(&account.id)
+                        .cloned()
+                        .expect("checked above: every shared account id is known");
+                    (account.id.clone(), state)
+                })
+                .collect()
+        };
+        for (account_id, since_state) in since {
+            match self
+                .client
+                .all_changes(&account_id, "Mailbox", &since_state)
+            {
+                Ok(changes) if changes.is_empty() => continue,
+                Ok(_) => return Ok(true),
+                Err(error) if error.is_account_not_found() => return Ok(true),
+                Err(error) if error.needs_full_resync() => return Ok(true),
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(false)
     }
 
     /// The folder tree again, but only if the mailboxes of the account changed
@@ -199,11 +268,9 @@ impl MailSync {
     ///
     /// `Mailbox/changes` above only ever asks about the primary account, so
     /// it cannot see a change to a shared account's own mailboxes (ROADMAP
-    /// item 163). This function also rebuilds, with a fresh
-    /// [`MailSync::folder_tree_with_shared`] call, whenever the account has
-    /// any shared mail accounts at all, even if the primary account's own
-    /// state did not move. A later claim can track each shared account's own
-    /// state and skip this when none of them changed either.
+    /// item 163). This function also checks for that: a shared account
+    /// added, dropped, or changed on its own, each far cheaper to ask about
+    /// than a fresh [`MailSync::folder_tree_with_shared`] call.
     ///
     /// Refreshes the session first if a prior call already marked it stale
     /// (RFC 8620 §2.0, ROADMAP item 166 row C1-26).
@@ -213,10 +280,10 @@ impl MailSync {
         }
         match self.client.all_changes(&self.account_id, "Mailbox", since) {
             Ok(changes) if changes.is_empty() => {
-                if shared_mail_accounts(&self.client.session()).is_empty() {
-                    Ok(FolderUpdate::Unchanged(changes.new_state))
-                } else {
+                if self.shared_accounts_changed()? {
                     self.rebuild()
+                } else {
+                    Ok(FolderUpdate::Unchanged(changes.new_state))
                 }
             }
             Ok(_) => self.rebuild(),
