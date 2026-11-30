@@ -125,6 +125,41 @@ fn a_revoked_shared_account_drops_out_of_the_merge_instead_of_failing_the_listin
 }
 
 #[test]
+fn nothing_changing_anywhere_skips_the_full_rebuild() {
+    let fixture = Fixture::start();
+    fixture.seed_mailbox("Inbox", Some("inbox"));
+
+    let shared = Id::new("A2");
+    {
+        let state = fixture.server.state();
+        let mut state = state.lock().unwrap();
+        let sharer = state.add_account(shared.clone(), "Bob");
+        sharer.is_personal = false;
+        sharer.seed_mailbox("Projects", None);
+    }
+
+    let sync = fixture.sync();
+    let (state, _) = sync.folder_tree_with_shared().unwrap();
+
+    // Neither the primary account nor the shared account changed. A poll
+    // must not pay for a full `Mailbox/get` of either to learn that; a
+    // `Mailbox/changes` on each is enough.
+    let asked = fixture.server.method_calls().len();
+    match sync.folder_tree_since(&state).unwrap() {
+        FolderUpdate::Unchanged(_) => {}
+        FolderUpdate::Rebuilt { state, .. } => {
+            panic!("nothing changed, expected Unchanged, got a rebuild at {state}")
+        }
+    }
+
+    let calls = fixture.server.method_calls().split_off(asked);
+    assert!(
+        !calls.iter().any(|call| call == "Mailbox/get"),
+        "a full Mailbox/get ran even though nothing changed: {calls:?}"
+    );
+}
+
+#[test]
 fn a_change_to_only_a_shared_account_s_own_mailboxes_still_causes_a_rebuild() {
     let fixture = Fixture::start();
     fixture.seed_mailbox("Inbox", Some("inbox"));
