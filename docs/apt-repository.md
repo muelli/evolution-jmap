@@ -28,7 +28,7 @@ same install steps.
 
 2. Verify the key fingerprint. Make sure that this command shows
    `41FC C42D D98E DAB7 3131  7DA4 E5A7 D513 5E2D 3305`. The
-   [README](../README.md#installing-the-package) in the source repository
+   [README](../README.md#install) in the source repository
    shows the same fingerprint.
 
    ```bash
