@@ -39,17 +39,17 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use eds_sys::{
     E_SOURCE_EXTENSION_AUTHENTICATION, EOAuth2Service, EOAuth2ServiceInterface, EOAuth2Services,
-    e_oauth2_service_can_process, e_oauth2_service_get_authentication_uri,
-    e_oauth2_service_get_client_id, e_oauth2_service_get_client_secret,
-    e_oauth2_service_get_display_name, e_oauth2_service_get_name,
-    e_oauth2_service_get_redirect_uri, e_oauth2_service_get_refresh_uri, e_oauth2_service_get_type,
-    e_oauth2_service_prepare_authentication_uri_query, e_oauth2_service_prepare_get_token_form,
-    e_oauth2_services_find, e_oauth2_services_new, e_source_authentication_set_method,
-    e_source_get_extension,
+    e_oauth2_service_can_process, e_oauth2_service_extract_authorization_code,
+    e_oauth2_service_get_authentication_uri, e_oauth2_service_get_client_id,
+    e_oauth2_service_get_client_secret, e_oauth2_service_get_display_name,
+    e_oauth2_service_get_name, e_oauth2_service_get_redirect_uri, e_oauth2_service_get_refresh_uri,
+    e_oauth2_service_get_type, e_oauth2_service_prepare_authentication_uri_query,
+    e_oauth2_service_prepare_get_token_form, e_oauth2_services_find, e_oauth2_services_new,
+    e_source_authentication_set_method, e_source_get_extension,
 };
 use glib_sys::{
     GFALSE, GHashTable, g_free, g_hash_table_destroy, g_hash_table_lookup, g_hash_table_new_full,
-    g_str_equal, g_str_hash,
+    g_hash_table_replace, g_str_equal, g_str_hash, g_strdup,
 };
 use gobject_sys::{
     G_TYPE_OBJECT, GValue, g_object_new_with_properties, g_object_unref, g_type_class_ref,
@@ -762,4 +762,173 @@ fn a_missing_pkce_verifier_at_redemption_is_logged_at_warn_level() {
         g_hash_table_destroy(form);
         g_hash_table_destroy(form2);
     }
+}
+
+/// Builds an authorization query through the EDS wrapper, as the credentials
+/// prompter does, and returns its `state`.
+fn sent_state(service: *mut EOAuth2Service, source: &TestSource) -> String {
+    let query = empty_table();
+    // SAFETY: a live implementer, a live source and a live table.
+    let state = unsafe {
+        e_oauth2_service_prepare_authentication_uri_query(service, source.0.as_ptr(), query);
+        let state = borrowed(g_hash_table_lookup(query, c"state".as_ptr().cast()).cast());
+        g_hash_table_destroy(query);
+        state
+    };
+    state.expect("the authorization query carries no state")
+}
+
+/// Gives `page_uri` to the EDS wrapper, as the credentials prompter does
+/// after each page load. Returns whether the page is a recognised response,
+/// and the authorization code that the service extracted.
+fn extract(
+    service: *mut EOAuth2Service,
+    source: &TestSource,
+    page_uri: &str,
+) -> (bool, Option<String>) {
+    let page_uri = std::ffi::CString::new(page_uri).unwrap();
+    let mut code: *mut c_char = std::ptr::null_mut();
+    // SAFETY: a live implementer and source, NUL-terminated strings, and an
+    // out pointer that receives a `g_free` allocation or stays NULL.
+    unsafe {
+        let recognised = e_oauth2_service_extract_authorization_code(
+            service,
+            source.0.as_ptr(),
+            c"title".as_ptr(),
+            page_uri.as_ptr(),
+            std::ptr::null(),
+            &mut code,
+        ) != GFALSE;
+        let value = borrowed(code);
+        g_free(code.cast());
+        (recognised, value)
+    }
+}
+
+/// RFC 6749 section 10.12: the client sends a `state` and accepts a code only
+/// with that same `state`. Stalwart 1.2.1 refuses an authorization request
+/// without `state` ("The state parameter is missing.").
+#[test]
+fn the_authorization_query_carries_a_fresh_random_state() {
+    let service = service_in(registry());
+    let source = TestSource::new().written(&config());
+
+    let first = sent_state(service, &source);
+    let second = sent_state(service, &source);
+    assert_eq!(first.len(), 32, "16 random octets in hex: {first}");
+    assert!(first.bytes().all(|b| b.is_ascii_hexdigit()), "{first}");
+    assert_ne!(first, second, "each request gets a new state");
+}
+
+#[test]
+fn a_redirect_with_the_sent_state_gives_its_code() {
+    let service = service_in(registry());
+    let source = TestSource::new().written(&config());
+    let state = sent_state(service, &source);
+
+    let page = format!("https://client.example.org/callback?code=the-code&state={state}");
+    assert_eq!(
+        extract(service, &source, &page),
+        (true, Some("the-code".to_owned()))
+    );
+    // The prompter can give the same page two times (load end and resource data).
+    assert_eq!(
+        extract(service, &source, &page),
+        (true, Some("the-code".to_owned()))
+    );
+    // A response in the fragment carries its state in the fragment.
+    let fragment = format!("https://client.example.org/callback#state={state}&code=frag-code");
+    assert_eq!(
+        extract(service, &source, &fragment),
+        (true, Some("frag-code".to_owned()))
+    );
+}
+
+/// A code with a different or no `state` is a response to a request that this
+/// account did not send (a cross-site request forgery). The service reports it
+/// as a failed response: the prompter then closes the dialog and does not
+/// redeem the code. If the result were "not recognised", the prompter could
+/// use the full URI as the code.
+#[test]
+fn a_redirect_without_the_sent_state_gives_no_code() {
+    let service = service_in(registry());
+    let source = TestSource::new().written(&config());
+    let other = TestSource::new().written(&config());
+    let state = sent_state(service, &source);
+    let others_state = sent_state(service, &other);
+
+    for page in [
+        "https://client.example.org/callback?code=forged".to_owned(),
+        "https://client.example.org/callback?code=forged&state=".to_owned(),
+        "https://client.example.org/callback?code=forged&state=0123456789abcdef0123456789abcdef"
+            .to_owned(),
+        format!("https://client.example.org/callback?code=forged&state={others_state}"),
+        format!("https://client.example.org/callback?code=forged&state={state}x"),
+        // The state of the query does not cover a code in the fragment.
+        format!("https://client.example.org/callback?state={state}#code=forged"),
+    ] {
+        assert_eq!(extract(service, &source, &page), (true, None), "{page}");
+    }
+}
+
+#[test]
+fn a_page_that_is_not_a_response_stays_unrecognised() {
+    let service = service_in(registry());
+    let source = TestSource::new().written(&config());
+    let state = sent_state(service, &source);
+
+    // The consent page itself: it carries the state, but no code and no error.
+    let page = format!("https://jmap.example.com/authorize?response_type=code&state={state}");
+    assert_eq!(extract(service, &source, &page), (false, None));
+    // An error response with the sent state stays a recognised failure.
+    let error = format!("https://client.example.org/callback?error=access_denied&state={state}");
+    assert_eq!(extract(service, &source, &error), (true, None));
+}
+
+/// The prompter builds the URI again for "Open in browser" and "Copy URL".
+/// Each build gets a new state, and the user can complete any of them.
+#[test]
+fn each_state_sent_for_one_account_stays_valid() {
+    let service = service_in(registry());
+    let source = TestSource::new().written(&config());
+    let first = sent_state(service, &source);
+    let _second = sent_state(service, &source);
+
+    let page = format!("https://client.example.org/callback?code=c&state={first}");
+    assert_eq!(
+        extract(service, &source, &page),
+        (true, Some("c".to_owned()))
+    );
+}
+
+/// A newer EDS default already puts a `state` in the query, and its prompter
+/// checks that value. The slot keeps that value and accepts it.
+#[test]
+fn a_state_from_the_eds_default_is_kept_and_accepted() {
+    let service = service_in(registry());
+    let source = TestSource::new().written(&config());
+    let query = empty_table();
+    let slot = vtable()
+        .prepare_authentication_uri_query
+        .expect("this crate fills the slot");
+
+    // SAFETY: live objects, and a table that owns both halves of each entry.
+    let state = unsafe {
+        g_hash_table_replace(
+            query,
+            g_strdup(c"state".as_ptr()).cast(),
+            g_strdup(c"00112233445566778899aabbccddeeff".as_ptr()).cast(),
+        );
+        slot(service, source.0.as_ptr(), query);
+        let state = borrowed(g_hash_table_lookup(query, c"state".as_ptr().cast()).cast());
+        g_hash_table_destroy(query);
+        state
+    };
+    assert_eq!(state.as_deref(), Some("00112233445566778899aabbccddeeff"));
+
+    let page = "https://client.example.org/callback?code=c&state=00112233445566778899aabbccddeeff";
+    assert_eq!(
+        extract(service, &source, page),
+        (true, Some("c".to_owned()))
+    );
 }

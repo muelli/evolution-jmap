@@ -972,6 +972,7 @@ dependencies = [
  "evolution-jmap-collection-sync",
  "evolution-jmap-mock",
  "evolution-jmap-tracing-capture",
+ "getrandom 0.3.4",
  "gio-sys",
  "glib-sys",
  "gobject-sys",
