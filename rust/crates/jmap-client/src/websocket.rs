@@ -289,6 +289,20 @@ impl WsStream {
             Self::Tls(s) => s.get_ref().set_read_timeout(timeout),
         }
     }
+
+    fn set_write_timeout(&self, timeout: Option<Duration>) -> std::io::Result<()> {
+        match self {
+            Self::Plain(s) => s.set_write_timeout(timeout),
+            Self::Tls(s) => s.get_ref().set_write_timeout(timeout),
+        }
+    }
+
+    fn shutdown(&mut self) -> std::io::Result<()> {
+        match self {
+            Self::Plain(s) => s.shutdown(std::net::Shutdown::Both),
+            Self::Tls(s) => s.get_mut().shutdown(std::net::Shutdown::Both),
+        }
+    }
 }
 
 fn tls_config() -> &'static Arc<ClientConfig> {
@@ -724,8 +738,12 @@ impl WebSocketConnection {
             return Ok(());
         }
         if let Ok(mut guard) = self.ws.lock() {
+            let _ = guard
+                .get_ref()
+                .set_write_timeout(Some(Duration::from_millis(250)));
             let _ = guard.close(Some(normal_close_frame()));
             let _ = guard.flush();
+            let _ = guard.get_mut().shutdown();
         }
         self.drain_pending();
         Ok(())
