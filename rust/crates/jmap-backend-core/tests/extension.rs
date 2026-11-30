@@ -16,7 +16,7 @@ use eds_sys::{
 use glib_sys::{GType, g_list_free};
 use gobject_sys::{
     G_TYPE_OBJECT, GObject, GObjectClass, g_object_new_with_properties, g_object_unref,
-    g_type_class_ref, g_type_class_unref, g_type_is_a, g_type_plugin_get_type,
+    g_type_class_ref, g_type_class_unref, g_type_from_name, g_type_is_a, g_type_plugin_get_type,
 };
 use jmap_backend_core::extension::{Extension, ExtensionObject};
 use jmap_backend_core::subclass::{InterfaceDecl, ObjectSubclass, register_static};
@@ -48,13 +48,17 @@ unsafe impl ObjectSubclass for Extensible {
     }
 }
 
-jmap_backend_core::initialise_parents_before_main!(
+// Register every type of this binary before the tests start threads. A
+// registration from a test thread can lose an interface to a different
+// thread that references the class first.
+jmap_backend_core::register_types_before_main!(
     Extensible,
     PanickerHost,
     InterfaceHost,
     ExtensionObject<Recorder>,
     ExtensionObject<Panicker>,
-    ExtensionObject<InterfacedExtension>
+    ExtensionObject<InterfacedExtension>,
+    ExtensionObject<PreMainExtension>
 );
 
 /// The last extensible that the hook saw, and the number of hook calls.
@@ -226,6 +230,42 @@ fn the_class_implements_the_interfaces_the_extension_declares() {
     let gtype = register_static::<ExtensionObject<InterfacedExtension>>();
     // SAFETY: both are registered types.
     assert_ne!(unsafe { g_type_is_a(gtype, g_type_plugin_get_type()) }, 0);
+}
+
+/// An extension that no test registers. The hook before `main` is the only
+/// code that registers it, on the one thread that exists then.
+struct PreMainExtension;
+
+impl Extension for PreMainExtension {
+    const TYPE_NAME: &'static CStr = c"JmapTestPreMainExtension";
+    const EXTENSIBLE_NAME: &'static CStr = c"JmapTestInterfaceHost";
+
+    fn extensible_type() -> GType {
+        register_static::<InterfaceHost>()
+    }
+
+    fn interfaces() -> Vec<InterfaceDecl> {
+        // SAFETY: no arguments. The type initialises itself.
+        vec![InterfaceDecl::defaults(unsafe { g_type_plugin_get_type() })]
+    }
+
+    unsafe fn constructed(_extension: *mut EExtension) {}
+}
+
+/// GObject refuses an interface on a type whose class exists. A test thread
+/// that registers a type gives a different test thread that short window.
+/// Thus the hook before `main` registers every type that this binary uses.
+#[test]
+fn the_hook_before_main_registers_each_type_with_its_interfaces() {
+    // SAFETY: a 'static NUL-terminated name. A lookup takes no reference.
+    let gtype = unsafe { g_type_from_name(PreMainExtension::TYPE_NAME.as_ptr()) };
+    assert_ne!(gtype, 0, "the hook before main did not register the type");
+    // SAFETY: both are registered types.
+    assert_ne!(
+        unsafe { g_type_is_a(gtype, g_type_plugin_get_type()) },
+        0,
+        "the type lost the interface it declares"
+    );
 }
 
 #[test]

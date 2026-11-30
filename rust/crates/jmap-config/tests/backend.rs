@@ -51,8 +51,8 @@ use jmap_config::complete::{Incomplete, check};
 use jmap_config::mail::{MAIL_BACKEND_NAME, apply_server};
 use jmap_config::oauth2;
 
-// Initialise the parent classes of the Evolution types before the tests start threads.
-jmap_backend_core::initialise_parents_before_main!(
+// Register the Evolution types of this binary before the tests start threads.
+jmap_backend_core::register_types_before_main!(
     jmap_config::backend::JmapConfigServiceBackend,
     jmap_config::config_lookup::JmapConfigLookup,
     jmap_config::source_config::JmapBookConfig,

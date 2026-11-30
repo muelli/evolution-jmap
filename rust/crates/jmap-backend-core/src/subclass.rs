@@ -29,8 +29,8 @@ use gobject_sys::{
     GInterfaceInfo, GInterfaceInitFunc, GObject, GObjectClass, GTypeInfo, GTypeInstance,
     GTypeModule, GTypeQuery, g_type_add_interface_static, g_type_class_peek, g_type_class_ref,
     g_type_class_unref, g_type_default_interface_ref, g_type_default_interface_unref,
-    g_type_from_name, g_type_get_plugin, g_type_module_add_interface, g_type_module_register_type,
-    g_type_name, g_type_query, g_type_register_static,
+    g_type_from_name, g_type_get_plugin, g_type_is_a, g_type_module_add_interface,
+    g_type_module_register_type, g_type_name, g_type_query, g_type_register_static,
 };
 
 use crate::trampoline::{guard, log_critical};
@@ -399,6 +399,11 @@ fn initialise_foreign(parent: GType, interfaces: &[InterfaceDecl]) {
 /// Before `main`, a test binary has one thread, so no registration can run at
 /// the same time. Use it once in each crate root, behind the crate's
 /// `testing` feature. Name every type that the crate registers.
+///
+/// This only initialises the parents. A binary that registers each type from
+/// its own test threads uses
+/// [`register_types_before_main!`](crate::register_types_before_main), which
+/// also keeps a type from losing a declared interface.
 #[macro_export]
 macro_rules! initialise_parents_before_main {
     ($($subclass:ty),+ $(,)?) => {
@@ -410,6 +415,40 @@ macro_rules! initialise_parents_before_main {
             #[used]
             #[unsafe(link_section = ".init_array")]
             static INITIALISE: extern "C" fn() = initialise;
+        };
+    };
+}
+
+/// Registers each named type before `main` starts.
+///
+/// GObject refuses an interface on a type whose class exists already.
+/// Registration adds the interfaces after `g_type_register_static` returns.
+/// In that short window, a reference to the class from a different thread
+/// makes the type lose the interface. GObject has no call that registers a
+/// type and its interfaces together. Thus the only remedy is the order: a
+/// type is registered before a second thread can reach it.
+///
+/// A module gets that order from `e_module_load`, which registers every type
+/// of the module before EDS uses one of them. A test binary registers from
+/// its test threads, which run at the same time. Thus use this macro there,
+/// behind the crate's `testing` feature, and name every type that the binary
+/// registers.
+///
+/// Do not name a type that a test registers against a `GTypeModule`. A
+/// second registration of the same name is a fatal GLib error. Such a binary
+/// uses [`initialise_parents_before_main!`](crate::initialise_parents_before_main)
+/// instead, which only initialises the parent classes.
+#[macro_export]
+macro_rules! register_types_before_main {
+    ($($subclass:ty),+ $(,)?) => {
+        const _: () = {
+            extern "C" fn register_types() {
+                $(let _ = $crate::subclass::register_static::<$subclass>();)+
+            }
+
+            #[used]
+            #[unsafe(link_section = ".init_array")]
+            static REGISTER: extern "C" fn() = register_types;
         };
     };
 }
@@ -655,10 +694,12 @@ unsafe fn register<T: ObjectSubclass>(module: *mut GTypeModule) -> GType {
         }
     };
 
-    // Do this before the type is returned, thus before any code can reference
-    // its class. If an interface is added after class_init runs, the class
-    // never overrides its properties.
-    for interface in interfaces {
+    // Add the interfaces before the type is returned, so that the caller gets
+    // a complete type. A different thread can still find the type by name, or
+    // in `g_type_children`, and reference its class first. GObject then
+    // refuses the interface, which the report below names.
+    // `register_types_before_main!` gives the order that prevents it.
+    for interface in &interfaces {
         let interface_info = GInterfaceInfo {
             interface_init: interface.init,
             interface_finalize: None,
@@ -680,7 +721,39 @@ unsafe fn register<T: ObjectSubclass>(module: *mut GTypeModule) -> GType {
         }
     }
 
+    report_lost_interfaces(gtype, T::NAME, &interfaces);
+
     gtype
+}
+
+/// Reports each interface that the type did not get, and answers how many
+/// there are.
+///
+/// GObject refuses an interface on a type whose class exists already. The
+/// class exists as soon as any thread references it. The type then keeps its
+/// name but loses the vtable, and a cast to the interface fails much later.
+/// This names the cause at the place it occurs. Refer to
+/// [`register_types_before_main!`](crate::register_types_before_main) for the
+/// order that prevents it.
+fn report_lost_interfaces(gtype: GType, name: &CStr, interfaces: &[InterfaceDecl]) -> usize {
+    let mut lost = 0;
+    for interface in interfaces {
+        // SAFETY: both GTypes come from the type system.
+        if unsafe { g_type_is_a(gtype, interface.gtype) } != 0 {
+            continue;
+        }
+        lost += 1;
+
+        // SAFETY: the interface is registered, because the declaration asked
+        // a type accessor for it. Thus `g_type_name` answers a name, not NULL.
+        let interface_name = unsafe { CStr::from_ptr(g_type_name(interface.gtype)) };
+        log_critical(&format!(
+            "{name:?}: registration did not add the interface {interface_name:?}. \
+             A different thread referenced the class first. \
+             Register this type before the process starts threads."
+        ));
+    }
+    lost
 }
 
 /// GObject calls these from C, so they have guards. Without a guard, a panic
@@ -1114,6 +1187,43 @@ mod tests {
         fn interfaces() -> Vec<InterfaceDecl> {
             vec![InterfaceDecl::defaults(fresh_interface())]
         }
+    }
+
+    /// A type that loses a declared interface keeps its name, so only a
+    /// report tells the reader what happened.
+    #[test]
+    fn a_lost_interface_is_reported_by_name() {
+        let gtype = register_static::<QueriedSizes>();
+        let declared = vec![InterfaceDecl::defaults(fresh_interface())];
+
+        let (lost, captured) =
+            capture(|| report_lost_interfaces(gtype, QueriedSizes::NAME, &declared));
+
+        assert_eq!(lost, 1);
+        assert!(
+            captured
+                .iter()
+                .any(|(level, _, value)| *level == tracing::Level::ERROR
+                    && value.contains("JmapBackendCoreQueriedSizes")
+                    && value.contains("JmapBackendCoreFreshInterface")),
+            "expected an ERROR event naming the type and the interface, got {captured:?}"
+        );
+    }
+
+    /// The report is silent for a registration that added every interface.
+    #[test]
+    fn an_interface_that_is_there_is_not_reported() {
+        let gtype = register_static::<ChildOfFresh>();
+        let declared = ChildOfFresh::interfaces();
+
+        let (lost, captured) =
+            capture(|| report_lost_interfaces(gtype, ChildOfFresh::NAME, &declared));
+
+        assert_eq!(lost, 0);
+        assert!(
+            captured.is_empty(),
+            "expected no log event, got {captured:?}"
+        );
     }
 
     /// The class-init deadlock of `jmap-backend-cal`'s `tests/scheduling.rs`.
