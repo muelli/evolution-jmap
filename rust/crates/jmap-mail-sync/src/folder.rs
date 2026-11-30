@@ -1448,4 +1448,88 @@ mod tests {
         mailbox.role = Some(role.to_owned());
         mailbox
     }
+
+    /// The synthetic ids [`FolderTree::merge_shared`] adds, and only those.
+    #[test]
+    fn is_synthetic_folder_id_matches_the_shared_root_and_owner_headings() {
+        assert!(is_synthetic_folder_id(&Id::from("shared-root")));
+        assert!(is_synthetic_folder_id(&Id::from("shared-owner:bob")));
+    }
+
+    /// An ordinary mailbox id, even one that starts with "shared", is real.
+    #[test]
+    fn is_synthetic_folder_id_rejects_an_ordinary_mailbox_id() {
+        assert!(!is_synthetic_folder_id(&Id::from("1")));
+        assert!(!is_synthetic_folder_id(&Id::from("shared-ownerbob")));
+    }
+
+    /// [`FolderTree::by_id_in_account`] matches only the named owner, unlike
+    /// [`FolderTree::by_id`].
+    #[test]
+    fn by_id_in_account_finds_only_the_matching_owners_folder() {
+        let own = FolderTree::from_mailboxes(&[mailbox("1", "Inbox", None, 0, 0)]).unwrap();
+        let shared = FolderTree::from_mailboxes(&[mailbox("s1", "Inbox", None, 0, 0)]).unwrap();
+        let bob = Id::new("bob");
+        let tree = own.merge_shared(&[(
+            SharedMailAccount {
+                id: bob.clone(),
+                name: "bob@example.com".to_owned(),
+                read_only: false,
+            },
+            shared,
+        )]);
+
+        assert_eq!(
+            tree.by_id_in_account(&Id::new("s1"), Some(&bob))
+                .map(|folder| folder.id.clone()),
+            Some(Id::new("s1"))
+        );
+        assert_eq!(tree.by_id_in_account(&Id::new("s1"), None), None);
+        assert_eq!(tree.by_id_in_account(&Id::new("1"), Some(&bob)), None);
+    }
+
+    /// A chain deeper than [`MAX_DEPTH`] is cut: the mailbox at the cut
+    /// becomes a new root, and its own subtree still hangs below it.
+    #[test]
+    fn a_chain_deeper_than_max_depth_becomes_top_level_at_the_cut() {
+        let mailboxes: Vec<Mailbox> = (0..=MAX_DEPTH + 1)
+            .map(|level| {
+                let parent = (level > 0).then(|| (level - 1).to_string());
+                mailbox(
+                    &level.to_string(),
+                    &format!("L{level}"),
+                    parent.as_deref(),
+                    0,
+                    0,
+                )
+            })
+            .collect();
+        let tree = FolderTree::from_mailboxes(&mailboxes).unwrap();
+
+        let cut = tree.by_id(&Id::from(MAX_DEPTH.to_string())).unwrap();
+        assert_eq!(
+            cut.path,
+            format!("L{MAX_DEPTH}"),
+            "the cut mailbox is a root"
+        );
+
+        let child = tree.by_id(&Id::from((MAX_DEPTH + 1).to_string())).unwrap();
+        assert_eq!(
+            child.path,
+            format!("L{MAX_DEPTH}/L{}", MAX_DEPTH + 1),
+            "the cut mailbox's own child still hangs below it"
+        );
+    }
+
+    /// A mailbox that is its own parent is a cycle of one; `walk` cuts it
+    /// into a root instead of looping or losing it.
+    #[test]
+    fn a_self_parenting_mailbox_becomes_a_root() {
+        let mut looping = mailbox("1", "Loop", None, 0, 0);
+        looping.parent_id = Some(Id::from("1"));
+
+        let tree = FolderTree::from_mailboxes(&[looping]).unwrap();
+
+        assert_eq!(tree.by_id(&Id::from("1")).unwrap().path, "Loop");
+    }
 }
