@@ -5,6 +5,52 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 # NEWS
 
+## 0.8.0-rc1 (2026-11-30)
+
+This is the first release candidate for 0.8.0.
+
+- Ubuntu 26.04 (Evolution and Evolution Data Server 3.56) is now the
+  minimum. Ubuntu 24.04 and other platforms with an older Evolution are no
+  longer supported, and the code for Evolution before 3.55 is removed.
+- You can now install the package from a signed APT repository at
+  <https://muelli.github.io/evolution-jmap/>. It has the suites `stable`
+  (final releases), `testing` (also release candidates, such as this one)
+  and `nightly` (each commit on `master`). Refer to `docs/apt-repository.md`
+  for the install steps.
+- A click on a message is no longer lost when it comes while the add-on
+  writes the keywords of that message or replays a queued move to the
+  server. Before, the next folder listing could replace your change with
+  the keywords of the server.
+- A folder-tree cache that two refreshes wrote at the same time could end
+  up corrupt, and an offline start then showed no folders. Each write now
+  has its own temporary file, and an older listing no longer replaces a
+  newer one.
+- JMAP Push is more robust. A token refresh that comes while push starts
+  or connects now reaches the new push connection. A server that accepts a
+  push connection and ends it at once no longer gets a new connection
+  every half second. Going offline no longer waits up to 30 seconds for a
+  push connection to an unreachable server. A push refresh pass no longer
+  loses its folder changes when the account is closed during the pass.
+- An empty OAuth 2.0 access token is now refused. Before, each request
+  sent an empty bearer token and the refresh reported success.
+- The Delegates and Vacation pages no longer touch freed widgets when you
+  close the window while the page, or one of its Add and Change dialogs,
+  is open.
+
+### Known issues
+
+- Double-clicking a contact card can lose the click during an address
+  book refresh (upstream Evolution bug, evolution#3436).
+- Some strings are not yet translated into German.
+- Snoozing a message needs a server that supports the snooze capability.
+- The Delegates page shows a raw account id, instead of a name, for a
+  delegate when the server has directory lookups turned off.
+- A mailbox another user has unshared with you can stay in the folder
+  list until the next periodic refresh, up to ten minutes later.
+- Turning on the Vacation Responder on a server that allows only one
+  active Sieve script at a time deactivates your own filter script, and
+  turning Vacation off again does not restore it.
+
 ## 0.7.2 (2026-11-24)
 
 - The Delegates page's Mail column, and granting, changing or revoking a

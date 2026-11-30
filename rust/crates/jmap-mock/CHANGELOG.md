@@ -13,6 +13,14 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ## [Unreleased]
 
 ### Added
+- `--seed-scale` with `--scale-mails`, `--scale-mailboxes`,
+  `--scale-contacts` and `--scale-events` in `jmap-mockd`, and
+  `MockServerBuilder::scale_seed()` and `with_scale_seed()`: seed the default
+  account with many objects. (`f75d6d85`)
+- Hostile knobs `colliding_account_object_ids()`,
+  `failing_advertised_capability()`, `failing_capability()` and
+  `invalid_utf8()` (also `invalid_utf8_method_response()` and
+  `invalid_utf8_eventsource()`) on `MockServerBuilder`. (`e794fb0c`)
 - `--mailbox-get-omits-unnamed-share-with` and
   `MockServerBuilder::mailbox_get_omits_unnamed_share_with()`: omit
   `shareWith` from `Mailbox/get` unless a caller names it in
