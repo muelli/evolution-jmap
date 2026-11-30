@@ -131,7 +131,7 @@ use crate::oauth2_setup::discover_and_register;
 /// of Fastmail) refuse to register a private-use redirect scheme without a dot.
 pub const REDIRECT_URI: &str = "org.gnome.evolution.jmap:/redirect";
 
-/// The priority of the one result that a successful lookup adds.
+/// The priority of the OAuth 2.0 result that a successful lookup adds.
 ///
 /// A lower value is a higher priority. This value must be STRICTLY better than
 /// PRIORITY_IMAP and PRIORITY_SMTP of `e-config-lookup-result.h` (both 1000).
@@ -145,6 +145,14 @@ pub const REDIRECT_URI: &str = "org.gnome.evolution.jmap:/redirect";
 /// guess. It is better than the ISPDB result by the same margin that the
 /// Exchange autodiscovery of evolution-ews uses.
 const PRIORITY: gint = E_CONFIG_LOOKUP_RESULT_PRIORITY_IMAP as gint - 100;
+
+/// The priority of the password result. It ranks after the OAuth 2.0 result,
+/// so the assistant enables OAuth 2.0 by default, and still before ISPDB.
+const PASSWORD_PRIORITY: gint = PRIORITY + 1;
+
+/// The method of the password result: the id of "Password" in the account
+/// editor (see `AUTH_CHOICES` in `backend.rs`).
+const PASSWORD_AUTH_METHOD: &CStr = c"none";
 
 /// The host for RFC 8414 discovery. A positive result also writes it as
 /// `[Authentication] host`.
@@ -474,46 +482,35 @@ unsafe fn add_optional_string(
     }
 }
 
-/// Builds the one [`EConfigLookupResult`] of a successful discovery and gives
-/// it to `config_lookup`.
+/// Builds a complete JMAP account result without `[JMAP OAuth2]` values.
 ///
-/// The result is a complete JMAP account. `[Collection]`/`[Authentication]`/
-/// `[Security]` get the same values as from [`crate::account::apply`], and
-/// `[JMAP OAuth2]` gets the same values as from [`crate::oauth2::apply`].
-/// After the call, `config_lookup` owns the result (see the module docs on the
-/// transfer-full contract of `e_config_lookup_add_result`).
-///
-/// # Safety
-///
-/// `config_lookup` must be a valid `EConfigLookup`.
-unsafe fn add_result(
-    config_lookup: *mut EConfigLookup,
+/// `[Collection]`/`[Authentication]`/`[Security]` get the same values as from
+/// [`crate::account::apply`]. The caller owns the result.
+fn new_result(
     email: &str,
     target: &Target,
-    config: &Config,
-) {
+    priority: gint,
+    display_name: *const gchar,
+    description: &str,
+    auth_method: &CStr,
+) -> *mut EConfigLookupResult {
     let protocol = cstring_lossy(BACKEND_NAME);
-    let description = cstring_lossy(&translate_with(
-        // TRANSLATORS: %1$s is the server this account was discovered
-        // against, shown in the account assistant's list of lookup results.
-        c"JMAP account at %1$s, using OAuth 2.0",
-        &[target.host.as_str()],
-    ));
+    let description = cstring_lossy(description);
     let email_c = cstring_lossy(email);
     let host_c = cstring_lossy(&target.host);
     let security_method = if target.secure { c"tls" } else { c"none" };
 
     // SAFETY: each string argument is the pointer of a live, NUL-terminated
-    // `CString`, valid during this call. `_new` copies each of them (see
-    // `e-config-lookup-result-simple.c`) and returns a new, owned
-    // `EConfigLookupResult` (see the module docs).
+    // `CString` or a `'static` string, valid during this call. `_new` copies
+    // each of them (see `e-config-lookup-result-simple.c`) and returns a new,
+    // owned `EConfigLookupResult` (see the module docs).
     let result = unsafe {
         e_config_lookup_result_simple_new(
             E_CONFIG_LOOKUP_RESULT_COLLECTION,
-            PRIORITY,
+            priority,
             GTRUE,
             protocol.as_ptr(),
-            i18n::translate_static(N_(c"JMAP account (OAuth 2.0)")),
+            display_name,
             description.as_ptr(),
             ptr::null(),
         )
@@ -567,7 +564,7 @@ unsafe fn add_result(
             result,
             E_SOURCE_EXTENSION_AUTHENTICATION.as_ptr(),
             c"method".as_ptr(),
-            OAUTH2_AUTH_METHOD.as_ptr(),
+            auth_method.as_ptr(),
         );
         e_config_lookup_result_simple_add_string(
             result,
@@ -575,57 +572,81 @@ unsafe fn add_result(
             c"method".as_ptr(),
             security_method.as_ptr(),
         );
+    }
+    result
+}
 
-        add_optional_string(
-            result,
-            oauth2::EXTENSION_NAME,
-            c"client-id",
-            config.client_id.as_deref(),
-        );
-        add_optional_string(
-            result,
-            oauth2::EXTENSION_NAME,
-            c"client-secret",
-            config.client_secret.as_deref(),
-        );
-        add_optional_string(
-            result,
-            oauth2::EXTENSION_NAME,
-            c"authorization-endpoint",
-            config.authorization_endpoint.as_deref(),
-        );
-        add_optional_string(
-            result,
-            oauth2::EXTENSION_NAME,
-            c"token-endpoint",
-            config.token_endpoint.as_deref(),
-        );
-        add_optional_string(
-            result,
-            oauth2::EXTENSION_NAME,
-            c"scope",
-            config.scope.as_deref(),
-        );
-        add_optional_string(
-            result,
-            oauth2::EXTENSION_NAME,
-            c"resource",
-            config.resource.as_deref(),
-        );
-        add_optional_string(
-            result,
-            oauth2::EXTENSION_NAME,
-            c"redirect-uri",
-            config.redirect_uri.as_deref(),
-        );
+/// Builds the two [`EConfigLookupResult`]s of a successful discovery and gives
+/// them to `config_lookup`: OAuth 2.0 first, then a password account.
+///
+/// The OAuth 2.0 result also gets the `[JMAP OAuth2]` values of
+/// [`crate::oauth2::apply`]. The password result is for a user who does not
+/// want OAuth 2.0 on this server. After the call, `config_lookup` owns both
+/// results (see the module docs on the transfer-full contract of
+/// `e_config_lookup_add_result`).
+///
+/// # Safety
+///
+/// `config_lookup` must be a valid `EConfigLookup`.
+unsafe fn add_results(
+    config_lookup: *mut EConfigLookup,
+    email: &str,
+    target: &Target,
+    config: &Config,
+) {
+    let result = new_result(
+        email,
+        target,
+        PRIORITY,
+        i18n::translate_static(N_(c"JMAP account (OAuth 2.0)")),
+        &translate_with(
+            // TRANSLATORS: %1$s is the server this account was discovered
+            // against, shown in the account assistant's list of lookup results.
+            c"JMAP account at %1$s, using OAuth 2.0",
+            &[target.host.as_str()],
+        ),
+        OAUTH2_AUTH_METHOD,
+    );
 
+    // SAFETY: `new_result` constructs `result`, and nothing else has it yet.
+    // Each name is `'static`. `config_lookup` is valid by this function's
+    // contract and takes ownership of `result`.
+    unsafe {
+        for (property, value) in [
+            (c"client-id", &config.client_id),
+            (c"client-secret", &config.client_secret),
+            (c"authorization-endpoint", &config.authorization_endpoint),
+            (c"token-endpoint", &config.token_endpoint),
+            (c"scope", &config.scope),
+            (c"resource", &config.resource),
+            (c"redirect-uri", &config.redirect_uri),
+        ] {
+            add_optional_string(result, oauth2::EXTENSION_NAME, property, value.as_deref());
+        }
         e_config_lookup_add_result(config_lookup, result);
     }
+
+    let result = new_result(
+        email,
+        target,
+        PASSWORD_PRIORITY,
+        i18n::translate_static(N_(c"JMAP account (password)")),
+        &translate_with(
+            // TRANSLATORS: %1$s is the server this account was discovered
+            // against, shown in the account assistant's list of lookup results.
+            c"JMAP account at %1$s, using a password",
+            &[target.host.as_str()],
+        ),
+        PASSWORD_AUTH_METHOD,
+    );
+    // SAFETY: `config_lookup` is valid by this function's contract and takes
+    // ownership of the new `result`.
+    unsafe { e_config_lookup_add_result(config_lookup, result) };
 }
 
 /// Probes the email address in `params` (or `servers`) for OAuth 2.0
-/// discovery and registration. On success, adds one complete-account
-/// [`EConfigLookupResult`].
+/// discovery and registration. On success, adds two complete-account
+/// [`EConfigLookupResult`]s (see [`add_results`]).
 ///
 /// It is silent when there is nothing to probe: no email address, an empty
 /// domain, or a host that does not parse. `e-webdav-config-lookup.c` is silent
@@ -719,7 +740,7 @@ unsafe extern "C" fn run(
             "JMAP config lookup worker added result"
         );
 
-        add_result(config_lookup, &email, &target, &config);
+        add_results(config_lookup, &email, &target, &config);
     });
 }
 

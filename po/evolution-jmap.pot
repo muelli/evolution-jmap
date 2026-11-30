@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: evolution-jmap\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-30 06:34+0000\n"
+"POT-Creation-Date: 2026-11-30 20:38+0000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -302,25 +302,36 @@ msgid ""
 "Details\" instead."
 msgstr ""
 
-#: rust/crates/jmap-config/src/config_lookup.rs:431
+#: rust/crates/jmap-config/src/config_lookup.rs:439
 msgid "Look up JMAP account details"
+msgstr ""
+
+#: rust/crates/jmap-config/src/config_lookup.rs:601
+msgid "JMAP account (OAuth 2.0)"
 msgstr ""
 
 #. TRANSLATORS: %1$s is the server this account was discovered
 #. against, shown in the account assistant's list of lookup results.
-#: rust/crates/jmap-config/src/config_lookup.rs:499
+#: rust/crates/jmap-config/src/config_lookup.rs:605
 #, c-format
 msgid "JMAP account at %1$s, using OAuth 2.0"
 msgstr ""
 
-#: rust/crates/jmap-config/src/config_lookup.rs:516
-msgid "JMAP account (OAuth 2.0)"
+#: rust/crates/jmap-config/src/config_lookup.rs:633
+msgid "JMAP account (password)"
+msgstr ""
+
+#. TRANSLATORS: %1$s is the server this account was discovered
+#. against, shown in the account assistant's list of lookup results.
+#: rust/crates/jmap-config/src/config_lookup.rs:637
+#, c-format
+msgid "JMAP account at %1$s, using a password"
 msgstr ""
 
 #. TRANSLATORS: the name of an account type, in the list of account types
 #. Evolution offers when adding an account. A protocol name — leave it as it is
 #. unless your language writes it in another script.
-#: rust/crates/jmap-config/src/oauth2_service.rs:528
+#: rust/crates/jmap-config/src/oauth2_service.rs:733
 #: rust/crates/jmap-mail/src/provider.rs:61
 msgid "JMAP"
 msgstr ""
@@ -668,46 +679,46 @@ msgstr ""
 msgid "Load image"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/form.rs:36
+#: rust/crates/jmap-ui/src/filters/form.rs:41
 msgid "Give the script a name."
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/form.rs:37
+#: rust/crates/jmap-ui/src/filters/form.rs:42
 msgid "Select a script first."
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/form.rs:38
+#: rust/crates/jmap-ui/src/filters/form.rs:43
 msgid "A script name cannot contain a newline or NUL character."
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/form.rs:39
+#: rust/crates/jmap-ui/src/filters/form.rs:44
 msgid "This name belongs to the vacation responder."
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/form.rs:40
+#: rust/crates/jmap-ui/src/filters/form.rs:45
 msgid "Another script already has this name."
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/form.rs:41
+#: rust/crates/jmap-ui/src/filters/form.rs:46
 msgid "This name is too long for this server."
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/form.rs:42
+#: rust/crates/jmap-ui/src/filters/form.rs:47
 msgid "This server holds no more scripts. Remove one first."
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/form.rs:44
+#: rust/crates/jmap-ui/src/filters/form.rs:49
 msgid ""
 "The vacation responder owns this script. Change it on the Vacation Responder "
 "page."
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/form.rs:46
+#: rust/crates/jmap-ui/src/filters/form.rs:51
 msgid "Turn off the vacation responder to activate server filters."
 msgstr ""
 
 #. TRANSLATORS: %1$s is the name of the filter script.
-#: rust/crates/jmap-ui/src/filters/form.rs:48
+#: rust/crates/jmap-ui/src/filters/form.rs:53
 #, c-format
 msgid "%1$s: the script is too large for this server."
 msgstr ""

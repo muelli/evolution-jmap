@@ -90,10 +90,11 @@ fn a_real_config_lookup_discovers_and_configures_an_oauth2_jmap_account() {
         output.status
     );
 
+    // The OAuth 2.0 result and the password result (see the next test).
     assert_eq!(
         seen.get("result-count"),
-        Some(&"1"),
-        "the lookup did not add exactly one result\n{report}"
+        Some(&"2"),
+        "the lookup did not add exactly two results\n{report}"
     );
     assert_eq!(
         seen.get("protocol"),
@@ -153,6 +154,81 @@ fn a_real_config_lookup_discovers_and_configures_an_oauth2_jmap_account() {
         Some(&"none"),
         "the result claimed TLS against a plaintext mock\n{report}"
     );
+}
+
+#[test]
+fn a_server_with_oauth2_also_offers_a_password_account_after_it() {
+    let server = MockServer::builder()
+        .oauth_authorization_server(metadata)
+        .oauth_client_registration(|_request| (201, json!({"client_id": CLIENT_ID})))
+        .start();
+
+    let output = run_lookup(
+        "config-lookup-password",
+        EMAIL_ADDRESS,
+        Some(server.origin()),
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let report = format!("--- client stdout ---\n{stdout}--- client stderr ---\n{stderr}");
+    let seen = observations(&stdout);
+
+    assert!(
+        output.status.success(),
+        "the client failed with {}\n{report}",
+        output.status
+    );
+    assert_eq!(
+        seen.get("result-count"),
+        Some(&"2"),
+        "the lookup did not offer a password account next to OAuth 2.0\n{report}"
+    );
+
+    // The client sorts the results as the account assistant does. The
+    // assistant enables only the first JMAP result by default, so OAuth 2.0
+    // must come first.
+    assert_eq!(
+        seen.get("result-0-authentication-method"),
+        Some(&"JMAP"),
+        "the OAuth 2.0 result is not the first choice\n{report}"
+    );
+    let priority = |key: &str| -> i32 {
+        seen.get(key)
+            .unwrap_or_else(|| panic!("no {key}\n{report}"))
+            .parse()
+            .expect("the priority is a number")
+    };
+    assert!(
+        priority("result-0-priority") < priority("result-1-priority"),
+        "the password result does not rank after the OAuth 2.0 result\n{report}"
+    );
+
+    // The password result is a complete account of its own. Its method is
+    // "none", the id of "Password" in the account editor, so the editor shows
+    // the choice. The children copy the method from the collection.
+    let port = server
+        .origin()
+        .rsplit_once(':')
+        .expect("the mock's origin ends in a port")
+        .1
+        .to_owned();
+    for (key, expected) in [
+        ("result-1-protocol", "jmap"),
+        ("result-1-is-complete", "1"),
+        ("result-1-collection-backend-name", "jmap"),
+        ("result-1-collection-identity", EMAIL_ADDRESS),
+        ("result-1-authentication-host", "127.0.0.1"),
+        ("result-1-authentication-port", port.as_str()),
+        ("result-1-authentication-user", EMAIL_ADDRESS),
+        ("result-1-authentication-method", "none"),
+        ("result-1-security-method", "none"),
+    ] {
+        assert_eq!(
+            seen.get(key),
+            Some(&expected),
+            "the password result has the wrong {key}\n{report}"
+        );
+    }
 }
 
 #[test]

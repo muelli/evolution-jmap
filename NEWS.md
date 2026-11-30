@@ -36,6 +36,9 @@ SPDX-License-Identifier: GPL-3.0-or-later
   `state` that it sent for the account (RFC 6749, section 10.12). This
   stops a forged redirect from connecting your account to a different
   account on the server.
+- "Look Up Account Details" now also offers a password account when the
+  server offers OAuth 2.0. The OAuth 2.0 account stays the default choice.
+  Before, the lookup offered only OAuth 2.0 on such a server.
 - An empty OAuth 2.0 access token is now refused. Before, each request
   sent an empty bearer token and the refresh reported success.
 - The Delegates and Vacation pages no longer touch freed widgets when you
