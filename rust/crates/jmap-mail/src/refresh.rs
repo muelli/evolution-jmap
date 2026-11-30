@@ -79,7 +79,8 @@
 
 use eds_sys::{
     CamelFolder, CamelFolderClass, CamelFolderSummary, camel_folder_changed,
-    camel_folder_get_folder_summary, camel_folder_get_full_name,
+    camel_folder_get_folder_summary, camel_folder_get_full_name, camel_folder_get_parent_store,
+    camel_store_folder_info_stale,
 };
 use gio_sys::GCancellable;
 use glib_sys::{GError, GTRUE, gboolean};
@@ -219,6 +220,14 @@ pub(crate) unsafe extern "C" fn refresh_info_sync(
             set_summary_state(summary, state);
             if !changes.is_empty() {
                 camel_folder_changed(folder, changes.as_ptr());
+            }
+            // A changed `sessionState` can mean the folder list changed too
+            // (ROADMAP item 214), and a `Send/Receive` run only refreshes
+            // open folders, never the folder list on its own. Flag the
+            // folder list here so a stale session surfaces through this path
+            // as well as through a pushed `ShareNotification` or `Mailbox`.
+            if store.session_is_stale() {
+                camel_store_folder_info_stale(camel_folder_get_parent_store(folder));
             }
             GTRUE
         })
