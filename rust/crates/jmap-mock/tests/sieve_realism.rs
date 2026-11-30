@@ -365,3 +365,127 @@ fn vacation_mode_creates_active_protected_script_on_enable() {
         "forbidden"
     );
 }
+
+#[test]
+fn vacation_mode_disabling_vacation_deactivates_script_leaving_no_script_active() {
+    let server = MockServer::builder().sieve_vacation_script().start();
+
+    let user_blob = {
+        let state = server.state();
+        let mut state = state.lock().unwrap();
+        let account = state.account_mut(&server.account_id()).unwrap();
+        account.add_blob("application/sieve", b"keep;\n".to_vec())
+    };
+
+    let script_create = api(
+        &server,
+        json!({
+            "using": [CAP_CORE, CAP_SIEVE],
+            "methodCalls": [[
+                "SieveScript/set",
+                {
+                    "accountId": ACCOUNT_ID,
+                    "create": {
+                        "user": {
+                            "name": "my-filter",
+                            "blobId": user_blob,
+                        }
+                    },
+                    "onSuccessActivateScript": "#user"
+                },
+                "s1"
+            ]],
+        }),
+    );
+    let user_id = script_create["methodResponses"][0][1]["created"]["user"]["id"]
+        .as_str()
+        .expect("user script id")
+        .to_owned();
+
+    let vacation_on = api(
+        &server,
+        json!({
+            "using": [CAP_CORE, CAP_VACATION],
+            "methodCalls": [[
+                "VacationResponse/set",
+                {
+                    "accountId": ACCOUNT_ID,
+                    "update": {
+                        "singleton": {
+                            "isEnabled": true,
+                            "subject": "Out of office",
+                            "textBody": "Back soon",
+                        }
+                    }
+                },
+                "v1"
+            ]],
+        }),
+    );
+    assert!(vacation_on["methodResponses"][0][1]["updated"]["singleton"].is_null());
+
+    let sieve_get1 = api(
+        &server,
+        json!({
+            "using": [CAP_CORE, CAP_SIEVE],
+            "methodCalls": [[
+                "SieveScript/get",
+                {
+                    "accountId": ACCOUNT_ID,
+                    "properties": ["id", "name", "isActive"],
+                },
+                "s2"
+            ]],
+        }),
+    );
+    let list1 = sieve_get1["methodResponses"][0][1]["list"]
+        .as_array()
+        .expect("list");
+    let user_s1 = list1.iter().find(|s| s["id"] == user_id).unwrap();
+    let vac_s1 = list1.iter().find(|s| s["name"] == "vacation").unwrap();
+    assert_eq!(user_s1["isActive"], json!(false));
+    assert_eq!(vac_s1["isActive"], json!(true));
+
+    let vacation_off = api(
+        &server,
+        json!({
+            "using": [CAP_CORE, CAP_VACATION],
+            "methodCalls": [[
+                "VacationResponse/set",
+                {
+                    "accountId": ACCOUNT_ID,
+                    "update": {
+                        "singleton": {
+                            "isEnabled": false
+                        }
+                    }
+                },
+                "v2"
+            ]],
+        }),
+    );
+    assert!(vacation_off["methodResponses"][0][1]["updated"]["singleton"].is_null());
+
+    let sieve_get2 = api(
+        &server,
+        json!({
+            "using": [CAP_CORE, CAP_SIEVE],
+            "methodCalls": [[
+                "SieveScript/get",
+                {
+                    "accountId": ACCOUNT_ID,
+                    "properties": ["id", "name", "isActive"],
+                },
+                "s3"
+            ]],
+        }),
+    );
+    let list2 = sieve_get2["methodResponses"][0][1]["list"]
+        .as_array()
+        .expect("list");
+    let user_s2 = list2.iter().find(|s| s["id"] == user_id).unwrap();
+    let vac_s2 = list2.iter().find(|s| s["name"] == "vacation").unwrap();
+    assert_eq!(user_s2["isActive"], json!(false));
+    assert_eq!(vac_s2["isActive"], json!(false));
+    assert!(!list2.iter().any(|s| s["isActive"] == json!(true)));
+}
