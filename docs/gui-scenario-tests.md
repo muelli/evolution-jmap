@@ -357,6 +357,27 @@ One mail account with a user name, against a mock that needs a password
 Each other scenario uses an account with no user name, which needs no
 password.
 
+### `account-wizard-password-choice`
+
+No account at the start. The mock publishes OAuth 2.0 metadata
+(`--oauth2`) and needs a password (`--basic`). The scenario uses
+**File > New > Collection Account** and does these steps and checks:
+
+1. Enter the address and the server `http://127.0.0.1:8090`, and look up
+   only JMAP. The wizard must find two results.
+2. The list must show **JMAP account (OAuth 2.0)** on and
+   **JMAP account (password)** off.
+3. Clear the OAuth 2.0 result, set the password result, and finish.
+4. The collection source must have the authentication method `none` and
+   no `[JMAP OAuth2]` group. Answer the password question of the account.
+5. The address book and the calendar of the collection must have the
+   method `none`. The calendar must connect with the password, and no
+   second password question must show.
+
+This wizard makes mail sources only for a "Mail Receive" result. The JMAP
+lookup adds collection results only, so the account of this scenario has
+no mail part.
+
 ## Write a scenario
 
 A scenario is a Python file in `ci/gui-scenario/scenarios/`. It calls
