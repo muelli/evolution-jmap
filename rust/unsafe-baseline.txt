@@ -26,7 +26,7 @@ jmap-functional 1
 jmap-ical 0
 jmap-mail 717
 jmap-mail-sync 0
-jmap-mock 0
+jmap-mock 1
 jmap-object-sync 0
 jmap-proto 0
 jmap-test-support 0

@@ -4,6 +4,7 @@
 //! Run a standalone mock JMAP server for manual tests with curl or Evolution.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use base64::Engine;
 use jmap_mock::{EmailSeed, MockServer};
@@ -17,6 +18,30 @@ use serde_json::json;
 
 /// Return this `client_id` from the `--oauth2` registration endpoint.
 const OAUTH2_CLIENT_ID: &str = "jmap-mockd-oauth2-client";
+
+/// Set by `handle_sigterm`, polled by `main`'s run loop.
+static STOP: AtomicBool = AtomicBool::new(false);
+
+/// Only an async-signal-safe atomic store; `main` does the real exit.
+extern "C" fn handle_sigterm(_signal: libc::c_int) {
+    STOP.store(true, Ordering::SeqCst);
+}
+
+/// `ci/coverage.sh` runs this binary as a test's child process and stops it
+/// with `SIGTERM`, not `SIGKILL`, so a coverage build's profile writer (an
+/// `atexit` hook) still runs. Returning normally from `main` reaches it;
+/// the default `SIGTERM` disposition does not.
+fn install_sigterm_handler() {
+    // SAFETY: `handle_sigterm` only stores to an atomic, which is
+    // async-signal-safe; `libc::signal` itself takes no pointer this
+    // process does not already own.
+    unsafe {
+        libc::signal(
+            libc::SIGTERM,
+            handle_sigterm as *const () as libc::sighandler_t,
+        );
+    }
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -119,6 +144,10 @@ fn default_true() -> bool {
 }
 
 fn main() {
+    // Before anything else: a caller that reads the startup line (every
+    // `Mockd::spawn`) may send `SIGTERM` right after, with no handler race.
+    install_sigterm_handler();
+
     let mut port: u16 = 8080;
     let mut oauth2 = false;
     let mut seed_spoofed_shared_account = false;
@@ -426,8 +455,8 @@ fn main() {
     println!("session: {}/.well-known/jmap", server.origin());
     println!("account: A1 (alice@example.com), Ctrl-C to stop");
 
-    loop {
-        std::thread::park();
+    while !STOP.load(Ordering::SeqCst) {
+        std::thread::sleep(std::time::Duration::from_millis(50));
     }
 }
 

@@ -4,6 +4,7 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
 
 /// A `jmap-mockd` child process. Drop stops it.
 pub struct Mockd {
@@ -82,6 +83,28 @@ impl Mockd {
 
 impl Drop for Mockd {
     fn drop(&mut self) {
+        // SIGTERM, not SIGKILL: `jmap-mockd` catches it and exits cleanly,
+        // which is the only exit path a coverage build's profile-writing
+        // atexit hook runs on. SIGKILL skips that hook; a coverage run
+        // would then never measure the daemon's own binary at all.
+        // SAFETY: `self.child`'s pid names the process this `Mockd` spawned
+        // and still owns (no reuse); SIGTERM carries no payload.
+        unsafe {
+            libc::kill(self.child.id() as libc::pid_t, libc::SIGTERM);
+        }
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            match self.child.try_wait() {
+                Ok(Some(_)) => return,
+                Ok(None) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                _ => break,
+            }
+        }
+        // Did not exit in time (a wedged test run, not ordinary shutdown):
+        // fall back to the old, unconditional stop.
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
