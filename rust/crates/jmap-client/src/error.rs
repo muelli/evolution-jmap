@@ -103,6 +103,17 @@ impl Error {
         )
     }
 
+    /// Return true if the server returned `accountNotFound` (RFC 8620 Section 3.6.2).
+    ///
+    /// A shared account answers this once its grantor revokes the share.
+    pub fn is_account_not_found(&self) -> bool {
+        matches!(
+            self,
+            Self::Method(error)
+                if error.error_type == jmap_proto::error::method::ACCOUNT_NOT_FOUND
+        )
+    }
+
     /// Return true if the server returned `unknownMethod` (RFC 8620 Section 3.6.2).
     pub fn is_unknown_method(&self) -> bool {
         matches!(
@@ -470,6 +481,20 @@ mod tests {
 
         let transport = Error::Transport("connection reset".into());
         assert!(!transport.needs_full_resync());
+    }
+
+    #[test]
+    fn is_account_not_found_reports_true_only_for_that_method_error() {
+        let revoked = Error::Method(jmap_proto::error::MethodError::new(
+            jmap_proto::error::method::ACCOUNT_NOT_FOUND,
+        ));
+        assert!(revoked.is_account_not_found());
+
+        let not_found = Error::Method(jmap_proto::error::MethodError::new("notFound"));
+        assert!(!not_found.is_account_not_found());
+
+        let transport = Error::Transport("connection reset".into());
+        assert!(!transport.is_account_not_found());
     }
 
     #[test]
