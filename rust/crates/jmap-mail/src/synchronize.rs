@@ -88,6 +88,13 @@
 //! instead, which uploads the message and replaces the row under the uid the
 //! server gives back.
 //!
+//! ## Work Offline
+//!
+//! When the user takes the store offline, a keyword change has no connection.
+//! The row keeps its mark and the walk does not fail: the reconnect flush
+//! writes the change. An online store with no connection reports
+//! `NOT_CONNECTED`, so that Camel connects again.
+//!
 //! ## Stopping a synchronisation
 //!
 //! The vfunc [`observe`]s the `cancellable` for the full call, so a stop occurs
@@ -100,11 +107,12 @@ use std::ffi::{CStr, CString};
 
 use eds_sys::compat::{summary_dup_changed, summary_free_uids};
 use eds_sys::{
-    CamelFolder, CamelFolderClass, CamelFolderSummary, camel_folder_changed,
-    camel_folder_get_folder_summary, camel_folder_get_full_name, camel_folder_summary_get,
-    camel_folder_summary_lock, camel_folder_summary_remove_uid, camel_folder_summary_unlock,
-    camel_message_info_get_folder_flagged_stamp, camel_message_info_property_lock,
-    camel_message_info_property_unlock, camel_message_info_set_folder_flagged,
+    CamelFolder, CamelFolderClass, CamelFolderSummary, CamelOfflineStore, camel_folder_changed,
+    camel_folder_get_folder_summary, camel_folder_get_full_name, camel_folder_get_parent_store,
+    camel_folder_summary_get, camel_folder_summary_lock, camel_folder_summary_remove_uid,
+    camel_folder_summary_unlock, camel_message_info_get_folder_flagged_stamp,
+    camel_message_info_property_lock, camel_message_info_property_unlock,
+    camel_message_info_set_folder_flagged, camel_offline_store_get_online,
 };
 use gio_sys::GCancellable;
 use glib_sys::{GError, GFALSE, GTRUE, gboolean, gchar};
@@ -169,9 +177,15 @@ unsafe extern "C" fn synchronize_sync(
 
             let mut failure = None;
             let mut changes = Changes::new();
+            let offline = taken_offline(folder);
             for uid in queued_rows(summary) {
-                if let Err(problem) = push_row(folder, summary, &uid) {
-                    failure.get_or_insert(problem);
+                match push_row(folder, summary, &uid) {
+                    // The row keeps its mark for the reconnect flush.
+                    Err(StoreError::Disconnected) if offline => {}
+                    Err(problem) => {
+                        failure.get_or_insert(problem);
+                    }
+                    Ok(()) => {}
                 }
                 // A pending filing (`crate::transfer`'s own offline queue)
                 // shares this walk and this work list: Camel marks a row
@@ -405,6 +419,24 @@ pub(crate) unsafe fn push_row(
     match result {
         Err(StoreError::NoMessage(_)) => Ok(()),
         other => other,
+    }
+}
+
+/// Whether the store of `folder` is in Work Offline mode.
+///
+/// Offline, a keyword change waits for the reconnect flush, as IMAPX does.
+/// An online store with no connection still reports `NOT_CONNECTED`.
+///
+/// # Safety
+///
+/// `folder` must point at a live `CamelFolder`.
+unsafe fn taken_offline(folder: *mut CamelFolder) -> bool {
+    // SAFETY: the contract above. The parent store of a folder of this
+    // provider is a `CamelJmapStore`, which is a `CamelOfflineStore`.
+    unsafe {
+        let store = camel_folder_get_parent_store(folder);
+        !store.is_null()
+            && camel_offline_store_get_online(store.cast::<CamelOfflineStore>()) == GFALSE
     }
 }
 

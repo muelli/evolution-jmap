@@ -55,11 +55,11 @@ use std::ptr;
 use common::Account;
 use eds_sys::{
     CAMEL_MESSAGE_DELETED, CAMEL_MESSAGE_SEEN, CAMEL_SERVICE_ERROR_NOT_CONNECTED,
-    CAMEL_STORE_FOLDER_NONE, CamelFolder, CamelFolderClass, CamelMessageInfo,
+    CAMEL_STORE_FOLDER_NONE, CamelFolder, CamelFolderClass, CamelMessageInfo, CamelOfflineStore,
     camel_folder_get_folder_summary, camel_folder_refresh_info_sync, camel_folder_summary_add,
     camel_folder_summary_get, camel_folder_synchronize_sync, camel_message_info_get_folder_flagged,
-    camel_message_info_set_flags, camel_message_info_set_uid, camel_service_error_quark,
-    camel_store_get_folder_sync,
+    camel_message_info_set_flags, camel_message_info_set_uid, camel_offline_store_set_online_sync,
+    camel_service_error_quark, camel_store_get_folder_sync,
 };
 use glib_sys::{GError, GFALSE, GTRUE, gboolean};
 use gobject_sys::{g_object_unref, g_type_class_ref, g_type_class_unref};
@@ -602,6 +602,51 @@ fn a_folder_whose_store_has_no_connection_reports_it() {
     // The change also stays queued: a write that never happened is one the
     // next synchronisation must make.
     assert!(fixture.is_dirty(), "the unsent change was forgotten");
+}
+
+/// Work Offline is the choice of the user, not a fault. A flag change made
+/// offline waits on the row for the reconnect flush. An error here shows a
+/// banner in Evolution right after the user goes offline.
+#[test]
+fn a_flag_change_in_a_store_the_user_took_offline_waits_with_no_error() {
+    let fixture = Fixture::start(&[]);
+    let mut error: *mut GError = ptr::null_mut();
+    // SAFETY: a live store of ours, which is a `CamelOfflineStore`, and an
+    // out-parameter that is writable and currently NULL.
+    let offline = unsafe {
+        camel_offline_store_set_online_sync(
+            fixture.account.store.cast::<CamelOfflineStore>(),
+            GFALSE,
+            ptr::null_mut(),
+            &mut error,
+        )
+    };
+    assert_eq!(offline, GTRUE, "the store did not go offline");
+    fixture.account.jmap().drop_connection();
+    // The click comes after the store went offline: going offline flushes
+    // the changes that exist at that time.
+    fixture.set_flags(CAMEL_MESSAGE_SEEN, CAMEL_MESSAGE_SEEN);
+
+    fixture.synchronize().expect_ok();
+
+    assert!(fixture.is_dirty(), "the unsent change was forgotten");
+    assert!(
+        !fixture.keywords_on_server().contains_key("$seen"),
+        "an offline store reached the server"
+    );
+
+    // The next synchronisation with a connection writes the waiting change.
+    let client = Client::connect(fixture.server.origin(), Credentials::none()).expect("connected");
+    fixture
+        .account
+        .connect(MailSync::new(client, fixture.server.account_id()));
+    fixture.synchronize_straight().expect_ok();
+    assert_eq!(
+        fixture.keywords_on_server().get("$seen"),
+        Some(&true),
+        "the waiting change did not reach the server"
+    );
+    assert!(!fixture.is_dirty(), "the written change stays queued");
 }
 
 /// A row with nothing set except the one field a row cannot be without.
