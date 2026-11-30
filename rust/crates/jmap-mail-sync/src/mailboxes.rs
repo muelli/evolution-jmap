@@ -217,3 +217,47 @@ impl Filing {
         Value::Object(patch)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// [`Filing::out_of_mailbox`] names the move's source.
+    #[test]
+    fn out_of_mailbox_is_the_move_source() {
+        let out_of = Id::from("mbx-out");
+        let filing = Filing::moved(out_of.clone(), Id::from("mbx-into"));
+
+        assert_eq!(filing.out_of_mailbox(), Some(&out_of));
+    }
+
+    /// A copy has no move source.
+    #[test]
+    fn out_of_mailbox_is_none_for_a_copy() {
+        let filing = Filing::copied_into(Id::from("mbx-into"));
+
+        assert_eq!(filing.out_of_mailbox(), None);
+    }
+
+    /// [`Filing::origin_owner`] names the account that owns the move
+    /// source, when it is a shared account.
+    #[test]
+    fn origin_owner_names_the_shared_account() {
+        let owner = Id::from("acct-bob");
+        let filing = Filing::moved_from_account(
+            Id::from("mbx-out"),
+            Some(owner.clone()),
+            Id::from("mbx-into"),
+        );
+
+        assert_eq!(filing.origin_owner(), Some(&owner));
+    }
+
+    /// `None` means the store's own account, not "no filing".
+    #[test]
+    fn origin_owner_is_none_for_the_stores_own_account() {
+        let filing = Filing::moved(Id::from("mbx-out"), Id::from("mbx-into"));
+
+        assert_eq!(filing.origin_owner(), None);
+    }
+}
