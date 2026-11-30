@@ -1,3 +1,54 @@
+evolution-jmap (0.8.0) unstable; urgency=medium
+
+  * Ubuntu 26.04 (Evolution and Evolution Data Server 3.56) is now the
+    minimum. Ubuntu 24.04 and other platforms with an older Evolution
+    are no longer supported, and the code for Evolution before 3.55 is
+    removed.
+  * You can now install the package from a signed APT repository at
+    https://muelli.github.io/evolution-jmap/. It has the suites
+    stable (final releases), testing (also release candidates) and
+    nightly (each commit on master). Refer to docs/apt-repository.md
+    for the install steps. The repository does not offer releases
+    before 0.8.0: they are built for Ubuntu 24.04 and cannot install
+    on 26.04.
+  * A click on a message is no longer lost when it comes while the
+    add-on writes the keywords of that message or replays a queued move
+    to the server. Before, the next folder listing could replace your
+    change with the keywords of the server.
+  * A folder-tree cache that two refreshes wrote at the same time could
+    end up corrupt, and an offline start then showed no folders. Each
+    write now has its own temporary file, and an older listing no
+    longer replaces a newer one.
+  * JMAP Push is more robust. A token refresh that comes while push
+    starts or connects now reaches the new push connection. A server
+    that accepts a push connection and ends it at once no longer gets a
+    new connection every half second. Going offline no longer waits up
+    to 30 seconds for a push connection to an unreachable server. A
+    push refresh pass no longer loses its folder changes when the
+    account is closed during the pass.
+  * An empty OAuth 2.0 access token is now refused. Before, each
+    request sent an empty bearer token and the refresh reported
+    success.
+  * The Delegates and Vacation pages no longer touch freed widgets when
+    you close the window while the page, or one of its Add and Change
+    dialogs, is open.
+  * Turning off the Vacation Responder now restores the Sieve script
+    you had active before you turned it on. Before, turning the
+    responder on deactivated your own script, and turning it off left
+    none active.
+  * The Mail Filters page also protects Stalwart 1.2.1's own
+    vacation-management script, named managed, from an activation
+    change.
+  * A mailbox you are no longer shared with could make the whole
+    folder listing fail with an error, instead of just disappearing
+    from the list. The client now drops it; a push notice or a
+    Send/Receive updates the list in moments, otherwise the periodic
+    refresh catches it within ten minutes.
+  * Fixed a rare crash when resolving a built-in calendar time zone,
+    found with AddressSanitizer.
+
+ -- Tobias Mueller <muelli@cryptobitch.de>  Mon, 30 Nov 2026 17:10:18 +0000
+
 evolution-jmap (0.8.0~rc1) unstable; urgency=medium
 
   * First release candidate for 0.8.0.

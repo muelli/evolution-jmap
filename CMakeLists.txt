@@ -14,7 +14,7 @@ endif()
 # The Debian package name and the gettext domain of the Rust modules.
 set(PACKAGE_NAME "evolution-jmap")
 # Keep in step with rust/Cargo.toml and the release tag: CPack uses it.
-set(VERSION "0.8.0~rc1")
+set(VERSION "0.8.0")
 set(LANGUAGE_SUPPORT_DIRECTORY ${CMAKE_INSTALL_PREFIX}/share/locale)
 
 set(ARCHIVE_BASE_NAME ${PACKAGE_NAME}-${VERSION})

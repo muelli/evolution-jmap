@@ -5,18 +5,17 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 # NEWS
 
-## 0.8.0-rc1 (2026-11-30)
-
-This is the first release candidate for 0.8.0.
+## 0.8.0 (2026-11-30)
 
 - Ubuntu 26.04 (Evolution and Evolution Data Server 3.56) is now the
   minimum. Ubuntu 24.04 and other platforms with an older Evolution are no
   longer supported, and the code for Evolution before 3.55 is removed.
 - You can now install the package from a signed APT repository at
   <https://muelli.github.io/evolution-jmap/>. It has the suites `stable`
-  (final releases), `testing` (also release candidates, such as this one)
-  and `nightly` (each commit on `master`). Refer to `docs/apt-repository.md`
-  for the install steps.
+  (final releases), `testing` (also release candidates) and `nightly`
+  (each commit on `master`). Refer to `docs/apt-repository.md` for the
+  install steps. The repository does not offer releases before 0.8.0:
+  they are built for Ubuntu 24.04 and cannot install on 26.04.
 - A click on a message is no longer lost when it comes while the add-on
   writes the keywords of that message or replays a queued move to the
   server. Before, the next folder listing could replace your change with
@@ -36,6 +35,18 @@ This is the first release candidate for 0.8.0.
 - The Delegates and Vacation pages no longer touch freed widgets when you
   close the window while the page, or one of its Add and Change dialogs,
   is open.
+- Turning off the Vacation Responder now restores the Sieve script you
+  had active before you turned it on. Before, turning the responder on
+  deactivated your own script, and turning it off left none active.
+- The Mail Filters page also protects Stalwart 1.2.1's own
+  vacation-management script, named `managed`, from an activation change.
+- A mailbox you are no longer shared with could make the whole folder
+  listing fail with an error, instead of just disappearing from the
+  list. The client now drops it; a push notice or a Send/Receive updates
+  the list in moments, otherwise the periodic refresh catches it within
+  ten minutes.
+- Fixed a rare crash when resolving a built-in calendar time zone, found
+  with AddressSanitizer.
 
 ### Known issues
 
@@ -44,9 +55,6 @@ This is the first release candidate for 0.8.0.
 - Snoozing a message needs a server that supports the snooze capability.
 - The Delegates page shows a raw account id, instead of a name, for a
   delegate when the server has directory lookups turned off.
-- A mailbox another user has unshared with you can stay in the folder
-  list until the next push notice or periodic refresh. Without push,
-  that is up to ten minutes later.
 
 ## 0.7.2 (2026-11-24)
 
