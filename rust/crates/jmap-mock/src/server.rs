@@ -504,7 +504,7 @@ impl MockServerBuilder {
         self
     }
 
-    /// Alias for [`sieve_vacation_script`]: keeps at most one active Sieve script
+    /// Alias for [`Self::sieve_vacation_script`]: keeps at most one active Sieve script
     /// tied to VacationResponse.
     pub fn sieve_one_active_script(self) -> Self {
         self.sieve_vacation_script()
