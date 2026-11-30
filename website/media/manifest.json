@@ -1,1 +1,96 @@
-[]
+[
+  {
+    "file": "mail-reading.png",
+    "kind": "image",
+    "title": "Read your mail",
+    "caption": "A JMAP account in the mail view, with the photo of the sender from your contacts."
+  },
+  {
+    "file": "mail-shared-folders.png",
+    "kind": "image",
+    "title": "Shared folders",
+    "caption": "Mailboxes that other people share with you show under a Shared folder in the folder tree."
+  },
+  {
+    "file": "mail-push.webm",
+    "kind": "video",
+    "title": "New mail arrives at once",
+    "caption": "The server pushes new mail to Evolution, so the message list updates without a refresh.",
+    "poster": "mail-push-poster.png"
+  },
+  {
+    "file": "sieve-editor.png",
+    "kind": "image",
+    "title": "Server filters",
+    "caption": "Edit the Sieve scripts of your account in Evolution, with syntax highlighting."
+  },
+  {
+    "file": "sieve-completion.png",
+    "kind": "image",
+    "title": "Sieve completion",
+    "caption": "A popup suggests Sieve commands while you type."
+  },
+  {
+    "file": "sieve-completion.webm",
+    "kind": "video",
+    "title": "Writing a filter rule",
+    "caption": "Type a few letters, accept the suggestion and finish the rule.",
+    "poster": "sieve-completion-poster.png"
+  },
+  {
+    "file": "vacation.png",
+    "kind": "image",
+    "title": "Out of office",
+    "caption": "Set up automatic replies for the time you are away. The server sends them."
+  },
+  {
+    "file": "delegates.png",
+    "kind": "image",
+    "title": "Delegates",
+    "caption": "Let a colleague work with your mail, calendar and contacts."
+  },
+  {
+    "file": "send-later-menu.png",
+    "kind": "image",
+    "title": "Send later",
+    "caption": "Pick a time in the File menu of the composer. The server holds the message until then."
+  },
+  {
+    "file": "send-later.webm",
+    "kind": "video",
+    "title": "Schedule a message",
+    "caption": "Write a message and schedule it for later. It waits in the Sent folder.",
+    "poster": "send-later-poster.png"
+  },
+  {
+    "file": "snooze-menu.png",
+    "kind": "image",
+    "title": "Snooze",
+    "caption": "Snooze a message from the context menu and see it again when it is time."
+  },
+  {
+    "file": "snooze.webm",
+    "kind": "video",
+    "title": "Snooze a message",
+    "caption": "The message leaves the inbox and waits in the Snoozed folder.",
+    "poster": "snooze-poster.png"
+  },
+  {
+    "file": "contacts.png",
+    "kind": "image",
+    "title": "Contacts with photos",
+    "caption": "The address book of your account, with the photos of your contacts."
+  },
+  {
+    "file": "calendar-week.png",
+    "kind": "image",
+    "title": "Calendar week",
+    "caption": "Your calendar in the work week view, with repeating events."
+  },
+  {
+    "file": "calendar-month.png",
+    "kind": "image",
+    "title": "Calendar month",
+    "caption": "The same calendar in the month view."
+  }
+]
