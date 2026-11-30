@@ -23,7 +23,7 @@ use serde_json::Value;
 
 use crate::dispatch::{account_mut, parse_arguments, project_properties, to_result};
 use crate::patch::apply_patch;
-use crate::sieve::ensure_vacation_script;
+use crate::sieve::{deactivate_vacation_script, ensure_vacation_script};
 use crate::state::{AccountState, Blob, RecordedSubmission, ServerState};
 
 /// Fixed stand-in for "now" in reproducible tests.
@@ -1228,6 +1228,7 @@ pub fn vacation_response_set(
     let mut not_updated: BTreeMap<Id, SetError> = BTreeMap::new();
     let mut to_update: Vec<(Id, VacationResponse)> = Vec::new();
     let mut has_enabled_vacation_update = false;
+    let mut has_disabled_vacation_update = false;
     for (id, patch) in request.update.unwrap_or_default() {
         let Some(existing) = account.vacation_response.get(&id) else {
             not_updated.insert(id, SetError::new(error::set::NOT_FOUND));
@@ -1262,6 +1263,8 @@ pub fn vacation_response_set(
         }
         if patched.is_enabled {
             has_enabled_vacation_update = true;
+        } else {
+            has_disabled_vacation_update = true;
         }
         to_update.push((id, patched));
     }
@@ -1274,8 +1277,12 @@ pub fn vacation_response_set(
         }
     });
 
-    if vacation_script_mode && has_enabled_vacation_update {
-        ensure_vacation_script(account, &vacation_script_name);
+    if vacation_script_mode {
+        if has_enabled_vacation_update {
+            ensure_vacation_script(account, &vacation_script_name);
+        } else if has_disabled_vacation_update {
+            deactivate_vacation_script(account, &vacation_script_name);
+        }
     }
 
     let mut response = SetResponse::new(request.account_id, account.vacation_response.state())

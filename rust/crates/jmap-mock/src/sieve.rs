@@ -536,6 +536,25 @@ pub(crate) fn ensure_vacation_script(account: &mut AccountState, script_name: &s
     });
 }
 
+/// Deactivate the server-managed vacation script when vacation is disabled.
+pub(crate) fn deactivate_vacation_script(account: &mut AccountState, script_name: &str) {
+    let existing_id = account
+        .sieve_scripts
+        .iter()
+        .find(|(_, script)| script.name == script_name)
+        .map(|(id, _)| id.clone());
+
+    if let Some(existing_id) = existing_id {
+        account.sieve_scripts.transaction(|transaction| {
+            if let Some(script) = transaction.get(&existing_id).filter(|s| s.is_active) {
+                let mut updated = script.clone();
+                updated.is_active = false;
+                transaction.update(&existing_id, updated);
+            }
+        });
+    }
+}
+
 /// Activate only `target` per RFC 9661 §2.4 `onSuccessActivateScript`.
 /// `None` deactivates all scripts.
 fn activate(account: &mut AccountState, target: Option<&Id>) {

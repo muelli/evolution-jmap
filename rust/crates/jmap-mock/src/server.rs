@@ -504,6 +504,12 @@ impl MockServerBuilder {
         self
     }
 
+    /// Alias for [`sieve_vacation_script`]: keeps at most one active Sieve script
+    /// tied to VacationResponse.
+    pub fn sieve_one_active_script(self) -> Self {
+        self.sieve_vacation_script()
+    }
+
     /// Answer `SieveScript/validate` with a long canned refusal for a script
     /// that contains the text "trigger-long-error", instead of really
     /// validating it. A script with no trigger text validates as usual.
