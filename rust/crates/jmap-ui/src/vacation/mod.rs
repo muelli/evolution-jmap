@@ -28,3 +28,4 @@ pub mod extension;
 pub mod form;
 pub mod io;
 pub mod page;
+pub mod settings;
