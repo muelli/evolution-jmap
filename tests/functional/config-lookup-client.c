@@ -112,6 +112,80 @@ print_result (EConfigLookup *config_lookup,
 	return TRUE;
 }
 
+/* Prints the backend, user and method of the collection of `source`. */
+static void
+print_collection (ESource *source,
+                  const gchar *prefix)
+{
+	ESourceExtension *extension;
+
+	extension = e_source_get_extension (source, E_SOURCE_EXTENSION_COLLECTION);
+	g_print ("%scollection-backend-name=%s\n", prefix, e_source_backend_get_backend_name (E_SOURCE_BACKEND (extension)));
+	extension = e_source_get_extension (source, E_SOURCE_EXTENSION_AUTHENTICATION);
+	g_print ("%sauthentication-user=%s\n", prefix, e_source_authentication_get_user (E_SOURCE_AUTHENTICATION (extension)));
+	g_print ("%sauthentication-method=%s\n", prefix, e_source_authentication_get_method (E_SOURCE_AUTHENTICATION (extension)));
+}
+
+/* A result as e-webdav-config-lookup.c of Evolution 3.56 makes it for a
+ * server that also serves CalDAV and CardDAV. */
+static EConfigLookupResult *
+new_webdav_result (const gchar *url)
+{
+	EConfigLookupResult *result;
+
+	result = e_config_lookup_result_simple_new (E_CONFIG_LOOKUP_RESULT_COLLECTION,
+		E_CONFIG_LOOKUP_RESULT_PRIORITY_POP3, TRUE, "webdav",
+		"CalDAV and CardDAV server", url, NULL);
+	e_config_lookup_result_simple_add_string (result, E_SOURCE_EXTENSION_COLLECTION, "backend-name", "webdav");
+	e_config_lookup_result_simple_add_string (result, E_SOURCE_EXTENSION_COLLECTION, "identity", "webdav-user");
+	e_config_lookup_result_simple_add_string (result, E_SOURCE_EXTENSION_AUTHENTICATION, "user", "webdav-user");
+	e_config_lookup_result_simple_add_string (result, E_SOURCE_EXTENSION_AUTHENTICATION, "method", "plain/password");
+	e_config_lookup_result_simple_add_string (result, E_SOURCE_EXTENSION_COLLECTION, "calendar-url", url);
+	e_config_lookup_result_simple_add_string (result, E_SOURCE_EXTENSION_COLLECTION, "contacts-url", url);
+
+	return result;
+}
+
+/* The collection account wizard writes each result that is on into the same
+ * collection source, in the order of its list. The JMAP result comes first.
+ * This applies the first JMAP result and then a WebDAV result, as the wizard
+ * does when the CalDAV/CardDAV lookup also finds the server. Then it lets the
+ * main loop run and applies the WebDAV result again, as a later save does. */
+static gboolean
+print_merge (EConfigLookup *config_lookup,
+             EConfigLookupResult *jmap_result)
+{
+	EConfigLookupResult *webdav_result;
+	ESource *source;
+	GError *error = NULL;
+
+	source = e_source_new (NULL, NULL, &error);
+	if (!source) {
+		functional_fail ("source-new", error);
+		return FALSE;
+	}
+
+	webdav_result = new_webdav_result ("http://127.0.0.1:1/dav/");
+	if (!e_config_lookup_result_configure_source (jmap_result, config_lookup, source) ||
+	    !e_config_lookup_result_configure_source (webdav_result, config_lookup, source)) {
+		g_printerr ("configure-source failed\n");
+		g_object_unref (webdav_result);
+		g_object_unref (source);
+		return FALSE;
+	}
+	print_collection (source, "merged-");
+
+	while (g_main_context_iteration (NULL, FALSE));
+
+	e_config_lookup_result_configure_source (webdav_result, config_lookup, source);
+	print_collection (source, "later-");
+
+	g_object_unref (webdav_result);
+	g_object_unref (source);
+
+	return TRUE;
+}
+
 int
 main (int argc,
       char **argv)
@@ -214,6 +288,9 @@ main (int argc,
 		if (!printed)
 			return 1;
 	}
+
+	if (results && !print_merge (config_lookup, results->data))
+		return 1;
 	g_slist_free_full (results, g_object_unref);
 
 	g_object_unref (config_lookup);

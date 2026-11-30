@@ -100,6 +100,9 @@ const ALLOWED_FUNCTIONS: &[&str] = &[
     // No field of this worker's result is an int, double, enum, or
     // arbitrary value, so this list omits those setters.
     "e_config_lookup_result_simple_new",
+    // The parent type of `jmap-config`'s own result class, which overrides
+    // `configure_source`.
+    "e_config_lookup_result_simple_get_type",
     "e_config_lookup_result_simple_add_string",
     "e_config_lookup_result_simple_add_boolean",
     "e_config_lookup_result_simple_add_uint",

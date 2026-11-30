@@ -100,23 +100,23 @@ use evo_sys::{
     EConfigLookupWorkerInterface, e_config_lookup_add_result, e_config_lookup_get_source,
     e_config_lookup_get_type, e_config_lookup_register_worker,
     e_config_lookup_result_simple_add_boolean, e_config_lookup_result_simple_add_string,
-    e_config_lookup_result_simple_add_uint, e_config_lookup_result_simple_new,
-    e_config_lookup_worker_get_type,
+    e_config_lookup_result_simple_add_uint, e_config_lookup_worker_get_type,
 };
 use gio_sys::GCancellable;
 use glib_sys::{GTRUE, GType, gchar, gint};
-use gobject_sys::{g_object_ref, g_object_unref};
+use gobject_sys::{g_object_new, g_object_ref, g_object_unref};
 use jmap_backend_core::cancel::CancelBridge;
 use jmap_backend_core::error::cstring_lossy;
 use jmap_backend_core::extension::{Extension, ExtensionObject};
 use jmap_backend_core::i18n::{self, N_, translate_with};
 use jmap_backend_core::marshal::{extension_if_present, take_string};
 use jmap_backend_core::oauth2::OAUTH2_AUTH_METHOD;
-use jmap_backend_core::subclass::{InterfaceDecl, InterfaceImpl};
+use jmap_backend_core::subclass::{InterfaceDecl, InterfaceImpl, registered_type};
 use jmap_backend_core::trampoline::guard;
 use jmap_client::transport::UreqTransport;
 
 use crate::account::{self, Account, BACKEND_NAME};
+use crate::lookup_result;
 use crate::oauth2::{self, Config};
 use crate::oauth2_setup::discover_and_register;
 
@@ -500,21 +500,35 @@ fn new_result(
     let host_c = cstring_lossy(&target.host);
     let security_method = if target.secure { c"tls" } else { c"none" };
 
-    // SAFETY: each string argument is the pointer of a live, NUL-terminated
-    // `CString` or a `'static` string, valid during this call. `_new` copies
-    // each of them (see `e-config-lookup-result-simple.c`) and returns a new,
-    // owned `EConfigLookupResult` (see the module docs).
+    // The same construction as `e_config_lookup_result_simple_new`, but of
+    // the subclass that keeps its values (see `crate::lookup_result`).
+    //
+    // SAFETY: the type is registered at module load. Each string argument is
+    // the pointer of a live, NUL-terminated `CString` or a `'static` string,
+    // valid during this call, and the properties copy them. Each value has the
+    // C type of its property, and a NULL name ends the list. The result is a
+    // new, owned `EConfigLookupResult` (see the module docs).
     let result = unsafe {
-        e_config_lookup_result_simple_new(
+        g_object_new(
+            registered_type(lookup_result::TYPE_NAME),
+            c"kind".as_ptr(),
             E_CONFIG_LOOKUP_RESULT_COLLECTION,
+            c"priority".as_ptr(),
             priority,
+            c"is-complete".as_ptr(),
             GTRUE,
+            c"protocol".as_ptr(),
             protocol.as_ptr(),
+            c"display-name".as_ptr(),
             display_name,
+            c"description".as_ptr(),
             description.as_ptr(),
-            ptr::null(),
+            c"password".as_ptr(),
+            ptr::null::<gchar>(),
+            ptr::null::<gchar>(),
         )
-    };
+    }
+    .cast::<EConfigLookupResult>();
 
     // SAFETY: the code above constructs `result`, and nothing else has it yet.
     // Each extension/property name is `'static`, and each value is a live

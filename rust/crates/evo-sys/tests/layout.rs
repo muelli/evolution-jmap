@@ -140,3 +140,21 @@ fn backend_name_sits_directly_after_the_inherited_class() {
         "backend_name is no longer the first field of the subclass's half"
     );
 }
+
+/// `jmap-config` subclasses `EConfigLookupResultSimple` and writes its own
+/// `configure_source` into the class struct.
+#[test]
+fn lookup_result_simple_layout_matches_the_gtype_system() {
+    let _lock = type_lock();
+    let q = query(unsafe { e_config_lookup_result_simple_get_type() });
+    assert_eq!(
+        q.instance_size as usize,
+        size_of::<EConfigLookupResultSimple>(),
+        "EConfigLookupResultSimple: instance size disagrees with g_type_query"
+    );
+    assert_eq!(
+        q.class_size as usize,
+        size_of::<EConfigLookupResultSimpleClass>(),
+        "EConfigLookupResultSimple: class size disagrees with g_type_query"
+    );
+}

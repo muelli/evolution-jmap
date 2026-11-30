@@ -80,6 +80,7 @@ use jmap_backend_core::subclass::register_dynamic;
 
 use crate::backend::JmapConfigServiceBackend;
 use crate::config_lookup::JmapConfigLookup;
+use crate::lookup_result::JmapLookupResult;
 use crate::source_config::{JmapBookConfig, JmapCalConfig};
 
 /// Configures the `tracing` dispatcher and gettext domain of this project
@@ -121,6 +122,8 @@ pub unsafe extern "C" fn load(type_module: *mut GTypeModule) {
         unsafe {
             register_dynamic::<JmapConfigServiceBackend>(type_module);
             register_dynamic::<JmapConfigLookup>(type_module);
+            // The result type of the lookup. See `crate::lookup_result`.
+            register_dynamic::<JmapLookupResult>(type_module);
             // The OAuth2 service must also exist in THIS process, not only in
             // the source registry (the collection module registers it there).
             // The Evolution shell hosts the credentials prompter. Its OAuth2

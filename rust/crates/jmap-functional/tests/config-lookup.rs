@@ -232,6 +232,55 @@ fn a_server_with_oauth2_also_offers_a_password_account_after_it() {
 }
 
 #[test]
+fn a_caldav_result_after_the_jmap_result_keeps_the_jmap_account() {
+    // A server such as Stalwart also serves CalDAV and CardDAV. Then the
+    // collection account wizard turns on the CalDAV/CardDAV result next to the
+    // JMAP result, and writes both into one collection source. The JMAP
+    // result must keep its backend and method, or the account turns into a
+    // WebDAV account that asks for a password.
+    let server = MockServer::builder()
+        .oauth_authorization_server(metadata)
+        .oauth_client_registration(|_request| (201, json!({"client_id": CLIENT_ID})))
+        .start();
+
+    let output = run_lookup("config-lookup-merge", EMAIL_ADDRESS, Some(server.origin()));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let report = format!("--- client stdout ---\n{stdout}--- client stderr ---\n{stderr}");
+    let seen = observations(&stdout);
+
+    assert!(
+        output.status.success(),
+        "the client failed with {}\n{report}",
+        output.status
+    );
+    for (key, expected) in [
+        ("merged-collection-backend-name", "jmap"),
+        ("merged-authentication-user", EMAIL_ADDRESS),
+        ("merged-authentication-method", "JMAP"),
+    ] {
+        assert_eq!(
+            seen.get(key),
+            Some(&expected),
+            "the WebDAV result changed {key} of the JMAP account\n{report}"
+        );
+    }
+
+    // The JMAP result holds its values only for one pass of the wizard. A
+    // later save without the JMAP result gives the WebDAV values.
+    for (key, expected) in [
+        ("later-collection-backend-name", "webdav"),
+        ("later-authentication-method", "plain/password"),
+    ] {
+        assert_eq!(
+            seen.get(key),
+            Some(&expected),
+            "the JMAP result still holds {key} after its pass\n{report}"
+        );
+    }
+}
+
+#[test]
 fn a_lookup_against_a_server_with_no_client_registration_reports_why() {
     let server = MockServer::builder()
         .oauth_authorization_server(|origin| {
