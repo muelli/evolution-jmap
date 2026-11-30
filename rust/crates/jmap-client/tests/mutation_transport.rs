@@ -144,6 +144,110 @@ fn ureq_transport_with_timeouts_enforces_bounded_wait_on_hung_server() {
 }
 
 #[test]
+fn ureq_transport_cancels_request_in_flight_promptly() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind listener");
+    let port = listener.local_addr().expect("local addr").port();
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_thread = Arc::clone(&stop);
+    let server_handle = thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let mut buf = [0u8; 256];
+            let _ = stream.read(&mut buf);
+            while !stop_thread.load(Ordering::SeqCst) {
+                thread::sleep(Duration::from_millis(20));
+            }
+        }
+    });
+
+    let transport = UreqTransport::with_timeouts(
+        Duration::from_secs(5),
+        Duration::from_secs(5),
+        Duration::from_secs(5),
+    );
+
+    let cancel = CancelFlag::new();
+    let cancel_worker = cancel.clone();
+    let cancel_thread = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(100));
+        cancel_worker.cancel();
+    });
+
+    let start = std::time::Instant::now();
+    let result = transport.execute(HttpRequest {
+        method: HttpMethod::Get,
+        url: &format!("http://127.0.0.1:{port}/in-flight-hang"),
+        headers: &[],
+        body: None,
+        cancel: Some(&cancel),
+        max_response_bytes: 1024,
+    });
+    let elapsed = start.elapsed();
+
+    stop.store(true, Ordering::SeqCst);
+    let _ = cancel_thread.join();
+    let _ = server_handle.join();
+
+    assert!(
+        matches!(result, Err(TransportError::Cancelled)),
+        "expected TransportError::Cancelled"
+    );
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "in-flight cancellation must stop promptly, took {elapsed:?}"
+    );
+}
+
+#[test]
+fn ureq_transport_cancelled_in_flight_does_not_deliver_late_result() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind listener");
+    let port = listener.local_addr().expect("local addr").port();
+
+    let server_handle = thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            use std::io::Write;
+            let mut buf = [0u8; 256];
+            let _ = stream.read(&mut buf);
+            // Delay sending response so cancellation happens in flight.
+            thread::sleep(Duration::from_millis(300));
+            let response =
+                "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 4\r\n\r\nLATE";
+            let _ = stream.write_all(response.as_bytes());
+        }
+    });
+
+    let transport = UreqTransport::with_timeouts(
+        Duration::from_secs(5),
+        Duration::from_secs(5),
+        Duration::from_secs(5),
+    );
+
+    let cancel = CancelFlag::new();
+    let cancel_worker = cancel.clone();
+    let cancel_thread = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(100));
+        cancel_worker.cancel();
+    });
+
+    let result = transport.execute(HttpRequest {
+        method: HttpMethod::Get,
+        url: &format!("http://127.0.0.1:{port}/late-response"),
+        headers: &[],
+        body: None,
+        cancel: Some(&cancel),
+        max_response_bytes: 1024,
+    });
+
+    let _ = cancel_thread.join();
+    let _ = server_handle.join();
+
+    assert!(
+        matches!(result, Err(TransportError::Cancelled)),
+        "expected TransportError::Cancelled, got status or error"
+    );
+}
+
+#[test]
 fn redirect_loop_bounded_to_ten_hops() {
     let server = tiny_http::Server::http("127.0.0.1:0").expect("bind server");
     let port = server.server_addr().to_ip().expect("ip").port();
