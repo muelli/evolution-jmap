@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: evolution-jmap\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-29 05:41+0000\n"
+"POT-Creation-Date: 2026-11-30 06:34+0000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -470,7 +470,7 @@ msgstr ""
 
 #: rust/crates/jmap-ui/src/delegates/page.rs:128
 #: rust/crates/jmap-ui/src/filters/page.rs:157
-#: rust/crates/jmap-ui/src/vacation/page.rs:91
+#: rust/crates/jmap-ui/src/vacation/page.rs:92
 msgid "Contacting the mail server…"
 msgstr ""
 
@@ -1461,48 +1461,53 @@ msgid ""
 "open."
 msgstr ""
 
-#: rust/crates/jmap-ui/src/vacation/io.rs:37
+#: rust/crates/jmap-ui/src/vacation/io.rs:49
 msgid ""
 "Another program changed the autoresponder after this page loaded it. Close "
 "the account editor, open it again and make the change again."
 msgstr ""
 
-#: rust/crates/jmap-ui/src/vacation/page.rs:92
+#: rust/crates/jmap-ui/src/vacation/io.rs:54
+#, c-format
+msgid "The previously active filter script “%1$s” was deleted on the server."
+msgstr ""
+
+#: rust/crates/jmap-ui/src/vacation/page.rs:93
 msgid "This account’s server does not offer a vacation autoresponder."
 msgstr ""
 
-#: rust/crates/jmap-ui/src/vacation/page.rs:94
+#: rust/crates/jmap-ui/src/vacation/page.rs:95
 msgid ""
 "You are offline. The autoresponder cannot be read or changed until you "
 "reconnect."
 msgstr ""
 
 #. TRANSLATORS: %1$s is the reason the mail server gave.
-#: rust/crates/jmap-ui/src/vacation/page.rs:96
+#: rust/crates/jmap-ui/src/vacation/page.rs:97
 #, c-format
 msgid "The autoresponder could not be read: %1$s"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/vacation/page.rs:185
+#: rust/crates/jmap-ui/src/vacation/page.rs:187
 msgid "Vacation Responder"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/vacation/page.rs:287
+#: rust/crates/jmap-ui/src/vacation/page.rs:289
 msgid "Send _automatic replies"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/vacation/page.rs:307
+#: rust/crates/jmap-ui/src/vacation/page.rs:309
 msgid "_First day:"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/vacation/page.rs:315
+#: rust/crates/jmap-ui/src/vacation/page.rs:317
 msgid "_Last day:"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/vacation/page.rs:320
+#: rust/crates/jmap-ui/src/vacation/page.rs:322
 msgid "_Subject:"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/vacation/page.rs:327
+#: rust/crates/jmap-ui/src/vacation/page.rs:329
 msgid "_Message:"
 msgstr ""
