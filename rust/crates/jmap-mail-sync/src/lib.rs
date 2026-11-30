@@ -167,9 +167,17 @@ impl MailSync {
 
         let mut pairs = Vec::with_capacity(shared.len());
         for account in shared {
-            let response = self.client.mailbox_get(&account.id)?;
-            let shared_tree = FolderTree::from_mailboxes(&response.list)?;
-            pairs.push((account, shared_tree));
+            match self.client.mailbox_get(&account.id) {
+                Ok(response) => {
+                    let shared_tree = FolderTree::from_mailboxes(&response.list)?;
+                    pairs.push((account, shared_tree));
+                }
+                // The grantor revoked the share. The cached session still
+                // lists the account until the next refresh; drop it from
+                // the merge instead of failing the whole listing.
+                Err(error) if error.is_account_not_found() => continue,
+                Err(error) => return Err(error.into()),
+            }
         }
         Ok((state, tree.merge_shared(&pairs)))
     }

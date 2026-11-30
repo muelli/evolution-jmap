@@ -87,6 +87,44 @@ fn a_rebuild_triggered_by_the_primary_account_still_carries_shared_mailboxes() {
 }
 
 #[test]
+fn a_revoked_shared_account_drops_out_of_the_merge_instead_of_failing_the_listing() {
+    let fixture = Fixture::start();
+    fixture.seed_mailbox("Inbox", Some("inbox"));
+
+    let shared = Id::new("A2");
+    {
+        let state = fixture.server.state();
+        let mut state = state.lock().unwrap();
+        let sharer = state.add_account(shared.clone(), "Bob");
+        sharer.is_personal = false;
+        sharer.seed_mailbox("Projects", None);
+    }
+
+    let sync = fixture.sync();
+    let (_, tree) = sync.folder_tree_with_shared().unwrap();
+    assert!(tree.find("Shared/Bob/Projects").is_some());
+
+    // The share is revoked server-side. The client's cached session still
+    // lists the account (no `refresh_session` happened), the shape a revoke
+    // leaves until the session is next refreshed.
+    {
+        let state = fixture.server.state();
+        let mut state = state.lock().unwrap();
+        state.accounts.remove(&shared);
+    }
+
+    let (_, tree) = sync
+        .folder_tree_with_shared()
+        .expect("a revoked shared account must not fail the whole listing");
+
+    assert!(tree.find("Inbox").is_some(), "the primary account stays");
+    assert!(
+        tree.find("Shared/Bob/Projects").is_none(),
+        "the revoked account's folder is gone, not stale"
+    );
+}
+
+#[test]
 fn a_change_to_only_a_shared_account_s_own_mailboxes_still_causes_a_rebuild() {
     let fixture = Fixture::start();
     fixture.seed_mailbox("Inbox", Some("inbox"));
