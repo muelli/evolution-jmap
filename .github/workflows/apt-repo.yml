@@ -34,7 +34,7 @@ jobs:
     runs-on: ubuntu-26.04
     environment:
       name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+      url: ${{ steps.deployment.outputs.page_url || steps.retry.outputs.page_url }}
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
@@ -94,6 +94,17 @@ jobs:
         with:
           path: site
 
+      # The artifact listing sometimes lags behind the upload by a few seconds.
       - name: Deploy to GitHub Pages
         id: deployment
+        continue-on-error: true
+        uses: actions/deploy-pages@v4
+
+      - name: Wait before the second deploy attempt
+        if: steps.deployment.outcome == 'failure'
+        run: sleep 30
+
+      - name: Deploy to GitHub Pages (second attempt)
+        id: retry
+        if: steps.deployment.outcome == 'failure'
         uses: actions/deploy-pages@v4
