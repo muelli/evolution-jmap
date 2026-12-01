@@ -1,0 +1,1049 @@
+// SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Managed RFC 8887 WebSocket transport sharing one socket for JMAP API
+//! requests and push notifications, with transparent HTTP and EventSource
+//! fallback, exponential backoff reconnection, `pushState` preservation, and
+//! immediate credential refresh propagation.
+
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Condvar, Mutex, PoisonError, RwLock};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use jmap_proto::State;
+use jmap_proto::push::StateChange;
+use jmap_proto::request::Request;
+use jmap_proto::response::Response;
+use jmap_proto::session::{CAPABILITY_CYRUS_MAIL, CAPABILITY_WEBSOCKET, Session};
+use jmap_proto::websocket::WebSocketRequest;
+
+use crate::error::Error;
+use crate::eventsource::{EventSourceSubscription, SharedHeaders, expand_url};
+use crate::transport::CancelFlag;
+use crate::websocket::{
+    SendRequestError, WebSocketConnectParams, WebSocketConnection, WebSocketLimits,
+    WebSocketTimeouts, rebase_websocket_url, to_http_equivalent_url,
+};
+
+/// Active transport mode for a JMAP client session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransportMode {
+    /// Requests and push use the active RFC 8887 WebSocket connection.
+    WebSocket,
+    /// WebSocket is unavailable or reconnecting; requests use HTTP and push
+    /// falls back to EventSource while WebSocket retries with backoff.
+    HttpFallback,
+    /// Server does not advertise `urn:ietf:params:jmap:websocket` or WebSocket
+    /// transport is disabled on this client.
+    HttpOnly,
+}
+
+/// Tuning parameters for the managed WebSocket transport.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WebSocketTransportConfig {
+    /// Connect and per-request timeouts for the WebSocket connection.
+    pub timeouts: WebSocketTimeouts,
+    /// Frame and message size caps for the WebSocket connection.
+    pub limits: WebSocketLimits,
+    /// Initial delay before retrying a failed or dropped WebSocket connection.
+    pub initial_backoff: Duration,
+    /// Maximum delay between WebSocket reconnection attempts.
+    pub max_backoff: Duration,
+    /// Ping interval in seconds used when falling back to EventSource.
+    pub event_source_ping_seconds: u32,
+}
+
+impl Default for WebSocketTransportConfig {
+    fn default() -> Self {
+        Self {
+            timeouts: WebSocketTimeouts::default(),
+            limits: WebSocketLimits::default(),
+            initial_backoff: Duration::from_millis(500),
+            max_backoff: Duration::from_secs(30),
+            event_source_ping_seconds: 120,
+        }
+    }
+}
+
+/// An event produced by [`UnifiedPushSubscription`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum UnifiedPushItem {
+    /// A `StateChange` delivered over either the shared WebSocket or the
+    /// fallback EventSource stream.
+    State(StateChange),
+    /// The underlying push transport switched mode or reconnected.
+    ModeChanged {
+        /// Current transport mode after the transition.
+        mode: TransportMode,
+        /// Preserved WebSocket `pushState` token, if any.
+        push_state: Option<String>,
+        /// Total number of successful WebSocket reconnections so far.
+        ws_reconnects: u64,
+    },
+}
+
+/// Outcome of attempting one JMAP API request over the managed WebSocket.
+pub(crate) enum ApiCallAttempt {
+    Response(Response),
+    Error(Error),
+    FallbackToHttp,
+}
+
+#[derive(Clone, Default)]
+struct WsSessionInfo {
+    session_url: String,
+    rebase_origin: Option<String>,
+    ws_url: Option<String>,
+    supports_push: bool,
+    event_source_url: String,
+    is_cyrus: bool,
+    max_concurrent_requests: Option<u64>,
+    session_state: State,
+}
+
+impl WsSessionInfo {
+    fn update_from_session(&mut self, session: &Session) {
+        self.session_state = session.state.clone();
+        self.max_concurrent_requests = session.max_concurrent_requests();
+        self.event_source_url = session.event_source_url.clone();
+        self.is_cyrus = session.capabilities.contains_key(CAPABILITY_CYRUS_MAIL)
+            || session
+                .accounts
+                .values()
+                .any(|acc| acc.account_capabilities.contains_key(CAPABILITY_CYRUS_MAIL));
+
+        let cap = session.capabilities.get(CAPABILITY_WEBSOCKET);
+        let raw_url = cap
+            .and_then(|v| v.get("url"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        self.ws_url = raw_url.map(|raw| match self.rebase_origin.as_deref() {
+            Some(origin) => rebase_websocket_url(raw, origin),
+            None => raw.to_owned(),
+        });
+        self.supports_push = cap
+            .and_then(|v| v.get("supportsPush"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+    }
+}
+
+struct ActiveConn {
+    id: u64,
+    conn: Arc<WebSocketConnection>,
+    auth_version: u64,
+    push_enabled: bool,
+}
+
+struct WsConnState {
+    active: Option<ActiveConn>,
+    next_conn_id: u64,
+    backoff: Duration,
+    next_retry_at: Option<Instant>,
+    ever_connected: bool,
+    ws_reconnect_count: u64,
+    in_fallback: bool,
+}
+
+struct PushTarget {
+    sender: Sender<UnifiedPushItem>,
+    data_types: Option<Vec<String>>,
+}
+
+struct WsTransportInner {
+    session: RwLock<WsSessionInfo>,
+    authorization: RwLock<Option<String>>,
+    config: RwLock<WebSocketTransportConfig>,
+    connect_lock: Mutex<()>,
+    state: Mutex<WsConnState>,
+    wakeup: Condvar,
+    push_state: Mutex<Option<String>>,
+    push_target: Mutex<Option<PushTarget>>,
+    auth_version: AtomicU64,
+    shutdown: AtomicBool,
+}
+
+impl WsTransportInner {
+    fn auth_header_for_url(&self, target_http_url: &str) -> Option<String> {
+        let session_url = self
+            .session
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .session_url
+            .clone();
+        if crate::url::may_carry_credentials(&session_url, target_http_url) {
+            self.authorization
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone()
+        } else {
+            None
+        }
+    }
+
+    fn current_push_state(&self) -> Option<String> {
+        self.push_state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn current_mode(&self) -> TransportMode {
+        let info = self.session.read().unwrap_or_else(PoisonError::into_inner);
+        if info.ws_url.is_none() {
+            return TransportMode::HttpOnly;
+        }
+        drop(info);
+
+        let guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let current_ver = self.auth_version.load(Ordering::Acquire);
+        if let Some(ref active) = guard.active
+            && !active.conn.is_closed()
+            && active.auth_version == current_ver
+        {
+            return TransportMode::WebSocket;
+        }
+        if guard.in_fallback || guard.next_retry_at.is_some() {
+            TransportMode::HttpFallback
+        } else {
+            TransportMode::WebSocket
+        }
+    }
+
+    fn ws_reconnect_count(&self) -> u64 {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .ws_reconnect_count
+    }
+
+    fn record_failure(&self, failed_conn_id: Option<u64>) {
+        let config = *self.config.read().unwrap_or_else(PoisonError::into_inner);
+        let stale_conn = {
+            let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            let removed = match failed_conn_id {
+                Some(id) => {
+                    if guard.active.as_ref().is_some_and(|a| a.id == id) {
+                        guard.active.take().map(|a| a.conn)
+                    } else {
+                        None
+                    }
+                }
+                None => None,
+            };
+            let now = Instant::now();
+            let already_scheduled = guard.next_retry_at.is_some_and(|t| t > now);
+            if !already_scheduled {
+                let delay = guard.backoff.max(Duration::from_millis(1));
+                guard.next_retry_at = Some(now + delay);
+                guard.backoff = (delay * 2).min(config.max_backoff.max(config.initial_backoff));
+            }
+            guard.in_fallback = true;
+            removed
+        };
+        if let Some(conn) = stale_conn {
+            let _ = conn.close();
+        }
+        self.wakeup.notify_all();
+    }
+
+    /// Return a live `WebSocketConnection` matching the current `auth_version`,
+    /// or attempt to establish one if backoff allows.
+    fn ensure_connected(self: &Arc<Self>) -> Result<(u64, Arc<WebSocketConnection>), Error> {
+        if self.shutdown.load(Ordering::Acquire) {
+            return Err(Error::Transport("transport shut down".into()));
+        }
+
+        let current_ver = self.auth_version.load(Ordering::Acquire);
+        {
+            let guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(ref active) = guard.active
+                && !active.conn.is_closed()
+                && active.auth_version == current_ver
+            {
+                return Ok((active.id, Arc::clone(&active.conn)));
+            }
+            if let Some(retry_at) = guard.next_retry_at
+                && Instant::now() < retry_at
+            {
+                return Err(Error::Transport("websocket reconnect backing off".into()));
+            }
+        }
+
+        let _connect_guard = self
+            .connect_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+
+        if self.shutdown.load(Ordering::Acquire) {
+            return Err(Error::Transport("transport shut down".into()));
+        }
+
+        let connect_ver = self.auth_version.load(Ordering::Acquire);
+        let stale_conn = {
+            let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(ref active) = guard.active
+                && !active.conn.is_closed()
+                && active.auth_version == connect_ver
+            {
+                return Ok((active.id, Arc::clone(&active.conn)));
+            }
+            if let Some(retry_at) = guard.next_retry_at
+                && Instant::now() < retry_at
+            {
+                return Err(Error::Transport("websocket reconnect backing off".into()));
+            }
+            guard.active.take().map(|a| a.conn)
+        };
+        if let Some(conn) = stale_conn {
+            let _ = conn.close();
+        }
+
+        let info = self
+            .session
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let Some(ws_url) = info.ws_url else {
+            return Err(Error::Protocol(
+                "session does not advertise websocket capability".into(),
+            ));
+        };
+        let config = *self.config.read().unwrap_or_else(PoisonError::into_inner);
+        let http_equiv = to_http_equivalent_url(&ws_url);
+        let auth_header = self.auth_header_for_url(&http_equiv);
+
+        let weak_for_state = Arc::downgrade(self);
+        let on_state_change = Arc::new(
+            move |state_change: StateChange, push_state: Option<String>| {
+                let Some(inner) = weak_for_state.upgrade() else {
+                    return;
+                };
+                if let Some(ps) = push_state {
+                    *inner
+                        .push_state
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner) = Some(ps);
+                }
+                let target = inner
+                    .push_target
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                if let Some(ref target) = *target {
+                    let _ = target.sender.send(UnifiedPushItem::State(state_change));
+                }
+            },
+        );
+
+        let weak_for_close = Arc::downgrade(self);
+        let on_close = Arc::new(move || {
+            let Some(inner) = weak_for_close.upgrade() else {
+                return;
+            };
+            if inner.shutdown.load(Ordering::Acquire) {
+                return;
+            }
+            let config = *inner.config.read().unwrap_or_else(PoisonError::into_inner);
+            {
+                let mut guard = inner.state.lock().unwrap_or_else(PoisonError::into_inner);
+                if guard
+                    .active
+                    .as_ref()
+                    .is_some_and(|active| active.conn.is_closed())
+                {
+                    guard.active = None;
+                }
+                let now = Instant::now();
+                if guard.next_retry_at.is_none_or(|t| t <= now) {
+                    let delay = guard.backoff.max(Duration::from_millis(1));
+                    guard.next_retry_at = Some(now + delay);
+                    guard.backoff = (delay * 2).min(config.max_backoff.max(config.initial_backoff));
+                }
+                guard.in_fallback = true;
+            }
+            inner.wakeup.notify_all();
+        });
+
+        let conn = match WebSocketConnection::connect_with_params(WebSocketConnectParams {
+            url: ws_url,
+            supports_push: info.supports_push,
+            auth_header,
+            max_concurrent: info.max_concurrent_requests,
+            timeouts: config.timeouts,
+            limits: config.limits,
+            on_state_change: Some(on_state_change),
+            on_close: Some(on_close),
+        }) {
+            Ok(conn) => Arc::new(conn),
+            Err(err) => {
+                self.record_failure(None);
+                return Err(err);
+            }
+        };
+
+        // If credentials changed mid-handshake, discard this stale socket and
+        // let the next attempt connect with the newer token.
+        if self.auth_version.load(Ordering::Acquire) != connect_ver {
+            let _ = conn.close();
+            return Err(Error::Transport(
+                "credentials rotated during handshake".into(),
+            ));
+        }
+
+        let conn_id = {
+            let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            guard.next_conn_id += 1;
+            let id = guard.next_conn_id;
+            if guard.ever_connected {
+                guard.ws_reconnect_count += 1;
+            } else {
+                guard.ever_connected = true;
+            }
+            guard.backoff = config.initial_backoff;
+            guard.next_retry_at = None;
+            guard.in_fallback = false;
+            guard.active = Some(ActiveConn {
+                id,
+                conn: Arc::clone(&conn),
+                auth_version: connect_ver,
+                push_enabled: false,
+            });
+            id
+        };
+
+        // If push is already active on this transport, enable push immediately
+        // on the newly connected socket so no events are missed.
+        self.enable_push_if_needed(conn_id, &conn);
+        self.wakeup.notify_all();
+        Ok((conn_id, conn))
+    }
+
+    fn enable_push_if_needed(&self, conn_id: u64, conn: &WebSocketConnection) -> bool {
+        let info = self
+            .session
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if !info.supports_push || info.is_cyrus {
+            return false;
+        }
+        let types = {
+            let target = self
+                .push_target
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            match *target {
+                Some(ref t) => t.data_types.clone(),
+                None => return false,
+            }
+        };
+        let already_enabled = {
+            let guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            guard
+                .active
+                .as_ref()
+                .is_some_and(|a| a.id == conn_id && a.push_enabled)
+        };
+        if already_enabled {
+            return true;
+        }
+
+        let push_state = self.current_push_state();
+        let type_refs: Option<Vec<&str>> = types
+            .as_ref()
+            .map(|list| list.iter().map(String::as_str).collect());
+        if conn
+            .enable_push(type_refs.as_deref(), push_state.as_deref())
+            .is_ok()
+        {
+            let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(ref mut active) = guard.active
+                && active.id == conn_id
+            {
+                active.push_enabled = true;
+            }
+            true
+        } else {
+            self.record_failure(Some(conn_id));
+            false
+        }
+    }
+}
+
+/// Manages one shared RFC 8887 WebSocket connection for a [`crate::Client`].
+pub(crate) struct WsTransportManager {
+    inner: Arc<WsTransportInner>,
+}
+
+impl WsTransportManager {
+    pub(crate) fn new(
+        session_url: String,
+        rebase_origin: Option<String>,
+        authorization: Option<String>,
+        config: WebSocketTransportConfig,
+    ) -> Self {
+        let info = WsSessionInfo {
+            session_url,
+            rebase_origin,
+            ..WsSessionInfo::default()
+        };
+        Self {
+            inner: Arc::new(WsTransportInner {
+                session: RwLock::new(info),
+                authorization: RwLock::new(authorization),
+                config: RwLock::new(config),
+                connect_lock: Mutex::new(()),
+                state: Mutex::new(WsConnState {
+                    active: None,
+                    next_conn_id: 0,
+                    backoff: config.initial_backoff,
+                    next_retry_at: None,
+                    ever_connected: false,
+                    ws_reconnect_count: 0,
+                    in_fallback: false,
+                }),
+                wakeup: Condvar::new(),
+                push_state: Mutex::new(None),
+                push_target: Mutex::new(None),
+                auth_version: AtomicU64::new(0),
+                shutdown: AtomicBool::new(false),
+            }),
+        }
+    }
+
+    pub(crate) fn on_session_refreshed(&self, session: &Session) {
+        let mut info = self
+            .inner
+            .session
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        let old_url = info.ws_url.clone();
+        info.update_from_session(session);
+        let url_changed = old_url != info.ws_url;
+        drop(info);
+
+        if url_changed {
+            let stale = {
+                let mut guard = self
+                    .inner
+                    .state
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                guard.next_retry_at = None;
+                guard.active.take().map(|a| a.conn)
+            };
+            if let Some(conn) = stale {
+                let _ = conn.close();
+            }
+            self.inner.wakeup.notify_all();
+        }
+    }
+
+    pub(crate) fn on_credentials_changed(&self, authorization: Option<String>) {
+        *self
+            .inner
+            .authorization
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = authorization;
+        self.inner.auth_version.fetch_add(1, Ordering::AcqRel);
+
+        let config = *self
+            .inner
+            .config
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        let stale = {
+            let mut guard = self
+                .inner
+                .state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            guard.backoff = config.initial_backoff;
+            guard.next_retry_at = None;
+            guard.active.take().map(|a| a.conn)
+        };
+        if let Some(conn) = stale {
+            let _ = conn.close();
+        }
+        self.inner.wakeup.notify_all();
+    }
+
+    pub(crate) fn transport_mode(&self) -> TransportMode {
+        self.inner.current_mode()
+    }
+
+    pub(crate) fn try_api_call(
+        &self,
+        request: &Request,
+        is_idempotent: bool,
+        cancel: Option<&CancelFlag>,
+    ) -> ApiCallAttempt {
+        let has_ws = self
+            .inner
+            .session
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .ws_url
+            .is_some();
+        if !has_ws {
+            return ApiCallAttempt::FallbackToHttp;
+        }
+
+        let (conn_id, conn) = match self.inner.ensure_connected() {
+            Ok(pair) => pair,
+            Err(_) => return ApiCallAttempt::FallbackToHttp,
+        };
+
+        let mut ws_request = WebSocketRequest::new(request.using.iter().cloned());
+        for inv in &request.method_calls {
+            ws_request = ws_request.with_invocation(inv.clone());
+        }
+        if let Some(ref created_ids) = request.created_ids {
+            ws_request = ws_request.with_created_ids(created_ids.clone());
+        }
+
+        match conn.send_request_detailed(ws_request, cancel) {
+            Ok(ws_resp) => {
+                let fallback_state = self
+                    .inner
+                    .session
+                    .read()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .session_state
+                    .clone();
+                let session_state = ws_resp.session_state.unwrap_or(fallback_state);
+                let mut response =
+                    Response::new(session_state).with_method_responses(ws_resp.method_responses);
+                if let Some(created_ids) = ws_resp.created_ids {
+                    response.created_ids = Some(created_ids);
+                }
+                ApiCallAttempt::Response(response)
+            }
+            Err(SendRequestError::NotSent(_)) => {
+                self.inner.record_failure(Some(conn_id));
+                ApiCallAttempt::FallbackToHttp
+            }
+            Err(SendRequestError::AfterSend(err)) => {
+                self.inner.record_failure(Some(conn_id));
+                if is_idempotent {
+                    ApiCallAttempt::FallbackToHttp
+                } else {
+                    ApiCallAttempt::Error(err)
+                }
+            }
+            Err(SendRequestError::Other(err)) => ApiCallAttempt::Error(err),
+        }
+    }
+
+    pub(crate) fn start_unified_push(
+        &self,
+        types: &[&str],
+        config_override: Option<WebSocketTransportConfig>,
+    ) -> Result<UnifiedPushSubscription, Error> {
+        if let Some(cfg) = config_override {
+            *self
+                .inner
+                .config
+                .write()
+                .unwrap_or_else(PoisonError::into_inner) = cfg;
+            let mut guard = self
+                .inner
+                .state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            guard.backoff = cfg.initial_backoff;
+            guard.next_retry_at = None;
+        }
+
+        let info = self
+            .inner
+            .session
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if info.ws_url.is_none() && info.event_source_url.trim().is_empty() {
+            return Err(Error::Protocol(
+                "session advertises neither websocket nor eventSourceUrl".into(),
+            ));
+        }
+
+        let data_types: Option<Vec<String>> = if types.is_empty() {
+            None
+        } else {
+            Some(types.iter().map(|t| (*t).to_owned()).collect())
+        };
+
+        let (tx, rx) = mpsc::channel();
+        *self
+            .inner
+            .push_target
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(PushTarget {
+            sender: tx.clone(),
+            data_types: data_types.clone(),
+        });
+
+        // If a live WebSocket is already open (for example from an earlier API
+        // call), enable push on that exact same socket immediately.
+        let existing = {
+            let guard = self
+                .inner
+                .state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let current_ver = self.inner.auth_version.load(Ordering::Acquire);
+            guard.active.as_ref().and_then(|active| {
+                (!active.conn.is_closed() && active.auth_version == current_ver)
+                    .then(|| (active.id, Arc::clone(&active.conn)))
+            })
+        };
+        if let Some((conn_id, conn)) = existing {
+            self.inner.enable_push_if_needed(conn_id, &conn);
+        }
+
+        let cancel = CancelFlag::new();
+        let inner = Arc::clone(&self.inner);
+        let thread_cancel = cancel.clone();
+        let supervisor = thread::spawn(move || {
+            run_push_supervisor(inner, data_types, tx, thread_cancel);
+        });
+
+        Ok(UnifiedPushSubscription {
+            inner: Arc::clone(&self.inner),
+            receiver: rx,
+            cancel,
+            supervisor: Some(supervisor),
+        })
+    }
+
+    pub(crate) fn shutdown(&self) {
+        self.inner.shutdown.store(true, Ordering::Release);
+        let active = {
+            let mut guard = self
+                .inner
+                .state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            guard.active.take().map(|a| a.conn)
+        };
+        if let Some(conn) = active {
+            let _ = conn.close();
+        }
+        *self
+            .inner
+            .push_target
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
+        self.inner.wakeup.notify_all();
+    }
+}
+
+/// Push subscription sharing [`crate::Client`]'s RFC 8887 WebSocket connection
+/// and falling back to EventSource while WebSocket reconnects with backoff.
+pub struct UnifiedPushSubscription {
+    inner: Arc<WsTransportInner>,
+    receiver: Receiver<UnifiedPushItem>,
+    cancel: CancelFlag,
+    supervisor: Option<JoinHandle<()>>,
+}
+
+impl std::fmt::Debug for UnifiedPushSubscription {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UnifiedPushSubscription")
+            .field("mode", &self.mode())
+            .field("push_state", &self.push_state())
+            .field("ws_reconnect_count", &self.ws_reconnect_count())
+            .finish_non_exhaustive()
+    }
+}
+
+impl UnifiedPushSubscription {
+    /// Block until a [`StateChange`] arrives or `timeout` elapses.
+    pub fn recv_timeout(&self, timeout: Duration) -> Option<StateChange> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let now = Instant::now();
+            if now >= deadline {
+                return None;
+            }
+            match self.receiver.recv_timeout(deadline - now).ok()? {
+                UnifiedPushItem::State(change) => return Some(change),
+                UnifiedPushItem::ModeChanged { .. } => continue,
+            }
+        }
+    }
+
+    /// Block until any [`UnifiedPushItem`] arrives or `timeout` elapses.
+    pub fn recv_item_timeout(&self, timeout: Duration) -> Option<UnifiedPushItem> {
+        self.receiver.recv_timeout(timeout).ok()
+    }
+
+    /// Current transport mode (`WebSocket`, `HttpFallback`, or `HttpOnly`).
+    pub fn mode(&self) -> TransportMode {
+        self.inner.current_mode()
+    }
+
+    /// Last WebSocket `pushState` received from the server, preserved across
+    /// drops and EventSource fallback periods.
+    pub fn push_state(&self) -> Option<String> {
+        self.inner.current_push_state()
+    }
+
+    /// Total number of successful WebSocket reconnections so far.
+    pub fn ws_reconnect_count(&self) -> u64 {
+        self.inner.ws_reconnect_count()
+    }
+
+    /// Stop push delivery and join the supervisor thread.
+    pub fn stop(&mut self) {
+        self.cancel.cancel();
+        *self
+            .inner
+            .push_target
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
+        self.inner.wakeup.notify_all();
+        if let Some(handle) = self.supervisor.take() {
+            let _ = handle.join();
+        }
+        let active = {
+            let mut guard = self
+                .inner
+                .state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if let Some(ref mut active) = guard.active
+                && active.push_enabled
+                && !active.conn.is_closed()
+            {
+                active.push_enabled = false;
+                Some(Arc::clone(&active.conn))
+            } else {
+                None
+            }
+        };
+        if let Some(conn) = active {
+            let _ = conn.disable_push();
+        }
+    }
+}
+
+impl Drop for UnifiedPushSubscription {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+fn run_push_supervisor(
+    inner: Arc<WsTransportInner>,
+    data_types: Option<Vec<String>>,
+    sender: Sender<UnifiedPushItem>,
+    cancel: CancelFlag,
+) {
+    let mut fallback_es: Option<EventSourceSubscription> = None;
+    let mut es_auth_version = inner.auth_version.load(Ordering::Acquire);
+    let mut last_reported_mode: Option<TransportMode> = None;
+
+    let report_mode = |mode: TransportMode,
+                       last: &mut Option<TransportMode>,
+                       inner: &WsTransportInner,
+                       sender: &Sender<UnifiedPushItem>| {
+        if *last != Some(mode) {
+            *last = Some(mode);
+            let _ = sender.send(UnifiedPushItem::ModeChanged {
+                mode,
+                push_state: inner.current_push_state(),
+                ws_reconnects: inner.ws_reconnect_count(),
+            });
+        }
+    };
+
+    while !cancel.is_cancelled() && !inner.shutdown.load(Ordering::Acquire) {
+        let info = inner
+            .session
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let current_auth_ver = inner.auth_version.load(Ordering::Acquire);
+
+        if let Some(ref es) = fallback_es
+            && es_auth_version != current_auth_ver
+        {
+            let headers = auth_headers_for(&inner, &info.event_source_url);
+            es.set_headers(headers);
+            es_auth_version = current_auth_ver;
+        }
+
+        if info.ws_url.is_none() || info.is_cyrus {
+            if !info.is_cyrus && fallback_es.is_none() {
+                fallback_es = start_fallback_eventsource(&inner, &info, data_types.as_deref());
+                es_auth_version = current_auth_ver;
+            }
+            report_mode(
+                if info.ws_url.is_none() {
+                    TransportMode::HttpOnly
+                } else {
+                    TransportMode::HttpFallback
+                },
+                &mut last_reported_mode,
+                &inner,
+                &sender,
+            );
+            poll_fallback_or_wait(
+                &inner,
+                fallback_es.as_ref(),
+                &sender,
+                Duration::from_millis(50),
+            );
+            continue;
+        }
+
+        // Check if we already have a live WebSocket with matching auth.
+        let live = {
+            let guard = inner.state.lock().unwrap_or_else(PoisonError::into_inner);
+            guard.active.as_ref().and_then(|active| {
+                (!active.conn.is_closed() && active.auth_version == current_auth_ver)
+                    .then(|| (active.id, Arc::clone(&active.conn)))
+            })
+        };
+
+        if let Some((conn_id, conn)) = live {
+            if let Some(mut es) = fallback_es.take() {
+                es.stop();
+            }
+            if info.supports_push {
+                inner.enable_push_if_needed(conn_id, &conn);
+            }
+            report_mode(
+                TransportMode::WebSocket,
+                &mut last_reported_mode,
+                &inner,
+                &sender,
+            );
+
+            let guard = inner.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if !cancel.is_cancelled()
+                && !inner.shutdown.load(Ordering::Acquire)
+                && inner.auth_version.load(Ordering::Acquire) == current_auth_ver
+                && guard
+                    .active
+                    .as_ref()
+                    .is_some_and(|a| a.id == conn_id && !a.conn.is_closed())
+            {
+                let _ = inner.wakeup.wait_timeout(guard, Duration::from_millis(50));
+            }
+            continue;
+        }
+
+        // WebSocket is absent, closed, or has stale credentials.
+        let retry_remaining = {
+            let guard = inner.state.lock().unwrap_or_else(PoisonError::into_inner);
+            guard
+                .next_retry_at
+                .and_then(|t| t.checked_duration_since(Instant::now()))
+        };
+
+        if let Some(remaining) = retry_remaining {
+            if fallback_es.is_none() {
+                fallback_es = start_fallback_eventsource(&inner, &info, data_types.as_deref());
+                es_auth_version = inner.auth_version.load(Ordering::Acquire);
+            }
+            report_mode(
+                TransportMode::HttpFallback,
+                &mut last_reported_mode,
+                &inner,
+                &sender,
+            );
+            let wait = remaining.min(Duration::from_millis(25));
+            poll_fallback_or_wait(&inner, fallback_es.as_ref(), &sender, wait);
+        } else {
+            match inner.ensure_connected() {
+                Ok((conn_id, conn)) => {
+                    if let Some(mut es) = fallback_es.take() {
+                        es.stop();
+                    }
+                    if info.supports_push {
+                        inner.enable_push_if_needed(conn_id, &conn);
+                    }
+                    report_mode(
+                        TransportMode::WebSocket,
+                        &mut last_reported_mode,
+                        &inner,
+                        &sender,
+                    );
+                    continue;
+                }
+                Err(_) => {
+                    if fallback_es.is_none() {
+                        fallback_es =
+                            start_fallback_eventsource(&inner, &info, data_types.as_deref());
+                        es_auth_version = inner.auth_version.load(Ordering::Acquire);
+                    }
+                    report_mode(
+                        TransportMode::HttpFallback,
+                        &mut last_reported_mode,
+                        &inner,
+                        &sender,
+                    );
+                }
+            }
+        }
+    }
+
+    if let Some(mut es) = fallback_es.take() {
+        es.stop();
+    }
+}
+
+fn auth_headers_for(inner: &WsTransportInner, url: &str) -> Vec<(String, String)> {
+    inner
+        .auth_header_for_url(url)
+        .map(|val| vec![("Authorization".to_owned(), val)])
+        .unwrap_or_default()
+}
+
+fn start_fallback_eventsource(
+    inner: &WsTransportInner,
+    info: &WsSessionInfo,
+    data_types: Option<&[String]>,
+) -> Option<EventSourceSubscription> {
+    let template = info.event_source_url.trim();
+    if template.is_empty() {
+        return None;
+    }
+    let ping_seconds = inner
+        .config
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .event_source_ping_seconds;
+    let type_refs: Vec<&str> = data_types
+        .map(|list| list.iter().map(String::as_str).collect())
+        .unwrap_or_default();
+    let url = expand_url(template, &type_refs, false, ping_seconds);
+    let headers = SharedHeaders::new(auth_headers_for(inner, &url));
+    Some(EventSourceSubscription::start(
+        url,
+        headers,
+        CancelFlag::new(),
+    ))
+}
+
+fn poll_fallback_or_wait(
+    inner: &WsTransportInner,
+    fallback_es: Option<&EventSourceSubscription>,
+    sender: &Sender<UnifiedPushItem>,
+    wait: Duration,
+) {
+    if let Some(es) = fallback_es {
+        if let Some(change) = es.recv_timeout(wait) {
+            let _ = sender.send(UnifiedPushItem::State(change));
+        }
+    } else {
+        let guard = inner.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let _ = inner.wakeup.wait_timeout(guard, wait);
+    }
+}
