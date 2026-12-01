@@ -18,10 +18,10 @@ use common::sync_against;
 use eds_sys::{
     CAMEL_MESSAGE_SEEN, CAMEL_STORE_FOLDER_NONE, CamelFolder, camel_folder_get_folder_summary,
     camel_folder_get_message_sync, camel_folder_refresh_info_sync, camel_folder_summary_get,
-    camel_message_info_get_folder_flagged, camel_message_info_get_subject,
-    camel_message_info_set_flags, camel_mime_message_get_subject, camel_store_get_folder_sync,
+    camel_message_info_get_subject, camel_message_info_set_flags, camel_mime_message_get_subject,
+    camel_store_get_folder_sync,
 };
-use glib_sys::{GError, GFALSE, g_error_free};
+use glib_sys::{GError, g_error_free};
 use gobject_sys::g_object_unref;
 use jmap_mock::{EmailSeed, MockServer};
 use jmap_proto::Id;
@@ -190,20 +190,17 @@ fn mark_seen(folder: *mut CamelFolder, uid: &Id) {
     }
 }
 
-/// Whether the row of `uid` still holds a change for the server.
-fn holds_a_change(folder: *mut CamelFolder, uid: &Id) -> bool {
-    let key = CString::new(uid.as_str()).unwrap();
-    // SAFETY: as in `mark_seen`.
-    unsafe {
-        let summary = camel_folder_get_folder_summary(folder);
-        let info = camel_folder_summary_get(summary, key.as_ptr());
-        if info.is_null() {
-            return false;
-        }
-        let flagged = camel_message_info_get_folder_flagged(info) != GFALSE;
-        g_object_unref(info.cast());
-        flagged
-    }
+/// Whether the server holds `$seen` on the message `uid`.
+fn seen_on_server(server: &MockServer, uid: &Id) -> bool {
+    let state = server.state();
+    let state = state.lock().unwrap();
+    let account = state.account(&server.account_id()).unwrap();
+    account
+        .emails
+        .get(uid)
+        .and_then(|email| email.keywords.as_ref())
+        .and_then(|keywords| keywords.get("$seen").copied())
+        .unwrap_or(false)
 }
 
 /// The files of the message cache under `directory`, without the origin file.
@@ -254,7 +251,7 @@ fn a_session_whose_api_url_spelling_changes_keeps_the_rows_and_the_cache() {
         "a different spelling of the same apiUrl listed the mailbox again: {second:?}"
     );
     assert!(
-        holds_a_change(folder, &uid),
+        seen_on_server(&server, &uid),
         "a different spelling of the same apiUrl dropped a change not yet sent"
     );
     assert_eq!(

@@ -57,9 +57,10 @@ use eds_sys::{
     CAMEL_MESSAGE_DELETED, CAMEL_MESSAGE_SEEN, CAMEL_SERVICE_ERROR_NOT_CONNECTED,
     CAMEL_STORE_FOLDER_NONE, CamelFolder, CamelFolderClass, CamelMessageInfo, CamelOfflineStore,
     camel_folder_get_folder_summary, camel_folder_refresh_info_sync, camel_folder_summary_add,
-    camel_folder_summary_get, camel_folder_synchronize_sync, camel_message_info_get_folder_flagged,
-    camel_message_info_set_flags, camel_message_info_set_uid, camel_offline_store_set_online_sync,
-    camel_service_error_quark, camel_store_get_folder_sync,
+    camel_folder_summary_get, camel_folder_synchronize_sync, camel_message_info_get_flags,
+    camel_message_info_get_folder_flagged, camel_message_info_set_flags,
+    camel_message_info_set_uid, camel_offline_store_set_online_sync, camel_service_error_quark,
+    camel_store_get_folder_sync,
 };
 use glib_sys::{GError, GFALSE, GTRUE, gboolean};
 use gobject_sys::{g_object_unref, g_type_class_ref, g_type_class_unref};
@@ -647,6 +648,52 @@ fn a_flag_change_in_a_store_the_user_took_offline_waits_with_no_error() {
         "the waiting change did not reach the server"
     );
     assert!(!fixture.is_dirty(), "the written change stays queued");
+}
+
+/// Work Online can skip its flush: Camel returns early when the store is
+/// already connecting, for example for the refresh of the open folder.
+/// The next refresh must then send the waiting change first, as IMAPX does.
+#[test]
+fn a_refresh_after_work_online_sends_a_change_made_offline() {
+    let fixture = Fixture::start(&[]);
+    let mut error: *mut GError = ptr::null_mut();
+    // SAFETY: a live store of ours, which is a `CamelOfflineStore`, and an
+    // out-parameter that is writable and currently NULL.
+    let offline = unsafe {
+        camel_offline_store_set_online_sync(
+            fixture.account.store.cast::<CamelOfflineStore>(),
+            GFALSE,
+            ptr::null_mut(),
+            &mut error,
+        )
+    };
+    assert_eq!(offline, GTRUE, "the store did not go offline");
+    fixture.account.jmap().drop_connection();
+    fixture.set_flags(CAMEL_MESSAGE_SEEN, CAMEL_MESSAGE_SEEN);
+    fixture.synchronize().expect_ok();
+    assert!(fixture.is_dirty(), "the offline change is not queued");
+
+    // The store connects again with no synchronisation in between.
+    let client = Client::connect(fixture.server.origin(), Credentials::none()).expect("connected");
+    fixture
+        .account
+        .connect(MailSync::new(client, fixture.server.account_id()));
+    fixture.refresh();
+
+    assert_eq!(
+        fixture.keywords_on_server().get("$seen"),
+        Some(&true),
+        "the refresh did not send the waiting change"
+    );
+    assert!(!fixture.is_dirty(), "the sent change stays queued");
+    // SAFETY: the row is a live message info this call owns a reference to.
+    let seen = unsafe {
+        let info = fixture.row();
+        let seen = camel_message_info_get_flags(info) & CAMEL_MESSAGE_SEEN != 0;
+        g_object_unref(info.cast());
+        seen
+    };
+    assert!(seen, "the refresh undid the read mark");
 }
 
 /// A row with nothing set except the one field a row cannot be without.

@@ -61,6 +61,9 @@ SPDX-License-Identifier: GPL-3.0-or-later
   ten minutes.
 - Fixed a rare crash when resolving a built-in calendar time zone, found
   with AddressSanitizer.
+- A flag change made in Work Offline now reaches the server at the next
+  folder refresh after Work Online. Before, it could wait until you
+  changed another flag in that folder.
 
 ### Known issues
 
