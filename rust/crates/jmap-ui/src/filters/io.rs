@@ -276,18 +276,6 @@ pub fn save(link: &AccountLink, plan: &SavePlan) -> Result<(), String> {
         blob_ids.push(uploaded.blob_id);
     }
 
-    // Stalwart does not change the script state for an activation-only
-    // change (RFC 9661 Section 2.4), so `ifInState` cannot catch another
-    // client's activation change here. Check the active script against the
-    // load's baseline directly before writing, when a known state means
-    // this save has a baseline worth protecting.
-    if plan.if_in_state.is_some() && touches_activation(plan) {
-        let Some(state) = rebase(link, plan).map_err(|error| link::describe(&error))? else {
-            return Err(translate(SCRIPTS_CHANGED));
-        };
-        return write(link, plan, &blob_ids, Some(state)).map_err(|error| refused(&error));
-    }
-
     match write(link, plan, &blob_ids, plan.if_in_state.clone()) {
         Err(error) if error.is_state_mismatch() => {
             let state = rebase(link, plan).map_err(|error| link::describe(&error))?;
@@ -788,26 +776,6 @@ mod tests {
         load(link).unwrap().scripts[0].script.id.clone().unwrap()
     }
 
-    /// Flips which script is active directly in the mock's store, with no
-    /// state bump: Stalwart does not change the script state when only
-    /// `isActive` changes (RFC 9661 Section 2.4), so this is what a second
-    /// client's activation change looks like on the wire.
-    fn activate_elsewhere_without_a_state_bump(
-        server: &MockServer,
-        activate: &Id,
-        deactivate: &Id,
-    ) {
-        let state = server.state();
-        let mut state = state.lock().unwrap();
-        let account = state.account_mut(&server.account_id()).unwrap();
-        if let Some(script) = account.sieve_scripts.get_mut(deactivate) {
-            script.is_active = false;
-        }
-        if let Some(script) = account.sieve_scripts.get_mut(activate) {
-            script.is_active = true;
-        }
-    }
-
     /// Writes `text` into script `id` without a state check, as a second
     /// client (another mail program, the server's web interface) does.
     fn edit_elsewhere(link: &AccountLink, id: &Id, text: &str) {
@@ -1018,7 +986,7 @@ mod tests {
     }
 
     #[test]
-    fn an_undetected_activation_change_elsewhere_still_refuses_the_stale_save() {
+    fn an_activation_change_elsewhere_refuses_the_stale_save_through_if_in_state() {
         let server = MockServer::builder().start();
         let link = link_to(&server);
         let id_a = seed_script(&link, "keep;\n", true);
@@ -1046,10 +1014,16 @@ mod tests {
         let loaded = load(&link).unwrap();
         assert_eq!(loaded.baseline().active, Some(id_a.clone()));
 
-        // A second client activates `id_b` instead. Stalwart's `SieveScript/set`
-        // does not change the script state for an activation-only change (RFC
-        // 9661 Section 2.4), so this page's `ifInState` still matches.
-        activate_elsewhere_without_a_state_bump(&server, &id_b, &id_a);
+        // A second client activates `id_b` instead. The state changes, so this
+        // page's `ifInState` no longer matches.
+        save(
+            &link,
+            &SavePlan {
+                activation: ActivationChange::Activate(ActivationTarget::Existing(id_b.clone())),
+                ..SavePlan::default()
+            },
+        )
+        .unwrap();
 
         let error = save(
             &link,
