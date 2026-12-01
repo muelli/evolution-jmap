@@ -95,6 +95,10 @@
 //! writes the change. An online store with no connection reports
 //! `NOT_CONNECTED`, so that Camel connects again.
 //!
+//! The walk saves the summary when a row keeps its mark. Camel's store-changes
+//! timer calls this vfunc, but no Camel code saves the summary after it. Thus
+//! without this save, a crash before the next save loses the offline change.
+//!
 //! ## Stopping a synchronisation
 //!
 //! The vfunc [`observe`]s the `cancellable` for the full call, so a stop occurs
@@ -110,12 +114,13 @@ use eds_sys::{
     CamelFolder, CamelFolderClass, CamelFolderSummary, CamelOfflineStore, camel_folder_changed,
     camel_folder_get_folder_summary, camel_folder_get_full_name, camel_folder_get_parent_store,
     camel_folder_summary_get, camel_folder_summary_lock, camel_folder_summary_remove_uid,
-    camel_folder_summary_unlock, camel_message_info_get_folder_flagged_stamp,
-    camel_message_info_property_lock, camel_message_info_property_unlock,
-    camel_message_info_set_folder_flagged, camel_offline_store_get_online,
+    camel_folder_summary_save, camel_folder_summary_unlock,
+    camel_message_info_get_folder_flagged_stamp, camel_message_info_property_lock,
+    camel_message_info_property_unlock, camel_message_info_set_folder_flagged,
+    camel_offline_store_get_online,
 };
 use gio_sys::GCancellable;
-use glib_sys::{GError, GFALSE, GTRUE, gboolean, gchar};
+use glib_sys::{GError, GFALSE, GTRUE, g_clear_error, gboolean, gchar};
 use jmap_backend_core::cancel::observe;
 use jmap_backend_core::error::fail_bool;
 use jmap_backend_core::marshal::read_string;
@@ -178,10 +183,11 @@ unsafe extern "C" fn synchronize_sync(
             let mut failure = None;
             let mut changes = Changes::new();
             let offline = taken_offline(folder);
+            let mut kept = false;
             for uid in queued_rows(summary) {
                 match push_row(folder, summary, &uid) {
                     // The row keeps its mark for the reconnect flush.
-                    Err(StoreError::Disconnected) if offline => {}
+                    Err(StoreError::Disconnected) if offline => kept = true,
                     Err(problem) => {
                         failure.get_or_insert(problem);
                     }
@@ -226,6 +232,14 @@ unsafe extern "C" fn synchronize_sync(
                         failure.get_or_insert(problem);
                     }
                 }
+            }
+
+            // Write a kept change to disk now. Otherwise a crash before the
+            // next save loses a change that the user already sees.
+            if kept {
+                let mut save_error: *mut GError = std::ptr::null_mut();
+                camel_folder_summary_save(summary, &mut save_error);
+                g_clear_error(&mut save_error);
             }
 
             // This updates an open message list with a filing that just
