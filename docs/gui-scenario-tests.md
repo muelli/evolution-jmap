@@ -124,6 +124,28 @@ other users too.
 Use the same command on an automated test runner or on a desktop machine
 with a real Evolution session.
 
+### A soak run
+
+`ci/soak.sh` runs the `soak` scenario against a real server for a long time
+(default: 24 hours). A load generator, `soak-load.py`, changes the account on
+the server. At the same time, the scenario opens folders and moves the cursor
+in the message list. Evolution runs with the stall watchdog
+(`EVOLUTION_JMAP_STALL_MS`, default 200 ms here).
+
+```sh
+GUI_SCENARIO_JMAP_URL=... GUI_SCENARIO_USER=... GUI_SCENARIO_PASSWORD=... \
+SOAK_LOAD_PY=/path/to/soak-load.py \
+  ci/soak.sh --duration 24h --interval 10m
+```
+
+At each interval, the scenario records the RSS and the open descriptors of
+each Evolution process, and the stalls from the log. At the end, it stops the
+load, quits Evolution and compares the cached folders of the special roles
+with the server. It fails when Evolution ends early, when a stall in jmap
+code is longer than 1 second, or when the cache does not match. The results
+are `soak-samples.csv` and `soak-summary.json` in the `soak` output
+directory. The header of `ci/soak.sh` lists all settings.
+
 ## The output
 
 Each scenario writes to `build/gui-scenario/<scenario>/`:
