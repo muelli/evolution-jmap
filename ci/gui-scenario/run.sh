@@ -48,6 +48,9 @@
 # that does not need IMAP is unaffected: joining the network costs nothing
 # and changes no other scenario's behaviour.
 #
+# GUI_SCENARIO_KILLS and GUI_SCENARIO_SEED go to the scenario unchanged.
+# scenarios/sigkill-mail-sync.py reads them.
+#
 # Each scenario writes to $GUI_SCENARIO_ARTIFACTS/<scenario>/ (default
 # build/gui-scenario/): numbered screenshots of the key steps, the logs of
 # Evolution, of the D-Bus services and of the mock, and the scenario
@@ -241,6 +244,8 @@ if [ "$host" -eq 0 ]; then
 		-e JMAP_MOCKD=/usr/local/bin/jmap-mockd \
 		-e JMAP_LIVE_SERVER_IMAP_CONTAINER_HOST \
 		-e JMAP_LIVE_SERVER_IMAP_CONTAINER_PORT \
+		-e GUI_SCENARIO_KILLS \
+		-e GUI_SCENARIO_SEED \
 		"${live_env_args[@]}" \
 		"$IMAGE" \
 		bash -c '
@@ -368,6 +373,8 @@ run_scenario() {
 		GUI_SCENARIO_USER="${GUI_SCENARIO_USER:-}"
 		GUI_SCENARIO_PASSWORD="${GUI_SCENARIO_PASSWORD:-}"
 		GUI_SCENARIO_STATE_FILE="${GUI_SCENARIO_STATE_FILE:-}"
+		GUI_SCENARIO_KILLS="${GUI_SCENARIO_KILLS:-}"
+		GUI_SCENARIO_SEED="${GUI_SCENARIO_SEED:-}"
 		JMAP_LIVE_SERVER_REBASE_URLS="$live"
 	)
 
