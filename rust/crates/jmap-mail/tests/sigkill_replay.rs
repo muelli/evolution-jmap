@@ -222,7 +222,7 @@ fn a_sync_killed_at_random_points_agrees_with_the_server_after_one_refresh() {
     }
     eprintln!("{kills} kills in {round} rounds; the longest uncut refresh took {longest:?}");
 
-    let account = Account::open_at(scratch.clone());
+    let account = Account::open_at(scratch.clone()).keep_directory();
     let client = Client::connect(server.origin(), Credentials::none()).expect("connected");
     account.connect(MailSync::new(client, account_id.clone()));
     let folder = open_inbox(&account);
@@ -230,7 +230,7 @@ fn a_sync_killed_at_random_points_agrees_with_the_server_after_one_refresh() {
 
     let expected = server_inbox(&server, &inbox);
     // SAFETY: the folder this process opened, with a summary.
-    let (rows, saved, unread) = unsafe { summary_rows(folder) };
+    let (rows, _, _) = unsafe { summary_rows(folder) };
     let missing: Vec<_> = expected
         .keys()
         .filter(|id| !rows.contains_key(*id))
@@ -252,6 +252,22 @@ fn a_sync_killed_at_random_points_agrees_with_the_server_after_one_refresh() {
         wrong.is_empty(),
         "seed {seed}: flags differ from the server (id, server, row): {wrong:?}"
     );
+    // SAFETY: the reference `open_inbox` gave, saved first as Evolution does.
+    unsafe {
+        save(folder);
+        g_object_unref(folder.cast());
+    }
+    drop(account);
+
+    // A kill between the two writes of a Camel save leaves the folder counts
+    // of the previous save. Camel counts them again at the next save, and
+    // reads them at the next start. Thus check them at a next start.
+    let account = Account::open_at(scratch.clone());
+    let client = Client::connect(server.origin(), Credentials::none()).expect("connected");
+    account.connect(MailSync::new(client, account_id.clone()));
+    let folder = open_inbox(&account);
+    // SAFETY: the folder this process opened, with a summary.
+    let (_, saved, unread) = unsafe { summary_rows(folder) };
     let unseen = expected.values().filter(|flags| !flags.0).count();
     assert_eq!(
         (saved, unread),
