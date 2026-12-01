@@ -233,7 +233,14 @@ pub(crate) unsafe extern "C" fn refresh_info_sync(
             if rewrites_rows {
                 // The disk has no state now. Without a save, a crash before
                 // Camel saves makes the next start list the mailbox in full.
-                save_summary(summary, "could not save the summary after a refresh");
+                let mut failure: *mut GError = ptr::null_mut();
+                if camel_folder_summary_save(summary, &mut failure) == GFALSE {
+                    tracing::warn!(
+                        error = %crate::cache::describe(failure),
+                        "could not save the summary after a refresh"
+                    );
+                }
+                g_clear_error(&mut failure);
             }
             if !changes.is_empty() {
                 camel_folder_changed(folder, changes.as_ptr());
@@ -269,21 +276,12 @@ unsafe fn forget_saved_state(summary: *mut CamelFolderSummary) {
             return;
         }
         clear_summary_state(summary);
-        save_summary(summary, "could not save the summary before a refresh");
-    }
-}
-
-/// Saves `summary`, and logs `problem` if Camel cannot.
-///
-/// # Safety
-///
-/// `summary` must point at a live `CamelFolderSummary`.
-unsafe fn save_summary(summary: *mut CamelFolderSummary, problem: &str) {
-    let mut failure: *mut GError = ptr::null_mut();
-    // SAFETY: the contract above. The save takes the summary lock itself.
-    unsafe {
+        let mut failure: *mut GError = ptr::null_mut();
         if camel_folder_summary_save(summary, &mut failure) == GFALSE {
-            tracing::warn!(error = %crate::cache::describe(failure), "{problem}");
+            tracing::warn!(
+                error = %crate::cache::describe(failure),
+                "could not save the summary before a refresh"
+            );
         }
         g_clear_error(&mut failure);
     }
