@@ -101,6 +101,7 @@ pub mod resolver;
 pub(crate) mod set;
 pub mod sieve;
 mod snooze;
+mod transfer;
 pub mod transport;
 pub mod url;
 #[cfg(feature = "websocket")]
@@ -127,5 +128,6 @@ pub use jmap_proto::methods::Comparator;
 pub use jmap_proto::{Id, State};
 pub use set::{expect_created, expect_destroyed, expect_updated};
 pub use sieve::{Activation, SieveSetErrorKind, set_error_kind};
+pub use transfer::{BlobTransferPath, CrossAccountEmailTransfer, CrossAccountTransferOutcome};
 pub use transport::CancelFlag;
 pub use url::{origin, origin_of, split_http_scheme};

@@ -310,3 +310,43 @@ fn blob_copy_rejects_an_unknown_from_account() {
         other => panic!("expected Method error, got {other:?}"),
     }
 }
+
+/// `Blob/copy` is part of JMAP Core (RFC 8620 Section 6.3), not RFC 9404
+/// Blob Management, so it must work on a server that does not advertise
+/// `urn:ietf:params:jmap:blob`.
+#[test]
+fn blob_copy_works_without_rfc9404_blob_capability() {
+    let server = jmap_mock::MockServer::builder()
+        .without_capability(jmap_proto::session::CAPABILITY_BLOB)
+        .start();
+    let from_account_id = server.account_id();
+    let to_account_id = jmap_proto::Id::from("account-2");
+    server
+        .state()
+        .lock()
+        .unwrap()
+        .add_account(to_account_id.clone(), "second account");
+    let client = Client::connect(server.origin(), Credentials::none()).unwrap();
+
+    let uploaded = client
+        .upload_blob(
+            &from_account_id,
+            "message/rfc822",
+            b"Subject: Core copy\r\n\r\nBody\r\n".to_vec(),
+        )
+        .expect("upload_blob");
+
+    let response = client
+        .blob_copy(&BlobCopyRequest::new(
+            from_account_id,
+            to_account_id.clone(),
+            [uploaded.blob_id.clone()],
+        ))
+        .expect("Blob/copy must succeed with urn:ietf:params:jmap:core alone");
+    let copied = response.copied.expect("copied map present");
+    let copy_id = copied.get(&uploaded.blob_id).expect("source blob copied");
+    let downloaded = client
+        .download_blob(&to_account_id, copy_id, "copied.eml", 4096)
+        .expect("download copied blob");
+    assert_eq!(downloaded, b"Subject: Core copy\r\n\r\nBody\r\n");
+}
