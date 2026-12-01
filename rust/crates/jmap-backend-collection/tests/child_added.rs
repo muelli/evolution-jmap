@@ -19,14 +19,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use eds_sys::{
     E_SOURCE_EXTENSION_ADDRESS_BOOK, E_SOURCE_EXTENSION_AUTHENTICATION,
-    E_SOURCE_EXTENSION_SECURITY, ESource, ESourceAuthentication, ESourceRegistryServer,
-    ESourceSecurity, e_server_side_source_new, e_source_authentication_get_host,
-    e_source_authentication_get_type, e_source_authentication_set_host,
-    e_source_authentication_set_method, e_source_authentication_set_port,
-    e_source_authentication_set_user, e_source_get_extension, e_source_has_extension,
-    e_source_new_with_uid, e_source_parameter_to_key, e_source_registry_server_new,
-    e_source_security_get_secure, e_source_security_get_type, e_source_security_set_secure,
-    g_file_new_for_path,
+    E_SOURCE_EXTENSION_CALENDAR, E_SOURCE_EXTENSION_MAIL_ACCOUNT,
+    E_SOURCE_EXTENSION_MAIL_TRANSPORT, E_SOURCE_EXTENSION_SECURITY, E_SOURCE_EXTENSION_TASK_LIST,
+    ESource, ESourceAuthentication, ESourceRegistryServer, ESourceSecurity,
+    e_server_side_source_new, e_source_authentication_get_host, e_source_authentication_get_type,
+    e_source_authentication_set_host, e_source_authentication_set_method,
+    e_source_authentication_set_port, e_source_authentication_set_user, e_source_get_extension,
+    e_source_has_extension, e_source_new_with_uid, e_source_parameter_to_key,
+    e_source_registry_server_new, e_source_security_get_secure, e_source_security_get_type,
+    e_source_security_set_secure, g_file_new_for_path,
 };
 // The token-cache-key accessors that the installed EDS has. See
 // `jmap_backend_collection::child_added::CREDENTIAL_PROPERTY`.
@@ -112,6 +113,17 @@ impl Source {
         // SAFETY: a live source and a header constant. The extension is present,
         // so the call returns the existing extension of the source.
         unsafe { e_source_get_extension(self.0, name.as_ptr()) }.cast()
+    }
+
+    /// Gives the source the kind `extension` with the backend `backend_name`.
+    fn set_backend(&self, extension: &CStr, backend_name: &CStr) {
+        // SAFETY: a live source and a header constant of an extension that
+        // derives from `ESourceBackend`; the setter copies the string.
+        unsafe {
+            let backend: *mut eds_sys::ESourceBackend =
+                e_source_get_extension(self.0, extension.as_ptr()).cast();
+            eds_sys::e_source_backend_set_backend_name(backend, backend_name.as_ptr());
+        }
     }
 
     fn has(&self, name: &CStr) -> bool {
@@ -464,6 +476,81 @@ fn a_child_of_a_kind_this_backend_did_not_write_is_left_alone() {
     });
 }
 
+/// A child of another backend, as the collection wizard writes it for a
+/// ticked IMAP, SMTP or CalDAV result: its own server, port and method.
+fn foreign_child(extension: &CStr, backend_name: &CStr) -> Source {
+    let child = Source::new("jmap-account-foreign");
+    child.set_backend(extension, backend_name);
+    child.set_host("other.example.net");
+    child.set_port(993);
+    child.set_user("vera");
+    child.set_auth_method("PLAIN");
+    child.set_secure(false);
+    child
+}
+
+#[test]
+fn a_child_of_another_backend_keeps_its_own_server() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    with_timeout(|| {
+        // The collection wizard can put IMAP, SMTP and CalDAV children under a
+        // JMAP collection. They connect to their own server with their own method.
+        let account = Source::account();
+        // SAFETY: a live source and a config of literals.
+        unsafe { jmap_config::oauth2::apply(account.0, &oauth2_config()) };
+
+        for (extension, backend_name) in [
+            (E_SOURCE_EXTENSION_MAIL_ACCOUNT, c"imapx"),
+            (E_SOURCE_EXTENSION_MAIL_TRANSPORT, c"smtp"),
+            (E_SOURCE_EXTENSION_CALENDAR, c"caldav"),
+            (E_SOURCE_EXTENSION_TASK_LIST, c"caldav"),
+            (E_SOURCE_EXTENSION_ADDRESS_BOOK, c"carddav"),
+        ] {
+            let child = foreign_child(extension, backend_name);
+
+            // SAFETY: two live sources.
+            unsafe { follow_collection(account.0, child.0) };
+
+            let auth: *mut ESourceAuthentication =
+                child.extension(E_SOURCE_EXTENSION_AUTHENTICATION);
+            // SAFETY: a live extension; the strings are owned by it.
+            let (host, port, method) = unsafe {
+                (
+                    read_string(e_source_authentication_get_host(auth)),
+                    eds_sys::e_source_authentication_get_port(auth),
+                    read_string(eds_sys::e_source_authentication_get_method(auth)),
+                )
+            };
+            let security: *mut ESourceSecurity = child.extension(E_SOURCE_EXTENSION_SECURITY);
+            // SAFETY: a live extension.
+            let secure = unsafe { e_source_security_get_secure(security) } != GFALSE;
+            assert_eq!(
+                (host.as_deref(), port, method.as_deref(), secure),
+                (Some("other.example.net"), 993, Some("PLAIN"), false),
+                "the {backend_name:?} child got the server of the JMAP account"
+            );
+            assert!(
+                !child.has(jmap_config::oauth2::EXTENSION_NAME),
+                "the {backend_name:?} child got the OAuth 2.0 group of the JMAP account"
+            );
+        }
+    });
+}
+
+#[test]
+fn a_jmap_task_list_follows_the_account() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    with_timeout(|| {
+        let account = Source::account();
+        let child = foreign_child(E_SOURCE_EXTENSION_TASK_LIST, c"jmap");
+
+        // SAFETY: two live sources.
+        unsafe { follow_collection(account.0, child.0) };
+
+        assert_eq!(child.host().as_deref(), Some("jmap.example.com"));
+    });
+}
+
 #[test]
 fn a_child_that_authenticates_but_names_no_security_keeps_naming_none() {
     let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -473,6 +560,7 @@ fn a_child_that_authenticates_but_names_no_security_keeps_naming_none() {
         // follows the host and the user. It does not get a `[Security]` group.
         let account = Source::account();
         let mail = Source::new("jmap-account-mail");
+        mail.set_backend(E_SOURCE_EXTENSION_CALENDAR, c"jmap");
         mail.set_host("stale.example.com");
         // The backend always writes both groups on an address book child, so this
         // source is not an address book.
@@ -502,6 +590,7 @@ fn a_child_with_security_but_no_authentication_still_follows_the_secure_flag() {
         // on the child does not stop the binding of `[Security]` after it.
         let account = Source::account();
         let child = Source::new("jmap-account-security-only");
+        child.set_backend(E_SOURCE_EXTENSION_CALENDAR, c"jmap");
         child.set_secure(false);
 
         // SAFETY: two live sources.
@@ -741,6 +830,7 @@ fn oauth2_group_follows_before_any_registration() {
         );
 
         let child = Source::new("jmap-account-child");
+        child.set_backend(E_SOURCE_EXTENSION_ADDRESS_BOOK, c"jmap");
         // SAFETY: two live sources, the account and its child.
         unsafe { follow_collection(account, child.0) };
         // SAFETY: a live source.
