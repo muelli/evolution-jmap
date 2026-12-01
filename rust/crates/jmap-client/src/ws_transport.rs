@@ -251,6 +251,19 @@ impl WsTransportInner {
         self.wakeup.notify_all();
     }
 
+    fn drop_active_connection(&self) {
+        let active_id = self
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .active
+            .as_ref()
+            .map(|a| a.id);
+        if let Some(id) = active_id {
+            self.record_failure(Some(id));
+        }
+    }
+
     /// Return a live `WebSocketConnection` matching the current `auth_version`,
     /// or attempt to establish one if backoff allows.
     fn ensure_connected(self: &Arc<Self>) -> Result<(u64, Arc<WebSocketConnection>), Error> {
@@ -665,9 +678,11 @@ impl WsTransportManager {
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        if info.ws_url.is_none() && info.event_source_url.trim().is_empty() {
+        let has_ws_push = info.ws_url.is_some() && info.supports_push;
+        let has_es = !info.event_source_url.trim().is_empty();
+        if !has_ws_push && !has_es {
             return Err(Error::Protocol(
-                "session advertises neither websocket nor eventSourceUrl".into(),
+                "session advertises neither websocket push nor eventSourceUrl".into(),
             ));
         }
 
@@ -798,6 +813,24 @@ impl UnifiedPushSubscription {
         self.inner.ws_reconnect_count()
     }
 
+    /// Return a clone of the subscription cancellation flag.
+    pub fn cancel_flag(&self) -> CancelFlag {
+        self.cancel.clone()
+    }
+
+    /// Drop the active WebSocket connection without cancelling the subscription,
+    /// triggering fallback and reconnection while preserving `pushState`.
+    pub fn drop_connection(&self) {
+        self.inner.drop_active_connection();
+    }
+
+    /// Return a closure that drops the active WebSocket connection without
+    /// cancelling the subscription.
+    pub fn connection_dropper(&self) -> impl Fn() + Send + Sync + 'static {
+        let inner = Arc::clone(&self.inner);
+        move || inner.drop_active_connection()
+    }
+
     /// Stop push delivery and join the supervisor thread.
     pub fn stop(&mut self) {
         self.cancel.cancel();
@@ -878,7 +911,7 @@ fn run_push_supervisor(
             es_auth_version = current_auth_ver;
         }
 
-        if info.ws_url.is_none() || info.is_cyrus {
+        if info.ws_url.is_none() || !info.supports_push || info.is_cyrus {
             if !info.is_cyrus && fallback_es.is_none() {
                 fallback_es = start_fallback_eventsource(&inner, &info, data_types.as_deref());
                 es_auth_version = current_auth_ver;
@@ -886,6 +919,8 @@ fn run_push_supervisor(
             report_mode(
                 if info.ws_url.is_none() {
                     TransportMode::HttpOnly
+                } else if !info.supports_push && !info.is_cyrus {
+                    inner.current_mode()
                 } else {
                     TransportMode::HttpFallback
                 },
