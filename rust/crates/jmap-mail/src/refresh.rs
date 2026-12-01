@@ -196,6 +196,7 @@ pub(crate) unsafe extern "C" fn refresh_info_sync(
                 Err(failure) => return fail_bool(error, &failure, StoreError::to_gerror),
             };
 
+            let rewrites_rows = !matches!(update, MessageUpdate::Unchanged(_));
             let (state, changes) = match update {
                 // Nearly every poll, and the whole point of asking: the folder
                 // is already right, one round trip said so, and the only thing
@@ -229,6 +230,11 @@ pub(crate) unsafe extern "C" fn refresh_info_sync(
             // between, come back holding the older rows and asking for changes
             // since the newer state — and never hear about the ones in between.
             set_summary_state(summary, state);
+            if rewrites_rows {
+                // The disk has no state now. Without a save, a crash before
+                // Camel saves makes the next start list the mailbox in full.
+                save_summary(summary, "could not save the summary after a refresh");
+            }
             if !changes.is_empty() {
                 camel_folder_changed(folder, changes.as_ptr());
             }
@@ -263,12 +269,21 @@ unsafe fn forget_saved_state(summary: *mut CamelFolderSummary) {
             return;
         }
         clear_summary_state(summary);
-        let mut failure: *mut GError = ptr::null_mut();
+        save_summary(summary, "could not save the summary before a refresh");
+    }
+}
+
+/// Saves `summary`, and logs `problem` if Camel cannot.
+///
+/// # Safety
+///
+/// `summary` must point at a live `CamelFolderSummary`.
+unsafe fn save_summary(summary: *mut CamelFolderSummary, problem: &str) {
+    let mut failure: *mut GError = ptr::null_mut();
+    // SAFETY: the contract above. The save takes the summary lock itself.
+    unsafe {
         if camel_folder_summary_save(summary, &mut failure) == GFALSE {
-            tracing::warn!(
-                error = %crate::cache::describe(failure),
-                "could not save the summary before a refresh"
-            );
+            tracing::warn!(error = %crate::cache::describe(failure), "{problem}");
         }
         g_clear_error(&mut failure);
     }
