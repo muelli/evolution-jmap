@@ -38,12 +38,12 @@ SPDX-License-Identifier: GPL-3.0-or-later
   account on the server.
 - "Look Up Account Details" now also offers a password account when the
   server offers OAuth 2.0. The OAuth 2.0 account stays the default choice.
+  Before, the lookup offered only OAuth 2.0 on such a server.
 - A new collection account stays a JMAP account when the server also
   serves CalDAV and CardDAV, for example Stalwart. Before, the account
   wizard also turned on the CalDAV/CardDAV result and wrote it over the
   JMAP result. The account then became a WebDAV account and asked for a
   password, also when you picked OAuth 2.0.
-  Before, the lookup offered only OAuth 2.0 on such a server.
 - An empty OAuth 2.0 access token is now refused. Before, each request
   sent an empty bearer token and the refresh reported success.
 - The Delegates and Vacation pages no longer touch freed widgets when you
