@@ -192,6 +192,11 @@ impl FolderInfo {
             children: Vec::new(),
         }
     }
+
+    /// The identity of the folder in a merged tree.
+    fn key(&self) -> FolderKey<'_> {
+        (self.account_id.as_ref(), &self.id)
+    }
 }
 
 /// All mailboxes of an account, as a forest.
@@ -414,18 +419,19 @@ impl FolderTree {
 
     /// The change from `self` to `after`, in the terms of the folder signals.
     ///
-    /// A folder is the same folder if it has the same mailbox id. A rename or
+    /// A folder is the same folder if it has the same account and mailbox id.
+    /// A mailbox id is unique in one account only. A rename or
     /// a move also changes the paths of the descendants, so it gives
     /// [`FolderListChange::Reshaped`].
     pub fn change_to(&self, after: &Self) -> FolderListChange {
         if self.same_shape(after) {
             return FolderListChange::Same;
         }
-        let before: BTreeMap<&Id, &FolderInfo> =
-            self.iter().map(|folder| (&folder.id, folder)).collect();
+        let before: BTreeMap<FolderKey<'_>, &FolderInfo> =
+            self.iter().map(|folder| (folder.key(), folder)).collect();
         let mut delta = FolderDelta::default();
         for folder in after.iter() {
-            match before.get(&folder.id) {
+            match before.get(&folder.key()) {
                 None => delta.created.push(folder.leaf()),
                 Some(old)
                     if old.path != folder.path
@@ -440,10 +446,10 @@ impl FolderTree {
                 Some(_) => {}
             }
         }
-        let kept: BTreeSet<&Id> = after.iter().map(|folder| &folder.id).collect();
+        let kept: BTreeSet<FolderKey<'_>> = after.iter().map(FolderInfo::key).collect();
         delta.destroyed = self
             .iter()
-            .filter(|folder| !kept.contains(&folder.id))
+            .filter(|folder| !kept.contains(&folder.key()))
             .map(FolderInfo::leaf)
             .collect();
         // The pre-order reversed puts each child before its parent.
@@ -971,6 +977,9 @@ fn saturate(count: Option<u64>) -> u32 {
 /// [`FolderTree::same_shape`] for two lists of siblings, recursively. The
 /// sibling order of [`FolderTree::from_mailboxes`] does not use counts, so two
 /// listings of the same mailboxes have the same order.
+/// The identity of a folder in a merged tree: the owner account and the mailbox id.
+type FolderKey<'a> = (Option<&'a Id>, &'a Id);
+
 fn same_shape(left: &[FolderInfo], right: &[FolderInfo]) -> bool {
     left.len() == right.len()
         && left.iter().zip(right).all(|(left, right)| {
@@ -1239,6 +1248,34 @@ mod tests {
         .unwrap();
 
         assert_eq!(before.change_to(&after), FolderListChange::Reshaped);
+    }
+
+    /// A shared mailbox can have the id of an own mailbox. A new own folder
+    /// is then still only one new folder, not a reshape.
+    #[test]
+    fn change_to_keeps_a_delta_when_a_shared_mailbox_has_an_own_id() {
+        let with_shared = |own: &[Mailbox]| {
+            let shared = FolderTree::from_mailboxes(&[mailbox("1", "Team", None, 0, 0)]).unwrap();
+            FolderTree::from_mailboxes(own).unwrap().merge_shared(&[(
+                SharedMailAccount {
+                    id: Id::new("bob"),
+                    name: "bob@example.com".to_owned(),
+                    read_only: false,
+                },
+                shared,
+            )])
+        };
+        let before = with_shared(&[mailbox("1", "Inbox", None, 0, 0)]);
+        let after = with_shared(&[
+            mailbox("1", "Inbox", None, 0, 0),
+            mailbox("2", "Snoozed", None, 0, 0),
+        ]);
+
+        let FolderListChange::Delta(delta) = before.change_to(&after) else {
+            panic!("a new own folder beside a shared one reshaped the list");
+        };
+        assert_eq!(ids(&delta.created), ["2"]);
+        assert!(delta.destroyed.is_empty() && delta.resubscribed.is_empty());
     }
 
     /// An on-disk listing from before this field existed still deserialises,
