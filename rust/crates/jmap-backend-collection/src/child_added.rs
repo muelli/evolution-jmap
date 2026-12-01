@@ -35,6 +35,12 @@
 //! account of this collection uses the same server as its address books. But
 //! it is also why nothing here assumes the shape of a source.
 //!
+//! The collection wizard can also put children of other backends under the
+//! account, for example `imapx`, `smtp` or `caldav` from a ticked lookup
+//! result. These have their own server and method, so [`follow_collection`]
+//! binds nothing on them. It binds only the `jmap` mail services and the
+//! address books, calendars, task lists and memo lists with the backend `jmap`.
+//!
 //! Hence the rule of [`follow_collection`]: it binds a group only when *both*
 //! sources already have it. EWS gets the `[Authentication]` of the collection
 //! unconditionally, so this is a deliberate difference. The reason is that
@@ -64,14 +70,17 @@
 use std::ffi::CStr;
 
 use eds_sys::{
-    E_SOURCE_EXTENSION_AUTHENTICATION, E_SOURCE_EXTENSION_SECURITY, ESource,
-    e_binding_bind_property, e_source_authentication_get_type, e_source_security_get_type,
+    E_SOURCE_EXTENSION_ADDRESS_BOOK, E_SOURCE_EXTENSION_AUTHENTICATION,
+    E_SOURCE_EXTENSION_CALENDAR, E_SOURCE_EXTENSION_MEMO_LIST, E_SOURCE_EXTENSION_SECURITY,
+    E_SOURCE_EXTENSION_TASK_LIST, ESource, e_binding_bind_property, e_source_address_book_get_type,
+    e_source_authentication_get_type, e_source_calendar_get_type, e_source_memo_list_get_type,
+    e_source_security_get_type, e_source_task_list_get_type,
 };
 use glib_sys::gpointer;
 use gobject_sys::G_BINDING_SYNC_CREATE;
 use jmap_backend_core::marshal::extension_if_present;
 
-use crate::mail_child::{follow_server, mail_service_of};
+use crate::mail_child::{follow_server, jmap_kind_of, mail_service_of};
 
 /// The bound properties, per `ESource` extension: all of a
 /// [`Connection`](jmap_collection_sync::child_source::Connection), and one
@@ -102,7 +111,8 @@ pub const CREDENTIAL_PROPERTY: &CStr = c"credential-store-id";
 pub const CREDENTIAL_PROPERTY: &CStr = c"credential-name";
 
 /// Binds every property of [`BOUND`] from `collection` onto `child`, for the
-/// groups that both sources already have.
+/// groups that both sources already have. A child of another backend stays
+/// unchanged.
 ///
 /// The binding is one-way and `G_BINDING_SYNC_CREATE`. Thus the child gets the
 /// values of the account immediately, which is necessary for a *cached* child
@@ -127,18 +137,28 @@ pub unsafe fn follow_collection(collection: *mut ESource, child: *mut ESource) {
     unsafe {
         e_source_authentication_get_type();
         e_source_security_get_type();
+        e_source_address_book_get_type();
+        e_source_calendar_get_type();
+        e_source_task_list_get_type();
+        e_source_memo_list_get_type();
     }
 
-    // Every child gets the OAuth 2.0 client registration of the account, the
-    // mail services included, so this comes before the branch below. See
-    // `follow_oauth2` on why this group is created on the child.
+    // A child of another backend has its own server and method. Leave it alone.
+    // SAFETY: a valid source by the contract of this function, only read from.
+    let is_mail_service = unsafe { mail_service_of(child) }.is_some();
+    // SAFETY: as above, and the kinds derive from `ESourceBackend`.
+    if !is_mail_service && unsafe { jmap_kind_of(child, &RESOURCE_KINDS) }.is_none() {
+        return;
+    }
+
+    // Every child of ours gets the OAuth 2.0 client registration of the
+    // account, the mail services included. See `follow_oauth2`.
     // SAFETY: valid sources by the contract of this function.
     unsafe { follow_oauth2(collection, child) };
 
     // The two children of this account with different rules, and the only
     // children on which other groups are created. See `crate::mail_child`.
-    // SAFETY: a valid source by the contract of this function, only read from.
-    if unsafe { mail_service_of(child) }.is_some() {
+    if is_mail_service {
         // SAFETY: valid sources by the contract of this function, which is
         // also the contract of `follow_server`.
         unsafe { follow_server(collection, child) };
@@ -164,6 +184,14 @@ pub unsafe fn follow_collection(collection: *mut ESource, child: *mut ESource) {
         }
     }
 }
+
+/// The kinds of child that the JMAP address book and calendar factories serve.
+const RESOURCE_KINDS: [&CStr; 4] = [
+    E_SOURCE_EXTENSION_ADDRESS_BOOK,
+    E_SOURCE_EXTENSION_CALENDAR,
+    E_SOURCE_EXTENSION_TASK_LIST,
+    E_SOURCE_EXTENSION_MEMO_LIST,
+];
 
 /// Binds the OAuth 2.0 client registration of the account
 /// ([`jmap_config::oauth2::EXTENSION_NAME`], whichever group that is on this

@@ -22,6 +22,10 @@ SPDX-License-Identifier: GPL-3.0-or-later
   OAuth 2.0 and the password result. If you made an account this way,
   remove it and make it again, or add the mail part with File > New >
   Mail Account.
+- A JMAP collection account no longer changes the server settings of
+  its IMAP, SMTP, CalDAV or CardDAV children. Before, a ticked IMAP or
+  SMTP result in the collection wizard got the JMAP server, port and
+  sign-in method, and mail failed with "authentication failed".
 - A save on the Server Filters page that turns a Sieve script on or off
   now relies on the script state of the server alone. Stalwart 1.2.1 and
   Cyrus change that state when the active script changes. With Stalwart

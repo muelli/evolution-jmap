@@ -164,9 +164,25 @@ pub unsafe fn mail_service_of(child: *mut ESource) -> Option<&'static CStr> {
         e_source_mail_transport_get_type();
     }
 
-    SERVICES.into_iter().find(|extension| {
-        // SAFETY: a valid source by the contract of this function, and a header
-        // constant; both mail extensions derive from `ESourceBackend`.
+    // SAFETY: a valid source by the contract of this function; both mail
+    // extensions derive from `ESourceBackend`.
+    unsafe { jmap_kind_of(child, &SERVICES) }
+}
+
+/// The first extension of `kinds` that `child` has with the backend `jmap`.
+/// This function creates no extension.
+///
+/// # Safety
+///
+/// `child` must be a valid `ESource`, and each of `kinds` must name a
+/// registered extension that derives from `ESourceBackend`.
+pub(crate) unsafe fn jmap_kind_of(
+    child: *mut ESource,
+    kinds: &[&'static CStr],
+) -> Option<&'static CStr> {
+    kinds.iter().copied().find(|extension| {
+        // SAFETY: a valid source and an `ESourceBackend` extension name, by the
+        // contract of this function.
         let Some(backend) = (unsafe { extension_if_present::<ESourceBackend>(child, extension) })
         else {
             return false;
