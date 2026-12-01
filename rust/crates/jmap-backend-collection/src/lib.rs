@@ -130,6 +130,7 @@ pub mod backend;
 pub mod child_added;
 pub mod child_source;
 pub mod collection_source;
+pub mod color;
 pub mod create_resource;
 pub mod deferred_delete;
 pub mod delete_resource;
