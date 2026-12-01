@@ -5,14 +5,15 @@
 //!
 //! Bridges instance and class structs to [`ops`], managing connection and push lifecycles.
 
-use std::ffi::CStr;
+use std::ffi::{CStr, CString};
 use std::ops::Deref;
 use std::ptr;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock, RwLock};
 use std::time::Duration;
 
 use eds_sys::{
+    E_CACHE_IS_ONLINE, E_CACHE_LOCK_WRITE, E_CACHE_UNLOCK_COMMIT,
     E_CLIENT_ERROR_REPOSITORY_OFFLINE, E_CONTACT_ADDRESS, E_CONTACT_ADDRESS_HOME,
     E_CONTACT_ADDRESS_LABEL_HOME, E_CONTACT_ADDRESS_LABEL_OTHER, E_CONTACT_ADDRESS_LABEL_WORK,
     E_CONTACT_ADDRESS_OTHER, E_CONTACT_ADDRESS_WORK, E_CONTACT_ANNIVERSARY, E_CONTACT_ASSISTANT,
@@ -51,19 +52,21 @@ use eds_sys::{
     E_CONTACT_PHONE_OTHER_FAX, E_CONTACT_PHONE_PAGER, E_CONTACT_PHONE_PRIMARY,
     E_CONTACT_PHONE_RADIO, E_CONTACT_PHONE_TELEX, E_CONTACT_PHONE_TTYTDD, E_CONTACT_PHOTO,
     E_CONTACT_ROLE, E_CONTACT_SPOUSE, E_CONTACT_TEL, E_CONTACT_TITLE, E_CONTACT_UID,
-    E_CONTACT_VIDEO_URL, EBackend, EBookBackend, EBookMetaBackend, EBookMetaBackendClass,
-    EConflictResolution, EContact, EContactField, ENamedParameters, ESourceAuthenticationResult,
-    GTlsCertificateFlags, e_backend_get_source, e_book_backend_schedule_custom_operation,
-    e_book_backend_set_writable, e_book_cache_get_contact_extra, e_book_meta_backend_get_type,
-    e_book_meta_backend_ref_cache, e_book_meta_backend_refresh_sync, e_client_error_create,
-    e_contact_field_name,
+    E_CONTACT_VIDEO_URL, EBackend, EBookBackend, EBookBackendSync, EBookMetaBackend,
+    EBookMetaBackendClass, EConflictResolution, EContact, EContactField, ENamedParameters,
+    ESourceAuthenticationResult, GTlsCertificateFlags, e_backend_get_source,
+    e_book_backend_notify_remove, e_book_backend_notify_update,
+    e_book_backend_schedule_custom_operation, e_book_backend_set_writable,
+    e_book_cache_get_contact_extra, e_book_cache_put_contact, e_book_cache_remove_contact,
+    e_book_meta_backend_get_type, e_book_meta_backend_ref_cache, e_book_meta_backend_refresh_sync,
+    e_cache_lock, e_cache_unlock, e_client_error_create, e_contact_field_name, e_contact_get_const,
 };
 use gio_sys::GCancellable;
 use glib_sys::{
     GError, GFALSE, GSList, GTRUE, GType, g_clear_error, g_free, gboolean, gchar, gpointer,
     guint16, guint32,
 };
-use gobject_sys::g_object_unref;
+use gobject_sys::{g_object_ref, g_object_unref};
 use jmap_backend_core::cancel::observe;
 use jmap_backend_core::error::{cstring_lossy, set_raw_gerror};
 #[cfg(feature = "testing")]
@@ -78,7 +81,7 @@ use jmap_backend_core::retry::retry_on_authentication_failure;
 use jmap_backend_core::source::{backend_source, destination_address};
 use jmap_backend_core::subclass::{self, ObjectSubclass};
 use jmap_backend_core::trampoline::{guard, guard_bool};
-use jmap_book_sync::BookSync;
+use jmap_book_sync::{BookSync, ContactInfo, SyncError, edit_base};
 use jmap_client::Credentials;
 
 use crate::capabilities;
@@ -95,6 +98,8 @@ pub struct JmapBookBackend {
     pub state: MetaState<BookSync>,
     /// Whether a push refresh is in the queue and has not started.
     refresh_queued: AtomicBool,
+    /// Monotonic counter incremented whenever a refresh fetches server state.
+    refresh_generation: AtomicU64,
 }
 
 /// Class struct for [`JmapBookBackend`].
@@ -159,6 +164,10 @@ unsafe impl ObjectSubclass for JmapBookBackend {
         vfuncs.load_contact_sync = Some(load_contact_sync);
         vfuncs.save_contact_sync = Some(save_contact_sync);
         vfuncs.remove_contact_sync = Some(remove_contact_sync);
+        // Wrap EBookBackendSync write vfuncs so a concurrent refresh cannot be
+        // overwritten by a save that loaded an older server version before locking.
+        vfuncs.parent_class.create_contacts_sync = Some(create_contacts_sync);
+        vfuncs.parent_class.modify_contacts_sync = Some(modify_contacts_sync);
         // Override EBookBackendClass::impl_get_backend_property for supported-fields and required-fields.
         vfuncs.parent_class.parent_class.impl_get_backend_property = Some(get_backend_property);
         // Override EBackendClass::get_destination_address using account authentication host.
@@ -289,8 +298,13 @@ unsafe extern "C" fn list_existing_sync(
             |sync, error| {
                 let listed =
                     ops::list_existing(sync, out_new_sync_tag, out_existing_objects, error);
-                if listed != GFALSE && !out_existing_objects.is_null() {
-                    keep_cached_versions(meta_backend, *out_existing_objects, cancellable);
+                if listed != GFALSE {
+                    if let Some(backend) = instance(meta_backend) {
+                        backend.refresh_generation.fetch_add(1, Ordering::AcqRel);
+                    }
+                    if !out_existing_objects.is_null() {
+                        keep_cached_versions(meta_backend, *out_existing_objects, cancellable);
+                    }
                 }
                 listed
             },
@@ -330,6 +344,9 @@ unsafe extern "C" fn get_changes_sync(
                     error,
                 ) {
                     Outcome::Reported => {
+                        if let Some(backend) = instance(meta_backend) {
+                            backend.refresh_generation.fetch_add(1, Ordering::AcqRel);
+                        }
                         if !out_modified_objects.is_null() {
                             keep_cached_versions(meta_backend, *out_modified_objects, cancellable);
                         }
@@ -437,6 +454,307 @@ unsafe extern "C" fn remove_contact_sync(
             error,
             |sync, error| ops::remove_contact(sync, uid, error),
         )
+    }
+}
+
+/// Wraps `EBookMetaBackend::create_contacts_sync` to reconcile if a refresh
+/// ran concurrently with the create's unlocked save and load round trips.
+unsafe extern "C" fn create_contacts_sync(
+    backend: *mut EBookBackendSync,
+    vcards: *const *const gchar,
+    opflags: guint32,
+    out_contacts: *mut *mut GSList,
+    cancellable: *mut GCancellable,
+    error: *mut *mut GError,
+) -> gboolean {
+    // SAFETY: Valid `EBookBackendSync` instance, NULL-terminated `vcards` array,
+    // and valid or NULL out-parameters per `EBookBackendSyncClass` contract.
+    unsafe {
+        run_write_with_reconcile(
+            "create_contacts_sync",
+            backend,
+            vcards,
+            out_contacts,
+            cancellable,
+            error,
+            |parent| {
+                parent
+                    .create_contacts_sync
+                    .map(|f| f(backend, vcards, opflags, out_contacts, cancellable, error))
+            },
+        )
+    }
+}
+
+/// Wraps `EBookMetaBackend::modify_contacts_sync` to reconcile if a refresh
+/// ran concurrently with the save's unlocked save and load round trips.
+unsafe extern "C" fn modify_contacts_sync(
+    backend: *mut EBookBackendSync,
+    vcards: *const *const gchar,
+    opflags: guint32,
+    out_contacts: *mut *mut GSList,
+    cancellable: *mut GCancellable,
+    error: *mut *mut GError,
+) -> gboolean {
+    // SAFETY: Valid `EBookBackendSync` instance, NULL-terminated `vcards` array,
+    // and valid or NULL out-parameters per `EBookBackendSyncClass` contract.
+    unsafe {
+        run_write_with_reconcile(
+            "modify_contacts_sync",
+            backend,
+            vcards,
+            out_contacts,
+            cancellable,
+            error,
+            |parent| {
+                parent
+                    .modify_contacts_sync
+                    .map(|f| f(backend, vcards, opflags, out_contacts, cancellable, error))
+            },
+        )
+    }
+}
+
+/// Runs a parent create/modify vfunc and reconciles saved contacts when a
+/// refresh committed newer server state while the write was unlocked.
+///
+/// # Safety
+///
+/// All pointers must satisfy the `EBookBackendSyncClass` write vfunc contracts.
+unsafe fn run_write_with_reconcile(
+    context: &str,
+    backend: *mut EBookBackendSync,
+    vcards: *const *const gchar,
+    out_contacts: *mut *mut GSList,
+    cancellable: *mut GCancellable,
+    error: *mut *mut GError,
+    chain_up: impl FnOnce(&eds_sys::EBookBackendSyncClass) -> Option<gboolean>,
+) -> gboolean {
+    // SAFETY: `backend` is a live `JmapBookBackend` instance; parent class is registered.
+    unsafe {
+        guard_bool(context, error, || {
+            let meta_backend = backend.cast::<EBookMetaBackend>();
+            let gen_before =
+                instance(meta_backend).map(|this| this.refresh_generation.load(Ordering::Acquire));
+            let Some(parent) = parent_class() else {
+                return fail_offline(error);
+            };
+            let Some(ok) = chain_up(&parent.parent_class) else {
+                return fail_offline(error);
+            };
+            if ok == GFALSE {
+                return GFALSE;
+            }
+            let gen_after =
+                instance(meta_backend).map(|this| this.refresh_generation.load(Ordering::Acquire));
+            if gen_before != gen_after {
+                reconcile_saved_contacts(meta_backend, vcards, out_contacts, cancellable);
+            }
+            GTRUE
+        })
+    }
+}
+
+/// Reloads each saved contact under the cache write lock after a concurrent
+/// refresh so the cache and `extra` keep the latest server state.
+///
+/// Lock order is `e_cache_lock(WRITE)` then `session` read lock, matching
+/// `get_changes_sync` and `list_existing_sync`. View notifications run after
+/// `e_cache_unlock` to avoid inverting the book view and cache locks.
+///
+/// # Safety
+///
+/// `meta_backend` must be a live instance, and `vcards`, `out_contacts`, and
+/// `cancellable` must be valid or NULL.
+unsafe fn reconcile_saved_contacts(
+    meta_backend: *mut EBookMetaBackend,
+    vcards: *const *const gchar,
+    out_contacts: *mut *mut GSList,
+    cancellable: *mut GCancellable,
+) {
+    // SAFETY: All EDS/GLib calls operate on valid pointers checked non-NULL before use.
+    unsafe {
+        let mut uids = Vec::new();
+        if !out_contacts.is_null() {
+            let mut link = *out_contacts;
+            while !link.is_null() {
+                let contact = (*link).data.cast::<EContact>();
+                if !contact.is_null()
+                    && let Some(uid) =
+                        read_string(e_contact_get_const(contact, E_CONTACT_UID).cast::<gchar>())
+                    && !uids.contains(&uid)
+                {
+                    uids.push(uid);
+                }
+                link = (*link).next;
+            }
+        }
+        if uids.is_empty() && !vcards.is_null() {
+            let mut cursor = vcards;
+            while !(*cursor).is_null() {
+                if let Some(vcard) = read_string(*cursor) {
+                    let contact = marshal::contact_from_vcard(&vcard);
+                    if !contact.is_null() {
+                        if let Some(uid) = marshal::contact_uid(contact)
+                            && !uids.contains(&uid)
+                        {
+                            uids.push(uid);
+                        }
+                        marshal::contact_unref(contact);
+                    }
+                }
+                cursor = cursor.add(1);
+            }
+        }
+        if uids.is_empty() {
+            return;
+        }
+
+        let cache = e_book_meta_backend_ref_cache(meta_backend);
+        if cache.is_null() {
+            return;
+        }
+
+        let mut updated: Vec<(String, *mut EContact)> = Vec::new();
+        let mut removed: Vec<String> = Vec::new();
+
+        e_cache_lock(cache.cast(), E_CACHE_LOCK_WRITE);
+        for uid in &uids {
+            match load_contact_for_reconcile(meta_backend, uid, cancellable) {
+                Ok(Some(info)) => {
+                    let Ok(c_uid) = CString::new(uid.as_str()) else {
+                        continue;
+                    };
+                    let mut raw_extra: *mut gchar = ptr::null_mut();
+                    let current_extra = if e_book_cache_get_contact_extra(
+                        cache,
+                        c_uid.as_ptr(),
+                        &mut raw_extra,
+                        cancellable,
+                        ptr::null_mut(),
+                    ) != GFALSE
+                    {
+                        let text = read_string(raw_extra);
+                        g_free(raw_extra.cast());
+                        text
+                    } else {
+                        g_free(raw_extra.cast());
+                        None
+                    };
+                    let merged_extra = edit_base::extra(&info.vcard, current_extra.as_deref());
+                    let contact = marshal::contact_from_vcard(&marshal::stamped(&info));
+                    if contact.is_null() {
+                        continue;
+                    }
+                    let c_extra = cstring_lossy(&merged_extra);
+                    if e_book_cache_put_contact(
+                        cache,
+                        contact,
+                        c_extra.as_ptr(),
+                        0,
+                        E_CACHE_IS_ONLINE,
+                        cancellable,
+                        ptr::null_mut(),
+                    ) != GFALSE
+                    {
+                        updated.push((uid.clone(), contact));
+                    } else {
+                        marshal::contact_unref(contact);
+                    }
+                }
+                Ok(None) => {
+                    let Ok(c_uid) = CString::new(uid.as_str()) else {
+                        continue;
+                    };
+                    if e_book_cache_remove_contact(
+                        cache,
+                        c_uid.as_ptr(),
+                        0,
+                        E_CACHE_IS_ONLINE,
+                        cancellable,
+                        ptr::null_mut(),
+                    ) != GFALSE
+                    {
+                        removed.push(uid.clone());
+                    }
+                }
+                Err(message) => {
+                    tracing::warn!(
+                        uid = uid.as_str(),
+                        error = message.as_str(),
+                        "could not reconcile contact after concurrent refresh"
+                    );
+                }
+            }
+        }
+        e_cache_unlock(cache.cast(), E_CACHE_UNLOCK_COMMIT);
+
+        for (uid, contact) in updated {
+            e_book_backend_notify_update(meta_backend.cast(), contact);
+            if !out_contacts.is_null() {
+                let mut link = *out_contacts;
+                while !link.is_null() {
+                    let existing = (*link).data.cast::<EContact>();
+                    if !existing.is_null()
+                        && read_string(e_contact_get_const(existing, E_CONTACT_UID).cast::<gchar>())
+                            .as_deref()
+                            == Some(uid.as_str())
+                    {
+                        g_object_ref(contact.cast());
+                        (*link).data = contact.cast();
+                        marshal::contact_unref(existing);
+                    }
+                    link = (*link).next;
+                }
+            }
+            marshal::contact_unref(contact);
+        }
+        for uid in removed {
+            let c_uid = cstring_lossy(&uid);
+            e_book_backend_notify_remove(meta_backend.cast(), c_uid.as_ptr());
+        }
+
+        g_object_unref(cache.cast());
+    }
+}
+
+/// Fetches the current server copy of `uid` for post-race reconciliation.
+/// Returns `Ok(None)` when the server reports the contact was deleted.
+///
+/// # Safety
+///
+/// `meta_backend` must be a live instance and `cancellable` valid or NULL.
+unsafe fn load_contact_for_reconcile(
+    meta_backend: *mut EBookMetaBackend,
+    uid: &str,
+    cancellable: *mut GCancellable,
+) -> Result<Option<ContactInfo>, String> {
+    // SAFETY: `cancellable` and `meta_backend` follow the caller contract.
+    unsafe {
+        let _cancel = observe(cancellable);
+        let Some(session) = instance(meta_backend).and_then(JmapBookBackend::session) else {
+            return Err("not connected".to_owned());
+        };
+        let guard = read(session);
+        let Some(sync) = guard.as_ref() else {
+            return Err("not connected".to_owned());
+        };
+        match sync.load_contact(uid) {
+            Ok(info) => Ok(Some(info)),
+            Err(SyncError::NotFound(_)) => Ok(None),
+            Err(SyncError::Client(err)) if err.is_unauthorized() => {
+                if refresh_credentials(meta_backend, sync, cancellable) {
+                    match sync.load_contact(uid) {
+                        Ok(info) => Ok(Some(info)),
+                        Err(SyncError::NotFound(_)) => Ok(None),
+                        Err(other) => Err(other.to_string()),
+                    }
+                } else {
+                    Err(err.to_string())
+                }
+            }
+            Err(other) => Err(other.to_string()),
+        }
     }
 }
 
