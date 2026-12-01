@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::ptr;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use common::Account;
@@ -36,8 +36,8 @@ use eds_sys::{
     camel_folder_summary_get_saved_count, camel_folder_summary_get_unread_count,
     camel_folder_summary_save, camel_message_info_get_flags, camel_store_get_folder_sync,
 };
-use glib_sys::{GError, GFALSE, g_clear_error};
-use gobject_sys::g_object_unref;
+use glib_sys::{GError, GFALSE, g_clear_error, gpointer};
+use gobject_sys::{GParamSpec, g_object_unref, g_signal_connect_data};
 use jmap_client::{Client, Credentials};
 use jmap_mail_sync::MailSync;
 use jmap_mock::{EmailSeed, MockServer};
@@ -47,6 +47,8 @@ use jmap_proto::mail::role;
 const DIRECTORY: &str = "JMAP_SIGKILL_REPLAY_DIRECTORY";
 const ORIGIN: &str = "JMAP_SIGKILL_REPLAY_ORIGIN";
 const ACCOUNT: &str = "JMAP_SIGKILL_REPLAY_ACCOUNT";
+/// Set: the child saves the summary when the refresh adds its first row, then exits.
+const STOP_IN_APPLY: &str = "JMAP_SIGKILL_REPLAY_STOP_IN_APPLY";
 
 /// The number of kills. The upgrade and integrity plan asks for 50.
 const ROUNDS: usize = 50;
@@ -94,6 +96,28 @@ fn child_syncs_until_killed() {
     account.connect(MailSync::new(client, Id::from(account_id)));
     let folder = open_inbox(&account);
     std::fs::write(marker(Path::new(&directory)), b"").expect("the marker file");
+
+    if std::env::var_os(STOP_IN_APPLY).is_some() {
+        // SAFETY: a live folder of ours. The handler gets the folder, which
+        // lives until the process exits in the handler.
+        unsafe {
+            let summary = camel_folder_get_folder_summary(folder);
+            let handler: unsafe extern "C" fn(gpointer, *mut GParamSpec, gpointer) = save_and_exit;
+            g_signal_connect_data(
+                summary.cast(),
+                c"notify::saved-count".as_ptr(),
+                Some(std::mem::transmute::<
+                    unsafe extern "C" fn(gpointer, *mut GParamSpec, gpointer),
+                    unsafe extern "C" fn(),
+                >(handler)),
+                folder.cast(),
+                None,
+                0,
+            );
+        }
+        refresh(folder);
+        panic!("the refresh added no row");
+    }
 
     let done = Arc::new(AtomicBool::new(false));
     let saver = {
@@ -238,12 +262,123 @@ fn a_sync_killed_at_random_points_agrees_with_the_server_after_one_refresh() {
     unsafe { g_object_unref(folder.cast()) };
 }
 
+/// A save in the middle of a refresh, and then the end of the process.
+///
+/// Evolution saves a folder from its main loop while a worker thread applies
+/// a refresh. A crash after such a save leaves a summary on disk with the new
+/// rows of an unfinished refresh.
+///
+/// # Safety
+///
+/// `folder` must be a live folder with a summary.
+unsafe extern "C" fn save_and_exit(_summary: gpointer, _pspec: *mut GParamSpec, folder: gpointer) {
+    // Camel notifies before it inserts the row, so the second notify is the
+    // first one with a new row in the summary.
+    static NOTIFIES: AtomicUsize = AtomicUsize::new(0);
+    if NOTIFIES.fetch_add(1, Ordering::Relaxed) == 0 {
+        return;
+    }
+    // SAFETY: the contract above. The summary lock is recursive, so a save
+    // from inside the refresh does not block.
+    unsafe { save(folder.cast()) };
+    std::process::exit(0);
+}
+
+#[test]
+fn a_crash_after_a_save_in_a_refresh_does_not_keep_a_message_the_server_deleted() {
+    let server = MockServer::builder().start();
+    let account_id = server.account_id();
+    let inbox = {
+        let state = server.state();
+        let mut state = state.lock().unwrap();
+        let account = state.account_mut(&account_id).unwrap();
+        let inbox = account.seed_mailbox("Inbox", Some(role::INBOX));
+        for n in 0..3 {
+            account.seed_email(EmailSeed::new(
+                inbox.clone(),
+                ("Bob", "bob@example.com"),
+                &format!("Message {n}"),
+                "Body.",
+                "2026-01-15T09:30:00Z",
+            ));
+        }
+        inbox
+    };
+    let scratch = std::env::temp_dir().join(format!("jmap-stop-in-apply-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    std::fs::create_dir_all(&scratch).expect("a scratch directory");
+
+    // The first start lists the inbox and saves it with its state.
+    assert!(run_child_as(&scratch, &server, Duration::MAX, false).0);
+
+    // Two messages arrive. The next start saves the first new row, then the
+    // process ends.
+    let arrived: Vec<Id> = {
+        let state = server.state();
+        let mut state = state.lock().unwrap();
+        let account = state.account_mut(&account_id).unwrap();
+        (0..2)
+            .map(|n| {
+                account.deliver_email(EmailSeed::new(
+                    inbox.clone(),
+                    ("Carol", "carol@example.com"),
+                    &format!("New {n}"),
+                    "Body.",
+                    "2026-02-01T08:00:00Z",
+                ))
+            })
+            .collect()
+    };
+    assert!(run_child_as(&scratch, &server, Duration::MAX, true).0);
+
+    // Another client deletes both messages before the next start.
+    {
+        let state = server.state();
+        let mut state = state.lock().unwrap();
+        let account = state.account_mut(&account_id).unwrap();
+        for id in &arrived {
+            assert!(account.destroy_email(id));
+        }
+    }
+
+    let account = Account::open_at(scratch.clone());
+    let client = Client::connect(server.origin(), Credentials::none()).expect("connected");
+    account.connect(MailSync::new(client, account_id.clone()));
+    let folder = open_inbox(&account);
+    refresh(folder);
+    // SAFETY: the folder this process opened, with a summary.
+    let (rows, _, _) = unsafe { summary_rows(folder) };
+    let expected = server_inbox(&server, &inbox);
+    assert_eq!(
+        rows.keys().collect::<Vec<_>>(),
+        expected.keys().collect::<Vec<_>>(),
+        "the rows differ from the server after one refresh"
+    );
+    // SAFETY: the reference `open_inbox` gave.
+    unsafe { g_object_unref(folder.cast()) };
+}
+
 /// Starts the child and kills it `delay` after its refresh starts, if it
 /// still runs. Reports whether it finished by itself, and how long the
 /// refresh ran, from the marker file to the exit.
 fn run_child(directory: &Path, server: &MockServer, delay: Duration) -> (bool, Duration) {
+    run_child_as(directory, server, delay, false)
+}
+
+/// [`run_child`], with a child that ends itself in the refresh if
+/// `stop_in_apply` is set ([`save_and_exit`]).
+fn run_child_as(
+    directory: &Path,
+    server: &MockServer,
+    delay: Duration,
+    stop_in_apply: bool,
+) -> (bool, Duration) {
     let _ = std::fs::remove_file(marker(directory));
-    let mut child = Command::new(std::env::current_exe().expect("this test binary"))
+    let mut command = Command::new(std::env::current_exe().expect("this test binary"));
+    if stop_in_apply {
+        command.env(STOP_IN_APPLY, "1");
+    }
+    let mut child = command
         .args(["--exact", "child_syncs_until_killed", "--test-threads=1"])
         .env(DIRECTORY, directory)
         .env(ORIGIN, server.origin())

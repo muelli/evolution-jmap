@@ -77,13 +77,15 @@
 //! completed — a refresh stopped half way is a refresh that did not happen, and
 //! the next one asks the same question again.
 
+use std::ptr;
+
 use eds_sys::{
     CamelFolder, CamelFolderClass, CamelFolderSummary, camel_folder_changed,
     camel_folder_get_folder_summary, camel_folder_get_full_name, camel_folder_get_parent_store,
-    camel_store_folder_info_stale,
+    camel_folder_summary_save, camel_store_folder_info_stale,
 };
 use gio_sys::GCancellable;
-use glib_sys::{GError, GTRUE, gboolean};
+use glib_sys::{GError, GFALSE, GTRUE, g_clear_error, gboolean};
 use jmap_backend_core::cancel::observe;
 use jmap_backend_core::error::fail_bool;
 use jmap_backend_core::marshal::read_string;
@@ -95,7 +97,8 @@ use crate::changes::Changes;
 use crate::connect::StoreError;
 use crate::folder::{JmapFolder, parent_store};
 use crate::summary::{
-    adopt_origin, apply_delta, apply_listing, set_summary_state, summary_rows, summary_state,
+    adopt_origin, apply_delta, apply_listing, clear_summary_state, set_summary_state, summary_rows,
+    summary_state,
 };
 
 /// Installs the folder's own vfuncs on a class whose first member is a
@@ -207,12 +210,16 @@ pub(crate) unsafe extern "C" fn refresh_info_sync(
                     state,
                     present,
                     absent,
-                } => (state, apply_delta(summary, &present, &absent)),
+                } => {
+                    forget_saved_state(summary);
+                    (state, apply_delta(summary, &present, &absent))
+                }
                 // And the whole mailbox, when the server would not calculate a
                 // delta from the state this folder had. Reconciled rather than
                 // applied: a listing is the mailbox, so a row it does not name
                 // is a message that has left.
                 MessageUpdate::Relisted { state, messages } => {
+                    forget_saved_state(summary);
                     (state, apply_listing(summary, &messages))
                 }
             };
@@ -235,6 +242,35 @@ pub(crate) unsafe extern "C" fn refresh_info_sync(
             }
             GTRUE
         })
+    }
+}
+
+/// Removes the state from the summary on disk before a refresh writes rows.
+///
+/// Camel can save the summary while a refresh applies rows, and it writes the
+/// rows before the state. A crash can thus leave new rows with an old state.
+/// A delta from that old state does not name a message that arrived and left
+/// after it (RFC 8620 §5.2), so its row stays for good. With no state on disk,
+/// the next start lists the mailbox in full and removes such a row.
+///
+/// # Safety
+///
+/// `summary` must point at a live `CamelFolderSummary`.
+unsafe fn forget_saved_state(summary: *mut CamelFolderSummary) {
+    // SAFETY: the contract above. The save takes the summary lock itself.
+    unsafe {
+        if summary_state(summary).is_none() {
+            return;
+        }
+        clear_summary_state(summary);
+        let mut failure: *mut GError = ptr::null_mut();
+        if camel_folder_summary_save(summary, &mut failure) == GFALSE {
+            tracing::warn!(
+                error = %crate::cache::describe(failure),
+                "could not save the summary before a refresh"
+            );
+        }
+        g_clear_error(&mut failure);
     }
 }
 
