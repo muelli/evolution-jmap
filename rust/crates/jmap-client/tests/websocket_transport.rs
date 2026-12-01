@@ -576,6 +576,215 @@ fn websocket_shutdown_during_request_against_ping_flood_server_terminates_prompt
 }
 
 #[test]
+fn websocket_shutdown_during_request_with_slow_loris_frame_terminates_promptly() {
+    use std::io::Write;
+
+    struct StopOnDrop(Arc<AtomicBool>);
+    impl Drop for StopOnDrop {
+        fn drop(&mut self) {
+            self.0.store(false, Ordering::Relaxed);
+        }
+    }
+
+    let (req_sent_tx, req_sent_rx) = std::sync::mpsc::channel();
+    let (trickle_started_tx, trickle_started_rx) = std::sync::mpsc::channel();
+    let server_running = Arc::new(AtomicBool::new(true));
+    let s_running = Arc::clone(&server_running);
+
+    let ws_server = TestWsServer::start(move |mut ws| {
+        if let Ok(_msg) = ws.read() {
+            let _ = req_sent_tx.send(());
+        }
+        // Write an unmasked RFC 6455 text frame header declaring 4096 bytes,
+        // then trickle 1 byte every 5 ms (faster than the 20 ms socket read
+        // timeout) so the client reader thread stays inside tungstenite::read()
+        // holding the websocket mutex.
+        let stream = ws.get_mut();
+        let header: [u8; 4] = [0x81, 0x7E, 0x10, 0x00];
+        if stream.write_all(&header).is_err() || stream.flush().is_err() {
+            return;
+        }
+        for i in 0..360u32 {
+            if !s_running.load(Ordering::Relaxed) {
+                break;
+            }
+            if stream.write_all(b" ").is_err() {
+                break;
+            }
+            if i == 10 {
+                let _ = trickle_started_tx.send(());
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+    });
+    // Declare after `ws_server` so it drops first and wakes the handler loop.
+    let _stop_guard = StopOnDrop(Arc::clone(&server_running));
+
+    let http_server = start_session_server(ws_server.ws_url(), Some(4));
+    let client = Client::connect(http_server.origin(), Credentials::none()).unwrap();
+    let timeouts = WebSocketTimeouts {
+        connect: Duration::from_secs(5),
+        request: Duration::from_secs(5),
+    };
+    let conn = Arc::new(
+        client
+            .connect_websocket_with_timeouts(timeouts)
+            .expect("websocket connects"),
+    );
+
+    let conn_clone = Arc::clone(&conn);
+    let req_handle = thread::spawn(move || {
+        let req = WebSocketRequest::new(["urn:ietf:params:jmap:core"])
+            .with_id("req-slow-loris")
+            .call("Core/echo", &json!({}), "c1")
+            .unwrap();
+        conn_clone.send_request(req)
+    });
+
+    req_sent_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("hostile server must receive request");
+    trickle_started_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("hostile server must start trickling frame");
+
+    let shutdown_start = std::time::Instant::now();
+    conn.close().expect("close must succeed");
+    let shutdown_duration = shutdown_start.elapsed();
+    assert!(
+        shutdown_duration < Duration::from_millis(500),
+        "shutdown during slow-loris frame must finish promptly, took {shutdown_duration:?}"
+    );
+
+    let req_res = req_handle.join().expect("request thread must join cleanly");
+    assert!(
+        matches!(req_res, Err(Error::Transport(_))),
+        "in-flight request must fail with Error::Transport on shutdown, got: {req_res:?}"
+    );
+
+    let drop_start = std::time::Instant::now();
+    drop(conn);
+    let drop_duration = drop_start.elapsed();
+    assert!(
+        drop_duration < Duration::from_millis(250),
+        "dropping connection after slow-loris shutdown must complete promptly, took {drop_duration:?}"
+    );
+}
+
+#[test]
+fn websocket_shutdown_during_request_with_stalled_peer_terminates_promptly() {
+    struct StopOnDrop(Arc<AtomicBool>);
+    impl Drop for StopOnDrop {
+        fn drop(&mut self) {
+            self.0.store(false, Ordering::Relaxed);
+        }
+    }
+
+    let (req_sent_tx, req_sent_rx) = std::sync::mpsc::channel();
+    let server_running = Arc::new(AtomicBool::new(true));
+    let s_running = Arc::clone(&server_running);
+
+    let ws_server = TestWsServer::start(move |mut ws| {
+        // Read the first request so it is genuinely in flight, then stop
+        // reading from TCP altogether while keeping the socket open so the
+        // client's kernel send buffer fills up and blocks outbound writes.
+        if let Ok(_msg) = ws.read() {
+            let _ = req_sent_tx.send(());
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(4);
+        while s_running.load(Ordering::Relaxed) && std::time::Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+    });
+    // Declare after `ws_server` so it drops first and wakes the handler loop.
+    let _stop_guard = StopOnDrop(Arc::clone(&server_running));
+
+    let http_server = start_session_server(ws_server.ws_url(), Some(4));
+    let client = Client::connect(http_server.origin(), Credentials::none()).unwrap();
+    let timeouts = WebSocketTimeouts {
+        connect: Duration::from_secs(3),
+        request: Duration::from_secs(3),
+    };
+    let conn = Arc::new(
+        client
+            .connect_websocket_with_timeouts(timeouts)
+            .expect("websocket connects"),
+    );
+
+    let conn_req = Arc::clone(&conn);
+    let req_handle = thread::spawn(move || {
+        let req = WebSocketRequest::new(["urn:ietf:params:jmap:core"])
+            .with_id("req-stalled-peer")
+            .call("Core/echo", &json!({}), "c1")
+            .unwrap();
+        conn_req.send_request(req)
+    });
+
+    req_sent_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("hostile server must receive initial request");
+
+    // Fill the kernel TCP send buffer until an outbound write blocks inside
+    // the websocket lock.
+    let writes_completed = Arc::new(AtomicUsize::new(0));
+    let w_done = Arc::clone(&writes_completed);
+    let conn_writer = Arc::clone(&conn);
+    let writer_handle = thread::spawn(move || {
+        let chunk = "x".repeat(64 * 1024);
+        for _ in 0..1024 {
+            if conn_writer.enable_push(None, Some(&chunk)).is_err() {
+                break;
+            }
+            w_done.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+
+    // Wait until the writer thread stalls (no write completes for 80 ms).
+    let stall_deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let mut last_count = writes_completed.load(Ordering::SeqCst);
+    let mut stalled_since = std::time::Instant::now();
+    loop {
+        thread::sleep(Duration::from_millis(10));
+        let now_count = writes_completed.load(Ordering::SeqCst);
+        if now_count != last_count {
+            last_count = now_count;
+            stalled_since = std::time::Instant::now();
+        } else if now_count > 0 && stalled_since.elapsed() >= Duration::from_millis(80) {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < stall_deadline,
+            "writer thread never stalled on full TCP send buffer (writes={now_count})"
+        );
+    }
+
+    let shutdown_start = std::time::Instant::now();
+    conn.close().expect("close must succeed");
+    let shutdown_duration = shutdown_start.elapsed();
+    assert!(
+        shutdown_duration < Duration::from_millis(500),
+        "shutdown during stalled TCP write must finish promptly, took {shutdown_duration:?}"
+    );
+
+    let req_res = req_handle.join().expect("request thread must join cleanly");
+    assert!(
+        matches!(req_res, Err(Error::Transport(_))),
+        "in-flight request must fail with Error::Transport on shutdown, got: {req_res:?}"
+    );
+    writer_handle
+        .join()
+        .expect("writer thread must join cleanly");
+
+    let drop_start = std::time::Instant::now();
+    drop(conn);
+    let drop_duration = drop_start.elapsed();
+    assert!(
+        drop_duration < Duration::from_millis(250),
+        "dropping connection after stalled write must complete promptly, took {drop_duration:?}"
+    );
+}
+
+#[test]
 fn websocket_call_convenience_method() {
     let ws_server = TestWsServer::start(|mut ws| {
         while let Ok(msg) = ws.read() {
