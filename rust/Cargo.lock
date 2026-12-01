@@ -520,6 +520,7 @@ dependencies = [
  "sha2",
  "sieve-rs",
  "tiny_http",
+ "tungstenite",
 ]
 
 [[package]]

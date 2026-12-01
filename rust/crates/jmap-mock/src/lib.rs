@@ -30,6 +30,7 @@ mod sieve;
 mod state;
 mod tasks;
 mod time;
+mod websocket;
 
 pub use hold::{HoldPoint, MethodHold};
 pub use hostile::HostileScenario;

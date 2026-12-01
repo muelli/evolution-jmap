@@ -20,8 +20,10 @@ pub struct ServerState {
     pub accounts: BTreeMap<Id, AccountState>,
     /// Method names in call order for request-shape assertions.
     pub method_calls: Vec<String>,
-    /// Authenticated API requests dispatched to method handlers.
+    /// Authenticated API requests dispatched to method handlers over HTTP.
     pub api_requests: usize,
+    /// Authenticated API requests dispatched over `/jmap/ws`.
+    pub websocket_requests: usize,
     /// Total HTTP request body bytes received on `/jmap` and `/upload/*`.
     pub request_bytes_received: u64,
     /// Requests refused with HTTP 401 before dispatch.
@@ -154,6 +156,12 @@ pub struct ServerState {
     pub hostile_state_calls: usize,
     /// Connected `/eventsource` subscribers for state-change delivery.
     pub event_source: EventSourceHub,
+    /// Advertise and serve `/jmap/ws` (RFC 8887) when true.
+    pub websocket_enabled: bool,
+    /// Reject `/jmap/ws` upgrades with HTTP 503 when true.
+    pub refuse_websocket_upgrade: bool,
+    /// Active `/jmap/ws` connections and push replay history.
+    pub websocket: crate::websocket::WebSocketHub,
 }
 
 impl ServerState {
@@ -171,6 +179,7 @@ impl ServerState {
             accounts: BTreeMap::new(),
             method_calls: Vec::new(),
             api_requests: 0,
+            websocket_requests: 0,
             request_bytes_received: 0,
             unauthorized_responses: 0,
             omitted_capabilities: BTreeSet::new(),
@@ -236,7 +245,17 @@ impl ServerState {
             cached_replayed_response: None,
             hostile_state_calls: 0,
             event_source: EventSourceHub::new(),
+            websocket_enabled: false,
+            refuse_websocket_upgrade: false,
+            websocket: crate::websocket::WebSocketHub::default(),
         }
+    }
+
+    /// Broadcast `change` to both `/eventsource` and push-enabled `/jmap/ws`
+    /// connections.
+    pub fn broadcast_state_change(&mut self, change: &StateChange) {
+        self.event_source.broadcast(change);
+        self.websocket.broadcast(change);
     }
 
     /// Whether a specific hostile scenario is enabled.

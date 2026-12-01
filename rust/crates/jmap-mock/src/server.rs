@@ -13,7 +13,7 @@ use jmap_proto::session::{
     Account, CAPABILITY_BLOB, CAPABILITY_CALENDARS, CAPABILITY_CONTACTS, CAPABILITY_CORE,
     CAPABILITY_CYRUS_MAIL, CAPABILITY_MAIL, CAPABILITY_PRINCIPALS, CAPABILITY_PRINCIPALS_OWNER,
     CAPABILITY_QUOTA, CAPABILITY_SIEVE, CAPABILITY_SUBMISSION, CAPABILITY_TASKS,
-    CAPABILITY_VACATION_RESPONSE, Session,
+    CAPABILITY_VACATION_RESPONSE, CAPABILITY_WEBSOCKET, Session,
 };
 use jmap_proto::sieve::SieveCapability;
 use jmap_proto::tasks::TasksCapability;
@@ -160,6 +160,8 @@ pub struct MockServerBuilder {
     sieve_vacation_script: bool,
     sieve_validate_long_error: bool,
     tasks_enabled: bool,
+    websocket_enabled: bool,
+    refuse_websocket_upgrade: bool,
     scale_seed: Option<crate::scale::ScaleSeedOptions>,
     faults: Faults,
 }
@@ -198,6 +200,21 @@ impl MockServerBuilder {
     /// Enable `TaskList/*` and `Task/*` methods and advertise task capabilities.
     pub fn tasks(mut self) -> Self {
         self.tasks_enabled = true;
+        self
+    }
+
+    /// Enable the RFC 8887 `/jmap/ws` endpoint and advertise
+    /// `urn:ietf:params:jmap:websocket` with `supportsPush: true`.
+    pub fn with_websocket(mut self) -> Self {
+        self.websocket_enabled = true;
+        self
+    }
+
+    /// Reject `/jmap/ws` upgrades with HTTP 503 while still advertising the
+    /// WebSocket capability. Implies [`Self::with_websocket`].
+    pub fn refuse_websocket_upgrade(mut self, refuse: bool) -> Self {
+        self.websocket_enabled = true;
+        self.refuse_websocket_upgrade = refuse;
         self
     }
 
@@ -676,6 +693,8 @@ impl MockServerBuilder {
         state.sieve_vacation_script = self.sieve_vacation_script;
         state.sieve_validate_long_error = self.sieve_validate_long_error;
         state.tasks_enabled = self.tasks_enabled;
+        state.websocket_enabled = self.websocket_enabled;
+        state.refuse_websocket_upgrade = self.refuse_websocket_upgrade;
         state.disable_principal_query = self.faults.disable_principal_query;
         state.email_update_always_not_found = self.faults.email_update_always_not_found;
         state.calendar_destroy_rejects_remove_contents =
@@ -728,20 +747,47 @@ impl MockServerBuilder {
             account.seed_scale(options);
         }
         let state = Arc::new(Mutex::new(state));
-
-        let server = tiny_http::Server::http(format!("127.0.0.1:{}", self.port))
-            .expect("bind mock server to localhost");
-        let port = server
-            .server_addr()
-            .to_ip()
-            .expect("mock server has an IP address")
-            .port();
-        let origin = format!("http://127.0.0.1:{port}");
-
         let auth = Arc::new(Mutex::new(self.auth));
         let holds = Arc::new(HoldQueue::default());
-
         let stop = Arc::new(AtomicBool::new(false));
+
+        let (server, origin, ws_frontend) = if self.websocket_enabled {
+            let listener = std::net::TcpListener::bind(format!("127.0.0.1:{}", self.port))
+                .expect("bind mock websocket frontend to localhost");
+            let public_port = listener
+                .local_addr()
+                .expect("frontend has local addr")
+                .port();
+            let http_server = tiny_http::Server::http("127.0.0.1:0")
+                .expect("bind internal mock HTTP server to localhost");
+            let http_port = http_server
+                .server_addr()
+                .to_ip()
+                .expect("internal HTTP server has IP address")
+                .port();
+            let frontend = crate::websocket::start_frontend(
+                listener,
+                http_port,
+                Arc::clone(&state),
+                Arc::clone(&auth),
+                Arc::clone(&stop),
+            );
+            (
+                http_server,
+                format!("http://127.0.0.1:{public_port}"),
+                Some(frontend),
+            )
+        } else {
+            let server = tiny_http::Server::http(format!("127.0.0.1:{}", self.port))
+                .expect("bind mock server to localhost");
+            let port = server
+                .server_addr()
+                .to_ip()
+                .expect("mock server has an IP address")
+                .port();
+            (server, format!("http://127.0.0.1:{port}"), None)
+        };
+
         let oauth = OAuthHandlers {
             metadata: self.oauth_metadata.clone(),
             registration: self.oauth_registration.clone(),
@@ -764,6 +810,7 @@ impl MockServerBuilder {
             holds,
             stop,
             handle: Some(handle),
+            ws_frontend,
         }
     }
 }
@@ -776,6 +823,7 @@ pub struct MockServer {
     holds: Arc<HoldQueue>,
     stop: Arc<AtomicBool>,
     handle: Option<std::thread::JoinHandle<()>>,
+    ws_frontend: Option<std::thread::JoinHandle<()>>,
 }
 
 impl MockServer {
@@ -815,6 +863,8 @@ impl MockServer {
             sieve_vacation_script: false,
             sieve_validate_long_error: false,
             tasks_enabled: false,
+            websocket_enabled: false,
+            refuse_websocket_upgrade: false,
             scale_seed: None,
             faults: Faults::default(),
         }
@@ -932,13 +982,101 @@ impl MockServer {
         state.unauthorized_responses
     }
 
-    /// Push `change` to every connected `/eventsource` client.
+    /// Push `change` to every connected `/eventsource` and push-enabled
+    /// `/jmap/ws` client.
     pub fn push_state_change(&self, change: &jmap_proto::push::StateChange) {
         let mut state = self
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.event_source.broadcast(change);
+        state.broadcast_state_change(change);
+    }
+
+    /// Toggle whether `/jmap/ws` upgrades are rejected with HTTP 503.
+    pub fn set_refuse_websocket_upgrade(&self, refuse: bool) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.refuse_websocket_upgrade = refuse;
+    }
+
+    /// Force-close every currently active `/jmap/ws` connection.
+    pub fn drop_websocket_connections(&self) {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.websocket.drop_all();
+    }
+
+    /// Return the count of authenticated JMAP requests handled over `/jmap/ws`.
+    pub fn websocket_requests(&self) -> usize {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.websocket_requests
+    }
+
+    /// Return the total count of accepted `/jmap/ws` connections.
+    pub fn websocket_connections(&self) -> usize {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.websocket.total_connections
+    }
+
+    /// Return the count of currently open `/jmap/ws` connections.
+    pub fn active_websocket_connections(&self) -> usize {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.websocket.active_count()
+    }
+
+    /// Return the count of currently open `/jmap/ws` connections with push enabled.
+    pub fn websocket_push_subscribers(&self) -> usize {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.websocket.push_subscriber_count()
+    }
+
+    /// Wait until at least one `/jmap/ws` connection has sent `WebSocketPushEnable`.
+    pub fn wait_for_websocket_push_subscriber(&self, timeout: Duration) {
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            if self.websocket_push_subscribers() > 0 {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for a /jmap/ws push subscriber"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Return the last `Authorization` header received on an accepted `/jmap/ws` upgrade.
+    pub fn last_websocket_authorization(&self) -> Option<String> {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.websocket.last_authorization.clone()
+    }
+
+    /// Return the `pushState` values sent in `WebSocketPushEnable` frames, in order.
+    pub fn received_websocket_push_states(&self) -> Vec<Option<String>> {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.websocket.received_push_states.clone()
     }
 
     /// Wait for one `/eventsource` subscriber or panic at timeout.
@@ -980,7 +1118,11 @@ impl MockServer {
 impl Drop for MockServer {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
+        self.drop_websocket_connections();
         self.holds.release_all_and_join();
+        if let Some(handle) = self.ws_frontend.take() {
+            let _ = handle.join();
+        }
         if let Some(handle) = self.handle.take() {
             let _ = handle.join();
         }
@@ -1702,6 +1844,22 @@ fn session_document(state: &ServerState, origin: &str, authorized: bool) -> Sess
             .collect();
     if state.snooze_extension {
         capabilities.insert(CAPABILITY_CYRUS_MAIL.to_owned(), json!({}));
+    }
+    if state.websocket_enabled && !state.omitted_capabilities.contains(CAPABILITY_WEBSOCKET) {
+        let ws_origin = if let Some(rest) = advertised.strip_prefix("https://") {
+            format!("wss://{rest}")
+        } else if let Some(rest) = advertised.strip_prefix("http://") {
+            format!("ws://{rest}")
+        } else {
+            advertised.to_owned()
+        };
+        capabilities.insert(
+            CAPABILITY_WEBSOCKET.to_owned(),
+            json!({
+                "url": format!("{ws_origin}/jmap/ws"),
+                "supportsPush": true,
+            }),
+        );
     }
 
     let username = first_account

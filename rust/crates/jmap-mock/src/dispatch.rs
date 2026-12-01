@@ -11,7 +11,7 @@ use serde_json::{Map, Value};
 
 use crate::state::{ServerState, TypeStateSnapshot};
 
-/// Handle one JMAP API POST.
+/// Handle one JMAP API POST over HTTP.
 /// Return an HTTP status code and JSON body.
 /// Use `caller` as the authenticated principal. `None` means anonymous access.
 pub fn handle_api(state: &mut ServerState, body: &[u8], caller: Option<&Id>) -> (u16, Value) {
@@ -21,7 +21,16 @@ pub fn handle_api(state: &mut ServerState, body: &[u8], caller: Option<&Id>) -> 
 
     // Count each HTTP request, including requests rejected before parsing.
     state.api_requests += 1;
+    handle_api_body(state, body, caller)
+}
 
+/// Handle one JMAP API Request frame received over `/jmap/ws`.
+pub fn handle_ws_api(state: &mut ServerState, body: &[u8], caller: Option<&Id>) -> (u16, Value) {
+    state.websocket_requests += 1;
+    handle_api_body(state, body, caller)
+}
+
+fn handle_api_body(state: &mut ServerState, body: &[u8], caller: Option<&Id>) -> (u16, Value) {
     if state.has_hostile(crate::hostile::HostileScenario::ReplayedResponse)
         && let Some((status, cached)) = &state.cached_replayed_response
     {
@@ -120,7 +129,7 @@ pub fn handle_api(state: &mut ServerState, body: &[u8], caller: Option<&Id>) -> 
     }
 
     if let Some(change) = state_change_since(&type_states_before, &state.type_state_snapshot()) {
-        state.event_source.broadcast(&change);
+        state.broadcast_state_change(&change);
     }
 
     if state.has_hostile(crate::hostile::HostileScenario::WrongMethodCallId) {
