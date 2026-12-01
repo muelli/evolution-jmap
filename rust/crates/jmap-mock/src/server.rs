@@ -119,6 +119,12 @@ pub struct Faults {
     /// Reject a `Calendar/set` destroy naming `onDestroyRemoveContents` with
     /// `invalidArguments`, modeling Cyrus's pre-standardization parser.
     pub calendar_destroy_rejects_remove_contents: bool,
+    /// Refuse `Blob/copy` with a method-level error of this type.
+    pub refuse_blob_copy: Option<String>,
+    /// Answer every `Blob/copy` id in `notCopied` with a `SetError` of this type.
+    pub blob_copy_not_copied: Option<String>,
+    /// Reject every `Email/import` item in `notCreated` with a `SetError` of this type.
+    pub reject_email_import: Option<String>,
     /// Failing advertised capability name.
     pub failing_capability: Option<String>,
     /// Active hostile scenarios.
@@ -552,6 +558,24 @@ impl MockServerBuilder {
         self
     }
 
+    /// Refuse every `Blob/copy` call with a method-level error of `error_type`.
+    pub fn refuse_blob_copy(mut self, error_type: impl Into<String>) -> Self {
+        self.faults.refuse_blob_copy = Some(error_type.into());
+        self
+    }
+
+    /// Answer every `Blob/copy` id in `notCopied` with a `SetError` of `error_type`.
+    pub fn blob_copy_not_copied(mut self, error_type: impl Into<String>) -> Self {
+        self.faults.blob_copy_not_copied = Some(error_type.into());
+        self
+    }
+
+    /// Reject every `Email/import` item in `notCreated` with a `SetError` of `error_type`.
+    pub fn reject_email_import(mut self, error_type: impl Into<String>) -> Self {
+        self.faults.reject_email_import = Some(error_type.into());
+        self
+    }
+
     /// Enable one hostile server scenario for adversarial testing.
     pub fn hostile(mut self, scenario: crate::hostile::HostileScenario) -> Self {
         self.faults.hostile_scenarios.insert(scenario);
@@ -656,6 +680,9 @@ impl MockServerBuilder {
         state.email_update_always_not_found = self.faults.email_update_always_not_found;
         state.calendar_destroy_rejects_remove_contents =
             self.faults.calendar_destroy_rejects_remove_contents;
+        state.refuse_blob_copy = self.faults.refuse_blob_copy.clone();
+        state.blob_copy_not_copied = self.faults.blob_copy_not_copied.clone();
+        state.reject_email_import = self.faults.reject_email_import.clone();
         state.failing_capability = self.faults.failing_capability.clone();
         state.hostile_scenarios = self.faults.hostile_scenarios.clone();
         if state.has_hostile(crate::hostile::HostileScenario::CollidingAccountObjectIds) {
@@ -876,6 +903,24 @@ impl MockServer {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         state.api_requests
+    }
+
+    /// Return total HTTP request body bytes received on `/jmap` and `/upload/*`.
+    pub fn request_bytes_received(&self) -> u64 {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.request_bytes_received
+    }
+
+    /// Reset [`Self::request_bytes_received`] to zero.
+    pub fn reset_request_bytes_received(&self) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.request_bytes_received = 0;
     }
 
     /// Return the count from [`ServerState::unauthorized_responses`].
@@ -1206,6 +1251,10 @@ fn handle_request(
                 respond_json(request, 400, &json!({"detail": "unreadable body"}));
                 return;
             }
+            {
+                let mut state = state.lock().expect("mock state lock");
+                state.request_bytes_received += body.len() as u64;
+            }
             if let Some((point, gate)) = holds.take_matching(&body) {
                 match point {
                     HoldPoint::BeforeDispatch => {
@@ -1265,6 +1314,7 @@ fn handle_request(
             }
             let mut state = state.lock().expect("mock state lock");
             let size = data.len() as u64;
+            state.request_bytes_received += size;
             // RFC 8620 §6.1: oversize uploads return a request-level limit error.
             if state.size_upload.is_some_and(|limit| size > limit) {
                 drop(state);

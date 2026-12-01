@@ -22,6 +22,8 @@ pub struct ServerState {
     pub method_calls: Vec<String>,
     /// Authenticated API requests dispatched to method handlers.
     pub api_requests: usize,
+    /// Total HTTP request body bytes received on `/jmap` and `/upload/*`.
+    pub request_bytes_received: u64,
     /// Requests refused with HTTP 401 before dispatch.
     pub unauthorized_responses: usize,
     /// Capability URNs omitted from the session document.
@@ -136,6 +138,12 @@ pub struct ServerState {
     /// Cyrus's pre-standardization `Calendar/set` parser (CYRUS-RFC-FINDINGS.md
     /// Finding 21), which instead expects `onDestroyRemoveEvents`.
     pub calendar_destroy_rejects_remove_contents: bool,
+    /// Refuse `Blob/copy` with a method-level error of this type.
+    pub refuse_blob_copy: Option<String>,
+    /// Answer every `Blob/copy` id in `notCopied` with a `SetError` of this type.
+    pub blob_copy_not_copied: Option<String>,
+    /// Reject every `Email/import` item in `notCreated` with a `SetError` of this type.
+    pub reject_email_import: Option<String>,
     /// Failing advertised capability name when simulated.
     pub failing_capability: Option<String>,
     /// Active hostile scenarios for simulating adversarial server conditions.
@@ -163,6 +171,7 @@ impl ServerState {
             accounts: BTreeMap::new(),
             method_calls: Vec::new(),
             api_requests: 0,
+            request_bytes_received: 0,
             unauthorized_responses: 0,
             omitted_capabilities: BTreeSet::new(),
             omit_primary_accounts: false,
@@ -219,6 +228,9 @@ impl ServerState {
             disable_principal_query: false,
             email_update_always_not_found: false,
             calendar_destroy_rejects_remove_contents: false,
+            refuse_blob_copy: None,
+            blob_copy_not_copied: None,
+            reject_email_import: None,
             failing_capability: None,
             hostile_scenarios: BTreeSet::new(),
             cached_replayed_response: None,
