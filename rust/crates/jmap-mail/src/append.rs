@@ -37,6 +37,8 @@
 //! `message_info::set_pending_append` marks the row with the destination
 //! mailbox. `replay_append` is the reconnect walk that uploads a pending
 //! append, called from `synchronize.rs`'s own `synchronize_sync`.
+//! `queue_append` saves the summary at once, because Evolution does not save
+//! it after a draft save. Otherwise a crash before the next save loses the draft.
 //!
 //! `replay_append` gives up on a pending append that [`Error::TooLarge`]
 //! refuses: the message cannot shrink between retries, so retrying it on
@@ -50,16 +52,18 @@
 //! [`MailSync::import_message`]: jmap_mail_sync::MailSync::import_message
 
 use std::ffi::{CStr, CString, c_int};
+use std::ptr;
 
 use eds_sys::{
     CAMEL_FOLDER_ERROR_INVALID, CamelFolder, CamelFolderClass, CamelFolderSummary,
     CamelMessageInfo, CamelMimeMessage, camel_folder_changed, camel_folder_error_quark,
     camel_folder_get_folder_summary, camel_folder_get_full_name, camel_folder_summary_add,
-    camel_folder_summary_get, camel_message_info_clone, camel_message_info_get_date_received,
-    camel_message_info_set_folder_flagged, camel_message_info_set_uid,
+    camel_folder_summary_get, camel_folder_summary_save, camel_message_info_clone,
+    camel_message_info_get_date_received, camel_message_info_set_folder_flagged,
+    camel_message_info_set_uid,
 };
 use gio_sys::GCancellable;
-use glib_sys::{GError, GFALSE, GTRUE, g_strdup, gboolean, gchar};
+use glib_sys::{GError, GFALSE, GTRUE, g_clear_error, g_strdup, gboolean, gchar};
 use jmap_backend_core::cancel::observe;
 use jmap_backend_core::error::{fail_bool, set_raw_gerror};
 use jmap_backend_core::marshal::read_string;
@@ -263,6 +267,16 @@ unsafe fn queue_append(
     // this uid as a server id.
     unsafe {
         camel_folder_summary_add(summary, row.as_ptr(), GTRUE);
+        // Write the row to disk now. Evolution does not save after a draft
+        // save, so a crash before the next save loses the draft.
+        let mut failure: *mut GError = ptr::null_mut();
+        if camel_folder_summary_save(summary, &mut failure) == GFALSE {
+            tracing::warn!(
+                error = %crate::cache::describe(failure),
+                "could not save the summary after an offline append"
+            );
+        }
+        g_clear_error(&mut failure);
     }
 
     let mut changes = Changes::new();
