@@ -288,6 +288,30 @@ unsafe fn queued_rows(summary: *mut CamelFolderSummary) -> Vec<CString> {
     }
 }
 
+/// Sends the keyword change of each queued row, before a refresh lists the
+/// folder.
+///
+/// IMAPX also writes its changes before each refresh. Work Online skips its
+/// flush when the store is already connecting, so a refresh can be the first
+/// call with a connection. A row that fails keeps its mark for the next
+/// synchronisation, and the refresh continues.
+///
+/// # Safety
+///
+/// `folder` must point at a live `CamelFolder`, and `summary` at its summary.
+pub(crate) unsafe fn push_queued_keywords(
+    folder: *mut CamelFolder,
+    summary: *mut CamelFolderSummary,
+) {
+    // SAFETY: the contract above.
+    for uid in unsafe { queued_rows(summary) } {
+        // SAFETY: the contract above.
+        if let Err(problem) = unsafe { push_row(folder, summary, &uid) } {
+            tracing::debug!(uid = ?uid, %problem, "a queued keyword change waits");
+        }
+    }
+}
+
 /// Sends the change of one row, and removes the row from the work list if the
 /// row is settled.
 ///

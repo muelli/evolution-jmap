@@ -167,6 +167,10 @@ pub(crate) unsafe extern "C" fn refresh_info_sync(
                 }
             }
 
+            // Send the changes that wait on rows first, as IMAPX does. The
+            // listing then already holds them.
+            crate::synchronize::push_queued_keywords(folder, summary);
+
             // The question this folder is in a position to ask. A summary that
             // remembers a state can ask what changed since it; one that does
             // not — a mailbox never refreshed, or one whose header was written
