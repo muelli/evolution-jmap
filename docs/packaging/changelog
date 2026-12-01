@@ -26,6 +26,20 @@ evolution-jmap (0.8.0) unstable; urgency=medium
     to 30 seconds for a push connection to an unreachable server. A
     push refresh pass no longer loses its folder changes when the
     account is closed during the pass.
+  * OAuth 2.0 sign-in now works on Stalwart 1.2.1. Each authorization
+    request now has a random state, and Stalwart 1.2.1 refuses a
+    request without one. The add-on accepts an authorization code only
+    with the state that it sent for the account (RFC 6749, section
+    10.12). This stops a forged redirect from connecting your account to
+    a different account on the server.
+  * "Look Up Account Details" now also offers a password account when
+    the server offers OAuth 2.0. The OAuth 2.0 account stays the default
+    choice. Before, the lookup offered only OAuth 2.0 on such a server.
+  * A new collection account stays a JMAP account when the server also
+    serves CalDAV and CardDAV, for example Stalwart. Before, the account
+    wizard also turned on the CalDAV/CardDAV result and wrote it over
+    the JMAP result. The account then became a WebDAV account and asked
+    for a password, also when you picked OAuth 2.0.
   * An empty OAuth 2.0 access token is now refused. Before, each
     request sent an empty bearer token and the refresh reported
     success.
@@ -46,8 +60,18 @@ evolution-jmap (0.8.0) unstable; urgency=medium
     refresh catches it within ten minutes.
   * Fixed a rare crash when resolving a built-in calendar time zone,
     found with AddressSanitizer.
+  * A flag change made in Work Offline now reaches the server at the
+    next folder refresh after Work Online. Before, it could wait until
+    you changed another flag in that folder.
+  * On an account that also shows shared mailboxes, a new folder (for
+    example Snoozed after the first snooze) no longer moves the
+    selection to another folder. Before, the add-on could confuse a
+    shared mailbox with one of your own and reload the full folder tree.
+  * Cancel now stops a request to a slow server at once. Before, it
+    could wait until the connection timed out. A push connection to a
+    server that does not answer also closes at once now.
 
- -- Tobias Mueller <muelli@cryptobitch.de>  Mon, 30 Nov 2026 17:10:18 +0000
+ -- Tobias Mueller <muelli@cryptobitch.de>  Tue, 01 Dec 2026 07:00:00 +0000
 
 evolution-jmap (0.8.0~rc1) unstable; urgency=medium
 

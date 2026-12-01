@@ -5,7 +5,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 # NEWS
 
-## 0.8.0 (2026-11-30)
+## 0.8.0 (2026-12-01)
 
 - Ubuntu 26.04 (Evolution and Evolution Data Server 3.56) is now the
   minimum. Ubuntu 24.04 and other platforms with an older Evolution are no
@@ -68,6 +68,9 @@ SPDX-License-Identifier: GPL-3.0-or-later
   example Snoozed after the first snooze) no longer moves the selection to
   another folder. Before, the add-on could confuse a shared mailbox with
   one of your own and reload the full folder tree.
+- Cancel now stops a request to a slow server at once. Before, it could
+  wait until the connection timed out. A push connection to a server that
+  does not answer also closes at once now.
 
 ### Known issues
 

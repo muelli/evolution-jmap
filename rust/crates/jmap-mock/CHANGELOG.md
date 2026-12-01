@@ -12,9 +12,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
-## [0.8.0] - 2026-11-30
+## [0.8.0] - 2026-12-01
 
 ### Added
+- `jmap-mockd --oauth2` approves a sign-in at once: `/oauth/authorize`
+  redirects with a code and the `state` of the request, and the token
+  response has a refresh token. Thus the EDS sign-in window completes
+  with no user. (`424edf83`)
 - `--seed-scale` with `--scale-mails`, `--scale-mailboxes`,
   `--scale-contacts` and `--scale-events` in `jmap-mockd`, and
   `MockServerBuilder::scale_seed()` and `with_scale_seed()`: seed the default
