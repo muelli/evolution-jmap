@@ -163,6 +163,6 @@ fn last_known_color_slot_initializes_empty_preserves_identity_and_stores_value()
         .expect("last_known_color initialized");
     assert!(std::ptr::eq(slot1, slot2));
 
-    *slot1.write().unwrap() = Some("#62a0ea".to_string());
-    assert_eq!(*slot2.read().unwrap(), Some("#62a0ea".to_string()));
+    *slot1.write().unwrap() = Some(Some("#62a0ea".to_string()));
+    assert_eq!(*slot2.read().unwrap(), Some(Some("#62a0ea".to_string())));
 }

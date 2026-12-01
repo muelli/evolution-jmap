@@ -1,0 +1,219 @@
+// SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The colour baseline of `source_changed` on a real `ECalMetaBackend`.
+//!
+//! A source change for another reason, for example a rename, must not send
+//! the local colour to the server. Only a colour change by the user is sent.
+
+use std::ffi::{CStr, CString};
+use std::ptr;
+
+use eds_sys::{
+    E_SOURCE_EXTENSION_AUTHENTICATION, E_SOURCE_EXTENSION_CALENDAR, E_SOURCE_EXTENSION_SECURITY,
+    ECalMetaBackend, ESourceSelectable, I_CAL_VEVENT_COMPONENT, e_source_authentication_set_host,
+    e_source_authentication_set_port, e_source_get_extension, e_source_security_set_secure,
+    e_source_selectable_set_color, e_source_set_display_name,
+};
+use glib_sys::{GError, GTRUE, g_error_free};
+use gobject_sys::{g_object_new, g_object_unref, g_type_class_peek};
+use jmap_backend_cal::backend::{JmapCalBackend, JmapCalBackendClass};
+use jmap_backend_core::source::OwnedSource;
+use jmap_backend_core::subclass::register_static;
+use jmap_mock::MockServer;
+
+/// A real backend object on a source that points to `server`.
+struct Backend {
+    raw: *mut ECalMetaBackend,
+    source: OwnedSource,
+}
+
+impl Backend {
+    fn new(server: &MockServer, color: Option<&str>) -> Self {
+        let port: u16 = server
+            .origin()
+            .rsplit_once(':')
+            .and_then(|(_, port)| port.parse().ok())
+            .expect("the origin of the mock ends in a port");
+        let source = OwnedSource::new("jmap-cal-color-baseline");
+        // SAFETY: a live source; each extension is created on demand and owned
+        // by the source, and each setter copies its value.
+        unsafe {
+            let calendar =
+                e_source_get_extension(source.as_ptr(), E_SOURCE_EXTENSION_CALENDAR.as_ptr());
+            if let Some(color) = color {
+                let color = CString::new(color).unwrap();
+                e_source_selectable_set_color(calendar.cast::<ESourceSelectable>(), color.as_ptr());
+            }
+            let auth =
+                e_source_get_extension(source.as_ptr(), E_SOURCE_EXTENSION_AUTHENTICATION.as_ptr());
+            e_source_authentication_set_host(auth.cast(), c"127.0.0.1".as_ptr());
+            e_source_authentication_set_port(auth.cast(), port);
+            let security =
+                e_source_get_extension(source.as_ptr(), E_SOURCE_EXTENSION_SECURITY.as_ptr());
+            e_source_security_set_secure(security.cast(), 0);
+        }
+        let gtype = register_static::<JmapCalBackend>();
+        // SAFETY: a registered type, construct properties of `ECalBackend`,
+        // and a NULL terminator.
+        let raw = unsafe {
+            g_object_new(
+                gtype,
+                c"source".as_ptr(),
+                source.as_ptr(),
+                c"kind".as_ptr(),
+                I_CAL_VEVENT_COMPONENT,
+                ptr::null::<std::ffi::c_void>(),
+            )
+        }
+        .cast::<ECalMetaBackend>();
+        assert!(!raw.is_null(), "g_object_new returned NULL");
+        Self { raw, source }
+    }
+
+    fn class(&self) -> &JmapCalBackendClass {
+        let gtype = register_static::<JmapCalBackend>();
+        // SAFETY: the object holds a reference to its class.
+        unsafe { &*g_type_class_peek(gtype).cast::<JmapCalBackendClass>() }
+    }
+
+    fn connect(&self) {
+        let connect = self
+            .class()
+            .parent_class
+            .connect_sync
+            .expect("connect_sync");
+        let mut error: *mut GError = ptr::null_mut();
+        // SAFETY: a live backend; NULL credentials and out-parameters are allowed.
+        let ok = unsafe {
+            connect(
+                self.raw,
+                ptr::null(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                &mut error,
+            )
+        };
+        if !error.is_null() {
+            // SAFETY: a GError that connect_sync set.
+            let message = unsafe { CStr::from_ptr((*error).message) }
+                .to_string_lossy()
+                .into_owned();
+            unsafe { g_error_free(error) };
+            panic!("connect_sync failed: {message}");
+        }
+        assert_eq!(ok, GTRUE, "connect_sync failed");
+    }
+
+    fn rename(&self, name: &str) {
+        let name = CString::new(name).unwrap();
+        // SAFETY: a live source; the setter copies the string.
+        unsafe { e_source_set_display_name(self.source.as_ptr(), name.as_ptr()) };
+        self.source_changed();
+    }
+
+    fn recolor(&self, color: &str) {
+        let color = CString::new(color).unwrap();
+        // SAFETY: a live source with a calendar extension; the setter copies.
+        unsafe {
+            let calendar =
+                e_source_get_extension(self.source.as_ptr(), E_SOURCE_EXTENSION_CALENDAR.as_ptr());
+            e_source_selectable_set_color(calendar.cast::<ESourceSelectable>(), color.as_ptr());
+        }
+        self.source_changed();
+    }
+
+    fn source_changed(&self) {
+        let source_changed = self
+            .class()
+            .parent_class
+            .source_changed
+            .expect("source_changed");
+        // SAFETY: a live, connected backend.
+        unsafe { source_changed(self.raw) };
+    }
+}
+
+impl Drop for Backend {
+    fn drop(&mut self) {
+        // SAFETY: the reference that g_object_new returned.
+        unsafe { g_object_unref(self.raw.cast()) };
+    }
+}
+
+fn calendar_sets(server: &MockServer) -> usize {
+    let state = server.state();
+    let state = state.lock().expect("mock state lock");
+    state
+        .method_calls
+        .iter()
+        .filter(|name| *name == "Calendar/set")
+        .count()
+}
+
+fn server_with_calendar() -> MockServer {
+    let server = MockServer::builder().start();
+    server.with_account_mut(server.account_id(), |account| {
+        account.seed_calendar("Personal", true);
+    });
+    server
+}
+
+#[test]
+fn a_rename_of_a_calendar_without_a_colour_sends_no_colour() {
+    let server = server_with_calendar();
+    let backend = Backend::new(&server, None);
+    backend.connect();
+
+    backend.rename("Personal, renamed");
+
+    assert_eq!(
+        calendar_sets(&server),
+        0,
+        "a rename sent the built-in default colour to the server"
+    );
+}
+
+#[test]
+fn a_rename_of_a_calendar_with_a_colour_sends_no_colour() {
+    let server = server_with_calendar();
+    let backend = Backend::new(&server, Some("#ff8800"));
+    backend.connect();
+
+    backend.rename("Personal, renamed");
+
+    assert_eq!(
+        calendar_sets(&server),
+        0,
+        "a rename sent the colour to the server"
+    );
+}
+
+#[test]
+fn a_colour_change_by_the_user_is_sent_once() {
+    let server = server_with_calendar();
+    let backend = Backend::new(&server, Some("#ff8800"));
+    backend.connect();
+
+    backend.recolor("#33d17a");
+    backend.rename("Personal, renamed");
+
+    assert_eq!(
+        calendar_sets(&server),
+        1,
+        "the colour change must reach the server once"
+    );
+    let state = server.state();
+    let state = state.lock().expect("mock state lock");
+    let account = state
+        .account(&server.account_id())
+        .expect("the default account");
+    let colors: Vec<_> = account
+        .calendars
+        .iter()
+        .filter_map(|(_, c)| c.color.clone())
+        .collect();
+    assert_eq!(colors, vec!["#33d17a".to_owned()]);
+}

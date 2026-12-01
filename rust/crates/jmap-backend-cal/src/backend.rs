@@ -60,8 +60,9 @@ pub struct JmapCalBackend {
     parent: ECalMetaBackend,
     /// Connection and push lifecycle state.
     pub state: MetaState<CalSync>,
-    /// Baseline color tracked for detecting local changes in `source_changed`.
-    last_known_color: Slot<RwLock<Option<String>>>,
+    /// The colour that the server and the source agree on, for `source_changed`.
+    /// The outer `None` means "not known yet": `connect_sync` sets it once from the source.
+    last_known_color: Slot<RwLock<Option<Option<String>>>>,
     /// Monotonic counter incremented whenever a refresh fetches server state.
     refresh_generation: AtomicU64,
 }
@@ -106,7 +107,7 @@ impl JmapCalBackend {
     }
 
     /// Accesses the last known color slot if initialized.
-    pub fn last_known_color(&self) -> Option<&RwLock<Option<String>>> {
+    pub fn last_known_color(&self) -> Option<&RwLock<Option<Option<String>>>> {
         self.last_known_color.get()
     }
 }
@@ -239,6 +240,14 @@ unsafe extern "C" fn connect_sync(
                 |sync| start_push(meta_backend, sync),
                 |sync| push::authorization_headers(sync.client()),
             );
+            // The source holds the server colour or the local pick. A later
+            // change for another reason, such as a rename, must not send it.
+            if let Some(slot) = backend.last_known_color() {
+                let mut baseline = write(slot);
+                if baseline.is_none() {
+                    *baseline = Some(marshal::selectable_color(source));
+                }
+            }
             // Sets writable on the backend; EDS overwrites connected-writable from this value.
             e_cal_backend_set_writable(
                 meta_backend.cast(),
@@ -480,9 +489,14 @@ unsafe extern "C" fn source_changed(meta_backend: *mut ECalMetaBackend) {
             let current = marshal::selectable_color(source);
 
             let mut baseline = write(baseline_slot);
-            match ops::on_source_changed(sync, current.as_deref(), baseline.as_deref()) {
+            // Without a baseline, the current colour is not a change by the user.
+            let Some(known) = baseline.as_ref() else {
+                *baseline = Some(current);
+                return;
+            };
+            match ops::on_source_changed(sync, current.as_deref(), known.as_deref()) {
                 ops::ColorOutcome::Unchanged | ops::ColorOutcome::Failed => {}
-                ops::ColorOutcome::Pushed(pushed) => *baseline = pushed,
+                ops::ColorOutcome::Pushed(pushed) => *baseline = Some(pushed),
             }
         });
     }
