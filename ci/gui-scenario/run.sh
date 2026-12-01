@@ -49,7 +49,13 @@
 # and changes no other scenario's behaviour.
 #
 # GUI_SCENARIO_KILLS and GUI_SCENARIO_SEED go to the scenario unchanged.
-# scenarios/sigkill-mail-sync.py reads them.
+# scenarios/sigkill-mail-sync.py reads them. The GUI_SCENARIO_SOAK_* settings
+# also go to the scenario unchanged; scenarios/soak.py reads them (see
+# ci/soak.sh). GUI_SCENARIO_SOAK_LOAD names a file outside this tree, so the
+# container mounts it read-only at the same path.
+# EVOLUTION_JMAP_STALL_MS goes to Evolution and to the D-Bus services. It turns
+# on the main-loop stall watchdog. GUI_SCENARIO_LOG_LEVEL sets
+# EVOLUTION_JMAP_LOG (default: trace).
 #
 # Each scenario writes to $GUI_SCENARIO_ARTIFACTS/<scenario>/ (default
 # build/gui-scenario/): numbered screenshots of the key steps, the logs of
@@ -221,6 +227,9 @@ if [ "$host" -eq 0 ]; then
 			live_mount_args=(-v "$GUI_SCENARIO_STATE_FILE:$GUI_SCENARIO_STATE_FILE:ro")
 		fi
 	fi
+	if [ -n "${GUI_SCENARIO_SOAK_LOAD:-}" ]; then
+		live_mount_args+=(-v "$GUI_SCENARIO_SOAK_LOAD:$GUI_SCENARIO_SOAK_LOAD:ro")
+	fi
 	if [ -n "$locale" ]; then
 		extra_flags+=(--locale "$locale")
 	fi
@@ -248,6 +257,13 @@ if [ "$host" -eq 0 ]; then
 		-e JMAP_LIVE_SERVER_IMAP_CONTAINER_PORT \
 		-e GUI_SCENARIO_KILLS \
 		-e GUI_SCENARIO_SEED \
+		-e GUI_SCENARIO_SOAK_DURATION \
+		-e GUI_SCENARIO_SOAK_INTERVAL \
+		-e GUI_SCENARIO_SOAK_RATE \
+		-e GUI_SCENARIO_SOAK_STALL_FAIL_MS \
+		-e GUI_SCENARIO_SOAK_LOAD \
+		-e GUI_SCENARIO_LOG_LEVEL \
+		-e EVOLUTION_JMAP_STALL_MS \
 		"${live_env_args[@]}" \
 		"$IMAGE" \
 		bash -c '
@@ -360,7 +376,8 @@ run_scenario() {
 		LANG="${locale:-C}"
 		LC_ALL="${locale:-C}"
 		NO_AT_BRIDGE=0
-		EVOLUTION_JMAP_LOG=trace
+		EVOLUTION_JMAP_LOG="${GUI_SCENARIO_LOG_LEVEL:-trace}"
+		EVOLUTION_JMAP_STALL_MS="${EVOLUTION_JMAP_STALL_MS:-}"
 		PYTHONPATH="$ROOT/ci/gui-scenario"
 		PYTHONDONTWRITEBYTECODE=1
 		GUI_SCENARIO_LOCALE="$locale"
@@ -377,6 +394,11 @@ run_scenario() {
 		GUI_SCENARIO_STATE_FILE="${GUI_SCENARIO_STATE_FILE:-}"
 		GUI_SCENARIO_KILLS="${GUI_SCENARIO_KILLS:-}"
 		GUI_SCENARIO_SEED="${GUI_SCENARIO_SEED:-}"
+		GUI_SCENARIO_SOAK_DURATION="${GUI_SCENARIO_SOAK_DURATION:-}"
+		GUI_SCENARIO_SOAK_INTERVAL="${GUI_SCENARIO_SOAK_INTERVAL:-}"
+		GUI_SCENARIO_SOAK_RATE="${GUI_SCENARIO_SOAK_RATE:-}"
+		GUI_SCENARIO_SOAK_STALL_FAIL_MS="${GUI_SCENARIO_SOAK_STALL_FAIL_MS:-}"
+		GUI_SCENARIO_SOAK_LOAD="${GUI_SCENARIO_SOAK_LOAD:-}"
 		JMAP_LIVE_SERVER_REBASE_URLS="$live"
 	)
 
@@ -421,7 +443,7 @@ run_scenario() {
 		# activation environment needs DISPLAY. A window manager gives the
 		# windows a position and the keyboard focus.
 		"${session_env[@]}" dbus-update-activation-environment DISPLAY EVOLUTION_JMAP_LOG \
-			JMAP_LIVE_SERVER_REBASE_URLS
+			EVOLUTION_JMAP_STALL_MS JMAP_LIVE_SERVER_REBASE_URLS
 
 		# A scenario account with a user name needs a secret store: EDS and
 		# Evolution keep a password in `org.freedesktop.secrets`, not in the
