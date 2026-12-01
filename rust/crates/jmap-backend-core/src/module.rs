@@ -18,6 +18,7 @@ use crate::trampoline::guard;
 pub fn load(context: &str, register: impl FnOnce()) {
     guard(context, (), || {
         crate::logging::init();
+        crate::stall::start_from_env();
         crate::i18n::bind();
         register();
     });

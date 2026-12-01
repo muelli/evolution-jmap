@@ -1,0 +1,420 @@
+// SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! A watchdog that reports a blocked main loop, for soak and scale runs.
+//!
+//! The watchdog is off by default. Set [`STALL_ENV_VAR`] to a number of
+//! milliseconds to turn it on in each process that loads a module of this
+//! repository. A stall is a time over that limit in which the main loop
+//! dispatches nothing. The user sees it as a frozen window.
+//!
+//! ## How it measures
+//!
+//! A timeout source on the main context records the time of each beat. A
+//! watcher thread looks at the last beat. When the loop is blocked for longer
+//! than the limit, the watcher sends a signal to the thread that runs the
+//! loop. The signal handler records the stack of that thread. At the next
+//! beat, the loop thread reports the stall: its duration and that stack.
+//!
+//! The frames are return addresses with the object file and the nearest
+//! dynamic symbol. Rust code in a module has few dynamic symbols. To find the
+//! function, give the offset in the object file to `addr2line`.
+//!
+//! ## Limits
+//!
+//! The handler calls glibc's `backtrace`, which reads the unwind tables
+//! under the dynamic loader's lock. A thread that is blocked inside
+//! `dlopen` then waits for itself. Use the watchdog only for test runs.
+//! One watchdog per process: the signal is process-wide, and the copy of
+//! this crate in each module has its own statics.
+
+use std::ffi::{CStr, c_int, c_void};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use glib_sys::{
+    GMainContext, GSource, g_source_attach, g_source_destroy, g_source_set_callback,
+    g_source_unref, g_timeout_source_new, gboolean, gpointer,
+};
+
+/// The env var that turns the watchdog on, e.g. `EVOLUTION_JMAP_STALL_MS=200`.
+pub const STALL_ENV_VAR: &str = "EVOLUTION_JMAP_STALL_MS";
+
+/// The most frames that one stack sample keeps.
+const MAX_FRAMES: usize = 64;
+
+/// The longest time that the watcher waits for the handler to take a sample.
+const SAMPLE_WAIT: Duration = Duration::from_millis(100);
+
+/// The states of [`SAMPLE`].
+const IDLE: u8 = 0;
+const REQUESTED: u8 = 1;
+const WRITING: u8 = 2;
+const TAKEN: u8 = 3;
+
+/// Whether a watchdog of this copy of the crate runs.
+static ACTIVE: AtomicBool = AtomicBool::new(false);
+
+/// The handshake between the watcher thread, the handler and the beat.
+static SAMPLE: AtomicU8 = AtomicU8::new(IDLE);
+
+/// The stack sample that the handler writes. Only the loop thread reads it.
+static FRAME_COUNT: AtomicUsize = AtomicUsize::new(0);
+static FRAMES: [AtomicUsize; MAX_FRAMES] = [const { AtomicUsize::new(0) }; MAX_FRAMES];
+
+unsafe extern "C" {
+    /// glibc's `backtrace(3)`, from `<execinfo.h>`.
+    fn backtrace(buffer: *mut *mut c_void, size: c_int) -> c_int;
+}
+
+/// One frame of the stack of a blocked thread.
+#[derive(Debug, Clone)]
+pub struct Frame {
+    /// The return address, or the address of the interrupted instruction.
+    pub address: usize,
+    /// The object file that holds the address.
+    pub object: Option<String>,
+    /// The offset of the address in the object file.
+    pub offset: usize,
+    /// The nearest dynamic symbol at or below the address.
+    pub symbol: Option<String>,
+}
+
+impl std::fmt::Display for Frame {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let object = self.object.as_deref().unwrap_or("?");
+        write!(f, "{:#x} {object}+{:#x}", self.address, self.offset)?;
+        if let Some(symbol) = &self.symbol {
+            write!(f, " ({symbol})")?;
+        }
+        Ok(())
+    }
+}
+
+/// A time in which the main loop dispatched nothing.
+#[derive(Debug, Clone)]
+pub struct Stall {
+    /// The time that the loop was blocked, at least.
+    pub duration: Duration,
+    /// The stack of the blocked thread, innermost first. Empty when the
+    /// stall ended before the watcher took a sample.
+    pub frames: Vec<Frame>,
+}
+
+/// The limit in [`STALL_ENV_VAR`]: a positive number of milliseconds.
+pub fn limit(value: Option<&str>) -> Option<Duration> {
+    match value?.trim().parse::<u64>() {
+        Ok(0) | Err(_) => None,
+        Ok(milliseconds) => Some(Duration::from_millis(milliseconds)),
+    }
+}
+
+/// Starts a watchdog on the default main context when [`STALL_ENV_VAR`] is
+/// set. Each stall goes to the log as a warning. Call it more than once: only
+/// the first call does something.
+pub fn start_from_env() {
+    static STARTED: OnceLock<()> = OnceLock::new();
+    STARTED.get_or_init(|| {
+        let Some(limit) = limit(std::env::var(STALL_ENV_VAR).ok().as_deref()) else {
+            return;
+        };
+        // SAFETY: null is the default main context, which runs until the process ends.
+        if let Some(watchdog) = unsafe { watch(std::ptr::null_mut(), limit, log_stall) } {
+            // The default main context runs until the process ends.
+            std::mem::forget(watchdog);
+            tracing::info!("stall watchdog on: limit {} ms", limit.as_millis());
+        }
+    });
+}
+
+fn log_stall(stall: Stall) {
+    let frames: Vec<String> = stall.frames.iter().map(Frame::to_string).collect();
+    tracing::warn!(
+        stall_ms = stall.duration.as_millis() as u64,
+        "main loop blocked for at least {} ms; stack of the blocked thread:\n  {}",
+        stall.duration.as_millis(),
+        frames.join("\n  ")
+    );
+}
+
+/// The state that the beat and the watcher thread share.
+struct Shared {
+    start: Instant,
+    interval: Duration,
+    limit: Duration,
+    /// The time of the last beat, in nanoseconds after `start`.
+    last_beat: AtomicU64,
+    /// The number of beats so far.
+    beats: AtomicU64,
+    /// One more than the beat count that the last sample belongs to; 0 for none.
+    sampled: AtomicU64,
+    /// The thread that runs the loop, known after the first beat.
+    thread: OnceLock<libc::pthread_t>,
+    stop: AtomicBool,
+    report: Box<dyn Fn(Stall) + Send + Sync>,
+}
+
+impl Shared {
+    fn now(&self) -> u64 {
+        u64::try_from(self.start.elapsed().as_nanos()).unwrap_or(u64::MAX)
+    }
+}
+
+/// A running watchdog. [`Watchdog::stop`] ends it.
+pub struct Watchdog {
+    shared: Arc<Shared>,
+    source: *mut GSource,
+    watcher: Option<JoinHandle<()>>,
+    previous: libc::sigaction,
+}
+
+/// Starts a watchdog on `context` (null for the default main context).
+///
+/// `report` runs on the thread that runs the loop, once for each stall over
+/// `limit`. Returns `None` when a watchdog already runs in this process, or
+/// when another component uses the signal.
+///
+/// # Safety
+///
+/// `context` must be null or a live `GMainContext`. One thread must iterate
+/// it until [`Watchdog::stop`] returns, and that thread must stay alive.
+pub unsafe fn watch(
+    context: *mut GMainContext,
+    limit: Duration,
+    report: impl Fn(Stall) + Send + Sync + 'static,
+) -> Option<Watchdog> {
+    if ACTIVE.swap(true, Ordering::AcqRel) {
+        return None;
+    }
+    let Some(previous) = install_handler() else {
+        ACTIVE.store(false, Ordering::Release);
+        tracing::info!("stall watchdog not started here: its signal already has a handler");
+        return None;
+    };
+    let interval = (limit / 4).clamp(Duration::from_millis(5), Duration::from_secs(1));
+    let shared = Arc::new(Shared {
+        start: Instant::now(),
+        interval,
+        limit,
+        last_beat: AtomicU64::new(0),
+        beats: AtomicU64::new(0),
+        sampled: AtomicU64::new(0),
+        thread: OnceLock::new(),
+        stop: AtomicBool::new(false),
+        report: Box::new(report),
+    });
+    let milliseconds = u32::try_from(interval.as_millis()).unwrap_or(u32::MAX);
+    // SAFETY: the source is new. Its callback data is a strong reference that
+    // `release` drops when GLib destroys the source. `context` is null or a
+    // live context, by the contract of this function.
+    let source = unsafe {
+        let source = g_timeout_source_new(milliseconds);
+        g_source_set_callback(
+            source,
+            Some(beat),
+            Arc::into_raw(Arc::clone(&shared)) as gpointer,
+            Some(release),
+        );
+        g_source_attach(source, context);
+        source
+    };
+    let watcher_shared = Arc::clone(&shared);
+    let watcher = std::thread::Builder::new()
+        .name("jmap-stall-watchdog".into())
+        .spawn(move || run_watcher(&watcher_shared))
+        .ok();
+    Some(Watchdog {
+        shared,
+        source,
+        watcher,
+        previous,
+    })
+}
+
+impl Watchdog {
+    /// Stops the watcher, removes the beat and gives the signal back.
+    pub fn stop(mut self) {
+        self.shared.stop.store(true, Ordering::Release);
+        if let Some(watcher) = self.watcher.take() {
+            let _ = watcher.join();
+        }
+        // SAFETY: `source` is the source that `watch` attached; this is the
+        // reference that `watch` kept. `previous` came from `sigaction`.
+        unsafe {
+            g_source_destroy(self.source);
+            g_source_unref(self.source);
+            libc::sigaction(signal(), &self.previous, std::ptr::null_mut());
+        }
+        SAMPLE.store(IDLE, Ordering::Release);
+        ACTIVE.store(false, Ordering::Release);
+    }
+}
+
+/// The signal that asks the loop thread for a stack sample.
+fn signal() -> c_int {
+    libc::SIGRTMIN() + 5
+}
+
+/// Installs [`take_sample`] for [`signal`] if nothing else handles it.
+/// Returns the disposition to restore.
+fn install_handler() -> Option<libc::sigaction> {
+    // SAFETY: `sigaction` reads and writes plain structs that live on this stack.
+    unsafe {
+        let mut previous: libc::sigaction = std::mem::zeroed();
+        if libc::sigaction(signal(), std::ptr::null(), &mut previous) != 0
+            || previous.sa_sigaction != libc::SIG_DFL
+        {
+            return None;
+        }
+        // The first call of `backtrace` loads libgcc_s. Do it here, not in the handler.
+        let mut warm_up = [std::ptr::null_mut(); 4];
+        backtrace(warm_up.as_mut_ptr(), warm_up.len() as c_int);
+        let mut action: libc::sigaction = std::mem::zeroed();
+        action.sa_sigaction = take_sample as extern "C" fn(c_int) as libc::sighandler_t;
+        action.sa_flags = libc::SA_RESTART;
+        libc::sigemptyset(&mut action.sa_mask);
+        if libc::sigaction(signal(), &action, std::ptr::null_mut()) != 0 {
+            return None;
+        }
+        Some(previous)
+    }
+}
+
+/// The signal handler: records the stack of the thread that it interrupts.
+extern "C" fn take_sample(_signal: c_int) {
+    if SAMPLE
+        .compare_exchange(REQUESTED, WRITING, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return;
+    }
+    // SAFETY: `backtrace` writes at most `MAX_FRAMES` pointers to the buffer.
+    // errno belongs to the interrupted code, so the handler restores it.
+    unsafe {
+        let errno = *libc::__errno_location();
+        let mut buffer = [std::ptr::null_mut(); MAX_FRAMES];
+        let count = backtrace(buffer.as_mut_ptr(), MAX_FRAMES as c_int).max(0) as usize;
+        for (slot, frame) in FRAMES.iter().zip(buffer.iter().take(count)) {
+            slot.store(*frame as usize, Ordering::Relaxed);
+        }
+        FRAME_COUNT.store(count.min(MAX_FRAMES), Ordering::Relaxed);
+        *libc::__errno_location() = errno;
+    }
+    SAMPLE.store(TAKEN, Ordering::Release);
+}
+
+/// The beat on the loop thread. Reports a stall when the gap is too long.
+unsafe extern "C" fn beat(data: gpointer) -> gboolean {
+    // SAFETY: `data` is the strong reference that `watch` gave to the source.
+    let shared = unsafe { &*(data as *const Shared) };
+    // SAFETY: `pthread_self` has no preconditions.
+    shared
+        .thread
+        .get_or_init(|| unsafe { libc::pthread_self() });
+    let now = shared.now();
+    let previous = shared.last_beat.swap(now, Ordering::AcqRel);
+    let count = shared.beats.fetch_add(1, Ordering::AcqRel);
+    let frames = take_frames(shared.sampled.load(Ordering::Acquire) == count + 1);
+    let blocked =
+        Duration::from_nanos(now.saturating_sub(previous)).saturating_sub(shared.interval);
+    if count > 0 && blocked > shared.limit {
+        crate::trampoline::guard("stall report", (), || {
+            (shared.report)(Stall {
+                duration: blocked,
+                frames,
+            })
+        });
+    }
+    glib_sys::GTRUE
+}
+
+/// Returns the sample of the handler when `wanted`, and makes room for the next one.
+fn take_frames(wanted: bool) -> Vec<Frame> {
+    if SAMPLE.load(Ordering::Acquire) != TAKEN {
+        return Vec::new();
+    }
+    let count = FRAME_COUNT.load(Ordering::Relaxed);
+    let addresses: Vec<usize> = FRAMES
+        .iter()
+        .take(count)
+        .map(|slot| slot.load(Ordering::Relaxed))
+        .collect();
+    SAMPLE.store(IDLE, Ordering::Release);
+    if wanted {
+        addresses.into_iter().map(describe).collect()
+    } else {
+        Vec::new()
+    }
+}
+
+/// Names the object file and the nearest dynamic symbol of `address`.
+fn describe(address: usize) -> Frame {
+    let mut frame = Frame {
+        address,
+        object: None,
+        offset: address,
+        symbol: None,
+    };
+    // SAFETY: `dladdr` fills `info` and accepts any address.
+    let mut info: libc::Dl_info = unsafe { std::mem::zeroed() };
+    if unsafe { libc::dladdr(address as *const c_void, &mut info) } == 0 {
+        return frame;
+    }
+    if !info.dli_fname.is_null() {
+        // SAFETY: a non-null `dli_fname` is a string that the loader keeps.
+        let path = unsafe { CStr::from_ptr(info.dli_fname) }.to_string_lossy();
+        frame.object = Some(path.rsplit('/').next().unwrap_or(&path).to_owned());
+        frame.offset = address.wrapping_sub(info.dli_fbase as usize);
+    }
+    if !info.dli_sname.is_null() {
+        // SAFETY: a non-null `dli_sname` is a string that the loader keeps.
+        let name = unsafe { CStr::from_ptr(info.dli_sname) }.to_string_lossy();
+        let into = address.wrapping_sub(info.dli_saddr as usize);
+        frame.symbol = Some(format!("{name}+{into:#x}"));
+    }
+    frame
+}
+
+/// Drops the strong reference of the beat source.
+unsafe extern "C" fn release(data: gpointer) {
+    // SAFETY: `data` is the pointer that `Arc::into_raw` made in `watch`.
+    drop(unsafe { Arc::from_raw(data as *const Shared) });
+}
+
+/// The watcher thread: asks for a stack sample once in each long stall.
+fn run_watcher(shared: &Shared) {
+    while !shared.stop.load(Ordering::Acquire) {
+        std::thread::sleep(shared.interval);
+        let Some(&thread) = shared.thread.get() else {
+            continue;
+        };
+        // Read the count before the time, so a beat in between looks short.
+        let count = shared.beats.load(Ordering::Acquire);
+        let since = shared
+            .now()
+            .saturating_sub(shared.last_beat.load(Ordering::Acquire));
+        if Duration::from_nanos(since) <= shared.limit + shared.interval
+            || shared.sampled.load(Ordering::Acquire) == count + 1
+        {
+            continue;
+        }
+        if SAMPLE
+            .compare_exchange(IDLE, REQUESTED, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            continue;
+        }
+        shared.sampled.store(count + 1, Ordering::Release);
+        // SAFETY: `thread` runs the loop. The loop of a watchdog outlives the
+        // watchdog, and `stop` joins this thread.
+        unsafe { libc::pthread_kill(thread, signal()) };
+        let deadline = Instant::now() + SAMPLE_WAIT;
+        while SAMPLE.load(Ordering::Acquire) != TAKEN && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        // A handler that did not start in time must not write later.
+        let _ = SAMPLE.compare_exchange(REQUESTED, IDLE, Ordering::AcqRel, Ordering::Acquire);
+    }
+}

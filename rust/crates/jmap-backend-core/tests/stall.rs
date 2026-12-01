@@ -1,0 +1,130 @@
+// SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The stall watchdog reports a blocked main loop with its duration and stack.
+//!
+//! This file is a test binary of its own, because the watchdog installs a
+//! handler for a process-wide signal. Each file in `tests/` gets its own
+//! process.
+
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use glib_sys::{
+    GFALSE, GMainContext, g_idle_source_new, g_main_context_iteration, g_main_context_new,
+    g_main_context_unref, g_source_attach, g_source_set_callback, g_source_unref, gboolean,
+    gpointer,
+};
+use jmap_backend_core::stall::{self, Stall};
+
+// Wide margins, so a busy test machine does not look like a stall.
+const LIMIT: Duration = Duration::from_millis(250);
+const BLOCK: Duration = Duration::from_millis(1000);
+
+/// Blocks the thread that runs it. The test looks for this frame in the stack.
+#[inline(never)]
+fn block_the_loop() {
+    std::thread::sleep(BLOCK);
+}
+
+unsafe extern "C" fn block_once(_data: gpointer) -> gboolean {
+    block_the_loop();
+    GFALSE
+}
+
+unsafe extern "C" fn pause_briefly(_data: gpointer) -> gboolean {
+    std::thread::sleep(LIMIT / 4);
+    GFALSE
+}
+
+/// Runs one idle callback on `context`.
+fn add_idle(context: *mut GMainContext, callback: unsafe extern "C" fn(gpointer) -> gboolean) {
+    // SAFETY: the source is new; `g_source_attach` takes its own reference.
+    unsafe {
+        let source = g_idle_source_new();
+        g_source_set_callback(source, Some(callback), std::ptr::null_mut(), None);
+        g_source_attach(source, context);
+        g_source_unref(source);
+    }
+}
+
+/// Iterates `context` on this thread for `time`, also when it has no source.
+fn iterate_for(context: *mut GMainContext, time: Duration) {
+    let end = Instant::now() + time;
+    while Instant::now() < end {
+        // SAFETY: this thread is the only thread that iterates `context`.
+        if unsafe { g_main_context_iteration(context, GFALSE) } == GFALSE {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+}
+
+/// Whether a frame address is in the body of `block_the_loop`.
+fn in_block_the_loop(address: usize) -> bool {
+    let start = block_the_loop as fn() as usize;
+    (start..start + 256).contains(&address)
+}
+
+#[test]
+fn a_stall_over_the_limit_is_reported_with_its_duration_and_the_blocked_stack() {
+    // SAFETY: a new context, owned by this test.
+    let context = unsafe { g_main_context_new() };
+    let (sender, stalls) = mpsc::channel::<Stall>();
+    // SAFETY: this thread iterates `context` until the watchdog stops.
+    let watchdog = unsafe {
+        stall::watch(context, LIMIT, move |stall| {
+            let _ = sender.send(stall);
+        })
+    }
+    .expect("the watchdog starts");
+
+    iterate_for(context, Duration::from_millis(300));
+    add_idle(context, pause_briefly);
+    iterate_for(context, Duration::from_millis(300));
+    assert!(
+        stalls.try_recv().is_err(),
+        "a loop that runs, or pauses under the limit, has no stall"
+    );
+
+    add_idle(context, block_once);
+    iterate_for(context, BLOCK + Duration::from_millis(300));
+    let stall = stalls
+        .recv_timeout(Duration::from_secs(2))
+        .expect("the blocked loop is reported");
+    assert!(
+        stall.duration >= BLOCK - LIMIT / 2 && stall.duration < BLOCK * 3,
+        "the stall lasted about {BLOCK:?}, reported {:?}",
+        stall.duration
+    );
+    assert!(
+        stall
+            .frames
+            .iter()
+            .any(|frame| in_block_the_loop(frame.address)),
+        "the stack of the blocked thread has `block_the_loop`: {:#?}",
+        stall.frames
+    );
+    assert!(
+        stall.frames.iter().any(|frame| frame
+            .symbol
+            .as_deref()
+            .is_some_and(|name| name.contains("nanosleep"))),
+        "the blocked thread was in a sleep: {:#?}",
+        stall.frames
+    );
+    assert!(stalls.try_recv().is_err(), "one stall gives one report");
+
+    watchdog.stop();
+    // SAFETY: the watchdog removed its source; nothing else holds the context.
+    unsafe { g_main_context_unref(context) };
+}
+
+#[test]
+fn the_limit_comes_from_a_number_of_milliseconds() {
+    assert_eq!(stall::limit(Some("200")), Some(Duration::from_millis(200)));
+    assert_eq!(stall::limit(Some(" 50 ")), Some(Duration::from_millis(50)));
+    assert_eq!(stall::limit(None), None);
+    assert_eq!(stall::limit(Some("")), None);
+    assert_eq!(stall::limit(Some("0")), None);
+    assert_eq!(stall::limit(Some("fast")), None);
+}

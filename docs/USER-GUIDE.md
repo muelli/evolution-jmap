@@ -259,6 +259,7 @@ A few actions need the server at once. Evolution shows an "offline" message or a
 
   When you are done, run `systemctl --user unset-environment EVOLUTION_JMAP_LOG`, then do the `--quit` and `restart` steps again.
 - To get `trace` logs from only one part, give a filter, for example `EVOLUTION_JMAP_LOG=warn,jmap_client=trace`. The value uses the `EnvFilter` syntax of the Rust `tracing-subscriber` crate.
+- To find out why a window freezes, start Evolution with `EVOLUTION_JMAP_STALL_MS=200 evolution`. Each time the main loop is blocked for more than 200 ms, the log gets a warning with the duration and the stack of the blocked thread. Use it only to find a problem.
 - To watch the live user-session logs, run `journalctl --user -f`.
 - At the `trace` level, the log contains the body of each JMAP request and response. These bodies contain your mail, contacts and calendar events: subjects, addresses, message previews, attachment names and the text of contacts and events. The log does not contain your password or your tokens.
 - Use `trace` only to find a problem. Set the level back to `debug` or lower when you are done.
