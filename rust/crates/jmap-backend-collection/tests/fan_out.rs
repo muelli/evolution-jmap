@@ -20,10 +20,11 @@ use std::ffi::CString;
 use std::ptr;
 
 use eds_sys::{
-    E_SOURCE_EXTENSION_AUTHENTICATION, ESource, ESourceAuthentication,
+    E_SOURCE_EXTENSION_AUTHENTICATION, E_SOURCE_EXTENSION_CALENDAR, ESource, ESourceAuthentication,
     e_source_authentication_get_host, e_source_authentication_get_port,
     e_source_authentication_get_type, e_source_get_display_name, e_source_get_extension,
-    e_source_has_extension, e_source_new_with_uid,
+    e_source_has_extension, e_source_new_with_uid, e_source_selectable_dup_color,
+    e_source_selectable_set_color,
 };
 use glib_sys::GFALSE;
 use gobject_sys::{GObject, g_object_ref, g_object_unref};
@@ -105,6 +106,9 @@ struct Collection {
     /// fixtures are plain sources, not the `EServerSideSource`s that
     /// `e_server_side_source_set_remote_deletable` needs.
     remote_deletable: RefCell<Vec<(String, bool)>>,
+    /// The colours of the calendars, task lists and memo lists of other
+    /// accounts, as the registry has them.
+    other_colors: Vec<String>,
 }
 
 impl Collection {
@@ -199,6 +203,19 @@ unsafe impl jmap_backend_collection::fan_out::Collection for Collection {
     fn existing_children(&self) -> Vec<*mut ESource> {
         self.calls.borrow_mut().push("existing_children");
         self.existing.iter().map(Source::dup).collect()
+    }
+
+    fn used_colors(&self) -> Vec<String> {
+        // The registry also holds each child that this fan-out exported.
+        let published = self.published.borrow();
+        let mut used = self.other_colors.clone();
+        // SAFETY: this collection still holds a reference to each published child.
+        used.extend(
+            published
+                .iter()
+                .filter_map(|child| unsafe { calendar_color(*child) }),
+        );
+        used
     }
 
     fn set_remote_deletable(&self, child: *mut ESource, deletable: bool) {
@@ -335,6 +352,142 @@ fn host_and_port(source: *mut ESource) -> (Option<String>, u16) {
             e_source_authentication_get_port(auth),
         )
     }
+}
+
+/// The colour of the calendar extension, or `None` without that extension.
+///
+/// # Safety
+///
+/// `source` must be a live `ESource`.
+unsafe fn calendar_color(source: *mut ESource) -> Option<String> {
+    // SAFETY: a live source; the extension is owned by the source.
+    unsafe {
+        if e_source_has_extension(source, E_SOURCE_EXTENSION_CALENDAR.as_ptr()) == GFALSE {
+            return None;
+        }
+        let selectable = e_source_get_extension(source, E_SOURCE_EXTENSION_CALENDAR.as_ptr());
+        let color = e_source_selectable_dup_color(selectable.cast());
+        let value = jmap_backend_core::marshal::read_string(color);
+        glib_sys::g_free(color.cast());
+        value
+    }
+}
+
+fn calendar_fanout(calendars: Vec<Resource>) -> Fanout {
+    Fanout {
+        shared: Vec::new(),
+        parts: Parts::ALL,
+        layout: CollectionLayout {
+            mail: None,
+            contacts: None,
+            calendars: Some(account()),
+        },
+        address_books: Vec::new(),
+        calendars,
+    }
+}
+
+#[test]
+fn a_new_calendar_without_a_server_colour_gets_the_first_free_palette_colour() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let collection = Collection {
+        other_colors: vec!["#62a0ea".to_owned(), "#1C71D8".to_owned()],
+        ..Collection::default()
+    };
+    let calendars = vec![resource("c1"), resource("c2")];
+    // SAFETY: the collection satisfies the trait's contract.
+    let report = unsafe {
+        apply_fanout(
+            &collection,
+            &calendar_fanout(calendars),
+            &connection(),
+            false,
+        )
+    };
+    assert_eq!(report.children.len(), 2, "{report:?}");
+
+    let colors: Vec<_> = report
+        .children
+        .iter()
+        // SAFETY: the collection holds each created child.
+        .map(|id| unsafe { calendar_color(collection.child(id)) })
+        .collect();
+    assert_eq!(
+        colors,
+        vec![Some("#57e389".to_owned()), Some("#2ec27e".to_owned())],
+        "each new calendar takes the next colour that no other calendar uses"
+    );
+}
+
+#[test]
+fn a_server_colour_wins_over_the_local_pick() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let collection = Collection::default();
+    let mut calendar = resource("c1");
+    calendar.color = Some("#ff8800".to_owned());
+    // SAFETY: the collection satisfies the trait's contract.
+    let report = unsafe {
+        apply_fanout(
+            &collection,
+            &calendar_fanout(vec![calendar]),
+            &connection(),
+            false,
+        )
+    };
+    let child = collection.child(&report.children[0]);
+    // SAFETY: the collection holds the created child.
+    assert_eq!(unsafe { calendar_color(child) }.as_deref(), Some("#ff8800"));
+}
+
+#[test]
+fn a_calendar_from_the_cache_keeps_its_colour() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let cached = written_child(ChildKind::Calendar, "c1");
+    // SAFETY: a live source with a calendar extension.
+    unsafe {
+        let selectable = e_source_get_extension(cached.0, E_SOURCE_EXTENSION_CALENDAR.as_ptr());
+        e_source_selectable_set_color(selectable.cast(), c"#c061cb".as_ptr());
+    }
+    let resource_id = ChildKind::Calendar.resource_id(&Id::new("c1"));
+    let collection = Collection {
+        cached: vec![(resource_id.clone(), cached)],
+        other_colors: vec!["#62a0ea".to_owned()],
+        ..Collection::default()
+    };
+    // SAFETY: the collection satisfies the trait's contract.
+    unsafe {
+        apply_fanout(
+            &collection,
+            &calendar_fanout(vec![resource("c1")]),
+            &connection(),
+            false,
+        )
+    };
+    let child = &collection.cached[0].1;
+    // SAFETY: a live source this test holds.
+    assert_eq!(
+        unsafe { calendar_color(child.0) }.as_deref(),
+        Some("#c061cb"),
+        "the colour of a calendar from an earlier session is the user's choice"
+    );
+}
+
+#[test]
+fn an_address_book_gets_no_colour() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let collection = Collection::default();
+    // SAFETY: the collection satisfies the trait's contract.
+    let report = unsafe {
+        apply_fanout(
+            &collection,
+            &fanout_of(vec![resource("b1")]),
+            &connection(),
+            false,
+        )
+    };
+    let child = collection.child(&report.children[0]);
+    // SAFETY: the collection holds the created child.
+    assert_eq!(unsafe { calendar_color(child) }, None);
 }
 
 fn display_name(source: *mut ESource) -> Option<String> {

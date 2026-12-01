@@ -83,7 +83,7 @@
 use eds_sys::ESource;
 use jmap_backend_core::owned::Owned;
 use jmap_backend_core::source;
-use jmap_collection_sync::child_source::Connection;
+use jmap_collection_sync::child_source::{Connection, EXTENSION_CALENDAR};
 use jmap_collection_sync::{Fanout, Setting};
 
 use crate::authenticate::Login;
@@ -126,6 +126,14 @@ pub unsafe trait Collection {
     /// This method takes the pointer and not its reference. The caller keeps the
     /// reference from [`Collection::new_child`] and releases it after the call.
     fn publish(&self, child: *mut ESource);
+
+    /// The colours of all calendars, task lists and memo lists in the
+    /// registry, with the default colour for a source that has none.
+    /// [`adopt`] gives a new calendar without a server colour a colour from
+    /// this list that is free. The default gives an empty list.
+    fn used_colors(&self) -> Vec<String> {
+        Vec::new()
+    }
 
     /// `e_collection_backend_list_contacts_sources()` followed by
     /// `e_collection_backend_list_calendar_sources()`, as one list: each child
@@ -284,6 +292,16 @@ pub unsafe fn apply_fanout<C: Collection + ?Sized>(
     report
 }
 
+/// Whether `settings` are for a calendar without a server colour.
+fn needs_local_color(settings: &[Setting]) -> bool {
+    let calendar = |key: &str| {
+        settings
+            .iter()
+            .any(|setting| setting.group == EXTENSION_CALENDAR && setting.key == key)
+    };
+    calendar("BackendName") && !calendar("Color")
+}
+
 /// One child: created, fully written, and exported if it is new.
 ///
 /// This is separate from [`apply_fanout`] because it contains the rule (export
@@ -327,6 +345,11 @@ pub unsafe fn adopt<C: Collection + ?Sized>(
             // tunnel hides.
             // SAFETY: `source` is alive, as the call above already used it.
             unsafe { jmap_backend_core::rebase::write(source.as_ptr(), rebase_urls) };
+            if is_new && needs_local_color(settings) {
+                let color = crate::color::pick(&collection.used_colors());
+                // SAFETY: `source` is alive, as the calls above already used it.
+                unsafe { crate::color::set_calendar_color(source.as_ptr(), color) };
+            }
             if is_new {
                 collection.publish(source.as_ptr());
             }

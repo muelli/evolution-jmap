@@ -1264,6 +1264,16 @@ unsafe impl Collection for Live {
         self.export(child, "authenticate_sync");
     }
 
+    fn used_colors(&self) -> Vec<String> {
+        // SAFETY: a valid backend. The server is `(transfer full)`. NULL means
+        // that the registry server is gone, and then no colour is in use.
+        unsafe {
+            Owned::<ESourceRegistryServer>::from_raw(e_collection_backend_ref_server(self.0))
+                .map(|server| crate::color::registry_colors(server.as_ptr()))
+                .unwrap_or_default()
+        }
+    }
+
     fn existing_children(&self) -> Vec<*mut ESource> {
         // Address books and calendars, in that order, and never mail. This
         // backend creates no mail children, so it must not remove them. Two

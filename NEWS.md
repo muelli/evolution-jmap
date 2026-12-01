@@ -7,6 +7,11 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 ## Unreleased
 
+- A new calendar of a JMAP account that has no colour on the server now
+  gets a colour that no other calendar, task list or memo list uses, from
+  the palette that Evolution offers. Before, all such calendars showed the
+  same blue. The colour stays on your computer. A colour from the server
+  always wins.
 - A change to a calendar that is not a colour change, for example a
   rename, no longer sends the local colour to the server. Before, the
   first such change wrote the colour that Evolution showed, also when the
