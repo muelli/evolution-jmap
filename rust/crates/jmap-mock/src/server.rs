@@ -161,6 +161,7 @@ pub struct MockServerBuilder {
     sieve_validate_long_error: bool,
     tasks_enabled: bool,
     websocket_enabled: bool,
+    websocket_supports_push: bool,
     refuse_websocket_upgrade: bool,
     scale_seed: Option<crate::scale::ScaleSeedOptions>,
     faults: Faults,
@@ -207,6 +208,14 @@ impl MockServerBuilder {
     /// `urn:ietf:params:jmap:websocket` with `supportsPush: true`.
     pub fn with_websocket(mut self) -> Self {
         self.websocket_enabled = true;
+        self
+    }
+
+    /// Configure whether the advertised `urn:ietf:params:jmap:websocket`
+    /// capability reports `supportsPush`. Implies [`Self::with_websocket`].
+    pub fn with_websocket_supports_push(mut self, supports_push: bool) -> Self {
+        self.websocket_enabled = true;
+        self.websocket_supports_push = supports_push;
         self
     }
 
@@ -694,6 +703,7 @@ impl MockServerBuilder {
         state.sieve_validate_long_error = self.sieve_validate_long_error;
         state.tasks_enabled = self.tasks_enabled;
         state.websocket_enabled = self.websocket_enabled;
+        state.websocket_supports_push = self.websocket_supports_push;
         state.refuse_websocket_upgrade = self.refuse_websocket_upgrade;
         state.disable_principal_query = self.faults.disable_principal_query;
         state.email_update_always_not_found = self.faults.email_update_always_not_found;
@@ -864,6 +874,7 @@ impl MockServer {
             sieve_validate_long_error: false,
             tasks_enabled: false,
             websocket_enabled: false,
+            websocket_supports_push: true,
             refuse_websocket_upgrade: false,
             scale_seed: None,
             faults: Faults::default(),
@@ -1857,7 +1868,7 @@ fn session_document(state: &ServerState, origin: &str, authorized: bool) -> Sess
             CAPABILITY_WEBSOCKET.to_owned(),
             json!({
                 "url": format!("{ws_origin}/jmap/ws"),
-                "supportsPush": true,
+                "supportsPush": state.websocket_supports_push,
             }),
         );
     }
