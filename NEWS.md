@@ -64,6 +64,10 @@ SPDX-License-Identifier: GPL-3.0-or-later
 - A flag change made in Work Offline now reaches the server at the next
   folder refresh after Work Online. Before, it could wait until you
   changed another flag in that folder.
+- On an account that also shows shared mailboxes, a new folder (for
+  example Snoozed after the first snooze) no longer moves the selection to
+  another folder. Before, the add-on could confuse a shared mailbox with
+  one of your own and reload the full folder tree.
 
 ### Known issues
 
