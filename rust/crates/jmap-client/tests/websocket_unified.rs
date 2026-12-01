@@ -347,6 +347,93 @@ fn http_only_server_reports_http_only_mode() {
 }
 
 #[test]
+fn websocket_without_push_support_uses_websocket_for_requests_and_eventsource_for_push() {
+    let server = MockServer::builder()
+        .with_websocket_supports_push(false)
+        .start();
+    let client = Client::builder()
+        .websocket_config(fast_ws_config())
+        .connect(server.origin(), Credentials::none())
+        .expect("connect");
+
+    // Requests still go over WebSocket when supportsPush is false.
+    let echo1 = client.echo(json!({"ws": 1})).expect("first ws echo");
+    assert_eq!(echo1, json!({"ws": 1}));
+    assert_eq!(server.websocket_requests(), 1);
+    assert_eq!(server.api_requests(), 0);
+    assert_eq!(client.transport_mode(), TransportMode::WebSocket);
+
+    // Push must fall back to EventSource rather than going silent.
+    let mut sub = client
+        .unified_push(&["Email"])
+        .expect("start unified push with supportsPush=false");
+    server.wait_for_event_source_subscriber(Duration::from_secs(2));
+    assert_eq!(
+        server.websocket_push_subscribers(),
+        0,
+        "must not send WebSocketPushEnable when supportsPush is false"
+    );
+
+    let pushed = state_change("A1", "Email", "77");
+    server.push_state_change(&pushed);
+    let got = sub
+        .recv_timeout(Duration::from_secs(2))
+        .expect("EventSource must deliver StateChange when WebSocket supportsPush is false");
+    assert_eq!(got.changed, pushed.changed);
+
+    // Subsequent requests keep using WebSocket.
+    let echo2 = client.echo(json!({"ws": 2})).expect("second ws echo");
+    assert_eq!(echo2, json!({"ws": 2}));
+    assert_eq!(server.websocket_requests(), 2);
+    assert_eq!(server.api_requests(), 0);
+
+    sub.stop();
+}
+
+#[test]
+fn unified_push_drop_connection_and_cancel_flag_work_for_backend_supervisors() {
+    let server = MockServer::builder().with_websocket().start();
+    let client = Client::builder()
+        .websocket_config(fast_ws_config())
+        .connect(server.origin(), Credentials::none())
+        .expect("connect");
+
+    let mut sub = client.unified_push(&["Email"]).expect("start unified push");
+    server.wait_for_websocket_push_subscriber(Duration::from_secs(2));
+
+    let first = state_change("A1", "Email", "10");
+    server.push_state_change(&first);
+    let got1 = sub
+        .recv_timeout(Duration::from_secs(2))
+        .expect("initial push");
+    assert_eq!(got1.changed, first.changed);
+    let saved_ps = sub.push_state().expect("pushState captured");
+
+    let cancel = sub.cancel_flag();
+    assert!(!cancel.is_cancelled());
+
+    let dropper = sub.connection_dropper();
+    dropper();
+
+    assert!(
+        wait_until(Duration::from_secs(3), || {
+            sub.ws_reconnect_count() >= 1 && server.websocket_push_subscribers() >= 1
+        }),
+        "connection_dropper must trigger a WebSocket reconnect"
+    );
+    let seen_states = server.received_websocket_push_states();
+    assert!(
+        seen_states
+            .iter()
+            .any(|s| s.as_deref() == Some(saved_ps.as_str())),
+        "reconnect after drop_connection must send saved pushState {saved_ps}, saw {seen_states:?}"
+    );
+
+    sub.stop();
+    assert!(cancel.is_cancelled());
+}
+
+#[test]
 #[ignore = "needs a real JMAP server; see docs/manual-test-live-server.md"]
 fn live_websocket_vs_http_request_latency() {
     use jmap_proto::mail::Mailbox;
@@ -408,19 +495,54 @@ fn live_websocket_vs_http_request_latency() {
 
     ws_latencies.sort();
     http_latencies.sort();
+    let ws_min = ws_latencies[0];
     let ws_median = ws_latencies[iterations / 2];
+    let ws_p95 = ws_latencies[(iterations * 95) / 100];
+    let http_min = http_latencies[0];
     let http_median = http_latencies[iterations / 2];
+    let http_p95 = http_latencies[(iterations * 95) / 100];
 
     eprintln!(
-        "LIVE LATENCY ({iterations} Core/echo): WebSocket total={:?} median={:?} | HTTP total={:?} median={:?}",
-        ws_total, ws_median, http_total, http_median
+        "LIVE LATENCY ({iterations} Core/echo): WebSocket total={ws_total:?} min={ws_min:?} median={ws_median:?} p95={ws_p95:?} | HTTP total={http_total:?} min={http_min:?} median={http_median:?} p95={http_p95:?}",
     );
 
-    // Also verify unified push + request over the same WebSocket connection on
-    // live Stalwart by creating and destroying a temporary mailbox.
     let account = ws_client
         .primary_account(CAPABILITY_MAIL)
         .expect("primary mail account");
+
+    // Measure Mailbox/get latency over both transports.
+    let mut ws_mb_latencies = Vec::with_capacity(iterations);
+    let ws_mb_total_start = Instant::now();
+    for _ in 0..iterations {
+        let t0 = Instant::now();
+        let _ = ws_client.mailbox_get(&account).expect("ws Mailbox/get");
+        ws_mb_latencies.push(t0.elapsed());
+    }
+    let ws_mb_total = ws_mb_total_start.elapsed();
+
+    let mut http_mb_latencies = Vec::with_capacity(iterations);
+    let http_mb_total_start = Instant::now();
+    for _ in 0..iterations {
+        let t0 = Instant::now();
+        let _ = http_client.mailbox_get(&account).expect("http Mailbox/get");
+        http_mb_latencies.push(t0.elapsed());
+    }
+    let http_mb_total = http_mb_total_start.elapsed();
+
+    ws_mb_latencies.sort();
+    http_mb_latencies.sort();
+    eprintln!(
+        "LIVE LATENCY ({iterations} Mailbox/get): WebSocket total={ws_mb_total:?} min={:?} median={:?} p95={:?} | HTTP total={http_mb_total:?} min={:?} median={:?} p95={:?}",
+        ws_mb_latencies[0],
+        ws_mb_latencies[iterations / 2],
+        ws_mb_latencies[(iterations * 95) / 100],
+        http_mb_latencies[0],
+        http_mb_latencies[iterations / 2],
+        http_mb_latencies[(iterations * 95) / 100],
+    );
+
+    // Also verify unified push + request over the same WebSocket connection on
+    // live Stalwart, including drop and reconnect recovery.
     let mut sub = ws_client
         .unified_push(&["Mailbox"])
         .expect("start unified push on live server");
@@ -442,6 +564,24 @@ fn live_websocket_vs_http_request_latency() {
         sub.push_state()
     );
 
-    let _ = ws_client.mailbox_destroy(&account, &mb_id);
+    // Drop the live WebSocket and confirm unified transport reconnects and
+    // still delivers push and requests cleanly.
+    sub.drop_connection();
+    assert!(
+        wait_until(Duration::from_secs(5), || sub.ws_reconnect_count() >= 1),
+        "live unified WebSocket must reconnect after drop_connection"
+    );
+    ws_client
+        .mailbox_destroy(&account, &mb_id)
+        .expect("destroy temporary mailbox after WebSocket reconnect");
+    let pushed_after = sub
+        .recv_timeout(Duration::from_secs(5))
+        .expect("live WebSocket push StateChange after reconnect");
+    eprintln!(
+        "LIVE PUSH AFTER RECONNECT (reconnects={}): received StateChange {:?}",
+        sub.ws_reconnect_count(),
+        pushed_after.changed,
+    );
+
     sub.stop();
 }
