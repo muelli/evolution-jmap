@@ -1649,6 +1649,7 @@ fn filed_somewhere(account: &AccountState, email: &Email) -> Result<(), SetError
 /// `Email/import` (RFC 8621 §4.8): parse uploaded blobs and keep blob bytes.
 pub fn email_import(state: &mut ServerState, arguments: Value) -> Result<Value, MethodError> {
     let request: EmailImportRequest = parse_arguments(arguments)?;
+    let reject_email_import = state.reject_email_import.clone();
     let account = account_mut(state, &request.account_id)?;
 
     let old_state = account.emails.state();
@@ -1663,6 +1664,10 @@ pub fn email_import(state: &mut ServerState, arguments: Value) -> Result<Value, 
     let mut to_create: Vec<(Id, Email)> = Vec::new();
 
     for (creation_id, import) in request.emails {
+        if let Some(error_type) = &reject_email_import {
+            not_created.insert(creation_id, SetError::new(error_type.clone()));
+            continue;
+        }
         match imported(account, &import) {
             Ok(email) => {
                 // Return only the four RFC-selected server fields.

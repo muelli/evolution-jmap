@@ -189,12 +189,27 @@ pub fn blob_copy(
     arguments: Value,
 ) -> Result<Value, MethodError> {
     let request: BlobCopyRequest = parse_arguments(arguments)?;
+    if let Some(error_type) = state.refuse_blob_copy.clone() {
+        return Err(MethodError::new(error_type));
+    }
     let BlobCopyRequest {
         from_account_id,
         account_id,
         blob_ids,
         ..
     } = request;
+
+    if let Some(error_type) = state.blob_copy_not_copied.clone() {
+        let not_copied: BTreeMap<Id, SetError> = blob_ids
+            .into_iter()
+            .map(|id| (id, SetError::new(error_type.clone())))
+            .collect();
+        return to_result(
+            &BlobCopyResponse::new(from_account_id, account_id)
+                .with_copied(BTreeMap::new())
+                .with_not_copied(not_copied),
+        );
+    }
 
     let source = state
         .account(&from_account_id)
