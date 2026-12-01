@@ -5,6 +5,14 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 # NEWS
 
+## Unreleased
+
+- A save on the Server Filters page that turns a Sieve script on or off
+  now relies on the script state of the server alone. Stalwart 1.2.1 and
+  Cyrus change that state when the active script changes. With Stalwart
+  before 1.2.1, a save can again undo an activation change that another
+  client made after the page loaded. Update Stalwart to 1.2.1 or later.
+
 ## 0.8.0 (2026-12-01)
 
 - Ubuntu 26.04 (Evolution and Evolution Data Server 3.56) is now the

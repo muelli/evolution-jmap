@@ -54,8 +54,9 @@ pub enum SieveSetErrorKind {
 
 /// Map a [`SetError`] to its typed [`SieveSetErrorKind`], if recognized.
 ///
-/// Matches both standard RFC 9661 error types and early-draft variants returned
-/// by Stalwart and Cyrus (`invalidScript` and `scriptIsActive`).
+/// Matches both standard RFC 9661 error types and early-draft variants
+/// (`invalidScript` and `scriptIsActive`). Cyrus sends these. Stalwart before
+/// 1.2.1 sends them too.
 pub fn set_error_kind(error: &SetError) -> Option<SieveSetErrorKind> {
     match error.error_type.as_str() {
         sieve_set_error::INVALID_SIEVE | "invalidScript" => Some(SieveSetErrorKind::InvalidSieve),
