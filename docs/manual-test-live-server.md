@@ -146,6 +146,7 @@ $ cargo test -p evolution-jmap-cal-sync -- --ignored
 $ cargo test -p evolution-jmap-collection-sync -- --ignored
 $ cargo test -p evolution-jmap-mail-sync -- --ignored
 $ cargo test -p jmap-config --test live_server_discover_and_register -- --ignored
+$ cargo test -p jmap-config --test live_server_oauth2_sign_in -- --ignored
 ```
 
 To run one file, use `--test <file>`. For example:
@@ -179,6 +180,7 @@ and `jmap-mail-sync`) take their sizes from `JMAP_SCALE_TEST_CARDS`,
 | Meeting invitations | `jmap-cal-sync/tests/live_server_scheduling.rs` | steps 3 and 3a |
 | Undo window of a delete: no destroy before the due time, undo, refused destroy (takes about one minute) | `jmap-backend-collection/tests/live_server_deferred_delete.rs` | steps 3 and 3a |
 | OAuth 2.0 discovery and dynamic client registration | `jmap-config/tests/live_server_discover_and_register.rs` | step 2 (URL only) |
+| OAuth 2.0 sign-in with `state` and PKCE, token, session (Stalwart login API) | `jmap-config/tests/live_server_oauth2_sign_in.rs` | step 3 |
 
 ### The write-path test
 
