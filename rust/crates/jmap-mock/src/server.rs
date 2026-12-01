@@ -21,6 +21,7 @@ use serde_json::{Value, json};
 
 use crate::auth::AuthConfig;
 use crate::dispatch;
+use crate::hold::{HoldPoint, HoldQueue, MethodHold};
 use crate::state::ServerState;
 
 pub const DEFAULT_ACCOUNT_ID: &str = "A1";
@@ -711,6 +712,7 @@ impl MockServerBuilder {
         let origin = format!("http://127.0.0.1:{port}");
 
         let auth = Arc::new(Mutex::new(self.auth));
+        let holds = Arc::new(HoldQueue::default());
 
         let stop = Arc::new(AtomicBool::new(false));
         let oauth = OAuthHandlers {
@@ -722,15 +724,17 @@ impl MockServerBuilder {
         let handle = std::thread::spawn({
             let state = Arc::clone(&state);
             let auth = Arc::clone(&auth);
+            let holds = Arc::clone(&holds);
             let stop = Arc::clone(&stop);
             let origin = origin.clone();
-            move || serve(server, state, auth, oauth, origin, stop)
+            move || serve(server, state, auth, holds, oauth, origin, stop)
         });
 
         MockServer {
             origin,
             state,
             auth,
+            holds,
             stop,
             handle: Some(handle),
         }
@@ -742,6 +746,7 @@ pub struct MockServer {
     origin: String,
     state: Arc<Mutex<ServerState>>,
     auth: Arc<Mutex<AuthConfig>>,
+    holds: Arc<HoldQueue>,
     stop: Arc<AtomicBool>,
     handle: Option<std::thread::JoinHandle<()>>,
 }
@@ -911,11 +916,26 @@ impl MockServer {
             std::thread::sleep(Duration::from_millis(5));
         }
     }
+
+    /// Arm a one-shot hold on the next `/jmap` request calling `method` before dispatch.
+    ///
+    /// While the matching request waits on a dedicated thread, other HTTP requests
+    /// proceed normally. Releasing the returned [`MethodHold`] runs dispatch against
+    /// the current server state and sends the HTTP response.
+    pub fn hold_next_method(&self, method: impl Into<String>) -> MethodHold {
+        self.hold_next_method_at(method, HoldPoint::BeforeDispatch)
+    }
+
+    /// Arm a one-shot hold on the next `/jmap` request calling `method` at `point`.
+    pub fn hold_next_method_at(&self, method: impl Into<String>, point: HoldPoint) -> MethodHold {
+        self.holds.arm(method.into(), point)
+    }
 }
 
 impl Drop for MockServer {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
+        self.holds.release_all_and_join();
         if let Some(handle) = self.handle.take() {
             let _ = handle.join();
         }
@@ -926,13 +946,14 @@ fn serve(
     server: tiny_http::Server,
     state: Arc<Mutex<ServerState>>,
     auth: Arc<Mutex<AuthConfig>>,
+    holds: Arc<HoldQueue>,
     oauth: OAuthHandlers,
     origin: String,
     stop: Arc<AtomicBool>,
 ) {
     while !stop.load(Ordering::SeqCst) {
         match server.recv_timeout(Duration::from_millis(20)) {
-            Ok(Some(request)) => handle_request(request, &state, &auth, &oauth, &origin),
+            Ok(Some(request)) => handle_request(request, &state, &auth, &holds, &oauth, &origin),
             Ok(None) => {}
             Err(_) => break,
         }
@@ -941,8 +962,9 @@ fn serve(
 
 fn handle_request(
     mut request: tiny_http::Request,
-    state: &Mutex<ServerState>,
+    state: &Arc<Mutex<ServerState>>,
     auth: &Mutex<AuthConfig>,
+    holds: &HoldQueue,
     oauth: &OAuthHandlers,
     origin: &str,
 ) {
@@ -1183,6 +1205,35 @@ fn handle_request(
             if request.as_reader().read_to_end(&mut body).is_err() {
                 respond_json(request, 400, &json!({"detail": "unreadable body"}));
                 return;
+            }
+            if let Some((point, gate)) = holds.take_matching(&body) {
+                match point {
+                    HoldPoint::BeforeDispatch => {
+                        let state = Arc::clone(state);
+                        let worker = std::thread::spawn(move || {
+                            gate.arrive_and_wait();
+                            let mut state = state.lock().expect("mock state lock");
+                            let (status, response) =
+                                dispatch::handle_api(&mut state, &body, caller.as_ref());
+                            drop(state);
+                            respond_json(request, status, &response);
+                        });
+                        holds.record_worker(worker);
+                        return;
+                    }
+                    HoldPoint::BeforeResponse => {
+                        let mut state = state.lock().expect("mock state lock");
+                        let (status, response) =
+                            dispatch::handle_api(&mut state, &body, caller.as_ref());
+                        drop(state);
+                        let worker = std::thread::spawn(move || {
+                            gate.arrive_and_wait();
+                            respond_json(request, status, &response);
+                        });
+                        holds.record_worker(worker);
+                        return;
+                    }
+                }
             }
             let mut state = state.lock().expect("mock state lock");
             let (status, response) = dispatch::handle_api(&mut state, &body, caller.as_ref());

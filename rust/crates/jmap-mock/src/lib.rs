@@ -15,6 +15,7 @@ mod calendars;
 mod contacts;
 mod dispatch;
 mod eventsource;
+mod hold;
 pub mod hostile;
 mod mail;
 mod message;
@@ -30,6 +31,7 @@ mod state;
 mod tasks;
 mod time;
 
+pub use hold::{HoldPoint, MethodHold};
 pub use hostile::HostileScenario;
 pub use mail::EmailSeed;
 pub use scale::{ScaleSeedOptions, seed_scale_account};
