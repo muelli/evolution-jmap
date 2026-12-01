@@ -158,6 +158,8 @@ pub struct ServerState {
     pub event_source: EventSourceHub,
     /// Advertise and serve `/jmap/ws` (RFC 8887) when true.
     pub websocket_enabled: bool,
+    /// Value of `supportsPush` in the advertised `urn:ietf:params:jmap:websocket` capability.
+    pub websocket_supports_push: bool,
     /// Reject `/jmap/ws` upgrades with HTTP 503 when true.
     pub refuse_websocket_upgrade: bool,
     /// Active `/jmap/ws` connections and push replay history.
@@ -246,6 +248,7 @@ impl ServerState {
             hostile_state_calls: 0,
             event_source: EventSourceHub::new(),
             websocket_enabled: false,
+            websocket_supports_push: true,
             refuse_websocket_upgrade: false,
             websocket: crate::websocket::WebSocketHub::default(),
         }
