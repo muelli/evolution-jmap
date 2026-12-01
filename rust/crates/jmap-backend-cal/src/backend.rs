@@ -7,24 +7,28 @@
 use std::ffi::CStr;
 use std::ops::Deref;
 use std::ptr;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, RwLock};
 
 use eds_sys::{
-    E_CAL_CLIENT_ERROR_OBJECT_NOT_FOUND, E_CAL_OBJ_MOD_ALL, E_CAL_OBJ_MOD_THIS,
-    E_CLIENT_ERROR_REPOSITORY_OFFLINE, EBackend, ECalBackend, ECalBackendSync, ECalComponent,
-    ECalMetaBackend, ECalMetaBackendClass, ECalOperationFlags, EConflictResolution, EDataCal,
-    ENamedParameters, ESourceAuthenticationResult, GTlsCertificateFlags, ICalComponent,
-    e_backend_get_source, e_cal_backend_set_writable, e_cal_backend_sync_modify_objects,
+    E_CACHE_LOCK_WRITE, E_CACHE_UNLOCK_COMMIT, E_CAL_CLIENT_ERROR_OBJECT_NOT_FOUND,
+    E_CAL_OBJ_MOD_ALL, E_CAL_OBJ_MOD_THIS, E_CLIENT_ERROR_REPOSITORY_OFFLINE, EBackend,
+    ECalBackend, ECalBackendSync, ECalComponent, ECalMetaBackend, ECalMetaBackendClass,
+    ECalObjModType, ECalOperationFlags, EConflictResolution, EDataCal, ENamedParameters,
+    ESourceAuthenticationResult, GTlsCertificateFlags, ICalComponent, e_backend_get_source,
+    e_cache_lock, e_cache_unlock, e_cal_backend_set_writable, e_cal_backend_sync_modify_objects,
     e_cal_cache_get_component, e_cal_cache_get_component_extra, e_cal_client_error_create,
-    e_cal_component_get_as_string, e_cal_meta_backend_ensure_connected_sync,
-    e_cal_meta_backend_get_type, e_cal_meta_backend_ref_cache, e_cal_meta_backend_schedule_refresh,
+    e_cal_component_get_as_string, e_cal_component_get_uid,
+    e_cal_meta_backend_ensure_connected_sync, e_cal_meta_backend_get_type,
+    e_cal_meta_backend_info_free, e_cal_meta_backend_process_changes_sync,
+    e_cal_meta_backend_ref_cache, e_cal_meta_backend_schedule_refresh,
     e_cal_util_set_alarm_acknowledged, e_client_error_create, e_util_free_nullable_object_slist,
-    time_t,
+    i_cal_component_get_uid, time_t,
 };
 use gio_sys::GCancellable;
 use glib_sys::{
-    GError, GFALSE, GSList, GTRUE, GType, g_free, g_slist_free_full, g_slist_prepend, gboolean,
-    gchar, guint16,
+    GError, GFALSE, GSList, GTRUE, GType, g_clear_error, g_free, g_slist_free_full,
+    g_slist_prepend, gboolean, gchar, guint16,
 };
 use gobject_sys::g_object_unref;
 use jmap_backend_core::cancel::observe;
@@ -41,7 +45,7 @@ use jmap_backend_core::retry::retry_on_authentication_failure;
 use jmap_backend_core::source::{backend_source, destination_address};
 use jmap_backend_core::subclass::{self, ObjectSubclass};
 use jmap_backend_core::trampoline::{guard, guard_bool, guard_value};
-use jmap_cal_sync::CalSync;
+use jmap_cal_sync::{CalSync, ComponentInfo, SyncError};
 use jmap_client::Credentials;
 
 use crate::connect::{self, ACCEPTED_AUTH_RESULT, write_auth_result};
@@ -58,6 +62,8 @@ pub struct JmapCalBackend {
     pub state: MetaState<CalSync>,
     /// Baseline color tracked for detecting local changes in `source_changed`.
     last_known_color: Slot<RwLock<Option<String>>>,
+    /// Monotonic counter incremented whenever a refresh fetches server state.
+    refresh_generation: AtomicU64,
 }
 
 /// Class struct holding vfunc pointers.
@@ -140,6 +146,11 @@ unsafe impl ObjectSubclass for JmapCalBackend {
 
         // Overrides parent receive_objects_sync to mark received changes.
         vfuncs.parent_class.receive_objects_sync = Some(receive_objects_sync);
+
+        // Wrap ECalBackendSync write vfuncs so a concurrent refresh cannot be
+        // overwritten by a save that loaded an older server version before locking.
+        vfuncs.parent_class.create_objects_sync = Some(create_objects_sync);
+        vfuncs.parent_class.modify_objects_sync = Some(modify_objects_sync);
 
         // Installs host reachability callback on EBackendClass.
         vfuncs
@@ -275,8 +286,13 @@ unsafe extern "C" fn list_existing_sync(
             |sync, error| {
                 let listed =
                     ops::list_existing(sync, out_new_sync_tag, out_existing_objects, error);
-                if listed != GFALSE && !out_existing_objects.is_null() {
-                    keep_cached_versions(meta_backend, *out_existing_objects, cancellable);
+                if listed != GFALSE {
+                    if let Some(backend) = instance(meta_backend) {
+                        backend.refresh_generation.fetch_add(1, Ordering::AcqRel);
+                    }
+                    if !out_existing_objects.is_null() {
+                        keep_cached_versions(meta_backend, *out_existing_objects, cancellable);
+                    }
                 }
                 listed
             },
@@ -317,6 +333,9 @@ unsafe extern "C" fn get_changes_sync(
                     error,
                 ) {
                     Outcome::Reported => {
+                        if let Some(backend) = instance(meta_backend) {
+                            backend.refresh_generation.fetch_add(1, Ordering::AcqRel);
+                        }
                         if !out_modified_objects.is_null() {
                             keep_cached_versions(meta_backend, *out_modified_objects, cancellable);
                         }
@@ -608,6 +627,310 @@ unsafe extern "C" fn receive_objects_sync(
                 scheduling::received(opflags, read_string(calobj).as_deref().unwrap_or_default());
             parent(backend, cal, cancellable, calobj, opflags, error);
         })
+    }
+}
+
+/// Wraps `ECalMetaBackend::create_objects_sync` to reconcile if a refresh ran
+/// concurrently with the create's unlocked save and load round trips.
+#[allow(clippy::too_many_arguments)] // Matches the EDS vfunc signature.
+unsafe extern "C" fn create_objects_sync(
+    backend: *mut ECalBackendSync,
+    cal: *mut EDataCal,
+    cancellable: *mut GCancellable,
+    calobjs: *const GSList,
+    opflags: ECalOperationFlags,
+    uids: *mut *mut GSList,
+    new_components: *mut *mut GSList,
+    error: *mut *mut GError,
+) {
+    // SAFETY: Valid `ECalBackendSync` instance and parameters per EDS vfunc contract.
+    unsafe {
+        guard_value("create_objects_sync", error, (), || {
+            let Some(parent) =
+                parent_class().and_then(|class| class.parent_class.create_objects_sync)
+            else {
+                return;
+            };
+            let meta_backend = backend.cast::<ECalMetaBackend>();
+            let gen_before =
+                instance(meta_backend).map(|this| this.refresh_generation.load(Ordering::Acquire));
+            parent(
+                backend,
+                cal,
+                cancellable,
+                calobjs,
+                opflags,
+                uids,
+                new_components,
+                error,
+            );
+            if !error.is_null() && !(*error).is_null() {
+                return;
+            }
+            let gen_after =
+                instance(meta_backend).map(|this| this.refresh_generation.load(Ordering::Acquire));
+            if gen_before != gen_after {
+                reconcile_saved_components(
+                    meta_backend,
+                    calobjs,
+                    uids,
+                    new_components,
+                    cancellable,
+                );
+            }
+        })
+    }
+}
+
+/// Wraps `ECalMetaBackend::modify_objects_sync` to reconcile if a refresh ran
+/// concurrently with the save's unlocked save and load round trips.
+#[allow(clippy::too_many_arguments)] // Matches the EDS vfunc signature.
+unsafe extern "C" fn modify_objects_sync(
+    backend: *mut ECalBackendSync,
+    cal: *mut EDataCal,
+    cancellable: *mut GCancellable,
+    calobjs: *const GSList,
+    mod_type: ECalObjModType,
+    opflags: ECalOperationFlags,
+    old_components: *mut *mut GSList,
+    new_components: *mut *mut GSList,
+    error: *mut *mut GError,
+) {
+    // SAFETY: Valid `ECalBackendSync` instance and parameters per EDS vfunc contract.
+    unsafe {
+        guard_value("modify_objects_sync", error, (), || {
+            let Some(parent) =
+                parent_class().and_then(|class| class.parent_class.modify_objects_sync)
+            else {
+                return;
+            };
+            let meta_backend = backend.cast::<ECalMetaBackend>();
+            let gen_before =
+                instance(meta_backend).map(|this| this.refresh_generation.load(Ordering::Acquire));
+            parent(
+                backend,
+                cal,
+                cancellable,
+                calobjs,
+                mod_type,
+                opflags,
+                old_components,
+                new_components,
+                error,
+            );
+            if !error.is_null() && !(*error).is_null() {
+                return;
+            }
+            let gen_after =
+                instance(meta_backend).map(|this| this.refresh_generation.load(Ordering::Acquire));
+            if gen_before != gen_after {
+                reconcile_saved_components(
+                    meta_backend,
+                    calobjs,
+                    ptr::null_mut(),
+                    new_components,
+                    cancellable,
+                );
+            }
+        })
+    }
+}
+
+/// Reloads each saved event under the cache write lock after a concurrent
+/// refresh so the cache, timezones, and `extra` keep the latest server state.
+///
+/// Lock order is `e_cache_lock(WRITE)` then `session` read lock, matching
+/// `get_changes_sync` and `list_existing_sync`.
+///
+/// # Safety
+///
+/// `meta_backend` must be a live instance, and list and cancellable pointers
+/// must be valid or NULL.
+unsafe fn reconcile_saved_components(
+    meta_backend: *mut ECalMetaBackend,
+    calobjs: *const GSList,
+    out_uids: *mut *mut GSList,
+    new_components: *mut *mut GSList,
+    cancellable: *mut GCancellable,
+) {
+    // SAFETY: All EDS/GLib calls operate on valid pointers checked non-NULL before use.
+    unsafe {
+        let mut uids = Vec::new();
+        if !new_components.is_null() {
+            let mut link = *new_components;
+            while !link.is_null() {
+                let comp = (*link).data.cast::<ECalComponent>();
+                if !comp.is_null()
+                    && let Some(uid) = read_string(e_cal_component_get_uid(comp))
+                    && !uids.contains(&uid)
+                {
+                    uids.push(uid);
+                }
+                link = (*link).next;
+            }
+        }
+        if uids.is_empty() && !out_uids.is_null() {
+            let mut link = *out_uids;
+            while !link.is_null() {
+                if let Some(uid) = read_string((*link).data.cast::<gchar>())
+                    && !uids.contains(&uid)
+                {
+                    uids.push(uid);
+                }
+                link = (*link).next;
+            }
+        }
+        if uids.is_empty() {
+            let mut link = calobjs;
+            while !link.is_null() {
+                if let Some(ical) = read_string((*link).data.cast::<gchar>()) {
+                    let comp = marshal::component_from_ical(&ical);
+                    if !comp.is_null() {
+                        if let Some(uid) = read_string(i_cal_component_get_uid(comp))
+                            && !uids.contains(&uid)
+                        {
+                            uids.push(uid);
+                        }
+                        marshal::component_unref(comp);
+                    }
+                }
+                link = (*link).next;
+            }
+        }
+        if uids.is_empty() {
+            return;
+        }
+
+        let cache = e_cal_meta_backend_ref_cache(meta_backend);
+        if cache.is_null() {
+            return;
+        }
+
+        let mut modified_infos = Vec::new();
+        let mut removed_uids = Vec::new();
+
+        e_cache_lock(cache.cast(), E_CACHE_LOCK_WRITE);
+        for uid in &uids {
+            match load_component_for_reconcile(meta_backend, uid, cancellable) {
+                Ok(Some(info)) => modified_infos.push(info),
+                Ok(None) => removed_uids.push(uid.clone()),
+                Err(message) => {
+                    tracing::warn!(
+                        uid = uid.as_str(),
+                        error = message.as_str(),
+                        "could not reconcile calendar component after concurrent refresh"
+                    );
+                }
+            }
+        }
+
+        if !modified_infos.is_empty() || !removed_uids.is_empty() {
+            let modified_list = if modified_infos.is_empty() {
+                ptr::null_mut()
+            } else {
+                let list = marshal::info_list(&modified_infos);
+                keep_cached_versions(meta_backend, list, cancellable);
+                list
+            };
+            let removed_list = if removed_uids.is_empty() {
+                ptr::null_mut()
+            } else {
+                marshal::removed_info_list(&removed_uids)
+            };
+            let mut reconcile_error: *mut GError = ptr::null_mut();
+            if e_cal_meta_backend_process_changes_sync(
+                meta_backend,
+                ptr::null(),
+                modified_list,
+                removed_list,
+                cancellable,
+                &mut reconcile_error,
+            ) == GFALSE
+            {
+                let message = reconcile_error
+                    .as_ref()
+                    .and_then(|err| read_string(err.message))
+                    .unwrap_or_default();
+                tracing::warn!(
+                    error = message.as_str(),
+                    "reconciling calendar changes after concurrent refresh failed"
+                );
+            }
+            g_clear_error(&mut reconcile_error);
+            g_slist_free_full(modified_list, Some(e_cal_meta_backend_info_free));
+            g_slist_free_full(removed_list, Some(e_cal_meta_backend_info_free));
+        }
+        e_cache_unlock(cache.cast(), E_CACHE_UNLOCK_COMMIT);
+
+        if !new_components.is_null() && !modified_infos.is_empty() {
+            let mut link = *new_components;
+            while !link.is_null() {
+                let existing = (*link).data.cast::<ECalComponent>();
+                if !existing.is_null()
+                    && let Some(uid) = read_string(e_cal_component_get_uid(existing))
+                    && modified_infos.iter().any(|info| info.uid == uid)
+                {
+                    let c_uid = cstring_lossy(&uid);
+                    let mut fresh: *mut ECalComponent = ptr::null_mut();
+                    if e_cal_cache_get_component(
+                        cache,
+                        c_uid.as_ptr(),
+                        ptr::null(),
+                        &mut fresh,
+                        cancellable,
+                        ptr::null_mut(),
+                    ) != GFALSE
+                        && !fresh.is_null()
+                    {
+                        (*link).data = fresh.cast();
+                        g_object_unref(existing.cast());
+                    }
+                }
+                link = (*link).next;
+            }
+        }
+
+        g_object_unref(cache.cast());
+    }
+}
+
+/// Fetches the current server copy of `uid` for post-race reconciliation.
+/// Returns `Ok(None)` when the server reports the component was deleted.
+///
+/// # Safety
+///
+/// `meta_backend` must be a live instance and `cancellable` valid or NULL.
+unsafe fn load_component_for_reconcile(
+    meta_backend: *mut ECalMetaBackend,
+    uid: &str,
+    cancellable: *mut GCancellable,
+) -> Result<Option<ComponentInfo>, String> {
+    // SAFETY: `cancellable` and `meta_backend` follow the caller contract.
+    unsafe {
+        let _cancel = observe(cancellable);
+        let Some(session) = instance(meta_backend).and_then(JmapCalBackend::session) else {
+            return Err("not connected".to_owned());
+        };
+        let guard = read(session);
+        let Some(sync) = guard.as_ref() else {
+            return Err("not connected".to_owned());
+        };
+        match sync.load_component(uid) {
+            Ok(info) => Ok(Some(info)),
+            Err(SyncError::NotFound(_)) => Ok(None),
+            Err(SyncError::Client(err)) if err.is_unauthorized() => {
+                if refresh_credentials(meta_backend, sync, cancellable) {
+                    match sync.load_component(uid) {
+                        Ok(info) => Ok(Some(info)),
+                        Err(SyncError::NotFound(_)) => Ok(None),
+                        Err(other) => Err(other.to_string()),
+                    }
+                } else {
+                    Err(err.to_string())
+                }
+            }
+            Err(other) => Err(other.to_string()),
+        }
     }
 }
 
