@@ -32,12 +32,12 @@ evolution-jmap-proto = { workspace = true }
 glib-sys = { workspace = true }
 gobject-sys = { workspace = true }
 gio-sys = { workspace = true }
+libc = "0.2.189"
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 tracing-journald = { workspace = true }
 
 [dev-dependencies]
-libc = "0.2.189"
 # The tests for `push`'s pump use a real EventSource connection, which needs
 # a real server. The mock needs no EDS headers of its own.
 evolution-jmap-mock = { workspace = true }

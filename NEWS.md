@@ -12,6 +12,9 @@ SPDX-License-Identifier: GPL-3.0-or-later
   Cyrus change that state when the active script changes. With Stalwart
   before 1.2.1, a save can again undo an activation change that another
   client made after the page loaded. Update Stalwart to 1.2.1 or later.
+- New `EVOLUTION_JMAP_STALL_MS` setting for test runs: each main loop
+  stall over that many milliseconds goes to the log, with the stack of
+  the blocked thread.
 
 ## 0.8.0 (2026-12-01)
 
