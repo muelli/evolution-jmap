@@ -20,6 +20,8 @@ struct Flood {
     /// The number of frames that the server wrote completely.
     written: Arc<AtomicUsize>,
     stop_writing: Arc<AtomicBool>,
+    /// Set when the writer writes no more frames.
+    finished: Arc<AtomicBool>,
 }
 
 impl Flood {
@@ -30,17 +32,19 @@ impl Flood {
         let port = listener.local_addr().expect("local address").port();
         let written = Arc::new(AtomicUsize::new(0));
         let stop_writing = Arc::new(AtomicBool::new(false));
+        let finished = Arc::new(AtomicBool::new(false));
         let flood = Self {
             port,
             written: Arc::clone(&written),
             stop_writing: Arc::clone(&stop_writing),
+            finished: Arc::clone(&finished),
         };
         thread::spawn(move || {
-            let Ok((stream, _)) = listener.accept() else {
-                return;
-            };
-            // An error means that the client closed the connection.
-            let _ = serve(stream, &written, &stop_writing);
+            if let Ok((stream, _)) = listener.accept() {
+                // An error means that the client closed the connection.
+                let _ = serve(stream, &written, &stop_writing, &finished);
+            }
+            finished.store(true, Ordering::SeqCst);
         });
         flood
     }
@@ -55,17 +59,14 @@ impl Flood {
     /// Stops the writes and returns the number of frames written.
     fn stop(&self) -> usize {
         self.stop_writing.store(true, Ordering::SeqCst);
-        // The writer can be in the middle of one frame. Wait until the count
-        // stays the same.
-        let mut last = self.written.load(Ordering::SeqCst);
-        loop {
-            thread::sleep(Duration::from_millis(50));
-            let now = self.written.load(Ordering::SeqCst);
-            if now == last {
-                return now;
-            }
-            last = now;
+        // A write of one frame can block for a long time on a busy client.
+        // A count that stays the same is therefore not proof of the end.
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !self.finished.load(Ordering::SeqCst) {
+            assert!(Instant::now() < deadline, "the flood writer did not stop");
+            thread::sleep(Duration::from_millis(10));
         }
+        self.written.load(Ordering::SeqCst)
     }
 }
 
@@ -73,6 +74,7 @@ fn serve(
     stream: TcpStream,
     written: &AtomicUsize,
     stop_writing: &AtomicBool,
+    finished: &AtomicBool,
 ) -> std::io::Result<()> {
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut line = String::new();
@@ -90,6 +92,7 @@ fn serve(
         n += 1;
         written.store(n, Ordering::SeqCst);
     }
+    finished.store(true, Ordering::SeqCst);
     // Keep the connection open, so the client does not reconnect.
     thread::sleep(Duration::from_secs(60));
     Ok(())
