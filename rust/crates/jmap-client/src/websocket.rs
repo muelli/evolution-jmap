@@ -75,6 +75,13 @@ pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 /// Default duration allowed for awaiting a method response.
 pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// Maximum time `WebSocketConnection::close` waits to acquire the socket lock
+/// before forcing an immediate TCP shutdown to unblock lock holders.
+const CLOSE_LOCK_WAIT: Duration = Duration::from_millis(50);
+
+/// Maximum time `WebSocketConnection::close` allows for writing the close frame.
+const CLOSE_WRITE_TIMEOUT: Duration = Duration::from_millis(100);
+
 /// Maximum WebSocket message size (64 MiB), matching [`crate::limits::MAX_API_RESPONSE_BYTES`].
 pub const DEFAULT_MAX_MESSAGE_SIZE: usize = crate::limits::MAX_API_RESPONSE_BYTES as usize;
 
@@ -289,20 +296,6 @@ impl WsStream {
             Self::Tls(s) => s.get_ref().set_read_timeout(timeout),
         }
     }
-
-    fn set_write_timeout(&self, timeout: Option<Duration>) -> std::io::Result<()> {
-        match self {
-            Self::Plain(s) => s.set_write_timeout(timeout),
-            Self::Tls(s) => s.get_ref().set_write_timeout(timeout),
-        }
-    }
-
-    fn shutdown(&mut self) -> std::io::Result<()> {
-        match self {
-            Self::Plain(s) => s.shutdown(std::net::Shutdown::Both),
-            Self::Tls(s) => s.get_mut().shutdown(std::net::Shutdown::Both),
-        }
-    }
 }
 
 fn tls_config() -> &'static Arc<ClientConfig> {
@@ -323,6 +316,7 @@ pub struct WebSocketConnection {
     supports_push: bool,
     timeouts: WebSocketTimeouts,
     ws: Arc<Mutex<tungstenite::WebSocket<WsStream>>>,
+    raw_socket: TcpStream,
     pending: Arc<Mutex<HashMap<String, SyncSender<PendingResponse>>>>,
     closed: Arc<AtomicBool>,
     limiter: Arc<ConcurrencyLimiter>,
@@ -433,6 +427,10 @@ impl WebSocketConnection {
         let _ = tcp_stream.set_read_timeout(Some(timeouts.connect));
         let _ = tcp_stream.set_write_timeout(Some(timeouts.connect));
 
+        let raw_socket = tcp_stream
+            .try_clone()
+            .map_err(|e| Error::Transport(format!("failed to clone websocket socket: {e}")))?;
+
         let ws_stream = if parsed.is_tls {
             let server_name = ServerName::try_from(parsed.host.clone()).map_err(|e| {
                 Error::Transport(format!("invalid TLS server name {}: {e}", parsed.host))
@@ -522,7 +520,9 @@ impl WebSocketConnection {
                             break;
                         }
                         InboundFrameAction::Ping(payload) => {
-                            if let Ok(mut guard) = r_ws.lock() {
+                            if !r_closed.load(Ordering::Acquire)
+                                && let Ok(mut guard) = r_ws.lock()
+                            {
                                 let _ = guard.send(tungstenite::Message::Pong(payload.into()));
                                 let _ = guard.flush();
                             }
@@ -559,6 +559,7 @@ impl WebSocketConnection {
             supports_push,
             timeouts,
             ws,
+            raw_socket,
             pending,
             closed,
             limiter,
@@ -579,7 +580,7 @@ impl WebSocketConnection {
 
     /// Whether the WebSocket connection has been closed.
     pub fn is_closed(&self) -> bool {
-        self.closed.load(Ordering::Relaxed)
+        self.closed.load(Ordering::Acquire)
     }
 
     /// Send a [`WebSocketRequest`] frame and await the matching [`WebSocketResponse`].
@@ -619,6 +620,10 @@ impl WebSocketConnection {
                 .ws
                 .lock()
                 .map_err(|_| Error::Transport("websocket lock poisoned".into()))?;
+            if self.is_closed() {
+                self.pending.lock().unwrap().remove(&id);
+                return Err(Error::Transport("connection is closed".into()));
+            }
             if let Err(e) = guard.send(tungstenite::Message::Text(json.into())) {
                 self.pending.lock().unwrap().remove(&id);
                 return Err(Error::Transport(format!(
@@ -737,13 +742,31 @@ impl WebSocketConnection {
         if self.closed.swap(true, Ordering::AcqRel) {
             return Ok(());
         }
-        if let Ok(mut guard) = self.ws.lock() {
-            let _ = guard
-                .get_ref()
-                .set_write_timeout(Some(Duration::from_millis(250)));
-            let _ = guard.close(Some(normal_close_frame()));
-            let _ = guard.flush();
-            let _ = guard.get_mut().shutdown();
+        self.drain_pending();
+        let _ = self.raw_socket.set_write_timeout(Some(CLOSE_WRITE_TIMEOUT));
+
+        let deadline = Instant::now() + CLOSE_LOCK_WAIT;
+        loop {
+            match self.ws.try_lock() {
+                Ok(mut guard) => {
+                    if guard.close(Some(normal_close_frame())).is_ok() {
+                        let _ = guard.flush();
+                    }
+                    let _ = self.raw_socket.shutdown(std::net::Shutdown::Both);
+                    break;
+                }
+                Err(std::sync::TryLockError::Poisoned(_)) => {
+                    let _ = self.raw_socket.shutdown(std::net::Shutdown::Both);
+                    break;
+                }
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    if Instant::now() >= deadline {
+                        let _ = self.raw_socket.shutdown(std::net::Shutdown::Both);
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(2));
+                }
+            }
         }
         self.drain_pending();
         Ok(())
