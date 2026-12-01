@@ -107,6 +107,8 @@ pub mod url;
 #[cfg(feature = "websocket")]
 pub mod websocket;
 #[cfg(feature = "websocket")]
+pub mod ws_transport;
+#[cfg(feature = "websocket")]
 pub use websocket::{
     CloseHandshakeOutcome, DEFAULT_CONNECT_TIMEOUT as DEFAULT_WS_CONNECT_TIMEOUT,
     DEFAULT_MAX_FRAME_SIZE as DEFAULT_WS_MAX_FRAME_SIZE,
@@ -114,6 +116,10 @@ pub use websocket::{
     DEFAULT_REQUEST_TIMEOUT as DEFAULT_WS_REQUEST_TIMEOUT, InboundFrameAction, WebSocketConnection,
     WebSocketLimits, WebSocketPushItem, WebSocketPushSubscription, WebSocketPushTimeouts,
     WebSocketTimeouts, parse_inbound_message, parse_inbound_text,
+};
+#[cfg(feature = "websocket")]
+pub use ws_transport::{
+    TransportMode, UnifiedPushItem, UnifiedPushSubscription, WebSocketTransportConfig,
 };
 
 pub use changes::ChangeSet;

@@ -103,6 +103,10 @@ pub struct ClientBuilder {
     max_rate_limit_retries: u32,
     max_retry_after: Duration,
     id_budget: IdBudget,
+    #[cfg(feature = "websocket")]
+    use_websocket: Option<bool>,
+    #[cfg(feature = "websocket")]
+    websocket_config: crate::ws_transport::WebSocketTransportConfig,
 }
 
 impl std::fmt::Debug for ClientBuilder {
@@ -132,6 +136,10 @@ impl Default for ClientBuilder {
             max_rate_limit_retries: 3,
             max_retry_after: Duration::from_secs(30),
             id_budget: IdBudget::per_sync(),
+            #[cfg(feature = "websocket")]
+            use_websocket: None,
+            #[cfg(feature = "websocket")]
+            websocket_config: crate::ws_transport::WebSocketTransportConfig::default(),
         }
     }
 }
@@ -213,9 +221,32 @@ impl ClientBuilder {
         self
     }
 
+    /// Enable or disable automatic RFC 8887 WebSocket transport when the
+    /// session advertises `urn:ietf:params:jmap:websocket`.
+    ///
+    /// Defaults to `true` when using the built-in HTTP transport and `false`
+    /// when a custom [`Transport`] is installed.
+    #[cfg(feature = "websocket")]
+    pub fn use_websocket(mut self, enabled: bool) -> Self {
+        self.use_websocket = Some(enabled);
+        self
+    }
+
+    /// Configure timeouts, limits, and backoff for the managed WebSocket
+    /// transport.
+    #[cfg(feature = "websocket")]
+    pub fn websocket_config(
+        mut self,
+        config: crate::ws_transport::WebSocketTransportConfig,
+    ) -> Self {
+        self.websocket_config = config;
+        self
+    }
+
     /// Fetch the session object from `origin` (scheme + host + port) and
     /// return a ready client.
     pub fn connect(self, origin: &str, credentials: Credentials) -> Result<Client, Error> {
+        let custom_transport = self.transport.is_some();
         let transport = match self.transport {
             Some(transport) => transport,
             None => {
@@ -240,22 +271,41 @@ impl ClientBuilder {
 
         let origin = origin.trim_end_matches('/').to_string();
         let session_url = format!("{origin}/.well-known/jmap");
+        let auth_header = credentials.authorization_header();
+        let rebase_origin = self.rebase_urls_to_origin.then_some(origin);
+        #[cfg(feature = "websocket")]
+        let ws_transport = {
+            let enable_ws = self.use_websocket.unwrap_or(!custom_transport);
+            enable_ws.then(|| {
+                crate::ws_transport::WsTransportManager::new(
+                    session_url.clone(),
+                    rebase_origin.clone(),
+                    auth_header.clone(),
+                    self.websocket_config,
+                )
+            })
+        };
+        #[cfg(not(feature = "websocket"))]
+        let _ = custom_transport;
+
         let client = Client {
             transport,
-            authorization: RwLock::new(credentials.authorization_header()),
+            authorization: RwLock::new(auth_header),
             cancel: self.cancel,
             session_url,
             session: RwLock::new(None),
             refresh_lock: std::sync::Mutex::new(()),
             next_call_id: AtomicU64::new(0),
             last_session_state: std::sync::Mutex::new(None),
-            rebase_origin: self.rebase_urls_to_origin.then_some(origin),
+            rebase_origin,
             rebase_note: OnceLock::new(),
             max_rate_limit_retries: self.max_rate_limit_retries,
             max_retry_after: self.max_retry_after,
             id_budget: self.id_budget,
             request_limiter: ConcurrencyLimiter::new(None),
             upload_limiter: ConcurrencyLimiter::new(None),
+            #[cfg(feature = "websocket")]
+            ws_transport,
         };
         client.refresh_session()?;
         Ok(client)
@@ -296,6 +346,17 @@ pub struct Client {
     id_budget: IdBudget,
     pub(crate) request_limiter: ConcurrencyLimiter,
     pub(crate) upload_limiter: ConcurrencyLimiter,
+    #[cfg(feature = "websocket")]
+    ws_transport: Option<crate::ws_transport::WsTransportManager>,
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        #[cfg(feature = "websocket")]
+        if let Some(ref ws) = self.ws_transport {
+            ws.shutdown();
+        }
+    }
 }
 
 impl std::fmt::Debug for Client {
@@ -409,6 +470,10 @@ impl Client {
             .set_limit(session.max_concurrent_requests());
         self.upload_limiter
             .set_limit(session.max_concurrent_upload());
+        #[cfg(feature = "websocket")]
+        if let Some(ref ws) = self.ws_transport {
+            ws.on_session_refreshed(&session);
+        }
         let arc = std::sync::Arc::new(session);
         *self.session.write().unwrap_or_else(PoisonError::into_inner) = Some(arc);
         Ok(())
@@ -449,10 +514,15 @@ impl Client {
     /// Updates the authorization header without rebuilding the transport.
     /// Use this method to refresh expired OAuth 2.0 tokens.
     pub fn set_credentials(&self, credentials: Credentials) {
+        let header = credentials.authorization_header();
         *self
             .authorization
             .write()
-            .unwrap_or_else(PoisonError::into_inner) = credentials.authorization_header();
+            .unwrap_or_else(PoisonError::into_inner) = header.clone();
+        #[cfg(feature = "websocket")]
+        if let Some(ref ws) = self.ws_transport {
+            ws.on_credentials_changed(header);
+        }
     }
 
     /// Return the current `Authorization` header value.
@@ -604,11 +674,35 @@ impl Client {
         let mut attempt = 0;
         loop {
             attempt += 1;
-            let current_api_url = self.session_snapshot().api_url.clone();
-            match self.execute(HttpMethod::Post, &current_api_url, Some(&body)) {
-                Ok(response) => {
-                    tracing::trace!(body = %String::from_utf8_lossy(&response.body), "JMAP response body");
-                    let parsed: Response = serde_json::from_slice(&response.body)?;
+            let result: Result<Response, Error> = {
+                #[cfg(feature = "websocket")]
+                let ws_attempt = self.ws_transport.as_ref().map(|ws| {
+                    let cancel = self.cancel_for_request();
+                    ws.try_api_call(request, is_idempotent, cancel.as_ref())
+                });
+                #[cfg(not(feature = "websocket"))]
+                let ws_attempt: Option<()> = None;
+
+                match ws_attempt {
+                    #[cfg(feature = "websocket")]
+                    Some(crate::ws_transport::ApiCallAttempt::Response(parsed)) => Ok(parsed),
+                    #[cfg(feature = "websocket")]
+                    Some(crate::ws_transport::ApiCallAttempt::Error(err)) => Err(err),
+                    _ => {
+                        let current_api_url = self.session_snapshot().api_url.clone();
+                        self.execute(HttpMethod::Post, &current_api_url, Some(&body))
+                            .and_then(|response| {
+                                tracing::trace!(
+                                    body = %String::from_utf8_lossy(&response.body),
+                                    "JMAP response body"
+                                );
+                                Ok(serde_json::from_slice(&response.body)?)
+                            })
+                    }
+                }
+            };
+            match result {
+                Ok(parsed) => {
                     self.validate_response(request, &parsed)?;
                     return Ok(parsed);
                 }
@@ -1226,6 +1320,46 @@ impl Client {
         crate::websocket::WebSocketPushSubscription::start_with_limits(
             self, types, timeouts, limits,
         )
+    }
+
+    /// Return the current transport mode of this client.
+    #[cfg(feature = "websocket")]
+    pub fn transport_mode(&self) -> crate::ws_transport::TransportMode {
+        match self.ws_transport {
+            Some(ref ws) => ws.transport_mode(),
+            None => crate::ws_transport::TransportMode::HttpOnly,
+        }
+    }
+
+    /// Subscribe to push notifications sharing this client's managed RFC 8887
+    /// WebSocket connection, with automatic EventSource fallback and backoff
+    /// reconnection.
+    #[cfg(feature = "websocket")]
+    pub fn unified_push(
+        &self,
+        types: &[&str],
+    ) -> Result<crate::ws_transport::UnifiedPushSubscription, Error> {
+        let Some(ref ws) = self.ws_transport else {
+            return Err(Error::Protocol(
+                "unified WebSocket transport is disabled on this client".into(),
+            ));
+        };
+        ws.start_unified_push(types, None)
+    }
+
+    /// Like [`Client::unified_push`], with an explicit [`crate::WebSocketTransportConfig`].
+    #[cfg(feature = "websocket")]
+    pub fn unified_push_with_config(
+        &self,
+        types: &[&str],
+        config: crate::ws_transport::WebSocketTransportConfig,
+    ) -> Result<crate::ws_transport::UnifiedPushSubscription, Error> {
+        let Some(ref ws) = self.ws_transport else {
+            return Err(Error::Protocol(
+                "unified WebSocket transport is disabled on this client".into(),
+            ));
+        };
+        ws.start_unified_push(types, Some(config))
     }
 }
 

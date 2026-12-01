@@ -258,6 +258,31 @@ enum PendingResponse {
     Error(Error),
 }
 
+/// Detailed failure from [`WebSocketConnection::send_request_detailed`],
+/// separating pre-send failures (safe to retry over HTTP even for
+/// non-idempotent requests) from post-send connection drops.
+pub(crate) enum SendRequestError {
+    /// Failed before any request bytes were sent on the WebSocket.
+    NotSent(Error),
+    /// The socket failed or timed out after the request frame was written.
+    AfterSend(Error),
+    /// Cancellation, JSON error, or server-returned `RequestError`.
+    Other(Error),
+}
+
+pub(crate) type StateChangeCallback = Arc<dyn Fn(StateChange, Option<String>) + Send + Sync>;
+
+pub(crate) struct WebSocketConnectParams {
+    pub(crate) url: String,
+    pub(crate) supports_push: bool,
+    pub(crate) auth_header: Option<String>,
+    pub(crate) max_concurrent: Option<u64>,
+    pub(crate) timeouts: WebSocketTimeouts,
+    pub(crate) limits: WebSocketLimits,
+    pub(crate) on_state_change: Option<StateChangeCallback>,
+    pub(crate) on_close: Option<Arc<dyn Fn() + Send + Sync>>,
+}
+
 /// A connection abstraction for plain TCP and TLS streams.
 pub(crate) enum WsStream {
     Plain(TcpStream),
@@ -294,6 +319,13 @@ impl WsStream {
         match self {
             Self::Plain(s) => s.set_read_timeout(timeout),
             Self::Tls(s) => s.get_ref().set_read_timeout(timeout),
+        }
+    }
+
+    fn set_nonblocking(&self, nonblocking: bool) -> std::io::Result<()> {
+        match self {
+            Self::Plain(s) => s.set_nonblocking(nonblocking),
+            Self::Tls(s) => s.get_ref().set_nonblocking(nonblocking),
         }
     }
 }
@@ -396,6 +428,30 @@ impl WebSocketConnection {
             None
         };
 
+        Self::connect_with_params(WebSocketConnectParams {
+            url,
+            supports_push,
+            auth_header,
+            max_concurrent: session.max_concurrent_requests(),
+            timeouts,
+            limits,
+            on_state_change: None,
+            on_close: None,
+        })
+    }
+
+    pub(crate) fn connect_with_params(params: WebSocketConnectParams) -> Result<Self, Error> {
+        let WebSocketConnectParams {
+            url,
+            supports_push,
+            auth_header,
+            max_concurrent,
+            timeouts,
+            limits,
+            on_state_change,
+            on_close,
+        } = params;
+
         let parsed = parse_websocket_url(&url)?;
 
         let mut connected_stream = None;
@@ -423,6 +479,8 @@ impl WebSocketConnection {
             Error::Transport(msg)
         })?;
 
+        // Disable Nagle so small JMAP request frames flush immediately.
+        let _ = tcp_stream.set_nodelay(true);
         // Allow the full connect timeout during the initial handshake.
         let _ = tcp_stream.set_read_timeout(Some(timeouts.connect));
         let _ = tcp_stream.set_write_timeout(Some(timeouts.connect));
@@ -430,6 +488,9 @@ impl WebSocketConnection {
         let raw_socket = tcp_stream
             .try_clone()
             .map_err(|e| Error::Transport(format!("failed to clone websocket socket: {e}")))?;
+        let peek_socket = tcp_stream
+            .try_clone()
+            .map_err(|e| Error::Transport(format!("failed to clone websocket peek socket: {e}")))?;
 
         let ws_stream = if parsed.is_tls {
             let server_name = ServerName::try_from(parsed.host.clone()).map_err(|e| {
@@ -457,8 +518,19 @@ impl WebSocketConnection {
             .max_frame_size(Some(limits.max_frame_size));
 
         let (ws, _response) =
-            tungstenite::client::client_with_config(builder, ws_stream, Some(ws_config))
-                .map_err(|e| Error::Transport(format!("websocket handshake failed: {e}")))?;
+            tungstenite::client::client_with_config(builder, ws_stream, Some(ws_config)).map_err(
+                |e| match e {
+                    tungstenite::HandshakeError::Failure(tungstenite::Error::Http(resp))
+                        if resp.status().as_u16() == 401 =>
+                    {
+                        Error::Http {
+                            status: 401,
+                            problem: None,
+                        }
+                    }
+                    other => Error::Transport(format!("websocket handshake failed: {other}")),
+                },
+            )?;
 
         // Switch to a low read timeout so the reader thread can poll cancellation and closure.
         let _ = ws
@@ -471,7 +543,6 @@ impl WebSocketConnection {
         let closed = Arc::new(AtomicBool::new(false));
 
         // Concurrency limit from session capability.
-        let max_concurrent = session.max_concurrent_requests();
         let limiter = Arc::new(ConcurrencyLimiter::new(max_concurrent));
 
         let r_ws = Arc::clone(&ws);
@@ -479,8 +550,31 @@ impl WebSocketConnection {
         let r_closed = Arc::clone(&closed);
 
         let reader_handle = thread::spawn(move || {
-            while !r_closed.load(Ordering::Acquire) {
-                let read_result = {
+            let mut peek_byte = [0u8; 1];
+            'reader: while !r_closed.load(Ordering::Acquire) {
+                // Wait for inbound bytes outside `r_ws` so outbound writers
+                // never stall behind a reader timeout.
+                match peek_socket.peek(&mut peek_byte) {
+                    Ok(_) => {}
+                    Err(ref e)
+                        if e.kind() == std::io::ErrorKind::WouldBlock
+                            || e.kind() == std::io::ErrorKind::TimedOut =>
+                    {
+                        continue;
+                    }
+                    Err(e) => {
+                        tracing::debug!(error = %e, "websocket peek terminated");
+                        r_closed.store(true, Ordering::Relaxed);
+                        break;
+                    }
+                }
+                if r_closed.load(Ordering::Acquire) {
+                    break;
+                }
+
+                let mut drained = Vec::new();
+                let mut fatal_err: Option<tungstenite::Error> = None;
+                {
                     let mut guard = match r_ws.lock() {
                         Ok(g) => g,
                         Err(_) => break,
@@ -488,11 +582,27 @@ impl WebSocketConnection {
                     if r_closed.load(Ordering::Acquire) {
                         break;
                     }
-                    guard.read()
-                };
+                    let _ = guard.get_ref().set_nonblocking(true);
+                    loop {
+                        match guard.read() {
+                            Ok(msg) => drained.push(msg),
+                            Err(tungstenite::Error::Io(ref e))
+                                if e.kind() == std::io::ErrorKind::WouldBlock
+                                    || e.kind() == std::io::ErrorKind::TimedOut =>
+                            {
+                                break;
+                            }
+                            Err(e) => {
+                                fatal_err = Some(e);
+                                break;
+                            }
+                        }
+                    }
+                    let _ = guard.get_ref().set_nonblocking(false);
+                }
 
-                match read_result {
-                    Ok(msg) => match parse_inbound_message(&msg) {
+                for msg in drained {
+                    match parse_inbound_message(&msg) {
                         InboundFrameAction::Response { id, response } => {
                             if let Some(id) = id
                                 && let Some(sender) = r_pending.lock().unwrap().remove(&id)
@@ -515,9 +625,17 @@ impl WebSocketConnection {
                                 let _ = sender.send(PendingResponse::RequestError(error));
                             }
                         }
+                        InboundFrameAction::StateChange {
+                            state_change,
+                            push_state,
+                        } => {
+                            if let Some(ref cb) = on_state_change {
+                                cb(state_change, push_state);
+                            }
+                        }
                         InboundFrameAction::Close(_) => {
                             r_closed.store(true, Ordering::Relaxed);
-                            break;
+                            break 'reader;
                         }
                         InboundFrameAction::Ping(payload) => {
                             if !r_closed.load(Ordering::Acquire)
@@ -527,21 +645,14 @@ impl WebSocketConnection {
                                 let _ = guard.flush();
                             }
                         }
-                        InboundFrameAction::Pong(_)
-                        | InboundFrameAction::StateChange { .. }
-                        | InboundFrameAction::Ignored => {}
-                    },
-                    Err(tungstenite::Error::Io(ref e))
-                        if e.kind() == std::io::ErrorKind::WouldBlock
-                            || e.kind() == std::io::ErrorKind::TimedOut =>
-                    {
-                        thread::sleep(Duration::from_millis(5));
+                        InboundFrameAction::Pong(_) | InboundFrameAction::Ignored => {}
                     }
-                    Err(e) => {
-                        tracing::debug!(error = %e, "websocket connection terminated");
-                        r_closed.store(true, Ordering::Relaxed);
-                        break;
-                    }
+                }
+
+                if let Some(e) = fatal_err {
+                    tracing::debug!(error = %e, "websocket connection terminated");
+                    r_closed.store(true, Ordering::Relaxed);
+                    break;
                 }
             }
 
@@ -551,6 +662,10 @@ impl WebSocketConnection {
                 let _ = sender.send(PendingResponse::Error(Error::Transport(
                     "connection closed".into(),
                 )));
+            }
+            drop(map);
+            if let Some(cb) = on_close {
+                cb();
             }
         });
 
@@ -584,17 +699,35 @@ impl WebSocketConnection {
     }
 
     /// Send a [`WebSocketRequest`] frame and await the matching [`WebSocketResponse`].
-    pub fn send_request(&self, mut request: WebSocketRequest) -> Result<WebSocketResponse, Error> {
+    pub fn send_request(&self, request: WebSocketRequest) -> Result<WebSocketResponse, Error> {
+        self.send_request_detailed(request, None)
+            .map_err(|err| match err {
+                SendRequestError::NotSent(e)
+                | SendRequestError::AfterSend(e)
+                | SendRequestError::Other(e) => e,
+            })
+    }
+
+    pub(crate) fn send_request_detailed(
+        &self,
+        mut request: WebSocketRequest,
+        extra_cancel: Option<&CancelFlag>,
+    ) -> Result<WebSocketResponse, SendRequestError> {
         if self.is_closed() {
-            return Err(Error::Transport("connection is closed".into()));
+            return Err(SendRequestError::NotSent(Error::Transport(
+                "connection is closed".into(),
+            )));
         }
 
-        let cancel = crate::transport::observed();
+        let cancel = crate::transport::observed().or_else(|| extra_cancel.cloned());
         if cancel.as_ref().is_some_and(CancelFlag::is_cancelled) {
-            return Err(Error::Cancelled);
+            return Err(SendRequestError::Other(Error::Cancelled));
         }
 
-        let _permit = self.limiter.acquire(cancel.as_ref())?;
+        let _permit = self
+            .limiter
+            .acquire(cancel.as_ref())
+            .map_err(SendRequestError::Other)?;
 
         let id = match request.id.take() {
             Some(id) => id,
@@ -609,27 +742,34 @@ impl WebSocketConnection {
         {
             let mut map = self.pending.lock().unwrap();
             if self.is_closed() {
-                return Err(Error::Transport("connection is closed".into()));
+                return Err(SendRequestError::NotSent(Error::Transport(
+                    "connection is closed".into(),
+                )));
             }
             map.insert(id.clone(), tx);
         }
 
-        let json = serde_json::to_string(&request).map_err(Error::Json)?;
+        let json = serde_json::to_string(&request)
+            .map_err(Error::Json)
+            .map_err(SendRequestError::Other)?;
         {
-            let mut guard = self
-                .ws
-                .lock()
-                .map_err(|_| Error::Transport("websocket lock poisoned".into()))?;
+            let mut guard = self.ws.lock().map_err(|_| {
+                SendRequestError::NotSent(Error::Transport("websocket lock poisoned".into()))
+            })?;
             if self.is_closed() {
                 self.pending.lock().unwrap().remove(&id);
-                return Err(Error::Transport("connection is closed".into()));
+                return Err(SendRequestError::NotSent(Error::Transport(
+                    "connection is closed".into(),
+                )));
             }
             if let Err(e) = guard.send(tungstenite::Message::Text(json.into())) {
                 self.pending.lock().unwrap().remove(&id);
-                return Err(Error::Transport(format!(
+                self.closed.store(true, Ordering::Release);
+                return Err(SendRequestError::NotSent(Error::Transport(format!(
                     "failed to send websocket frame: {e}"
-                )));
+                ))));
             }
+            let _ = guard.flush();
         }
 
         let start = std::time::Instant::now();
@@ -637,12 +777,14 @@ impl WebSocketConnection {
         loop {
             if cancel.as_ref().is_some_and(CancelFlag::is_cancelled) {
                 self.pending.lock().unwrap().remove(&id);
-                return Err(Error::Cancelled);
+                return Err(SendRequestError::Other(Error::Cancelled));
             }
             let elapsed = start.elapsed();
             if elapsed >= timeout {
                 self.pending.lock().unwrap().remove(&id);
-                return Err(Error::Transport("websocket request timed out".into()));
+                return Err(SendRequestError::AfterSend(Error::Transport(
+                    "websocket request timed out".into(),
+                )));
             }
             let remaining = (timeout - elapsed).min(Duration::from_millis(50));
             match rx.recv_timeout(remaining) {
@@ -656,17 +798,17 @@ impl WebSocketConnection {
                         prob = prob.with_detail(detail);
                     }
                     prob = prob.with_extra(err.extra);
-                    return Err(Error::Http {
+                    return Err(SendRequestError::Other(Error::Http {
                         status: err.status.unwrap_or(400),
                         problem: Some(prob),
-                    });
+                    }));
                 }
-                Ok(PendingResponse::Error(e)) => return Err(e),
+                Ok(PendingResponse::Error(e)) => return Err(SendRequestError::AfterSend(e)),
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                    return Err(Error::Transport(
+                    return Err(SendRequestError::AfterSend(Error::Transport(
                         "connection closed while awaiting response".into(),
-                    ));
+                    )));
                 }
             }
         }
@@ -709,6 +851,7 @@ impl WebSocketConnection {
         guard
             .send(tungstenite::Message::Text(json.into()))
             .map_err(|e| Error::Transport(format!("failed to send push enable: {e}")))?;
+        let _ = guard.flush();
         Ok(())
     }
 
@@ -725,6 +868,7 @@ impl WebSocketConnection {
         guard
             .send(tungstenite::Message::Text(json.into()))
             .map_err(|e| Error::Transport(format!("failed to send push disable: {e}")))?;
+        let _ = guard.flush();
         Ok(())
     }
 
