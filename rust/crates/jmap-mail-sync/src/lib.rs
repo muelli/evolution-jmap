@@ -30,6 +30,7 @@ pub mod path;
 pub(crate) mod pointer;
 pub mod send;
 pub mod shared;
+pub mod transport;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, PoisonError};
@@ -52,6 +53,10 @@ pub use message::{
 };
 pub use send::{Outgoing, OutgoingMailboxes};
 pub use shared::{SharedMailAccount, shared_mail_accounts};
+pub use transport::{
+    MAIL_PUSH_TYPES, TransportMode, UnifiedPushItem, UnifiedPushSubscription,
+    WebSocketTransportConfig,
+};
 
 /// The result of a folder-list refresh.
 ///
