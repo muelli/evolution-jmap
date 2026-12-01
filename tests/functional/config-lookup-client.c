@@ -186,6 +186,129 @@ print_merge (EConfigLookup *config_lookup,
 	return TRUE;
 }
 
+/* The mail sources that a "get-source" handler gives to a result. */
+typedef struct {
+	ESource *collection;
+	ESource *account;
+	ESource *transport;
+	gboolean wizard;
+} MailSources;
+
+/* Makes a child of the collection with one extension, as
+ * collection_account_wizard_create_child_source () of Evolution 3.56 does. */
+static ESource *
+new_child_source (ESource *collection,
+                  const gchar *extension_name)
+{
+	ESource *source;
+
+	source = e_source_new (NULL, NULL, NULL);
+	e_source_set_parent (source, e_source_get_uid (collection));
+	e_source_get_extension (source, extension_name);
+
+	return source;
+}
+
+/* The collection account wizard makes each mail source when a result first
+ * asks for it. The mail account assistant gives its scratch sources, which
+ * have a backend name and no parent. */
+static ESource *
+get_source_cb (EConfigLookup *config_lookup,
+               EConfigLookupSourceKind kind,
+               gpointer user_data)
+{
+	MailSources *sources = user_data;
+
+	switch (kind) {
+	case E_CONFIG_LOOKUP_SOURCE_COLLECTION:
+		return sources->collection;
+	case E_CONFIG_LOOKUP_SOURCE_MAIL_ACCOUNT:
+		if (!sources->account && sources->wizard)
+			sources->account = new_child_source (sources->collection, E_SOURCE_EXTENSION_MAIL_ACCOUNT);
+		return sources->account;
+	case E_CONFIG_LOOKUP_SOURCE_MAIL_TRANSPORT:
+		if (!sources->transport && sources->wizard)
+			sources->transport = new_child_source (sources->collection, E_SOURCE_EXTENSION_MAIL_TRANSPORT);
+		return sources->transport;
+	default:
+		return NULL;
+	}
+}
+
+/* Prints the backend and the server of a mail source, or that it is missing. */
+static void
+print_mail_source (ESource *source,
+                   const gchar *extension_name,
+                   const gchar *prefix)
+{
+	ESourceExtension *extension;
+
+	if (!source) {
+		g_print ("%sexists=0\n", prefix);
+		return;
+	}
+	g_print ("%sexists=1\n", prefix);
+
+	extension = e_source_get_extension (source, extension_name);
+	g_print ("%sbackend-name=%s\n", prefix, e_source_backend_get_backend_name (E_SOURCE_BACKEND (extension)));
+
+	extension = e_source_get_extension (source, E_SOURCE_EXTENSION_AUTHENTICATION);
+	g_print ("%sauthentication-host=%s\n", prefix, e_source_authentication_get_host (E_SOURCE_AUTHENTICATION (extension)));
+	g_print ("%sauthentication-port=%u\n", prefix, (guint) e_source_authentication_get_port (E_SOURCE_AUTHENTICATION (extension)));
+	g_print ("%sauthentication-user=%s\n", prefix, e_source_authentication_get_user (E_SOURCE_AUTHENTICATION (extension)));
+	g_print ("%sauthentication-method=%s\n", prefix, e_source_authentication_get_method (E_SOURCE_AUTHENTICATION (extension)));
+
+	extension = e_source_get_extension (source, E_SOURCE_EXTENSION_SECURITY);
+	g_print ("%ssecurity-method=%s\n", prefix, e_source_security_get_method (E_SOURCE_SECURITY (extension)));
+}
+
+/* Writes `lookup_result` into a new collection source while a "get-source"
+ * handler gives mail sources, then prints the mail sources. With `wizard`,
+ * the handler acts as the collection account wizard. Otherwise it acts as
+ * the mail account assistant with IMAP and SMTP on its pages. */
+static gboolean
+print_mail_sources (EConfigLookup *config_lookup,
+                    EConfigLookupResult *lookup_result,
+                    gboolean wizard,
+                    const gchar *prefix)
+{
+	MailSources sources = { NULL, NULL, NULL, wizard };
+	gchar *mail_prefix;
+	gulong handler_id;
+	gboolean configured;
+
+	sources.collection = e_source_new (NULL, NULL, NULL);
+	if (!wizard) {
+		sources.account = e_source_new (NULL, NULL, NULL);
+		e_source_backend_set_backend_name (e_source_get_extension (sources.account, E_SOURCE_EXTENSION_MAIL_ACCOUNT), "imapx");
+		sources.transport = e_source_new (NULL, NULL, NULL);
+		e_source_backend_set_backend_name (e_source_get_extension (sources.transport, E_SOURCE_EXTENSION_MAIL_TRANSPORT), "smtp");
+	}
+
+	handler_id = g_signal_connect (config_lookup, "get-source", G_CALLBACK (get_source_cb), &sources);
+	configured = e_config_lookup_result_configure_source (lookup_result, config_lookup, sources.collection);
+	g_signal_handler_disconnect (config_lookup, handler_id);
+
+	if (configured) {
+		mail_prefix = g_strconcat (prefix, "mail-account-", NULL);
+		print_mail_source (sources.account, E_SOURCE_EXTENSION_MAIL_ACCOUNT, mail_prefix);
+		g_free (mail_prefix);
+		mail_prefix = g_strconcat (prefix, "mail-transport-", NULL);
+		print_mail_source (sources.transport, E_SOURCE_EXTENSION_MAIL_TRANSPORT, mail_prefix);
+		g_free (mail_prefix);
+	} else {
+		g_printerr ("configure-source failed\n");
+	}
+
+	while (g_main_context_iteration (NULL, FALSE));
+
+	g_clear_object (&sources.account);
+	g_clear_object (&sources.transport);
+	g_clear_object (&sources.collection);
+
+	return configured;
+}
+
 int
 main (int argc,
       char **argv)
@@ -284,6 +407,18 @@ main (int argc,
 
 		prefix = g_strdup_printf ("result-%u-", ii);
 		printed = print_result (config_lookup, rlink->data, prefix);
+		g_free (prefix);
+		if (!printed)
+			return 1;
+
+		prefix = g_strdup_printf ("result-%u-wizard-", ii);
+		printed = print_mail_sources (config_lookup, rlink->data, TRUE, prefix);
+		g_free (prefix);
+		if (!printed)
+			return 1;
+
+		prefix = g_strdup_printf ("result-%u-assistant-", ii);
+		printed = print_mail_sources (config_lookup, rlink->data, FALSE, prefix);
 		g_free (prefix);
 		if (!printed)
 			return 1;
