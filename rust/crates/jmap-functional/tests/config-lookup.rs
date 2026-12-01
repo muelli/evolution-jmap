@@ -232,6 +232,99 @@ fn a_server_with_oauth2_also_offers_a_password_account_after_it() {
 }
 
 #[test]
+fn the_collection_wizard_gets_a_jmap_mail_account_and_transport() {
+    // The collection account wizard makes mail sources only when a result
+    // asks for them through "get-source". Without them, the account has no
+    // mail. Each result must ask for both and give them the backend and the
+    // server of the collection, with the same method.
+    let server = MockServer::builder()
+        .oauth_authorization_server(metadata)
+        .oauth_client_registration(|_request| (201, json!({"client_id": CLIENT_ID})))
+        .start();
+
+    let output = run_lookup("config-lookup-wizard", EMAIL_ADDRESS, Some(server.origin()));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let report = format!("--- client stdout ---\n{stdout}--- client stderr ---\n{stderr}");
+    let seen = observations(&stdout);
+
+    assert!(
+        output.status.success(),
+        "the client failed with {}\n{report}",
+        output.status
+    );
+    let port = server
+        .origin()
+        .rsplit_once(':')
+        .expect("the mock's origin ends in a port")
+        .1
+        .to_owned();
+    for (result, method) in [("result-0", "JMAP"), ("result-1", "none")] {
+        for part in ["mail-account", "mail-transport"] {
+            for (key, expected) in [
+                ("exists", "1"),
+                ("backend-name", "jmap"),
+                ("authentication-host", "127.0.0.1"),
+                ("authentication-port", port.as_str()),
+                ("authentication-user", EMAIL_ADDRESS),
+                ("authentication-method", method),
+                ("security-method", "none"),
+            ] {
+                let key = format!("{result}-wizard-{part}-{key}");
+                assert_eq!(
+                    seen.get(key.as_str()),
+                    Some(&expected),
+                    "the wizard got the wrong {key}\n{report}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn the_mail_account_assistant_keeps_its_own_mail_sources() {
+    // In the mail account assistant, "get-source" gives the scratch sources
+    // of the selected pages, here IMAP and SMTP. The JMAP result runs while
+    // the assistant compares backends, so it must not change them.
+    let server = MockServer::builder()
+        .oauth_authorization_server(metadata)
+        .oauth_client_registration(|_request| (201, json!({"client_id": CLIENT_ID})))
+        .start();
+
+    let output = run_lookup(
+        "config-lookup-assistant",
+        EMAIL_ADDRESS,
+        Some(server.origin()),
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let report = format!("--- client stdout ---\n{stdout}--- client stderr ---\n{stderr}");
+    let seen = observations(&stdout);
+
+    assert!(
+        output.status.success(),
+        "the client failed with {}\n{report}",
+        output.status
+    );
+    for result in ["result-0", "result-1"] {
+        for (part, backend) in [("mail-account", "imapx"), ("mail-transport", "smtp")] {
+            for (key, expected) in [
+                ("backend-name", backend),
+                ("authentication-host", "(null)"),
+                ("authentication-user", "(null)"),
+            ] {
+                let key = format!("{result}-assistant-{part}-{key}");
+                assert_eq!(
+                    seen.get(key.as_str()),
+                    Some(&expected),
+                    "the JMAP result changed {key} of the assistant\n{report}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn a_caldav_result_after_the_jmap_result_keeps_the_jmap_account() {
     // A server such as Stalwart also serves CalDAV and CardDAV. Then the
     // collection account wizard turns on the CalDAV/CardDAV result next to the

@@ -373,10 +373,14 @@ No account at the start. The mock publishes OAuth 2.0 metadata
 5. The address book and the calendar of the collection must have the
    method `none`. The calendar must connect with the password, and no
    second password question must show.
+6. The wizard must also make a JMAP mail account and transport, and an
+   identity with the address. The Inbox of the account must show in the
+   folder tree.
 
-This wizard makes mail sources only for a "Mail Receive" result. The JMAP
-lookup adds collection results only, so the account of this scenario has
-no mail part.
+The wizard makes mail sources only when a result asks for them. The JMAP
+result asks for the mail account and the transport, as the Exchange result
+of evolution-ews does. The mail account or the collection can ask for the
+password first.
 
 ## Write a scenario
 

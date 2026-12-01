@@ -7,6 +7,12 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 ## Unreleased
 
+- A JMAP account from File > New > Collection Account now also gets
+  mail. Before, the wizard made only the address book and the calendar,
+  with no mail account, no transport and no identity. This applies to the
+  OAuth 2.0 and the password result. If you made an account this way,
+  remove it and make it again, or add the mail part with File > New >
+  Mail Account.
 - A save on the Server Filters page that turns a Sieve script on or off
   now relies on the script state of the server alone. Stalwart 1.2.1 and
   Cyrus change that state when the active script changes. With Stalwart

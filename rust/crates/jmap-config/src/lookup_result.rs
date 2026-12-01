@@ -39,6 +39,21 @@
 //! is the "the last result wins" rule of the wizard, but only between JMAP
 //! results.
 //!
+//! ## The mail sources
+//!
+//! The wizard makes a mail account, a transport and an identity only when a
+//! result asks for them with `e_config_lookup_get_source`. The Exchange result
+//! of evolution-ews does this, so this class does it too. It gives both
+//! sources the backend name "jmap" and the server and the authentication
+//! method of the collection. The wizard then makes the identity with the email
+//! address.
+//!
+//! The mail account assistant also calls `configure_source`, while it compares
+//! its backends. There, `e_config_lookup_get_source` gives the scratch sources
+//! of the selected pages, for example IMAP and SMTP. These have no parent. Thus
+//! this class writes only into a mail source that is a child of the collection
+//! and that has no backend name or "jmap".
+//!
 //! Call `configure_source` only on the thread of the default main context.
 //! The wizard and the mail account assistant do this.
 
@@ -48,12 +63,16 @@ use std::ptr;
 use std::sync::OnceLock;
 
 use eds_sys::{
-    E_SOURCE_EXTENSION_AUTHENTICATION, E_SOURCE_EXTENSION_COLLECTION, E_SOURCE_EXTENSION_SECURITY,
-    ESource, e_source_get_extension,
+    E_SOURCE_EXTENSION_AUTHENTICATION, E_SOURCE_EXTENSION_COLLECTION,
+    E_SOURCE_EXTENSION_MAIL_ACCOUNT, E_SOURCE_EXTENSION_MAIL_TRANSPORT,
+    E_SOURCE_EXTENSION_SECURITY, ESource, ESourceBackend, e_source_backend_dup_backend_name,
+    e_source_backend_set_backend_name, e_source_get_extension, e_source_get_parent,
+    e_source_get_uid, e_source_has_extension,
 };
 use evo_sys::{
-    EConfigLookup, EConfigLookupResult, EConfigLookupResultSimple, EConfigLookupResultSimpleClass,
-    e_config_lookup_result_simple_get_type,
+    E_CONFIG_LOOKUP_SOURCE_MAIL_ACCOUNT, E_CONFIG_LOOKUP_SOURCE_MAIL_TRANSPORT, EConfigLookup,
+    EConfigLookupResult, EConfigLookupResultSimple, EConfigLookupResultSimpleClass,
+    EConfigLookupSourceKind, e_config_lookup_get_source, e_config_lookup_result_simple_get_type,
 };
 use glib_sys::{G_PRIORITY_DEFAULT_IDLE, GFALSE, GType, gboolean, gpointer, gulong};
 use gobject_sys::{
@@ -61,8 +80,12 @@ use gobject_sys::{
     g_signal_connect_data, g_signal_handler_disconnect,
 };
 use jmap_backend_core::callback::gcallback;
+use jmap_backend_core::marshal::take_string;
 use jmap_backend_core::subclass::ObjectSubclass;
 use jmap_backend_core::trampoline::guard;
+
+use crate::account;
+use crate::mail::{MAIL_BACKEND_NAME, apply_server};
 
 /// The type name. [`crate::config_lookup`] looks the type up by this name.
 pub const TYPE_NAME: &CStr = c"JmapConfigLookupResult";
@@ -176,8 +199,93 @@ unsafe extern "C" fn configure_source(
 ) -> gboolean {
     guard("JmapLookupResult::configure_source", GFALSE, || unsafe {
         // SAFETY: the wizard gives a live result, lookup and source.
-        hold(result, config_lookup, source).write()
+        let written = hold(result, config_lookup, source).write();
+        if written != GFALSE {
+            configure_mail_sources(config_lookup, source);
+        }
+        written
     })
+}
+
+/// Gives the mail account and the transport of the collection the backend
+/// name "jmap" and the server of the collection. The module docs tell which
+/// mail sources it changes.
+///
+/// # Safety
+///
+/// `config_lookup` and `collection` must be live.
+unsafe fn configure_mail_sources(config_lookup: *mut EConfigLookup, collection: *mut ESource) {
+    // SAFETY: `collection` is live, and the values were written to it.
+    let account = unsafe { account::read(collection) };
+    for (kind, extension_name) in [
+        (
+            E_CONFIG_LOOKUP_SOURCE_MAIL_ACCOUNT,
+            E_SOURCE_EXTENSION_MAIL_ACCOUNT,
+        ),
+        (
+            E_CONFIG_LOOKUP_SOURCE_MAIL_TRANSPORT,
+            E_SOURCE_EXTENSION_MAIL_TRANSPORT,
+        ),
+    ] {
+        // SAFETY: `config_lookup` is live. The source is NULL or owned by the
+        // handler of "get-source" (`transfer none`) during this call.
+        let source = unsafe { mail_source(config_lookup, kind, collection, extension_name) };
+        if source.is_null() {
+            continue;
+        }
+        // SAFETY: `mail_source` checked that the source has this extension.
+        // `ESourceMailAccount` and `ESourceMailTransport` derive from
+        // `ESourceBackend`.
+        unsafe {
+            let backend =
+                e_source_get_extension(source, extension_name.as_ptr()).cast::<ESourceBackend>();
+            e_source_backend_set_backend_name(backend, MAIL_BACKEND_NAME.as_ptr());
+            apply_server(source, &account.connection);
+        }
+    }
+}
+
+/// Returns the mail source of `kind`, or NULL if this class must not write it.
+/// A source to write is a child of `collection`, with no backend name or
+/// "jmap".
+///
+/// # Safety
+///
+/// `config_lookup` and `collection` must be live.
+unsafe fn mail_source(
+    config_lookup: *mut EConfigLookup,
+    kind: EConfigLookupSourceKind,
+    collection: *mut ESource,
+    extension_name: &CStr,
+) -> *mut ESource {
+    // SAFETY: `config_lookup` is live. The wizard makes the source on the
+    // first call.
+    let source = unsafe { e_config_lookup_get_source(config_lookup, kind) };
+    if source.is_null() {
+        return ptr::null_mut();
+    }
+    // SAFETY: both sources are live. Each string is owned by its source and
+    // lives during the comparison.
+    let is_child = unsafe {
+        let parent = e_source_get_parent(source);
+        let uid = e_source_get_uid(collection);
+        !parent.is_null() && !uid.is_null() && CStr::from_ptr(parent) == CStr::from_ptr(uid)
+    };
+    // SAFETY: `source` is live, and the name is a known extension.
+    if !is_child || unsafe { e_source_has_extension(source, extension_name.as_ptr()) } == GFALSE {
+        return ptr::null_mut();
+    }
+    // SAFETY: `source` has the extension, which derives from `ESourceBackend`.
+    let backend_name = unsafe {
+        take_string(e_source_backend_dup_backend_name(
+            e_source_get_extension(source, extension_name.as_ptr()).cast(),
+        ))
+    };
+    match backend_name.as_deref() {
+        None | Some("") => source,
+        Some(name) if name.as_bytes() == MAIL_BACKEND_NAME.to_bytes() => source,
+        Some(_) => ptr::null_mut(),
+    }
 }
 
 /// Returns the hold of `source`, with `result` as its result. Makes a new

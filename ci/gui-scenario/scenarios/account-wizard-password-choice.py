@@ -14,13 +14,13 @@ steps in File > New > Collection Account:
 2. The results list shows both JMAP results, and OAuth 2.0 is on.
 3. Clear OAuth 2.0, set the password result, and finish.
 4. The collection gets security method `none` and no `[JMAP OAuth2]`
-   group. Answer the password question of the collection.
+   group. Answer the password question of the account.
 5. The address book and the calendar of the collection also have method
    `none`, connect with that password, and ask no second question.
 
-This wizard makes no mail sources for a JMAP account: it makes them only
-for a "Mail Receive" result, and the JMAP lookup adds collection results
-only. The mail account assistant is the path for mail.
+6. The wizard also makes a JMAP mail account and transport, and an
+   identity with the address. The Inbox of the account shows in the
+   folder tree.
 
 With run.sh --live, the same steps run against a real server. The address
 and the password are GUI_SCENARIO_USER and GUI_SCENARIO_PASSWORD.
@@ -45,6 +45,7 @@ from scenario import (
     expect_log,
     expect_no_errors,
     find,
+    folder_cell,
     is_showing,
     main,
     menu_item,
@@ -107,6 +108,31 @@ def _children(uid):
     return _read_sources(cache)
 
 
+def _mail_sources(uid):
+    """Return {group: (source uid, text)} of the mail sources of collection `uid`.
+
+    The group is "[Mail Account]", "[Mail Transport]" or "[Mail Identity]".
+    """
+    found = {}
+    sources = {**_read_sources(SOURCES), **_children(uid)}
+    for child, text in sources.items():
+        if not re.search(rf"^Parent={re.escape(uid)}$", text, re.MULTILINE):
+            continue
+        for group in ("[Mail Account]", "[Mail Transport]", "[Mail Identity]"):
+            if group in text:
+                found[group] = (child, text)
+    return found
+
+
+def _group_value(text, group, key):
+    """Return the value of `key` in `group` of a source, or None."""
+    match = re.search(rf"^{re.escape(group)}$(.*?)(?=^\[|\Z)", text, re.MULTILINE | re.DOTALL)
+    if not match:
+        return None
+    value = re.search(rf"^{key}=(.*)$", match.group(1), re.MULTILINE)
+    return value.group(1) if value else None
+
+
 def _check_box(table, prefix):
     """Return the check box cell of the result row whose text starts with `prefix`."""
     text = wait_find("table cell", prefix=prefix, root=table)
@@ -143,13 +169,20 @@ def _set_result(table, prefix, enabled):
 
 
 def _password_dialog():
-    """Return the showing password question of the collection, or None."""
+    """Return the showing password question of the account, or None.
+
+    The mail account or the collection can ask first. The two questions
+    have different titles.
+    """
     app = evolution()
     if app is None:
         return None
     for i in range(app.childCount):
         candidate = app.getChildAtIndex(i)
-        if is_showing(candidate) and find(candidate, "label", prefix="Authentication request"):
+        if is_showing(candidate) and any(
+            find(candidate, "label", prefix=title)
+            for title in ("Authentication request", "Mail authentication request")
+        ):
             return candidate
     return None
 
@@ -197,7 +230,7 @@ def run():
         raise ScenarioFailure("the password collection has a [JMAP OAuth2] group")
     say("the collection has method 'none' and no OAuth 2.0 values")
 
-    dialog = wait_for(_password_dialog, "the password question of the collection")
+    dialog = wait_for(_password_dialog, "the password question of the account")
     screenshot("password-question")
     field = find(dialog, "password text")
     field.queryComponent().grabFocus()
@@ -222,6 +255,27 @@ def run():
         if methods != ["none"]:
             raise ScenarioFailure(f"child {child} has methods {methods}, not ['none']")
     say(f"each of the {len(children)} children has method 'none'")
+
+    mail = wait_for(
+        lambda: (lambda found: found if len(found) == 3 else None)(_mail_sources(uid)),
+        "the mail account, transport and identity of the collection",
+    )
+    for group in ("[Mail Account]", "[Mail Transport]"):
+        child, text = mail[group]
+        backend = _group_value(text, group, "BackendName")
+        if backend != "jmap":
+            raise ScenarioFailure(f"the {group} source {child} has backend {backend!r}, not 'jmap'")
+        if _methods(text) != ["none"]:
+            raise ScenarioFailure(f"the {group} source {child} has methods {_methods(text)}")
+    address = _group_value(mail["[Mail Identity]"][1], "[Mail Identity]", "Address")
+    if address != ADDRESS:
+        raise ScenarioFailure(f"the identity has the address {address!r}, not {ADDRESS!r}")
+    say("the wizard made a JMAP mail account and transport, and the identity")
+
+    account = re.search(r"^DisplayName=(.*)$", mail["[Mail Account]"][1], re.MULTILINE).group(1)
+    wait_for(lambda: folder_cell(account, "Inbox"), f"the Inbox of {account!r} in the folder tree")
+    screenshot("mail-folders")
+    say(f"the folder tree shows the Inbox of {account!r}")
 
     expect_log(
         r"backend connected collection=calendar .*uses_oauth2=false",
