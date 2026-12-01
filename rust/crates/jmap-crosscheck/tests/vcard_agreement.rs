@@ -84,10 +84,6 @@ fn whole(value: &Value) -> Value {
     value.clone()
 }
 
-fn field(name: &'static str) -> impl Fn(&Value) -> Value {
-    move |value| value.get(name).cloned().unwrap_or(Value::Null)
-}
-
 /// Asserts one comparison and names the fixture and property on failure.
 fn agree<T: PartialEq + std::fmt::Debug>(fixture: &str, what: &str, ours: T, theirs: T) {
     assert_eq!(
@@ -142,27 +138,29 @@ fn both_oracles_agree_on_contact_values_in_every_vcard_4_fixture() {
         if !text.lines().any(|line| line.trim_end() == "VERSION:4.0") {
             continue;
         }
-        let address = field("address");
-        let number = field("number");
-        let components = field("components");
-        let note = field("note");
-        let uri = field("uri");
-        let compared: [(&str, &dyn Fn(&Value) -> Value); 7] = [
-            ("emails", &address),
-            ("phones", &number),
-            ("addresses", &components),
-            ("notes", &note),
-            ("anniversaries", &whole),
-            ("media", &uri),
-            ("links", &uri),
+        // Each property and the member compared, or "" for the whole value.
+        let compared = [
+            ("emails", "address"),
+            ("phones", "number"),
+            ("addresses", "components"),
+            ("notes", "note"),
+            ("anniversaries", ""),
+            ("media", "uri"),
+            ("links", "uri"),
         ];
-        for (property, pick) in compared {
+        for (property, member) in compared {
             let collect = |card: &Value| -> BTreeSet<String> {
                 card.get(property)
                     .and_then(Value::as_object)
                     .into_iter()
                     .flat_map(|map| map.values())
-                    .map(|item| pick(&strip(item)).to_string())
+                    .map(|item| {
+                        let item = strip(item);
+                        match member {
+                            "" => item.to_string(),
+                            _ => item.get(member).unwrap_or(&Value::Null).to_string(),
+                        }
+                    })
                     .collect()
             };
             agree(&name, property, collect(&ours), collect(&theirs));
