@@ -67,6 +67,7 @@ use jmap_backend_core::marshal::read_string;
 use jmap_backend_core::object_data::ObjectData;
 use jmap_backend_core::subclass::{InterfaceDecl, InterfaceImpl, ObjectSubclass, TypeSizes};
 use jmap_backend_core::trampoline::{guard, log_critical};
+use jmap_backend_core::weak::WeakBackend;
 use jmap_proto::State;
 
 use crate::dispatch;
@@ -615,6 +616,8 @@ struct SubmitJob {
     if_in_state: Option<State>,
     source: Option<SendSource>,
     notice: Arc<Mutex<Option<String>>>,
+    /// The page. Its dispose clears this reference, and frees its widgets.
+    page: WeakBackend,
 }
 
 unsafe extern "C" fn drop_job(data: gpointer) {
@@ -724,6 +727,8 @@ unsafe extern "C" fn submit(
                         if_in_state,
                         source,
                         notice: Arc::new(Mutex::new(None)),
+                        // SAFETY: the page is live during its own vfunc.
+                        page: unsafe { WeakBackend::new(page.cast()) },
                     });
                     // SAFETY: the task is live and gets the ownership of the
                     // data (drop_job). run_in_thread keeps its own reference,
@@ -753,12 +758,12 @@ unsafe extern "C" fn submit_finish(
     guard("JmapVacationPage::submit_finish", GFALSE, || {
         let task = result.cast::<GTask>();
         let task_data = unsafe { g_task_get_task_data(task) };
-        let notice = if task_data.is_null() {
-            None
-        } else {
-            let job = unsafe { &*task_data.cast::<SubmitJob>() };
-            job.notice.lock().ok().and_then(|mut lock| lock.take())
-        };
+        // SAFETY: `submit` attached the job, and the task owns it.
+        let job = (!task_data.is_null()).then(|| unsafe { &*task_data.cast::<SubmitJob>() });
+        // The user can close the editor during the save. Then the label is freed.
+        let notice = job
+            .filter(|job| job.page.with_strong(|_| ()).is_some())
+            .and_then(|job| job.notice.lock().ok().and_then(|mut lock| lock.take()));
         if let (Some(notice), Some(cell)) = (notice, unsafe { state(page.cast()) }) {
             let text = cstring_lossy(&notice);
             unsafe { gtk_label_set_text(cell.borrow().status.cast(), text.as_ptr()) };
@@ -1363,6 +1368,93 @@ mod tests {
                 g_object_unref(shell);
                 assert!(!after_destroy, "the shell still calls a destroyed page");
             }
+        });
+    }
+
+    /// The job of a save with a notice, as `submit_thread` leaves it.
+    ///
+    /// # Safety
+    ///
+    /// `page` must be a live GObject.
+    unsafe fn job_with_notice(
+        page: *mut GObject,
+        link: Arc<AccountLink>,
+        notice: &str,
+    ) -> SubmitJob {
+        SubmitJob {
+            link,
+            patch: serde_json::Value::Null,
+            if_in_state: None,
+            source: None,
+            notice: Arc::new(Mutex::new(Some(notice.to_owned()))),
+            // SAFETY: the contract of this function.
+            page: unsafe { WeakBackend::new(page) },
+        }
+    }
+
+    /// Builds a page, finishes a save with a notice and returns the text of
+    /// the status label. With `destroy`, the user closes the editor before the
+    /// save ends. The test keeps a reference to the label, so it can read it.
+    fn status_after_a_notice(destroy: bool) -> String {
+        let server = MockServer::builder().start();
+        let client = Client::connect(server.origin(), Credentials::none()).unwrap();
+        let features = AccountFeatures::from_session(&client.session()).unwrap();
+        let link = Arc::new(AccountLink::without_refresh(client, features));
+        // SAFETY: GTK stays on this thread. The test owns one reference to the
+        // page, one to the label and one to the task, and releases each.
+        unsafe {
+            let page: *mut GObject =
+                gtk_scrolled_window_new(ptr::null_mut(), ptr::null_mut()).cast();
+            gobject_sys::g_object_ref_sink(page.cast());
+            build_widgets_with(page, ptr::null_mut());
+            let status = state(page).expect("page state").borrow().status;
+            g_object_ref(status.cast());
+            gtk_label_set_text(status.cast(), c"before".as_ptr());
+
+            let task = g_task_new(page.cast(), ptr::null_mut(), None, ptr::null_mut());
+            let job = Box::new(job_with_notice(page, link, "the script is gone"));
+            g_task_set_task_data(task, Box::into_raw(job).cast(), Some(drop_job));
+            g_task_return_boolean(task, GTRUE);
+            if destroy {
+                gtk_widget_destroy(page.cast());
+            }
+            let mut error: *mut GError = ptr::null_mut();
+            let saved = submit_finish(page.cast(), task.cast(), &mut error);
+            let text = CStr::from_ptr(evo_sys::gtk_label_get_text(status.cast()))
+                .to_string_lossy()
+                .into_owned();
+            g_object_unref(task.cast());
+            g_object_unref(status.cast());
+            g_object_unref(page.cast());
+            assert_eq!(saved, GTRUE);
+            text
+        }
+    }
+
+    /// A save that cannot restore the filter script tells it on the page.
+    #[test]
+    fn a_notice_of_a_save_shows_on_the_page() {
+        crate::gtk_test_main::run(|| {
+            // SAFETY: no arguments. GTK stays on this thread for the whole test.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            assert_eq!(status_after_a_notice(false), "the script is gone");
+        });
+    }
+
+    /// The user can close the account editor while a save runs. Then the
+    /// label of the page is freed, and the notice must not go into it.
+    #[test]
+    fn a_notice_after_the_page_is_destroyed_leaves_its_label_alone() {
+        crate::gtk_test_main::run(|| {
+            // SAFETY: no arguments. GTK stays on this thread for the whole test.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            assert_eq!(status_after_a_notice(true), "before");
         });
     }
 }
