@@ -162,6 +162,13 @@ pub struct ServerState {
     pub websocket_supports_push: bool,
     /// Reject `/jmap/ws` upgrades with HTTP 503 when true.
     pub refuse_websocket_upgrade: bool,
+    /// Optional upgrade fault injected on `/jmap/ws` handshakes.
+    pub websocket_upgrade_fault: Option<crate::websocket::WebSocketUpgradeFault>,
+    /// One-shot fault: drop the active WebSocket connection immediately after
+    /// dispatching the next `Request` frame without sending its response.
+    pub websocket_drop_after_dispatch: bool,
+    /// Optional artificial per-request delay on `/jmap/ws` to exercise concurrency.
+    pub websocket_request_delay: std::time::Duration,
     /// Active `/jmap/ws` connections and push replay history.
     pub websocket: crate::websocket::WebSocketHub,
 }
@@ -250,6 +257,9 @@ impl ServerState {
             websocket_enabled: false,
             websocket_supports_push: true,
             refuse_websocket_upgrade: false,
+            websocket_upgrade_fault: None,
+            websocket_drop_after_dispatch: false,
+            websocket_request_delay: std::time::Duration::ZERO,
             websocket: crate::websocket::WebSocketHub::default(),
         }
     }

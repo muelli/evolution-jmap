@@ -163,6 +163,8 @@ pub struct MockServerBuilder {
     websocket_enabled: bool,
     websocket_supports_push: bool,
     refuse_websocket_upgrade: bool,
+    websocket_upgrade_fault: Option<crate::websocket::WebSocketUpgradeFault>,
+    websocket_request_delay: Duration,
     scale_seed: Option<crate::scale::ScaleSeedOptions>,
     faults: Faults,
 }
@@ -224,6 +226,26 @@ impl MockServerBuilder {
     pub fn refuse_websocket_upgrade(mut self, refuse: bool) -> Self {
         self.websocket_enabled = true;
         self.refuse_websocket_upgrade = refuse;
+        self
+    }
+
+    /// Inject a WebSocket upgrade fault while still advertising the WebSocket
+    /// capability. Implies [`Self::with_websocket`].
+    pub fn websocket_upgrade_fault(
+        mut self,
+        fault: crate::websocket::WebSocketUpgradeFault,
+    ) -> Self {
+        self.websocket_enabled = true;
+        self.websocket_upgrade_fault = Some(fault);
+        self
+    }
+
+    /// Add an artificial per-request delay on `/jmap/ws` and dispatch requests
+    /// concurrently so tests can observe `maxConcurrentRequests`.
+    /// Implies [`Self::with_websocket`].
+    pub fn websocket_request_delay(mut self, delay: Duration) -> Self {
+        self.websocket_enabled = true;
+        self.websocket_request_delay = delay;
         self
     }
 
@@ -705,6 +727,8 @@ impl MockServerBuilder {
         state.websocket_enabled = self.websocket_enabled;
         state.websocket_supports_push = self.websocket_supports_push;
         state.refuse_websocket_upgrade = self.refuse_websocket_upgrade;
+        state.websocket_upgrade_fault = self.websocket_upgrade_fault;
+        state.websocket_request_delay = self.websocket_request_delay;
         state.disable_principal_query = self.faults.disable_principal_query;
         state.email_update_always_not_found = self.faults.email_update_always_not_found;
         state.calendar_destroy_rejects_remove_contents =
@@ -876,6 +900,8 @@ impl MockServer {
             websocket_enabled: false,
             websocket_supports_push: true,
             refuse_websocket_upgrade: false,
+            websocket_upgrade_fault: None,
+            websocket_request_delay: Duration::ZERO,
             scale_seed: None,
             faults: Faults::default(),
         }
@@ -1010,6 +1036,86 @@ impl MockServer {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         state.refuse_websocket_upgrade = refuse;
+    }
+
+    /// Set or clear a `/jmap/ws` upgrade fault.
+    pub fn set_websocket_upgrade_fault(
+        &self,
+        fault: Option<crate::websocket::WebSocketUpgradeFault>,
+    ) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.websocket_upgrade_fault = fault;
+    }
+
+    /// Return the total count of `/jmap/ws` upgrade handshake attempts,
+    /// including refused and unauthorized attempts.
+    pub fn websocket_upgrade_attempts(&self) -> usize {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.websocket.upgrade_attempts
+    }
+
+    /// Silently blackhole all currently active `/jmap/ws` connections without
+    /// sending a Close frame or closing TCP. New connections work normally.
+    pub fn blackhole_websocket_connections(&self) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.websocket.blackhole_all();
+    }
+
+    /// Arm a one-shot fault that drops the active `/jmap/ws` connection
+    /// immediately after dispatching the next `Request` frame without sending
+    /// its response.
+    pub fn drop_next_websocket_after_dispatch(&self) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.websocket_drop_after_dispatch = true;
+    }
+
+    /// Update the artificial per-request delay on `/jmap/ws`.
+    pub fn set_websocket_request_delay(&self, delay: Duration) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.websocket_request_delay = delay;
+    }
+
+    /// Update the advertised `maxConcurrentRequests` limit and advance `sessionState`.
+    pub fn set_max_concurrent_requests(&self, limit: Option<u64>) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.max_concurrent_requests = limit;
+        state.session_state += 1;
+    }
+
+    /// Return the peak number of simultaneously in-flight `/jmap/ws` requests.
+    pub fn peak_concurrent_websocket_requests(&self) -> usize {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.websocket.peak_concurrent_requests
+    }
+
+    /// Reset the peak concurrent `/jmap/ws` request counter.
+    pub fn reset_peak_concurrent_websocket_requests(&self) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.websocket.reset_peak_concurrent_requests();
     }
 
     /// Force-close every currently active `/jmap/ws` connection.
