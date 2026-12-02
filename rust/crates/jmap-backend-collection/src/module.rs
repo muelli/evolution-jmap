@@ -105,7 +105,7 @@ use crate::factory::{JmapCollectionFactory, remember_backend_type};
 /// `type_module` must be the `GTypeModule *` that the registry gave to
 /// `e_module_load`. It must stay alive for the duration of the call.
 pub unsafe extern "C" fn load(type_module: *mut GTypeModule) {
-    module::load("e_module_load", || {
+    module::load(env!("CARGO_PKG_NAME"), "e_module_load", || {
         // SAFETY: the contract of this function makes the module the module of
         // the registry.
         unsafe {

@@ -6,13 +6,7 @@
 # defines the five install components and their directories.
 
 set(CPACK_PACKAGE_NAME "${PACKAGE_NAME}")
-# Nightly builds set the .deb version only. Everything else keeps VERSION.
-set(DEB_VERSION_OVERRIDE "" CACHE STRING "Version of the .deb, if not VERSION")
-if(DEB_VERSION_OVERRIDE)
-	set(PACKAGE_DEB_VERSION "${DEB_VERSION_OVERRIDE}")
-else()
-	set(PACKAGE_DEB_VERSION "${VERSION}")
-endif()
+# CMakeLists.txt sets PACKAGE_DEB_VERSION.
 set(CPACK_PACKAGE_VERSION "${PACKAGE_DEB_VERSION}")
 set(CPACK_PACKAGE_VENDOR "Tobias Mueller")
 set(CPACK_PACKAGE_CONTACT "Tobias Mueller <muelli@cryptobitch.de>")

@@ -41,7 +41,7 @@ use jmap_backend_core::module;
 /// the two are the same function.
 #[unsafe(no_mangle)]
 pub extern "C" fn camel_provider_module_init() {
-    module::load("camel_provider_module_init", || {
+    module::load(env!("CARGO_PKG_NAME"), "camel_provider_module_init", || {
         crate::provider::register();
     });
 }

@@ -7,6 +7,11 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 ## Unreleased
 
+- Each module now holds its version: the package version and the git
+  commit. `strings <module> | grep evolution-jmap` shows it. Each process
+  also logs it at the `info` level when it loads a module, also with the
+  default log level. Before, only the package manager knew the version,
+  and that was wrong for a module that you built yourself.
 - A JMAP mail account now has the option "Synchronize remote mail
   locally in all folders" on its Receiving Options page, as IMAP and EWS
   accounts have. With the option on, Evolution copies the mail of all

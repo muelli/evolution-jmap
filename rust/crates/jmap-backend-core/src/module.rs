@@ -7,7 +7,8 @@
 use crate::trampoline::guard;
 
 /// Runs `register` in a panic guard, after the setup of logging and of the
-/// gettext binding. `context` names the entry point in the log.
+/// gettext binding. `module` names the crate and `context` names the entry
+/// point in the log.
 ///
 /// A panic must not unwind into the C loader, because that process also
 /// serves the other accounts of the user. [`crate::logging::init`] and
@@ -15,9 +16,10 @@ use crate::trampoline::guard;
 /// module of this repository, and each module must operate as if it is the
 /// first. The binding comes before `register`, because a type that `register`
 /// makes visible can ask for a translated string immediately.
-pub fn load(context: &str, register: impl FnOnce()) {
+pub fn load(module: &str, context: &str, register: impl FnOnce()) {
     guard(context, (), || {
         crate::logging::init();
+        crate::version::log_loaded(module);
         crate::stall::start_from_env();
         crate::i18n::bind();
         register();

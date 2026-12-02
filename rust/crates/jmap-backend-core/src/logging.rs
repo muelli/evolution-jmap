@@ -43,8 +43,9 @@ use tracing_subscriber::prelude::*;
 pub const LOG_ENV_VAR: &str = "EVOLUTION_JMAP_LOG";
 
 /// The directive that `init` uses when [`LOG_ENV_VAR`] is unset, empty, or
-/// not a directive that `EnvFilter` accepts.
-const DEFAULT_DIRECTIVE: &str = "warn";
+/// not a directive that `EnvFilter` accepts. It lets through the load record
+/// of [`crate::version::log_loaded`], so the log always tells the version.
+const DEFAULT_DIRECTIVE: &str = "warn,evolution_jmap::version=info";
 
 static INIT: OnceLock<()> = OnceLock::new();
 
@@ -106,6 +107,15 @@ fn install(directive: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_default_directive_parses_and_lets_the_load_record_through() {
+        let filter = EnvFilter::try_new(DEFAULT_DIRECTIVE).expect("the default directive parses");
+        assert!(
+            filter.to_string().contains("evolution_jmap::version=info"),
+            "{filter}"
+        );
+    }
 
     #[test]
     fn unset_falls_back_to_the_default() {

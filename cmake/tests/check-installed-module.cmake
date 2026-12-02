@@ -28,7 +28,7 @@
 # and IN_LIST need a minimum version newer than the project minimum.
 cmake_minimum_required(VERSION 3.14)
 
-foreach(_var BUILD_DIR STAGE_DIR COMPONENT EXPECTED SYMBOLS)
+foreach(_var BUILD_DIR STAGE_DIR COMPONENT EXPECTED SYMBOLS SOURCE_DIR PACKAGE_VERSION)
 	if(NOT DEFINED ${_var})
 		message(FATAL_ERROR "-D${_var}= is required")
 	endif()
@@ -151,3 +151,36 @@ if(_module_name MATCHES "^libcamel(.+)\\.so$")
 			"installed beside it; Camel would never dlopen it")
 	endif()
 endif()
+
+# The module must hold its version string, so that `strings <module> | grep
+# evolution-jmap` tells which package and commit is installed. The commit is
+# the commit of the source tree now, so a stale build also fails here.
+find_program(GIT_EXECUTABLE git)
+set(_commit "unknown")
+if(GIT_EXECUTABLE)
+	execute_process(
+		COMMAND ${GIT_EXECUTABLE} -C "${SOURCE_DIR}" rev-parse --short=12 HEAD
+		OUTPUT_VARIABLE _head
+		OUTPUT_STRIP_TRAILING_WHITESPACE
+		RESULT_VARIABLE _result
+		ERROR_QUIET
+	)
+	if(_result EQUAL 0 AND NOT _head STREQUAL "")
+		set(_commit "${_head}")
+	endif()
+endif()
+set(_version_prefix "evolution-jmap ${PACKAGE_VERSION} (${_commit}")
+file(STRINGS "${_module}" _version_strings REGEX "evolution-jmap ")
+set(_found FALSE)
+foreach(_string IN LISTS _version_strings)
+	string(FIND "${_string}" "${_version_prefix}" _position)
+	if(NOT _position EQUAL -1)
+		set(_found TRUE)
+	endif()
+endforeach()
+if(NOT _found)
+	message(FATAL_ERROR
+		"${_module} does not hold the version string \"${_version_prefix}...\"\n"
+		"version strings found: ${_version_strings}")
+endif()
+message(STATUS "${_module}: holds \"${_version_prefix}...\"")

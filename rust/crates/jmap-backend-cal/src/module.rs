@@ -21,6 +21,7 @@ use crate::factory::{JmapCalFactory, remember_backend_type};
 pub unsafe extern "C" fn load(type_module: *mut GTypeModule) {
     guard("e_module_load", (), || {
         jmap_backend_core::logging::init();
+        jmap_backend_core::version::log_loaded(env!("CARGO_PKG_NAME"));
         bind();
         crate::marshal::load_builtin_zones();
         // SAFETY: `type_module` is a valid GTypeModule pointer per function contract.

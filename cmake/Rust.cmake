@@ -36,8 +36,11 @@ endif()
 # below intentionally do not get this variable. A test binary has no install
 # location, and without the variable build.rs uses /usr/share/locale, the
 # same as gettext.
+# EVOLUTION_JMAP_VERSION: the package version that jmap-backend-core's
+# build.rs puts in the version string of each module, with the git commit.
 set(CARGO_ENV
 	"CARGO_INCREMENTAL=0"
+	"EVOLUTION_JMAP_VERSION=${PACKAGE_DEB_VERSION}"
 	"EVOLUTION_JMAP_LOCALEDIR=${LANGUAGE_SUPPORT_DIRECTORY}"
 	"RUSTFLAGS=--remap-path-prefix=${CMAKE_SOURCE_DIR}=/build --remap-path-prefix=$ENV{HOME}/.cargo=/cargo"
 )
@@ -213,6 +216,8 @@ function(add_cargo_cdylib _lib_name)
 			"-DCOMPONENT=${_arg_COMPONENT}"
 			"-DEXPECTED=${_arg_DESTINATION}/${_arg_OUTPUT_NAME}"
 			"-DSYMBOLS=${_symbols}"
+			"-DSOURCE_DIR=${CMAKE_SOURCE_DIR}"
+			"-DPACKAGE_VERSION=${PACKAGE_DEB_VERSION}"
 			-P "${CMAKE_SOURCE_DIR}/cmake/tests/check-installed-module.cmake"
 	)
 endfunction()
