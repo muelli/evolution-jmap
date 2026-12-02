@@ -5,8 +5,29 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 # NEWS
 
-## Unreleased
+## 0.8.1 (unreleased)
 
+`0.8.1-rc1` (2026-12-02) is the first release candidate for 0.8.1.
+
+- A JMAP account now has a `Sharing` page in its account settings. Use it
+  to share an address book or a calendar with another person, read-only
+  or read and write, and to change or stop a share. Refer to "Sharing
+  address books and calendars" in the user guide.
+- A JMAP calendar now gives Evolution the email address of the account,
+  from the identity of the account on the server. Evolution uses it to
+  find you in the attendees of a meeting, also offline. The event editor
+  also no longer offers alarm types, alarm repeats and "this and prior"
+  changes that a JMAP calendar cannot keep.
+- Mail changes are now safe when Evolution crashes or is killed. A draft
+  that you save offline, and a flag change or a move that you make
+  offline, still reach the server after the next start. Before, such a
+  change could be lost if Evolution stopped within a few seconds.
+- A crash during a folder refresh no longer leaves messages in the list
+  that the server deleted. A crash after a folder refresh no longer makes
+  the next start list the whole mailbox again.
+- A save of a contact or an event that comes at the same time as a
+  refresh no longer replaces a newer change from another client in the
+  local copy.
 - File > New > Collection Account now finds a JMAP server that signs in
   with a password only and has no OAuth 2.0 metadata. It offers a JMAP
   account with a password. Before, the wizard said "Found no candidates"

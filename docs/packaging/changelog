@@ -1,3 +1,88 @@
+evolution-jmap (0.8.1~rc1) unstable; urgency=medium
+
+  * First release candidate for 0.8.1.
+  * A JMAP account now has a Sharing page in its account settings. Use
+    it to share an address book or a calendar with another person,
+    read-only or read and write, and to change or stop a share. Refer to
+    "Sharing address books and calendars" in the user guide.
+  * A JMAP calendar now gives Evolution the email address of the
+    account, from the identity of the account on the server. Evolution
+    uses it to find you in the attendees of a meeting, also offline. The
+    event editor also no longer offers alarm types, alarm repeats and
+    "this and prior" changes that a JMAP calendar cannot keep.
+  * Mail changes are now safe when Evolution crashes or is killed. A
+    draft that you save offline, and a flag change or a move that you
+    make offline, still reach the server after the next start. Before,
+    such a change could be lost if Evolution stopped within a few
+    seconds.
+  * A crash during a folder refresh no longer leaves messages in the
+    list that the server deleted. A crash after a folder refresh no
+    longer makes the next start list the whole mailbox again.
+  * A save of a contact or an event that comes at the same time as a
+    refresh no longer replaces a newer change from another client in the
+    local copy.
+  * File > New > Collection Account now finds a JMAP server that signs
+    in with a password only and has no OAuth 2.0 metadata. It offers a
+    JMAP account with a password. Before, the wizard said "Found no
+    candidates" for such a server.
+  * Each module now holds its version: the package version and the git
+    commit. strings <module> | grep evolution-jmap shows it. Each
+    process also logs it at the info level when it loads a module, also
+    with the default log level. Before, only the package manager knew
+    the version, and that was wrong for a module that you built
+    yourself.
+  * A JMAP mail account now has the option "Synchronize remote mail
+    locally in all folders" on its Receiving Options page, as IMAP and
+    EWS accounts have. With the option on, Evolution copies the mail of
+    all folders to your computer before it goes offline, also of folders
+    that you never opened. Before, a message that you never opened could
+    not open offline.
+  * The folder option "Copy folder content locally for offline
+    operation" now works for a JMAP folder. The folder keeps the option
+    after it closes and after a restart, and Evolution copies the folder
+    before it goes offline, also when the folder is not open. Before,
+    the option was lost when the folder closed, and Evolution did not
+    ask to synchronize.
+  * A new calendar of a JMAP account that has no colour on the server
+    now gets a colour that no other calendar, task list or memo list
+    uses, from the palette that Evolution offers. Before, all such
+    calendars showed the same blue. The colour stays on your computer. A
+    colour from the server always wins.
+  * A change to a calendar that is not a colour change, for example a
+    rename, no longer sends the local colour to the server. Before, the
+    first such change wrote the colour that Evolution showed, also when
+    the server had no colour for the calendar.
+  * A colour change of a calendar on the server, for example from
+    another client, no longer goes back to the server. Before, Evolution
+    showed the new colour and then sent the same colour back with a
+    second write.
+  * A JMAP account from File > New > Collection Account now also gets
+    mail. Before, the wizard made only the address book and the
+    calendar, with no mail account, no transport and no identity. This
+    applies to the OAuth 2.0 and the password result. If you made an
+    account this way, remove it and make it again, or add the mail part
+    with File > New > Mail Account.
+  * A JMAP collection account no longer changes the server settings of
+    its IMAP, SMTP, CalDAV or CardDAV children. Before, a ticked IMAP or
+    SMTP result in the collection wizard got the JMAP server, port and
+    sign-in method, and mail failed with "authentication failed".
+  * When the collection wizard also finds IMAP and SMTP for the server
+    and the JMAP result is ticked, the mail of the account is now JMAP.
+    Before, the ticked IMAP and SMTP results wrote over the JMAP mail
+    account and transport. To use IMAP and SMTP instead, untick the JMAP
+    result.
+  * A save on the Server Filters page that turns a Sieve script on or
+    off now relies on the script state of the server alone. Stalwart
+    1.2.1 and Cyrus change that state when the active script changes.
+    With Stalwart before 1.2.1, a save can again undo an activation
+    change that another client made after the page loaded. Update
+    Stalwart to 1.2.1 or later.
+  * New EVOLUTION_JMAP_STALL_MS setting for test runs: each main loop
+    stall over that many milliseconds goes to the log, with the stack of
+    the blocked thread.
+
+ -- Tobias Mueller <muelli@cryptobitch.de>  Wed, 02 Dec 2026 10:45:00 +0000
+
 evolution-jmap (0.8.0) unstable; urgency=medium
 
   * Ubuntu 26.04 (Evolution and Evolution Data Server 3.56) is now the
