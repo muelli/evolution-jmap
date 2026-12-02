@@ -52,6 +52,8 @@ gio-sys = { workspace = true }
 # against, and for the GObject calls (properties, bindings, signals, values,
 # references) that the subclass helpers of `jmap-backend-core` do not supply.
 gobject-sys = { workspace = true }
+# The session probe of `oauth2_setup::is_jmap_server` reads the capabilities.
+serde_json = { workspace = true }
 # The random `state` of each OAuth 2.0 authorization request.
 getrandom = { workspace = true }
 tracing = { workspace = true }
@@ -84,4 +86,3 @@ jmap-mail = { workspace = true }
 # deployment, not against a transport mocked by hand.
 evolution-jmap-mock = { workspace = true }
 evolution-jmap-tracing-capture = { workspace = true }
-serde_json = { workspace = true }

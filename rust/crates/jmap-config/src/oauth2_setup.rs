@@ -36,6 +36,9 @@ use crate::oauth2::Config;
 /// [`Config`].
 #[derive(Debug)]
 pub enum Error {
+    /// RFC 8414 discovery failed. The host publishes no OAuth 2.0 metadata, or
+    /// the request failed. A server that signs in with a password only is in this case.
+    Discovery(jmap_client::Error),
     /// [`source::origin`] cannot make an issuer from `host`. This is the same
     /// rule (and the same TLS-for-non-loopback requirement) that applies to all
     /// other JMAP connections in this project.
@@ -55,6 +58,7 @@ pub enum Error {
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::Discovery(error) => error.fmt(f),
             Self::Host(error) => error.fmt(f),
             Self::Client(error) => error.fmt(f),
             Self::UnsupportedGrant => f.write_str(&translate(
@@ -82,15 +86,19 @@ impl Error {
     /// Neither of `EConfigLookupWorkerError`'s two variants (a missing password,
     /// a certificate to trust) fits these failures, so this uses `G_IO_ERROR`:
     ///
-    /// - `G_IO_ERROR_CANCELLED` for [`Error::Client`] that wraps
-    ///   [`jmap_client::Error::Cancelled`]. All EDS layers use this code for
+    /// - `G_IO_ERROR_CANCELLED` for [`Error::Discovery`] or [`Error::Client`]
+    ///   that wraps [`jmap_client::Error::Cancelled`]. All EDS layers use this code for
     ///   "the user pressed Stop" (`jmap_mail::connect::ConnectError::to_gerror`
     ///   reports cancellation the same way).
     /// - `G_IO_ERROR_FAILED` with the message of this error for all other
     ///   failures.
     pub fn to_gerror(&self) -> *mut glib_sys::GError {
         let message = jmap_backend_core::error::cstring_lossy(&self.to_string());
-        let code = if matches!(self, Self::Client(jmap_client::Error::Cancelled)) {
+        let code = if matches!(
+            self,
+            Self::Discovery(jmap_client::Error::Cancelled)
+                | Self::Client(jmap_client::Error::Cancelled)
+        ) {
             gio_sys::G_IO_ERROR_CANCELLED
         } else {
             gio_sys::G_IO_ERROR_FAILED
@@ -132,7 +140,7 @@ pub fn discover_and_register(
         Err(error) => {
             // A password server has no metadata, and each account lookup asks it.
             tracing::debug!(issuer, %error, "OAuth 2.0 discovery failed");
-            return Err(Error::Client(error));
+            return Err(Error::Discovery(error));
         }
     };
     if !server.supports_authorization_code() {
@@ -223,6 +231,50 @@ pub fn discover_and_register(
     })
 }
 
+/// Returns true if `host` answers an unauthenticated request for its JMAP
+/// session resource (RFC 8620 Section 2.2) as a JMAP server does.
+///
+/// A JMAP server answers 401, because the session resource needs
+/// authentication. A 200 counts only if the body is a session with the core
+/// capability. The lookup calls this function when discovery finds no OAuth 2.0
+/// metadata, so it offers a password account for a password server.
+pub fn is_jmap_server(
+    transport: &dyn Transport,
+    host: &str,
+    port: u16,
+    secure: bool,
+    cancel: Option<&CancelFlag>,
+) -> bool {
+    let Ok(origin) = source::origin(Some(host), port, secure) else {
+        return false;
+    };
+    let url = format!("{origin}/.well-known/jmap");
+    let response = match transport.execute(HttpRequest {
+        method: HttpMethod::Get,
+        url: &url,
+        headers: &[("Accept".to_owned(), "application/json".to_owned())],
+        body: None,
+        cancel,
+        max_response_bytes: 64 * 1024,
+    }) {
+        Ok(response) => response,
+        Err(error) => {
+            tracing::debug!(url, ?error, "JMAP session probe failed");
+            return false;
+        }
+    };
+    let found = match response.status {
+        401 => true,
+        200 => serde_json::from_slice::<serde_json::Value>(&response.body)
+            .ok()
+            .and_then(|session| session.get("capabilities")?.as_object().cloned())
+            .is_some_and(|capabilities| capabilities.contains_key("urn:ietf:params:jmap:core")),
+        _ => false,
+    };
+    tracing::debug!(url, status = response.status, found, "JMAP session probe finished");
+    found
+}
+
 /// Returns the RFC 8707 `resource` indicator for this deployment: the URL of
 /// its JMAP session resource. The probe sends an unauthenticated request to
 /// `.well-known/jmap` and takes the URL that answers (after redirects). Only
@@ -277,7 +329,7 @@ fn probe_resource(
 mod tests {
     use jmap_client::transport::{HttpRequest, HttpResponse, Transport, TransportError};
 
-    use super::{Error, probe_resource};
+    use super::{Error, is_jmap_server, probe_resource};
 
     /// A [`Transport`] that always gives the same answer. It tests branches of
     /// `probe_resource` that `jmap-mock` cannot reach: a transport failure, or a
@@ -287,6 +339,10 @@ mod tests {
         Answers {
             status: u16,
             final_url: &'static str,
+        },
+        Body {
+            status: u16,
+            body: &'static str,
         },
     }
 
@@ -299,6 +355,12 @@ mod tests {
                     content_type: None,
                     body: Vec::new(),
                     final_url: (*final_url).to_owned(),
+                }),
+                Self::Body { status, body } => Ok(HttpResponse {
+                    status: *status,
+                    content_type: Some("application/json".to_owned()),
+                    body: body.as_bytes().to_vec(),
+                    final_url: "https://jmap.example.com/.well-known/jmap".to_owned(),
                 }),
             }
         }
@@ -322,6 +384,66 @@ mod tests {
             probe_resource(&transport, "https://jmap.example.com", None),
             None
         );
+    }
+
+    fn probe(transport: &Fixed) -> bool {
+        is_jmap_server(transport, "jmap.example.com", 443, true, None)
+    }
+
+    #[test]
+    fn a_401_at_the_session_resource_is_a_jmap_server() {
+        assert!(probe(&Fixed::Body {
+            status: 401,
+            body: ""
+        }));
+    }
+
+    #[test]
+    fn a_session_with_the_core_capability_is_a_jmap_server() {
+        let body = r#"{"capabilities":{"urn:ietf:params:jmap:core":{}},"accounts":{}}"#;
+        assert!(probe(&Fixed::Body { status: 200, body }));
+    }
+
+    #[test]
+    fn a_page_that_is_not_a_session_is_no_jmap_server() {
+        assert!(!probe(&Fixed::Body {
+            status: 200,
+            body: "<html>welcome</html>"
+        }));
+        assert!(!probe(&Fixed::Body {
+            status: 200,
+            body: r#"{"capabilities":{}}"#
+        }));
+    }
+
+    #[test]
+    fn a_404_or_a_transport_failure_is_no_jmap_server() {
+        assert!(!probe(&Fixed::Body {
+            status: 404,
+            body: ""
+        }));
+        assert!(!probe(&Fixed::Fails));
+    }
+
+    #[test]
+    fn an_insecure_non_loopback_host_is_no_jmap_server() {
+        let transport = Fixed::Body {
+            status: 401,
+            body: "",
+        };
+        assert!(!is_jmap_server(&transport, "jmap.example.com", 80, false, None));
+    }
+
+    #[test]
+    fn a_cancelled_discovery_reads_back_as_g_io_error_cancelled() {
+        let error = Error::Discovery(jmap_client::Error::Cancelled).to_gerror();
+        assert!(!error.is_null());
+        // SAFETY: this test owns this newly allocated GError.
+        unsafe {
+            assert_eq!((*error).domain, gio_sys::g_io_error_quark());
+            assert_eq!((*error).code, gio_sys::G_IO_ERROR_CANCELLED);
+            glib_sys::g_error_free(error);
+        }
     }
 
     #[test]
@@ -349,6 +471,11 @@ mod tests {
                 .contains("no route to host")
         );
         assert!(
+            Error::Discovery(jmap_client::Error::Transport("no route to host".into()))
+                .to_string()
+                .contains("no route to host")
+        );
+        assert!(
             Error::UnsupportedGrant
                 .to_string()
                 .contains("authorization-code grant")
@@ -365,6 +492,7 @@ mod tests {
         let cases = [
             Error::UnsupportedGrant,
             Error::NoRegistration,
+            Error::Discovery(jmap_client::Error::Transport("no route to host".into())),
             Error::Client(jmap_client::Error::Transport("no route to host".into())),
         ];
         for err in cases {

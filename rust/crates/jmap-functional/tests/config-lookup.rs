@@ -437,6 +437,50 @@ fn ticked_imap_and_smtp_results_keep_the_jmap_mail_of_the_collection() {
 }
 
 #[test]
+fn a_password_server_with_no_oauth2_metadata_offers_a_password_account() {
+    let server = MockServer::builder().start();
+
+    let output = run_lookup(
+        "config-lookup-password-only",
+        EMAIL_ADDRESS,
+        Some(server.origin()),
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let report = format!("--- client stdout ---\n{stdout}--- client stderr ---\n{stderr}");
+    let seen = observations(&stdout);
+
+    assert!(
+        output.status.success(),
+        "the client failed with {}\n{report}",
+        output.status
+    );
+    assert_eq!(
+        seen.get("result-count"),
+        Some(&"1"),
+        "the lookup offered no account for a JMAP server with a password\n{report}"
+    );
+    assert_eq!(
+        seen.get("worker-error-message"),
+        None,
+        "the lookup reported an error for a password server\n{report}"
+    );
+    for (key, expected) in [
+        ("result-0-protocol", "jmap"),
+        ("result-0-is-complete", "1"),
+        ("result-0-collection-backend-name", "jmap"),
+        ("result-0-authentication-user", EMAIL_ADDRESS),
+        ("result-0-authentication-method", "none"),
+    ] {
+        assert_eq!(
+            seen.get(key),
+            Some(&expected),
+            "the password result has the wrong {key}\n{report}"
+        );
+    }
+}
+
+#[test]
 fn a_lookup_against_a_server_with_no_client_registration_reports_why() {
     let server = MockServer::builder()
         .oauth_authorization_server(|origin| {

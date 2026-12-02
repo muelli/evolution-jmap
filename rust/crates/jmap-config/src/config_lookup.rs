@@ -118,7 +118,7 @@ use jmap_client::transport::UreqTransport;
 use crate::account::{self, Account, BACKEND_NAME};
 use crate::lookup_result;
 use crate::oauth2::{self, Config};
-use crate::oauth2_setup::discover_and_register;
+use crate::oauth2_setup::{Error, discover_and_register, is_jmap_server};
 
 /// The private-use URI scheme that this crate registers with RFC 7591 and that
 /// the OAuth2 service vtable's `get_redirect_uri` callback returns, via
@@ -639,7 +639,17 @@ unsafe fn add_results(
         }
         e_config_lookup_add_result(config_lookup, result);
     }
+    // SAFETY: `config_lookup` is valid by this function's contract.
+    unsafe { add_password_result(config_lookup, email, target) };
+}
 
+/// Gives `config_lookup` the password account of `target`. After the call,
+/// `config_lookup` owns the result.
+///
+/// # Safety
+///
+/// `config_lookup` must be a valid `EConfigLookup`.
+unsafe fn add_password_result(config_lookup: *mut EConfigLookup, email: &str, target: &Target) {
     let result = new_result(
         email,
         target,
@@ -661,6 +671,10 @@ unsafe fn add_results(
 /// Probes the email address in `params` (or `servers`) for OAuth 2.0
 /// discovery and registration. On success, adds two complete-account
 /// [`EConfigLookupResult`]s (see [`add_results`]).
+///
+/// A host with no OAuth 2.0 metadata can still be a JMAP server that signs in
+/// with a password. If its session resource answers as a JMAP server does
+/// ([`is_jmap_server`]), the worker adds only the password result.
 ///
 /// It is silent when there is nothing to probe: no email address, an empty
 /// domain, or a host that does not parse. `e-webdav-config-lookup.c` is silent
@@ -737,6 +751,24 @@ unsafe extern "C" fn run(
             Some(&cancel_flag),
         ) {
             Ok(config) => config,
+            Err(Error::Discovery(ref discover_error))
+                if !matches!(discover_error, jmap_client::Error::Cancelled)
+                    && is_jmap_server(
+                        &transport,
+                        &target.host,
+                        target.port,
+                        target.secure,
+                        Some(&cancel_flag),
+                    ) =>
+            {
+                // A JMAP server with no OAuth 2.0 metadata signs in with a password.
+                tracing::debug!(
+                    target_host = target.host,
+                    "JMAP config lookup worker added the password result only"
+                );
+                add_password_result(config_lookup, &email, &target);
+                return;
+            }
             Err(discover_error) => {
                 tracing::debug!(
                     target_host = target.host,

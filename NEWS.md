@@ -7,6 +7,10 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 ## Unreleased
 
+- File > New > Collection Account now finds a JMAP server that signs in
+  with a password only and has no OAuth 2.0 metadata. It offers a JMAP
+  account with a password. Before, the wizard said "Found no candidates"
+  for such a server.
 - Each module now holds its version: the package version and the git
   commit. `strings <module> | grep evolution-jmap` shows it. Each process
   also logs it at the `info` level when it loads a module, also with the

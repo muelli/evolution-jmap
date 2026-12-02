@@ -8,7 +8,7 @@
 //! one.
 
 use jmap_client::transport::UreqTransport;
-use jmap_config::oauth2_setup::{Error, discover_and_register};
+use jmap_config::oauth2_setup::{Error, discover_and_register, is_jmap_server};
 use jmap_mock::MockServer;
 use serde_json::json;
 
@@ -214,7 +214,7 @@ fn registration_names_no_scope_when_the_deployment_advertises_none() {
 }
 
 #[test]
-fn a_deployment_with_no_oauth2_metadata_is_a_client_error() {
+fn a_deployment_with_no_oauth2_metadata_is_a_discovery_error() {
     let server = MockServer::builder().start();
     let (host, port) = host_and_port(&server);
 
@@ -231,10 +231,24 @@ fn a_deployment_with_no_oauth2_metadata_is_a_client_error() {
     assert!(
         matches!(
             error,
-            Error::Client(jmap_client::Error::Http { status: 404, .. })
+            Error::Discovery(jmap_client::Error::Http { status: 404, .. })
         ),
         "got {error:?}"
     );
+}
+
+#[test]
+fn a_password_server_with_no_oauth2_metadata_answers_as_a_jmap_server() {
+    let server = MockServer::builder().start();
+    let (host, port) = host_and_port(&server);
+
+    assert!(is_jmap_server(
+        &UreqTransport::default(),
+        host,
+        port,
+        false,
+        None
+    ));
 }
 
 #[test]
