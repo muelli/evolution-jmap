@@ -68,8 +68,8 @@ QUESTIONS = ("Authentication request", "Mail authentication request")
 # A line that tells that a sign-in failed, in any log of the run.
 REFUSED = re.compile(r"authentication failed|AUTHENTICATION_FAILED", re.IGNORECASE)
 OWN_WARNING = re.compile(r"^.* (WARN|ERROR) jmap_.*$", re.MULTILINE)
-# Known and open: the registry cancels the first sign-in of a new collection
-# and signs in again at once. Accept only the lines of that cancel.
+# Evolution signs in a new collection two times after the first prompt, and
+# EDS cancels the first sign-in (see FIRST-RUN.md). Accept only those lines.
 CANCELLED = re.compile(r"operation cancelled|failure=Client\(Cancelled\)")
 
 

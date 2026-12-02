@@ -302,8 +302,9 @@ def _run():
     )
     for log in ("evolution.log", "dbus.log"):
         failed = re.findall(r"^.*authentication failed.*$", evolution_log(log), re.I | re.M)
-        # EDS cancels a sign-in when the wizard saves the account again, and
-        # then starts a new one. A cancel is not a refused sign-in.
+        # Evolution signs in the collection two times after the first OAuth 2.0
+        # prompt (see FIRST-RUN.md), and EDS cancels the first sign-in.
+        # A cancel is not a refused sign-in.
         failed = [line for line in failed if "failure=Client(Cancelled)" not in line]
         if failed:
             raise ScenarioFailure(f"{log} shows:\n" + "\n".join(failed[:5]))
