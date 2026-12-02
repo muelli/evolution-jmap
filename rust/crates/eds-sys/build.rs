@@ -506,6 +506,9 @@ const ALLOWED_FUNCTIONS: &[&str] = &[
     // The file that keeps the persistent properties of a folder, such as its
     // offline setting. The folder properties dialog of Evolution writes it.
     "camel_object_(set_state_filename|get_state_filename|state_read|state_write)",
+    // The same file from 3.60, which has no `CamelObject`: the calls are on the
+    // folder. `compat::folder_read_state` and `folder_write_state` select one.
+    "camel_folder_(take_state_filename|get_state_filename|save_state|load_state)",
     // Write and read one summary row. This prefix also matches
     // `camel_message_info_new_from_headers` from camel-folder-summary.h, and
     // that is necessary. A locally parsed message uses it, so it is the only
@@ -771,6 +774,10 @@ const EDS_FEATURES: &[(&str, &str)] = &[
     // complete, not a stream on the final path. `jmap-mail/src/cache.rs` is the
     // only caller of either form.
     ("camel_data_cache_atomic", "camel_data_cache_add_atomic"),
+    // 3.60 has no `CamelObject`. The state file of a folder, which keeps its
+    // offline option, moved to `camel_folder_take_state_filename`,
+    // `camel_folder_load_state` and `camel_folder_save_state`.
+    ("camel_object_state", "camel_object_state_read"),
 ];
 
 /// Emit one `cargo::rustc-cfg` for each [`EDS_FEATURES`] entry that the

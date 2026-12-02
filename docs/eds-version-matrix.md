@@ -87,6 +87,7 @@ These are the current markers:
 | `eds_credential_store_id` | `e_source_authentication_set_credential_store_id` | `credential-store-id` property (eds#663) |
 | `eds_oauth2_dynamic` | `e_source_oauth2_client_get_type` | own OAuth2Dynamic support of EDS |
 | `camel_data_cache_atomic` | `camel_data_cache_add_atomic` | atomic mail cache writes |
+| `camel_object_state` | `camel_object_state_read` | the folder state file is on `CamelObject` (removed in 3.60) |
 
 ## Known differences between 3.52 and 3.60
 
