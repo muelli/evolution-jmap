@@ -701,7 +701,7 @@ mod refresh_token_tests {
     }
 
     /// The `ESource` subclass with the scripted token vfunc, registered once.
-    fn scripted_type() -> GType {
+    pub(super) fn scripted_type() -> GType {
         static TYPE: OnceLock<GType> = OnceLock::new();
         *TYPE.get_or_init(|| {
             // SAFETY: a new type name, and the sizes of the structs that the
@@ -824,5 +824,211 @@ mod refresh_token_tests {
             attempts, 1,
             "a refused refresh must not be followed by a second attempt"
         );
+    }
+}
+
+#[cfg(test)]
+mod connect_account_tests {
+    use std::ffi::{CString, c_char};
+    use std::ptr;
+
+    use eds_sys::{
+        E_SOURCE_EXTENSION_AUTHENTICATION, E_SOURCE_EXTENSION_SECURITY,
+        e_source_authentication_set_host, e_source_authentication_set_method,
+        e_source_authentication_set_port, e_source_authentication_set_user, e_source_get_extension,
+        e_source_security_set_secure,
+    };
+    use glib_sys::{GError, GFALSE};
+    use jmap_backend_core::api_token::API_TOKEN_METHOD;
+    use jmap_backend_core::oauth2::OAUTH2_METHOD;
+    use jmap_mock::MockServer;
+
+    use super::refresh_token_tests::scripted_type;
+    use super::{AccountLink, SendSource, connect_account};
+
+    /// A source with `[Authentication]` set as a settings page reads it, and
+    /// plain HTTP, as the mock serves it. The uid prefix selects the answer
+    /// of the scripted token vfunc.
+    fn account_source(
+        uid: &str,
+        host: Option<&str>,
+        port: u16,
+        user: Option<&str>,
+        method: &str,
+    ) -> SendSource {
+        let uid = CString::new(uid).expect("no NUL in a test uid");
+        let mut error: *mut GError = ptr::null_mut();
+        // SAFETY: a NUL-terminated property list, a uid that outlives the
+        // call, and `ESource` is a `GInitable`.
+        let object = unsafe {
+            gio_sys::g_initable_new(
+                scripted_type(),
+                ptr::null_mut(),
+                &mut error,
+                c"uid".as_ptr(),
+                uid.as_ptr(),
+                ptr::null::<c_char>(),
+            )
+        };
+        assert!(error.is_null() && !object.is_null(), "no test source");
+        // SAFETY: a live source, and this call's only reference to it.
+        let source = unsafe { SendSource::adopt(object.cast()) };
+        // SAFETY: a live source and a header constant. The source owns the extension.
+        let auth = unsafe {
+            e_source_get_extension(source.as_ptr(), E_SOURCE_EXTENSION_AUTHENTICATION.as_ptr())
+        };
+        let host = host.map(|host| CString::new(host).expect("no NUL in a test host"));
+        let user = user.map(|user| CString::new(user).expect("no NUL in a test user"));
+        let method = CString::new(method).expect("no NUL in a test method");
+        // SAFETY: a live extension and NUL-terminated strings, which the setters copy.
+        unsafe {
+            if let Some(host) = &host {
+                e_source_authentication_set_host(auth.cast(), host.as_ptr());
+            }
+            e_source_authentication_set_port(auth.cast(), port);
+            if let Some(user) = &user {
+                e_source_authentication_set_user(auth.cast(), user.as_ptr());
+            }
+            e_source_authentication_set_method(auth.cast(), method.as_ptr());
+        }
+        // SAFETY: as above, for the `[Security]` extension.
+        unsafe {
+            let security =
+                e_source_get_extension(source.as_ptr(), E_SOURCE_EXTENSION_SECURITY.as_ptr());
+            e_source_security_set_secure(security.cast(), GFALSE);
+        }
+        source
+    }
+
+    fn mock_port(server: &MockServer) -> u16 {
+        let port = server.origin().rsplit(':').next().expect("a port");
+        port.trim_end_matches('/').parse().expect("a numeric port")
+    }
+
+    fn connect(source: &SendSource) -> Result<AccountLink, String> {
+        // SAFETY: a live source for the whole call. A test thread can block.
+        unsafe { connect_account(source.as_ptr()) }
+    }
+
+    fn api_token_method() -> &'static str {
+        API_TOKEN_METHOD.to_str().expect("an ASCII method name")
+    }
+
+    #[test]
+    fn an_account_with_no_host_names_the_missing_server() {
+        let source = account_source("token:no-host", None, 0, None, "plain/password");
+        let error = connect(&source).err().expect("no server to connect to");
+        assert!(error.contains("does not name a JMAP server"), "{error}");
+    }
+
+    #[test]
+    fn a_password_account_with_no_user_connects_without_credentials() {
+        let server = MockServer::builder().start();
+        let source = account_source(
+            "token:password",
+            Some("127.0.0.1"),
+            mock_port(&server),
+            None,
+            "plain/password",
+        );
+        let link = connect(&source).expect("an open mock accepts no credentials");
+        assert_eq!(link.features.account_id, server.account_id());
+        assert!(link.refreshable.is_none(), "a password does not expire");
+    }
+
+    #[test]
+    fn a_password_account_with_a_user_and_no_stored_password_asks_for_one() {
+        let server = MockServer::builder().start();
+        let source = account_source(
+            "token:no-password",
+            Some("127.0.0.1"),
+            mock_port(&server),
+            Some("vera@example.com"),
+            "plain/password",
+        );
+        let error = connect(&source).err().expect("no password to send");
+        assert!(error.contains("has no password yet"), "{error}");
+    }
+
+    #[test]
+    fn an_api_token_account_with_no_stored_token_asks_for_one() {
+        let server = MockServer::builder().start();
+        let source = account_source(
+            "token:no-api-token",
+            Some("127.0.0.1"),
+            mock_port(&server),
+            None,
+            api_token_method(),
+        );
+        let error = connect(&source).err().expect("no token to send");
+        assert!(error.contains("has no password yet"), "{error}");
+    }
+
+    #[test]
+    fn an_oauth2_account_connects_with_its_token_and_can_refresh_it() {
+        let server = MockServer::builder().start();
+        let source = account_source(
+            "token:oauth2",
+            Some("127.0.0.1"),
+            mock_port(&server),
+            Some("vera@example.com"),
+            OAUTH2_METHOD,
+        );
+        let link = connect(&source).expect("a token from the scripted service");
+        let kept = link
+            .refreshable
+            .as_ref()
+            .expect("an OAuth 2.0 token expires");
+        assert_eq!(
+            kept.as_ptr(),
+            source.as_ptr(),
+            "the link keeps its own source"
+        );
+    }
+
+    #[test]
+    fn an_oauth2_account_whose_token_is_refused_does_not_connect() {
+        let server = MockServer::builder().start();
+        let source = account_source(
+            "refused:oauth2",
+            Some("127.0.0.1"),
+            mock_port(&server),
+            Some("vera@example.com"),
+            OAUTH2_METHOD,
+        );
+        let error = connect(&source).err().expect("no token, no connection");
+        assert_eq!(error, "invalid_grant", "the refusal of the token service");
+    }
+
+    #[test]
+    fn a_server_that_cannot_be_reached_gives_an_error_text() {
+        let server = MockServer::builder().start();
+        let port = mock_port(&server);
+        drop(server);
+        let source = account_source(
+            "token:gone",
+            Some("127.0.0.1"),
+            port,
+            None,
+            "plain/password",
+        );
+        let error = connect(&source).err().expect("nothing listens on the port");
+        assert!(!error.is_empty());
+    }
+
+    #[test]
+    fn a_session_with_no_mail_account_is_refused() {
+        let server = MockServer::builder()
+            .without_capability("urn:ietf:params:jmap:mail")
+            .start();
+        let source = account_source(
+            "token:no-mail",
+            Some("127.0.0.1"),
+            mock_port(&server),
+            None,
+            "plain/password",
+        );
+        let error = connect(&source).err().expect("no mail account");
+        assert!(error.contains("no usable mail account"), "{error}");
     }
 }
