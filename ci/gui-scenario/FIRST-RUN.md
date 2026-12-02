@@ -20,7 +20,7 @@ They do not test the setup of an account.
 | File > New > Mail Account, password | `first-run-mail-account` |
 | File > New > Collection Account, password only | `first-run-collection-account` |
 | File > New > Collection Account, password next to OAuth 2.0 | `account-wizard-password-choice` (partly) |
-| File > New > Collection Account, OAuth 2.0 | not yet |
+| File > New > Collection Account, OAuth 2.0 | `first-run-collection-oauth2` |
 | Edit > Accounts > Add > Mail Account, password | `first-run-accounts-add` |
 
 ## The checklist

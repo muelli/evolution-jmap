@@ -411,6 +411,25 @@ assistant opens from the other path:
 3. After the password question, the window must list the new account.
    Click **Close**.
 
+### `first-run-collection-oauth2`
+
+No account at the start. The mock publishes OAuth 2.0 metadata, approves
+each sign-in at once (`--oauth2`), and also accepts a password (`--basic`).
+The scenario uses **File > New > Collection Account** and accepts each
+default:
+
+1. Type the address and, in "Advanced Options", the server. Keep each
+   lookup on, and click "Look Up".
+2. The OAuth 2.0 result must be on, and the password result must be off.
+   Click Next and Finish.
+3. No password question must show. The collection must have a
+   `[JMAP OAuth2]` group, and the calendar must connect with OAuth 2.0.
+4. Check the items of `ci/gui-scenario/FIRST-RUN.md`, as
+   `first-run-mail-account` does.
+
+The scenario runs on the mock only. A real server asks the user to sign
+in on its own web page.
+
 ## Write a scenario
 
 A scenario is a Python file in `ci/gui-scenario/scenarios/`. It calls
