@@ -191,7 +191,14 @@ impl Client {
         filter: PrincipalQueryFilter,
     ) -> Result<Vec<Id>, Error> {
         let request = QueryRequest::new(account_id.clone()).filter(filter);
-        let arguments = self.single_call(USING, "Principal/query", &request)?;
+        let arguments = self.single_call_expecting(USING, "Principal/query", &request, |err| {
+            matches!(
+                err,
+                Error::Method(method_error)
+                    if method_error.error_type == jmap_proto::error::method::FORBIDDEN
+                        || method_error.error_type == jmap_proto::error::method::UNKNOWN_METHOD
+            )
+        })?;
         let response: QueryResponse = serde_json::from_value(arguments)?;
         Ok(response.ids)
     }
@@ -320,8 +327,12 @@ impl Client {
         if show_details {
             request = request.show_details();
         }
-        let arguments =
-            self.single_call(AVAILABILITY_USING, "Principal/getAvailability", &request)?;
+        let arguments = self.single_call_expecting(
+            AVAILABILITY_USING,
+            "Principal/getAvailability",
+            &request,
+            |err| matches!(err, Error::Method(method_error) if method_error.error_type == "notFound"),
+        )?;
         let response: GetAvailabilityResponse = serde_json::from_value(arguments)?;
         Ok(response.list)
     }

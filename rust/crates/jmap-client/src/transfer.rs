@@ -178,7 +178,7 @@ impl Client {
             to_account_id.clone(),
             [source_blob_id.clone()],
         );
-        match self.blob_copy(&request) {
+        match self.blob_copy_expecting(&request, is_blob_copy_refusal) {
             Ok(response) => {
                 if let Some(dest_blob_id) = response
                     .copied

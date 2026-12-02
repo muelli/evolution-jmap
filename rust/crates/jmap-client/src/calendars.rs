@@ -395,10 +395,11 @@ impl Client {
         &self,
         account_id: &Id,
     ) -> Result<Vec<ParticipantIdentity>, Error> {
-        let arguments = match self.single_call(
+        let arguments = match self.single_call_expecting(
             USING,
             "ParticipantIdentity/get",
             &GetRequest::all(account_id.clone()),
+            Error::is_unknown_method,
         ) {
             Ok(arguments) => arguments,
             Err(err) if err.is_unknown_method() => return Ok(Vec::new()),
