@@ -111,6 +111,11 @@ unsafe impl ObjectSubclass for VacationExtension {
             ptr::addr_of_mut!((*instance).fields).write(Mutex::new(Fields::default()));
         }
     }
+
+    unsafe fn finalize(instance: *mut Self::Instance) {
+        // SAFETY: `instance_init` wrote the fields, and the last reference is gone.
+        unsafe { ptr::drop_in_place(ptr::addr_of_mut!((*instance).fields)) };
+    }
 }
 
 unsafe extern "C" fn set_property(
@@ -257,5 +262,33 @@ impl VacationSettings for SourceSettings {
                 g_value_unset(&mut gval);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use glib_sys::{GFALSE, g_main_context_iteration};
+    use jmap_backend_core::source::OwnedSource;
+
+    use super::{RememberedScript, SourceSettings, VacationSettings};
+
+    /// The extension keeps the values that it gets, and it frees them with the
+    /// source. Run under LeakSanitizer (`ci/leak-check.sh`) to see a leak.
+    /// The main context runs at the end: its "changed" idle holds the source.
+    #[test]
+    fn a_remembered_script_round_trips_and_is_freed_with_the_source() {
+        let source = OwnedSource::new("jmap-vacation-settings");
+        // SAFETY: `source` owns a live ESource until the end of this test.
+        let settings = unsafe { SourceSettings::new(source.as_ptr()) };
+        let script = RememberedScript {
+            id: "script-1".to_owned(),
+            name: "my rules".to_owned(),
+        };
+        settings.store_remembered_script(Some(&script));
+        assert_eq!(settings.load_remembered_script(), Some(script));
+        drop(settings);
+        drop(source);
+        // SAFETY: this test thread is the only user of the default context.
+        while unsafe { g_main_context_iteration(std::ptr::null_mut(), GFALSE) } != GFALSE {}
     }
 }
