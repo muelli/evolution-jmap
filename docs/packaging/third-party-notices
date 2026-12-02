@@ -80,7 +80,7 @@ once_cell 1.21.4 -- MIT OR Apache-2.0 -- https://github.com/matklad/once_cell
 percent-encoding 2.3.2 -- MIT OR Apache-2.0 -- https://github.com/servo/rust-url/
 phf 0.12.1 -- MIT -- https://github.com/rust-phf/rust-phf
 phf_shared 0.12.1 -- MIT -- https://github.com/rust-phf/rust-phf
-pin-project-lite 0.2.17 -- Apache-2.0 OR MIT -- https://github.com/taiki-e/pin-project-lite
+pin-project-lite 0.2.19 -- Apache-2.0 OR MIT -- https://github.com/taiki-e/pin-project-lite
 proc-macro2 1.0.107 -- MIT OR Apache-2.0 -- https://github.com/dtolnay/proc-macro2
 quote 1.0.47 -- MIT OR Apache-2.0 -- https://github.com/dtolnay/quote
 r-efi 5.3.0 -- MIT OR Apache-2.0 OR LGPL-2.1-or-later -- https://github.com/r-efi/r-efi
