@@ -14,6 +14,7 @@ import time
 import pyatspi
 
 from scenario import (
+    JMAP_URL,
     LIVE_PASSWORD,
     LIVE_USER,
     SOURCES,
@@ -45,6 +46,13 @@ PASSWORD = LIVE_PASSWORD or "scenario-secret"
 SUBJECT = "Welcome to jmap-mockd"
 QUESTIONS = ("Authentication request", "Mail authentication request")
 # A line that tells that a sign-in failed, in any log of the run.
+COLLECTION_WIZARD = "New Collection Account"
+# The lookups of the collection wizard. Each one is on by default.
+LOOKUPS = (
+    "Look up for a CalDAV/CardDAV server",
+    "Look up in SRV records",
+    "Look up configuration with e-mail domain",
+)
 REFUSED = re.compile(r"authentication failed|AUTHENTICATION_FAILED", re.IGNORECASE)
 OWN_WARNING = re.compile(r"^.* (WARN|ERROR) jmap_.*$", re.MULTILINE)
 # Evolution signs in a new collection two times after the first prompt, and
@@ -215,6 +223,58 @@ def select_first_source(account, view, kind):
     cell = wait_for(first_source, f"{kind} of {account!r} in the source selector")
     cell.queryComponent().grabFocus()
     say(f"selected the {kind} {cell.name!r} of {account!r}")
+
+
+def _checked(node):
+    return node.getState().contains(pyatspi.STATE_CHECKED)
+
+
+def _result_checked(table, prefix):
+    """Return True if the check box of the result row that starts with `prefix` is on."""
+    text = wait_find("table cell", prefix=prefix, root=table)
+    return _checked(text.parent.getChildAtIndex(0))
+
+
+def collection_wizard(result, off=()):
+    """Add the account with File > New > Collection Account, and accept each default.
+
+    The lookup must turn `result` on and each result in `off` off.
+    """
+    menu_item("File/New/Collection Account")
+    wizard = wait_for(lambda: window(COLLECTION_WIZARD), "the collection account wizard")
+
+    details = wait_find("panel", "User details", root=wizard)
+    # The Server field is in the closed expander, and comes first in the tree.
+    server_field, address = list(descendants(details, "text"))[:2]
+    set_text(address, ADDRESS)
+    do_action(wait_find("toggle button", "Advanced Options", root=wizard))
+    wait_for(lambda: is_showing(server_field), "the Server field")
+    set_text(server_field, JMAP_URL)
+    for lookup in LOOKUPS:
+        if not _checked(wait_find("check box", lookup, root=wizard)):
+            raise ScenarioFailure(f"the lookup {lookup!r} is off by default")
+    screenshot("details")
+    do_action(wait_find("button", "Look Up", root=wizard))
+    found = wait_find("label", prefix="Found ", root=wizard, showing=True, timeout=120)
+    say(f"the lookup says {found.name!r}")
+    next_button = wait_find("button", "Next", root=wizard)
+    wait_for(lambda: next_button.getState().contains(pyatspi.STATE_SENSITIVE), "Next sensitive")
+    do_action(next_button)
+
+    table = wait_find("tree table", root=wizard, showing=True)
+    cells = descendants(table, "table cell")
+    names = sorted({cell.name.splitlines()[0] for cell in cells if cell.name})
+    screenshot("results")
+    say(f"the results table shows {names}")
+    if not _result_checked(table, result):
+        raise ScenarioFailure(f"the result {result!r} is not on by default")
+    for other in off:
+        if _result_checked(table, other):
+            raise ScenarioFailure(f"the result {other!r} is on by default, next to {result!r}")
+
+    do_action(next_button)
+    do_action(wait_find("button", "Finish", root=wizard, showing=True))
+    wait_for(lambda: window(COLLECTION_WIZARD) is None, "the wizard to close")
 
 
 def server():
