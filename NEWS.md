@@ -18,6 +18,11 @@ SPDX-License-Identifier: GPL-3.0-or-later
   folders to your computer before it goes offline, also of folders that
   you never opened. Before, a message that you never opened could not
   open offline.
+- The folder option "Copy folder content locally for offline operation"
+  now works for a JMAP folder. The folder keeps the option after it closes
+  and after a restart, and Evolution copies the folder before it goes
+  offline, also when the folder is not open. Before, the option was lost
+  when the folder closed, and Evolution did not ask to synchronize.
 - A new calendar of a JMAP account that has no colour on the server now
   gets a colour that no other calendar, task list or memo list uses, from
   the palette that Evolution offers. Before, all such calendars showed the

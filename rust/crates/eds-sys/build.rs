@@ -100,6 +100,8 @@ const ALLOWED_TYPES: &[&str] = &[
     "CamelService.*",
     "CamelStore.*",
     "CamelOfflineStore.*",
+    // The three values of the offline setting of a folder.
+    "CamelThreeState",
     // The interface a store implements so that the user can subscribe to a
     // folder. Camel gives no default for its three vfuncs (tests/camel.rs pins
     // both facts). It is the first interface whose vtable our type must fill.
@@ -498,8 +500,12 @@ const ALLOWED_FUNCTIONS: &[&str] = &[
     "camel_folder_change_info_.*",
     "camel_folder_summary_.*",
     // The type, and the check of the store setting and the folder setting
-    // that tells if a folder is synchronized for offline use.
-    "camel_offline_folder_(get_type|can_downsync)",
+    // that tells if a folder is synchronized for offline use. A test sets the
+    // folder setting as the folder properties dialog of Evolution does.
+    "camel_offline_folder_(get_type|can_downsync|get_offline_sync|set_offline_sync)",
+    // The file that keeps the persistent properties of a folder, such as its
+    // offline setting. The folder properties dialog of Evolution writes it.
+    "camel_object_(set_state_filename|get_state_filename|state_read|state_write)",
     // Write and read one summary row. This prefix also matches
     // `camel_message_info_new_from_headers` from camel-folder-summary.h, and
     // that is necessary. A locally parsed message uses it, so it is the only

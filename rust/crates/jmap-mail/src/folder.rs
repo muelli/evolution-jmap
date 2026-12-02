@@ -26,7 +26,7 @@
 //! for the bits that this module sets.
 
 use std::cmp::Ordering;
-use std::ffi::CStr;
+use std::ffi::{CStr, CString};
 use std::ptr;
 
 #[cfg(camel_folder_search_object)]
@@ -35,9 +35,10 @@ use eds_sys::{
     CAMEL_FOLDER_FILTER_JUNK, CAMEL_FOLDER_FILTER_RECENT, CAMEL_FOLDER_HAS_SUMMARY_CAPABILITY,
     CAMEL_MESSAGE_ANSWERED, CAMEL_MESSAGE_DELETED, CAMEL_MESSAGE_DRAFT, CAMEL_MESSAGE_FLAGGED,
     CAMEL_MESSAGE_FORWARDED, CAMEL_MESSAGE_JUNK, CAMEL_MESSAGE_NOTJUNK, CAMEL_MESSAGE_SEEN,
-    CAMEL_MESSAGE_USER, CamelFolder, CamelFolderClass, CamelFolderFlags, CamelOfflineFolder,
-    CamelOfflineFolderClass, CamelService, CamelStore, camel_folder_get_parent_store,
-    camel_folder_set_flags, camel_offline_folder_get_type, camel_service_get_user_cache_dir,
+    CAMEL_MESSAGE_USER, CamelFolder, CamelFolderClass, CamelFolderFlags, CamelObject,
+    CamelOfflineFolder, CamelOfflineFolderClass, CamelService, CamelStore,
+    camel_folder_get_parent_store, camel_folder_set_flags, camel_object_set_state_filename,
+    camel_object_state_read, camel_offline_folder_get_type, camel_service_get_user_cache_dir,
 };
 use glib_sys::{GType, gchar, gint};
 #[cfg(camel_folder_search_object)]
@@ -683,9 +684,33 @@ pub unsafe fn new_folder(store: *mut CamelStore, mailbox: &FolderInfo) -> *mut C
         }
         camel_folder_set_flags(folder, flags(mailbox));
         attach_summary(folder);
+        if let Some(path) = state_file(store, mailbox) {
+            camel_object_set_state_filename(folder.cast::<CamelObject>(), path.as_ptr());
+            camel_object_state_read(folder.cast::<CamelObject>());
+        }
     }
 
     folder
+}
+
+/// The file that keeps the persistent properties of the folder of `mailbox`,
+/// or `None` when the account has no cache directory.
+///
+/// The properties include the folder option "Copy folder content locally for
+/// offline operation". The folder properties dialog of Evolution writes the
+/// file. The name is the mailbox id, so a rename keeps the file. IMAPX uses
+/// a `cmeta` file in the directory of each folder.
+///
+/// # Safety
+///
+/// `store` must point at a live `CamelStore`, which is a `CamelService`.
+pub(crate) unsafe fn state_file(store: *mut CamelStore, mailbox: &FolderInfo) -> Option<CString> {
+    if !crate::cache::valid_key(mailbox.id.as_str()) {
+        return None;
+    }
+    // SAFETY: the contract above.
+    let directory = unsafe { account_cache_dir(store, mailbox.account_id.as_ref()) }?;
+    CString::new(format!("{directory}/state/{}.cmeta", mailbox.id.as_str())).ok()
 }
 
 /// The message cache of the account that `store` is, or of `owner` when the
