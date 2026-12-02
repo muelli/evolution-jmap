@@ -395,8 +395,8 @@ a Stalwart user, and accepts each other default:
 3. Click Next on each page, then Apply.
 4. Answer the password question, with "remember" on.
 5. Check the items of `ci/gui-scenario/FIRST-RUN.md`: the sources, the
-   Inbox and a message, the address book and the calendar, a restart with
-   no question, and the logs.
+   Inbox and a message, the address book and the calendar, a new contact
+   and a new event on the server, a restart with no question, and the logs.
 
 With `--live`, the same steps run against a real server.
 

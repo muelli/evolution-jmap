@@ -44,8 +44,9 @@ They do not test the setup of an account.
 
 ## Coverage of the `first-run-*` scenarios
 
-Items 1, 2, 3, 4, 6 and 7, in `first_run.py`. Item 5 is not yet in the
-scenarios. `first-run-mail-account` and `first-run-accounts-add` do the
+All seven items, in `first_run.py`. For item 5, the scenario selects the
+first address book and the first calendar of the account, makes a contact
+and an event, and asks the server for them. `first-run-mail-account` and `first-run-accounts-add` do the
 steps of the mail assistant in `mail_assistant.py`.
 
 Item 7 has one known exception: the registry cancels the first sign-in of
