@@ -4,7 +4,8 @@
 //! The collection test, against a real Stalwart instead of the in-process
 //! mock.
 //!
-//! This test makes no write. `functional-collection-client`
+//! The only write is the colour of the default calendar, which the calendar
+//! child must then show. `functional-collection-client`
 //! (`tests/functional/collection-client.c`, the mock client with one addition,
 //! see below) waits until the populate of the account writes an address-book
 //! child and a calendar child, as in `collection.rs`. A real server has no
@@ -41,6 +42,9 @@
 //! and does not fail.
 
 use std::env;
+
+use jmap_proto::session::CAPABILITY_CALENDARS;
+use jmap_test_support::connect_for_write;
 
 use jmap_functional::{
     Keyfile, Session, SourceKind, observations, required_path, spawn_loopback_proxy,
@@ -82,6 +86,22 @@ fn evolution_source_registry_fans_the_real_account_out_into_a_book_and_a_calenda
         );
         return;
     };
+    // A colour on the server must reach the calendar child of the registry.
+    const SERVER_COLOR: &str = "#c061cb";
+    let jmap = connect_for_write().expect("the write-test account is set");
+    let account_id = jmap
+        .primary_account(CAPABILITY_CALENDARS)
+        .expect("the write-test account needs the calendars capability");
+    for calendar in jmap.calendars(&account_id).expect("Calendar/get failed") {
+        let id = calendar.id.expect("the server names each calendar");
+        jmap.calendar_update(
+            &account_id,
+            &id,
+            serde_json::json!({ "color": SERVER_COLOR }),
+        )
+        .expect("Calendar/set colour update failed");
+    }
+
     let client = required_path("JMAP_FUNCTIONAL_COLLECTION_CLIENT");
     let module = required_path("JMAP_FUNCTIONAL_COLLECTION_MODULE");
 
@@ -132,6 +152,12 @@ fn evolution_source_registry_fans_the_real_account_out_into_a_book_and_a_calenda
         seen.get("calendars-found"),
         Some(&"1"),
         "the account did not get a calendar child\n{report}"
+    );
+
+    assert_eq!(
+        seen.get("calendar-color"),
+        Some(&SERVER_COLOR),
+        "the calendar child does not show the colour of the server\n{report}"
     );
 
     for prefix in ["address-book", "calendar"] {
