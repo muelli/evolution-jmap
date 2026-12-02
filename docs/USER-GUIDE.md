@@ -173,6 +173,23 @@ A share does not carry over to a child mailbox you create inside it. It grants o
 
 When the owner revokes your access, the shared branch can stay in the folder list until the next push notice or the refresh interval of the account, not sooner. The server already refuses every request for the revoked mailbox; see Known limits.
 
+### Sharing address books and calendars
+
+Open the account settings. Look for the `Sharing` page of the JMAP account.
+
+Use this page to share one address book or one calendar with another person:
+
+1. Select an address book or a calendar from the `Address book or calendar` list.
+2. Click `Add…`.
+3. Enter the person's email address or principal ID, or click `Find…` to search the directory.
+4. Select `Read-only` or `Read and write`, then click `Add`.
+
+To change a person's access, select the person and click `Change…`. To stop sharing with a person, select the person and click `Remove`.
+
+Each change takes effect at once. You do not need to click `OK` in the account editor.
+
+If the server disables directory search, `Find…` shows a message and you must enter the person's principal ID directly. The list then shows raw principal IDs when the server does not return names.
+
 ## Stars, labels and categories
 
 Use the star to flag a message. Use a label to put a message in a category, such as Work or Personal. Evolution offers five built-in labels: Important, Work, Personal, To Do, and Later. You can also add a label with your own name.
@@ -229,7 +246,7 @@ A refusal that is not final, such as a full quota or a server that is briefly un
 A few actions need the server at once. Evolution shows an "offline" message or an error instead of queuing these:
 
 - Accepting or declining a meeting invitation.
-- Saving the `Server Filters` or `Vacation Responder` page. Each page shows "You are offline" when you open it offline, instead of failing only when you save.
+- Saving the `Server Filters`, `Vacation Responder`, `Delegates` or `Sharing` page. Each page shows "You are offline" when you open it offline, instead of failing only when you save.
 - Scheduling a message with `Send Later`. The menu shows "You are offline" and stays disabled.
 
 ## Known limits
