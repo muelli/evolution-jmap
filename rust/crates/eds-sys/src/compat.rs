@@ -239,6 +239,56 @@ pub unsafe fn folder_free_uids(folder: *mut crate::CamelFolder, array: *mut GPtr
     }
 }
 
+/// Sets `path` as the state file of `folder` and reads the persistent
+/// properties of the folder from it, such as its offline option.
+///
+/// Up to 3.56, the calls are on `CamelObject`, and the folder copies the path.
+/// From 3.60, they are on `CamelFolder`, and the folder takes a copy that the
+/// caller allocates.
+///
+/// # Safety
+///
+/// `folder` must point at a live `CamelFolder`.
+pub unsafe fn folder_read_state(folder: *mut crate::CamelFolder, path: &core::ffi::CStr) {
+    #[cfg(camel_object_state)]
+    // SAFETY: the caller guarantees the folder, which is a `CamelObject`. The
+    // folder copies the path. A missing file leaves the defaults in place.
+    unsafe {
+        crate::camel_object_set_state_filename(folder.cast(), path.as_ptr());
+        crate::camel_object_state_read(folder.cast());
+    }
+
+    #[cfg(not(camel_object_state))]
+    // SAFETY: as above. The folder takes the new copy and frees it.
+    unsafe {
+        crate::camel_folder_take_state_filename(folder, glib_sys::g_strdup(path.as_ptr()));
+        crate::camel_folder_load_state(folder);
+    }
+}
+
+/// Writes the persistent properties of `folder` to its state file. Returns
+/// `false` when the write fails. From 3.60, Camel does not tell, and the
+/// result is always `true`.
+///
+/// # Safety
+///
+/// `folder` must point at a live `CamelFolder` with a state file from
+/// [`folder_read_state`].
+pub unsafe fn folder_write_state(folder: *mut crate::CamelFolder) -> bool {
+    #[cfg(camel_object_state)]
+    // SAFETY: the caller guarantees the folder, which is a `CamelObject`.
+    unsafe {
+        crate::camel_object_state_write(folder.cast()) == 0
+    }
+
+    #[cfg(not(camel_object_state))]
+    // SAFETY: as above.
+    unsafe {
+        crate::camel_folder_save_state(folder);
+        true
+    }
+}
+
 /// Releases an array that one of the two summary accessors above returned.
 ///
 /// 3.52 has a dedicated `camel_folder_summary_free_array`. From 3.58, the

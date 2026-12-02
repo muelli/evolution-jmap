@@ -22,15 +22,14 @@ use std::ptr;
 
 use common::Account;
 use common::sync_against;
-use eds_sys::compat::{folder_dup_uids, folder_free_uids};
+use eds_sys::compat::{folder_dup_uids, folder_free_uids, folder_write_state};
 use eds_sys::{
-    CAMEL_STORE_FOLDER_NONE, CAMEL_THREE_STATE_ON, CamelFolder, CamelObject, CamelOfflineFolder,
+    CAMEL_STORE_FOLDER_NONE, CAMEL_THREE_STATE_ON, CamelFolder, CamelOfflineFolder,
     CamelOfflineSettings, CamelOfflineStore, CamelService, camel_folder_get_full_name,
-    camel_folder_get_message_cached, camel_object_state_write,
-    camel_offline_folder_get_offline_sync, camel_offline_folder_set_offline_sync,
-    camel_offline_settings_set_stay_synchronized, camel_offline_store_dup_downsync_folders,
-    camel_offline_store_prepare_for_offline_sync, camel_service_ref_settings,
-    camel_store_get_folder_sync,
+    camel_folder_get_message_cached, camel_offline_folder_get_offline_sync,
+    camel_offline_folder_set_offline_sync, camel_offline_settings_set_stay_synchronized,
+    camel_offline_store_dup_downsync_folders, camel_offline_store_prepare_for_offline_sync,
+    camel_service_ref_settings, camel_store_get_folder_sync,
 };
 use glib_sys::{
     GError, GPtrArray, GTRUE, g_main_context_acquire, g_main_context_default,
@@ -121,16 +120,14 @@ fn downsync_folders(account: &Account) -> Vec<String> {
 /// Sets the folder option "Copy folder content locally for offline
 /// operation" and saves it, as the folder properties dialog of Evolution does.
 fn keep_offline_copy(folder: *mut CamelFolder) {
-    // SAFETY: a live folder of ours, which is a `CamelOfflineFolder` and a
-    // `CamelObject`.
+    // SAFETY: a live folder of ours, which is a `CamelOfflineFolder`.
     unsafe {
         camel_offline_folder_set_offline_sync(
             folder.cast::<CamelOfflineFolder>(),
             CAMEL_THREE_STATE_ON,
         );
-        assert_eq!(
-            camel_object_state_write(folder.cast::<CamelObject>()),
-            0,
+        assert!(
+            folder_write_state(folder),
             "the folder did not save its state"
         );
     }

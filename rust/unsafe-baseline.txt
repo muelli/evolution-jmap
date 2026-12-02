@@ -6,7 +6,7 @@
 # crate's actual count growing past its baseline fails the gate; regenerate
 # with the loop in ci/checks.sh's meter step and commit the new numbers in
 # the same commit as the unsafe code that earned them.
-eds-sys 24
+eds-sys 30
 evo-sys 0
 jmap-backend-book 119
 jmap-backend-book-module 4
