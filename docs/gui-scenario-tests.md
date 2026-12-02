@@ -400,6 +400,17 @@ a Stalwart user, and accepts each other default:
 
 With `--live`, the same steps run against a real server.
 
+### `first-run-accounts-add`
+
+The same assistant steps and checks as `first-run-mail-account`. The
+assistant opens from the other path:
+
+1. Select **Edit > Accounts**. The window "Evolution Accounts" opens.
+2. Click **Add**, then select **Mail Account**. The menu of Add is not in
+   the AT-SPI tree, so the scenario types its mnemonic `M`.
+3. After the password question, the window must list the new account.
+   Click **Close**.
+
 ## Write a scenario
 
 A scenario is a Python file in `ci/gui-scenario/scenarios/`. It calls
