@@ -130,7 +130,8 @@ pub fn discover_and_register(
     let server = match oauth::discover(transport, &issuer, cancel) {
         Ok(server) => server,
         Err(error) => {
-            tracing::warn!(issuer, %error, "OAuth 2.0 discovery failed");
+            // A password server has no metadata, and each account lookup asks it.
+            tracing::debug!(issuer, %error, "OAuth 2.0 discovery failed");
             return Err(Error::Client(error));
         }
     };
