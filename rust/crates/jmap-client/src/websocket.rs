@@ -1328,7 +1328,9 @@ fn check_keepalive(
 impl Drop for WebSocketConnection {
     fn drop(&mut self) {
         let _ = self.close();
-        if let Some(handle) = self.reader_handle.take() {
+        if let Some(handle) = self.reader_handle.take()
+            && handle.thread().id() != thread::current().id()
+        {
             let _ = handle.join();
         }
     }
@@ -1988,6 +1990,7 @@ fn connect_and_stream_push(
 mod tests {
     use super::*;
     use std::net::TcpListener;
+    use std::sync::mpsc;
 
     #[test]
     fn counting_ws_stream_tracks_bytes_written_and_unchanged_on_closed_socket() {
@@ -2022,5 +2025,68 @@ mod tests {
             before,
             "failed write with zero bytes accepted must keep bytes_written unchanged"
         );
+    }
+
+    #[test]
+    fn dropping_connection_from_on_close_does_not_self_join_panic() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr = listener.local_addr().unwrap();
+        let (close_srv_tx, close_srv_rx) = mpsc::channel();
+
+        let server_thread = thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("accept");
+            #[allow(clippy::result_large_err)]
+            let mut ws = tungstenite::accept_hdr(
+                stream,
+                |_req: &tungstenite::handshake::server::Request,
+                 mut resp: tungstenite::handshake::server::Response| {
+                    resp.headers_mut().insert(
+                        "Sec-WebSocket-Protocol",
+                        tungstenite::http::HeaderValue::from_static("jmap"),
+                    );
+                    Ok(resp)
+                },
+            )
+            .expect("ws accept");
+            let _ = close_srv_rx.recv();
+            let _ = ws.close(None);
+            drop(ws);
+        });
+
+        let slot: Arc<Mutex<Option<Arc<WebSocketConnection>>>> = Arc::new(Mutex::new(None));
+        let slot_cb = Arc::clone(&slot);
+        let (done_tx, done_rx) = mpsc::channel();
+
+        let conn = WebSocketConnection::connect_with_params(WebSocketConnectParams {
+            url: format!("ws://{addr}/jmap/ws"),
+            supports_push: false,
+            auth_header: None,
+            limiter: Arc::new(ConcurrencyLimiter::new(None)),
+            max_size_request: Arc::new(AtomicU64::new(0)),
+            timeouts: WebSocketTimeouts {
+                connect: Duration::from_secs(2),
+                request: Duration::from_secs(2),
+            },
+            keepalive: WebSocketKeepalive::default(),
+            limits: WebSocketLimits::default(),
+            on_state_change: None,
+            on_close: Some(Arc::new(move || {
+                let owned = slot_cb.lock().unwrap().take();
+                // Dropping the last Arc on the reader thread must not call
+                // JoinHandle::join on itself (EDEADLK panic).
+                drop(owned);
+                let _ = done_tx.send(());
+            })),
+        })
+        .map_err(WsConnectFailure::into_error)
+        .expect("connect websocket");
+
+        *slot.lock().unwrap() = Some(Arc::new(conn));
+        let _ = close_srv_tx.send(());
+
+        done_rx
+            .recv_timeout(Duration::from_secs(3))
+            .expect("on_close must drop WebSocketConnection cleanly without self-join panic");
+        server_thread.join().unwrap();
     }
 }
