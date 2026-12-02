@@ -27,21 +27,24 @@ use std::ffi::CStr;
 use std::ptr;
 
 use eds_sys::{
-    CAMEL_NUM_PROVIDER_TYPES, CAMEL_PROVIDER_IS_EXTERNAL, CAMEL_PROVIDER_IS_REMOTE,
-    CAMEL_PROVIDER_IS_SOURCE, CAMEL_PROVIDER_IS_STORAGE, CAMEL_PROVIDER_STORE,
-    CAMEL_PROVIDER_SUPPORTS_SSL, CAMEL_PROVIDER_TRANSPORT, CAMEL_URL_ALLOW_AUTH,
-    CAMEL_URL_ALLOW_PASSWORD, CAMEL_URL_ALLOW_PATH, CAMEL_URL_ALLOW_PORT, CAMEL_URL_ALLOW_USER,
-    CAMEL_URL_NEED_HOST, CamelProvider, CamelProviderFlags, CamelProviderURLFlags,
-    CamelTransportClass, GError, camel_offline_store_get_type, camel_provider_get,
-    camel_provider_init, camel_store_get_type,
+    CAMEL_NUM_PROVIDER_TYPES, CAMEL_PROVIDER_CONF_CHECKBOX, CAMEL_PROVIDER_CONF_END,
+    CAMEL_PROVIDER_CONF_SECTION_END, CAMEL_PROVIDER_CONF_SECTION_START, CAMEL_PROVIDER_IS_EXTERNAL,
+    CAMEL_PROVIDER_IS_REMOTE, CAMEL_PROVIDER_IS_SOURCE, CAMEL_PROVIDER_IS_STORAGE,
+    CAMEL_PROVIDER_STORE, CAMEL_PROVIDER_SUPPORTS_SSL, CAMEL_PROVIDER_TRANSPORT,
+    CAMEL_URL_ALLOW_AUTH, CAMEL_URL_ALLOW_PASSWORD, CAMEL_URL_ALLOW_PATH, CAMEL_URL_ALLOW_PORT,
+    CAMEL_URL_ALLOW_USER, CAMEL_URL_NEED_HOST, CamelProvider, CamelProviderFlags,
+    CamelProviderURLFlags, CamelTransportClass, GError, camel_offline_store_get_type,
+    camel_provider_get, camel_provider_init, camel_store_get_type,
 };
 use glib_sys::GType;
 use gobject_sys::{
-    G_TYPE_INVALID, g_type_class_ref, g_type_class_unref, g_type_from_name, g_type_is_a,
+    G_TYPE_BOOLEAN, G_TYPE_INVALID, g_object_class_find_property, g_type_class_ref,
+    g_type_class_unref, g_type_from_name, g_type_is_a,
 };
 use jmap_backend_core::subclass::ObjectSubclass;
 use jmap_mail::module::camel_provider_module_init;
 use jmap_mail::provider::PROTOCOL;
+use jmap_mail::settings::settings_type;
 use jmap_mail::store::JmapStore;
 use jmap_mail::transport::JmapTransport;
 
@@ -311,4 +314,61 @@ fn the_urls_file_claims_the_protocol_the_provider_registers() {
         "libcameljmap.urls does not list exactly the protocol the provider \
          registers"
     );
+}
+
+/// The account editor builds its Receiving Options page from `extra_conf`.
+/// The check box "Synchronize remote mail locally in all folders" binds to
+/// the `stay-synchronized` property of the settings object, so the entry
+/// name must be a boolean property of the settings type. Its default is off,
+/// as on IMAPX and EWS.
+#[test]
+fn the_account_editor_offers_to_synchronize_all_folders() {
+    let provider = registered();
+    assert!(
+        !provider.extra_conf.is_null(),
+        "the provider gives the account editor no options"
+    );
+
+    let mut found = None;
+    let mut in_section = false;
+    // SAFETY: Camel reads this array up to the entry of type
+    // CAMEL_PROVIDER_CONF_END, and so does this loop. Each string is NULL or
+    // NUL-terminated and 'static.
+    unsafe {
+        let mut entry = provider.extra_conf;
+        while (*entry).type_ != CAMEL_PROVIDER_CONF_END {
+            match (*entry).type_ {
+                CAMEL_PROVIDER_CONF_SECTION_START => in_section = true,
+                CAMEL_PROVIDER_CONF_SECTION_END => in_section = false,
+                CAMEL_PROVIDER_CONF_CHECKBOX
+                    if !(*entry).name.is_null()
+                        && CStr::from_ptr((*entry).name) == c"stay-synchronized" =>
+                {
+                    assert!(in_section, "the check box is outside a section");
+                    found = Some(CStr::from_ptr((*entry).value).to_owned());
+                }
+                _ => {}
+            }
+            entry = entry.add(1);
+        }
+    }
+    assert_eq!(
+        found.as_deref(),
+        Some(c"0"),
+        "no stay-synchronized check box that is off by default"
+    );
+
+    // SAFETY: the settings type is registered and classed. The class
+    // reference is released after the lookup, and the spec it returns
+    // belongs to the class.
+    unsafe {
+        let class = g_type_class_ref(settings_type());
+        let spec = g_object_class_find_property(class.cast(), c"stay-synchronized".as_ptr());
+        assert!(
+            !spec.is_null(),
+            "the settings type has no stay-synchronized property"
+        );
+        assert_eq!((*spec).value_type, G_TYPE_BOOLEAN);
+        g_type_class_unref(class);
+    }
 }

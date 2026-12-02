@@ -7,6 +7,12 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 ## Unreleased
 
+- A JMAP mail account now has the option "Synchronize remote mail
+  locally in all folders" on its Receiving Options page, as IMAP and EWS
+  accounts have. With the option on, Evolution copies the mail of all
+  folders to your computer before it goes offline, also of folders that
+  you never opened. Before, a message that you never opened could not
+  open offline.
 - A new calendar of a JMAP account that has no colour on the server now
   gets a colour that no other calendar, task list or memo list uses, from
   the palette that Evolution offers. Before, all such calendars showed the

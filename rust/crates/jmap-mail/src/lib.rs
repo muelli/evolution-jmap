@@ -115,6 +115,8 @@
 //!   folder the user adds to an account and the one they take away — one
 //!   `Mailbox/set` each, and the edit to the store's held listing that keeps
 //!   the folder Camel was just handed openable.
+//! - [`offline_sync`] gives the folders for an offline sync. With the account
+//!   option `stay-synchronized`, it gives all folders, not only the open ones.
 //! - [`envelope`] is the first piece of the half that has no store in it at
 //!   all: the SMTP envelope a `CamelTransport`'s `send_to_sync` is handed as
 //!   two `CamelAddress` arguments, turned into the `envelope` property RFC 8621
@@ -163,6 +165,7 @@ pub mod message;
 pub mod message_info;
 pub mod module;
 pub mod oauth2;
+pub mod offline_sync;
 pub mod origin;
 pub mod pending_append_cache;
 pub mod provider;

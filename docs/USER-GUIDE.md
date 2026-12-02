@@ -221,6 +221,18 @@ To work offline on purpose, open `File`, then `Work Offline`. Evolution also sta
 - A folder you downloaded with `Download messages for offline use` or `Copy folder content locally`.
 - Contacts and calendar events you already loaded.
 
+### Keep all mail on your computer
+
+To read all mail offline, also messages that you never opened, do these steps:
+
+1. Open `Edit`, then `Accounts`.
+2. Select the JMAP mail account, then click `Edit`.
+3. Open the `Receiving Options` page.
+4. Select `Synchronize remote mail locally in all folders`.
+5. Click `OK`.
+
+Evolution then copies the mail of all folders before it goes offline. The first copy can take a long time on a large account. To copy only some folders, use `Copy folder content locally` in the properties of each folder instead.
+
 ### What you can still do, and Evolution sends it later
 
 These actions work offline. Evolution queues each one and sends it to the server once you go back online. You do not need to repeat the action yourself.
