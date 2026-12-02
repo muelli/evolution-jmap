@@ -157,12 +157,17 @@ mod tests {
             sync.transport_mode() == TransportMode::WebSocket
                 && server.last_websocket_authorization().as_deref() == Some("Bearer sync-token-2")
         }));
-        let states = server.received_websocket_push_states();
-        assert!(
-            states
+        // The mode turns to WebSocket before the push loop sends WebSocketPushEnable.
+        let sent_saved_state = || {
+            server
+                .received_websocket_push_states()
                 .iter()
-                .any(|s| s.as_deref() == Some(saved_ps.as_str())),
-            "MailSync reconnect must preserve pushState {saved_ps}, saw {states:?}"
+                .any(|s| s.as_deref() == Some(saved_ps.as_str()))
+        };
+        assert!(
+            wait_until(Duration::from_secs(3), sent_saved_state),
+            "MailSync reconnect must preserve pushState {saved_ps}, saw {:?}",
+            server.received_websocket_push_states()
         );
         let http_before = server.api_requests();
         let (_state, _tree) = sync.folder_tree().expect("folder_tree after WS recovery");
