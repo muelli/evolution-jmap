@@ -86,6 +86,8 @@ SPDX-License-Identifier: GPL-3.0-or-later
   changes only the row of that folder and its subfolders. The folder that
   you have open stays selected. Before, Evolution built the full folder
   tree of the account again, and the open folder was no longer selected.
+- You can close the account editor while it saves the Vacation page. Before,
+  Evolution could crash when that save could not restore your Sieve script.
 
 ## 0.8.0 (2026-12-01)
 
