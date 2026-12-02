@@ -5,6 +5,8 @@
 //! section 4): the capabilities that tell Evolution not to mail the guests
 //! itself, and the per-change flag that says the user chose not to send.
 
+use std::collections::BTreeMap;
+
 use eds_sys::{
     E_CAL_OPERATION_FLAG_CONFLICT_KEEP_SERVER, E_CAL_OPERATION_FLAG_CONFLICT_USE_NEWER,
     E_CAL_OPERATION_FLAG_DISABLE_ITIP_MESSAGE, E_CAL_OPERATION_FLAG_NONE, ECalBackendClass,
@@ -13,17 +15,14 @@ use eds_sys::{
 use gobject_sys::{g_type_class_ref, g_type_class_unref};
 use jmap_backend_cal::backend::{JmapCalBackend, JmapCalBackendClass, parent_class};
 use jmap_backend_cal::scheduling::{
-    CREATE_MESSAGES, ITIP_SUPPRESS_ON_REMOVE_SUPPORTED, SAVE_SCHEDULES, capabilities, dismissal,
-    itip, received,
+    BACKEND_CAPABILITIES, CAL_EMAIL_ADDRESS_PROPERTY, CREATE_MESSAGES,
+    ITIP_SUPPRESS_ON_REMOVE_SUPPORTED, NO_ALARM_REPEAT, NO_AUDIO_ALARMS, NO_EMAIL_ALARMS,
+    NO_PROCEDURE_ALARMS, NO_THISANDPRIOR, SAVE_SCHEDULES, capabilities, dismissal, itip,
+    normalize_calendar_email, preferred_email_address, received,
 };
 use jmap_backend_core::subclass::register_static;
 use jmap_cal_sync::Itip;
-
-const SCHEDULING_CAPS: [&str; 3] = [
-    CREATE_MESSAGES,
-    SAVE_SCHEDULES,
-    ITIP_SUPPRESS_ON_REMOVE_SUPPORTED,
-];
+use jmap_proto::calendars::ParticipantIdentity;
 
 /// A real invitation: `received` must not mark this as an import.
 const REQUEST: &str = "BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nEND:VCALENDAR\r\n";
@@ -50,32 +49,31 @@ fn the_capability_names_are_the_ones_e_cal_util_h_defines() {
         ITIP_SUPPRESS_ON_REMOVE_SUPPORTED,
         "itip-suppress-on-remove-supported"
     );
+    assert_eq!(NO_ALARM_REPEAT, "no-alarm-repeat");
+    assert_eq!(NO_AUDIO_ALARMS, "no-audio-alarms");
+    assert_eq!(NO_EMAIL_ALARMS, "no-email-alarms");
+    assert_eq!(NO_PROCEDURE_ALARMS, "no-procedure-alarms");
+    assert_eq!(NO_THISANDPRIOR, "no-thisandprior");
+    assert_eq!(CAL_EMAIL_ADDRESS_PROPERTY, c"cal-email-address");
 }
 
 #[test]
-fn the_inherited_capabilities_gain_the_three_scheduling_ones() {
+fn the_inherited_capabilities_gain_the_backend_ones() {
     let caps = capabilities(Some("refresh-supported,alarm-description"));
-    assert_eq!(
-        split(&caps),
-        [
-            "refresh-supported",
-            "alarm-description",
-            CREATE_MESSAGES,
-            SAVE_SCHEDULES,
-            ITIP_SUPPRESS_ON_REMOVE_SUPPORTED,
-        ]
-    );
+    let mut expected = vec!["refresh-supported", "alarm-description"];
+    expected.extend_from_slice(&BACKEND_CAPABILITIES);
+    assert_eq!(split(&caps), expected);
 }
 
 #[test]
 fn with_nothing_inherited_the_answer_has_no_empty_entry() {
-    assert_eq!(split(&capabilities(None)), SCHEDULING_CAPS);
+    assert_eq!(split(&capabilities(None)), BACKEND_CAPABILITIES);
     assert_eq!(capabilities(Some("")), capabilities(None));
 }
 
 #[test]
 fn a_scheduling_capability_already_inherited_is_not_listed_twice() {
-    let caps = capabilities(Some("create-messages,refresh-supported"));
+    let caps = capabilities(Some("create-messages,no-thisandprior,refresh-supported"));
     assert_eq!(
         split(&caps)
             .iter()
@@ -83,7 +81,84 @@ fn a_scheduling_capability_already_inherited_is_not_listed_twice() {
             .count(),
         1
     );
+    assert_eq!(
+        split(&caps)
+            .iter()
+            .filter(|cap| **cap == NO_THISANDPRIOR)
+            .count(),
+        1
+    );
     assert!(split(&caps).contains(&"refresh-supported"));
+}
+
+#[test]
+fn normalize_calendar_email_strips_mailto_and_rejects_non_emails() {
+    assert_eq!(
+        normalize_calendar_email("mailto:alice@example.com").as_deref(),
+        Some("alice@example.com")
+    );
+    assert_eq!(
+        normalize_calendar_email("  MAILTO:Bob@Example.org?subject=hi  ").as_deref(),
+        Some("Bob@Example.org")
+    );
+    assert_eq!(
+        normalize_calendar_email("carol@example.net").as_deref(),
+        Some("carol@example.net")
+    );
+    assert_eq!(normalize_calendar_email("admin"), None);
+    assert_eq!(normalize_calendar_email("mailto:"), None);
+    assert_eq!(normalize_calendar_email("@example.com"), None);
+    assert_eq!(normalize_calendar_email("alice@"), None);
+    assert_eq!(normalize_calendar_email("a@b@c.example"), None);
+    assert_eq!(normalize_calendar_email("alice @example.com"), None);
+    assert_eq!(normalize_calendar_email("https://example.com/cal"), None);
+}
+
+#[test]
+fn preferred_email_address_follows_identity_then_session_then_source_order() {
+    let non_default = ParticipantIdentity::new("Alias")
+        .with_calendar_address("mailto:alias@example.com")
+        .is_default(false);
+    let default_id = ParticipantIdentity::new("Primary")
+        .with_calendar_address("mailto:primary@example.com")
+        .is_default(true);
+    let mut send_to_only = ParticipantIdentity::new("IMIP").is_default(false);
+    send_to_only.send_to = Some(BTreeMap::from([(
+        "imip".to_owned(),
+        "mailto:imip@example.com".to_owned(),
+    )]));
+
+    assert_eq!(
+        preferred_email_address(
+            &[non_default.clone(), default_id],
+            Some("session@example.com"),
+            Some("source@example.com"),
+        )
+        .as_deref(),
+        Some("primary@example.com")
+    );
+    assert_eq!(
+        preferred_email_address(
+            &[send_to_only],
+            Some("session@example.com"),
+            Some("source@example.com"),
+        )
+        .as_deref(),
+        Some("imip@example.com")
+    );
+    assert_eq!(
+        preferred_email_address(&[], Some("session@example.com"), Some("source@example.com"))
+            .as_deref(),
+        Some("session@example.com")
+    );
+    assert_eq!(
+        preferred_email_address(&[], Some("plain-user"), Some("source@example.com")).as_deref(),
+        Some("source@example.com")
+    );
+    assert_eq!(
+        preferred_email_address(&[], Some("plain-user"), Some("other-user")),
+        None
+    );
 }
 
 // ---------------------------------------------------------------------------
