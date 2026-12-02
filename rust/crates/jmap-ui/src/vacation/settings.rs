@@ -278,15 +278,16 @@ mod tests {
     #[test]
     fn a_remembered_script_round_trips_and_is_freed_with_the_source() {
         let source = OwnedSource::new("jmap-vacation-settings");
-        // SAFETY: `source` owns a live ESource until the end of this test.
-        let settings = unsafe { SourceSettings::new(source.as_ptr()) };
-        let script = RememberedScript {
-            id: "script-1".to_owned(),
-            name: "my rules".to_owned(),
-        };
-        settings.store_remembered_script(Some(&script));
-        assert_eq!(settings.load_remembered_script(), Some(script));
-        drop(settings);
+        {
+            // SAFETY: `source` owns a live ESource until the end of this block.
+            let settings = unsafe { SourceSettings::new(source.as_ptr()) };
+            let script = RememberedScript {
+                id: "script-1".to_owned(),
+                name: "my rules".to_owned(),
+            };
+            settings.store_remembered_script(Some(&script));
+            assert_eq!(settings.load_remembered_script(), Some(script));
+        }
         drop(source);
         // SAFETY: this test thread is the only user of the default context.
         while unsafe { g_main_context_iteration(std::ptr::null_mut(), GFALSE) } != GFALSE {}
