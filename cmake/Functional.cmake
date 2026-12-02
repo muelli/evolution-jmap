@@ -377,12 +377,16 @@ if(ENABLE_FUNCTIONAL_TESTS)
 	# libe* client library, because EConfigLookup is in e-util (the Evolution
 	# library, not an EDS library). The top-level CMakeLists.txt always
 	# requires evolution-shell-3.0 for module-jmap-configuration.so, so the
-	# EVOLUTION_SHELL variables are already set here.
+	# EVOLUTION_SHELL variables are already set here. The client also links
+	# camel, because its IMAP and SMTP results use the Camel enum types.
+	pkg_check_modules(CONFIG_LOOKUP_CAMEL REQUIRED camel-1.2>=${REQUIRE_EVOLUTION_VERSION})
 	add_executable(functional-config-lookup-client tests/functional/config-lookup-client.c)
 	target_include_directories(functional-config-lookup-client PRIVATE ${EVOLUTION_SHELL_INCLUDE_DIRS})
 	target_compile_options(functional-config-lookup-client PRIVATE ${EVOLUTION_SHELL_CFLAGS_OTHER})
-	target_link_libraries(functional-config-lookup-client PRIVATE ${EVOLUTION_SHELL_LIBRARIES})
-	target_link_directories(functional-config-lookup-client PRIVATE ${EVOLUTION_SHELL_LIBRARY_DIRS})
+	target_link_libraries(functional-config-lookup-client PRIVATE
+		${EVOLUTION_SHELL_LIBRARIES} ${CONFIG_LOOKUP_CAMEL_LIBRARIES})
+	target_link_directories(functional-config-lookup-client PRIVATE
+		${EVOLUTION_SHELL_LIBRARY_DIRS} ${CONFIG_LOOKUP_CAMEL_LIBRARY_DIRS})
 
 	# The mail client links no client library. There is no libecamel that
 	# matches libebook and libecal, because Evolution loads a Camel provider

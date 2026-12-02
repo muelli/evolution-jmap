@@ -374,6 +374,69 @@ fn a_caldav_result_after_the_jmap_result_keeps_the_jmap_account() {
 }
 
 #[test]
+fn ticked_imap_and_smtp_results_keep_the_jmap_mail_of_the_collection() {
+    // A server with SRV records for IMAP and submission also gives Mail
+    // Receive and Mail Send results. The collection account wizard ticks them
+    // by default and writes them after the JMAP result, into the same mail
+    // sources. When the JMAP result is on, the mail of the account stays JMAP.
+    let server = MockServer::builder()
+        .oauth_authorization_server(metadata)
+        .oauth_client_registration(|_request| (201, json!({"client_id": CLIENT_ID})))
+        .start();
+
+    let output = run_lookup("config-lookup-mixed", EMAIL_ADDRESS, Some(server.origin()));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let report = format!("--- client stdout ---\n{stdout}--- client stderr ---\n{stderr}");
+    let seen = observations(&stdout);
+
+    assert!(
+        output.status.success(),
+        "the client failed with {}\n{report}",
+        output.status
+    );
+    let port = server
+        .origin()
+        .rsplit_once(':')
+        .expect("the mock's origin ends in a port")
+        .1
+        .to_owned();
+    for part in ["mail-account", "mail-transport"] {
+        for (key, expected) in [
+            ("backend-name", "jmap"),
+            ("authentication-host", "127.0.0.1"),
+            ("authentication-port", port.as_str()),
+            ("authentication-user", EMAIL_ADDRESS),
+            ("authentication-method", "JMAP"),
+            ("security-method", "none"),
+        ] {
+            let key = format!("mixed-{part}-{key}");
+            assert_eq!(
+                seen.get(key.as_str()),
+                Some(&expected),
+                "an IMAP or SMTP result changed {key} of the JMAP mail\n{report}"
+            );
+        }
+    }
+
+    // The hold covers only the save with the JMAP result. A later save
+    // without it gives the IMAP and SMTP values.
+    for (part, backend) in [("mail-account", "imapx"), ("mail-transport", "smtp")] {
+        for (key, expected) in [
+            ("backend-name", backend),
+            ("authentication-host", "mail.example.com"),
+        ] {
+            let key = format!("later-{part}-{key}");
+            assert_eq!(
+                seen.get(key.as_str()),
+                Some(&expected),
+                "the JMAP result still holds {key} after its save\n{report}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_lookup_against_a_server_with_no_client_registration_reports_why() {
     let server = MockServer::builder()
         .oauth_authorization_server(|origin| {
