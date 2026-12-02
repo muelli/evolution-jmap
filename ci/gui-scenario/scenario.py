@@ -1038,6 +1038,19 @@ def _activate_menu_item(path, window_prefix):
     do_action(_menu_entry(root, path))
 
 
+def evolution_pids():
+    """Return the ids of the running Evolution processes."""
+    pids = []
+    for entry in os.listdir("/proc"):
+        try:
+            with open(f"/proc/{entry}/comm", encoding="utf-8") as comm:
+                if comm.read().strip() == "evolution":
+                    pids.append(int(entry))
+        except (OSError, ValueError):
+            continue
+    return pids
+
+
 def restart_evolution(component="mail", timeout=DEFAULT_TIMEOUT, online=True):
     """Quit Evolution through File/Quit and start it again.
 
@@ -1054,6 +1067,9 @@ def restart_evolution(component="mail", timeout=DEFAULT_TIMEOUT, online=True):
     """
     menu_item("File/Quit")
     wait_for(lambda: evolution() is None, "Evolution quit", timeout)
+    # The process can stay after it leaves the AT-SPI tree. A new process then
+    # finds the old one on D-Bus and fails with no display connection.
+    wait_for(lambda: not evolution_pids(), "the Evolution process to exit", timeout)
     flag = "--force-online" if online else "--offline"
     with open(os.path.join(ARTIFACTS, "evolution.log"), "a", encoding="utf-8") as log:
         subprocess.Popen(["evolution", "-c", component, flag], stdout=log, stderr=log)
