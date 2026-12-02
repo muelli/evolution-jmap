@@ -382,6 +382,24 @@ result asks for the mail account and the transport, as the Exchange result
 of evolution-ews does. The mail account or the collection can ask for the
 password first.
 
+### `first-run-mail-account`
+
+No account at the start. The mock needs a password (`--basic`). The
+scenario uses **File > New > Mail Account** as `docs/USER-GUIDE.md` tells
+a Stalwart user, and accepts each other default:
+
+1. Type the address on the Identity page. Keep the lookup of the mail
+   server on.
+2. On Receiving Email, select `JMAP`. The user name must be the address.
+   Enter the server `127.0.0.1` and the port of the mock, and clear TLS.
+3. Click Next on each page, then Apply.
+4. Answer the password question, with "remember" on.
+5. Check the items of `ci/gui-scenario/FIRST-RUN.md`: the sources, the
+   Inbox and a message, the address book and the calendar, a restart with
+   no question, and the logs.
+
+With `--live`, the same steps run against a real server.
+
 ## Write a scenario
 
 A scenario is a Python file in `ci/gui-scenario/scenarios/`. It calls
