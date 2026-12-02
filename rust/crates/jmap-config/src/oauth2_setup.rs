@@ -271,7 +271,12 @@ pub fn is_jmap_server(
             .is_some_and(|capabilities| capabilities.contains_key("urn:ietf:params:jmap:core")),
         _ => false,
     };
-    tracing::debug!(url, status = response.status, found, "JMAP session probe finished");
+    tracing::debug!(
+        url,
+        status = response.status,
+        found,
+        "JMAP session probe finished"
+    );
     found
 }
 
@@ -431,7 +436,13 @@ mod tests {
             status: 401,
             body: "",
         };
-        assert!(!is_jmap_server(&transport, "jmap.example.com", 80, false, None));
+        assert!(!is_jmap_server(
+            &transport,
+            "jmap.example.com",
+            80,
+            false,
+            None
+        ));
     }
 
     #[test]
