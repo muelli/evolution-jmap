@@ -32,6 +32,10 @@ SPDX-License-Identifier: GPL-3.0-or-later
   its IMAP, SMTP, CalDAV or CardDAV children. Before, a ticked IMAP or
   SMTP result in the collection wizard got the JMAP server, port and
   sign-in method, and mail failed with "authentication failed".
+- When the collection wizard also finds IMAP and SMTP for the server and
+  the JMAP result is ticked, the mail of the account is now JMAP. Before,
+  the ticked IMAP and SMTP results wrote over the JMAP mail account and
+  transport. To use IMAP and SMTP instead, untick the JMAP result.
 - A save on the Server Filters page that turns a Sieve script on or off
   now relies on the script state of the server alone. Stalwart 1.2.1 and
   Cyrus change that state when the active script changes. With Stalwart

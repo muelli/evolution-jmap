@@ -309,6 +309,88 @@ print_mail_sources (EConfigLookup *config_lookup,
 	return configured;
 }
 
+/* A mail result as e-srv-config-lookup.c of Evolution 3.56 makes it for an
+ * "_imaps" or "_submission" SRV record. The values of the Camel settings reach
+ * [Authentication] and [Security] through the bindings of ESourceCamel. */
+static EConfigLookupResult *
+new_srv_mail_result (EConfigLookupResultKind kind,
+                     const gchar *protocol,
+                     guint port,
+                     CamelNetworkSecurityMethod security_method)
+{
+	EConfigLookupResult *result;
+	const gchar *extension_name;
+
+	result = e_config_lookup_result_simple_new (kind, E_CONFIG_LOOKUP_RESULT_PRIORITY_IMAP, TRUE,
+		protocol, protocol, "mail.example.com", NULL);
+	extension_name = kind == E_CONFIG_LOOKUP_RESULT_MAIL_RECEIVE ?
+		E_SOURCE_EXTENSION_MAIL_ACCOUNT : E_SOURCE_EXTENSION_MAIL_TRANSPORT;
+	e_config_lookup_result_simple_add_string (result, extension_name, "backend-name", protocol);
+	if (kind == E_CONFIG_LOOKUP_RESULT_MAIL_SEND)
+		e_config_lookup_result_simple_add_string (result, E_SOURCE_EXTENSION_AUTHENTICATION, "method", "PLAIN");
+	extension_name = e_source_camel_get_extension_name (protocol);
+	e_config_lookup_result_simple_add_enum (result, extension_name, "security-method",
+		CAMEL_TYPE_NETWORK_SECURITY_METHOD, security_method);
+	e_config_lookup_result_simple_add_string (result, extension_name, "host", "mail.example.com");
+	e_config_lookup_result_simple_add_uint (result, extension_name, "port", port);
+	e_config_lookup_result_simple_add_string (result, extension_name, "user", "srv-user@example.com");
+
+	return result;
+}
+
+/* The collection account wizard writes the results that are on in the order
+ * of its list: the collection results first, then Mail Receive, then Mail
+ * Send, each into the source of its kind. This writes the JMAP result, then
+ * an IMAP and an SMTP result from SRV records, as a server with all three
+ * gives. Then it lets the main loop run and writes the IMAP and SMTP results
+ * again, as a later save without the JMAP result does. */
+static gboolean
+print_wizard_with_mail_results (EConfigLookup *config_lookup,
+                                EConfigLookupResult *jmap_result)
+{
+	MailSources sources = { NULL, NULL, NULL, TRUE };
+	EConfigLookupResult *imap_result, *smtp_result;
+	gulong handler_id;
+	gboolean configured;
+
+	sources.collection = e_source_new (NULL, NULL, NULL);
+	imap_result = new_srv_mail_result (E_CONFIG_LOOKUP_RESULT_MAIL_RECEIVE, "imapx", 993,
+		CAMEL_NETWORK_SECURITY_METHOD_SSL_ON_ALTERNATE_PORT);
+	smtp_result = new_srv_mail_result (E_CONFIG_LOOKUP_RESULT_MAIL_SEND, "smtp", 587,
+		CAMEL_NETWORK_SECURITY_METHOD_STARTTLS_ON_STANDARD_PORT);
+
+	handler_id = g_signal_connect (config_lookup, "get-source", G_CALLBACK (get_source_cb), &sources);
+	configured = e_config_lookup_result_configure_source (jmap_result, config_lookup, sources.collection) &&
+		sources.account && sources.transport &&
+		e_config_lookup_result_configure_source (imap_result, config_lookup, sources.account) &&
+		e_config_lookup_result_configure_source (smtp_result, config_lookup, sources.transport);
+	g_signal_handler_disconnect (config_lookup, handler_id);
+
+	if (configured) {
+		print_mail_source (sources.account, E_SOURCE_EXTENSION_MAIL_ACCOUNT, "mixed-mail-account-");
+		print_mail_source (sources.transport, E_SOURCE_EXTENSION_MAIL_TRANSPORT, "mixed-mail-transport-");
+
+		while (g_main_context_iteration (NULL, FALSE));
+
+		e_config_lookup_result_configure_source (imap_result, config_lookup, sources.account);
+		e_config_lookup_result_configure_source (smtp_result, config_lookup, sources.transport);
+		print_mail_source (sources.account, E_SOURCE_EXTENSION_MAIL_ACCOUNT, "later-mail-account-");
+		print_mail_source (sources.transport, E_SOURCE_EXTENSION_MAIL_TRANSPORT, "later-mail-transport-");
+	} else {
+		g_printerr ("configure-source failed for the JMAP, IMAP and SMTP results\n");
+	}
+
+	while (g_main_context_iteration (NULL, FALSE));
+
+	g_object_unref (imap_result);
+	g_object_unref (smtp_result);
+	g_clear_object (&sources.account);
+	g_clear_object (&sources.transport);
+	g_clear_object (&sources.collection);
+
+	return configured;
+}
+
 int
 main (int argc,
       char **argv)
@@ -337,6 +419,11 @@ main (int argc,
 
 	/* Loads the modules and registers their types, as the Evolution shell
 	 * does at startup. g_type_module_use() makes EModule call e_module_load. */
+	/* Registers the ESourceCamel extensions of the installed Camel
+	 * providers, as the Evolution shell does. The IMAP and SMTP results write
+	 * into them. */
+	e_source_camel_register_types ();
+
 	modules = e_module_load_all_in_directory (module_dir);
 	if (!modules) {
 		g_printerr ("no modules found in %s\n", module_dir);
@@ -425,6 +512,8 @@ main (int argc,
 	}
 
 	if (results && !print_merge (config_lookup, results->data))
+		return 1;
+	if (results && !print_wizard_with_mail_results (config_lookup, results->data))
 		return 1;
 	g_slist_free_full (results, g_object_unref);
 

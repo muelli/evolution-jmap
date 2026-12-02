@@ -54,10 +54,21 @@
 //! this class writes only into a mail source that is a child of the collection
 //! and that has no backend name or "jmap".
 //!
+//! A server can also have SRV records for IMAP and submission. Then the wizard
+//! also lists Mail Receive and Mail Send results and turns them on. It writes
+//! them after the collection results, into the same mail sources, and sets
+//! the backend names "imapx" and "smtp". Thus this class holds the mail
+//! sources too, with the same hold as the collection. While the JMAP result is
+//! on, the mail of the account is JMAP. To get IMAP, the user turns off the
+//! JMAP result.
+//!
 //! Call `configure_source` only on the thread of the default main context.
-//! The wizard and the mail account assistant do this.
+//! The wizard and the mail account assistant do this. The wizard then writes
+//! the sources on a worker thread, while a hold can still exist. A change from
+//! another thread does not start a hold, because only its own thread knows it.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::ffi::{CStr, c_void};
 use std::ptr;
 use std::sync::OnceLock;
@@ -74,7 +85,7 @@ use evo_sys::{
     EConfigLookupResult, EConfigLookupResultSimple, EConfigLookupResultSimpleClass,
     EConfigLookupSourceKind, e_config_lookup_get_source, e_config_lookup_result_simple_get_type,
 };
-use glib_sys::{G_PRIORITY_DEFAULT_IDLE, GFALSE, GType, gboolean, gpointer, gulong};
+use glib_sys::{G_PRIORITY_DEFAULT_IDLE, GFALSE, GTRUE, GType, gboolean, gpointer, gulong};
 use gobject_sys::{
     GObject, GParamSpec, g_object_get_data, g_object_ref, g_object_set_data, g_object_unref,
     g_signal_connect_data, g_signal_handler_disconnect,
@@ -83,6 +94,7 @@ use jmap_backend_core::callback::gcallback;
 use jmap_backend_core::marshal::take_string;
 use jmap_backend_core::subclass::ObjectSubclass;
 use jmap_backend_core::trampoline::guard;
+use jmap_collection_sync::child_source::Connection;
 
 use crate::account;
 use crate::mail::{MAIL_BACKEND_NAME, apply_server};
@@ -92,6 +104,12 @@ pub const TYPE_NAME: &CStr = c"JmapConfigLookupResult";
 
 /// The key of the hold on a source, for `g_object_set_data`.
 const HOLD_KEY: &CStr = c"jmap-config-lookup-result-hold";
+
+thread_local! {
+    /// The address of each live hold that this thread made. `on_notify` finds
+    /// a hold here before it reads it, and `release` removes it.
+    static LIVE_HOLDS: RefCell<HashSet<usize>> = RefCell::new(HashSet::new());
+}
 
 /// The extensions whose changes make the hold write its values again.
 const WATCHED: [&CStr; 3] = [
@@ -147,10 +165,8 @@ unsafe impl ObjectSubclass for JmapLookupResult {
 
 /// The values of one JMAP result, held on one source until the next idle.
 struct Hold {
-    /// A reference. The values to write again.
-    result: Cell<*mut EConfigLookupResult>,
-    /// A reference. The parent function needs it.
-    config_lookup: Cell<*mut EConfigLookup>,
+    /// The values to write again.
+    values: Values,
     /// A reference. Keeps the source and its extensions alive.
     source: *mut ESource,
     /// Each watched extension and its `notify` handler.
@@ -159,19 +175,56 @@ struct Hold {
     writing: Cell<bool>,
 }
 
+/// What a hold writes again.
+enum Values {
+    /// The values of a JMAP result, on the collection source.
+    Result {
+        /// A reference. The values to write again.
+        result: Cell<*mut EConfigLookupResult>,
+        /// A reference. The parent function needs it.
+        config_lookup: Cell<*mut EConfigLookup>,
+    },
+    /// The backend name and the server of the collection, on a mail source.
+    Mail {
+        /// The extension that holds the backend name.
+        extension_name: &'static CStr,
+        /// The server of the collection.
+        connection: RefCell<Connection>,
+    },
+}
+
 impl Hold {
-    /// Writes the values of the held result into the source.
+    /// Writes the held values into the source.
     ///
     /// # Safety
     ///
     /// All pointers of the hold must be live.
     unsafe fn write(&self) -> gboolean {
-        let Some(parent) = PARENT_CONFIGURE.get() else {
-            return GFALSE;
-        };
         self.writing.set(true);
-        // SAFETY: the hold has a reference to each of the three objects.
-        let written = unsafe { parent(self.result.get(), self.config_lookup.get(), self.source) };
+        let written = match &self.values {
+            Values::Result {
+                result,
+                config_lookup,
+            } => match PARENT_CONFIGURE.get() {
+                // SAFETY: the hold has a reference to each of the three objects.
+                Some(parent) => unsafe { parent(result.get(), config_lookup.get(), self.source) },
+                None => GFALSE,
+            },
+            Values::Mail {
+                extension_name,
+                connection,
+            } => {
+                // SAFETY: `mail_hold` checked that the source has this
+                // extension, which derives from `ESourceBackend`.
+                unsafe {
+                    let backend = e_source_get_extension(self.source, extension_name.as_ptr())
+                        .cast::<ESourceBackend>();
+                    e_source_backend_set_backend_name(backend, MAIL_BACKEND_NAME.as_ptr());
+                    apply_server(self.source, &connection.borrow());
+                }
+                GTRUE
+            }
+        };
         self.writing.set(false);
         written
     }
@@ -234,14 +287,8 @@ unsafe fn configure_mail_sources(config_lookup: *mut EConfigLookup, collection: 
             continue;
         }
         // SAFETY: `mail_source` checked that the source has this extension.
-        // `ESourceMailAccount` and `ESourceMailTransport` derive from
-        // `ESourceBackend`.
-        unsafe {
-            let backend =
-                e_source_get_extension(source, extension_name.as_ptr()).cast::<ESourceBackend>();
-            e_source_backend_set_backend_name(backend, MAIL_BACKEND_NAME.as_ptr());
-            apply_server(source, &account.connection);
-        }
+        // The handler of "get-source" keeps the source alive during this call.
+        unsafe { mail_hold(source, extension_name, &account.connection).write() };
     }
 }
 
@@ -305,29 +352,90 @@ unsafe fn hold<'a>(
     if !existing.is_null() {
         // SAFETY: as above. The hold lives until `release`, on a later idle.
         let existing = unsafe { &*existing };
-        // SAFETY: the hold has references, and the new objects are live.
-        unsafe {
-            replace(&existing.result, result);
-            replace(&existing.config_lookup, config_lookup);
+        if let Values::Result {
+            result: held_result,
+            config_lookup: held_lookup,
+        } = &existing.values
+        {
+            // SAFETY: the hold has references, and the new objects are live.
+            unsafe {
+                replace(held_result, result);
+                replace(held_lookup, config_lookup);
+            }
         }
         return existing;
     }
 
     // SAFETY: each pointer is live. The hold keeps these references until
     // `release`.
-    let hold = Box::into_raw(Box::new(unsafe {
+    let values = unsafe {
         g_object_ref(result.cast());
         g_object_ref(config_lookup.cast());
-        g_object_ref(source.cast());
-        Hold {
+        Values::Result {
             result: Cell::new(result),
             config_lookup: Cell::new(config_lookup),
+        }
+    };
+    // SAFETY: `source` is live, and each name is a known extension.
+    unsafe { new_hold(source, values, &WATCHED) }
+}
+
+/// Returns the hold of the mail source `source`, with `connection` as its
+/// server. Makes a new hold if the source has none.
+///
+/// # Safety
+///
+/// `source` must be live and have the extension `extension_name`.
+unsafe fn mail_hold<'a>(
+    source: *mut ESource,
+    extension_name: &'static CStr,
+    connection: &Connection,
+) -> &'a Hold {
+    // SAFETY: as in `hold`.
+    let existing = unsafe { g_object_get_data(source.cast(), HOLD_KEY.as_ptr()) }.cast::<Hold>();
+    if !existing.is_null() {
+        // SAFETY: as in `hold`.
+        let existing = unsafe { &*existing };
+        if let Values::Mail {
+            connection: held, ..
+        } = &existing.values
+        {
+            held.replace(connection.clone());
+        }
+        return existing;
+    }
+    let values = Values::Mail {
+        extension_name,
+        connection: RefCell::new(connection.clone()),
+    };
+    let watched = [
+        extension_name,
+        E_SOURCE_EXTENSION_AUTHENTICATION,
+        E_SOURCE_EXTENSION_SECURITY,
+    ];
+    // SAFETY: `source` is live, and each name is a known extension.
+    unsafe { new_hold(source, values, &watched) }
+}
+
+/// Makes a hold of `values` on `source`. It watches the extensions `watched`
+/// and ends on the next idle.
+///
+/// # Safety
+///
+/// `source` must be live, and each name of `watched` must be a known
+/// extension. The references of `values` go to the hold.
+unsafe fn new_hold<'a>(source: *mut ESource, values: Values, watched: &[&CStr]) -> &'a Hold {
+    // SAFETY: `source` is live. The hold keeps this reference until `release`.
+    let hold = Box::into_raw(Box::new(unsafe {
+        g_object_ref(source.cast());
+        Hold {
+            values,
             source,
             handlers: Vec::new(),
             writing: Cell::new(false),
         }
     }));
-    for name in WATCHED {
+    for name in watched {
         // SAFETY: `source` is live, and each name is a known extension.
         let extension = unsafe { e_source_get_extension(source, name.as_ptr()) }.cast::<GObject>();
         // SAFETY: `on_notify` has the signature of `notify`. The hold outlives
@@ -346,6 +454,7 @@ unsafe fn hold<'a>(
         // SAFETY: nothing else has the hold yet.
         unsafe { (*hold).handlers.push((extension, id)) };
     }
+    LIVE_HOLDS.with(|live| live.borrow_mut().insert(hold as usize));
     // SAFETY: `source` is live. `release` removes the data again.
     unsafe {
         g_object_set_data(source.cast(), HOLD_KEY.as_ptr(), hold.cast());
@@ -355,11 +464,15 @@ unsafe fn hold<'a>(
 }
 
 /// A change to a watched extension: write the held values again, unless this
-/// hold makes the change itself.
+/// hold makes the change itself or the change comes from another thread.
 unsafe extern "C" fn on_notify(_extension: *mut GObject, _pspec: *mut GParamSpec, data: gpointer) {
     guard("JmapLookupResult::on_notify", (), || {
-        // SAFETY: `data` is the hold, which lives until `release` disconnects
-        // this handler.
+        // Another thread can run this while `release` frees the hold.
+        if !LIVE_HOLDS.with(|live| live.borrow().contains(&(data as usize))) {
+            return;
+        }
+        // SAFETY: `data` is a live hold of this thread. Only this thread
+        // releases it, and not during this call.
         let hold = unsafe { &*data.cast::<Hold>() };
         if !hold.writing.get() {
             // SAFETY: the hold has references to its objects.
@@ -374,6 +487,7 @@ unsafe extern "C" fn release(data: gpointer) -> gboolean {
         // SAFETY: `data` is the hold that `hold` made, and this is its only
         // release: the idle runs once.
         let hold = unsafe { Box::from_raw(data.cast::<Hold>()) };
+        LIVE_HOLDS.with(|live| live.borrow_mut().remove(&(data as usize)));
         // SAFETY: the hold has references to its objects. Disconnect first, so
         // no handler sees a freed hold.
         unsafe {
@@ -385,8 +499,14 @@ unsafe extern "C" fn release(data: gpointer) -> gboolean {
                 HOLD_KEY.as_ptr(),
                 ptr::null_mut::<c_void>(),
             );
-            g_object_unref(hold.result.get().cast());
-            g_object_unref(hold.config_lookup.get().cast());
+            if let Values::Result {
+                result,
+                config_lookup,
+            } = &hold.values
+            {
+                g_object_unref(result.get().cast());
+                g_object_unref(config_lookup.get().cast());
+            }
             g_object_unref(hold.source.cast());
         }
         GFALSE
