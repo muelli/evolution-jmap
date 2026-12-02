@@ -32,6 +32,15 @@ these steps in File > New > Collection Account:
    of the collection.
 6. The Inbox shows in the folder tree. The collection signs in with OAuth
    2.0. No log has a refused sign-in or an error of evolution-jmap.
+
+With run.sh --live, the same steps run against a real server, with these
+differences. The address is GUI_SCENARIO_USER, and the SRV records are in
+its domain, as for a real host. There is no CalDAV stub. The CalDAV of
+the real server answers 401 to the lookup, which has no password yet, so
+the results table has no CalDAV result. The issuer of the real server
+is its own host name, not the address of live_proxy.py, so the lookup
+offers only the password result. The scenario answers the password
+question after Finish.
 """
 
 import http.server
@@ -43,8 +52,10 @@ import threading
 
 import pyatspi
 
+from first_run import answer_question
 from scenario import (
     JMAP_URL,
+    LIVE_USER,
     SOURCES,
     ScenarioFailure,
     descendants,
@@ -66,10 +77,12 @@ from scenario import (
 
 WIZARD = "New Collection Account"
 OAUTH2 = "JMAP account (OAuth 2.0)"
+PASSWORD_RESULT = "JMAP account (password)"
 IMAP = "IMAP server"
 SMTP = "SMTP server"
 CALDAV = "CalDAV server"
-ADDRESS = "alice@example.com"
+ADDRESS = LIVE_USER or "alice@example.com"
+DOMAIN = ADDRESS.split("@", 1)[1]
 STUB_PORT = 8092
 
 _MULTISTATUS = """<?xml version="1.0" encoding="utf-8"?>
@@ -82,8 +95,8 @@ DNS_PORT = 53
 RESOLV_CONF = "/etc/resolv.conf"
 # Ports 1 and 2 are closed. A mail source that keeps these servers fails.
 SRV_RECORDS = {
-    "_imaps._tcp.example.com": ("mail.example.com", 1),
-    "_submission._tcp.example.com": ("mail.example.com", 2),
+    f"_imaps._tcp.{DOMAIN}": (f"mail.{DOMAIN}", 1),
+    f"_submission._tcp.{DOMAIN}": (f"mail.{DOMAIN}", 2),
 }
 
 
@@ -249,7 +262,8 @@ def _run():
     set_text(address, ADDRESS)
     do_action(wait_find("toggle button", "Advanced Options", root=wizard))
     wait_for(lambda: is_showing(server), "the Server field")
-    set_text(server, f"{JMAP_URL};http://127.0.0.1:{STUB_PORT}")
+    # Live, the CalDAV stub is not used: the real server has its own CalDAV.
+    set_text(server, JMAP_URL if LIVE_USER else f"{JMAP_URL};http://127.0.0.1:{STUB_PORT}")
     do_action(wait_find("button", "Look Up", root=wizard))
     wait_find("label", prefix="Found ", root=wizard, showing=True, timeout=120)
     screenshot("lookup-done")
@@ -259,22 +273,26 @@ def _run():
 
     table = wait_find("tree table", root=wizard, showing=True)
     screenshot("results")
-    for result in (OAUTH2, IMAP, SMTP):
+    jmap_result = PASSWORD_RESULT if LIVE_USER else OAUTH2
+    for result in (jmap_result, IMAP, SMTP):
         if not _is_checked(table, result):
             raise ScenarioFailure(f"the result {result!r} is not on by default")
-    say(f"results: {OAUTH2!r}, {IMAP!r} and {SMTP!r} on")
+    say(f"results: {jmap_result!r}, {IMAP!r} and {SMTP!r} on")
 
     do_action(next_button)
     do_action(wait_find("button", "Finish", root=wizard, showing=True))
     wait_for(lambda: window(WIZARD) is None, "the wizard to close")
+    if LIVE_USER:
+        answer_question()
 
     uid, collection = wait_for(_collection, "the collection source")
     backend = _value(collection, "Collection", "BackendName")
     method = _value(collection, "Authentication", "Method")
     say(f"collection: BackendName={backend} Method={method}")
-    if (backend, method) != ("jmap", "JMAP"):
+    expected = "none" if LIVE_USER else "JMAP"
+    if (backend, method) != ("jmap", expected):
         raise ScenarioFailure(
-            f"the collection has BackendName={backend} Method={method}, not jmap and JMAP"
+            f"the collection has BackendName={backend} Method={method}, not jmap and {expected}"
         )
 
     mail = wait_for(lambda: _mail_sources(uid), "the mail account, transport and identity")
@@ -295,9 +313,10 @@ def _run():
     screenshot("mail-folders")
     say(f"the folder tree shows the Inbox of {account!r}")
 
+    oauth2 = "false" if LIVE_USER else "true"
     expect_log(
-        r"collection backend authentication accepted .*uses_oauth2=true",
-        "the collection signed in with OAuth 2.0",
+        rf"collection backend authentication accepted .*uses_oauth2={oauth2}",
+        f"the collection signed in, uses_oauth2={oauth2}",
         log="dbus.log",
     )
     for log in ("evolution.log", "dbus.log"):

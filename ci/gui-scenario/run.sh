@@ -36,9 +36,9 @@
 # account, e.g. harness/stalwart/seed-manual-test.py's own --state and
 # --domain). GUI_SCENARIO_STATE_FILE, if set, names that --state file for a
 # scenario to read ids and names from (see scenario.py's live_state()). A
-# --live run joins no podman network of its own: it needs the host's own
-# route to the server (the dovecot-oracle bridge in the mock path has none),
-# so one scenario runs at a time this way.
+# --live run uses a pasta network, not the dovecot-oracle bridge of the mock
+# path: it needs the routes of the host to the server, and that bridge has
+# none.
 #
 # A scenario that compares against plain IMAP (item 175) needs
 # ci/dovecot-oracle.sh running first: `./ci/dovecot-oracle.sh start`. This
@@ -172,9 +172,11 @@ if [ "$host" -eq 0 ]; then
 	mkdir -p "$ARTIFACTS"
 	if [ "$live" -eq 1 ]; then
 		# The real server is rarely on the dovecot-oracle bridge's subnet
-		# (it is IPv6-only here, and that bridge has no IPv6 of its own);
-		# host networking gives the container the runner's own route.
-		network_args=(--network host)
+		# (it is IPv6-only here, and that bridge has no IPv6 of its own).
+		# pasta gives the container the routes of the runner, in a network
+		# namespace of its own. A scenario can then bind port 53 for a DNS
+		# stub; in the namespace of the host, a rootless container cannot.
+		network_args=(--network pasta)
 	else
 		if ! podman network exists "$DOVECOT_ORACLE_NETWORK" 2>/dev/null; then
 			podman network create "$DOVECOT_ORACLE_NETWORK" >/dev/null || exit 2

@@ -22,6 +22,11 @@ They do not test the setup of an account.
 | File > New > Collection Account, password next to OAuth 2.0 | `account-wizard-password-choice` (partly) |
 | File > New > Collection Account, OAuth 2.0 | `first-run-collection-oauth2` |
 | Edit > Accounts > Add > Mail Account, password | `first-run-accounts-add` |
+| File > New > Collection Account, IMAP and SMTP SRV records too | `account-wizard-imap-smtp-lookup-too` (partly) |
+
+`account-wizard-imap-smtp-lookup-too` serves its own DNS stub. With
+`run.sh --live`, the stub gives the SRV records in the domain of the live
+account, as for a real host.
 
 ## The checklist
 
