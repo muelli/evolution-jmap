@@ -44,3 +44,4 @@ pub use state::{
     AccountState, Blob, Change, ChangeKind, EventSourceHub, RecordedSchedulingMessage,
     RecordedSubmission, ServerState, Store,
 };
+pub use websocket::WebSocketUpgradeFault;
