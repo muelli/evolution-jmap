@@ -16,7 +16,8 @@ ci/gui-scenario/FIRST-RUN.md that this path can check.
    transport have the backend `jmap` and the method of the collection.
    The address book and the calendar have the backend `jmap`.
 4. The Inbox shows, and the first message opens.
-5. The address book and the calendar connect.
+5. The address book and the calendar connect. A new contact and a new
+   event save, and the server has them.
 6. After a restart, Evolution asks no question and the Inbox loads again.
 7. No log has a refused sign-in, an error or a warning of evolution-jmap.
 

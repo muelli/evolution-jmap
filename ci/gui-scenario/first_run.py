@@ -17,6 +17,7 @@ from scenario import (
     LIVE_PASSWORD,
     LIVE_USER,
     SOURCES,
+    Jmap,
     ScenarioFailure,
     click_button,
     descendants,
@@ -27,11 +28,13 @@ from scenario import (
     find,
     folder_cell,
     is_showing,
+    labelled_by_name,
     menu_item,
     restart_evolution,
     say,
     screenshot,
     select_folder,
+    set_text,
     wait_find,
     wait_for,
     window,
@@ -49,6 +52,10 @@ OWN_WARNING = re.compile(r"^.* (WARN|ERROR) jmap_.*$", re.MULTILINE)
 CANCELLED = re.compile(r"operation cancelled|failure=Client\(Cancelled\)")
 # The mock serves a password account for ADDRESS only.
 MOCK_ARGS = ("--basic", f"{ADDRESS}:{PASSWORD}")
+# A live server keeps the objects of earlier runs, so each run uses new names.
+RUN_TAG = time.strftime("%Y%m%d%H%M%S")
+CONTACT_NAME = f"First Run Contact {RUN_TAG}"
+EVENT_TITLE = f"First Run Event {RUN_TAG}"
 
 
 def read_sources(directory):
@@ -191,12 +198,12 @@ def open_first_message():
         raise ScenarioFailure("the message does not open: Unable to retrieve message")
 
 
-def select_first_book(account):
-    """Select the first address book below the group of `account` in the source selector."""
+def select_first_source(account, view, kind):
+    """Select the first source below the group of `account` in the source selector of `view`."""
 
-    def first_book():
+    def first_source():
         # Each row also has cells with no name, for the icons.
-        frame = window("Contacts")
+        frame = window(view)
         if frame is None:
             return None
         cells = [c for c in descendants(frame, "table cell") if is_showing(c) and c.name]
@@ -205,9 +212,86 @@ def select_first_book(account):
             return cells[names.index(account) + 1]
         return None
 
-    cell = wait_for(first_book, f"an address book of {account!r} in the source selector")
+    cell = wait_for(first_source, f"{kind} of {account!r} in the source selector")
     cell.queryComponent().grabFocus()
-    say(f"selected the address book {cell.name!r} of {account!r}")
+    say(f"selected the {kind} {cell.name!r} of {account!r}")
+
+
+def server():
+    """Return a JMAP client that signs in as the account of the scenario."""
+    return Jmap(user=ADDRESS, password=PASSWORD, rebase=bool(LIVE_USER))
+
+
+def editor_field(editor, labels):
+    """Return the text field of `editor` that one of `labels` names, or the focused field."""
+    fields = list(descendants(editor, "text"))
+    for field in fields:
+        if labelled_by_name(field) in labels:
+            return field
+    for field in fields:
+        if field.getState().contains(pyatspi.STATE_FOCUSED):
+            return field
+    return None
+
+
+def new_object(path, title, labels, content, what, save):
+    """Open a new editor with the menu item `path`, type `content`, and click `save`."""
+    menu_item(path)
+    editor = wait_for(lambda: window(title), f"the editor {title!r}")
+    field = wait_for(lambda: editor_field(editor, labels), f"the field {labels[0]!r} of {what}")
+    set_text(field, content)
+    screenshot(f"new-{what.replace(' ', '-')}")
+    click_button(editor, save)
+    wait_for(lambda: window(title) is None, f"the editor {title!r} to close")
+
+
+def expect_on_server(type_name, matches, what):
+    """Wait until the server has an object of `type_name` for which `matches` is true."""
+    client = server()
+
+    def found():
+        objects = client.call(f"{type_name}/get", {"ids": None})["list"]
+        return next((item for item in objects if matches(item)), None)
+
+    item = wait_for(found, f"the server has {what}", timeout=30)
+    say(f"server: {type_name} {item['id']} is {what}")
+
+
+def expect_new_contact():
+    """Check the contact half of item 5: a new contact saves and reaches the server."""
+    new_object(
+        "File/New/Contact",
+        "Contact Editor",
+        ("Full Name...", "Full Name…"),
+        CONTACT_NAME,
+        "the new contact",
+        "Save",
+    )
+    expect_on_server(
+        "ContactCard",
+        lambda card: (card.get("name") or {}).get("full") == CONTACT_NAME,
+        f"the contact {CONTACT_NAME!r}",
+    )
+
+
+def expect_new_event(account):
+    """Check the event half of item 5: a new event saves and reaches the server."""
+    menu_item("View/Window/Calendar")
+    select_first_source(account, "Calendar", "calendar")
+    screenshot("calendar")
+    new_object(
+        "File/New/Appointment",
+        "Appointment",
+        ("Summary:",),
+        EVENT_TITLE,
+        "the new event",
+        "Save and Close",
+    )
+    expect_on_server(
+        "CalendarEvent",
+        lambda event: event.get("title") == EVENT_TITLE,
+        f"the event {EVENT_TITLE!r}",
+    )
 
 
 def expect_clean_logs():
@@ -223,7 +307,7 @@ def expect_clean_logs():
 
 
 def check_account():
-    """Check items 2, 3, 4, 6 and 7 of the checklist after the password answer."""
+    """Check items 2 to 7 of the checklist after the password answer."""
     uid = expect_sources()
 
     account = account_name(uid)
@@ -234,11 +318,13 @@ def check_account():
 
     expect_log(r"backend connected collection=calendar", "the calendar connected", log="dbus.log")
     menu_item("View/Window/Contacts")
-    select_first_book(account)
+    select_first_source(account, "Contacts", "address book")
     screenshot("contacts")
     expect_log(
         r"backend connected collection=address book", "the address book connected", log="dbus.log"
     )
+    expect_new_contact()
+    expect_new_event(account)
     menu_item("View/Window/Mail")
     time.sleep(3)
     if question() is not None:
