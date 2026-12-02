@@ -106,9 +106,10 @@ wait_for_children (ESourceRegistry *registry,
 	return wait.found;
 }
 
-/* Reports one child as three lines: `<prefix>-backend-name`,
- * `<prefix>-parent` and `<prefix>-enabled`. The Rust side can then check
- * the `Parent=` that `child_added` sets. */
+/* Reports one child as the lines `<prefix>-backend-name`,
+ * `<prefix>-parent` and `<prefix>-enabled`, and a calendar also as
+ * `<prefix>-color`. The Rust side can then check the `Parent=` that
+ * `child_added` sets. */
 static void
 report_child (ESource *source,
               const gchar *extension_name,
@@ -123,6 +124,12 @@ report_child (ESource *source,
 	g_print ("%s-backend-name=%s\n", prefix, e_source_backend_get_backend_name (backend));
 	g_print ("%s-parent=%s\n", prefix, e_source_get_parent (source));
 	g_print ("%s-enabled=%d\n", prefix, e_source_get_enabled (source));
+	/* The "Calendar" extension derives from ESourceSelectable. */
+	if (g_str_equal (extension_name, E_SOURCE_EXTENSION_CALENDAR)) {
+		const gchar *color = e_source_selectable_get_color (E_SOURCE_SELECTABLE (backend));
+
+		g_print ("%s-color=%s\n", prefix, color ? color : "");
+	}
 }
 
 gint
