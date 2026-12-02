@@ -414,20 +414,13 @@ fn websocket_limits_enforced_against_oversized_frames() {
     req.id = Some("req-limit-1".into());
 
     let result = conn.send_request(req);
-    // Because the frame exceeded 512 bytes, tungstenite triggers a Capacity error
-    // and connection closes cleanly without panic.
-    assert!(result.is_err());
+    // Because the frame exceeded 512 bytes, tungstenite triggers a Capacity error,
+    // which maps to Error::ResponseTooLarge and closes the connection cleanly.
     match result {
-        Err(Error::Transport(msg)) => {
-            assert!(
-                msg.contains("connection closed")
-                    || msg.contains("Capacity")
-                    || msg.contains("reset")
-                    || msg.contains("closed"),
-                "unexpected error message: {msg}"
-            );
+        Err(Error::ResponseTooLarge { limit }) => {
+            assert_eq!(limit, 512);
         }
-        other => panic!("expected Transport error, got {other:?}"),
+        other => panic!("expected ResponseTooLarge {{ limit: 512 }}, got {other:?}"),
     }
 
     server_thread.join().unwrap();
