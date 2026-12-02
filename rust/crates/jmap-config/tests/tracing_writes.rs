@@ -68,6 +68,34 @@ fn discover_and_register_traces_issuer_and_client_id_on_success() {
     );
 }
 
+/// A server with no OAuth 2.0 metadata is a password server. The account
+/// lookup of each first run asks it, so a warning there is noise.
+#[test]
+fn discover_and_register_does_not_warn_when_the_server_has_no_metadata() {
+    let server = MockServer::builder().start();
+    let (host, port) = host_and_port(&server);
+
+    let (_, captured) = capture(|| {
+        let _ = discover_and_register(
+            &UreqTransport::default(),
+            host,
+            port,
+            false,
+            REDIRECT_URI,
+            None,
+        );
+    });
+
+    assert!(
+        !captured.iter().any(|(level, _, _)| *level == Level::WARN),
+        "expected no WARN event for a server with no metadata, got {captured:?}"
+    );
+    assert!(
+        has(&captured, Level::DEBUG, "issuer", server.origin()),
+        "expected a DEBUG issuer field, got {captured:?}"
+    );
+}
+
 #[test]
 fn discover_and_register_traces_warning_on_unsupported_grant() {
     let server = MockServer::builder()
