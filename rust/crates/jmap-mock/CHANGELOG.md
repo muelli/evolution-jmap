@@ -12,6 +12,21 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [0.8.1-rc.1] - 2026-12-02
+
+### Added
+- `MockServer::hold_next_method()` and `hold_next_method_at()`: hold the
+  next call of one method until the test releases it, for race tests.
+  (`713e2203`)
+- `refuse_blob_copy()`, `blob_copy_not_copied()` and
+  `reject_email_import()` on `MockServerBuilder`, and
+  `MockServer::request_bytes_received()`: test a cross-account copy and its
+  fallback, and count the bytes that a client uploads. (`9f78faa7`)
+- RFC 8887 WebSocket endpoint with push: `with_websocket()`,
+  `with_websocket_supports_push()` and `refuse_websocket_upgrade()` on
+  `MockServerBuilder`, and counters and fault hooks for the connections on
+  `MockServer`. (`993968d4`, `1969567b`)
+
 ## [0.8.0] - 2026-12-01
 
 ### Added
