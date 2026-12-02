@@ -82,6 +82,10 @@ SPDX-License-Identifier: GPL-3.0-or-later
 - New `EVOLUTION_JMAP_STALL_MS` setting for test runs: each main loop
   stall over that many milliseconds goes to the log, with the stack of
   the blocked thread.
+- When another client renames or moves a mail folder, the folder tree now
+  changes only the row of that folder and its subfolders. The folder that
+  you have open stays selected. Before, Evolution built the full folder
+  tree of the account again, and the open folder was no longer selected.
 
 ## 0.8.0 (2026-12-01)
 
