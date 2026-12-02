@@ -21,7 +21,7 @@ fn load_prepares_the_process_then_registers_once_and_contains_a_panic() {
     // The guard catches a panic in the closure, so the closure only records.
     let seen = Cell::new(None);
     let calls = Cell::new(0);
-    module::load("module_load test", || {
+    module::load("module_load-test", "module_load test", || {
         calls.set(calls.get() + 1);
         seen.set(Some((binding(), tracing::dispatcher::has_been_set())));
     });
@@ -35,7 +35,7 @@ fn load_prepares_the_process_then_registers_once_and_contains_a_panic() {
     assert!(logging, "logging is set up before the registrations");
 
     // A panic in the registrations stays in the guard and does not unwind to C.
-    module::load("module_load test (panic)", || {
+    module::load("module_load-test", "module_load test (panic)", || {
         panic!("a registration failed")
     });
 }
