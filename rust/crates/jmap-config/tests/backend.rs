@@ -22,16 +22,18 @@ use std::ffi::CStr;
 use std::ptr;
 
 use eds_sys::{
-    E_SOURCE_EXTENSION_AUTHENTICATION, E_SOURCE_EXTENSION_COLLECTION, E_SOURCE_EXTENSION_SECURITY,
+    E_SOURCE_EXTENSION_AUTHENTICATION, E_SOURCE_EXTENSION_COLLECTION,
+    E_SOURCE_EXTENSION_MAIL_ACCOUNT, E_SOURCE_EXTENSION_OFFLINE, E_SOURCE_EXTENSION_SECURITY,
     ESource, ESourceBackend, ESourceSecurity, e_source_backend_get_backend_name,
     e_source_collection_get_identity, e_source_get_extension, e_source_has_extension, e_source_new,
+    e_source_offline_get_stay_synchronized, e_source_offline_set_stay_synchronized,
     e_source_security_get_secure,
 };
 use evo_sys::{
     EMailConfigServiceBackend, EMailConfigServiceBackendClass,
     e_mail_config_service_backend_get_type,
 };
-use glib_sys::GFALSE;
+use glib_sys::{GFALSE, GTRUE};
 use gobject_sys::{
     g_object_unref, g_type_class_peek, g_type_class_ref, g_type_class_unref, g_type_parent,
 };
@@ -44,8 +46,8 @@ use jmap_collection_sync::Parts;
 use jmap_collection_sync::child_source::Connection;
 use jmap_config::account::{Account, BACKEND_NAME, apply, read};
 use jmap_config::backend::{
-    JmapConfigServiceBackend, JmapConfigServiceBackendClass, commit, is_complete, seed_existing,
-    setup,
+    JmapConfigServiceBackend, JmapConfigServiceBackendClass, commit, is_complete,
+    keep_offline_option, offer_offline_option, seed_existing, setup,
 };
 use jmap_config::complete::{Incomplete, check};
 use jmap_config::mail::{MAIL_BACKEND_NAME, apply_server};
@@ -880,4 +882,97 @@ fn a_backend_with_no_collection_source_commits_nothing() {
     // hides the first report in copies.
     // SAFETY: NULL is the one non-source value that this function documents.
     assert!(!unsafe { is_complete(ptr::null_mut()) });
+}
+
+/// Reads `[Offline] StaySynchronized` of `source`. Call it only on a source
+/// that has the group: `e_source_get_extension` adds a missing group.
+fn stays_synchronized(source: *mut ESource) -> bool {
+    // SAFETY: a live source of the test; the group exists, so nothing is added.
+    unsafe {
+        e_source_offline_get_stay_synchronized(
+            e_source_get_extension(source, E_SOURCE_EXTENSION_OFFLINE.as_ptr()).cast(),
+        ) != GFALSE
+    }
+}
+
+/// Writes `[Offline] StaySynchronized` of `source`, as the check box does.
+fn set_stays_synchronized(source: *mut ESource, value: bool) {
+    // SAFETY: a live source of the test.
+    unsafe {
+        e_source_offline_set_stay_synchronized(
+            e_source_get_extension(source, E_SOURCE_EXTENSION_OFFLINE.as_ptr()).cast(),
+            if value { GTRUE } else { GFALSE },
+        );
+    }
+}
+
+/// A scratch mail account source, as the account editor gives to the backend.
+fn mail_account() -> MailSource {
+    let source = MailSource::blank();
+    // SAFETY: a live source; this adds the `[Mail Account]` group.
+    unsafe { e_source_get_extension(source.0, E_SOURCE_EXTENSION_MAIL_ACCOUNT.as_ptr()) };
+    source
+}
+
+#[test]
+fn the_editor_saves_the_offline_option_to_the_mail_account() {
+    // The Receiving Options check box writes the collection. The mail store
+    // reads the mail account source. Thus the commit copies the value.
+    let collection = Class::get().new_collection();
+    let source = mail_account();
+    set_stays_synchronized(source.0, false);
+    set_stays_synchronized(collection.0, true);
+
+    // SAFETY: both are live sources of this test.
+    assert!(unsafe { keep_offline_option(collection.0, source.0) });
+    assert!(stays_synchronized(source.0));
+
+    set_stays_synchronized(collection.0, false);
+    // SAFETY: as above.
+    assert!(unsafe { keep_offline_option(collection.0, source.0) });
+    assert!(
+        !stays_synchronized(source.0),
+        "to clear the box clears the option"
+    );
+}
+
+#[test]
+fn the_editor_opens_with_the_offline_option_of_the_mail_account() {
+    // Without this, the box opens clear, and OK then writes the option off.
+    let collection = Class::get().new_collection();
+    let source = mail_account();
+    set_stays_synchronized(source.0, true);
+
+    // SAFETY: both are live sources of this test.
+    assert!(unsafe { offer_offline_option(collection.0, source.0) });
+    assert!(stays_synchronized(collection.0));
+}
+
+#[test]
+fn a_mail_account_with_no_offline_group_keeps_the_collection_value() {
+    // A new account: the scratch source has no `[Offline]` group yet.
+    let collection = Class::get().new_collection();
+    set_stays_synchronized(collection.0, true);
+    let source = mail_account();
+
+    // SAFETY: both are live sources of this test.
+    assert!(!unsafe { offer_offline_option(collection.0, source.0) });
+    assert!(stays_synchronized(collection.0));
+    assert!(!source.has_extension(E_SOURCE_EXTENSION_OFFLINE));
+}
+
+#[test]
+fn a_transport_source_gets_no_offline_option() {
+    // The sending page also commits. A transport has no offline copy.
+    let collection = Class::get().new_collection();
+    set_stays_synchronized(collection.0, true);
+    let transport = MailSource::blank();
+
+    // SAFETY: both are live sources of this test.
+    assert!(!unsafe { keep_offline_option(collection.0, transport.0) });
+    assert!(!unsafe { offer_offline_option(collection.0, transport.0) });
+    assert!(!transport.has_extension(E_SOURCE_EXTENSION_OFFLINE));
+    // SAFETY: NULL is a documented value for each argument.
+    assert!(!unsafe { keep_offline_option(ptr::null_mut(), transport.0) });
+    assert!(!unsafe { offer_offline_option(collection.0, ptr::null_mut()) });
 }

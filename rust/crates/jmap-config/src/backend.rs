@@ -82,9 +82,11 @@ use std::ffi::CStr;
 use std::ptr;
 
 use eds_sys::{
-    E_SOURCE_EXTENSION_AUTHENTICATION, E_SOURCE_EXTENSION_SECURITY, ESource,
-    e_binding_bind_property, e_binding_bind_property_full, e_source_authentication_get_type,
-    e_source_get_extension, e_source_new, e_source_security_get_type,
+    E_SOURCE_EXTENSION_AUTHENTICATION, E_SOURCE_EXTENSION_MAIL_ACCOUNT, E_SOURCE_EXTENSION_OFFLINE,
+    E_SOURCE_EXTENSION_SECURITY, ESource, e_binding_bind_property, e_binding_bind_property_full,
+    e_source_authentication_get_type, e_source_get_extension, e_source_has_extension, e_source_new,
+    e_source_offline_get_stay_synchronized, e_source_offline_set_stay_synchronized,
+    e_source_security_get_type,
 };
 use evo_sys::{
     E_CONFIG_LOOKUP_RESULT_COLLECTION, EConfigLookup, EMailConfigPage, EMailConfigServiceBackend,
@@ -455,15 +457,19 @@ unsafe extern "C" fn insert_widgets(backend: *mut EMailConfigServiceBackend, par
         // SAFETY: a live backend of this class, which is what Evolution
         // dispatches through this slot. Both are `(transfer none)`: the
         // backend's own references, which live longer than this call.
-        let (collection, page) = unsafe {
+        let (collection, page, source) = unsafe {
             (
                 e_mail_config_service_backend_get_collection(backend),
                 e_mail_config_service_backend_get_page(backend),
+                e_mail_config_service_backend_get_source(backend),
             )
         };
         if collection.is_null() {
             return;
         }
+        // Evolution builds the Receiving Options page after this call.
+        // SAFETY: each is NULL or one of the backend's live sources.
+        unsafe { offer_offline_option(collection, source) };
 
         // SAFETY: `collection` is non-NULL (checked above) and a valid source;
         // `page` is NULL or the backend's own live page; `parent` is the
@@ -1261,6 +1267,8 @@ unsafe extern "C" fn commit_changes(backend: *mut EMailConfigServiceBackend) {
         // SAFETY: each is NULL or one of the backend's live sources, which is
         // exactly what `commit` documents.
         unsafe { commit(collection, source) };
+        // SAFETY: the same two sources, which `keep_offline_option` accepts.
+        unsafe { keep_offline_option(collection, source) };
     });
 }
 
@@ -1296,6 +1304,97 @@ pub unsafe fn commit(collection: *mut ESource, source: *mut ESource) -> bool {
     // `apply_server` borrows.
     unsafe { apply_server(source, &account.connection) };
     true
+}
+
+/// Copies `[Offline] StaySynchronized` of the mail account to the collection.
+///
+/// The Receiving Options page binds its check box to
+/// `e_mail_config_service_backend_get_settings`. With a collection, these are
+/// the settings of the collection, not of the mail account. Thus the box must
+/// open with the value of the mail account. The `insert_widgets` vfunc calls this
+/// before Evolution builds that page.
+///
+/// Returns true if it wrote. It does nothing if a source is missing, if
+/// `source` is not a mail account, or if `source` has no `[Offline]` group.
+///
+/// # Safety
+///
+/// `collection` and `source` must each be NULL or a valid `ESource`.
+pub unsafe fn offer_offline_option(collection: *mut ESource, source: *mut ESource) -> bool {
+    // SAFETY: the contract of this function.
+    if !unsafe { is_mail_account(source) } || collection.is_null() || collection == source {
+        return false;
+    }
+    // SAFETY: a valid source and a NUL-terminated header constant.
+    if unsafe { e_source_has_extension(source, E_SOURCE_EXTENSION_OFFLINE.as_ptr()) } == GFALSE {
+        return false;
+    }
+    // SAFETY: both are valid sources.
+    unsafe { set_stay_synchronized(collection, stay_synchronized(source)) };
+    true
+}
+
+/// Copies `[Offline] StaySynchronized` of the collection to the mail account.
+///
+/// The mail store reads the option from the mail account source. The check
+/// box of [`offer_offline_option`] writes the collection. The `commit_changes`
+/// vfunc calls this, so the saved mail account has the value of the box.
+///
+/// Returns true if it wrote. It does nothing if a source is missing or if
+/// `source` is not a mail account. A transport has no offline copy.
+///
+/// # Safety
+///
+/// `collection` and `source` must each be NULL or a valid `ESource`.
+pub unsafe fn keep_offline_option(collection: *mut ESource, source: *mut ESource) -> bool {
+    // SAFETY: the contract of this function.
+    if !unsafe { is_mail_account(source) } || collection.is_null() || collection == source {
+        return false;
+    }
+    // SAFETY: both are valid sources.
+    unsafe { set_stay_synchronized(source, stay_synchronized(collection)) };
+    true
+}
+
+/// Tells if `source` is a mail account source. NULL is not.
+///
+/// # Safety
+///
+/// `source` must be NULL or a valid `ESource`.
+unsafe fn is_mail_account(source: *mut ESource) -> bool {
+    // SAFETY: non-NULL, thus a valid source; the name is a header constant.
+    !source.is_null()
+        && unsafe { e_source_has_extension(source, E_SOURCE_EXTENSION_MAIL_ACCOUNT.as_ptr()) }
+            != GFALSE
+}
+
+/// Reads `[Offline] StaySynchronized`. This adds the group if it is missing.
+///
+/// # Safety
+///
+/// `source` must be a valid `ESource`.
+unsafe fn stay_synchronized(source: *mut ESource) -> bool {
+    // SAFETY: a valid source; the extension of this name is an `ESourceOffline`.
+    unsafe {
+        e_source_offline_get_stay_synchronized(
+            e_source_get_extension(source, E_SOURCE_EXTENSION_OFFLINE.as_ptr()).cast(),
+        ) != GFALSE
+    }
+}
+
+/// Writes `[Offline] StaySynchronized`. This adds the group if it is missing.
+///
+/// # Safety
+///
+/// `source` must be a valid `ESource`.
+unsafe fn set_stay_synchronized(source: *mut ESource, value: bool) {
+    // SAFETY: a valid source; the extension of this name is an `ESourceOffline`.
+    unsafe {
+        e_source_offline_set_stay_synchronized(
+            e_source_get_extension(source, E_SOURCE_EXTENSION_OFFLINE.as_ptr()).cast(),
+            if value { GTRUE } else { GFALSE },
+        );
+    }
 }
 
 /// The message of a failed EDS call. Consumes the `GError`.
