@@ -42,12 +42,22 @@ impl Client {
     /// Include `CAPABILITY_BLOB` when the server advertises it, and send only
     /// `CAPABILITY_CORE` otherwise.
     pub fn blob_copy(&self, request: &BlobCopyRequest) -> Result<BlobCopyResponse, Error> {
+        self.blob_copy_expecting(request, |_| false)
+    }
+
+    /// Copy blobs like [`Self::blob_copy`], logging errors matched by
+    /// `extra_handled` at DEBUG when the caller handles them.
+    pub(crate) fn blob_copy_expecting(
+        &self,
+        request: &BlobCopyRequest,
+        extra_handled: impl FnOnce(&Error) -> bool,
+    ) -> Result<BlobCopyResponse, Error> {
         let using: &[&str] = if self.session().capabilities.contains_key(CAPABILITY_BLOB) {
             USING
         } else {
             &[CAPABILITY_CORE]
         };
-        let arguments = self.single_call(using, "Blob/copy", request)?;
+        let arguments = self.single_call_expecting(using, "Blob/copy", request, extra_handled)?;
         Ok(serde_json::from_value(arguments)?)
     }
 }

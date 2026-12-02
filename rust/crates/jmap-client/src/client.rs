@@ -835,11 +835,38 @@ impl Client {
         arguments: &impl serde::Serialize,
         created_ids: &BTreeMap<Id, Id>,
     ) -> Result<Value, Error> {
+        self.single_call_with_log_policy(using, method, arguments, created_ids, |_| false)
+    }
+
+    /// Execute one method call, logging errors matched by `extra_handled` at
+    /// DEBUG in addition to cancellations and globally handled method errors.
+    pub(crate) fn single_call_expecting(
+        &self,
+        using: &[&str],
+        method: &str,
+        arguments: &impl serde::Serialize,
+        extra_handled: impl FnOnce(&Error) -> bool,
+    ) -> Result<Value, Error> {
+        self.single_call_with_log_policy(using, method, arguments, &BTreeMap::new(), extra_handled)
+    }
+
+    fn single_call_with_log_policy(
+        &self,
+        using: &[&str],
+        method: &str,
+        arguments: &impl serde::Serialize,
+        created_ids: &BTreeMap<Id, Id>,
+        extra_handled: impl FnOnce(&Error) -> bool,
+    ) -> Result<Value, Error> {
         let call_id = self.next_call_id();
         tracing::debug!(method, call_id, "sending JMAP method call");
         let result = self.single_call_inner(using, method, arguments, created_ids, &call_id);
         if let Err(error) = &result {
-            tracing::warn!(method, call_id, %error, "JMAP method call failed");
+            if is_debug_logged_call_error(error) || extra_handled(error) {
+                tracing::debug!(method, call_id, %error, "JMAP method call failed");
+            } else {
+                tracing::warn!(method, call_id, %error, "JMAP method call failed");
+            }
         }
         result
     }
@@ -1400,6 +1427,34 @@ pub(crate) fn extract_set_error_retry_after(set_error: &SetError) -> Option<Dura
                 .or_else(|| val.as_str().and_then(|s| s.parse::<u64>().ok()))
         })
         .map(Duration::from_secs)
+}
+
+/// Whether a method call error should log at DEBUG instead of WARN.
+///
+/// Cancellations and method errors that callers handle as normal JMAP control
+/// flow (such as `accountNotSupportedByMethod` on a shared account,
+/// `cannotCalculateChanges` and state-mismatch retries, or a revoked
+/// `accountNotFound`) log at DEBUG so the caller decides whether to warn.
+/// Unhandled method errors and transport failures keep WARN.
+fn is_debug_logged_call_error(error: &Error) -> bool {
+    if matches!(error, Error::Cancelled)
+        || error.needs_full_resync()
+        || error.is_state_mismatch()
+        || error.is_account_not_found()
+    {
+        return true;
+    }
+
+    matches!(
+        error,
+        Error::Method(method_error)
+            if matches!(
+                method_error.error_type.as_str(),
+                jmap_proto::error::method::ACCOUNT_NOT_SUPPORTED_BY_METHOD
+                    | jmap_proto::error::method::FROM_ACCOUNT_NOT_SUPPORTED_BY_METHOD
+                    | jmap_proto::error::method::FROM_STATE_MISMATCH
+            )
+    )
 }
 
 #[cfg(test)]
