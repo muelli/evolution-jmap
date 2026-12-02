@@ -8,7 +8,7 @@
 
 use std::sync::Once;
 
-/// "evolution-jmap <version> (<commit>)", with "-dirty" after the commit for a
+/// `evolution-jmap <version> (<commit>)`, with "-dirty" after the commit for a
 /// changed tree. `build.rs` makes it.
 pub const STRING: &str = env!("EVOLUTION_JMAP_VERSION_STRING");
 
