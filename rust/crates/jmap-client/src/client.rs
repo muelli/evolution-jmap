@@ -27,6 +27,20 @@ use crate::transport::{
     CancelFlag, HttpMethod, HttpRequest, HttpResponse, Transport, TransportError,
 };
 
+struct MethodList<'a>(&'a [Invocation]);
+
+impl std::fmt::Display for MethodList<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for (i, call) in self.0.iter().enumerate() {
+            if i > 0 {
+                f.write_str(",")?;
+            }
+            f.write_str(&call.name)?;
+        }
+        Ok(())
+    }
+}
+
 /// How the client authenticates (RFC 8620 leaves the scheme to HTTP).
 #[derive(Clone)]
 pub enum Credentials {
@@ -723,6 +737,7 @@ impl Client {
         let mut attempt = 0;
         loop {
             attempt += 1;
+            let methods = MethodList(&request.method_calls);
             let result: Result<Response, Error> = {
                 #[cfg(feature = "websocket")]
                 let ws_attempt = self.ws_transport.as_ref().map(|ws| {
@@ -734,19 +749,49 @@ impl Client {
 
                 match ws_attempt {
                     #[cfg(feature = "websocket")]
-                    Some(crate::ws_transport::ApiCallAttempt::Response(parsed)) => Ok(parsed),
+                    Some(crate::ws_transport::ApiCallAttempt::Response(parsed)) => {
+                        tracing::debug!(
+                            transport = "websocket",
+                            %methods,
+                            "JMAP API request completed"
+                        );
+                        Ok(parsed)
+                    }
                     #[cfg(feature = "websocket")]
-                    Some(crate::ws_transport::ApiCallAttempt::Error(err)) => Err(err),
+                    Some(crate::ws_transport::ApiCallAttempt::Error(err)) => {
+                        tracing::debug!(
+                            transport = "websocket",
+                            %methods,
+                            error = %err,
+                            "JMAP API request failed"
+                        );
+                        Err(err)
+                    }
                     _ => {
                         let current_api_url = self.session_snapshot().api_url.clone();
-                        self.execute(HttpMethod::Post, &current_api_url, Some(&body))
+                        let http_res = self
+                            .execute(HttpMethod::Post, &current_api_url, Some(&body))
                             .and_then(|response| {
                                 tracing::trace!(
                                     body = %String::from_utf8_lossy(&response.body),
                                     "JMAP response body"
                                 );
                                 Ok(serde_json::from_slice(&response.body)?)
-                            })
+                            });
+                        match &http_res {
+                            Ok(_) => tracing::debug!(
+                                transport = "http",
+                                %methods,
+                                "JMAP API request completed"
+                            ),
+                            Err(err) => tracing::debug!(
+                                transport = "http",
+                                %methods,
+                                error = %err,
+                                "JMAP API request failed"
+                            ),
+                        }
+                        http_res
                     }
                 }
             };

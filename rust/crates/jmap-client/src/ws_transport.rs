@@ -249,7 +249,7 @@ impl WsTransportInner {
 
     fn record_failure(&self, failed_conn_id: Option<u64>) {
         let config = *self.config.read().unwrap_or_else(PoisonError::into_inner);
-        let stale_conn = {
+        let (stale_conn, backoff_ms) = {
             let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             let removed = match failed_conn_id {
                 Some(id) => {
@@ -263,14 +263,25 @@ impl WsTransportInner {
             };
             let now = Instant::now();
             let already_scheduled = guard.next_retry_at.is_some_and(|t| t > now);
-            if !already_scheduled {
+            let delay_ms = if !already_scheduled {
                 let delay = guard.backoff.max(Duration::from_millis(1));
                 guard.next_retry_at = Some(now + delay);
                 guard.backoff = (delay * 2).min(config.max_backoff.max(config.initial_backoff));
-            }
+                delay.as_millis() as u64
+            } else {
+                guard
+                    .next_retry_at
+                    .map(|t| t.saturating_duration_since(now).as_millis() as u64)
+                    .unwrap_or(0)
+            };
             guard.in_fallback = true;
-            removed
+            (removed, delay_ms)
         };
+        tracing::debug!(
+            conn_id = failed_conn_id,
+            backoff_ms,
+            "WebSocket API transport disconnected; falling back to HTTP temporarily"
+        );
         if let Some(conn) = stale_conn {
             let _ = conn.close();
         }
@@ -517,13 +528,14 @@ impl WsTransportInner {
                 continue;
             }
 
-            {
+            let reconnects = {
                 let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
                 if guard.ever_connected {
                     guard.ws_reconnect_count += 1;
                 } else {
                     guard.ever_connected = true;
                 }
+                let reconnects = guard.ws_reconnect_count;
                 guard.backoff = config.initial_backoff;
                 guard.next_retry_at = None;
                 guard.in_fallback = false;
@@ -533,7 +545,9 @@ impl WsTransportInner {
                     auth_version: connect_ver,
                     push_enabled: false,
                 });
-            }
+                reconnects
+            };
+            tracing::debug!(conn_id, reconnects, "WebSocket API transport connected");
 
             // If push is already active on this transport, enable push immediately
             // on the newly connected socket so no events are missed.
