@@ -12,18 +12,19 @@ use std::sync::{Mutex, RwLock};
 
 use eds_sys::{
     E_CACHE_LOCK_WRITE, E_CACHE_UNLOCK_COMMIT, E_CAL_CLIENT_ERROR_OBJECT_NOT_FOUND,
-    E_CAL_OBJ_MOD_ALL, E_CAL_OBJ_MOD_THIS, E_CLIENT_ERROR_REPOSITORY_OFFLINE, EBackend,
-    ECalBackend, ECalBackendSync, ECalComponent, ECalMetaBackend, ECalMetaBackendClass,
-    ECalObjModType, ECalOperationFlags, EConflictResolution, EDataCal, ENamedParameters,
-    ESourceAuthenticationResult, GTlsCertificateFlags, ICalComponent, e_backend_get_source,
-    e_cache_lock, e_cache_unlock, e_cal_backend_set_writable, e_cal_backend_sync_modify_objects,
-    e_cal_cache_get_component, e_cal_cache_get_component_extra, e_cal_client_error_create,
-    e_cal_component_get_as_string, e_cal_component_get_uid,
-    e_cal_meta_backend_ensure_connected_sync, e_cal_meta_backend_get_type,
+    E_CAL_OBJ_MOD_ALL, E_CAL_OBJ_MOD_THIS, E_CLIENT_ERROR_REPOSITORY_OFFLINE,
+    E_SOURCE_EXTENSION_AUTHENTICATION, EBackend, ECalBackend, ECalBackendSync, ECalComponent,
+    ECalMetaBackend, ECalMetaBackendClass, ECalObjModType, ECalOperationFlags, EConflictResolution,
+    EDataCal, ENamedParameters, ESourceAuthentication, ESourceAuthenticationResult,
+    GTlsCertificateFlags, ICalComponent, e_backend_get_source, e_cache_lock, e_cache_unlock,
+    e_cal_backend_set_writable, e_cal_backend_sync_modify_objects, e_cal_cache_get_component,
+    e_cal_cache_get_component_extra, e_cal_client_error_create, e_cal_component_get_as_string,
+    e_cal_component_get_uid, e_cal_meta_backend_ensure_connected_sync, e_cal_meta_backend_get_type,
     e_cal_meta_backend_info_free, e_cal_meta_backend_process_changes_sync,
     e_cal_meta_backend_ref_cache, e_cal_meta_backend_schedule_refresh,
-    e_cal_util_set_alarm_acknowledged, e_client_error_create, e_util_free_nullable_object_slist,
-    i_cal_component_get_uid, time_t,
+    e_cal_util_set_alarm_acknowledged, e_client_error_create, e_source_authentication_dup_user,
+    e_source_authentication_get_type, e_util_free_nullable_object_slist, i_cal_component_get_uid,
+    time_t,
 };
 use gio_sys::GCancellable;
 use glib_sys::{
@@ -36,7 +37,7 @@ use jmap_backend_core::error::{cstring_lossy, set_raw_gerror};
 use jmap_backend_core::instance::Slot;
 #[cfg(feature = "testing")]
 use jmap_backend_core::instance::zeroed_box;
-use jmap_backend_core::marshal::{dup_string, read_string};
+use jmap_backend_core::marshal::{dup_string, extension_if_present, read_string, take_string};
 pub use jmap_backend_core::meta::MetaState;
 use jmap_backend_core::oauth2::{access_token, source_uses_oauth2};
 use jmap_backend_core::poison::{read, write};
@@ -51,7 +52,7 @@ use jmap_client::Credentials;
 use crate::connect::{self, ACCEPTED_AUTH_RESULT, write_auth_result};
 use crate::marshal;
 use crate::ops::{self, Outcome};
-use crate::scheduling::{self, CAPABILITIES_PROPERTY};
+use crate::scheduling::{self, CAL_EMAIL_ADDRESS_PROPERTY, CAPABILITIES_PROPERTY};
 
 /// The JMAP calendar backend.
 #[repr(C)]
@@ -63,6 +64,10 @@ pub struct JmapCalBackend {
     /// The colour that the server and the source agree on, for `source_changed`.
     /// The outer `None` means "not known yet": `connect_sync` sets it once from the source.
     last_known_color: Slot<RwLock<Option<Option<String>>>>,
+    /// Last resolved calendar owner email address (`cal-email-address` backend property).
+    /// Populated on `connect_sync` from `ParticipantIdentity` with session/source fallback,
+    /// and retained across `disconnect_sync` so offline meeting display keeps it.
+    cal_email_address: Slot<RwLock<Option<String>>>,
     /// Monotonic counter incremented whenever a refresh fetches server state.
     refresh_generation: AtomicU64,
 }
@@ -89,6 +94,7 @@ impl JmapCalBackend {
         let backend: Box<Self> = unsafe { zeroed_box() };
         backend.state.session.init(RwLock::new(None));
         backend.last_known_color.init(RwLock::new(None));
+        backend.cal_email_address.init(RwLock::new(None));
         backend.state.push.init(Mutex::new(None));
         backend
     }
@@ -109,6 +115,11 @@ impl JmapCalBackend {
     /// Accesses the last known color slot if initialized.
     pub fn last_known_color(&self) -> Option<&RwLock<Option<Option<String>>>> {
         self.last_known_color.get()
+    }
+
+    /// Accesses the resolved calendar email address slot if initialized.
+    pub fn cal_email_address(&self) -> Option<&RwLock<Option<String>>> {
+        self.cal_email_address.get()
     }
 }
 
@@ -166,6 +177,7 @@ unsafe impl ObjectSubclass for JmapCalBackend {
         unsafe {
             (*instance).state.session.init(RwLock::new(None));
             (*instance).last_known_color.init(RwLock::new(None));
+            (*instance).cal_email_address.init(RwLock::new(None));
             (*instance).state.push.init(Mutex::new(None));
         }
     }
@@ -178,6 +190,7 @@ unsafe impl ObjectSubclass for JmapCalBackend {
         unsafe {
             (*instance).state.session.clear();
             (*instance).last_known_color.clear();
+            (*instance).cal_email_address.clear();
         }
     }
 }
@@ -228,6 +241,35 @@ unsafe extern "C" fn connect_sync(
 
             // The server sends invitations; each change can still suppress its own message.
             let sync = open.sync.with_server_scheduling(true);
+            let identities = match sync.client().participant_identities(sync.account_id()) {
+                Ok(list) => list,
+                Err(failure) => {
+                    tracing::debug!(
+                        account_id = sync.account_id().as_str(),
+                        ?failure,
+                        "could not load participant identities for cal-email-address"
+                    );
+                    Vec::new()
+                }
+            };
+            let source_user = if source.is_null() {
+                None
+            } else {
+                e_source_authentication_get_type();
+                extension_if_present::<ESourceAuthentication>(
+                    source,
+                    E_SOURCE_EXTENSION_AUTHENTICATION,
+                )
+                .and_then(|auth| take_string(e_source_authentication_dup_user(auth)))
+            };
+            let resolved_email = scheduling::preferred_email_address(
+                &identities,
+                Some(&sync.client().session().username),
+                source_user.as_deref(),
+            );
+            if let Some(slot) = backend.cal_email_address() {
+                *write(slot) = resolved_email;
+            }
             tracing::debug!(
                 account_id = sync.account_id().as_str(),
                 calendar_id = sync.calendar_id().as_str(),
@@ -1049,7 +1091,8 @@ unsafe fn fail_not_found(error: *mut *mut GError) {
     }
 }
 
-/// Returns backend capabilities with the server scheduling capabilities added.
+/// Returns backend properties: capabilities (scheduling and mapping limits) and
+/// `cal-email-address` (resolved from `ParticipantIdentity` with source fallback).
 unsafe extern "C" fn get_backend_property(
     backend: *mut ECalBackend,
     prop_name: *const gchar,
@@ -1057,6 +1100,27 @@ unsafe extern "C" fn get_backend_property(
     // SAFETY: `backend` is a valid instance and `prop_name` is null or NUL-terminated.
     unsafe {
         guard("get_backend_property", ptr::null_mut(), || {
+            if !prop_name.is_null() && CStr::from_ptr(prop_name) == CAL_EMAIL_ADDRESS_PROPERTY {
+                if let Some(slot) =
+                    instance(backend.cast()).and_then(JmapCalBackend::cal_email_address)
+                    && let Some(address) = read(slot).as_deref()
+                {
+                    return dup_string(address);
+                }
+                let source = e_backend_get_source(backend.cast());
+                if !source.is_null() {
+                    e_source_authentication_get_type();
+                    if let Some(auth) = extension_if_present::<ESourceAuthentication>(
+                        source,
+                        E_SOURCE_EXTENSION_AUTHENTICATION,
+                    ) && let Some(user) = take_string(e_source_authentication_dup_user(auth))
+                        && let Some(email) = scheduling::normalize_calendar_email(&user)
+                    {
+                        return dup_string(&email);
+                    }
+                }
+            }
+
             let inherited = match parent_class()
                 .and_then(|class| class.parent_class.parent_class.impl_get_backend_property)
             {

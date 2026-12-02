@@ -9,6 +9,7 @@ use std::ffi::CStr;
 
 use eds_sys::{E_CAL_OPERATION_FLAG_DISABLE_ITIP_MESSAGE, ECalOperationFlags};
 use jmap_cal_sync::{Itip, is_import};
+use jmap_proto::calendars::ParticipantIdentity;
 
 /// Static capability indicating the backend creates messages.
 pub const CREATE_MESSAGES: &str = "create-messages";
@@ -19,26 +20,128 @@ pub const SAVE_SCHEDULES: &str = "save-schedules";
 /// Static capability indicating the backend supports suppression on removal.
 pub const ITIP_SUPPRESS_ON_REMOVE_SUPPORTED: &str = "itip-suppress-on-remove-supported";
 
-/// Backend capabilities property name.
+/// Static capability indicating repeating `VALARM`s (`REPEAT`/`DURATION`) are not supported.
+pub const NO_ALARM_REPEAT: &str = "no-alarm-repeat";
+
+/// Static capability indicating `ACTION:AUDIO` reminders are not supported.
+pub const NO_AUDIO_ALARMS: &str = "no-audio-alarms";
+
+/// Static capability indicating `ACTION:EMAIL` reminders are not supported.
+pub const NO_EMAIL_ALARMS: &str = "no-email-alarms";
+
+/// Static capability indicating `ACTION:PROCEDURE` reminders are not supported.
+pub const NO_PROCEDURE_ALARMS: &str = "no-procedure-alarms";
+
+/// Static capability indicating `E_CAL_OBJ_MOD_THIS_AND_PRIOR` edits are not supported.
+pub const NO_THISANDPRIOR: &str = "no-thisandprior";
+
+/// Backend capabilities property name (`CLIENT_BACKEND_PROPERTY_CAPABILITIES`).
 pub const CAPABILITIES_PROPERTY: &CStr = c"capabilities";
 
-/// Returns the inherited capability list with the server scheduling capabilities added.
+/// Backend calendar email address property name (`E_CAL_BACKEND_PROPERTY_CAL_EMAIL_ADDRESS`).
+pub const CAL_EMAIL_ADDRESS_PROPERTY: &CStr = c"cal-email-address";
+
+/// Static capabilities added by the JMAP calendar backend.
+///
+/// Server scheduling capabilities prevent Evolution from sending duplicate iTIP
+/// messages. The `no-*` capabilities hide alarm actions, alarm repeats, and
+/// `THISANDPRIOR` edits that JSCalendar and `ECalMetaBackend` do not support,
+/// preventing silent data loss when saving. `no-thisandfuture` is intentionally
+/// omitted because `ECalMetaBackend` splits recurring series on `THIS_AND_FUTURE`.
+pub const BACKEND_CAPABILITIES: [&str; 8] = [
+    CREATE_MESSAGES,
+    SAVE_SCHEDULES,
+    ITIP_SUPPRESS_ON_REMOVE_SUPPORTED,
+    NO_ALARM_REPEAT,
+    NO_AUDIO_ALARMS,
+    NO_EMAIL_ALARMS,
+    NO_PROCEDURE_ALARMS,
+    NO_THISANDPRIOR,
+];
+
+/// Returns the inherited capability list with JMAP calendar capabilities added.
 pub fn capabilities(inherited: Option<&str>) -> String {
     let mut caps: Vec<&str> = inherited
         .unwrap_or_default()
         .split(',')
         .filter(|cap| !cap.is_empty())
         .collect();
-    for cap in [
-        CREATE_MESSAGES,
-        SAVE_SCHEDULES,
-        ITIP_SUPPRESS_ON_REMOVE_SUPPORTED,
-    ] {
+    for cap in BACKEND_CAPABILITIES {
         if !caps.contains(&cap) {
             caps.push(cap);
         }
     }
     caps.join(",")
+}
+
+/// Extracts a bare email address from a `mailto:` URI or email string.
+///
+/// Strips leading `mailto:` (case-insensitive), ignores RFC 6068 query parameters,
+/// and rejects strings that are not email-shaped (such as bare login names).
+pub fn normalize_calendar_email(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let without_scheme = if trimmed.len() >= 7 && trimmed[..7].eq_ignore_ascii_case("mailto:") {
+        &trimmed[7..]
+    } else {
+        trimmed
+    };
+    let address = without_scheme
+        .split_once('?')
+        .map_or(without_scheme, |(addr, _)| addr)
+        .trim();
+    let (local, domain) = address.split_once('@')?;
+    if local.is_empty()
+        || domain.is_empty()
+        || domain.contains('@')
+        || address.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return None;
+    }
+    Some(address.to_owned())
+}
+
+fn identity_email(identity: &ParticipantIdentity) -> Option<String> {
+    if let Some(addr) = identity
+        .calendar_address
+        .as_deref()
+        .and_then(normalize_calendar_email)
+    {
+        return Some(addr);
+    }
+    let send_to = identity.send_to.as_ref()?;
+    if let Some(addr) = send_to
+        .get("imip")
+        .map(String::as_str)
+        .and_then(normalize_calendar_email)
+    {
+        return Some(addr);
+    }
+    send_to
+        .values()
+        .find_map(|value| normalize_calendar_email(value))
+}
+
+/// Resolves the calendar owner email address for `E_CAL_BACKEND_PROPERTY_CAL_EMAIL_ADDRESS`.
+///
+/// Prefers the default `ParticipantIdentity`, then any other `ParticipantIdentity`,
+/// then an email-shaped JMAP session username, and finally an email-shaped source user.
+pub fn preferred_email_address(
+    identities: &[ParticipantIdentity],
+    session_username: Option<&str>,
+    source_user: Option<&str>,
+) -> Option<String> {
+    identities
+        .iter()
+        .filter(|id| id.is_default == Some(true))
+        .find_map(identity_email)
+        .or_else(|| {
+            identities
+                .iter()
+                .filter(|id| id.is_default != Some(true))
+                .find_map(identity_email)
+        })
+        .or_else(|| session_username.and_then(normalize_calendar_email))
+        .or_else(|| source_user.and_then(normalize_calendar_email))
 }
 
 /// Marks a received change in its opflags. EDS defines bits 0 to 4 only.
