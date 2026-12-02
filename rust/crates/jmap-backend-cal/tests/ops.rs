@@ -1832,6 +1832,18 @@ fn free_busy_query_edge_cases_and_server_failure() {
     }
 }
 
+/// A colour that the server already has, for example from another client, is
+/// not sent again. The outcome carries it as the new baseline.
+#[test]
+fn a_colour_the_server_already_has_is_adopted_not_pushed() {
+    let fixture = Fixture::start();
+    let sync = fixture.sync();
+    sync.set_color(Some("#33d17a")).unwrap();
+
+    let outcome = ops::on_source_changed(&sync, Some("#33d17a"), Some("#62a0ea"));
+    assert!(matches!(outcome, ops::ColorOutcome::Adopted(Some(ref c)) if c == "#33d17a"));
+}
+
 #[test]
 fn on_source_changed_reports_failed_when_server_fails() {
     let fixture = Fixture::start();

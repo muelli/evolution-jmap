@@ -27,6 +27,9 @@ SPDX-License-Identifier: GPL-3.0-or-later
   rename, no longer sends the local colour to the server. Before, the
   first such change wrote the colour that Evolution showed, also when the
   server had no colour for the calendar.
+- A colour change of a calendar on the server, for example from another
+  client, no longer goes back to the server. Before, Evolution showed the
+  new colour and then sent the same colour back with a second write.
 - A JMAP account from File > New > Collection Account now also gets
   mail. Before, the wizard made only the address book and the calendar,
   with no mail account, no transport and no identity. This applies to the

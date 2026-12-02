@@ -217,3 +217,43 @@ fn a_colour_change_by_the_user_is_sent_once() {
         .collect();
     assert_eq!(colors, vec!["#33d17a".to_owned()]);
 }
+
+#[test]
+fn a_colour_change_on_the_server_is_not_sent_back() {
+    let server = MockServer::builder().start();
+    let id = server.with_account_mut(server.account_id(), |account| {
+        let id = account.seed_calendar("Personal", true);
+        account
+            .calendars
+            .get_mut(&id)
+            .expect("the seeded calendar")
+            .color = Some("#ff8800".to_owned());
+        id
+    });
+    let backend = Backend::new(&server, Some("#ff8800"));
+    backend.connect();
+
+    // Another client changes the colour. The collection then writes it to the source.
+    server.with_account_mut(server.account_id(), |account| {
+        account
+            .calendars
+            .get_mut(&id)
+            .expect("the seeded calendar")
+            .color = Some("#33d17a".to_owned());
+    });
+    backend.recolor("#33d17a");
+    backend.rename("Personal, renamed");
+
+    assert_eq!(
+        calendar_sets(&server),
+        0,
+        "the colour from the server went back to the server"
+    );
+
+    backend.recolor("#e01b24");
+    assert_eq!(
+        calendar_sets(&server),
+        1,
+        "a colour change by the user after a server change must reach the server"
+    );
+}

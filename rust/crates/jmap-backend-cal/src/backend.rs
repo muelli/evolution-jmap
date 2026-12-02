@@ -538,7 +538,9 @@ unsafe extern "C" fn source_changed(meta_backend: *mut ECalMetaBackend) {
             };
             match ops::on_source_changed(sync, current.as_deref(), known.as_deref()) {
                 ops::ColorOutcome::Unchanged | ops::ColorOutcome::Failed => {}
-                ops::ColorOutcome::Pushed(pushed) => *baseline = Some(pushed),
+                ops::ColorOutcome::Pushed(color) | ops::ColorOutcome::Adopted(color) => {
+                    *baseline = Some(color);
+                }
             }
         });
     }

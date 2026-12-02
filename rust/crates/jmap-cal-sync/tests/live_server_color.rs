@@ -92,3 +92,43 @@ fn setting_then_clearing_a_calendar_colour_round_trips_through_the_real_server()
         .calendar_destroy(sync.account_id(), &calendar_id)
         .expect("Calendar/set destroy failed against the real server");
 }
+
+/// Another client sets a colour. `CalSync::server_color` must read the same
+/// value back, so `source_changed` does not send it to the server again.
+#[test]
+#[ignore = "needs a real JMAP server; see docs/manual-test-live-server.md"]
+fn a_colour_from_another_client_reads_back_unchanged() {
+    let Some(client) = connect_for_write() else {
+        eprintln!("JMAP_LIVE_SERVER_WRITE_USER/_PASSWORD not set; skipping the write-path test");
+        return;
+    };
+    let account_id = client
+        .primary_account(CAPABILITY_CALENDARS)
+        .expect("the write-test account needs the calendars capability");
+
+    let display_name = format!("agent-calsync-server-color-{}", unique_suffix());
+    let created = client
+        .calendar_create(&account_id, &Calendar::new(display_name))
+        .expect("Calendar/set create failed against the real server");
+    let calendar_id = created.id.clone().expect("the server named the calendar");
+    let sync = CalSync::new(client, account_id.clone(), calendar_id.clone());
+    assert_eq!(sync.server_color().expect("Calendar/get failed"), None);
+
+    sync.client()
+        .calendar_update(
+            &account_id,
+            &calendar_id,
+            serde_json::json!({ "color": "#33d17a" }),
+        )
+        .expect("Calendar/set colour update failed against the real server");
+    let read = sync.server_color();
+
+    sync.client()
+        .calendar_destroy(sync.account_id(), &calendar_id)
+        .expect("Calendar/set destroy failed against the real server");
+    assert_eq!(
+        read.expect("Calendar/get failed").as_deref(),
+        Some("#33d17a"),
+        "the server must give back the colour as it was written"
+    );
+}

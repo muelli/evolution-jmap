@@ -643,6 +643,9 @@ pub enum ColorOutcome {
     Unchanged,
     /// Color differed and was pushed to server; contains updated baseline.
     Pushed(Option<String>),
+    /// The server already has the colour, for example after a change by
+    /// another client. Nothing is sent; contains the updated baseline.
+    Adopted(Option<String>),
     /// Push failed; baseline remains unchanged.
     Failed,
 }
@@ -664,6 +667,20 @@ pub fn on_source_changed(
             "calendar color unchanged"
         );
         return ColorOutcome::Unchanged;
+    }
+    // The collection writes a server colour change to the source too.
+    // If the read fails, the push below decides.
+    if let Ok(server) = sync.server_color()
+        && server.as_deref() == current
+    {
+        tracing::debug!(
+            account_id,
+            calendar_id,
+            current,
+            baseline,
+            "calendar color already on the server"
+        );
+        return ColorOutcome::Adopted(server);
     }
     tracing::debug!(
         account_id,
