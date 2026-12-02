@@ -93,6 +93,9 @@ SPDX-License-Identifier: GPL-3.0-or-later
   project uses, and one of them logged a WebSocket upgrade request in
   full, with your sign-in token, at that level. See "Logs and debug
   output" in the user guide.
+- Each line in the journal now shows the details of the event in its text,
+  for example the method, the call id and the error of a JMAP call that
+  failed. Before, `journalctl` showed only "JMAP method call failed".
 
 ## 0.8.0 (2026-12-01)
 

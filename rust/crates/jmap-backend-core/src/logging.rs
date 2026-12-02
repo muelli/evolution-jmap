@@ -20,6 +20,10 @@
 //! stderr. The launcher of each Evolution factory process already captures
 //! stderr.
 //!
+//! The journald layer also writes each field of an event into the message
+//! text, as the stderr lines do. `journalctl` shows only `MESSAGE` by
+//! default, and a bug report usually has only that text.
+//!
 //! ## What is *not* here
 //!
 //! The conversion of each call site from the ad-hoc, `g_log`-based
@@ -160,11 +164,107 @@ fn install(directive: &str) {
     let registry = tracing_subscriber::registry().with(filter);
     match tracing_journald::layer() {
         Ok(layer) => {
-            let _ = registry.with(layer).try_init();
+            let _ = registry.with(FieldsInMessage(layer)).try_init();
         }
         Err(_) => {
             let fallback = tracing_subscriber::fmt::layer().with_writer(std::io::stderr);
             let _ = registry.with(fallback).try_init();
+        }
+    }
+}
+
+/// Wraps the journald layer: it adds the fields of each event to its message.
+///
+/// `journalctl --user -f` shows only `MESSAGE`. The `F_*` journal fields stay.
+struct FieldsInMessage<L>(L);
+
+impl<S, L> tracing_subscriber::Layer<S> for FieldsInMessage<L>
+where
+    S: tracing::Subscriber,
+    L: tracing_subscriber::Layer<S>,
+{
+    fn on_new_span(
+        &self,
+        attrs: &tracing::span::Attributes<'_>,
+        id: &tracing::span::Id,
+        ctx: tracing_subscriber::layer::Context<'_, S>,
+    ) {
+        self.0.on_new_span(attrs, id, ctx);
+    }
+
+    fn on_record(
+        &self,
+        id: &tracing::span::Id,
+        values: &tracing::span::Record<'_>,
+        ctx: tracing_subscriber::layer::Context<'_, S>,
+    ) {
+        self.0.on_record(id, values, ctx);
+    }
+
+    fn on_event(&self, event: &tracing::Event<'_>, ctx: tracing_subscriber::layer::Context<'_, S>) {
+        let mut fields = FieldText::default();
+        event.record(&mut fields);
+        let metadata = event.metadata();
+        let Some(message_field) = metadata.fields().field("message") else {
+            return self.0.on_event(event, ctx);
+        };
+        if fields.others.is_empty() || fields.others.len() >= MAX_FIELDS {
+            return self.0.on_event(event, ctx);
+        }
+        let mut message = fields.message.unwrap_or_default();
+        for (field, text, is_str) in &fields.others {
+            message.push(' ');
+            message.push_str(field.name());
+            message.push('=');
+            if *is_str {
+                message.push_str(&format!("{text:?}"));
+            } else {
+                message.push_str(text);
+            }
+        }
+        let message = format_args!("{message}");
+        let mut values: [(&tracing::field::Field, Option<&dyn tracing::Value>); MAX_FIELDS] =
+            [(&message_field, None); MAX_FIELDS];
+        values[0] = (&message_field, Some(&message));
+        for (slot, (field, text, _)) in values[1..].iter_mut().zip(&fields.others) {
+            *slot = (field, Some(text));
+        }
+        let value_set = metadata.fields().value_set(&values);
+        let rewritten = if event.is_contextual() {
+            tracing::Event::new(metadata, &value_set)
+        } else {
+            tracing::Event::new_child_of(event.parent().cloned(), metadata, &value_set)
+        };
+        self.0.on_event(&rewritten, ctx);
+    }
+}
+
+/// The largest number of fields that a `tracing` macro accepts, plus one.
+const MAX_FIELDS: usize = 33;
+
+/// The text of each field of an event, in the order of the event.
+#[derive(Default)]
+struct FieldText {
+    message: Option<String>,
+    /// The field, its text, and whether the value was a string.
+    others: Vec<(tracing::field::Field, String, bool)>,
+}
+
+impl tracing::field::Visit for FieldText {
+    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+        if field.name() == "message" {
+            self.message = Some(value.to_owned());
+        } else {
+            self.others.push((field.clone(), value.to_owned(), true));
+        }
+    }
+
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        let text = format!("{value:?}");
+        if field.name() == "message" {
+            self.message = Some(text);
+        } else {
+            self.others.push((field.clone(), text, false));
         }
     }
 }
@@ -303,6 +403,110 @@ mod tests {
         assert!(
             output.contains("our own trace line"),
             "our own crate's trace line is missing:\n{output}"
+        );
+    }
+
+    type Events = Vec<Vec<(String, String)>>;
+
+    /// Records the text of each field of each event, as journald gets it.
+    #[derive(Clone, Default)]
+    struct Capture(std::sync::Arc<std::sync::Mutex<Events>>);
+
+    struct CaptureVisitor<'a>(&'a mut Vec<(String, String)>);
+
+    impl tracing::field::Visit for CaptureVisitor<'_> {
+        fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+            self.0.push((field.name().to_owned(), value.to_owned()));
+        }
+
+        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+            self.0.push((field.name().to_owned(), format!("{value:?}")));
+        }
+    }
+
+    impl<S> tracing_subscriber::Layer<S> for Capture
+    where
+        S: tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>,
+    {
+        fn on_event(
+            &self,
+            event: &tracing::Event<'_>,
+            ctx: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            let mut fields = Vec::new();
+            event.record(&mut CaptureVisitor(&mut fields));
+            if let Some(span) = ctx.event_span(event) {
+                fields.push(("span".to_owned(), span.name().to_owned()));
+            }
+            self.0.lock().unwrap().push(fields);
+        }
+    }
+
+    fn captured(emit: impl FnOnce()) -> Events {
+        let capture = Capture::default();
+        let subscriber = tracing_subscriber::registry().with(FieldsInMessage(capture.clone()));
+        tracing::subscriber::with_default(subscriber, emit);
+        capture.0.lock().unwrap().clone()
+    }
+
+    fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
+        list.iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect()
+    }
+
+    /// The journal shows only `MESSAGE` by default. A failed call must tell why there.
+    #[test]
+    fn the_message_text_has_each_field_and_the_journal_fields_stay() {
+        let events = captured(|| {
+            let error = std::io::Error::other("server is gone");
+            let (method, call_id) = ("Mailbox/get", "c7");
+            tracing::warn!(method, call_id, %error, attempt = 2, "JMAP method call failed");
+        });
+        assert_eq!(
+            events,
+            vec![pairs(&[
+                (
+                    "message",
+                    "JMAP method call failed method=\"Mailbox/get\" call_id=\"c7\" \
+                     error=server is gone attempt=2"
+                ),
+                ("method", "Mailbox/get"),
+                ("call_id", "c7"),
+                ("error", "server is gone"),
+                ("attempt", "2"),
+            ])]
+        );
+    }
+
+    #[test]
+    fn an_event_with_no_other_field_keeps_its_message() {
+        let events = captured(|| tracing::warn!("plain"));
+        assert_eq!(events, vec![pairs(&[("message", "plain")])]);
+    }
+
+    #[test]
+    fn an_event_with_no_message_keeps_its_fields() {
+        let events = captured(|| tracing::warn!(count = 3));
+        assert_eq!(events, vec![pairs(&[("count", "3")])]);
+    }
+
+    #[test]
+    fn the_event_stays_in_its_span() {
+        let capture = Capture::default();
+        let subscriber = tracing_subscriber::registry().with(FieldsInMessage(capture.clone()));
+        tracing::subscriber::with_default(subscriber, || {
+            let span = tracing::info_span!("sync", account = "a1");
+            let _entered = span.enter();
+            tracing::warn!(n = 1, "in span");
+        });
+        assert_eq!(
+            capture.0.lock().unwrap().clone(),
+            vec![pairs(&[
+                ("message", "in span n=1"),
+                ("n", "1"),
+                ("span", "sync")
+            ])]
         );
     }
 
