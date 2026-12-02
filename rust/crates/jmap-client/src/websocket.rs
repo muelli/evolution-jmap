@@ -106,6 +106,32 @@ impl Default for WebSocketLimits {
     }
 }
 
+/// Default interval between keep-alive Ping control frames on an idle WebSocket connection.
+pub const DEFAULT_PING_INTERVAL: Duration = Duration::from_secs(30);
+
+/// Default duration to await server activity or Pong after sending a Ping before declaring the connection dead.
+pub const DEFAULT_PING_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Keep-alive ping configuration for a [`WebSocketConnection`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WebSocketKeepalive {
+    /// Interval of inbound silence before sending a WebSocket Ping control frame.
+    /// Set to [`Duration::ZERO`] to disable client-initiated pings.
+    pub ping_interval: Duration,
+    /// Maximum duration to await a Pong or any inbound frame after sending a Ping
+    /// before declaring the connection dead.
+    pub ping_timeout: Duration,
+}
+
+impl Default for WebSocketKeepalive {
+    fn default() -> Self {
+        Self {
+            ping_interval: DEFAULT_PING_INTERVAL,
+            ping_timeout: DEFAULT_PING_TIMEOUT,
+        }
+    }
+}
+
 /// Timeouts configured for a [`WebSocketConnection`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WebSocketTimeouts {
@@ -270,14 +296,53 @@ pub(crate) enum SendRequestError {
     Other(Error),
 }
 
+/// Classification of WebSocket handshake failures for managed transport fallback.
+pub(crate) enum WsConnectFailure {
+    /// Permanent upgrade rejection for the session (non-401/429 4xx, proxy
+    /// 2xx/3xx/501, wrong or missing `Sec-WebSocket-Protocol`, or handshake
+    /// protocol error).
+    Permanent { reason: String, error: Box<Error> },
+    /// HTTP 401 Unauthorized (expired or invalid credentials).
+    Unauthorized(Box<Error>),
+    /// Transient transport, timeout, or 5xx/429 failure eligible for backoff retry.
+    Transient(Box<Error>),
+}
+
+impl WsConnectFailure {
+    pub(crate) fn permanent(reason: String, error: Error) -> Self {
+        Self::Permanent {
+            reason,
+            error: Box::new(error),
+        }
+    }
+
+    pub(crate) fn unauthorized(error: Error) -> Self {
+        Self::Unauthorized(Box::new(error))
+    }
+
+    pub(crate) fn transient(error: Error) -> Self {
+        Self::Transient(Box::new(error))
+    }
+
+    pub(crate) fn into_error(self) -> Error {
+        match self {
+            Self::Permanent { error, .. } | Self::Unauthorized(error) | Self::Transient(error) => {
+                *error
+            }
+        }
+    }
+}
+
 pub(crate) type StateChangeCallback = Arc<dyn Fn(StateChange, Option<String>) + Send + Sync>;
 
 pub(crate) struct WebSocketConnectParams {
     pub(crate) url: String,
     pub(crate) supports_push: bool,
     pub(crate) auth_header: Option<String>,
-    pub(crate) max_concurrent: Option<u64>,
+    pub(crate) limiter: Arc<ConcurrencyLimiter>,
+    pub(crate) max_size_request: Arc<AtomicU64>,
     pub(crate) timeouts: WebSocketTimeouts,
+    pub(crate) keepalive: WebSocketKeepalive,
     pub(crate) limits: WebSocketLimits,
     pub(crate) on_state_change: Option<StateChangeCallback>,
     pub(crate) on_close: Option<Arc<dyn Fn() + Send + Sync>>,
@@ -287,6 +352,54 @@ pub(crate) struct WebSocketConnectParams {
 pub(crate) enum WsStream {
     Plain(TcpStream),
     Tls(Box<StreamOwned<ClientConnection, TcpStream>>),
+}
+
+/// Wrapper around [`WsStream`] counting bytes accepted by the underlying stream.
+///
+/// Used to distinguish provably unsent frames (`bytes_written` unchanged) from
+/// writes that may have placed bytes on the wire.
+pub(crate) struct CountingWsStream {
+    inner: WsStream,
+    bytes_written: u64,
+}
+
+impl CountingWsStream {
+    fn new(inner: WsStream) -> Self {
+        Self {
+            inner,
+            bytes_written: 0,
+        }
+    }
+
+    fn bytes_written(&self) -> u64 {
+        self.bytes_written
+    }
+
+    fn set_read_timeout(&self, timeout: Option<Duration>) -> std::io::Result<()> {
+        self.inner.set_read_timeout(timeout)
+    }
+
+    fn set_nonblocking(&self, nonblocking: bool) -> std::io::Result<()> {
+        self.inner.set_nonblocking(nonblocking)
+    }
+}
+
+impl Read for CountingWsStream {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.inner.read(buf)
+    }
+}
+
+impl Write for CountingWsStream {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let n = self.inner.write(buf)?;
+        self.bytes_written = self.bytes_written.saturating_add(n as u64);
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
 }
 
 impl Read for WsStream {
@@ -347,11 +460,12 @@ pub struct WebSocketConnection {
     url: String,
     supports_push: bool,
     timeouts: WebSocketTimeouts,
-    ws: Arc<Mutex<tungstenite::WebSocket<WsStream>>>,
+    ws: Arc<Mutex<tungstenite::WebSocket<CountingWsStream>>>,
     raw_socket: TcpStream,
     pending: Arc<Mutex<HashMap<String, SyncSender<PendingResponse>>>>,
     closed: Arc<AtomicBool>,
     limiter: Arc<ConcurrencyLimiter>,
+    max_size_request: Arc<AtomicU64>,
     next_request_id: AtomicU64,
     reader_handle: Option<JoinHandle<()>>,
 }
@@ -390,6 +504,12 @@ impl WebSocketConnection {
         timeouts: WebSocketTimeouts,
         limits: WebSocketLimits,
     ) -> Result<Self, Error> {
+        if client.is_websocket_disabled() {
+            return Err(Error::Protocol(
+                "websocket transport is disabled on this client".into(),
+            ));
+        }
+
         let session = client.session();
         let capability = session
             .capabilities
@@ -432,35 +552,43 @@ impl WebSocketConnection {
             url,
             supports_push,
             auth_header,
-            max_concurrent: session.max_concurrent_requests(),
+            limiter: Arc::clone(&client.request_limiter),
+            max_size_request: Arc::clone(&client.max_size_request),
             timeouts,
+            keepalive: WebSocketKeepalive::default(),
             limits,
             on_state_change: None,
             on_close: None,
         })
+        .map_err(WsConnectFailure::into_error)
     }
 
-    pub(crate) fn connect_with_params(params: WebSocketConnectParams) -> Result<Self, Error> {
+    pub(crate) fn connect_with_params(
+        params: WebSocketConnectParams,
+    ) -> Result<Self, WsConnectFailure> {
         let WebSocketConnectParams {
             url,
             supports_push,
             auth_header,
-            max_concurrent,
+            limiter,
+            max_size_request,
             timeouts,
+            keepalive,
             limits,
             on_state_change,
             on_close,
         } = params;
 
-        let parsed = parse_websocket_url(&url)?;
+        let parsed = parse_websocket_url(&url).map_err(WsConnectFailure::transient)?;
 
         let mut connected_stream = None;
         let mut last_error = None;
-        for addr in parsed
-            .dial
-            .to_socket_addrs()
-            .map_err(|e| Error::Transport(format!("failed to resolve {}: {e}", parsed.dial)))?
-        {
+        for addr in parsed.dial.to_socket_addrs().map_err(|e| {
+            WsConnectFailure::transient(Error::Transport(format!(
+                "failed to resolve {}: {e}",
+                parsed.dial
+            )))
+        })? {
             match TcpStream::connect_timeout(&addr, timeouts.connect) {
                 Ok(s) => {
                     connected_stream = Some(s);
@@ -476,7 +604,7 @@ impl WebSocketConnection {
             let msg = last_error
                 .map(|e| e.to_string())
                 .unwrap_or_else(|| format!("could not connect to {}", parsed.dial));
-            Error::Transport(msg)
+            WsConnectFailure::transient(Error::Transport(msg))
         })?;
 
         // Disable Nagle so small JMAP request frames flush immediately.
@@ -485,26 +613,41 @@ impl WebSocketConnection {
         let _ = tcp_stream.set_read_timeout(Some(timeouts.connect));
         let _ = tcp_stream.set_write_timeout(Some(timeouts.connect));
 
-        let raw_socket = tcp_stream
-            .try_clone()
-            .map_err(|e| Error::Transport(format!("failed to clone websocket socket: {e}")))?;
-        let peek_socket = tcp_stream
-            .try_clone()
-            .map_err(|e| Error::Transport(format!("failed to clone websocket peek socket: {e}")))?;
+        let raw_socket = tcp_stream.try_clone().map_err(|e| {
+            WsConnectFailure::transient(Error::Transport(format!(
+                "failed to clone websocket socket: {e}"
+            )))
+        })?;
+        let peek_socket = tcp_stream.try_clone().map_err(|e| {
+            WsConnectFailure::transient(Error::Transport(format!(
+                "failed to clone websocket peek socket: {e}"
+            )))
+        })?;
+        let reader_raw_socket = tcp_stream.try_clone().map_err(|e| {
+            WsConnectFailure::transient(Error::Transport(format!(
+                "failed to clone websocket reader socket: {e}"
+            )))
+        })?;
 
         let ws_stream = if parsed.is_tls {
             let server_name = ServerName::try_from(parsed.host.clone()).map_err(|e| {
-                Error::Transport(format!("invalid TLS server name {}: {e}", parsed.host))
+                WsConnectFailure::transient(Error::Transport(format!(
+                    "invalid TLS server name {}: {e}",
+                    parsed.host
+                )))
             })?;
-            let conn = ClientConnection::new(Arc::clone(tls_config()), server_name)
-                .map_err(|e| Error::Transport(format!("tls setup failed: {e}")))?;
+            let conn =
+                ClientConnection::new(Arc::clone(tls_config()), server_name).map_err(|e| {
+                    WsConnectFailure::transient(Error::Transport(format!("tls setup failed: {e}")))
+                })?;
             WsStream::Tls(Box::new(StreamOwned::new(conn, tcp_stream)))
         } else {
             WsStream::Plain(tcp_stream)
         };
 
-        let req_uri = tungstenite::http::Uri::try_from(&url)
-            .map_err(|e| Error::Transport(format!("invalid websocket uri: {e}")))?;
+        let req_uri = tungstenite::http::Uri::try_from(&url).map_err(|e| {
+            WsConnectFailure::transient(Error::Transport(format!("invalid websocket uri: {e}")))
+        })?;
 
         let mut builder = tungstenite::ClientRequestBuilder::new(req_uri)
             .with_sub_protocol(jmap_proto::websocket::SUBPROTOCOL);
@@ -517,33 +660,42 @@ impl WebSocketConnection {
             .max_message_size(Some(limits.max_message_size))
             .max_frame_size(Some(limits.max_frame_size));
 
-        let (ws, _response) =
-            tungstenite::client::client_with_config(builder, ws_stream, Some(ws_config)).map_err(
-                |e| match e {
-                    tungstenite::HandshakeError::Failure(tungstenite::Error::Http(resp))
-                        if resp.status().as_u16() == 401 =>
-                    {
-                        Error::Http {
-                            status: 401,
-                            problem: None,
-                        }
-                    }
-                    other => Error::Transport(format!("websocket handshake failed: {other}")),
-                },
-            )?;
+        let (mut ws, response) = tungstenite::client::client_with_config(
+            builder,
+            CountingWsStream::new(ws_stream),
+            Some(ws_config),
+        )
+        .map_err(classify_handshake_error)?;
 
-        // Switch to a low read timeout so the reader thread can poll cancellation and closure.
+        // RFC 8887 Section 2.1: the server MUST select the "jmap" subprotocol.
+        let negotiated = response
+            .headers()
+            .get("sec-websocket-protocol")
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim);
+        if negotiated != Some(jmap_proto::websocket::SUBPROTOCOL) {
+            let got = negotiated.unwrap_or("<none>");
+            let _ = ws.close(None);
+            let _ = ws.flush();
+            let _ = raw_socket.shutdown(std::net::Shutdown::Both);
+            let reason = format!("unexpected Sec-WebSocket-Protocol: {got}");
+            return Err(WsConnectFailure::permanent(
+                reason.clone(),
+                Error::Protocol(format!("websocket handshake failed: {reason}")),
+            ));
+        }
+
+        // Switch to a low read timeout so the reader thread can poll cancellation,
+        // keepalive timers, and closure.
         let _ = ws
             .get_ref()
             .set_read_timeout(Some(Duration::from_millis(20)));
+        let _ = raw_socket.set_write_timeout(Some(timeouts.request));
 
         let ws = Arc::new(Mutex::new(ws));
         let pending: Arc<Mutex<HashMap<String, SyncSender<PendingResponse>>>> =
             Arc::new(Mutex::new(HashMap::new()));
         let closed = Arc::new(AtomicBool::new(false));
-
-        // Concurrency limit from session capability.
-        let limiter = Arc::new(ConcurrencyLimiter::new(max_concurrent));
 
         let r_ws = Arc::clone(&ws);
         let r_pending = Arc::clone(&pending);
@@ -551,6 +703,11 @@ impl WebSocketConnection {
 
         let reader_handle = thread::spawn(move || {
             let mut peek_byte = [0u8; 1];
+            let mut last_inbound = Instant::now();
+            let mut ping_sent_at: Option<Instant> = None;
+            let mut ping_seq: u64 = 1;
+            let mut capacity_limit: Option<u64> = None;
+
             'reader: while !r_closed.load(Ordering::Acquire) {
                 // Wait for inbound bytes outside `r_ws` so outbound writers
                 // never stall behind a reader timeout.
@@ -560,6 +717,18 @@ impl WebSocketConnection {
                         if e.kind() == std::io::ErrorKind::WouldBlock
                             || e.kind() == std::io::ErrorKind::TimedOut =>
                     {
+                        if !check_keepalive(
+                            &r_ws,
+                            &reader_raw_socket,
+                            &r_closed,
+                            keepalive,
+                            timeouts.request,
+                            last_inbound,
+                            &mut ping_sent_at,
+                            &mut ping_seq,
+                        ) {
+                            break 'reader;
+                        }
                         continue;
                     }
                     Err(e) => {
@@ -604,6 +773,8 @@ impl WebSocketConnection {
                 for msg in drained {
                     match parse_inbound_message(&msg) {
                         InboundFrameAction::Response { id, response } => {
+                            last_inbound = Instant::now();
+                            ping_sent_at = None;
                             if let Some(id) = id
                                 && let Some(sender) = r_pending.lock().unwrap().remove(&id)
                             {
@@ -611,6 +782,8 @@ impl WebSocketConnection {
                             }
                         }
                         InboundFrameAction::RequestError { id, error } => {
+                            last_inbound = Instant::now();
+                            ping_sent_at = None;
                             let mut map = r_pending.lock().unwrap();
                             let sender = if let Some(ref req_id) = id {
                                 map.remove(req_id)
@@ -629,6 +802,8 @@ impl WebSocketConnection {
                             state_change,
                             push_state,
                         } => {
+                            last_inbound = Instant::now();
+                            ping_sent_at = None;
                             if let Some(ref cb) = on_state_change {
                                 cb(state_change, push_state);
                             }
@@ -638,6 +813,8 @@ impl WebSocketConnection {
                             break 'reader;
                         }
                         InboundFrameAction::Ping(payload) => {
+                            last_inbound = Instant::now();
+                            ping_sent_at = None;
                             if !r_closed.load(Ordering::Acquire)
                                 && let Ok(mut guard) = r_ws.lock()
                             {
@@ -645,23 +822,48 @@ impl WebSocketConnection {
                                 let _ = guard.flush();
                             }
                         }
-                        InboundFrameAction::Pong(_) | InboundFrameAction::Ignored => {}
+                        InboundFrameAction::Pong(_) => {
+                            last_inbound = Instant::now();
+                            ping_sent_at = None;
+                        }
+                        InboundFrameAction::Ignored => {}
                     }
                 }
 
                 if let Some(e) = fatal_err {
                     tracing::debug!(error = %e, "websocket connection terminated");
+                    if let tungstenite::Error::Capacity(
+                        tungstenite::error::CapacityError::MessageTooLong { max_size, .. },
+                    ) = e
+                    {
+                        capacity_limit = Some(max_size as u64);
+                    }
                     r_closed.store(true, Ordering::Relaxed);
                     break;
+                }
+
+                if !check_keepalive(
+                    &r_ws,
+                    &reader_raw_socket,
+                    &r_closed,
+                    keepalive,
+                    timeouts.request,
+                    last_inbound,
+                    &mut ping_sent_at,
+                    &mut ping_seq,
+                ) {
+                    break 'reader;
                 }
             }
 
             r_closed.store(true, Ordering::Relaxed);
             let mut map = r_pending.lock().unwrap();
             for (_, sender) in map.drain() {
-                let _ = sender.send(PendingResponse::Error(Error::Transport(
-                    "connection closed".into(),
-                )));
+                let err = match capacity_limit {
+                    Some(limit) => Error::ResponseTooLarge { limit },
+                    None => Error::Transport("connection closed".into()),
+                };
+                let _ = sender.send(PendingResponse::Error(err));
             }
             drop(map);
             if let Some(cb) = on_close {
@@ -678,6 +880,7 @@ impl WebSocketConnection {
             pending,
             closed,
             limiter,
+            max_size_request,
             next_request_id: AtomicU64::new(1),
             reader_handle: Some(reader_handle),
         })
@@ -752,8 +955,17 @@ impl WebSocketConnection {
         let json = serde_json::to_string(&request)
             .map_err(Error::Json)
             .map_err(SendRequestError::Other)?;
+        let size_limit = self.max_size_request.load(Ordering::Acquire);
+        if size_limit > 0 && json.len() as u64 > size_limit {
+            self.pending.lock().unwrap().remove(&id);
+            return Err(SendRequestError::Other(Error::RequestTooLarge {
+                size: json.len() as u64,
+                limit: size_limit,
+            }));
+        }
         {
             let mut guard = self.ws.lock().map_err(|_| {
+                self.pending.lock().unwrap().remove(&id);
                 SendRequestError::NotSent(Error::Transport("websocket lock poisoned".into()))
             })?;
             if self.is_closed() {
@@ -762,14 +974,27 @@ impl WebSocketConnection {
                     "connection is closed".into(),
                 )));
             }
+            let written_before = guard.get_ref().bytes_written();
             if let Err(e) = guard.send(tungstenite::Message::Text(json.into())) {
                 self.pending.lock().unwrap().remove(&id);
                 self.closed.store(true, Ordering::Release);
-                return Err(SendRequestError::NotSent(Error::Transport(format!(
-                    "failed to send websocket frame: {e}"
-                ))));
+                let written_after = guard.get_ref().bytes_written();
+                let err = Error::Transport(format!("failed to send websocket frame: {e}"));
+                if written_after == written_before {
+                    return Err(SendRequestError::NotSent(err));
+                }
+                return Err(SendRequestError::AfterSend(err));
             }
-            let _ = guard.flush();
+            if let Err(e) = guard.flush() {
+                self.pending.lock().unwrap().remove(&id);
+                self.closed.store(true, Ordering::Release);
+                let written_after = guard.get_ref().bytes_written();
+                let err = Error::Transport(format!("failed to flush websocket frame: {e}"));
+                if written_after == written_before {
+                    return Err(SendRequestError::NotSent(err));
+                }
+                return Err(SendRequestError::AfterSend(err));
+            }
         }
 
         let start = std::time::Instant::now();
@@ -802,6 +1027,9 @@ impl WebSocketConnection {
                         status: err.status.unwrap_or(400),
                         problem: Some(prob),
                     }));
+                }
+                Ok(PendingResponse::Error(err @ Error::ResponseTooLarge { .. })) => {
+                    return Err(SendRequestError::Other(err));
                 }
                 Ok(PendingResponse::Error(e)) => return Err(SendRequestError::AfterSend(e)),
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
@@ -995,6 +1223,105 @@ fn normal_close_frame() -> tungstenite::protocol::CloseFrame {
     tungstenite::protocol::CloseFrame {
         code: tungstenite::protocol::frame::coding::CloseCode::Normal,
         reason: "Normal closure".into(),
+    }
+}
+
+fn classify_handshake_error<S: tungstenite::handshake::HandshakeRole>(
+    err: tungstenite::HandshakeError<S>,
+) -> WsConnectFailure
+where
+    tungstenite::HandshakeError<S>: std::fmt::Display,
+{
+    match err {
+        tungstenite::HandshakeError::Failure(tungstenite::Error::Http(resp)) => {
+            let status = resp.status().as_u16();
+            match status {
+                401 => WsConnectFailure::unauthorized(Error::Http {
+                    status: 401,
+                    problem: None,
+                }),
+                429 | 500 | 502 | 503 | 504 => WsConnectFailure::transient(Error::Transport(
+                    format!("websocket handshake failed: HTTP {status}"),
+                )),
+                _ => {
+                    let reason = format!("HTTP {status}");
+                    WsConnectFailure::permanent(
+                        reason.clone(),
+                        Error::Transport(format!("websocket handshake failed: {reason}")),
+                    )
+                }
+            }
+        }
+        tungstenite::HandshakeError::Failure(tungstenite::Error::Protocol(proto)) => {
+            let reason = format!("protocol error: {proto}");
+            WsConnectFailure::permanent(
+                reason.clone(),
+                Error::Transport(format!("websocket handshake failed: {reason}")),
+            )
+        }
+        other => WsConnectFailure::transient(Error::Transport(format!(
+            "websocket handshake failed: {other}"
+        ))),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_keepalive(
+    r_ws: &Mutex<tungstenite::WebSocket<CountingWsStream>>,
+    raw_socket: &TcpStream,
+    r_closed: &AtomicBool,
+    keepalive: WebSocketKeepalive,
+    normal_write_timeout: Duration,
+    last_inbound: Instant,
+    ping_sent_at: &mut Option<Instant>,
+    ping_seq: &mut u64,
+) -> bool {
+    if keepalive.ping_interval.is_zero() || r_closed.load(Ordering::Acquire) {
+        return true;
+    }
+    let now = Instant::now();
+    if let Some(sent) = *ping_sent_at {
+        if now.duration_since(sent) >= keepalive.ping_timeout {
+            tracing::debug!(
+                ping_timeout_ms = keepalive.ping_timeout.as_millis() as u64,
+                "websocket ping timeout: closing dead connection"
+            );
+            r_closed.store(true, Ordering::Release);
+            let _ = raw_socket.shutdown(std::net::Shutdown::Both);
+            return false;
+        }
+        return true;
+    }
+    if now.duration_since(last_inbound) < keepalive.ping_interval {
+        return true;
+    }
+    let Ok(mut guard) = r_ws.try_lock() else {
+        return true;
+    };
+    if r_closed.load(Ordering::Acquire) {
+        return false;
+    }
+    let ping_write_timeout = keepalive
+        .ping_timeout
+        .clamp(Duration::from_millis(50), Duration::from_secs(5));
+    let _ = raw_socket.set_write_timeout(Some(ping_write_timeout));
+    let payload = ping_seq.to_be_bytes().to_vec();
+    let send_res = guard
+        .send(tungstenite::Message::Ping(payload.into()))
+        .and_then(|()| guard.flush());
+    let _ = raw_socket.set_write_timeout(Some(normal_write_timeout));
+    match send_res {
+        Ok(()) => {
+            *ping_seq = ping_seq.wrapping_add(1);
+            *ping_sent_at = Some(Instant::now());
+            true
+        }
+        Err(e) => {
+            tracing::debug!(error = %e, "websocket keepalive ping failed: closing dead connection");
+            r_closed.store(true, Ordering::Release);
+            let _ = raw_socket.shutdown(std::net::Shutdown::Both);
+            false
+        }
     }
 }
 
@@ -1195,6 +1522,12 @@ impl WebSocketPushSubscription {
         timeouts: WebSocketPushTimeouts,
         limits: WebSocketLimits,
     ) -> Result<Self, Error> {
+        if client.is_websocket_disabled() {
+            return Err(Error::Protocol(
+                "websocket transport is disabled on this client".into(),
+            ));
+        }
+
         let session = client.session();
         let capability = session
             .capabilities
@@ -1543,9 +1876,23 @@ fn connect_and_stream_push(
         .max_message_size(Some(config.limits.max_message_size))
         .max_frame_size(Some(config.limits.max_frame_size));
 
-    let (mut ws, _response) =
+    let (mut ws, response) =
         tungstenite::client::client_with_config(builder, ws_stream, Some(ws_config))
             .map_err(|e| Error::Transport(format!("websocket handshake failed: {e}")))?;
+
+    let negotiated = response
+        .headers()
+        .get("sec-websocket-protocol")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim);
+    if negotiated != Some(jmap_proto::websocket::SUBPROTOCOL) {
+        let got = negotiated.unwrap_or("<none>");
+        let _ = ws.close(None);
+        let _ = ws.flush();
+        return Err(Error::Protocol(format!(
+            "websocket server negotiated unexpected subprotocol: {got}"
+        )));
+    }
 
     let _ = ws
         .get_ref()
@@ -1635,4 +1982,45 @@ fn connect_and_stream_push(
     let _ = ws.close(Some(normal_close_frame()));
     let _ = ws.flush();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+
+    #[test]
+    fn counting_ws_stream_tracks_bytes_written_and_unchanged_on_closed_socket() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr = listener.local_addr().unwrap();
+        let server_thread = thread::spawn(move || {
+            let (mut accepted, _) = listener.accept().expect("accept");
+            let mut buf = [0u8; 16];
+            let _ = accepted.read(&mut buf);
+            drop(accepted);
+        });
+
+        let client = TcpStream::connect(addr).expect("connect");
+        let mut counting = CountingWsStream::new(WsStream::Plain(client));
+        assert_eq!(counting.bytes_written(), 0);
+
+        let n = counting.write(b"hello").expect("write to live peer");
+        assert_eq!(n, 5);
+        assert_eq!(counting.bytes_written(), 5);
+
+        server_thread.join().unwrap();
+
+        // Once the socket is shut down for writes, a write error leaves bytes_written unchanged.
+        if let WsStream::Plain(ref raw) = counting.inner {
+            let _ = raw.shutdown(std::net::Shutdown::Write);
+        }
+        let before = counting.bytes_written();
+        let err = counting.write(b"after-shutdown");
+        assert!(err.is_err());
+        assert_eq!(
+            counting.bytes_written(),
+            before,
+            "failed write with zero bytes accepted must keep bytes_written unchanged"
+        );
+    }
 }

@@ -113,9 +113,11 @@ pub use websocket::{
     CloseHandshakeOutcome, DEFAULT_CONNECT_TIMEOUT as DEFAULT_WS_CONNECT_TIMEOUT,
     DEFAULT_MAX_FRAME_SIZE as DEFAULT_WS_MAX_FRAME_SIZE,
     DEFAULT_MAX_MESSAGE_SIZE as DEFAULT_WS_MAX_MESSAGE_SIZE,
+    DEFAULT_PING_INTERVAL as DEFAULT_WS_PING_INTERVAL,
+    DEFAULT_PING_TIMEOUT as DEFAULT_WS_PING_TIMEOUT,
     DEFAULT_REQUEST_TIMEOUT as DEFAULT_WS_REQUEST_TIMEOUT, InboundFrameAction, WebSocketConnection,
-    WebSocketLimits, WebSocketPushItem, WebSocketPushSubscription, WebSocketPushTimeouts,
-    WebSocketTimeouts, parse_inbound_message, parse_inbound_text,
+    WebSocketKeepalive, WebSocketLimits, WebSocketPushItem, WebSocketPushSubscription,
+    WebSocketPushTimeouts, WebSocketTimeouts, parse_inbound_message, parse_inbound_text,
 };
 #[cfg(feature = "websocket")]
 pub use ws_transport::{
@@ -123,7 +125,9 @@ pub use ws_transport::{
 };
 
 pub use changes::ChangeSet;
-pub use client::{Client, ClientBuilder, Credentials, rebase_urls_from_env};
+pub use client::{
+    Client, ClientBuilder, Credentials, rebase_urls_from_env, websocket_enabled_from_env,
+};
 pub use error::Error;
 pub use eventsource::{
     EventSourceItem, EventSourceSubscription, EventSourceTimeouts, SharedHeaders, expand_url,

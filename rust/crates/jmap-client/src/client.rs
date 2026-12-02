@@ -92,6 +92,26 @@ pub fn rebase_urls_from_env() -> bool {
         .unwrap_or(false)
 }
 
+/// Read `EVOLUTION_JMAP_WEBSOCKET` to decide whether RFC 8887 WebSocket
+/// transport is enabled by default.
+///
+/// Returns `false` when set to `0`, `false`, `no`, or `off`
+/// (trimmed, case-insensitive). Returns `true` when unset or any other value.
+pub fn websocket_enabled_from_env() -> bool {
+    parse_websocket_env(std::env::var("EVOLUTION_JMAP_WEBSOCKET").ok().as_deref())
+}
+
+fn parse_websocket_env(value: Option<&str>) -> bool {
+    !matches!(
+        value.map(str::trim),
+        Some(v)
+            if v == "0"
+                || v.eq_ignore_ascii_case("false")
+                || v.eq_ignore_ascii_case("no")
+                || v.eq_ignore_ascii_case("off")
+    )
+}
+
 pub struct ClientBuilder {
     timeout: Duration,
     connect_timeout: Option<Duration>,
@@ -107,6 +127,8 @@ pub struct ClientBuilder {
     use_websocket: Option<bool>,
     #[cfg(feature = "websocket")]
     websocket_config: crate::ws_transport::WebSocketTransportConfig,
+    #[cfg(feature = "websocket")]
+    websocket_keepalive: crate::websocket::WebSocketKeepalive,
 }
 
 impl std::fmt::Debug for ClientBuilder {
@@ -140,6 +162,8 @@ impl Default for ClientBuilder {
             use_websocket: None,
             #[cfg(feature = "websocket")]
             websocket_config: crate::ws_transport::WebSocketTransportConfig::default(),
+            #[cfg(feature = "websocket")]
+            websocket_keepalive: crate::websocket::WebSocketKeepalive::default(),
         }
     }
 }
@@ -243,6 +267,14 @@ impl ClientBuilder {
         self
     }
 
+    /// Configure keep-alive ping interval and pong timeout for the managed
+    /// WebSocket transport.
+    #[cfg(feature = "websocket")]
+    pub fn websocket_keepalive(mut self, keepalive: crate::websocket::WebSocketKeepalive) -> Self {
+        self.websocket_keepalive = keepalive;
+        self
+    }
+
     /// Fetch the session object from `origin` (scheme + host + port) and
     /// return a ready client.
     pub fn connect(self, origin: &str, credentials: Credentials) -> Result<Client, Error> {
@@ -273,15 +305,24 @@ impl ClientBuilder {
         let session_url = format!("{origin}/.well-known/jmap");
         let auth_header = credentials.authorization_header();
         let rebase_origin = self.rebase_urls_to_origin.then_some(origin);
+        let request_limiter = std::sync::Arc::new(ConcurrencyLimiter::new(None));
+        let max_size_request = std::sync::Arc::new(AtomicU64::new(0));
+        #[cfg(feature = "websocket")]
+        let websocket_disabled_by_config = matches!(self.use_websocket, Some(false))
+            || (self.use_websocket.is_none() && !websocket_enabled_from_env());
         #[cfg(feature = "websocket")]
         let ws_transport = {
-            let enable_ws = self.use_websocket.unwrap_or(!custom_transport);
+            let enable_ws =
+                !websocket_disabled_by_config && self.use_websocket.unwrap_or(!custom_transport);
             enable_ws.then(|| {
                 crate::ws_transport::WsTransportManager::new(
                     session_url.clone(),
                     rebase_origin.clone(),
                     auth_header.clone(),
                     self.websocket_config,
+                    self.websocket_keepalive,
+                    std::sync::Arc::clone(&request_limiter),
+                    std::sync::Arc::clone(&max_size_request),
                 )
             })
         };
@@ -302,8 +343,11 @@ impl ClientBuilder {
             max_rate_limit_retries: self.max_rate_limit_retries,
             max_retry_after: self.max_retry_after,
             id_budget: self.id_budget,
-            request_limiter: ConcurrencyLimiter::new(None),
+            request_limiter,
+            max_size_request,
             upload_limiter: ConcurrencyLimiter::new(None),
+            #[cfg(feature = "websocket")]
+            websocket_disabled_by_config,
             #[cfg(feature = "websocket")]
             ws_transport,
         };
@@ -344,8 +388,11 @@ pub struct Client {
     pub(crate) max_rate_limit_retries: u32,
     pub(crate) max_retry_after: Duration,
     id_budget: IdBudget,
-    pub(crate) request_limiter: ConcurrencyLimiter,
+    pub(crate) request_limiter: std::sync::Arc<ConcurrencyLimiter>,
+    pub(crate) max_size_request: std::sync::Arc<AtomicU64>,
     pub(crate) upload_limiter: ConcurrencyLimiter,
+    #[cfg(feature = "websocket")]
+    websocket_disabled_by_config: bool,
     #[cfg(feature = "websocket")]
     ws_transport: Option<crate::ws_transport::WsTransportManager>,
 }
@@ -468,6 +515,8 @@ impl Client {
         }
         self.request_limiter
             .set_limit(session.max_concurrent_requests());
+        self.max_size_request
+            .store(session.max_size_request().unwrap_or(0), Ordering::Release);
         self.upload_limiter
             .set_limit(session.max_concurrent_upload());
         #[cfg(feature = "websocket")]
@@ -981,9 +1030,28 @@ impl Client {
         });
     }
 
+    #[cfg(feature = "websocket")]
+    pub(crate) fn is_websocket_disabled(&self) -> bool {
+        self.websocket_disabled_by_config
+    }
+
+    fn will_use_websocket(&self) -> bool {
+        #[cfg(feature = "websocket")]
+        {
+            self.ws_transport
+                .as_ref()
+                .is_some_and(crate::ws_transport::WsTransportManager::will_use_websocket)
+        }
+        #[cfg(not(feature = "websocket"))]
+        {
+            false
+        }
+    }
+
     /// Calculate how many identifiers fit into the request size limit.
     ///
-    /// Computes the exact byte length of the serialized request envelope.
+    /// Computes the exact byte length of the serialized request envelope,
+    /// including the RFC 8887 WebSocket wrapper fields when WebSocket is active.
     /// Returns [`Error::RequestTooLarge`] when even the first identifier does not fit.
     pub(crate) fn ids_that_fit(
         &self,
@@ -995,7 +1063,24 @@ impl Client {
         limit: u64,
     ) -> Result<usize, Error> {
         let empty = Request::new(using.iter().copied()).call(method, empty_req, call_id)?;
-        let mut used = serde_json::to_vec(&empty)?.len() as u64;
+        let mut used = if self.will_use_websocket() {
+            #[cfg(feature = "websocket")]
+            {
+                let mut ws_req =
+                    jmap_proto::websocket::WebSocketRequest::new(empty.using.iter().cloned())
+                        .with_id("req-9999999999");
+                for inv in &empty.method_calls {
+                    ws_req = ws_req.with_invocation(inv.clone());
+                }
+                serde_json::to_vec(&ws_req)?.len() as u64
+            }
+            #[cfg(not(feature = "websocket"))]
+            {
+                serde_json::to_vec(&empty)?.len() as u64
+            }
+        } else {
+            serde_json::to_vec(&empty)?.len() as u64
+        };
         if used > limit {
             return Err(Error::RequestTooLarge { size: used, limit });
         }
@@ -2404,5 +2489,20 @@ mod tests {
             calls[0].1.is_some(),
             "Authorization header must be sent to the configured plain-http origin"
         );
+    }
+
+    #[test]
+    fn parse_websocket_env_handles_defaults_and_falsy_values() {
+        assert!(parse_websocket_env(None));
+        assert!(parse_websocket_env(Some("")));
+        assert!(parse_websocket_env(Some("1")));
+        assert!(parse_websocket_env(Some("true")));
+        assert!(parse_websocket_env(Some("yes")));
+        assert!(!parse_websocket_env(Some("0")));
+        assert!(!parse_websocket_env(Some(" 0 ")));
+        assert!(!parse_websocket_env(Some("false")));
+        assert!(!parse_websocket_env(Some("FALSE")));
+        assert!(!parse_websocket_env(Some("no")));
+        assert!(!parse_websocket_env(Some("OFF")));
     }
 }
