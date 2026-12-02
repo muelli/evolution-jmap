@@ -292,7 +292,8 @@ A few actions need the server at once. Evolution shows an "offline" message or a
 - To get `trace` logs from only one part, give a filter, for example `EVOLUTION_JMAP_LOG=warn,jmap_client=trace`. The value uses the `EnvFilter` syntax of the Rust `tracing-subscriber` crate.
 - To find out why a window freezes, start Evolution with `EVOLUTION_JMAP_STALL_MS=200 evolution`. Each time the main loop is blocked for more than 200 ms, the log gets a warning with the duration and the stack of the blocked thread. Use it only to find a problem.
 - To watch the live user-session logs, run `journalctl --user -f`.
-- At the `trace` level, the log contains the body of each JMAP request and response. These bodies contain your mail, contacts and calendar events: subjects, addresses, message previews, attachment names and the text of contacts and events. The log does not contain your password or your tokens.
+- At the `trace` level, the log contains the body of each JMAP request and response. These bodies contain your mail, contacts and calendar events: subjects, addresses, message previews, attachment names and the text of contacts and events. A bare level such as `EVOLUTION_JMAP_LOG=trace` does not contain your password or your tokens: it raises only this project's own modules, and leaves every other library this project uses at a quiet level.
+- Do not add a directive that names a network or TLS library (for example `tungstenite`, `rustls`, `hyper`, `reqwest` or `h2`) unless a developer asks you to. Such a directive can put your password or your sign-in token in the log as plain text.
 - Use `trace` only to find a problem. Set the level back to `debug` or lower when you are done.
 - Read a `trace` log before you attach it to a bug report. Remove the private data, or send only the lines that show the problem.
 - If journald is not available (for example in some containers), start Evolution from a terminal. Read stderr in that terminal.

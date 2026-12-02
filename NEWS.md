@@ -88,6 +88,11 @@ SPDX-License-Identifier: GPL-3.0-or-later
   tree of the account again, and the open folder was no longer selected.
 - You can close the account editor while it saves the Vacation page. Before,
   Evolution could crash when that save could not restore your Sieve script.
+- A bare `EVOLUTION_JMAP_LOG=trace` now raises only this project's own
+  modules. Before, it also raised the network and TLS libraries this
+  project uses, and one of them logged a WebSocket upgrade request in
+  full, with your sign-in token, at that level. See "Logs and debug
+  output" in the user guide.
 
 ## 0.8.0 (2026-12-01)
 
