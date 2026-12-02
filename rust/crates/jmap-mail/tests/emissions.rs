@@ -539,29 +539,78 @@ fn a_subscription_that_another_client_changed_is_announced_alone() {
     );
 }
 
-/// A rename changes the path of the folder and of each descendant. The store
-/// does not know the old path that `folder-renamed` needs for each of them in
-/// all cases, so it still tells Camel that the full list is stale.
+fn rename_on_server(mail: &Mail, from: &str, to: &str) {
+    mail.on_server(|account| {
+        let id = account
+            .mailboxes
+            .iter()
+            .find(|(_, mailbox)| mailbox.name == from)
+            .map(|(id, _)| id.clone())
+            .expect("the mailbox is seeded");
+        account.rename_mailbox(&id, to)
+    });
+}
+
+/// A mailbox that another client renamed comes to the tree as one renamed
+/// row, with its subfolders. `folder-info-stale` would build the full tree
+/// again and lose the folder that the user has open.
 #[test]
-fn a_mailbox_that_another_client_renamed_makes_the_list_stale() {
+fn a_mailbox_that_another_client_renamed_is_announced_alone() {
+    let context = Context::push();
+    let mail = connected();
+    watch_store(mail.account.store);
+
+    rename_on_server(&mail, "Projects", "Plans");
+    mail.pushed_mailbox_change();
+
+    let event = one(events(&context), "folder-renamed");
+    assert_eq!(event.old_name.as_deref(), Some("Projects"));
+    assert_eq!(event.paths(), ["Plans", "Plans/Nineteen"]);
+    assert_eq!(event.folders[0].display_name, "Plans");
+}
+
+/// After the announcement, the new path opens the folder. The store edits
+/// its listing before it tells Evolution about the new row.
+#[test]
+fn a_mailbox_that_another_client_renamed_opens_under_its_new_path() {
+    let context = Context::push();
+    let mail = connected();
+    watch_store(mail.account.store);
+
+    rename_on_server(&mail, "Projects", "Plans");
+    mail.pushed_mailbox_change();
+    let _ = events(&context);
+
+    let tree = mail.account.jmap().folders(0).expect("a listing");
+    assert!(tree.find("Plans/Nineteen").is_some(), "{tree:?}");
+    assert!(tree.find("Projects").is_none(), "{tree:?}");
+}
+
+/// A new role still makes the list stale: the folder tree draws a role
+/// folder with its own icon and place.
+#[test]
+fn a_mailbox_that_another_client_gave_a_role_makes_the_list_stale() {
     let context = Context::push();
     let mail = connected();
     watch_store(mail.account.store);
 
     mail.on_server(|account| {
-        let id = account
+        let (id, mailbox) = account
             .mailboxes
             .iter()
             .find(|(_, mailbox)| mailbox.name == "Projects")
-            .map(|(id, _)| id.clone())
+            .map(|(id, mailbox)| (id.clone(), mailbox.clone()))
             .expect("Projects seeded");
-        account.rename_mailbox(&id, "Plans")
+        let mut archive = mailbox;
+        archive.role = Some(role::ARCHIVE.to_owned());
+        account
+            .mailboxes
+            .transaction(|transaction| transaction.update(&id, archive));
     });
     mail.pushed_mailbox_change();
 
-    let events = events(&context);
     assert_eq!(
-        signals_and_paths(events),
+        signals_and_paths(events(&context)),
         [("folder-info-stale".to_owned(), Vec::new())]
     );
 }

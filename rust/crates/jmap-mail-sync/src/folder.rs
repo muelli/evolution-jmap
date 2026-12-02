@@ -154,15 +154,29 @@ pub struct FolderInfo {
 pub enum FolderListChange {
     /// The same folders at the same paths. Counts can differ.
     Same,
-    /// Only new folders, destroyed folders and subscription changes. Each
-    /// folder has its own signal, and the other rows stay as they are.
+    /// New folders, destroyed folders, renamed or moved folders and
+    /// subscription changes. Each folder has its own signal, and the other
+    /// rows stay as they are.
     Delta(FolderDelta),
-    /// A folder has a new path, name or role, or the sibling order changed.
+    /// A folder has a new role, the sibling order changed, or a rename comes
+    /// with a change that one `folder-renamed` signal cannot tell.
     /// Camel must get the full list again.
     Reshaped,
 }
 
-/// The folders of a [`FolderListChange::Delta`]. Each folder has no children.
+/// A folder that has a new name or a new parent, for one `folder-renamed`
+/// signal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FolderRename {
+    /// The path of the folder in the old listing.
+    pub old_path: String,
+    /// The folder as the new listing has it, with all its subfolders.
+    /// Evolution gets the old path of each subfolder from `old_path`.
+    pub folder: FolderInfo,
+}
+
+/// The folders of a [`FolderListChange::Delta`]. Each folder has no children,
+/// except the folder of a [`FolderRename`].
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct FolderDelta {
     /// Destroyed folders, as the old listing has them. Children come before
@@ -172,6 +186,9 @@ pub struct FolderDelta {
     pub created: Vec<FolderInfo>,
     /// Folders with only a new subscription. Each has the new value.
     pub resubscribed: Vec<FolderInfo>,
+    /// Folders with a new name or a new parent. No folder is in the subtree
+    /// of another.
+    pub renamed: Vec<FolderRename>,
 }
 
 impl FolderInfo {
@@ -420,9 +437,11 @@ impl FolderTree {
     /// The change from `self` to `after`, in the terms of the folder signals.
     ///
     /// A folder is the same folder if it has the same account and mailbox id.
-    /// A mailbox id is unique in one account only. A rename or
-    /// a move also changes the paths of the descendants, so it gives
-    /// [`FolderListChange::Reshaped`].
+    /// A mailbox id is unique in one account only. A rename or a move is one
+    /// [`FolderRename`] for the top folder that changed. Its subtree must
+    /// keep the same folders, names and subscriptions, because Evolution
+    /// gets the old path of each subfolder from the old path of that folder.
+    /// Other changes give [`FolderListChange::Reshaped`].
     pub fn change_to(&self, after: &Self) -> FolderListChange {
         if self.same_shape(after) {
             return FolderListChange::Same;
@@ -430,21 +449,41 @@ impl FolderTree {
         let before: BTreeMap<FolderKey<'_>, &FolderInfo> =
             self.iter().map(|folder| (folder.key(), folder)).collect();
         let mut delta = FolderDelta::default();
-        for folder in after.iter() {
+        // Depth first, so the subtree of a rename comes right after it.
+        // Iterative for the reason that `Iter` gives.
+        let mut stack: Vec<&FolderInfo> = after.roots.iter().rev().collect();
+        while let Some(folder) = stack.pop() {
             match before.get(&folder.key()) {
                 None => delta.created.push(folder.leaf()),
-                Some(old)
-                    if old.path != folder.path
-                        || old.display_name != folder.display_name
-                        || old.role != folder.role =>
-                {
-                    return FolderListChange::Reshaped;
+                Some(old) if old.role != folder.role => return FolderListChange::Reshaped,
+                Some(old) if old.path != folder.path || old.display_name != folder.display_name => {
+                    if !same_subtree(old, folder) {
+                        return FolderListChange::Reshaped;
+                    }
+                    delta.renamed.push(FolderRename {
+                        old_path: old.path.clone(),
+                        folder: folder.clone(),
+                    });
+                    // The rename carries the subtree.
+                    continue;
                 }
                 Some(old) if old.subscribed != folder.subscribed => {
                     delta.resubscribed.push(folder.leaf());
                 }
                 Some(_) => {}
             }
+            stack.extend(folder.children.iter().rev());
+        }
+        // A new folder at an old path finds the old row there, because new
+        // folders come before renames.
+        let takes_an_old_path = delta.created.iter().any(|created| {
+            delta
+                .renamed
+                .iter()
+                .any(|rename| is_at_or_under(&created.path, &rename.old_path))
+        });
+        if takes_an_old_path {
+            return FolderListChange::Reshaped;
         }
         let kept: BTreeSet<FolderKey<'_>> = after.iter().map(FolderInfo::key).collect();
         delta.destroyed = self
@@ -980,6 +1019,38 @@ fn saturate(count: Option<u64>) -> u32 {
 /// The identity of a folder in a merged tree: the owner account and the mailbox id.
 type FolderKey<'a> = (Option<&'a Id>, &'a Id);
 
+/// Whether a renamed folder can be one `folder-renamed` signal: the folder is
+/// subscribed, and its subfolders are the same folders in the same order, with
+/// the same names, roles and subscriptions, all subscribed.
+fn same_subtree(old: &FolderInfo, new: &FolderInfo) -> bool {
+    if !old.subscribed || !new.subscribed {
+        return false;
+    }
+    let mut pending = vec![(&old.children, &new.children)];
+    while let Some((old_children, new_children)) = pending.pop() {
+        if old_children.len() != new_children.len() {
+            return false;
+        }
+        for (old, new) in old_children.iter().zip(new_children) {
+            if old.key() != new.key()
+                || old.display_name != new.display_name
+                || old.role != new.role
+                || !old.subscribed
+                || !new.subscribed
+            {
+                return false;
+            }
+            pending.push((&old.children, &new.children));
+        }
+    }
+    true
+}
+
+/// Whether `path` is `base` or a path below it.
+fn is_at_or_under(path: &str, base: &str) -> bool {
+    path.strip_prefix(base)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(SEPARATOR))
+}
 fn same_shape(left: &[FolderInfo], right: &[FolderInfo]) -> bool {
     left.len() == right.len()
         && left.iter().zip(right).all(|(left, right)| {
@@ -1192,62 +1263,177 @@ mod tests {
         assert!(!delta.resubscribed[0].subscribed);
     }
 
-    /// A rename, a move and a new role each reshape the list.
-    #[test]
-    fn change_to_reshapes_for_a_rename_a_move_or_a_role() {
-        let before = [
+    fn renamed(delta: &FolderDelta) -> Vec<(&str, Vec<&str>)> {
+        delta
+            .renamed
+            .iter()
+            .map(|rename| {
+                let paths = std::iter::once(&rename.folder)
+                    .chain(rename.folder.children.iter())
+                    .map(|folder| folder.path.as_str())
+                    .collect();
+                (rename.old_path.as_str(), paths)
+            })
+            .collect()
+    }
+
+    fn work_tree() -> [Mailbox; 3] {
+        [
             mailbox("1", "Work", None, 0, 0),
             mailbox("2", "Personal", None, 0, 0),
             mailbox("3", "Receipts", Some("1"), 0, 0),
-        ];
-        let mut renamed = before.clone();
-        renamed[2].name = "Bills".to_owned();
-        let mut moved = before.clone();
-        moved[2].parent_id = Some(Id::from("2"));
+        ]
+    }
+
+    /// A rename is one folder with its old path and its subfolders at their
+    /// new paths. Evolution changes only these rows, so the open folder
+    /// stays selected.
+    #[test]
+    fn change_to_names_a_renamed_folder_with_its_subfolders() {
+        let before = work_tree();
+        let mut after = before.clone();
+        after[0].name = "Plans".to_owned();
+
+        let delta = delta(&before, &after);
+
+        assert_eq!(renamed(&delta), [("Work", vec!["Plans", "Plans/Receipts"])]);
+        assert!(delta.created.is_empty() && delta.destroyed.is_empty());
+        assert!(delta.resubscribed.is_empty());
+    }
+
+    /// A move is a rename to a path under a new parent.
+    #[test]
+    fn change_to_names_a_moved_folder() {
+        let before = work_tree();
+        let mut after = before.clone();
+        after[2].parent_id = Some(Id::from("2"));
+
+        let delta = delta(&before, &after);
+
+        assert_eq!(
+            renamed(&delta),
+            [("Work/Receipts", vec!["Personal/Receipts"])]
+        );
+    }
+
+    /// A move beside an unrelated new folder gives both.
+    #[test]
+    fn change_to_names_a_move_beside_a_new_folder() {
+        let before = work_tree();
+        let mut after = before.to_vec();
+        after[2].parent_id = Some(Id::from("2"));
+        after.push(mailbox("4", "Drafts", None, 0, 0));
+
+        let delta = delta(&before, &after);
+
+        assert_eq!(ids(&delta.created), ["4"]);
+        assert_eq!(
+            renamed(&delta),
+            [("Work/Receipts", vec!["Personal/Receipts"])]
+        );
+    }
+
+    /// A move into a new folder: the new folder is created first, so the
+    /// rename finds its parent row.
+    #[test]
+    fn change_to_names_a_move_into_a_new_folder() {
+        let before = work_tree();
+        let mut after = before.to_vec();
+        after[2].parent_id = Some(Id::from("4"));
+        after.push(mailbox("4", "Taxes", None, 0, 0));
+
+        let delta = delta(&before, &after);
+
+        assert_eq!(ids(&delta.created), ["4"]);
+        assert_eq!(renamed(&delta), [("Work/Receipts", vec!["Taxes/Receipts"])]);
+    }
+
+    /// A new role, or only a new sibling order, still reshapes the list.
+    #[test]
+    fn change_to_reshapes_for_a_role() {
+        let before = work_tree();
         let mut role_given = before.clone();
         role_given[1].role = Some(role::ARCHIVE.to_owned());
 
         let tree = FolderTree::from_mailboxes(&before).unwrap();
-        for after in [renamed, moved, role_given] {
+        let after = FolderTree::from_mailboxes(&role_given).unwrap();
+        assert_eq!(tree.change_to(&after), FolderListChange::Reshaped);
+    }
+
+    /// A rename whose subtree also changed cannot be one signal: Evolution
+    /// gets the old path of each subfolder from the old path of the renamed
+    /// folder. Each case reshapes the list.
+    #[test]
+    fn change_to_reshapes_when_a_renamed_subtree_also_changes() {
+        let before = work_tree();
+        let tree = FolderTree::from_mailboxes(&before).unwrap();
+
+        let mut child_renamed_too = before.to_vec();
+        child_renamed_too[0].name = "Plans".to_owned();
+        child_renamed_too[2].name = "Bills".to_owned();
+
+        let mut new_child = before.to_vec();
+        new_child[0].name = "Plans".to_owned();
+        new_child.push(mailbox("4", "Taxes", Some("1"), 0, 0));
+
+        let mut child_gone = before.to_vec();
+        child_gone[0].name = "Plans".to_owned();
+        child_gone.pop();
+
+        let mut moved_in = before.to_vec();
+        moved_in[0].name = "Plans".to_owned();
+        moved_in.push(mailbox("4", "Taxes", None, 0, 0));
+        let mut moved_in_after = moved_in.clone();
+        moved_in_after[3].parent_id = Some(Id::from("1"));
+        let moved_in_tree = FolderTree::from_mailboxes(&{
+            let mut base = before.to_vec();
+            base.push(mailbox("4", "Taxes", None, 0, 0));
+            base
+        })
+        .unwrap();
+
+        let mut child_unsubscribed = before.to_vec();
+        child_unsubscribed[0].name = "Plans".to_owned();
+        child_unsubscribed[2].is_subscribed = Some(false);
+
+        for after in [child_renamed_too, new_child, child_gone, child_unsubscribed] {
             let after = FolderTree::from_mailboxes(&after).unwrap();
-            assert_eq!(tree.change_to(&after), FolderListChange::Reshaped);
+            assert_eq!(
+                tree.change_to(&after),
+                FolderListChange::Reshaped,
+                "{after:?}"
+            );
         }
+        let after = FolderTree::from_mailboxes(&moved_in_after).unwrap();
+        assert_eq!(moved_in_tree.change_to(&after), FolderListChange::Reshaped);
     }
 
-    /// A move still reshapes next to an unrelated new folder. The new
-    /// folder alone would end the loop with a non-empty delta, so the
-    /// move's own check must catch it first.
+    /// An unsubscribed folder is not a row of the folder tree, so a rename
+    /// of it reshapes the list.
     #[test]
-    fn change_to_reshapes_for_a_move_even_beside_a_new_folder() {
-        let before = FolderTree::from_mailboxes(&[
-            mailbox("1", "Work", None, 0, 0),
-            mailbox("2", "Personal", None, 0, 0),
-            mailbox("3", "Receipts", Some("1"), 0, 0),
-        ])
-        .unwrap();
-        let after = FolderTree::from_mailboxes(&[
-            mailbox("1", "Work", None, 0, 0),
-            mailbox("2", "Personal", None, 0, 0),
-            mailbox("3", "Receipts", Some("2"), 0, 0),
-            mailbox("4", "Drafts", None, 0, 0),
-        ])
-        .unwrap();
+    fn change_to_reshapes_for_a_rename_of_an_unsubscribed_folder() {
+        let mut before = work_tree();
+        before[2].is_subscribed = Some(false);
+        let mut after = before.clone();
+        after[2].name = "Bills".to_owned();
 
-        assert_eq!(before.change_to(&after), FolderListChange::Reshaped);
+        let tree = FolderTree::from_mailboxes(&before).unwrap();
+        let after = FolderTree::from_mailboxes(&after).unwrap();
+        assert_eq!(tree.change_to(&after), FolderListChange::Reshaped);
     }
 
-    /// A new folder beside a rename still reshapes: a partial delta would
-    /// leave the renamed row at its old path.
+    /// A new folder at the old path of a renamed folder reshapes the list.
+    /// The new row comes before the rename, so it finds the old row there.
     #[test]
-    fn change_to_reshapes_when_a_rename_comes_with_a_new_folder() {
-        let before = FolderTree::from_mailboxes(&[mailbox("1", "Work", None, 0, 0)]).unwrap();
-        let after = FolderTree::from_mailboxes(&[
-            mailbox("1", "Plans", None, 0, 0),
-            mailbox("2", "Receipts", None, 0, 0),
-        ])
-        .unwrap();
+    fn change_to_reshapes_when_a_new_folder_takes_the_old_path() {
+        let before = work_tree();
+        let mut after = before.to_vec();
+        after[1].name = "Home".to_owned();
+        after.push(mailbox("4", "Personal", None, 0, 0));
 
-        assert_eq!(before.change_to(&after), FolderListChange::Reshaped);
+        let tree = FolderTree::from_mailboxes(&before).unwrap();
+        let after = FolderTree::from_mailboxes(&after).unwrap();
+        assert_eq!(tree.change_to(&after), FolderListChange::Reshaped);
     }
 
     /// A shared mailbox can have the id of an own mailbox. A new own folder

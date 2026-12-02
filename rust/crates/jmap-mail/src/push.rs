@@ -77,10 +77,12 @@
 //!   for each folder (`folder-created`, `folder-deleted`, `folder-subscribed`,
 //!   `folder-unsubscribed`). The other rows of the Evolution folder tree stay
 //!   as they are, and the folder that the user has open stays selected.
-//! - A rename, a move or a new role calls `camel_store_folder_info_stale`.
-//!   Evolution then builds the full tree of the account again, and the
-//!   selection is lost. The old paths of the descendants are not known, so
-//!   `folder-renamed` cannot replace it.
+//! - A rename or a move gets one `folder-renamed` for the top folder that
+//!   changed, with its subfolders. Evolution gets the old path of each
+//!   subfolder from the old path of that folder.
+//! - A new role, or a change that these signals cannot tell, calls
+//!   `camel_store_folder_info_stale`. Evolution then builds the full tree of
+//!   the account again, and the selection is lost.
 //!
 //! The new listing is a network round trip. Thus it runs on the worker of
 //! [`FolderRefresh`] with the message refresh, not on the pump thread, for the
@@ -103,8 +105,8 @@ use eds_sys::camel_store_dup_opened_folders;
 use eds_sys::{
     CamelFolder, CamelStore, CamelSubscribable, camel_folder_refresh_info_sync,
     camel_service_ref_session, camel_store_folder_created, camel_store_folder_deleted,
-    camel_store_folder_info_stale, camel_subscribable_folder_subscribed,
-    camel_subscribable_folder_unsubscribed,
+    camel_store_folder_info_stale, camel_store_folder_renamed,
+    camel_subscribable_folder_subscribed, camel_subscribable_folder_unsubscribed,
 };
 use glib_sys::g_ptr_array_free;
 use glib_sys::{GError, GFALSE, GTRUE, g_clear_error};
@@ -113,7 +115,7 @@ use jmap_backend_core::marshal::read_string;
 use jmap_backend_core::owned::Owned;
 use jmap_mail_sync::{FolderDelta, FolderListChange};
 
-use crate::folder_info::FolderInfoChain;
+use crate::folder_info::{FolderInfoChain, c_string};
 use crate::store::JmapStore;
 
 /// The JMAP data types that request a message refresh, which is a pass
@@ -460,8 +462,9 @@ pub unsafe fn refresh_folder_list_if_structural(store: *mut CamelStore) {
             tracing::debug!(
                 destroyed = delta.destroyed.len(),
                 created = delta.created.len(),
+                renamed = delta.renamed.len(),
                 resubscribed = delta.resubscribed.len(),
-                "a pushed Mailbox change added or removed folders; announcing each"
+                "a pushed Mailbox change added, removed or renamed folders; announcing each"
             );
             // SAFETY: as below.
             unsafe { announce(store, &delta) };
@@ -483,14 +486,17 @@ pub unsafe fn refresh_folder_list_if_structural(store: *mut CamelStore) {
 /// computer. The Evolution folder tree of a subscribable store adds and
 /// removes rows only on `folder-subscribed` and `folder-unsubscribed`.
 ///
+/// The order is destroyed, created, renamed. A destroyed folder frees its
+/// path, and a folder can move into a new folder.
+///
 /// # Safety
 ///
 /// `store` must be a live [`JmapStore`].
 unsafe fn announce(store: *mut CamelStore, delta: &FolderDelta) {
     let subscribable = store.cast::<CamelSubscribable>();
     // SAFETY: `store` is live and implements `CamelSubscribable`. Each
-    // emitter queues its signal on the session and copies the chain, so the
-    // chain must live only for the call.
+    // emitter queues its signal on the session and copies the chain and the
+    // old path, so both must live only for the call.
     unsafe {
         for folder in &delta.destroyed {
             let chain = FolderInfoChain::from_forest(slice::from_ref(folder), Some(0));
@@ -505,6 +511,11 @@ unsafe fn announce(store: *mut CamelStore, delta: &FolderDelta) {
             if folder.subscribed {
                 camel_subscribable_folder_subscribed(subscribable, chain.as_ptr());
             }
+        }
+        for rename in &delta.renamed {
+            let chain = FolderInfoChain::from_forest(slice::from_ref(&rename.folder), None);
+            let old_path = c_string(&rename.old_path);
+            camel_store_folder_renamed(store, old_path.as_ptr(), chain.as_ptr());
         }
         for folder in &delta.resubscribed {
             let chain = FolderInfoChain::from_forest(slice::from_ref(folder), Some(0));
