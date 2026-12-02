@@ -273,6 +273,8 @@ A few actions need the server at once. Evolution shows an "offline" message or a
 
 ## Logs and debug output
 
+- To find the version that runs, look at the log. Each process logs one line at the `info` level when it loads a module. The line gives the version, the module and the process, for example `evolution-jmap 0.8.1 (0c3cdc913836): jmap-mail loaded in evolution`. The text in parentheses is the git commit. The suffix `-dirty` tells that the build had changes that were not committed. To see these lines, run `journalctl --user -g 'evolution-jmap [0-9]'`.
+- To find the version of the installed files, run `strings <file> | grep evolution-jmap` on a module file. For example, `strings /usr/lib/evolution-data-server/camel-providers/libcameljmap.so | grep evolution-jmap`. Give this version in each bug report.
 - Runtime logs go to journald when it is available. Otherwise they go to stderr.
 - Each Evolution process reads `EVOLUTION_JMAP_LOG` when it starts. If Evolution is running, close it first.
 - To get detailed module logs, restart Evolution with this command:

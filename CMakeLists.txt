@@ -15,6 +15,14 @@ endif()
 set(PACKAGE_NAME "evolution-jmap")
 # Keep in step with rust/Cargo.toml and the release tag: CPack uses it.
 set(VERSION "0.8.0")
+# Nightly builds set the .deb version only. Everything else keeps VERSION.
+# The modules also hold this version, see cmake/Rust.cmake.
+set(DEB_VERSION_OVERRIDE "" CACHE STRING "Version of the .deb, if not VERSION")
+if(DEB_VERSION_OVERRIDE)
+	set(PACKAGE_DEB_VERSION "${DEB_VERSION_OVERRIDE}")
+else()
+	set(PACKAGE_DEB_VERSION "${VERSION}")
+endif()
 set(LANGUAGE_SUPPORT_DIRECTORY ${CMAKE_INSTALL_PREFIX}/share/locale)
 
 set(ARCHIVE_BASE_NAME ${PACKAGE_NAME}-${VERSION})

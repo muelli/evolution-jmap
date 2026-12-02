@@ -117,7 +117,7 @@ use crate::source_config::{JmapBookConfig, JmapCalConfig};
 /// `type_module` must be the `GTypeModule *` that Evolution gave to
 /// `e_module_load`. It must stay alive for the duration of the call.
 pub unsafe extern "C" fn load(type_module: *mut GTypeModule) {
-    module::load("e_module_load", || {
+    module::load(env!("CARGO_PKG_NAME"), "e_module_load", || {
         // SAFETY: by the contract of this function, the module is Evolution's.
         unsafe {
             register_dynamic::<JmapConfigServiceBackend>(type_module);

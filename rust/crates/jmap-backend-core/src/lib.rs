@@ -78,6 +78,7 @@ pub mod source;
 pub mod stall;
 pub mod subclass;
 pub mod trampoline;
+pub mod version;
 pub mod weak;
 
 /// The one word that names this backend in four namespaces: the collection,

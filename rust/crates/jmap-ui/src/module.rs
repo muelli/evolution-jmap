@@ -31,7 +31,7 @@ use crate::{
 /// `type_module` must be the `GTypeModule *` that Evolution gave to
 /// `e_module_load`. It must stay alive for the duration of the call.
 pub unsafe fn load(type_module: *mut GTypeModule) {
-    module::load("e_module_load (jmap-ui)", || {
+    module::load(env!("CARGO_PKG_NAME"), "e_module_load (jmap-ui)", || {
         // SAFETY: the module is the module of Evolution, by the contract of this function.
         unsafe {
             // Register the page type before the extension that makes pages.
