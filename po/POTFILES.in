@@ -73,6 +73,8 @@ rust/crates/jmap-ui/src/link.rs
 rust/crates/jmap-ui/src/send_later/extension.rs
 rust/crates/jmap-ui/src/send_later/schedule.rs
 rust/crates/jmap-ui/src/send_later/submit.rs
+rust/crates/jmap-ui/src/sharing/io.rs
+rust/crates/jmap-ui/src/sharing/page.rs
 rust/crates/jmap-ui/src/snooze/action.rs
 rust/crates/jmap-ui/src/undo_delete/notice.rs
 rust/crates/jmap-ui/src/undo_delete/shell_ext.rs

@@ -16,7 +16,9 @@ use gobject_sys::GTypeModule;
 use jmap_backend_core::module;
 use jmap_backend_core::subclass::register_dynamic;
 
-use crate::{delegates, external_photo, filters, send_later, snooze, undo_delete, vacation};
+use crate::{
+    delegates, external_photo, filters, send_later, sharing, snooze, undo_delete, vacation,
+};
 
 /// Register the types of this crate against `type_module`.
 ///
@@ -40,6 +42,8 @@ pub unsafe fn load(type_module: *mut GTypeModule) {
             register_dynamic::<filters::extension::JmapFiltersExtension>(type_module);
             register_dynamic::<delegates::page::DelegatesPage>(type_module);
             register_dynamic::<delegates::extension::JmapDelegatesExtension>(type_module);
+            register_dynamic::<sharing::page::SharingPage>(type_module);
+            register_dynamic::<sharing::extension::JmapSharingExtension>(type_module);
             register_dynamic::<send_later::extension::JmapSendLaterExtension>(type_module);
             register_dynamic::<snooze::reader_ext::JmapSnoozeReaderExtension>(type_module);
             register_dynamic::<undo_delete::shell_ext::JmapUndoDeleteShellExtension>(type_module);

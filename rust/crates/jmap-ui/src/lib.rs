@@ -41,6 +41,7 @@ pub mod link;
 pub mod module;
 pub mod send_later;
 pub mod session_cache;
+pub mod sharing;
 pub mod snooze;
 pub mod undo_delete;
 pub mod vacation;
