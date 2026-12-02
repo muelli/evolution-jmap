@@ -464,6 +464,9 @@ const ALLOWED_FUNCTIONS: &[&str] = &[
     // The wrapper of the vfunc that returns one message. A test calls it as
     // the Evolution preview pane does.
     "camel_folder_get_message_sync",
+    // Reads one message from the disk cache only. A test asks it after an
+    // offline sync to see that the sync saved the message.
+    "camel_folder_get_message_cached",
     // The wrapper of the vfunc that adds one message. The Camel transfer
     // between stores calls it on the destination folder, and so does "save to
     // Drafts" in the composer. A test calls it through the wrapper, which locks
@@ -494,7 +497,9 @@ const ALLOWED_FUNCTIONS: &[&str] = &[
     "camel_folder_quota_info_(new|free)",
     "camel_folder_change_info_.*",
     "camel_folder_summary_.*",
-    "camel_offline_folder_get_type",
+    // The type, and the check of the store setting and the folder setting
+    // that tells if a folder is synchronized for offline use.
+    "camel_offline_folder_(get_type|can_downsync)",
     // Write and read one summary row. This prefix also matches
     // `camel_message_info_new_from_headers` from camel-folder-summary.h, and
     // that is necessary. A locally parsed message uses it, so it is the only

@@ -391,7 +391,7 @@ msgstr "JMAP-Konto (OAuth 2.0)"
 #. Evolution offers when adding an account. A protocol name — leave it as it is
 #. unless your language writes it in another script.
 #: rust/crates/jmap-config/src/oauth2_service.rs:528
-#: rust/crates/jmap-mail/src/provider.rs:61
+#: rust/crates/jmap-mail/src/provider.rs:63
 msgid "JMAP"
 msgstr "JMAP"
 
@@ -509,9 +509,20 @@ msgstr "keine Adresse für Empfänger %1$s"
 
 #. TRANSLATORS: the one-line description of the "JMAP" account type, shown
 #. beneath its name in the list of account types.
-#: rust/crates/jmap-mail/src/provider.rs:68
+#: rust/crates/jmap-mail/src/provider.rs:70
 msgid "For reading and storing mail on JMAP servers."
 msgstr "Zum Lesen und Speichern von E-Mail auf JMAP-Servern."
+
+#. TRANSLATORS: the title of a group of account options.
+#: rust/crates/jmap-mail/src/provider.rs:141
+msgid "Options"
+msgstr "Optionen"
+
+#. TRANSLATORS: an account option. When it is on, all mail of all
+#. folders is copied to the computer, for use offline.
+#: rust/crates/jmap-mail/src/provider.rs:149
+msgid "Synchroni_ze remote mail locally in all folders"
+msgstr "Entfernte E-Mails in allen Ordnern lokal _synchronisieren"
 
 #: rust/crates/jmap-mail/src/sasl.rs:156
 msgid "OAuth2 (JMAP)"

@@ -1944,6 +1944,13 @@ unsafe impl ObjectSubclass for JmapStore {
         //
         // SAFETY: as above.
         unsafe { crate::manage::install_vfuncs(class.cast::<CamelStoreClass>()) };
+
+        // The folders for an offline sync: all folders when the user asks to
+        // keep all of them on the disk.
+        //
+        // SAFETY: the class starts with CamelOfflineStoreClass. This is the
+        // contract above.
+        unsafe { crate::offline_sync::install_vfuncs(class.cast::<CamelOfflineStoreClass>()) };
     }
 
     unsafe fn instance_init(instance: *mut Self::Instance) {

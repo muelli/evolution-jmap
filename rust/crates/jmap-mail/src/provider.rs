@@ -20,10 +20,12 @@ use std::ptr;
 use std::sync::OnceLock;
 
 use eds_sys::{
-    CAMEL_PROVIDER_IS_EXTERNAL, CAMEL_PROVIDER_IS_REMOTE, CAMEL_PROVIDER_IS_SOURCE,
-    CAMEL_PROVIDER_IS_STORAGE, CAMEL_PROVIDER_STORE, CAMEL_PROVIDER_SUPPORTS_SSL,
-    CAMEL_PROVIDER_TRANSPORT, CAMEL_URL_ALLOW_AUTH, CAMEL_URL_ALLOW_PASSWORD, CAMEL_URL_ALLOW_PATH,
-    CAMEL_URL_ALLOW_PORT, CAMEL_URL_ALLOW_USER, CAMEL_URL_NEED_HOST, CamelProvider,
+    CAMEL_PROVIDER_CONF_CHECKBOX, CAMEL_PROVIDER_CONF_END, CAMEL_PROVIDER_CONF_SECTION_END,
+    CAMEL_PROVIDER_CONF_SECTION_START, CAMEL_PROVIDER_IS_EXTERNAL, CAMEL_PROVIDER_IS_REMOTE,
+    CAMEL_PROVIDER_IS_SOURCE, CAMEL_PROVIDER_IS_STORAGE, CAMEL_PROVIDER_STORE,
+    CAMEL_PROVIDER_SUPPORTS_SSL, CAMEL_PROVIDER_TRANSPORT, CAMEL_URL_ALLOW_AUTH,
+    CAMEL_URL_ALLOW_PASSWORD, CAMEL_URL_ALLOW_PATH, CAMEL_URL_ALLOW_PORT, CAMEL_URL_ALLOW_USER,
+    CAMEL_URL_NEED_HOST, CamelProvider, CamelProviderConfEntry, CamelProviderConfType,
     CamelProviderFlags, CamelProviderURLFlags, camel_provider_register,
 };
 use glib_sys::g_list_append;
@@ -82,8 +84,7 @@ const DESCRIPTION: &CStr = N_(c"For reading and storing mail on JMAP servers.");
 /// on its own provider: this store never comes from the mail component's own
 /// New Mail Account wizard, which is what that flag distinguishes. The mail
 /// child here always originates from a collection account's `ESource`
-/// extensions ([`crate::server`], via the collection backend), the same
-/// circumstance `extra_conf` below already documents.
+/// extensions ([`crate::server`], via the collection backend).
 const FLAGS: CamelProviderFlags = (CAMEL_PROVIDER_IS_REMOTE
     | CAMEL_PROVIDER_IS_EXTERNAL
     | CAMEL_PROVIDER_IS_SOURCE
@@ -104,6 +105,55 @@ const URL_FLAGS: CamelProviderURLFlags = (CAMEL_URL_NEED_HOST
     | CAMEL_URL_ALLOW_USER
     | CAMEL_URL_ALLOW_AUTH
     | CAMEL_URL_ALLOW_PASSWORD) as CamelProviderURLFlags;
+
+/// The account options that the account editor shows on its Receiving
+/// Options page, as a leaked array that ends with `CAMEL_PROVIDER_CONF_END`.
+///
+/// The editor binds each check box to the settings property with the same
+/// name. `stay-synchronized` is a property of `CamelOfflineSettings`, and
+/// [`crate::offline_sync`] reads it. IMAPX and EWS offer the same check box,
+/// off by default.
+///
+/// The array is leaked, not `static`: `camel_provider_register` writes the
+/// translated text into each entry, and Camel keeps the pointer for the life
+/// of the process.
+fn extra_conf() -> *mut CamelProviderConfEntry {
+    fn entry(
+        type_: CamelProviderConfType,
+        name: Option<&'static CStr>,
+        text: Option<&'static CStr>,
+        value: Option<&'static CStr>,
+    ) -> CamelProviderConfEntry {
+        let raw = |string: Option<&'static CStr>| string.map_or(ptr::null(), CStr::as_ptr);
+        CamelProviderConfEntry {
+            type_,
+            name: raw(name),
+            depname: ptr::null(),
+            text: raw(text),
+            value: raw(value),
+        }
+    }
+    let entries = vec![
+        entry(
+            CAMEL_PROVIDER_CONF_SECTION_START,
+            Some(c"general"),
+            // TRANSLATORS: the title of a group of account options.
+            Some(N_(c"Options")),
+            None,
+        ),
+        entry(
+            CAMEL_PROVIDER_CONF_CHECKBOX,
+            Some(c"stay-synchronized"),
+            // TRANSLATORS: an account option. When it is on, all mail of all
+            // folders is copied to the computer, for use offline.
+            Some(N_(c"Synchroni_ze remote mail locally in all folders")),
+            Some(c"0"),
+        ),
+        entry(CAMEL_PROVIDER_CONF_SECTION_END, None, None, None),
+        entry(CAMEL_PROVIDER_CONF_END, None, None, None),
+    ];
+    Box::leak(entries.into_boxed_slice()).as_mut_ptr()
+}
 
 /// The registered provider, a pointer Camel and this module both hold.
 static PROVIDER: OnceLock<Forever<CamelProvider>> = OnceLock::new();
@@ -161,10 +211,9 @@ pub fn register() -> &'static CamelProvider {
             domain: c"mail".as_ptr(),
             flags: FLAGS,
             url_flags: URL_FLAGS,
-            // The legacy account-dialog machinery. Evolution 3.52 configures a
-            // JMAP account through its ESource extensions, not through these,
-            // and a NULL here is "no extra widgets" rather than a default.
-            extra_conf: ptr::null_mut(),
+            // The options of the Receiving Options page of the account
+            // editor. See [`extra_conf`].
+            extra_conf: extra_conf(),
             port_entries: ptr::null_mut(),
             // Camel's offer to guess an account's settings from an address.
             // Nothing to guess here: a JMAP account is discovered from its
