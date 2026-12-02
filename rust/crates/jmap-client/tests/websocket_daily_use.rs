@@ -18,8 +18,9 @@
 
 #![cfg(feature = "websocket")]
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::sync::{Arc, Barrier, Mutex};
+use std::sync::{Arc, Barrier, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -46,17 +47,23 @@ struct RecordedEvent {
 }
 
 impl RecordedEvent {
-    fn message(&self) -> Option<&str> {
+    fn field(&self, name: &str) -> Option<&str> {
         self.fields
             .iter()
-            .find(|(k, _)| k == "message")
+            .find(|(k, _)| k == name)
             .map(|(_, v)| v.as_str())
+    }
+
+    fn message(&self) -> Option<&str> {
+        self.field("message")
     }
 }
 
-struct CapturingSubscriber {
-    events: Arc<Mutex<Vec<RecordedEvent>>>,
+thread_local! {
+    static THREAD_LOG_SINK: RefCell<Option<Arc<Mutex<Vec<RecordedEvent>>>>> = const { RefCell::new(None) };
 }
+
+struct ThreadRoutingSubscriber;
 
 struct FieldCollector {
     fields: Vec<(String, String)>,
@@ -74,7 +81,7 @@ impl Visit for FieldCollector {
     }
 }
 
-impl Subscriber for CapturingSubscriber {
+impl Subscriber for ThreadRoutingSubscriber {
     fn enabled(&self, _metadata: &Metadata<'_>) -> bool {
         true
     }
@@ -88,11 +95,15 @@ impl Subscriber for CapturingSubscriber {
     fn record_follows_from(&self, _span: &SpanId, _follows: &SpanId) {}
 
     fn event(&self, event: &Event<'_>) {
-        let mut collector = FieldCollector { fields: Vec::new() };
-        event.record(&mut collector);
-        self.events.lock().unwrap().push(RecordedEvent {
-            level: *event.metadata().level(),
-            fields: collector.fields,
+        THREAD_LOG_SINK.with(|cell| {
+            if let Some(sink) = cell.borrow().as_ref() {
+                let mut collector = FieldCollector { fields: Vec::new() };
+                event.record(&mut collector);
+                sink.lock().unwrap().push(RecordedEvent {
+                    level: *event.metadata().level(),
+                    fields: collector.fields,
+                });
+            }
         });
     }
 
@@ -101,12 +112,31 @@ impl Subscriber for CapturingSubscriber {
     fn exit(&self, _span: &SpanId) {}
 }
 
+struct LogSinkGuard;
+
+impl Drop for LogSinkGuard {
+    fn drop(&mut self) {
+        THREAD_LOG_SINK.with(|cell| {
+            *cell.borrow_mut() = None;
+        });
+    }
+}
+
+fn ensure_global_log_router() {
+    static INIT: OnceLock<()> = OnceLock::new();
+    INIT.get_or_init(|| {
+        let _ = tracing::subscriber::set_global_default(ThreadRoutingSubscriber);
+    });
+}
+
 fn capture_logs<R>(f: impl FnOnce() -> R) -> (R, Vec<RecordedEvent>) {
+    ensure_global_log_router();
     let events = Arc::new(Mutex::new(Vec::new()));
-    let subscriber = CapturingSubscriber {
-        events: Arc::clone(&events),
-    };
-    let result = tracing::subscriber::with_default(subscriber, f);
+    THREAD_LOG_SINK.with(|cell| {
+        *cell.borrow_mut() = Some(Arc::clone(&events));
+    });
+    let _guard = LogSinkGuard;
+    let result = f();
     let recorded = events.lock().unwrap().clone();
     (result, recorded)
 }
@@ -926,5 +956,96 @@ fn websocket_response_over_max_message_size_returns_response_too_large() {
         server.api_requests(),
         0,
         "oversized WS response must not bypass the limit by retrying over HTTP"
+    );
+}
+
+#[test]
+fn api_call_logs_transport_per_request_for_websocket_and_http_fallback() {
+    let server = MockServer::builder().with_websocket().start();
+
+    let ws_client = Client::builder()
+        .websocket_config(fast_ws_config())
+        .connect(server.origin(), Credentials::none())
+        .expect("connect ws");
+
+    let (echo_res, ws_events) = capture_logs(|| ws_client.echo(json!({"via": "ws"})));
+    echo_res.expect("ws echo");
+    assert!(
+        ws_events.iter().any(|e| {
+            e.level == Level::DEBUG
+                && e.message() == Some("JMAP API request completed")
+                && e.field("transport") == Some("websocket")
+                && e.field("methods") == Some("Core/echo")
+        }),
+        "expected DEBUG transport=websocket log for WS echo, got {ws_events:#?}"
+    );
+    assert!(
+        !ws_events
+            .iter()
+            .any(|e| e.field("transport") == Some("http")),
+        "unexpected http transport log on WS call: {ws_events:#?}"
+    );
+    assert!(
+        !ws_events
+            .iter()
+            .any(|e| e.level == Level::WARN || e.level == Level::ERROR),
+        "unexpected WARN/ERROR on healthy WS call: {ws_events:#?}"
+    );
+
+    let http_client = Client::builder()
+        .use_websocket(false)
+        .connect(server.origin(), Credentials::none())
+        .expect("connect http");
+
+    let (http_res, http_events) = capture_logs(|| http_client.echo(json!({"via": "http"})));
+    http_res.expect("http echo");
+    assert!(
+        http_events.iter().any(|e| {
+            e.level == Level::DEBUG
+                && e.message() == Some("JMAP API request completed")
+                && e.field("transport") == Some("http")
+                && e.field("methods") == Some("Core/echo")
+        }),
+        "expected DEBUG transport=http log for HTTP echo, got {http_events:#?}"
+    );
+    assert!(
+        !http_events
+            .iter()
+            .any(|e| e.field("transport") == Some("websocket")),
+        "unexpected websocket transport log on HTTP call: {http_events:#?}"
+    );
+
+    // Drop the active socket and reject reconnects transiently with 503 so the
+    // read fails over to HTTP, then restore WebSocket and confirm transport
+    // logging returns to websocket.
+    server.set_websocket_upgrade_fault(Some(WebSocketUpgradeFault::HttpStatus(503)));
+    server.drop_websocket_connections();
+    thread::sleep(Duration::from_millis(50));
+
+    let (fb_res, fb_events) = capture_logs(|| ws_client.echo(json!({"via": "fallback"})));
+    fb_res.expect("fallback echo");
+    assert!(
+        fb_events.iter().any(|e| {
+            e.level == Level::DEBUG
+                && e.message() == Some("JMAP API request completed")
+                && e.field("transport") == Some("http")
+                && e.field("methods") == Some("Core/echo")
+        }),
+        "expected DEBUG transport=http log on fallback call, got {fb_events:#?}"
+    );
+
+    server.set_websocket_upgrade_fault(None);
+    thread::sleep(Duration::from_millis(160));
+
+    let (rec_res, rec_events) = capture_logs(|| ws_client.echo(json!({"via": "recovered"})));
+    rec_res.expect("recovered ws echo");
+    assert!(
+        rec_events.iter().any(|e| {
+            e.level == Level::DEBUG
+                && e.message() == Some("JMAP API request completed")
+                && e.field("transport") == Some("websocket")
+                && e.field("methods") == Some("Core/echo")
+        }),
+        "expected DEBUG transport=websocket log after recovery, got {rec_events:#?}"
     );
 }
