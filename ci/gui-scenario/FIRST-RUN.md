@@ -18,7 +18,8 @@ They do not test the setup of an account.
 | Path | Scenario |
 |---|---|
 | File > New > Mail Account, password | `first-run-mail-account` |
-| File > New > Collection Account, password | `account-wizard-password-choice` (partly) |
+| File > New > Collection Account, password only | `first-run-collection-account` |
+| File > New > Collection Account, password next to OAuth 2.0 | `account-wizard-password-choice` (partly) |
 | File > New > Collection Account, OAuth 2.0 | not yet |
 | Edit > Accounts > Add | not yet |
 
@@ -41,9 +42,10 @@ They do not test the setup of an account.
 7. **The log is clean.** No log has a refused sign-in. No module of
    evolution-jmap logs a warning or an error.
 
-## Coverage of `first-run-mail-account`
+## Coverage of `first-run-mail-account` and `first-run-collection-account`
 
-Items 1, 2, 3, 4, 6 and 7. Item 5 is not yet in the scenario.
+Items 1, 2, 3, 4, 6 and 7, in `first_run.py`. Item 5 is not yet in the
+scenarios.
 
 Item 7 has one known exception: the registry cancels the first sign-in of
 a new collection and signs in again at once. The cancelled request logs a
