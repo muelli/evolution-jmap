@@ -684,6 +684,7 @@ pub unsafe fn new_folder(store: *mut CamelStore, mailbox: &FolderInfo) -> *mut C
         camel_folder_set_flags(folder, flags(mailbox));
         attach_summary(folder);
         if let Some(path) = state_file(store, mailbox) {
+            create_state_dir(&path);
             eds_sys::compat::folder_read_state(folder, &path);
         }
     }
@@ -709,6 +710,27 @@ pub(crate) unsafe fn state_file(store: *mut CamelStore, mailbox: &FolderInfo) ->
     // SAFETY: the contract above.
     let directory = unsafe { account_cache_dir(store, mailbox.account_id.as_ref()) }?;
     CString::new(format!("{directory}/state/{}.cmeta", mailbox.id.as_str())).ok()
+}
+
+/// Creates the directory of the state file `path`, readable only by the user.
+///
+/// From EDS 3.58, `camel_folder_save_state` does not create the directory, and
+/// the folder properties dialog of Evolution cannot save the offline option.
+fn create_state_dir(path: &CStr) {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::DirBuilderExt;
+
+    let file = std::path::Path::new(std::ffi::OsStr::from_bytes(path.to_bytes()));
+    let Some(directory) = file.parent() else {
+        return;
+    };
+    if let Err(error) = std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(directory)
+    {
+        tracing::warn!(directory = %directory.display(), %error, "cannot create the folder state directory");
+    }
 }
 
 /// The message cache of the account that `store` is, or of `owner` when the
