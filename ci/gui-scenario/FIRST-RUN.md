@@ -48,3 +48,21 @@ Items 1, 2, 3, 4, 6 and 7. Item 5 is not yet in the scenario.
 Item 7 has one known exception: the registry cancels the first sign-in of
 a new collection and signs in again at once. The cancelled request logs a
 warning. The scenario accepts only the lines of that cancel.
+
+Evolution causes the second sign-in, not evolution-jmap:
+
+1. The collection asks for credentials, because it has no token yet.
+2. The mail account cannot sign in for the same reason. Evolution then
+   asks the credentials prompter for the mail account too
+   (`mail_ui_session_authenticate_sync` in `e-mail-ui-session.c`).
+3. One prompt gives the token for both requests. The prompter sends it to
+   the collection.
+4. The mail account signs in with it. Then Evolution sends the same
+   credentials to the collection again
+   (`mail_ui_session_try_credentials_sync`).
+5. EDS cancels the running sign-in of step 3 and starts a new one
+   (`e_backend_schedule_authenticate`).
+
+This is the code of Evolution 3.56 and EDS 3.56. A D-Bus monitor on a run of
+`account-wizard-imap-smtp-lookup-too` shows both `InvokeAuthenticate` calls
+from the Evolution process.
