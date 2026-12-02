@@ -36,4 +36,18 @@ impl CalSync {
         }
         Ok(())
     }
+
+    /// Reads the colour of the calendar on the server. An empty colour is
+    /// `None`, as on the read path.
+    pub fn server_color(&self) -> Result<Option<String>, SyncError> {
+        let response = self
+            .client()
+            .calendar_get(self.account_id(), std::slice::from_ref(self.calendar_id()))?;
+        Ok(response
+            .list
+            .into_iter()
+            .find(|calendar| calendar.id.as_ref() == Some(self.calendar_id()))
+            .and_then(|calendar| calendar.color)
+            .filter(|color| !color.is_empty()))
+    }
 }
