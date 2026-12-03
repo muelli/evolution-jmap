@@ -63,6 +63,13 @@ const CLASSES: &[(&str, unsafe extern "C" fn() -> GType)] = &[
     // above is the class the dialog constructs; GtkComboBox is the base
     // class whose `active` index the dialog reads and writes.
     ("GtkComboBox", gtk_combo_box_get_type),
+    // The results table of the collection wizard: the wizard is a
+    // GtkNotebook, the model a GtkTreeStore, and the first column lists a
+    // GtkCellRendererToggle through its GtkCellLayout interface.
+    ("GtkNotebook", gtk_notebook_get_type),
+    ("GtkTreeStore", gtk_tree_store_get_type),
+    ("GtkCellLayout", gtk_cell_layout_get_type),
+    ("GtkCellRendererToggle", gtk_cell_renderer_toggle_get_type),
 ];
 
 /// This function registers the classes exactly once. On GTK 3, registering
@@ -160,6 +167,9 @@ fn the_casts_the_widget_calls_require_are_upcasts_gtk_agrees_with() {
                 | "GtkTreeViewColumn"
                 | "GtkCellRenderer"
                 | "GtkTreeSelection"
+                | "GtkTreeStore"
+                | "GtkCellLayout"
+                | "GtkCellRendererToggle"
         ) {
             continue;
         }
@@ -174,6 +184,20 @@ fn the_casts_the_widget_calls_require_are_upcasts_gtk_agrees_with() {
             unsafe { g_type_is_a(class(name), container) },
             GTRUE,
             "{name} is no longer a GtkContainer, so it is no longer a thing children are added to"
+        );
+    }
+    // The collection wizard code reads the wizard table as a GtkTreeModel,
+    // writes it as a GtkTreeStore, and lists the cells of a column as a
+    // GtkCellLayout.
+    for (sub, sup) in [
+        ("GtkTreeStore", "GtkTreeModel"),
+        ("GtkTreeViewColumn", "GtkCellLayout"),
+        ("GtkCellRendererToggle", "GtkCellRenderer"),
+    ] {
+        assert_eq!(
+            unsafe { g_type_is_a(class(sub), class(sup)) },
+            GTRUE,
+            "{sub} is no longer a {sup}: the cast of the collection wizard code is invalid"
         );
     }
     // The rule dialog constructs a GtkComboBoxText and reads its selected
@@ -235,6 +259,8 @@ fn the_widget_handles_carry_no_layout() {
         ("GtkCellRenderer", size_of::<GtkCellRenderer>()),
         ("GtkTreeModel", size_of::<GtkTreeModel>()),
         ("GtkListStore", size_of::<GtkListStore>()),
+        ("GtkTreeStore", size_of::<GtkTreeStore>()),
+        ("GtkCellLayout", size_of::<GtkCellLayout>()),
         ("GtkTreeSelection", size_of::<GtkTreeSelection>()),
         ("GtkTreePath", size_of::<GtkTreePath>()),
         ("GtkTreeIter", size_of::<GtkTreeIter>()),
@@ -371,6 +397,35 @@ fn every_widget_entry_point_this_crate_offers_resolves() {
         ),
         // The Server Filters page's script list, and the two text-view
         // settings its editor needs.
+        // The results table of the collection wizard.
+        (
+            "gtk_tree_view_get_model",
+            gtk_tree_view_get_model as *const (),
+        ),
+        (
+            "gtk_tree_model_foreach",
+            gtk_tree_model_foreach as *const (),
+        ),
+        (
+            "gtk_tree_model_get_value",
+            gtk_tree_model_get_value as *const (),
+        ),
+        (
+            "gtk_tree_model_get_n_columns",
+            gtk_tree_model_get_n_columns as *const (),
+        ),
+        (
+            "gtk_tree_model_get_column_type",
+            gtk_tree_model_get_column_type as *const (),
+        ),
+        (
+            "gtk_tree_store_set_value",
+            gtk_tree_store_set_value as *const (),
+        ),
+        (
+            "gtk_cell_layout_get_cells",
+            gtk_cell_layout_get_cells as *const (),
+        ),
         ("gtk_list_store_newv", gtk_list_store_newv as *const ()),
         ("gtk_list_store_clear", gtk_list_store_clear as *const ()),
         (

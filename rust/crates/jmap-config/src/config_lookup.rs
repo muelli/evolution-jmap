@@ -403,6 +403,8 @@ unsafe fn constructed(extension: *mut EExtension) {
         let config_lookup = e_extension_get_extensible(extension).cast();
         e_config_lookup_register_worker(config_lookup, extension.cast::<EConfigLookupWorker>());
     }
+    // Only a process with a user interface makes an `EConfigLookup`.
+    crate::wizard_ticks::install();
 }
 
 /// Fills the copy of `EConfigLookupWorkerInterface` for [`JmapConfigLookup`].
