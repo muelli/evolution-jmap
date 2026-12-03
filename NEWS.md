@@ -9,6 +9,10 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 `0.8.1-rc1` (2026-12-02) is the first release candidate for 0.8.1.
 
+- A message no longer goes out two times when the connection drops just
+  after the server sent it. Before, Evolution kept the message in the
+  Outbox and sent it again. Now the send first looks on the server for a
+  submission of the same message.
 - When you turn off the automatic replies, the filter script that was
   active before is active again, also after you closed and opened the
   account editor. Before, the account did not keep the name of that
