@@ -55,6 +55,12 @@ pub(crate) fn valid_srv_target(host: &str, port: u16) -> Option<(&str, u16)> {
     valid.then_some((host, port))
 }
 
+/// Whether the authority of `url` carries userinfo (`user:password@host`).
+pub(crate) fn has_userinfo(url: &str) -> bool {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    rest[..rest.find(['/', '?', '#', '\\']).unwrap_or(rest.len())].contains('@')
+}
+
 /// Replaces `url`'s scheme and authority with `origin`'s, keeping path and query untouched.
 ///
 /// Backs [`crate::ClientBuilder::rebase_urls_to_origin`].
@@ -303,8 +309,8 @@ mod tests {
     use proptest::prelude::*;
 
     use super::{
-        downgrades, encode_template_value, is_loopback, may_carry_credentials, origin, origin_of,
-        rebase_origin, resolve_redirect, same_origin, split_http_scheme,
+        downgrades, encode_template_value, has_userinfo, is_loopback, may_carry_credentials,
+        origin, origin_of, rebase_origin, resolve_redirect, same_origin, split_http_scheme,
     };
 
     #[test]
@@ -748,6 +754,15 @@ mod tests {
             .unwrap(),
             "Http://other.example.com/session"
         );
+    }
+
+    #[test]
+    fn has_userinfo_reads_only_the_authority() {
+        assert!(has_userinfo("https://user:pw@host"));
+        assert!(has_userinfo("https://user@host/path"));
+        assert!(!has_userinfo("https://host/path@x"));
+        assert!(!has_userinfo("https://host?q=a@b"));
+        assert!(!has_userinfo("https://host:8443"));
     }
 
     #[test]
