@@ -96,6 +96,7 @@
 //! Thus [`PUSHED_TYPES`] does not name each type that the subscription
 //! requests. See [`start_push`](crate::store::JmapStore) for the full list.
 
+use std::io;
 use std::ptr;
 use std::slice;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -177,6 +178,16 @@ pub struct FolderRefresh {
     inner: Arc<Inner>,
 }
 
+/// The body of one worker thread.
+type Job = Box<dyn FnOnce() + Send + 'static>;
+
+/// Starts `job` on a detached thread, as EWS starts its update thread. Nothing
+/// joins it (refer to the module docs). `Builder::spawn` gives an error where
+/// the bare `thread::spawn` panics the caller.
+fn spawn_worker(job: Job) -> io::Result<()> {
+    thread::Builder::new().spawn(job).map(drop)
+}
+
 /// The state that a worker thread shares with the [`FolderRefresh`] that
 /// started it.
 struct Inner {
@@ -237,12 +248,12 @@ impl FolderRefresh {
     /// for the book-keeping. Thus the pump thread of
     /// [`jmap_backend_core::push`] can safely call it.
     pub fn request(&self, work: Work) {
-        self.request_with(thread::Builder::new(), work);
+        self.request_with(work, spawn_worker);
     }
 
-    /// The actual work of [`request`](Self::request), with the thread
-    /// builder as a parameter so a test can force a spawn failure.
-    fn request_with(&self, builder: thread::Builder, work: Work) {
+    /// The actual work of [`request`](Self::request). The first start of the
+    /// worker goes through `spawn`, so a test can make it fail.
+    fn request_with(&self, work: Work, spawn: impl FnOnce(Job) -> io::Result<()>) {
         if work.is_empty() {
             return;
         }
@@ -259,18 +270,18 @@ impl FolderRefresh {
             runs.running = true;
         }
         let inner = Arc::clone(&self.inner);
-        // Detached, as the EWS update thread is. Nothing joins it, and nothing
-        // must join it (see the module docs). `Builder::spawn`, not the bare
-        // `thread::spawn`, because the bare function panics this call's
-        // caller on failure instead of giving an error this code can recover
-        // from.
-        if let Err(error) = builder.spawn(move || inner.run(work)) {
-            tracing::error!(
-                %error,
-                "could not start a folder refresh worker; push is off for \
-                 this account until the next reconnect"
-            );
-            self.inner.spawn_failed();
+        let Err(error) = spawn(Box::new(move || inner.run(work))) else {
+            return;
+        };
+        tracing::error!(%error, "could not start a folder refresh worker");
+        // Each retry needs work that another push merged after the failed
+        // start. Thus the number of retries is at most the number of pushes.
+        while let Some(merged) = self.inner.spawn_failed() {
+            let inner = Arc::clone(&self.inner);
+            let Err(error) = spawn_worker(Box::new(move || inner.run(merged))) else {
+                return;
+            };
+            tracing::error!(%error, "could not start a folder refresh worker again");
         }
     }
 
@@ -278,7 +289,12 @@ impl FolderRefresh {
     /// give tests a real, deterministic spawn failure.
     #[cfg(test)]
     fn request_doomed_to_fail_spawn(&self, work: Work) {
-        self.request_with(thread::Builder::new().stack_size(1 << 60), work);
+        self.request_with(work, |job| {
+            thread::Builder::new()
+                .stack_size(1 << 60)
+                .spawn(job)
+                .map(drop)
+        });
     }
 
     /// Whether a pass runs or is pending. The tests have no other way to see
@@ -330,12 +346,18 @@ impl Inner {
         }
     }
 
-    /// Clears the running flag after [`FolderRefresh::request`] marked it but
-    /// the worker then failed to spawn. Without this, `running` stays set
-    /// forever, the same permanent, silent disabling of push that `run`'s own
-    /// `catch_unwind` above exists to avoid for a panic mid-pass.
-    fn spawn_failed(&self) {
-        *lock(&self.runs) = Runs::default();
+    /// Book-keeping after a worker failed to start. Returns the work that other
+    /// pushes merged after the start was decided; that work needs a worker too.
+    /// With no such work, clears `running`. Otherwise every later push only
+    /// merges into a worker that does not exist.
+    fn spawn_failed(&self) -> Option<Work> {
+        let mut runs = lock(&self.runs);
+        let merged = std::mem::take(&mut runs.pending);
+        if merged.is_empty() {
+            runs.running = false;
+            return None;
+        }
+        Some(merged)
     }
 }
 
@@ -839,6 +861,33 @@ mod tests {
             "a later request must still start a worker"
         );
         gate.release_one();
+
+        // SAFETY: this releases the last reference, which this test owns.
+        unsafe { g_object_unref(object) };
+    }
+
+    /// A push that merges into a worker whose start then fails must still get
+    /// a pass. Before, the failed start cleared the merged work.
+    #[test]
+    fn work_merged_during_a_failed_spawn_still_gets_a_pass() {
+        let object = plain_object();
+        let (gate, pass) = gated();
+        // SAFETY: a new object, and this test holds one reference.
+        let refresh = unsafe { FolderRefresh::new(object, pass) };
+
+        refresh.request_with(ANY_WORK, |_job| {
+            // A second push arrives after the first one set `running`.
+            refresh.request(ANY_WORK);
+            Err(io::Error::other("no thread for this test"))
+        });
+        gate.await_start();
+        assert_eq!(gate.passes(), 1, "the merged push gets one pass");
+        gate.release_one();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while refresh.busy() {
+            assert!(Instant::now() < deadline, "the worker must finish its pass");
+            thread::sleep(Duration::from_millis(5));
+        }
 
         // SAFETY: this releases the last reference, which this test owns.
         unsafe { g_object_unref(object) };

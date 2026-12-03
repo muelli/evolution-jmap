@@ -9,6 +9,10 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 `0.8.1-rc1` (2026-12-02) is the first release candidate for 0.8.1.
 
+- A mail push no longer gets lost when the system cannot start a thread.
+  Before, if the refresh thread did not start, a push that arrived at the
+  same time was dropped, and the folder showed the change only at the next
+  periodic refresh.
 - A move or a copy of a message between your own folders and the folders
   of a shared account now works, and the server copies the message.
   Before, the server refused the move, or the message went into a folder
