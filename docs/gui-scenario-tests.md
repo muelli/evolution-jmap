@@ -61,12 +61,14 @@ These variables change the defaults:
 | `GUI_SCENARIO_PORT` | `8090` | The port of the mock |
 | `GUI_SCENARIO_DISPLAY` | `:96` | The display of `Xvfb` |
 | `GUI_SCENARIO_MOCKD` | `build/cargo-target/release/jmap-mockd` | The `jmap-mockd` binary |
-| `GUI_SCENARIO_OLD_VERSION` | `0.8.0` | The released version that `upgrade-downgrade` installs |
+| `GUI_SCENARIO_OLD_VERSION` | `0.8.0` | The released version that the upgrade scenarios install |
 
 ### Upgrade and downgrade
 
 The scenario `upgrade-downgrade` makes a profile with a released package.
-Then it installs this build, and then the released package again. The host
+Then it installs this build, and then the released package again. The
+scenario `upgrade-downgrade-password` does the same with an account that has
+a password. Evolution must not ask for the password again after each install. The host
 gets the package from the APT repository and checks its signature. The host
 needs `curl`, `gpg` and network access. The scenario runs only in the
 container, because it installs packages with `dpkg`.
