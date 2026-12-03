@@ -60,6 +60,9 @@ race_top:^g_rec_mutex_lock$
 # only seeds the name, and a name that exists already gives a retry.
 race_top:^get_tmp_file$
 
+# GLib: g_time_zone_ref, inlined here, checks the reference count with a
+# plain read before its atomic increment. The static UTC zone is never freed.
+race_top:^g_time_zone_new_utc$
 # GLib: timer_perturb is a lazy static. Every thread computes the same value.
 race_top:^g_timeout_set_expiration$
 
@@ -76,6 +79,9 @@ race_top:^camel_pstring_free$
 # lock of its own summary only. Every thread computes the same value.
 race_top:^cfs_schedule_info_release_timer$
 
+# Camel: camel_folder_summary_save reads the dirty flag before it takes the
+# summary lock. A flag set after that read gets its save at the next save.
+race_top:^camel_folder_summary_save$
 # Camel: the "loaded" flag has no lock. The tests call this from parallel
 # threads. Evolution and EDS call it once, on one thread.
 race_top:^camel_provider_init$
@@ -86,6 +92,10 @@ race_top:^camel_provider_init$
 race:^e_get_user_config_dir$
 race:^e_server_side_source_init$
 
+# EDS: e_get_user_cache_dir publishes a lazy static string with no lock. The
+# tests make backends on parallel threads. A factory makes its first backend
+# after its main thread has read the directory.
+race:^e_get_user_cache_dir$
 # EDS: e_source_registry_debug_enabled (inlined into the print function)
 # reads ESR_DEBUG into a lazy static with no lock. Every thread computes the
 # same value.

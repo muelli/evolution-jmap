@@ -48,12 +48,15 @@ if ! podman image exists "$image"; then
 fi
 
 # The build and the crate downloads stay in build/, so the next run uses them.
+# CARGO_INCREMENTAL goes into the image when it is set: CI sets it to 0, and
+# an incremental build of these crates needs about 10 GB more disk space.
 mkdir -p build/thread-check-eds-target build/thread-check-eds-registry
 
 podman run --rm "${podman_args[@]}" \
     -v "$PWD:/src" \
     -v "$PWD/build/thread-check-eds-registry:/opt/cargo/registry" \
     -e CARGO_TARGET_DIR=/src/build/thread-check-eds-target \
+    -e CARGO_INCREMENTAL \
     -e THREAD_TSAN_OPTIONS="suppressions=/src/ci/tsan.supp" \
     -w /src \
     "$image" ci/thread-check.sh "${packages[@]}"

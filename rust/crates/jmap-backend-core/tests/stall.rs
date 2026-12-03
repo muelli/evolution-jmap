@@ -65,6 +65,12 @@ fn in_block_the_loop(address: usize) -> bool {
     (start..start + 256).contains(&address)
 }
 
+/// Whether the ThreadSanitizer runtime is linked into this test binary.
+fn under_thread_sanitizer() -> bool {
+    // SAFETY: the name is a NUL-terminated string, and the result is only compared.
+    !unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"__tsan_init".as_ptr()) }.is_null()
+}
+
 #[test]
 fn a_stall_over_the_limit_is_reported_with_its_duration_and_the_blocked_stack() {
     // SAFETY: a new context, owned by this test.
@@ -96,22 +102,26 @@ fn a_stall_over_the_limit_is_reported_with_its_duration_and_the_blocked_stack() 
         "the stall lasted about {BLOCK:?}, reported {:?}",
         stall.duration
     );
-    assert!(
-        stall
-            .frames
-            .iter()
-            .any(|frame| in_block_the_loop(frame.address)),
-        "the stack of the blocked thread has `block_the_loop`: {:#?}",
-        stall.frames
-    );
-    assert!(
-        stall.frames.iter().any(|frame| frame
-            .symbol
-            .as_deref()
-            .is_some_and(|name| name.contains("nanosleep"))),
-        "the blocked thread was in a sleep: {:#?}",
-        stall.frames
-    );
+    // ThreadSanitizer holds a signal back until the thread leaves the sleep.
+    // The sample is then too late, so the stack is checked only without it.
+    if !under_thread_sanitizer() {
+        assert!(
+            stall
+                .frames
+                .iter()
+                .any(|frame| in_block_the_loop(frame.address)),
+            "the stack of the blocked thread has `block_the_loop`: {:#?}",
+            stall.frames
+        );
+        assert!(
+            stall.frames.iter().any(|frame| frame
+                .symbol
+                .as_deref()
+                .is_some_and(|name| name.contains("nanosleep"))),
+            "the blocked thread was in a sleep: {:#?}",
+            stall.frames
+        );
+    }
     assert!(stalls.try_recv().is_err(), "one stall gives one report");
 
     watchdog.stop();
