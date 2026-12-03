@@ -9,6 +9,10 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 `0.8.1-rc1` (2026-12-02) is the first release candidate for 0.8.1.
 
+- A second "Look Up Account Details" in the collection account wizard no
+  longer reads the settings of the wizard from a background thread. Before,
+  a change of the account in the wizard during the lookup could crash
+  Evolution.
 - The Server Filters, Vacation Responder, Delegates and Sharing pages of
   the account editor now follow a change of the network state around their
   load. A page that you open while Evolution is offline loads its data
