@@ -99,6 +99,21 @@ where
     }
 }
 
+/// Iterates the main context until `done`, at most ten seconds. Returns
+/// `false` at the time limit. Call from a test body of [`run`].
+pub(crate) fn pump_until(done: impl Fn() -> bool) -> bool {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !done() {
+        if std::time::Instant::now() > deadline {
+            return false;
+        }
+        // SAFETY: the GTK test thread owns the global main context.
+        unsafe { g_main_context_iteration(ptr::null_mut(), GFALSE) };
+        std::thread::yield_now();
+    }
+    true
+}
+
 /// The message of a panic payload, as `panic!` and `assert!` make it.
 fn message_of(panic: &Box<dyn Any + Send>) -> String {
     if let Some(text) = panic.downcast_ref::<&str>() {

@@ -111,6 +111,7 @@ use crate::filters::script;
 use crate::filters::validate;
 use crate::hold::Hold;
 use crate::link::{self, AccountLink, LoadOutcome, SendSource};
+use crate::page_load::{self, LoadWait, Settled, ShellChange};
 use crate::widget::{self, flag, get_bool, get_text, set_bool, set_text};
 
 const NAME: &CStr = c"JmapFiltersPage";
@@ -359,6 +360,8 @@ struct UiState {
     /// found no cache leaves this `false`: it shows its own offline message
     /// instead, with nothing to lock.
     offline: bool,
+    /// The account source and the wait for the shell.
+    load: LoadWait,
     /// The shell singleton [`build_widgets`] connected the two handlers
     /// below to, or null if none was running yet (a headless test, or no
     /// shell instance up). Kept only so [`Drop`] can disconnect from the
@@ -983,6 +986,7 @@ unsafe fn build_widgets(page: *mut GObject) {
                     completion_selected: 0,
                     suppress_next_auto_complete: false,
                     offline: false,
+                    load: LoadWait::default(),
                     shell: shell.cast(),
                     shell_online_handler,
                     shell_network_handler,
@@ -1087,33 +1091,38 @@ pub unsafe fn create(connect_source: *mut ESource) -> *mut EMailConfigPage {
         return ptr::null_mut();
     }
 
-    // SAFETY: `create` runs on the main loop, per its own contract (it builds
-    // a GTK widget above).
-    let offline = unsafe { link::shell_is_offline() };
-    // SAFETY: `connect_source` is valid, per the contract of this function.
-    // This read happens before any worker thread also touches the source.
-    let uid = unsafe { read_string(e_source_get_uid(connect_source)) };
-    let cache_dir = cache::cache_dir();
     // SAFETY: the source is valid, per the contract of this function. The
-    // worker owns the reference and releases it.
-    let source = unsafe { SendSource::adopt(g_object_ref(connect_source.cast()).cast()) };
-    let work = move || {
-        let outcome = if offline {
-            LoadOutcome::Offline
-        } else {
-            // SAFETY: the reference from `create` keeps the source alive for
-            // all of this closure.
-            match unsafe { link::connect_account(source.as_ptr()) }.and_then(|link| {
-                let loaded = io::load(&link)?;
-                Ok((Arc::new(link), loaded))
-            }) {
-                Ok(loaded) => LoadOutcome::Loaded(loaded),
-                Err(message) => LoadOutcome::Failed(message),
-            }
-        };
-        drop(source);
-        outcome
+    // page owns the reference and releases it.
+    let page_source = unsafe { SendSource::adopt(g_object_ref(connect_source.cast()).cast()) };
+    // SAFETY: `page` is the live new instance.
+    if let Some(cell) = unsafe { state(page) } {
+        cell.borrow_mut().load.set_source(page_source);
+    }
+    // SAFETY: `page` is the live new instance, and `create` runs on the main loop.
+    unsafe { start_load(page) };
+
+    page.cast()
+}
+
+/// Starts the load of the page from its source. If the shell is offline, the
+/// answer is [`LoadOutcome::Offline`] and no network call runs.
+///
+/// # Safety
+///
+/// `page` must be a live page. Call on the main loop.
+unsafe fn start_load(page: *mut GObject) {
+    // SAFETY: the page is live, per the contract of this function.
+    let Some(cell) = (unsafe { state(page) }) else {
+        return;
     };
+    let Some(source) = cell.borrow().load.source() else {
+        return;
+    };
+    // SAFETY: `source` is a live source. The main loop reads the UID before
+    // the worker thread gets the source.
+    let uid = unsafe { read_string(e_source_get_uid(source.as_ptr())) };
+    let cache_dir = cache::cache_dir();
+    let load = |link: AccountLink| io::load(&link).map(|loaded| (Arc::new(link), loaded));
     // Item 180(c)'s cold-start cache: `None` when the source had no UID to
     // read, which skips both halves below.
     let cache_slot = uid.map(|uid| (cache_dir, uid));
@@ -1124,10 +1133,8 @@ pub unsafe fn create(connect_source: *mut ESource) -> *mut EMailConfigPage {
         // SAFETY: `with_strong` gives the live page.
         unsafe { apply_outcome(page, outcome, slot) };
     };
-    // SAFETY: `page` is the live new instance, and this function holds its reference.
-    unsafe { dispatch::spawn_for(page, work, finish) };
-
-    page.cast()
+    // SAFETY: `page` is live, and this runs on the main loop, per the contract.
+    unsafe { page_load::spawn_load(page, source, load, finish) };
 }
 
 /// Fills the widgets with the load result, or shows why the load failed.
@@ -1151,12 +1158,15 @@ unsafe fn apply_outcome(
     let Some(cell) = (unsafe { state(page) }) else {
         return;
     };
-    match outcome {
-        LoadOutcome::Loaded((link, loaded)) if link.features.sieve => {
+    // SAFETY: the load answer arrives on the main loop.
+    match unsafe { page_load::settle(outcome) } {
+        Settled::Loaded((link, loaded)) if link.features.sieve => {
             {
                 let mut ui = cell.borrow_mut();
                 ui.form = FiltersForm::from_loaded(loaded);
                 ui.link = Some(link);
+                // An earlier offline answer can have locked the page.
+                ui.offline = false;
             }
             if let Some((dir, uid)) = cache {
                 let scripts: Vec<cache::CachedScript> = cell
@@ -1180,12 +1190,24 @@ unsafe fn apply_outcome(
                 set_status(cell, "");
                 refresh(cell);
             }
+            // The shell can go offline during the load. Its handler finds
+            // no link then, so read the state again.
+            // SAFETY: this runs on the main loop, and the page is live.
+            unsafe {
+                let offline = link::shell_is_offline();
+                apply_offline_change(page, offline);
+            }
         }
-        LoadOutcome::Loaded(_) => {
+        Settled::Loaded(_) => {
             // SAFETY: as above.
             unsafe { set_status(cell, &translate(NOT_OFFERED)) };
         }
-        LoadOutcome::Offline => {
+        Settled::Retry => {
+            // SAFETY: the page is live, and this runs on the main loop.
+            unsafe { start_load(page) };
+        }
+        Settled::Offline => {
+            cell.borrow_mut().load.wait();
             let cached = cache.and_then(|(dir, uid)| cache::load(dir, uid));
             if let Some(scripts) = cached {
                 {
@@ -1203,7 +1225,7 @@ unsafe fn apply_outcome(
                 unsafe { set_status(cell, &translate(OFFLINE)) };
             }
         }
-        LoadOutcome::Failed(message) => {
+        Settled::Failed(message) => {
             let text = translate_with(LOAD_FAILED, &[&message]);
             // SAFETY: as above.
             unsafe { set_status(cell, &text) };
@@ -1527,21 +1549,32 @@ unsafe fn show_selected(cell: &RefCell<UiState>) {
 /// one from a stale copy of the other). Then redraws through
 /// [`show_selected`], whose own sensitivity computation now clears every
 /// control while [`UiState::offline`] is set, and sets or clears the
-/// offline note. A page whose initial load never finished (`link` is
-/// `None`) ignores this: it already shows its own offline message, and a
-/// cold start showing the last loaded scripts read-only is a separate,
-/// still open, slice.
+/// offline note. A page with no link that waits for the shell starts its
+/// load when the shell goes online. A page with no link for a different
+/// cause keeps its message.
 ///
 /// # Safety
 ///
-/// As [`show_selected`].
-unsafe fn apply_offline_change(cell: &RefCell<UiState>, offline: bool) {
-    {
+/// `page` must be a live page. Call on the main loop.
+unsafe fn apply_offline_change(page: *mut GObject, offline: bool) {
+    // SAFETY: the page is live, per the contract of this function.
+    let Some(cell) = (unsafe { state(page) }) else {
+        return;
+    };
+    let change = {
         let mut ui = cell.borrow_mut();
-        if ui.link.is_none() || ui.offline == offline {
+        let ui = &mut *ui;
+        ui.load
+            .shell_change(ui.link.is_some(), &mut ui.offline, offline)
+    };
+    match change {
+        ShellChange::Ignore => return,
+        ShellChange::Reload => {
+            // SAFETY: the page is live, and this runs on the main loop.
+            unsafe { start_load(page) };
             return;
         }
-        ui.offline = offline;
+        ShellChange::Apply => {}
     }
     tracing::trace!(offline, "filters: page offline state changed");
     let note = if offline {
@@ -1570,16 +1603,12 @@ unsafe extern "C" fn on_shell_online_changed(
     page: gpointer,
 ) {
     guard("JmapFiltersPage::shell-notify", (), || {
-        // SAFETY: the page is live: `Drop` disconnects this handler before
-        // the page is freed.
-        let Some(cell) = (unsafe { state(page.cast()) }) else {
-            return;
-        };
         // SAFETY: this handler runs on the main loop, the same thread that
         // writes the shell's `online` and `network-available` properties.
         let offline = unsafe { link::shell_is_offline() };
-        // SAFETY: as `show_selected`.
-        unsafe { apply_offline_change(cell, offline) };
+        // SAFETY: the page is live: `Drop` disconnects this handler before
+        // the page is freed.
+        unsafe { apply_offline_change(page.cast(), offline) };
     });
 }
 
@@ -4869,6 +4898,7 @@ mod tests {
             completion_selected: 0,
             suppress_next_auto_complete: false,
             offline: false,
+            load: LoadWait::default(),
             shell: ptr::null_mut(),
             shell_online_handler: 0,
             shell_network_handler: 0,
@@ -5112,6 +5142,7 @@ mod tests {
             unsafe {
                 let page = g_object_new_with_properties(gtype, 0, ptr::null_mut(), ptr::null());
 
+                let _shell = crate::link::ShellOffline::set(true);
                 apply_outcome(page, LoadOutcome::Offline, None);
 
                 let status = state(page).unwrap().borrow().status;
@@ -5180,6 +5211,7 @@ mod tests {
             unsafe {
                 let page = g_object_new_with_properties(gtype, 0, ptr::null_mut(), ptr::null());
 
+                let _shell = crate::link::ShellOffline::set(true);
                 apply_outcome(page, LoadOutcome::Offline, Some((&dir.0, "account-1")));
 
                 let cell = state(page).unwrap();
@@ -5905,6 +5937,144 @@ mod tests {
         });
     }
 
+    /// A page for an account on `server` in a window, with its source and
+    /// no load. The cache of the page is in `dir` until the guard drops.
+    ///
+    /// # Safety
+    ///
+    /// Call on the GTK test thread, after `gtk_init_check`.
+    unsafe fn shown_page_for(
+        server: &jmap_mock::MockServer,
+        uid: &str,
+        dir: &TempDir,
+    ) -> (*mut GtkWidget, *mut GObject, CacheDirGuard) {
+        use crate::link::connect_account_tests::{account_source, mock_port};
+
+        cache::CACHE_DIR_IN_TEST.set(Some(dir.0.clone()));
+        let source = account_source(
+            uid,
+            Some("127.0.0.1"),
+            mock_port(server),
+            None,
+            "plain/password",
+        );
+        let gtype = register_static::<FiltersPage>();
+        // SAFETY: the type is registered, and GTK runs on this thread.
+        unsafe {
+            let window = gtk_window_new(0);
+            let page = g_object_new_with_properties(gtype, 0, ptr::null_mut(), ptr::null());
+            gtk_container_add(window.cast(), page.cast());
+            gtk_widget_show_all(window);
+            state(page).unwrap().borrow_mut().load.set_source(source);
+            (window, page, CacheDirGuard)
+        }
+    }
+
+    /// Gives the cache directory of the user back to this thread on drop.
+    struct CacheDirGuard;
+
+    impl Drop for CacheDirGuard {
+        fn drop(&mut self) {
+            cache::CACHE_DIR_IN_TEST.set(None);
+        }
+    }
+
+    /// A page that the user opened offline loads when the shell goes online.
+    /// Before, it showed the offline note until the user closed the editor.
+    #[test]
+    fn a_page_opened_offline_loads_when_the_shell_goes_online() {
+        use crate::gtk_test_main::pump_until;
+        use crate::link::ShellOffline;
+
+        crate::gtk_test_main::run(|| {
+            // SAFETY: no arguments. GTK stays on this thread for the whole test.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            let server = jmap_mock::MockServer::builder().start();
+            let dir = TempDir::new("cold-offline-then-online");
+            cache::save(
+                &dir.0,
+                "token:filters-cold-offline",
+                &[cache::CachedScript {
+                    name: "cached".to_owned(),
+                    text: "keep;\n".to_owned(),
+                    active: true,
+                }],
+            )
+            .unwrap();
+            // SAFETY: the page is live until `gtk_widget_destroy` below.
+            unsafe {
+                let (window, page, _cache) =
+                    shown_page_for(&server, "token:filters-cold-offline", &dir);
+                let cell = state(page).unwrap();
+
+                let shell = ShellOffline::set(true);
+                start_load(page);
+                assert!(
+                    pump_until(|| status_text(cell) == translate(OFFLINE)),
+                    "no offline note on a page opened offline"
+                );
+                assert_eq!(cell.borrow().form.entries().len(), 1, "no cached script");
+
+                drop(shell);
+                let _shell = ShellOffline::set(false);
+                apply_offline_change(page, false);
+                let loaded = pump_until(|| cell.borrow().link.is_some());
+                let text = status_text(cell);
+                let scripts = cell.borrow().form.entries().len();
+                let usable = usable_controls(cell);
+                gtk_widget_destroy(window);
+                assert!(loaded, "the page did not load after the shell went online");
+                assert_eq!(text, "", "the offline note stayed after the load");
+                assert_eq!(scripts, 0, "the cached script stayed after the load");
+                assert!(
+                    usable.contains(&"add"),
+                    "the page stayed locked: {usable:?}"
+                );
+            }
+        });
+    }
+
+    /// A load that ends after the shell went offline gives a locked page.
+    /// Before, the page was usable and a save gave a network error.
+    #[test]
+    fn a_load_that_ends_after_the_shell_went_offline_locks_the_page() {
+        use crate::gtk_test_main::pump_until;
+        use crate::link::ShellOffline;
+
+        crate::gtk_test_main::run(|| {
+            // SAFETY: no arguments. GTK stays on this thread for the whole test.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            let server = jmap_mock::MockServer::builder().start();
+            let dir = TempDir::new("offline-during-load");
+            // SAFETY: the page is live until `gtk_widget_destroy` below.
+            unsafe {
+                let (window, page, _cache) =
+                    shown_page_for(&server, "token:filters-offline-during-load", &dir);
+                let cell = state(page).unwrap();
+
+                let shell = ShellOffline::set(false);
+                start_load(page);
+                drop(shell);
+                let _shell = ShellOffline::set(true);
+                apply_offline_change(page, true);
+                let loaded = pump_until(|| cell.borrow().link.is_some());
+                let text = status_text(cell);
+                let usable = usable_controls(cell);
+                gtk_widget_destroy(window);
+                assert!(loaded, "the load did not end");
+                // The list stays usable offline, to read the scripts.
+                assert_eq!(usable, ["list"], "usable while offline");
+                assert_eq!(text, translate(OFFLINE), "no offline note after the load");
+            }
+        });
+    }
+
     #[test]
     fn an_offline_flap_during_a_button_write_keeps_the_page_locked() {
         crate::gtk_test_main::run(|| {
@@ -5920,8 +6090,8 @@ mod tests {
                 let cell = state(page).expect("a loaded page has state");
 
                 activate_now(page.cast());
-                apply_offline_change(cell, true);
-                apply_offline_change(cell, false);
+                apply_offline_change(page, true);
+                apply_offline_change(page, false);
                 assert_eq!(
                     usable_controls(cell),
                     Vec::<&str>::new(),
@@ -5958,8 +6128,8 @@ mod tests {
                 gtk_text_buffer_insert(buffer, &mut end, text.as_ptr(), -1);
                 pump_until(|| cell.borrow().saving_text, Duration::from_secs(5));
 
-                apply_offline_change(cell, true);
-                apply_offline_change(cell, false);
+                apply_offline_change(page, true);
+                apply_offline_change(page, false);
                 // The editor stays usable during a text save; the buttons do not.
                 assert_eq!(
                     usable_controls(cell),
@@ -7239,8 +7409,7 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
                 );
                 let text_before = get_text(buffer.cast());
 
-                let cell = state(page).unwrap();
-                let (_, captured) = capture(|| apply_offline_change(cell, true));
+                let (_, captured) = capture(|| apply_offline_change(page, true));
                 // Item 182(c): going offline while the page is open is invisible
                 // to AT-SPI beyond the status label text, which a screen reader
                 // already announces; the trace line is for a log-based check.
@@ -7280,7 +7449,7 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
                     "the status label does not say the shell is offline"
                 );
 
-                let (_, captured) = capture(|| apply_offline_change(cell, false));
+                let (_, captured) = capture(|| apply_offline_change(page, false));
                 assert!(
                     has(&captured, Level::TRACE, "offline", "false"),
                     "expected an offline=false trace line, got {captured:?}"
@@ -7330,10 +7499,11 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
             unsafe {
                 let page = g_object_new_with_properties(gtype, 0, ptr::null_mut(), ptr::null());
 
+                let _shell = crate::link::ShellOffline::set(true);
                 apply_outcome(page, LoadOutcome::Offline, None);
 
                 let cell = state(page).unwrap();
-                apply_offline_change(cell, true);
+                apply_offline_change(page, true);
                 assert!(
                     !cell.borrow().offline,
                     "a page with no link must not record a shell offline change"

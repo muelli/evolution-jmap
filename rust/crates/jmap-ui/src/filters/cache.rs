@@ -35,6 +35,10 @@ fn cache_path(cache_dir: &Path, source_uid: &str) -> PathBuf {
 /// cache already uses for its module name: `g_get_user_cache_dir()`, then
 /// `evolution`, then `evolution-jmap`, then `filters`.
 pub fn cache_dir() -> PathBuf {
+    #[cfg(test)]
+    if let Some(dir) = CACHE_DIR_IN_TEST.with_borrow(Clone::clone) {
+        return dir;
+    }
     // SAFETY: `g_get_user_cache_dir` takes no arguments and always returns a
     // process-owned, NUL-terminated string GLib keeps for the process's
     // life; `CStr::from_ptr` only borrows it, nothing here frees it.
@@ -43,6 +47,14 @@ pub fn cache_dir() -> PathBuf {
         .join("evolution")
         .join("evolution-jmap")
         .join("filters")
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The answer of [`cache_dir`] on this thread, so that a page test does
+    /// not write into the cache directory of the user.
+    pub(crate) static CACHE_DIR_IN_TEST: std::cell::RefCell<Option<PathBuf>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// Writes `scripts` as this account's cache, replacing what was there.

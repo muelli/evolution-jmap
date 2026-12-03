@@ -118,6 +118,10 @@ fn describe_rate_limit(error: &jmap_client::Error) -> String {
 /// Must run on the main loop: it reads the shell's `online` and
 /// `network-available` properties, which are only ever written from there.
 pub unsafe fn shell_is_offline() -> bool {
+    #[cfg(test)]
+    if let Some(offline) = SHELL_OFFLINE_IN_TEST.get() {
+        return offline;
+    }
     // SAFETY: the process owns the shell singleton, the same call
     // `connect_source_of` and `shown_views` already make.
     let shell = unsafe { e_shell_get_default() };
@@ -126,6 +130,32 @@ pub unsafe fn shell_is_offline() -> bool {
     }
     // SAFETY: `shell` is non-null, checked above, and lives for the process.
     unsafe { e_shell_get_online(shell) == GFALSE || e_shell_get_network_available(shell) == GFALSE }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The answer of [`shell_is_offline`] in a test. A test has no shell.
+    static SHELL_OFFLINE_IN_TEST: std::cell::Cell<Option<bool>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Sets the answer of [`shell_is_offline`] on this thread until the drop.
+#[cfg(test)]
+pub(crate) struct ShellOffline;
+
+#[cfg(test)]
+impl ShellOffline {
+    pub(crate) fn set(offline: bool) -> Self {
+        SHELL_OFFLINE_IN_TEST.set(Some(offline));
+        Self
+    }
+}
+
+#[cfg(test)]
+impl Drop for ShellOffline {
+    fn drop(&mut self) {
+        SHELL_OFFLINE_IN_TEST.set(None);
+    }
 }
 
 /// The outcome of a page's connect-and-load worker: either the server
@@ -182,6 +212,13 @@ impl SendSource {
     /// The source. It stays alive while `self` is alive.
     pub(crate) fn as_ptr(&self) -> *mut ESource {
         self.0
+    }
+
+    /// A second reference to the same source.
+    pub(crate) fn another_ref(&self) -> Self {
+        // SAFETY: `self` keeps the source alive. The new wrapper owns the
+        // new reference and releases it one time, on drop.
+        Self(unsafe { gobject_sys::g_object_ref(self.0.cast()).cast() })
     }
 }
 
@@ -828,7 +865,7 @@ mod refresh_token_tests {
 }
 
 #[cfg(test)]
-mod connect_account_tests {
+pub(crate) mod connect_account_tests {
     use std::ffi::{CString, c_char};
     use std::ptr;
 
@@ -849,7 +886,7 @@ mod connect_account_tests {
     /// A source with `[Authentication]` set as a settings page reads it, and
     /// plain HTTP, as the mock serves it. The uid prefix selects the answer
     /// of the scripted token vfunc.
-    fn account_source(
+    pub(crate) fn account_source(
         uid: &str,
         host: Option<&str>,
         port: u16,
@@ -900,7 +937,7 @@ mod connect_account_tests {
         source
     }
 
-    fn mock_port(server: &MockServer) -> u16 {
+    pub(crate) fn mock_port(server: &MockServer) -> u16 {
         let port = server.origin().rsplit(':').next().expect("a port");
         port.trim_end_matches('/').parse().expect("a numeric port")
     }

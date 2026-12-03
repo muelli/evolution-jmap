@@ -9,6 +9,13 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 `0.8.1-rc1` (2026-12-02) is the first release candidate for 0.8.1.
 
+- The Server Filters, Vacation Responder, Delegates and Sharing pages of
+  the account editor now follow a change of the network state around their
+  load. A page that you open while Evolution is offline loads its data
+  when Evolution is online again. Before, it showed "You are offline"
+  until you closed the editor. A page whose load ends after Evolution
+  went offline is now read-only. Before, it was editable and a save gave
+  a network error.
 - A mail push no longer gets lost when the system cannot start a thread.
   Before, if the refresh thread did not start, a push that arrived at the
   same time was dropped, and the folder showed the change only at the next
