@@ -18,6 +18,12 @@ rows of each folder that it read must match the server: the same ids, the
 same seen and flagged flags, and the same counts. The verdict is in
 soak-summary.json.
 
+The relay of run.sh --live counts the requests per transport in
+transport.json. The summary copies these counts: the API requests over
+WebSocket and over HTTP, the WebSocket upgrades, reconnects and ended
+connections. It also counts the log lines of a client that gives up
+WebSocket for the rest of its session. The counts do not fail the scenario.
+
 The scenario fails when Evolution ends before the quit, when a stall in
 jmap code is longer than GUI_SCENARIO_SOAK_STALL_FAIL_MS, or when a cached
 folder does not match the server. A long stall in other code (GTK, an image
@@ -82,6 +88,8 @@ SERVICE_LOG = os.path.join(ARTIFACTS, "dbus.log")
 SAMPLES = os.path.join(ARTIFACTS, "soak-samples.csv")
 SUMMARY = os.path.join(ARTIFACTS, "soak-summary.json")
 LOAD_LOG = os.path.join(ARTIFACTS, "soak-load.jsonl")
+TRANSPORT = os.path.join(ARTIFACTS, "transport.json")
+FALLBACK = re.compile(rb"WebSocket upgrade failed; falling back to HTTP")
 STALL = re.compile(rb"main loop blocked for at least (\d+) ms; stack of the blocked thread:\n((?:[ \t]+0x.*\n)*)")
 # A stall stack starts with the signal handler of the watchdog and the libc frame below it.
 HANDLER_FRAMES = 2
@@ -335,6 +343,29 @@ def load_summary():
     return summary if summary.get("type") == "summary" else {}
 
 
+def transport_summary(fallbacks):
+    """Return the counts of the relay, and the fallback lines of the log."""
+    # The relay writes its counts every 5 s. Wait for a write after this call.
+    called = time.time()
+    for _ in range(30):
+        if os.path.exists(TRANSPORT) and os.path.getmtime(TRANSPORT) > called:
+            break
+        time.sleep(1)
+    try:
+        with open(TRANSPORT, encoding="utf-8") as counts:
+            relay = json.load(counts)
+    except (OSError, ValueError) as error:
+        relay = {"error": f"no counts of the relay: {error}"}
+    return {
+        "requests": {"websocket": relay.get("websocket_requests"), "http": relay.get("http_api_requests")},
+        "websocket_upgrades": relay.get("websocket_upgrades"),
+        "websocket_reconnects": relay.get("websocket_reconnects"),
+        "websocket_connections_ended": relay.get("websocket_connections_ended"),
+        "fallback_log_lines": fallbacks,
+        "relay": relay,
+    }
+
+
 def run():
     say(f"seed {SEED}, {DURATION:.0f} s of load at {RATE} changes/s, a sample each {INTERVAL:.0f} s")
     rng = random.Random(SEED)
@@ -353,6 +384,7 @@ def run():
 
     columns = ["elapsed_s", "pid", "process", "rss_kib", "fds", "stalls", "max_stall_ms", "reader_actions"]
     all_stalls = []
+    fallbacks = 0
     problems = []
     first, last, peak = {}, {}, {}
     with open(SAMPLES, "w", newline="", encoding="utf-8") as out:
@@ -365,7 +397,9 @@ def run():
             while True:
                 now = time.monotonic()
                 if now >= next_sample:
-                    found = stalls(evolution_tail.read()) + stalls(service_tail.read())
+                    logs = (evolution_tail.read(), service_tail.read())
+                    found = stalls(logs[0]) + stalls(logs[1])
+                    fallbacks += sum(len(FALLBACK.findall(log)) for log in logs)
                     all_stalls.extend(found)
                     for pid, name in sorted(session_pids().items()):
                         measured = usage(pid)
@@ -411,7 +445,9 @@ def run():
         screenshot("before-quit")
         menu_item("File/Quit")
         wait_for(lambda: evolution_pid() is None, "Evolution quits", timeout=300)
-        all_stalls.extend(stalls(evolution_tail.read()) + stalls(service_tail.read()))
+        logs = (evolution_tail.read(), service_tail.read())
+        all_stalls.extend(stalls(logs[0]) + stalls(logs[1]))
+        fallbacks += sum(len(FALLBACK.findall(log)) for log in logs)
 
         database = cache_database()
         try:
@@ -437,6 +473,7 @@ def run():
         "over_limit": {kind: sum(1 for _, k, _ in long_stalls if k == kind) for kind in ("ours", "other", "unknown")},
         "longest": [{"ms": ms, "kind": kind, "frames": frames} for ms, kind, frames in long_stalls[:10]],
     }
+    summary["transport"] = transport_summary(fallbacks)
     summary["problems"] = problems
     with open(SUMMARY, "w", encoding="utf-8") as out:
         json.dump(summary, out, indent=2)

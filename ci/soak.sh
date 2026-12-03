@@ -27,7 +27,8 @@
 #
 # The results are in $GUI_SCENARIO_ARTIFACTS/soak/ (default
 # build/gui-scenario/soak/): soak-samples.csv, soak-summary.json,
-# soak-load.jsonl, the transcript and the logs.
+# soak-load.jsonl, transport.json (the requests per transport, counted by
+# the relay), the transcript and the logs.
 
 set -euo pipefail
 

@@ -411,7 +411,7 @@ run_scenario() {
 
 	if [ "$live" -eq 1 ]; then
 		python3 "$ROOT/ci/gui-scenario/live_proxy.py" "$MOCK_PORT" "$LIVE_HOST" "$LIVE_PORT" \
-			>"$out/mock.log" 2>&1 &
+			"$out/transport.json" >"$out/mock.log" 2>&1 &
 	else
 		"$MOCK_BIN" --port "$MOCK_PORT" "${config[@]:1}" >"$out/mock.log" 2>&1 &
 	fi
