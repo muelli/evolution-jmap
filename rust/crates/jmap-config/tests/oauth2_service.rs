@@ -767,15 +767,100 @@ fn a_missing_pkce_verifier_at_redemption_is_logged_at_warn_level() {
 /// Builds an authorization query through the EDS wrapper, as the credentials
 /// prompter does, and returns its `state`.
 fn sent_state(service: *mut EOAuth2Service, source: &TestSource) -> String {
+    sent_state_and_challenge(service, source).0
+}
+
+/// Builds an authorization query as [`sent_state`] does, and returns its
+/// `state` and its `code_challenge`.
+fn sent_state_and_challenge(service: *mut EOAuth2Service, source: &TestSource) -> (String, String) {
     let query = empty_table();
     // SAFETY: a live implementer, a live source and a live table.
-    let state = unsafe {
+    let (state, challenge) = unsafe {
         e_oauth2_service_prepare_authentication_uri_query(service, source.0.as_ptr(), query);
         let state = borrowed(g_hash_table_lookup(query, c"state".as_ptr().cast()).cast());
+        let challenge =
+            borrowed(g_hash_table_lookup(query, c"code_challenge".as_ptr().cast()).cast());
         g_hash_table_destroy(query);
-        state
+        (state, challenge)
     };
-    state.expect("the authorization query carries no state")
+    (
+        state.expect("the authorization query carries no state"),
+        challenge.expect("the authorization query carries no code_challenge"),
+    )
+}
+
+/// Builds a token form through the EDS wrapper and returns its `code_verifier`.
+fn redeemed_verifier(service: *mut EOAuth2Service, source: &TestSource) -> Option<String> {
+    let form = empty_table();
+    // SAFETY: a live implementer, a live source, a NUL-terminated code and a live table.
+    unsafe {
+        e_oauth2_service_prepare_get_token_form(
+            service,
+            source.0.as_ptr(),
+            c"the-code".as_ptr(),
+            form,
+        );
+        let verifier = borrowed(g_hash_table_lookup(form, c"code_verifier".as_ptr().cast()).cast());
+        g_hash_table_destroy(form);
+        verifier
+    }
+}
+
+/// Returns the RFC 7636 S256 challenge of `verifier`.
+fn s256(verifier: &str) -> String {
+    use base64::Engine as _;
+    use sha2::Digest as _;
+    base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .encode(sha2::Sha256::digest(verifier.as_bytes()))
+}
+
+/// The prompter builds the authorization URI again for "Open in browser" and
+/// "Copy URL". A sign-in through an earlier URI must redeem the verifier of
+/// that URI's challenge, not the verifier of the newest URI.
+#[test]
+fn a_sign_in_through_an_earlier_uri_redeems_the_verifier_of_that_uri() {
+    let service = service_in(registry());
+    let source = TestSource::new().written(&config());
+    let (first_state, first_challenge) = sent_state_and_challenge(service, &source);
+    let (_, newest_challenge) = sent_state_and_challenge(service, &source);
+    assert_ne!(
+        first_challenge, newest_challenge,
+        "each URI gets a new challenge"
+    );
+
+    let page = format!("https://client.example.org/callback?code=the-code&state={first_state}");
+    assert_eq!(
+        extract(service, &source, &page),
+        (true, Some("the-code".to_owned()))
+    );
+    let verifier = redeemed_verifier(service, &source).expect("no code_verifier in the token form");
+    assert_eq!(
+        s256(&verifier),
+        first_challenge,
+        "the verifier is not the one behind the URI that the user signed in through"
+    );
+    assert_eq!(
+        redeemed_verifier(service, &source),
+        None,
+        "a PKCE verifier is single-use"
+    );
+}
+
+/// The newest URI keeps working after an earlier one was built.
+#[test]
+fn a_sign_in_through_the_newest_uri_redeems_the_verifier_of_that_uri() {
+    let service = service_in(registry());
+    let source = TestSource::new().written(&config());
+    let _ = sent_state_and_challenge(service, &source);
+    let (state, challenge) = sent_state_and_challenge(service, &source);
+
+    let page = format!("https://client.example.org/callback?code=the-code&state={state}");
+    assert_eq!(
+        extract(service, &source, &page),
+        (true, Some("the-code".to_owned()))
+    );
+    let verifier = redeemed_verifier(service, &source).expect("no code_verifier in the token form");
+    assert_eq!(s256(&verifier), challenge);
 }
 
 /// Gives `page_uri` to the EDS wrapper, as the credentials prompter does

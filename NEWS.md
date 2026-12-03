@@ -13,6 +13,10 @@ SPDX-License-Identifier: GPL-3.0-or-later
   contacts and calendars now look for changes at once. Before, a change
   made on the server during the interruption showed only after the next
   change or the next scheduled refresh.
+- An OAuth 2.0 sign-in now works through each sign-in address that the
+  dialog made, not only the newest one. Before, if you clicked "Open in
+  browser" or "Copy URL" again and then signed in through the earlier
+  page, the server refused the sign-in and the dialog opened again.
 - The Filters page no longer loses text that you type while it saves the
   script. Before, the answer of the save put the saved text back in the
   editor and moved the cursor to the end.

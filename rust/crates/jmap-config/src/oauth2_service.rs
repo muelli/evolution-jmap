@@ -316,7 +316,15 @@ unsafe extern "C" fn extract_authorization_code(
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .was_issued(&uid, state, Instant::now())
             });
-            if !accepted && !(*out_authorization_code).is_null() {
+            if accepted {
+                // The token form must carry the verifier of this URI, not of the newest URI.
+                if let Some(state) = state {
+                    pkce_verifiers()
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .choose(uid, state);
+                }
+            } else if !(*out_authorization_code).is_null() {
                 g_free((*out_authorization_code).cast());
                 *out_authorization_code = ptr::null_mut();
                 tracing::warn!(
@@ -462,7 +470,7 @@ unsafe extern "C" fn prepare_authentication_uri_query(
             add_resource(source, uri_query);
             // RFC 6749 section 10.12. A `state` that a newer EDS default
             // already set is kept, because that prompter checks its own value.
-            let has_state = if let Some(ref uid) = uid {
+            let state = if let Some(ref uid) = uid {
                 let state =
                     read_string(g_hash_table_lookup(uri_query, c"state".as_ptr().cast()).cast())
                         .unwrap_or_else(|| {
@@ -477,37 +485,40 @@ unsafe extern "C" fn prepare_authentication_uri_query(
                 issued_states()
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .issue(uid.clone(), state, Instant::now());
-                true
+                    .issue(uid.clone(), state.clone(), Instant::now());
+                Some(state)
             } else {
-                false
+                None
             };
+            let has_state = state.is_some();
             // RFC 7636 PKCE. EDS 3.52 does not know it (its libedataserver
             // contains no `code_challenge`: checked with `strings`, not
             // assumed). A provider can require it for public clients: Fastmail
             // advertises only S256, and its consent flow returns
             // `error=invalid_request` for a request without a challenge (seen
             // live 2026-08-23, when scope and resource were already correct).
-            // The verifier is stashed per source UID, and
-            // `prepare_get_token_form` redeems it. A repeated authorization
-            // replaces it (see [`Verifiers`]).
+            // The verifier is stashed with the source UID and the `state` of
+            // this URI. `extract_authorization_code` chooses the verifier of the
+            // returned `state`, and `prepare_get_token_form` redeems it (see
+            // [`Verifiers`]).
             //
             // All or nothing: a challenge is added only after its verifier is
-            // stashed. A source without a uid has no stash key. A challenge
-            // that nobody can redeem is worse than no challenge: RFC 7636
+            // stashed. A source without a uid has no stash key and no `state`.
+            // A challenge that nobody can redeem is worse than no challenge: RFC 7636
             // section 4.6 requires the server to reject the code exchange
             // that follows. The result would be a silent authentication failure
             // without a known cause. Without a challenge, the result is the
             // well-defined "no PKCE" request (EDS's own default query without
             // this addition), which all deployments that this project targets
             // accept.
-            let has_pkce = if let Some(ref uid) = uid {
+            let has_pkce = if let (Some(uid), Some(state)) = (&uid, state) {
                 let verifier = PkceVerifier::generate();
                 pkce_verifiers()
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .stash(
                         uid.clone(),
+                        state,
                         Zeroizing::new(verifier.secret().to_owned()),
                         Instant::now(),
                     );
@@ -567,15 +578,23 @@ const VERIFIER_LIFETIME: Duration = Duration::from_secs(30 * 60);
 
 /// One verifier that waits for its token exchange.
 struct Pending {
-    /// Wiped at each drop: when replaced, redeemed or evicted.
+    /// The `state` of the authorization URI that carries the challenge.
+    state: String,
+    /// Wiped at each drop: when dropped for a newer URI, redeemed or evicted.
     secret: Zeroizing<String>,
     stashed: Instant,
 }
 
 /// The PKCE verifiers that wait for their token exchange, keyed by source UID.
 ///
+/// The prompter builds a new URI for each "Open in browser" and "Copy URL",
+/// and the user can sign in through any of them. Thus each account keeps the
+/// verifiers of its newest [`MAX_STATES_PER_ACCOUNT`] URIs, each with its
+/// `state`. [`choose`](Self::choose) records the `state` of the redirect, and
+/// [`redeem`](Self::redeem) gives the verifier of that `state`.
+///
 /// Each verifier is a [`Zeroizing`] secret. Thus its bytes are overwritten
-/// when a repeated authorization replaces it, when the caller drops it after
+/// when a newer URI pushes it out, when the caller drops it after
 /// [`redeem`](Self::redeem), and when it is evicted. Eviction runs on each
 /// stash and redeem, for all accounts, and drops all entries older than
 /// [`VERIFIER_LIFETIME`]. A move of a `Pending` (on insert, or when the map
@@ -585,36 +604,60 @@ struct Pending {
 /// Not covered: `jmap_client::oauth::PkceVerifier`, from which the generated
 /// secret is copied, does not wipe its own copy on drop.
 #[derive(Default)]
-struct Verifiers(HashMap<String, Pending>);
+struct Verifiers {
+    pending: HashMap<String, Vec<Pending>>,
+    /// The `state` of the accepted redirect of each account.
+    chosen: HashMap<String, String>,
+}
 
 impl Verifiers {
-    fn stash(&mut self, uid: String, secret: Zeroizing<String>, now: Instant) {
+    fn stash(&mut self, uid: String, state: String, secret: Zeroizing<String>, now: Instant) {
         self.evict_expired(now);
-        self.0.insert(
-            uid,
-            Pending {
-                secret,
-                stashed: now,
-            },
-        );
+        let pending = self.pending.entry(uid).or_default();
+        pending.retain(|older| older.state != state);
+        pending.push(Pending {
+            state,
+            secret,
+            stashed: now,
+        });
+        let excess = pending.len().saturating_sub(MAX_STATES_PER_ACCOUNT);
+        pending.drain(..excess);
     }
 
-    /// Removes and returns the verifier for `uid`, if one is stashed and its
-    /// lifetime did not end. It is not copied: a verifier is single-use.
+    /// Records that the next [`redeem`](Self::redeem) for `uid` gives the
+    /// verifier of `state`.
+    fn choose(&mut self, uid: String, state: String) {
+        self.chosen.insert(uid, state);
+    }
+
+    /// Removes and returns the verifier of the chosen `state` for `uid`, if it
+    /// is stashed and its lifetime did not end. With no chosen `state`, it is
+    /// the verifier of the newest URI. It is not copied: a verifier is
+    /// single-use.
+    ///
+    /// The other verifiers of `uid` are dropped too. The code exchange ends the
+    /// flow, and the prompter builds new URIs for a new sign-in.
     fn redeem(&mut self, uid: &str, now: Instant) -> Option<Zeroizing<String>> {
         self.evict_expired(now);
-        self.0.remove(uid).map(|pending| pending.secret)
+        let chosen = self.chosen.remove(uid);
+        let mut pending = self.pending.remove(uid)?;
+        let index = match chosen {
+            Some(state) => pending.iter().position(|it| it.state == state)?,
+            None => pending.len().checked_sub(1)?,
+        };
+        Some(pending.swap_remove(index).secret)
     }
 
     fn evict_expired(&mut self, now: Instant) {
-        self.0.retain(|_, pending| {
-            now.saturating_duration_since(pending.stashed) < VERIFIER_LIFETIME
+        self.pending.retain(|_, pending| {
+            pending.retain(|it| now.saturating_duration_since(it.stashed) < VERIFIER_LIFETIME);
+            !pending.is_empty()
         });
     }
 
     #[cfg(test)]
     fn len(&self) -> usize {
-        self.0.len()
+        self.pending.values().map(Vec::len).sum()
     }
 }
 
@@ -881,7 +924,7 @@ mod tests {
     fn a_verifier_is_redeemed_once_as_a_wiping_secret() {
         let now = Instant::now();
         let mut verifiers = Verifiers::default();
-        verifiers.stash("uid".to_owned(), secret("first"), now);
+        verifiers.stash("uid".to_owned(), "s-first".to_owned(), secret("first"), now);
         // The type annotation is the test: a value that leaves the map wipes itself.
         let redeemed: Zeroizing<String> = verifiers.redeem("uid", now).expect("stashed");
         assert_eq!(redeemed.as_str(), "first");
@@ -889,12 +932,81 @@ mod tests {
     }
 
     #[test]
-    fn a_repeated_authorization_replaces_the_stashed_verifier() {
+    fn a_repeated_authorization_keeps_the_earlier_verifiers() {
         let now = Instant::now();
         let mut verifiers = Verifiers::default();
-        verifiers.stash("uid".to_owned(), secret("first"), now);
-        verifiers.stash("uid".to_owned(), secret("second"), now);
+        verifiers.stash("uid".to_owned(), "s-first".to_owned(), secret("first"), now);
+        verifiers.stash(
+            "uid".to_owned(),
+            "s-second".to_owned(),
+            secret("second"),
+            now,
+        );
+        assert_eq!(verifiers.len(), 2);
+        verifiers.choose("uid".to_owned(), "s-first".to_owned());
+        assert_eq!(
+            verifiers.redeem("uid", now).expect("stashed").as_str(),
+            "first"
+        );
+        assert_eq!(verifiers.len(), 0, "the exchange ends the flow");
+        assert!(verifiers.redeem("uid", now).is_none(), "single-use");
+    }
+
+    #[test]
+    fn with_no_chosen_state_the_newest_verifier_is_redeemed() {
+        let now = Instant::now();
+        let mut verifiers = Verifiers::default();
+        verifiers.stash("uid".to_owned(), "s-first".to_owned(), secret("first"), now);
+        verifiers.stash(
+            "uid".to_owned(),
+            "s-second".to_owned(),
+            secret("second"),
+            now,
+        );
+        assert_eq!(
+            verifiers.redeem("uid", now).expect("stashed").as_str(),
+            "second"
+        );
+    }
+
+    #[test]
+    fn a_chosen_state_with_no_verifier_redeems_nothing() {
+        let now = Instant::now();
+        let mut verifiers = Verifiers::default();
+        verifiers.stash("uid".to_owned(), "s-first".to_owned(), secret("first"), now);
+        verifiers.choose("uid".to_owned(), "s-unknown".to_owned());
+        assert!(
+            verifiers.redeem("uid", now).is_none(),
+            "not another URI's verifier"
+        );
+        assert_eq!(verifiers.len(), 0);
+    }
+
+    #[test]
+    fn only_the_newest_verifiers_of_an_account_are_kept() {
+        let now = Instant::now();
+        let mut verifiers = Verifiers::default();
+        for index in 0..=MAX_STATES_PER_ACCOUNT {
+            verifiers.stash("uid".to_owned(), index.to_string(), secret("v"), now);
+        }
+        assert_eq!(verifiers.len(), MAX_STATES_PER_ACCOUNT);
+        verifiers.choose("uid".to_owned(), "0".to_owned());
+        assert!(verifiers.redeem("uid", now).is_none(), "the oldest is gone");
+        for index in 1..=MAX_STATES_PER_ACCOUNT {
+            verifiers.stash("uid".to_owned(), index.to_string(), secret("v"), now);
+        }
+        verifiers.choose("uid".to_owned(), "1".to_owned());
+        assert!(verifiers.redeem("uid", now).is_some());
+    }
+
+    #[test]
+    fn a_stash_with_a_known_state_replaces_its_verifier() {
+        let now = Instant::now();
+        let mut verifiers = Verifiers::default();
+        verifiers.stash("uid".to_owned(), "s".to_owned(), secret("first"), now);
+        verifiers.stash("uid".to_owned(), "s".to_owned(), secret("second"), now);
         assert_eq!(verifiers.len(), 1);
+        verifiers.choose("uid".to_owned(), "s".to_owned());
         assert_eq!(
             verifiers.redeem("uid", now).expect("stashed").as_str(),
             "second"
@@ -905,11 +1017,21 @@ mod tests {
     fn a_verifier_is_redeemable_until_its_lifetime_ends() {
         let then = Instant::now();
         let mut verifiers = Verifiers::default();
-        verifiers.stash("uid".to_owned(), secret("first"), then);
+        verifiers.stash(
+            "uid".to_owned(),
+            "s-first".to_owned(),
+            secret("first"),
+            then,
+        );
         let just_in_time = then + VERIFIER_LIFETIME - Duration::from_secs(1);
         assert!(verifiers.redeem("uid", just_in_time).is_some());
 
-        verifiers.stash("uid".to_owned(), secret("first"), then);
+        verifiers.stash(
+            "uid".to_owned(),
+            "s-first".to_owned(),
+            secret("first"),
+            then,
+        );
         assert!(
             verifiers.redeem("uid", then + VERIFIER_LIFETIME).is_none(),
             "a verifier at the end of its lifetime belongs to an abandoned consent"
@@ -920,10 +1042,25 @@ mod tests {
     fn an_abandoned_verifier_is_evicted_by_another_accounts_stash() {
         let then = Instant::now();
         let mut verifiers = Verifiers::default();
-        verifiers.stash("abandoned".to_owned(), secret("first"), then);
-        verifiers.stash("recent".to_owned(), secret("second"), then);
+        verifiers.stash(
+            "abandoned".to_owned(),
+            "s-first".to_owned(),
+            secret("first"),
+            then,
+        );
+        verifiers.stash(
+            "recent".to_owned(),
+            "s-second".to_owned(),
+            secret("second"),
+            then,
+        );
         let later = then + VERIFIER_LIFETIME;
-        verifiers.stash("next".to_owned(), secret("third"), later);
+        verifiers.stash(
+            "next".to_owned(),
+            "s-third".to_owned(),
+            secret("third"),
+            later,
+        );
         assert_eq!(verifiers.len(), 1, "only the fresh stash survives");
         assert!(verifiers.redeem("next", later).is_some());
     }
@@ -932,7 +1069,12 @@ mod tests {
     fn an_abandoned_verifier_is_evicted_by_another_accounts_redeem() {
         let then = Instant::now();
         let mut verifiers = Verifiers::default();
-        verifiers.stash("abandoned".to_owned(), secret("first"), then);
+        verifiers.stash(
+            "abandoned".to_owned(),
+            "s-first".to_owned(),
+            secret("first"),
+            then,
+        );
         assert!(
             verifiers
                 .redeem("other", then + VERIFIER_LIFETIME)
