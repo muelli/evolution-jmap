@@ -734,6 +734,9 @@ impl WsTransportManager {
         is_idempotent: bool,
         cancel: Option<&CancelFlag>,
     ) -> ApiCallAttempt {
+        if cancel.is_some_and(CancelFlag::is_cancelled) {
+            return ApiCallAttempt::Error(Error::Cancelled);
+        }
         if !self.inner.will_use_websocket() {
             return ApiCallAttempt::FallbackToHttp;
         }
