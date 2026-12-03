@@ -208,7 +208,7 @@ pub struct ClientRegistrationRequest<'a> {
 }
 
 /// A client registered with a deployment, as RFC 7591 §3.2.1 hands one back.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ClientRegistration {
     /// RFC 7591 §3.2.1's one required response field.
     pub client_id: String,
@@ -220,6 +220,20 @@ pub struct ClientRegistration {
     /// rather than defaulted: a missing expiry on an issued secret is a
     /// malformed response.
     pub client_secret_expires_at: Option<u64>,
+}
+
+/// Shows no client secret. It shows only whether one is present.
+impl std::fmt::Debug for ClientRegistration {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClientRegistration")
+            .field("client_id", &self.client_id)
+            .field(
+                "client_secret",
+                &self.client_secret.as_ref().map(|_| "<redacted>"),
+            )
+            .field("client_secret_expires_at", &self.client_secret_expires_at)
+            .finish()
+    }
 }
 
 /// The registration request body, RFC 7591 §2's fields this client sends and
@@ -324,8 +338,17 @@ pub fn register_client(
 /// The SHA-256 challenge hash is sent with the authorization request.
 /// The raw verifier secret is sent to the token endpoint during code exchange.
 /// This protects against authorization code interception attacks (RFC 8252 Section 8.1).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct PkceVerifier(String);
+
+/// Shows no verifier.
+impl std::fmt::Debug for PkceVerifier {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("PkceVerifier")
+            .field(&format_args!("<redacted>"))
+            .finish()
+    }
+}
 
 impl PkceVerifier {
     /// A fresh verifier: 32 octets from the OS random source, base64url
@@ -604,6 +627,21 @@ mod tests {
         AuthorizationServer, ClientRegistration, PkceVerifier, metadata_url, parse_token_response,
     };
     use crate::error::Error;
+
+    #[test]
+    fn debug_output_hides_the_pkce_verifier_and_the_client_secret() {
+        let verifier = PkceVerifier::generate();
+        let shown = format!("{verifier:?}");
+        assert!(!shown.contains(verifier.secret()), "{shown}");
+        let registration = ClientRegistration {
+            client_id: "id-1".into(),
+            client_secret: Some("s3cret-value".into()),
+            client_secret_expires_at: Some(0),
+        };
+        let shown = format!("{registration:?}");
+        assert!(!shown.contains("s3cret-value"), "{shown}");
+        assert!(shown.contains("id-1"), "{shown}");
+    }
 
     #[test]
     fn a_deployment_at_the_root_publishes_at_the_well_known_path() {
