@@ -33,6 +33,8 @@ pub enum WebSocketUpgradeFault {
     HttpStatus(u16),
     /// Complete `101 Switching Protocols` with a wrong or missing `Sec-WebSocket-Protocol` header.
     WrongSubprotocol(Option<String>),
+    /// Read the upgrade request, then close the connection with no response, as a server restart does.
+    CloseBeforeResponse,
 }
 
 struct WsClientHandle {
@@ -433,6 +435,30 @@ impl Callback for UpgradeAuth {
     }
 }
 
+/// Apply [`WebSocketUpgradeFault::CloseBeforeResponse`]; return `true` when the connection is closed.
+fn close_before_response(stream: &TcpStream, state: &Mutex<ServerState>) -> bool {
+    {
+        let mut guard = state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.websocket_upgrade_fault != Some(WebSocketUpgradeFault::CloseBeforeResponse) {
+            return false;
+        }
+        guard.websocket.upgrade_attempts += 1;
+    }
+    let mut head = Vec::new();
+    let mut buf = [0u8; 1024];
+    let mut reader = stream;
+    while !head.windows(4).any(|w| w == b"\r\n\r\n") && head.len() < 16 * 1024 {
+        match io::Read::read(&mut reader, &mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => head.extend_from_slice(&buf[..n]),
+        }
+    }
+    let _ = stream.shutdown(Shutdown::Both);
+    true
+}
+
 fn handle_ws_connection(
     stream: TcpStream,
     state: Arc<Mutex<ServerState>>,
@@ -444,6 +470,10 @@ fn handle_ws_connection(
     let Ok(raw_clone) = stream.try_clone() else {
         return;
     };
+
+    if close_before_response(&stream, &state) {
+        return;
+    }
 
     let caller_slot = Arc::new(Mutex::new(None));
     let auth_slot = Arc::new(Mutex::new(None));

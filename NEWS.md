@@ -9,6 +9,12 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 `0.8.1-rc1` (2026-12-02) is the first release candidate for 0.8.1.
 
+- After a server restart, Evolution uses the WebSocket again for its
+  requests. Before, if the server refused one WebSocket connection, for
+  example while it restarted, Evolution sent every request over plain
+  HTTP until you closed Evolution. Now Evolution tries the WebSocket again
+  after a short time. The log has one `info` line when it changes to HTTP
+  and one when the WebSocket works again.
 - A second "Look Up Account Details" in the collection account wizard no
   longer reads the settings of the wizard from a background thread. Before,
   a change of the account in the wizard during the lookup could crash
