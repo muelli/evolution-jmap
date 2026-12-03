@@ -618,6 +618,9 @@ struct SubmitJob {
     notice: Arc<Mutex<Option<String>>>,
     /// The page. Its dispose clears this reference, and frees its widgets.
     page: WeakBackend,
+    /// Sends `source` to the registry after the save changed its remembered
+    /// script. The editor commits its sources before the submit of a page.
+    write_source: fn(&SendSource) -> Result<(), String>,
 }
 
 unsafe extern "C" fn drop_job(data: gpointer) {
@@ -636,16 +639,31 @@ unsafe extern "C" fn submit_thread(
     guard("JmapVacationPage::submit_thread", (), || {
         // SAFETY: `submit` attached the job. This is a borrow; the task frees it.
         let job = unsafe { &*task_data.cast::<SubmitJob>() };
-        let settings: Box<dyn VacationSettings> = match &job.source {
-            Some(s) => unsafe { Box::new(settings::SourceSettings::new(s.as_ptr())) },
-            None => Box::new(settings::InMemorySettings::new()),
+        // SAFETY: the job keeps a reference to the source.
+        let on_source = job
+            .source
+            .as_ref()
+            .map(|s| unsafe { settings::SourceSettings::new(s.as_ptr()) });
+        let in_memory = settings::InMemorySettings::new();
+        let settings: &dyn VacationSettings = match &on_source {
+            Some(on_source) => on_source,
+            None => &in_memory,
         };
-        match io::save_with_settings(
+        let saved = io::save_with_settings(
             &job.link,
             job.patch.clone(),
             job.if_in_state.clone(),
-            settings.as_ref(),
-        ) {
+            settings,
+        );
+        // The editor committed the source before this submit. Send the
+        // remembered script to the registry, also after a failed save.
+        if let (Some(source), Some(on_source)) = (&job.source, &on_source)
+            && on_source.stored()
+            && let Err(reason) = (job.write_source)(source)
+        {
+            tracing::warn!(%reason, "the remembered filter script did not get to the registry");
+        }
+        match saved {
             // SAFETY: `task` is the live task of this thread function.
             Ok(io::SaveOutcome::Saved | io::SaveOutcome::RestoredScript { .. }) => unsafe {
                 g_task_return_boolean(task, GTRUE)
@@ -729,6 +747,7 @@ unsafe extern "C" fn submit(
                         notice: Arc::new(Mutex::new(None)),
                         // SAFETY: the page is live during its own vfunc.
                         page: unsafe { WeakBackend::new(page.cast()) },
+                        write_source: settings::write_to_registry,
                     });
                     // SAFETY: the task is live and gets the ownership of the
                     // data (drop_job). run_in_thread keeps its own reference,
@@ -1389,6 +1408,7 @@ mod tests {
             notice: Arc::new(Mutex::new(Some(notice.to_owned()))),
             // SAFETY: the contract of this function.
             page: unsafe { WeakBackend::new(page) },
+            write_source: |_| Ok(()),
         }
     }
 
@@ -1456,5 +1476,91 @@ mod tests {
             }
             assert_eq!(status_after_a_notice(true), "before");
         });
+    }
+
+    /// The data of each source that `record_write` gets.
+    static WRITTEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    fn record_write(source: &SendSource) -> Result<(), String> {
+        // SAFETY: `SendSource` keeps the source alive. The string is new.
+        let data = unsafe {
+            let raw = eds_sys::e_source_to_string(source.as_ptr(), ptr::null_mut());
+            let data = read_string(raw).unwrap_or_default();
+            glib_sys::g_free(raw.cast());
+            data
+        };
+        WRITTEN.lock().unwrap().push(data);
+        Ok(())
+    }
+
+    /// The account editor commits its scratch sources before it submits the
+    /// pages. So the remembered script must go to the registry after the save.
+    #[test]
+    fn turning_vacation_on_sends_the_remembered_script_to_the_registry() {
+        use jmap_backend_core::source::OwnedSource;
+        use jmap_proto::sieve::SieveScript;
+
+        let server = MockServer::builder().sieve_vacation_script().start();
+        let client = Client::connect(server.origin(), Credentials::none()).unwrap();
+        let features = AccountFeatures::from_session(&client.session()).unwrap();
+        let link = Arc::new(AccountLink::without_refresh(client, features));
+        let account = link.features.account_id.clone();
+        let blob = {
+            let state = server.state();
+            let mut state = state.lock().unwrap();
+            let account = state.account_mut(&server.account_id()).unwrap();
+            account.add_blob("application/sieve", b"keep;\n".to_vec())
+        };
+        let script = link
+            .call(|client| {
+                client.sieve_script_create(&account, &SieveScript::new("my-rules", blob.clone()))
+            })
+            .unwrap();
+        let script_id = script.id.expect("id");
+        link.call(|client| client.sieve_script_activate(&account, &script_id))
+            .unwrap();
+
+        let scratch = OwnedSource::new("jmap-vacation-submit");
+        // SAFETY: a plain object stands in for the page. The test owns one
+        // reference to it, one to the task and one to the source, and
+        // releases each.
+        unsafe {
+            let page = gobject_sys::g_object_new_with_properties(
+                gobject_sys::G_TYPE_OBJECT,
+                0,
+                ptr::null_mut(),
+                ptr::null(),
+            );
+            let job = Box::new(SubmitJob {
+                link,
+                patch: serde_json::json!({"isEnabled": true, "subject": "Away"}),
+                if_in_state: None,
+                source: Some(SendSource::adopt(
+                    g_object_ref(scratch.as_ptr().cast()).cast(),
+                )),
+                notice: Arc::new(Mutex::new(None)),
+                page: WeakBackend::new(page),
+                write_source: record_write,
+            });
+            let task = g_task_new(page.cast(), ptr::null_mut(), None, ptr::null_mut());
+            g_task_set_task_data(task, Box::into_raw(job).cast(), Some(drop_job));
+            gio_sys::g_task_run_in_thread_sync(task, Some(submit_thread));
+            let mut error: *mut GError = ptr::null_mut();
+            assert_eq!(g_task_propagate_boolean(task, &mut error), GTRUE);
+            g_object_unref(task.cast());
+            g_object_unref(page);
+        }
+
+        let written = WRITTEN.lock().unwrap().clone();
+        assert_eq!(
+            written.len(),
+            1,
+            "the source was not sent to the registry: {written:?}"
+        );
+        assert!(
+            written[0].contains("[JMAP Vacation]") && written[0].contains(script_id.as_str()),
+            "the registry did not get the remembered script: {}",
+            written[0]
+        );
     }
 }

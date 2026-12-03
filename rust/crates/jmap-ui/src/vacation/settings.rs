@@ -15,19 +15,20 @@
 use std::ffi::CStr;
 use std::ptr;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use eds_sys::{
     E_SOURCE_PARAM_SETTING, ESource, ESourceExtension, ESourceExtensionClass,
-    e_source_extension_get_type, e_source_get_extension,
+    e_source_extension_get_type, e_source_get_extension, e_source_write_sync,
 };
-use glib_sys::GType;
+use glib_sys::{GError, GFALSE, GType, g_error_free};
 use gobject_sys::{
     G_PARAM_READWRITE, G_TYPE_STRING, GObject, GObjectClass, GParamSpec, GValue,
     g_object_class_install_property, g_object_set_property, g_param_spec_string,
     g_value_get_string, g_value_init, g_value_set_string, g_value_unset,
 };
 use jmap_backend_core::error::cstring_lossy;
-use jmap_backend_core::marshal::extension_if_present;
+use jmap_backend_core::marshal::{extension_if_present, read_string};
 use jmap_backend_core::subclass::{ObjectSubclass, register_static};
 use jmap_backend_core::trampoline::{guard, log_critical};
 
@@ -205,9 +206,33 @@ impl VacationSettings for InMemorySettings {
     }
 }
 
+/// Sends `source` to the registry (`e_source_write_sync`). The call blocks,
+/// so use it on a worker thread only.
+pub(crate) fn write_to_registry(source: &crate::link::SendSource) -> Result<(), String> {
+    let mut error: *mut GError = ptr::null_mut();
+    // SAFETY: `SendSource` keeps the source alive. A NULL cancellable and a
+    // writable out-parameter. This code owns the error and frees it.
+    unsafe {
+        if e_source_write_sync(source.as_ptr(), ptr::null_mut(), &mut error) != GFALSE {
+            return Ok(());
+        }
+        let message = if error.is_null() {
+            None
+        } else {
+            read_string((*error).message)
+        };
+        if !error.is_null() {
+            g_error_free(error);
+        }
+        Err(message.unwrap_or_default())
+    }
+}
+
 /// Settings backed by an `ESource`.
 pub struct SourceSettings {
     source: *mut ESource,
+    /// True after a store. Then the source must go to the registry.
+    stored: AtomicBool,
 }
 
 impl SourceSettings {
@@ -217,7 +242,15 @@ impl SourceSettings {
     ///
     /// `source` must be a valid `ESource`.
     pub unsafe fn new(source: *mut ESource) -> Self {
-        Self { source }
+        Self {
+            source,
+            stored: AtomicBool::new(false),
+        }
+    }
+
+    /// True when a store changed the source.
+    pub fn stored(&self) -> bool {
+        self.stored.load(Ordering::Relaxed)
     }
 }
 
@@ -244,6 +277,7 @@ impl VacationSettings for SourceSettings {
 
     fn store_remembered_script(&self, script: Option<&RememberedScript>) {
         ensure_registered();
+        self.stored.store(true, Ordering::Relaxed);
         let ext: *mut VacationExtension =
             unsafe { e_source_get_extension(self.source, EXTENSION_NAME.as_ptr()).cast() };
         let (id_c, name_c) = match script {
