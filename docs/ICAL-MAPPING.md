@@ -623,7 +623,7 @@ Each drawable alert becomes this text, in key order:
 BEGIN:VALARM
 UID:<key>
 ACTION:DISPLAY
-TRIGGER[;RELATED=END]:<offset>
+TRIGGER[;RELATED=END]:<offset>      (or TRIGGER;VALUE=DATE-TIME:<UTC date-time>)
 DESCRIPTION:<event title>      (only when the title is not empty)
 END:VALARM
 ```
@@ -636,9 +636,11 @@ has no text. The mapping therefore uses the event title.
 - The key is an `Id`.
 - The object has no members except `@type`, `trigger` and `action`.
 - `@type` is absent or `Alert`. `action` is absent or `display`.
-- `trigger` has no members except `@type`, `offset` and `relativeTo`. Its
-  `@type` is absent or `OffsetTrigger`. `offset` is a signed duration.
-  `relativeTo` is absent, `start` or `end`.
+- `trigger` is an `OffsetTrigger` or an `AbsoluteTrigger`. An `OffsetTrigger`
+  has no members except `@type`, `offset` and `relativeTo`. `offset` is a
+  signed duration. `relativeTo` is absent, `start` or `end`. An
+  `AbsoluteTrigger` has no members except `@type` and `when`. `when` is a UTC
+  date-time with whole seconds and an upper case `Z`.
 
 `maps_alerts` is true if every alert is drawable and `useDefaultAlerts` is not
 `true` (as a field or in `extra`). If `useDefaultAlerts` is `true`, the mapping
@@ -647,7 +649,12 @@ writes no `VALARM`.
 ### 7.2 Reading
 
 The mapping reads only `ACTION:DISPLAY` with a duration `TRIGGER` and a
-`RELATED` that is absent, `START` or `END`. It reads it as
+`RELATED` that is absent, `START` or `END`, or with a `TRIGGER;VALUE=DATE-TIME`.
+A date-time in UTC becomes
+`{"@type": "Alert", "trigger": {"@type": "AbsoluteTrigger", "when": ...}, "action": "display"}`.
+A date-time with a `TZID` that the document defines is converted to UTC. A time that occurs twice is read as its first occurrence. A time that does not occur is read with the offset before the gap (RFC 5545 §3.3.5). An
+absolute trigger stays at its instant when the event moves. A recurring event
+keeps it as one instant and does not shift it for each occurrence. It reads it as
 `{"@type": "Alert", "trigger": {"@type": "OffsetTrigger", "offset": ..., ["relativeTo": "end"]}, "action": "display"}`.
 The offset keeps its sign and drops a leading `+`. The mapping writes zero as
 `PT0S` or `-PT0S`.
@@ -662,7 +669,8 @@ series thus keeps its reminders for the later occurrences.
 The mapping drops these items on read:
 
 - `ACTION:AUDIO`, `EMAIL` and `PROCEDURE`
-- `TRIGGER;VALUE=DATE-TIME`
+- `TRIGGER;VALUE=DATE-TIME` that names no instant: a floating time, or a
+  `TZID` that the document does not define
 - `REPEAT` and the `DURATION` of the alarm (the mapping keeps only the first
   trigger)
 - an `ACKNOWLEDGED` with a `TZID`, or one that does not name an instant
@@ -682,7 +690,7 @@ into one entry.
 
 The save replaces `alerts` whole. It does this only if `maps_alerts` is true for
 the event of the server. Without this rule, the save would delete an alert that
-the line cannot show (mail, sound, absolute trigger, an `acknowledged` that is
+the line cannot show (mail, sound, an absolute trigger that is no UTC instant, an `acknowledged` that is
 not a UTC date-time, any extra member). The mapping draws `@type`, `trigger`,
 `action` and `acknowledged`.
 
@@ -692,7 +700,7 @@ Why the mapping does not do more:
   does not carry them.
 - A sound or a program has no RFC 8984 action.
 - An offset that the mapping guesses from an absolute trigger would move when
-  the event moves.
+  the event moves. The mapping keeps an absolute trigger as an absolute trigger.
 
 ### 7.4 `useDefaultAlerts`
 

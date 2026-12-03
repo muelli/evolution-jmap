@@ -98,7 +98,7 @@
 //! shapes that `drawn_alert` accepts. With these shapes, every alert maps, so
 //! the patch is a literal round trip with `edited.alerts`.
 //! `alerts_left_alone_when_current_holds_one_maps_alerts_refuses` adds an
-//! `AbsoluteTrigger` alert to `current`. `drawn_trigger` maps it in neither
+//! `email` alert to `current`. `drawn_alert` maps it in neither
 //! direction, so `maps_alerts(current)` is false. Then `diff_alerts` leaves the
 //! whole property alone and does not carry the one entry forward. A property
 //! that is replaced whole has no key to leave unnamed. The test checks that the
@@ -563,14 +563,13 @@ fn arb_related() -> impl Strategy<Value = Option<&'static str>> {
     prop::option::of(Just("end"))
 }
 
-/// An Alert shape that `drawn_trigger` maps in neither direction: an
-/// `AbsoluteTrigger` (RFC 8984 §4.5.4). `drawn_trigger` maps only an
-/// `OffsetTrigger`.
+/// An Alert shape that `drawn_alert` maps in neither direction: one with the
+/// `email` action. `drawn_alert` maps only `display`.
 fn unmappable_alert_value() -> Value {
     json!({
         "@type": "Alert",
-        "trigger": {"@type": "AbsoluteTrigger", "when": "2026-01-15T12:00:00Z"},
-        "action": "display",
+        "trigger": {"@type": "OffsetTrigger", "offset": "-PT15M"},
+        "action": "email",
     })
 }
 
