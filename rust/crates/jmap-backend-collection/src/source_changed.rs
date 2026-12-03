@@ -52,10 +52,11 @@
 //!
 //! [`AccountWatch`] gives the same answer as `need_update_folders` in EWS. A
 //! populate marks the account unproven, and a successful fan-out marks it
-//! proven. A `"changed"` repopulates only while the account is unproven, and
-//! only when the login settings differ from those the populate read. Thus the
-//! edit that repairs a broken account gets its retry, and later edits cost
-//! nothing.
+//! proven. Only a fan-out that started after the last populate counts: an
+//! older fan-out used older settings. A `"changed"` repopulates only while the
+//! account is unproven, and only when the login settings differ from those the
+//! populate read. Thus the edit that repairs a broken account gets its retry,
+//! and later edits cost nothing.
 //!
 //! The cost is the opposite case. If a *working* account gets a broken host,
 //! nothing notices until something else connects it again. EWS accepts the
@@ -152,8 +153,9 @@ pub unsafe fn login_fingerprint(source: *mut ESource) -> u64 {
 pub struct AccountWatch {
     /// Whether the `"changed"` handler of the account is already connected.
     connected: AtomicBool,
-    /// Whether a fan-out has succeeded since the last populate began.
-    proven: AtomicBool,
+    /// The count of populates, shifted left by one. The low bit is set when a
+    /// fan-out that started after the last populate succeeded.
+    proof: AtomicU64,
     /// The [`login_fingerprint`] that the last populate read from the account.
     /// Zero means "no populate has recorded one", so an edit causes a retry.
     /// That is the safe direction. It cannot occur, because only a populate
@@ -166,7 +168,7 @@ impl AccountWatch {
     pub const fn new() -> Self {
         Self {
             connected: AtomicBool::new(false),
-            proven: AtomicBool::new(false),
+            proof: AtomicU64::new(0),
             login: AtomicU64::new(0),
         }
     }
@@ -186,29 +188,60 @@ impl AccountWatch {
     /// with them.
     pub fn populating(&self, login: u64) {
         self.login.store(login, Ordering::SeqCst);
-        self.proven.store(false, Ordering::SeqCst);
+        // One atomic step clears the proven bit and counts the populate.
+        let _ = self
+            .proof
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |proof| {
+                Some((proof & !PROVEN).wrapping_add(STEP))
+            });
     }
 
-    /// A fan-out succeeded: this code reached the server of the account, and
-    /// the server accepted its credentials.
-    pub fn proven(&self) {
-        self.proven.store(true, Ordering::SeqCst);
+    /// A fan-out starts. Call this before the fan-out reads the settings of
+    /// the account.
+    pub fn fan_out_starts(&self) -> FanOut {
+        FanOut(self.proof.load(Ordering::SeqCst) & !PROVEN)
+    }
+
+    /// The fan-out `fan_out` succeeded: this code reached the server of the
+    /// account, and the server accepted its credentials.
+    ///
+    /// A populate after the start of the fan-out read newer settings. The
+    /// fan-out did not prove those settings, so this call then does nothing.
+    pub fn proven(&self, fan_out: FanOut) {
+        let _ = self.proof.compare_exchange(
+            fan_out.0,
+            fan_out.0 | PROVEN,
+            Ordering::SeqCst,
+            Ordering::SeqCst,
+        );
     }
 
     /// Whether an edit that gives the account the [`login_fingerprint`]
     /// `login` needs a new populate.
     pub fn wants_repopulate(&self, login: u64) -> bool {
-        !self.proven.load(Ordering::SeqCst) && self.login.load(Ordering::SeqCst) != login
+        self.proof.load(Ordering::SeqCst) & PROVEN == 0
+            && self.login.load(Ordering::SeqCst) != login
     }
 }
+
+/// The low bit of [`AccountWatch`] `proof`: a fan-out proved the settings.
+const PROVEN: u64 = 1;
+/// The value that one populate adds to [`AccountWatch`] `proof`.
+const STEP: u64 = 2;
+
+/// The populate count at the start of one fan-out. [`AccountWatch::proven`]
+/// compares it with the count at the end.
+#[derive(Debug, Clone, Copy)]
+pub struct FanOut(u64);
 
 #[cfg(test)]
 mod tests {
     use super::AccountWatch;
 
-    /// The fingerprints of the login settings of two accounts.
+    /// The fingerprints of the login settings of three accounts.
     const ONE_SERVER: u64 = 0x1111_1111_1111_1111;
     const ANOTHER_SERVER: u64 = 0x2222_2222_2222_2222;
+    const THIRD_SERVER: u64 = 0x3333_3333_3333_3333;
 
     #[test]
     fn only_the_first_caller_connects() {
@@ -254,7 +287,7 @@ mod tests {
     fn an_edit_after_a_working_login_asks_for_nothing() {
         let watch = AccountWatch::new();
         watch.populating(ONE_SERVER);
-        watch.proven();
+        watch.proven(watch.fan_out_starts());
 
         assert!(
             !watch.wants_repopulate(ANOTHER_SERVER),
@@ -266,7 +299,7 @@ mod tests {
     #[test]
     fn a_reconnect_makes_the_account_unproven_again() {
         let watch = AccountWatch::new();
-        watch.proven();
+        watch.proven(watch.fan_out_starts());
         watch.populating(ONE_SERVER);
 
         assert!(
@@ -279,12 +312,28 @@ mod tests {
     fn the_connection_survives_a_repopulate() {
         let watch = AccountWatch::new();
         assert!(watch.claim_connection());
-        watch.proven();
+        watch.proven(watch.fan_out_starts());
         watch.populating(ONE_SERVER);
 
         assert!(
             !watch.claim_connection(),
             "a populate re-run by the handler must not connect a second one"
+        );
+    }
+
+    #[test]
+    fn a_fan_out_that_ends_after_an_edit_does_not_prove_the_edit() {
+        let watch = AccountWatch::new();
+        watch.populating(ONE_SERVER);
+        let old_fan_out = watch.fan_out_starts();
+        // The user changes the server while the first fan-out still runs.
+        watch.populating(ANOTHER_SERVER);
+        watch.proven(old_fan_out);
+
+        assert!(
+            watch.wants_repopulate(THIRD_SERVER),
+            "the fan-out with the old server proved the new server, so the \
+             edit that repairs the new server gets no populate"
         );
     }
 }
