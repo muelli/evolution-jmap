@@ -158,7 +158,7 @@ def _write_counts(totals, path, interval):
             pass
 
 
-def serve(listen_port, target_host, target_port, count_path=None, drop_path=None, interval=5.0):
+def serve(listen_port, target_host, target_port, count_path=None, interval=5.0, drop_path=None):
     totals = Totals()
     drop = Drop(drop_path) if drop_path else None
     if drop:
@@ -176,4 +176,4 @@ def serve(listen_port, target_host, target_port, count_path=None, drop_path=None
 
 if __name__ == "__main__":
     serve(int(sys.argv[1]), sys.argv[2], int(sys.argv[3]),
-          sys.argv[4] if len(sys.argv) > 4 else None, sys.argv[5] if len(sys.argv) > 5 else None)
+          sys.argv[4] if len(sys.argv) > 4 else None, drop_path=sys.argv[5] if len(sys.argv) > 5 else None)

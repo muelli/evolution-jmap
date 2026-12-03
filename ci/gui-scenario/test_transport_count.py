@@ -215,6 +215,7 @@ class RelayTest(unittest.TestCase):
             while True:
                 try:
                     client = socket.create_connection(("127.0.0.1", port))
+                    client.settimeout(10)
                     break
                 except OSError:
                     if time.monotonic() > deadline:

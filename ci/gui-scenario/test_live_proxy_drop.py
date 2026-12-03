@@ -51,7 +51,8 @@ class DropTest(unittest.TestCase):
         echo_server(target)
         threading.Thread(
             target=live_proxy.serve,
-            args=(self.port, "127.0.0.1", target, os.path.join(self.directory.name, "t.json"), self.drop),
+            args=(self.port, "127.0.0.1", target, os.path.join(self.directory.name, "t.json")),
+            kwargs={"drop_path": self.drop},
             daemon=True,
         ).start()
         for _ in range(50):
