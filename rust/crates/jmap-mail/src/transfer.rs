@@ -145,8 +145,8 @@
 //! id in one account only (RFC 8621 §4.1). Such a filing names the account
 //! of its destination ([`Filing::other_account`]) and goes through
 //! [`JmapStore::transfer_between_accounts`](crate::store::JmapStore::transfer_between_accounts):
-//! the server copies the blob and imports it, and a move then removes the
-//! original.
+//! the server copies the message (`Email/copy`, or `Blob/copy` and
+//! `Email/import`), and a move then removes the original.
 //!
 //! Without a connection, only the source row carries the filing
 //! (`hold_filing`). The destination folder gets no row, because the message
@@ -155,8 +155,8 @@
 //! sent (`send_held_first`).
 //!
 //! The steps of the transfer are not one transaction. If the connection
-//! drops after the import and before the removal of the original, the next
-//! replay imports the message again.
+//! drops after the copy and before the removal of the original, the next
+//! replay copies the message again, unless the server refuses a duplicate.
 //!
 //! ## Stopping a transfer
 //!
