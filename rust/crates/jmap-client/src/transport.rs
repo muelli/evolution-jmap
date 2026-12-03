@@ -234,7 +234,7 @@ mod ureq_transport {
 
             tracing::trace!(
                 method = ?req.current_method,
-                url = %req.current_url,
+                url = %crate::url::redact_url(&req.current_url),
                 redirect_count,
                 "sending HTTP request"
             );
@@ -261,7 +261,7 @@ mod ureq_transport {
             }
 
             let response = result.map_err(|error| {
-                tracing::debug!(url = %req.current_url, %error, "HTTP request failed");
+                tracing::debug!(url = %crate::url::redact_url(&req.current_url), %error, "HTTP request failed");
                 TransportError::Failed(error.to_string())
             })?;
 
@@ -338,7 +338,7 @@ mod ureq_transport {
 
             tracing::trace!(
                 status,
-                final_url = %req.current_url,
+                final_url = %crate::url::redact_url(&req.current_url),
                 redirected = req.current_url != req.original_url,
                 "received HTTP response"
             );

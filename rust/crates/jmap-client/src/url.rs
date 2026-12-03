@@ -61,6 +61,19 @@ pub(crate) fn has_userinfo(url: &str) -> bool {
     rest[..rest.find(['/', '?', '#', '\\']).unwrap_or(rest.len())].contains('@')
 }
 
+/// `url` for a log line or an error text: no userinfo, no fragment, and the query replaced by `?…`.
+pub(crate) fn redact_url(url: &str) -> String {
+    let (scheme, rest) = url
+        .split_once("://")
+        .map_or(("", url), |(scheme, rest)| (scheme, rest));
+    let prefix = if scheme.is_empty() { "" } else { "://" };
+    let end = rest.find(['/', '?', '#', '\\']).unwrap_or(rest.len());
+    let host = rest[..end].rsplit('@').next().unwrap_or_default();
+    let tail = rest[end..].split('#').next().unwrap_or_default();
+    let (path, query) = tail.split_once('?').map_or((tail, ""), |(p, _)| (p, "?…"));
+    format!("{scheme}{prefix}{host}{path}{query}")
+}
+
 /// Replaces `url`'s scheme and authority with `origin`'s, keeping path and query untouched.
 ///
 /// Backs [`crate::ClientBuilder::rebase_urls_to_origin`].
@@ -310,7 +323,8 @@ mod tests {
 
     use super::{
         downgrades, encode_template_value, has_userinfo, is_loopback, may_carry_credentials,
-        origin, origin_of, rebase_origin, resolve_redirect, same_origin, split_http_scheme,
+        origin, origin_of, rebase_origin, redact_url, resolve_redirect, same_origin,
+        split_http_scheme,
     };
 
     #[test]
@@ -754,6 +768,17 @@ mod tests {
             .unwrap(),
             "Http://other.example.com/session"
         );
+    }
+
+    #[test]
+    fn redact_url_drops_userinfo_query_and_fragment() {
+        assert_eq!(
+            redact_url("https://user:pw@host:8443/es/path?token=abc&x=1#frag"),
+            "https://host:8443/es/path?…"
+        );
+        assert_eq!(redact_url("http://host?token=abc"), "http://host?…");
+        assert_eq!(redact_url("https://host/a@b"), "https://host/a@b");
+        assert_eq!(redact_url("https://host/es"), "https://host/es");
     }
 
     #[test]

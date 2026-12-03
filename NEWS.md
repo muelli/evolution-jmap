@@ -153,6 +153,9 @@ SPDX-License-Identifier: GPL-3.0-or-later
   the server, and the number of connections Evolution keeps open. Set
   `EVOLUTION_JMAP_WEBSOCKET=0` to turn this off for troubleshooting; see
   "Logs and debug output" in the user guide.
+- Debug logs no longer show a password in the server address or the query
+  of an event stream address. A server address with a user name and a
+  password in it is now refused. Enter them in the account instead.
 
 ## 0.8.0 (2026-12-01)
 
