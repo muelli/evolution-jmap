@@ -13,6 +13,8 @@
 //! - Permanent upgrade failures (proxy 200/407, non-401/429 4xx, wrong or
 //!   missing `Sec-WebSocket-Protocol`) fall back to HTTP for the session and
 //!   log once at INFO.
+//! - After a WebSocket worked in the session, a failed upgrade falls back to
+//!   HTTP until a retry with backoff works again.
 //! - `maxConcurrentRequests`, `maxSizeRequest`, and response size limits hold
 //!   over WebSocket too.
 
@@ -781,6 +783,102 @@ fn upgrade_failure_wrong_subprotocol_falls_back_to_http_for_session_and_logs_onc
     assert_permanent_upgrade_fallback_logs_once_at_info(WebSocketUpgradeFault::WrongSubprotocol(
         None,
     ));
+}
+
+fn assert_failed_upgrade_after_websocket_worked_retries_websocket(fault: WebSocketUpgradeFault) {
+    let server = MockServer::builder().with_websocket().start();
+    let client = Client::builder()
+        .websocket_config(fast_ws_config())
+        .connect(server.origin(), Credentials::none())
+        .expect("connect");
+
+    let (_, events) = capture_logs(|| {
+        assert_eq!(
+            client.echo(json!({"call": 0})).expect("echo"),
+            json!({"call": 0})
+        );
+        assert_eq!(
+            server.websocket_requests(),
+            1,
+            "the first call uses WebSocket"
+        );
+
+        // The server restarts: the socket drops and the next upgrade fails.
+        server.set_websocket_upgrade_fault(Some(fault.clone()));
+        server.drop_websocket_connections();
+        assert!(
+            wait_until(Duration::from_secs(2), || {
+                client.transport_mode() != TransportMode::WebSocket
+            }),
+            "the client must see the dropped socket"
+        );
+        let attempts = server.websocket_upgrade_attempts();
+        assert!(
+            wait_until(Duration::from_secs(2), || {
+                let _ = client.echo(json!({"call": 1})).expect("HTTP call");
+                server.websocket_upgrade_attempts() > attempts
+            }),
+            "the client must try the upgrade again after the drop"
+        );
+        let http_calls = server.api_requests();
+        assert!(http_calls >= 1, "calls during the failure use HTTP");
+
+        // The server is back: WebSocket must carry the requests again.
+        server.set_websocket_upgrade_fault(None);
+        assert!(
+            wait_until(Duration::from_secs(2), || {
+                let _ = client.echo(json!({"call": 2})).expect("call");
+                server.websocket_requests() > 1
+            }),
+            "WebSocket must carry requests again after the failed upgrade {fault:?}"
+        );
+        let after = server.api_requests();
+        let _ = client.echo(json!({"call": 3})).expect("echo");
+        assert_eq!(server.api_requests(), after, "no more HTTP calls");
+        assert_eq!(client.transport_mode(), TransportMode::WebSocket);
+    });
+
+    let info: Vec<&str> = events
+        .iter()
+        .filter(|e| e.level == Level::INFO)
+        .filter_map(RecordedEvent::message)
+        .collect();
+    assert_eq!(
+        info.iter()
+            .filter(|m| m.starts_with("WebSocket upgrade failed; falling back to HTTP"))
+            .count(),
+        1,
+        "one INFO line for the fallback, got {info:#?}"
+    );
+    assert_eq!(
+        info.iter()
+            .filter(|m| m.starts_with("WebSocket works again"))
+            .count(),
+        1,
+        "one INFO line for the return, got {info:#?}"
+    );
+    let warns_or_errors: Vec<&RecordedEvent> = events
+        .iter()
+        .filter(|e| e.level == Level::WARN || e.level == Level::ERROR)
+        .collect();
+    assert!(
+        warns_or_errors.is_empty(),
+        "no WARN or ERROR for {fault:?}, got {warns_or_errors:#?}"
+    );
+}
+
+#[test]
+fn a_restart_during_the_upgrade_after_websocket_worked_retries_websocket() {
+    assert_failed_upgrade_after_websocket_worked_retries_websocket(
+        WebSocketUpgradeFault::CloseBeforeResponse,
+    );
+}
+
+#[test]
+fn a_refused_upgrade_after_websocket_worked_retries_websocket() {
+    assert_failed_upgrade_after_websocket_worked_retries_websocket(
+        WebSocketUpgradeFault::HttpStatus(404),
+    );
 }
 
 #[test]
