@@ -43,9 +43,9 @@ jobs:
       - run: ci/dovecot-oracle.sh start
       - name: Run every scenario
         run: |
-          # live-smoke needs --live and a real JMAP server; it always fails
-          # here, so it is not part of this mock-only run.
-          scenarios=$(cd ci/gui-scenario/scenarios && ls *.py | sed 's/\.py$//' | grep -v '^live-smoke$')
+          # live-smoke and soak need --live and a real JMAP server. They
+          # always fail here, so they are not part of this mock-only run.
+          scenarios=$(cd ci/gui-scenario/scenarios && ls *.py | sed 's/\.py$//' | grep -v -e '^live-smoke$' -e '^soak$')
           # The earlier "start" step ran in its own shell, so its env
           # export of the oracle's container host and port never reached
           # this step. Source it again here, in the shell that calls run.sh.
