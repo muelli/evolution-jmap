@@ -1438,6 +1438,43 @@ impl JmapStore {
         }
     }
 
+    /// [`Self::import_message`] for a queued append: it first looks for an
+    /// earlier import of the same bytes, and imports only if there is none.
+    ///
+    /// The server can run an import and lose the answer. The queued row then
+    /// stays, and a plain import on the next walk makes a second copy.
+    pub fn import_queued_message(
+        &self,
+        mailbox: &Id,
+        owner: Option<&Id>,
+        source: Vec<u8>,
+        keywords: &Keywords,
+        received_at: Option<i64>,
+    ) -> Result<Id, StoreError> {
+        let connection = self.connection().ok_or(StoreError::Disconnected)?;
+        let sync = {
+            let guard = read(connection);
+            let sync = guard.as_ref().ok_or(StoreError::Disconnected)?;
+            Arc::clone(sync)
+        };
+        let account = owner.cloned().unwrap_or_else(|| sync.account_id().clone());
+        let found = retry_once_after(
+            || sync.find_import_as(&account, mailbox, &source, received_at),
+            SyncError::is_unauthorized,
+            || self.refresh_credentials(&sync),
+        )
+        .map_err(StoreError::from)?;
+        if let Some(id) = found {
+            tracing::debug!(
+                mailbox_id = mailbox.as_str(),
+                uid = id.as_str(),
+                "a queued append is on the server already"
+            );
+            return Ok(id);
+        }
+        self.import_message(mailbox, owner, source, keywords, received_at)
+    }
+
     /// Sets if the user wants to see a folder. This is the write of
     /// `subscribe_folder_sync` and `unsubscribe_folder_sync` of
     /// `CamelSubscribable`.

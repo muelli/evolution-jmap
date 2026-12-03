@@ -352,7 +352,9 @@ pub(crate) unsafe fn replay_append(
     let recv = unsafe { received_at(info.as_ptr()) };
 
     let result = match unsafe { parent_store(folder) } {
-        Some(store) => store.import_message(append.mailbox(), owner, source, &keywords, recv),
+        Some(store) => {
+            store.import_queued_message(append.mailbox(), owner, source, &keywords, recv)
+        }
         None => Err(StoreError::Disconnected),
     };
     let new_uid = match result {

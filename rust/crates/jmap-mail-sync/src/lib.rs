@@ -999,6 +999,54 @@ impl MailSync {
             .ok_or_else(|| SyncError::protocol("Email/import created a message without an id"))
     }
 
+    /// The id of an email in `mailbox` that an earlier `Email/import` of
+    /// `source` made, or `None`.
+    ///
+    /// The server can run an import and lose the answer, for example when the
+    /// connection drops. Call this before the import of a queued append runs
+    /// again, so the message does not land two times.
+    ///
+    /// A match has the same size and the same `Message-ID` header. For a
+    /// message with no `Message-ID`, a match has the same size and the same
+    /// `receivedAt` second (RFC 8621 Section 4.4.1). With neither, the answer
+    /// is `None`.
+    pub fn find_import_as(
+        &self,
+        account: &Id,
+        mailbox: &Id,
+        source: &[u8],
+        received_at: Option<i64>,
+    ) -> Result<Option<Id>, SyncError> {
+        let size = source.len() as u64;
+        let condition = EmailQueryFilter::in_mailbox(mailbox.clone())
+            .min_size(size)
+            .max_size(size + 1);
+        let condition = match (message_id_of(source), received_at) {
+            (Some(message_id), _) => condition.header("Message-ID", message_id),
+            (None, Some(seconds)) => {
+                let (Some(after), Some(before)) =
+                    (date::utc_date(seconds), date::utc_date(seconds + 1))
+                else {
+                    return Ok(None);
+                };
+                condition
+                    .after(UtcDate::new(after))
+                    .before(UtcDate::new(before))
+            }
+            (None, None) => return Ok(None),
+        };
+        let found = self.client.email_query_then_get(
+            account,
+            Filter::condition(condition),
+            None,
+            Some(&["id", "size"]),
+        )?;
+        Ok(found
+            .into_iter()
+            .find(|email| email.size == Some(size))
+            .and_then(|email| email.id))
+    }
+
     /// Sends one message (the `send_to_sync` of a `CamelTransport`).
     ///
     /// One upload and two requests, in this order, for the reasons that
@@ -1652,13 +1700,56 @@ const MAX_QUERY_PAGES: usize = 1024;
 /// that does not obey the RFC.
 const FALLBACK_OBJECTS_IN_GET: usize = 50;
 
+/// The `Message-ID` of an RFC 5322 message, without angle brackets.
+///
+/// The function reads the header block only, and joins folded lines.
+fn message_id_of(source: &[u8]) -> Option<String> {
+    let mut value: Option<Vec<u8>> = None;
+    for line in source.split(|&byte| byte == b'\n') {
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        if line.is_empty() {
+            break;
+        }
+        if line.starts_with(b" ") || line.starts_with(b"\t") {
+            if let Some(value) = value.as_mut() {
+                value.extend_from_slice(line);
+            }
+            continue;
+        }
+        if value.is_some() {
+            break;
+        }
+        if let Some(rest) = line
+            .get(..11)
+            .filter(|name| name.eq_ignore_ascii_case(b"message-id:"))
+            .map(|_| &line[11..])
+        {
+            value = Some(rest.to_vec());
+        }
+    }
+    let value = String::from_utf8(value?).ok()?;
+    let id = value.trim().trim_start_matches('<');
+    let id = id.split('>').next().unwrap_or(id).trim();
+    (!id.is_empty()).then(|| id.to_owned())
+}
+
 /// The maximum number of ids in one `Email/get` from this client, for all
 /// server limits.
 const MAX_OBJECTS_PER_GET: usize = 500;
 
 #[cfg(test)]
 mod tests {
-    use super::created_folder_name;
+    use super::{created_folder_name, message_id_of};
+
+    #[test]
+    fn the_message_id_comes_from_the_header_block_only() {
+        let source =
+            b"Subject: Hi\r\nmessage-id:\r\n  <a.b@example.test>\r\n\r\nMessage-ID: <body@x>\r\n";
+        assert_eq!(message_id_of(source).as_deref(), Some("a.b@example.test"));
+        assert_eq!(message_id_of(b"Subject: Hi\n\nMessage-ID: <x@y>\n"), None);
+        assert_eq!(message_id_of(b"Message-ID: <>\r\n\r\n"), None);
+        assert_eq!(message_id_of(b"Message-IDs: <x@y>\r\n\r\n"), None);
+    }
 
     /// The mock server always returns the requested name unchanged. Thus a live
     /// test cannot show the blank or normalised cases, so this test calls the
