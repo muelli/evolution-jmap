@@ -9,6 +9,10 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 `0.8.1-rc1` (2026-12-02) is the first release candidate for 0.8.1.
 
+- After the push connection to the server drops and connects again, mail,
+  contacts and calendars now look for changes at once. Before, a change
+  made on the server during the interruption showed only after the next
+  change or the next scheduled refresh.
 - The Filters page no longer loses text that you type while it saves the
   script. Before, the answer of the save put the saved text back in the
   editor and moved the cursor to the end.

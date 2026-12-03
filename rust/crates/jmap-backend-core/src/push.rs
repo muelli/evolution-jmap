@@ -50,13 +50,14 @@
 use std::collections::BTreeMap;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gobject_sys::GObject;
-use jmap_client::eventsource::{SharedHeaders, expand_url};
+use jmap_client::eventsource::{EventSourceItem, SharedHeaders, expand_url};
 use jmap_client::transport::CancelFlag;
 use jmap_client::{
-    Client, EventSourceSubscription, WebSocketPushSubscription, WebSocketPushTimeouts,
+    Client, EventSourceSubscription, WebSocketPushItem, WebSocketPushSubscription,
+    WebSocketPushTimeouts,
 };
 use jmap_proto::Id;
 use jmap_proto::State;
@@ -84,6 +85,47 @@ const PING_SECONDS: u32 = 120;
 /// How long [`PushRefresh::stop`] waits for the subscription to close after
 /// the pump has dropped the action.
 const CLOSE_WAIT: Duration = Duration::from_secs(1);
+
+/// The shortest time between two refreshes for a reconnect gap. A stream that
+/// connects and drops in a loop then costs one refresh per interval.
+const GAP_REFRESH_INTERVAL: Duration = Duration::from_secs(10);
+
+/// One event of a push stream, as the pump sees it.
+enum PushEvent {
+    State(StateChange),
+    /// The stream connected again after a drop.
+    Reconnected,
+}
+
+/// Decides when the refresh for a reconnect gap runs.
+///
+/// A server need not send again the `StateChange` objects of the time when
+/// the stream was down, so each reconnect needs one refresh. A reconnect
+/// during the interval waits for its end; it is not lost.
+#[derive(Default)]
+struct GapRefresh {
+    waiting: bool,
+    last: Option<Instant>,
+}
+
+impl GapRefresh {
+    fn reconnected(&mut self) {
+        self.waiting = true;
+    }
+
+    /// True one time for each interval in which a reconnect waits.
+    fn take_due(&mut self, now: Instant) -> bool {
+        let too_soon = self
+            .last
+            .is_some_and(|last| now.saturating_duration_since(last) < GAP_REFRESH_INTERVAL);
+        if !self.waiting || too_soon {
+            return false;
+        }
+        self.waiting = false;
+        self.last = Some(now);
+        true
+    }
+}
 
 /// The `Authorization` header that `client` sends now, as push headers.
 /// Returns no header for an unauthenticated client.
@@ -223,6 +265,9 @@ impl PushRefresh {
     /// account, if `types` is empty). Most callers ignore it and always
     /// refresh. But a caller that must know which JMAP type changed
     /// (`jmap-mail`, message vs. folder list) needs it.
+    ///
+    /// `refresh` also runs with all of `types` after the stream connects
+    /// again, because the changes of the gap get no push.
     pub fn start(
         url: String,
         headers: Vec<(String, String)>,
@@ -241,7 +286,12 @@ impl PushRefresh {
             false,
             account_id,
             types,
-            move || subscription.recv_timeout(POLL_INTERVAL),
+            move || {
+                Some(match subscription.recv_item_timeout(POLL_INTERVAL)? {
+                    EventSourceItem::State(change) => PushEvent::State(change),
+                    EventSourceItem::Reconnected { .. } => PushEvent::Reconnected,
+                })
+            },
             refresh,
         )
     }
@@ -262,7 +312,12 @@ impl PushRefresh {
             true,
             account_id,
             types,
-            move || subscription.recv_timeout(POLL_INTERVAL),
+            move || {
+                Some(match subscription.recv_item_timeout(POLL_INTERVAL)? {
+                    WebSocketPushItem::State(change) => PushEvent::State(change),
+                    WebSocketPushItem::Reconnected { .. } => PushEvent::Reconnected,
+                })
+            },
             refresh,
         )
     }
@@ -275,7 +330,7 @@ impl PushRefresh {
         is_websocket: bool,
         account_id: Id,
         types: Vec<String>,
-        mut recv_next: impl FnMut() -> Option<StateChange> + Send + 'static,
+        mut recv_next: impl FnMut() -> Option<PushEvent> + Send + 'static,
         refresh: impl Fn(&[String]) + Send + 'static,
     ) -> Self {
         let (phase, phases) = mpsc::channel();
@@ -283,17 +338,28 @@ impl PushRefresh {
             let cancel = cancel.clone();
             thread::spawn(move || {
                 let mut last_state: BTreeMap<String, State> = BTreeMap::new();
+                let mut gap = GapRefresh::default();
                 while !cancel.is_cancelled() {
-                    let Some(change) = recv_next() else {
-                        continue;
-                    };
-                    let matched = concerns(&change, &account_id, &types, &mut last_state);
-                    if !matched.is_empty() {
+                    match recv_next() {
+                        Some(PushEvent::State(change)) => {
+                            let matched = concerns(&change, &account_id, &types, &mut last_state);
+                            if !matched.is_empty() {
+                                tracing::debug!(
+                                    account_id = account_id.as_str(),
+                                    "a pushed StateChange concerns this backend; scheduling a refresh"
+                                );
+                                refresh(&matched);
+                            }
+                        }
+                        Some(PushEvent::Reconnected) => gap.reconnected(),
+                        None => {}
+                    }
+                    if gap.take_due(Instant::now()) {
                         tracing::debug!(
                             account_id = account_id.as_str(),
-                            "a pushed StateChange concerns this backend; scheduling a refresh"
+                            "the push stream connected again; scheduling a refresh for the gap"
                         );
-                        refresh(&matched);
+                        refresh(&types);
                     }
                 }
                 drop(refresh);
@@ -493,9 +559,8 @@ fn concerns(
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::Instant;
+    use std::sync::{Arc, Mutex};
 
     use jmap_client::eventsource::expand_url;
 
@@ -854,6 +919,76 @@ mod tests {
             refreshes.load(Ordering::SeqCst),
             2,
             "the repeated state must not have produced a third refresh"
+        );
+    }
+
+    /// The server does not send again a `StateChange` that it sent while the
+    /// stream was down (Stalwart does not; RFC 8620 §7.3 does not require
+    /// it). Thus a new connection after a drop must run the refresh action
+    /// once, for each watched type, with no push at all.
+    #[test]
+    fn a_reconnect_runs_the_refresh_action_for_the_gap() {
+        let server = jmap_mock::MockServer::builder().start();
+        let url = expand_url(
+            &format!("{}/eventsource", server.origin()),
+            &["ContactCard", "AddressBook"],
+            false,
+            0,
+        );
+        let seen = Arc::new(Mutex::new(Vec::<Vec<String>>::new()));
+        let sink = Arc::clone(&seen);
+        let push = PushRefresh::start(
+            url,
+            Vec::new(),
+            Id::new("a1"),
+            names(&["ContactCard", "AddressBook"]),
+            move |types: &[String]| sink.lock().unwrap().push(types.to_vec()),
+        );
+        server.wait_for_event_source_subscriber(Duration::from_secs(5));
+        assert!(
+            seen.lock().unwrap().is_empty(),
+            "the first connection is not a gap"
+        );
+
+        push.drop_connection();
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while seen.lock().unwrap().is_empty() {
+            assert!(
+                Instant::now() < deadline,
+                "the stream connected again, but no refresh ran for the gap"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![names(&["ContactCard", "AddressBook"])],
+            "one refresh, for each watched type"
+        );
+    }
+
+    #[test]
+    fn a_flapping_stream_gets_one_gap_refresh_per_interval() {
+        let start = Instant::now();
+        let mut gap = GapRefresh::default();
+        assert!(!gap.take_due(start), "no reconnect, no refresh");
+
+        gap.reconnected();
+        assert!(gap.take_due(start), "the first reconnect refreshes at once");
+        assert!(!gap.take_due(start), "one reconnect gives one refresh");
+
+        gap.reconnected();
+        gap.reconnected();
+        let early = start + GAP_REFRESH_INTERVAL / 2;
+        assert!(
+            !gap.take_due(early),
+            "a second refresh waits for the interval"
+        );
+        let late = start + GAP_REFRESH_INTERVAL;
+        assert!(gap.take_due(late), "the waiting refresh is not lost");
+        assert!(
+            !gap.take_due(late),
+            "two reconnects in the wait give one refresh"
         );
     }
 
