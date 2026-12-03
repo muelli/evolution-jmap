@@ -277,7 +277,7 @@ struct UiState {
     revoke: *mut GtkWidget,
     add: *mut GtkWidget,
     /// Item 193(a): a "Change…" button, next to Add and Revoke. Sensitive
-    /// under the same condition as Revoke ([`update_row_action_sensitivity`]).
+    /// under the same condition as Revoke ([`update_sensitivity`]).
     change: *mut GtkWidget,
     /// Parallel to the store's rows: row `i`'s delegate. The selected row's
     /// principal and levels come from here, not from reading the store
@@ -293,6 +293,9 @@ struct UiState {
     /// initial load never finished (`link` is still `None`) never sets this:
     /// it already shows its own offline message.
     offline: bool,
+    /// True from the start of a write until its answer arrives. The page is
+    /// read-only meanwhile, so that a second write cannot start.
+    busy: bool,
 }
 
 /// State of the principal picker dialog ([`ask_for_principal`]), in a box as
@@ -495,9 +498,9 @@ unsafe fn append_picker_row(store: *mut GtkListStore, name: &str, email: &str) {
 /// `cell` must be the state of a live page, on the main thread. No borrow of
 /// it may be held.
 unsafe fn fill_list(cell: &RefCell<UiState>, loaded: &Loaded) {
-    let (status, store, view, add) = {
+    let (status, store, offline) = {
         let ui = cell.borrow();
-        (ui.status, ui.store, ui.view, ui.add)
+        (ui.status, ui.store, ui.offline)
     };
     // SAFETY: these are live children of the page. No borrow of `cell` is
     // held during these calls.
@@ -517,20 +520,22 @@ unsafe fn fill_list(cell: &RefCell<UiState>, loaded: &Loaded) {
                 &mail_level_label(delegate.mail_level),
             );
         }
-        let text = if loaded.delegates.is_empty() {
+        let text = if offline {
+            cstring_lossy(&translate(OFFLINE))
+        } else if loaded.delegates.is_empty() {
             cstring_lossy(&translate(NO_DELEGATES))
         } else {
             cstring_lossy("")
         };
         gtk_label_set_text(status.cast(), text.as_ptr());
-        gtk_widget_set_sensitive(view, GTRUE);
-        gtk_widget_set_sensitive(add, GTRUE);
     }
     {
         let mut ui = cell.borrow_mut();
         ui.delegates = loaded.delegates.clone();
         ui.labels = loaded.labels.clone();
     }
+    // SAFETY: the widgets are live, and no borrow of `cell` is held.
+    unsafe { update_sensitivity(cell) };
 }
 
 /// The text a calendar delegation level shows in its column.
@@ -668,6 +673,7 @@ unsafe fn build_widgets_with(page: *mut GObject, shell: *mut GObject) {
                 delegates: Vec::new(),
                 labels: BTreeMap::new(),
                 offline: false,
+                busy: false,
             }),
         );
 
@@ -775,28 +781,45 @@ unsafe fn selected_row(selection: *mut GtkTreeSelection) -> Option<usize> {
     }
 }
 
-/// Sets the Revoke and Change buttons' sensitivity from whether a row is
-/// selected and the account is reachable (a live `link`, the same gate
-/// every write in this crate uses). Both depend on exactly the same
-/// condition: a row to act on.
+/// Sets the sensitivity of the list and of the Add, Revoke and Change
+/// buttons. All four need a reachable account that is online, with no write
+/// in flight. Revoke and Change also need a selected row.
+///
+/// Every path that changes one of these conditions calls this function. Thus
+/// the order of the events (a write answer, an offline change) does not matter.
 ///
 /// # Safety
 ///
 /// `cell` must be the state of a live page, on the main thread. No borrow
 /// of it may be held.
-unsafe fn update_row_action_sensitivity(cell: &RefCell<UiState>) {
-    let (revoke, change, selected, has_link) = {
+unsafe fn update_sensitivity(cell: &RefCell<UiState>) {
+    let (view, add, revoke, change, selected, usable) = {
         let ui = cell.borrow();
         // SAFETY: the view is a live child of the page.
         let selected = unsafe { selected_row(gtk_tree_view_get_selection(ui.view.cast())) };
-        (ui.revoke, ui.change, selected, ui.link.is_some())
+        let usable = ui.link.is_some() && !ui.offline && !ui.busy;
+        (ui.view, ui.add, ui.revoke, ui.change, selected, usable)
     };
-    let sensitive = flag(selected.is_some() && has_link);
-    // SAFETY: both buttons are live children of the page.
+    let row_action = flag(usable && selected.is_some());
+    // SAFETY: all four are live children of the page.
     unsafe {
-        gtk_widget_set_sensitive(revoke, sensitive);
-        gtk_widget_set_sensitive(change, sensitive);
+        gtk_widget_set_sensitive(view, flag(usable));
+        gtk_widget_set_sensitive(add, flag(usable));
+        gtk_widget_set_sensitive(revoke, row_action);
+        gtk_widget_set_sensitive(change, row_action);
     }
+}
+
+/// Marks the start of a write and makes the page read-only until
+/// [`apply_write_outcome`].
+///
+/// # Safety
+///
+/// As [`update_sensitivity`].
+unsafe fn begin_write(cell: &RefCell<UiState>) {
+    cell.borrow_mut().busy = true;
+    // SAFETY: per the contract of this function.
+    unsafe { update_sensitivity(cell) };
 }
 
 /// `GFALSE`/`GTRUE` for a `bool`.
@@ -823,30 +846,17 @@ unsafe fn apply_offline_change(cell: &RefCell<UiState>, offline: bool) {
         ui.offline = offline;
     }
     tracing::trace!(offline, "delegates: page offline state changed");
-    let (view, add, revoke, change, status) = {
-        let ui = cell.borrow();
-        (ui.view, ui.add, ui.revoke, ui.change, ui.status)
+    let status = cell.borrow().status;
+    let text = if offline {
+        cstring_lossy(&translate(OFFLINE))
+    } else {
+        cstring_lossy("")
     };
-    // SAFETY: these are live children of the page. No borrow of `cell` is
+    // SAFETY: the label is a live child of the page. No borrow of `cell` is
     // held during these calls.
     unsafe {
-        if offline {
-            gtk_widget_set_sensitive(view, GFALSE);
-            gtk_widget_set_sensitive(add, GFALSE);
-            gtk_widget_set_sensitive(revoke, GFALSE);
-            gtk_widget_set_sensitive(change, GFALSE);
-            let text = cstring_lossy(&translate(OFFLINE));
-            gtk_label_set_text(status.cast(), text.as_ptr());
-        } else {
-            gtk_widget_set_sensitive(view, GTRUE);
-            gtk_widget_set_sensitive(add, GTRUE);
-            gtk_label_set_text(status.cast(), c"".as_ptr());
-        }
-    }
-    if !offline {
-        // SAFETY: as above; Revoke's and Change's sensitivity also depends
-        // on the selection, which going offline never changed.
-        unsafe { update_row_action_sensitivity(cell) };
+        gtk_label_set_text(status.cast(), text.as_ptr());
+        update_sensitivity(cell);
     }
 }
 
@@ -890,7 +900,7 @@ unsafe extern "C" fn on_selection_changed(_selection: *mut GObject, page: gpoint
             return;
         };
         // SAFETY: as above.
-        unsafe { update_row_action_sensitivity(cell) };
+        unsafe { update_sensitivity(cell) };
     });
 }
 
@@ -908,7 +918,7 @@ unsafe extern "C" fn on_revoke(_button: *mut GObject, page: gpointer) {
         let Some(cell) = (unsafe { state(page.cast()) }) else {
             return;
         };
-        let (link, principal_id, view, revoke, add, change) = {
+        let (link, principal_id) = {
             let ui = cell.borrow();
             let Some(link) = ui.link.clone() else {
                 return;
@@ -921,22 +931,10 @@ unsafe extern "C" fn on_revoke(_button: *mut GObject, page: gpointer) {
             let Some(delegate) = ui.delegates.get(row).cloned() else {
                 return;
             };
-            (
-                link,
-                delegate.principal_id,
-                ui.view,
-                ui.revoke,
-                ui.add,
-                ui.change,
-            )
+            (link, delegate.principal_id)
         };
-        // SAFETY: all four are live children of the page.
-        unsafe {
-            gtk_widget_set_sensitive(view, GFALSE);
-            gtk_widget_set_sensitive(revoke, GFALSE);
-            gtk_widget_set_sensitive(add, GFALSE);
-            gtk_widget_set_sensitive(change, GFALSE);
-        }
+        // SAFETY: the widgets are live, and no borrow of `cell` is held.
+        unsafe { begin_write(cell) };
         tracing::trace!(action = "revoke", "delegates: action started");
         let work = move || io::revoke(&link, &principal_id);
         let finish = |page: *mut GObject, outcome: Result<Loaded, String>| {
@@ -1594,17 +1592,8 @@ unsafe extern "C" fn on_add(_button: *mut GObject, page: gpointer) {
         let Some(result) = answer else {
             return;
         };
-        let (view, revoke, add, change) = {
-            let ui = cell.borrow();
-            (ui.view, ui.revoke, ui.add, ui.change)
-        };
-        // SAFETY: all four are live children of the page.
-        unsafe {
-            gtk_widget_set_sensitive(view, GFALSE);
-            gtk_widget_set_sensitive(revoke, GFALSE);
-            gtk_widget_set_sensitive(add, GFALSE);
-            gtk_widget_set_sensitive(change, GFALSE);
-        }
+        // SAFETY: the widgets are live, and no borrow of `cell` is held.
+        unsafe { begin_write(cell) };
         tracing::trace!(action = "grant", "delegates: action started");
         let work = move || {
             let principal_id = io::resolve_principal(&link, &result.principal)?;
@@ -1627,8 +1616,8 @@ unsafe extern "C" fn on_add(_button: *mut GObject, page: gpointer) {
 
 /// Applies the result of [`on_revoke`]'s, [`on_add`]'s or [`act_change`]'s
 /// round trip: the fresh list on success, or `failed` (with the server's
-/// reason) on the status label otherwise. Either way, the view, Add,
-/// Change and Revoke become usable again. `action` is `"grant"`,
+/// reason) on the status label otherwise. Either way the write is over, and
+/// [`update_sensitivity`] decides what is usable again. `action` is `"grant"`,
 /// `"revoke"` or `"change"`, for the item 182(c) trace line only; it never
 /// carries the principal id or the server's reason text.
 ///
@@ -1644,6 +1633,7 @@ unsafe fn apply_write_outcome(
     let Some(cell) = (unsafe { state(page.cast()) }) else {
         return;
     };
+    cell.borrow_mut().busy = false;
     match outcome {
         Ok(loaded) => {
             tracing::trace!(action, "delegates: action written");
@@ -1659,17 +1649,8 @@ unsafe fn apply_write_outcome(
             unsafe { gtk_label_set_text(status.cast(), text.as_ptr()) };
         }
     }
-    let (view, add) = {
-        let ui = cell.borrow();
-        (ui.view, ui.add)
-    };
-    // SAFETY: both are live children of the page. The Revoke button's own
-    // sensitivity depends on the (now cleared) selection, not a flat GTRUE.
-    unsafe {
-        gtk_widget_set_sensitive(view, GTRUE);
-        gtk_widget_set_sensitive(add, GTRUE);
-        update_row_action_sensitivity(cell);
-    }
+    // SAFETY: the widgets are live, and no borrow of `cell` is held.
+    unsafe { update_sensitivity(cell) };
 }
 
 /// The `clicked` handler of the Change button: opens the Add dialog
@@ -1763,17 +1744,8 @@ unsafe fn act_change(page: *mut GObject) {
     let Some(result) = answer else {
         return;
     };
-    let (view, revoke, add, change) = {
-        let ui = cell.borrow();
-        (ui.view, ui.revoke, ui.add, ui.change)
-    };
-    // SAFETY: all four are live children of the page.
-    unsafe {
-        gtk_widget_set_sensitive(view, GFALSE);
-        gtk_widget_set_sensitive(revoke, GFALSE);
-        gtk_widget_set_sensitive(add, GFALSE);
-        gtk_widget_set_sensitive(change, GFALSE);
-    }
+    // SAFETY: the widgets are live, and no borrow of `cell` is held.
+    unsafe { begin_write(cell) };
     tracing::trace!(action = "change", "delegates: action started");
     let work = move || {
         io::grant(
@@ -2681,6 +2653,125 @@ mod tests {
                     has(&captured, Level::TRACE, "action", "revoke"),
                     "expected the trace lines to name the revoke action, got {captured:?}"
                 );
+
+                gtk_widget_destroy(page);
+            }
+        });
+    }
+
+    /// A loaded page with one delegate, its row selected. Needs a display.
+    ///
+    /// # Safety
+    ///
+    /// Call on the GTK test thread, after `gtk_init_check`.
+    unsafe fn page_with_bob_selected(server: &jmap_mock::MockServer) -> *mut GtkWidget {
+        use jmap_client::{Client, Credentials};
+
+        let client = Client::connect(server.origin(), Credentials::none()).unwrap();
+        let features =
+            crate::session_cache::AccountFeatures::from_session(&client.session()).unwrap();
+        let link = Arc::new(AccountLink::without_refresh(client, features));
+        let loaded = Loaded {
+            delegates: vec![crate::delegation::Delegate {
+                principal_id: Id::new("P-bob"),
+                calendar_level: CalendarDelegationLevel::Reviewer,
+                address_book_level: AddressBookDelegationLevel::None,
+                mail_level: crate::delegation::MailDelegationLevel::None,
+            }],
+            offered: true,
+            labels: Default::default(),
+        };
+        // SAFETY: GTK is initialized on this thread, per the contract.
+        unsafe {
+            let page = gtk_scrolled_window_new(ptr::null_mut(), ptr::null_mut());
+            build_widgets(page.cast());
+            apply_outcome(page.cast(), LoadOutcome::Loaded((link, loaded)));
+            let view = state(page.cast()).unwrap().borrow().view;
+            let path = evo_sys::gtk_tree_path_new_from_indicesv([0].as_mut_ptr(), 1);
+            evo_sys::gtk_tree_view_set_cursor(view.cast(), path, ptr::null_mut(), GFALSE);
+            evo_sys::gtk_tree_path_free(path);
+            page
+        }
+    }
+
+    /// The network drops and returns while a write is in flight. The page
+    /// stays locked until the answer of the write arrives: a second write
+    /// must not start beside the first.
+    #[test]
+    fn an_offline_flap_during_a_write_keeps_the_page_locked() {
+        crate::gtk_test_main::run(|| {
+            // SAFETY: no arguments. GTK stays on this thread for the whole test.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            let server = jmap_mock::MockServer::builder().start();
+            // SAFETY: a worker thread runs `io::revoke` against the mock. Its
+            // answer waits in the main context until `pump_until` runs.
+            unsafe {
+                let page = page_with_bob_selected(&server);
+                let cell = state(page.cast()).unwrap();
+                let (view, add, revoke, change) = {
+                    let ui = cell.borrow();
+                    (ui.view, ui.add, ui.revoke, ui.change)
+                };
+
+                on_revoke(ptr::null_mut(), page.cast());
+                apply_offline_change(cell, true);
+                apply_offline_change(cell, false);
+
+                assert!(!get_sensitive(view), "the list is usable during the write");
+                assert!(!get_sensitive(add), "Add is usable during the write");
+                assert!(!get_sensitive(revoke), "Revoke is usable during the write");
+                assert!(!get_sensitive(change), "Change is usable during the write");
+
+                pump_until(|| get_sensitive(add), Duration::from_secs(5));
+                assert!(
+                    get_sensitive(view),
+                    "the list stayed locked after the write"
+                );
+
+                gtk_widget_destroy(page);
+            }
+        });
+    }
+
+    /// The account goes offline while a write is in flight. The answer of the
+    /// write fills the list, but the page stays locked and says offline.
+    #[test]
+    fn a_write_that_ends_while_offline_leaves_the_page_locked() {
+        crate::gtk_test_main::run(|| {
+            // SAFETY: no arguments. GTK stays on this thread for the whole test.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            let server = jmap_mock::MockServer::builder().start();
+            // SAFETY: as the test above.
+            unsafe {
+                let page = page_with_bob_selected(&server);
+                let cell = state(page.cast()).unwrap();
+                let (view, add, status) = {
+                    let ui = cell.borrow();
+                    (ui.view, ui.add, ui.status)
+                };
+
+                on_revoke(ptr::null_mut(), page.cast());
+                apply_offline_change(cell, true);
+                // The mock has no delegate, so the answer empties the list.
+                pump_until(
+                    || cell.borrow().delegates.is_empty(),
+                    Duration::from_secs(5),
+                );
+
+                assert!(!get_sensitive(view), "the list is usable while offline");
+                assert!(!get_sensitive(add), "Add is usable while offline");
+                let text =
+                    read_string(evo_sys::gtk_label_get_text(status.cast())).unwrap_or_default();
+                assert_eq!(text, translate(OFFLINE), "the status does not say offline");
+
+                apply_offline_change(cell, false);
+                assert!(get_sensitive(add), "Add stayed locked after reconnecting");
 
                 gtk_widget_destroy(page);
             }
