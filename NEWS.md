@@ -13,6 +13,11 @@ SPDX-License-Identifier: GPL-3.0-or-later
   active before is active again, also after you closed and opened the
   account editor. Before, the account did not keep the name of that
   script, so no filter script was active after the automatic replies.
+- On the Filters page, a rule dialog or a name dialog no longer works on
+  old data. Before, if a save answered while the dialog was open and the
+  script had changed on the server, OK wrote the old rule over the new one
+  or did nothing. Now the page tells you to try again. Also, a save no
+  longer starts while a dialog is open.
 - "Edit in External Editor" on the Filters page now saves into the script
   that you opened. Before, if you removed a script above it while the
   editor was open, the text of the editor went into a different script.
