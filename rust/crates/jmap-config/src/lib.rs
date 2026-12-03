@@ -150,6 +150,7 @@ pub mod oauth2_service;
 pub mod oauth2_setup;
 pub mod pending_delete;
 pub mod source_config;
+pub mod wizard_ticks;
 
 // Test binaries initialise the parent classes before their tests start threads.
 // Only the EDS types. The backends link this crate, but not Evolution's private

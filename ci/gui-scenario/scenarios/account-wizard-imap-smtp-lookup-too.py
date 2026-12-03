@@ -21,16 +21,25 @@ Evolution's autoconfig results keep a backend name that is already set, but
 its SRV results always set `imapx` and `smtp`. Thus only SRV records give
 the failure.
 
-The scenario keeps all lookups and all results on, as a user does. It does
-these steps in File > New > Collection Account:
+The account is JMAP only. Thus the results table shows only the parts that
+the wizard makes: while a JMAP result is on, the other Collection results
+and the Mail Receive and Mail Send groups are off.
+
+The scenario keeps all lookups on, as a user does. It does these steps in
+File > New > Collection Account:
 
 1. Enter the address and both servers, and look up.
-2. The JMAP OAuth 2.0, IMAP and SMTP results are on.
-3. Finish with these defaults.
-4. The collection has `BackendName=jmap` and `Method=JMAP`.
-5. The mail account and transport have the backend `jmap` and the method
+2. The JMAP OAuth 2.0 result is on. The Mail Receive and Mail Send groups
+   and the CalDAV result are off.
+3. Turn on Mail Receive: the JMAP result goes off. Turn on the JMAP result
+   again: Mail Receive goes off. On the mock, do the same with the CalDAV
+   result.
+4. Finish.
+5. The collection has `BackendName=jmap` and `Method=JMAP`, and no
+   `CalendarUrl` or `ContactsUrl`.
+6. The mail account and transport have the backend `jmap` and the method
    of the collection.
-6. The Inbox shows in the folder tree. The collection signs in with OAuth
+7. The Inbox shows in the folder tree. The collection signs in with OAuth
    2.0. No log has a refused sign-in or an error of evolution-jmap.
 
 With run.sh --live, the same steps run against a real server, with these
@@ -78,9 +87,9 @@ from scenario import (
 WIZARD = "New Collection Account"
 OAUTH2 = "JMAP account (OAuth 2.0)"
 PASSWORD_RESULT = "JMAP account (password)"
-IMAP = "IMAP server"
-SMTP = "SMTP server"
 CALDAV = "CalDAV server"
+MAIL_RECEIVE = "Mail Receive"
+MAIL_SEND = "Mail Send"
 ADDRESS = LIVE_USER or "alice@example.com"
 DOMAIN = ADDRESS.split("@", 1)[1]
 STUB_PORT = 8092
@@ -228,6 +237,40 @@ def _is_checked(table, prefix):
     return text.parent.getChildAtIndex(0).getState().contains(pyatspi.STATE_CHECKED)
 
 
+def _set_checked(table, prefix, enabled):
+    """Set the check box of a row with real mouse clicks.
+
+    The "toggle" action of the cell has no effect: the wizard takes the new
+    value from the renderer, and the renderer still holds the last drawn
+    row. The extents of the check box cell over AT-SPI ignore the indent of
+    the row, so click from the left edge of the text towards the left until
+    the state changes. A click that misses only selects the row.
+    """
+    if _is_checked(table, prefix) == enabled:
+        return
+    text = wait_find("table cell", prefix=prefix, root=table)
+    extents = text.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
+    y = extents.y + extents.height // 2
+    for offset in range(6, 60, 4):
+        pyatspi.Registry.generateMouseEvent(extents.x - offset, y, "b1c")
+        try:
+            wait_for(lambda: _is_checked(table, prefix) == enabled, f"{prefix!r} set", timeout=1)
+        except ScenarioFailure:
+            continue
+        say(f"row {prefix!r}: enabled={enabled}")
+        return
+    raise ScenarioFailure(f"no click sets the row {prefix!r} to {enabled}")
+
+
+def _expect_ticks(table, expected, step):
+    """Fail unless each row prefix of `expected` has its expected check state."""
+    found = {prefix: _is_checked(table, prefix) for prefix in expected}
+    say(f"{step}: {found}")
+    wrong = {prefix: on for prefix, on in found.items() if on != expected[prefix]}
+    if wrong:
+        raise ScenarioFailure(f"{step}: these rows have the wrong check state: {wrong}")
+
+
 def run():
     # The container has its own /etc/resolv.conf. On a host, the scenario
     # would change the resolver of the whole machine.
@@ -274,10 +317,15 @@ def _run():
     table = wait_find("tree table", root=wizard, showing=True)
     screenshot("results")
     jmap_result = PASSWORD_RESULT if LIVE_USER else OAUTH2
-    for result in (jmap_result, IMAP, SMTP):
-        if not _is_checked(table, result):
-            raise ScenarioFailure(f"the result {result!r} is not on by default")
-    say(f"results: {jmap_result!r}, {IMAP!r} and {SMTP!r} on")
+    others = [MAIL_RECEIVE, MAIL_SEND] + ([] if LIVE_USER else [CALDAV])
+    only_jmap = {jmap_result: True, **{other: False for other in others}}
+    _expect_ticks(table, only_jmap, "after the lookup")
+    for other in others:
+        _set_checked(table, other, True)
+        _expect_ticks(table, {jmap_result: False, other: True}, f"after {other!r} on")
+        _set_checked(table, jmap_result, True)
+        _expect_ticks(table, only_jmap, f"after {jmap_result!r} on again")
+    screenshot("results-only-jmap")
 
     do_action(next_button)
     do_action(wait_find("button", "Finish", root=wizard, showing=True))
@@ -294,6 +342,9 @@ def _run():
         raise ScenarioFailure(
             f"the collection has BackendName={backend} Method={method}, not jmap and {expected}"
         )
+    for key in ("CalendarUrl", "ContactsUrl"):
+        if _value(collection, "Collection", key):
+            raise ScenarioFailure(f"the JMAP collection has {key}={_value(collection, 'Collection', key)}")
 
     mail = wait_for(lambda: _mail_sources(uid), "the mail account, transport and identity")
     for group in ("Mail Account", "Mail Transport"):

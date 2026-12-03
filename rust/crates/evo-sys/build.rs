@@ -106,6 +106,9 @@ const ALLOWED_FUNCTIONS: &[&str] = &[
     "e_config_lookup_result_simple_add_string",
     "e_config_lookup_result_simple_add_boolean",
     "e_config_lookup_result_simple_add_uint",
+    // The results table of the collection wizard groups results by kind.
+    // `jmap-config` reads the kind to find the Mail Receive and Mail Send rows.
+    "e_config_lookup_result_get_kind",
     // `ESourceConfigBackend`'s own wrappers: the class this crate subclasses.
     "e_source_config_backend_.*",
     // Only `get_type` is here. `tests/source_config.rs` uses it to confirm
@@ -494,6 +497,23 @@ const ALLOWED_GTK_FUNCTIONS: &[&str] = &[
     // reaches that row from the button it was pressed on.
     "gtk_container_remove",
     "gtk_widget_get_parent",
+    // The results table of the collection wizard. `jmap-config` reads and
+    // writes its `GtkTreeStore` through the iterator that
+    // `gtk_tree_model_foreach` gives, so this crate allocates no
+    // `GtkTreeIter`. It finds the check box renderer of the first column.
+    "gtk_tree_view_get_model",
+    "gtk_tree_model_foreach",
+    "gtk_tree_model_get_value",
+    "gtk_tree_model_get_n_columns",
+    "gtk_tree_model_get_column_type",
+    "gtk_tree_store_set_value",
+    "gtk_cell_layout_get_cells",
+    // `jmap-config` uses these types to find the wizard, its table and the
+    // check box renderer. `tests/gtk.rs` checks them too.
+    "gtk_notebook_get_type",
+    "gtk_tree_store_get_type",
+    "gtk_cell_layout_get_type",
+    "gtk_cell_renderer_toggle_get_type",
     // This module never calls these. `tests/gtk.rs` uses them to confirm
     // the opaque handles above really are these classes.
     "gtk_tree_view_get_type",
@@ -759,6 +779,10 @@ const GTK_HANDLES: &[&str] = &[
     "GtkCellRenderer",
     "GtkTreeModel",
     "GtkListStore",
+    // The model of the results table of the collection wizard, and the
+    // interface of a column that lists its renderers.
+    "GtkTreeStore",
+    "GtkCellLayout",
     "GtkTreeSelection",
     // A row of the model, as a path of indices. The calls that make and
     // read one give and take a pointer, so this stays a handle too.
@@ -766,7 +790,8 @@ const GTK_HANDLES: &[&str] = &[
     // The row cursor of the model. This is the one name here that is a
     // real struct in GTK, not a class. It stays opaque because nothing in
     // this workspace allocates one: the two calls that take it get NULL,
-    // and the selection is read through `GtkTreePath` instead.
+    // the selection is read through `GtkTreePath`, and
+    // `gtk_tree_model_foreach` gives a pointer to its own iterator.
     "GtkTreeIter",
     // The rule dialog's own scroller for its condition and action rows.
     // `gtk_scrolled_window_new` takes two of these; this crate always
@@ -988,6 +1013,18 @@ fn main() {
              element_position: *const GtkAllocation,\n\
              user_data: *mut ::std::os::raw::c_void,\n\
              ),\n\
+             >;",
+        )
+        // The callback type of `gtk_tree_model_foreach`. Its signature names
+        // blocklisted `Gtk*` types, so bindgen does not generate it.
+        .raw_line(
+            "pub type GtkTreeModelForeachFunc = ::std::option::Option<\n\
+             unsafe extern \"C\" fn(\n\
+             model: *mut GtkTreeModel,\n\
+             path: *mut GtkTreePath,\n\
+             iter: *mut GtkTreeIter,\n\
+             data: *mut ::std::os::raw::c_void,\n\
+             ) -> gboolean,\n\
              >;",
         )
         // `GtkTextIter` (item 171b). Unlike every other `Gtk.*` type, this

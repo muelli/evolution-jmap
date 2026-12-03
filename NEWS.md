@@ -9,6 +9,11 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 `0.8.1-rc1` (2026-12-02) is the first release candidate for 0.8.1.
 
+- The collection account wizard now shows only the parts that it makes.
+  While a JMAP result is ticked, the other Collection results, such as
+  CalDAV, and the Mail Receive and Mail Send groups are not ticked. The
+  account is JMAP only, so these parts had no effect. To use one of them
+  instead, tick it, and the wizard unticks the JMAP results.
 - A JMAP account now has a `Sharing` page in its account settings. Use it
   to share an address book or a calendar with another person, read-only
   or read and write, and to change or stop a share. Refer to "Sharing
