@@ -87,6 +87,8 @@
 
 use std::ffi::CStr;
 use std::ptr;
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::time::Duration;
 
 use eds_sys::{
     E_SOURCE_EXTENSION_AUTHENTICATION, E_SOURCE_EXTENSION_COLLECTION, E_SOURCE_EXTENSION_SECURITY,
@@ -103,16 +105,19 @@ use evo_sys::{
     e_config_lookup_result_simple_add_uint, e_config_lookup_worker_get_type,
 };
 use gio_sys::GCancellable;
-use glib_sys::{GTRUE, GType, gchar, gint};
+use glib_sys::{GMainContext, GTRUE, GType, gchar, gint};
 use gobject_sys::{g_object_new, g_object_ref, g_object_unref};
 use jmap_backend_core::cancel::CancelBridge;
 use jmap_backend_core::error::cstring_lossy;
 use jmap_backend_core::extension::{Extension, ExtensionObject};
 use jmap_backend_core::i18n::{self, N_, translate_with};
+use jmap_backend_core::invoke::invoke_in;
 use jmap_backend_core::marshal::{extension_if_present, take_string};
 use jmap_backend_core::oauth2::OAUTH2_AUTH_METHOD;
 use jmap_backend_core::subclass::{InterfaceDecl, InterfaceImpl, registered_type};
 use jmap_backend_core::trampoline::guard;
+use jmap_backend_core::weak::WeakBackend;
+use jmap_client::CancelFlag;
 use jmap_client::transport::UreqTransport;
 
 use crate::account::{self, Account, BACKEND_NAME};
@@ -327,8 +332,8 @@ unsafe fn prior_server_of(source: *mut ESource, email: &str) -> Option<String> {
     if source.is_null() {
         return None;
     }
-    // The main thread owns the source and this runs on a worker thread. Thus
-    // hold a reference during the read.
+    // A `get-source` handler gives a source that it owns. Thus hold a
+    // reference during the read.
     // SAFETY: a valid source, and the check above makes sure it is not NULL.
     unsafe { g_object_ref(source.cast()) };
     // SAFETY: the source is valid and has a reference until the unref below.
@@ -336,6 +341,58 @@ unsafe fn prior_server_of(source: *mut ESource, email: &str) -> Option<String> {
     // SAFETY: releases the reference that the code above took.
     unsafe { g_object_unref(source.cast()) };
     server
+}
+
+/// How often a worker that waits for the main thread looks at its cancel flag.
+const CANCEL_POLL: Duration = Duration::from_millis(50);
+
+/// [`prior_server_of`] for the collection of `config_lookup`, read in the main
+/// thread.
+///
+/// `context` is NULL (the default main context) except in tests.
+/// The `get-source` handlers of the wizard and the assistant read their own
+/// fields with no lock. Thus this waits until `context` runs the read in the
+/// thread that owns it. It returns `None` when `cancel` is set first.
+///
+/// # Safety
+///
+/// `config_lookup` must be a valid `EConfigLookup` for the full call.
+/// `context` must be NULL or a valid `GMainContext`.
+unsafe fn prior_server_from_main(
+    context: *mut GMainContext,
+    config_lookup: *mut EConfigLookup,
+    email: &str,
+    cancel: &CancelFlag,
+) -> Option<String> {
+    // SAFETY: a valid lookup by this function's contract.
+    let weak = unsafe { WeakBackend::new(config_lookup.cast()) };
+    let email = email.to_owned();
+    let (reply, answer) = mpsc::channel();
+    let read = move || {
+        let server = weak.with_strong(|lookup| {
+            // SAFETY: `with_strong` holds a reference to the lookup. The
+            // source is NULL or one that the handler owns (`transfer none`).
+            unsafe {
+                let source =
+                    e_config_lookup_get_source(lookup.cast(), E_CONFIG_LOOKUP_SOURCE_COLLECTION);
+                prior_server_of(source, &email)
+            }
+        });
+        // A worker that stopped waiting dropped the receiver.
+        let _ = reply.send(server.flatten());
+    };
+    // SAFETY: a valid context or NULL, by this function's contract. Evolution
+    // iterates the default context in the main thread. A dropped closure
+    // closes the channel.
+    unsafe { invoke_in(context, "JmapConfigLookup::prior_server", read) };
+    loop {
+        match answer.recv_timeout(CANCEL_POLL) {
+            Ok(server) => return server,
+            Err(RecvTimeoutError::Disconnected) => return None,
+            Err(RecvTimeoutError::Timeout) if cancel.is_cancelled() => return None,
+            Err(RecvTimeoutError::Timeout) => {}
+        }
+    }
 }
 
 /// [`prior_server_of`] for a source on which the caller holds a reference.
@@ -704,18 +761,22 @@ unsafe extern "C" fn run(
         let Some(email) = param(params, E_CONFIG_LOOKUP_PARAM_EMAIL_ADDRESS) else {
             return;
         };
+        // SAFETY: `cancellable` is NULL or a valid `GCancellable` that EDS
+        // keeps alive during this call, by the contract of `run` (the same as
+        // the C signature of `e_config_lookup_worker_run`).
+        let bridge = CancelBridge::new(cancellable);
+        let cancel_flag = bridge.flag().clone();
         // A server that the user names has priority. If there is none, a lookup
         // that runs again starts from the host of the account (see
         // `prior_server`).
         let servers = param(params, E_CONFIG_LOOKUP_PARAM_SERVERS).or_else(|| {
             // SAFETY: `config_lookup` is the live lookup of this worker. The
-            // source it returns is NULL or one that the main thread owns
-            // (`transfer none`). `prior_server_of` takes a reference
-            // immediately. This makes the window smaller, but cannot close it.
-            let source =
-                e_config_lookup_get_source(config_lookup, E_CONFIG_LOOKUP_SOURCE_COLLECTION);
-            prior_server_of(source, &email)
+            // dispose of the lookup cancels the worker before it waits for it.
+            prior_server_from_main(ptr::null_mut(), config_lookup, &email, &cancel_flag)
         });
+        if cancel_flag.is_cancelled() {
+            return;
+        }
         // RFC 8620 §2.2: the provider can publish its JMAP host as a
         // `_jmap._tcp` record, and not answer at the bare email domain. This is
         // most important here: this worker decides if Evolution offers a JMAP
@@ -737,11 +798,6 @@ unsafe extern "C" fn run(
             "running JMAP config lookup worker"
         );
 
-        // SAFETY: `cancellable` is NULL or a valid `GCancellable` that EDS
-        // keeps alive during this call, by the contract of `run` (the same as
-        // the C signature of `e_config_lookup_worker_run`).
-        let bridge = CancelBridge::new(cancellable);
-        let cancel_flag = bridge.flag().clone();
         let transport = UreqTransport::default();
 
         let config = match discover_and_register(
@@ -798,6 +854,10 @@ mod tests {
 
     use std::ffi::CString;
     use std::ptr;
+    use std::time::Duration;
+
+    use glib_sys::GMainContext;
+    use jmap_client::CancelFlag;
 
     use eds_sys::e_source_new_with_uid;
     use evo_sys::{E_CONFIG_LOOKUP_RESULT_PRIORITY_IMAP, E_CONFIG_LOOKUP_RESULT_PRIORITY_SMTP};
@@ -805,7 +865,10 @@ mod tests {
     use jmap_collection_sync::Parts;
     use jmap_collection_sync::child_source::Connection;
 
-    use super::{PRIORITY, REDIRECT_URI, parse_target, prior_server, prior_server_of, probe_host};
+    use super::{
+        PRIORITY, REDIRECT_URI, parse_target, prior_server, prior_server_from_main,
+        prior_server_of, probe_host,
+    };
     use crate::account::{self, Account};
 
     #[test]
@@ -1127,5 +1190,55 @@ mod tests {
 
         assert_eq!(server.as_deref(), Some("https://jmap.example.net:443"));
         assert_eq!(none, None);
+    }
+
+    #[test]
+    fn a_cancel_ends_the_wait_for_a_busy_main_thread() {
+        // SAFETY: no arguments. The test owns the one reference.
+        let context = unsafe { glib_sys::g_main_context_new() };
+        let address = context as usize;
+        let (held, wait_held) = std::sync::mpsc::channel();
+        let (release, wait_release) = std::sync::mpsc::channel::<()>();
+        // Another thread owns the context and does not iterate it, as a busy
+        // main thread does. Thus the read cannot run.
+        let owner = std::thread::spawn(move || {
+            let context = address as *mut GMainContext;
+            // SAFETY: the test keeps its reference until this thread ends.
+            unsafe { glib_sys::g_main_context_acquire(context) };
+            held.send(()).expect("the test waits");
+            let _ = wait_release.recv();
+            // SAFETY: this thread acquired it above.
+            unsafe { glib_sys::g_main_context_release(context) };
+        });
+        wait_held.recv().expect("the owner acquires the context");
+        // SAFETY: a new plain GObject. The read never runs, so it never
+        // reaches a function of `EConfigLookup`.
+        let object = unsafe {
+            gobject_sys::g_object_new_with_properties(
+                gobject_sys::G_TYPE_OBJECT,
+                0,
+                ptr::null_mut(),
+                ptr::null_mut(),
+            )
+        };
+        let cancel = CancelFlag::new();
+        cancel.cancel();
+
+        let start = std::time::Instant::now();
+        // SAFETY: a valid context and a live object for the full call.
+        let server =
+            unsafe { prior_server_from_main(context, object.cast(), "alice@example.com", &cancel) };
+        let waited = start.elapsed();
+
+        drop(release);
+        owner.join().expect("the owner thread does not panic");
+        // SAFETY: the references that the test took above. The context frees
+        // the read that it never ran.
+        unsafe {
+            g_object_unref(object);
+            glib_sys::g_main_context_unref(context);
+        }
+        assert_eq!(server, None);
+        assert!(waited < Duration::from_secs(2), "the wait took {waited:?}");
     }
 }

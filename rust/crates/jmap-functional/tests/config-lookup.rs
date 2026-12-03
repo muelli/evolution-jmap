@@ -55,6 +55,12 @@ fn metadata(origin: &str) -> serde_json::Value {
 /// Runs the client in a new session under `name`, with `servers` as the
 /// optional third argument.
 fn run_lookup(name: &str, email: &str, servers: Option<&str>) -> Output {
+    run_client(name, email, servers.as_slice())
+}
+
+/// Runs the client in a new session under `name`, with `extra` after the
+/// email address.
+fn run_client(name: &str, email: &str, extra: &[&str]) -> Output {
     let client = required_path("JMAP_FUNCTIONAL_CONFIG_LOOKUP_CLIENT");
     let module = required_path("JMAP_FUNCTIONAL_CONFIG_LOOKUP_MODULE");
     let mut session = Session::new(Path::new(env!("CARGO_TARGET_TMPDIR")).join(name));
@@ -63,7 +69,7 @@ fn run_lookup(name: &str, email: &str, servers: Option<&str>) -> Output {
         .to_str()
         .expect("the session's module directory is UTF-8");
     let mut arguments = vec![module_dir, email];
-    arguments.extend(servers);
+    arguments.extend(extra);
     session.run(&client, &arguments)
 }
 
@@ -552,5 +558,47 @@ fn a_lookup_for_an_address_with_no_domain_is_silent() {
         seen.get("result-count"),
         Some(&"0"),
         "an address with no domain got a result\n{report}"
+    );
+}
+
+#[test]
+fn a_second_lookup_reads_the_collection_in_the_main_thread() {
+    // A second lookup in the wizard starts from the server of the collection.
+    // The wizard reads its own fields in "get-source" with no lock, so the
+    // worker must not emit it from its own thread.
+    let server = MockServer::builder()
+        .oauth_authorization_server(metadata)
+        .oauth_client_registration(|_request| (201, json!({"client_id": CLIENT_ID})))
+        .start();
+    let prior = server
+        .origin()
+        .strip_prefix("http://")
+        .expect("the origin of the mock is plain HTTP");
+
+    let output = run_client("config-lookup-prior", EMAIL_ADDRESS, &["", prior]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let report = format!("--- client stdout ---\n{stdout}--- client stderr ---\n{stderr}");
+    let seen = observations(&stdout);
+
+    assert!(
+        output.status.success(),
+        "the client failed with {}\n{report}",
+        output.status
+    );
+    assert_eq!(
+        seen.get("result-count"),
+        Some(&"2"),
+        "the lookup did not use the server of the collection\n{report}"
+    );
+    assert_ne!(
+        seen.get("run-get-source-calls"),
+        Some(&"0"),
+        "the worker did not ask for the collection\n{report}"
+    );
+    assert_eq!(
+        seen.get("run-get-source-off-main"),
+        Some(&"0"),
+        "the worker emitted \"get-source\" outside the main thread\n{report}"
     );
 }

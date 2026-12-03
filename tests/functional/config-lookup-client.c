@@ -9,7 +9,10 @@
  * `rust/crates/jmap-functional/tests/config-lookup.rs` runs this program and
  * does the assertions.
  *
- *   usage: functional-config-lookup-client <module-dir> <email-address> [servers]
+ *   usage: functional-config-lookup-client <module-dir> <email-address> [servers [prior]]
+ *
+ * `prior` is "host:port". Then "get-source" gives the run a JMAP collection
+ * with that server over plain HTTP, as a second lookup in the wizard does.
  */
 
 #include <e-util/e-util.h>
@@ -65,6 +68,62 @@ timeout_cb (gpointer user_data)
 	g_main_loop_quit (state->loop);
 
 	return G_SOURCE_REMOVE;
+}
+
+/* The collection that "get-source" gives during the run, and the threads
+ * on which the handler ran. */
+typedef struct {
+	ESource *collection;
+	GThread *main_thread;
+	gint calls;
+	gint off_main;
+} RunSource;
+
+/* Upstream wizards read their own fields in this handler with no lock. Thus
+ * it must run in the main thread. */
+static ESource *
+run_get_source_cb (EConfigLookup *config_lookup,
+                   EConfigLookupSourceKind kind,
+                   gpointer user_data)
+{
+	RunSource *run_source = user_data;
+
+	g_atomic_int_inc (&run_source->calls);
+	if (g_thread_self () != run_source->main_thread)
+		g_atomic_int_inc (&run_source->off_main);
+
+	return kind == E_CONFIG_LOOKUP_SOURCE_COLLECTION ? run_source->collection : NULL;
+}
+
+/* Makes the collection of an earlier JMAP lookup for `email_address` at
+ * `prior` ("host:port"), with no TLS. */
+static ESource *
+new_prior_collection (const gchar *email_address,
+                      const gchar *prior)
+{
+	ESource *source;
+	ESourceExtension *extension;
+	const gchar *colon;
+	gchar *host;
+
+	colon = strrchr (prior, ':');
+	g_return_val_if_fail (colon != NULL, NULL);
+	host = g_strndup (prior, colon - prior);
+
+	source = e_source_new (NULL, NULL, NULL);
+	extension = e_source_get_extension (source, E_SOURCE_EXTENSION_COLLECTION);
+	e_source_backend_set_backend_name (E_SOURCE_BACKEND (extension), "jmap");
+	e_source_collection_set_identity (E_SOURCE_COLLECTION (extension), email_address);
+	extension = e_source_get_extension (source, E_SOURCE_EXTENSION_AUTHENTICATION);
+	e_source_authentication_set_host (E_SOURCE_AUTHENTICATION (extension), host);
+	e_source_authentication_set_port (E_SOURCE_AUTHENTICATION (extension), (guint16) g_ascii_strtoull (colon + 1, NULL, 10));
+	e_source_authentication_set_user (E_SOURCE_AUTHENTICATION (extension), email_address);
+	extension = e_source_get_extension (source, E_SOURCE_EXTENSION_SECURITY);
+	e_source_security_set_method (E_SOURCE_SECURITY (extension), "none");
+
+	g_free (host);
+
+	return source;
 }
 
 /* Applies the values of a result to a scratch source, as the account
@@ -407,15 +466,19 @@ main (int argc,
 	const gchar *module_dir;
 	const gchar *email_address;
 	const gchar *servers;
+	const gchar *prior;
+	RunSource run_source = { NULL, NULL, 0, 0 };
+	gulong run_source_id = 0;
 
-	if (argc < 3 || argc > 4) {
-		g_printerr ("usage: %s <module-dir> <email-address> [servers]\n", argv[0]);
+	if (argc < 3 || argc > 5) {
+		g_printerr ("usage: %s <module-dir> <email-address> [servers [prior]]\n", argv[0]);
 		return 2;
 	}
 
 	module_dir = argv[1];
 	email_address = argv[2];
 	servers = argc > 3 ? argv[3] : NULL;
+	prior = argc > 4 ? argv[4] : NULL;
 
 	/* Loads the modules and registers their types, as the Evolution shell
 	 * does at startup. g_type_module_use() makes EModule call e_module_load. */
@@ -460,8 +523,23 @@ main (int argc,
 	g_source_set_callback (timeout_source, timeout_cb, &state, NULL);
 	g_source_attach (timeout_source, NULL);
 
+	if (prior && *prior) {
+		run_source.collection = new_prior_collection (email_address, prior);
+		if (!run_source.collection)
+			return 2;
+		run_source.main_thread = g_thread_self ();
+		run_source_id = g_signal_connect (config_lookup, "get-source", G_CALLBACK (run_get_source_cb), &run_source);
+	}
+
 	e_config_lookup_run (config_lookup, params, NULL, run_finished_cb, &state);
 	g_main_loop_run (state.loop);
+
+	if (run_source_id) {
+		g_signal_handler_disconnect (config_lookup, run_source_id);
+		g_print ("run-get-source-calls=%d\n", g_atomic_int_get (&run_source.calls));
+		g_print ("run-get-source-off-main=%d\n", g_atomic_int_get (&run_source.off_main));
+		g_clear_object (&run_source.collection);
+	}
 
 	g_source_destroy (timeout_source);
 	g_source_unref (timeout_source);
