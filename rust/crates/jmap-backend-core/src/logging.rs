@@ -406,6 +406,112 @@ mod tests {
         );
     }
 
+    /// Bridges `log`-crate output (tungstenite's WebSocket handshake trace,
+    /// among others) into `tracing`, once per test binary. Without this, a
+    /// scoped subscriber from [`tracing::subscriber::with_default`] never
+    /// sees a foreign crate's `log` line, and a test could pass for the
+    /// wrong reason: not because the line was filtered, but because it
+    /// never reached any subscriber at all.
+    fn install_log_bridge_once() {
+        static INSTALLED: OnceLock<()> = OnceLock::new();
+        INSTALLED.get_or_init(|| {
+            let _ = tracing_log::LogTracer::init_with_filter(tracing_log::log::LevelFilter::Trace);
+        });
+    }
+
+    /// A real mock session at the scoped trace directive, not a synthetic
+    /// event: a session fetch over HTTP, then a method call over WebSocket
+    /// (the default transport once the mock advertises it), once with a
+    /// bearer token (OAuth 2.0) and once with a password (Basic). Neither
+    /// credential, in text, in the base64 the Basic header sends, or in
+    /// hex, must appear in the log.
+    #[test]
+    fn a_mock_session_at_trace_does_not_leak_a_token_or_a_password() {
+        use base64::Engine as _;
+        use jmap_mock::MockServer;
+        use serde_json::json;
+
+        install_log_bridge_once();
+
+        let token = "oauth-bearer-c9f1b2a7e4";
+        let user = "alice@example.test";
+        let password = "swordfish-39a7";
+        let using = [
+            jmap_proto::session::CAPABILITY_CORE,
+            jmap_proto::session::CAPABILITY_MAIL,
+        ];
+
+        let buffer = Arc::new(Mutex::new(Vec::new()));
+        let sink = SharedBuffer(Arc::clone(&buffer));
+        let filter =
+            EnvFilter::try_new(directive(Some("trace"))).expect("the scoped directive parses");
+        let fmt_layer = tracing_subscriber::fmt::layer()
+            .with_writer(move || sink.clone())
+            .with_ansi(false)
+            .without_time();
+        let subscriber = tracing_subscriber::registry().with(filter).with(fmt_layer);
+
+        tracing::subscriber::with_default(subscriber, || {
+            let bearer_server = MockServer::builder()
+                .with_websocket()
+                .bearer_token(token)
+                .start();
+            let bearer_client = jmap_client::Client::connect(
+                bearer_server.origin(),
+                jmap_client::Credentials::bearer(token),
+            )
+            .expect("connect with a bearer token, websocket by default");
+            bearer_client
+                .single_call(
+                    &using,
+                    "Mailbox/get",
+                    &json!({"accountId": bearer_server.account_id()}),
+                )
+                .expect("Mailbox/get with a bearer token");
+
+            let basic_server = MockServer::builder()
+                .with_websocket()
+                .basic_auth(user, password)
+                .start();
+            let basic_client = jmap_client::Client::connect(
+                basic_server.origin(),
+                jmap_client::Credentials::basic(user, password),
+            )
+            .expect("connect with a password, websocket by default");
+            basic_client
+                .single_call(
+                    &using,
+                    "Mailbox/get",
+                    &json!({"accountId": basic_server.account_id()}),
+                )
+                .expect("Mailbox/get with a password");
+        });
+
+        let output = String::from_utf8(buffer.lock().unwrap().clone()).expect("UTF-8 output");
+        let basic_header =
+            base64::engine::general_purpose::STANDARD.encode(format!("{user}:{password}"));
+        for (name, secret) in [
+            ("the bearer token", token.to_owned()),
+            ("the password", password.to_owned()),
+            ("the Basic header", basic_header),
+        ] {
+            let lower = output.to_lowercase();
+            assert!(
+                !output.contains(&secret),
+                "{name} leaked as text:\n{output}"
+            );
+            assert!(
+                !lower.contains(&hex_encode(secret.as_bytes())),
+                "{name} leaked as hex:\n{output}"
+            );
+        }
+    }
+
+    /// Lowercase hex of `bytes`, to check the log for a hex dump of a secret.
+    fn hex_encode(bytes: &[u8]) -> String {
+        bytes.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
     type Events = Vec<Vec<(String, String)>>;
 
     /// Records the text of each field of each event, as journald gets it.
