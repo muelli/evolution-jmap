@@ -16,8 +16,10 @@
 //! now, with its tests.
 //!
 //! [`PushRefresh`] is the Rust half of that callback, without the EDS call.
-//! Its pump thread owns a [`WebSocketPushSubscription`] or an
-//! [`EventSourceSubscription`]. It decides which pushes concern the backend,
+//! Its pump thread owns a push subscription. The first choice is an
+//! [`UnifiedPushSubscription`] on the WebSocket that the JMAP requests of the
+//! client also use. Else it is a [`WebSocketPushSubscription`] on a second
+//! socket, or an [`EventSourceSubscription`]. It decides which pushes concern the backend,
 //! and calls an action that the caller supplies.
 //! This injected action makes the module testable: a real `EBookMetaBackend`
 //! needs a running `evolution-source-registry`. Thus the tests drive the pump
@@ -56,8 +58,8 @@ use gobject_sys::GObject;
 use jmap_client::eventsource::{EventSourceItem, SharedHeaders, expand_url};
 use jmap_client::transport::CancelFlag;
 use jmap_client::{
-    Client, EventSourceSubscription, WebSocketPushItem, WebSocketPushSubscription,
-    WebSocketPushTimeouts,
+    Client, EventSourceSubscription, UnifiedPushItem, UnifiedPushSubscription, WebSocketPushItem,
+    WebSocketPushSubscription, WebSocketPushTimeouts,
 };
 use jmap_proto::Id;
 use jmap_proto::State;
@@ -95,6 +97,42 @@ enum PushEvent {
     State(StateChange),
     /// The stream connected again after a drop.
     Reconnected,
+}
+
+/// Finds the gaps of a push on the shared WebSocket of a client.
+///
+/// The subscription reports a change of transport mode, but a new socket in
+/// the same mode is only visible in the reconnect count of the client.
+struct UnifiedGaps {
+    reconnects: u64,
+    seen_mode: bool,
+    /// A gap that the pump did not report yet.
+    pending: bool,
+}
+
+impl UnifiedGaps {
+    fn new(reconnects: u64) -> Self {
+        Self {
+            reconnects,
+            seen_mode: false,
+            pending: false,
+        }
+    }
+
+    /// Records the gap that `item` or a changed `reconnects` shows. The first
+    /// mode report is the first connect, not a gap.
+    fn observe(&mut self, item: Option<&UnifiedPushItem>, reconnects: u64) {
+        if matches!(item, Some(UnifiedPushItem::ModeChanged { .. })) {
+            if self.seen_mode {
+                self.pending = true;
+            }
+            self.seen_mode = true;
+        }
+        if reconnects != self.reconnects {
+            self.reconnects = reconnects;
+            self.pending = true;
+        }
+    }
 }
 
 /// Decides when the refresh for a reconnect gap runs.
@@ -136,9 +174,9 @@ pub fn authorization_headers(client: &Client) -> Vec<(String, String)> {
         .unwrap_or_default()
 }
 
-/// Starts to push refreshes at `backend`, preferring RFC 8887 WebSocket when
-/// `urn:ietf:params:jmap:websocket` advertises `supportsPush: true` and
-/// falling back to `eventSourceUrl` (RFC 8620 §7.3). If neither is available
+/// Starts to push refreshes at `backend`, preferring the RFC 8887 WebSocket
+/// of the requests of `client` when `urn:ietf:params:jmap:websocket`
+/// advertises `supportsPush: true` and falling back to `eventSourceUrl` (RFC 8620 §7.3). If neither is available
 /// or WebSocket push fails to initialize without an EventSource fallback,
 /// returns `None` without an error: on a server without push, the periodic
 /// refresh of EDS stays the only trigger. Also returns `None`, the same way,
@@ -240,6 +278,9 @@ pub struct PushRefresh {
     pump: Option<(JoinHandle<()>, Receiver<()>)>,
     headers: SharedHeaders,
     drop_conn: Box<dyn Fn() + Send + Sync>,
+    /// False when the socket also carries the JMAP requests of the client.
+    /// Then [`PushRefresh::stop`] must not close it.
+    owns_socket: bool,
     is_websocket: bool,
 }
 
@@ -283,6 +324,7 @@ impl PushRefresh {
             cancel,
             headers,
             drop_conn,
+            true,
             false,
             account_id,
             types,
@@ -310,6 +352,7 @@ impl PushRefresh {
             headers,
             drop_conn,
             true,
+            true,
             account_id,
             types,
             move || {
@@ -322,11 +365,52 @@ impl PushRefresh {
         )
     }
 
+    /// Pumps a subscription on the WebSocket that the requests of the client
+    /// also use. A new socket of the client is a gap in the push: the server
+    /// does not send again the changes of the time without a socket.
+    fn from_unified(
+        subscription: UnifiedPushSubscription,
+        account_id: Id,
+        types: Vec<String>,
+        refresh: impl Fn(&[String]) + Send + 'static,
+    ) -> Self {
+        let cancel = subscription.cancel_flag();
+        let drop_conn = Box::new(subscription.connection_dropper());
+        let mut gaps = UnifiedGaps::new(subscription.ws_reconnect_count());
+        Self::spawn_pump(
+            cancel,
+            SharedHeaders::new(Vec::new()),
+            drop_conn,
+            false,
+            true,
+            account_id,
+            types,
+            move || {
+                if gaps.pending {
+                    gaps.pending = false;
+                    return Some(PushEvent::Reconnected);
+                }
+                let item = subscription.recv_item_timeout(POLL_INTERVAL);
+                gaps.observe(item.as_ref(), subscription.ws_reconnect_count());
+                match item {
+                    Some(UnifiedPushItem::State(change)) => Some(PushEvent::State(change)),
+                    _ if gaps.pending => {
+                        gaps.pending = false;
+                        Some(PushEvent::Reconnected)
+                    }
+                    _ => None,
+                }
+            },
+            refresh,
+        )
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn spawn_pump(
         cancel: CancelFlag,
         headers: SharedHeaders,
         drop_conn: Box<dyn Fn() + Send + Sync>,
+        owns_socket: bool,
         is_websocket: bool,
         account_id: Id,
         types: Vec<String>,
@@ -373,13 +457,16 @@ impl PushRefresh {
             pump: Some((pump, phases)),
             headers,
             drop_conn,
+            owns_socket,
             is_websocket,
         }
     }
 
-    /// Subscribes to JMAP push notifications for `client` and `account_id`,
-    /// preferring RFC 8887 WebSocket when `supportsPush: true` is advertised
-    /// and falling back to EventSource otherwise.
+    /// Subscribes to JMAP push notifications for `client` and `account_id`.
+    /// With RFC 8887 `supportsPush: true`, push uses the WebSocket of the
+    /// requests of `client`. That subscription falls back to EventSource by
+    /// itself. A client without its own WebSocket gets a second socket for
+    /// push, and a server without WebSocket push gets EventSource.
     pub fn start_for_client(
         client: &Client,
         account_id: &Id,
@@ -396,7 +483,8 @@ impl PushRefresh {
     }
 
     /// Like [`PushRefresh::start_for_client`], with explicit WebSocket push
-    /// timeouts.
+    /// timeouts. Only a second socket for push uses `ws_timeouts`; the
+    /// shared socket uses the configuration of `client`.
     pub fn start_for_client_with_timeouts(
         client: &Client,
         account_id: &Id,
@@ -414,11 +502,34 @@ impl PushRefresh {
         }
         let type_names: Vec<String> = types.iter().map(|name| (*name).to_owned()).collect();
         if ws_supports_push(&session) {
+            match client.unified_push(types) {
+                Ok(subscription) => {
+                    tracing::debug!(
+                        account_id = account_id.as_str(),
+                        "subscribing to JMAP push over WebSocket, on the socket of the requests"
+                    );
+                    return Some(Self::from_unified(
+                        subscription,
+                        account_id.clone(),
+                        type_names,
+                        refresh,
+                    ));
+                }
+                Err(error) => {
+                    tracing::debug!(
+                        account_id = account_id.as_str(),
+                        %error,
+                        "failed to start push on the WebSocket of the requests"
+                    );
+                }
+            }
+        }
+        if ws_supports_push(&session) {
             match client.websocket_push_with_timeouts(types, ws_timeouts) {
                 Ok(subscription) => {
                     tracing::debug!(
                         account_id = account_id.as_str(),
-                        "subscribing to JMAP push over WebSocket"
+                        "subscribing to JMAP push over WebSocket, on a second socket"
                     );
                     return Some(Self::from_websocket(
                         subscription,
@@ -457,7 +568,8 @@ impl PushRefresh {
         ))
     }
 
-    /// Whether this subscription uses the RFC 8887 WebSocket transport.
+    /// Whether this subscription uses the RFC 8887 WebSocket transport. The
+    /// shared socket also counts while it falls back to EventSource.
     pub fn is_websocket(&self) -> bool {
         self.is_websocket
     }
@@ -474,7 +586,8 @@ impl PushRefresh {
     /// connection. Thus a subscription that the server refused because of a
     /// stale token uses the new token on its next reconnect. It does not
     /// loop on the same failure until the backend itself reconnects (see the
-    /// module doc of [`jmap_client::eventsource`]).
+    /// module doc of [`jmap_client::eventsource`]). A subscription on the
+    /// shared socket ignores this: it takes the credentials of the client.
     pub fn set_headers(&self, headers: Vec<(String, String)>) {
         self.headers.set(headers);
     }
@@ -484,7 +597,9 @@ impl PushRefresh {
     /// `Drop` calls it.
     pub fn stop(&mut self) {
         self.cancel.cancel();
-        (self.drop_conn)();
+        if self.owns_socket {
+            (self.drop_conn)();
+        }
         let Some((pump, phases)) = self.pump.take() else {
             return;
         };

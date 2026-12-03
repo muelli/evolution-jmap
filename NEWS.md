@@ -9,6 +9,10 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 `0.8.1-rc1` (2026-12-02) is the first release candidate for 0.8.1.
 
+- Mail, contacts and calendars now get push notifications on the
+  WebSocket that their requests use. Before, each account opened a second
+  WebSocket only for push. When the WebSocket drops, push continues over
+  EventSource until the WebSocket connects again.
 - A mail account no longer stays "not connected" after you save it in the
   account editor. Before, if Evolution connected the account again while
   the disconnect of the save still ran, the disconnect could remove the

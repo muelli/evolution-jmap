@@ -321,11 +321,21 @@ fn start_for_chooses_websocket_when_advertised_with_supports_push() {
     let enable_frames = Arc::new(Mutex::new(Vec::new()));
     let e_frames = Arc::clone(&enable_frames);
 
+    // Each push enable gets one change. The second subscription below
+    // shares the socket of the first, so it sends its own enable on it.
     let ws_server = TestPushWsServer::start(move |mut ws, _conn_idx| {
-        if let Ok(Message::Text(text)) = ws.read() {
+        while let Ok(msg) = ws.read() {
+            if msg.is_close() {
+                break;
+            }
+            let Message::Text(text) = msg else {
+                continue;
+            };
             let val: Value = serde_json::from_str(&text).unwrap();
+            if val["@type"] != "WebSocketPushEnable" {
+                continue;
+            }
             e_frames.lock().unwrap().push(val);
-
             let change = json!({
                 "@type": "StateChange",
                 "changed": {
@@ -334,10 +344,7 @@ fn start_for_chooses_websocket_when_advertised_with_supports_push() {
                     }
                 }
             });
-            ws.send(Message::Text(change.to_string().into())).unwrap();
-        }
-        while let Ok(msg) = ws.read() {
-            if msg.is_close() {
+            if ws.send(Message::Text(change.to_string().into())).is_err() {
                 break;
             }
         }
@@ -463,9 +470,12 @@ fn start_for_falls_back_to_eventsource_when_websocket_not_advertised_or_fails_to
         }
         .unwrap_or_else(|| panic!("{label}: EventSource fallback must start"));
 
-        assert!(
-            !push.is_websocket(),
-            "{label}: fallback subscription must use EventSource"
+        // With a WebSocket URL that does not connect, the subscription on
+        // the shared socket falls back to EventSource by itself.
+        assert_eq!(
+            push.is_websocket(),
+            label == "websocket url is invalid",
+            "{label}: wrong kind of subscription"
         );
 
         es_mock.wait_for_event_source_subscriber(Duration::from_secs(5));
@@ -621,10 +631,9 @@ fn websocket_push_reconnects_after_drop_connection_resumes_push_state_and_refres
         thread::sleep(Duration::from_millis(10));
     }
 
-    push.set_headers(vec![(
-        "Authorization".to_owned(),
-        "Bearer fresh-token".to_owned(),
-    )]);
+    // The push shares the socket of the client, so it takes the token of
+    // the client.
+    client.set_credentials(Credentials::bearer("fresh-token"));
     push.drop_connection();
 
     // The reconnect gives one refresh for the gap, and "s2" gives one more.
