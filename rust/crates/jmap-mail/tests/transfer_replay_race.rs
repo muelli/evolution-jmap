@@ -24,7 +24,8 @@ use eds_sys::{
     CAMEL_MESSAGE_SEEN, CAMEL_STORE_FOLDER_INFO_REFRESH, CAMEL_STORE_FOLDER_NONE, CamelDataWrapper,
     CamelFolder, CamelFolderClass, CamelStoreClass, camel_data_wrapper_construct_from_data_sync,
     camel_folder_get_folder_summary, camel_folder_info_free, camel_folder_refresh_info_sync,
-    camel_folder_summary_get, camel_folder_synchronize_sync, camel_message_info_get_folder_flagged,
+    camel_folder_summary_check_uid, camel_folder_summary_count, camel_folder_summary_get,
+    camel_folder_synchronize_sync, camel_message_info_get_folder_flagged,
     camel_message_info_set_flags, camel_mime_message_new, camel_store_get_folder_sync,
 };
 use glib_sys::{
@@ -556,7 +557,12 @@ fn a_click_during_a_refused_filing_replay_stays_on_the_work_list() {
 /// Appends a small message to `folder` through the pointer in the class,
 /// and gives back the uid of the new row.
 fn append_straight(folder: *mut CamelFolder) -> Id {
-    let source = b"Subject: An offline draft\r\n\r\nBody.\r\n";
+    append_source(folder, b"Subject: An offline draft\r\n\r\nBody.\r\n")
+}
+
+/// Appends `source` to `folder` through the pointer in the class, and gives
+/// back the uid of the new row.
+fn append_source(folder: *mut CamelFolder, source: &[u8]) -> Id {
     let mut uid: *mut gchar = ptr::null_mut();
     let mut error: *mut GError = ptr::null_mut();
     // SAFETY: a fresh message is a valid `CamelDataWrapper`, the buffer is
@@ -668,4 +674,143 @@ fn a_click_during_the_append_replay_stays_on_the_work_list() {
     unsafe { g_object_unref(inbox.cast()) };
     assert!(still_queued, "the click left the work list unsent");
     assert!(seen_on_server, "the click never reached the server");
+}
+
+/// The answer to the `Email/import` of a queued append is lost after the
+/// server ran it. The next walk must not import the message a second time.
+#[test]
+fn an_append_whose_answer_is_lost_lands_the_message_once() {
+    lost_answer_lands_once(b"Subject: An offline draft\r\n\r\nBody.\r\n");
+}
+
+/// The same as the test above, for a message with a `Message-ID` header.
+#[test]
+fn an_append_with_a_message_id_whose_answer_is_lost_lands_once() {
+    lost_answer_lands_once(
+        b"Message-ID: <draft-1@agent.test>\r\nSubject: An offline draft\r\n\r\nBody.\r\n",
+    );
+}
+
+/// A refresh lists the message of the lost import before the next walk. The
+/// walk then drops the queued row and keeps the listed one.
+#[test]
+fn a_refresh_before_the_next_walk_keeps_one_row_for_the_lost_append() {
+    let server = MockServer::builder().with_websocket().start();
+    let account_id = server.account_id();
+    {
+        let state = server.state();
+        let mut state = state.lock().unwrap();
+        let account = state.account_mut(&account_id).unwrap();
+        account.seed_mailbox("Inbox", Some(role::INBOX));
+    }
+
+    let account = Account::open();
+    let client = Client::connect(server.origin(), Credentials::none()).expect("connected");
+    account.connect(MailSync::new(client, account_id.clone()));
+    let inbox = open(&account, "Inbox");
+
+    assert!(account.jmap().drop_connection());
+    let synthetic = append_source(
+        inbox,
+        b"Message-ID: <draft-2@agent.test>\r\nSubject: An offline draft\r\n\r\nBody.\r\n",
+    );
+
+    let client = Client::connect(server.origin(), Credentials::none()).expect("connected");
+    account.connect(MailSync::new(client, account_id.clone()));
+    server.drop_next_websocket_after_dispatch();
+    synchronize(inbox);
+    let mut error: *mut GError = ptr::null_mut();
+    // SAFETY: a live folder of ours, and a writable error slot.
+    let refreshed = unsafe { camel_folder_refresh_info_sync(inbox, ptr::null_mut(), &mut error) };
+    // SAFETY: the error slot is NULL or holds an error this test owns.
+    unsafe { g_clear_error(&mut error) };
+    let second = synchronize(inbox);
+    let ids = email_ids_on_server(&server, &account_id);
+    let synthetic_left = row_exists(inbox, &synthetic);
+    let listed = ids.iter().all(|id| row_exists(inbox, id));
+    // SAFETY: a live folder of ours, and the summary it holds.
+    let rows = unsafe { camel_folder_summary_count(camel_folder_get_folder_summary(inbox)) };
+    // SAFETY: the one reference `open` handed back.
+    unsafe { g_object_unref(inbox.cast()) };
+
+    assert_ne!(refreshed, GFALSE, "the refresh failed");
+    assert!(second, "the second walk failed");
+    assert_eq!(ids.len(), 1, "the second walk imported the message again");
+    assert!(
+        !synthetic_left,
+        "the queued row stayed after the second walk"
+    );
+    assert!(listed, "the folder lost the row of the listed message");
+    assert_eq!(rows, 1, "the folder has a row too many");
+}
+
+fn lost_answer_lands_once(source: &[u8]) {
+    let server = MockServer::builder().with_websocket().start();
+    let account_id = server.account_id();
+    {
+        let state = server.state();
+        let mut state = state.lock().unwrap();
+        let account = state.account_mut(&account_id).unwrap();
+        account.seed_mailbox("Inbox", Some(role::INBOX));
+    }
+
+    let account = Account::open();
+    let client = Client::connect(server.origin(), Credentials::none()).expect("connected");
+    account.connect(MailSync::new(client, account_id.clone()));
+    let inbox = open(&account, "Inbox");
+
+    assert!(account.jmap().drop_connection());
+    let synthetic = append_source(inbox, source);
+
+    let client = Client::connect(server.origin(), Credentials::none()).expect("connected");
+    account.connect(MailSync::new(client, account_id.clone()));
+    server.drop_next_websocket_after_dispatch();
+    let first = synchronize(inbox);
+    let after_first = emails_on_server(&server, &account_id);
+    let second = synchronize(inbox);
+    let after_second = emails_on_server(&server, &account_id);
+    let synthetic_left = row_exists(inbox, &synthetic);
+    // SAFETY: the one reference `open` handed back.
+    unsafe { g_object_unref(inbox.cast()) };
+
+    assert_eq!(
+        after_first, 1,
+        "the server ran the import of the first walk"
+    );
+    assert_eq!(
+        after_second, 1,
+        "the second walk imported the message again (first walk ok: {first}, second: {second})"
+    );
+    assert!(second, "the second walk failed");
+    assert!(
+        !synthetic_left,
+        "the queued row stayed after the second walk"
+    );
+}
+
+fn emails_on_server(server: &MockServer, account_id: &Id) -> usize {
+    let state = server.state();
+    let state = state.lock().unwrap();
+    state.account(account_id).unwrap().emails.iter().count()
+}
+
+fn row_exists(folder: *mut CamelFolder, uid: &Id) -> bool {
+    let key = CString::new(uid.as_str()).expect("a uid with no NUL");
+    // SAFETY: a live folder of ours, and a uid that outlives the call.
+    unsafe {
+        camel_folder_summary_check_uid(camel_folder_get_folder_summary(folder), key.as_ptr())
+            != GFALSE
+    }
+}
+
+fn email_ids_on_server(server: &MockServer, account_id: &Id) -> Vec<Id> {
+    let state = server.state();
+    let state = state.lock().unwrap();
+    state
+        .account(account_id)
+        .unwrap()
+        .emails
+        .iter()
+        .map(|(id, _)| id.clone())
+        .collect()
 }
