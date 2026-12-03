@@ -26,20 +26,24 @@ mod common;
 
 use std::ffi::CStr;
 use std::ptr;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
+use common::signals::Context;
 use common::{Account, Transport};
 use eds_sys::{
-    CAMEL_NETWORK_SECURITY_METHOD_NONE, CamelNetworkSettings, CamelService, CamelServiceClass,
-    camel_network_settings_set_host, camel_network_settings_set_port,
-    camel_network_settings_set_security_method, camel_network_settings_set_user,
-    camel_service_connect_sync, camel_service_disconnect_sync, camel_service_get_name,
+    CAMEL_NETWORK_SECURITY_METHOD_NONE, CAMEL_SERVICE_CONNECTED, CamelNetworkSettings,
+    CamelService, CamelServiceClass, camel_network_settings_set_host,
+    camel_network_settings_set_port, camel_network_settings_set_security_method,
+    camel_network_settings_set_user, camel_service_connect_sync, camel_service_disconnect,
+    camel_service_disconnect_sync, camel_service_get_connection_status, camel_service_get_name,
     camel_service_ref_session, camel_service_ref_settings, camel_session_set_online,
     camel_transport_get_type,
 };
-use glib_sys::{GError, GFALSE, GTRUE};
+use glib_sys::{G_PRIORITY_DEFAULT, GError, GFALSE, GTRUE};
 use gobject_sys::{
-    G_TYPE_INVALID, g_object_unref, g_type_class_ref, g_type_class_unref, g_type_from_name,
-    g_type_is_a,
+    G_TYPE_INVALID, GObject, g_object_unref, g_type_class_ref, g_type_class_unref,
+    g_type_from_name, g_type_is_a,
 };
 use jmap_backend_core::source::ConnectTarget;
 use jmap_backend_core::subclass::ObjectSubclass;
@@ -335,5 +339,90 @@ fn name_of(transport: &Transport, brief: bool) -> Option<String> {
         let owned = CStr::from_ptr(name).to_string_lossy().into_owned();
         glib_sys::g_free(name.cast());
         Some(owned)
+    }
+}
+
+/// Sets the flag at `data` when the disconnect of the test ends.
+unsafe extern "C" fn disconnect_done(
+    _source: *mut GObject,
+    _result: *mut gio_sys::GAsyncResult,
+    data: glib_sys::gpointer,
+) {
+    // SAFETY: `data` is the `AtomicBool` of the test, which outlives the wait.
+    unsafe { (*data.cast::<AtomicBool>()).store(true, Ordering::SeqCst) };
+}
+
+/// A send connects the transport first. Camel runs that connect at the same
+/// time as a disconnect that it replaces. The replaced disconnect must not
+/// take the connection that Camel then calls connected.
+#[test]
+fn a_connect_during_a_disconnect_keeps_the_connection_that_camel_reports() {
+    let context = Context::push();
+    let server = seeded();
+    let account = Account::open();
+    let transport = Transport::open(&account);
+    let port: u16 = server.origin().rsplit(':').next().unwrap().parse().unwrap();
+    configure(&transport, "127.0.0.1", port, None);
+    // SAFETY: a live service. Its settings and session each release the
+    // reference that this block takes.
+    unsafe {
+        let settings = camel_service_ref_settings(transport.service);
+        camel_network_settings_set_security_method(
+            settings.cast::<CamelNetworkSettings>(),
+            CAMEL_NETWORK_SECURITY_METHOD_NONE,
+        );
+        g_object_unref(settings.cast());
+        let session = camel_service_ref_session(transport.service);
+        camel_session_set_online(session, GTRUE);
+        g_object_unref(session.cast());
+    }
+
+    for round in 0..200 {
+        let mut error: *mut GError = ptr::null_mut();
+        // SAFETY: a live service, and a local out-parameter that starts as NULL.
+        let connected =
+            unsafe { camel_service_connect_sync(transport.service, ptr::null_mut(), &mut error) };
+        assert_eq!(
+            connected, GTRUE,
+            "round {round}: the transport did not connect"
+        );
+
+        let done = AtomicBool::new(false);
+        // SAFETY: a live service; `done` outlives the wait below.
+        unsafe {
+            camel_service_disconnect(
+                transport.service,
+                GTRUE,
+                G_PRIORITY_DEFAULT,
+                ptr::null_mut(),
+                Some(disconnect_done),
+                ptr::from_ref(&done).cast_mut().cast(),
+            );
+        }
+        // SAFETY: as above.
+        let connected =
+            unsafe { camel_service_connect_sync(transport.service, ptr::null_mut(), &mut error) };
+        assert_eq!(
+            connected, GTRUE,
+            "round {round}: no connect during the disconnect"
+        );
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !done.load(Ordering::SeqCst) {
+            assert!(
+                Instant::now() < deadline,
+                "round {round}: the disconnect did not end"
+            );
+            context.pump();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+
+        // SAFETY: a live service.
+        let status = unsafe { camel_service_get_connection_status(transport.service) };
+        assert_eq!(status, CAMEL_SERVICE_CONNECTED, "round {round}");
+        assert!(
+            transport.jmap().is_connected(),
+            "round {round}: Camel says connected, but the transport has no connection"
+        );
     }
 }

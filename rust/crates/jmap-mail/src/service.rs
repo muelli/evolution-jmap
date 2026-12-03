@@ -66,7 +66,7 @@ use eds_sys::{
     camel_service_get_password, camel_service_ref_session, camel_service_ref_settings,
     camel_session_authenticate_sync,
 };
-use gio_sys::GCancellable;
+use gio_sys::{GCancellable, g_cancellable_is_cancelled, g_cancellable_set_error_if_cancelled};
 use glib_sys::{GError, GFALSE, GTRUE, g_error_new_literal, gboolean, gchar};
 use jmap_backend_core::cancel::observe;
 use jmap_backend_core::error::set_raw_gerror;
@@ -107,7 +107,11 @@ pub unsafe trait Connected: ObjectSubclass<Instance = Self> {
     fn hold_connection(&self, sync: MailSync);
     /// Drops the connection, if there is one. No connection is not a failure:
     /// Camel disconnects each service on shutdown, connected or not.
-    fn release_connection(&self);
+    ///
+    /// Returns false and keeps the connection if `superseded` returns true at
+    /// the moment of the drop. A connect that replaced the disconnect can use
+    /// that connection already.
+    fn release_connection(&self, superseded: &dyn Fn() -> bool) -> bool;
     /// Tells if an operation finds a connection.
     fn holds_connection(&self) -> bool;
 }
@@ -503,8 +507,15 @@ unsafe extern "C" fn disconnect_sync<T: Connected>(
     unsafe {
         guard_bool("disconnect_sync", error, || {
             tracing::debug!("disconnecting mail service");
-            if let Some(connected) = instance::<T>(service) {
-                connected.release_connection();
+            // Camel cancels this disconnect when a connect replaces it.
+            let superseded = || g_cancellable_is_cancelled(cancellable) != GFALSE;
+            if let Some(connected) = instance::<T>(service)
+                && !connected.release_connection(&superseded)
+            {
+                // Camel ignores the result of a replaced disconnect. For a
+                // disconnect that its caller cancelled, the service stays connected.
+                g_cancellable_set_error_if_cancelled(cancellable, error);
+                return GFALSE;
             }
             match parent_service_class::<T>().and_then(|class| class.disconnect_sync) {
                 Some(chain_up) => chain_up(service, clean, cancellable, error),

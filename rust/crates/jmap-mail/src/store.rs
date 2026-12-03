@@ -156,6 +156,11 @@ pub struct JmapStore {
     /// holds. Two listings write the file outside the `folders` lock, so the
     /// older one can write last. The file takes only a newer tree.
     persisted: Slot<Mutex<u64>>,
+    /// Makes `store_connection` and `drop_connection` run one after the other.
+    /// Camel can run a connect and a superseded disconnect at the same time.
+    /// Each changes the connection, the listing, the refresher and the push in
+    /// several steps, and the steps must not interleave.
+    transition: Slot<Mutex<()>>,
 }
 
 impl JmapStore {
@@ -170,6 +175,7 @@ impl JmapStore {
     /// be different. The old tree has paths, message counts and JMAP ids that
     /// each later request uses.
     pub fn store_connection(&self, sync: MailSync) {
+        let _transition = self.transition.get().map(lock);
         if let Some(connection) = self.connection() {
             let mut guard = write(connection);
             self.forget_folders();
@@ -371,21 +377,45 @@ impl JmapStore {
     /// again. But a disconnected account must not keep its full mailbox tree
     /// in memory until Evolution stops.
     pub fn drop_connection(&self) -> bool {
+        self.drop_connection_unless(&|| false).unwrap_or(false)
+    }
+
+    /// Drops the connection as [`JmapStore::drop_connection`] does, unless
+    /// `superseded` returns true. Then it keeps the connection and returns
+    /// `None`.
+    ///
+    /// Camel cancels a disconnect when a connect replaces it, and it does this
+    /// before the connect starts. The connect can find the old connection and
+    /// use it again. Thus the check occurs under the connection write lock,
+    /// immediately before the take. A connect that is newer than this
+    /// disconnect cannot have used or installed a connection before then.
+    pub fn drop_connection_unless(&self, superseded: &dyn Fn() -> bool) -> Option<bool> {
+        let _transition = self.transition.get().map(lock);
+        if superseded() {
+            return None;
+        }
         // Stop push first, before its connection goes. Otherwise a push can
         // request a refresh from a store that has no connection to refresh
         // with.
         let unsubscribed = self.stop_push();
         tracing::debug!(unsubscribed, "stopping mail push before disconnecting");
-        match self.connection() {
-            Some(connection) => {
-                let mut connection = write(connection);
-                self.forget_folders();
-                let dropped = connection.take().is_some();
-                tracing::debug!(dropped, "dropping mail connection from store");
-                dropped
+        let Some(connection) = self.connection() else {
+            return Some(false);
+        };
+        let mut guard = write(connection);
+        if superseded() {
+            drop(guard);
+            tracing::debug!("a connect replaced this disconnect, keeping the mail connection");
+            // The connect found this connection and did not start a push.
+            if unsubscribed {
+                self.start_push();
             }
-            None => false,
+            return None;
         }
+        self.forget_folders();
+        let dropped = guard.take().is_some();
+        tracing::debug!(dropped, "dropping mail connection from store");
+        Some(dropped)
     }
 
     /// Tells if an operation can find a connection.
@@ -1824,6 +1854,7 @@ impl JmapStore {
         store.push.init(Mutex::new(None));
         store.refresher.init(Mutex::new(None));
         store.persisted.init(Mutex::new(0));
+        store.transition.init(Mutex::new(()));
         store
     }
 
@@ -1893,8 +1924,8 @@ unsafe impl Connected for JmapStore {
         self.store_connection(sync);
     }
 
-    fn release_connection(&self) {
-        self.drop_connection();
+    fn release_connection(&self, superseded: &dyn Fn() -> bool) -> bool {
+        self.drop_connection_unless(superseded).is_some()
     }
 
     fn holds_connection(&self) -> bool {
@@ -1999,6 +2030,7 @@ unsafe impl ObjectSubclass for JmapStore {
             (*instance).push.init(Mutex::new(None));
             (*instance).refresher.init(Mutex::new(None));
             (*instance).persisted.init(Mutex::new(0));
+            (*instance).transition.init(Mutex::new(()));
         };
 
         // On a JMAP account, trash and junk are mailboxes of the account, not
@@ -2051,6 +2083,7 @@ unsafe impl ObjectSubclass for JmapStore {
             (*instance).connection.clear();
             (*instance).folders.clear();
             (*instance).persisted.clear();
+            (*instance).transition.clear();
         };
     }
 }

@@ -19,17 +19,20 @@ use std::time::Duration;
 use common::Account;
 use common::signals::Context;
 use eds_sys::{
-    CAMEL_NETWORK_SECURITY_METHOD_NONE, CamelFolder, CamelNetworkSettings, CamelOfflineStore,
-    CamelService, camel_network_settings_set_host, camel_network_settings_set_port,
-    camel_network_settings_set_security_method, camel_offline_store_set_online_sync,
-    camel_service_connect_sync, camel_service_disconnect_sync, camel_service_ref_session,
+    CAMEL_NETWORK_SECURITY_METHOD_NONE, CAMEL_SERVICE_CONNECTED, CamelFolder, CamelNetworkSettings,
+    CamelOfflineStore, CamelService, camel_network_settings_set_host,
+    camel_network_settings_set_port, camel_network_settings_set_security_method,
+    camel_offline_store_set_online_sync, camel_service_connect_sync, camel_service_disconnect,
+    camel_service_disconnect_sync, camel_service_get_connection_status, camel_service_ref_session,
     camel_service_ref_settings, camel_session_set_online, camel_store_get_folder_sync,
     camel_store_get_inbox_folder_sync,
 };
-use glib_sys::{GError, GFALSE, GTRUE, g_error_free};
-use gobject_sys::g_object_unref;
+use glib_sys::{G_PRIORITY_DEFAULT, GError, GFALSE, GTRUE, g_error_free};
+use gobject_sys::{GObject, g_object_unref};
 use jmap_mock::MockServer;
 use jmap_proto::mail::role;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 
 /// Points `service`'s settings at `127.0.0.1:port` with no security, and
 /// takes its session online. The default session authenticates with no
@@ -389,4 +392,76 @@ fn going_back_online_restarts_the_store_and_its_push_subscription() {
         account.jmap().is_pushing(),
         "going online must restart the push subscription"
     );
+}
+
+/// Sets the flag at `data` when the disconnect of the test ends.
+unsafe extern "C" fn disconnect_done(
+    _source: *mut GObject,
+    _result: *mut gio_sys::GAsyncResult,
+    data: glib_sys::gpointer,
+) {
+    // SAFETY: `data` is the `AtomicBool` of the test, which outlives the wait.
+    unsafe { (*data.cast::<AtomicBool>()).store(true, Ordering::SeqCst) };
+}
+
+/// Evolution can connect a store while a disconnect still runs, for example
+/// a folder refresh just after a save in the account editor. Camel then
+/// cancels the disconnect and runs the connect at the same time. The old
+/// disconnect must not take the connection that Camel now calls connected.
+#[test]
+fn a_connect_during_a_disconnect_keeps_the_connection_that_camel_reports() {
+    let context = Context::push();
+    let server = MockServer::builder().start();
+    let port: u16 = server.origin().rsplit(':').next().unwrap().parse().unwrap();
+    let account = Account::open();
+    let service = account.store.cast::<CamelService>();
+    set_host_port(service, port);
+
+    for round in 0..5 {
+        let mut error: *mut GError = ptr::null_mut();
+        // SAFETY: a live service.
+        let connected = unsafe { camel_service_connect_sync(service, ptr::null_mut(), &mut error) };
+        assert_eq!(connected, GTRUE, "connect: {}", message(error));
+        server.wait_for_event_source_subscriber(Duration::from_secs(2));
+
+        let done = AtomicBool::new(false);
+        // SAFETY: a live service; `done` outlives the wait below.
+        unsafe {
+            camel_service_disconnect(
+                service,
+                GTRUE,
+                G_PRIORITY_DEFAULT,
+                ptr::null_mut(),
+                Some(disconnect_done),
+                ptr::from_ref(&done).cast_mut().cast(),
+            );
+        }
+        // SAFETY: a live service.
+        let connected = unsafe { camel_service_connect_sync(service, ptr::null_mut(), &mut error) };
+        assert_eq!(
+            connected,
+            GTRUE,
+            "connect during disconnect: {}",
+            message(error)
+        );
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !done.load(Ordering::SeqCst) {
+            assert!(Instant::now() < deadline, "the disconnect did not end");
+            context.pump();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        // SAFETY: a live service.
+        let status = unsafe { camel_service_get_connection_status(service) };
+        assert_eq!(status, CAMEL_SERVICE_CONNECTED, "round {round}");
+        assert!(
+            account.jmap().is_connected(),
+            "round {round}: Camel says connected, but the store has no connection"
+        );
+        assert!(
+            account.jmap().is_pushing(),
+            "round {round}: the connected store does not listen for push"
+        );
+    }
 }
