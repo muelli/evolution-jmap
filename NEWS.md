@@ -101,6 +101,12 @@ SPDX-License-Identifier: GPL-3.0-or-later
 - Each line in the journal now shows the details of the event in its text,
   for example the method, the call id and the error of a JMAP call that
   failed. Before, `journalctl` showed only "JMAP method call failed".
+- A JMAP account now sends every request over the RFC 8887 WebSocket
+  channel, not only push notifications, when the server offers it. This
+  can lower the time a mail, contacts or calendar change takes to reach
+  the server, and the number of connections Evolution keeps open. Set
+  `EVOLUTION_JMAP_WEBSOCKET=0` to turn this off for troubleshooting; see
+  "Logs and debug output" in the user guide.
 
 ## 0.8.0 (2026-12-01)
 
