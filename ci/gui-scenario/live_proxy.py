@@ -20,10 +20,20 @@ With a count file, the relay also counts the JMAP requests per transport
 (transport_count.py) and writes the counts to that file at each interval.
 The relay still forwards each byte unchanged.
 
+With a drop file, the relay can also simulate a dead network. While the
+file exists, the relay silently discards the bytes of each open connection in
+both directions and sends no close frame. When the file goes away, it resets
+the connections that lost bytes, as a router that forgot them would. A
+connection that a client opens during the drop waits, as a lost SYN would,
+and goes on when the file goes away. A connection whose first request has the
+User-Agent of Python urllib (the load generator and the checks of a scenario)
+is not affected.
+
 Run standalone:
-`live_proxy.py <listen-port> <target-host> <target-port> [<count-file>]`.
+`live_proxy.py <listen-port> <target-host> <target-port> [<count-file> [<drop-file>]]`.
 """
 
+import os
 import socket
 import sys
 import threading
@@ -33,27 +43,91 @@ from fault_proxy import BUFSIZE, _shutdown
 from transport_count import Totals
 
 
-def _pump(src, dst, give):
-    """Forward the bytes from `src` to `dst`, and give each piece to `give`."""
+TEST_TOOL = b"Python-urllib"
+
+
+class Drop:
+    """The switch of a simulated network drop: a file that exists while it is on."""
+
+    def __init__(self, path):
+        self.path = path
+        self.held = []
+        self.lock = threading.Lock()
+        self.was_on = False
+
+    def on(self):
+        return bool(self.path) and os.path.exists(self.path)
+
+    def hold(self, sockets):
+        """Remember a connection that lost bytes, to reset it at the end."""
+        with self.lock:
+            self.held.append(sockets)
+
+    def watch(self, interval=0.2):
+        while True:
+            time.sleep(interval)
+            now = self.on()
+            if self.was_on and not now:
+                with self.lock:
+                    held, self.held = self.held, []
+                print(f"live_proxy: drop ends, {len(held)} connections reset", file=sys.stderr, flush=True)
+                for sockets in held:
+                    for sock in sockets:
+                        _shutdown(sock)
+            elif now and not self.was_on:
+                print("live_proxy: drop begins", file=sys.stderr, flush=True)
+            self.was_on = now
+
+
+def _pump(src, dst, give, drop=None, exempt=None, sockets=None):
+    """Forward the bytes from `src` to `dst`, and give each piece to `give`.
+
+    During a drop, discard the bytes instead, unless `exempt` says that the
+    connection belongs to a test tool.
+    """
+    held = False
     try:
         while True:
             data = src.recv(BUFSIZE)
             if not data:
                 return
+            if exempt is not None and exempt["state"] is None and src is sockets[0]:
+                exempt["state"] = TEST_TOOL in data
+            if drop is not None and drop.on() and not exempt["state"]:
+                if not held:
+                    held = True
+                    drop.hold(sockets)
+                continue
             give(data)
             dst.sendall(data)
     except OSError:
         return
 
 
-def _handle(conn, target_host, target_port, totals):
+def _test_tool(conn):
+    """Tell if the first bytes of a new connection are a request of a test tool."""
+    conn.settimeout(2.0)
+    try:
+        return TEST_TOOL in conn.recv(BUFSIZE, socket.MSG_PEEK)
+    except OSError:
+        return False
+    finally:
+        conn.settimeout(None)
+
+
+def _handle(conn, target_host, target_port, totals, drop=None):
     try:
         upstream = socket.create_connection((target_host, target_port))
     except OSError:
         _shutdown(conn)
         return
+    if drop is not None and drop.on() and not _test_tool(conn):
+        while drop.on():
+            time.sleep(0.2)
     counted = totals.connection()
     lock = threading.Lock()
+    exempt = {"state": None}
+    sockets = (conn, upstream)
 
     def give(side):
         def locked(data):
@@ -61,8 +135,10 @@ def _handle(conn, target_host, target_port, totals):
                 side(data)
         return locked
 
-    to_upstream = threading.Thread(target=_pump, args=(conn, upstream, give(counted.client)), daemon=True)
-    to_client = threading.Thread(target=_pump, args=(upstream, conn, give(counted.server)), daemon=True)
+    to_upstream = threading.Thread(
+        target=_pump, args=(conn, upstream, give(counted.client), drop, exempt, sockets), daemon=True)
+    to_client = threading.Thread(
+        target=_pump, args=(upstream, conn, give(counted.server), drop, exempt, sockets), daemon=True)
     to_upstream.start()
     to_client.start()
     to_upstream.join()
@@ -82,8 +158,11 @@ def _write_counts(totals, path, interval):
             pass
 
 
-def serve(listen_port, target_host, target_port, count_path=None, interval=5.0):
+def serve(listen_port, target_host, target_port, count_path=None, drop_path=None, interval=5.0):
     totals = Totals()
+    drop = Drop(drop_path) if drop_path else None
+    if drop:
+        threading.Thread(target=drop.watch, daemon=True).start()
     if count_path:
         threading.Thread(target=_write_counts, args=(totals, count_path, interval), daemon=True).start()
     server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -92,8 +171,9 @@ def serve(listen_port, target_host, target_port, count_path=None, interval=5.0):
     server.listen(16)
     while True:
         conn, _ = server.accept()
-        threading.Thread(target=_handle, args=(conn, target_host, target_port, totals), daemon=True).start()
+        threading.Thread(target=_handle, args=(conn, target_host, target_port, totals, drop), daemon=True).start()
 
 
 if __name__ == "__main__":
-    serve(int(sys.argv[1]), sys.argv[2], int(sys.argv[3]), sys.argv[4] if len(sys.argv) > 4 else None)
+    serve(int(sys.argv[1]), sys.argv[2], int(sys.argv[3]),
+          sys.argv[4] if len(sys.argv) > 4 else None, sys.argv[5] if len(sys.argv) > 5 else None)

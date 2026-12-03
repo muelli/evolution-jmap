@@ -33,11 +33,20 @@ loader) does not fail the scenario; the summary lists the longest stalls
 with their stacks. A growth of RSS or of the descriptor count does not
 fail the scenario. The summary gives the first, last and largest values.
 
+Faults: GUI_SCENARIO_SOAK_FAULTS lists faults to inject, for example
+"drop@20m:90s,stop@60m:150s". Each is KIND@START:LENGTH, with the start after
+the load begins. "drop" makes the relay discard all the traffic of Evolution,
+with no close frame, and reset the connections at the end. "stop" sends
+SIGSTOP and later SIGCONT to the processes of the session that hold a
+connection to the server. The reader waits while a fault is active. The
+times of each fault are in soak-faults.jsonl and in the summary.
+
 Settings, from the environment:
   GUI_SCENARIO_SOAK_DURATION       seconds of load (default 86400)
   GUI_SCENARIO_SOAK_INTERVAL       seconds between samples (default 600)
   GUI_SCENARIO_SOAK_RATE           server changes per second (default 1.0)
   GUI_SCENARIO_SOAK_STALL_FAIL_MS  a longer stall fails the run (default 1000)
+  GUI_SCENARIO_SOAK_FAULTS         the faults to inject (default: none)
   GUI_SCENARIO_SEED                seed of the load and of the reader
 """
 
@@ -49,7 +58,9 @@ import re
 import signal
 import sqlite3
 import subprocess
+import threading
 import time
+import urllib.parse
 
 import pyatspi
 
@@ -79,6 +90,7 @@ INTERVAL = float(os.environ.get("GUI_SCENARIO_SOAK_INTERVAL") or "600")
 RATE = float(os.environ.get("GUI_SCENARIO_SOAK_RATE") or "1.0")
 STALL_FAIL_MS = int(os.environ.get("GUI_SCENARIO_SOAK_STALL_FAIL_MS") or "1000")
 LOAD = os.environ.get("GUI_SCENARIO_SOAK_LOAD", "")
+FAULTS = os.environ.get("GUI_SCENARIO_SOAK_FAULTS") or ""
 SEED = int(os.environ.get("GUI_SCENARIO_SEED") or random.SystemRandom().randrange(1 << 32))
 # The roles of the folders that the reader opens and that the end check compares.
 ROLES = ("inbox", "drafts", "sent", "trash", "junk")
@@ -91,6 +103,8 @@ SAMPLES = os.path.join(ARTIFACTS, "soak-samples.csv")
 SUMMARY = os.path.join(ARTIFACTS, "soak-summary.json")
 LOAD_LOG = os.path.join(ARTIFACTS, "soak-load.jsonl")
 TRANSPORT = os.path.join(ARTIFACTS, "transport.json")
+FAULT_LOG = os.path.join(ARTIFACTS, "soak-faults.jsonl")
+DROP_FILE = os.path.join(ARTIFACTS, "relay-drop")
 FALLBACK = re.compile(rb"WebSocket upgrade failed; falling back to HTTP")
 STALL = re.compile(rb"main loop blocked for at least (\d+) ms; stack of the blocked thread:\n((?:[ \t]+0x.*\n)*)")
 # A stall stack starts with the signal handler of the watchdog and the libc frame below it.
@@ -103,6 +117,115 @@ PROCESSES = ("evolution", "evolution-source-registry", "evolution-addressbook-fa
 # Camel's message flags (camel-enums.h).
 CAMEL_MESSAGE_FLAGGED = 1 << 3
 CAMEL_MESSAGE_SEEN = 1 << 4
+
+
+def seconds(text):
+    """Return the seconds of a number with the optional suffix s, m or h."""
+    units = {"s": 1, "m": 60, "h": 3600}
+    return int(text.rstrip("smh")) * units.get(text[-1], 1)
+
+
+def parse_faults(text):
+    """Return a sorted list of (kind, start s, length s) for "drop@20m:90s,stop@1h:150s"."""
+    faults = []
+    for item in (part.strip() for part in text.split(",")):
+        if not item:
+            continue
+        found = re.fullmatch(r"(drop|stop)@(\d+[smh]?):(\d+[smh]?)", item)
+        if not found:
+            raise ScenarioFailure(f"bad fault {item!r}; use KIND@START:LENGTH, KIND is drop or stop")
+        faults.append((found.group(1), seconds(found.group(2)), seconds(found.group(3))))
+    return sorted(faults, key=lambda fault: fault[1])
+
+
+def server_pids():
+    """Return the pids of the session that hold a TCP connection to the server."""
+    port = urllib.parse.urlsplit(JMAP_URL).port
+    inodes = set()
+    for table in ("/proc/net/tcp", "/proc/net/tcp6"):
+        try:
+            with open(table, encoding="utf-8") as rows:
+                lines = rows.read().splitlines()[1:]
+        except OSError:
+            continue
+        for line in lines:
+            fields = line.split()
+            # The state 01 is ESTABLISHED. The client side has the server port as its remote port.
+            if fields[3] == "01" and int(fields[2].rsplit(":", 1)[1], 16) == port:
+                inodes.add(f"socket:[{fields[9]}]")
+    found = []
+    for pid in session_pids():
+        try:
+            links = {os.readlink(f"/proc/{pid}/fd/{fd}") for fd in os.listdir(f"/proc/{pid}/fd")}
+        except OSError:
+            continue
+        if links & inodes:
+            found.append(pid)
+    return found
+
+
+class Faults:
+    """Run the faults at their times, in a thread, and log each begin and end."""
+
+    def __init__(self, faults):
+        self.faults = faults
+        self.active = threading.Event()
+        self.done = threading.Event()
+        self.records = []
+        self.thread = threading.Thread(target=self._run, daemon=True)
+
+    def start(self):
+        self.started = time.monotonic()
+        if self.faults:
+            self.thread.start()
+
+    def stop(self):
+        self.done.set()
+        if self.faults:
+            self.thread.join(timeout=300)
+
+    def record(self, **fields):
+        fields["time"] = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime()) + "Z"
+        fields["elapsed_s"] = round(time.monotonic() - self.started)
+        self.records.append(fields)
+        with open(FAULT_LOG, "a", encoding="utf-8") as log:
+            log.write(json.dumps(fields) + "\n")
+        say(f"fault: {fields}")
+
+    def _run(self):
+        for kind, start, length in self.faults:
+            if self.done.wait(max(0, start - (time.monotonic() - self.started))):
+                return
+            self.active.set()
+            try:
+                (self._drop if kind == "drop" else self._stop)(length)
+            finally:
+                self.active.clear()
+
+    def _drop(self, length):
+        open(DROP_FILE, "w", encoding="utf-8").close()
+        self.record(kind="drop", event="begin", length_s=length)
+        try:
+            self.done.wait(length)
+        finally:
+            os.remove(DROP_FILE)
+            self.record(kind="drop", event="end")
+
+    def _stop(self, length):
+        pids = server_pids()
+        names = {pid: name for pid, name in session_pids().items() if pid in pids}
+        for pid in pids:
+            os.kill(pid, signal.SIGSTOP)
+        self.record(kind="stop", event="begin", length_s=length, processes=names)
+        try:
+            self.done.wait(length)
+        finally:
+            for pid in pids:
+                try:
+                    os.kill(pid, signal.SIGCONT)
+                except ProcessLookupError:
+                    pass
+            self.record(kind="stop", event="end", processes=names)
 
 
 def setup():
@@ -383,6 +506,7 @@ def run():
     watched = evolution_pid()
     if watched is None:
         raise ScenarioFailure("no Evolution process of this session")
+    faults = Faults(parse_faults(FAULTS))
     reader = Reader(rng, [names[role] for role in ROLES if role in names])
 
     columns = ["elapsed_s", "pid", "process", "rss_kib", "fds", "stalls", "max_stall_ms", "reader_actions"]
@@ -395,6 +519,7 @@ def run():
         samples.writerow(columns)
         load = start_load()
         start = time.monotonic()
+        faults.start()
         next_sample = start
         try:
             while True:
@@ -422,9 +547,13 @@ def run():
                     break
                 if load.poll() is not None:
                     break
+                if faults.active.is_set():
+                    time.sleep(1)
+                    continue
                 reader.step()
                 time.sleep(rng.uniform(0, READ_PAUSE))
         finally:
+            faults.stop()
             if load.poll() is None:
                 load.send_signal(signal.SIGTERM)
             load.wait(timeout=120)
@@ -436,6 +565,7 @@ def run():
         "interval_s": INTERVAL,
         "reader_actions": reader.actions,
         "reader_errors": len(reader.errors),
+        "faults": faults.records,
         "load": {key: load_summary().get(key) for key in ("total_changes", "stats")},
         "processes": {key: {"first": first[key], "last": last[key], "peak": peak[key]} for key in first},
     }
