@@ -94,15 +94,6 @@ impl Message {
         (!ids.is_empty()).then_some(ids)
     }
 
-    /// Every header field in wire order, for the RFC 8621 Section 4.1.3
-    /// `headers` property and the `header` filter of `Email/query`.
-    pub(crate) fn headers(&self) -> Vec<jmap_proto::mail::EmailHeader> {
-        self.fields
-            .iter()
-            .map(|(name, value)| jmap_proto::mail::EmailHeader::new(name, value))
-            .collect()
-    }
-
     /// Build a one-line preview from the body start.
     pub(crate) fn preview(&self) -> Option<String> {
         let preview: String = self
