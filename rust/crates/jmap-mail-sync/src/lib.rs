@@ -1006,10 +1006,11 @@ impl MailSync {
     /// connection drops. Call this before the import of a queued append runs
     /// again, so the message does not land two times.
     ///
-    /// A match has the same size and the same `Message-ID` header. For a
-    /// message with no `Message-ID`, a match has the same size and the same
-    /// `receivedAt` second (RFC 8621 Section 4.4.1). With neither, the answer
-    /// is `None`.
+    /// A match has the same size and the same `Message-ID`, and the same
+    /// `receivedAt` second if the import set one (RFC 8621 Section 4.4.1).
+    /// The query does not use the `header` filter, because Stalwart 1.2.1
+    /// does not match `Message-ID` with it. With no `Message-ID` and no date,
+    /// the answer is `None`.
     pub fn find_import_as(
         &self,
         account: &Id,
@@ -1018,32 +1019,40 @@ impl MailSync {
         received_at: Option<i64>,
     ) -> Result<Option<Id>, SyncError> {
         let size = source.len() as u64;
-        let condition = EmailQueryFilter::in_mailbox(mailbox.clone())
+        let message_id = message_id_of(source);
+        if message_id.is_none() && received_at.is_none() {
+            return Ok(None);
+        }
+        let mut condition = EmailQueryFilter::in_mailbox(mailbox.clone())
             .min_size(size)
             .max_size(size + 1);
-        let condition = match (message_id_of(source), received_at) {
-            (Some(message_id), _) => condition.header("Message-ID", message_id),
-            (None, Some(seconds)) => {
-                let (Some(after), Some(before)) =
-                    (date::utc_date(seconds), date::utc_date(seconds + 1))
-                else {
-                    return Ok(None);
-                };
-                condition
-                    .after(UtcDate::new(after))
-                    .before(UtcDate::new(before))
-            }
-            (None, None) => return Ok(None),
-        };
+        if let Some(seconds) = received_at {
+            let (Some(after), Some(before)) =
+                (date::utc_date(seconds), date::utc_date(seconds + 1))
+            else {
+                return Ok(None);
+            };
+            condition = condition
+                .after(UtcDate::new(after))
+                .before(UtcDate::new(before));
+        }
         let found = self.client.email_query_then_get(
             account,
             Filter::condition(condition),
             None,
-            Some(&["id", "size"]),
+            Some(&["id", "size", "messageId"]),
         )?;
         Ok(found
             .into_iter()
-            .find(|email| email.size == Some(size))
+            .find(|email| {
+                email.size == Some(size)
+                    && message_id.as_ref().is_none_or(|wanted| {
+                        email
+                            .message_id
+                            .as_ref()
+                            .is_some_and(|ids| ids.iter().any(|id| id == wanted))
+                    })
+            })
             .and_then(|email| email.id))
     }
 

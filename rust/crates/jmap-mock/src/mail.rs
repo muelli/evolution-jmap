@@ -1801,7 +1801,6 @@ fn imported(
     email.cc = message.addresses("cc");
     email.subject = message.subject();
     email.preview = message.preview();
-    email.headers = Some(message.headers());
     // Reuse the same mailboxIds validation path as Email/set.
     filed_somewhere(account, &email)?;
 

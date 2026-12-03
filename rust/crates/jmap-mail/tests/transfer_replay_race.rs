@@ -744,6 +744,45 @@ fn a_refresh_before_the_next_walk_keeps_one_row_for_the_lost_append() {
     assert_eq!(rows, 1, "the folder has a row too many");
 }
 
+/// Two queued appends of the same size with a different `Message-ID` both
+/// land. The look for an earlier import must not take one for the other.
+#[test]
+fn two_queued_appends_of_the_same_size_both_land() {
+    let server = MockServer::builder().with_websocket().start();
+    let account_id = server.account_id();
+    {
+        let state = server.state();
+        let mut state = state.lock().unwrap();
+        let account = state.account_mut(&account_id).unwrap();
+        account.seed_mailbox("Inbox", Some(role::INBOX));
+    }
+
+    let account = Account::open();
+    let client = Client::connect(server.origin(), Credentials::none()).expect("connected");
+    account.connect(MailSync::new(client, account_id.clone()));
+    let inbox = open(&account, "Inbox");
+
+    assert!(account.jmap().drop_connection());
+    append_source(
+        inbox,
+        b"Message-ID: <draft-3@agent.test>\r\nSubject: An offline draft\r\n\r\nBody.\r\n",
+    );
+    append_source(
+        inbox,
+        b"Message-ID: <draft-4@agent.test>\r\nSubject: An offline draft\r\n\r\nBody.\r\n",
+    );
+
+    let client = Client::connect(server.origin(), Credentials::none()).expect("connected");
+    account.connect(MailSync::new(client, account_id.clone()));
+    let walked = synchronize(inbox);
+    let on_server = emails_on_server(&server, &account_id);
+    // SAFETY: the one reference `open` handed back.
+    unsafe { g_object_unref(inbox.cast()) };
+
+    assert!(walked, "the walk failed");
+    assert_eq!(on_server, 2, "one queued append took the other for its own");
+}
+
 fn lost_answer_lands_once(source: &[u8]) {
     let server = MockServer::builder().with_websocket().start();
     let account_id = server.account_id();
