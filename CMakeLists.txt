@@ -76,6 +76,19 @@ include(cmake/Translations.cmake)
 include(cmake/Functional.cmake)
 include(cmake/Packaging.cmake)
 
+# The unit tests of the Python helpers of the GUI scenarios, for example the
+# transport counter of the relay. They need no display and no server.
+find_program(PYTHON3_EXECUTABLE python3)
+if(PYTHON3_EXECUTABLE)
+	add_test(
+		NAME gui-scenario-helpers
+		COMMAND ${PYTHON3_EXECUTABLE} -m unittest discover
+			-s "${CMAKE_SOURCE_DIR}/ci/gui-scenario" -p "test_*.py"
+	)
+	set_tests_properties(gui-scenario-helpers PROPERTIES
+		ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1")
+endif()
+
 # The source tarball of HEAD.
 add_custom_target(
 	dist
