@@ -318,6 +318,10 @@ struct UiState {
     /// instant-apply writes rely on insensitive controls to block a second
     /// click.
     saving_text: bool,
+    /// True while an Activate, Deactivate, Rename, Add or Remove write is in
+    /// flight. [`show_selected`] keeps the list, the editor and every button
+    /// insensitive while this is set.
+    busy: bool,
     /// Item 171c's completion popup: a standalone `GTK_WINDOW_POPUP`, never
     /// a child of this page's own widget tree, so [`Drop`] destroys it
     /// explicitly. Created once, in [`build_widgets`], and kept for the
@@ -938,6 +942,7 @@ unsafe fn build_widgets(page: *mut GObject) {
                     error_tag,
                     validate_timeout: 0,
                     saving_text: false,
+                    busy: false,
                     completion_window,
                     completion_list,
                     completion_candidates: Vec::new(),
@@ -1246,6 +1251,12 @@ struct ShowPlan {
     /// offline (which runs this same plan) cannot re-enable a control
     /// [`apply_offline_change`] just disabled.
     offline: bool,
+    /// True while a button write is in flight: as `offline`, and the list is
+    /// insensitive too.
+    busy: bool,
+    /// True while the debounce save of the script text is in flight. The
+    /// six script buttons are insensitive; the editor stays usable.
+    saving_text: bool,
     /// Item 180(d): true while an external editor session is open on any
     /// row. The external editor button is insensitive while this is set, so
     /// only one session can ever be open at a time.
@@ -1341,11 +1352,16 @@ unsafe fn show_selected(cell: &RefCell<UiState>) {
             rule_selected,
             rule_buttons,
             offline: ui.offline,
+            busy: ui.busy,
+            saving_text: ui.saving_text,
             external_editor_open: ui.external_editor_session.is_some(),
         }
     };
 
+    // A button write locks the page as offline does.
+    let locked = plan.offline || plan.busy;
     let (
+        view,
         buffer,
         source_label,
         source_view,
@@ -1359,6 +1375,7 @@ unsafe fn show_selected(cell: &RefCell<UiState>) {
     ) = {
         let ui = cell.borrow();
         (
+            ui.view,
             ui.buffer,
             ui.source_label,
             ui.source_view,
@@ -1399,24 +1416,20 @@ unsafe fn show_selected(cell: &RefCell<UiState>) {
             plan.buttons.check,
         ];
         for (control, on) in script_controls.iter().zip(script_sensitive) {
-            gtk_widget_set_sensitive(*control, flag(on && !plan.offline));
+            gtk_widget_set_sensitive(*control, flag(on && !locked && !plan.saving_text));
         }
+        gtk_widget_set_sensitive(view, flag(!plan.busy));
 
         gtk_widget_set_visible(source_label, flag(!plan.want_rules));
         gtk_widget_set_visible(source_view, flag(!plan.want_rules));
         gtk_widget_set_sensitive(
             source_view,
-            flag(!plan.want_rules && plan.buttons.edit && !plan.offline),
+            flag(!plan.want_rules && plan.buttons.edit && !locked),
         );
-        gtk_text_view_set_editable(source_view.cast(), flag(plan.buttons.edit && !plan.offline));
+        gtk_text_view_set_editable(source_view.cast(), flag(plan.buttons.edit && !locked));
         gtk_widget_set_sensitive(
             external_edit,
-            flag(
-                !plan.want_rules
-                    && plan.buttons.edit
-                    && !plan.offline
-                    && !plan.external_editor_open,
-            ),
+            flag(!plan.want_rules && plan.buttons.edit && !locked && !plan.external_editor_open),
         );
         let wanted = if plan.want_rules {
             ""
@@ -1429,7 +1442,7 @@ unsafe fn show_selected(cell: &RefCell<UiState>) {
         }
 
         gtk_widget_set_visible(rules_box, flag(plan.want_rules));
-        gtk_widget_set_sensitive(rule_controls[0], flag(plan.want_rules && !plan.offline));
+        gtk_widget_set_sensitive(rule_controls[0], flag(plan.want_rules && !locked));
         let rule_sensitive = [
             plan.want_rules,
             plan.want_rules && plan.rule_buttons.edit,
@@ -1440,14 +1453,11 @@ unsafe fn show_selected(cell: &RefCell<UiState>) {
             plan.want_rules && plan.rule_buttons.disable,
         ];
         for (control, on) in rule_controls.iter().zip(rule_sensitive) {
-            gtk_widget_set_sensitive(*control, flag(on && !plan.offline));
+            gtk_widget_set_sensitive(*control, flag(on && !locked));
         }
 
         gtk_widget_set_visible(edit_as_text, flag(plan.edit_as_text_visible));
-        gtk_widget_set_sensitive(
-            edit_as_text,
-            flag(plan.edit_as_text_sensitive && !plan.offline),
-        );
+        gtk_widget_set_sensitive(edit_as_text, flag(plan.edit_as_text_sensitive && !locked));
 
         // Rewriting the rules store moves its cursor, which emits "changed"
         // on its selection, and `set_bool` below emits "toggled" when the
@@ -1710,10 +1720,14 @@ unsafe fn run_pending_validation(cell: &RefCell<UiState>, page: *mut GObject) {
 ///
 /// `cell` is the state of the live page `page` points to.
 unsafe fn maybe_save_text(cell: &RefCell<UiState>, page: *mut GObject) {
-    if cell.borrow().saving_text {
-        // A save from an earlier debounce is still in flight: reschedule
-        // instead of dropping this edit, so it is retried once that one
-        // answers.
+    let in_flight = {
+        let ui = cell.borrow();
+        ui.saving_text || ui.busy
+    };
+    if in_flight {
+        // A save from an earlier debounce or a button write is still in
+        // flight: reschedule instead of dropping this edit, so it is retried
+        // once that one answers.
         // SAFETY: `page` is live for the duration of this call; the timeout
         // either fires on this same main loop while it still is, or this
         // page's `Drop` cancels it first.
@@ -2481,7 +2495,7 @@ unsafe extern "C" fn on_activate(_button: *mut GObject, page: gpointer) {
 /// account editor's OK (item 180(a)): stages the activation, writes the
 /// account's current plan on a worker thread, and reloads the list from the
 /// server, the same worker round trip the Delegates page's Add and Revoke
-/// use. The script list and buttons stay insensitive meanwhile. A write the
+/// use. The whole page stays insensitive meanwhile. A write the
 /// server refuses restores the previous activation; nothing else staged is
 /// touched either way.
 ///
@@ -2541,7 +2555,7 @@ unsafe fn activate_now(page: gpointer) {
 
         // SAFETY: the widgets are live, and no borrow is held.
         unsafe {
-            set_script_controls_sensitive(cell, false);
+            lock_for_write(cell);
             set_status(cell, &translate(ACTIVATING));
         }
 
@@ -2551,6 +2565,7 @@ unsafe fn activate_now(page: gpointer) {
             let Some(cell) = (unsafe { state(page) }) else {
                 return;
             };
+            cell.borrow_mut().busy = false;
             match outcome {
                 Ok(ActivateOutcome::Reloaded(loaded)) => {
                     let name = cell
@@ -2627,6 +2642,50 @@ unsafe fn set_script_controls_sensitive(cell: &RefCell<UiState>, sensitive: bool
     }
 }
 
+/// Locks the page for a button write: sets [`UiState::busy`] and makes the
+/// list, the editor and every button insensitive. The finish of the write
+/// clears the flag before its [`refresh`].
+///
+/// # Safety
+///
+/// As [`refresh`].
+unsafe fn lock_for_write(cell: &RefCell<UiState>) {
+    let (controls, source_view) = {
+        let mut ui = cell.borrow_mut();
+        ui.busy = true;
+        (
+            [
+                ui.view,
+                ui.add,
+                ui.rename,
+                ui.remove,
+                ui.activate,
+                ui.deactivate,
+                ui.check,
+                ui.source_view,
+                ui.external_edit,
+                ui.edit_as_text,
+                ui.rule_add,
+                ui.rule_edit,
+                ui.rule_remove,
+                ui.rule_up,
+                ui.rule_down,
+                ui.rule_enable,
+                ui.rule_disable,
+            ],
+            ui.source_view,
+        )
+    };
+    // SAFETY: every widget is a live child of the page, and no borrow of
+    // `cell` is held across these calls.
+    unsafe {
+        for control in controls {
+            gtk_widget_set_sensitive(control, GFALSE);
+        }
+        gtk_text_view_set_editable(source_view.cast(), GFALSE);
+    }
+}
+
 unsafe extern "C" fn on_deactivate(_button: *mut GObject, page: gpointer) {
     // SAFETY: as above.
     unsafe { deactivate_now(page) };
@@ -2695,7 +2754,7 @@ unsafe fn deactivate_now(page: gpointer) {
 
         // SAFETY: the widgets are live, and no borrow is held.
         unsafe {
-            set_script_controls_sensitive(cell, false);
+            lock_for_write(cell);
             set_status(cell, &translate(DEACTIVATING));
         }
 
@@ -2705,6 +2764,7 @@ unsafe fn deactivate_now(page: gpointer) {
             let Some(cell) = (unsafe { state(page) }) else {
                 return;
             };
+            cell.borrow_mut().busy = false;
             match outcome {
                 Ok(ActivateOutcome::Reloaded(loaded)) => {
                     let name = cell
@@ -2836,7 +2896,7 @@ unsafe fn rename_now(page: gpointer) {
 
         // SAFETY: the widgets are live, and no borrow is held.
         unsafe {
-            set_script_controls_sensitive(cell, false);
+            lock_for_write(cell);
             set_status(cell, &translate(RENAMING));
         }
 
@@ -2846,6 +2906,7 @@ unsafe fn rename_now(page: gpointer) {
             let Some(cell) = (unsafe { state(page) }) else {
                 return;
             };
+            cell.borrow_mut().busy = false;
             match outcome {
                 Ok(ActivateOutcome::Reloaded(loaded)) => {
                     {
@@ -2974,7 +3035,7 @@ unsafe fn add_now(page: gpointer) {
 
         // SAFETY: the widgets are live, and no borrow is held.
         unsafe {
-            set_script_controls_sensitive(cell, false);
+            lock_for_write(cell);
             set_status(cell, &translate(ADDING));
         }
 
@@ -2984,6 +3045,7 @@ unsafe fn add_now(page: gpointer) {
             let Some(cell) = (unsafe { state(page) }) else {
                 return;
             };
+            cell.borrow_mut().busy = false;
             match outcome {
                 Ok(ActivateOutcome::Reloaded(loaded)) => {
                     {
@@ -3086,7 +3148,7 @@ unsafe fn remove_now(page: gpointer) {
 
         // SAFETY: the widgets are live, and no borrow is held.
         unsafe {
-            set_script_controls_sensitive(cell, false);
+            lock_for_write(cell);
             set_status(cell, &translate(REMOVING));
         }
 
@@ -3096,6 +3158,7 @@ unsafe fn remove_now(page: gpointer) {
             let Some(cell) = (unsafe { state(page) }) else {
                 return;
             };
+            cell.borrow_mut().busy = false;
             match outcome {
                 Ok(ActivateOutcome::Reloaded(loaded)) => {
                     {
@@ -3883,6 +3946,8 @@ mod tests {
         fn gtk_window_new(kind: c_int) -> *mut GtkWidget;
         fn gtk_window_list_toplevels() -> *mut GList;
         fn gtk_dialog_response(dialog: *mut GtkWidget, response: c_int);
+        fn gtk_widget_get_sensitive(widget: *mut GtkWidget) -> gboolean;
+        fn gtk_text_view_get_editable(view: *mut GtkWidget) -> gboolean;
     }
 
     static EVENTS: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
@@ -4713,6 +4778,7 @@ mod tests {
             error_tag: ptr::null_mut(),
             validate_timeout: 0,
             saving_text: false,
+            busy: false,
             completion_window: ptr::null_mut(),
             completion_list: ptr::null_mut(),
             completion_candidates: Vec::new(),
@@ -5624,6 +5690,238 @@ mod tests {
     /// The answer of that save must not put the saved text back in the
     /// editor: the new text stays, the cursor stays, and the next save
     /// writes it. Needs a display; skips without one.
+    /// Seeds one script `custom` on `server` and shows a loaded page with it
+    /// selected, in a shown window. Returns the window and the page.
+    ///
+    /// # Safety
+    ///
+    /// GTK is initialised on this thread.
+    unsafe fn shown_page_with_one_script(
+        server: &jmap_mock::MockServer,
+    ) -> (*mut GtkWidget, *mut GObject) {
+        use jmap_client::{Client, Credentials};
+
+        let client = Client::connect(server.origin(), Credentials::none()).unwrap();
+        let features =
+            crate::session_cache::AccountFeatures::from_session(&client.session()).unwrap();
+        let link = AccountLink::without_refresh(client, features);
+        let seed = SavePlan {
+            writes: vec![io::ScriptWrite::Create {
+                key: "new".to_owned(),
+                name: "custom".to_owned(),
+                text: "keep;\n".to_owned(),
+            }],
+            destroys: Vec::new(),
+            activation: io::ActivationChange::Keep,
+            deactivate_first: false,
+            if_in_state: None,
+            baseline: io::Baseline::default(),
+        };
+        let loaded = match io::activate_now(&link, &seed).unwrap() {
+            ActivateOutcome::Reloaded(loaded) => loaded,
+            ActivateOutcome::WrittenReloadFailed(reason) => {
+                panic!("seeding the script failed: {reason}")
+            }
+        };
+        let gtype = register_static::<FiltersPage>();
+        // SAFETY: the type is registered, and GTK runs on this thread.
+        unsafe {
+            let window = gtk_window_new(0);
+            let page = g_object_new_with_properties(gtype, 0, ptr::null_mut(), ptr::null());
+            gtk_container_add(window.cast(), page.cast());
+            gtk_widget_show_all(window);
+            apply_outcome(page, LoadOutcome::Loaded((Arc::new(link), loaded)), None);
+            let cell = state(page.cast()).expect("a loaded page has state");
+            let view = cell.borrow().view;
+            let path = gtk_tree_path_new_from_indicesv([0].as_mut_ptr(), 1);
+            gtk_tree_view_set_cursor(view.cast(), path, ptr::null_mut(), GFALSE);
+            gtk_tree_path_free(path);
+            (window, page)
+        }
+    }
+
+    /// The names of the controls that the user can still use.
+    ///
+    /// # Safety
+    ///
+    /// The widgets of `cell` are live.
+    unsafe fn usable_controls(cell: &RefCell<UiState>) -> Vec<&'static str> {
+        let ui = cell.borrow();
+        let controls = [
+            ("list", ui.view),
+            ("add", ui.add),
+            ("rename", ui.rename),
+            ("remove", ui.remove),
+            ("activate", ui.activate),
+            ("deactivate", ui.deactivate),
+            ("check", ui.check),
+            ("external edit", ui.external_edit),
+        ];
+        // SAFETY: every widget is a live child of the page.
+        unsafe {
+            let mut usable: Vec<&'static str> = controls
+                .iter()
+                .filter(|(_, widget)| gtk_widget_get_sensitive(*widget) == GTRUE)
+                .map(|(name, _)| *name)
+                .collect();
+            if gtk_widget_get_sensitive(ui.source_view) == GTRUE
+                && gtk_text_view_get_editable(ui.source_view) == GTRUE
+            {
+                usable.push("editor");
+            }
+            usable
+        }
+    }
+
+    /// Pumps the main loop until the status label no longer shows `busy`.
+    fn pump_until_status_is_not(cell: &RefCell<UiState>, busy: &CStr) {
+        let status = cell.borrow().status;
+        pump_until(
+            || {
+                // SAFETY: the label is a live child of the page.
+                let text = unsafe { read_string(gtk_label_get_text(status.cast())) };
+                text.unwrap_or_default() != translate(busy)
+            },
+            Duration::from_secs(5),
+        );
+    }
+
+    #[test]
+    fn a_button_write_locks_the_list_and_the_editor_until_it_answers() {
+        crate::gtk_test_main::run(|| {
+            // SAFETY: no arguments. GTK stays on this thread for the whole test.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            let server = jmap_mock::MockServer::builder().start();
+            // SAFETY: GTK is initialised, and the page stays live until the
+            // window is destroyed at the end.
+            unsafe {
+                let (window, page) = shown_page_with_one_script(&server);
+                let cell = state(page).expect("a loaded page has state");
+                assert!(usable_controls(cell).contains(&"editor"));
+
+                activate_now(page.cast());
+                assert_eq!(
+                    usable_controls(cell),
+                    Vec::<&str>::new(),
+                    "a control stays usable while Activate writes"
+                );
+
+                // The answer gives the controls back.
+                pump_until_status_is_not(cell, ACTIVATING);
+                let usable = usable_controls(cell);
+                assert!(usable.contains(&"list"), "{usable:?}");
+                assert!(usable.contains(&"editor"), "{usable:?}");
+                assert!(usable.contains(&"deactivate"), "{usable:?}");
+
+                gtk_widget_destroy(window);
+            }
+        });
+    }
+
+    #[test]
+    fn an_offline_flap_during_a_button_write_keeps_the_page_locked() {
+        crate::gtk_test_main::run(|| {
+            // SAFETY: no arguments. GTK stays on this thread for the whole test.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            let server = jmap_mock::MockServer::builder().start();
+            // SAFETY: as above.
+            unsafe {
+                let (window, page) = shown_page_with_one_script(&server);
+                let cell = state(page).expect("a loaded page has state");
+
+                activate_now(page.cast());
+                apply_offline_change(cell, true);
+                apply_offline_change(cell, false);
+                assert_eq!(
+                    usable_controls(cell),
+                    Vec::<&str>::new(),
+                    "the offline change made a control usable during the write"
+                );
+
+                // The offline change cleared the status label: wait on the flag.
+                pump_until(|| !cell.borrow().busy, Duration::from_secs(5));
+                assert!(usable_controls(cell).contains(&"deactivate"));
+
+                gtk_widget_destroy(window);
+            }
+        });
+    }
+
+    #[test]
+    fn an_offline_flap_during_a_text_save_keeps_the_buttons_locked() {
+        crate::gtk_test_main::run(|| {
+            // SAFETY: no arguments. GTK stays on this thread for the whole test.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            let server = jmap_mock::MockServer::builder().start();
+            // SAFETY: as above.
+            unsafe {
+                let (window, page) = shown_page_with_one_script(&server);
+                let cell = state(page).expect("a loaded page has state");
+                let buffer = cell.borrow().buffer;
+
+                let mut end = GtkTextIter::default();
+                gtk_text_buffer_get_end_iter(buffer, &mut end);
+                let text = cstring_lossy("stop;\n");
+                gtk_text_buffer_insert(buffer, &mut end, text.as_ptr(), -1);
+                pump_until(|| cell.borrow().saving_text, Duration::from_secs(5));
+
+                apply_offline_change(cell, true);
+                apply_offline_change(cell, false);
+                // The editor stays usable during a text save; the buttons do not.
+                assert_eq!(
+                    usable_controls(cell),
+                    vec!["list", "external edit", "editor"],
+                    "the offline change made a button usable during the save"
+                );
+
+                pump_until(|| !cell.borrow().saving_text, Duration::from_secs(5));
+                gtk_widget_destroy(window);
+            }
+        });
+    }
+
+    #[test]
+    fn a_debounce_that_fires_during_a_button_write_waits_for_it() {
+        crate::gtk_test_main::run(|| {
+            // SAFETY: no arguments. GTK stays on this thread for the whole test.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            let server = jmap_mock::MockServer::builder().start();
+            // SAFETY: as above.
+            unsafe {
+                let (window, page) = shown_page_with_one_script(&server);
+                let cell = state(page).expect("a loaded page has state");
+
+                activate_now(page.cast());
+                // The debounce of an earlier edit fires before the answer.
+                on_validate_timeout(page.cast());
+                assert!(
+                    !cell.borrow().saving_text,
+                    "the debounce started a second write during the Activate write"
+                );
+                assert_ne!(
+                    cell.borrow().validate_timeout,
+                    0,
+                    "the debounce did not try again later"
+                );
+
+                pump_until_status_is_not(cell, ACTIVATING);
+                gtk_widget_destroy(window);
+            }
+        });
+    }
+
     #[test]
     fn text_typed_during_a_save_stays_in_the_editor_and_is_saved_next() {
         use jmap_client::{Client, Credentials};

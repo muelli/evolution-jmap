@@ -14,6 +14,10 @@ SPDX-License-Identifier: GPL-3.0-or-later
   editor and moved the cursor to the end.
 - The Delegates page stays locked while it writes a change, also when the
   network drops and returns during the write.
+- The Filters page stays locked while Activate, Deactivate, Rename, Add or
+  Remove writes to the server, also when the network drops and returns.
+  Before, you could type or select another script during the write, and
+  the answer of the write removed that text.
 - The collection account wizard now shows only the parts that it makes.
   While a JMAP result is ticked, the other Collection results, such as
   CalDAV, and the Mail Receive and Mail Send groups are not ticked. The
