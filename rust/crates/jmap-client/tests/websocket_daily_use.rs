@@ -18,6 +18,8 @@
 
 #![cfg(feature = "websocket")]
 
+mod common;
+
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Barrier, Mutex, OnceLock};
@@ -802,14 +804,14 @@ fn max_concurrent_requests_holds_over_websocket_and_updates_on_session_refresh()
         .map(|i| {
             let client = Arc::clone(&client);
             let barrier = Arc::clone(&barrier);
-            thread::spawn(move || {
+            common::BoundedThread::spawn("ws-daily-conc-1", move || {
                 barrier.wait();
                 client.echo(json!({"n": i})).expect("WS echo")
             })
         })
         .collect();
     for (i, h) in handles.into_iter().enumerate() {
-        assert_eq!(h.join().unwrap(), json!({"n": i}));
+        assert_eq!(h.join_timeout(Duration::from_secs(10)), json!({"n": i}));
     }
     assert_eq!(server.websocket_requests(), 6);
     assert_eq!(server.api_requests(), 0);
@@ -830,14 +832,17 @@ fn max_concurrent_requests_holds_over_websocket_and_updates_on_session_refresh()
         .map(|i| {
             let client = Arc::clone(&client);
             let barrier = Arc::clone(&barrier2);
-            thread::spawn(move || {
+            common::BoundedThread::spawn("ws-daily-conc-2", move || {
                 barrier.wait();
                 client.echo(json!({"after_refresh": i})).expect("WS echo")
             })
         })
         .collect();
     for (i, h) in handles2.into_iter().enumerate() {
-        assert_eq!(h.join().unwrap(), json!({"after_refresh": i}));
+        assert_eq!(
+            h.join_timeout(Duration::from_secs(10)),
+            json!({"after_refresh": i})
+        );
     }
     assert_eq!(server.websocket_requests(), 10);
     assert_eq!(server.api_requests(), 0);

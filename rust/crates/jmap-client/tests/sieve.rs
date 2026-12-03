@@ -5,6 +5,8 @@
 //!
 //! Covers capability detection, `SieveScript/get`, `set`, `query`, and `validate`.
 
+mod common;
+
 use jmap_client::sieve::{Activation, SieveSetErrorKind, set_error_kind};
 use jmap_client::{Client, Credentials, Error, rebase_urls_from_env};
 use jmap_mock::MockServer;
@@ -98,11 +100,15 @@ fn sieve_script_create_and_deactivate_emit_rfc_9661_wire_shapes() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let origin = format!("http://{addr}");
+    let stop = common::stop_flag();
+    let stop_srv = std::sync::Arc::clone(&stop);
 
-    let handle = std::thread::spawn(move || {
+    let handle = common::BoundedThread::spawn("sieve-wire-server", move || {
         let mut recorded_bodies = Vec::new();
         for step in 0..3 {
-            let (mut stream, _) = listener.accept().unwrap();
+            let mut stream =
+                common::accept_bounded(&listener, &stop_srv, std::time::Duration::from_secs(5))
+                    .expect("accepted request");
             let mut reader = BufReader::new(&mut stream);
             let mut content_length = 0usize;
             loop {
@@ -217,7 +223,8 @@ fn sieve_script_create_and_deactivate_emit_rfc_9661_wire_shapes() {
 
     client.sieve_script_deactivate(&account_id).unwrap();
 
-    let bodies = handle.join().unwrap();
+    stop.store(true, std::sync::atomic::Ordering::Release);
+    let bodies = handle.join_timeout(std::time::Duration::from_secs(5));
     let create_obj = &bodies[0]["methodCalls"][0][1]["create"]["new"];
     assert_eq!(create_obj["name"], "cyrus-filter");
     assert_eq!(create_obj["blobId"], "B-client");

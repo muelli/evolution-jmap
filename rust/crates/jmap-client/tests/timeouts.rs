@@ -6,10 +6,12 @@
 //! Every blocking call must have a bounded timeout by default (connect, read, total)
 //! so that an unresponsive or hung server cannot block the caller forever.
 
+mod common;
+
 use std::io::Write;
 use std::net::TcpListener;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -18,21 +20,55 @@ use jmap_client::transport::{CancelFlag, UreqTransport};
 use jmap_client::{ClientBuilder, Credentials, Error};
 use jmap_proto::Id;
 
+struct StopGuard {
+    stop: Arc<AtomicBool>,
+    handle: Option<common::BoundedThread<()>>,
+}
+
+impl Drop for StopGuard {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(handle) = self.handle.take() {
+            handle.finish_within(Duration::from_secs(5));
+        }
+    }
+}
+
 /// Spawn a local TCP server that accepts connections and never sends any data back.
-fn spawn_hung_server() -> (TcpListener, u16) {
+fn spawn_hung_server() -> (u16, StopGuard) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind listener");
     let port = listener.local_addr().expect("local addr").port();
-    (listener, port)
+    let stop = common::stop_flag();
+    let stop_srv = Arc::clone(&stop);
+    let handle = common::BoundedThread::spawn("hung-server", move || {
+        let mut held = Vec::new();
+        while let Some(stream) =
+            common::accept_bounded(&listener, &stop_srv, Duration::from_secs(5))
+        {
+            held.push(stream);
+        }
+    });
+    (
+        port,
+        StopGuard {
+            stop,
+            handle: Some(handle),
+        },
+    )
 }
 
 /// Spawn a local session server that answers session discovery and points
 /// all resource endpoints (API, upload, download, eventsource) to the hung server port.
-fn spawn_session_server(hung_port: u16) -> u16 {
+fn spawn_session_server(hung_port: u16) -> (u16, StopGuard) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind listener");
     let port = listener.local_addr().expect("local addr").port();
     let hung_url = format!("http://127.0.0.1:{hung_port}");
-    thread::spawn(move || {
-        while let Ok((mut stream, _)) = listener.accept() {
+    let stop = common::stop_flag();
+    let stop_srv = Arc::clone(&stop);
+    let handle = common::BoundedThread::spawn("session-server", move || {
+        while let Some(mut stream) =
+            common::accept_bounded(&listener, &stop_srv, Duration::from_secs(5))
+        {
             let session_json = serde_json::json!({
                 "capabilities": {
                     "urn:ietf:params:jmap:core": {
@@ -70,14 +106,20 @@ fn spawn_session_server(hung_port: u16) -> u16 {
             });
             let body = session_json.to_string();
             let response = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
                 body.len(),
                 body
             );
             let _ = stream.write_all(response.as_bytes());
         }
     });
-    port
+    (
+        port,
+        StopGuard {
+            stop,
+            handle: Some(handle),
+        },
+    )
 }
 
 #[test]
@@ -87,11 +129,7 @@ fn client_builder_exposes_connect_read_and_total_timeouts() {
         .read_timeout(Duration::from_millis(250))
         .timeout(Duration::from_millis(500));
 
-    let (listener, port) = spawn_hung_server();
-    let thread_handle = thread::spawn(move || {
-        let (_stream, _) = listener.accept().expect("accepted");
-        thread::sleep(Duration::from_secs(5));
-    });
+    let (port, _hung) = spawn_hung_server();
 
     let start = Instant::now();
     let result = builder.connect(&format!("http://127.0.0.1:{port}"), Credentials::none());
@@ -102,8 +140,6 @@ fn client_builder_exposes_connect_read_and_total_timeouts() {
         elapsed < Duration::from_secs(2),
         "connect should time out promptly according to configured timeout, took {elapsed:?}"
     );
-
-    let _ = thread_handle.join();
 }
 
 #[test]
@@ -117,12 +153,7 @@ fn ureq_transport_with_timeouts_is_constructible() {
 
 #[test]
 fn client_connect_to_hung_server_times_out() {
-    let (listener, port) = spawn_hung_server();
-    let thread_handle = thread::spawn(move || {
-        let (_stream, _) = listener.accept().expect("accepted");
-        // Keep the connection open and never respond.
-        thread::sleep(Duration::from_secs(5));
-    });
+    let (port, _hung) = spawn_hung_server();
 
     let start = Instant::now();
     let result = ClientBuilder::default()
@@ -138,20 +169,12 @@ fn client_connect_to_hung_server_times_out() {
         elapsed >= Duration::from_millis(150) && elapsed < Duration::from_secs(2),
         "hung connect took {elapsed:?}, expected ~200ms"
     );
-
-    let _ = thread_handle.join();
 }
 
 #[test]
 fn client_call_to_hung_server_times_out() {
-    let (hung_listener, hung_port) = spawn_hung_server();
-    let hung_handle = thread::spawn(move || {
-        while let Ok((_stream, _)) = hung_listener.accept() {
-            thread::sleep(Duration::from_secs(5));
-        }
-    });
-
-    let session_port = spawn_session_server(hung_port);
+    let (hung_port, _hung) = spawn_hung_server();
+    let (session_port, _session) = spawn_session_server(hung_port);
     let client = ClientBuilder::default()
         .connect_timeout(Duration::from_millis(100))
         .read_timeout(Duration::from_millis(200))
@@ -174,20 +197,12 @@ fn client_call_to_hung_server_times_out() {
         elapsed < Duration::from_secs(2),
         "hung call took {elapsed:?}, expected bounded timeout"
     );
-
-    drop(hung_handle);
 }
 
 #[test]
 fn client_upload_blob_to_hung_server_times_out() {
-    let (hung_listener, hung_port) = spawn_hung_server();
-    let hung_handle = thread::spawn(move || {
-        while let Ok((_stream, _)) = hung_listener.accept() {
-            thread::sleep(Duration::from_secs(5));
-        }
-    });
-
-    let session_port = spawn_session_server(hung_port);
+    let (hung_port, _hung) = spawn_hung_server();
+    let (session_port, _session) = spawn_session_server(hung_port);
     let client = ClientBuilder::default()
         .connect_timeout(Duration::from_millis(100))
         .read_timeout(Duration::from_millis(200))
@@ -210,20 +225,12 @@ fn client_upload_blob_to_hung_server_times_out() {
         elapsed < Duration::from_secs(2),
         "hung upload took {elapsed:?}, expected bounded timeout"
     );
-
-    drop(hung_handle);
 }
 
 #[test]
 fn client_download_blob_to_hung_server_times_out() {
-    let (hung_listener, hung_port) = spawn_hung_server();
-    let hung_handle = thread::spawn(move || {
-        while let Ok((_stream, _)) = hung_listener.accept() {
-            thread::sleep(Duration::from_secs(5));
-        }
-    });
-
-    let session_port = spawn_session_server(hung_port);
+    let (hung_port, _hung) = spawn_hung_server();
+    let (session_port, _session) = spawn_session_server(hung_port);
     let client = ClientBuilder::default()
         .connect_timeout(Duration::from_millis(100))
         .read_timeout(Duration::from_millis(200))
@@ -246,18 +253,11 @@ fn client_download_blob_to_hung_server_times_out() {
         elapsed < Duration::from_secs(2),
         "hung download took {elapsed:?}, expected bounded timeout"
     );
-
-    drop(hung_handle);
 }
 
 #[test]
 fn oauth_discover_to_hung_server_times_out() {
-    let (hung_listener, hung_port) = spawn_hung_server();
-    let hung_handle = thread::spawn(move || {
-        while let Ok((_stream, _)) = hung_listener.accept() {
-            thread::sleep(Duration::from_secs(5));
-        }
-    });
+    let (hung_port, _hung) = spawn_hung_server();
 
     let transport = UreqTransport::with_timeouts(
         Duration::from_millis(100),
@@ -278,8 +278,6 @@ fn oauth_discover_to_hung_server_times_out() {
         elapsed < Duration::from_secs(2),
         "hung oauth discovery took {elapsed:?}, expected bounded timeout"
     );
-
-    drop(hung_handle);
 }
 
 #[test]
@@ -288,12 +286,18 @@ fn eventsource_connect_to_hung_server_times_out_and_reconnects() {
     let port = listener.local_addr().expect("local addr").port();
     let accept_count = Arc::new(AtomicUsize::new(0));
     let accept_count_clone = Arc::clone(&accept_count);
+    let stop = common::stop_flag();
+    let stop_srv = Arc::clone(&stop);
 
-    let server_handle = thread::spawn(move || {
+    let server_handle = common::BoundedThread::spawn("es-hung-head-server", move || {
         // Accept connections and leave them hung to verify the client notices
         // the response head read timeout and reconnects rather than hanging forever.
-        while let Ok((_stream, _)) = listener.accept() {
+        let mut held = Vec::new();
+        while let Some(stream) =
+            common::accept_bounded(&listener, &stop_srv, Duration::from_secs(5))
+        {
             accept_count_clone.fetch_add(1, Ordering::SeqCst);
+            held.push(stream);
         }
     });
 
@@ -323,7 +327,8 @@ fn eventsource_connect_to_hung_server_times_out_and_reconnects() {
 
     let count = accept_count.load(Ordering::SeqCst);
     subscription.stop();
-    drop(server_handle);
+    stop.store(true, Ordering::Release);
+    server_handle.finish_within(Duration::from_secs(5));
 
     assert!(
         count >= 2,
@@ -337,13 +342,19 @@ fn eventsource_stream_idle_hung_server_times_out() {
     let port = listener.local_addr().expect("local addr").port();
     let accept_count = Arc::new(AtomicUsize::new(0));
     let accept_count_clone = Arc::clone(&accept_count);
+    let stop = common::stop_flag();
+    let stop_srv = Arc::clone(&stop);
 
-    let server_handle = thread::spawn(move || {
-        while let Ok((mut stream, _)) = listener.accept() {
+    let server_handle = common::BoundedThread::spawn("es-hung-stream-server", move || {
+        let mut held = Vec::new();
+        while let Some(mut stream) =
+            common::accept_bounded(&listener, &stop_srv, Duration::from_secs(5))
+        {
             accept_count_clone.fetch_add(1, Ordering::SeqCst);
             // Send valid HTTP chunked response headers, then hang indefinitely
             // without sending pings or chunks.
             let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n");
+            held.push(stream);
         }
     });
 
@@ -373,7 +384,8 @@ fn eventsource_stream_idle_hung_server_times_out() {
 
     let count = accept_count.load(Ordering::SeqCst);
     subscription.stop();
-    drop(server_handle);
+    stop.store(true, Ordering::Release);
+    server_handle.finish_within(Duration::from_secs(5));
 
     assert!(
         count >= 2,

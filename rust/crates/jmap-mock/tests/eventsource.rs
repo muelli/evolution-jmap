@@ -7,6 +7,7 @@
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
+use std::sync::mpsc;
 use std::time::Duration;
 
 use jmap_mock::MockServer;
@@ -21,6 +22,8 @@ fn open_eventsource(server: &MockServer, query: &str) -> TcpStream {
         .expect("the mock serves plain HTTP")
         .to_owned();
     let mut stream = TcpStream::connect(&address).expect("connect to the mock");
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
     let request = format!(
         "GET /eventsource?{query} HTTP/1.1\r\n\
          Host: {address}\r\n\
@@ -37,12 +40,13 @@ fn a_pushed_state_change_arrives_as_an_sse_state_event() {
     let mut stream = open_eventsource(&server, "types=*&closeafter=state&ping=0");
 
     // `closeafter=state` closes the stream after one state event arrives.
+    let (done_tx, done_rx) = mpsc::channel();
     let reader = std::thread::spawn(move || {
         let mut response = String::new();
         stream
             .read_to_string(&mut response)
             .expect("read the response");
-        response
+        let _ = done_tx.send(response);
     });
 
     server.wait_for_event_source_subscriber(Duration::from_secs(5));
@@ -53,7 +57,10 @@ fn a_pushed_state_change_arrives_as_an_sse_state_event() {
     changed.insert(Id::new("a3123"), types);
     server.push_state_change(&StateChange::new(changed));
 
-    let response = reader.join().expect("the reader thread finished");
+    let response = done_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the reader thread finished within timeout");
+    reader.join().expect("the reader thread finished");
     assert!(
         response.contains("Content-Type: text/event-stream"),
         "{response}"
@@ -113,15 +120,17 @@ fn a_second_subscriber_also_receives_the_push() {
     let mut first = open_eventsource(&server, "types=*&closeafter=state&ping=0");
     let mut second = open_eventsource(&server, "types=*&closeafter=state&ping=0");
 
+    let (first_tx, first_rx) = mpsc::channel();
     let first_reader = std::thread::spawn(move || {
         let mut response = String::new();
         first.read_to_string(&mut response).expect("read first");
-        response
+        let _ = first_tx.send(response);
     });
+    let (second_tx, second_rx) = mpsc::channel();
     let second_reader = std::thread::spawn(move || {
         let mut response = String::new();
         second.read_to_string(&mut response).expect("read second");
-        response
+        let _ = second_tx.send(response);
     });
 
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
@@ -146,8 +155,14 @@ fn a_second_subscriber_also_receives_the_push() {
         BTreeMap::from([("Mailbox".to_owned(), State::new("1"))]),
     )])));
 
-    let first_response = first_reader.join().expect("first reader finished");
-    let second_response = second_reader.join().expect("second reader finished");
+    let first_response = first_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("first reader finished within timeout");
+    let second_response = second_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("second reader finished within timeout");
+    first_reader.join().expect("first reader finished");
+    second_reader.join().expect("second reader finished");
     assert!(first_response.contains("event: state"), "{first_response}");
     assert!(
         second_response.contains("event: state"),

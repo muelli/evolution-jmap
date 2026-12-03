@@ -1460,9 +1460,25 @@ mod tests {
         );
 
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        listener.set_nonblocking(true).expect("nonblocking");
         let addr = listener.local_addr().expect("local_addr");
         thread::spawn(move || {
-            let (stream, _peer) = listener.accept().expect("accept");
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let stream = loop {
+                match listener.accept() {
+                    Ok((stream, _peer)) => break stream,
+                    Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+                        if Instant::now() >= deadline {
+                            return;
+                        }
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => return,
+                }
+            };
+            let _ = stream.set_nonblocking(false);
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+            let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
             let server_conn = ServerConnection::new(config).expect("server tls session");
             let mut tls = StreamOwned::new(server_conn, stream);
 
@@ -1685,10 +1701,28 @@ mod tests {
     #[test]
     fn an_endless_line_ends_the_connection_and_the_next_one_delivers() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        listener.set_nonblocking(true).expect("nonblocking");
         let addr = listener.local_addr().expect("local_addr");
-        thread::spawn(move || {
-            for (attempt, stream) in listener.incoming().enumerate() {
-                let Ok(mut stream) = stream else { return };
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_srv = Arc::clone(&stop);
+        let (srv_done_tx, srv_done_rx) = mpsc::channel();
+        let server_handle = thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let mut attempt = 0usize;
+            while !stop_srv.load(Ordering::Acquire) && Instant::now() < deadline {
+                let mut stream = match listener.accept() {
+                    Ok((stream, _)) => stream,
+                    Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                        continue;
+                    }
+                    Err(_) => break,
+                };
+                let _ = stream.set_nonblocking(false);
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+                let this_attempt = attempt;
+                attempt += 1;
                 thread::spawn(move || {
                     let mut request = Vec::new();
                     let mut byte = [0u8; 1];
@@ -1700,7 +1734,7 @@ mod tests {
                     }
                     let _ =
                         stream.write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n");
-                    if attempt == 0 {
+                    if this_attempt == 0 {
                         // One chunk that never ends a line, then hold the connection open.
                         let _ =
                             stream.write_all(format!("{:x}\r\n", 8 * MAX_LINE_BYTES).as_bytes());
@@ -1714,6 +1748,7 @@ mod tests {
                     }
                 });
             }
+            let _ = srv_done_tx.send(());
         });
 
         let subscription = EventSourceSubscription::start(
@@ -1724,6 +1759,12 @@ mod tests {
         let received = subscription
             .recv_timeout(Duration::from_secs(10))
             .expect("the reader drops the endless line and reconnects");
+        drop(subscription);
+        stop.store(true, Ordering::Release);
+        srv_done_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("endless-line test server stopped");
+        let _ = server_handle.join();
         assert_eq!(received, changed("a1", "Mailbox", "1"));
     }
 
@@ -1739,14 +1780,20 @@ mod tests {
         stream_events(&mut reader, &CancelFlag::new(), &sender, &last_id_slot)
             .expect("stream events parses without error");
 
-        let first = receiver.recv().expect("first event");
+        let first = receiver
+            .recv_timeout(Duration::from_secs(5))
+            .expect("first event");
         assert_eq!(first, EventSourceItem::State(changed("a1", "Mailbox", "1")));
-        let second = receiver.recv().expect("second event");
+        let second = receiver
+            .recv_timeout(Duration::from_secs(5))
+            .expect("second event");
         assert_eq!(
             second,
             EventSourceItem::State(changed("a1", "Mailbox", "2"))
         );
-        let third = receiver.recv().expect("third event");
+        let third = receiver
+            .recv_timeout(Duration::from_secs(5))
+            .expect("third event");
         assert_eq!(third, EventSourceItem::State(changed("a1", "Mailbox", "3")));
         assert_eq!(*last_id_slot.lock().unwrap(), None);
     }

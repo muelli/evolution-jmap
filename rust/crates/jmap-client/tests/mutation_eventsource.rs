@@ -8,6 +8,8 @@
 //! Last-Event-ID transmission and clearing, drop_connection socket shutdown,
 //! recv_timeout and recv_item_timeout precision, and URI template expansion.
 
+mod common;
+
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
@@ -65,9 +67,13 @@ fn shared_headers_debug_and_snapshot_preservation() {
     let addr = listener.local_addr().expect("local addr");
     let seen_headers = Arc::new(Mutex::new(Vec::new()));
     let seen_clone = Arc::clone(&seen_headers);
+    let stop = common::stop_flag();
+    let stop_srv = Arc::clone(&stop);
 
-    let server_handle = thread::spawn(move || {
-        if let Ok((mut stream, _)) = listener.accept() {
+    let server_handle = common::BoundedThread::spawn("es-shared-headers-server", move || {
+        if let Some(mut stream) =
+            common::accept_bounded(&listener, &stop_srv, Duration::from_secs(10))
+        {
             let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
             let mut lines = Vec::new();
             loop {
@@ -106,7 +112,8 @@ fn shared_headers_debug_and_snapshot_preservation() {
     assert!(!lines.iter().any(|h| h.contains("xyzzy")));
 
     drop(subscription);
-    let _ = server_handle.join();
+    stop.store(true, Ordering::Release);
+    server_handle.finish_within(Duration::from_secs(10));
 }
 
 #[test]
@@ -131,10 +138,14 @@ fn eventsource_recv_timeout_and_recv_item_timeout_precision() {
     let second_change = make_state_change("acc1", "Email", "state-2");
     let srv_first = first_change.clone();
     let srv_second = second_change.clone();
+    let stop = common::stop_flag();
+    let stop_srv = Arc::clone(&stop);
 
-    let server_handle = thread::spawn(move || {
+    let server_handle = common::BoundedThread::spawn("es-recv-precision-server", move || {
         // Connection 1: send first event, then drop
-        if let Ok((mut stream, _)) = listener.accept() {
+        if let Some(mut stream) =
+            common::accept_bounded(&listener, &stop_srv, Duration::from_secs(10))
+        {
             let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
             let mut line = String::new();
             while reader.read_line(&mut line).unwrap_or(0) > 0 && line != "\r\n" {
@@ -153,7 +164,9 @@ fn eventsource_recv_timeout_and_recv_item_timeout_precision() {
         }
 
         // Connection 2: send second event
-        if let Ok((mut stream, _)) = listener.accept() {
+        if let Some(mut stream) =
+            common::accept_bounded(&listener, &stop_srv, Duration::from_secs(10))
+        {
             let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
             let mut line = String::new();
             while reader.read_line(&mut line).unwrap_or(0) > 0 && line != "\r\n" {
@@ -199,7 +212,8 @@ fn eventsource_recv_timeout_and_recv_item_timeout_precision() {
     assert_eq!(none_state, None);
 
     drop(subscription);
-    let _ = server_handle.join();
+    stop.store(true, Ordering::Release);
+    server_handle.finish_within(Duration::from_secs(10));
 }
 
 #[test]
@@ -208,10 +222,14 @@ fn eventsource_reconnect_count_and_first_connection_is_not_reconnect() {
     let addr = listener.local_addr().expect("local addr");
     let connection_count = Arc::new(AtomicUsize::new(0));
     let count_clone = Arc::clone(&connection_count);
+    let stop = common::stop_flag();
+    let stop_srv = Arc::clone(&stop);
 
-    let server_handle = thread::spawn(move || {
+    let server_handle = common::BoundedThread::spawn("es-reconnect-count-server", move || {
         for _ in 0..3 {
-            if let Ok((mut stream, _)) = listener.accept() {
+            if let Some(mut stream) =
+                common::accept_bounded(&listener, &stop_srv, Duration::from_secs(10))
+            {
                 count_clone.fetch_add(1, Ordering::SeqCst);
                 let resp = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
                 let _ = stream.write_all(resp.as_bytes());
@@ -255,7 +273,8 @@ fn eventsource_reconnect_count_and_first_connection_is_not_reconnect() {
     assert_eq!(subscription.reconnect_count(), 2);
 
     drop(subscription);
-    let _ = server_handle.join();
+    stop.store(true, Ordering::Release);
+    server_handle.finish_within(Duration::from_secs(10));
 }
 
 #[test]
@@ -264,10 +283,14 @@ fn eventsource_last_event_id_header_handling_and_no_duplicate() {
     let addr = listener.local_addr().expect("local addr");
     let headers_seen = Arc::new(Mutex::new(Vec::new()));
     let seen_clone = Arc::clone(&headers_seen);
+    let stop = common::stop_flag();
+    let stop_srv = Arc::clone(&stop);
 
-    let server_handle = thread::spawn(move || {
+    let server_handle = common::BoundedThread::spawn("es-last-event-id-server", move || {
         for conn_idx in 0..2 {
-            if let Ok((mut stream, _)) = listener.accept() {
+            if let Some(mut stream) =
+                common::accept_bounded(&listener, &stop_srv, Duration::from_secs(10))
+            {
                 let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
                 let mut lines = Vec::new();
                 loop {
@@ -328,7 +351,8 @@ fn eventsource_last_event_id_header_handling_and_no_duplicate() {
     assert_eq!(last_event_id_headers[0], "Last-Event-ID: manual-override");
 
     drop(subscription);
-    let _ = server_handle.join();
+    stop.store(true, Ordering::Release);
+    server_handle.finish_within(Duration::from_secs(10));
 }
 
 #[test]
@@ -337,9 +361,13 @@ fn eventsource_stop_and_drop_cleanly_terminate_thread() {
     let addr = listener.local_addr().expect("local addr");
     let connected = Arc::new(AtomicBool::new(false));
     let conn_clone = Arc::clone(&connected);
+    let stop = common::stop_flag();
+    let stop_srv = Arc::clone(&stop);
 
-    let server_handle = thread::spawn(move || {
-        if let Ok((mut stream, _)) = listener.accept() {
+    let server_handle = common::BoundedThread::spawn("es-stop-drop-server", move || {
+        if let Some(mut stream) =
+            common::accept_bounded(&listener, &stop_srv, Duration::from_secs(10))
+        {
             let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
             let mut line = String::new();
             while reader.read_line(&mut line).unwrap_or(0) > 0 && line != "\r\n" {
@@ -376,7 +404,8 @@ fn eventsource_stop_and_drop_cleanly_terminate_thread() {
     // Calling stop a second time is idempotent
     subscription.stop();
 
-    let _ = server_handle.join();
+    stop.store(true, Ordering::Release);
+    server_handle.finish_within(Duration::from_secs(10));
 }
 
 #[test]
@@ -424,10 +453,14 @@ fn eventsource_head_reading_rejects_non_200_and_non_chunked() {
 
     let attempts = Arc::new(AtomicUsize::new(0));
     let attempts_clone = Arc::clone(&attempts);
+    let stop = common::stop_flag();
+    let stop_srv = Arc::clone(&stop);
 
-    let server_handle = thread::spawn(move || {
+    let server_handle = common::BoundedThread::spawn("es-head-reject-server", move || {
         // Attempt 1: 500 error
-        if let Ok((mut stream, _)) = listener.accept() {
+        if let Some(mut stream) =
+            common::accept_bounded(&listener, &stop_srv, Duration::from_secs(10))
+        {
             attempts_clone.fetch_add(1, Ordering::SeqCst);
             let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
             let mut line = String::new();
@@ -442,7 +475,9 @@ fn eventsource_head_reading_rejects_non_200_and_non_chunked() {
         }
 
         // Attempt 2: non-chunked (Content-Length)
-        if let Ok((mut stream, _)) = listener.accept() {
+        if let Some(mut stream) =
+            common::accept_bounded(&listener, &stop_srv, Duration::from_secs(10))
+        {
             attempts_clone.fetch_add(1, Ordering::SeqCst);
             let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
             let mut line = String::new();
@@ -457,7 +492,9 @@ fn eventsource_head_reading_rejects_non_200_and_non_chunked() {
         }
 
         // Attempt 3: Transfer-Encoding: gzip (not chunked)
-        if let Ok((mut stream, _)) = listener.accept() {
+        if let Some(mut stream) =
+            common::accept_bounded(&listener, &stop_srv, Duration::from_secs(10))
+        {
             attempts_clone.fetch_add(1, Ordering::SeqCst);
             let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
             let mut line = String::new();
@@ -472,7 +509,9 @@ fn eventsource_head_reading_rejects_non_200_and_non_chunked() {
         }
 
         // Attempt 4: valid chunked 200 response
-        if let Ok((mut stream, _)) = listener.accept() {
+        if let Some(mut stream) =
+            common::accept_bounded(&listener, &stop_srv, Duration::from_secs(10))
+        {
             attempts_clone.fetch_add(1, Ordering::SeqCst);
             let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
             let mut line = String::new();
@@ -502,7 +541,8 @@ fn eventsource_head_reading_rejects_non_200_and_non_chunked() {
     assert_eq!(subscription.reconnect_count(), 1);
 
     drop(subscription);
-    let _ = server_handle.join();
+    stop.store(true, Ordering::Release);
+    server_handle.finish_within(Duration::from_secs(10));
 }
 
 #[test]
@@ -511,9 +551,13 @@ fn eventsource_chunked_body_extensions_and_trailers() {
     let addr = listener.local_addr().expect("local addr");
     let state_change = make_state_change("accE", "Email", "st-ext");
     let srv_change = state_change.clone();
+    let stop = common::stop_flag();
+    let stop_srv = Arc::clone(&stop);
 
-    let server_handle = thread::spawn(move || {
-        if let Ok((mut stream, _)) = listener.accept() {
+    let server_handle = common::BoundedThread::spawn("es-chunked-ext-server", move || {
+        if let Some(mut stream) =
+            common::accept_bounded(&listener, &stop_srv, Duration::from_secs(10))
+        {
             let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
             let mut line = String::new();
             while reader.read_line(&mut line).unwrap_or(0) > 0 && line != "\r\n" {
@@ -547,7 +591,8 @@ fn eventsource_chunked_body_extensions_and_trailers() {
     assert_eq!(subscription.last_event_id().as_deref(), Some("ev-ext"));
 
     drop(subscription);
-    let _ = server_handle.join();
+    stop.store(true, Ordering::Release);
+    server_handle.finish_within(Duration::from_secs(10));
 }
 
 #[test]
@@ -558,9 +603,13 @@ fn eventsource_stream_events_frame_parsing_and_resets() {
     let second = make_state_change("acc1", "Mailbox", "st-2");
     let srv_first = first.clone();
     let srv_second = second.clone();
+    let stop = common::stop_flag();
+    let stop_srv = Arc::clone(&stop);
 
-    let server_handle = thread::spawn(move || {
-        if let Ok((mut stream, _)) = listener.accept() {
+    let server_handle = common::BoundedThread::spawn("es-frame-reset-server", move || {
+        if let Some(mut stream) =
+            common::accept_bounded(&listener, &stop_srv, Duration::from_secs(10))
+        {
             let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
             let mut line = String::new();
             while reader.read_line(&mut line).unwrap_or(0) > 0 && line != "\r\n" {
@@ -616,7 +665,8 @@ fn eventsource_stream_events_frame_parsing_and_resets() {
     assert_eq!(subscription.last_event_id(), None);
 
     drop(subscription);
-    let _ = server_handle.join();
+    stop.store(true, Ordering::Release);
+    server_handle.finish_within(Duration::from_secs(10));
 }
 
 #[test]
@@ -625,10 +675,14 @@ fn eventsource_drop_connection_shuts_down_socket_and_reconnects() {
     let addr = listener.local_addr().expect("local addr");
     let established = Arc::new(AtomicBool::new(false));
     let est_clone = Arc::clone(&established);
+    let stop = common::stop_flag();
+    let stop_srv = Arc::clone(&stop);
 
-    let server_handle = thread::spawn(move || {
+    let server_handle = common::BoundedThread::spawn("es-drop-shutdown-server", move || {
         for conn_idx in 0..2 {
-            if let Ok((mut stream, _)) = listener.accept() {
+            if let Some(mut stream) =
+                common::accept_bounded(&listener, &stop_srv, Duration::from_secs(10))
+            {
                 let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
                 let mut line = String::new();
                 while reader.read_line(&mut line).unwrap_or(0) > 0 && line != "\r\n" {
@@ -680,17 +734,22 @@ fn eventsource_drop_connection_shuts_down_socket_and_reconnects() {
     assert_eq!(subscription.reconnect_count(), 1);
 
     drop(subscription);
-    let _ = server_handle.join();
+    stop.store(true, Ordering::Release);
+    server_handle.finish_within(Duration::from_secs(10));
 }
 
 #[test]
 fn eventsource_drop_connection_before_socket_stored_triggers_reconnect() {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind listener");
     let addr = listener.local_addr().expect("local addr");
+    let stop = common::stop_flag();
+    let stop_srv = Arc::clone(&stop);
 
-    let server_handle = thread::spawn(move || {
+    let server_handle = common::BoundedThread::spawn("es-early-drop-server", move || {
         for _ in 0..2 {
-            if let Ok((mut stream, _)) = listener.accept() {
+            if let Some(mut stream) =
+                common::accept_bounded(&listener, &stop_srv, Duration::from_secs(10))
+            {
                 let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
                 let mut line = String::new();
                 while reader.read_line(&mut line).unwrap_or(0) > 0 && line != "\r\n" {
@@ -727,7 +786,8 @@ fn eventsource_drop_connection_before_socket_stored_triggers_reconnect() {
     );
 
     drop(subscription);
-    let _ = server_handle.join();
+    stop.store(true, Ordering::Release);
+    server_handle.finish_within(Duration::from_secs(10));
 }
 
 #[test]
@@ -736,10 +796,14 @@ fn eventsource_exponential_backoff_doubles_delay() {
     let addr = listener.local_addr().expect("local addr");
     let attempt_times = Arc::new(Mutex::new(Vec::new()));
     let times_clone = Arc::clone(&attempt_times);
+    let stop = common::stop_flag();
+    let stop_srv = Arc::clone(&stop);
 
-    let server_handle = thread::spawn(move || {
+    let server_handle = common::BoundedThread::spawn("es-exp-backoff-server", move || {
         for _ in 0..3 {
-            if let Ok((mut stream, _)) = listener.accept() {
+            if let Some(mut stream) =
+                common::accept_bounded(&listener, &stop_srv, Duration::from_secs(10))
+            {
                 times_clone.lock().unwrap().push(std::time::Instant::now());
                 let resp = "HTTP/1.1 500 Server Error\r\n\r\n";
                 let _ = stream.write_all(resp.as_bytes());
@@ -774,5 +838,6 @@ fn eventsource_exponential_backoff_doubles_delay() {
     );
 
     drop(subscription);
-    let _ = server_handle.join();
+    stop.store(true, Ordering::Release);
+    server_handle.finish_within(Duration::from_secs(10));
 }

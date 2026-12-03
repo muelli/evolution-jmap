@@ -84,7 +84,8 @@ fn parallel_loads_of_zones_outside_the_zone_table_do_not_crash() {
         .map(|offset| {
             let zones = Arc::clone(&zones);
             let start = Arc::clone(&start);
-            thread::spawn(move || {
+            let (done_tx, done_rx) = std::sync::mpsc::channel();
+            let handle = thread::spawn(move || {
                 start.wait();
                 // Each thread starts at a different zone, so first lookups overlap.
                 let count = zones.len();
@@ -95,10 +96,15 @@ fn parallel_loads_of_zones_outside_the_zone_table_do_not_crash() {
                     // SAFETY: releases the reference from `component_from_ical`.
                     unsafe { marshal::component_unref(component) };
                 }
-            })
+                let _ = done_tx.send(());
+            });
+            (handle, done_rx)
         })
         .collect();
-    for worker in workers {
+    for (worker, done_rx) in workers {
+        done_rx
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .expect("a loading thread timed out");
         worker.join().expect("a loading thread panicked");
     }
 }

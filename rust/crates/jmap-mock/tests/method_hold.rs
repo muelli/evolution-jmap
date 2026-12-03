@@ -209,16 +209,21 @@ fn dropping_a_hold_releases_the_waiting_request() {
     let origin = server.origin().to_owned();
 
     let hold = server.hold_next_method("ContactCard/changes");
+    let (done_tx, done_rx) = mpsc::channel();
     let reader = thread::spawn(move || {
         let reader_client = Client::connect(&origin, Credentials::none()).expect("connect");
-        reader_client
+        let response = reader_client
             .all_changes(&account_id, "ContactCard", &State::new("0"))
-            .expect("contact changes completes after drop")
+            .expect("contact changes completes after drop");
+        let _ = done_tx.send(response);
     });
 
     hold.wait_until_held(WAIT);
     drop(hold);
 
-    let response = reader.join().expect("reader completes after hold drop");
+    let response = done_rx
+        .recv_timeout(WAIT)
+        .expect("reader completes after hold drop");
+    reader.join().expect("reader thread exits cleanly");
     assert_eq!(response.new_state, State::new("1"));
 }

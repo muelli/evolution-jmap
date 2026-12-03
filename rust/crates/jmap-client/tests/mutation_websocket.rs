@@ -10,9 +10,11 @@
 #![cfg(feature = "websocket")]
 #![allow(clippy::result_large_err)]
 
+mod common;
+
 use std::net::TcpListener;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::Duration;
 
@@ -30,14 +32,14 @@ use serde_json::json;
 struct TestHttpServer {
     origin: String,
     running: Arc<AtomicBool>,
-    handle: Option<thread::JoinHandle<()>>,
+    handle: Option<common::BoundedThread<()>>,
 }
 
 impl Drop for TestHttpServer {
     fn drop(&mut self) {
         self.running.store(false, Ordering::Relaxed);
         if let Some(handle) = self.handle.take() {
-            let _ = handle.join();
+            handle.finish_within(Duration::from_secs(5));
         }
     }
 }
@@ -53,7 +55,7 @@ fn start_session_server(ws_url: String, supports_push: bool) -> TestHttpServer {
     let s_ws_url = ws_url;
     let s_origin = origin.clone();
 
-    let handle = thread::spawn(move || {
+    let handle = common::BoundedThread::spawn("ws-session-http", move || {
         while s_running.load(Ordering::Relaxed) {
             let request = match s_server.recv_timeout(Duration::from_millis(50)) {
                 Ok(Some(req)) => req,
@@ -435,7 +437,7 @@ fn websocket_session_capability_advertisement_errors() {
         let s_server = Arc::clone(&server);
         let s_running = Arc::clone(&running);
         let s_origin = origin.clone();
-        let handle = thread::spawn(move || {
+        let handle = common::BoundedThread::spawn("no-ws-session-http", move || {
             while s_running.load(Ordering::Relaxed) {
                 let request = match s_server.recv_timeout(Duration::from_millis(50)) {
                     Ok(Some(req)) => req,
@@ -521,9 +523,12 @@ fn websocket_connection_ipv6_host_header_formatting() {
     let port = listener.local_addr().unwrap().port();
     let seen_host = Arc::new(Mutex::new(None));
     let seen_clone = Arc::clone(&seen_host);
+    let stop = common::stop_flag();
+    let stop_srv = Arc::clone(&stop);
+    let (release_tx, release_rx) = mpsc::channel();
 
-    let server_handle = thread::spawn(move || {
-        if let Ok((stream, _)) = listener.accept() {
+    let server_handle = common::BoundedThread::spawn("ipv6-ws-server", move || {
+        if let Some(stream) = common::accept_bounded(&listener, &stop_srv, Duration::from_secs(5)) {
             let callback =
                 |req: &tungstenite::handshake::server::Request,
                  mut resp: tungstenite::handshake::server::Response| {
@@ -537,6 +542,10 @@ fn websocket_connection_ipv6_host_header_formatting() {
                     Ok(resp)
                 };
             if let Ok(mut ws) = tungstenite::accept_hdr(stream, callback) {
+                // Keep the socket open until the client finishes inspecting
+                // `is_closed()` and starts its own close, avoiding a race
+                // with an immediate server-side close frame.
+                let _ = release_rx.recv_timeout(Duration::from_secs(5));
                 let _ = ws.close(None);
                 let _ = ws.flush();
             }
@@ -551,9 +560,11 @@ fn websocket_connection_ipv6_host_header_formatting() {
     assert_eq!(conn.url(), format!("ws://[::1]:{port}/jmap/ws"));
     assert!(!conn.supports_push());
     assert!(!conn.is_closed());
+    let _ = release_tx.send(());
     let _ = conn.close();
 
-    let _ = server_handle.join();
+    stop.store(true, Ordering::Release);
+    server_handle.finish_within(Duration::from_secs(5));
     let host_header = seen_host.lock().unwrap().take().expect("saw Host header");
     // RFC 7230 §5.4: IPv6 Host header MUST be bracketed: [::1]:port
     assert_eq!(host_header, format!("[::1]:{port}"));
@@ -562,7 +573,7 @@ fn websocket_connection_ipv6_host_header_formatting() {
 struct TestWsServer {
     port: u16,
     running: Arc<AtomicBool>,
-    handle: Option<thread::JoinHandle<()>>,
+    handle: Option<common::BoundedThread<()>>,
 }
 
 impl TestWsServer {
@@ -575,11 +586,16 @@ impl TestWsServer {
         let running = Arc::new(AtomicBool::new(true));
         let s_running = Arc::clone(&running);
 
-        let handle = thread::spawn(move || {
+        let handle = common::BoundedThread::spawn("mock-ws-server", move || {
             listener.set_nonblocking(true).unwrap();
             while s_running.load(Ordering::Relaxed) {
                 let stream = match listener.accept() {
-                    Ok((s, _)) => s,
+                    Ok((s, _)) => {
+                        let _ = s.set_nonblocking(false);
+                        let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
+                        let _ = s.set_write_timeout(Some(Duration::from_secs(5)));
+                        s
+                    }
                     Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                         thread::sleep(Duration::from_millis(10));
                         continue;
@@ -613,7 +629,7 @@ impl Drop for TestWsServer {
     fn drop(&mut self) {
         self.running.store(false, Ordering::Relaxed);
         if let Some(handle) = self.handle.take() {
-            let _ = handle.join();
+            handle.finish_within(Duration::from_secs(5));
         }
     }
 }
@@ -845,7 +861,7 @@ fn websocket_connection_cancellation_pre_and_inflight() {
     // 2. Cancelled inflight while awaiting response returns Err(Error::Cancelled)
     let inflight_cancel = CancelFlag::new();
     let inflight_clone = inflight_cancel.clone();
-    let inflight_thread = thread::spawn(move || {
+    let inflight_thread = common::BoundedThread::spawn("ws-inflight-cancel", move || {
         thread::sleep(Duration::from_millis(50));
         inflight_clone.cancel();
     });
@@ -856,7 +872,7 @@ fn websocket_connection_cancellation_pre_and_inflight() {
         let err = conn.send_request(req);
         assert!(matches!(err, Err(Error::Cancelled)));
     }
-    inflight_thread.join().unwrap();
+    inflight_thread.join_timeout(Duration::from_secs(5));
 }
 
 #[test]
@@ -886,8 +902,12 @@ fn websocket_connection_close_outcome_echo_none_and_reset() {
     // 2. Server drops stream with TCP RST (set_linger Duration::ZERO)
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind tcp listener");
     let rst_port = listener.local_addr().unwrap().port();
-    let rst_handle = thread::spawn(move || {
-        if let Ok((stream, _)) = listener.accept() {
+    let rst_stop = common::stop_flag();
+    let rst_stop_srv = Arc::clone(&rst_stop);
+    let rst_handle = common::BoundedThread::spawn("ws-rst-server", move || {
+        if let Some(stream) =
+            common::accept_bounded(&listener, &rst_stop_srv, Duration::from_secs(5))
+        {
             let callback =
                 |_req: &tungstenite::handshake::server::Request,
                  mut resp: tungstenite::handshake::server::Response| {
@@ -918,5 +938,6 @@ fn websocket_connection_close_outcome_echo_none_and_reset() {
         ),
         "expected Reset or Eof outcome, got {outcome_rst:?}"
     );
-    let _ = rst_handle.join();
+    rst_stop.store(true, Ordering::Release);
+    rst_handle.finish_within(Duration::from_secs(5));
 }

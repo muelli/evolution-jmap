@@ -6,6 +6,8 @@
 //! Verifies that same-host redirects preserve authentication headers.
 //! Also verifies that cross-host redirects do not leak credentials or accept foreign responses.
 
+mod common;
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -40,7 +42,7 @@ const FOREIGN_PAGE: &[u8] = b"<html>this is not your blob</html>";
 struct ForeignHost {
     origin: String,
     stop: Arc<AtomicBool>,
-    handle: Option<std::thread::JoinHandle<()>>,
+    handle: Option<common::BoundedThread<()>>,
 }
 
 impl ForeignHost {
@@ -53,7 +55,7 @@ impl ForeignHost {
             .port();
         let origin = format!("http://127.0.0.2:{port}");
         let stop = Arc::new(AtomicBool::new(false));
-        let handle = std::thread::spawn({
+        let handle = common::BoundedThread::spawn("foreign-host", {
             let stop = Arc::clone(&stop);
             move || {
                 while !stop.load(Ordering::SeqCst) {
@@ -92,7 +94,7 @@ impl Drop for ForeignHost {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
         if let Some(handle) = self.handle.take() {
-            let _ = handle.join();
+            handle.finish_within(Duration::from_secs(5));
         }
     }
 }
@@ -221,7 +223,7 @@ fn download_blob_does_not_declare_accept_application_json() {
 struct TrailingDotServer {
     port: u16,
     stop: Arc<AtomicBool>,
-    handle: Option<std::thread::JoinHandle<()>>,
+    handle: Option<common::BoundedThread<()>>,
 }
 
 impl TrailingDotServer {
@@ -229,7 +231,7 @@ impl TrailingDotServer {
         let server = tiny_http::Server::http("127.0.0.1:0").expect("bind trailing dot server");
         let port = server.server_addr().to_ip().expect("server has ip").port();
         let stop = Arc::new(AtomicBool::new(false));
-        let handle = std::thread::spawn({
+        let handle = common::BoundedThread::spawn("trailing-dot-server", {
             let stop = Arc::clone(&stop);
             move || {
                 while !stop.load(Ordering::SeqCst) {
@@ -297,7 +299,7 @@ impl Drop for TrailingDotServer {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
         if let Some(handle) = self.handle.take() {
-            let _ = handle.join();
+            handle.finish_within(Duration::from_secs(5));
         }
     }
 }
@@ -305,7 +307,7 @@ impl Drop for TrailingDotServer {
 struct UnauthorizedForeignHost {
     origin: String,
     stop: Arc<AtomicBool>,
-    handle: Option<std::thread::JoinHandle<()>>,
+    handle: Option<common::BoundedThread<()>>,
 }
 
 impl UnauthorizedForeignHost {
@@ -319,7 +321,7 @@ impl UnauthorizedForeignHost {
             .port();
         let origin = format!("http://127.0.0.2:{port}");
         let stop = Arc::new(AtomicBool::new(false));
-        let handle = std::thread::spawn({
+        let handle = common::BoundedThread::spawn("unauth-foreign-host", {
             let stop = Arc::clone(&stop);
             move || {
                 while !stop.load(Ordering::SeqCst) {
@@ -356,7 +358,7 @@ impl Drop for UnauthorizedForeignHost {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
         if let Some(handle) = self.handle.take() {
-            let _ = handle.join();
+            handle.finish_within(Duration::from_secs(5));
         }
     }
 }
@@ -364,7 +366,7 @@ impl Drop for UnauthorizedForeignHost {
 struct RedirectingServer {
     origin: String,
     stop: Arc<AtomicBool>,
-    handle: Option<std::thread::JoinHandle<()>>,
+    handle: Option<common::BoundedThread<()>>,
 }
 
 impl RedirectingServer {
@@ -374,7 +376,7 @@ impl RedirectingServer {
         let origin = format!("http://127.0.0.1:{port}");
         let target = target.to_string();
         let stop = Arc::new(AtomicBool::new(false));
-        let handle = std::thread::spawn({
+        let handle = common::BoundedThread::spawn("redirecting-server", {
             let stop = Arc::clone(&stop);
             move || {
                 while !stop.load(Ordering::SeqCst) {
@@ -408,7 +410,7 @@ impl Drop for RedirectingServer {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
         if let Some(handle) = self.handle.take() {
-            let _ = handle.join();
+            handle.finish_within(Duration::from_secs(5));
         }
     }
 }
@@ -478,7 +480,7 @@ struct ForeignSessionHost {
     origin: String,
     saw_authorization: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
-    handle: Option<std::thread::JoinHandle<()>>,
+    handle: Option<common::BoundedThread<()>>,
 }
 
 impl ForeignSessionHost {
@@ -492,7 +494,7 @@ impl ForeignSessionHost {
         let origin = format!("http://127.0.0.2:{port}");
         let saw_authorization = Arc::new(AtomicBool::new(false));
         let stop = Arc::new(AtomicBool::new(false));
-        let handle = std::thread::spawn({
+        let handle = common::BoundedThread::spawn("foreign-session-host", {
             let origin = origin.clone();
             let saw_authorization = Arc::clone(&saw_authorization);
             let stop = Arc::clone(&stop);
@@ -544,7 +546,7 @@ impl Drop for ForeignSessionHost {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
         if let Some(handle) = self.handle.take() {
-            let _ = handle.join();
+            handle.finish_within(Duration::from_secs(5));
         }
     }
 }

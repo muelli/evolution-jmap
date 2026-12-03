@@ -5,6 +5,8 @@
 
 #![cfg(feature = "websocket")]
 
+mod common;
+
 use std::net::TcpListener;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -27,7 +29,7 @@ struct TestPushWsServer {
     port: u16,
     running: Arc<AtomicBool>,
     header_captures: Arc<Mutex<Vec<HeaderCapture>>>,
-    server_thread: Option<thread::JoinHandle<()>>,
+    server_thread: Option<common::BoundedThread<()>>,
 }
 
 impl TestPushWsServer {
@@ -45,13 +47,18 @@ impl TestPushWsServer {
         let s_captures = Arc::clone(&header_captures);
         let handler = Arc::new(handler);
 
-        let server_thread = thread::spawn(move || {
+        let server_thread = common::BoundedThread::spawn("ws-push-server", move || {
             listener
                 .set_nonblocking(true)
                 .expect("set nonblocking listener");
             while s_running.load(Ordering::Relaxed) {
                 let stream = match listener.accept() {
-                    Ok((stream, _)) => stream,
+                    Ok((stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                        let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+                        stream
+                    }
                     Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                         thread::sleep(Duration::from_millis(5));
                         continue;
@@ -122,7 +129,7 @@ impl Drop for TestPushWsServer {
     fn drop(&mut self) {
         self.running.store(false, Ordering::Relaxed);
         if let Some(handle) = self.server_thread.take() {
-            let _ = handle.join();
+            handle.finish_within(Duration::from_secs(5));
         }
     }
 }
@@ -130,7 +137,7 @@ impl Drop for TestPushWsServer {
 struct TestHttpServer {
     origin: String,
     running: Arc<AtomicBool>,
-    handle: Option<thread::JoinHandle<()>>,
+    handle: Option<common::BoundedThread<()>>,
 }
 
 impl TestHttpServer {
@@ -143,7 +150,7 @@ impl Drop for TestHttpServer {
     fn drop(&mut self) {
         self.running.store(false, Ordering::Relaxed);
         if let Some(handle) = self.handle.take() {
-            let _ = handle.join();
+            handle.finish_within(Duration::from_secs(5));
         }
     }
 }
@@ -159,7 +166,7 @@ fn start_session_server(ws_url: String) -> TestHttpServer {
     let s_ws_url = ws_url;
     let s_origin = origin.clone();
 
-    let handle = thread::spawn(move || {
+    let handle = common::BoundedThread::spawn("ws-push-http", move || {
         while s_running.load(Ordering::Relaxed) {
             let request = match s_server.recv_timeout(Duration::from_millis(50)) {
                 Ok(Some(req)) => req,

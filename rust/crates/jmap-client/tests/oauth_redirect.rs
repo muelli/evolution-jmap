@@ -11,6 +11,8 @@
 //! POST body to an origin that the caller did not name.
 //! Cross-protocol audit (ROADMAP 169), Area 8, row X8-2.
 
+mod common;
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -24,7 +26,7 @@ struct RedirectingTokenEndpoint {
     port: u16,
     foreign_hit: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
-    handle: Option<std::thread::JoinHandle<()>>,
+    handle: Option<common::BoundedThread<()>>,
 }
 
 impl RedirectingTokenEndpoint {
@@ -33,7 +35,7 @@ impl RedirectingTokenEndpoint {
         let port = server.server_addr().to_ip().expect("server has ip").port();
         let foreign_hit = Arc::new(AtomicBool::new(false));
         let stop = Arc::new(AtomicBool::new(false));
-        let handle = std::thread::spawn({
+        let handle = common::BoundedThread::spawn("oauth-redirect-endpoint", {
             let foreign_hit = Arc::clone(&foreign_hit);
             let stop = Arc::clone(&stop);
             move || {
@@ -93,7 +95,7 @@ impl Drop for RedirectingTokenEndpoint {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
         if let Some(handle) = self.handle.take() {
-            let _ = handle.join();
+            handle.finish_within(Duration::from_secs(5));
         }
     }
 }
