@@ -53,9 +53,9 @@
 # also go to the scenario unchanged; scenarios/soak.py reads them (see
 # ci/soak.sh). GUI_SCENARIO_SOAK_LOAD names a file outside this tree, so the
 # container mounts it read-only at the same path.
-# The scenario upgrade-downgrade installs a released package. The host gets it
+# The upgrade-downgrade scenarios install a released package. The host gets it
 # with ci/gui-scenario/fetch-release.sh (GUI_SCENARIO_OLD_VERSION, default
-# 0.8.0), and the scenario reads its path in GUI_SCENARIO_OLD_DEB.
+# 0.8.0), and the scenarios read its path in GUI_SCENARIO_OLD_DEB.
 # EVOLUTION_JMAP_STALL_MS goes to Evolution and to the D-Bus services. It turns
 # on the main-loop stall watchdog. GUI_SCENARIO_LOG_LEVEL sets
 # EVOLUTION_JMAP_LOG (default: trace).
@@ -215,11 +215,11 @@ if [ "$host" -eq 0 ]; then
 	live_env_args=()
 	live_mount_args=()
 	extra_flags=()
-	# The upgrade scenario installs a released package. The host gets it from
+	# The upgrade scenarios install a released package. The host gets it from
 	# the APT repository and checks the signature, because the container has
 	# no CA certificates.
 	for scenario in "$@"; do
-		if [ "$scenario" = "upgrade-downgrade" ]; then
+		if [ "$scenario" = "upgrade-downgrade" ] || [ "$scenario" = "upgrade-downgrade-password" ]; then
 			old_deb="$("$ROOT/ci/gui-scenario/fetch-release.sh" \
 				"${GUI_SCENARIO_OLD_VERSION:-0.8.0}" "$ARTIFACTS/.release")" || exit 2
 			live_mount_args+=(-v "$old_deb:/old-release/$(basename "$old_deb"):ro")
