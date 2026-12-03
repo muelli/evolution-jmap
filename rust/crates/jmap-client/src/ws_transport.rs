@@ -807,16 +807,18 @@ impl WsTransportManager {
         self.inner.will_use_websocket()
     }
 
-    /// Return `true` while a WebSocket that worked in this session is down and retried.
-    pub(crate) fn is_reconnecting(&self) -> bool {
-        if self
-            .inner
+    fn has_ws_url(&self) -> bool {
+        self.inner
             .session
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .ws_url
-            .is_none()
-        {
+            .is_some()
+    }
+
+    /// Return `true` while a WebSocket that worked in this session is down and retried.
+    pub(crate) fn is_reconnecting(&self) -> bool {
+        if !self.has_ws_url() {
             return false;
         }
         let current_ver = self.inner.auth_version.load(Ordering::Acquire);
@@ -832,14 +834,7 @@ impl WsTransportManager {
     /// Returns `None` when the WebSocket is not reconnecting. The flag is also
     /// cancelled when `parent` is cancelled.
     pub(crate) fn watch_reconnect(&self, parent: Option<&CancelFlag>) -> Option<ReconnectWatch> {
-        if self
-            .inner
-            .session
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .ws_url
-            .is_none()
-        {
+        if !self.has_ws_url() {
             return None;
         }
         let current_ver = self.inner.auth_version.load(Ordering::Acquire);
