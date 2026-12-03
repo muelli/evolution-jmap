@@ -65,10 +65,11 @@ SPDX-License-Identifier: GPL-3.0-or-later
   CalDAV, and the Mail Receive and Mail Send groups are not ticked. The
   account is JMAP only, so these parts had no effect. To use one of them
   instead, tick it, and the wizard unticks the JMAP results.
-- A reminder at a fixed time, such as "at a specific time" in Evolution or
-  an absolute reminder from Apple or Google Calendar, now stays on a JMAP
-  event. Before, Evolution did not show the reminder and a save was
-  refused.
+- A reminder at a fixed time, such as an absolute reminder from Apple or
+  Google Calendar or from an imported event, now stays on a JMAP event.
+  Evolution shows it on the Reminders page of the event editor and keeps it
+  when you save. Before, Evolution did not show the reminder and a save was
+  refused. The event editor of Evolution 3.56 cannot make such a reminder.
 - A JMAP account now has a `Sharing` page in its account settings. Use it
   to share an address book or a calendar with another person, read-only
   or read and write, and to change or stop a share. Refer to "Sharing
