@@ -106,7 +106,7 @@ use crate::filters::form::{Buttons, FiltersForm, NO_SCRIPT_SELECTED, ScriptEntry
 use crate::filters::io::{self, ActivateOutcome, Loaded, SavePlan};
 use crate::filters::rule_dialog;
 use crate::filters::rule_form::{self, NO_RULE_SELECTED, RuleDraft, RulesEditor};
-use crate::filters::rules::MANAGED_SCRIPT_NAME;
+use crate::filters::rules::{Folder, MANAGED_SCRIPT_NAME, Rule};
 use crate::filters::script;
 use crate::filters::validate;
 use crate::hold::Hold;
@@ -204,6 +204,10 @@ const REMOVE_FAILED: &CStr = N_(c"The script could not be removed: %1$s");
 // already removed; only the list on this page could not be refreshed.
 const REMOVE_RELOAD_FAILED: &CStr = N_(c"Removed. The list could not be refreshed: %1$s");
 const SAVING_TEXT: &CStr = N_(c"Saving…");
+// The answer of an earlier write changed the scripts while a dialog was open.
+// The page drops the result of the dialog.
+const CHANGED_DURING_DIALOG: &CStr =
+    N_(c"The filter scripts changed while the dialog was open. Try again.");
 // TRANSLATORS: %1$s is the reason the mail server gave. The text stays in
 // the editor either way.
 const SAVE_TEXT_FAILED: &CStr = N_(c"The script could not be saved: %1$s");
@@ -322,6 +326,9 @@ struct UiState {
     /// flight. [`show_selected`] keeps the list, the editor and every button
     /// insensitive while this is set.
     busy: bool,
+    /// True while a nested dialog of the page runs. The debounce waits, so
+    /// that no write starts and no answer changes the form under the dialog.
+    in_dialog: bool,
     /// Item 171c's completion popup: a standalone `GTK_WINDOW_POPUP`, never
     /// a child of this page's own widget tree, so [`Drop`] destroys it
     /// explicitly. Created once, in [`build_widgets`], and kept for the
@@ -969,6 +976,7 @@ unsafe fn build_widgets(page: *mut GObject) {
                     validate_timeout: 0,
                     saving_text: false,
                     busy: false,
+                    in_dialog: false,
                     completion_window,
                     completion_list,
                     completion_candidates: Vec::new(),
@@ -1748,12 +1756,12 @@ unsafe fn run_pending_validation(cell: &RefCell<UiState>, page: *mut GObject) {
 unsafe fn maybe_save_text(cell: &RefCell<UiState>, page: *mut GObject) {
     let in_flight = {
         let ui = cell.borrow();
-        ui.saving_text || ui.busy
+        ui.saving_text || ui.busy || ui.in_dialog
     };
     if in_flight {
         // A save from an earlier debounce or a button write is still in
-        // flight: reschedule instead of dropping this edit, so it is retried
-        // once that one answers.
+        // flight, or a dialog is open: reschedule instead of dropping this
+        // edit, so it is retried once that one answers.
         // SAFETY: `page` is live for the duration of this call; the timeout
         // either fires on this same main loop while it still is, or this
         // page's `Drop` cancels it first.
@@ -1854,20 +1862,7 @@ unsafe fn maybe_save_text(cell: &RefCell<UiState>, page: *mut GObject) {
                         .collect();
                     (selected_name, newer)
                 };
-                {
-                    let mut ui = cell.borrow_mut();
-                    ui.form = FiltersForm::from_loaded(loaded);
-                    if let Some(name) = selected_name {
-                        let found = ui.form.entries().iter().position(|e| e.name == name);
-                        ui.form.select(found);
-                    }
-                    for (name, text) in newer {
-                        if let Some(found) = ui.form.entries().iter().position(|e| e.name == name) {
-                            // The form is dirty again: the next debounce saves it.
-                            let _ = ui.form.set_text(found, &text);
-                        }
-                    }
-                }
+                take_reload(&mut cell.borrow_mut(), loaded, selected_name, newer);
                 // SAFETY: as above.
                 unsafe {
                     if current {
@@ -1904,6 +1899,28 @@ unsafe fn maybe_save_text(cell: &RefCell<UiState>, page: *mut GObject) {
     // on: this page's own `Drop` cancels the debounce before freeing it, and
     // this call runs from that debounce.
     unsafe { dispatch::spawn_for(page, work, finish) };
+}
+
+/// Puts the reload of a text save in the form. The selection follows the
+/// script named `selected_name`, and `newer` holds the texts that the user
+/// typed during the save.
+fn take_reload(
+    ui: &mut UiState,
+    loaded: Loaded,
+    selected_name: Option<String>,
+    newer: Vec<(String, String)>,
+) {
+    ui.form = FiltersForm::from_loaded(loaded);
+    if let Some(name) = selected_name {
+        let found = ui.form.entries().iter().position(|e| e.name == name);
+        ui.form.select(found);
+    }
+    for (name, text) in newer {
+        if let Some(found) = ui.form.entries().iter().position(|e| e.name == name) {
+            // The form is dirty again: the next debounce saves it.
+            let _ = ui.form.set_text(found, &text);
+        }
+    }
 }
 
 /// Item 171c's completion popup. The text before `iter` on `iter`'s own
@@ -2878,7 +2895,8 @@ unsafe fn rename_now(page: gpointer) {
         // borrow of the state held: the handlers it lets through take their
         // own.
         // SAFETY: the page is live, per the contract.
-        let typed = unsafe { ask_for_name(page.cast(), RENAME_TITLE, &previous_name) };
+        let typed =
+            unsafe { ask_for_name_in_dialog(cell, page.cast(), RENAME_TITLE, &previous_name) };
         // The shell can destroy the page while the dialog runs. Its children
         // are then gone.
         if hold.disposed() {
@@ -3017,7 +3035,7 @@ unsafe fn add_now(page: gpointer) {
         // borrow of the state held: the handlers it lets through take their
         // own.
         // SAFETY: the page is live, per the contract.
-        let typed = unsafe { ask_for_name(page.cast(), ADD_TITLE, suggested) };
+        let typed = unsafe { ask_for_name_in_dialog(cell, page.cast(), ADD_TITLE, suggested) };
         // The shell can destroy the page while the dialog runs. Its children
         // are then gone.
         if hold.disposed() {
@@ -3290,9 +3308,10 @@ unsafe fn act_rule(page: gpointer, action: RuleAction) {
             return;
         }
         let selected = cell.borrow().rules.as_ref().and_then(RulesEditor::selected);
+        let shown_before = shown_script(cell);
 
         // The rule dialog runs a nested main loop, so it must run with no
-        // borrow of the state held.
+        // borrow of the state held. An answer can change the script during it.
         let changed = match action {
             RuleAction::Add => {
                 let (folders, extensions) = {
@@ -3302,7 +3321,8 @@ unsafe fn act_rule(page: gpointer, action: RuleAction) {
                 let draft = RuleDraft::new();
                 // SAFETY: the page is live, per the contract.
                 match unsafe {
-                    rule_dialog::edit_rule(
+                    edit_rule_in_dialog(
+                        cell,
                         page.cast(),
                         ADD_RULE_TITLE,
                         &draft,
@@ -3311,14 +3331,11 @@ unsafe fn act_rule(page: gpointer, action: RuleAction) {
                     )
                 } {
                     None => Ok(false),
-                    Some(rule) => {
-                        cell.borrow_mut()
-                            .rules
-                            .as_mut()
-                            .expect("checked above")
-                            .add(rule);
-                        Ok(true)
-                    }
+                    Some(_) if shown_script(cell) != shown_before => Err(CHANGED_DURING_DIALOG),
+                    Some(rule) => with_rules(cell, |rules| {
+                        rules.add(rule);
+                        Ok(())
+                    }),
                 }
             }
             RuleAction::Edit => {
@@ -3339,7 +3356,8 @@ unsafe fn act_rule(page: gpointer, action: RuleAction) {
                 };
                 // SAFETY: as above.
                 match unsafe {
-                    rule_dialog::edit_rule(
+                    edit_rule_in_dialog(
+                        cell,
                         page.cast(),
                         EDIT_RULE_TITLE,
                         &draft,
@@ -3348,54 +3366,25 @@ unsafe fn act_rule(page: gpointer, action: RuleAction) {
                     )
                 } {
                     None => Ok(false),
-                    Some(rule) => cell
-                        .borrow_mut()
-                        .rules
-                        .as_mut()
-                        .expect("checked above")
-                        .replace(index, rule)
-                        .map(|()| true),
+                    Some(_) if shown_script(cell) != shown_before => Err(CHANGED_DURING_DIALOG),
+                    Some(rule) => with_rules(cell, |rules| rules.replace(index, rule)),
                 }
             }
             RuleAction::Remove => match selected {
                 None => return refuse(cell, NO_RULE_SELECTED),
-                Some(index) => cell
-                    .borrow_mut()
-                    .rules
-                    .as_mut()
-                    .expect("checked above")
-                    .remove(index)
-                    .map(|()| true),
+                Some(index) => with_rules(cell, |rules| rules.remove(index)),
             },
             RuleAction::Up => match selected {
                 None => return refuse(cell, NO_RULE_SELECTED),
-                Some(index) => cell
-                    .borrow_mut()
-                    .rules
-                    .as_mut()
-                    .expect("checked above")
-                    .move_up(index)
-                    .map(|()| true),
+                Some(index) => with_rules(cell, |rules| rules.move_up(index)),
             },
             RuleAction::Down => match selected {
                 None => return refuse(cell, NO_RULE_SELECTED),
-                Some(index) => cell
-                    .borrow_mut()
-                    .rules
-                    .as_mut()
-                    .expect("checked above")
-                    .move_down(index)
-                    .map(|()| true),
+                Some(index) => with_rules(cell, |rules| rules.move_down(index)),
             },
             RuleAction::Enable | RuleAction::Disable => match selected {
                 None => return refuse(cell, NO_RULE_SELECTED),
-                Some(index) => cell
-                    .borrow_mut()
-                    .rules
-                    .as_mut()
-                    .expect("checked above")
-                    .toggle_enabled(index)
-                    .map(|()| true),
+                Some(index) => with_rules(cell, |rules| rules.toggle_enabled(index)),
             },
         };
         // As in `act`.
@@ -3438,6 +3427,66 @@ unsafe fn write_back_rules(cell: &RefCell<UiState>) {
         set_status(cell, "");
         refresh(cell);
     }
+}
+
+/// The name and the text of the script that the page shows. A change after a
+/// dialog shows that an answer changed the form during the dialog.
+fn shown_script(cell: &RefCell<UiState>) -> Option<(String, String)> {
+    let ui = cell.borrow();
+    let row = ui.showing?;
+    ui.form
+        .entries()
+        .get(row)
+        .map(|entry| (entry.name.clone(), entry.text.clone()))
+}
+
+/// Runs `change` on the staged rules. `Ok(true)` means that the rules changed.
+fn with_rules(
+    cell: &RefCell<UiState>,
+    change: impl FnOnce(&mut RulesEditor) -> Result<(), &'static CStr>,
+) -> Result<bool, &'static CStr> {
+    match cell.borrow_mut().rules.as_mut() {
+        Some(rules) => change(rules).map(|()| true),
+        None => Err(CHANGED_DURING_DIALOG),
+    }
+}
+
+/// Runs the rule dialog with [`UiState::in_dialog`] set.
+///
+/// # Safety
+///
+/// As [`rule_dialog::edit_rule`]. No borrow of `cell` may be held.
+unsafe fn edit_rule_in_dialog(
+    cell: &RefCell<UiState>,
+    page: *mut GObject,
+    title: &'static CStr,
+    draft: &RuleDraft,
+    folders: &[Folder],
+    extensions: &[String],
+) -> Option<Rule> {
+    cell.borrow_mut().in_dialog = true;
+    // SAFETY: per the contract.
+    let rule = unsafe { rule_dialog::edit_rule(page, title, draft, folders, extensions) };
+    cell.borrow_mut().in_dialog = false;
+    rule
+}
+
+/// Runs [`ask_for_name`] with [`UiState::in_dialog`] set.
+///
+/// # Safety
+///
+/// As [`ask_for_name`]. No borrow of `cell` may be held.
+unsafe fn ask_for_name_in_dialog(
+    cell: &RefCell<UiState>,
+    page: *mut GObject,
+    title: &'static CStr,
+    initial: &str,
+) -> Option<String> {
+    cell.borrow_mut().in_dialog = true;
+    // SAFETY: per the contract.
+    let typed = unsafe { ask_for_name(page, title, initial) };
+    cell.borrow_mut().in_dialog = false;
+    typed
 }
 
 /// Shows why the page did not do what the button asked.
@@ -3952,6 +4001,7 @@ unsafe extern "C" fn submit_finish(
 #[cfg(test)]
 mod tests {
     use std::os::raw::c_char;
+    use std::rc::Rc;
     use std::sync::Mutex;
     use std::sync::atomic::AtomicUsize;
     use std::time::{Duration, Instant};
@@ -3972,6 +4022,7 @@ mod tests {
     use tracing::Level;
 
     use super::*;
+    use jmap_proto::Id;
 
     unsafe extern "C" {
         fn gtk_init_check(argc: *mut c_int, argv: *mut *mut *mut c_char) -> gboolean;
@@ -4811,6 +4862,7 @@ mod tests {
             validate_timeout: 0,
             saving_text: false,
             busy: false,
+            in_dialog: false,
             completion_window: ptr::null_mut(),
             completion_list: ptr::null_mut(),
             completion_candidates: Vec::new(),
@@ -7370,6 +7422,286 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
                     "a destroyed page must answer no state, so every handler stands down"
                 );
                 g_object_unref(page);
+            }
+        });
+    }
+
+    thread_local! {
+        /// The step that [`run_step_then_answer_ok`] runs inside the nested
+        /// main loop of a dialog.
+        static DURING_DIALOG: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+    }
+
+    /// Runs the step in [`DURING_DIALOG`], then answers OK to the dialog.
+    unsafe extern "C" fn run_step_then_answer_ok(data: gpointer) -> gboolean {
+        if let Some(step) = DURING_DIALOG.with(|slot| slot.borrow_mut().take()) {
+            step();
+        }
+        // SAFETY: this idle runs inside the nested loop of the dialog.
+        unsafe { answer_ok(data) }
+    }
+
+    /// A rule with one condition on the subject that flags the message.
+    fn flag_rule(name: &str, subject: &str) -> Rule {
+        Rule {
+            name: name.to_owned(),
+            enabled: true,
+            combine: crate::filters::rules::Combine::All,
+            conditions: vec![crate::filters::rules::Condition {
+                field: crate::filters::rules::Field::Subject,
+                op: crate::filters::rules::Op::Contains,
+                value: subject.to_owned(),
+            }],
+            actions: vec![crate::filters::rules::Action::Flag],
+            stop: false,
+        }
+    }
+
+    /// Writes `plan` through a second client of `server` and returns the
+    /// reload, as the answer of a text save brings it.
+    fn write_as_another_client(server: &jmap_mock::MockServer, plan: &SavePlan) -> Loaded {
+        use jmap_client::{Client, Credentials};
+
+        let client = Client::connect(server.origin(), Credentials::none()).unwrap();
+        let features =
+            crate::session_cache::AccountFeatures::from_session(&client.session()).unwrap();
+        let link = AccountLink::without_refresh(client, features);
+        match io::activate_now(&link, plan).unwrap() {
+            ActivateOutcome::Reloaded(loaded) => loaded,
+            ActivateOutcome::WrittenReloadFailed(reason) => panic!("the write failed: {reason}"),
+        }
+    }
+
+    /// A plan that changes only the scripts in `writes` and `destroys`.
+    fn plan_of(writes: Vec<io::ScriptWrite>, destroys: Vec<Id>) -> SavePlan {
+        SavePlan {
+            writes,
+            destroys,
+            activation: io::ActivationChange::Keep,
+            deactivate_first: false,
+            if_in_state: None,
+            baseline: io::Baseline::default(),
+        }
+    }
+
+    /// Shows a loaded page in rules mode: the managed script holds the rule
+    /// "first", and the rule is selected. Returns the window, the page and
+    /// the server id of the managed script.
+    ///
+    /// # Safety
+    ///
+    /// GTK is initialised on this thread.
+    unsafe fn shown_page_in_rules_mode(
+        server: &jmap_mock::MockServer,
+    ) -> (*mut GtkWidget, *mut GObject, Id) {
+        use jmap_client::{Client, Credentials};
+
+        let client = Client::connect(server.origin(), Credentials::none()).unwrap();
+        let features =
+            crate::session_cache::AccountFeatures::from_session(&client.session()).unwrap();
+        let link = AccountLink::without_refresh(client, features);
+        let text = script::generate_script(&[flag_rule("first", "one")], false);
+        let loaded = match io::activate_now(
+            &link,
+            &plan_of(
+                vec![io::ScriptWrite::Create {
+                    key: "new".to_owned(),
+                    name: MANAGED_SCRIPT_NAME.to_owned(),
+                    text,
+                }],
+                Vec::new(),
+            ),
+        )
+        .unwrap()
+        {
+            ActivateOutcome::Reloaded(loaded) => loaded,
+            ActivateOutcome::WrittenReloadFailed(reason) => {
+                panic!("seeding the script failed: {reason}")
+            }
+        };
+        let id = loaded.scripts[0]
+            .script
+            .id
+            .clone()
+            .expect("a stored script has an id");
+        let gtype = register_static::<FiltersPage>();
+        // SAFETY: the type is registered, and GTK runs on this thread.
+        unsafe {
+            let window = gtk_window_new(0);
+            let page = g_object_new_with_properties(gtype, 0, ptr::null_mut(), ptr::null());
+            gtk_container_add(window.cast(), page.cast());
+            gtk_widget_show_all(window);
+            apply_outcome(page, LoadOutcome::Loaded((Arc::new(link), loaded)), None);
+            let cell = state(page.cast()).expect("a loaded page has state");
+            let (view, rules_view) = {
+                let ui = cell.borrow();
+                (ui.view, ui.rules_view)
+            };
+            for tree in [view, rules_view] {
+                let path = gtk_tree_path_new_from_indicesv([0].as_mut_ptr(), 1);
+                gtk_tree_view_set_cursor(tree.cast(), path, ptr::null_mut(), GFALSE);
+                gtk_tree_path_free(path);
+            }
+            assert_eq!(
+                cell.borrow().rules.as_ref().and_then(RulesEditor::selected),
+                Some(0),
+                "the page is not in rules mode with the rule selected"
+            );
+            (window, page, id)
+        }
+    }
+
+    /// The text of the status label.
+    ///
+    /// # Safety
+    ///
+    /// The widgets of `cell` are live.
+    unsafe fn status_text(cell: &RefCell<UiState>) -> String {
+        let status = cell.borrow().status;
+        // SAFETY: the label is a live child of the page.
+        unsafe { read_string(gtk_label_get_text(status.cast())) }.unwrap_or_default()
+    }
+
+    /// Another client removes the managed script, and the answer of a text
+    /// save brings that reload while the rule dialog is open. The OK must
+    /// not panic, and the page says why it did nothing. Needs a display;
+    /// skips without one.
+    #[test]
+    fn a_reload_without_the_script_during_the_rule_dialog_is_refused() {
+        crate::gtk_test_main::run(|| {
+            // SAFETY: no arguments. GTK stays on this thread for the whole test.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            let server = jmap_mock::MockServer::builder().start();
+            // SAFETY: GTK is initialised, and the page stays live until the
+            // window is destroyed at the end.
+            unsafe {
+                let (window, page, id) = shown_page_in_rules_mode(&server);
+                let cell = state(page).expect("a loaded page has state");
+                let reload = write_as_another_client(&server, &plan_of(Vec::new(), vec![id]));
+                let page_for_step = page as usize;
+                DURING_DIALOG.with(|slot| {
+                    *slot.borrow_mut() = Some(Box::new(move || {
+                        let cell = state(page_for_step as *mut GObject).unwrap();
+                        let name = Some(MANAGED_SCRIPT_NAME.to_owned());
+                        take_reload(&mut cell.borrow_mut(), reload, name, Vec::new());
+                        refresh(cell);
+                    }));
+                });
+                g_idle_add(Some(run_step_then_answer_ok), ptr::null_mut());
+                act_rule(page.cast(), RuleAction::Edit);
+
+                assert_eq!(
+                    status_text(cell),
+                    translate(CHANGED_DURING_DIALOG),
+                    "the page did not say why the edit did nothing"
+                );
+                assert!(cell.borrow().form.entries().is_empty());
+                gtk_widget_destroy(window);
+            }
+        });
+    }
+
+    /// Another client changes the rule of the managed script, and the
+    /// answer of a text save brings that reload while the rule dialog is
+    /// open. The OK must not write the old rule over the new one. Needs a
+    /// display; skips without one.
+    #[test]
+    fn a_reload_with_a_new_rule_during_the_rule_dialog_keeps_the_new_rule() {
+        crate::gtk_test_main::run(|| {
+            // SAFETY: no arguments. GTK stays on this thread for the whole test.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            let server = jmap_mock::MockServer::builder().start();
+            // SAFETY: as above.
+            unsafe {
+                let (window, page, id) = shown_page_in_rules_mode(&server);
+                let cell = state(page).expect("a loaded page has state");
+                let theirs = script::generate_script(&[flag_rule("theirs", "two")], false);
+                let reload = write_as_another_client(
+                    &server,
+                    &plan_of(
+                        vec![io::ScriptWrite::Update {
+                            id,
+                            name: MANAGED_SCRIPT_NAME.to_owned(),
+                            text: theirs.clone(),
+                        }],
+                        Vec::new(),
+                    ),
+                );
+                let page_for_step = page as usize;
+                DURING_DIALOG.with(|slot| {
+                    *slot.borrow_mut() = Some(Box::new(move || {
+                        let cell = state(page_for_step as *mut GObject).unwrap();
+                        let name = Some(MANAGED_SCRIPT_NAME.to_owned());
+                        take_reload(&mut cell.borrow_mut(), reload, name, Vec::new());
+                        refresh(cell);
+                    }));
+                });
+                g_idle_add(Some(run_step_then_answer_ok), ptr::null_mut());
+                act_rule(page.cast(), RuleAction::Edit);
+
+                assert_eq!(
+                    cell.borrow().form.entries()[0].text,
+                    theirs,
+                    "the old rule of the dialog went over the rule of the other client"
+                );
+                assert_eq!(status_text(cell), translate(CHANGED_DURING_DIALOG));
+                gtk_widget_destroy(window);
+            }
+        });
+    }
+
+    /// The debounce of an earlier edit fires while the Rename dialog is
+    /// open. It must not start a write, because the rename starts its own
+    /// write after the dialog. Needs a display; skips without one.
+    #[test]
+    fn a_debounce_that_fires_during_the_name_dialog_waits() {
+        crate::gtk_test_main::run(|| {
+            // SAFETY: no arguments. GTK stays on this thread for the whole test.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            let server = jmap_mock::MockServer::builder().start();
+            // SAFETY: as above.
+            unsafe {
+                let (window, page) = shown_page_with_one_script(&server);
+                let cell = state(page).expect("a loaded page has state");
+                let buffer = cell.borrow().buffer;
+                let mut end = GtkTextIter::default();
+                gtk_text_buffer_get_end_iter(buffer, &mut end);
+                let text = cstring_lossy("stop;\n");
+                gtk_text_buffer_insert(buffer, &mut end, text.as_ptr(), -1);
+                let saved_during_dialog = Rc::new(Cell::new(false));
+                let seen = Rc::clone(&saved_during_dialog);
+                let page_for_step = page as usize;
+                DURING_DIALOG.with(|slot| {
+                    *slot.borrow_mut() = Some(Box::new(move || {
+                        let page = page_for_step as *mut GObject;
+                        on_validate_timeout(page.cast());
+                        seen.set(state(page).unwrap().borrow().saving_text);
+                    }));
+                });
+                g_idle_add(Some(run_step_then_answer_ok), ptr::null_mut());
+                rename_now(page.cast());
+
+                assert!(
+                    !saved_during_dialog.get(),
+                    "the debounce started a write while the name dialog was open"
+                );
+                pump_until(
+                    || {
+                        let ui = cell.borrow();
+                        !ui.busy && !ui.saving_text
+                    },
+                    Duration::from_secs(5),
+                );
+                gtk_widget_destroy(window);
             }
         });
     }
