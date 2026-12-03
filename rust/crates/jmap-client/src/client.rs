@@ -292,6 +292,11 @@ impl ClientBuilder {
     /// Fetch the session object from `origin` (scheme + host + port) and
     /// return a ready client.
     pub fn connect(self, origin: &str, credentials: Credentials) -> Result<Client, Error> {
+        if crate::url::has_userinfo(origin) {
+            return Err(Error::Protocol(
+                "origin must not carry userinfo; pass Credentials instead".into(),
+            ));
+        }
         let custom_transport = self.transport.is_some();
         let transport = match self.transport {
             Some(transport) => transport,
@@ -1658,6 +1663,15 @@ mod tests {
         fn enter(&self, _span: &Id) {}
 
         fn exit(&self, _span: &Id) {}
+    }
+
+    #[test]
+    fn connect_refuses_an_origin_with_userinfo_without_echoing_it() {
+        let error = Client::connect("https://user:s3cret-pw@127.0.0.1:1", Credentials::none())
+            .expect_err("userinfo in the origin must be refused");
+        assert!(matches!(error, Error::Protocol(_)), "{error:?}");
+        let shown = format!("{error} {error:?}");
+        assert!(!shown.contains("s3cret-pw"), "{shown}");
     }
 
     #[test]
