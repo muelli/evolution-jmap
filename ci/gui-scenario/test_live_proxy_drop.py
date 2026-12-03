@@ -87,6 +87,21 @@ class DropTest(unittest.TestCase):
         except ConnectionResetError:
             pass
 
+    def test_a_connection_that_lost_bytes_forwards_nothing_after_the_drop(self):
+        conn = self.connect()
+        self.assertEqual(self.ask(conn, b"GET one"), b"GET one")
+        open(self.drop, "w").close()
+        time.sleep(0.5)
+        conn.sendall(b"GET two")
+        time.sleep(0.5)
+        os.remove(self.drop)
+        # A TCP stream has no holes: the bytes after the lost ones must not arrive.
+        conn.sendall(b"GET three")
+        try:
+            self.assertEqual(conn.recv(4096), b"")
+        except ConnectionResetError:
+            pass
+
     def test_a_connection_that_lost_nothing_survives_the_drop(self):
         conn = self.connect()
         self.assertEqual(self.ask(conn, b"GET one"), b"GET one")

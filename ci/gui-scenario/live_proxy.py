@@ -58,18 +58,30 @@ class Drop:
     def on(self):
         return bool(self.path) and os.path.exists(self.path)
 
-    def hold(self, sockets):
-        """Remember a connection that lost bytes, to reset it at the end."""
+    def hold(self, sockets, state):
+        """Mark a connection that loses bytes now, and remember it to reset it at the end.
+
+        Return False when the drop is off. The check and the end of a drop use
+        one lock, so no connection is held after its drop ended.
+        """
         with self.lock:
+            if state["lost"]:
+                return True
+            if not self.on():
+                return False
+            state["lost"] = True
             self.held.append(sockets)
+            return True
 
     def watch(self, interval=0.2):
         while True:
             time.sleep(interval)
-            now = self.on()
-            if self.was_on and not now:
-                with self.lock:
+            held = []
+            with self.lock:
+                now = self.on()
+                if self.was_on and not now:
                     held, self.held = self.held, []
+            if self.was_on and not now:
                 print(f"live_proxy: drop ends, {len(held)} connections reset", file=sys.stderr, flush=True)
                 for sockets in held:
                     for sock in sockets:
@@ -83,9 +95,9 @@ def _pump(src, dst, give, drop=None, exempt=None, sockets=None):
     """Forward the bytes from `src` to `dst`, and give each piece to `give`.
 
     During a drop, discard the bytes instead, unless `exempt` says that the
-    connection belongs to a test tool.
+    connection belongs to a test tool. A connection that lost bytes discards
+    all later bytes too, in both directions, until the drop end resets it.
     """
-    held = False
     try:
         while True:
             data = src.recv(BUFSIZE)
@@ -93,10 +105,9 @@ def _pump(src, dst, give, drop=None, exempt=None, sockets=None):
                 return
             if exempt is not None and exempt["state"] is None and src is sockets[0]:
                 exempt["state"] = TEST_TOOL in data
-            if drop is not None and drop.on() and not exempt["state"]:
-                if not held:
-                    held = True
-                    drop.hold(sockets)
+            if exempt is not None and exempt["lost"]:
+                continue
+            if drop is not None and not exempt["state"] and drop.on() and drop.hold(sockets, exempt):
                 continue
             give(data)
             dst.sendall(data)
@@ -126,7 +137,7 @@ def _handle(conn, target_host, target_port, totals, drop=None):
             time.sleep(0.2)
     counted = totals.connection()
     lock = threading.Lock()
-    exempt = {"state": None}
+    exempt = {"state": None, "lost": False}
     sockets = (conn, upstream)
 
     def give(side):
