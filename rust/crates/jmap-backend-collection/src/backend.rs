@@ -504,6 +504,10 @@ unsafe extern "C" fn authenticate_sync(
     let _ = (out_certificate_pem, out_certificate_errors);
 
     let authenticate = || {
+        // Before `authenticate_with` reads the account: a populate after this
+        // point makes the result of this fan-out too old to prove anything.
+        // SAFETY: EDS dispatched this vfunc on an instance of this type.
+        let started = unsafe { watch_of(backend.cast()) }.map(AccountWatch::fan_out_starts);
         // `(transfer none)`. NULL only for a backend that EDS did not
         // construct from a source. For NULL, `authenticate_with` returns an
         // error, not a prompt.
@@ -526,8 +530,8 @@ unsafe extern "C" fn authenticate_sync(
                     let report = fan_out(&collection, &login)?;
                     // SAFETY: EDS dispatched this vfunc on an instance of
                     // this type. (Inside the outer `unsafe` block.)
-                    if let Some(watch) = watch_of(backend.cast()) {
-                        watch.proven();
+                    if let (Some(watch), Some(started)) = (watch_of(backend.cast()), started) {
+                        watch.proven(started);
                     }
                     // SAFETY: `authenticate_with` calls this closure only
                     // after it confirms that `source` is not NULL. The uid is

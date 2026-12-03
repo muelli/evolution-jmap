@@ -9,6 +9,11 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 `0.8.1-rc1` (2026-12-02) is the first release candidate for 0.8.1.
 
+- If you correct the server of an account while its first login still
+  runs, a later correction now starts a new login again. Before, the
+  first login, with the old server, could mark the new server as working.
+  Then no edit of the account started a new login until you turned the
+  account off and on.
 - A message no longer goes out two times when the connection drops just
   after the server sent it. Before, Evolution kept the message in the
   Outbox and sent it again. Now the send first looks on the server for a
