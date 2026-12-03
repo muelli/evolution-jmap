@@ -18,7 +18,12 @@
 //!
 //! [`ClientBuilder::cancel_flag`]: jmap_client::ClientBuilder::cancel_flag
 
+mod common;
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
+use std::time::Duration;
 
 use jmap_client::transport::{CancelFlag, CancelScope, observed};
 use jmap_client::{Client, Credentials, Error};
@@ -165,16 +170,17 @@ fn a_scope_belongs_to_the_thread_that_installed_it() {
     let _scope = CancelScope::install(&cancelled());
 
     let (sender, receiver) = mpsc::channel();
-    std::thread::spawn(move || {
+    let other = common::BoundedThread::spawn("other-scope-thread", move || {
         sender
             .send(observed().is_some())
             .expect("the answer was sent");
-    })
-    .join()
-    .expect("the other thread finished");
+    });
+    other.join_timeout(Duration::from_secs(5));
 
     assert!(
-        !receiver.recv().expect("an answer from the other thread"),
+        !receiver
+            .recv_timeout(Duration::from_secs(5))
+            .expect("an answer from the other thread"),
         "another thread observed this thread's scope"
     );
 }
@@ -185,9 +191,14 @@ fn a_scope_belongs_to_the_thread_that_installed_it() {
 fn an_operation_cancelled_while_in_flight_stops_promptly_and_delivers_no_late_result() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind listener");
     let port = listener.local_addr().expect("local addr").port();
+    let stop = common::stop_flag();
+    let stop_srv = Arc::clone(&stop);
+    let (post_arrived_tx, post_arrived_rx) = mpsc::channel();
 
-    let server_handle = std::thread::spawn(move || {
-        while let Ok((mut stream, _)) = listener.accept() {
+    let server_handle = common::BoundedThread::spawn("cancel-in-flight-server", move || {
+        while let Some(mut stream) =
+            common::accept_bounded(&listener, &stop_srv, Duration::from_secs(5))
+        {
             use std::io::{Read, Write};
             let mut buf = [0u8; 1024];
             let n = stream.read(&mut buf).unwrap_or(0);
@@ -226,14 +237,17 @@ fn an_operation_cancelled_while_in_flight_stops_promptly_and_delivers_no_late_re
                 });
                 let body = session.to_string();
                 let resp = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
                     body.len(),
                     body
                 );
                 let _ = stream.write_all(resp.as_bytes());
             } else if req.starts_with("POST /api") {
-                // Delay response so cancellation can happen in flight
-                std::thread::sleep(std::time::Duration::from_millis(400));
+                // Signal that the request is strictly in flight before the
+                // canceller fires, then hold the response so a late reply
+                // arrives after cancellation.
+                let _ = post_arrived_tx.send(());
+                std::thread::sleep(Duration::from_millis(300));
                 let body = serde_json::json!({
                     "methodResponses": [
                         ["Core/echo", {"late": true}, "c0"]
@@ -242,7 +256,7 @@ fn an_operation_cancelled_while_in_flight_stops_promptly_and_delivers_no_late_re
                 })
                 .to_string();
                 let resp = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
                     body.len(),
                     body
                 );
@@ -253,16 +267,19 @@ fn an_operation_cancelled_while_in_flight_stops_promptly_and_delivers_no_late_re
     });
 
     let client = Client::builder()
-        .connect_timeout(std::time::Duration::from_secs(5))
-        .read_timeout(std::time::Duration::from_secs(5))
-        .timeout(std::time::Duration::from_secs(5))
+        .connect_timeout(Duration::from_secs(5))
+        .read_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(5))
         .connect(&format!("http://127.0.0.1:{port}"), Credentials::none())
         .expect("connected");
 
     let flag = CancelFlag::new();
     let flag_clone = flag.clone();
-    let cancel_thread = std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(100));
+    let cancel_thread = common::BoundedThread::spawn("in-flight-canceller", move || {
+        post_arrived_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("POST /api arrived at server");
+        std::thread::sleep(Duration::from_millis(20));
         flag_clone.cancel();
     });
 
@@ -273,15 +290,131 @@ fn an_operation_cancelled_while_in_flight_stops_promptly_and_delivers_no_late_re
     };
     let elapsed = start.elapsed();
 
-    let _ = cancel_thread.join();
-    let _ = server_handle.join();
+    stop.store(true, Ordering::Release);
+    cancel_thread.join_timeout(Duration::from_secs(5));
+    server_handle.finish_within(Duration::from_secs(5));
 
     assert!(
         matches!(outcome, Err(Error::Cancelled)),
         "expected Error::Cancelled, got {outcome:?}"
     );
     assert!(
-        elapsed < std::time::Duration::from_secs(1),
+        elapsed < Duration::from_secs(1),
         "in-flight cancellation must stop promptly, took {elapsed:?}"
+    );
+}
+
+/// A cancelled scope must return `Error::Cancelled` before dialing a WebSocket
+/// endpoint, rather than initiating a handshake on a cancelled operation.
+#[cfg(feature = "websocket")]
+#[test]
+fn a_cancelled_scope_does_not_dial_websocket() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let ws_listener = TcpListener::bind("127.0.0.1:0").expect("bind ws listener");
+    let ws_port = ws_listener.local_addr().expect("ws addr").port();
+    let ws_accepts = Arc::new(AtomicUsize::new(0));
+    let ws_accepts_srv = Arc::clone(&ws_accepts);
+    let stop = common::stop_flag();
+    let stop_ws = Arc::clone(&stop);
+
+    let ws_handle = common::BoundedThread::spawn("ws-listener", move || {
+        while let Some(_stream) =
+            common::accept_bounded(&ws_listener, &stop_ws, Duration::from_secs(5))
+        {
+            ws_accepts_srv.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+
+    let http_listener = TcpListener::bind("127.0.0.1:0").expect("bind http listener");
+    let http_port = http_listener.local_addr().expect("http addr").port();
+    let stop_http = Arc::clone(&stop);
+
+    let http_handle = common::BoundedThread::spawn("http-session-server", move || {
+        if let Some(mut stream) =
+            common::accept_bounded(&http_listener, &stop_http, Duration::from_secs(5))
+        {
+            let mut buf = [0u8; 1024];
+            let _ = stream.read(&mut buf);
+            let session = json!({
+                "capabilities": {
+                    "urn:ietf:params:jmap:core": {
+                        "maxSizeUpload": 50000000,
+                        "maxConcurrentUpload": 4,
+                        "maxSizeRequest": 10000000,
+                        "maxConcurrentRequests": 4,
+                        "maxCallsInRequest": 16,
+                        "maxObjectsInGet": 500,
+                        "maxObjectsInSet": 500,
+                        "collationAlgorithms": ["i;ascii-casemap", "i;octet"]
+                    },
+                    "urn:ietf:params:jmap:websocket": {
+                        "url": format!("ws://127.0.0.1:{ws_port}/jmap/ws"),
+                        "supportsPush": false
+                    }
+                },
+                "accounts": {
+                    "a1": {
+                        "name": "test@example.com",
+                        "isPersonal": true,
+                        "isReadOnly": false,
+                        "accountCapabilities": {}
+                    }
+                },
+                "primaryAccounts": {
+                    "urn:ietf:params:jmap:core": "a1"
+                },
+                "username": "test@example.com",
+                "apiUrl": format!("http://127.0.0.1:{http_port}/api"),
+                "downloadUrl": format!("http://127.0.0.1:{http_port}/download/{{accountId}}/{{blobId}}/{{name}}"),
+                "uploadUrl": format!("http://127.0.0.1:{http_port}/upload/{{accountId}}"),
+                "eventSourceUrl": format!("http://127.0.0.1:{http_port}/eventsource"),
+                "state": "s-1"
+            });
+            let body = session.to_string();
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        }
+    });
+
+    let client = Client::builder()
+        .use_websocket(true)
+        .connect_timeout(Duration::from_secs(2))
+        .read_timeout(Duration::from_secs(2))
+        .timeout(Duration::from_secs(2))
+        .connect(
+            &format!("http://127.0.0.1:{http_port}"),
+            Credentials::none(),
+        )
+        .expect("connected");
+
+    let start = std::time::Instant::now();
+    let outcome = {
+        let _scope = CancelScope::install(&cancelled());
+        client.echo(json!({"stop": true}))
+    };
+    let elapsed = start.elapsed();
+
+    stop.store(true, Ordering::Release);
+    http_handle.finish_within(Duration::from_secs(5));
+    ws_handle.finish_within(Duration::from_secs(5));
+
+    assert!(
+        matches!(outcome, Err(Error::Cancelled)),
+        "expected Error::Cancelled, got {outcome:?}"
+    );
+    assert_eq!(
+        ws_accepts.load(Ordering::SeqCst),
+        0,
+        "a cancelled operation must not dial the WebSocket endpoint"
+    );
+    assert!(
+        elapsed < Duration::from_millis(500),
+        "pre-cancelled call must return immediately, took {elapsed:?}"
     );
 }

@@ -952,9 +952,13 @@ impl WebSocketConnection {
             map.insert(id.clone(), tx);
         }
 
-        let json = serde_json::to_string(&request)
-            .map_err(Error::Json)
-            .map_err(SendRequestError::Other)?;
+        let json = match serde_json::to_string(&request) {
+            Ok(json) => json,
+            Err(err) => {
+                self.pending.lock().unwrap().remove(&id);
+                return Err(SendRequestError::Other(Error::Json(err)));
+            }
+        };
         let size_limit = self.max_size_request.load(Ordering::Acquire);
         if size_limit > 0 && json.len() as u64 > size_limit {
             self.pending.lock().unwrap().remove(&id);
@@ -1013,27 +1017,37 @@ impl WebSocketConnection {
             }
             let remaining = (timeout - elapsed).min(Duration::from_millis(50));
             match rx.recv_timeout(remaining) {
-                Ok(PendingResponse::Success(resp)) => return Ok(resp),
-                Ok(PendingResponse::RequestError(err)) => {
-                    let mut prob = jmap_proto::error::RequestError::new(err.error_type);
-                    if let Some(status) = err.status {
-                        prob = prob.with_status(status);
+                Ok(outcome) => {
+                    if cancel.as_ref().is_some_and(CancelFlag::is_cancelled) {
+                        return Err(SendRequestError::Other(Error::Cancelled));
                     }
-                    if let Some(detail) = err.detail {
-                        prob = prob.with_detail(detail);
+                    match outcome {
+                        PendingResponse::Success(resp) => return Ok(resp),
+                        PendingResponse::RequestError(err) => {
+                            let mut prob = jmap_proto::error::RequestError::new(err.error_type);
+                            if let Some(status) = err.status {
+                                prob = prob.with_status(status);
+                            }
+                            if let Some(detail) = err.detail {
+                                prob = prob.with_detail(detail);
+                            }
+                            prob = prob.with_extra(err.extra);
+                            return Err(SendRequestError::Other(Error::Http {
+                                status: err.status.unwrap_or(400),
+                                problem: Some(prob),
+                            }));
+                        }
+                        PendingResponse::Error(err @ Error::ResponseTooLarge { .. }) => {
+                            return Err(SendRequestError::Other(err));
+                        }
+                        PendingResponse::Error(e) => return Err(SendRequestError::AfterSend(e)),
                     }
-                    prob = prob.with_extra(err.extra);
-                    return Err(SendRequestError::Other(Error::Http {
-                        status: err.status.unwrap_or(400),
-                        problem: Some(prob),
-                    }));
                 }
-                Ok(PendingResponse::Error(err @ Error::ResponseTooLarge { .. })) => {
-                    return Err(SendRequestError::Other(err));
-                }
-                Ok(PendingResponse::Error(e)) => return Err(SendRequestError::AfterSend(e)),
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    if cancel.as_ref().is_some_and(CancelFlag::is_cancelled) {
+                        return Err(SendRequestError::Other(Error::Cancelled));
+                    }
                     return Err(SendRequestError::AfterSend(Error::Transport(
                         "connection closed while awaiting response".into(),
                     )));
@@ -1995,12 +2009,27 @@ mod tests {
     #[test]
     fn counting_ws_stream_tracks_bytes_written_and_unchanged_on_closed_socket() {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        listener.set_nonblocking(true).expect("nonblocking");
         let addr = listener.local_addr().unwrap();
+        let (srv_done_tx, srv_done_rx) = mpsc::channel();
         let server_thread = thread::spawn(move || {
-            let (mut accepted, _) = listener.accept().expect("accept");
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut accepted = loop {
+                match listener.accept() {
+                    Ok((s, _)) => break s,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        assert!(Instant::now() < deadline, "accept timed out");
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(e) => panic!("accept failed: {e}"),
+                }
+            };
+            let _ = accepted.set_nonblocking(false);
+            let _ = accepted.set_read_timeout(Some(Duration::from_secs(5)));
             let mut buf = [0u8; 16];
             let _ = accepted.read(&mut buf);
             drop(accepted);
+            let _ = srv_done_tx.send(());
         });
 
         let client = TcpStream::connect(addr).expect("connect");
@@ -2011,6 +2040,9 @@ mod tests {
         assert_eq!(n, 5);
         assert_eq!(counting.bytes_written(), 5);
 
+        srv_done_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("server thread finished");
         server_thread.join().unwrap();
 
         // Once the socket is shut down for writes, a write error leaves bytes_written unchanged.
@@ -2030,11 +2062,26 @@ mod tests {
     #[test]
     fn dropping_connection_from_on_close_does_not_self_join_panic() {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        listener.set_nonblocking(true).expect("nonblocking");
         let addr = listener.local_addr().unwrap();
         let (close_srv_tx, close_srv_rx) = mpsc::channel();
+        let (srv_done_tx, srv_done_rx) = mpsc::channel();
 
         let server_thread = thread::spawn(move || {
-            let (stream, _) = listener.accept().expect("accept");
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let stream = loop {
+                match listener.accept() {
+                    Ok((s, _)) => break s,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        assert!(Instant::now() < deadline, "accept timed out");
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(e) => panic!("accept failed: {e}"),
+                }
+            };
+            let _ = stream.set_nonblocking(false);
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+            let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
             #[allow(clippy::result_large_err)]
             let mut ws = tungstenite::accept_hdr(
                 stream,
@@ -2048,9 +2095,10 @@ mod tests {
                 },
             )
             .expect("ws accept");
-            let _ = close_srv_rx.recv();
+            let _ = close_srv_rx.recv_timeout(Duration::from_secs(5));
             let _ = ws.close(None);
             drop(ws);
+            let _ = srv_done_tx.send(());
         });
 
         let slot: Arc<Mutex<Option<Arc<WebSocketConnection>>>> = Arc::new(Mutex::new(None));
@@ -2087,6 +2135,9 @@ mod tests {
         done_rx
             .recv_timeout(Duration::from_secs(3))
             .expect("on_close must drop WebSocketConnection cleanly without self-join panic");
+        srv_done_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("server thread finished");
         server_thread.join().unwrap();
     }
 }
