@@ -9,6 +9,10 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 `0.8.1-rc1` (2026-12-02) is the first release candidate for 0.8.1.
 
+- A read that Evolution sends over HTTP while its WebSocket is down no
+  longer waits for the 30 second timeout when the WebSocket comes back.
+  The read goes again over the new WebSocket at once. A read that fails
+  while the WebSocket is down logs at the `debug` level, not as a warning.
 - After a server restart, Evolution uses the WebSocket again for its
   requests. Before, if the server refused one WebSocket connection, for
   example while it restarted, Evolution sent every request over plain
