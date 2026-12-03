@@ -1802,9 +1802,11 @@ fn run_push_loop(cfg: PushLoopConfig) {
             Ok(()) if started.elapsed() >= cfg.timeouts.max_backoff => {
                 backoff = cfg.timeouts.initial_backoff;
             }
-            Ok(()) => tracing::debug!(url = cfg.url, "websocket push stream ended at once"),
+            Ok(()) => {
+                tracing::debug!(url = %crate::url::redact_url(&cfg.url), "websocket push stream ended at once")
+            }
             Err(error) => {
-                tracing::debug!(%error, url = cfg.url, "websocket push connection ended");
+                tracing::debug!(%error, url = %crate::url::redact_url(&cfg.url), "websocket push connection ended");
             }
         }
         connection_attempts += 1;

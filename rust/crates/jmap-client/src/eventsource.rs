@@ -308,8 +308,12 @@ fn run(
         ) {
             // Only a connection that lived for the longest backoff resets it.
             Ok(()) if started.elapsed() >= MAX_BACKOFF => backoff = INITIAL_BACKOFF,
-            Ok(()) => tracing::debug!(url, "eventsource stream ended at once"),
-            Err(error) => tracing::debug!(%error, url, "eventsource connection ended"),
+            Ok(()) => {
+                tracing::debug!(url = %crate::url::redact_url(&url), "eventsource stream ended at once")
+            }
+            Err(error) => {
+                tracing::debug!(%error, url = %crate::url::redact_url(&url), "eventsource connection ended")
+            }
         }
         connection_attempts += 1;
         *ctx.socket.lock().expect("socket lock poisoned") = None;
@@ -349,7 +353,8 @@ fn connect_and_stream(
 
     let parts = parse_url(url).ok_or_else(|| {
         io::Error::other(format!(
-            "eventsource url is not a usable http(s) URL: {url:?}"
+            "eventsource url is not a usable http(s) URL: {:?}",
+            crate::url::redact_url(url)
         ))
     })?;
     // Refuse before the dial, as a bad URL is refused: a header that adds
@@ -1040,6 +1045,31 @@ mod tests {
         ] {
             assert!(parse_url(url).is_none(), "{url:?} must be refused");
         }
+    }
+
+    #[test]
+    fn a_refused_url_is_quoted_without_userinfo_or_query() {
+        let ctx = ConnectionContext {
+            socket: Arc::new(Mutex::new(None)),
+            drop_pending: Arc::new(AtomicBool::new(false)),
+            last_id_slot: Arc::new(Mutex::new(None)),
+            reconnect_count: Arc::new(AtomicU64::new(0)),
+        };
+        let (sender, _receiver) = std::sync::mpsc::channel();
+        let error = connect_and_stream(
+            "http://user:s3cret-pw@evil.example/es?token=q-secret",
+            &[],
+            &CancelFlag::new(),
+            &sender,
+            &ctx,
+            false,
+            EventSourceTimeouts::default(),
+        )
+        .expect_err("userinfo makes the URL unusable");
+        let shown = error.to_string();
+        assert!(!shown.contains("s3cret-pw"), "{shown}");
+        assert!(!shown.contains("q-secret"), "{shown}");
+        assert!(shown.contains("evil.example/es"), "{shown}");
     }
 
     #[test]

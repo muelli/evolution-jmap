@@ -330,7 +330,7 @@ impl WsTransportInner {
             let removed = guard.active.take().map(|a| a.conn);
             if first_time {
                 tracing::info!(
-                    url = %ws_url,
+                    url = %crate::url::redact_url(ws_url),
                     reason = %reason,
                     "WebSocket upgrade failed; falling back to HTTP for this session"
                 );
