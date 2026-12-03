@@ -6,9 +6,11 @@
 //!
 //! The two folders are in one store, but in two JMAP accounts. `Email/set`
 //! cannot file a message into a mailbox of a different account, so the
-//! provider copies the blob on the server (`Blob/copy`, RFC 8620 Section 6.3)
-//! and imports it (`Email/import`, RFC 8621 Section 4.8). The message bytes
-//! do not go through the client.
+//! server copies the message. The mock has no `Email/copy`, so these tests
+//! use the second path: `Blob/copy` (RFC 8620 Section 6.3) and
+//! `Email/import` (RFC 8621 Section 4.8). The message bytes do not go
+//! through the client. `tests/live_server_transfer_between_accounts.rs` has
+//! the `Email/copy` path.
 
 mod common;
 

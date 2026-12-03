@@ -710,13 +710,19 @@ impl MailSync {
     /// and gives the id that the message has there.
     ///
     /// An id is for one account only (RFC 8621 §4.1), so the destination
-    /// gets a new message: the server copies the blob (`Blob/copy`, RFC 8620
-    /// §6.3) and imports it (`Email/import`, RFC 8621 §4.8) with the keywords
-    /// and the `receivedAt` of the original. A move then removes the
-    /// original from [`Filing::out_of_mailbox`]. If the server refuses
-    /// `Blob/copy`, the client downloads and uploads the message.
+    /// gets a new message, with the keywords and the `receivedAt` of the
+    /// original. A move then removes the original from
+    /// [`Filing::out_of_mailbox`]. The paths, in order:
     ///
-    /// The steps are not one transaction. A failure after the import leaves
+    /// 1. `Email/copy` (RFC 8621 §4.7), one call on the server.
+    /// 2. `Blob/copy` (RFC 8620 §6.3) and `Email/import` (RFC 8621 §4.8),
+    ///    also on the server.
+    /// 3. A download and an upload of the message, then `Email/import`.
+    ///
+    /// A server that refuses one path gets the next one. A failure of the
+    /// connection or of the sign-in ends the transfer.
+    ///
+    /// The steps are not one transaction. A failure after the copy leaves
     /// the message in the two accounts.
     ///
     /// Call this only for a filing with [`Filing::other_account`].
@@ -739,6 +745,33 @@ impl MailSync {
             uid = message_uid,
             "transferring message between accounts"
         );
+        let not_found = |error: jmap_client::Error| match &error {
+            jmap_client::Error::Set(set_error)
+                if set_error.error_type == jmap_proto::error::set::NOT_FOUND =>
+            {
+                SyncError::NoSuchMessage(uid.clone())
+            }
+            _ => SyncError::Client(error),
+        };
+
+        match self.copy_email_as(account, &into_account, uid, filing) {
+            Ok(Some(arrived)) => {
+                tracing::debug!(
+                    from_account,
+                    to_account,
+                    uid = message_uid,
+                    path = "EmailCopy",
+                    "transferred message between accounts"
+                );
+                return Ok(arrived);
+            }
+            Ok(None) => {}
+            Err(error) => {
+                tracing::warn!(from_account, to_account, uid = message_uid, %error, "message transfer failed");
+                return Err(error);
+            }
+        }
+
         let transfer = jmap_client::CrossAccountEmailTransfer {
             from_account_id: account.clone(),
             to_account_id: into_account,
@@ -762,14 +795,136 @@ impl MailSync {
             }
             Err(error) => {
                 tracing::warn!(from_account, to_account, uid = message_uid, %error, "message transfer failed");
-                Err(match &error {
-                    jmap_client::Error::Set(set_error)
-                        if set_error.error_type == jmap_proto::error::set::NOT_FOUND =>
-                    {
-                        SyncError::NoSuchMessage(uid.clone())
+                Err(not_found(error))
+            }
+        }
+    }
+
+    /// The `Email/copy` path of [`Self::transfer_as`]. `Ok(None)` tells that
+    /// the server refused the copy and changed nothing, so that the caller
+    /// uses the next path.
+    ///
+    /// The copy names the keywords and the `receivedAt` of the original.
+    /// RFC 8620 §5.4 gives a copy the values of the original for each
+    /// property that the call does not name, but Stalwart 1.2 gives such a
+    /// copy no keywords.
+    ///
+    /// A move removes the original in a second call, not with
+    /// `onSuccessDestroyOriginal`: a message that is also in a different
+    /// mailbox only leaves [`Filing::out_of_mailbox`].
+    fn copy_email_as(
+        &self,
+        account: &Id,
+        into_account: &Id,
+        uid: &Id,
+        filing: &Filing,
+    ) -> Result<Option<Id>, SyncError> {
+        const COPY: &str = "copy";
+        // A refusal of the method or of the one copy. Other failures (the
+        // connection, the sign-in, a stop by the user) are not an answer
+        // about this path.
+        let refused = |error: &jmap_client::Error| {
+            matches!(
+                error,
+                jmap_client::Error::Method(_) | jmap_client::Error::Set(_)
+            )
+        };
+
+        let original = self
+            .client
+            .email_get(
+                account,
+                std::slice::from_ref(uid),
+                Some(&["id", "keywords", "receivedAt", "mailboxIds"]),
+            )?
+            .pop()
+            .ok_or_else(|| SyncError::NoSuchMessage(uid.clone()))?;
+
+        let mut copy = Email::new()
+            .with_id(uid.clone())
+            .in_mailbox(filing.into_mailbox().clone());
+        copy.keywords = Some(original.keywords.clone().unwrap_or_default());
+        copy.received_at = original.received_at.clone();
+        let request = jmap_proto::methods::CopyRequest::new(account.clone(), into_account.clone())
+            .copy_object(COPY, copy);
+        let response = match self.client.email_copy(&request) {
+            Ok(response) => response,
+            Err(error) if refused(&error) => {
+                tracing::debug!(uid = uid.as_str(), %error, "Email/copy refused, using the next path");
+                return Ok(None);
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let created = response
+            .created
+            .and_then(|mut created| created.remove(COPY))
+            .and_then(|email| email.id);
+        let arrived = match created {
+            Some(arrived) => arrived,
+            None => {
+                let refusal = response
+                    .not_created
+                    .and_then(|mut refusals| refusals.remove(COPY));
+                match self.file_existing_copy(into_account, filing, refusal.as_ref()) {
+                    Some(existing) => existing,
+                    None => {
+                        tracing::debug!(
+                            uid = uid.as_str(),
+                            ?refusal,
+                            "Email/copy did not copy the message, using the next path"
+                        );
+                        return Ok(None);
                     }
-                    _ => SyncError::Client(error),
-                })
+                }
+            }
+        };
+
+        if let Some(out_of) = filing.out_of_mailbox() {
+            let elsewhere = original
+                .mailbox_ids
+                .as_ref()
+                .is_some_and(|ids| ids.keys().any(|id| id != out_of));
+            let removed = match elsewhere {
+                true => self
+                    .client
+                    .email_update(account, uid, mailboxes::out_of(out_of)),
+                false => self.client.email_destroy(account, uid),
+            };
+            match removed {
+                Ok(()) => {}
+                // Another client removed the original first: the move is done.
+                Err(jmap_client::Error::Set(error))
+                    if error.error_type == jmap_proto::error::set::NOT_FOUND => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(Some(arrived))
+    }
+
+    /// The answer to an `alreadyExists` refusal of `Email/copy`: the account
+    /// has the message already (RFC 8621 §4.7), so this files that message
+    /// into the destination mailbox and gives its id.
+    ///
+    /// `None` for each other refusal, and when the server does not have the
+    /// message that it names. Stalwart 1.2 names a message that it has
+    /// destroyed.
+    fn file_existing_copy(
+        &self,
+        into_account: &Id,
+        filing: &Filing,
+        refusal: Option<&jmap_proto::error::SetError>,
+    ) -> Option<Id> {
+        let refusal = refusal?;
+        if refusal.error_type != jmap_proto::error::set::ALREADY_EXISTS {
+            return None;
+        }
+        let existing = Id::new(refusal.extra.get("existingId")?.as_str()?);
+        let patch = Filing::copied_into(filing.into_mailbox().clone()).patch();
+        match self.client.email_update(into_account, &existing, patch) {
+            Ok(()) => Some(existing),
+            Err(error) => {
+                tracing::debug!(existing = existing.as_str(), %error, "the message that Email/copy names is not there");
+                None
             }
         }
     }
