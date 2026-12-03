@@ -627,8 +627,9 @@ fn websocket_push_reconnects_after_drop_connection_resumes_push_state_and_refres
     )]);
     push.drop_connection();
 
+    // The reconnect gives one refresh for the gap, and "s2" gives one more.
     let deadline = Instant::now() + Duration::from_secs(5);
-    while refreshes.load(Ordering::SeqCst) < 2 {
+    while refreshes.load(Ordering::SeqCst) < 3 {
         assert!(
             Instant::now() < deadline,
             "post-reconnect refresh never arrived"
@@ -640,7 +641,7 @@ fn websocket_push_reconnects_after_drop_connection_resumes_push_state_and_refres
     thread::sleep(Duration::from_millis(200));
     assert_eq!(
         refreshes.load(Ordering::SeqCst),
-        2,
+        3,
         "repeated state across reconnect must not trigger an extra refresh"
     );
 
