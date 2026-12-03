@@ -1418,14 +1418,15 @@ unsafe fn show_selected(cell: &RefCell<UiState>) {
                     && !plan.external_editor_open,
             ),
         );
-        set_text(
-            buffer.cast(),
-            if plan.want_rules {
-                ""
-            } else {
-                &plan.script_text
-            },
-        );
+        let wanted = if plan.want_rules {
+            ""
+        } else {
+            &plan.script_text
+        };
+        // A write of the same text moves the cursor and emits "changed".
+        if get_text(buffer.cast()) != wanted {
+            set_text(buffer.cast(), wanted);
+        }
 
         gtk_widget_set_visible(rules_box, flag(plan.want_rules));
         gtk_widget_set_sensitive(rule_controls[0], flag(plan.want_rules && !plan.offline));
@@ -1758,6 +1759,15 @@ unsafe fn maybe_save_text(cell: &RefCell<UiState>, page: *mut GObject) {
     // its name.
     tracing::trace!(script = name, "filters: script text write started");
 
+    // The texts that this save sends. The answer compares them with the form
+    // to find an edit that the user made during the save.
+    let sent: Vec<(String, String)> = cell
+        .borrow()
+        .form
+        .entries()
+        .iter()
+        .map(|entry| (entry.name.clone(), entry.text.clone()))
+        .collect();
     cell.borrow_mut().saving_text = true;
     // A Check click racing this same save must not have its own answer
     // overwritten by this save's reply landing later, and the reverse:
@@ -1776,23 +1786,46 @@ unsafe fn maybe_save_text(cell: &RefCell<UiState>, page: *mut GObject) {
             return;
         };
         cell.borrow_mut().saving_text = false;
+        // The user can type during the save. Put that text in the form
+        // before a branch below draws the form again.
+        // SAFETY: the widgets are live, and no borrow is held.
+        unsafe { flush(cell) };
         // A newer Check or save started after this one: its reply is stale.
         let current = cell.borrow().check_is_current(generation);
         match outcome {
             Ok(ActivateOutcome::Reloaded(loaded)) => {
                 tracing::trace!(script = name, "filters: script text written");
-                let found_name = cell
-                    .borrow()
-                    .form
-                    .entries()
-                    .get(row)
-                    .map(|entry| entry.name.clone());
+                // The selection and the edits that are newer than this save.
+                let (selected_name, newer) = {
+                    let ui = cell.borrow();
+                    let entries = ui.form.entries();
+                    let selected_name = ui
+                        .form
+                        .selected()
+                        .and_then(|row| entries.get(row))
+                        .map(|entry| entry.name.clone());
+                    let newer: Vec<(String, String)> = entries
+                        .iter()
+                        .filter(|entry| {
+                            sent.iter()
+                                .any(|(name, text)| *name == entry.name && *text != entry.text)
+                        })
+                        .map(|entry| (entry.name.clone(), entry.text.clone()))
+                        .collect();
+                    (selected_name, newer)
+                };
                 {
                     let mut ui = cell.borrow_mut();
                     ui.form = FiltersForm::from_loaded(loaded);
-                    if let Some(found_name) = found_name {
-                        let found = ui.form.entries().iter().position(|e| e.name == found_name);
+                    if let Some(name) = selected_name {
+                        let found = ui.form.entries().iter().position(|e| e.name == name);
                         ui.form.select(found);
+                    }
+                    for (name, text) in newer {
+                        if let Some(found) = ui.form.entries().iter().position(|e| e.name == name) {
+                            // The form is dirty again: the next debounce saves it.
+                            let _ = ui.form.set_text(found, &text);
+                        }
                     }
                 }
                 // SAFETY: as above.
@@ -5583,6 +5616,127 @@ mod tests {
             assert_eq!(
                 saved.text, "keep;\nstop;\n",
                 "the debounce must have saved the appended line to the server"
+            );
+        });
+    }
+
+    /// The user types again while the save of the earlier text is in flight.
+    /// The answer of that save must not put the saved text back in the
+    /// editor: the new text stays, the cursor stays, and the next save
+    /// writes it. Needs a display; skips without one.
+    #[test]
+    fn text_typed_during_a_save_stays_in_the_editor_and_is_saved_next() {
+        use jmap_client::{Client, Credentials};
+        use jmap_mock::MockServer;
+
+        crate::gtk_test_main::run(|| {
+            // SAFETY: no arguments. GTK stays on this thread for the whole test.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            let server = MockServer::builder().start();
+            let client = Client::connect(server.origin(), Credentials::none()).unwrap();
+            let features =
+                crate::session_cache::AccountFeatures::from_session(&client.session()).unwrap();
+            let link = AccountLink::without_refresh(client, features);
+            let loaded = match io::activate_now(
+                &link,
+                &SavePlan {
+                    writes: vec![io::ScriptWrite::Create {
+                        key: "new".to_owned(),
+                        name: "custom".to_owned(),
+                        text: "keep;\n".to_owned(),
+                    }],
+                    destroys: Vec::new(),
+                    activation: io::ActivationChange::Keep,
+                    deactivate_first: false,
+                    if_in_state: None,
+                    baseline: io::Baseline::default(),
+                },
+            )
+            .unwrap()
+            {
+                ActivateOutcome::Reloaded(loaded) => loaded,
+                ActivateOutcome::WrittenReloadFailed(reason) => {
+                    panic!("seeding the script failed: {reason}")
+                }
+            };
+
+            let gtype = register_static::<FiltersPage>();
+            // SAFETY: the type is registered. The window gives the page a
+            // real `GdkWindow`, as the other buffer tests need.
+            unsafe {
+                let window = gtk_window_new(0);
+                let page = g_object_new_with_properties(gtype, 0, ptr::null_mut(), ptr::null());
+                gtk_container_add(window.cast(), page.cast());
+                gtk_widget_show_all(window);
+
+                apply_outcome(page, LoadOutcome::Loaded((Arc::new(link), loaded)), None);
+
+                let cell = state(page.cast()).expect("a loaded page has state");
+                let buffer = cell.borrow().buffer;
+                let view = cell.borrow().view;
+                let path = gtk_tree_path_new_from_indicesv([0].as_mut_ptr(), 1);
+                gtk_tree_view_set_cursor(view.cast(), path, ptr::null_mut(), GFALSE);
+                gtk_tree_path_free(path);
+
+                let mut end = GtkTextIter::default();
+                gtk_text_buffer_get_end_iter(buffer, &mut end);
+                let first = cstring_lossy("stop;\n");
+                gtk_text_buffer_insert(buffer, &mut end, first.as_ptr(), -1);
+                pump_until(|| cell.borrow().saving_text, Duration::from_secs(5));
+
+                // The save is in flight. Its answer waits for the next pump.
+                // Type at the start, so that the cursor is not at the end.
+                let mut start = GtkTextIter::default();
+                gtk_text_buffer_get_start_iter(buffer, &mut start);
+                let second = cstring_lossy("discard;\n");
+                gtk_text_buffer_insert(buffer, &mut start, second.as_ptr(), -1);
+                gtk_text_buffer_place_cursor(buffer, &start);
+                let typed = "discard;\nkeep;\nstop;\n";
+                assert_eq!(get_text(buffer.cast()), typed);
+
+                pump_until(|| !cell.borrow().saving_text, Duration::from_secs(5));
+                assert_eq!(
+                    get_text(buffer.cast()),
+                    typed,
+                    "the answer of the save replaced the text typed during the save"
+                );
+                let mut cursor = GtkTextIter::default();
+                gtk_text_buffer_get_iter_at_mark(
+                    buffer,
+                    &mut cursor,
+                    gtk_text_buffer_get_insert(buffer),
+                );
+                assert_eq!(
+                    evo_sys::gtk_text_iter_get_line(&cursor),
+                    1,
+                    "the answer of the save moved the cursor"
+                );
+
+                // The debounce that the second edit armed saves the new text.
+                pump_until(|| cell.borrow().saving_text, Duration::from_secs(5));
+                pump_until(|| !cell.borrow().saving_text, Duration::from_secs(5));
+                assert_eq!(get_text(buffer.cast()), typed);
+
+                gtk_widget_destroy(window);
+            }
+
+            let verify_client = Client::connect(server.origin(), Credentials::none()).unwrap();
+            let verify_features =
+                crate::session_cache::AccountFeatures::from_session(&verify_client.session())
+                    .unwrap();
+            let verify_link = AccountLink::without_refresh(verify_client, verify_features);
+            let reloaded = io::load(&verify_link).expect("the server answers SieveScript/get");
+            let saved = reloaded
+                .scripts
+                .iter()
+                .find(|script| script.script.name == "custom")
+                .expect("the seeded script is still there");
+            assert_eq!(
+                saved.text, "discard;\nkeep;\nstop;\n",
+                "the text typed during the first save did not reach the server"
             );
         });
     }

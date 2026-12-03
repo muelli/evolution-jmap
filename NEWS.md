@@ -9,6 +9,11 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 `0.8.1-rc1` (2026-12-02) is the first release candidate for 0.8.1.
 
+- The Filters page no longer loses text that you type while it saves the
+  script. Before, the answer of the save put the saved text back in the
+  editor and moved the cursor to the end.
+- The Delegates page stays locked while it writes a change, also when the
+  network drops and returns during the write.
 - The collection account wizard now shows only the parts that it makes.
   While a JMAP result is ticked, the other Collection results, such as
   CalDAV, and the Mail Receive and Mail Send groups are not ticked. The
