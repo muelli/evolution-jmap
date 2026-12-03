@@ -9,6 +9,11 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 `0.8.1-rc1` (2026-12-02) is the first release candidate for 0.8.1.
 
+- A mail account no longer stays "not connected" after you save it in the
+  account editor. Before, if Evolution connected the account again while
+  the disconnect of the save still ran, the disconnect could remove the
+  new connection. Each folder refresh and each send then failed until the
+  next disconnect.
 - If you correct the server of an account while its first login still
   runs, a later correction now starts a new login again. Before, the
   first login, with the old server, could mark the new server as working.

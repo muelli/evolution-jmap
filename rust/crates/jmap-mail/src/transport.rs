@@ -136,14 +136,27 @@ impl JmapTransport {
     /// No connection is a normal result, not a failure: Camel disconnects each
     /// service at shutdown, and a transport that never sent never connected.
     pub fn drop_connection(&self) -> bool {
-        match self.connection() {
-            Some(connection) => {
-                let dropped = write(connection).take().is_some();
-                tracing::debug!(dropped, "dropping connection from transport");
-                dropped
-            }
-            None => false,
+        self.drop_connection_unless(&|| false).unwrap_or(false)
+    }
+
+    /// Drops the connection as [`JmapTransport::drop_connection`] does, unless
+    /// `superseded` returns true under the write lock. Then it keeps the
+    /// connection and returns `None`. [`JmapStore::drop_connection_unless`]
+    /// tells why the check occurs under the lock.
+    ///
+    /// [`JmapStore::drop_connection_unless`]: crate::store::JmapStore::drop_connection_unless
+    pub fn drop_connection_unless(&self, superseded: &dyn Fn() -> bool) -> Option<bool> {
+        let Some(connection) = self.connection() else {
+            return Some(false);
+        };
+        let mut guard = write(connection);
+        if superseded() {
+            tracing::debug!("a connect replaced this disconnect, keeping the transport connection");
+            return None;
         }
+        let dropped = guard.take().is_some();
+        tracing::debug!(dropped, "dropping connection from transport");
+        Some(dropped)
     }
 
     /// Sends one message over the connection of this transport.
@@ -402,8 +415,8 @@ unsafe impl Connected for JmapTransport {
         self.install_connection(sync);
     }
 
-    fn release_connection(&self) {
-        self.drop_connection();
+    fn release_connection(&self, superseded: &dyn Fn() -> bool) -> bool {
+        self.drop_connection_unless(superseded).is_some()
     }
 
     fn holds_connection(&self) -> bool {
