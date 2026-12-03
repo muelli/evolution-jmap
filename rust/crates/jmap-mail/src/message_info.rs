@@ -151,7 +151,7 @@ use jmap_backend_core::marshal::checked_borrow;
 use jmap_backend_core::owned::Owned;
 use jmap_backend_core::subclass::{self, ObjectSubclass, register_static};
 use jmap_backend_core::trampoline::{guard, log_critical};
-use jmap_mail_sync::{Filing, KeywordChange, Keywords, MessageFlags, MessageSummary};
+use jmap_mail_sync::{Filing, KeywordChange, Keywords, MessageFlags, MessageSummary, OtherAccount};
 use jmap_proto::Id;
 use jmap_proto::mail::EmailAddress;
 
@@ -744,9 +744,30 @@ unsafe extern "C" fn save(
                 None => camel_util_bdata_put_number(bdata, 0),
             }
         }
+
+        // SAFETY: `bdata` is the same live GString that has the five columns
+        // above. The account of the destination, for a pending filing into a
+        // different account: 0 for none, 1 for the own account of the store,
+        // 2 and the account id for a shared account.
+        // [`read_pending_other_account`] reads this back.
+        unsafe {
+            match filing.as_ref().and_then(Filing::other_account) {
+                None => camel_util_bdata_put_number(bdata, OTHER_ACCOUNT_NONE),
+                Some(OtherAccount::Own) => camel_util_bdata_put_number(bdata, OTHER_ACCOUNT_OWN),
+                Some(OtherAccount::Shared(id)) => {
+                    camel_util_bdata_put_number(bdata, OTHER_ACCOUNT_SHARED);
+                    camel_util_bdata_put_string(bdata, c_string(id.as_str()).as_ptr());
+                }
+            }
+        }
         GTRUE
     })
 }
+
+/// The values of the first number of the other-account column.
+const OTHER_ACCOUNT_NONE: i64 = 0;
+const OTHER_ACCOUNT_OWN: i64 = 1;
+const OTHER_ACCOUNT_SHARED: i64 = 2;
 
 /// `CamelMessageInfoClass.load`: reads the four columns back from the stored
 /// data.
@@ -834,6 +855,14 @@ unsafe extern "C" fn load(
             ),
             (filing, _) => filing,
         };
+        // SAFETY: after the reads above, the cursor is immediately after the
+        // pending-copy-source column. `save` wrote the other-account column
+        // at that position.
+        let other_account = unsafe { read_pending_other_account(cursor) };
+        let filing = match (filing, other_account) {
+            (Some(filing), Some(account)) => Some(filing.into_other_account(account)),
+            (filing, _) => filing,
+        };
         // SAFETY: `info` is a row of this type, because of the guard above.
         unsafe { set_pending_filing(info, filing) };
         GTRUE
@@ -903,6 +932,33 @@ unsafe fn read_pending_filing(cursor: *mut *mut gchar) -> Option<Filing> {
             Some(out_of) => Filing::moved_from_account(out_of, origin_owner, into),
             None => Filing::copied_into(into),
         })
+    }
+}
+
+/// Reads the other-account column that [`save`] writes last. A record from
+/// before this column has no data there, and gives `None`.
+///
+/// # Safety
+///
+/// `cursor` must be the cursor [`load`] receives, already advanced past
+/// every column before this one.
+unsafe fn read_pending_other_account(cursor: *mut *mut gchar) -> Option<OtherAccount> {
+    // SAFETY: the contract above. `get_string` moves the cursor and returns a
+    // `g_malloc`ed string, or NULL when no data remains.
+    unsafe {
+        match camel_util_bdata_get_number(cursor, OTHER_ACCOUNT_NONE) {
+            OTHER_ACCOUNT_OWN => Some(OtherAccount::Own),
+            OTHER_ACCOUNT_SHARED => {
+                let raw = camel_util_bdata_get_string(cursor, ptr::null());
+                if raw.is_null() {
+                    return None;
+                }
+                let text = CStr::from_ptr(raw).to_string_lossy().into_owned();
+                g_free(raw.cast());
+                Some(OtherAccount::Shared(Id::new(text)))
+            }
+            _ => None,
+        }
     }
 }
 
@@ -1790,6 +1846,56 @@ mod pending_filing_tests {
             g_string_free(bdata, GTRUE);
             g_object_unref(restored.cast());
             g_object_unref(info.cast());
+        }
+    }
+
+    /// The account of the destination survives the same trip, for a filing
+    /// into a shared account and for one into the own account. Without it,
+    /// the replay after a restart files into a mailbox of the wrong account.
+    #[test]
+    fn a_pending_filing_into_a_different_account_survives_a_trip_through_the_summary_database() {
+        let filings = [
+            Filing::moved(Id::new("M1"), Id::new("M1"))
+                .into_other_account(OtherAccount::Shared(Id::new("acct-bob"))),
+            Filing::copied_from_account(Id::new("M1"), Some(Id::new("acct-bob")), Id::new("M2"))
+                .into_other_account(OtherAccount::Own),
+        ];
+        for filing in filings {
+            // SAFETY: NULL is a valid summary; `new_message_info` tolerates it.
+            let info = unsafe { new_message_info(ptr::null_mut(), &row("Em0106")) };
+            let restored = unsafe { new_message_info(ptr::null_mut(), &row("Em0106")) };
+            assert!(!info.is_null() && !restored.is_null());
+
+            // SAFETY: as the move test above.
+            unsafe {
+                set_pending_filing(info, Some(filing.clone()));
+
+                let mut record: CamelSummaryMessageRecord = std::mem::zeroed();
+                let bdata = g_string_new(ptr::null());
+                assert_ne!(
+                    camel_message_info_save(info, ptr::addr_of_mut!(record), bdata),
+                    GFALSE,
+                    "the row would not save"
+                );
+
+                record.bdata = (*bdata).str;
+                let mut cursor = record.bdata;
+                assert_ne!(
+                    camel_message_info_load(
+                        restored,
+                        ptr::addr_of!(record),
+                        ptr::addr_of_mut!(cursor)
+                    ),
+                    GFALSE,
+                    "the row would not load"
+                );
+
+                assert_eq!(pending_filing(restored), Some(filing));
+                free_saved_strings(&mut record);
+                g_string_free(bdata, GTRUE);
+                g_object_unref(restored.cast());
+                g_object_unref(info.cast());
+            }
         }
     }
 

@@ -47,7 +47,7 @@ pub use folder::{
     folder_tree_from_json, folder_tree_to_json, is_synthetic_folder_id,
 };
 pub use keywords::{KeywordChange, Keywords};
-pub use mailboxes::Filing;
+pub use mailboxes::{Filing, OtherAccount};
 pub use message::{
     MessageFlags, MessageSummary, SOURCE_PROPERTIES, SUMMARY_PROPERTIES, download_ceiling,
 };
@@ -691,6 +691,11 @@ impl MailSync {
         if filing.is_empty() {
             return Ok(());
         }
+        // `Email/set` cannot file into a different account, and its patch
+        // would name a mailbox of the wrong account.
+        if filing.other_account().is_some() {
+            return self.transfer_as(account, uid, filing).map(drop);
+        }
         let account_id = account.to_string();
         let message_uid = uid.to_string();
         tracing::debug!(account_id, uid = message_uid, "filing message");
@@ -699,6 +704,74 @@ impl MailSync {
                 tracing::warn!(account_id, uid = message_uid, %error, "message filing failed");
                 error
             })
+    }
+
+    /// Files a message of `account` into a mailbox of a different account,
+    /// and gives the id that the message has there.
+    ///
+    /// An id is for one account only (RFC 8621 §4.1), so the destination
+    /// gets a new message: the server copies the blob (`Blob/copy`, RFC 8620
+    /// §6.3) and imports it (`Email/import`, RFC 8621 §4.8) with the keywords
+    /// and the `receivedAt` of the original. A move then removes the
+    /// original from [`Filing::out_of_mailbox`]. If the server refuses
+    /// `Blob/copy`, the client downloads and uploads the message.
+    ///
+    /// The steps are not one transaction. A failure after the import leaves
+    /// the message in the two accounts.
+    ///
+    /// Call this only for a filing with [`Filing::other_account`].
+    pub fn transfer_as(&self, account: &Id, uid: &Id, filing: &Filing) -> Result<Id, SyncError> {
+        let into_account = match filing.other_account() {
+            Some(OtherAccount::Shared(id)) => id.clone(),
+            Some(OtherAccount::Own) => self.account_id.clone(),
+            None => {
+                return Err(SyncError::protocol(
+                    "a transfer between accounts needs a filing into a different account",
+                ));
+            }
+        };
+        let from_account = account.to_string();
+        let to_account = into_account.to_string();
+        let message_uid = uid.to_string();
+        tracing::debug!(
+            from_account,
+            to_account,
+            uid = message_uid,
+            "transferring message between accounts"
+        );
+        let transfer = jmap_client::CrossAccountEmailTransfer {
+            from_account_id: account.clone(),
+            to_account_id: into_account,
+            email_id: uid.clone(),
+            from_mailbox_id: filing.out_of_mailbox().cloned(),
+            to_mailbox_id: filing.into_mailbox().clone(),
+            keywords: None,
+            received_at: None,
+            delete_original: filing.out_of_mailbox().is_some(),
+        };
+        match self.client.transfer_email_between_accounts(&transfer) {
+            Ok(outcome) => {
+                tracing::debug!(
+                    from_account,
+                    to_account,
+                    uid = message_uid,
+                    path = ?outcome.path,
+                    "transferred message between accounts"
+                );
+                Ok(outcome.imported_email_id)
+            }
+            Err(error) => {
+                tracing::warn!(from_account, to_account, uid = message_uid, %error, "message transfer failed");
+                Err(match &error {
+                    jmap_client::Error::Set(set_error)
+                        if set_error.error_type == jmap_proto::error::set::NOT_FOUND =>
+                    {
+                        SyncError::NoSuchMessage(uid.clone())
+                    }
+                    _ => SyncError::Client(error),
+                })
+            }
+        }
     }
 
     /// Removes one message from a mailbox permanently (`expunge_sync`).

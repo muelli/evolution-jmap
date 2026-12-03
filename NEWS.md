@@ -9,6 +9,13 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 `0.8.1-rc1` (2026-12-02) is the first release candidate for 0.8.1.
 
+- A move or a copy of a message between your own folders and the folders
+  of a shared account now works, and the server copies the message.
+  Before, the server refused the move, or the message went into a folder
+  of the wrong account. If the server cannot copy between the accounts,
+  Evolution downloads the message and uploads it again. A move that you
+  make while offline shows in the destination folder after Evolution is
+  online again.
 - Mail, contacts and calendars now get push notifications on the
   WebSocket that their requests use. Before, each account opened a second
   WebSocket only for push. When the WebSocket drops, push continues over

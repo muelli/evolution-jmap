@@ -1,0 +1,621 @@
+// SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! A transfer between a folder of the own account and a folder of a shared
+//! account, through the Camel vfunc.
+//!
+//! The two folders are in one store, but in two JMAP accounts. `Email/set`
+//! cannot file a message into a mailbox of a different account, so the
+//! provider copies the blob on the server (`Blob/copy`, RFC 8620 Section 6.3)
+//! and imports it (`Email/import`, RFC 8621 Section 4.8). The message bytes
+//! do not go through the client.
+
+mod common;
+
+use std::ffi::{CStr, CString};
+use std::ptr;
+
+use common::Account;
+use common::array::StringArray;
+use eds_sys::compat::{folder_dup_uids, folder_free_uids};
+use eds_sys::{
+    CAMEL_STORE_FOLDER_NONE, CamelFolder, CamelFolderClass, camel_folder_refresh_info_sync,
+    camel_folder_synchronize_sync, camel_folder_transfer_messages_to_sync,
+    camel_store_get_folder_sync,
+};
+use glib_sys::{GError, GFALSE, GPtrArray, g_error_free, g_ptr_array_unref, gboolean};
+use gobject_sys::{g_object_unref, g_type_class_ref, g_type_class_unref};
+use jmap_client::{Client, Credentials};
+use jmap_mail::folder::folder_type;
+use jmap_mail_sync::MailSync;
+use jmap_mock::{EmailSeed, MockServer, MockServerBuilder};
+use jmap_proto::Id;
+use jmap_proto::mail::role;
+
+/// The body is large, so that an upload of the message shows in the byte
+/// count of the server.
+const BODY_BYTES: usize = 64 * 1024;
+
+/// The most request bytes that a transfer on the server can need: some
+/// small JSON calls.
+const SMALL_CALLS: u64 = 8 * 1024;
+
+/// One store with an own account (Inbox, Archive) and a shared account of
+/// Bob (Inbox, Archive). Each Inbox holds one large message.
+struct Fixture {
+    server: MockServer,
+    account: Account,
+    own_account: Id,
+    shared_account: Id,
+    own_inbox: *mut CamelFolder,
+    own_archive: *mut CamelFolder,
+    shared_inbox: *mut CamelFolder,
+    shared_archive: *mut CamelFolder,
+    own_archive_id: Id,
+    shared_archive_id: Id,
+    own_uid: Id,
+    shared_uid: Id,
+    own_raw: Vec<u8>,
+    shared_raw: Vec<u8>,
+}
+
+fn raw_message(subject: &str) -> Vec<u8> {
+    format!(
+        "From: Alice <alice@example.com>\r\n\
+         To: Bob <bob@example.com>\r\n\
+         Subject: {subject}\r\n\
+         Date: Thu, 15 Jan 2026 09:00:00 +0000\r\n\
+         Message-ID: <{subject}@example.com>\r\n\
+         \r\n\
+         {}\r\n",
+        "A".repeat(BODY_BYTES)
+    )
+    .into_bytes()
+}
+
+impl Fixture {
+    fn start() -> Self {
+        Self::start_with(MockServer::builder())
+    }
+
+    fn start_with(builder: MockServerBuilder) -> Self {
+        let server = builder.start();
+        let own_account = server.account_id();
+        let shared_account = Id::new("agent-shared-owner");
+        let own_raw = raw_message("own");
+        let shared_raw = raw_message("shared");
+
+        let (own_archive_id, shared_archive_id, own_uid, shared_uid) = {
+            let state = server.state();
+            let mut state = state.lock().unwrap();
+
+            let own = state.account_mut(&own_account).unwrap();
+            let own_inbox = own.seed_mailbox("Inbox", Some(role::INBOX));
+            let own_archive = own.seed_mailbox("Archive", None);
+            let own_uid = own.seed_email(
+                EmailSeed::new(
+                    own_inbox,
+                    ("Alice", "alice@example.com"),
+                    "own",
+                    "text",
+                    "2026-01-15T09:00:00Z",
+                )
+                .keyword("$seen")
+                .raw_source(own_raw.clone()),
+            );
+
+            let sharer = state.add_account(shared_account.clone(), "Bob");
+            sharer.is_personal = false;
+            let shared_inbox = sharer.seed_mailbox("Inbox", None);
+            let shared_archive = sharer.seed_mailbox("Archive", None);
+            let shared_uid = sharer.seed_email(
+                EmailSeed::new(
+                    shared_inbox,
+                    ("Alice", "alice@example.com"),
+                    "shared",
+                    "text",
+                    "2026-01-15T09:30:00Z",
+                )
+                .keyword("$flagged")
+                .raw_source(shared_raw.clone()),
+            );
+            (own_archive, shared_archive, own_uid, shared_uid)
+        };
+
+        let account = Account::open();
+        let client = Client::connect(server.origin(), Credentials::none()).expect("connected");
+        account.connect(MailSync::new(client, own_account.clone()));
+
+        let own_inbox = open(&account, "Inbox");
+        let own_archive = open(&account, "Archive");
+        let shared_inbox = open(&account, "Shared/Bob/Inbox");
+        let shared_archive = open(&account, "Shared/Bob/Archive");
+        refresh(own_inbox);
+        refresh(shared_inbox);
+        server.reset_request_bytes_received();
+
+        Self {
+            server,
+            account,
+            own_account,
+            shared_account,
+            own_inbox,
+            own_archive,
+            shared_inbox,
+            shared_archive,
+            own_archive_id,
+            shared_archive_id,
+            own_uid,
+            shared_uid,
+            own_raw,
+            shared_raw,
+        }
+    }
+
+    /// Through the wrapper of Camel, as Evolution calls it.
+    fn transfer(
+        &self,
+        source: *mut CamelFolder,
+        destination: *mut CamelFolder,
+        uid: &Id,
+        delete_originals: bool,
+    ) -> Transferred {
+        let list = StringArray::of(&[uid]);
+        let mut uids: *mut GPtrArray = ptr::null_mut();
+        let mut error: *mut GError = ptr::null_mut();
+        // SAFETY: two live folders of one store, an array of NUL-terminated
+        // uids alive across the call, and two out-parameters that are
+        // writable and currently NULL.
+        let ok = unsafe {
+            camel_folder_transfer_messages_to_sync(
+                source,
+                list.as_ptr(),
+                destination,
+                gboolean::from(delete_originals),
+                &mut uids,
+                ptr::null_mut(),
+                &mut error,
+            )
+        };
+        Transferred::new(ok, uids, error)
+    }
+
+    /// Straight to the vfunc. The wrapper of Camel connects the store first,
+    /// which a test without a connection cannot do.
+    fn transfer_straight(
+        &self,
+        source: *mut CamelFolder,
+        destination: *mut CamelFolder,
+        uid: &Id,
+        delete_originals: bool,
+    ) -> Transferred {
+        let list = StringArray::of(&[uid]);
+        let mut uids: *mut GPtrArray = ptr::null_mut();
+        let mut error: *mut GError = ptr::null_mut();
+        // SAFETY: referencing the class runs the class_init that installs
+        // the vfunc. Both folders are instances of that class, and the two
+        // out-parameters are writable and currently NULL.
+        let ok = unsafe {
+            let class = g_type_class_ref(folder_type()).cast::<CamelFolderClass>();
+            let vfunc = (*class)
+                .transfer_messages_to_sync
+                .expect("the folder cannot transfer messages");
+            let ok = vfunc(
+                source,
+                list.as_ptr(),
+                destination,
+                gboolean::from(delete_originals),
+                &mut uids,
+                ptr::null_mut(),
+                &mut error,
+            );
+            g_type_class_unref(class.cast());
+            ok
+        };
+        Transferred::new(ok, uids, error)
+    }
+
+    fn reconnect(&self) {
+        let client = Client::connect(self.server.origin(), Credentials::none()).expect("connected");
+        self.account
+            .connect(MailSync::new(client, self.own_account.clone()));
+    }
+
+    /// The [`print`] of the raw source of each message in `mailbox` of
+    /// `account`, with its keywords.
+    fn in_mailbox(&self, account: &Id, mailbox: &Id) -> Vec<(Print, Vec<String>)> {
+        let state = self.server.state();
+        let state = state.lock().unwrap();
+        let account = state.account(account).unwrap();
+        account
+            .emails
+            .iter()
+            .map(|(_, email)| email)
+            .filter(|email| {
+                email
+                    .mailbox_ids
+                    .as_ref()
+                    .is_some_and(|ids| ids.contains_key(mailbox))
+            })
+            .map(|email| {
+                let blob = email.blob_id.as_ref().expect("a message with a blob");
+                let raw = account.blobs.get(blob).expect("the blob").data.clone();
+                let keywords = email
+                    .keywords
+                    .clone()
+                    .unwrap_or_default()
+                    .into_keys()
+                    .collect();
+                (print(&raw), keywords)
+            })
+            .collect()
+    }
+
+    fn has_message(&self, account: &Id, uid: &Id) -> bool {
+        let state = self.server.state();
+        let state = state.lock().unwrap();
+        state.account(account).unwrap().emails.contains(uid)
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        // SAFETY: the four references that `open` gave this fixture.
+        unsafe {
+            g_object_unref(self.own_inbox.cast());
+            g_object_unref(self.own_archive.cast());
+            g_object_unref(self.shared_inbox.cast());
+            g_object_unref(self.shared_archive.cast());
+        }
+    }
+}
+
+/// The length and a checksum of a message. A failed assertion then prints
+/// two numbers, not 64 KiB.
+type Print = (usize, u64);
+
+fn print(raw: &[u8]) -> Print {
+    let sum = raw.iter().fold(0u64, |sum, byte| {
+        sum.wrapping_mul(31).wrapping_add(u64::from(*byte))
+    });
+    (raw.len(), sum)
+}
+
+fn open(account: &Account, path: &str) -> *mut CamelFolder {
+    let path = CString::new(path).expect("a path with no NUL");
+    let mut error: *mut GError = ptr::null_mut();
+    // SAFETY: a live store of ours, a NUL-terminated path alive across the
+    // call, and an out-parameter that is writable and currently NULL.
+    unsafe {
+        let folder = camel_store_get_folder_sync(
+            account.store,
+            path.as_ptr(),
+            CAMEL_STORE_FOLDER_NONE,
+            ptr::null_mut(),
+            &mut error,
+        );
+        assert!(
+            !folder.is_null() && error.is_null(),
+            "the folder would not open"
+        );
+        folder
+    }
+}
+
+fn refresh(folder: *mut CamelFolder) {
+    let mut error: *mut GError = ptr::null_mut();
+    // SAFETY: a live folder of ours, and an out-parameter that is writable
+    // and currently NULL.
+    let ok = unsafe { camel_folder_refresh_info_sync(folder, ptr::null_mut(), &mut error) };
+    assert_ne!(ok, GFALSE, "the folder would not refresh");
+}
+
+fn synchronize(folder: *mut CamelFolder) -> bool {
+    let mut error: *mut GError = ptr::null_mut();
+    // SAFETY: a live folder of ours, and an out-parameter that is writable
+    // and currently NULL. The error, if set, is one allocation.
+    unsafe {
+        let ok = camel_folder_synchronize_sync(folder, GFALSE, ptr::null_mut(), &mut error);
+        if !error.is_null() {
+            g_error_free(error);
+        }
+        ok != GFALSE
+    }
+}
+
+/// The uids that Camel draws a message list from.
+fn listed(folder: *mut CamelFolder) -> Vec<String> {
+    // SAFETY: a live folder. The array comes back owned, holds
+    // NUL-terminated strings, and is freed with the function Camel documents.
+    unsafe {
+        let array = folder_dup_uids(folder);
+        let uids = (0..(*array).len)
+            .map(|index| {
+                let uid = *(*array).pdata.add(index as usize);
+                CStr::from_ptr(uid.cast()).to_string_lossy().into_owned()
+            })
+            .collect();
+        folder_free_uids(folder, array);
+        uids
+    }
+}
+
+/// One transfer and its results.
+struct Transferred {
+    ok: bool,
+    uids: *mut GPtrArray,
+    error: *mut GError,
+}
+
+impl Transferred {
+    fn new(ok: gboolean, uids: *mut GPtrArray, error: *mut GError) -> Self {
+        Self {
+            ok: ok != GFALSE,
+            uids,
+            error,
+        }
+    }
+
+    fn expect_ok(&self) {
+        assert!(self.ok, "the transfer failed: {}", self.message());
+        assert!(self.error.is_null(), "a transfer that worked set an error");
+    }
+
+    fn message(&self) -> String {
+        if self.error.is_null() {
+            return "no error".to_owned();
+        }
+        // SAFETY: a live GError whose message is NUL-terminated.
+        unsafe {
+            CStr::from_ptr((*self.error).message)
+                .to_string_lossy()
+                .into_owned()
+        }
+    }
+}
+
+impl Drop for Transferred {
+    fn drop(&mut self) {
+        // SAFETY: both are references that this value took from the call.
+        // The test leaks the uid strings on an EDS where the array does not
+        // own them; the process ends after the test.
+        unsafe {
+            if !self.uids.is_null() {
+                g_ptr_array_unref(self.uids);
+            }
+            if !self.error.is_null() {
+                g_error_free(self.error);
+            }
+        }
+    }
+}
+
+/// A move from the own Inbox into a shared mailbox: the message lands in the
+/// account of Bob with the same bytes and keywords, the original goes, and
+/// the client uploads nothing.
+#[test]
+fn a_move_into_a_shared_mailbox_copies_the_blob_on_the_server() {
+    let fixture = Fixture::start();
+
+    fixture
+        .transfer(
+            fixture.own_inbox,
+            fixture.shared_archive,
+            &fixture.own_uid,
+            true,
+        )
+        .expect_ok();
+
+    assert_eq!(
+        fixture.in_mailbox(&fixture.shared_account, &fixture.shared_archive_id),
+        vec![(print(&fixture.own_raw), vec!["$seen".to_owned()])],
+        "the message must land in the mailbox of Bob, byte for byte"
+    );
+    assert!(
+        !fixture.has_message(&fixture.own_account, &fixture.own_uid),
+        "a move must take the original out of the own account"
+    );
+    assert!(
+        listed(fixture.own_inbox).is_empty(),
+        "the row of the moved message must leave the Inbox"
+    );
+    let calls = fixture.server.method_calls();
+    assert!(calls.contains(&"Blob/copy".to_owned()), "calls: {calls:?}");
+    let sent = fixture.server.request_bytes_received();
+    assert!(
+        sent < SMALL_CALLS,
+        "the client must not upload the message: sent {sent} bytes"
+    );
+
+    refresh(fixture.shared_archive);
+    assert_eq!(
+        listed(fixture.shared_archive).len(),
+        1,
+        "the shared folder must show the message"
+    );
+}
+
+/// A copy from a shared mailbox into the own account: the same, in the
+/// other direction, and the original stays.
+#[test]
+fn a_copy_out_of_a_shared_mailbox_copies_the_blob_on_the_server() {
+    let fixture = Fixture::start();
+
+    fixture
+        .transfer(
+            fixture.shared_inbox,
+            fixture.own_archive,
+            &fixture.shared_uid,
+            false,
+        )
+        .expect_ok();
+
+    assert_eq!(
+        fixture.in_mailbox(&fixture.own_account, &fixture.own_archive_id),
+        vec![(print(&fixture.shared_raw), vec!["$flagged".to_owned()])],
+        "the copy must land in the own Archive, byte for byte"
+    );
+    assert!(
+        fixture.has_message(&fixture.shared_account, &fixture.shared_uid),
+        "a copy must keep the original"
+    );
+    assert_eq!(
+        listed(fixture.shared_inbox),
+        vec![fixture.shared_uid.to_string()],
+        "the row of a copied message must stay"
+    );
+    let sent = fixture.server.request_bytes_received();
+    assert!(
+        sent < SMALL_CALLS,
+        "the client must not upload the message: sent {sent} bytes"
+    );
+}
+
+/// A server that refuses `Blob/copy` still gets the message: the provider
+/// downloads and uploads it.
+#[test]
+fn a_move_into_a_shared_mailbox_uploads_when_the_server_refuses_blob_copy() {
+    let fixture = Fixture::start_with(MockServer::builder().refuse_blob_copy("forbidden"));
+
+    fixture
+        .transfer(
+            fixture.own_inbox,
+            fixture.shared_archive,
+            &fixture.own_uid,
+            true,
+        )
+        .expect_ok();
+
+    assert_eq!(
+        fixture.in_mailbox(&fixture.shared_account, &fixture.shared_archive_id),
+        vec![(print(&fixture.own_raw), vec!["$seen".to_owned()])],
+    );
+    assert!(!fixture.has_message(&fixture.own_account, &fixture.own_uid));
+    let sent = fixture.server.request_bytes_received();
+    assert!(
+        sent > BODY_BYTES as u64,
+        "the fallback uploads the message: sent {sent} bytes"
+    );
+}
+
+/// A move while the store has no connection waits on the row. The
+/// synchronisation after the reconnect sends it, on the server.
+#[test]
+fn a_move_into_a_shared_mailbox_while_offline_lands_after_the_reconnect() {
+    let fixture = Fixture::start();
+    assert!(fixture.account.jmap().drop_connection());
+
+    fixture
+        .transfer_straight(
+            fixture.own_inbox,
+            fixture.shared_archive,
+            &fixture.own_uid,
+            true,
+        )
+        .expect_ok();
+    assert!(
+        fixture.has_message(&fixture.own_account, &fixture.own_uid),
+        "nothing reaches the server without a connection"
+    );
+
+    fixture.reconnect();
+    fixture.server.reset_request_bytes_received();
+    assert!(synchronize(fixture.own_inbox), "the replay failed");
+
+    assert_eq!(
+        fixture.in_mailbox(&fixture.shared_account, &fixture.shared_archive_id),
+        vec![(print(&fixture.own_raw), vec!["$seen".to_owned()])],
+        "the queued move must land in the mailbox of Bob"
+    );
+    assert!(
+        !fixture.has_message(&fixture.own_account, &fixture.own_uid),
+        "the queued move must take the original out of the own account"
+    );
+    assert!(
+        listed(fixture.own_inbox).is_empty(),
+        "the row of the moved message must leave the Inbox"
+    );
+    let sent = fixture.server.request_bytes_received();
+    assert!(
+        sent < SMALL_CALLS,
+        "the client must not upload the message: sent {sent} bytes"
+    );
+
+    refresh(fixture.shared_archive);
+    assert_eq!(
+        listed(fixture.shared_archive).len(),
+        1,
+        "the shared folder must show the message one time, with its server id"
+    );
+}
+
+/// The two Inbox mailboxes have the same id, each in its own account. A
+/// move between them is not a move into the same mailbox.
+#[test]
+fn a_move_between_two_mailboxes_with_the_same_id_is_not_empty() {
+    let fixture = Fixture::start();
+
+    fixture
+        .transfer(
+            fixture.own_inbox,
+            fixture.shared_inbox,
+            &fixture.own_uid,
+            true,
+        )
+        .expect_ok();
+
+    assert!(
+        !fixture.has_message(&fixture.own_account, &fixture.own_uid),
+        "the message must leave the own Inbox"
+    );
+    let state = fixture.server.state();
+    let state = state.lock().unwrap();
+    assert_eq!(
+        state.account(&fixture.shared_account).unwrap().emails.len(),
+        2,
+        "the Inbox of Bob must have its own message and the moved one"
+    );
+}
+
+/// Only the source row carries a move that waits for the connection. A
+/// second transfer of that row is refused while the first one waits, so
+/// that it cannot write over the first one.
+#[test]
+fn a_second_transfer_of_a_row_that_waits_is_refused_while_offline() {
+    let fixture = Fixture::start();
+    assert!(fixture.account.jmap().drop_connection());
+
+    fixture
+        .transfer_straight(
+            fixture.own_inbox,
+            fixture.shared_archive,
+            &fixture.own_uid,
+            false,
+        )
+        .expect_ok();
+    let second = fixture.transfer_straight(
+        fixture.own_inbox,
+        fixture.own_archive,
+        &fixture.own_uid,
+        true,
+    );
+    assert!(!second.ok, "the second transfer must wait for the first");
+
+    fixture.reconnect();
+    assert!(synchronize(fixture.own_inbox), "the replay failed");
+
+    assert_eq!(
+        fixture.in_mailbox(&fixture.shared_account, &fixture.shared_archive_id),
+        vec![(print(&fixture.own_raw), vec!["$seen".to_owned()])],
+        "the copy that waited must land in the mailbox of Bob"
+    );
+    assert!(
+        fixture.has_message(&fixture.own_account, &fixture.own_uid),
+        "a copy must keep the original"
+    );
+    assert_eq!(
+        listed(fixture.own_inbox),
+        vec![fixture.own_uid.to_string()],
+        "the row of a copied message must stay"
+    );
+}

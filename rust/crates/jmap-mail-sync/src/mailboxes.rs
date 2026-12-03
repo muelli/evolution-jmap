@@ -51,6 +51,31 @@ pub(crate) fn out_of(mailbox: &Id) -> Value {
     Value::Object(patch)
 }
 
+/// The account of a destination mailbox that is not in the account of the
+/// message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OtherAccount {
+    /// The own account of the store. The message is in a shared account.
+    Own,
+    /// A shared account.
+    Shared(Id),
+}
+
+impl OtherAccount {
+    /// From the owner of a folder: `None` is the own account of the store.
+    pub fn of_owner(owner: Option<Id>) -> Self {
+        owner.map_or(Self::Own, Self::Shared)
+    }
+
+    /// The owner as a folder gives it: `None` for the own account.
+    pub fn owner(&self) -> Option<&Id> {
+        match self {
+            Self::Own => None,
+            Self::Shared(id) => Some(id),
+        }
+    }
+}
+
 /// What has to happen on the server for a message to be filed somewhere else.
 ///
 /// [`Filing::copied_into`] or [`Filing::moved`] makes it, and
@@ -86,6 +111,14 @@ pub struct Filing {
     /// shared mailbox id that collides with one of the store's own account
     /// then opens the wrong folder (item 192 row R4).
     origin_owner: Option<Id>,
+    /// The account of `into`, when `into` is not in the account of the
+    /// message. `None` is the usual filing in one account.
+    ///
+    /// `Email/set` cannot do such a filing (RFC 8620 §5.3: one `accountId`
+    /// for each call). [`MailSync::transfer_as`](crate::MailSync::transfer_as)
+    /// copies the message into the other account instead, and
+    /// [`Filing::patch`] is not for it.
+    into_account: Option<OtherAccount>,
 }
 
 impl Filing {
@@ -99,6 +132,7 @@ impl Filing {
             out_of: None,
             copy_source: None,
             origin_owner: None,
+            into_account: None,
         }
     }
 
@@ -113,6 +147,7 @@ impl Filing {
             out_of: None,
             copy_source: Some(source),
             origin_owner: None,
+            into_account: None,
         }
     }
 
@@ -126,6 +161,7 @@ impl Filing {
             out_of: None,
             copy_source: Some(source),
             origin_owner: owner,
+            into_account: None,
         }
     }
 
@@ -140,6 +176,7 @@ impl Filing {
             out_of: Some(out_of),
             copy_source: None,
             origin_owner: None,
+            into_account: None,
         }
     }
 
@@ -153,7 +190,21 @@ impl Filing {
             out_of: Some(out_of),
             copy_source: None,
             origin_owner: owner,
+            into_account: None,
         }
+    }
+
+    /// The same filing, into a mailbox of `account`. Use this only when the
+    /// message is in a different account.
+    pub fn into_other_account(mut self, account: OtherAccount) -> Self {
+        self.into_account = Some(account);
+        self
+    }
+
+    /// The account of [`Filing::into_mailbox`], when the message is in a
+    /// different account. `None` for a filing in one account.
+    pub fn other_account(&self) -> Option<&OtherAccount> {
+        self.into_account.as_ref()
     }
 
     /// Whether this filing does not change the message's mailboxes. The
@@ -162,8 +213,13 @@ impl Filing {
     /// True for a move back into its own source, and also for a copy whose
     /// known source is the mailbox it is filed into: the message is already
     /// there, so there is nothing to ask the server for.
+    ///
+    /// A filing into a different account is never empty. A mailbox id is
+    /// unique in one account only, so equal ids there name two mailboxes.
     pub fn is_empty(&self) -> bool {
-        self.out_of.as_ref() == Some(&self.into) || self.copy_source.as_ref() == Some(&self.into)
+        self.into_account.is_none()
+            && (self.out_of.as_ref() == Some(&self.into)
+                || self.copy_source.as_ref() == Some(&self.into))
     }
 
     /// The mailbox this filing adds the message to.
@@ -260,6 +316,21 @@ mod tests {
         );
 
         assert_eq!(filing.origin_owner(), Some(&owner));
+    }
+
+    /// Two accounts can give two mailboxes the same id. A filing between
+    /// them is not a move into the source mailbox.
+    #[test]
+    fn a_filing_into_a_different_account_is_not_empty_when_the_ids_collide() {
+        let same = Filing::moved(Id::from("M1"), Id::from("M1"));
+        assert!(same.is_empty());
+
+        let across = same.into_other_account(OtherAccount::Shared(Id::from("acct-bob")));
+        assert!(!across.is_empty());
+        assert_eq!(
+            across.other_account().and_then(OtherAccount::owner),
+            Some(&Id::from("acct-bob"))
+        );
     }
 
     /// `None` means the store's own account, not "no filing".
