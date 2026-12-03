@@ -210,6 +210,30 @@ impl JmapTransport {
             destination: mailboxes.destination.clone(),
         };
 
+        // A lost answer of an earlier submission makes Evolution send again.
+        // Do not submit a message that the server already sent.
+        match retry_once_after(
+            || sync.find_earlier_send(&outgoing),
+            SyncError::is_unauthorized,
+            || self.refresh_credentials(sync),
+        ) {
+            Ok(Some(uid)) => {
+                tracing::info!(
+                    uid = uid.as_str(),
+                    "message was sent before; not sending again"
+                );
+                return Ok(Sent {
+                    uid,
+                    saved: mailboxes.saves_sent_copy,
+                });
+            }
+            Ok(None) => {}
+            Err(failure) => {
+                tracing::debug!(?failure, "looking for an earlier send failed");
+                return Err(failure.into());
+            }
+        }
+
         // Retry staging and submitting separately, not as one attempt.
         // `sync.stage_outgoing_message` commits a visible draft on success.
         //

@@ -36,7 +36,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, PoisonError};
 
 use jmap_client::Client;
-use jmap_proto::mail::{Email, EmailImport, EmailQueryFilter, Mailbox};
+use jmap_proto::mail::{Email, EmailImport, EmailQueryFilter, EmailSubmissionQueryFilter, Mailbox};
 use jmap_proto::methods::{Comparator, Filter, QueryRequest, QueryResponse};
 use jmap_proto::session::{CAPABILITY_CORE, CAPABILITY_MAIL};
 use jmap_proto::{Id, State, UtcDate};
@@ -1018,14 +1018,12 @@ impl MailSync {
         source: &[u8],
         received_at: Option<i64>,
     ) -> Result<Option<Id>, SyncError> {
-        let size = source.len() as u64;
-        let message_id = message_id_of(source);
-        if message_id.is_none() && received_at.is_none() {
+        if message_id_of(source).is_none() && received_at.is_none() {
             return Ok(None);
         }
-        let mut condition = EmailQueryFilter::in_mailbox(mailbox.clone())
-            .min_size(size)
-            .max_size(size + 1);
+        let Some(mut condition) = Self::same_size_in(mailbox, source) else {
+            return Ok(None);
+        };
         if let Some(seconds) = received_at {
             let (Some(after), Some(before)) =
                 (date::utc_date(seconds), date::utc_date(seconds + 1))
@@ -1036,15 +1034,86 @@ impl MailSync {
                 .after(UtcDate::new(after))
                 .before(UtcDate::new(before));
         }
+        let found = self.copies_of(account, Filter::condition(condition), source)?;
+        Ok(found.into_iter().next())
+    }
+
+    /// The id of the email that an earlier send of `outgoing` submitted, or
+    /// `None`.
+    ///
+    /// The server can run a submission and lose the answer. Evolution then
+    /// keeps the message in the Outbox and sends it again. Call this before
+    /// the import of a send, so the message does not go out two times.
+    ///
+    /// A match is in the staging or destination mailbox, has the same size
+    /// and `Message-ID`, and has a submission that is not canceled (RFC 8621
+    /// Section 7.3). With no `Message-ID`, the answer is `None`.
+    pub fn find_earlier_send(&self, outgoing: &Outgoing) -> Result<Option<Id>, SyncError> {
+        let source = &outgoing.source;
+        if message_id_of(source).is_none() {
+            return Ok(None);
+        }
+        let conditions: Vec<_> = std::iter::once(&outgoing.staging)
+            .chain(outgoing.destination.as_ref())
+            .filter_map(|mailbox| Self::same_size_in(mailbox, source))
+            .map(Filter::condition)
+            .collect();
+        if conditions.is_empty() {
+            return Ok(None);
+        }
+        let copies = self.copies_of(&self.account_id, Filter::or(conditions), source)?;
+        if copies.is_empty() {
+            return Ok(None);
+        }
+        let submissions = self.client.email_submission_query(
+            &self.account_id,
+            EmailSubmissionQueryFilter::new().with_email_ids(copies.iter().cloned()),
+        )?;
+        if submissions.is_empty() {
+            return Ok(None);
+        }
+        let submissions = self
+            .client
+            .email_submission_get(&self.account_id, submissions)?;
+        Ok(submissions
+            .into_iter()
+            .filter(|submission| submission.undo_status.as_deref() != Some("canceled"))
+            .map(|submission| submission.email_id)
+            .find(|email| copies.contains(email)))
+    }
+
+    /// A query condition for the emails in `mailbox` with the size of `source`.
+    fn same_size_in(mailbox: &Id, source: &[u8]) -> Option<EmailQueryFilter> {
+        let size = u64::try_from(source.len()).ok()?;
+        Some(
+            EmailQueryFilter::in_mailbox(mailbox.clone())
+                .min_size(size)
+                .max_size(size + 1),
+        )
+    }
+
+    /// The ids of the emails that `filter` finds and that have the exact size
+    /// and the `Message-ID` of `source`, in the order of the server.
+    ///
+    /// Stalwart 1.2.1 does not match `Message-ID` with the `header` filter, so
+    /// this function compares `messageId` from `Email/get`.
+    fn copies_of(
+        &self,
+        account: &Id,
+        filter: Filter<EmailQueryFilter>,
+        source: &[u8],
+    ) -> Result<Vec<Id>, SyncError> {
+        let size = source.len() as u64;
+        let message_id = message_id_of(source);
         let found = self.client.email_query_then_get(
             account,
-            Filter::condition(condition),
+            filter,
             None,
             Some(&["id", "size", "messageId"]),
         )?;
         Ok(found
             .into_iter()
-            .find(|email| {
+            .filter(|email| {
                 email.size == Some(size)
                     && message_id.as_ref().is_none_or(|wanted| {
                         email
@@ -1053,7 +1122,8 @@ impl MailSync {
                             .is_some_and(|ids| ids.iter().any(|id| id == wanted))
                     })
             })
-            .and_then(|email| email.id))
+            .filter_map(|email| email.id)
+            .collect())
     }
 
     /// Sends one message (the `send_to_sync` of a `CamelTransport`).
