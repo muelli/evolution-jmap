@@ -389,7 +389,11 @@ pub fn connect(
     let rebase = rebase_urls || jmap_client::rebase_urls_from_env();
     match target {
         ConnectTarget::Origin(origin) => {
-            tracing::debug!(origin, rebase, "connecting to JMAP origin");
+            tracing::debug!(
+                origin = %jmap_client::url::redact_url(origin),
+                rebase,
+                "connecting to JMAP origin"
+            );
             jmap_client::Client::builder()
                 .rebase_urls_to_origin(rebase)
                 .connect(origin, credentials)
@@ -884,6 +888,19 @@ mod tests {
         ] {
             assert!(!is_loopback(host), "{host} should not be loopback");
         }
+    }
+
+    #[test]
+    fn connect_does_not_trace_the_userinfo_of_an_origin() {
+        let target = ConnectTarget::Origin("http://user:s3cret-pw@127.0.0.1:1".to_owned());
+        let (_, entries) = capture(|| connect(&target, false, jmap_client::Credentials::none()));
+
+        assert!(
+            entries
+                .iter()
+                .all(|(_, _, value)| !value.contains("s3cret-pw")),
+            "a traced field leaks the password, got {entries:?}"
+        );
     }
 
     #[test]

@@ -62,7 +62,7 @@ pub(crate) fn has_userinfo(url: &str) -> bool {
 }
 
 /// `url` for a log line or an error text: no userinfo, no fragment, and the query replaced by `?…`.
-pub(crate) fn redact_url(url: &str) -> String {
+pub fn redact_url(url: &str) -> String {
     let (scheme, rest) = url
         .split_once("://")
         .map_or(("", url), |(scheme, rest)| (scheme, rest));
