@@ -575,14 +575,21 @@ pub fn drawn_alert(key: &str, alert: &Value, summary: Option<&str>) -> Option<Co
         return None;
     }
 
-    let (offset, related) = drawn_trigger(alert.get("trigger")?)?;
+    let trigger = alert.get("trigger")?;
+    let trigger = match drawn_trigger(trigger) {
+        Some((offset, related)) => {
+            make_entry("TRIGGER", &offset).with_named_params("RELATED", related)
+        }
+        None => make_entry("TRIGGER", &drawn_absolute_trigger(trigger)?)
+            .with_named_params("VALUE", ["DATE-TIME"]),
+    };
     let mut valarm = Component::new("VALARM")
         // RFC 9074 §4 gives a VALARM a UID, which is where the key of the entry
         // rides so that a save states the reminder the server holds under the
         // name the server gave it.
         .with(make_entry("UID", key))
         .with(make_entry("ACTION", ical))
-        .with(make_entry("TRIGGER", &offset).with_named_params("RELATED", related));
+        .with(trigger);
     // When the user dismissed it: RFC 8984 §4.5.2 and RFC 9074 §6.1 both mean
     // that a reminder triggered on or before this instant is not shown again,
     // and EDS's reminder watcher reads the property that way, so a series keeps
@@ -599,10 +606,8 @@ pub fn drawn_alert(key: &str, alert: &Value, summary: Option<&str>) -> Option<Co
 /// When one alert fires, as the value of a `TRIGGER` and the `RELATED` parameter
 /// it needs: none for the start, which both formats default to.
 ///
-/// Only RFC 8984 §4.5.2's OffsetTrigger. AbsoluteTrigger (§4.5.2) states a
-/// `when` as a UTCDateTime, which iCalendar spells as a `TRIGGER;VALUE=DATE-TIME`
-/// and this mapping does not write in either direction yet; it is refused rather
-/// than approximated, since an offset guessed from an instant would move the
+/// Only RFC 8984 §4.5.2's OffsetTrigger; see [`drawn_absolute_trigger`] for the
+/// other kind. An offset is never guessed from an instant, since it would move the
 /// reminder as soon as the event moved.
 pub fn drawn_trigger(trigger: &Value) -> Option<(String, Vec<&'static str>)> {
     let trigger = trigger.as_object()?;
@@ -629,6 +634,21 @@ pub fn drawn_trigger(trigger: &Value) -> Option<(String, Vec<&'static str>)> {
         },
     };
     Some((offset, related))
+}
+
+/// The value of a `TRIGGER;VALUE=DATE-TIME` that states an RFC 8984 §4.5.2
+/// AbsoluteTrigger, or `None` when `when` is not a whole-second UTC date-time.
+pub fn drawn_absolute_trigger(trigger: &Value) -> Option<String> {
+    let trigger = trigger.as_object()?;
+    if !trigger
+        .keys()
+        .all(|member| matches!(member.as_str(), "@type" | "when"))
+        || !is_type(trigger.get("@type"), "AbsoluteTrigger")
+    {
+        return None;
+    }
+    let when = trigger.get("when")?.as_str()?;
+    when.ends_with('Z').then(|| to_utc_date_time(when))?
 }
 
 /// Whether an `@type` member is absent: RFC 8984 §1.4.1 makes it optional where
@@ -1028,7 +1048,7 @@ pub fn read_alerts(
         .filter_map(|id| components.get(*id as usize))
         .filter(|child| child.component_type.as_str().eq_ignore_ascii_case("VALARM"))
     {
-        let Some(alert) = read_alert(valarm) else {
+        let Some(alert) = read_alert(valarm, components) else {
             continue;
         };
         match component_text(valarm, "UID").filter(|uid| names_map_entry(uid)) {
@@ -1053,8 +1073,8 @@ pub fn read_alerts(
 }
 
 /// One `VALARM` as a JSCalendar Alert, or `None` for an alarm this mapping has
-/// nothing to read it as: a sound, a program, a mail, or a trigger that is not
-/// an offset. Dropped rather than guessed at, like every other unreadable value:
+/// nothing to read it as: a sound, a program, a mail, or a trigger that names no
+/// moment. Dropped rather than guessed at, like every other unreadable value:
 /// an alarm Evolution wrote as a sound is a reminder RFC 8984 has no `action`
 /// for, so there is nothing to send even in principle.
 ///
@@ -1063,12 +1083,36 @@ pub fn read_alerts(
 /// off: both directions have to agree about which, or a save would read its own
 /// rendering as an edit. What decides is [`drawn_alert`], which reads back exactly
 /// this shape.
-pub fn read_alert(valarm: &ICalendarComponent) -> Option<Value> {
+pub fn read_alert(valarm: &ICalendarComponent, components: &[ICalendarComponent]) -> Option<Value> {
     let (jscalendar, ical) = DISPLAY_ALERT;
     if !component_text(valarm, "ACTION")?.eq_ignore_ascii_case(ical) {
         return None;
     }
     let property = component_entry(valarm, "TRIGGER")?;
+    let mut alert = json!({
+        "@type": "Alert",
+        "trigger": read_trigger(property, components)?,
+        "action": jscalendar,
+    });
+    // A dismissal in a zone, or one that names no instant, is not one RFC 9074
+    // §6.1 admits. The reminder is read without it: firing again is a smaller
+    // loss than losing the reminder.
+    if let Some(acknowledged) = component_entry(valarm, "ACKNOWLEDGED")
+        .filter(|entry| entry_param(entry, "TZID").is_none())
+        .and_then(|entry| from_utc_date_time(&entry_raw_value(entry)))
+    {
+        alert["acknowledged"] = json!(acknowledged);
+    }
+    Some(alert)
+}
+
+/// A `TRIGGER` as an OffsetTrigger, or as an AbsoluteTrigger when it is a
+/// `DATE-TIME`; `None` for a moment this mapping cannot name.
+fn read_trigger(property: &ICalendarEntry, components: &[ICalendarComponent]) -> Option<Value> {
+    if entry_param(property, "VALUE").is_some_and(|kind| kind.eq_ignore_ascii_case("DATE-TIME")) {
+        let when = absolute_instant(property, components)?;
+        return Some(json!({"@type": "AbsoluteTrigger", "when": when}));
+    }
     let offset = stated_offset(&entry_raw_value(property))?;
     let mut trigger = Map::from_iter([
         ("@type".to_owned(), json!("OffsetTrigger")),
@@ -1085,21 +1129,37 @@ pub fn read_alert(valarm: &ICalendarComponent) -> Option<Value> {
         }
         Some(_) => return None,
     }
-    let mut alert = json!({
-        "@type": "Alert",
-        "trigger": Value::Object(trigger),
-        "action": jscalendar,
-    });
-    // A dismissal in a zone, or one that names no instant, is not one RFC 9074
-    // §6.1 admits. The reminder is read without it: firing again is a smaller
-    // loss than losing the reminder.
-    if let Some(acknowledged) = component_entry(valarm, "ACKNOWLEDGED")
-        .filter(|entry| entry_param(entry, "TZID").is_none())
-        .and_then(|entry| from_utc_date_time(&entry_raw_value(entry)))
-    {
-        alert["acknowledged"] = json!(acknowledged);
-    }
-    Some(alert)
+    Some(Value::Object(trigger))
+}
+
+/// The UTC instant a `TRIGGER;VALUE=DATE-TIME` names. RFC 5545 §3.8.6.3 wants UTC;
+/// a time in a zone the document defines is converted, and a floating time or a
+/// zone with no definition names no instant.
+fn absolute_instant(
+    property: &ICalendarEntry,
+    components: &[ICalendarComponent],
+) -> Option<String> {
+    let value = entry_raw_value(property);
+    let Some(tzid) = entry_param(property, "TZID") else {
+        return from_utc_date_time(&value);
+    };
+    let zones = stated_zones(components);
+    let zone = zones.get(&normalize_keyword(&tzid))?;
+    let local =
+        to_local_date_time(&value).filter(|_| value.len() == 15 && !value.ends_with(['Z', 'z']))?;
+    // RFC 5545 §3.3.5: a repeated time is its first occurrence, a missing time
+    // uses the offset before the gap. So the offset before the time wins.
+    let offset_near =
+        |days: i64| crate::zone::offset_at(&zone.observances, &moved(&local, days * 86_400)?);
+    let (before, after) = (offset_near(-1)?, offset_near(1)?);
+    let holds = |offset: i64| {
+        let utc = moved(&local, -offset)?;
+        (crate::zone::offset_at(&zone.observances, &utc)? == offset).then_some(utc)
+    };
+    let utc = holds(before)
+        .or_else(|| holds(after))
+        .or_else(|| moved(&local, -before))?;
+    Some(format!("{utc}Z"))
 }
 
 /// Returns whether a recurrence rule can be losslessly mapped to iCalendar.

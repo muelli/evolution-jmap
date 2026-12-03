@@ -3525,13 +3525,13 @@ fn quarter_of_an_hour_before() -> serde_json::Value {
     })
 }
 
-/// A reminder at an absolute instant (RFC 8984 §4.5.2's AbsoluteTrigger). The VALARMs
-/// that this mapping draws do not state it.
-fn at_an_instant() -> serde_json::Value {
+/// A reminder that sends mail (RFC 8984 §4.5.2's `email` action). The VALARMs that this
+/// mapping draws do not state it.
+fn by_mail() -> serde_json::Value {
     json!({
         "@type": "Alert",
-        "trigger": {"@type": "AbsoluteTrigger", "when": "2026-01-15T08:45:00Z"},
-        "action": "display",
+        "trigger": {"@type": "OffsetTrigger", "offset": "-PT15M"},
+        "action": "email",
     })
 }
 
@@ -3629,16 +3629,16 @@ fn clearing_the_reminder_removes_the_property() {
 
 #[test]
 fn a_reminder_the_component_could_not_show_leaves_the_whole_set_alone() {
-    // The VALARM that this mapping writes cannot hold a reminder at an absolute instant
-    // (RFC 8984 §4.5.2's AbsoluteTrigger), so the alert was never drawn. To replace the
+    // The VALARM that this mapping writes cannot hold a reminder that sends mail
+    // (RFC 8984 §4.5.2's `email` action), so the alert was never drawn. To replace the
     // set whole deletes what the user never saw.
     let fixture = Fixture::start();
-    let alerts = json!({"k1": quarter_of_an_hour_before(), "k2": at_an_instant()});
+    let alerts = json!({"k1": quarter_of_an_hour_before(), "k2": by_mail()});
     let (id, icalendar) = reminded(&fixture, alerts.clone());
     assert_eq!(
         icalendar.matches("BEGIN:VALARM").count(),
         1,
-        "the reminder at an instant was drawn\n{icalendar}"
+        "the reminder that sends mail was drawn\n{icalendar}"
     );
 
     let edited = icalendar
@@ -3747,13 +3747,13 @@ fn setting_a_reminder_on_one_occurrence_reaches_the_server_as_an_override() {
 fn a_reminder_one_occurrence_could_not_show_leaves_the_overrides_alone() {
     // The overrides form of
     // `a_reminder_the_component_could_not_show_leaves_the_whole_set_alone`. This
-    // instance's set has a reminder at an absolute instant, which no VALARM here states.
+    // instance's set has a reminder that sends mail, which no VALARM here states.
     // So only a bare RDATE can place the occurrence. The save replaces
     // `recurrenceOverrides` whole, so to send the drawing deletes that reminder and the
     // whole override.
     let fixture = Fixture::start();
     let (id, _) = reminded(&fixture, json!({"k1": quarter_of_an_hour_before()}));
-    let overrides = json!({"2026-01-22T09:00:00": {"alerts": {"k2": at_an_instant()}}});
+    let overrides = json!({"2026-01-22T09:00:00": {"alerts": {"k2": by_mail()}}});
     fixture.patch(
         &id,
         json!({

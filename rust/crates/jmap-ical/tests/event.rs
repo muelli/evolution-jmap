@@ -2003,9 +2003,8 @@ fn a_reminder_the_component_cannot_show_is_flagged_rather_than_drawn() {
         // An action iCalendar can spell only with an ATTENDEE and a SUMMARY this
         // mapping has nothing to fill in from.
         json!({"@type": "Alert", "trigger": {"@type": "OffsetTrigger", "offset": "-PT15M"}, "action": "email"}),
-        // A trigger at an absolute instant (RFC 8984 §4.5.2), which is not the
-        // duration this mapping writes.
-        json!({"@type": "Alert", "trigger": {"@type": "AbsoluteTrigger", "when": "2026-01-15T12:45:00Z"}}),
+        // A trigger at a local time, which is no UTC instant RFC 8984 §4.5.2 asks for.
+        json!({"@type": "Alert", "trigger": {"@type": "AbsoluteTrigger", "when": "2026-01-15T12:45:00"}}),
         // A dismissal at a local time, which RFC 9074 §6.1's ACKNOWLEDGED cannot
         // state: replacing the property would un-dismiss it.
         json!({"@type": "Alert", "trigger": {"@type": "OffsetTrigger", "offset": "-PT15M"}, "acknowledged": "2026-01-15T12:46:00"}),
@@ -2061,8 +2060,8 @@ fn a_reminder_under_a_key_no_uid_can_carry_is_flagged_rather_than_drawn() {
 fn an_alarm_this_mapping_cannot_read_is_dropped_rather_than_guessed_at() {
     // A sound, a program and a mail are all reminders Evolution's editor offers
     // and RFC 8984 §4.5.2 has no `action` for (only `display` and `email`) so
-    // there is nothing to read them as. An absolute trigger is the third case,
-    // the one this mapping does not carry in either direction yet.
+    // there is nothing to read them as. A floating `DATE-TIME` trigger is the
+    // third case: it names no instant.
     let ics = concat!(
         "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n",
         "UID:E1\r\nDTSTART;TZID=Europe/Berlin:20260115T130000\r\n",
@@ -2071,7 +2070,7 @@ fn an_alarm_this_mapping_cannot_read_is_dropped_rather_than_guessed_at() {
         "BEGIN:VALARM\r\nACTION:EMAIL\r\nTRIGGER:-PT15M\r\n",
         "SUMMARY:Soon\r\nDESCRIPTION:Soon\r\nATTENDEE:mailto:vera@example.com\r\n",
         "END:VALARM\r\n",
-        "BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER;VALUE=DATE-TIME:20260115T124500Z\r\n",
+        "BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER;VALUE=DATE-TIME:20260115T124500\r\n",
         "DESCRIPTION:Soon\r\nEND:VALARM\r\n",
         "END:VEVENT\r\nEND:VCALENDAR\r\n",
     );
@@ -2217,10 +2216,10 @@ fn a_reminder_one_instance_could_not_show_is_flagged_rather_than_drawn() {
         // A dismissal at a local time, which RFC 9074 §6.1's ACKNOWLEDGED cannot
         // state.
         json!({"k2": dismissed}),
-        // A reminder that sends mail, and one that fires at an instant rather than
-        // at an offset: neither of which this mapping writes.
+        // A reminder that sends mail, and one that fires at a local time rather than
+        // at an instant: neither of which this mapping writes.
         json!({"k2": {"@type": "Alert", "trigger": {"@type": "OffsetTrigger", "offset": "-PT15M"}, "action": "email"}}),
-        json!({"k2": {"@type": "Alert", "trigger": {"@type": "AbsoluteTrigger", "when": "2026-01-29T12:45:00Z"}}}),
+        json!({"k2": {"@type": "Alert", "trigger": {"@type": "AbsoluteTrigger", "when": "2026-01-29T12:45:00"}}}),
         // A key no UID can carry back, so the entry would return renamed.
         json!({"": quarter_of_an_hour_before()}),
         // The empty map, refused for the reason the empty set of tags is: it is
@@ -8870,7 +8869,11 @@ fn event_with_unsupported_or_custom_alarm_action_drops_or_sanitizes_safely() {
     assert_eq!(parsed.title.as_deref(), Some("Release Party"));
 
     let alerts = parsed.alerts.expect("alerts map");
-    assert_eq!(alerts.len(), 1);
+    assert_eq!(alerts.len(), 2);
+    assert_eq!(
+        alerts["abs1"]["trigger"]["when"],
+        json!("2026-01-15T17:45:00Z")
+    );
     assert_eq!(alerts["valid-disp"]["action"], json!("display"));
     assert_eq!(alerts["valid-disp"]["trigger"]["offset"], json!("-PT10M"));
 }
@@ -10488,7 +10491,7 @@ fn real_exporter_fixture_corpus_table_driven_roundtrip() {
             expected_virtual_location_count: 1,
             expected_links_count: 1,
             expected_keywords_count: 3,
-            expected_alerts_count: 2,
+            expected_alerts_count: 3,
             expected_recurrence_rules_count: 1,
             expected_recurrence_overrides_count: 2,
             expected_show_without_time: None,
@@ -10543,7 +10546,7 @@ fn real_exporter_fixture_corpus_table_driven_roundtrip() {
             expected_virtual_location_count: 1,
             expected_links_count: 1,
             expected_keywords_count: 3,
-            expected_alerts_count: 3,
+            expected_alerts_count: 4,
             expected_recurrence_rules_count: 1,
             expected_recurrence_overrides_count: 1,
             expected_show_without_time: None,
@@ -11018,9 +11021,9 @@ fn real_exporter_fixture_google_calendar_detailed_roundtrip() {
     );
     assert_eq!(modified["start"], json!("2026-10-20T10:30:00"));
 
-    // 5. Validate Google alarms (display alarms preserved, email/absolute triggers refused safely)
+    // 5. Validate Google alarms (display alarms preserved, absolute trigger read, email refused safely)
     let alerts = event.alerts.as_ref().expect("alerts");
-    assert_eq!(alerts.len(), 2, "Google fixture has 2 display alarms");
+    assert_eq!(alerts.len(), 3, "Google fixture has 3 display alarms");
     assert_eq!(alerts["a1"]["trigger"]["offset"], json!("-P1D"));
     assert_eq!(alerts["a2"]["trigger"]["offset"], json!("-PT15M"));
     assert!(maps_alerts(&event));
@@ -11032,8 +11035,8 @@ fn real_exporter_fixture_google_calendar_detailed_roundtrip() {
         "refused EMAIL alarm must be dropped"
     );
     assert!(
-        !export1.contains("VALUE=DATE-TIME"),
-        "refused absolute trigger alarm must be dropped"
+        export1.contains("TRIGGER;VALUE=DATE-TIME:2026"),
+        "absolute trigger alarm must be kept"
     );
     let event2 = ical_to_event(&export1).expect("event2");
     let export2 = event_to_ical(&event2);
@@ -11160,7 +11163,7 @@ fn real_exporter_fixture_apple_calendar_macos_detailed_roundtrip() {
 
     // 5. Validate multiple alarms (1 day with ACKNOWLEDGED, 2 hours, 15 minutes; AUDIO and absolute trigger dropped)
     let alerts = event.alerts.as_ref().expect("alerts");
-    assert_eq!(alerts.len(), 3, "Apple fixture has 3 display alarms");
+    assert_eq!(alerts.len(), 4, "Apple fixture has 4 display alarms");
     assert_eq!(
         alerts["E451D045-FA1B-475D-85B6-06F6F505A321"]["trigger"]["offset"],
         json!("-P1D")
@@ -11190,8 +11193,8 @@ fn real_exporter_fixture_apple_calendar_macos_detailed_roundtrip() {
         "refused AUDIO alarm must be dropped"
     );
     assert!(
-        !export1.contains("VALUE=DATE-TIME"),
-        "refused absolute trigger alarm must be dropped"
+        export1.contains("TRIGGER;VALUE=DATE-TIME:2026"),
+        "absolute trigger alarm must be kept"
     );
     let event2 = ical_to_event(&export1).expect("event2");
     let export2 = event_to_ical(&event2);
@@ -12158,11 +12161,11 @@ fn alerts_audit_real_exporter_fixtures_characterization_and_multi_stage_roundtri
     assert_eq!(evo_reparsed.alerts, evo_event.alerts);
     assert_eq!(event_to_ical(&evo_reparsed), evo_out);
 
-    // 2. Apple Calendar Export: 3 VALARMs (-P1D with ACKNOWLEDGED/X-WR-ALARMUID, -PT2H, -PT15M; AUDIO and absolute trigger dropped, ACKNOWLEDGED kept)
+    // 2. Apple Calendar Export: 4 VALARMs (-P1D with ACKNOWLEDGED/X-WR-ALARMUID, -PT2H, -PT15M, an absolute trigger; AUDIO dropped, ACKNOWLEDGED kept)
     let apple_ics = include_str!("fixtures/apple_calendar_export.ics");
     let apple_event = ical_to_event(apple_ics).expect("parse apple export");
     let apple_alerts = apple_event.alerts.as_ref().expect("apple alerts");
-    assert_eq!(apple_alerts.len(), 3, "Apple export has 3 display alarms");
+    assert_eq!(apple_alerts.len(), 4, "Apple export has 4 display alarms");
     assert_eq!(
         apple_alerts["E451D045-FA1B-475D-85B6-06F6F505A321"]["trigger"]["offset"],
         "-P1D"
@@ -12177,14 +12180,14 @@ fn alerts_audit_real_exporter_fixtures_characterization_and_multi_stage_roundtri
     );
     assert!(maps_alerts(&apple_event));
     let apple_out = event_to_ical(&apple_event);
-    assert_eq!(apple_out.matches("BEGIN:VALARM\r\n").count(), 3);
+    assert_eq!(apple_out.matches("BEGIN:VALARM\r\n").count(), 4);
     assert!(apple_out.contains("UID:E451D045-FA1B-475D-85B6-06F6F505A321\r\n"));
     assert!(apple_out.contains("UID:F82C4A10-91DE-4A99-8D77-38C1B79E1A55\r\n"));
     assert!(apple_out.contains("UID:apple-alarm-offset-15m\r\n"));
     assert_eq!(apple_out.matches("ACKNOWLEDGED:").count(), 1);
     assert!(!apple_out.contains("X-WR-ALARMUID"));
     assert!(!apple_out.contains("ACTION:AUDIO"));
-    assert!(!apple_out.contains("VALUE=DATE-TIME"));
+    assert!(apple_out.contains("TRIGGER;VALUE=DATE-TIME:20260925T080000Z"));
     let apple_reparsed = ical_to_event(&apple_out).expect("reparse apple export");
     assert_eq!(apple_reparsed.alerts, apple_event.alerts);
     assert_eq!(event_to_ical(&apple_reparsed), apple_out);
@@ -12193,16 +12196,16 @@ fn alerts_audit_real_exporter_fixtures_characterization_and_multi_stage_roundtri
     let google_ics = include_str!("fixtures/google_calendar_export.ics");
     let google_event = ical_to_event(google_ics).expect("parse google export");
     let google_alerts = google_event.alerts.as_ref().expect("google alerts");
-    assert_eq!(google_alerts.len(), 2, "Google export has 2 display alarms");
+    assert_eq!(google_alerts.len(), 3, "Google export has 3 display alarms");
     assert_eq!(google_alerts["a1"]["trigger"]["offset"], "-P1D");
     assert_eq!(google_alerts["a2"]["trigger"]["offset"], "-PT15M");
     assert!(maps_alerts(&google_event));
     let google_out = event_to_ical(&google_event);
-    assert_eq!(google_out.matches("BEGIN:VALARM\r\n").count(), 2);
+    assert_eq!(google_out.matches("BEGIN:VALARM\r\n").count(), 3);
     assert!(google_out.contains("UID:a1\r\n"));
     assert!(google_out.contains("UID:a2\r\n"));
     assert!(!google_out.contains("ACTION:EMAIL"));
-    assert!(!google_out.contains("VALUE=DATE-TIME"));
+    assert!(google_out.contains("TRIGGER;VALUE=DATE-TIME:20260915T094500Z"));
     let google_reparsed = ical_to_event(&google_out).expect("reparse google export");
     assert_eq!(google_reparsed.alerts, google_event.alerts);
     assert_eq!(event_to_ical(&google_reparsed), google_out);
@@ -12415,7 +12418,6 @@ fn alerts_audit_action_types_and_trigger_types_decision_matrix() {
     let trigger_matrix = [
         ("TRIGGER:-PT15M", true),
         ("TRIGGER;VALUE=DURATION:-PT15M", true),
-        ("TRIGGER;VALUE=DATE-TIME:20260115T094500Z", false),
         ("TRIGGER;VALUE=DATE-TIME:20260115T094500", false),
         ("TRIGGER:invalid-string", false),
         ("TRIGGER;RELATED=MIDDLE:-PT15M", false),
@@ -12492,7 +12494,7 @@ fn alerts_audit_action_types_and_trigger_types_decision_matrix() {
         )]
         .into(),
     );
-    assert!(!maps_alerts(&abs_event), "AbsoluteTrigger must be refused");
+    assert!(maps_alerts(&abs_event), "UTC AbsoluteTrigger is drawn");
 
     // Acknowledged timestamp on alert: drawn as RFC 9074 §6.1 ACKNOWLEDGED
     let mut ack_event = valid_event.clone();
@@ -13950,7 +13952,7 @@ fn real_exporter_corpus_alarm_shapes_roundtrip_characterization() {
     let gcal_ics = read_fixture("google_calendar_export.ics");
     let gcal_event = ical_to_event(&gcal_ics).expect("parse google fixture");
     let gcal_alerts = gcal_event.alerts.as_ref().expect("gcal alerts");
-    assert_eq!(gcal_alerts.len(), 2, "Google fixture has 2 display alarms");
+    assert_eq!(gcal_alerts.len(), 3, "Google fixture has 3 display alarms");
     assert_eq!(gcal_alerts["a1"]["action"], "display");
     assert_eq!(gcal_alerts["a1"]["trigger"]["offset"], "-P1D");
     assert_eq!(gcal_alerts["a2"]["action"], "display");
@@ -13962,12 +13964,12 @@ fn real_exporter_corpus_alarm_shapes_roundtrip_characterization() {
     );
 
     let gcal_export1 = event_to_ical(&gcal_event);
-    assert_eq!(gcal_export1.matches("BEGIN:VALARM\r\n").count(), 2);
+    assert_eq!(gcal_export1.matches("BEGIN:VALARM\r\n").count(), 3);
     assert!(gcal_export1.contains("UID:a1\r\n"));
     assert!(gcal_export1.contains("UID:a2\r\n"));
     assert!(gcal_export1.contains("DESCRIPTION:Q3 Product Architecture Sync\r\n"));
     assert!(!gcal_export1.contains("ACTION:EMAIL"));
-    assert!(!gcal_export1.contains("VALUE=DATE-TIME"));
+    assert!(gcal_export1.contains("TRIGGER;VALUE=DATE-TIME:20260915T094500Z"));
     let gcal_event2 = ical_to_event(&gcal_export1).expect("reparse google export1");
     assert_eq!(gcal_event2.alerts, gcal_event.alerts);
     let gcal_export2 = event_to_ical(&gcal_event2);
@@ -14010,7 +14012,7 @@ fn real_exporter_corpus_alarm_shapes_roundtrip_characterization() {
     let apple_ics = read_fixture("apple_calendar_export.ics");
     let apple_event = ical_to_event(&apple_ics).expect("parse apple fixture");
     let apple_alerts = apple_event.alerts.as_ref().expect("apple alerts");
-    assert_eq!(apple_alerts.len(), 3, "Apple fixture has 3 display alarms");
+    assert_eq!(apple_alerts.len(), 4, "Apple fixture has 4 display alarms");
     assert_eq!(
         apple_alerts["E451D045-FA1B-475D-85B6-06F6F505A321"]["trigger"]["offset"],
         "-P1D"
@@ -14030,7 +14032,7 @@ fn real_exporter_corpus_alarm_shapes_roundtrip_characterization() {
     );
 
     let apple_export1 = event_to_ical(&apple_event);
-    assert_eq!(apple_export1.matches("BEGIN:VALARM\r\n").count(), 3);
+    assert_eq!(apple_export1.matches("BEGIN:VALARM\r\n").count(), 4);
     assert!(apple_export1.contains("UID:E451D045-FA1B-475D-85B6-06F6F505A321\r\n"));
     assert!(apple_export1.contains("UID:F82C4A10-91DE-4A99-8D77-38C1B79E1A55\r\n"));
     assert!(apple_export1.contains("UID:apple-alarm-offset-15m\r\n"));
@@ -14038,7 +14040,7 @@ fn real_exporter_corpus_alarm_shapes_roundtrip_characterization() {
     assert!(apple_export1.contains("ACKNOWLEDGED:20260824T120000Z\r\n"));
     assert!(!apple_export1.contains("X-WR-ALARMUID"));
     assert!(!apple_export1.contains("ACTION:AUDIO"));
-    assert!(!apple_export1.contains("VALUE=DATE-TIME"));
+    assert!(apple_export1.contains("TRIGGER;VALUE=DATE-TIME:20260925T080000Z"));
     let apple_event2 = ical_to_event(&apple_export1).expect("reparse apple export1");
     assert_eq!(apple_event2.alerts, apple_event.alerts);
     let apple_export2 = event_to_ical(&apple_event2);
@@ -14113,7 +14115,7 @@ END:VALARM\r\n\
 BEGIN:VALARM\r\n\
 ACTION:DISPLAY\r\n\
 DESCRIPTION:Absolute Trigger Alert\r\n\
-TRIGGER;VALUE=DATE-TIME:20261105T130000Z\r\n\
+TRIGGER;VALUE=DATE-TIME:20261105T130000\r\n\
 END:VALARM\r\n\
 BEGIN:VALARM\r\n\
 ACTION:DISPLAY\r\n\
@@ -14234,7 +14236,7 @@ fn maps_alerts_refusal_boundary_matrix_for_unsupported_shapes() {
         );
     }
 
-    // 3. Absolute trigger -> refused
+    // 3. Absolute trigger that is no UTC instant -> refused
     let mut abs_event = base_event.clone();
     abs_event.alerts = Some(BTreeMap::from([(
         "a1".to_owned(),
@@ -14243,13 +14245,13 @@ fn maps_alerts_refusal_boundary_matrix_for_unsupported_shapes() {
             "action": "display",
             "trigger": {
                 "@type": "AbsoluteTrigger",
-                "when": "2026-11-10T09:45:00Z"
+                "when": "2026-11-10T09:45:00"
             }
         }),
     )]));
     assert!(
         !maps_alerts(&abs_event),
-        "maps_alerts must refuse AbsoluteTrigger"
+        "maps_alerts must refuse a local-time AbsoluteTrigger"
     );
 
     // 4. Acknowledged timestamp (RFC 9074 §6.1 / snoozed alert) -> drawn as ACKNOWLEDGED
@@ -16730,7 +16732,8 @@ fn valarm_multiple_alarms_complex_streams_and_id_collision_fidelity() {
     );
     let parsed_mixed = ical_to_event(mixed_stream_ics).expect("parse mixed stream");
     let mixed_alerts = parsed_mixed.alerts.expect("alerts present");
-    assert_eq!(mixed_alerts.len(), 2);
+    assert_eq!(mixed_alerts.len(), 3);
+    assert!(mixed_alerts.contains_key("abs1"));
     assert!(mixed_alerts.contains_key("disp1"));
     assert!(mixed_alerts.contains_key("disp2"));
     assert_eq!(mixed_alerts["disp1"]["trigger"]["offset"], "-PT15M");
@@ -17588,14 +17591,12 @@ END:VCALENDAR\r\n";
 }
 
 #[test]
-fn differential_oracle_valarm_absolute_triggers_dropped_on_import_and_refused_on_export() {
+fn differential_oracle_valarm_absolute_triggers_read_on_import_and_written_on_export() {
     // Compared with Stalwart's own CalendarEvent/parse:
     // RFC 5545 section 3.8.6.3 defines TRIGGER;VALUE=DATE-TIME. Stalwart v1.0.0
     // maps absolute date-time triggers to JSCalendar AbsoluteTrigger (RFC 8984 section 4.5.2).
-    // In contrast, jmap-ical only supports relative OffsetTrigger, dropping
-    // absolute triggers on import without polluting extra.
-    // Outbound safety: maps_alerts returns false for AbsoluteTrigger objects,
-    // preventing whole-property replacement from destroying server-managed triggers.
+    // jmap-ical maps them the same way in both directions, so a whole-property
+    // replacement does not destroy the absolute reminder.
     let ics = "BEGIN:VCALENDAR\r\n\
 VERSION:2.0\r\n\
 PRODID:-//Example Exporter//EN\r\n\
@@ -17621,46 +17622,24 @@ END:VCALENDAR\r\n";
 
     let event = ical_to_event(ics).expect("parse ics");
 
-    // Only relative trigger is parsed
+    // Both triggers are parsed, and neither pollutes extra
     let alerts = event.alerts.as_ref().expect("alerts present");
-    assert_eq!(alerts.len(), 1);
-    assert!(alerts.contains_key("alarm-rel-1"));
-    let rel_alert = alerts.get("alarm-rel-1").unwrap();
-    let trigger = rel_alert.get("trigger").and_then(Value::as_object).unwrap();
+    assert_eq!(alerts.len(), 2);
+    let trigger = alerts["alarm-rel-1"]["trigger"].as_object().unwrap();
     assert_eq!(
         trigger.get("@type").and_then(Value::as_str),
         Some("OffsetTrigger")
     );
-
-    // Absolute trigger is dropped without polluting extra
+    assert_eq!(
+        alerts["alarm-abs-1"]["trigger"],
+        json!({"@type": "AbsoluteTrigger", "when": "2026-09-10T08:00:00Z"})
+    );
     assert!(!event.extra.contains_key("alarm-abs-1"));
-
-    // Event with relative trigger passes maps_alerts
     assert!(maps_alerts(&event));
-
-    // Event with AbsoluteTrigger in server state is refused by maps_alerts
-    let mut server_event = event.clone();
-    let mut server_alerts = alerts.clone();
-    server_alerts.insert(
-        "alarm-abs-1".to_owned(),
-        json!({
-            "@type": "Alert",
-            "action": "display",
-            "trigger": {
-                "@type": "AbsoluteTrigger",
-                "when": "2026-09-10T08:00:00Z"
-            }
-        }),
-    );
-    server_event.alerts = Some(server_alerts);
-    assert!(
-        !maps_alerts(&server_event),
-        "maps_alerts must refuse AbsoluteTrigger to prevent moving fixed reminders"
-    );
 
     let out = event_to_ical(&event);
     assert!(out.contains("TRIGGER:-PT15M"));
-    assert!(without(&out, "VALUE=DATE-TIME"));
+    assert!(out.contains("TRIGGER;VALUE=DATE-TIME:20260910T080000Z"));
 }
 
 #[test]
@@ -21536,7 +21515,7 @@ END:VCALENDAR\r\n";
         &json!({"alerts": {}})
     ));
 
-    // Refusal: absolute trigger or email action
+    // Refusal: local-time absolute trigger or email action
     assert!(!maps_recurrence_override(
         &ev,
         "2026-09-08T14:00:00",
@@ -21544,7 +21523,7 @@ END:VCALENDAR\r\n";
             "alerts": {
                 "alert-abs": {
                     "@type": "Alert",
-                    "trigger": {"@type": "AbsoluteTrigger", "when": "2026-09-08T13:30:00Z"},
+                    "trigger": {"@type": "AbsoluteTrigger", "when": "2026-09-08T13:30:00"},
                     "action": "display"
                 }
             }
@@ -26908,7 +26887,7 @@ fn differential_oracle_drawn_alert_display_summary_injection_and_default_alerts_
                     "action": "display",
                     "trigger": {
                         "@type": "AbsoluteTrigger",
-                        "when": "2026-09-01T09:45:00Z"
+                        "when": "2026-09-01T09:45:00"
                     }
                 }),
             ),
@@ -26930,7 +26909,7 @@ fn differential_oracle_drawn_alert_display_summary_injection_and_default_alerts_
     assert!(unfolded.contains("UID:alert2"));
     assert!(unfolded.contains("TRIGGER;RELATED=END:PT0S"));
 
-    // Non-display and absolute triggers are suppressed
+    // Non-display and local-time absolute triggers are suppressed
     assert!(
         !unfolded.contains("UID:alert_email"),
         "email alert is omitted"
@@ -38438,18 +38417,18 @@ fn differential_oracle_drawn_alerts_default_suppression_and_valarm() {
         "Non-display action email must be refused"
     );
 
-    // 5. Absolute trigger refusal
+    // 5. Local-time absolute trigger refusal
     let abs_alert = json!({
         "@type": "Alert",
         "action": "display",
         "trigger": {
             "@type": "AbsoluteTrigger",
-            "when": "2026-07-01T12:00:00Z"
+            "when": "2026-07-01T12:00:00"
         }
     });
     assert!(
         jmap_ical::event::drawn_alert("a_abs", &abs_alert, None).is_none(),
-        "Absolute trigger must be refused"
+        "Local-time absolute trigger must be refused"
     );
 }
 
@@ -40779,7 +40758,7 @@ fn differential_oracle_drawn_alerts_default_masking_and_valarm_synthesis() {
     let ics_masked = jmap_ical::event_to_ical(&event);
     assert!(!ics_masked.contains("BEGIN:VALARM"));
 
-    // Unsupported action (e.g. email) or absolute trigger fails drawn_alert
+    // Unsupported action (e.g. email) or a local-time absolute trigger fails drawn_alert
     let invalid_action = serde_json::json!({
         "@type": "Alert",
         "action": "email",
@@ -40790,7 +40769,7 @@ fn differential_oracle_drawn_alerts_default_masking_and_valarm_synthesis() {
     let abs_trigger = serde_json::json!({
         "@type": "Alert",
         "action": "display",
-        "trigger": {"@type": "AbsoluteTrigger", "when": "2026-09-15T09:00:00Z"}
+        "trigger": {"@type": "AbsoluteTrigger", "when": "2026-09-15T09:00:00"}
     });
     assert!(jmap_ical::event::drawn_alert("a4", &abs_trigger, None).is_none());
 }
@@ -43431,8 +43410,9 @@ fn differential_oracle_alarms_uid_key_preservation_action_scope_and_triggers() {
     assert_eq!(alert2["trigger"]["offset"], "-PT30M");
 
     // 3. ACTION:AUDIO dropped (not in display reminder scope)
-    // 4. TRIGGER;VALUE=DATE-TIME dropped (not in relative OffsetTrigger scope)
-    assert_eq!(alerts.len(), 2);
+    // 4. TRIGGER;VALUE=DATE-TIME read as an AbsoluteTrigger
+    assert_eq!(alerts.len(), 3);
+    assert_eq!(alerts["a2"]["trigger"]["when"], "2026-09-25T09:00:00Z");
 
     // 5. Outbound serialization writes UID on VALARM and respects useDefaultAlerts
     let mut ev_out = ev.clone();
@@ -45091,9 +45071,12 @@ fn differential_oracle_alerts_action_gating_audio_email_and_absolute_trigger() {
     );
     let ev = ical_to_event(ics).expect("parses calendar");
     let alerts = ev.alerts.as_ref().expect("alerts present");
-    // Only the relative DISPLAY alarm is ingested
-    assert_eq!(alerts.len(), 1);
-    let alert = alerts.values().next().expect("one alert");
+    // Only the two DISPLAY alarms are ingested
+    assert_eq!(alerts.len(), 2);
+    let alert = alerts
+        .values()
+        .find(|alert| alert["trigger"]["@type"] == "OffsetTrigger")
+        .expect("offset alert");
     assert_eq!(alert["action"], "display");
     assert_eq!(alert["trigger"]["@type"], "OffsetTrigger");
     assert_eq!(alert["trigger"]["offset"], "-PT15M");
@@ -45105,7 +45088,7 @@ fn differential_oracle_alerts_action_gating_audio_email_and_absolute_trigger() {
     assert!(out.contains("TRIGGER:-PT15M"));
     assert!(without(&out, "ACTION:AUDIO"));
     assert!(without(&out, "ACTION:EMAIL"));
-    assert!(without(&out, "VALUE=DATE-TIME"));
+    assert!(out.contains("TRIGGER;VALUE=DATE-TIME:20261015T094500Z"));
 }
 
 #[test]
@@ -46295,10 +46278,11 @@ fn differential_oracle_email_alarm_rejection_and_action_scope_isolation() {
     // 1. ACTION:DISPLAY, TRIGGER:-P1D -> parsed as a1
     // 2. ACTION:DISPLAY, TRIGGER:-PT15M -> parsed as a2
     // 3. ACTION:EMAIL, TRIGGER:-P1D -> dropped
-    // 4. ACTION:DISPLAY, TRIGGER;VALUE=DATE-TIME:... -> dropped
-    assert_eq!(alerts.len(), 2);
+    // 4. ACTION:DISPLAY, TRIGGER;VALUE=DATE-TIME:... -> parsed as a3
+    assert_eq!(alerts.len(), 3);
     assert!(alerts.contains_key("a1"));
     assert!(alerts.contains_key("a2"));
+    assert!(alerts.contains_key("a3"));
     for (key, alert) in alerts {
         assert_eq!(
             alert.get("action").and_then(Value::as_str),
@@ -46360,8 +46344,8 @@ fn differential_oracle_audio_alarm_rejection_and_sound_attachment_filtering() {
     // 2. DISPLAY -PT2H (F82C4A10-91DE-4A99-8D77-38C1B79E1A55)
     // 3. DISPLAY -PT15M (apple-alarm-offset-15m)
     // 4. AUDIO -PT15M ATTACH:Basso -> dropped
-    // 5. DISPLAY absolute trigger -> dropped
-    assert_eq!(alerts.len(), 3);
+    // 5. DISPLAY absolute trigger -> read as an AbsoluteTrigger
+    assert_eq!(alerts.len(), 4);
     for (key, alert) in alerts {
         assert_eq!(
             alert.get("action").and_then(Value::as_str),
@@ -46409,8 +46393,8 @@ fn differential_oracle_absolute_alarm_trigger_filtering_and_rescheduling_stabili
     // (AbsoluteTrigger), and rescheduling clock decoupling: RFC 5545 Section 3.8.6.3
     // TRIGGER vs RFC 8984 Section 4.5.2 OffsetTrigger vs Section 4.5.3 AbsoluteTrigger.
 
-    // 1. Inbound parsing drops absolute date-time triggers to prevent stale alarm
-    // timestamps from firing prematurely or post-event when events are rescheduled.
+    // 1. Inbound parsing reads an absolute date-time trigger as an AbsoluteTrigger,
+    // which stays at its instant when the event is rescheduled.
     let apple_ics = include_str!("fixtures/apple_calendar_export.ics");
     let ev_apple = ical_to_event(apple_ics).expect("parses apple calendar");
     let alerts = ev_apple.alerts.as_ref().expect("alerts present");
@@ -46419,23 +46403,21 @@ fn differential_oracle_absolute_alarm_trigger_filtering_and_rescheduling_stabili
             .get("trigger")
             .and_then(Value::as_object)
             .expect("trigger object");
-        assert_eq!(
-            trigger.get("@type").and_then(Value::as_str),
-            Some("OffsetTrigger"),
-            "alert {key} trigger must be an OffsetTrigger"
-        );
-        assert!(
-            trigger.get("offset").is_some(),
-            "alert {key} must have duration offset"
-        );
-        assert!(
-            trigger.get("when").is_none(),
-            "alert {key} must not have absolute when timestamp"
-        );
+        match trigger.get("@type").and_then(Value::as_str) {
+            Some("OffsetTrigger") => assert!(
+                trigger.get("offset").is_some(),
+                "alert {key} must have duration offset"
+            ),
+            Some("AbsoluteTrigger") => assert!(
+                trigger.get("when").is_some(),
+                "alert {key} must have a UTC instant"
+            ),
+            other => panic!("alert {key} has trigger type {other:?}"),
+        }
     }
 
-    // 2. Outbound capability gating: maps_alerts strictly refuses AbsoluteTrigger
-    // instances to guarantee all exported alarms shift dynamically with start/end.
+    // 2. Outbound capability gating: maps_alerts refuses an AbsoluteTrigger that
+    // is no UTC instant, since it would be written as a time that moves.
     let mut abs_alerts = BTreeMap::new();
     abs_alerts.insert(
         "abs1".to_owned(),
@@ -46444,7 +46426,7 @@ fn differential_oracle_absolute_alarm_trigger_filtering_and_rescheduling_stabili
             "action": "display",
             "trigger": {
                 "@type": "AbsoluteTrigger",
-                "when": "2026-09-25T08:00:00Z"
+                "when": "2026-09-25T08:00:00"
             }
         }),
     );
@@ -46836,7 +46818,7 @@ fn differential_oracle_recurrence_overrides_alerts_nullification_and_roster_clea
     let google_ics = include_str!("fixtures/google_calendar_export.ics");
     let ev_google = ical_to_event(google_ics).expect("parses google calendar");
     assert!(ev_google.alerts.is_some(), "master series has alarms");
-    assert_eq!(ev_google.alerts.as_ref().unwrap().len(), 2);
+    assert_eq!(ev_google.alerts.as_ref().unwrap().len(), 3);
 
     let g_patch = ev_google
         .recurrence_overrides
