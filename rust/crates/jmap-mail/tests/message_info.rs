@@ -238,11 +238,12 @@ fn a_message_with_no_date_at_all_shows_the_time_of_the_row() {
     let info = info_of(&row("Em0011"));
     let after = now();
     let camel = camel_info_from(&[("Subject", "no dates")]);
+    let after_camel = now();
 
     // SAFETY: `info` and `camel` are live message infos this test owns.
     unsafe {
         let camel_sent = camel_message_info_get_date_sent(camel);
-        assert!((before..=after + 1).contains(&camel_sent), "{camel_sent}");
+        assert!((before..=after_camel).contains(&camel_sent), "{camel_sent}");
         let sent = camel_message_info_get_date_sent(info);
         assert!((before..=after).contains(&sent), "{sent}");
         g_object_unref(camel.cast());
