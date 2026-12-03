@@ -80,6 +80,9 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # Writes the journal's native protocol directly (no libsystemd FFI).
 tracing-journald = "0.3"
+# Bridges `log`-crate output (tungstenite, ureq) into `tracing`, so a test
+# can check what a real dependency logs, not only a synthetic event.
+tracing-log = "0.2"
 # `jmap-client`'s EventSource reader: both already in the tree
 # transitively via `ureq`'s own TLS backend, depended on directly here for
 # the raw-socket `https://` handshake a unary request/response transport
