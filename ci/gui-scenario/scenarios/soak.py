@@ -39,7 +39,8 @@ the load begins. "drop" makes the relay discard all the traffic of Evolution,
 with no close frame, and reset the connections at the end. "stop" sends
 SIGSTOP and later SIGCONT to the processes of the session that hold a
 connection to the server. The reader waits while a fault is active. The
-times of each fault are in soak-faults.jsonl and in the summary.
+times of each fault are in soak-faults.jsonl and in the summary. A stall
+in the time of a stop has the kind "stopped" and does not fail the run.
 
 Settings, from the environment:
   GUI_SCENARIO_SOAK_DURATION       seconds of load (default 86400)
@@ -81,6 +82,7 @@ from scenario import (
     wait_for,
     write_standalone_mail_account,
 )
+from soak_stalls import planned, stalls, stop_windows
 
 ACCOUNT = "JMAP soak"
 KEY = "soak"
@@ -106,10 +108,6 @@ TRANSPORT = os.path.join(ARTIFACTS, "transport.json")
 FAULT_LOG = os.path.join(ARTIFACTS, "soak-faults.jsonl")
 DROP_FILE = os.path.join(ARTIFACTS, "relay-drop")
 FALLBACK = re.compile(rb"WebSocket upgrade failed; falling back to HTTP")
-STALL = re.compile(rb"main loop blocked for at least (\d+) ms; stack of the blocked thread:\n((?:[ \t]+0x.*\n)*)")
-# A stall stack starts with the signal handler of the watchdog and the libc frame below it.
-HANDLER_FRAMES = 2
-OURS = re.compile(r"jmap", re.IGNORECASE)
 CALL = re.compile(rb"sending JMAP method call")
 KEYSYMS = {"Home": 0xFF50, "Up": 0xFF52, "Down": 0xFF54, "End": 0xFF57}
 PROCESSES = ("evolution", "evolution-source-registry", "evolution-addressbook-factory",
@@ -292,26 +290,6 @@ class LogTail:
             return b""
         self.offset += len(data)
         return re.sub(rb"\x1b\[[0-9;]*m", b"", data)
-
-
-def stalls(data):
-    """Return a list of (ms, kind, frames) for the stall reports in `data`.
-
-    The kind is "ours" when a frame below the handler is in a jmap module,
-    "unknown" when the stall ended before the watchdog took the stack, and
-    "other" for a stall in Evolution, GTK or another library.
-    """
-    found = []
-    for ms, stack in STALL.findall(data):
-        frames = [line.strip() for line in stack.decode(errors="replace").splitlines()][HANDLER_FRAMES:]
-        if not frames:
-            kind = "unknown"
-        elif any(OURS.search(frame) for frame in frames):
-            kind = "ours"
-        else:
-            kind = "other"
-        found.append((int(ms), kind, frames[:8]))
-    return found
 
 
 def mailbox_names(jmap):
@@ -538,9 +516,9 @@ def run():
                         last[key] = measured
                         peak[key] = tuple(max(a, b) for a, b in zip(peak.get(key, measured), measured))
                         samples.writerow([round(now - start), pid, name, *measured, len(found),
-                                          max((ms for ms, _, _ in found), default=0), reader.actions])
+                                          max((stall.ms for stall in found), default=0), reader.actions])
                     out.flush()
-                    say(f"sample at {now - start:.0f} s: {dict(last)}, stalls {[(ms, kind) for ms, kind, _ in found]}")
+                    say(f"sample at {now - start:.0f} s: {dict(last)}, stalls {[(stall.ms, stall.kind) for stall in found]}")
                     next_sample += INTERVAL
                 if usage(watched) is None:
                     problems.append(f"Evolution (pid {watched}) ended at {now - start:.0f} s")
@@ -596,15 +574,19 @@ def run():
         finally:
             database.close()
 
-    long_stalls = sorted((stall for stall in all_stalls if stall[0] > STALL_FAIL_MS), reverse=True)
-    ours = [ms for ms, kind, _ in long_stalls if kind == "ours"]
+    # A stop fault stops the watchdog too, and it reports the stop as a stall.
+    all_stalls = planned(all_stalls, stop_windows(faults.records), STALL_FAIL_MS)
+    long_stalls = sorted(
+        (stall for stall in all_stalls if stall.ms > STALL_FAIL_MS), key=lambda stall: stall.ms, reverse=True)
+    ours = [stall.ms for stall in long_stalls if stall.kind == "ours"]
     if ours:
         problems.append(f"{len(ours)} stalls over {STALL_FAIL_MS} ms in jmap code: {ours[:10]}")
     summary["stalls"] = {
         "count": len(all_stalls),
-        "max_ms": max((ms for ms, _, _ in all_stalls), default=0),
-        "over_limit": {kind: sum(1 for _, k, _ in long_stalls if k == kind) for kind in ("ours", "other", "unknown")},
-        "longest": [{"ms": ms, "kind": kind, "frames": frames} for ms, kind, frames in long_stalls[:10]],
+        "max_ms": max((stall.ms for stall in all_stalls), default=0),
+        "over_limit": {kind: sum(1 for stall in long_stalls if stall.kind == kind)
+                       for kind in ("ours", "other", "unknown", "stopped")},
+        "longest": [{"ms": stall.ms, "kind": stall.kind, "frames": stall.frames} for stall in long_stalls[:10]],
     }
     summary["transport"] = transport_summary(fallbacks)
     summary["problems"] = problems
