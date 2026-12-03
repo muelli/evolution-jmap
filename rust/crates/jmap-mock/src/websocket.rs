@@ -310,13 +310,13 @@ fn proxy_http(client: TcpStream, http_port: u16) {
         return;
     };
 
-    let c2u = thread::spawn(move || {
+    // The thread is detached. A held handle of a finished thread is a thread leak at exit.
+    thread::spawn(move || {
         let _ = io::copy(&mut client_r, &mut upstream_w);
         let _ = upstream_w.shutdown(Shutdown::Write);
     });
     let _ = io::copy(&mut upstream_r, &mut client_w);
     let _ = client_w.shutdown(Shutdown::Write);
-    let _ = c2u.join();
 }
 
 struct UpgradeAuth {
