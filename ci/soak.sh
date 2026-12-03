@@ -20,6 +20,10 @@
 #       The server and an account for this run only. The load changes and
 #       deletes the mail of this account. Never use an account of a person.
 #   SOAK_LOAD_PY      The load generator, soak-load.py (required).
+#   SOAK_FAULTS       Faults to inject, for example "drop@20m:90s,stop@60m:150s": the
+#       kind, @, the start after the load begins, :, the length. "drop" makes the
+#       relay discard all traffic of Evolution. "stop" sends SIGSTOP, then SIGCONT,
+#       to the processes that hold a connection to the server (default: none).
 #   SOAK_STALL_MS     The watchdog limit in ms (default: 200).
 #   SOAK_STALL_FAIL_MS  A longer stall fails the run (default: 1000).
 #   GUI_SCENARIO_SEED   Repeats a run. The transcript prints the seed.
@@ -80,13 +84,14 @@ export GUI_SCENARIO_JMAP_URL GUI_SCENARIO_USER GUI_SCENARIO_PASSWORD
 GUI_SCENARIO_SOAK_DURATION="$(seconds "$duration")"
 GUI_SCENARIO_SOAK_INTERVAL="$(seconds "$interval")"
 GUI_SCENARIO_SOAK_RATE="$rate"
+GUI_SCENARIO_SOAK_FAULTS="${SOAK_FAULTS-}"
 GUI_SCENARIO_SOAK_STALL_FAIL_MS="${SOAK_STALL_FAIL_MS:-1000}"
 GUI_SCENARIO_SOAK_LOAD="$(realpath "$SOAK_LOAD_PY")"
 EVOLUTION_JMAP_STALL_MS="${SOAK_STALL_MS:-200}"
 # A trace log of 24 hours fills the disk. The scenario needs the debug lines
 # of the JMAP calls.
 GUI_SCENARIO_LOG_LEVEL="${GUI_SCENARIO_LOG_LEVEL:-debug}"
-export GUI_SCENARIO_SOAK_DURATION GUI_SCENARIO_SOAK_INTERVAL GUI_SCENARIO_SOAK_RATE \
+export GUI_SCENARIO_SOAK_DURATION GUI_SCENARIO_SOAK_INTERVAL GUI_SCENARIO_SOAK_RATE GUI_SCENARIO_SOAK_FAULTS \
 	GUI_SCENARIO_SOAK_STALL_FAIL_MS GUI_SCENARIO_SOAK_LOAD EVOLUTION_JMAP_STALL_MS \
 	GUI_SCENARIO_LOG_LEVEL
 
