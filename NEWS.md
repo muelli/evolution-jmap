@@ -9,6 +9,9 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 `0.8.1-rc1` (2026-12-02) is the first release candidate for 0.8.1.
 
+- "Edit in External Editor" on the Filters page now saves into the script
+  that you opened. Before, if you removed a script above it while the
+  editor was open, the text of the editor went into a different script.
 - After the push connection to the server drops and connects again, mail,
   contacts and calendars now look for changes at once. Before, a change
   made on the server during the interruption showed only after the next

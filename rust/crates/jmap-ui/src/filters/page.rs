@@ -375,15 +375,41 @@ struct UiState {
 /// [`write_temp_file`]: crate::filters::external_editor::write_temp_file
 /// [`spawn`]: crate::filters::external_editor::spawn
 struct ExternalEditorSession {
-    /// The script row the session edits. A poll tick that finds the user has
-    /// since selected a different row still updates this row's text in the
-    /// form; it only also updates the buffer when this row is still shown.
-    row: usize,
+    /// The script the session edits. A Remove or a reload moves the rows, so
+    /// each poll tick finds the row of this script again.
+    script: EditedScript,
     path: PathBuf,
     snapshot: external_editor::FileSnapshot,
     child: Child,
     /// The `g_timeout_add` source id of the poll loop. [`Drop`] cancels it.
     poll_timeout: c_uint,
+}
+
+/// The script of an external editor session: the server id, or the name for
+/// a script that has no id yet.
+struct EditedScript {
+    id: Option<jmap_proto::Id>,
+    name: String,
+}
+
+impl EditedScript {
+    fn of(entry: &ScriptEntry) -> Self {
+        Self {
+            id: entry.id.clone(),
+            name: entry.name.clone(),
+        }
+    }
+
+    /// Finds the row of the script in `form`, or `None` if the script is gone.
+    /// Takes the newest id and name of the row, so a save or a rename does not lose it.
+    fn find(&mut self, form: &FiltersForm) -> Option<usize> {
+        let row = form.entries().iter().position(|entry| match &self.id {
+            Some(id) => entry.id.as_ref() == Some(id),
+            None => entry.name == self.name,
+        })?;
+        *self = Self::of(&form.entries()[row]);
+        Some(row)
+    }
 }
 
 /// A fresh generation for one status-changing action (a Check click or an
@@ -3630,10 +3656,10 @@ unsafe fn start_external_edit_with_command(
             ui.form
                 .entries()
                 .get(row)
-                .map(|entry| (row, entry.text.clone()))
+                .map(|entry| (EditedScript::of(entry), entry.text.clone()))
         })
     };
-    let Some((row, text)) = found else {
+    let Some((script, text)) = found else {
         return refuse(cell, NO_SCRIPT_SELECTED);
     };
 
@@ -3705,7 +3731,7 @@ unsafe fn start_external_edit_with_command(
     let external_edit = {
         let mut ui = cell.borrow_mut();
         ui.external_editor_session = Some(ExternalEditorSession {
-            row,
+            script,
             path,
             snapshot,
             child,
@@ -3721,7 +3747,8 @@ unsafe fn start_external_edit_with_command(
 /// change to the buffer when the session's row is still the one shown (so
 /// the local check and item 180(a)'s save apply, as a keystroke would
 /// trigger them) or straight to the form when the user has since selected
-/// another row, and ends the session once the editor process exits.
+/// another row, and ends the session once the editor process exits. A
+/// change for a script that is gone is dropped.
 ///
 /// # Safety
 ///
@@ -3755,11 +3782,16 @@ unsafe extern "C" fn on_external_editor_poll(page: gpointer) -> gboolean {
             // tick rather than treated as a reason to end the session; only
             // the child exiting below does that.
             if let Ok(Some(new_text)) = read {
-                let row = cell
-                    .borrow()
-                    .external_editor_session
-                    .as_ref()
-                    .map(|session| session.row);
+                let row = {
+                    let mut ui = cell.borrow_mut();
+                    let ui = &mut *ui;
+                    ui.external_editor_session
+                        .as_mut()
+                        .and_then(|session| session.script.find(&ui.form))
+                };
+                if row.is_none() {
+                    tracing::debug!("filters: the script of the external editor is gone");
+                }
                 if let Some(row) = row {
                     let _ = cell.borrow_mut().form.set_text(row, &new_text);
                     let shown = cell.borrow().showing == Some(row);
@@ -6581,6 +6613,155 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
                 gtk_widget_destroy(window);
             }
             std::fs::remove_file(&fixture).ok();
+        });
+    }
+
+    #[test]
+    fn an_edited_script_with_no_id_is_found_by_name_or_is_gone() {
+        let scripts = |names: &[&str]| {
+            let cached: Vec<_> = names
+                .iter()
+                .map(|name| cache::CachedScript {
+                    name: (*name).to_owned(),
+                    text: String::new(),
+                    active: false,
+                })
+                .collect();
+            FiltersForm::from_cached(&cached)
+        };
+        let mut script = EditedScript::of(&scripts(&["a", "b"]).entries()[1]);
+        assert_eq!(script.find(&scripts(&["b"])), Some(0));
+        assert_eq!(script.find(&scripts(&["a", "c"])), None);
+    }
+
+    /// A Remove of a row above the script in the external editor moves the
+    /// rows. The text of the editor must still go into its own script.
+    /// Needs a display; skips without one.
+    #[test]
+    fn external_edit_keeps_its_script_when_a_row_above_is_removed() {
+        use jmap_client::{Client, Credentials};
+        use jmap_mock::MockServer;
+
+        crate::gtk_test_main::run(|| {
+            // SAFETY: no arguments. GTK stays on this thread for the whole test.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            let server = MockServer::builder().start();
+            let client = Client::connect(server.origin(), Credentials::none()).unwrap();
+            let features =
+                crate::session_cache::AccountFeatures::from_session(&client.session()).unwrap();
+            let link = AccountLink::without_refresh(client, features);
+
+            let create = |key: &str, name: &str| io::ScriptWrite::Create {
+                key: key.to_owned(),
+                name: name.to_owned(),
+                text: format!("# {name}\nkeep;\n"),
+            };
+            let loaded = match io::activate_now(
+                &link,
+                &SavePlan {
+                    writes: vec![
+                        create("a", "first"),
+                        create("b", "second"),
+                        create("c", "third"),
+                    ],
+                    destroys: Vec::new(),
+                    activation: io::ActivationChange::Keep,
+                    deactivate_first: false,
+                    if_in_state: None,
+                    baseline: io::Baseline::default(),
+                },
+            )
+            .unwrap()
+            {
+                ActivateOutcome::Reloaded(loaded) => loaded,
+                ActivateOutcome::WrittenReloadFailed(reason) => {
+                    panic!("seeding the scripts failed: {reason}")
+                }
+            };
+
+            // The "editor" waits for `gate`, then writes the fixture into the temp file.
+            let dir = std::env::temp_dir();
+            let unique = format!(
+                "{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            );
+            let fixture = dir.join(format!("jmap-ui-external-edit-row-{unique}.sieve"));
+            let gate = dir.join(format!("jmap-ui-external-edit-row-{unique}.gate"));
+            std::fs::write(&fixture, "# edited\ndiscard;\n").unwrap();
+            let command = external_editor::EditorCommand::Command(format!(
+                "sh -c 'while [ ! -e {} ]; do sleep 0.02; done; cat {} > \"$0\"'",
+                gate.display(),
+                fixture.display()
+            ));
+
+            let gtype = register_static::<FiltersPage>();
+            // SAFETY: the type is registered; `instance_init` runs `build_widgets`.
+            unsafe {
+                let window = gtk_window_new(0);
+                let page = g_object_new_with_properties(gtype, 0, ptr::null_mut(), ptr::null());
+                gtk_container_add(window.cast(), page.cast());
+                gtk_widget_show_all(window);
+
+                apply_outcome(page, LoadOutcome::Loaded((Arc::new(link), loaded)), None);
+                let cell = state(page.cast()).expect("a loaded page has state");
+                let row_of = |name: &str| {
+                    cell.borrow()
+                        .form
+                        .entries()
+                        .iter()
+                        .position(|entry| entry.name == name)
+                        .unwrap_or_else(|| panic!("no script {name}"))
+                };
+                let text_of = |name: &str| cell.borrow().form.entries()[row_of(name)].text.clone();
+                assert!(row_of("first") < row_of("second") && row_of("second") < row_of("third"));
+
+                let view = cell.borrow().view;
+                let select = |row: usize| {
+                    let path = gtk_tree_path_new_from_indicesv([row as i32].as_mut_ptr(), 1);
+                    gtk_tree_view_set_cursor(view.cast(), path, ptr::null_mut(), GFALSE);
+                    gtk_tree_path_free(path);
+                };
+                select(row_of("second"));
+                start_external_edit_with_command(cell, page.cast(), command);
+                assert!(cell.borrow().external_editor_session.is_some());
+
+                select(row_of("first"));
+                remove_now(page.cast());
+                pump_until(|| !cell.borrow().busy, Duration::from_secs(5));
+                assert_eq!(
+                    cell.borrow().form.entries().len(),
+                    2,
+                    "the first script is gone"
+                );
+
+                std::fs::write(&gate, "").unwrap();
+                pump_until(
+                    || cell.borrow().external_editor_session.is_none(),
+                    Duration::from_secs(5),
+                );
+
+                assert_eq!(
+                    text_of("third"),
+                    "# third\nkeep;\n",
+                    "the text of the editor went into a different script"
+                );
+                assert_eq!(text_of("second"), "# edited\ndiscard;\n");
+
+                // Lets the debounce save of the new text end before the teardown.
+                pump_until(|| cell.borrow().saving_text, Duration::from_secs(5));
+                pump_until(|| !cell.borrow().saving_text, Duration::from_secs(5));
+
+                gtk_widget_destroy(window);
+            }
+            std::fs::remove_file(&fixture).ok();
+            std::fs::remove_file(&gate).ok();
         });
     }
 
