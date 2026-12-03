@@ -60,6 +60,7 @@ use crate::delegation::PrincipalSearch;
 use crate::dispatch;
 use crate::hold::Hold;
 use crate::link::{self, AccountLink, LoadOutcome, SendSource};
+use crate::page_load::{self, LoadWait, Settled, ShellChange};
 use crate::sharing::io::{self, Loaded};
 use crate::sharing::model::{
     self, CollectionKey, CollectionKind, GrantAccess, ShareAccess, SharedCollection,
@@ -185,6 +186,8 @@ struct ShareDraft {
 }
 
 struct UiState {
+    /// The account source and the wait for the shell.
+    load: LoadWait,
     link: Option<Arc<AccountLink>>,
     status: *mut GtkWidget,
     collection_combo: *mut GtkWidget,
@@ -541,6 +544,7 @@ unsafe fn build_widgets_with(page: *mut GObject, shell: *mut GObject) {
         STATE.set(
             page,
             RefCell::new(UiState {
+                load: LoadWait::default(),
                 link: None,
                 status,
                 collection_combo,
@@ -617,13 +621,31 @@ unsafe fn build_widgets_with(page: *mut GObject, shell: *mut GObject) {
     }
 }
 
-unsafe fn apply_offline_change(cell: &RefCell<UiState>, offline: bool) {
-    {
+/// Applies a change of the shell state. A page with no link that waits for
+/// the shell starts its load when the shell goes online.
+///
+/// # Safety
+///
+/// `page` must be a live page. Call on the main loop.
+unsafe fn apply_offline_change(page: *mut GObject, offline: bool) {
+    // SAFETY: the page is live, per the contract of this function.
+    let Some(cell) = (unsafe { state(page) }) else {
+        return;
+    };
+    let change = {
         let mut ui = cell.borrow_mut();
-        if ui.link.is_none() || ui.offline == offline {
+        let ui = &mut *ui;
+        ui.load
+            .shell_change(ui.link.is_some(), &mut ui.offline, offline)
+    };
+    match change {
+        ShellChange::Ignore => return,
+        ShellChange::Reload => {
+            // SAFETY: the page is live, and this runs on the main loop.
+            unsafe { start_load(page) };
             return;
         }
-        ui.offline = offline;
+        ShellChange::Apply => {}
     }
     tracing::trace!(offline, "sharing: page offline state changed");
     // SAFETY: widgets are live and no borrow is held.
@@ -636,14 +658,10 @@ unsafe extern "C" fn on_shell_online_changed(
     page: gpointer,
 ) {
     guard("JmapSharingPage::shell-notify", (), || {
-        // SAFETY: page is live; dispose disconnects g_signal_connect_object.
-        let Some(cell) = (unsafe { state(page.cast()) }) else {
-            return;
-        };
         // SAFETY: called on the GTK main loop.
         let offline = unsafe { link::shell_is_offline() };
-        // SAFETY: as above.
-        unsafe { apply_offline_change(cell, offline) };
+        // SAFETY: page is live; dispose disconnects g_signal_connect_object.
+        unsafe { apply_offline_change(page.cast(), offline) };
     });
 }
 
@@ -1298,33 +1316,39 @@ pub unsafe fn create(connect_source: *mut ESource) -> *mut EMailConfigPage {
         return ptr::null_mut();
     }
 
-    // SAFETY: runs on the main loop.
-    let offline = unsafe { link::shell_is_offline() };
     // SAFETY: source is live; SendSource releases the ref when dropped.
-    let source = unsafe { SendSource::adopt(g_object_ref(connect_source.cast()).cast()) };
-    let work = move || {
-        let outcome = if offline {
-            LoadOutcome::Offline
-        } else {
-            // SAFETY: source ref stays alive for this closure.
-            match unsafe { link::connect_account(source.as_ptr()) }
-                .and_then(|link| io::load(&link).map(|loaded| (Arc::new(link), loaded)))
-            {
-                Ok(loaded) => LoadOutcome::Loaded(loaded),
-                Err(message) => LoadOutcome::Failed(message),
-            }
-        };
-        drop(source);
-        outcome
-    };
-    let finish = |page: *mut GObject, outcome| {
-        // SAFETY: page is live via dispatch::spawn_for.
-        unsafe { apply_outcome(page, outcome) };
-    };
+    let page_source = unsafe { SendSource::adopt(g_object_ref(connect_source.cast()).cast()) };
     // SAFETY: page is live.
-    unsafe { dispatch::spawn_for(page, work, finish) };
+    if let Some(cell) = unsafe { state(page) } {
+        cell.borrow_mut().load.set_source(page_source);
+    }
+    // SAFETY: page is live, and `create` runs on the main loop.
+    unsafe { start_load(page) };
 
     page.cast()
+}
+
+/// Starts the load of the page from its source. If the shell is offline, the
+/// answer is [`LoadOutcome::Offline`] and no network call runs.
+///
+/// # Safety
+///
+/// `page` must be a live page. Call on the main loop.
+unsafe fn start_load(page: *mut GObject) {
+    // SAFETY: the page is live, per the contract of this function.
+    let Some(cell) = (unsafe { state(page) }) else {
+        return;
+    };
+    let Some(source) = cell.borrow().load.source() else {
+        return;
+    };
+    let load = |link: AccountLink| io::load(&link).map(|loaded| (Arc::new(link), loaded));
+    let finish = |page: *mut GObject, outcome| {
+        // SAFETY: `with_strong` gives the live page.
+        unsafe { apply_outcome(page, outcome) };
+    };
+    // SAFETY: `page` is live, and this runs on the main loop, per the contract.
+    unsafe { page_load::spawn_load(page, source, load, finish) };
 }
 
 unsafe fn apply_outcome(page: *mut GObject, outcome: LoadOutcome<(Arc<AccountLink>, Loaded)>) {
@@ -1332,23 +1356,39 @@ unsafe fn apply_outcome(page: *mut GObject, outcome: LoadOutcome<(Arc<AccountLin
     let Some(cell) = (unsafe { state(page) }) else {
         return;
     };
-    match outcome {
-        LoadOutcome::Loaded((link, loaded)) if loaded.offered => {
+    // SAFETY: the load answer arrives on the main loop.
+    match unsafe { page_load::settle(outcome) } {
+        Settled::Loaded((link, loaded)) if loaded.offered => {
             cell.borrow_mut().link = Some(link);
             // SAFETY: widgets are live; no borrow held.
             unsafe { fill_loaded(cell, &loaded, None) };
+            // The shell can go offline during the load. Its handler finds
+            // no link then, so read the state again.
+            // SAFETY: this runs on the main loop, and the page is live.
+            unsafe {
+                let offline = link::shell_is_offline();
+                apply_offline_change(page, offline);
+            }
         }
-        LoadOutcome::Loaded(_) => {
+        Settled::Loaded(_) => {
             let status = cell.borrow().status;
             // SAFETY: status is live.
             unsafe { set_status(status, &translate(NOT_OFFERED)) };
         }
-        LoadOutcome::Offline => {
-            let status = cell.borrow().status;
+        Settled::Retry => {
+            // SAFETY: page is live, and this runs on the main loop.
+            unsafe { start_load(page) };
+        }
+        Settled::Offline => {
+            let status = {
+                let mut ui = cell.borrow_mut();
+                ui.load.wait();
+                ui.status
+            };
             // SAFETY: status is live.
             unsafe { set_status(status, &translate(OFFLINE)) };
         }
-        LoadOutcome::Failed(message) => {
+        Settled::Failed(message) => {
             let text = translate_with(LOAD_FAILED, &[&message]);
             let status = cell.borrow().status;
             // SAFETY: status is live.
@@ -1400,6 +1440,8 @@ mod tests {
     use jmap_proto::principals::Principal;
 
     use super::*;
+    use crate::gtk_test_main::pump_until;
+    use crate::link::ShellOffline;
     use crate::session_cache::AccountFeatures;
 
     unsafe extern "C" {
@@ -1558,7 +1600,7 @@ mod tests {
                 assert_eq!(label_text(status), translate(NO_SHARES));
 
                 // Going offline disables Add and updates status.
-                apply_offline_change(cell, true);
+                apply_offline_change(page, true);
                 assert_eq!(gtk_widget_get_sensitive(add), GFALSE);
                 assert_eq!(label_text(status), translate(OFFLINE));
 
@@ -1589,5 +1631,114 @@ mod tests {
                 gtk_widget_destroy(page.cast());
             }
         });
+    }
+
+    /// A page for an account on `server`, with its source and no load.
+    ///
+    /// # Safety
+    ///
+    /// Call on the GTK test thread, after `gtk_init_check`.
+    unsafe fn page_for(server: &MockServer, uid: &str) -> *mut GObject {
+        use crate::link::connect_account_tests::{account_source, mock_port};
+
+        let source = account_source(
+            uid,
+            Some("127.0.0.1"),
+            mock_port(server),
+            None,
+            "plain/password",
+        );
+        let gtype = register_static::<SharingPage>();
+        // SAFETY: the type is registered, and the page is new.
+        unsafe {
+            let page =
+                gobject_sys::g_object_new_with_properties(gtype, 0, ptr::null_mut(), ptr::null());
+            state(page).unwrap().borrow_mut().load.set_source(source);
+            page
+        }
+    }
+
+    /// A page that the user opened offline loads when the shell goes online.
+    /// Before, it showed the offline note until the user closed the editor.
+    #[test]
+    fn a_page_opened_offline_loads_when_the_shell_goes_online() {
+        crate::gtk_test_main::run(|| {
+            // SAFETY: GTK stays on this test thread.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            let server = MockServer::builder().start();
+            seed_one_book(&server);
+            // SAFETY: the page is live until `gtk_widget_destroy` below.
+            unsafe {
+                let page = page_for(&server, "token:sharing-cold-offline");
+                let cell = state(page).unwrap();
+                let status = cell.borrow().status;
+
+                let shell = ShellOffline::set(true);
+                start_load(page);
+                assert!(
+                    pump_until(|| label_text(status) == translate(OFFLINE)),
+                    "no offline note on a page opened offline"
+                );
+
+                drop(shell);
+                let _shell = ShellOffline::set(false);
+                apply_offline_change(page, false);
+                let loaded = pump_until(|| cell.borrow().link.is_some());
+                let text = label_text(status);
+                let add = gtk_widget_get_sensitive(cell.borrow().add);
+                gtk_widget_destroy(page.cast());
+                assert!(loaded, "the page did not load after the shell went online");
+                assert_ne!(text, translate(OFFLINE), "the offline note stayed");
+                assert_eq!(add, GTRUE, "Add stayed locked after the load");
+            }
+        });
+    }
+
+    /// A load that ends after the shell went offline gives a locked page.
+    /// Before, Add was usable and a click gave a network error.
+    #[test]
+    fn a_load_that_ends_after_the_shell_went_offline_locks_the_page() {
+        crate::gtk_test_main::run(|| {
+            // SAFETY: GTK stays on this test thread.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            let server = MockServer::builder().start();
+            seed_one_book(&server);
+            // SAFETY: the page is live until `gtk_widget_destroy` below.
+            unsafe {
+                let page = page_for(&server, "token:sharing-offline-during-load");
+                let cell = state(page).unwrap();
+
+                let shell = ShellOffline::set(false);
+                start_load(page);
+                drop(shell);
+                let _shell = ShellOffline::set(true);
+                apply_offline_change(page, true);
+                let loaded = pump_until(|| cell.borrow().link.is_some());
+                let (status, add) = {
+                    let ui = cell.borrow();
+                    (ui.status, ui.add)
+                };
+                let text = label_text(status);
+                let add = gtk_widget_get_sensitive(add);
+                gtk_widget_destroy(page.cast());
+                assert!(loaded, "the load did not end");
+                assert_eq!(add, GFALSE, "Add is usable while the shell is offline");
+                assert_eq!(text, translate(OFFLINE), "no offline note after the load");
+            }
+        });
+    }
+
+    /// One address book, so that the server offers something to share.
+    fn seed_one_book(server: &MockServer) {
+        let state = server.state();
+        let mut state = state.lock().unwrap();
+        let account = state.account_mut(&server.account_id()).unwrap();
+        account.seed_address_book("Personal", false);
     }
 }
