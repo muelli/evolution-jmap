@@ -1237,6 +1237,32 @@ impl JmapStore {
         }
     }
 
+    /// Files the message `uid` of the account `owner` into a mailbox of a
+    /// different account, and gives the id that the message has there.
+    ///
+    /// `filing` names that account ([`Filing::other_account`]). The server
+    /// copies the message; [`MailSync::transfer_as`] has the details.
+    pub fn transfer_between_accounts(
+        &self,
+        uid: &Id,
+        owner: Option<&Id>,
+        filing: &Filing,
+    ) -> Result<Id, StoreError> {
+        let connection = self.connection().ok_or(StoreError::Disconnected)?;
+        let sync = {
+            let guard = read(connection);
+            let sync = guard.as_ref().ok_or(StoreError::Disconnected)?;
+            Arc::clone(sync)
+        };
+        let account = owner.cloned().unwrap_or_else(|| sync.account_id().clone());
+        retry_once_after(
+            || sync.transfer_as(&account, uid, filing),
+            SyncError::is_unauthorized,
+            || self.refresh_credentials(&sync),
+        )
+        .map_err(StoreError::from)
+    }
+
     /// The ids of the messages in `mailbox` that match `filter`, as the server
     /// calculates them. This is the request of `search_by_expression` and
     /// `search_by_uids` of a folder, after translation of the Camel search
