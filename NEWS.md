@@ -9,6 +9,10 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 `0.8.1-rc1` (2026-12-02) is the first release candidate for 0.8.1.
 
+- When you turn off the automatic replies, the filter script that was
+  active before is active again, also after you closed and opened the
+  account editor. Before, the account did not keep the name of that
+  script, so no filter script was active after the automatic replies.
 - "Edit in External Editor" on the Filters page now saves into the script
   that you opened. Before, if you removed a script above it while the
   editor was open, the text of the editor went into a different script.
