@@ -21,8 +21,10 @@ soak-summary.json.
 The relay of run.sh --live counts the requests per transport in
 transport.json. The summary copies these counts: the API requests over
 WebSocket and over HTTP, the WebSocket upgrades, reconnects and ended
-connections. It also counts the log lines of a client that gives up
-WebSocket for the rest of its session. The counts do not fail the scenario.
+connections. The requests of the load generator and of the checks of this
+scenario are under "test_tools", not in these counts. It also counts the log
+lines of a client that gives up WebSocket for the rest of its session. The
+counts do not fail the scenario.
 
 The scenario fails when Evolution ends before the quit, when a stall in
 jmap code is longer than GUI_SCENARIO_SOAK_STALL_FAIL_MS, or when a cached
@@ -357,7 +359,8 @@ def transport_summary(fallbacks):
     except (OSError, ValueError) as error:
         relay = {"error": f"no counts of the relay: {error}"}
     return {
-        "requests": {"websocket": relay.get("websocket_requests"), "http": relay.get("http_api_requests")},
+        "requests": {"websocket": relay.get("websocket_requests"), "http": relay.get("http_api_requests"),
+                     "test_tools": relay.get("test_tools")},
         "websocket_upgrades": relay.get("websocket_upgrades"),
         "websocket_reconnects": relay.get("websocket_reconnects"),
         "websocket_connections_ended": relay.get("websocket_connections_ended"),

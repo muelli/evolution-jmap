@@ -72,6 +72,20 @@ class CountTest(unittest.TestCase):
         self.assertEqual(counts["http_api_requests"], 2)
         self.assertEqual(counts["websocket_requests"], 0)
 
+    def test_requests_of_the_python_test_tools_are_not_counted_as_evolution_requests(self):
+        connection = self.totals.connection()
+        tool = (b"POST /jmap/ HTTP/1.1\r\nHost: x\r\nUser-Agent: Python-urllib/3.13\r\n"
+                b"Content-Length: 2\r\n\r\n{}")
+        session = b"GET /jmap/session HTTP/1.1\r\nUser-Agent: Python-urllib/3.13\r\n\r\n"
+        evolution = (b"POST /jmap/ HTTP/1.1\r\nHost: x\r\nUser-Agent: ureq/3.1.2\r\n"
+                     b"Content-Length: 2\r\n\r\n{}")
+        feed(connection, client=tool + session + evolution + tool)
+        connection.end()
+        counts = self.totals.snapshot()
+        self.assertEqual(counts["http"], {"POST /jmap": 1})
+        self.assertEqual(counts["http_api_requests"], 1)
+        self.assertEqual(counts["test_tools"], {"POST /jmap": 2, "GET /jmap/session": 1})
+
     def test_a_chunked_body_does_not_hide_the_next_request(self):
         connection = self.totals.connection()
         chunked = (b"POST /jmap/ HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n"

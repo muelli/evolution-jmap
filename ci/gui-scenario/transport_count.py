@@ -6,6 +6,9 @@ live_proxy.py gives each connection the bytes of both directions. This
 module reads only the client side, after the answer to a WebSocket upgrade.
 It counts the HTTP requests by method and path, the RFC 8887 WebSocket
 messages by "@type", the upgrades, and the WebSocket connections that end.
+The HTTP requests of the Python test tools (the soak load generator and the
+checks of the scenario) are in "test_tools", not in "http": Evolution does
+not send them.
 A WebSocket that opens after an earlier one ended is a reconnect. A
 connection that does not start with an HTTP/1.1 request is "unparsed".
 """
@@ -20,6 +23,8 @@ REQUEST_LINE = re.compile(rb"^([A-Z]+) (\S+) HTTP/1\.[01]$")
 TYPE = re.compile(rb'"@type"\s*:\s*"([A-Za-z]+)"')
 # Longer headers or chunk lines are not HTTP from a JMAP client.
 MAX_HEAD = 64 * 1024
+# The User-Agent of urllib, which the Python test tools use. Header values are lower case here.
+TEST_TOOL_AGENT = b"python-urllib/"
 # The size of the start of a message that gives its "@type".
 TYPE_PREFIX = 4096
 
@@ -37,6 +42,7 @@ class Totals:
     def __init__(self):
         self._lock = threading.Lock()
         self._http = Counter()
+        self._test_tools = Counter()
         self._messages = Counter()
         self._refused = Counter()
         self._accepted = 0
@@ -48,9 +54,10 @@ class Totals:
     def connection(self):
         return Connection(self)
 
-    def _add_http(self, method, target):
+    def _add_http(self, method, target, test_tool=False):
         with self._lock:
-            self._http[f"{method.decode('latin-1')} {_path_key(target)}"] += 1
+            counter = self._test_tools if test_tool else self._http
+            counter[f"{method.decode('latin-1')} {_path_key(target)}"] += 1
 
     def _add_message(self, kind):
         with self._lock:
@@ -82,6 +89,7 @@ class Totals:
             return {
                 "http": dict(self._http),
                 "http_api_requests": api,
+                "test_tools": dict(self._test_tools),
                 "websocket_upgrades": {"accepted": self._accepted, "refused": dict(self._refused)},
                 "websocket_messages": dict(self._messages),
                 "websocket_requests": self._messages.get("Request", 0),
@@ -215,11 +223,12 @@ class Connection:
             return False
         self._seen_request = True
         method, target = match.groups()
-        self._totals._add_http(method, target)
         headers = {}
         for line in lines[1:]:
             name, _, value = line.partition(b":")
             headers[name.strip().lower()] = value.strip().lower()
+        test_tool = headers.get(b"user-agent", b"").startswith(TEST_TOOL_AGENT)
+        self._totals._add_http(method, target, test_tool)
         if b"websocket" in headers.get(b"upgrade", b""):
             self._state = "upgrade"
             return False
