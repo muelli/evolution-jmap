@@ -3,6 +3,8 @@
 
 //! Tests for refreshing stale sessions through a shared Client reference (RFC 8620 Section 2).
 
+mod common;
+
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -76,7 +78,7 @@ fn concurrent_requests_during_refresh_honour_api_url_without_deadlock() {
     let s_running = Arc::clone(&running);
     let s_origin = origin.clone();
 
-    let server_thread = thread::spawn(move || {
+    let server_thread = common::BoundedThread::spawn("refresh-test-server", move || {
         while s_running.load(Ordering::Relaxed) {
             let request = match server.recv_timeout(Duration::from_millis(50)) {
                 Ok(Some(req)) => req,
@@ -182,7 +184,7 @@ fn concurrent_requests_during_refresh_honour_api_url_without_deadlock() {
     let worker_results = Arc::new(Mutex::new(Vec::new()));
     let s_worker_results = Arc::clone(&worker_results);
 
-    let worker_handle = thread::spawn(move || {
+    let worker_handle = common::BoundedThread::spawn("refresh-test-worker", move || {
         while worker_running.load(Ordering::Relaxed) {
             let request = Request::new(["urn:ietf:params:jmap:core"])
                 .call("Core/echo", &json!({"ping": true}), "c0")
@@ -202,7 +204,12 @@ fn concurrent_requests_during_refresh_honour_api_url_without_deadlock() {
     });
 
     // Wait for at least one response to be recorded from /api-v1.
+    let v1_deadline = std::time::Instant::now() + Duration::from_secs(5);
     while worker_results.lock().unwrap().is_empty() {
+        assert!(
+            std::time::Instant::now() < v1_deadline,
+            "timed out waiting for /api-v1 response"
+        );
         thread::sleep(Duration::from_millis(5));
     }
 
@@ -227,8 +234,8 @@ fn concurrent_requests_during_refresh_honour_api_url_without_deadlock() {
 
     // Stop worker and server.
     running.store(false, Ordering::Relaxed);
-    worker_handle.join().expect("worker joins cleanly");
-    server_thread.join().expect("server joins cleanly");
+    worker_handle.join_timeout(Duration::from_secs(5));
+    server_thread.join_timeout(Duration::from_secs(5));
 
     // Verify requests were processed at both endpoints.
     assert!(

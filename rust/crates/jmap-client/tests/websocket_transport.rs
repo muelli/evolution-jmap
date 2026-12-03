@@ -5,6 +5,8 @@
 
 #![cfg(feature = "websocket")]
 
+mod common;
+
 use std::net::TcpListener;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -27,7 +29,7 @@ struct TestWsServer {
     port: u16,
     running: Arc<AtomicBool>,
     header_capture: Arc<Mutex<Option<HeaderCapture>>>,
-    server_thread: Option<thread::JoinHandle<()>>,
+    server_thread: Option<common::BoundedThread<()>>,
 }
 
 impl TestWsServer {
@@ -43,13 +45,18 @@ impl TestWsServer {
         let s_running = Arc::clone(&running);
         let s_capture = Arc::clone(&header_capture);
 
-        let server_thread = thread::spawn(move || {
+        let server_thread = common::BoundedThread::spawn("ws-transport-server", move || {
             listener
                 .set_nonblocking(true)
                 .expect("set nonblocking listener");
             while s_running.load(Ordering::Relaxed) {
                 let stream = match listener.accept() {
-                    Ok((stream, _)) => stream,
+                    Ok((stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                        let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+                        stream
+                    }
                     Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                         thread::sleep(Duration::from_millis(10));
                         continue;
@@ -115,7 +122,7 @@ impl Drop for TestWsServer {
     fn drop(&mut self) {
         self.running.store(false, Ordering::Relaxed);
         if let Some(handle) = self.server_thread.take() {
-            let _ = handle.join();
+            handle.finish_within(Duration::from_secs(5));
         }
     }
 }
@@ -123,7 +130,7 @@ impl Drop for TestWsServer {
 struct TestHttpServer {
     origin: String,
     running: Arc<AtomicBool>,
-    handle: Option<thread::JoinHandle<()>>,
+    handle: Option<common::BoundedThread<()>>,
 }
 
 impl TestHttpServer {
@@ -136,7 +143,7 @@ impl Drop for TestHttpServer {
     fn drop(&mut self) {
         self.running.store(false, Ordering::Relaxed);
         if let Some(handle) = self.handle.take() {
-            let _ = handle.join();
+            handle.finish_within(Duration::from_secs(5));
         }
     }
 }
@@ -152,7 +159,7 @@ fn start_session_server(ws_url: String, max_concurrent: Option<u64>) -> TestHttp
     let s_ws_url = ws_url;
     let s_origin = origin.clone();
 
-    let handle = thread::spawn(move || {
+    let handle = common::BoundedThread::spawn("ws-transport-http", move || {
         while s_running.load(Ordering::Relaxed) {
             let request = match s_server.recv_timeout(Duration::from_millis(50)) {
                 Ok(Some(req)) => req,
@@ -341,7 +348,7 @@ fn websocket_interleaved_concurrent_requests() {
     let conn = Arc::new(client.connect_websocket().expect("websocket connects"));
 
     let conn1 = Arc::clone(&conn);
-    let handle1 = thread::spawn(move || {
+    let handle1 = common::BoundedThread::spawn("ws-concurrent-1", move || {
         let req = WebSocketRequest::new(["urn:ietf:params:jmap:core"])
             .with_id("thread-1")
             .call("Core/echo", &json!({}), "c1")
@@ -350,7 +357,7 @@ fn websocket_interleaved_concurrent_requests() {
     });
 
     let conn2 = Arc::clone(&conn);
-    let handle2 = thread::spawn(move || {
+    let handle2 = common::BoundedThread::spawn("ws-concurrent-2", move || {
         let req = WebSocketRequest::new(["urn:ietf:params:jmap:core"])
             .with_id("thread-2")
             .call("Core/echo", &json!({}), "c1")
@@ -358,8 +365,8 @@ fn websocket_interleaved_concurrent_requests() {
         conn2.send_request(req).unwrap()
     });
 
-    let res1 = handle1.join().unwrap();
-    let res2 = handle2.join().unwrap();
+    let res1 = handle1.join_timeout(Duration::from_secs(5));
+    let res2 = handle2.join_timeout(Duration::from_secs(5));
 
     assert_eq!(res1.id.as_deref(), Some("thread-1"));
     assert_eq!(res2.id.as_deref(), Some("thread-2"));
@@ -459,7 +466,7 @@ fn websocket_shutdown_during_request_against_hostile_server_terminates_promptly(
     let conn = Arc::new(client.connect_websocket().expect("websocket connects"));
 
     let conn_clone = Arc::clone(&conn);
-    let req_handle = thread::spawn(move || {
+    let req_handle = common::BoundedThread::spawn("ws-req-in-flight", move || {
         let req = WebSocketRequest::new(["urn:ietf:params:jmap:core"])
             .with_id("req-in-flight")
             .call("Core/echo", &json!({}), "c1")
@@ -483,7 +490,7 @@ fn websocket_shutdown_during_request_against_hostile_server_terminates_promptly(
     );
 
     // The in-flight request must unblock and return an error promptly (not wait for 30s timeout)
-    let req_res = req_handle.join().expect("request thread must join cleanly");
+    let req_res = req_handle.join_timeout(Duration::from_secs(5));
     assert!(
         matches!(req_res, Err(Error::Transport(_))),
         "in-flight request must fail with Error::Transport on shutdown, got: {req_res:?}"
@@ -535,7 +542,7 @@ fn websocket_shutdown_during_request_against_ping_flood_server_terminates_prompt
     let conn = Arc::new(client.connect_websocket().expect("websocket connects"));
 
     let conn_clone = Arc::clone(&conn);
-    let req_handle = thread::spawn(move || {
+    let req_handle = common::BoundedThread::spawn("ws-req-flood", move || {
         let req = WebSocketRequest::new(["urn:ietf:params:jmap:core"])
             .with_id("req-in-flight-flood")
             .call("Core/echo", &json!({}), "c1")
@@ -558,7 +565,7 @@ fn websocket_shutdown_during_request_against_ping_flood_server_terminates_prompt
         "shutdown during ping flood must terminate promptly, took {shutdown_duration:?}"
     );
 
-    let req_res = req_handle.join().expect("request thread must join cleanly");
+    let req_res = req_handle.join_timeout(Duration::from_secs(5));
     assert!(
         matches!(req_res, Err(Error::Transport(_))),
         "in-flight request must fail with Error::Transport, got: {req_res:?}"
@@ -633,7 +640,7 @@ fn websocket_shutdown_during_request_with_slow_loris_frame_terminates_promptly()
     );
 
     let conn_clone = Arc::clone(&conn);
-    let req_handle = thread::spawn(move || {
+    let req_handle = common::BoundedThread::spawn("ws-req-slow-loris", move || {
         let req = WebSocketRequest::new(["urn:ietf:params:jmap:core"])
             .with_id("req-slow-loris")
             .call("Core/echo", &json!({}), "c1")
@@ -656,7 +663,7 @@ fn websocket_shutdown_during_request_with_slow_loris_frame_terminates_promptly()
         "shutdown during slow-loris frame must finish promptly, took {shutdown_duration:?}"
     );
 
-    let req_res = req_handle.join().expect("request thread must join cleanly");
+    let req_res = req_handle.join_timeout(Duration::from_secs(5));
     assert!(
         matches!(req_res, Err(Error::Transport(_))),
         "in-flight request must fail with Error::Transport on shutdown, got: {req_res:?}"
@@ -712,7 +719,7 @@ fn websocket_shutdown_during_request_with_stalled_peer_terminates_promptly() {
     );
 
     let conn_req = Arc::clone(&conn);
-    let req_handle = thread::spawn(move || {
+    let req_handle = common::BoundedThread::spawn("ws-req-stalled-peer", move || {
         let req = WebSocketRequest::new(["urn:ietf:params:jmap:core"])
             .with_id("req-stalled-peer")
             .call("Core/echo", &json!({}), "c1")
@@ -729,7 +736,7 @@ fn websocket_shutdown_during_request_with_stalled_peer_terminates_promptly() {
     let writes_completed = Arc::new(AtomicUsize::new(0));
     let w_done = Arc::clone(&writes_completed);
     let conn_writer = Arc::clone(&conn);
-    let writer_handle = thread::spawn(move || {
+    let writer_handle = common::BoundedThread::spawn("ws-stalled-writer", move || {
         let chunk = "x".repeat(64 * 1024);
         for _ in 0..1024 {
             if conn_writer.enable_push(None, Some(&chunk)).is_err() {
@@ -766,14 +773,12 @@ fn websocket_shutdown_during_request_with_stalled_peer_terminates_promptly() {
         "shutdown during stalled TCP write must finish promptly, took {shutdown_duration:?}"
     );
 
-    let req_res = req_handle.join().expect("request thread must join cleanly");
+    let req_res = req_handle.join_timeout(Duration::from_secs(5));
     assert!(
         matches!(req_res, Err(Error::Transport(_))),
         "in-flight request must fail with Error::Transport on shutdown, got: {req_res:?}"
     );
-    writer_handle
-        .join()
-        .expect("writer thread must join cleanly");
+    writer_handle.join_timeout(Duration::from_secs(5));
 
     let drop_start = std::time::Instant::now();
     drop(conn);
@@ -888,7 +893,7 @@ fn websocket_honours_concurrency_limit() {
     let mut handles = Vec::new();
     for i in 0..4 {
         let conn_clone = Arc::clone(&conn);
-        handles.push(thread::spawn(move || {
+        handles.push(common::BoundedThread::spawn("ws-conc-worker", move || {
             let req = WebSocketRequest::new(["urn:ietf:params:jmap:core"])
                 .with_id(format!("conc-{i}"))
                 .call("Core/echo", &json!({}), "c1")
@@ -898,7 +903,7 @@ fn websocket_honours_concurrency_limit() {
     }
 
     for handle in handles {
-        handle.join().unwrap();
+        handle.join_timeout(Duration::from_secs(10));
     }
 
     // Never exceed maxConcurrentRequests (2).

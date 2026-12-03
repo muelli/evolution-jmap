@@ -6,6 +6,8 @@
 //! A conforming client must not issue more concurrent requests or uploads
 //! than the server advertises in its core capability.
 
+mod common;
+
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier, RwLock};
 use std::thread;
@@ -206,11 +208,13 @@ fn concurrent_requests_are_bounded_to_max_concurrent_requests() {
     let mut handles = Vec::new();
     for i in 0..10 {
         let c = Arc::clone(&client);
-        handles.push(thread::spawn(move || c.echo(json!({"thread": i}))));
+        handles.push(common::BoundedThread::spawn("conc-req", move || {
+            c.echo(json!({"thread": i}))
+        }));
     }
 
     for handle in handles {
-        let res = handle.join().expect("thread join");
+        let res = handle.join_timeout(Duration::from_secs(10));
         assert!(res.is_ok(), "echo failed: {res:?}");
     }
 
@@ -248,14 +252,14 @@ fn concurrent_uploads_are_bounded_to_max_concurrent_upload() {
     let mut handles = Vec::new();
     for i in 0..8 {
         let c = Arc::clone(&client);
-        handles.push(thread::spawn(move || {
+        handles.push(common::BoundedThread::spawn("conc-upload", move || {
             let account_id = Id::new("acc1");
             c.upload_blob_slice(&account_id, "text/plain", format!("payload {i}").as_bytes())
         }));
     }
 
     for handle in handles {
-        let res = handle.join().expect("thread join");
+        let res = handle.join_timeout(Duration::from_secs(10));
         assert!(res.is_ok(), "upload failed: {res:?}");
     }
 
@@ -292,7 +296,7 @@ fn waiting_for_concurrency_slot_aborts_on_cancellation() {
 
     // Thread 1 occupies the only slot for 300ms.
     let c1 = Arc::clone(&client);
-    let h1 = thread::spawn(move || c1.echo(json!({"req": 1})));
+    let h1 = common::BoundedThread::spawn("conc-slot-holder", move || c1.echo(json!({"req": 1})));
 
     // Ensure thread 1 has started and is executing.
     thread::sleep(Duration::from_millis(50));
@@ -300,17 +304,17 @@ fn waiting_for_concurrency_slot_aborts_on_cancellation() {
     // Cancel while thread 2 tries to acquire the slot.
     let c2 = Arc::clone(&client);
     let cancel2 = cancel.clone();
-    let h2 = thread::spawn(move || {
+    let h2 = common::BoundedThread::spawn("conc-canceller", move || {
         // Cancel shortly after starting to wait.
         thread::sleep(Duration::from_millis(30));
         cancel2.cancel();
     });
 
-    let h3 = thread::spawn(move || c2.echo(json!({"req": 2})));
+    let h3 = common::BoundedThread::spawn("conc-waiter", move || c2.echo(json!({"req": 2})));
 
-    h2.join().unwrap();
-    let res3 = h3.join().unwrap();
-    let res1 = h1.join().unwrap();
+    h2.join_timeout(Duration::from_secs(5));
+    let res3 = h3.join_timeout(Duration::from_secs(5));
+    let res1 = h1.join_timeout(Duration::from_secs(5));
 
     assert!(res1.is_ok(), "first request succeeded");
     assert!(
@@ -389,11 +393,14 @@ fn session_refresh_updates_concurrency_limits() {
     let mut handles = Vec::new();
     for i in 0..8 {
         let c = Arc::clone(&client);
-        handles.push(thread::spawn(move || c.echo(json!({"thread": i}))));
+        handles.push(common::BoundedThread::spawn(
+            "conc-refresh-worker",
+            move || c.echo(json!({"thread": i})),
+        ));
     }
 
     for handle in handles {
-        let res = handle.join().expect("thread join");
+        let res = handle.join_timeout(Duration::from_secs(10));
         assert!(res.is_ok());
     }
 

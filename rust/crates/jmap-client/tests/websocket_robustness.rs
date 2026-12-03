@@ -5,10 +5,11 @@
 
 #![cfg(feature = "websocket")]
 
+mod common;
+
 use std::net::TcpListener;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread;
 use std::time::Duration;
 
 use jmap_client::websocket::{
@@ -41,7 +42,7 @@ impl tungstenite::handshake::server::Callback for JmapSubprotocolCallback {
 struct TestHttpServer {
     origin: String,
     running: Arc<AtomicBool>,
-    handle: Option<thread::JoinHandle<()>>,
+    handle: Option<common::BoundedThread<()>>,
 }
 
 impl TestHttpServer {
@@ -54,7 +55,7 @@ impl Drop for TestHttpServer {
     fn drop(&mut self) {
         self.running.store(false, Ordering::Relaxed);
         if let Some(handle) = self.handle.take() {
-            let _ = handle.join();
+            handle.finish_within(Duration::from_secs(5));
         }
     }
 }
@@ -70,7 +71,7 @@ fn start_session_server(ws_url: String) -> TestHttpServer {
     let s_ws_url = ws_url;
     let s_origin = origin.clone();
 
-    let handle = thread::spawn(move || {
+    let handle = common::BoundedThread::spawn("ws-robust-http", move || {
         while s_running.load(Ordering::Relaxed) {
             let request = match s_server.recv_timeout(Duration::from_millis(50)) {
                 Ok(Some(req)) => req,
@@ -268,9 +269,12 @@ fn parse_inbound_message_control_and_binary_frames() {
 fn websocket_robust_against_interleaved_and_malformed_frames() {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind listener");
     let addr = listener.local_addr().expect("local addr");
+    let stop = common::stop_flag();
+    let stop_srv = Arc::clone(&stop);
 
-    let server_thread = thread::spawn(move || {
-        let (stream, _) = listener.accept().expect("accept connection");
+    let server_thread = common::BoundedThread::spawn("ws-interleaved-server", move || {
+        let stream = common::accept_bounded(&listener, &stop_srv, Duration::from_secs(5))
+            .expect("accept connection");
         let mut ws = tungstenite::accept_hdr(stream, JmapSubprotocolCallback)
             .expect("accept websocket handshake");
 
@@ -345,37 +349,45 @@ fn websocket_robust_against_interleaved_and_malformed_frames() {
     let conn_arc = std::sync::Arc::new(conn);
 
     let c1 = std::sync::Arc::clone(&conn_arc);
-    let handle1 = thread::spawn(move || {
+    let handle1 = common::BoundedThread::spawn("ws-req-1", move || {
         let mut req = WebSocketRequest::new(["urn:ietf:params:jmap:core"]);
         req.id = Some("req-1".into());
         c1.send_request(req)
     });
 
     let c2 = std::sync::Arc::clone(&conn_arc);
-    let handle2 = thread::spawn(move || {
+    let handle2 = common::BoundedThread::spawn("ws-req-2", move || {
         let mut req = WebSocketRequest::new(["urn:ietf:params:jmap:core"]);
         req.id = Some("req-2".into());
         c2.send_request(req)
     });
 
-    let res1 = handle1.join().unwrap().expect("req-1 succeeded");
-    let res2 = handle2.join().unwrap().expect("req-2 succeeded");
+    let res1 = handle1
+        .join_timeout(Duration::from_secs(5))
+        .expect("req-1 succeeded");
+    let res2 = handle2
+        .join_timeout(Duration::from_secs(5))
+        .expect("req-2 succeeded");
 
     assert_eq!(res1.id.as_deref(), Some("req-1"));
     assert_eq!(res1.session_state.as_ref().map(|s| s.as_str()), Some("s1"));
     assert_eq!(res2.id.as_deref(), Some("req-2"));
     assert_eq!(res2.session_state.as_ref().map(|s| s.as_str()), Some("s2"));
 
-    server_thread.join().unwrap();
+    stop.store(true, Ordering::Release);
+    server_thread.join_timeout(Duration::from_secs(5));
 }
 
 #[test]
 fn websocket_limits_enforced_against_oversized_frames() {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind listener");
     let addr = listener.local_addr().expect("local addr");
+    let stop = common::stop_flag();
+    let stop_srv = Arc::clone(&stop);
 
-    let server_thread = thread::spawn(move || {
-        let (stream, _) = listener.accept().expect("accept connection");
+    let server_thread = common::BoundedThread::spawn("ws-oversized-server", move || {
+        let stream = common::accept_bounded(&listener, &stop_srv, Duration::from_secs(5))
+            .expect("accept connection");
         let mut ws = tungstenite::accept_hdr(stream, JmapSubprotocolCallback)
             .expect("accept websocket handshake");
 
@@ -423,7 +435,8 @@ fn websocket_limits_enforced_against_oversized_frames() {
         other => panic!("expected ResponseTooLarge {{ limit: 512 }}, got {other:?}"),
     }
 
-    server_thread.join().unwrap();
+    stop.store(true, Ordering::Release);
+    server_thread.join_timeout(Duration::from_secs(5));
 }
 
 #[test]

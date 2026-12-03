@@ -7,10 +7,13 @@
 //! UreqTransport timeouts, redirect loops, origin-sensitive header stripping,
 //! POST-to-GET method rewriting, and response size ceilings.
 
+mod common;
+
 use std::io::Read;
 use std::net::TcpListener;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
@@ -104,10 +107,12 @@ fn ureq_transport_with_timeouts_enforces_bounded_wait_on_hung_server() {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind listener");
     let port = listener.local_addr().expect("local addr").port();
 
-    let stop = Arc::new(AtomicBool::new(false));
+    let stop = common::stop_flag();
     let stop_thread = Arc::clone(&stop);
-    let handle = thread::spawn(move || {
-        if let Ok((mut stream, _)) = listener.accept() {
+    let handle = common::BoundedThread::spawn("hung-server", move || {
+        if let Some(mut stream) =
+            common::accept_bounded(&listener, &stop_thread, Duration::from_secs(5))
+        {
             let mut buf = [0u8; 128];
             let _ = stream.read(&mut buf);
             while !stop_thread.load(Ordering::SeqCst) {
@@ -134,7 +139,7 @@ fn ureq_transport_with_timeouts_enforces_bounded_wait_on_hung_server() {
     let elapsed = start.elapsed();
 
     stop.store(true, Ordering::SeqCst);
-    let _ = handle.join();
+    handle.finish_within(Duration::from_secs(5));
 
     assert!(result.is_err(), "hung server must produce transport error");
     assert!(
@@ -148,12 +153,16 @@ fn ureq_transport_cancels_request_in_flight_promptly() {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind listener");
     let port = listener.local_addr().expect("local addr").port();
 
-    let stop = Arc::new(AtomicBool::new(false));
+    let stop = common::stop_flag();
     let stop_thread = Arc::clone(&stop);
-    let server_handle = thread::spawn(move || {
-        if let Ok((mut stream, _)) = listener.accept() {
+    let (arrived_tx, arrived_rx) = mpsc::channel();
+    let server_handle = common::BoundedThread::spawn("in-flight-hang-server", move || {
+        if let Some(mut stream) =
+            common::accept_bounded(&listener, &stop_thread, Duration::from_secs(5))
+        {
             let mut buf = [0u8; 256];
             let _ = stream.read(&mut buf);
+            let _ = arrived_tx.send(());
             while !stop_thread.load(Ordering::SeqCst) {
                 thread::sleep(Duration::from_millis(20));
             }
@@ -168,8 +177,11 @@ fn ureq_transport_cancels_request_in_flight_promptly() {
 
     let cancel = CancelFlag::new();
     let cancel_worker = cancel.clone();
-    let cancel_thread = thread::spawn(move || {
-        thread::sleep(Duration::from_millis(100));
+    let cancel_thread = common::BoundedThread::spawn("in-flight-canceller", move || {
+        arrived_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("request arrived at server");
+        thread::sleep(Duration::from_millis(20));
         cancel_worker.cancel();
     });
 
@@ -185,8 +197,8 @@ fn ureq_transport_cancels_request_in_flight_promptly() {
     let elapsed = start.elapsed();
 
     stop.store(true, Ordering::SeqCst);
-    let _ = cancel_thread.join();
-    let _ = server_handle.join();
+    cancel_thread.join_timeout(Duration::from_secs(5));
+    server_handle.finish_within(Duration::from_secs(5));
 
     assert!(
         matches!(result, Err(TransportError::Cancelled)),
@@ -203,15 +215,20 @@ fn ureq_transport_cancelled_in_flight_does_not_deliver_late_result() {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind listener");
     let port = listener.local_addr().expect("local addr").port();
 
-    let server_handle = thread::spawn(move || {
-        if let Ok((mut stream, _)) = listener.accept() {
+    let stop = common::stop_flag();
+    let stop_thread = Arc::clone(&stop);
+    let (arrived_tx, arrived_rx) = mpsc::channel();
+    let server_handle = common::BoundedThread::spawn("late-response-server", move || {
+        if let Some(mut stream) =
+            common::accept_bounded(&listener, &stop_thread, Duration::from_secs(5))
+        {
             use std::io::Write;
             let mut buf = [0u8; 256];
             let _ = stream.read(&mut buf);
+            let _ = arrived_tx.send(());
             // Delay sending response so cancellation happens in flight.
-            thread::sleep(Duration::from_millis(300));
-            let response =
-                "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 4\r\n\r\nLATE";
+            thread::sleep(Duration::from_millis(250));
+            let response = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\nContent-Length: 4\r\n\r\nLATE";
             let _ = stream.write_all(response.as_bytes());
         }
     });
@@ -224,8 +241,11 @@ fn ureq_transport_cancelled_in_flight_does_not_deliver_late_result() {
 
     let cancel = CancelFlag::new();
     let cancel_worker = cancel.clone();
-    let cancel_thread = thread::spawn(move || {
-        thread::sleep(Duration::from_millis(100));
+    let cancel_thread = common::BoundedThread::spawn("late-response-canceller", move || {
+        arrived_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("request arrived at server");
+        thread::sleep(Duration::from_millis(20));
         cancel_worker.cancel();
     });
 
@@ -238,8 +258,9 @@ fn ureq_transport_cancelled_in_flight_does_not_deliver_late_result() {
         max_response_bytes: 1024,
     });
 
-    let _ = cancel_thread.join();
-    let _ = server_handle.join();
+    stop.store(true, Ordering::SeqCst);
+    cancel_thread.join_timeout(Duration::from_secs(5));
+    server_handle.finish_within(Duration::from_secs(5));
 
     assert!(
         matches!(result, Err(TransportError::Cancelled)),
@@ -257,7 +278,7 @@ fn redirect_loop_bounded_to_ten_hops() {
     let count_thread = Arc::clone(&count);
     let stop = Arc::new(AtomicBool::new(false));
     let stop_thread = Arc::clone(&stop);
-    let handle = thread::spawn(move || {
+    let handle = common::BoundedThread::spawn("redirect-loop-server", move || {
         while !stop_thread.load(Ordering::SeqCst) {
             if let Ok(Some(request)) = server.recv_timeout(Duration::from_millis(20)) {
                 let n = count_thread.fetch_add(1, Ordering::SeqCst);
@@ -285,7 +306,7 @@ fn redirect_loop_bounded_to_ten_hops() {
     });
 
     stop.store(true, Ordering::SeqCst);
-    let _ = handle.join();
+    handle.finish_within(Duration::from_secs(5));
 
     match result {
         Err(TransportError::Failed(msg)) => {
@@ -315,7 +336,7 @@ fn redirect_status_without_location_header_does_not_redirect() {
 
     let stop = Arc::new(AtomicBool::new(false));
     let stop_thread = Arc::clone(&stop);
-    let handle = thread::spawn(move || {
+    let handle = common::BoundedThread::spawn("no-location-server", move || {
         while !stop_thread.load(Ordering::SeqCst) {
             if let Ok(Some(request)) = server.recv_timeout(Duration::from_millis(20)) {
                 let response =
@@ -336,7 +357,7 @@ fn redirect_status_without_location_header_does_not_redirect() {
     });
 
     stop.store(true, Ordering::SeqCst);
-    let _ = handle.join();
+    handle.finish_within(Duration::from_secs(5));
 
     let response = result.expect("response without location header must be returned as data");
     assert_eq!(response.status, 302);
@@ -353,7 +374,7 @@ fn cross_origin_and_same_origin_redirect_authorization_handling() {
 
     let stop = Arc::new(AtomicBool::new(false));
     let stop_a = Arc::clone(&stop);
-    let handle_a = thread::spawn(move || {
+    let handle_a = common::BoundedThread::spawn("redir-server-a", move || {
         while !stop_a.load(Ordering::SeqCst) {
             if let Ok(Some(request)) = server_a.recv_timeout(Duration::from_millis(20)) {
                 let url = request.url().to_owned();
@@ -390,7 +411,7 @@ fn cross_origin_and_same_origin_redirect_authorization_handling() {
     });
 
     let stop_b = Arc::clone(&stop);
-    let handle_b = thread::spawn(move || {
+    let handle_b = common::BoundedThread::spawn("redir-server-b", move || {
         while !stop_b.load(Ordering::SeqCst) {
             if let Ok(Some(request)) = server_b.recv_timeout(Duration::from_millis(20)) {
                 let has_auth = request
@@ -443,8 +464,8 @@ fn cross_origin_and_same_origin_redirect_authorization_handling() {
     assert_eq!(cross_body, "cross_dest:auth=false,custom=true");
 
     stop.store(true, Ordering::SeqCst);
-    let _ = handle_a.join();
-    let _ = handle_b.join();
+    handle_a.finish_within(Duration::from_secs(5));
+    handle_b.finish_within(Duration::from_secs(5));
 }
 
 #[test]
@@ -455,7 +476,7 @@ fn post_redirect_rewriting_to_get_and_header_cleanup() {
 
     let stop = Arc::new(AtomicBool::new(false));
     let stop_thread = Arc::clone(&stop);
-    let handle = thread::spawn(move || {
+    let handle = common::BoundedThread::spawn("post-redirect-server", move || {
         while !stop_thread.load(Ordering::SeqCst) {
             if let Ok(Some(request)) = server.recv_timeout(Duration::from_millis(20)) {
                 let url = request.url().to_owned();
@@ -577,7 +598,7 @@ fn post_redirect_rewriting_to_get_and_header_cleanup() {
     assert_eq!(body_307, "target_307:method=POST,ct=true");
 
     stop.store(true, Ordering::SeqCst);
-    let _ = handle.join();
+    handle.finish_within(Duration::from_secs(5));
 }
 
 #[test]
@@ -588,7 +609,7 @@ fn response_body_limit_enforcement() {
 
     let stop = Arc::new(AtomicBool::new(false));
     let stop_thread = Arc::clone(&stop);
-    let handle = thread::spawn(move || {
+    let handle = common::BoundedThread::spawn("body-limit-server", move || {
         while !stop_thread.load(Ordering::SeqCst) {
             if let Ok(Some(request)) = server.recv_timeout(Duration::from_millis(20)) {
                 let body = b"0123456789"; // 10 bytes
@@ -635,5 +656,5 @@ fn response_body_limit_enforcement() {
     assert_eq!(result_exact.final_url, format!("{base_url}/data"));
 
     stop.store(true, Ordering::SeqCst);
-    let _ = handle.join();
+    handle.finish_within(Duration::from_secs(5));
 }

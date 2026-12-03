@@ -203,14 +203,18 @@ fn a_received_change_is_marked_received_and_keeps_the_users_choice() {
 fn a_received_change_stays_received_on_a_thread_with_no_mark() {
     // EDS queues a change it cannot send with its opflags (e-cal-meta-backend.c
     // ecmb_create_object_sync), and later uploads it on another thread.
-    let replayed = std::thread::spawn(|| {
-        (
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let handle = std::thread::spawn(move || {
+        let out = (
             itip(received(E_CAL_OPERATION_FLAG_NONE, REQUEST)),
             itip(received(E_CAL_OPERATION_FLAG_DISABLE_ITIP_MESSAGE, REQUEST)),
-        )
-    })
-    .join()
-    .unwrap();
+        );
+        let _ = done_tx.send(out);
+    });
+    let replayed = done_rx
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("replay thread finished within timeout");
+    handle.join().unwrap();
     assert_eq!(
         replayed,
         (

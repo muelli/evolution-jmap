@@ -61,7 +61,8 @@ fn race() {
         .map(|offset| {
             let zones = Arc::clone(&zones);
             let start = Arc::clone(&start);
-            thread::spawn(move || {
+            let (done_tx, done_rx) = std::sync::mpsc::channel();
+            let handle = thread::spawn(move || {
                 start.wait();
                 for index in 0..LOOKUPS {
                     let name = &zones[(index * THREADS + offset) % zones.len()];
@@ -80,10 +81,15 @@ fn race() {
                         assert!(!zone.is_null(), "{name:?}: not in the table");
                     }
                 }
-            })
+                let _ = done_tx.send(());
+            });
+            (handle, done_rx)
         })
         .collect();
-    for worker in workers {
+    for (worker, done_rx) in workers {
+        done_rx
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .expect("a lookup thread timed out");
         worker.join().expect("a lookup thread panicked");
     }
 }

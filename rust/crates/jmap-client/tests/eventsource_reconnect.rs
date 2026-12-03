@@ -4,6 +4,8 @@
 //! Verification of EventSource reconnection, Last-Event-ID resume (RFC 8620 §7.3),
 //! and gap notification when reconnecting.
 
+mod common;
+
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
@@ -38,10 +40,14 @@ fn eventsource_resumes_with_last_event_id_and_delivers_missed_changes() {
     let second_change = make_state_change("a1", "Mailbox", "st-2");
     let srv_first = first_change.clone();
     let srv_second = second_change.clone();
+    let stop = common::stop_flag();
+    let stop_srv = Arc::clone(&stop);
 
-    let server_handle = thread::spawn(move || {
+    let server_handle = common::BoundedThread::spawn("es-resume-server", move || {
         // Connection 1: send an event with id: ev-1, then abruptly close the socket.
-        if let Ok((mut stream, _)) = listener.accept() {
+        if let Some(mut stream) =
+            common::accept_bounded(&listener, &stop_srv, Duration::from_secs(10))
+        {
             conn_count_clone.fetch_add(1, Ordering::SeqCst);
             let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
             let mut lines = Vec::new();
@@ -67,7 +73,9 @@ fn eventsource_resumes_with_last_event_id_and_delivers_missed_changes() {
         }
 
         // Connection 2 (reconnect): read request headers, verify Last-Event-ID, send missed event.
-        if let Ok((mut stream, _)) = listener.accept() {
+        if let Some(mut stream) =
+            common::accept_bounded(&listener, &stop_srv, Duration::from_secs(10))
+        {
             conn_count_clone.fetch_add(1, Ordering::SeqCst);
             let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
             let mut lines = Vec::new();
@@ -125,7 +133,8 @@ fn eventsource_resumes_with_last_event_id_and_delivers_missed_changes() {
     assert_eq!(subscription.last_event_id().as_deref(), Some("ev-2"));
 
     drop(subscription);
-    let _ = server_handle.join();
+    stop.store(true, Ordering::Release);
+    server_handle.finish_within(Duration::from_secs(10));
 
     // Verify Last-Event-ID header was sent on second connection
     let headers = request_headers_seen.lock().unwrap();
@@ -147,10 +156,14 @@ fn drop_connection_triggers_reconnect_and_increments_reconnect_count() {
     let addr = listener.local_addr().expect("local addr");
     let established = Arc::new(AtomicBool::new(false));
     let est_clone = Arc::clone(&established);
+    let stop = common::stop_flag();
+    let stop_srv = Arc::clone(&stop);
 
-    let server_handle = thread::spawn(move || {
+    let server_handle = common::BoundedThread::spawn("es-drop-reconnect-server", move || {
         for conn_idx in 0..2 {
-            if let Ok((mut stream, _)) = listener.accept() {
+            if let Some(mut stream) =
+                common::accept_bounded(&listener, &stop_srv, Duration::from_secs(10))
+            {
                 let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
                 let mut line = String::new();
                 while reader.read_line(&mut line).unwrap_or(0) > 0 && line != "\r\n" {
@@ -200,7 +213,8 @@ fn drop_connection_triggers_reconnect_and_increments_reconnect_count() {
     assert_eq!(subscription.reconnect_count(), 1);
 
     drop(subscription);
-    let _ = server_handle.join();
+    stop.store(true, Ordering::Release);
+    server_handle.finish_within(Duration::from_secs(10));
 }
 
 /// A server that ends each stream at once must not get a connection every half second.
@@ -210,9 +224,12 @@ fn a_stream_that_ends_at_once_does_not_reset_the_backoff() {
     let addr = listener.local_addr().expect("local addr");
     let accepted = Arc::new(Mutex::new(Vec::<std::time::Instant>::new()));
     let log = Arc::clone(&accepted);
-    thread::spawn(move || {
-        for stream in listener.incoming() {
-            let Ok(mut stream) = stream else { return };
+    let stop = common::stop_flag();
+    let stop_srv = Arc::clone(&stop);
+    let server_handle = common::BoundedThread::spawn("es-backoff-server", move || {
+        while let Some(mut stream) =
+            common::accept_bounded(&listener, &stop_srv, Duration::from_secs(10))
+        {
             log.lock().unwrap().push(std::time::Instant::now());
             let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
             let mut line = String::new();
@@ -239,6 +256,8 @@ fn a_stream_that_ends_at_once_does_not_reset_the_backoff() {
     }
     cancel.cancel();
     drop(subscription);
+    stop.store(true, Ordering::Release);
+    server_handle.finish_within(Duration::from_secs(5));
 
     let times = accepted.lock().unwrap().clone();
     let first_gap = times[1] - times[0];

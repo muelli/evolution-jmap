@@ -4,6 +4,8 @@
 //! RFC 9404 (JMAP Blob Management) client method tests for `Blob/get`,
 //! `Blob/upload`, and `Blob/lookup`.
 
+mod common;
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -19,7 +21,7 @@ use serde_json::json;
 struct TestServer {
     origin: String,
     stop: Arc<AtomicBool>,
-    handle: Option<std::thread::JoinHandle<()>>,
+    handle: Option<common::BoundedThread<()>>,
 }
 
 impl TestServer {
@@ -31,7 +33,7 @@ impl TestServer {
         let origin_clone = origin.clone();
         let stop_clone = Arc::clone(&stop);
 
-        let handle = std::thread::spawn(move || {
+        let handle = common::BoundedThread::spawn("blob-methods-server", move || {
             while !stop_clone.load(Ordering::SeqCst) {
                 match server.recv_timeout(Duration::from_millis(20)) {
                     Ok(Some(mut request)) => {
@@ -189,7 +191,7 @@ impl Drop for TestServer {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
         if let Some(handle) = self.handle.take() {
-            let _ = handle.join();
+            handle.finish_within(Duration::from_secs(5));
         }
     }
 }
