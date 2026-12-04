@@ -396,6 +396,30 @@ Evolution must still run, and the log must show no error of evolution-jmap.
 
 The log must show no error of evolution-jmap.
 
+### `sharing`
+
+One collection account. The mock has two address books, "Alpha Contacts"
+and "Beta Contacts", and a calendar, "Work Calendar". The token of
+`--bearer-identity bob-token:bob@example.com` lets the scenario read the
+account as bob. The server holds each `Calendar/set` for 3 seconds
+(`--delay-method Calendar/set:3000`). The scenario does these steps on the
+**Sharing** page of the account editor:
+
+1. Share "Alpha Contacts" with bob, Read-only.
+2. Change the share to Read and write.
+3. Share "Work Calendar" with bob, Read and write, then remove the share.
+4. Remove the share of "Alpha Contacts".
+5. Share "Work Calendar" with bob, Read-only, and close the editor with
+   **Cancel** while the save is still in flight. The editor must close
+   before the save ends.
+
+After each step, the `shareWith` of each object on the server must match
+the page. Bob must see only the shared objects, with the rights of the
+share. After step 5, the share must arrive at the server, Evolution must
+still run, and the page must show the share when it opens again.
+
+With `run.sh --live`, bob signs in with the password from the state file.
+
 ### `mail-password-auth`
 
 One mail account with a user name, against a mock that needs a password

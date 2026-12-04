@@ -14,7 +14,18 @@
    stays intact.
 5. Alice switches back to the address book and removes bob's share. Both the
    page and the server show no shares left.
+6. Alice adds bob to the calendar with Read-only access and closes the
+   account editor at once, while the server still holds the save
+   (`--delay-method Calendar/set`). The editor closes before the save ends.
+   The share arrives at the server, Evolution still runs, and the Sharing
+   page shows the share when Alice opens it again.
+
+After each step, bob reads the address books and the calendar of Alice on
+the server. He sees only what is shared with him, with the rights of the
+share. On the mock, bob uses the token of `--bearer-identity`.
 """
+
+import time
 
 from scenario import (
     LIVE_PASSWORD,
@@ -57,6 +68,8 @@ READ_ONLY_ROW = 0
 READ_WRITE_ROW = 1
 READ_ONLY_NAME = "Read-only"
 READ_WRITE_NAME = "Read and write"
+BOB_TOKEN = "bob-token"
+SAVE_DELAY_MS = 3000
 
 BOOK_A_NAME = "Alpha Contacts"
 BOOK_B_NAME = "Beta Contacts"
@@ -67,6 +80,46 @@ def _server():
     if LIVE_USER:
         return Jmap(user=LIVE_USER, password=LIVE_PASSWORD, rebase=True)
     return Jmap()
+
+
+def _bob(account_id):
+    """Return a client that acts as bob on the account `account_id` of Alice."""
+    if LIVE_USER:
+        state = live_state()
+        return Jmap(
+            user=f"bob@{state['domain']}",
+            password=state["passwords"]["bob"],
+            rebase=True,
+            account_id=account_id,
+        )
+    return Jmap(account_id=account_id, bearer=BOB_TOKEN)
+
+
+def rights_of_bob(bob, type_name, object_id):
+    """Return `myRights` of bob on one object, or None if bob cannot see it."""
+    try:
+        found = bob.call(f"{type_name}/get", {"ids": [object_id]})["list"]
+    except ScenarioFailure:
+        return None
+    return found[0].get("myRights") if found else None
+
+
+def expect_bob_sees(bob, expected):
+    """Wait until bob has `expected` access ("read", "write" or None) on each object."""
+    for (type_name, object_id), access in expected.items():
+        write_key = "mayWrite" if type_name == "AddressBook" else "mayWriteAll"
+        read_key = "mayRead" if type_name == "AddressBook" else "mayReadItems"
+
+        def matches(type_name=type_name, object_id=object_id, access=access):
+            rights = rights_of_bob(bob, type_name, object_id)
+            if access is None:
+                return rights is None
+            if rights is None or not rights.get(read_key):
+                return False
+            return bool(rights.get(write_key)) == (access == "write")
+
+        wait_for(matches, f"bob has {access!r} access to {type_name} {object_id}")
+    say(f"bob sees: {list(expected.values())}")
 
 
 def setup():
@@ -195,6 +248,11 @@ def run():
     book_a_id = find_by_name(books, BOOK_A_NAME, "AddressBook")
     book_b_id = find_by_name(books, BOOK_B_NAME, "AddressBook")
     cal_id = find_by_name(calendars, CAL_NAME, "Calendar")
+    bob = _bob(server.account_id)
+    book_a = ("AddressBook", book_a_id)
+    book_b = ("AddressBook", book_b_id)
+    calendar = ("Calendar", cal_id)
+    expect_bob_sees(bob, {book_a: None, book_b: None, calendar: None})
 
     # 1. Open Sharing page and select Alpha Contacts.
     editor = open_page()
@@ -240,6 +298,7 @@ def run():
     if shared_with(server, "Calendar", cal_id, principal_id) is not None:
         raise ScenarioFailure("Work Calendar was unexpectedly shared")
     say("server: Alpha Contacts shared Read-only; Beta Contacts and Work Calendar untouched")
+    expect_bob_sees(bob, {book_a: "read", book_b: None, calendar: None})
 
     # 3. Change Alpha Contacts share to Read and write.
     row = wait_for(
@@ -287,6 +346,7 @@ def run():
         "Alpha Contacts updated to Read and write",
     )
     say(f"server: Alpha Contacts updated to Read and write ({book_a_rights})")
+    expect_bob_sees(bob, {book_a: "write", book_b: None, calendar: None})
 
     # 4. Switch to Work Calendar, add Read and write, then remove it.
     select_combo_by_name(collection_combo(editor), f"Calendar: {CAL_NAME}")
@@ -314,6 +374,7 @@ def run():
     if not cal_rights.get("mayWriteAll"):
         raise ScenarioFailure(f"Work Calendar share is not Read and write: {cal_rights}")
     screenshot("sharing-calendar-added")
+    expect_bob_sees(bob, {book_a: "write", calendar: "write"})
 
     row = wait_for(
         lambda: find(editor, "table cell", principal_display),
@@ -334,6 +395,7 @@ def run():
     if shared_with(server, "AddressBook", book_a_id, principal_id) is None:
         raise ScenarioFailure("removing Work Calendar share also removed Alpha Contacts share")
     say("server: Work Calendar share added and removed while Alpha Contacts stayed shared")
+    expect_bob_sees(bob, {book_a: "write", calendar: None})
 
     # 5. Switch back to Alpha Contacts and remove its share.
     select_combo_by_name(collection_combo(editor), f"Address Book: {BOOK_A_NAME}")
@@ -355,9 +417,59 @@ def run():
     )
     screenshot("sharing-removed")
     say("server: Alpha Contacts share removed")
+    expect_bob_sees(bob, {book_a: None, book_b: None, calendar: None})
+
+    # 6. Add a calendar share and close the editor while the save is in flight.
+    select_combo_by_name(collection_combo(editor), f"Calendar: {CAL_NAME}")
+    wait_for(lambda: find(editor, "status bar", NO_SHARES), "Work Calendar shows no shares")
+    click_at(loaded(editor))
+    dialog = wait_for(lambda: window(ADD_DIALOG), "the Add Share dialog for calendar")
+    entry = wait_for(lambda: find(dialog, "text"), "the person entry")
+    set_text(entry, principal)
+    access_combo = wait_for(lambda: find(dialog, "combo box"), "the access combo")
+    access_combo.querySelection().selectChild(READ_ONLY_ROW)
+    wait_for(
+        lambda: selected_item_name(access_combo) == READ_ONLY_NAME,
+        f"access combo shows {READ_ONLY_NAME!r}",
+    )
+    click_button(dialog, "Add")
+    start = time.monotonic()
+    wait_for(lambda: window(ADD_DIALOG) is None, "the Add Share dialog closes")
+    close_with_cancel(editor)
+    closed_after = time.monotonic() - start
+    if closed_after >= SAVE_DELAY_MS / 1000:
+        raise ScenarioFailure(f"the editor closed after {closed_after:.1f} s, after the save")
+    say(f"the account editor closed {closed_after:.1f} s after Add, with the save in flight")
+    expect_bob_sees(bob, {book_a: None, calendar: "read"})
+    time.sleep(1)
+    if evolution() is None:
+        raise ScenarioFailure("Evolution is gone after the save of a closed editor")
+
+    editor = open_page()
+    loaded(editor)
+    select_combo_by_name(collection_combo(editor), f"Calendar: {CAL_NAME}")
+    wait_for(
+        lambda: find(editor, "table cell", principal_display),
+        f"{principal_display!r} listed on the calendar after the editor opens again",
+    )
+    wait_for(
+        lambda: find(editor, "table cell", READ_ONLY_NAME),
+        f"{READ_ONLY_NAME!r} listed on the calendar",
+    )
+    screenshot("sharing-saved-after-close")
+    say("the Sharing page shows the share that the closed editor saved")
 
     close_with_cancel(editor)
     expect_no_errors()
 
 
-main(setup, run)
+main(
+    setup,
+    run,
+    mock_args=(
+        "--bearer-identity",
+        f"{BOB_TOKEN}:{PRINCIPAL}",
+        "--delay-method",
+        f"Calendar/set:{SAVE_DELAY_MS}",
+    ),
+)
