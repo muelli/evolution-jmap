@@ -6,7 +6,7 @@
 
 use jmap_client::{Client, Credentials};
 use jmap_collection_sync::{ChildKind, Doomed, Requested, create_collection, delete_collection};
-use jmap_mock::{DEFAULT_ACCOUNT_ID, MockServer};
+use jmap_mock::{DEFAULT_ACCOUNT_ID, HostileScenario, MockServer};
 use jmap_proto::Id;
 use jmap_tracing_capture::{capture, has};
 use tracing::Level;
@@ -111,8 +111,17 @@ fn deleting_a_calendar_traces_the_account_and_collection_id_on_success() {
 }
 
 #[test]
-fn deleting_a_collection_the_server_does_not_hold_traces_the_failure() {
+fn a_destroy_that_the_server_refuses_traces_the_failure() {
     let server = MockServer::builder().start();
+    {
+        let state = server.state();
+        let mut state = state.lock().unwrap();
+        state
+            .hostile_scenarios
+            .insert(HostileScenario::FailingAdvertisedCapability);
+        // The mock fails each method with this name prefix.
+        state.failing_capability = Some("AddressBook/".to_owned());
+    }
 
     let (_, captured) = capture(|| {
         let _ = delete_collection(

@@ -33,6 +33,9 @@
 //! populate then finds the collection again and writes a *new* source for it.
 //! The delete seems to succeed, then reverses itself, and the source loses its
 //! uid and offline cache.
+//!
+//! One refusal is a success: `notFound` for the collection. The server does
+//! not have it, so no populate can find it again.
 
 use jmap_client::Client;
 use jmap_client::expect_destroyed;
@@ -124,6 +127,22 @@ fn rejects_on_destroy_remove_contents(error: &jmap_client::Error) -> bool {
             })
 }
 
+/// Makes the `notFound` refusal of a destroy (RFC 8620 Section 5.3) a success.
+///
+/// The server does not have the collection, which is the result that the delete
+/// asks for. This occurs after a destroy whose answer was lost.
+fn destroyed_or_gone(checked: Result<(), jmap_client::Error>) -> Result<(), jmap_client::Error> {
+    match checked {
+        Err(jmap_client::Error::Set(refusal))
+            if refusal.error_type == jmap_proto::error::set::NOT_FOUND =>
+        {
+            tracing::debug!("the server no longer has the collection");
+            Ok(())
+        }
+        other => other,
+    }
+}
+
 /// Destroys `doomed` on the server.
 ///
 /// [`CollectionLayout`] resolves the account, as for a discovery and a create.
@@ -179,7 +198,7 @@ pub fn delete_collection(client: &Client, doomed: &Doomed) -> Result<(), DeleteF
                 .inspect_err(|error| {
                     tracing::warn!(account_id, ?kind, collection_id, %error, "collection destroy failed");
                 })?;
-            expect_destroyed(&response, &collection).inspect_err(|error| {
+            destroyed_or_gone(expect_destroyed(&response, &collection)).inspect_err(|error| {
                 tracing::warn!(account_id, ?kind, collection_id, %error, "collection destroy failed");
             })?;
         }
@@ -206,7 +225,7 @@ pub fn delete_collection(client: &Client, doomed: &Doomed) -> Result<(), DeleteF
             .inspect_err(|error| {
                 tracing::warn!(account_id, ?kind, collection_id, %error, "collection destroy failed");
             })?;
-            expect_destroyed(&response, &collection).inspect_err(|error| {
+            destroyed_or_gone(expect_destroyed(&response, &collection)).inspect_err(|error| {
                 tracing::warn!(account_id, ?kind, collection_id, %error, "collection destroy failed");
             })?;
         }
@@ -221,7 +240,25 @@ mod tests {
 
     use serde_json::Value;
 
-    use super::rejects_on_destroy_remove_contents;
+    use super::{destroyed_or_gone, rejects_on_destroy_remove_contents};
+
+    fn refusal(error_type: &str) -> Result<(), jmap_client::Error> {
+        Err(jmap_client::Error::Set(jmap_proto::error::SetError::new(
+            error_type,
+        )))
+    }
+
+    #[test]
+    fn only_not_found_makes_a_refused_destroy_a_success() {
+        assert!(destroyed_or_gone(refusal(jmap_proto::error::set::NOT_FOUND)).is_ok());
+        // The collection is still on the server after each of these.
+        assert!(destroyed_or_gone(refusal(jmap_proto::error::set::FORBIDDEN)).is_err());
+        assert!(destroyed_or_gone(refusal("addressBookHasContents")).is_err());
+        assert!(
+            destroyed_or_gone(Err(jmap_client::Error::Protocol("no answer".to_owned()))).is_err()
+        );
+        assert!(destroyed_or_gone(Ok(())).is_ok());
+    }
 
     fn invalid_arguments(names: &[&str]) -> jmap_client::Error {
         jmap_client::Error::Method(
