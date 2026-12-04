@@ -12,6 +12,19 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [0.8.1-rc.2] - 2026-12-04
+
+### Added
+- WebSocket fault and load hooks: `WebSocketUpgradeFault` with
+  `websocket_upgrade_fault()` and `websocket_request_delay()` on
+  `MockServerBuilder`; `set_websocket_upgrade_fault()`,
+  `websocket_upgrade_attempts()`, `blackhole_websocket_connections()`,
+  `drop_next_websocket_after_dispatch()`, `set_websocket_request_delay()`,
+  `set_max_concurrent_requests()` and
+  `peak_concurrent_websocket_requests()` on `MockServer`. (`28c9f7a7`)
+- `WebSocketUpgradeFault::CloseBeforeResponse`: the server closes the
+  connection before it answers the upgrade request. (`c9022a0a`)
+
 ## [0.8.1-rc.1] - 2026-12-02
 
 ### Added
