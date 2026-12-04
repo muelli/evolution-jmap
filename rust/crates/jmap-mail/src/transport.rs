@@ -125,10 +125,22 @@ impl JmapTransport {
     ///
     /// [`JmapStore::store_connection`]: crate::store::JmapStore::store_connection
     pub fn install_connection(&self, sync: MailSync) {
+        self.install_connection_unless(sync, &|| false);
+    }
+
+    /// Installs `sync` as [`JmapTransport::install_connection`] does, unless
+    /// `superseded` returns true under the write lock. Then it changes nothing
+    /// and returns false.
+    pub fn install_connection_unless(&self, sync: MailSync, superseded: &dyn Fn() -> bool) -> bool {
         if let Some(connection) = self.connection() {
+            let mut guard = write(connection);
+            if superseded() {
+                return false;
+            }
             tracing::debug!("installing connection in transport");
-            *write(connection) = Some(sync);
+            *guard = Some(sync);
         }
+        true
     }
 
     /// Drops the connection and tells whether one was there.
@@ -411,8 +423,8 @@ impl JmapTransport {
 // SAFETY: `JmapTransport` is the instance struct of the type `transport_type`
 // registers. That type derives from `CamelTransport`, from `CamelService`.
 unsafe impl Connected for JmapTransport {
-    fn hold_connection(&self, sync: MailSync) {
-        self.install_connection(sync);
+    fn hold_connection(&self, sync: MailSync, superseded: &dyn Fn() -> bool) -> bool {
+        self.install_connection_unless(sync, superseded)
     }
 
     fn release_connection(&self, superseded: &dyn Fn() -> bool) -> bool {

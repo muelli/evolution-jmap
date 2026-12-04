@@ -17,6 +17,7 @@ use std::ptr;
 use std::time::Duration;
 
 use common::Account;
+use common::race::StorePtr;
 use common::signals::Context;
 use eds_sys::{
     CAMEL_NETWORK_SECURITY_METHOD_NONE, CAMEL_SERVICE_CONNECTED, CamelFolder, CamelNetworkSettings,
@@ -29,6 +30,12 @@ use eds_sys::{
 };
 use glib_sys::{G_PRIORITY_DEFAULT, GError, GFALSE, GTRUE, g_error_free};
 use gobject_sys::{GObject, g_object_unref};
+use jmap_backend_core::source::ConnectTarget;
+use jmap_client::Credentials;
+use jmap_client::transport::{CancelFlag, CancelScope};
+use jmap_mail::connect::StoreError;
+use jmap_mail::server::ServerConfig;
+use jmap_mail::service::authenticate;
 use jmap_mock::MockServer;
 use jmap_proto::mail::role;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -464,4 +471,62 @@ fn a_connect_during_a_disconnect_keeps_the_connection_that_camel_reports() {
             "round {round}: the connected store does not listen for push"
         );
     }
+}
+
+/// Work Offline can cancel a connect after its network part. Camel then starts
+/// the disconnect at once, and the connect waits for that disconnect to end.
+/// The cancelled connect must not install its connection and push after it.
+#[test]
+fn a_connect_that_camel_cancelled_during_a_disconnect_installs_nothing() {
+    let server = MockServer::builder().start();
+    let account = Account::open();
+    let config = ServerConfig {
+        target: ConnectTarget::Origin(server.origin().to_owned()),
+        user: None,
+        rebase_urls: false,
+    };
+    let flag = CancelFlag::new();
+
+    let outcome = std::thread::scope(|scope| {
+        let connect = std::sync::OnceLock::new();
+        // The disconnect holds the transition lock of the store while this
+        // closure runs. The connect opens its session and then waits for it.
+        account.jmap().drop_connection_unless(&|| {
+            connect.get_or_init(|| {
+                // SAFETY: the scope joins the connect thread before `account` drops.
+                let store = unsafe { StorePtr::new(account.jmap()) };
+                let (flag, config) = (&flag, &config);
+                let handle = scope.spawn(move || {
+                    let _scope = CancelScope::install(flag);
+                    authenticate(store.borrow(), config, Credentials::none())
+                });
+                std::thread::sleep(Duration::from_secs(1));
+                // Camel cancels the connect when the disconnect starts.
+                flag.cancel();
+                handle
+            });
+            false
+        });
+        connect
+            .into_inner()
+            .expect("the disconnect asked once")
+            .join()
+            .expect("the connect thread panicked")
+    });
+
+    assert!(
+        matches!(
+            outcome,
+            Err(StoreError::Client(jmap_client::Error::Cancelled))
+        ),
+        "the cancelled connect answered {outcome:?}"
+    );
+    assert!(
+        !account.jmap().is_connected(),
+        "the store keeps the connection of a cancelled connect"
+    );
+    assert!(
+        !account.jmap().is_pushing(),
+        "the store listens for push after the disconnect"
+    );
 }
