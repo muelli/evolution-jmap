@@ -135,9 +135,11 @@ fn a_new_shared_websocket_after_a_drop_refreshes_the_gap() {
     }
     .expect("push starts");
     server.wait_for_websocket_push_subscriber(Duration::from_secs(5));
+    rx.recv_timeout(Duration::from_secs(5))
+        .expect("the first connect refreshes one time");
     assert!(
         rx.recv_timeout(Duration::from_millis(300)).is_err(),
-        "the first connect is not a gap"
+        "the first connect refreshes only one time"
     );
 
     server.drop_websocket_connections();
@@ -148,6 +150,49 @@ fn a_new_shared_websocket_after_a_drop_refreshes_the_gap() {
     assert!(wait_until(Duration::from_secs(5), || {
         server.websocket_push_subscribers() == 1
     }));
+
+    push.stop();
+    // SAFETY: releases this test's sole reference to `backend`.
+    unsafe { g_object_unref(backend) };
+}
+
+#[test]
+fn a_change_before_push_is_up_gets_a_refresh_on_the_first_connect() {
+    let server = MockServer::builder()
+        .with_websocket()
+        .bearer_token("token")
+        .start();
+    let client = Client::builder()
+        .websocket_config(fast_config())
+        .connect(server.origin(), Credentials::bearer("token"))
+        .expect("connect");
+    // The backend reads its state here. Then the server changes, with no
+    // push subscriber yet: no client gets this `StateChange`.
+    client.echo(json!({"read": 1})).expect("first read");
+    assert_eq!(server.websocket_push_subscribers(), 0);
+    server.push_state_change(&change(&server, "Email", "s1"));
+
+    let backend = plain_object();
+    let (tx, rx) = channel();
+    // SAFETY: `backend` is a live `GObject` owned by this test until `g_object_unref`.
+    let mut push = unsafe {
+        push::start_for_with(
+            backend,
+            &client,
+            &server.account_id(),
+            &["Email", "Mailbox"],
+            move |_object, matched| {
+                let _ = tx.send(matched.to_vec());
+            },
+        )
+    }
+    .expect("push starts");
+    server.wait_for_websocket_push_subscriber(Duration::from_secs(5));
+
+    let first = rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("push came up after a change, but no refresh ran for that change");
+    assert_eq!(first, vec!["Email".to_owned(), "Mailbox".to_owned()]);
 
     push.stop();
     // SAFETY: releases this test's sole reference to `backend`.

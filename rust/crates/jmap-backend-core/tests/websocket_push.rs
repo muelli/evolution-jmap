@@ -626,7 +626,8 @@ fn websocket_push_reconnects_after_drop_connection_resumes_push_state_and_refres
     assert!(push.is_websocket());
 
     let deadline = Instant::now() + Duration::from_secs(5);
-    while refreshes.load(Ordering::SeqCst) < 1 {
+    // The first connect gives one refresh, and "s1" gives one more.
+    while refreshes.load(Ordering::SeqCst) < 2 {
         assert!(Instant::now() < deadline, "first refresh never arrived");
         thread::sleep(Duration::from_millis(10));
     }
@@ -638,7 +639,7 @@ fn websocket_push_reconnects_after_drop_connection_resumes_push_state_and_refres
 
     // The reconnect gives one refresh for the gap, and "s2" gives one more.
     let deadline = Instant::now() + Duration::from_secs(5);
-    while refreshes.load(Ordering::SeqCst) < 3 {
+    while refreshes.load(Ordering::SeqCst) < 4 {
         assert!(
             Instant::now() < deadline,
             "post-reconnect refresh never arrived"
@@ -650,7 +651,7 @@ fn websocket_push_reconnects_after_drop_connection_resumes_push_state_and_refres
     thread::sleep(Duration::from_millis(200));
     assert_eq!(
         refreshes.load(Ordering::SeqCst),
-        3,
+        4,
         "repeated state across reconnect must not trigger an extra refresh"
     );
 
@@ -737,6 +738,11 @@ fn websocket_push_stops_cleanly_and_ignores_pushes_after_stop_or_backend_unref()
         assert!(Instant::now() < deadline, "websocket push never enabled");
         thread::sleep(Duration::from_millis(10));
     }
+    // The first connect gives one refresh.
+    while refreshes.load(Ordering::SeqCst) < 1 {
+        assert!(Instant::now() < deadline, "first refresh never arrived");
+        thread::sleep(Duration::from_millis(10));
+    }
 
     let started = Instant::now();
     push.stop();
@@ -749,7 +755,7 @@ fn websocket_push_stops_cleanly_and_ignores_pushes_after_stop_or_backend_unref()
     thread::sleep(Duration::from_millis(250));
     assert_eq!(
         refreshes.load(Ordering::SeqCst),
-        0,
+        1,
         "pushes after stop() must not invoke refresh"
     );
     // SAFETY: releases this test's sole reference to `backend`.
@@ -816,7 +822,8 @@ fn websocket_push_stops_cleanly_and_ignores_pushes_after_stop_or_backend_unref()
     .expect("push must start over WebSocket");
 
     let deadline = Instant::now() + Duration::from_secs(5);
-    while refreshes_b.load(Ordering::SeqCst) == 0 {
+    // The first connect gives one refresh, and the first push gives one more.
+    while refreshes_b.load(Ordering::SeqCst) < 2 {
         assert!(Instant::now() < deadline, "first push never arrived");
         thread::sleep(Duration::from_millis(10));
     }
@@ -827,7 +834,7 @@ fn websocket_push_stops_cleanly_and_ignores_pushes_after_stop_or_backend_unref()
     thread::sleep(Duration::from_millis(250));
     assert_eq!(
         refreshes_b.load(Ordering::SeqCst),
-        1,
+        2,
         "action must not run after backend GObject is finalized"
     );
     push_b.stop();
