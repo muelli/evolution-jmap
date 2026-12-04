@@ -14,19 +14,38 @@ use std::time::Duration;
 
 /// Cooperative cancellation flag shared between an operation and its caller.
 #[derive(Debug, Clone, Default)]
-pub struct CancelFlag(Arc<AtomicBool>);
+pub struct CancelFlag {
+    own: Arc<AtomicBool>,
+    /// A child flag is also cancelled when its parent is cancelled.
+    parent: Option<Box<CancelFlag>>,
+}
 
 impl CancelFlag {
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// Return a flag that is cancelled by its own `cancel` or by a cancel of `parent`.
+    #[cfg(feature = "websocket")]
+    pub(crate) fn child_of(parent: Option<&CancelFlag>) -> Self {
+        Self {
+            own: Arc::default(),
+            parent: parent.cloned().map(Box::new),
+        }
+    }
+
     pub fn cancel(&self) {
-        self.0.store(true, Ordering::SeqCst);
+        self.own.store(true, Ordering::SeqCst);
+    }
+
+    /// Return `true` when this flag itself is cancelled, not only its parent.
+    #[cfg(feature = "websocket")]
+    pub(crate) fn is_cancelled_here(&self) -> bool {
+        self.own.load(Ordering::SeqCst)
     }
 
     pub fn is_cancelled(&self) -> bool {
-        self.0.load(Ordering::SeqCst)
+        self.own.load(Ordering::SeqCst) || self.parent.as_ref().is_some_and(|p| p.is_cancelled())
     }
 }
 
