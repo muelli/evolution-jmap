@@ -16,6 +16,11 @@ SPDX-License-Identifier: GPL-3.0-or-later
   close, the download waited 30 seconds and failed. Now Evolution opens a
   new connection after 15 seconds of idle time. The fix is in `ureq` 3.4;
   a build needs that version or a later one.
+- The folder that you have open stays selected when a different client
+  renames a folder that you are not subscribed to. Before, Evolution built
+  the full folder tree of the account again and lost the selection. A
+  server creates a folder as unsubscribed when the client does not say
+  otherwise, so this happened often with some other mail clients.
 - A read that Evolution sends over HTTP while its WebSocket is down no
   longer waits for the 30 second timeout when the WebSocket comes back.
   The read goes again over the new WebSocket at once. A read that fails

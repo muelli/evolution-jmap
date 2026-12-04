@@ -569,6 +569,48 @@ fn a_mailbox_that_another_client_renamed_is_announced_alone() {
     assert_eq!(event.folders[0].display_name, "Plans");
 }
 
+fn unsubscribe_on_server(mail: &Mail, name: &str) {
+    mail.on_server(|account| {
+        let (id, mailbox) = account
+            .mailboxes
+            .iter()
+            .find(|(_, mailbox)| mailbox.name == name)
+            .map(|(id, mailbox)| (id.clone(), mailbox.clone()))
+            .expect("the mailbox is seeded");
+        let unsubscribed = mailbox.is_subscribed(false);
+        account
+            .mailboxes
+            .transaction(|transaction| transaction.update(&id, unsubscribed));
+    });
+}
+
+/// A server creates a mailbox unsubscribed when the client does not name
+/// `isSubscribed`. Such a subtree has no row in the folder tree, so a
+/// rename of it by another client gets no signal. `folder-info-stale`
+/// would build the full tree again and lose the folder that the user has
+/// open.
+#[test]
+fn a_mailbox_with_no_subscribed_folder_that_another_client_renamed_is_not_announced() {
+    let context = Context::push();
+    let mail = connected();
+    unsubscribe_on_server(&mail, "Nineteen");
+    unsubscribe_on_server(&mail, "Projects");
+    mail.pushed_mailbox_change();
+    watch_store(mail.account.store);
+    assert_eq!(
+        signals_and_paths(events(&context)),
+        [
+            pair("folder-unsubscribed", "Projects"),
+            pair("folder-unsubscribed", "Projects/Nineteen"),
+        ]
+    );
+
+    rename_on_server(&mail, "Projects", "Plans");
+    mail.pushed_mailbox_change();
+
+    assert_eq!(signals_and_paths(events(&context)), []);
+}
+
 /// After the announcement, the new path opens the folder. The store edits
 /// its listing before it tells Evolution about the new row.
 #[test]
