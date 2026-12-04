@@ -4,6 +4,7 @@
 //! Mail operations (RFC 8621).
 
 use std::collections::BTreeMap;
+use std::sync::atomic::Ordering;
 
 use jmap_proto::error::SetError;
 use jmap_proto::mail::{
@@ -153,27 +154,56 @@ const MAILBOX_PROPERTIES_WITH_SHARING: &[&str] = &[
     "shareWith",
 ];
 
+/// Return `true` if the server refused `shareWith` as an invalid argument (RFC 8620 Section 5.1).
+fn refuses_share_with(error: &Error) -> bool {
+    let Error::Method(error) = error else {
+        return false;
+    };
+    error.error_type == jmap_proto::error::method::INVALID_ARGUMENTS
+        && error
+            .extra
+            .get("arguments")
+            .and_then(Value::as_array)
+            .is_some_and(|arguments| {
+                arguments
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .any(|argument| argument.contains("shareWith"))
+            })
+}
+
 impl Client {
     /// Fetch all mailboxes for an account (`Mailbox/get` with `ids: null`).
     ///
     /// Returns the full response containing the mailbox list and state string.
     /// The state string is required for incremental sync via `Mailbox/changes`.
     pub fn mailbox_get(&self, account_id: &Id) -> Result<GetResponse<Mailbox>, Error> {
-        let mut request = GetRequest::all(account_id.clone());
-        if self
+        const USING: &[&str] = &[CAPABILITY_CORE, CAPABILITY_MAIL];
+        let all = GetRequest::all(account_id.clone());
+        let ask_share_with = self
             .session()
             .capabilities
             .contains_key(CAPABILITY_PRINCIPALS)
-        {
-            request = request.properties(
+            && !self.mailbox_share_with_refused.load(Ordering::Relaxed);
+        if ask_share_with {
+            let request = all.clone().properties(
                 MAILBOX_PROPERTIES_WITH_SHARING
                     .iter()
                     .copied()
                     .map(String::from),
             );
+            match self.single_call_expecting(USING, "Mailbox/get", &request, refuses_share_with) {
+                Ok(arguments) => return Ok(serde_json::from_value(arguments)?),
+                Err(error) if refuses_share_with(&error) => {
+                    // A server with principals can still lack Mailbox sharing (Cyrus 3.13).
+                    tracing::debug!(%error, "the server refuses Mailbox shareWith; fetching without it");
+                    self.mailbox_share_with_refused
+                        .store(true, Ordering::Relaxed);
+                }
+                Err(error) => return Err(error),
+            }
         }
-        let arguments =
-            self.single_call(&[CAPABILITY_CORE, CAPABILITY_MAIL], "Mailbox/get", &request)?;
+        let arguments = self.single_call(USING, "Mailbox/get", &all)?;
         Ok(serde_json::from_value(arguments)?)
     }
 

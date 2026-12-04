@@ -4,7 +4,7 @@
 //! The blocking JMAP client.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{OnceLock, PoisonError, RwLock};
 use std::time::Duration;
 
@@ -365,6 +365,7 @@ impl ClientBuilder {
             request_limiter,
             max_size_request,
             upload_limiter: ConcurrencyLimiter::new(None),
+            mailbox_share_with_refused: AtomicBool::new(false),
             #[cfg(feature = "websocket")]
             websocket_disabled_by_config,
             #[cfg(feature = "websocket")]
@@ -410,6 +411,8 @@ pub struct Client {
     pub(crate) request_limiter: std::sync::Arc<ConcurrencyLimiter>,
     pub(crate) max_size_request: std::sync::Arc<AtomicU64>,
     pub(crate) upload_limiter: ConcurrencyLimiter,
+    /// True after the server refused `shareWith` in `Mailbox/get` `properties`.
+    pub(crate) mailbox_share_with_refused: AtomicBool,
     #[cfg(feature = "websocket")]
     websocket_disabled_by_config: bool,
     #[cfg(feature = "websocket")]
