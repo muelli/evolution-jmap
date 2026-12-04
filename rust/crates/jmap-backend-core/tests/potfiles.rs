@@ -220,8 +220,30 @@ fn source_text(root: &Path, path: &str) -> String {
     })
 }
 
+/// The `translatable="yes"` texts of a GtkBuilder `.ui` file.
+fn ui_messages(text: &str) -> Vec<String> {
+    text.split("translatable=\"yes\"")
+        .skip(1)
+        .filter_map(|rest| {
+            let start = rest.find('>')? + 1;
+            let end = start + rest[start..].find('<')?;
+            Some(
+                rest[start..end]
+                    .replace("&lt;", "<")
+                    .replace("&gt;", ">")
+                    .replace("&quot;", "\"")
+                    .replace("&apos;", "'")
+                    .replace("&amp;", "&"),
+            )
+        })
+        .collect()
+}
+
 /// Whether `path` holds a string marked for extraction.
 fn marks_a_string(root: &Path, path: &str) -> bool {
+    if path.ends_with(".ui") {
+        return !ui_messages(&source_text(root, path)).is_empty();
+    }
     let code = code_of(&source_text(root, path));
     MARKERS
         .iter()
@@ -381,9 +403,13 @@ fn marked_messages(root: &Path) -> Vec<String> {
     listed(root)
         .iter()
         .flat_map(|path| {
+            if path.ends_with(".ui") {
+                return ui_messages(&source_text(root, path));
+            }
             marked_literals(&code_of(&source_text(root, path)))
                 .into_iter()
                 .map(|literal| unescape(&literal.raw, "a source"))
+                .collect()
         })
         .collect()
 }

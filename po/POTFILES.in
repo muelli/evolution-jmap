@@ -82,3 +82,4 @@ rust/crates/jmap-ui/src/undo_delete/shell_ext.rs
 rust/crates/jmap-ui/src/vacation/form.rs
 rust/crates/jmap-ui/src/vacation/io.rs
 rust/crates/jmap-ui/src/vacation/page.rs
+rust/crates/jmap-ui/src/vacation/page.ui

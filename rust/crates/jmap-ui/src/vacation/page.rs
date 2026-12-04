@@ -881,7 +881,7 @@ mod tests {
         unsafe { gobject_sys::g_object_new_with_properties(gtype, 0, ptr::null_mut(), ptr::null()) }
     }
 
-    use std::ffi::{c_char, c_void};
+    use std::ffi::c_char;
 
     use evo_sys::{gtk_label_get_mnemonic_widget, gtk_widget_destroy};
     use gobject_sys::g_object_get;
