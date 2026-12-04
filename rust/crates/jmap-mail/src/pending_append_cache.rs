@@ -65,6 +65,7 @@ pub struct PendingAppendCache {
 // manual impls overrides that default because of the invariant above, the
 // same reasoning `MessageCache` gives for its own identical impls.
 unsafe impl Send for PendingAppendCache {}
+// SAFETY: as for `Send` above.
 unsafe impl Sync for PendingAppendCache {}
 
 impl PendingAppendCache {

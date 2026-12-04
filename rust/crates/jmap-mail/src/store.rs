@@ -2047,10 +2047,10 @@ unsafe impl ObjectSubclass for JmapStore {
         // `CamelOfflineSettings`, which has no server. Thus this line connects
         // a JMAP account to a host.
         //
+        let service = class.cast::<CamelServiceClass>();
         // SAFETY: the class starts with CamelOfflineStoreClass, which derives
         // from CamelStoreClass, which derives from CamelServiceClass. This is
         // the contract above.
-        let service = class.cast::<CamelServiceClass>();
         unsafe { (*service).settings_type = settings_type() };
 
         // Name, connect, authenticate and disconnect. They are in

@@ -248,5 +248,6 @@ unsafe fn change(
 /// has the prerequisite `CamelStore` (the eds-sys test tests/camel.rs checks
 /// this). Thus each instance that receives this vfunc is a `CamelStore`.
 unsafe fn borrow<'a>(subscribable: *mut CamelSubscribable) -> Option<&'a JmapStore> {
+    // SAFETY: the contract above. The cast keeps the address of the instance.
     unsafe { JmapStore::borrow(subscribable.cast::<CamelStore>()) }
 }

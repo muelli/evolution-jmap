@@ -224,6 +224,9 @@ unsafe extern "C" fn auto_configure(
     guard(
         "JmapConfigServiceBackend::auto_configure",
         GFALSE,
+        // SAFETY: Evolution calls this vfunc with its live backend and lookup;
+        // it checks both before the call. The helper gets the two out
+        // pointers unchanged, as in evolution-ews.
         || unsafe {
             e_mail_config_service_backend_auto_configure_for_kind(
                 backend,
@@ -546,15 +549,12 @@ unsafe fn insert_entries(
         if authentication.is_null() {
             continue;
         }
-        // SAFETY: `authentication` is the collection's own extension, checked
-        // non-NULL above (created above, and owned by `collection`), and
-        // `entry` is a live `GtkEntry` with a string `text` property; the
-        // binding is `(transfer none)`, owned by the two objects that it
-        // connects, and it lives longer than this call. For `RowKind::Port`
-        // the target property is `guint16`, not a string, and
-        // `port_to_text`/`text_to_port` convert between the two; their docs
-        // give the `GBindingTransformFunc` contract that they satisfy.
         match kind {
+            // SAFETY: `authentication` is the collection's own extension, checked
+            // non-NULL above (created above, and owned by `collection`), and
+            // `entry` is a live `GtkEntry` with a string `text` property; the
+            // binding is `(transfer none)`, owned by the two objects that it
+            // connects, and it lives longer than this call.
             RowKind::Text => unsafe {
                 e_binding_bind_property(
                     authentication,
@@ -564,6 +564,10 @@ unsafe fn insert_entries(
                     G_BINDING_BIDIRECTIONAL | G_BINDING_SYNC_CREATE,
                 );
             },
+            // SAFETY: as for the text row. The target property is `guint16`,
+            // not a string, and `port_to_text`/`text_to_port` convert between
+            // the two; their docs give the `GBindingTransformFunc` contract
+            // that they satisfy.
             RowKind::Port => unsafe {
                 e_binding_bind_property_full(
                     authentication,
@@ -626,9 +630,9 @@ unsafe fn insert_entries(
 
     // The security toggle: one check button across both columns, on the row
     // after the authentication combo.
+    let label_text = cstring_lossy(&translate(SECURE_LABEL));
     // SAFETY: `label_text` lives longer than the call, which is all that
     // `gtk_check_button_new_with_mnemonic` needs: it copies the string.
-    let label_text = cstring_lossy(&translate(SECURE_LABEL));
     let check = unsafe { gtk_check_button_new_with_mnemonic(label_text.as_ptr()) };
     // SAFETY: `check` is newly constructed above and is a `GtkWidget`; `grid`
     // is the live grid that holds all other rows.
@@ -1134,6 +1138,7 @@ unsafe extern "C" fn check_complete(backend: *mut EMailConfigServiceBackend) -> 
                 // server of an existing standalone account before `setup`
                 // would replace it with an address-derived guess; see its doc.
                 if !unsafe { seed_existing(collection, source, &address) } {
+                    // SAFETY: as above.
                     unsafe { setup(collection, &address) };
                 }
             }

@@ -263,9 +263,9 @@ pub fn register() -> &'static CamelProvider {
             priv_: ptr::null_mut(),
         });
 
+        let provider = Box::into_raw(provider);
         // SAFETY: the struct is leaked, so it outlives the call and every
         // later `camel_provider_get`; every pointer in it is 'static.
-        let provider = Box::into_raw(provider);
         unsafe { camel_provider_register(provider) };
         // SAFETY: leaked, so nothing can free it or move it, and nothing
         // writes to it after registration, which happens before it is

@@ -209,6 +209,7 @@ pub struct MessageCache {
 // is neither `Send` nor `Sync` (its own docs tell why). This pair of manual
 // impls overrides that default because of the invariant above.
 unsafe impl Send for MessageCache {}
+// SAFETY: as for `Send` above.
 unsafe impl Sync for MessageCache {}
 
 impl MessageCache {
@@ -898,12 +899,11 @@ pub(crate) unsafe fn read_all(input: *mut gio_sys::GInputStream, uid: &str) -> O
             )
         };
         if read < 0 {
+            // SAFETY: `error` is NULL or the GError that the failed read set.
+            let detail = unsafe { describe(error) };
             log_critical_for_message(
                 uid,
-                &format!(
-                    "the cached copy of message {uid} could not be read: {}",
-                    unsafe { describe(error) }
-                ),
+                &format!("the cached copy of message {uid} could not be read: {detail}"),
             );
             // SAFETY: an owned GError or NULL.
             unsafe { g_clear_error(&mut error) };
