@@ -766,7 +766,8 @@ unsafe fn load_contact_for_reconcile(
 ///
 /// # Safety
 ///
-/// Out-parameters, `cancellable`, and `error` must be valid per EDS vfunc contracts.
+/// `meta_backend` must be NULL or an instance of this type. `cancellable` must be NULL or
+/// a valid `GCancellable`, and `error` NULL or a valid, NULL `GError **`, as for a vfunc.
 ///
 /// [`observe`]: jmap_backend_core::cancel::observe
 unsafe fn with_connection(
@@ -776,6 +777,8 @@ unsafe fn with_connection(
     error: *mut *mut GError,
     mut f: impl FnMut(&BookSync, *mut *mut GError) -> gboolean,
 ) -> gboolean {
+    // SAFETY: the pointers obey the contract of this function, which is the contract of
+    // `instance`, `observe`, `guard_bool` and the retry. Each call only borrows them.
     unsafe {
         guard_bool(context, error, || {
             let _cancel = observe(cancellable);
@@ -947,6 +950,7 @@ unsafe fn refresh_credentials(
 /// dispatches a class's vfuncs on instances of that class, so the cast is the
 /// same one every `G_DEFINE_TYPE` backend makes.
 unsafe fn instance<'a>(meta_backend: *mut EBookMetaBackend) -> Option<&'a JmapBookBackend> {
+    // SAFETY: NULL or an instance of this type, by this function's contract.
     unsafe { meta_backend.cast::<JmapBookBackend>().as_ref() }
 }
 

@@ -125,6 +125,8 @@
 //! it is not in the `default-members` of the workspace, and CMake runs its
 //! tests through the `rust-test-eds` target.
 
+#![cfg_attr(not(test), deny(clippy::undocumented_unsafe_blocks))]
+
 pub mod authenticate;
 pub mod backend;
 pub mod child_added;

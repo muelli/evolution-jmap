@@ -47,6 +47,7 @@ struct SendContext(*mut glib_sys::GMainContext);
 // SAFETY: the GMainContext reference is valid for the life of the process.
 // The documentation of g_main_context_invoke_full says it is thread-safe.
 unsafe impl Send for SendContext {}
+// SAFETY: a shared reference only copies the pointer, for the thread-safe invoke call.
 unsafe impl Sync for SendContext {}
 
 struct ResolverWorker {

@@ -151,6 +151,8 @@ pub unsafe fn contact_uid(contact: *mut EContact) -> Option<String> {
     if uid.is_null() {
         return None;
     }
+    // SAFETY: a non-NULL UID from `e_contact_get_const` is a NUL-terminated string. Nothing
+    // changes the contact before the copy.
     let uid = unsafe { CStr::from_ptr(uid) }
         .to_string_lossy()
         .into_owned();

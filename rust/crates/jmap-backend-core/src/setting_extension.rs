@@ -197,9 +197,9 @@ unsafe impl<S: Setting> ObjectSubclass for SettingExtension<S> {
         // extension name to a `GType`.
         unsafe { (*class).parent_class.name = S::EXTENSION_NAME.as_ptr() };
 
+        let object_class = class.cast::<GObjectClass>();
         // SAFETY: the class struct starts with `ESourceExtensionClass`, which
         // starts with `GObjectClass`. `S::PROPERTY` is `'static`.
-        let object_class = class.cast::<GObjectClass>();
         unsafe {
             (*object_class).set_property = Some(set_property::<S>);
             (*object_class).get_property = Some(get_property::<S>);
@@ -238,7 +238,9 @@ unsafe extern "C" fn set_property<S: Setting>(
         // SAFETY: GObject passes an instance of this type, after
         // `instance_init`. `value` holds the type that the pspec declares.
         let extension = unsafe { &*object.cast::<SettingExtension<S>>() };
-        S::Value::store(&extension.value, unsafe { S::Value::from_gvalue(value) });
+        // SAFETY: GObject gives a `value` of the type of the only pspec, `S::Value::GTYPE`.
+        let new_value = unsafe { S::Value::from_gvalue(value) };
+        S::Value::store(&extension.value, new_value);
     });
 }
 
@@ -259,6 +261,7 @@ unsafe extern "C" fn get_property<S: Setting>(
         }
         // SAFETY: as in `set_property`. `value` is the `GValue` to fill.
         let extension = unsafe { &*object.cast::<SettingExtension<S>>() };
+        // SAFETY: GObject gives a `value` initialised to the type of the only pspec.
         unsafe { S::Value::load(&extension.value).to_gvalue(value) };
     });
 }

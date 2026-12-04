@@ -317,6 +317,7 @@ unsafe extern "C" fn interface_init_trampoline<I: InterfaceImpl>(
     let context = format!("{}::interface_init", name.to_string_lossy());
 
     inside_class_init(|| {
+        // SAFETY: GObject gives the new vtable copy of the implementing type, with the defaults.
         guard(&context, (), || unsafe {
             I::interface_init(vtable.cast::<I::Vtable>())
         })
@@ -561,6 +562,7 @@ pub fn register_static<T: ObjectSubclass>() -> GType {
 /// `e_module_load`.
 pub unsafe fn register_dynamic<T: ObjectSubclass>(module: *mut GTypeModule) -> GType {
     debug_assert!(!module.is_null(), "register_dynamic needs a GTypeModule");
+    // SAFETY: a valid `GTypeModule`, by this function's contract.
     unsafe { register::<T>(module) }
 }
 
@@ -769,6 +771,7 @@ unsafe extern "C" fn class_init_trampoline<T: ObjectSubclass>(class: gpointer, _
     unsafe { (*class.cast::<GObjectClass>()).finalize = Some(finalize_trampoline::<T>) };
 
     inside_class_init(|| {
+        // SAFETY: GObject gives the new class struct, after the parent class init.
         guard("class_init", (), || unsafe {
             T::class_init(class.cast::<T::Class>())
         })
@@ -783,6 +786,7 @@ unsafe extern "C" fn class_init_trampoline<T: ObjectSubclass>(class: gpointer, _
 /// after that would leak. For an `EBookMetaBackend`, this includes the
 /// `ESource` and the offline cache.
 unsafe extern "C" fn finalize_trampoline<T: ObjectSubclass>(object: *mut GObject) {
+    // SAFETY: GObject finalizes an instance of `T` that no other code can get to.
     guard("finalize", (), || unsafe {
         T::finalize(object.cast::<T::Instance>())
     });
@@ -794,7 +798,9 @@ unsafe extern "C" fn finalize_trampoline<T: ObjectSubclass>(object: *mut GObject
     // SAFETY: an instance of this type exists, so its class exists. Thus the
     // class it derives from is initialised and alive.
     let parent = unsafe { g_type_class_peek(T::parent_type()) }.cast::<GObjectClass>();
-    match unsafe { parent.as_ref() }.and_then(|class| class.finalize) {
+    // SAFETY: NULL or the live parent class, as above.
+    let parent_finalize = unsafe { parent.as_ref() }.and_then(|class| class.finalize);
+    match parent_finalize {
         // SAFETY: this is the parent's own finalize, called on an instance of
         // a type derived from it. This is how C chains up.
         Some(finalize) => unsafe { finalize(object) },
@@ -809,6 +815,7 @@ unsafe extern "C" fn instance_init_trampoline<T: ObjectSubclass>(
     instance: *mut GTypeInstance,
     _class: gpointer,
 ) {
+    // SAFETY: GObject gives a zeroed instance of `T`, after the parent's `instance_init`.
     guard("instance_init", (), || unsafe {
         T::instance_init(instance.cast::<T::Instance>())
     });

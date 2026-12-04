@@ -317,8 +317,9 @@ impl SourceConfig {
         let resource =
             unsafe { extension_if_present::<ESourceResource>(source, E_SOURCE_EXTENSION_RESOURCE) };
         // This runs on a worker thread, thus the `dup_` getter.
-        // SAFETY: a live extension, by `extension_if_present`'s contract.
         let resource_id = match resource {
+            // SAFETY: a live extension, by `extension_if_present`'s contract. The `dup_`
+            // getter gives a new string or NULL, and `take_string` frees it.
             Some(resource) => unsafe { take_string(e_source_resource_dup_identity(resource)) },
             None => None,
         };

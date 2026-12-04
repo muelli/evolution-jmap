@@ -13,6 +13,8 @@
 //!
 //! [`BookSync`]: jmap_book_sync::BookSync
 
+#![cfg_attr(not(test), deny(clippy::undocumented_unsafe_blocks))]
+
 pub mod backend;
 pub mod capabilities;
 pub mod connect;

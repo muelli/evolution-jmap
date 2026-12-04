@@ -523,30 +523,45 @@ pub unsafe fn classify_failure(
         return (SilentRefreshFailureReason::NullError, None, None, 0, None);
     }
 
-    let domain = unsafe { (*error).domain };
-    let code = unsafe { (*error).code };
-    let message = unsafe { read_string((*error).message) };
+    // SAFETY: `error` is not NULL, so it is a valid GError by this function's contract.
+    // Its message is NULL or a NUL-terminated string.
+    let (domain, code, message) = unsafe {
+        (
+            (*error).domain,
+            (*error).code,
+            read_string((*error).message),
+        )
+    };
 
-    let domain_name = unsafe {
-        let ptr = glib_sys::g_quark_to_string(domain);
-        read_string(ptr)
+    // SAFETY: the quark comes from a GError, and GLib gives NULL or a static string for it.
+    let domain_name = unsafe { read_string(glib_sys::g_quark_to_string(domain)) };
+
+    // SAFETY: a valid GError, as above. The checks only read it; the quark function takes no
+    // arguments.
+    let (service_gone, store_failure, secret_not_found, io_domain) = unsafe {
+        (
+            is_service_gone(error),
+            is_secret_store_failure(error),
+            is_secret_not_found(error),
+            gio_sys::g_io_error_quark(),
+        )
     };
 
     // Ask this before the secret-store question, because it is the narrower
     // of the two D-Bus-domain outcomes. A name that nobody owns is not a
     // store failure. `is_secret_store_failure` also excludes it, so this
     // order helps the reader but is not necessary for correct results.
-    let reason = if unsafe { is_service_gone(error) } {
+    let reason = if service_gone {
         SilentRefreshFailureReason::ServiceGone
-    } else if unsafe { is_secret_store_failure(error) } {
+    } else if store_failure {
         SilentRefreshFailureReason::SecretStoreFailure
-    } else if unsafe { is_secret_not_found(error) } {
+    } else if secret_not_found {
         if crate::secret_store::default_collection_is_locked() == Some(true) {
             SilentRefreshFailureReason::KeyringLocked
         } else {
             SilentRefreshFailureReason::NoStoredSecret
         }
-    } else if domain == unsafe { gio_sys::g_io_error_quark() } {
+    } else if domain == io_domain {
         match code {
             gio_sys::G_IO_ERROR_CONNECTION_REFUSED => {
                 SilentRefreshFailureReason::ServerRejectedRefresh
@@ -746,6 +761,7 @@ pub unsafe fn access_token(
     source: *mut ESource,
     cancellable: *mut GCancellable,
 ) -> Result<String, ConnectError> {
+    // SAFETY: a valid source by this function's contract. Its UID is NULL or a string it owns.
     let account_id = unsafe { read_string(eds_sys::e_source_get_uid(source)) };
     // SAFETY: a valid source by this function's contract.
     let (holder, owned) = unsafe { credentials_source(source) };

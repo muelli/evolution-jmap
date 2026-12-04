@@ -52,7 +52,6 @@ pub unsafe fn list_existing(
     );
     let (state, components) = match sync.list_existing() {
         Ok(listed) => listed,
-        // SAFETY: `error` satisfies set_raw_gerror contract.
         Err(failure) => {
             tracing::debug!(
                 account_id,
@@ -60,6 +59,7 @@ pub unsafe fn list_existing(
                 ?failure,
                 "listing existing calendar components failed"
             );
+            // SAFETY: `error` is NULL or a valid `GError **`, by this function's contract.
             return unsafe { fail_bool(error, &failure, to_gerror) };
         }
     };
@@ -225,7 +225,6 @@ pub unsafe fn load_component(
 
     let info = match sync.load_component(&uid) {
         Ok(info) => info,
-        // SAFETY: `error` satisfies fail_bool contract.
         Err(failure) => {
             tracing::debug!(
                 account_id,
@@ -234,6 +233,7 @@ pub unsafe fn load_component(
                 ?failure,
                 "loading component failed"
             );
+            // SAFETY: `error` is NULL or a valid `GError **`, by this function's contract.
             return unsafe { fail_bool(error, &failure, to_gerror) };
         }
     };
@@ -335,13 +335,13 @@ pub unsafe fn save_component(
         match saved.uid {
             Some(uid) => Some(uid),
             // Editing without a UID would duplicate rather than update; report invalid argument.
-            // SAFETY: `error` satisfies fail_invalid contract.
             None => {
                 tracing::debug!(
                     account_id,
                     calendar_id,
                     "component was edited without an identifier"
                 );
+                // SAFETY: `error` is NULL or a valid `GError **`, by this function's contract.
                 return unsafe {
                     fail_invalid(error, "a component was edited without an identifier")
                 };
@@ -386,7 +386,6 @@ pub unsafe fn save_component(
 
     let info = match sync.save_component_since(base, &icalendar, existing_uid.as_deref(), itip) {
         Ok(info) => info,
-        // SAFETY: `error` satisfies fail_bool contract.
         Err(failure) => {
             tracing::debug!(
                 account_id,
@@ -396,6 +395,7 @@ pub unsafe fn save_component(
                 ?failure,
                 "saving component failed"
             );
+            // SAFETY: `error` is NULL or a valid `GError **`, by this function's contract.
             return unsafe { fail_bool(error, &failure, to_gerror) };
         }
     };
@@ -461,7 +461,6 @@ pub unsafe fn remove_component(
             );
             GTRUE
         }
-        // SAFETY: `error` satisfies fail_bool contract.
         Err(failure) => {
             tracing::debug!(
                 account_id,
@@ -470,6 +469,7 @@ pub unsafe fn remove_component(
                 ?failure,
                 "removing component failed"
             );
+            // SAFETY: `error` is NULL or a valid `GError **`, by this function's contract.
             unsafe { fail_bool(error, &failure, to_gerror) }
         }
     }
