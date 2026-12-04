@@ -13,6 +13,10 @@
 # message in the Inbox. Cyrus uses ports of its own (18080 and up), so a
 # dovecot oracle or a second Cyrus on the default ports does not stop it.
 # CYRUS_LIVE_KEEP=1 keeps the Cyrus container after the run.
+#
+# The scenario name "soak" runs ci/soak.sh against Cyrus. Set SOAK_LOAD_PY as
+# for ci/soak.sh. CYRUS_LIVE_SOAK_DURATION (default 30m) and
+# CYRUS_LIVE_SOAK_INTERVAL (default 5m) set the length and the sample interval.
 # The exit status is 1 if a scenario fails.
 
 set -u
@@ -107,7 +111,13 @@ failed=()
 for scenario in "${scenarios[@]}"; do
 	reset_account || exit 2
 	echo "cyrus-live: $scenario"
-	if ! "$ROOT/ci/gui-scenario/run.sh" --live "$scenario"; then
+	if [ "$scenario" = soak ]; then
+		run=("$ROOT/ci/soak.sh" --duration "${CYRUS_LIVE_SOAK_DURATION:-30m}"
+			--interval "${CYRUS_LIVE_SOAK_INTERVAL:-5m}")
+	else
+		run=("$ROOT/ci/gui-scenario/run.sh" --live "$scenario")
+	fi
+	if ! "${run[@]}"; then
 		failed+=("$scenario")
 	fi
 done
