@@ -47,6 +47,8 @@
 //! it is not in the workspace's `default-members`. CMake runs its tests
 //! through the `rust-test-eds` target.
 
+#![cfg_attr(not(test), deny(clippy::undocumented_unsafe_blocks))]
+
 pub mod api_token;
 pub mod callback;
 pub mod cancel;

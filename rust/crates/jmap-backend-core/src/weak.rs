@@ -54,6 +54,8 @@ pub struct WeakBackend {
 // Only `with_strong` gives access to the object, and it does so under a
 // strong reference.
 unsafe impl Send for WeakBackend {}
+// SAFETY: as for `Send`. Each `&self` method calls only the thread-safe `g_weak_ref_*`
+// functions.
 unsafe impl Sync for WeakBackend {}
 
 impl WeakBackend {

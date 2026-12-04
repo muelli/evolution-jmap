@@ -357,9 +357,11 @@ fn describe(address: usize) -> Frame {
         offset: address,
         symbol: None,
     };
-    // SAFETY: `dladdr` fills `info` and accepts any address.
+    // SAFETY: `Dl_info` holds only pointers and integers, so all zero bits are a valid value.
     let mut info: libc::Dl_info = unsafe { std::mem::zeroed() };
-    if unsafe { libc::dladdr(address as *const c_void, &mut info) } == 0 {
+    // SAFETY: `dladdr` fills `info` and accepts any address.
+    let found = unsafe { libc::dladdr(address as *const c_void, &mut info) };
+    if found == 0 {
         return frame;
     }
     if !info.dli_fname.is_null() {

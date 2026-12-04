@@ -51,7 +51,6 @@ pub unsafe fn list_existing(
     );
     let (state, contacts) = match sync.list_existing() {
         Ok(listed) => listed,
-        // SAFETY: `error` satisfies set_raw_gerror contract.
         Err(failure) => {
             tracing::debug!(
                 account_id,
@@ -59,6 +58,7 @@ pub unsafe fn list_existing(
                 ?failure,
                 "listing existing address book contacts failed"
             );
+            // SAFETY: `error` is NULL or a valid `GError **`, by this function's contract.
             return unsafe { fail_bool(error, &failure, to_gerror) };
         }
     };
@@ -223,7 +223,6 @@ pub unsafe fn load_contact(
 
     let info = match sync.load_contact(&uid) {
         Ok(info) => info,
-        // SAFETY: as above.
         Err(failure) => {
             tracing::debug!(
                 account_id,
@@ -232,6 +231,7 @@ pub unsafe fn load_contact(
                 ?failure,
                 "loading contact failed"
             );
+            // SAFETY: `error` is NULL or a valid `GError **`, by this function's contract.
             return unsafe { fail_bool(error, &failure, to_gerror) };
         }
     };
@@ -324,13 +324,13 @@ pub unsafe fn save_contact(
         match unsafe { marshal::contact_uid(contact) } {
             Some(uid) => Some(uid),
             // Editing without a UID would duplicate rather than update; report invalid argument.
-            // SAFETY: as above.
             None => {
                 tracing::debug!(
                     account_id,
                     address_book_id,
                     "contact was edited without an identifier"
                 );
+                // SAFETY: `error` is NULL or a valid `GError **`, by this function's contract.
                 return unsafe {
                     fail_invalid(error, "a contact was edited without an identifier")
                 };
@@ -374,7 +374,6 @@ pub unsafe fn save_contact(
 
     let info = match sync.save_contact_since(base, &vcard, existing_uid.as_deref()) {
         Ok(info) => info,
-        // SAFETY: as above.
         Err(failure) => {
             tracing::debug!(
                 account_id,
@@ -384,6 +383,7 @@ pub unsafe fn save_contact(
                 ?failure,
                 "saving contact failed"
             );
+            // SAFETY: `error` is NULL or a valid `GError **`, by this function's contract.
             return unsafe { fail_bool(error, &failure, to_gerror) };
         }
     };
@@ -448,7 +448,6 @@ pub unsafe fn remove_contact(
             );
             GTRUE
         }
-        // SAFETY: as above.
         Err(failure) => {
             tracing::debug!(
                 account_id,
@@ -457,6 +456,7 @@ pub unsafe fn remove_contact(
                 ?failure,
                 "removing contact failed"
             );
+            // SAFETY: `error` is NULL or a valid `GError **`, by this function's contract.
             unsafe { fail_bool(error, &failure, to_gerror) }
         }
     }

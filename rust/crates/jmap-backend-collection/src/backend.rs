@@ -679,16 +679,16 @@ unsafe extern "C" fn create_resource_sync(
 
         // SAFETY: a live backend, a valid account source and a cancellable
         // that is NULL or from EDS, as the contract of `login_for` requires.
-        let login =
-            match unsafe { login_for(backend, account, cancellable, "create_resource_sync") } {
-                Ok(login) => login,
-                // SAFETY: `error` is untouched so far.
-                Err(failure) => {
-                    return unsafe {
-                        fail_bool(error, &CreateError::from(failure), CreateError::to_gerror)
-                    };
-                }
-            };
+        let login = unsafe { login_for(backend, account, cancellable, "create_resource_sync") };
+        let login = match login {
+            Ok(login) => login,
+            Err(failure) => {
+                // SAFETY: `error` is NULL or a valid `GError **` that nothing has set so far.
+                return unsafe {
+                    fail_bool(error, &CreateError::from(failure), CreateError::to_gerror)
+                };
+            }
+        };
 
         // Held for the duration of the create only, as in `authenticate_sync`.
         // SAFETY: `cancellable` is NULL or a valid `GCancellable` that EDS
@@ -702,8 +702,8 @@ unsafe extern "C" fn create_resource_sync(
             &requested,
         ) {
             Ok(child) => child,
-            // SAFETY: as above.
             Err(failure) => {
+                // SAFETY: as above.
                 return unsafe { fail_bool(error, &failure, CreateError::to_gerror) };
             }
         };

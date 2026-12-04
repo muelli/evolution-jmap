@@ -170,6 +170,7 @@ where
         return E_SOURCE_AUTHENTICATION_ERROR;
     }
 
+    // SAFETY: `source` is valid and not NULL. Its UID is NULL or a string that it owns.
     let account_id = unsafe { read_string(e_source_get_uid(source)) };
     let account_id_str = account_id.as_deref();
 

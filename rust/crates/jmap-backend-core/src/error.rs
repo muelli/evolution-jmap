@@ -76,6 +76,7 @@ pub fn to_gerror(err: &Error) -> *mut GError {
 /// the error"), or a valid pointer to a `*mut GError` that is now NULL. Every
 /// EDS vfunc receives one of these.
 pub unsafe fn set_gerror(dest: *mut *mut GError, err: &Error) {
+    // SAFETY: the caller gives a NULL or valid `dest`. `to_gerror` returns a new GError.
     unsafe { set_raw_gerror(dest, to_gerror(err)) }
 }
 
@@ -94,6 +95,8 @@ pub unsafe fn set_gerror(dest: *mut *mut GError, err: &Error) {
 /// As [`set_gerror`]. Also, `error` must be a `GError` that this call can
 /// consume.
 pub unsafe fn set_raw_gerror(dest: *mut *mut GError, error: *mut GError) {
+    // SAFETY: the caller gives a NULL or valid `dest` and an `error` that this call owns.
+    // Each branch frees `error` or moves it into `*dest` one time.
     unsafe {
         if dest.is_null() {
             glib_sys::g_error_free(error);
@@ -170,6 +173,7 @@ pub unsafe fn fail<E, T>(
     failure: &E,
     to_gerror: impl FnOnce(&E) -> *mut GError,
 ) -> *mut T {
+    // SAFETY: the caller contract covers `error` and the new GError from `to_gerror`.
     unsafe { set_raw_gerror(error, to_gerror(failure)) };
     ptr::null_mut()
 }
@@ -184,6 +188,7 @@ pub unsafe fn fail_bool<E>(
     failure: &E,
     to_gerror: impl FnOnce(&E) -> *mut GError,
 ) -> gboolean {
+    // SAFETY: the caller contract covers `error` and the new GError from `to_gerror`.
     unsafe { set_raw_gerror(error, to_gerror(failure)) };
     GFALSE
 }
@@ -195,6 +200,7 @@ pub unsafe fn fail_bool<E>(
 ///
 /// As [`set_raw_gerror`].
 pub unsafe fn fail_invalid(error: *mut *mut GError, message: &str) -> gboolean {
+    // SAFETY: the caller gives a NULL or valid `error`. The GError is new.
     unsafe { set_raw_gerror(error, invalid_arg_gerror(message)) };
     GFALSE
 }

@@ -87,9 +87,9 @@ unsafe impl<E: Extension> ObjectSubclass for ExtensionObject<E> {
             (*class).parent_class.extensible_type = subclass::registered_type(E::EXTENSIBLE_NAME)
         };
 
+        let object_class = class.cast::<GObjectClass>();
         // SAFETY: the class starts with `EExtensionClass`, which starts with
         // `GObjectClass`.
-        let object_class = class.cast::<GObjectClass>();
         unsafe { (*object_class).constructed = Some(constructed::<E>) };
     }
 }

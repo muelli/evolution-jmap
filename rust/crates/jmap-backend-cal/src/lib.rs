@@ -14,6 +14,8 @@
 //!
 //! [`CalSync`]: jmap_cal_sync::CalSync
 
+#![cfg_attr(not(test), deny(clippy::undocumented_unsafe_blocks))]
+
 pub mod backend;
 pub mod connect;
 pub mod factory;

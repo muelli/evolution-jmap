@@ -328,8 +328,10 @@ impl AuthScheme {
     pub unsafe fn of(source: *mut ESource) -> Self {
         // SAFETY: a valid source, by this function's contract.
         if unsafe { source_uses_oauth2(source) } {
-            Self::OAuth2
-        } else if unsafe { source_uses_api_token(source) } {
+            return Self::OAuth2;
+        }
+        // SAFETY: a valid source, by this function's contract.
+        if unsafe { source_uses_api_token(source) } {
             Self::ApiToken
         } else {
             Self::Password

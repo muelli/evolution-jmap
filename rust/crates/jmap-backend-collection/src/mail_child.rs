@@ -222,9 +222,8 @@ pub unsafe fn follow_server(collection: *mut ESource, child: *mut ESource) {
     // the file of the user. An account without a server has nothing to copy.
     // SAFETY: valid sources by the contract of this function, and a header
     // constant.
-    if let Some(from) =
-        unsafe { extension_if_present(collection, E_SOURCE_EXTENSION_AUTHENTICATION) }
-    {
+    let from = unsafe { extension_if_present(collection, E_SOURCE_EXTENSION_AUTHENTICATION) };
+    if let Some(from) = from {
         // SAFETY: created on demand on the mail source (the purpose of this
         // module), and owned by the source in both cases.
         let to =
@@ -299,12 +298,11 @@ pub unsafe fn follow_server(collection: *mut ESource, child: *mut ESource) {
     // reason as `[Authentication]` above: an account that never opted in has
     // nothing to copy, and the mirrored property's own default is already
     // `FALSE`.
-    // SAFETY: valid sources by the contract of this function, and a header
-    // constant.
     jmap_backend_core::rebase::ensure_registered();
-    if let Some(from) =
-        unsafe { extension_if_present(collection, jmap_backend_core::rebase::EXTENSION_NAME) }
-    {
+    // SAFETY: valid sources by the contract of this function, and a constant name.
+    let from =
+        unsafe { extension_if_present(collection, jmap_backend_core::rebase::EXTENSION_NAME) };
+    if let Some(from) = from {
         // SAFETY: a NUL-terminated protocol name, by a header constant.
         let settings_extension_name =
             unsafe { e_source_camel_get_extension_name(jmap_backend_core::BACKEND_NAME.as_ptr()) };

@@ -1147,7 +1147,8 @@ unsafe extern "C" fn get_backend_property(
 ///
 /// # Safety
 ///
-/// `meta_backend` must be null or point to a valid instance.
+/// `meta_backend` must be NULL or an instance of this type. `cancellable` must be NULL or
+/// a valid `GCancellable`, and `error` NULL or a valid, NULL `GError **`, as for a vfunc.
 unsafe fn with_connection(
     context: &str,
     meta_backend: *mut ECalMetaBackend,
@@ -1155,6 +1156,8 @@ unsafe fn with_connection(
     error: *mut *mut GError,
     mut f: impl FnMut(&CalSync, *mut *mut GError) -> gboolean,
 ) -> gboolean {
+    // SAFETY: the pointers obey the contract of this function, which is the contract of
+    // `instance`, `observe`, `guard_bool` and the retry. Each call only borrows them.
     unsafe {
         guard_bool(context, error, || {
             let _cancel = observe(cancellable);
@@ -1253,6 +1256,7 @@ unsafe fn refresh_credentials(
 ///
 /// `meta_backend` must be null or point to a valid instance of this type.
 unsafe fn instance<'a>(meta_backend: *mut ECalMetaBackend) -> Option<&'a JmapCalBackend> {
+    // SAFETY: NULL or an instance of this type, by this function's contract.
     unsafe { meta_backend.cast::<JmapCalBackend>().as_ref() }
 }
 

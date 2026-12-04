@@ -51,6 +51,7 @@ pub unsafe fn guard_bool(
     match catch(context, f) {
         Ok(value) => value,
         Err(message) => {
+            // SAFETY: a NULL or valid `error`, by the caller. `internal_error` makes a new GError.
             unsafe { crate::error::set_raw_gerror(error, internal_error(&message)) };
             GFALSE
         }
@@ -71,6 +72,7 @@ pub unsafe fn guard_ptr<T>(
     match catch(context, f) {
         Ok(value) => value,
         Err(message) => {
+            // SAFETY: a NULL or valid `error`, by the caller. `internal_error` makes a new GError.
             unsafe { crate::error::set_raw_gerror(error, internal_error(&message)) };
             ptr::null_mut()
         }
@@ -99,6 +101,7 @@ pub unsafe fn guard_value<T>(
     match catch(context, f) {
         Ok(value) => value,
         Err(message) => {
+            // SAFETY: a NULL or valid `error`, by the caller. `internal_error` makes a new GError.
             unsafe { crate::error::set_raw_gerror(error, internal_error(&message)) };
             fallback
         }
