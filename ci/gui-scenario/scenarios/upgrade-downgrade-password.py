@@ -60,7 +60,8 @@ from upgrade import (
 ACCOUNT = "JMAP scenario mail"
 USER = "alice"
 PASSWORD = "upgrade-secret"
-BOOK = "Personal"
+# The mock already has a book "Personal". A second one with that name has no fixed row order.
+BOOK = "Upgrade"
 
 
 def server():
@@ -167,7 +168,7 @@ def show_contact(tag):
             for cell in descendants(evolution(), "table cell")
             if cell.name == BOOK and cell.getState().contains(pyatspi.STATE_SHOWING)
         ]
-        return cells[-1] if len(cells) > 1 else None
+        return cells[-1] if cells else None
 
     wait_or_asked(account_book, "waiting for the address book of the account")
     account_book().queryComponent().grabFocus()
