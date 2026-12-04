@@ -64,3 +64,24 @@ fn each_call_of_the_named_method_waits_and_other_methods_do_not() {
         "second"
     );
 }
+
+#[test]
+fn a_call_that_overlaps_a_held_call_of_the_same_method_also_waits() {
+    let mockd = Mockd::spawn(&["--delay-method", "VacationResponse/set:1500"]);
+
+    let (first, second) = std::thread::scope(|scope| {
+        let first = scope.spawn(|| vacation_set(&mockd, "first"));
+        std::thread::sleep(Duration::from_millis(300));
+        let second = scope.spawn(|| vacation_set(&mockd, "second"));
+        (
+            first.join().expect("first call"),
+            second.join().expect("second call"),
+        )
+    });
+    assert!(first.0 >= DELAY, "the first call took {:?}", first.0);
+    assert!(
+        second.0 >= DELAY,
+        "the call during the hold of the first took {:?}",
+        second.0
+    );
+}
