@@ -38,17 +38,14 @@ use std::sync::{Arc, Mutex};
 
 use eds_sys::ESource;
 use evo_sys::{
-    EMailConfigPage, EMailConfigPageInterface, GTK_ORIENTATION_VERTICAL, GtkTextBuffer, GtkWidget,
-    e_date_edit_get_date, e_date_edit_get_entry, e_date_edit_new,
-    e_date_edit_set_allow_no_date_set, e_date_edit_set_date, e_date_edit_set_show_time,
-    e_date_edit_set_time, e_mail_config_page_get_type, e_shell_get_default, gtk_box_new,
-    gtk_box_pack_start, gtk_check_button_new_with_mnemonic, gtk_combo_box_get_type,
-    gtk_container_add, gtk_container_get_children, gtk_entry_new, gtk_grid_attach, gtk_grid_new,
-    gtk_grid_set_column_spacing, gtk_grid_set_row_spacing, gtk_label_get_text, gtk_label_new,
-    gtk_label_new_with_mnemonic, gtk_label_set_mnemonic_widget, gtk_label_set_text,
-    gtk_label_set_xalign, gtk_scrolled_window_get_type, gtk_text_view_get_buffer,
-    gtk_text_view_new, gtk_text_view_set_accepts_tab, gtk_widget_hide, gtk_widget_set_hexpand,
-    gtk_widget_set_sensitive, gtk_widget_set_vexpand, gtk_widget_show_all,
+    EMailConfigPage, EMailConfigPageInterface, GtkTextBuffer, GtkWidget, GtkWidgetClass,
+    e_date_edit_get_date, e_date_edit_get_entry, e_date_edit_get_type, e_date_edit_set_date,
+    e_date_edit_set_time, e_mail_config_page_get_type, e_shell_get_default, gtk_combo_box_get_type,
+    gtk_container_get_children, gtk_label_get_text, gtk_label_set_mnemonic_widget,
+    gtk_label_set_text, gtk_scrolled_window_get_type, gtk_text_view_get_buffer,
+    gtk_widget_class_bind_template_callback_full, gtk_widget_class_bind_template_child_full,
+    gtk_widget_class_set_template, gtk_widget_get_template_child, gtk_widget_hide,
+    gtk_widget_init_template, gtk_widget_set_sensitive, gtk_widget_show_all,
 };
 use gio_sys::{
     GAsyncReadyCallback, GAsyncResult, GCancellable, GTask, g_io_error_quark, g_task_get_task_data,
@@ -58,7 +55,7 @@ use gio_sys::{
 use glib_sys::{GError, GFALSE, GTRUE, GType, g_error_new_literal, gboolean, gpointer};
 use gobject_sys::{
     G_CONNECT_DEFAULT, GObject, GObjectClass, GTypeInstance, g_object_ref, g_object_unref,
-    g_signal_connect_data, g_signal_connect_object, g_type_check_instance_is_a, g_type_from_name,
+    g_signal_connect_object, g_type_check_instance_is_a, g_type_from_name,
 };
 use jmap_backend_core::callback::gcallback;
 use jmap_backend_core::error::cstring_lossy;
@@ -80,17 +77,6 @@ use crate::widget::{self, get_bool, get_text, set_bool, set_text};
 const NAME: &CStr = c"JmapVacationPage";
 const STATE: ObjectData<RefCell<UiState>> = ObjectData::new(c"jmap-vacation-page-state");
 
-/// GTK's own `wrap-mode` value with the same meaning as
-/// [`crate::widget::PANGO_WRAP_WORD_CHAR`], for the message text view
-/// (`gtkenums.h`: NONE = 0, CHAR = 1, WORD = 2, WORD_CHAR = 3; a different
-/// enum from Pango's, with different values).
-const GTK_WRAP_WORD_CHAR: c_int = 3;
-/// `GtkScrolledWindow`'s `hscrollbar-policy` value that keeps the page from
-/// ever scrolling sideways; a wrapped label or message line gives up height
-/// instead (`gtkscrolledwindow.h`: ALWAYS = 0, AUTOMATIC = 1, NEVER = 2).
-const GTK_POLICY_NEVER: c_int = 2;
-
-const CONTACTING: &CStr = N_(c"Contacting the mail server…");
 const NOT_OFFERED: &CStr = N_(c"This account’s server does not offer a vacation autoresponder.");
 const OFFLINE: &CStr =
     N_(c"You are offline. The autoresponder cannot be read or changed until you reconnect.");
@@ -160,10 +146,37 @@ unsafe impl ObjectSubclass for VacationPage {
         vec![InterfaceDecl::filled_by::<PageInterface>()]
     }
 
+    fn class_init_types() -> Vec<GType> {
+        // SAFETY: no arguments, and the type initializes itself.
+        vec![unsafe { e_date_edit_get_type() }]
+    }
+
+    unsafe fn class_init(class: *mut Self::Class) {
+        // SAFETY: the class is a GtkWidget class (the parent is a scrolled
+        // window). The template copies its reference to the static bytes.
+        unsafe {
+            let class = class.cast::<GtkWidgetClass>();
+            let bytes = glib_sys::g_bytes_new_static(TEMPLATE.as_ptr().cast(), TEMPLATE.len());
+            gtk_widget_class_set_template(class, bytes);
+            glib_sys::g_bytes_unref(bytes);
+            for name in CHILDREN {
+                gtk_widget_class_bind_template_child_full(class, name.as_ptr(), GFALSE, 0);
+            }
+            gtk_widget_class_bind_template_callback_full(
+                class,
+                c"on_toggled".as_ptr(),
+                gcallback(on_toggled as unsafe extern "C" fn(*mut GObject, gpointer)),
+            );
+        }
+    }
+
     unsafe fn instance_init(instance: *mut Self::Instance) {
         // SAFETY: GObject passes a live instance. The parent initialized its
         // scrolled-window part before this call.
-        unsafe { build_widgets(instance.cast::<GObject>()) };
+        unsafe {
+            build_widgets(instance.cast::<GObject>());
+            watch_shell(instance.cast(), e_shell_get_default().cast());
+        }
     }
 }
 
@@ -195,175 +208,74 @@ unsafe impl InterfaceImpl for PageInterface {
     }
 }
 
-/// Puts a `GtkLabel` and its input on row `row` of `grid`.
-///
-/// # Safety
-///
-/// `grid` must be a live grid and `input` must be a live widget. Use both on
-/// the main thread.
-unsafe fn attach_row(grid: *mut GtkWidget, row: c_int, label: &CStr, input: *mut GtkWidget) {
-    // SAFETY: forwarded; `input` is also the right mnemonic target here.
-    unsafe { attach_row_targeted(grid, row, label, input, input) }
-}
+/// The widgets of the page, as a GtkBuilder template.
+const TEMPLATE: &[u8] = include_bytes!("page.ui");
 
-/// Like [`attach_row`], but points the label's mnemonic relation at
-/// `mnemonic_target` instead of `input`.
-///
-/// An `EDateEdit` is not itself the accessible object a screen reader lands
-/// keyboard focus on; its internal `GtkEntry` is. A mnemonic relation set on
-/// the `EDateEdit` container leaves that entry with no accessible name at
-/// all, even though the visible label and the Alt-key shortcut both work.
-///
-/// `mnemonic_target` also gets the caption as its own accessible name,
-/// not just the mnemonic relation: a live AT-SPI walk of the page before
-/// its first load found the relation alone does not resolve to a name for
-/// an `EDateEdit`'s nested entry there, even though the relation itself
-/// already targets the right widget.
-///
-/// # Safety
-///
-/// `grid` must be a live grid; `input` and `mnemonic_target` must be live
-/// widgets. Use all three on the main thread.
-unsafe fn attach_row_targeted(
-    grid: *mut GtkWidget,
-    row: c_int,
-    label: &CStr,
-    input: *mut GtkWidget,
-    mnemonic_target: *mut GtkWidget,
-) {
-    let text = translate(label);
-    let text = cstring_lossy(&text);
-    // SAFETY: the label is new; the grid, input and mnemonic target are live,
-    // per the contract.
-    unsafe {
-        let label = gtk_label_new_with_mnemonic(text.as_ptr());
-        let caption = read_string(gtk_label_get_text(label.cast())).unwrap_or_default();
-        widget::set_accessible_name(mnemonic_target.cast(), &caption);
-        gtk_label_set_xalign(label.cast(), 1.0);
-        gtk_label_set_mnemonic_widget(label.cast(), mnemonic_target);
-        gtk_grid_attach(grid.cast(), label, 0, row, 1, 1);
-        gtk_widget_set_hexpand(input, GTRUE);
-        gtk_grid_attach(grid.cast(), input, 1, row, 1, 1);
-    }
-}
+/// The template objects that the code reads.
+const CHILDREN: [&CStr; 11] = [
+    c"status",
+    c"enabled",
+    c"grid",
+    c"from_label",
+    c"from_date",
+    c"to_label",
+    c"to_date",
+    c"subject_label",
+    c"subject",
+    c"body_label",
+    c"body",
+];
 
-/// Builds the only child of the page (a vertical box with the widgets) and
-/// stores the [`UiState`]. The check button and the grid start insensitive.
-/// The load makes them sensitive.
+/// Builds the widgets from [`TEMPLATE`] and stores the [`UiState`]. The check
+/// button and the grid start insensitive. The load makes them sensitive.
 ///
 /// # Safety
 ///
 /// `page` must be a freshly initialised `JmapVacationPage` instance.
 unsafe fn build_widgets(page: *mut GObject) {
-    // SAFETY: the contract of this function. The shell singleton is NULL or live.
-    unsafe { build_widgets_with(page, e_shell_get_default().cast()) };
-}
-
-/// [`build_widgets`] with the shell to watch, NULL for none.
-///
-/// # Safety
-///
-/// As [`build_widgets`]. `shell` must be NULL or a live GObject.
-unsafe fn build_widgets_with(page: *mut GObject, shell: *mut GObject) {
-    // SAFETY: the instance is a GtkScrolledWindow that the parent initialized,
-    // as the container cast requires. GTK3 adds a viewport around the box.
-    // Each widget below is new, and its container owns it.
+    // SAFETY: the class of the page has the template, and the page is new.
+    // The template owns each child, and the page owns the template.
     unsafe {
-        // A long auto-reply message must not push the page into scrolling
-        // sideways; it wraps or grows the page's height instead.
-        widget::set_enum_named(page, c"hscrollbar-policy", GTK_POLICY_NEVER);
-
-        let content = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
-        gtk_container_add(page.cast(), content);
-
-        let status = gtk_label_new(ptr::null());
-        gtk_label_set_xalign(status.cast(), 0.0);
-        widget::set_bool_named(status.cast(), c"wrap", true);
-        widget::set_enum_named(status.cast(), c"wrap-mode", widget::PANGO_WRAP_WORD_CHAR);
-        // A screen reader otherwise stays silent on a later `set_text`: a
-        // status role tells it this is an announcement, not a redraw.
-        widget::set_accessible_role(status.cast(), evo_sys::ATK_ROLE_STATUSBAR);
-        gtk_box_pack_start(content.cast(), status, GFALSE, GFALSE, 0);
-        let contacting = cstring_lossy(&translate(CONTACTING));
-        gtk_label_set_text(status.cast(), contacting.as_ptr());
-
-        let enabled = gtk_check_button_new_with_mnemonic({
-            static LABEL: &CStr = N_(c"Send _automatic replies");
-            translate_static(LABEL)
-        });
-        gtk_widget_set_sensitive(enabled, GFALSE);
-        gtk_box_pack_start(content.cast(), enabled, GFALSE, GFALSE, 6);
-
-        let grid = gtk_grid_new();
-        gtk_grid_set_row_spacing(grid.cast(), 6);
-        gtk_grid_set_column_spacing(grid.cast(), 12);
-        gtk_widget_set_sensitive(grid, GFALSE);
-        gtk_box_pack_start(content.cast(), grid, GTRUE, GTRUE, 0);
-
-        // The Evolution date field, not a GtkEntry. It has a calendar popup
-        // and a "no date set" state. That state agrees with the nullable
-        // `fromDate`/`toDate` of RFC 8621 §8. The page shows days only, no
-        // time.
-        let from_date = new_date_field();
-        attach_row_targeted(
+        gtk_widget_init_template(page.cast());
+        let gtype = g_type_from_name(NAME.as_ptr());
+        let [
+            status,
+            enabled,
             grid,
-            0,
-            N_(c"_First day:"),
+            from_label,
             from_date,
-            e_date_edit_get_entry(from_date.cast()).cast(),
-        );
-        let to_date = new_date_field();
-        attach_row_targeted(
-            grid,
-            1,
-            N_(c"_Last day:"),
+            to_label,
             to_date,
-            e_date_edit_get_entry(to_date.cast()).cast(),
-        );
-        let subject = gtk_entry_new();
-        attach_row(grid, 2, N_(c"_Subject:"), subject);
-        let body = gtk_text_view_new();
-        gtk_widget_set_vexpand(body, GTRUE);
-        // Keyboard (item 174(b)): a plain Tab must move focus to the next
-        // field, not insert a tab character into the message.
-        gtk_text_view_set_accepts_tab(body.cast(), GFALSE);
-        widget::set_enum_named(body.cast(), c"wrap-mode", GTK_WRAP_WORD_CHAR);
-        attach_row(grid, 3, N_(c"_Message:"), body);
+            subject_label,
+            subject,
+            body_label,
+            body,
+        ] = CHILDREN.map(|name| {
+            gtk_widget_get_template_child(page.cast(), gtype, name.as_ptr()).cast::<GtkWidget>()
+        });
+        // GtkBuilder cannot name the inner entry of an `EDateEdit`. A screen
+        // reader puts the focus on that entry, so the label points to it.
+        let from_entry = e_date_edit_get_entry(from_date.cast()).cast::<GtkWidget>();
+        let to_entry = e_date_edit_get_entry(to_date.cast()).cast::<GtkWidget>();
+        gtk_label_set_mnemonic_widget(from_label.cast(), from_entry);
+        gtk_label_set_mnemonic_widget(to_label.cast(), to_entry);
+        // The relation alone gives no accessible name to the inner entry, so
+        // each input also gets the caption as its name.
+        for (label, input) in [
+            (from_label, from_entry),
+            (to_label, to_entry),
+            (subject_label, subject),
+            (body_label, body),
+        ] {
+            let caption = read_string(gtk_label_get_text(label.cast())).unwrap_or_default();
+            widget::set_accessible_name(input.cast(), &caption);
+        }
         let buffer = gtk_text_view_get_buffer(body.cast());
 
         gtk_widget_show_all(page.cast());
-        // See `hide_time_combo`: `show_all` just re-showed both fields'
-        // time combos, and the `show-time` property is already off, so
-        // setting it again here would not hide them again.
+        // See `hide_time_combo`: `show_all` just showed the time combos again.
         hide_time_combo(from_date);
         hide_time_combo(to_date);
-
-        // After a successful load, the check button controls the grid.
-        g_signal_connect_data(
-            enabled.cast(),
-            c"toggled".as_ptr(),
-            gcallback(on_toggled as unsafe extern "C" fn(*mut GObject, gpointer)),
-            page.cast(),
-            None,
-            0,
-        );
-
-        // Watch the online state of the shell, so that an open page goes
-        // read-only at once. The page's dispose removes both connections.
-        if !shell.is_null() {
-            for signal in [c"notify::online", c"notify::network-available"] {
-                g_signal_connect_object(
-                    shell.cast(),
-                    signal.as_ptr(),
-                    gcallback(
-                        on_shell_online_changed
-                            as unsafe extern "C" fn(*mut GObject, gpointer, gpointer),
-                    ),
-                    page.cast(),
-                    G_CONNECT_DEFAULT,
-                );
-            }
-        }
 
         let ui = RefCell::new(UiState {
             load: LoadWait::default(),
@@ -380,6 +292,33 @@ unsafe fn build_widgets_with(page: *mut GObject, shell: *mut GObject) {
             offline: false,
         });
         STATE.set(page, ui);
+    }
+}
+
+/// Watches the online state of `shell`, NULL for none, so that an open page
+/// goes read-only at once. The page's dispose removes both connections.
+///
+/// # Safety
+///
+/// `page` must be a live page. `shell` must be NULL or a live GObject.
+unsafe fn watch_shell(page: *mut GObject, shell: *mut GObject) {
+    if shell.is_null() {
+        return;
+    }
+    for signal in [c"notify::online", c"notify::network-available"] {
+        // SAFETY: both objects are live, per the contract.
+        unsafe {
+            g_signal_connect_object(
+                shell.cast(),
+                signal.as_ptr(),
+                gcallback(
+                    on_shell_online_changed
+                        as unsafe extern "C" fn(*mut GObject, gpointer, gpointer),
+                ),
+                page.cast(),
+                G_CONNECT_DEFAULT,
+            );
+        }
     }
 }
 
@@ -879,23 +818,6 @@ unsafe fn hide_time_combo(field: *mut GtkWidget) {
     }
 }
 
-/// A date-only [`EDateEdit`] that can have no date. This agrees with the
-/// nullable date bounds of RFC 8621 §8.
-///
-/// # Safety
-///
-/// Use on the main thread only. The new widget is floating, and a container
-/// must sink it.
-unsafe fn new_date_field() -> *mut GtkWidget {
-    // SAFETY: the widget is new, and both setters receive it.
-    unsafe {
-        let field = e_date_edit_new();
-        e_date_edit_set_show_time(field.cast(), GFALSE);
-        e_date_edit_set_allow_no_date_set(field.cast(), GTRUE);
-        field
-    }
-}
-
 /// The value of a date field in the [`VacationForm`] format: `YYYY-MM-DD`,
 /// or empty for "no date set".
 ///
@@ -943,6 +865,22 @@ unsafe fn set_date(field: *mut GtkWidget, value: &str) {
 
 #[cfg(test)]
 mod tests {
+    /// GTK's `wrap-mode` value WORD_CHAR (`gtkenums.h`).
+    const GTK_WRAP_WORD_CHAR: c_int = 3;
+    /// GTK's `hscrollbar-policy` value NEVER (`gtkscrolledwindow.h`).
+    const GTK_POLICY_NEVER: c_int = 2;
+
+    /// A new registered page. Its widgets come from the template.
+    ///
+    /// # Safety
+    ///
+    /// Call on the GTK test thread after `gtk_init_check`.
+    unsafe fn new_page() -> *mut GObject {
+        let gtype = jmap_backend_core::subclass::register_static::<VacationPage>();
+        // SAFETY: the type is registered, and it needs no properties.
+        unsafe { gobject_sys::g_object_new_with_properties(gtype, 0, ptr::null_mut(), ptr::null()) }
+    }
+
     use std::ffi::{c_char, c_void};
 
     use evo_sys::{gtk_label_get_mnemonic_widget, gtk_widget_destroy};
@@ -958,10 +896,6 @@ mod tests {
 
     unsafe extern "C" {
         fn gtk_init_check(argc: *mut c_int, argv: *mut *mut *mut c_char) -> glib_sys::gboolean;
-        fn gtk_scrolled_window_new(
-            hadjustment: *mut c_void,
-            vadjustment: *mut c_void,
-        ) -> *mut GtkWidget;
         /// The message row's column (`attach_row`'s `input`), row 3.
         fn gtk_grid_get_child_at(grid: *mut GtkWidget, left: c_int, top: c_int) -> *mut GtkWidget;
         fn gtk_widget_get_visible(widget: *mut GtkWidget) -> glib_sys::gboolean;
@@ -985,8 +919,7 @@ mod tests {
             // `GtkContainer` (`gtk_container_add`) and a qdata target, both of
             // which any `GObject` instance supports.
             unsafe {
-                let page = gtk_scrolled_window_new(ptr::null_mut(), ptr::null_mut());
-                build_widgets(page.cast());
+                let page = new_page().cast::<GtkWidget>();
 
                 let grid = state(page.cast()).unwrap().borrow().grid;
                 let body = gtk_grid_get_child_at(grid, 1, 3);
@@ -1034,8 +967,7 @@ mod tests {
             }
             // SAFETY: see `the_message_body_wraps_instead_of_scrolling_sideways`.
             unsafe {
-                let page = gtk_scrolled_window_new(ptr::null_mut(), ptr::null_mut());
-                build_widgets(page.cast());
+                let page = new_page().cast::<GtkWidget>();
 
                 let grid = state(page.cast()).unwrap().borrow().grid;
                 let body = gtk_grid_get_child_at(grid, 1, 3);
@@ -1072,8 +1004,7 @@ mod tests {
             }
             // SAFETY: see the test above; the same stand-in instance works here.
             unsafe {
-                let page = gtk_scrolled_window_new(ptr::null_mut(), ptr::null_mut());
-                build_widgets(page.cast());
+                let page = new_page().cast::<GtkWidget>();
 
                 let grid = state(page.cast()).unwrap().borrow().grid;
                 for (row, name) in [(0, "First day"), (1, "Last day")] {
@@ -1110,8 +1041,7 @@ mod tests {
             }
             // SAFETY: see the test above; the same stand-in instance works here.
             unsafe {
-                let page = gtk_scrolled_window_new(ptr::null_mut(), ptr::null_mut());
-                build_widgets(page.cast());
+                let page = new_page().cast::<GtkWidget>();
 
                 let grid = state(page.cast()).unwrap().borrow().grid;
                 for (row, name) in [(0, "First day:"), (1, "Last day:")] {
@@ -1147,8 +1077,7 @@ mod tests {
             }
             // SAFETY: see the tests above; the same stand-in instance works here.
             unsafe {
-                let page = gtk_scrolled_window_new(ptr::null_mut(), ptr::null_mut());
-                build_widgets(page.cast());
+                let page = new_page().cast::<GtkWidget>();
 
                 let grid = state(page.cast()).unwrap().borrow().grid;
                 for (row, name) in [(0, "First day"), (1, "Last day")] {
@@ -1195,8 +1124,7 @@ mod tests {
             // SAFETY: see the tests above; the same stand-in instance works here.
             // No network call happens: `LoadOutcome::Offline` is applied directly.
             unsafe {
-                let page = gtk_scrolled_window_new(ptr::null_mut(), ptr::null_mut());
-                build_widgets(page.cast());
+                let page = new_page().cast::<GtkWidget>();
 
                 let _shell = ShellOffline::set(true);
                 apply_outcome(page.cast(), LoadOutcome::Offline);
@@ -1266,8 +1194,7 @@ mod tests {
             // SAFETY: a plain `GtkScrolledWindow` stands in for the registered
             // `JmapVacationPage` instance, as the tests above do.
             unsafe {
-                let page = gtk_scrolled_window_new(ptr::null_mut(), ptr::null_mut());
-                build_widgets(page.cast());
+                let page = new_page().cast::<GtkWidget>();
 
                 apply_outcome(
                     page.cast(),
@@ -1356,9 +1283,7 @@ mod tests {
         );
         // SAFETY: a new stand-in instance, as in the tests above.
         unsafe {
-            let page: *mut GObject =
-                gtk_scrolled_window_new(ptr::null_mut(), ptr::null_mut()).cast();
-            build_widgets(page);
+            let page = new_page();
             state(page).unwrap().borrow_mut().load.set_source(source);
             page
         }
@@ -1457,8 +1382,7 @@ mod tests {
             // SAFETY: see the tests above; the same stand-in instance works here.
             // No network call happens: `LoadOutcome::Offline` is applied directly.
             unsafe {
-                let page = gtk_scrolled_window_new(ptr::null_mut(), ptr::null_mut());
-                build_widgets(page.cast());
+                let page = new_page().cast::<GtkWidget>();
 
                 let _shell = ShellOffline::set(true);
                 apply_outcome(page.cast(), LoadOutcome::Offline);
@@ -1505,10 +1429,9 @@ mod tests {
             unsafe {
                 let shell =
                     g_object_new_with_properties(G_TYPE_OBJECT, 0, ptr::null_mut(), ptr::null());
-                let page: *mut GObject =
-                    gtk_scrolled_window_new(ptr::null_mut(), ptr::null_mut()).cast();
+                let page = new_page();
                 g_object_ref_sink(page.cast());
-                build_widgets_with(page, shell);
+                watch_shell(page, shell);
                 let watches = || {
                     g_signal_handler_find(
                         shell.cast(),
@@ -1563,10 +1486,8 @@ mod tests {
         // SAFETY: GTK stays on this thread. The test owns one reference to the
         // page, one to the label and one to the task, and releases each.
         unsafe {
-            let page: *mut GObject =
-                gtk_scrolled_window_new(ptr::null_mut(), ptr::null_mut()).cast();
+            let page = new_page();
             gobject_sys::g_object_ref_sink(page.cast());
-            build_widgets_with(page, ptr::null_mut());
             let status = state(page).expect("page state").borrow().status;
             g_object_ref(status.cast());
             gtk_label_set_text(status.cast(), c"before".as_ptr());
