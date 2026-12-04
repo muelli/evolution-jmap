@@ -21,6 +21,7 @@ use jmap_client::{Client, Credentials};
 use jmap_mail::store::JmapStore;
 use jmap_mail_sync::MailSync;
 use jmap_mock::MockServer;
+use jmap_proto::Id;
 
 /// Row A2-3: two overlapping refreshes where the older answer arrives last must
 /// leave the newer tree.
@@ -84,6 +85,66 @@ fn overlapping_refreshes_keep_newer_tree_when_older_arrives_last() {
     assert!(
         first_paths.contains(&"LaterFolder"),
         "refresh1 result must also see the newer tree; result: {first_paths:?}"
+    );
+}
+
+/// Two overlapping refreshes with a shared account. The refresh that the store
+/// discards reads the shared account last. The next refresh must still find the
+/// change of the shared account that the kept tree does not have.
+#[test]
+fn a_discarded_refresh_does_not_hide_a_change_of_a_shared_account() {
+    let server = MockServer::builder().start();
+    let shared = Id::new("A2");
+    {
+        let state = server.state();
+        let mut state = state.lock().unwrap();
+        let sharer = state.add_account(shared.clone(), "Bob");
+        sharer.is_personal = false;
+        sharer.seed_mailbox("Projects", None);
+    }
+    let gate = Arc::new(Gate::default());
+    let transport = DelayedDeliveryTransport::new(gate.clone(), "Mailbox/changes");
+    let client = Client::builder()
+        .transport(transport)
+        .connect(server.origin(), Credentials::none())
+        .expect("connected");
+    let store = JmapStore::detached();
+    store.store_connection(MailSync::new(client, server.account_id()));
+    let first = store.folders(0).expect("initial listing");
+    assert!(first.find("Shared/Bob/Projects").is_some());
+
+    // Refresh 1 asks for the changes of the own account. The gate holds the answer.
+    let store_ptr = unsafe { StorePtr::new(&store) };
+    let refresh1 =
+        thread::spawn(move || store_ptr.borrow().folders(CAMEL_STORE_FOLDER_INFO_REFRESH));
+    gate.wait_for_start();
+
+    // Refresh 2 starts later, lists the two accounts, and the store keeps its tree.
+    server.with_account_mut(server.account_id(), |account| {
+        account.create_mailbox("Receipts", None, None);
+    });
+    store
+        .folders(CAMEL_STORE_FOLDER_INFO_REFRESH)
+        .expect("the second refresh");
+
+    // The shared account changes. Refresh 1 continues and lists it, but it
+    // started first, so the store discards its tree.
+    server.with_account_mut(shared, |account| {
+        account.create_mailbox("Later", None, None);
+    });
+    gate.release();
+    refresh1
+        .join()
+        .expect("refresh 1 panicked")
+        .expect("refresh 1");
+
+    let tree = store
+        .folders(CAMEL_STORE_FOLDER_INFO_REFRESH)
+        .expect("the third refresh");
+    let paths: Vec<&str> = tree.iter().map(|f| f.path.as_str()).collect();
+    assert!(
+        paths.contains(&"Shared/Bob/Later"),
+        "a refresh after the change of the shared account did not show it: {paths:?}"
     );
 }
 

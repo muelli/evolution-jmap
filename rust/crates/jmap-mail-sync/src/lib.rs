@@ -75,6 +75,34 @@ pub enum FolderUpdate {
     Rebuilt { state: State, tree: FolderTree },
 }
 
+/// The `Mailbox` state of each shared account, as one listing read it.
+///
+/// Keep this value with the tree of that listing. A state from a different
+/// listing can be later than the tree, and a change of a shared account is
+/// then lost.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SharedStates(BTreeMap<Id, State>);
+
+/// The folders of the account and of each shared account, from one listing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FolderListing {
+    /// The `Mailbox` state of the account.
+    pub state: State,
+    pub tree: FolderTree,
+    /// Give these states to the next [`MailSync::list_folders_since`].
+    pub shared: SharedStates,
+}
+
+/// The result of [`MailSync::list_folders_since`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ListingUpdate {
+    /// No change. Use the state for the next request, with the same
+    /// [`SharedStates`].
+    Unchanged(State),
+    /// The current listing.
+    Rebuilt(FolderListing),
+}
+
 /// The result of a mailbox refresh that asked the server for the changes.
 ///
 /// Each variant is a different answer, not a different level of confidence:
@@ -123,11 +151,9 @@ pub enum MessageUpdate {
 pub struct MailSync {
     client: Client,
     account_id: Id,
-    /// Each shared mail account's own state, as of the last
-    /// [`MailSync::folder_tree_with_shared`] call. [`MailSync::folder_tree_since`]
-    /// uses this to tell whether a shared account was added, dropped, or
-    /// changed on its own, without paying for a fresh `Mailbox/get` of every
-    /// shared account on every poll.
+    /// The states of the shared accounts from the last listing of
+    /// [`MailSync::folder_tree_with_shared`] or [`MailSync::folder_tree_since`].
+    /// Callers that list at the same time keep their own [`SharedStates`].
     shared_mailbox_states: Mutex<BTreeMap<Id, State>>,
 }
 
@@ -162,33 +188,34 @@ impl MailSync {
         Ok((response.state, FolderTree::from_mailboxes(&response.list)?))
     }
 
-    /// [`MailSync::folder_tree`], merged with every account this login's
-    /// session shares mail from (ROADMAP item 163's next slice after
-    /// [`FolderTree::merge_shared`]).
-    ///
-    /// Reads each shared account's own `Mailbox/get` directly through this
-    /// account's client, the same way [`MailSync::folder_tree`] reads the
-    /// primary account's: a share grants access to the client's session, not
-    /// a separate connection. The returned state is this account's own; each
-    /// shared account's own state goes into `shared_mailbox_states`, for
-    /// [`MailSync::folder_tree_since`] to compare a later poll against,
-    /// instead of calling this function on every poll. Wiring this into
-    /// `get_folder_info_sync` and the store's refresh loop is its own, later
-    /// claim.
+    /// [`MailSync::list_folders`] for one caller at a time. The states of the
+    /// shared accounts stay in this value, for the next
+    /// [`MailSync::folder_tree_since`].
     pub fn folder_tree_with_shared(&self) -> Result<(State, FolderTree), SyncError> {
-        let (state, tree) = self.folder_tree()?;
-        let shared = shared_mail_accounts(&self.client.session());
-        if shared.is_empty() {
-            self.shared_mailbox_states
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .clear();
-            return Ok((state, tree));
-        }
+        let listing = self.list_folders()?;
+        self.keep_shared_states(listing.shared);
+        Ok((listing.state, listing.tree))
+    }
 
-        let mut pairs = Vec::with_capacity(shared.len());
+    fn keep_shared_states(&self, shared: SharedStates) {
+        *self
+            .shared_mailbox_states
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = shared.0;
+    }
+
+    /// [`MailSync::folder_tree`], merged with the folders of each account that
+    /// shares mail with this login ([`FolderTree::merge_shared`]).
+    ///
+    /// One `Mailbox/get` for each shared account goes through the client of
+    /// this account. The states of the shared accounts go to the caller.
+    /// Keep them with the tree: two listings can run at the same time, and
+    /// the caller keeps only one tree.
+    pub fn list_folders(&self) -> Result<FolderListing, SyncError> {
+        let (state, tree) = self.folder_tree()?;
+        let mut pairs = Vec::new();
         let mut states = BTreeMap::new();
-        for account in shared {
+        for account in shared_mail_accounts(&self.client.session()) {
             match self.client.mailbox_get(&account.id) {
                 Ok(response) => {
                     let shared_tree = FolderTree::from_mailboxes(&response.list)?;
@@ -202,27 +229,24 @@ impl MailSync {
                 Err(error) => return Err(error.into()),
             }
         }
-        *self
-            .shared_mailbox_states
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = states;
-        Ok((state, tree.merge_shared(&pairs)))
+        Ok(FolderListing {
+            state,
+            tree: tree.merge_shared(&pairs),
+            shared: SharedStates(states),
+        })
     }
 
     /// Whether a shared mail account was added, dropped, or changed its own
-    /// mailboxes since the last [`MailSync::folder_tree_with_shared`] call.
+    /// mailboxes since the listing that read `known`.
     ///
     /// A `Mailbox/changes` per already-known shared account costs far less
     /// than the full `Mailbox/get` a rebuild does, so
     /// [`MailSync::folder_tree_since`] can skip the rebuild entirely when
     /// neither the primary account nor any shared account moved.
-    fn shared_accounts_changed(&self) -> Result<bool, SyncError> {
+    fn shared_accounts_changed(&self, known: &SharedStates) -> Result<bool, SyncError> {
         let shared = shared_mail_accounts(&self.client.session());
         let since: Vec<(Id, State)> = {
-            let known = self
-                .shared_mailbox_states
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
+            let known = &known.0;
             if shared.len() != known.len()
                 || shared
                     .iter()
@@ -280,34 +304,52 @@ impl MailSync {
     /// Refreshes the session first if a prior call already marked it stale
     /// (RFC 8620 §2.0, ROADMAP item 166 row C1-26).
     pub fn folder_tree_since(&self, since: &State) -> Result<FolderUpdate, SyncError> {
+        let known = SharedStates(
+            self.shared_mailbox_states
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone(),
+        );
+        Ok(match self.list_folders_since(since, &known)? {
+            ListingUpdate::Unchanged(state) => FolderUpdate::Unchanged(state),
+            ListingUpdate::Rebuilt(listing) => {
+                self.keep_shared_states(listing.shared);
+                FolderUpdate::Rebuilt {
+                    state: listing.state,
+                    tree: listing.tree,
+                }
+            }
+        })
+    }
+
+    /// [`MailSync::folder_tree_since`], for the listing that read `since` and
+    /// `shared`. Refer to [`MailSync::list_folders`].
+    ///
+    /// A rebuild has its own state and not the state of the delta, because the
+    /// account can change again between the two calls. A rebuild always lists
+    /// the shared accounts too.
+    pub fn list_folders_since(
+        &self,
+        since: &State,
+        shared: &SharedStates,
+    ) -> Result<ListingUpdate, SyncError> {
         if self.client.is_session_stale() {
             self.client.refresh_session()?;
         }
         match self.client.all_changes(&self.account_id, "Mailbox", since) {
             Ok(changes) if changes.is_empty() => {
-                if self.shared_accounts_changed()? {
-                    self.rebuild()
+                if self.shared_accounts_changed(shared)? {
+                    self.list_folders().map(ListingUpdate::Rebuilt)
                 } else {
-                    Ok(FolderUpdate::Unchanged(changes.new_state))
+                    Ok(ListingUpdate::Unchanged(changes.new_state))
                 }
             }
-            Ok(_) => self.rebuild(),
-            Err(error) if error.needs_full_resync() => self.rebuild(),
+            Ok(_) => self.list_folders().map(ListingUpdate::Rebuilt),
+            Err(error) if error.needs_full_resync() => {
+                self.list_folders().map(ListingUpdate::Rebuilt)
+            }
             Err(error) => Err(error.into()),
         }
-    }
-
-    /// The listing, with its own state and not the state of the delta. The
-    /// account can change again between the two calls.
-    ///
-    /// Merges in shared accounts' own mailboxes
-    /// ([`MailSync::folder_tree_with_shared`]): `folder_tree_since` decides
-    /// to rebuild from a change on the primary account alone, but the
-    /// rebuilt tree must still carry whatever shared mailboxes the last
-    /// listing had, not just the primary account's own.
-    fn rebuild(&self) -> Result<FolderUpdate, SyncError> {
-        let (state, tree) = self.folder_tree_with_shared()?;
-        Ok(FolderUpdate::Rebuilt { state, tree })
     }
 
     /// All messages in one mailbox, oldest first, and the state for the next
@@ -513,7 +555,7 @@ impl MailSync {
     }
 
     /// The full mailbox listing, with its own state and not the state of the
-    /// delta. [`MailSync::rebuild`] does the same for the folder tree.
+    /// delta. [`MailSync::list_folders_since`] does the same for the folder tree.
     fn relist_as(&self, account: &Id, mailbox: &Id) -> Result<MessageUpdate, SyncError> {
         let (state, messages) = self.messages_as(account, mailbox)?;
         Ok(MessageUpdate::Relisted { state, messages })

@@ -10,6 +10,9 @@ SPDX-License-Identifier: GPL-3.0-or-later
 `0.8.1-rc1` (2026-12-02) is the first release candidate for 0.8.1.
 `0.8.1-rc2` (2026-12-04) is the second release candidate.
 
+- A new or renamed folder in a mailbox that another user shares with you
+  shows when two checks of the folder list run at the same time. Before,
+  the folder could stay hidden until the next folder change.
 - You can delete an address book or a calendar that the server no longer
   has. Before, for example after a delete whose answer was lost, each
   later delete failed and showed the address book or calendar again,

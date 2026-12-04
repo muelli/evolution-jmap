@@ -4,7 +4,7 @@
 //! `MailSync::folder_tree_with_shared` against a mock server, item 163's
 //! next slice after the pure merge in `tests/shared_tree.rs`.
 
-use jmap_mail_sync::FolderUpdate;
+use jmap_mail_sync::{FolderUpdate, ListingUpdate};
 use jmap_proto::Id;
 
 mod common;
@@ -203,4 +203,40 @@ fn a_change_to_only_a_shared_account_s_own_mailboxes_still_causes_a_rebuild() {
         .find("Shared/Bob/Archive")
         .expect("the shared account's new mailbox appears after its own change");
     assert_eq!(shared_archive.id, archive);
+}
+
+#[test]
+fn the_states_of_the_kept_listing_find_a_change_that_a_later_listing_read() {
+    let fixture = Fixture::start();
+    fixture.seed_mailbox("Inbox", Some("inbox"));
+    let shared = Id::new("A2");
+    {
+        let state = fixture.server.state();
+        let mut state = state.lock().unwrap();
+        let sharer = state.add_account(shared.clone(), "Bob");
+        sharer.is_personal = false;
+        sharer.seed_mailbox("Projects", None);
+    }
+    let sync = fixture.sync();
+    let kept = sync.list_folders().unwrap();
+
+    fixture.server.with_account_mut(shared, |account| {
+        account.create_mailbox("Later", None, None);
+    });
+    // A caller with two listings at the same time drops one of them.
+    let dropped = sync.list_folders().unwrap();
+
+    match sync.list_folders_since(&kept.state, &kept.shared).unwrap() {
+        ListingUpdate::Rebuilt(listing) => {
+            assert!(listing.tree.find("Shared/Bob/Later").is_some());
+        }
+        ListingUpdate::Unchanged(state) => {
+            panic!("the kept listing does not have the change, but nothing was listed at {state}")
+        }
+    }
+    assert!(matches!(
+        sync.list_folders_since(&dropped.state, &dropped.shared)
+            .unwrap(),
+        ListingUpdate::Unchanged(_)
+    ));
 }
