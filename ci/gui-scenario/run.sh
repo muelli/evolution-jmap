@@ -55,7 +55,8 @@
 # container mounts it read-only at the same path.
 # The upgrade-downgrade scenarios install a released package. The host gets it
 # with ci/gui-scenario/fetch-release.sh (GUI_SCENARIO_OLD_VERSION, default
-# 0.8.0), and the scenarios read its path in GUI_SCENARIO_OLD_DEB.
+# 0.8.0), and the scenarios read its path in GUI_SCENARIO_OLD_DEB. Before each
+# scenario, the container removes that package and installs this build again.
 # EVOLUTION_JMAP_STALL_MS goes to Evolution and to the D-Bus services. It turns
 # on the main-loop stall watchdog. GUI_SCENARIO_LOG_LEVEL sets
 # EVOLUTION_JMAP_LOG (default: trace).
@@ -301,7 +302,7 @@ print(u.hostname, u.port or (443 if u.scheme == "https" else 80))
 			trap '\''chown -R "$HOST_UID:$HOST_GID" "$GUI_SCENARIO_ARTIFACTS"'\'' EXIT
 			# A preserved mode and owner on / makes the bwrap of the glycin image loader fail: its user namespace cannot map them.
 			cp -a --no-preserve=ownership,mode /stage/. /
-			ci/gui-scenario/run.sh --host "$@"
+			GUI_SCENARIO_STAGE=/stage ci/gui-scenario/run.sh --host "$@"
 		' run.sh "${extra_flags[@]}" "$@"
 	exit $?
 fi
@@ -387,8 +388,20 @@ for i in range(desktop.childCount):
 }
 
 # Run one scenario in a new profile, display, D-Bus session and mock.
+# An upgrade scenario ends with the released package installed. Remove it and
+# install the stage again, so that the next scenario tests this build.
+# GUI_SCENARIO_STAGE is set only in the container, which runs as root.
+restore_stage() {
+	[ -n "${GUI_SCENARIO_STAGE:-}" ] || return 0
+	dpkg-query -W -f='${Status}' evolution-jmap 2>/dev/null | grep -q ' installed$' || return 0
+	echo "gui-scenario: removing the released package, installing this build again"
+	dpkg -r evolution-jmap >/dev/null || return 1
+	cp -a --no-preserve=ownership,mode "$GUI_SCENARIO_STAGE/." /
+}
+
 run_scenario() {
 	local name="$1"
+	restore_stage || return 1
 	local out="$ARTIFACTS/$name"
 	local run_dir="$WORK/$name"
 	rm -rf "$out"
