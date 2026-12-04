@@ -7,7 +7,8 @@
 # Usage: ci/cyrus-live.sh [SCENARIO...]
 #
 # With no scenario, the script runs the first-run scenarios that do not need
-# OAuth 2.0. Before each scenario, it creates the account again, with one
+# OAuth 2.0. Cyrus has no OAuth 2.0 server, so account-wizard-password-choice
+# cannot find its second result there. Before each scenario, it creates the account again, with one
 # message in the Inbox. Cyrus uses ports of its own (18080 and up), so a
 # dovecot oracle or a second Cyrus on the default ports does not stop it.
 # CYRUS_LIVE_KEEP=1 keeps the Cyrus container after the run.
@@ -36,7 +37,6 @@ DEFAULT_SCENARIOS=(
 	first-run-mail-account
 	first-run-collection-account
 	first-run-accounts-add
-	account-wizard-password-choice
 	account-wizard-imap-smtp-lookup-too
 )
 
