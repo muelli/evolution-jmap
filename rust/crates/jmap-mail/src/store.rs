@@ -595,11 +595,16 @@ impl JmapStore {
                 Some(sync) => Arc::clone(sync),
                 None => {
                     drop(guard);
-                    self.hydrate_folders_from_disk(folders);
-                    return read(folders)
+                    self.hydrate_folders_from_disk(connection, folders);
+                    let tree = read(folders)
                         .as_ref()
-                        .map(|listing| Arc::clone(&listing.tree))
-                        .ok_or(StoreError::Disconnected);
+                        .map(|listing| Arc::clone(&listing.tree));
+                    return match tree {
+                        Some(tree) => Ok(tree),
+                        // A connect installed its connection during the disk read.
+                        None if self.is_connected() => self.folders(flags),
+                        None => Err(StoreError::Disconnected),
+                    };
                 }
             }
         };
@@ -754,7 +759,11 @@ impl JmapStore {
     /// Best effort, like [`crate::cache::MessageCache`]: a missing,
     /// unreadable or corrupt cache file is silently nothing to hydrate, not
     /// a disconnected error.
-    fn hydrate_folders_from_disk(&self, folders: &RwLock<Option<Listing>>) {
+    fn hydrate_folders_from_disk(
+        &self,
+        connection: &RwLock<Option<Arc<MailSync>>>,
+        folders: &RwLock<Option<Listing>>,
+    ) {
         if read(folders).is_some() {
             return;
         }
@@ -765,6 +774,13 @@ impl JmapStore {
         else {
             return;
         };
+        // A connect can install its connection during the file read. The disk
+        // tree must not become the listing of that connection. Hold the read
+        // lock: `store_connection` clears the listing under the write lock.
+        let connection_guard = read(connection);
+        if connection_guard.is_some() {
+            return;
+        }
         let mut guard = write(folders);
         // Lost the race against a connection that listed the account while
         // this read the file: keep the live answer, which is newer.
