@@ -13,6 +13,8 @@ SPDX-License-Identifier: GPL-3.0-or-later
 - The Sharing, Delegates and Filters pages, and the snooze and send-later
   actions, show an error when an internal error stops a request. Before,
   the page stayed locked until you closed it.
+- On the Filters page, a click on Check does not open the list of
+  completion suggestions. Before, a click soon after you typed could open it.
 - The folder list comes from the server when Evolution connects while it
   reads the folder list from the disk cache. Before, the old list from the
   disk could stay until the next folder refresh.

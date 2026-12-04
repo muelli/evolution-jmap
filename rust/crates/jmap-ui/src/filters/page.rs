@@ -1693,21 +1693,35 @@ unsafe extern "C" fn on_validate_timeout(page: gpointer) -> gboolean {
         // The timeout fired: it is no longer pending.
         cell.borrow_mut().validate_timeout = 0;
         // SAFETY: as `run_pending_validation`.
-        unsafe { run_pending_validation(cell, page) };
+        unsafe { run_pending_validation(cell, page, AutoComplete::Drive) };
         G_SOURCE_REMOVE
     })
+}
+
+/// Whether [`run_pending_validation`] drives the completion popup.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AutoComplete {
+    /// The debounce of typing fired: open or refresh the popup.
+    Drive,
+    /// A Check click ran the debounce: leave the popup as it is.
+    Skip,
 }
 
 /// The local Sieve parse and, on a clean script, instant-apply save (item
 /// 180(a)) that a fired debounce timeout runs. `on_check` (item 192 R7)
 /// shares this: a Check click cancels the pending debounce timer, but runs
 /// this at once instead of only dropping it, so the edit is not lost until
-/// the next keystroke re-arms the debounce.
+/// the next keystroke re-arms the debounce. With [`AutoComplete::Skip`], the
+/// popup does not open, because a click is not typing.
 ///
 /// # Safety
 ///
 /// `cell` is the state of the live page `page` points to.
-unsafe fn run_pending_validation(cell: &RefCell<UiState>, page: *mut GObject) {
+unsafe fn run_pending_validation(
+    cell: &RefCell<UiState>,
+    page: *mut GObject,
+    auto_complete: AutoComplete,
+) {
     let (buffer, source_view, error_tag) = {
         let ui = cell.borrow();
         (ui.buffer, ui.source_view, ui.error_tag)
@@ -1748,7 +1762,7 @@ unsafe fn run_pending_validation(cell: &RefCell<UiState>, page: *mut GObject) {
     // SAFETY: as `show_completion_for_word`'s and `close_completion`'s own
     // contracts.
     let suppress = std::mem::replace(&mut cell.borrow_mut().suppress_next_auto_complete, false);
-    if !suppress {
+    if !suppress && auto_complete == AutoComplete::Drive {
         unsafe {
             if !show_completion_for_word(cell, AUTO_COMPLETE_MIN_CHARS) {
                 close_completion(cell);
@@ -3639,7 +3653,7 @@ unsafe extern "C" fn on_check(_button: *mut GObject, page: gpointer) {
             // starts is older than this Check and its own reply cannot win
             // the status label over Check's answer.
             // SAFETY: as `run_pending_validation`.
-            unsafe { run_pending_validation(cell, page.cast()) };
+            unsafe { run_pending_validation(cell, page.cast(), AutoComplete::Skip) };
         }
         let job = {
             let ui = cell.borrow();
@@ -4551,7 +4565,7 @@ mod tests {
                     "accept did not close the popup"
                 );
 
-                run_pending_validation(cell, page.cast());
+                run_pending_validation(cell, page.cast(), AutoComplete::Drive);
                 assert!(
                     cell.borrow().completion_candidates.is_empty(),
                     "the debounce reopened the popup on the word accept just completed"
@@ -4764,6 +4778,56 @@ mod tests {
                 assert!(
                     cell.borrow().completion_candidates.is_empty(),
                     "a single typed character must not auto-open the popup"
+                );
+
+                gtk_widget_destroy(window);
+            }
+        });
+    }
+
+    /// A Check click runs the pending debounce at once, but it does not open
+    /// the completion popup. Needs a display; skips without one.
+    #[test]
+    fn a_check_click_inside_the_debounce_window_does_not_open_completion() {
+        crate::gtk_test_main::run(|| {
+            // SAFETY: no arguments. GTK stays on this thread for the whole test.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            let gtype = register_static::<FiltersPage>();
+            // SAFETY: as the tests above.
+            unsafe {
+                let window = gtk_window_new(0);
+                let page = g_object_new_with_properties(gtype, 0, ptr::null_mut(), ptr::null());
+                gtk_container_add(window.cast(), page.cast());
+                gtk_widget_show_all(window);
+
+                let cell = state(page.cast()).expect("a freshly built page has state");
+                let buffer = cell.borrow().buffer;
+                let text = cstring_lossy("el");
+                let mut start = GtkTextIter::default();
+                gtk_text_buffer_get_start_iter(buffer, &mut start);
+                gtk_text_buffer_insert(buffer, &mut start, text.as_ptr(), -1);
+                let mut end = GtkTextIter::default();
+                gtk_text_buffer_get_end_iter(buffer, &mut end);
+                gtk_text_buffer_place_cursor(buffer, &end);
+                assert_ne!(
+                    cell.borrow().validate_timeout,
+                    0,
+                    "the edit did not arm the debounce"
+                );
+
+                on_check(ptr::null_mut(), page.cast());
+
+                assert_eq!(
+                    cell.borrow().validate_timeout,
+                    0,
+                    "Check did not run the debounce"
+                );
+                assert!(
+                    cell.borrow().completion_candidates.is_empty(),
+                    "a Check click opened the completion popup"
                 );
 
                 gtk_widget_destroy(window);
