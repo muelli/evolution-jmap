@@ -17,6 +17,9 @@ open the folder in the folder tree. The scenario does these steps:
 2. Go offline, and answer "Synchronize" to the question of Evolution.
 3. Open the message of PER_FOLDER. It shows its body, not an error.
 4. Go online. No log has an error of evolution-jmap.
+
+With --live, the scenario creates PER_FOLDER and its message on the real
+server, and answers the password dialog of the account first.
 """
 
 import json
@@ -24,7 +27,11 @@ import os
 
 from scenario import (
     ARTIFACTS,
+    LIVE_PASSWORD,
+    LIVE_USER,
+    Jmap,
     ScenarioFailure,
+    authenticate,
     descendants,
     do_action,
     evolution,
@@ -93,8 +100,26 @@ def write_seed():
 
 
 def setup():
-    write_standalone_mail_account(ACCOUNT)
-    say("setup: account sources written")
+    if not LIVE_USER:
+        write_standalone_mail_account(ACCOUNT)
+        say("setup: account sources written")
+        return
+    write_standalone_mail_account(ACCOUNT, user=LIVE_USER)
+    server = Jmap(user=LIVE_USER, password=LIVE_PASSWORD, rebase=True)
+    # A real server makes a new mailbox unsubscribed, and the folder tree hides it.
+    mailbox = server.create("Mailbox", {"name": PER_FOLDER, "isSubscribed": True})
+    server.create(
+        "Email",
+        {
+            "mailboxIds": {mailbox: True},
+            "from": [{"name": "Bob", "email": "bob@example.com"}],
+            "to": [{"email": LIVE_USER}],
+            "subject": SUBJECT,
+            "bodyValues": {"1": {"value": BODY + "\n"}},
+            "textBody": [{"partId": "1", "type": "text/plain"}],
+        },
+    )
+    say(f"setup: live account sources written, {PER_FOLDER!r} has {SUBJECT!r}")
 
 
 def is_ticked(node):
@@ -147,6 +172,8 @@ def tick_folder_option(folder):
 
 
 def run():
+    if LIVE_USER:
+        authenticate(LIVE_PASSWORD, remember=True, label="authentication-request")
     # Only the Inbox opens in the folder tree.
     select_folder(ACCOUNT, "Inbox")
     tick_folder_option(PER_FOLDER)
