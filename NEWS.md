@@ -10,6 +10,9 @@ SPDX-License-Identifier: GPL-3.0-or-later
 `0.8.1-rc1` (2026-12-02) is the first release candidate for 0.8.1.
 `0.8.1-rc2` (2026-12-04) is the second release candidate.
 
+- The folder that you have open stays selected when a different client
+  renames it. Before, Evolution selected the next folder in the tree and
+  showed its messages.
 - An account that you take offline while it connects stays offline.
   Before, a connect that was almost complete when you chose Work Offline
   could still keep its connection and its push stream open after the
