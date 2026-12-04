@@ -508,7 +508,17 @@ fn handle_ws_connection(
         guard.websocket.register(raw_clone, tx.clone())
     };
 
+    let idle_limit = state
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .websocket_idle_limit;
+    let mut last_frame = Instant::now();
     while !stop.load(Ordering::Acquire) {
+        if idle_limit.is_some_and(|limit| last_frame.elapsed() >= limit) {
+            // An idle limit closes the TCP connection with no Close frame.
+            let _ = ws.get_ref().shutdown(Shutdown::Both);
+            break;
+        }
         let blackholed = state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -533,7 +543,11 @@ fn handle_ws_connection(
             }
         }
 
-        match ws.read() {
+        let frame = ws.read();
+        if frame.is_ok() {
+            last_frame = Instant::now();
+        }
+        match frame {
             Ok(Message::Text(text)) => {
                 let (blackholed, delay) = {
                     let guard = state
