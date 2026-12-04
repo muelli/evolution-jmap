@@ -966,6 +966,14 @@ impl MockServer {
             .replace_bearer(token);
     }
 
+    /// Bind `token` to `principal` with no change to the accepted credentials.
+    pub fn identify_bearer_as(&self, token: &str, principal: jmap_proto::Id) {
+        self.auth
+            .lock()
+            .expect("mock auth lock")
+            .identify_bearer_as(token, principal);
+    }
+
     /// Accept the current bearer token for `remaining` more requests.
     pub fn expire_bearer_token_after(&self, remaining: usize) {
         self.auth
