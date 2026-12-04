@@ -10,6 +10,10 @@ SPDX-License-Identifier: GPL-3.0-or-later
 `0.8.1-rc1` (2026-12-02) is the first release candidate for 0.8.1.
 `0.8.1-rc2` (2026-12-04) is the second release candidate.
 
+- After a package upgrade, a process that still runs the old modules
+  writes one warning to the log: the module file was replaced after the
+  process loaded it. Before, nothing told that the background services of
+  Evolution kept the old version until the next login.
 - A new or renamed folder in a mailbox that another user shares with you
   shows when two checks of the folder list run at the same time. Before,
   the folder could stay hidden until the next folder change.

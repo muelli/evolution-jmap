@@ -18,19 +18,27 @@ pub const STRING: &str = env!("EVOLUTION_JMAP_VERSION_STRING");
 ///
 /// Call it after [`crate::logging::init`]. The default filter of that
 /// function lets this record through.
+///
+/// It also starts the check of the module file ([`crate::module_file`]).
 pub fn log_loaded(module: &str) {
     static LOGGED: Once = Once::new();
     LOGGED.call_once(|| record(module));
+    crate::module_file::start(module);
 }
 
-fn record(module: &str) {
-    let process = std::env::current_exe()
+/// The file name of the executable of this process.
+pub(crate) fn process_name() -> String {
+    std::env::current_exe()
         .ok()
         .and_then(|path| {
             path.file_name()
                 .map(|name| name.to_string_lossy().into_owned())
         })
-        .unwrap_or_else(|| "unknown".to_owned());
+        .unwrap_or_else(|| "unknown".to_owned())
+}
+
+fn record(module: &str) {
+    let process = process_name();
     tracing::info!(
         target: "evolution_jmap::version",
         process = process.as_str(),
