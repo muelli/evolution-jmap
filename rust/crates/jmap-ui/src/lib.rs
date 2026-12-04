@@ -39,6 +39,7 @@ pub(crate) mod gtk_test_main;
 pub mod hold;
 pub mod link;
 pub mod module;
+pub mod open_folder;
 pub(crate) mod page_load;
 pub mod send_later;
 pub mod session_cache;
