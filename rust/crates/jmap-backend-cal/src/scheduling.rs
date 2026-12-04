@@ -59,8 +59,10 @@ pub const BACKEND_CAPABILITIES: [&str; 8] = [
     NO_THISANDPRIOR,
 ];
 
-/// Returns the inherited capability list with JMAP calendar capabilities added.
+/// Returns the inherited capability list with JMAP calendar capabilities and the
+/// version capability ([`jmap_backend_core::version::capability`]) added.
 pub fn capabilities(inherited: Option<&str>) -> String {
+    let version = jmap_backend_core::version::capability();
     let mut caps: Vec<&str> = inherited
         .unwrap_or_default()
         .split(',')
@@ -71,6 +73,7 @@ pub fn capabilities(inherited: Option<&str>) -> String {
             caps.push(cap);
         }
     }
+    caps.push(&version);
     caps.join(",")
 }
 

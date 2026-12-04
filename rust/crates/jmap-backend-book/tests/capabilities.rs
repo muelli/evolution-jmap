@@ -21,15 +21,17 @@ fn the_capability_name_is_the_one_contact_list_editor_checks() {
 #[test]
 fn the_inherited_capabilities_gain_contact_lists() {
     let caps = capabilities(Some("refresh-supported,bulk-adds"));
+    let version = jmap_backend_core::version::capability();
     assert_eq!(
         split(&caps),
-        ["refresh-supported", "bulk-adds", CONTACT_LISTS]
+        ["refresh-supported", "bulk-adds", CONTACT_LISTS, &version]
     );
 }
 
 #[test]
 fn with_nothing_inherited_the_answer_has_no_empty_entry() {
-    assert_eq!(split(&capabilities(None)), [CONTACT_LISTS]);
+    let version = jmap_backend_core::version::capability();
+    assert_eq!(split(&capabilities(None)), [CONTACT_LISTS, &version]);
     assert_eq!(capabilities(Some("")), capabilities(None));
 }
 
