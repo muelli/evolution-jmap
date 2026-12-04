@@ -65,6 +65,7 @@ pub mod marshal;
 pub mod meta;
 pub mod mime;
 pub mod module;
+pub mod module_file;
 pub mod oauth2;
 pub mod object_data;
 pub mod owned;
