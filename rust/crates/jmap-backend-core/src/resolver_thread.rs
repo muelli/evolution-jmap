@@ -143,6 +143,8 @@ fn invoke_on_worker(worker: &ResolverWorker, f: impl FnOnce() + Send + 'static) 
 }
 
 /// Dispatches an SRV lookup request to the next resolver worker in the pool.
+///
+/// A cancel of the flag that the thread observes ends the wait with `None`.
 pub(crate) fn resolve_srv(
     service: &'static CStr,
     protocol: &'static CStr,
@@ -164,9 +166,13 @@ pub(crate) fn resolve_srv(
         let _ = tx.send(target);
     });
 
-    match rx.recv_timeout(RESOLVER_TIMEOUT) {
+    match wait_for_answer(&rx, jmap_client::transport::observed()) {
         Ok(target) => target,
-        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+        Err(WaitEnd::Cancelled) => {
+            tracing::debug!(domain = %domain_display, "SRV lookup cancelled");
+            None
+        }
+        Err(WaitEnd::Timeout) => {
             tracing::warn!(
                 domain = %domain_display,
                 timeout_secs = RESOLVER_TIMEOUT.as_secs(),
@@ -174,12 +180,47 @@ pub(crate) fn resolve_srv(
             );
             None
         }
-        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+        Err(WaitEnd::Disconnected) => {
             tracing::warn!(
                 domain = %domain_display,
                 "resolver worker thread disconnected without providing an SRV answer"
             );
             None
+        }
+    }
+}
+
+/// How often a wait for a resolver worker reads the cancel flag.
+const CANCEL_POLL: Duration = Duration::from_millis(50);
+
+enum WaitEnd {
+    Cancelled,
+    Timeout,
+    Disconnected,
+}
+
+/// Waits up to [`RESOLVER_TIMEOUT`] for the answer, and ends early when `cancel` is set.
+fn wait_for_answer<T>(
+    rx: &std::sync::mpsc::Receiver<T>,
+    cancel: Option<jmap_client::CancelFlag>,
+) -> Result<T, WaitEnd> {
+    use std::sync::mpsc::RecvTimeoutError;
+    let deadline = std::time::Instant::now() + RESOLVER_TIMEOUT;
+    loop {
+        if cancel
+            .as_ref()
+            .is_some_and(jmap_client::CancelFlag::is_cancelled)
+        {
+            return Err(WaitEnd::Cancelled);
+        }
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            return Err(WaitEnd::Timeout);
+        }
+        match rx.recv_timeout(left.min(CANCEL_POLL)) {
+            Ok(answer) => return Ok(answer),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return Err(WaitEnd::Disconnected),
         }
     }
 }
@@ -404,6 +445,49 @@ mod tests {
         assert_eq!(
             result, None,
             "port 0 names no service; the caller must not treat it as a usable target"
+        );
+    }
+
+    /// A cancel of the operation ends the wait for a resolver worker at once.
+    /// Every worker waits on a gate, so the lookup itself cannot answer.
+    #[test]
+    fn a_cancel_ends_the_wait_for_a_busy_resolver_worker() {
+        let _guard = POOL_NEXT_TEST_LOCK.lock().expect("lock not poisoned");
+        let pool = get_resolver_pool().expect("resolver pool starts");
+        let mut gates = Vec::new();
+        for worker in &pool.workers {
+            let (release_tx, release_rx) = std::sync::mpsc::sync_channel::<()>(1);
+            invoke_on_worker(worker, move || {
+                let _ = release_rx.recv_timeout(Duration::from_secs(20));
+            });
+            gates.push(release_tx);
+        }
+
+        let flag = jmap_client::CancelFlag::new();
+        let canceller = {
+            let flag = flag.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(200));
+                flag.cancel();
+            })
+        };
+        let started = std::time::Instant::now();
+        let result = {
+            let _scope = jmap_client::transport::CancelScope::install(&flag);
+            let domain = CString::new("no-jmap-here.evolution-jmap-test.invalid")
+                .expect("domain has no interior NUL");
+            resolve_srv(c"jmap", c"tcp", domain)
+        };
+        let waited = started.elapsed();
+        for gate in gates {
+            let _ = gate.send(());
+        }
+        canceller.join().expect("canceller thread ends");
+
+        assert_eq!(result, None);
+        assert!(
+            waited < Duration::from_secs(3),
+            "the cancelled lookup waited {waited:?} for a busy resolver worker"
         );
     }
 

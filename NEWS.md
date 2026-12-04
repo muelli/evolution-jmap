@@ -10,6 +10,9 @@ SPDX-License-Identifier: GPL-3.0-or-later
 `0.8.1-rc1` (2026-12-02) is the first release candidate for 0.8.1.
 `0.8.1-rc2` (2026-12-04) is the second release candidate.
 
+- When the account wizard stops a lookup, for example when you close the
+  wizard, the lookup of the `_jmap._tcp` DNS record ends at once. Before, a
+  slow DNS server could keep it busy for up to 75 seconds.
 - The Snooze menu shows the state of the account whose folder you have
   open. Before, when the server of a different account could not be
   asked, the menu went off with the error of that account.
