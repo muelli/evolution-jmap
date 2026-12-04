@@ -127,6 +127,11 @@ unsafe impl jmap_backend_collection::fan_out::Collection for Collection {
         true
     }
 
+    fn is_exported(&self, child: *mut ESource) -> bool {
+        // The registry has each child that `publish` received.
+        self.published.borrow().contains(&child)
+    }
+
     fn publish(&self, child: *mut ESource) {
         self.published.borrow_mut().push(child);
     }

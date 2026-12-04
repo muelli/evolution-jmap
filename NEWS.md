@@ -10,6 +10,9 @@ SPDX-License-Identifier: GPL-3.0-or-later
 `0.8.1-rc1` (2026-12-02) is the first release candidate for 0.8.1.
 `0.8.1-rc2` (2026-12-04) is the second release candidate.
 
+- A calendar keeps its colour when you change the account settings while
+  Evolution adds a new calendar from the server. Before, the new calendar
+  could get a second colour.
 - Mail works on a server that has principals but no mail folder sharing,
   for example Cyrus 3.13. Before, the server refused the folder list,
   because Evolution asked for the share list of each folder. No folder
