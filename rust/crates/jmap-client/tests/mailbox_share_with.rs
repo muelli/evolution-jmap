@@ -140,7 +140,9 @@ fn a_server_that_refuses_mailbox_share_with_still_lists_the_mailboxes() {
     assert_eq!(response.list.len(), 1, "the Inbox must be in the list");
     let levels = levels.lock().unwrap();
     assert!(
-        !levels.iter().any(|l| *l == Level::WARN || *l == Level::ERROR),
+        !levels
+            .iter()
+            .any(|l| *l == Level::WARN || *l == Level::ERROR),
         "an expected refusal of shareWith must not log a WARN or ERROR: {levels:?}"
     );
 }
@@ -157,7 +159,11 @@ fn a_refused_share_with_is_not_asked_for_again_in_the_session() {
 
     let requests = transport.requests.lock().unwrap();
     let later = &requests[before..];
-    assert_eq!(later.len(), 1, "the second fetch must be one request: {later:?}");
+    assert_eq!(
+        later.len(),
+        1,
+        "the second fetch must be one request: {later:?}"
+    );
     assert!(
         !asked_for_share_with(&later[0]),
         "the second fetch must not ask for shareWith again: {later:?}"
