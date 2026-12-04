@@ -12,6 +12,25 @@ use std::sync::Once;
 /// changed tree. `build.rs` makes it.
 pub const STRING: &str = env!("EVOLUTION_JMAP_VERSION_STRING");
 
+/// The start of the capability that holds [`STRING`] in the `capabilities`
+/// backend property of a book or calendar backend.
+///
+/// EDS clients read only the backend properties that EDS knows, so a
+/// capability is the channel that tells the GUI the version of a service.
+pub const CAPABILITY_PREFIX: &str = "jmap-version:";
+
+/// The capability with the version of this build: [`CAPABILITY_PREFIX`] and [`STRING`].
+pub fn capability() -> String {
+    format!("{CAPABILITY_PREFIX}{STRING}")
+}
+
+/// Returns the version string from a comma-separated capability list, if the list has one.
+pub fn from_capabilities(capabilities: &str) -> Option<&str> {
+    capabilities
+        .split(',')
+        .find_map(|cap| cap.strip_prefix(CAPABILITY_PREFIX))
+}
+
 /// Logs the process, the module and [`STRING`] at info level, one time for
 /// each module file. The message text also holds them, because journald
 /// shows only the message by default.
@@ -58,5 +77,28 @@ mod tests {
         assert!(STRING.starts_with(&prefix), "{STRING:?}");
         assert!(STRING.ends_with(')'), "{STRING:?}");
         assert!(STRING.len() > prefix.len() + 1, "{STRING:?}");
+    }
+
+    #[test]
+    fn the_capability_holds_the_string_and_no_comma() {
+        assert_eq!(capability(), format!("jmap-version:{STRING}"));
+        assert!(!capability().contains(','), "{}", capability());
+    }
+
+    #[test]
+    fn the_version_comes_back_from_a_capability_list() {
+        let list = format!("refresh-supported,{},contact-lists", capability());
+        assert_eq!(from_capabilities(&list), Some(STRING));
+        assert_eq!(
+            from_capabilities("a,jmap-version:evolution-jmap 0.8.0 (abc),b"),
+            Some("evolution-jmap 0.8.0 (abc)")
+        );
+    }
+
+    #[test]
+    fn a_list_with_no_version_gives_none() {
+        assert_eq!(from_capabilities(""), None);
+        assert_eq!(from_capabilities("refresh-supported,contact-lists"), None);
+        assert_eq!(from_capabilities("jmap-version"), None);
     }
 }

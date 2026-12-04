@@ -16,8 +16,10 @@ pub const CONTACT_LISTS: &str = "contact-lists";
 /// Backend capabilities property name.
 pub const CAPABILITIES_PROPERTY: &CStr = c"capabilities";
 
-/// Returns the inherited capability list with `contact-lists` added.
+/// Returns the inherited capability list with `contact-lists` and the version
+/// capability ([`jmap_backend_core::version::capability`]) added.
 pub fn capabilities(inherited: Option<&str>) -> String {
+    let version = jmap_backend_core::version::capability();
     let mut caps: Vec<&str> = inherited
         .unwrap_or_default()
         .split(',')
@@ -26,5 +28,6 @@ pub fn capabilities(inherited: Option<&str>) -> String {
     if !caps.contains(&CONTACT_LISTS) {
         caps.push(CONTACT_LISTS);
     }
+    caps.push(&version);
     caps.join(",")
 }

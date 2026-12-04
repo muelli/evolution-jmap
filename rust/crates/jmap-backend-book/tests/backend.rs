@@ -704,6 +704,34 @@ fn class_init_installs_get_backend_property_over_the_meta_backends() {
     assert_ne!(ours as usize, theirs as usize);
 }
 
+/// The GUI reads the version of the address book service from the capabilities.
+#[test]
+fn the_capabilities_hold_the_version_of_this_build() {
+    let class = Class::get();
+    let vfuncs = class.book_vfuncs();
+    let mut backend = Detached::new();
+
+    // SAFETY: live backend and NUL-terminated property name; the GLib string is freed below.
+    unsafe {
+        let prop = vfuncs.impl_get_backend_property.unwrap()(
+            backend.as_ptr().cast(),
+            c"capabilities".as_ptr(),
+        );
+        assert!(!prop.is_null());
+        let caps = CStr::from_ptr(prop).to_str().unwrap().to_owned();
+        glib_sys::g_free(prop.cast());
+        assert_eq!(
+            jmap_backend_core::version::from_capabilities(&caps),
+            Some(jmap_backend_core::version::STRING),
+            "{caps:?}"
+        );
+        assert!(
+            caps.split(',').any(|cap| cap == "contact-lists"),
+            "{caps:?}"
+        );
+    }
+}
+
 #[test]
 fn get_backend_property_returns_empty_string_for_required_fields() {
     let class = Class::get();

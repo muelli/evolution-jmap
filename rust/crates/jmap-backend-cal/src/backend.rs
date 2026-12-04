@@ -1093,7 +1093,7 @@ unsafe fn fail_not_found(error: *mut *mut GError) {
     }
 }
 
-/// Returns backend properties: capabilities (scheduling and mapping limits) and
+/// Returns backend properties: capabilities (scheduling, mapping limits and the version) and
 /// `cal-email-address` (resolved from `ParticipantIdentity` with source fallback).
 unsafe extern "C" fn get_backend_property(
     backend: *mut ECalBackend,

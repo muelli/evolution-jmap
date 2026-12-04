@@ -1211,7 +1211,7 @@ pub fn required_fields() -> &'static str {
 }
 
 /// Answers backend property values: supported-fields, required-fields, and
-/// capabilities (with `contact-lists` added; see [`capabilities`]).
+/// capabilities (with `contact-lists` and the version added; see [`capabilities`]).
 unsafe extern "C" fn get_backend_property(
     backend: *mut EBookBackend,
     prop_name: *const gchar,

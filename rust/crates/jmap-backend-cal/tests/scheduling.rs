@@ -60,14 +60,19 @@ fn the_capability_names_are_the_ones_e_cal_util_h_defines() {
 #[test]
 fn the_inherited_capabilities_gain_the_backend_ones() {
     let caps = capabilities(Some("refresh-supported,alarm-description"));
+    let version = jmap_backend_core::version::capability();
     let mut expected = vec!["refresh-supported", "alarm-description"];
     expected.extend_from_slice(&BACKEND_CAPABILITIES);
+    expected.push(&version);
     assert_eq!(split(&caps), expected);
 }
 
 #[test]
 fn with_nothing_inherited_the_answer_has_no_empty_entry() {
-    assert_eq!(split(&capabilities(None)), BACKEND_CAPABILITIES);
+    let version = jmap_backend_core::version::capability();
+    let mut expected = BACKEND_CAPABILITIES.to_vec();
+    expected.push(&version);
+    assert_eq!(split(&capabilities(None)), expected);
     assert_eq!(capabilities(Some("")), capabilities(None));
 }
 

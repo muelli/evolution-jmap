@@ -215,6 +215,24 @@ fn server_with_calendar() -> MockServer {
     server
 }
 
+/// The GUI reads the version of the calendar service from the capabilities.
+#[test]
+fn the_capabilities_hold_the_version_of_this_build() {
+    let backend = Backend::offline(None);
+    let caps = backend
+        .property(c"capabilities")
+        .expect("capabilities property must be returned");
+    assert_eq!(
+        jmap_backend_core::version::from_capabilities(&caps),
+        Some(jmap_backend_core::version::STRING),
+        "{caps:?}"
+    );
+    assert!(
+        caps.split(',').any(|cap| cap == "create-messages"),
+        "{caps:?}"
+    );
+}
+
 #[test]
 fn capabilities_advertise_unsupported_alarms_and_this_and_prior() {
     let backend = Backend::offline(None);
