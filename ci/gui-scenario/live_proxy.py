@@ -97,11 +97,18 @@ def _pump(src, dst, give, drop=None, exempt=None, sockets=None):
     During a drop, discard the bytes instead, unless `exempt` says that the
     connection belongs to a test tool. A connection that lost bytes discards
     all later bytes too, in both directions, until the drop end resets it.
+    When `src` closes, close the write side of `dst`: a client must see that
+    the server closed an idle connection.
     """
     try:
         while True:
             data = src.recv(BUFSIZE)
             if not data:
+                # A close is lost in a drop, as bytes are. The drop end resets the connection.
+                lost = exempt is not None and (exempt["lost"] or (
+                    not exempt["state"] and drop is not None and drop.on() and drop.hold(sockets, exempt)))
+                if not lost:
+                    dst.shutdown(socket.SHUT_WR)
                 return
             if exempt is not None and exempt["state"] is None and src is sockets[0]:
                 exempt["state"] = TEST_TOOL in data
