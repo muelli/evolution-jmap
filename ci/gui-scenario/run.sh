@@ -186,6 +186,22 @@ if [ "$host" -eq 0 ]; then
 		# namespace of its own. A scenario can then bind port 53 for a DNS
 		# stub; in the namespace of the host, a rootless container cannot.
 		network_args=(--network pasta)
+		# A server on the loopback of the host (ci/cyrus-oracle.sh) is not
+		# in the namespace of the container. -T forwards its port to it.
+		read -r live_host live_port < <(python3 -c '
+import sys, urllib.parse
+u = urllib.parse.urlsplit(sys.argv[1])
+print(u.hostname, u.port or (443 if u.scheme == "https" else 80))
+' "$GUI_SCENARIO_JMAP_URL")
+		case "$live_host" in
+		127.* | localhost | ::1)
+			if [ "$live_port" = "${GUI_SCENARIO_PORT:-8090}" ]; then
+				echo "gui-scenario: the live server port $live_port is also GUI_SCENARIO_PORT; set a different GUI_SCENARIO_PORT" >&2
+				exit 2
+			fi
+			network_args=(--network "pasta:-T,$live_port")
+			;;
+		esac
 	else
 		if ! podman network exists "$DOVECOT_ORACLE_NETWORK" 2>/dev/null; then
 			podman network create "$DOVECOT_ORACLE_NETWORK" >/dev/null || exit 2
