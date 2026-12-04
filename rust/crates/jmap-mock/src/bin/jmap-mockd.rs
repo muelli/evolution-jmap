@@ -157,6 +157,7 @@ fn main() {
     let mut seed_shared_account = false;
     let mut seed_path: Option<String> = None;
     let mut seed_scale: Option<jmap_mock::ScaleSeedOptions> = None;
+    let mut delays: Vec<(String, std::time::Duration)> = Vec::new();
     let mut builder = MockServer::builder();
 
     let mut arguments = std::env::args().skip(1);
@@ -353,6 +354,10 @@ fn main() {
             "--disable-principal-query" => {
                 builder = builder.disable_principal_query();
             }
+            "--delay-method" => {
+                let value = next_argument(&mut arguments, "--delay-method needs METHOD:MS");
+                delays.push(parse_delay(&value));
+            }
             "--hostile" => {
                 let scenario_name =
                     next_argument(&mut arguments, "--hostile needs a scenario name");
@@ -461,8 +466,40 @@ fn main() {
     println!("session: {}/.well-known/jmap", server.origin());
     println!("account: A1 (alice@example.com), Ctrl-C to stop");
 
+    std::thread::scope(|scope| {
+        for (method, delay) in &delays {
+            let server = &server;
+            scope.spawn(move || delay_each_call(server, method, *delay));
+        }
+        while !STOP.load(Ordering::SeqCst) {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    });
+}
+
+/// Parses `METHOD:MS` of `--delay-method`.
+fn parse_delay(value: &str) -> (String, std::time::Duration) {
+    let message = "--delay-method needs METHOD:MS";
+    let (method, ms) = value.rsplit_once(':').unwrap_or_else(|| usage(message));
+    if method.is_empty() {
+        usage(message);
+    }
+    let ms = parse_u64(ms.to_owned(), message);
+    (method.to_owned(), std::time::Duration::from_millis(ms))
+}
+
+/// Holds each `/jmap` request that calls `method` for `delay`, one at a time.
+fn delay_each_call(server: &MockServer, method: &str, delay: std::time::Duration) {
+    let poll = std::time::Duration::from_millis(50);
     while !STOP.load(Ordering::SeqCst) {
-        std::thread::sleep(std::time::Duration::from_millis(50));
+        let hold = server.hold_next_method(method);
+        while !hold.try_wait_until_held(poll) {
+            if STOP.load(Ordering::SeqCst) {
+                return;
+            }
+        }
+        std::thread::sleep(delay);
+        hold.release();
     }
 }
 
@@ -788,7 +825,7 @@ fn usage(error: &str) -> ! {
          [--max-delayed-send N] [--snooze-extension] [--sieve-vacation-script] [--sieve-validate-long-error] \
          [--tasks] [--disable-principal-query] [--share] [--seed PATH] \
          [--seed-scale] [--scale-mails N] [--scale-mailboxes M] [--scale-contacts K] [--scale-events E] \
-         [--hostile SCENARIO]"
+         [--delay-method METHOD:MS] [--hostile SCENARIO]"
     );
     std::process::exit(if error.is_empty() { 0 } else { 2 });
 }
