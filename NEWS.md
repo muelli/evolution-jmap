@@ -10,6 +10,9 @@ SPDX-License-Identifier: GPL-3.0-or-later
 `0.8.1-rc1` (2026-12-02) is the first release candidate for 0.8.1.
 `0.8.1-rc2` (2026-12-04) is the second release candidate.
 
+- The Sharing, Delegates and Filters pages, and the snooze and send-later
+  actions, show an error when an internal error stops a request. Before,
+  the page stayed locked until you closed it.
 - A calendar keeps its colour when you change the account settings while
   Evolution adds a new calendar from the server. Before, the new calendar
   could get a second colour.

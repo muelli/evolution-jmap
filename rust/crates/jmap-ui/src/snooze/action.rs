@@ -327,50 +327,48 @@ pub(crate) unsafe fn update_sensitivity(owner: *mut GObject) {
             };
             // SAFETY: this gives the reference from `connect_source_of` to the wrapper.
             let source = unsafe { SendSource::adopt(source) };
-            let fetch_uid = uid.clone();
             let work = move || {
                 // SAFETY: the worker owns the reference from
                 // `connect_source_of` for the full closure.
                 let outcome = unsafe { link::connect_account(source.as_ptr()) };
                 drop(source);
-                (fetch_uid, outcome)
+                outcome
             };
-            let finish =
-                |owner: *mut GObject, (uid, outcome): (String, Result<AccountLink, String>)| {
-                    match &outcome {
-                        Ok(link) => {
-                            tracing::debug!(
-                                snooze = link.features.snooze,
-                                "snooze gate: capability fetched"
-                            );
-                            session_cache::shared().store(
-                                &uid,
-                                link.features.clone(),
-                                std::time::Instant::now(),
-                            );
+            let finish = move |owner: *mut GObject, outcome: Result<AccountLink, String>| {
+                match &outcome {
+                    Ok(link) => {
+                        tracing::debug!(
+                            snooze = link.features.snooze,
+                            "snooze gate: capability fetched"
+                        );
+                        session_cache::shared().store(
+                            &uid,
+                            link.features.clone(),
+                            std::time::Instant::now(),
+                        );
+                    }
+                    Err(message) => {
+                        tracing::debug!(%message, "snooze gate: the server could not be asked");
+                    }
+                }
+                // SAFETY: `with_strong` gives a live owner.
+                unsafe {
+                    if let Some(cell) = state(owner) {
+                        let mut snooze = cell.borrow_mut();
+                        if snooze.pending.as_deref() == Some(uid.as_str()) {
+                            snooze.pending = None;
                         }
-                        Err(message) => {
-                            tracing::debug!(%message, "snooze gate: the server could not be asked");
+                        if let Err(message) = outcome {
+                            let menu_action = snooze.menu_action;
+                            drop(snooze);
+                            set_action_sensitive(menu_action, false);
+                            set_tooltip(menu_action, translate_with(NOT_REACHED, &[&message]));
+                            return;
                         }
                     }
-                    // SAFETY: `with_strong` gives a live owner.
-                    unsafe {
-                        if let Some(cell) = state(owner) {
-                            let mut snooze = cell.borrow_mut();
-                            if snooze.pending.as_deref() == Some(uid.as_str()) {
-                                snooze.pending = None;
-                            }
-                            if let Err(message) = outcome {
-                                let menu_action = snooze.menu_action;
-                                drop(snooze);
-                                set_action_sensitive(menu_action, false);
-                                set_tooltip(menu_action, translate_with(NOT_REACHED, &[&message]));
-                                return;
-                            }
-                        }
-                        update_sensitivity(owner);
-                    }
-                };
+                    update_sensitivity(owner);
+                }
+            };
             // SAFETY: the owner is live per the contract of this function.
             unsafe { dispatch::spawn_for(owner, work, finish) };
         }

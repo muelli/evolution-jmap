@@ -20,12 +20,39 @@
 //! this crate runs on `gtk_test_main`'s thread, which owns the
 //! context and supplies the queue that the shell supplies.
 
+use std::ffi::CStr;
 use std::ptr;
 
 use gobject_sys::GObject;
+use jmap_backend_core::i18n::{N_, translate};
 use jmap_backend_core::invoke::invoke_in;
 use jmap_backend_core::trampoline::guard;
 use jmap_backend_core::weak::WeakBackend;
+
+use crate::link::LoadOutcome;
+
+const WORKER_PANICKED: &CStr =
+    N_(c"An internal error stopped the request. The log has the details.");
+
+/// An answer that can also report a panic of its worker thread.
+///
+/// With it, `finish` always runs, and a page always clears its busy state.
+pub trait WorkerAnswer {
+    /// The answer for a worker that panicked. `message` is for the user.
+    fn worker_panicked(message: String) -> Self;
+}
+
+impl<T> WorkerAnswer for Result<T, String> {
+    fn worker_panicked(message: String) -> Self {
+        Err(message)
+    }
+}
+
+impl<T> WorkerAnswer for LoadOutcome<T> {
+    fn worker_panicked(message: String) -> Self {
+        LoadOutcome::Failed(message)
+    }
+}
 
 /// Run `f` once on the global main context, panic-guarded.
 pub fn on_main<F>(f: F)
@@ -43,7 +70,8 @@ where
 /// The weak reference makes a closed composer or settings page unreachable,
 /// not a dangling pointer.
 ///
-/// A panic guard wraps `work`: it logs a panic and delivers nothing.
+/// A panic guard wraps `work`: it logs a panic and gives `finish` the
+/// [`WorkerAnswer::worker_panicked`] answer.
 ///
 /// # Safety
 ///
@@ -51,16 +79,15 @@ where
 /// reference to it for the duration of this call.
 pub unsafe fn spawn_for<T, W, F>(object: *mut GObject, work: W, finish: F)
 where
-    T: Send + 'static,
+    T: WorkerAnswer + Send + 'static,
     W: FnOnce() -> T + Send + 'static,
     F: FnOnce(*mut GObject, T) + Send + 'static,
 {
     // SAFETY: valid, with a strong reference, by the contract of this function.
     let weak = unsafe { WeakBackend::new(object) };
     std::thread::spawn(move || {
-        let Some(answer) = guard("jmap-ui worker", None, || Some(work())) else {
-            return;
-        };
+        let answer = guard("jmap-ui worker", None, || Some(work()))
+            .unwrap_or_else(|| T::worker_panicked(translate(WORKER_PANICKED)));
         on_main(move || {
             weak.with_strong(|object| finish(object, answer));
         });
@@ -121,9 +148,35 @@ mod tests {
             unsafe {
                 spawn_for(
                     object,
-                    || 6 * 7,
+                    || Ok::<_, String>(6 * 7),
                     move |_, answer| {
-                        assert_eq!(answer, 42);
+                        assert_eq!(answer, Ok(42));
+                        seen.store(true, Ordering::SeqCst);
+                    },
+                );
+            }
+            iterate_until(&finished);
+
+            // SAFETY: this releases the reference of this test.
+            unsafe { g_object_unref(object) };
+        });
+    }
+
+    #[test]
+    fn a_panic_in_the_worker_reaches_finish_as_an_error() {
+        crate::gtk_test_main::run(|| {
+            let object = plain_object();
+            let finished = Arc::new(AtomicBool::new(false));
+
+            let seen = finished.clone();
+            // SAFETY: a new object, with one reference held here.
+            unsafe {
+                spawn_for(
+                    object,
+                    || -> Result<i32, String> { panic!("worker bug") },
+                    move |_, answer: Result<i32, String>| {
+                        let message = answer.expect_err("a panic must not look like success");
+                        assert!(!message.is_empty());
                         seen.store(true, Ordering::SeqCst);
                     },
                 );
@@ -152,7 +205,7 @@ mod tests {
                     move || {
                         // Wait until the object is finalized. The test checks this order.
                         held.recv().unwrap();
-                        signal
+                        Ok::<_, String>(signal)
                     },
                     move |_, _| seen.store(true, Ordering::SeqCst),
                 );
