@@ -26,8 +26,12 @@ cd "$(dirname "$0")/.."
 # correctly — `N_(c"…")` is a call with a string argument in either language —
 # but it is crude elsewhere, and the warnings it prints are worth reading. See
 # the test named above for what that crudeness has been measured to cost.
+grep -v '\.ui$' po/POTFILES.in > po/POTFILES.rs.tmp
+grep '\.ui$' po/POTFILES.in > po/POTFILES.ui.tmp || true
+trap 'rm -f po/POTFILES.rs.tmp po/POTFILES.ui.tmp' EXIT
+
 xgettext \
-    --files-from=po/POTFILES.in \
+    --files-from=po/POTFILES.rs.tmp \
     -L C \
     --from-code=UTF-8 \
     --keyword=N_ \
@@ -37,3 +41,15 @@ xgettext \
     --package-name=evolution-jmap \
     --copyright-holder='Tobias Mueller <muelli@cryptobitch.de>' \
     -o po/evolution-jmap.pot
+
+# GtkBuilder files: xgettext reads them as Glade, then adds to the catalogue.
+if [ -s po/POTFILES.ui.tmp ]; then
+    xgettext \
+        --files-from=po/POTFILES.ui.tmp \
+        -L Glade \
+        --from-code=UTF-8 \
+        --join-existing \
+        --copyright-holder='Tobias Mueller <muelli@cryptobitch.de>' \
+        --package-name=evolution-jmap \
+        -o po/evolution-jmap.pot
+fi
