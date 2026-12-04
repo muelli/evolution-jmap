@@ -361,6 +361,14 @@ fn main() {
                 let (token, email) = value.split_once(':').unwrap_or_else(|| usage(message));
                 identities.push((token.to_owned(), email.to_owned()));
             }
+            "--websocket" => {
+                builder = builder.with_websocket();
+            }
+            "--websocket-idle-limit" => {
+                let message = "--websocket-idle-limit needs a number of seconds";
+                let seconds = parse_u64(next_argument(&mut arguments, message), message);
+                builder = builder.websocket_idle_limit(std::time::Duration::from_secs(seconds));
+            }
             "--delay-method" => {
                 let value = next_argument(&mut arguments, "--delay-method needs METHOD:MS");
                 delays.push(parse_delay(&value));
@@ -850,7 +858,7 @@ fn usage(error: &str) -> ! {
          [--max-delayed-send N] [--snooze-extension] [--sieve-vacation-script] [--sieve-validate-long-error] \
          [--tasks] [--disable-principal-query] [--share] [--seed PATH] \
          [--seed-scale] [--scale-mails N] [--scale-mailboxes M] [--scale-contacts K] [--scale-events E] \
-         [--delay-method METHOD:MS] [--bearer-identity TOKEN:EMAIL] [--hostile SCENARIO]"
+         [--delay-method METHOD:MS] [--websocket] [--websocket-idle-limit SECONDS] [--bearer-identity TOKEN:EMAIL] [--hostile SCENARIO]"
     );
     std::process::exit(if error.is_empty() { 0 } else { 2 });
 }

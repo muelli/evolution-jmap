@@ -165,6 +165,7 @@ pub struct MockServerBuilder {
     refuse_websocket_upgrade: bool,
     websocket_upgrade_fault: Option<crate::websocket::WebSocketUpgradeFault>,
     websocket_request_delay: Duration,
+    websocket_idle_limit: Option<Duration>,
     scale_seed: Option<crate::scale::ScaleSeedOptions>,
     faults: Faults,
 }
@@ -246,6 +247,14 @@ impl MockServerBuilder {
     pub fn websocket_request_delay(mut self, delay: Duration) -> Self {
         self.websocket_enabled = true;
         self.websocket_request_delay = delay;
+        self
+    }
+
+    /// Close a `/jmap/ws` connection that sends no frame for `limit`.
+    /// Implies [`Self::with_websocket`].
+    pub fn websocket_idle_limit(mut self, limit: Duration) -> Self {
+        self.websocket_enabled = true;
+        self.websocket_idle_limit = Some(limit);
         self
     }
 
@@ -729,6 +738,7 @@ impl MockServerBuilder {
         state.refuse_websocket_upgrade = self.refuse_websocket_upgrade;
         state.websocket_upgrade_fault = self.websocket_upgrade_fault;
         state.websocket_request_delay = self.websocket_request_delay;
+        state.websocket_idle_limit = self.websocket_idle_limit;
         state.disable_principal_query = self.faults.disable_principal_query;
         state.email_update_always_not_found = self.faults.email_update_always_not_found;
         state.calendar_destroy_rejects_remove_contents =
@@ -902,6 +912,7 @@ impl MockServer {
             refuse_websocket_upgrade: false,
             websocket_upgrade_fault: None,
             websocket_request_delay: Duration::ZERO,
+            websocket_idle_limit: None,
             scale_seed: None,
             faults: Faults::default(),
         }

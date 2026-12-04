@@ -169,6 +169,8 @@ pub struct ServerState {
     pub websocket_drop_after_dispatch: bool,
     /// Optional artificial per-request delay on `/jmap/ws` to exercise concurrency.
     pub websocket_request_delay: std::time::Duration,
+    /// Close a `/jmap/ws` connection that sends no frame for this time, as a server idle limit does.
+    pub websocket_idle_limit: Option<std::time::Duration>,
     /// Active `/jmap/ws` connections and push replay history.
     pub websocket: crate::websocket::WebSocketHub,
 }
@@ -260,6 +262,7 @@ impl ServerState {
             websocket_upgrade_fault: None,
             websocket_drop_after_dispatch: false,
             websocket_request_delay: std::time::Duration::ZERO,
+            websocket_idle_limit: None,
             websocket: crate::websocket::WebSocketHub::default(),
         }
     }

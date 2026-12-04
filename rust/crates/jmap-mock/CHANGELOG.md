@@ -16,6 +16,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - `jmap-mockd --delay-method METHOD:MS` holds each `/jmap` request that
   calls `METHOD` for `MS` milliseconds before the server runs it. A GUI
   scenario uses it to keep a save in flight.
+- `jmap-mockd --websocket` serves the RFC 8887 `/jmap/ws` endpoint and
+  advertises it in the session. `--websocket-idle-limit SECONDS` also closes
+  a WebSocket connection that sends no frame for that time, as the idle
+  limit of a real server does.
 
 ## [0.8.1-rc.2] - 2026-12-04
 
