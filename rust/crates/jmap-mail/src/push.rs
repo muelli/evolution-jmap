@@ -79,7 +79,8 @@
 //!   as they are, and the folder that the user has open stays selected.
 //! - A rename or a move gets one `folder-renamed` for the top folder that
 //!   changed, with its subfolders. Evolution gets the old path of each
-//!   subfolder from the old path of that folder.
+//!   subfolder from the old path of that folder. A rename of a subtree with
+//!   no subscribed folder gets no signal, because the tree has no row for it.
 //! - A new role, or a change that these signals cannot tell, calls
 //!   `camel_store_folder_info_stale`. Evolution then builds the full tree of
 //!   the account again, and the selection is lost.

@@ -441,6 +441,8 @@ impl FolderTree {
     /// [`FolderRename`] for the top folder that changed. Its subtree must
     /// keep the same folders, names and subscriptions, because Evolution
     /// gets the old path of each subfolder from the old path of that folder.
+    /// A rename of a subtree with no subscribed folder, before and after, has
+    /// no signal: the tree of a subscribable store has no row for it.
     /// Other changes give [`FolderListChange::Reshaped`].
     pub fn change_to(&self, after: &Self) -> FolderListChange {
         if self.same_shape(after) {
@@ -449,6 +451,7 @@ impl FolderTree {
         let before: BTreeMap<FolderKey<'_>, &FolderInfo> =
             self.iter().map(|folder| (folder.key(), folder)).collect();
         let mut delta = FolderDelta::default();
+        let mut hidden_rename = false;
         // Depth first, so the subtree of a rename comes right after it.
         // Iterative for the reason that `Iter` gives.
         let mut stack: Vec<&FolderInfo> = after.roots.iter().rev().collect();
@@ -457,6 +460,11 @@ impl FolderTree {
                 None => delta.created.push(folder.leaf()),
                 Some(old) if old.role != folder.role => return FolderListChange::Reshaped,
                 Some(old) if old.path != folder.path || old.display_name != folder.display_name => {
+                    if !has_row(old) && !has_row(folder) {
+                        // No row changes, so no signal. The subtree stays hidden.
+                        hidden_rename = true;
+                        continue;
+                    }
                     if !same_subtree(old, folder) {
                         return FolderListChange::Reshaped;
                     }
@@ -493,8 +501,12 @@ impl FolderTree {
             .collect();
         // The pre-order reversed puts each child before its parent.
         delta.destroyed.reverse();
-        // No folder changed, so only the sibling order did.
         if delta == FolderDelta::default() {
+            // Only hidden folders changed, so no row changed.
+            if hidden_rename && same_rows(&self.roots, &after.roots) {
+                return FolderListChange::Same;
+            }
+            // No folder changed, so only the sibling order did.
             return FolderListChange::Reshaped;
         }
         FolderListChange::Delta(delta)
@@ -1046,6 +1058,30 @@ fn same_subtree(old: &FolderInfo, new: &FolderInfo) -> bool {
     true
 }
 
+/// Whether the folder tree of a subscribable store has a row for `folder`.
+/// The tree shows each subscribed folder and each ancestor of one.
+fn has_row(folder: &FolderInfo) -> bool {
+    Iter {
+        stack: vec![folder],
+    }
+    .any(|folder| folder.subscribed)
+}
+
+/// [`same_shape`] for the folders that have a row, see [`has_row`].
+fn same_rows(left: &[FolderInfo], right: &[FolderInfo]) -> bool {
+    let left: Vec<&FolderInfo> = left.iter().filter(|folder| has_row(folder)).collect();
+    let right: Vec<&FolderInfo> = right.iter().filter(|folder| has_row(folder)).collect();
+    left.len() == right.len()
+        && left.iter().zip(&right).all(|(left, right)| {
+            left.id == right.id
+                && left.path == right.path
+                && left.display_name == right.display_name
+                && left.role == right.role
+                && left.subscribed == right.subscribed
+                && same_rows(&left.children, &right.children)
+        })
+}
+
 /// Whether `path` is `base` or a path below it.
 fn is_at_or_under(path: &str, base: &str) -> bool {
     path.strip_prefix(base)
@@ -1408,14 +1444,59 @@ mod tests {
         assert_eq!(moved_in_tree.change_to(&after), FolderListChange::Reshaped);
     }
 
-    /// An unsubscribed folder is not a row of the folder tree, so a rename
-    /// of it reshapes the list.
+    /// A subtree with no subscribed folder has no row in the folder tree.
+    /// A rename of it changes no row, so it gets no signal. A stale list
+    /// would build the full tree again and lose the open folder.
     #[test]
-    fn change_to_reshapes_for_a_rename_of_an_unsubscribed_folder() {
+    fn change_to_gives_no_change_for_a_rename_of_an_unsubscribed_folder() {
         let mut before = work_tree();
         before[2].is_subscribed = Some(false);
         let mut after = before.clone();
         after[2].name = "Bills".to_owned();
+
+        let tree = FolderTree::from_mailboxes(&before).unwrap();
+        let after = FolderTree::from_mailboxes(&after).unwrap();
+        assert_eq!(tree.change_to(&after), FolderListChange::Same);
+    }
+
+    /// A rename of an unsubscribed folder that moves it in the sibling order
+    /// changes no row either.
+    #[test]
+    fn change_to_gives_no_change_when_an_unsubscribed_folder_changes_its_place() {
+        let mut before = work_tree();
+        before[1].is_subscribed = Some(false);
+        let mut after = before.clone();
+        after[1].name = "Archive".to_owned();
+
+        let tree = FolderTree::from_mailboxes(&before).unwrap();
+        let after = FolderTree::from_mailboxes(&after).unwrap();
+        assert_eq!(tree.change_to(&after), FolderListChange::Same);
+    }
+
+    /// The other changes of the same push still get their signals.
+    #[test]
+    fn change_to_keeps_the_new_folder_next_to_a_rename_of_an_unsubscribed_folder() {
+        let mut before = work_tree().to_vec();
+        before[1].is_subscribed = Some(false);
+        let mut after = before.clone();
+        after[1].name = "Archive".to_owned();
+        after.push(mailbox("4", "Travel", None, 0, 0));
+
+        let delta = delta(&before, &after);
+
+        assert_eq!(ids(&delta.created), ["4"]);
+        assert!(delta.renamed.is_empty() && delta.destroyed.is_empty());
+    }
+
+    /// An unsubscribed folder with a subscribed subfolder is a row: the
+    /// tree keeps it for the subfolder. A rename of it still reshapes the
+    /// list, because Evolution would add the unsubscribed subfolders too.
+    #[test]
+    fn change_to_reshapes_for_a_rename_of_an_unsubscribed_folder_with_a_subscribed_subfolder() {
+        let mut before = work_tree();
+        before[0].is_subscribed = Some(false);
+        let mut after = before.clone();
+        after[0].name = "Plans".to_owned();
 
         let tree = FolderTree::from_mailboxes(&before).unwrap();
         let after = FolderTree::from_mailboxes(&after).unwrap();
