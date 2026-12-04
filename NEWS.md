@@ -10,6 +10,10 @@ SPDX-License-Identifier: GPL-3.0-or-later
 `0.8.1-rc1` (2026-12-02) is the first release candidate for 0.8.1.
 `0.8.1-rc2` (2026-12-04) is the second release candidate.
 
+- Mail works on a server that has principals but no mail folder sharing,
+  for example Cyrus 3.13. Before, the server refused the folder list,
+  because Evolution asked for the share list of each folder. No folder
+  showed. Now Evolution asks again without the share list.
 - The folder that you have open stays selected when a different client
   renames it. Before, Evolution selected the next folder in the tree and
   showed its messages.
