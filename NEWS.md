@@ -14,6 +14,11 @@ SPDX-License-Identifier: GPL-3.0-or-later
   for example Cyrus 3.13. Before, the server refused the folder list,
   because Evolution asked for the share list of each folder. No folder
   showed. Now Evolution asks again without the share list.
+- In the collection account wizard, you can turn the JMAP account on
+  again after you turned on Mail Receive or Mail Send. Before, when the
+  lookup found only one JMAP result, for example on a server with no
+  OAuth 2.0, the JMAP result went off with no check box to turn it on
+  again.
 - The folder that you have open stays selected when a different client
   renames it. Before, Evolution selected the next folder in the tree and
   showed its messages.
