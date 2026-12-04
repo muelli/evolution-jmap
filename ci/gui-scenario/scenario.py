@@ -330,11 +330,14 @@ BackendName=jmap
     return name
 
 
-def write_collection_account(name="JMAP scenario collection"):
+def write_collection_account(name="JMAP scenario collection", user=None):
     """Write a collection account with contacts and calendars, without mail.
 
-    The account uses the mock without credentials. Return the display name.
+    The account uses the mock without credentials, unless `user` is set.
+    `user` gives the account a user name, so that Evolution asks for a
+    password (see `authenticate`). Return the display name.
     """
+    credential = f"User={user}\n" if user else ""
     write_source(
         "scenario-collection",
         f"""[Data Source]
@@ -350,7 +353,7 @@ MailEnabled=false
 [Authentication]
 Host=127.0.0.1
 Port={MOCK_PORT}
-
+{credential}
 [Security]
 Method=none
 """,
@@ -1116,16 +1119,18 @@ def confirm(button, label=None):
     click_button(dialog, button)
 
 
-def authentication_request():
-    """Return Evolution's showing "Mail authentication request" dialog, or None."""
+def authentication_request(title="Mail authentication request"):
+    """Return Evolution's showing password dialog `title`, or None."""
     app = evolution()
     if app is None:
         return None
-    return find(app, "dialog", "Mail authentication request")
+    return find(app, "dialog", title)
 
 
-def authenticate(password, remember=True, label=None):
-    """Answer the "Mail authentication request" dialog with `password`.
+def authenticate(password, remember=True, label=None, title="Mail authentication request"):
+    """Answer the password dialog `title` with `password`.
+
+    A collection account with no mail asks with the title "Authentication request".
 
     Evolution asks for a password when the account has a user name and no
     password is known yet. With `remember`, the dialog stores the password
@@ -1138,7 +1143,7 @@ def authenticate(password, remember=True, label=None):
     arriving faster than GTK processes them, so this sends it in small
     chunks with a short pause between them, giving the main loop time.
     """
-    dialog = wait_for(authentication_request, 'the "Mail authentication request" dialog')
+    dialog = wait_for(lambda: authentication_request(title), f"the {title!r} dialog")
     if label is not None:
         screenshot(label)
     field = find(dialog, "password text")
@@ -1158,7 +1163,7 @@ def authenticate(password, remember=True, label=None):
             do_action(checkbox)
     say(f"typed the password, remember={remember}")
     click_button(dialog, "OK")
-    wait_for(lambda: authentication_request() is None, "the authentication dialog to close")
+    wait_for(lambda: authentication_request(title) is None, "the authentication dialog to close")
 
 
 def dismiss_first_run_dialogs():
