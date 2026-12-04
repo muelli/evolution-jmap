@@ -72,6 +72,7 @@ from scenario import (
     evolution_log,
     expect_log,
     expect_no_errors,
+    find,
     folder_cell,
     is_showing,
     main,
@@ -90,6 +91,7 @@ PASSWORD_RESULT = "JMAP account (password)"
 CALDAV = "CalDAV server"
 MAIL_RECEIVE = "Mail Receive"
 MAIL_SEND = "Mail Send"
+COLLECTION = "Collection"
 ADDRESS = LIVE_USER or "alice@example.com"
 DOMAIN = ADDRESS.split("@", 1)[1]
 STUB_PORT = 8092
@@ -262,9 +264,28 @@ def _set_checked(table, prefix, enabled):
     raise ScenarioFailure(f"no click sets the row {prefix!r} to {enabled}")
 
 
+def _lone(table, prefix):
+    """Return True if `prefix` is the only Collection result.
+
+    The wizard shows no check box for the only result of a group. Its group
+    row has the check box that turns it on and off.
+    """
+    return prefix == PASSWORD_RESULT and not find(table, "table cell", prefix=OAUTH2)
+
+
+def _is_on(table, prefix):
+    if _lone(table, prefix):
+        return _is_checked(table, COLLECTION) and _is_checked(table, prefix)
+    return _is_checked(table, prefix)
+
+
+def _turn_on(table, prefix):
+    _set_checked(table, COLLECTION if _lone(table, prefix) else prefix, True)
+
+
 def _expect_ticks(table, expected, step):
     """Fail unless each row prefix of `expected` has its expected check state."""
-    found = {prefix: _is_checked(table, prefix) for prefix in expected}
+    found = {prefix: _is_on(table, prefix) for prefix in expected}
     say(f"{step}: {found}")
     wrong = {prefix: on for prefix, on in found.items() if on != expected[prefix]}
     if wrong:
@@ -323,7 +344,7 @@ def _run():
     for other in others:
         _set_checked(table, other, True)
         _expect_ticks(table, {jmap_result: False, other: True}, f"after {other!r} on")
-        _set_checked(table, jmap_result, True)
+        _turn_on(table, jmap_result)
         _expect_ticks(table, only_jmap, f"after {jmap_result!r} on again")
     screenshot("results-only-jmap")
 

@@ -217,11 +217,33 @@ fn jmap_wins(rows: &[Row]) -> Vec<Edit> {
 }
 
 /// Unticks each JMAP result.
+///
+/// The wizard shows no check box for the only result of a group. For such a
+/// JMAP result, this unticks its group, as the wizard does for a click on it.
 fn untick_jmap(rows: &[Row]) -> Vec<Edit> {
-    rows.iter()
+    let mut edits = Vec::new();
+    for row in rows
+        .iter()
         .filter(|row| row.kind == RowKind::Jmap && row.enabled)
-        .map(|row| Edit::Enabled(row.position, false))
-        .collect()
+    {
+        let group = row.position.0;
+        let results = rows
+            .iter()
+            .filter(|other| other.position.0 == group && other.position.1.is_some())
+            .count();
+        if results == 1 {
+            let group_on = rows
+                .iter()
+                .any(|other| other.position == (group, None) && other.enabled);
+            if group_on {
+                edits.push(Edit::Enabled((group, None), false));
+                edits.push(Edit::Sensitive(row.position, false));
+            }
+        } else {
+            edits.push(Edit::Enabled(row.position, false));
+        }
+    }
+    edits
 }
 
 /// Parses the path string of a `toggled` signal, for example "0:1".
@@ -625,6 +647,56 @@ mod tests {
             [
                 Edit::Enabled((0, Some(0)), false),
                 Edit::Enabled((0, Some(1)), false),
+            ]
+        );
+    }
+
+    /// The table when the lookup finds only the password result, for example
+    /// on a server with no OAuth 2.0. The result has no check box of its own.
+    fn lone_jmap() -> Vec<RawRow> {
+        vec![
+            group(0, true, true),
+            result((0, Some(0)), true, E_CONFIG_LOOKUP_RESULT_COLLECTION, true),
+            group(1, false, false),
+            result(
+                (1, Some(0)),
+                true,
+                E_CONFIG_LOOKUP_RESULT_MAIL_RECEIVE,
+                false,
+            ),
+        ]
+    }
+
+    #[test]
+    fn ticking_a_mail_group_unticks_the_group_of_a_lone_jmap_result() {
+        let mut rows = lone_jmap();
+        set(&mut rows, (1, None), true);
+        assert_eq!(
+            plan(&classify(&rows), Some((1, None))),
+            [
+                Edit::Enabled((0, None), false),
+                Edit::Sensitive((0, Some(0)), false),
+            ]
+        );
+    }
+
+    #[test]
+    fn ticking_the_group_of_a_lone_jmap_result_again_unticks_the_mail_group() {
+        let mut rows = lone_jmap();
+        set(&mut rows, (1, None), true);
+        let mut table = rows.clone();
+        for edit in plan(&classify(&rows), Some((1, None))) {
+            if let Edit::Enabled(at, enabled) = edit {
+                set(&mut table, at, enabled);
+            }
+        }
+        // The click of the user on the Collection group.
+        set(&mut table, (0, None), true);
+        assert_eq!(
+            plan(&classify(&table), Some((0, None))),
+            [
+                Edit::Enabled((1, None), false),
+                Edit::Sensitive((1, Some(0)), false),
             ]
         );
     }
