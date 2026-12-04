@@ -1247,6 +1247,11 @@ def select_folder(account, folder):
     say(f"selected folder {folder!r}")
 
 
+def folder_is_open(folder):
+    """Return True if the main window shows `folder`."""
+    return _title_shows(folder)
+
+
 def _title_shows(folder):
     """The window title is the folder name, then the unread count if any."""
     for frame in descendants(evolution(), "frame", max_depth=1):
