@@ -5,13 +5,17 @@
 1. Alice schedules a message "In One Hour". The server holds it: one
    EmailSubmission with Alice's identity, the "pending" undo status and a
    sendAt one hour ahead. The message is in Sent, not a draft. The composer
-   closes, and the Sent folder shows the message.
+   closes, and the Sent folder shows the message. While the upload runs,
+   the headers of the composer are locked, as for Send.
 2. A second account sends as an address that the server has no identity
    for. Send Later refuses with a dialog, as Send does. The server gets no
-   submission and no message. The composer stays open.
+   submission and no message. The composer stays open, and its headers are
+   unlocked again.
 
 The mock offers FUTURERELEASE with a maxDelayedSend of one day. Both accounts
 use the same mock account, which has only the identity alice@example.com.
+The mock holds each Email/import for IMPORT_DELAY_MS, so the upload is still
+in flight when the scenario reads the composer.
 """
 
 import time
@@ -52,6 +56,7 @@ ONE_HOUR = 3600
 MOCK_NOW = "2026-01-01T00:00:00Z"
 # The client computes the hold from the local clock, so allow some seconds.
 SLACK = 60
+IMPORT_DELAY_MS = 4000
 
 
 def setup():
@@ -81,6 +86,16 @@ def compose(account, subject):
     )
     say(f"composer {subject!r} ready, Send Later is sensitive")
     return subject
+
+
+def is_sensitive(node):
+    """Return True when the AT-SPI `node` is sensitive."""
+    return node.getState().contains(pyatspi.STATE_SENSITIVE)
+
+
+def to_field(title):
+    """Return the To field of the composer with `title`."""
+    return find(window(title), "text", "To:")
 
 
 def submissions_of(server, subject):
@@ -115,7 +130,19 @@ def run():
     # 1. Alice schedules a message.
     title = compose(ACCOUNT, SCHEDULED)
     screenshot("composer-before-send-later")
+    to = wait_for(lambda: to_field(title), "the To field")
+    if not is_sensitive(to):
+        raise ScenarioFailure("the To field is locked before the click")
     menu_item("File/Send Later/In One Hour", title)
+    wait_for(
+        lambda: not is_sensitive(to),
+        "the To field locked while the upload runs, as for Send",
+        timeout=IMPORT_DELAY_MS / 1000,
+    )
+    if server.emails().get(SCHEDULED) is not None:
+        raise ScenarioFailure("the upload ended before the check of the lock")
+    say("the composer headers are locked while the upload runs")
+    screenshot("composer-locked-during-send-later")
     submission = wait_for(
         lambda: (submissions_of(server, SCHEDULED) or [None])[0],
         f"a submission of {SCHEDULED!r} on the server",
@@ -171,9 +198,20 @@ def run():
         raise ScenarioFailure(f"the server got the message {REFUSED!r}")
     if window(title) is None:
         raise ScenarioFailure("the composer closed after the refusal")
-    say("server: no submission and no message; the composer stays open")
+    if not is_sensitive(to_field(title)):
+        raise ScenarioFailure("the To field stays locked after the refusal")
+    say("server: no submission and no message; the composer stays open and unlocked")
     screenshot("composer-after-refusal")
     expect_no_errors()
 
 
-main(setup, run, mock_args=("--max-delayed-send", "86400"))
+main(
+    setup,
+    run,
+    mock_args=(
+        "--max-delayed-send",
+        "86400",
+        "--delay-method",
+        f"Email/import:{IMPORT_DELAY_MS}",
+    ),
+)
