@@ -439,6 +439,33 @@ needs the refresh, as for a CalDAV account.
 
 The log must show no error of evolution-jmap.
 
+### `new-mail-no-refresh`
+
+One mail account with the Inbox open. The account connects through its own
+`live_proxy.py`, so the scenario can drop the network. The mock serves
+WebSocket and closes a WebSocket that sends nothing for 45 seconds
+(`--websocket-idle-limit 45`). Another client adds each new message with
+`Email/set`. The scenario does these steps and checks:
+
+1. Wait for 60 seconds with no action. The keep-alive pings must hold the
+   WebSocket open. A new message must show in the message list.
+2. The relay drops all traffic of Evolution for 50 seconds, with no close.
+   A message arrives during the drop. After the drop, that message and a
+   new message must show, and the log must show a new WebSocket connection.
+3. SIGSTOP stops each Evolution process for 70 seconds, longer than the idle
+   limit. This is a stand-in for a suspend and resume. A message arrives
+   during the stop. After SIGCONT, that message and a new message must show,
+   and the log must show a new WebSocket connection.
+
+Each message must show within 60 seconds, with no manual refresh. Each
+fallback to HTTP in the log must have a return to WebSocket after it. The log
+must show no warning or error of evolution-jmap before the faults, and no
+error after them.
+
+With `--live`, set `GUI_SCENARIO_FREEZE_SECONDS` to longer than the WebSocket
+idle limit of the server. `GUI_SCENARIO_DROP_SECONDS` sets the length of the
+drop.
+
 ### `mail-password-auth`
 
 One mail account with a user name, against a mock that needs a password
