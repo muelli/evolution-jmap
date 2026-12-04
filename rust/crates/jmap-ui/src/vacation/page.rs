@@ -510,6 +510,7 @@ pub unsafe fn create(connect_source: *mut ESource) -> *mut EMailConfigPage {
     // SAFETY: the source is valid, per the contract of this function. The
     // page owns the reference and releases it.
     let page_source = unsafe { SendSource::adopt(g_object_ref(connect_source.cast()).cast()) };
+    // SAFETY: `page` is the live new page, on the main loop.
     if let Some(cell) = unsafe { state(page) } {
         cell.borrow_mut().load.set_source(page_source);
     }
@@ -557,6 +558,7 @@ unsafe fn apply_outcome(
     page: *mut GObject,
     outcome: LoadOutcome<(Arc<AccountLink>, VacationForm, State)>,
 ) {
+    // SAFETY: the page is live, per the contract. The reference ends with this call.
     let Some(cell) = (unsafe { state(page) }) else {
         return;
     };
@@ -701,6 +703,7 @@ unsafe extern "C" fn submit_thread(
                 if let Ok(mut lock) = job.notice.lock() {
                     *lock = Some(notice);
                 }
+                // SAFETY: `task` is the live task of this thread function.
                 unsafe { g_task_return_boolean(task, GTRUE) }
             }
             Err(message) => {
@@ -732,6 +735,7 @@ unsafe extern "C" fn submit(
         // releases the task after hand-off (GTask stays alive until it returns).
         let task = unsafe { g_task_new(page.cast(), cancellable, callback, user_data) };
 
+        // SAFETY: the page is live, per the vfunc contract. The reference ends in this statement.
         let job = unsafe { state(page.cast()) }.and_then(|ui| {
             let ui = ui.borrow();
             let link = ui.link.clone()?;
@@ -803,6 +807,7 @@ unsafe extern "C" fn submit_finish(
 ) -> gboolean {
     guard("JmapVacationPage::submit_finish", GFALSE, || {
         let task = result.cast::<GTask>();
+        // SAFETY: `result` is the task that `submit` made, per the vfunc contract.
         let task_data = unsafe { g_task_get_task_data(task) };
         // SAFETY: `submit` attached the job, and the task owns it.
         let job = (!task_data.is_null()).then(|| unsafe { &*task_data.cast::<SubmitJob>() });
@@ -810,8 +815,10 @@ unsafe extern "C" fn submit_finish(
         let notice = job
             .filter(|job| job.page.with_strong(|_| ()).is_some())
             .and_then(|job| job.notice.lock().ok().and_then(|mut lock| lock.take()));
+        // SAFETY: the task holds a reference to the page, so the page is live.
         if let (Some(notice), Some(cell)) = (notice, unsafe { state(page.cast()) }) {
             let text = cstring_lossy(&notice);
+            // SAFETY: a notice is present only when dispose did not run, so the label is live.
             unsafe { gtk_label_set_text(cell.borrow().status.cast(), text.as_ptr()) };
         }
         // SAFETY: `result` is the task from submit. The GIO contract gives

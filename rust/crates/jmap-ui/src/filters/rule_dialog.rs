@@ -446,6 +446,8 @@ unsafe fn build_rule_dialog(
     folders: &[Folder],
     extensions: &[String],
 ) -> *mut GtkWidget {
+    // SAFETY: `page` is live, on the main thread, per the contract. Each widget below
+    // is new, and the dialog keeps it alive.
     unsafe {
         let dialog = gtk_dialog_new();
         gtk_window_set_title(dialog.cast(), translate_static(title));

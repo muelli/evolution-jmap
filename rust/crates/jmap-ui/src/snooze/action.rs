@@ -109,7 +109,7 @@ fn error_is_for_shown_account(fetched: &str, shown: Option<&str>) -> bool {
 ///
 /// # Safety
 ///
-/// `owner` must be a live extensible that [`install`] decorated.
+/// `owner` must be a live GObject. Only [`install`] sets the state.
 /// Do not keep the reference after the main-loop callback ends.
 unsafe fn state<'a>(owner: *mut GObject) -> Option<&'a RefCell<SnoozeState>> {
     // SAFETY: per the contract. `install` sets the data one time.
@@ -184,6 +184,7 @@ pub(crate) unsafe fn install(
     reader: *mut EMailReader,
     ui_manager: *mut EUIManager,
 ) {
+    // SAFETY: the owner is a live GObject, per the contract. The reference ends here.
     if unsafe { state(owner) }.is_some() {
         return;
     }
@@ -271,6 +272,7 @@ unsafe fn set_action_sensitive(action: MenuAction, sensitive: bool) {
 ///
 /// `owner` must be a live installed extensible, on the main loop.
 pub(crate) unsafe fn update_sensitivity(owner: *mut GObject) {
+    // SAFETY: the owner is live and installed, on the main loop, per the contract.
     let Some(cell) = (unsafe { state(owner) }) else {
         return;
     };
@@ -326,6 +328,7 @@ pub(crate) unsafe fn update_sensitivity(owner: *mut GObject) {
             let Some(source) = (unsafe { connect_source_of(reader) }) else {
                 // Clear `pending`, or one failure blocks all later fetches for this account.
                 tracing::debug!(%uid, "snooze gate: the account source could not be resolved");
+                // SAFETY: the owner is live and installed, on the main loop, per the contract.
                 if let Some(cell) = unsafe { state(owner) } {
                     cell.borrow_mut().pending = None;
                 }
@@ -498,6 +501,7 @@ impl Drop for SendStore {
 ///
 /// `reader` must be a live `EMailReader`, on the main loop.
 unsafe fn connect_source_of(reader: *mut EMailReader) -> Option<*mut ESource> {
+    // SAFETY: the reader is live, on the main loop, per the contract.
     let service_uid = unsafe { jmap_service_uid(reader) }?;
     let service_uid = CString::new(service_uid).ok()?;
     // SAFETY: the process owns the shell singleton and its registry.
@@ -569,6 +573,7 @@ unsafe extern "C" fn activate_monday(
 ///
 /// `owner` must be a live installed extensible, on the main loop.
 unsafe fn activate(owner: *mut GObject, preset: Preset) {
+    // SAFETY: the owner is live and installed, on the main loop, per the contract.
     let Some(cell) = (unsafe { state(owner) }) else {
         return;
     };

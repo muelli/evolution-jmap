@@ -77,6 +77,8 @@ unsafe impl ObjectSubclass for VacationExtension {
         unsafe { (*class).parent_class.name = EXTENSION_NAME.as_ptr() };
 
         let object_class = class.cast::<GObjectClass>();
+        // SAFETY: `class` starts with `GObjectClass`. The names are static strings, and the
+        // class takes the new param specs.
         unsafe {
             (*object_class).set_property = Some(set_property);
             (*object_class).get_property = Some(get_property);
@@ -126,15 +128,18 @@ unsafe extern "C" fn set_property(
     _pspec: *mut GParamSpec,
 ) {
     guard("JmapVacationSettingsExtension::set_property", (), || {
+        // SAFETY: GObject gives the live string `GValue` of this property.
         let text = unsafe { g_value_get_string(value) };
         let string = if text.is_null() {
             None
         } else {
+            // SAFETY: `text` is a non-NULL C string that `value` owns.
             let s = unsafe { CStr::from_ptr(text) }
                 .to_string_lossy()
                 .into_owned();
             if s.is_empty() { None } else { Some(s) }
         };
+        // SAFETY: GObject calls this with a live instance of this `#[repr(C)]` type.
         let ext = unsafe { &*object.cast::<VacationExtension>() };
         let mut fields = ext.fields.lock().unwrap();
         match id {
@@ -152,6 +157,7 @@ unsafe extern "C" fn get_property(
     _pspec: *mut GParamSpec,
 ) {
     guard("JmapVacationSettingsExtension::get_property", (), || {
+        // SAFETY: GObject calls this with a live instance of this `#[repr(C)]` type.
         let ext = unsafe { &*object.cast::<VacationExtension>() };
         let fields = ext.fields.lock().unwrap();
         let string = match id {
@@ -160,6 +166,7 @@ unsafe extern "C" fn get_property(
             _ => None,
         };
         let c_str = string.map(cstring_lossy);
+        // SAFETY: `value` is the live string `GValue` of this property. The call copies the string.
         unsafe {
             g_value_set_string(value, c_str.as_deref().map_or(ptr::null(), CStr::as_ptr));
         }
@@ -240,7 +247,7 @@ impl SourceSettings {
     ///
     /// # Safety
     ///
-    /// `source` must be a valid `ESource`.
+    /// `source` must be a valid `ESource` while the returned value lives.
     pub unsafe fn new(source: *mut ESource) -> Self {
         Self {
             source,
@@ -254,15 +261,19 @@ impl SourceSettings {
     }
 }
 
-// SAFETY: GObject access is synchronized by EDS and GType property system.
+// SAFETY: the caller of `new` keeps the source alive. `e_source_get_extension`
+// takes the property lock of the source, and a `Mutex` guards the fields.
 unsafe impl Send for SourceSettings {}
+// SAFETY: the `&self` methods use only the locked paths of `Send`.
 unsafe impl Sync for SourceSettings {}
 
 impl VacationSettings for SourceSettings {
     fn load_remembered_script(&self) -> Option<RememberedScript> {
         ensure_registered();
         let ext =
+            // SAFETY: the source is live, per the contract of `new`. The type is registered above.
             unsafe { extension_if_present::<VacationExtension>(self.source, EXTENSION_NAME) }?;
+        // SAFETY: the source owns the extension, and the source is live.
         let fields = unsafe { &*ext }.fields.lock().unwrap();
         match (&fields.script_id, &fields.script_name) {
             (Some(id), Some(name)) if !id.is_empty() && !name.is_empty() => {
@@ -279,12 +290,15 @@ impl VacationSettings for SourceSettings {
         ensure_registered();
         self.stored.store(true, Ordering::Relaxed);
         let ext: *mut VacationExtension =
+            // SAFETY: the source is live, per the contract of `new`. The type is registered above.
             unsafe { e_source_get_extension(self.source, EXTENSION_NAME.as_ptr()).cast() };
         let (id_c, name_c) = match script {
             Some(s) => (Some(cstring_lossy(&s.id)), Some(cstring_lossy(&s.name))),
             None => (None, None),
         };
         for (prop_name, val_c) in [(PROPERTY_SCRIPT_ID, id_c), (PROPERTY_SCRIPT_NAME, name_c)] {
+            // SAFETY: `ext` is a live extension of the source. This block initialises
+            // and unsets `gval`.
             unsafe {
                 let mut gval: GValue = std::mem::zeroed();
                 g_value_init(&mut gval, G_TYPE_STRING);
