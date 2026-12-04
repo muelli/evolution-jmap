@@ -9,6 +9,13 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 `0.8.1-rc1` (2026-12-02) is the first release candidate for 0.8.1.
 
+- A message no longer fails to open with "Failed to retrieve message"
+  after Evolution downloaded nothing for some time. Before, Evolution sent
+  a download on an old idle connection, however long it was idle. If the
+  server or a device in the network had dropped that connection without a
+  close, the download waited 30 seconds and failed. Now Evolution opens a
+  new connection after 15 seconds of idle time. The fix is in `ureq` 3.4;
+  a build needs that version or a later one.
 - After a server restart, Evolution uses the WebSocket again for its
   requests. Before, if the server refused one WebSocket connection, for
   example while it restarted, Evolution sent every request over plain

@@ -173,6 +173,12 @@ mod ureq_transport {
 
     use super::{HttpMethod, HttpRequest, HttpResponse, Transport, TransportError};
 
+    /// The longest idle time after which a request uses a connection again.
+    ///
+    /// Servers close an idle connection after some time; Stalwart does it
+    /// after 30 seconds. The client must stop first.
+    pub const MAX_IDLE_AGE: Duration = Duration::from_secs(15);
+
     /// Default [`Transport`] built on `ureq` (blocking, rustls).
     pub struct UreqTransport {
         agent: ureq::Agent,
@@ -182,7 +188,21 @@ mod ureq_transport {
         /// Build a transport with explicit timeouts for connection, response read,
         /// and total call duration.
         pub fn with_timeouts(connect: Duration, read: Duration, total: Duration) -> Self {
+            Self::with_timeouts_and_idle_age(connect, read, total, MAX_IDLE_AGE)
+        }
+
+        /// Build a transport that uses an idle connection again only when it
+        /// was idle for less than `max_idle_age`.
+        pub fn with_timeouts_and_idle_age(
+            connect: Duration,
+            read: Duration,
+            total: Duration,
+            max_idle_age: Duration,
+        ) -> Self {
             let config = ureq::Agent::config_builder()
+                // A path can drop an idle connection and send no close. A
+                // request on that connection gets no answer.
+                .max_idle_age(max_idle_age)
                 // Non-2xx responses must reach the client as data (the body
                 // carries RFC 7807 problem details), not as transport errors.
                 .http_status_as_error(false)
@@ -354,6 +374,12 @@ mod ureq_transport {
                     },
                     error => TransportError::Failed(error.to_string()),
                 })?;
+            // Releases of `ureq` differ in whether a body of exactly the limit passes.
+            if body.len() as u64 > req.max_response_bytes {
+                return Err(TransportError::ResponseTooLarge {
+                    limit: req.max_response_bytes,
+                });
+            }
 
             if req.cancel.is_some_and(super::CancelFlag::is_cancelled) {
                 return Err(TransportError::Cancelled);
