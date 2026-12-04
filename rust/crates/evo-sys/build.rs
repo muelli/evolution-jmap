@@ -352,6 +352,13 @@ const ALLOWED_GTK_FUNCTIONS: &[&str] = &[
     // This module never calls these. `tests/gtk.rs` uses them to confirm
     // the opaque handles above really are these classes.
     "gtk_widget_get_type",
+    // A page built from a GtkBuilder template (spike).
+    "gtk_widget_class_set_template",
+    "gtk_widget_class_set_translation_domain",
+    "gtk_widget_class_bind_template_child_full",
+    "gtk_widget_class_bind_template_callback_full",
+    "gtk_widget_init_template",
+    "gtk_widget_get_template_child",
     "gtk_container_get_type",
     "gtk_box_get_type",
     "gtk_grid_get_type",
@@ -772,6 +779,7 @@ const EVO_HANDLES: &[&str] = &[
 /// GTK really does relate the classes the way those casts assume.
 const GTK_HANDLES: &[&str] = &[
     "GtkWidget",
+    "GtkWidgetClass",
     "GtkBox",
     "GtkGrid",
     "GtkLabel",
