@@ -373,6 +373,27 @@ Before steps 3 and 4, the scenario opens the inbox again. Evolution
 disconnects the store after each save in the account editor. The store must
 connect again when it opens a folder.
 
+### `vacation-save-close`
+
+One mail account in a collection. The server keeps one active Sieve script
+and manages the script of the autoresponder (`--sieve-vacation-script`).
+The user script `my-rules` is active, and the autoresponder is off. The
+server holds each `VacationResponse/set` for 4 seconds
+(`--delay-method VacationResponse/set:4000`). The scenario does these steps
+and checks:
+
+1. Open **Vacation Responder** in the account editor. Set the check box
+   **Send automatic replies** and click **OK** at once.
+2. While the save runs, **Cancel** must not be sensitive, and Escape must
+   not close the editor. The editor must close when the save ends.
+3. The server must have the autoresponder on, with its subject and message.
+   Only the script of the server is active.
+4. Open the page again, clear the check box and click **OK** at once, with
+   the same checks. The server must have the autoresponder off, and
+   `my-rules` is active again.
+
+Evolution must still run, and the log must show no error of evolution-jmap.
+
 The log must show no error of evolution-jmap.
 
 ### `mail-password-auth`
