@@ -152,6 +152,20 @@ struct WsConnState {
     permanent_http_fallback: bool,
     /// `true` after the INFO line for a failed upgrade; the next connect logs the return.
     upgrade_fallback_logged: bool,
+    /// HTTP requests that a new connection cancels, so that they go again over it.
+    reconnect_waiters: Vec<(u64, CancelFlag)>,
+    next_waiter_id: u64,
+}
+
+impl WsConnState {
+    /// Return `true` while a WebSocket that worked in this session is down and retried.
+    fn is_reconnecting(&self, current_auth_version: u64) -> bool {
+        let live = self
+            .active
+            .as_ref()
+            .is_some_and(|a| !a.conn.is_closed() && a.auth_version == current_auth_version);
+        self.ever_connected && !self.permanent_http_fallback && !live
+    }
 }
 
 struct PushTarget {
@@ -574,6 +588,9 @@ impl WsTransportInner {
                     auth_version: connect_ver,
                     push_enabled: false,
                 });
+                for (_, flag) in guard.reconnect_waiters.drain(..) {
+                    flag.cancel();
+                }
                 reconnects
             };
             tracing::debug!(conn_id, reconnects, "WebSocket API transport connected");
@@ -642,6 +659,36 @@ impl WsTransportInner {
     }
 }
 
+/// A cancel flag for one HTTP request, cancelled by a new WebSocket connection.
+pub(crate) struct ReconnectWatch {
+    inner: Arc<WsTransportInner>,
+    id: u64,
+    cancel: CancelFlag,
+}
+
+impl ReconnectWatch {
+    /// The flag for the HTTP request.
+    pub(crate) fn cancel_flag(&self) -> &CancelFlag {
+        &self.cancel
+    }
+
+    /// Return `true` when a new WebSocket connection cancelled the request.
+    pub(crate) fn reconnected(&self) -> bool {
+        self.cancel.is_cancelled_here()
+    }
+}
+
+impl Drop for ReconnectWatch {
+    fn drop(&mut self) {
+        self.inner
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .reconnect_waiters
+            .retain(|(id, _)| *id != self.id);
+    }
+}
+
 /// Manages one shared RFC 8887 WebSocket connection for a [`crate::Client`].
 pub(crate) struct WsTransportManager {
     inner: Arc<WsTransportInner>,
@@ -681,6 +728,8 @@ impl WsTransportManager {
                     in_fallback: false,
                     permanent_http_fallback: false,
                     upgrade_fallback_logged: false,
+                    reconnect_waiters: Vec::new(),
+                    next_waiter_id: 0,
                 }),
                 wakeup: Condvar::new(),
                 push_state: Mutex::new(None),
@@ -756,6 +805,56 @@ impl WsTransportManager {
 
     pub(crate) fn will_use_websocket(&self) -> bool {
         self.inner.will_use_websocket()
+    }
+
+    fn has_ws_url(&self) -> bool {
+        self.inner
+            .session
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .ws_url
+            .is_some()
+    }
+
+    /// Return `true` while a WebSocket that worked in this session is down and retried.
+    pub(crate) fn is_reconnecting(&self) -> bool {
+        if !self.has_ws_url() {
+            return false;
+        }
+        let current_ver = self.inner.auth_version.load(Ordering::Acquire);
+        self.inner
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_reconnecting(current_ver)
+    }
+
+    /// Give a cancel flag for an HTTP request that a new WebSocket cancels.
+    ///
+    /// Returns `None` when the WebSocket is not reconnecting. The flag is also
+    /// cancelled when `parent` is cancelled.
+    pub(crate) fn watch_reconnect(&self, parent: Option<&CancelFlag>) -> Option<ReconnectWatch> {
+        if !self.has_ws_url() {
+            return None;
+        }
+        let current_ver = self.inner.auth_version.load(Ordering::Acquire);
+        let mut guard = self
+            .inner
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if !guard.is_reconnecting(current_ver) {
+            return None;
+        }
+        guard.next_waiter_id += 1;
+        let id = guard.next_waiter_id;
+        let cancel = CancelFlag::child_of(parent);
+        guard.reconnect_waiters.push((id, cancel.clone()));
+        Some(ReconnectWatch {
+            inner: Arc::clone(&self.inner),
+            id,
+            cancel,
+        })
     }
 
     pub(crate) fn try_api_call(

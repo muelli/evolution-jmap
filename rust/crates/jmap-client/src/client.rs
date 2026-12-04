@@ -740,6 +740,8 @@ impl Client {
         };
 
         let mut attempt = 0;
+        #[cfg(feature = "websocket")]
+        let mut moved_to_websocket = false;
         loop {
             attempt += 1;
             let methods = MethodList(&request.method_calls);
@@ -773,6 +775,19 @@ impl Client {
                         Err(err)
                     }
                     _ => {
+                        // A read waits for no HTTP timeout when the WebSocket comes back.
+                        #[cfg(feature = "websocket")]
+                        let watch = if is_idempotent && !moved_to_websocket {
+                            self.ws_transport.as_ref().and_then(|ws| {
+                                ws.watch_reconnect(self.cancel_for_request().as_ref())
+                            })
+                        } else {
+                            None
+                        };
+                        #[cfg(feature = "websocket")]
+                        let scope = watch
+                            .as_ref()
+                            .map(|w| crate::transport::CancelScope::install(w.cancel_flag()));
                         let current_api_url = self.session_snapshot().api_url.clone();
                         let http_res = self
                             .execute(HttpMethod::Post, &current_api_url, Some(&body))
@@ -783,6 +798,20 @@ impl Client {
                                 );
                                 Ok(serde_json::from_slice(&response.body)?)
                             });
+                        #[cfg(feature = "websocket")]
+                        {
+                            drop(scope);
+                            if matches!(http_res, Err(Error::Cancelled))
+                                && watch.as_ref().is_some_and(|w| w.reconnected())
+                            {
+                                tracing::debug!(
+                                    %methods,
+                                    "WebSocket works again; the request goes over it"
+                                );
+                                moved_to_websocket = true;
+                                continue;
+                            }
+                        }
                         match &http_res {
                             Ok(_) => tracing::debug!(
                                 transport = "http",
@@ -961,13 +990,31 @@ impl Client {
         tracing::debug!(method, call_id, "sending JMAP method call");
         let result = self.single_call_inner(using, method, arguments, created_ids, &call_id);
         if let Err(error) = &result {
-            if is_debug_logged_call_error(error) || extra_handled(error) {
+            if is_debug_logged_call_error(error)
+                || self.failed_while_websocket_reconnects(error)
+                || extra_handled(error)
+            {
                 tracing::debug!(method, call_id, %error, "JMAP method call failed");
             } else {
                 tracing::warn!(method, call_id, %error, "JMAP method call failed");
             }
         }
         result
+    }
+
+    /// Return `true` for a transport error while the WebSocket reconnects.
+    ///
+    /// The WebSocket loss causes the error. After the reconnect, the push of the backends refreshes the gap.
+    fn failed_while_websocket_reconnects(&self, error: &Error) -> bool {
+        #[cfg(feature = "websocket")]
+        if matches!(error, Error::Transport(_)) {
+            return self
+                .ws_transport
+                .as_ref()
+                .is_some_and(crate::ws_transport::WsTransportManager::is_reconnecting);
+        }
+        let _ = error;
+        false
     }
 
     fn single_call_inner(

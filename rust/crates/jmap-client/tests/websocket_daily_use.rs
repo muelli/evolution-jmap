@@ -881,6 +881,90 @@ fn a_refused_upgrade_after_websocket_worked_retries_websocket() {
     );
 }
 
+/// Drop the socket of a session where WebSocket worked, and keep new upgrades failing.
+fn take_websocket_down(server: &MockServer, client: &Client) {
+    assert_eq!(
+        client.echo(json!({"warm": true})).expect("echo"),
+        json!({"warm": true})
+    );
+    server.set_websocket_upgrade_fault(Some(WebSocketUpgradeFault::CloseBeforeResponse));
+    server.drop_websocket_connections();
+    assert!(
+        wait_until(Duration::from_secs(2), || {
+            client.transport_mode() == TransportMode::HttpFallback
+        }),
+        "the client must see the dropped socket"
+    );
+}
+
+#[test]
+fn a_read_over_http_while_websocket_is_down_moves_to_the_websocket_when_it_returns() {
+    let server = MockServer::builder().with_websocket().start();
+    let account_id = server.account_id();
+    let client = Client::builder()
+        .timeout(Duration::from_secs(8))
+        .websocket_config(fast_ws_config())
+        .connect(server.origin(), Credentials::none())
+        .expect("connect");
+    let mut sub = client.unified_push(&["Mailbox"]).expect("push");
+    server.wait_for_websocket_push_subscriber(Duration::from_secs(2));
+    take_websocket_down(&server, &client);
+
+    // The HTTP read gets no answer, as on a network that drops packets.
+    let hold = server.hold_next_method("Mailbox/get");
+    let ws_requests = server.websocket_requests();
+    let start = Instant::now();
+    let result = thread::scope(|scope| {
+        scope.spawn(|| {
+            hold.wait_until_held(Duration::from_secs(2));
+            server.set_websocket_upgrade_fault(None);
+        });
+        client.mailbox_get(&account_id)
+    });
+    let elapsed = start.elapsed();
+
+    result.expect("the read must succeed over the WebSocket that came back");
+    assert!(
+        elapsed < Duration::from_secs(3),
+        "the read must not wait for the HTTP timeout of 8 s (took {elapsed:?})"
+    );
+    assert!(
+        server.websocket_requests() > ws_requests,
+        "the read must go again over the new WebSocket"
+    );
+    sub.stop();
+}
+
+#[test]
+fn a_read_that_fails_while_websocket_is_down_logs_at_debug() {
+    let server = MockServer::builder().with_websocket().start();
+    let account_id = server.account_id();
+    let client = Client::builder()
+        .timeout(Duration::from_millis(500))
+        .websocket_config(fast_ws_config())
+        .connect(server.origin(), Credentials::none())
+        .expect("connect");
+    take_websocket_down(&server, &client);
+
+    let _hold = server.hold_next_method("Mailbox/get");
+    let (result, events) = capture_logs(|| client.mailbox_get(&account_id));
+
+    assert!(
+        matches!(result, Err(Error::Transport(_))),
+        "the HTTP read must time out, got {result:?}"
+    );
+    let failures: Vec<&RecordedEvent> = events
+        .iter()
+        .filter(|e| e.message() == Some("JMAP method call failed"))
+        .collect();
+    assert_eq!(failures.len(), 1, "one failure line, got {events:#?}");
+    assert_eq!(
+        failures[0].level,
+        Level::DEBUG,
+        "a reconnect refreshes after a failure while WebSocket is down, so DEBUG is enough"
+    );
+}
+
 #[test]
 fn max_concurrent_requests_holds_over_websocket_and_updates_on_session_refresh() {
     let server = MockServer::builder()
