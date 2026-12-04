@@ -476,6 +476,12 @@ fn main() {
         server.identify_bearer_as(token, principal);
     }
 
+    // Arm each first hold before the startup line, so no early call passes unheld.
+    let first_holds: Vec<_> = delays
+        .iter()
+        .map(|(method, _)| server.hold_next_method(method.clone()))
+        .collect();
+
     println!("jmap-mockd listening on {}", server.origin());
     println!(
         "listening: {}",
@@ -488,9 +494,9 @@ fn main() {
     println!("account: A1 (alice@example.com), Ctrl-C to stop");
 
     std::thread::scope(|scope| {
-        for (method, delay) in &delays {
+        for ((method, delay), first) in delays.iter().zip(first_holds) {
             let server = &server;
-            scope.spawn(move || delay_each_call(server, method, *delay));
+            scope.spawn(move || delay_each_call(server, method, *delay, first));
         }
         while !STOP.load(Ordering::SeqCst) {
             std::thread::sleep(std::time::Duration::from_millis(50));
@@ -521,18 +527,28 @@ fn parse_delay(value: &str) -> (String, std::time::Duration) {
     (method.to_owned(), std::time::Duration::from_millis(ms))
 }
 
-/// Holds each `/jmap` request that calls `method` for `delay`, one at a time.
-fn delay_each_call(server: &MockServer, method: &str, delay: std::time::Duration) {
+/// Holds each `/jmap` request that calls `method` for `delay`, starting with `first`.
+///
+/// The next hold is armed before the current one is released, so a call that
+/// overlaps a held call also waits.
+fn delay_each_call(
+    server: &MockServer,
+    method: &str,
+    delay: std::time::Duration,
+    first: jmap_mock::MethodHold,
+) {
     let poll = std::time::Duration::from_millis(50);
-    while !STOP.load(Ordering::SeqCst) {
-        let hold = server.hold_next_method(method);
+    let mut hold = first;
+    loop {
         while !hold.try_wait_until_held(poll) {
             if STOP.load(Ordering::SeqCst) {
                 return;
             }
         }
+        let next = server.hold_next_method(method);
         std::thread::sleep(delay);
         hold.release();
+        hold = next;
     }
 }
 
