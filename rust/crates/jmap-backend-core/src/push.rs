@@ -57,6 +57,7 @@ use std::time::{Duration, Instant};
 use gobject_sys::GObject;
 use jmap_client::eventsource::{EventSourceItem, SharedHeaders, expand_url};
 use jmap_client::transport::CancelFlag;
+use jmap_client::ws_transport::TransportMode;
 use jmap_client::{
     Client, EventSourceSubscription, UnifiedPushItem, UnifiedPushSubscription, WebSocketPushItem,
     WebSocketPushSubscription, WebSocketPushTimeouts,
@@ -97,6 +98,8 @@ enum PushEvent {
     State(StateChange),
     /// The stream connected again after a drop.
     Reconnected,
+    /// Push is up for the first time. Changes before this moment got no push.
+    Connected,
 }
 
 /// Finds the gaps of a push on the shared WebSocket of a client.
@@ -108,6 +111,8 @@ struct UnifiedGaps {
     seen_mode: bool,
     /// A gap that the pump did not report yet.
     pending: bool,
+    /// A first connection that the pump did not report yet.
+    connected: bool,
 }
 
 impl UnifiedGaps {
@@ -116,21 +121,37 @@ impl UnifiedGaps {
             reconnects,
             seen_mode: false,
             pending: false,
+            connected: false,
         }
     }
 
     /// Records the gap that `item` or a changed `reconnects` shows. The first
-    /// mode report is the first connect, not a gap.
+    /// mode report is the first connect, not a gap. With WebSocket as its
+    /// mode, push is up; the EventSource of the other modes can still connect.
     fn observe(&mut self, item: Option<&UnifiedPushItem>, reconnects: u64) {
-        if matches!(item, Some(UnifiedPushItem::ModeChanged { .. })) {
+        if let Some(UnifiedPushItem::ModeChanged { mode, .. }) = item {
             if self.seen_mode {
                 self.pending = true;
+            } else if *mode == TransportMode::WebSocket {
+                self.connected = true;
             }
             self.seen_mode = true;
         }
         if reconnects != self.reconnects {
             self.reconnects = reconnects;
             self.pending = true;
+        }
+    }
+
+    /// Takes the event that the pump must see next, the first connection
+    /// before a gap.
+    fn take(&mut self) -> Option<PushEvent> {
+        if std::mem::take(&mut self.connected) {
+            Some(PushEvent::Connected)
+        } else if std::mem::take(&mut self.pending) {
+            Some(PushEvent::Reconnected)
+        } else {
+            None
         }
     }
 }
@@ -308,7 +329,9 @@ impl PushRefresh {
     /// (`jmap-mail`, message vs. folder list) needs it.
     ///
     /// `refresh` also runs with all of `types` after the stream connects
-    /// again, because the changes of the gap get no push.
+    /// again, because the changes of the gap get no push. On the WebSocket
+    /// of the requests it runs one time when push is up for the first time,
+    /// because a change after the last read of the caller got no push.
     pub fn start(
         url: String,
         headers: Vec<(String, String)>,
@@ -386,19 +409,14 @@ impl PushRefresh {
             account_id,
             types,
             move || {
-                if gaps.pending {
-                    gaps.pending = false;
-                    return Some(PushEvent::Reconnected);
+                if let Some(event) = gaps.take() {
+                    return Some(event);
                 }
                 let item = subscription.recv_item_timeout(POLL_INTERVAL);
                 gaps.observe(item.as_ref(), subscription.ws_reconnect_count());
                 match item {
                     Some(UnifiedPushItem::State(change)) => Some(PushEvent::State(change)),
-                    _ if gaps.pending => {
-                        gaps.pending = false;
-                        Some(PushEvent::Reconnected)
-                    }
-                    _ => None,
+                    _ => gaps.take(),
                 }
             },
             refresh,
@@ -436,6 +454,13 @@ impl PushRefresh {
                             }
                         }
                         Some(PushEvent::Reconnected) => gap.reconnected(),
+                        Some(PushEvent::Connected) => {
+                            tracing::debug!(
+                                account_id = account_id.as_str(),
+                                "push is up for the first time; scheduling a refresh for the time before"
+                            );
+                            refresh(&types);
+                        }
                         None => {}
                     }
                     if gap.take_due(Instant::now()) {
@@ -1080,6 +1105,38 @@ mod tests {
             vec![names(&["ContactCard", "AddressBook"])],
             "one refresh, for each watched type"
         );
+    }
+
+    fn mode(mode: TransportMode) -> UnifiedPushItem {
+        UnifiedPushItem::ModeChanged {
+            mode,
+            push_state: None,
+            ws_reconnects: 0,
+        }
+    }
+
+    #[test]
+    fn the_first_websocket_mode_is_a_first_connection_and_a_later_mode_is_a_gap() {
+        let mut gaps = UnifiedGaps::new(0);
+        gaps.observe(None, 0);
+        assert!(gaps.take().is_none(), "no mode report yet");
+        gaps.observe(Some(&mode(TransportMode::WebSocket)), 0);
+        assert!(matches!(gaps.take(), Some(PushEvent::Connected)));
+        assert!(gaps.take().is_none(), "one event for the first connection");
+        gaps.observe(Some(&mode(TransportMode::HttpFallback)), 0);
+        assert!(matches!(gaps.take(), Some(PushEvent::Reconnected)));
+        gaps.observe(None, 1);
+        assert!(matches!(gaps.take(), Some(PushEvent::Reconnected)));
+    }
+
+    #[test]
+    fn a_first_mode_without_websocket_is_not_a_connection() {
+        // The EventSource of the fallback has no report of its first connect.
+        let mut gaps = UnifiedGaps::new(0);
+        gaps.observe(Some(&mode(TransportMode::HttpFallback)), 0);
+        assert!(gaps.take().is_none());
+        gaps.observe(Some(&mode(TransportMode::WebSocket)), 0);
+        assert!(matches!(gaps.take(), Some(PushEvent::Reconnected)));
     }
 
     #[test]

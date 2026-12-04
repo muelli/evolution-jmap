@@ -10,6 +10,9 @@ SPDX-License-Identifier: GPL-3.0-or-later
 `0.8.1-rc1` (2026-12-02) is the first release candidate for 0.8.1.
 `0.8.1-rc2` (2026-12-04) is the second release candidate.
 
+- A change on the server in the moment when Evolution connects shows at
+  once. Before, a change in the short time before the push connection was
+  ready could wait for the next change or the next scheduled check.
 - While Send Later sends a message to the server, the message window is
   locked, as it is for Send. Before, you could edit the message in this
   time, and the server got the message without the edit.
