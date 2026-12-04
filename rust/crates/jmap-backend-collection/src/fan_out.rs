@@ -26,7 +26,9 @@
 //! separate call. `EWebDAVCollectionBackend` of EDS makes that call under one
 //! condition only: `if (is_new)`, from `e_collection_backend_is_new_source()`.
 //! The `populate` that claimed a cached child already exported it. This module
-//! uses the same condition.
+//! uses the same condition, and also asks the registry. EDS forgets its new
+//! sources only before an idle populate, so after a direct populate an exported
+//! child can still be new.
 //!
 //! ## What this module does not do
 //!
@@ -115,10 +117,19 @@ pub unsafe trait Collection {
     /// [`Collection::new_child`] created this child, and did not take it from
     /// the cache.
     ///
-    /// This is the only condition for [`Collection::publish`]. The `populate`
-    /// that claimed a cached child already exported it, and this code must not
-    /// export it a second time.
+    /// With [`Collection::is_exported`], this is the condition for
+    /// [`Collection::publish`]. The `populate` that claimed a cached child
+    /// already exported it, and this code must not export it a second time.
     fn is_new_child(&self, child: *mut ESource) -> bool;
+
+    /// `e_server_side_source_get_exported (child)`: whether the registry
+    /// already has this child.
+    ///
+    /// EDS forgets its new sources only before an idle populate. The direct
+    /// populate after an account edit does not forget them. Then a child that
+    /// an earlier fan-out exported is still new, and must not get a second
+    /// colour or a second export.
+    fn is_exported(&self, child: *mut ESource) -> bool;
 
     /// `e_source_registry_server_add_source (server, child)`: exports the child
     /// over D-Bus, so that Evolution can see it.
@@ -331,7 +342,8 @@ pub unsafe fn adopt<C: Collection + ?Sized>(
 
     // Ask before the write, so that the answer is about the source from EDS, not
     // about a source that this code changed.
-    let is_new = collection.is_new_child(source.as_ptr());
+    let is_new =
+        collection.is_new_child(source.as_ptr()) && !collection.is_exported(source.as_ptr());
 
     // SAFETY: a source that is not NULL, which EDS created or took from its
     // cache. It is alive while this scope has its reference.

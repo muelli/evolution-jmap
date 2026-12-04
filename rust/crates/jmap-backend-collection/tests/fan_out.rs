@@ -177,6 +177,14 @@ unsafe impl jmap_backend_collection::fan_out::Collection for Collection {
         if let Some((_, cached)) = self.cached.iter().find(|(id, _)| id == resource_id) {
             return cached.dup();
         }
+        // EDS finds an exported child in the registry and gives it again.
+        if let Some(exported) =
+            self.created.borrow().iter().find(|(id, source)| {
+                id == resource_id && self.published.borrow().contains(&source.0)
+            })
+        {
+            return exported.1.dup();
+        }
 
         let source = Source::new(&format!("jmap-{resource_id}"));
         let handed_out = source.dup();
@@ -193,6 +201,11 @@ unsafe impl jmap_backend_collection::fan_out::Collection for Collection {
             .borrow()
             .iter()
             .any(|(_, source)| source.0 == child)
+    }
+
+    fn is_exported(&self, child: *mut ESource) -> bool {
+        // The registry has each child that `publish` received.
+        self.published.borrow().contains(&child)
     }
 
     fn publish(&self, child: *mut ESource) {
@@ -437,6 +450,37 @@ fn a_server_colour_wins_over_the_local_pick() {
     let child = collection.child(&report.children[0]);
     // SAFETY: the collection holds the created child.
     assert_eq!(unsafe { calendar_color(child) }.as_deref(), Some("#ff8800"));
+}
+
+#[test]
+fn a_second_fan_out_with_no_forget_between_gives_an_exported_calendar_no_second_colour() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    // EDS forgets its new sources only before an idle populate. The populate
+    // after an account edit is direct, so the second fan-out still sees the
+    // child of the first one as new.
+    let collection = Collection::default();
+    let fanout = calendar_fanout(vec![resource("c1")]);
+    // SAFETY: the collection satisfies the trait's contract.
+    let first = unsafe { apply_fanout(&collection, &fanout, &connection(), false) };
+    let child = collection.child(&first.children[0]);
+    // SAFETY: the collection holds the created child.
+    let picked = unsafe { calendar_color(child) };
+    assert!(picked.is_some(), "the first fan-out gives a colour");
+
+    // SAFETY: as above.
+    unsafe { apply_fanout(&collection, &fanout, &connection(), false) };
+
+    // SAFETY: as above.
+    assert_eq!(
+        unsafe { calendar_color(child) },
+        picked,
+        "an exported calendar keeps the colour of its first fan-out"
+    );
+    assert_eq!(
+        collection.published_ids(),
+        first.children,
+        "an exported calendar is not exported a second time"
+    );
 }
 
 #[test]

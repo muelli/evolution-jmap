@@ -1264,6 +1264,12 @@ unsafe impl Collection for Live {
         unsafe { e_collection_backend_is_new_source(self.0, child) != GFALSE }
     }
 
+    fn is_exported(&self, child: *mut ESource) -> bool {
+        // SAFETY: a child that `new_child` returned. EDS creates each child as
+        // an `EServerSideSource`, alive for this call.
+        unsafe { e_server_side_source_get_exported(child.cast()) != GFALSE }
+    }
+
     fn publish(&self, child: *mut ESource) {
         self.export(child, "authenticate_sync");
     }
