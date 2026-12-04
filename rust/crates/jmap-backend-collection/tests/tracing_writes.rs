@@ -216,6 +216,11 @@ unsafe impl CollectionTrait for MockCollection {
             .any(|(_, source)| source.0 == child)
     }
 
+    fn is_exported(&self, child: *mut ESource) -> bool {
+        // The registry has each child that `publish` received.
+        self.published.borrow().contains(&child)
+    }
+
     fn publish(&self, child: *mut ESource) {
         self.published.borrow_mut().push(child);
     }
