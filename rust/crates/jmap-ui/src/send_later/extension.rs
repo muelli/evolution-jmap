@@ -76,6 +76,7 @@ use jmap_backend_core::marshal::{extension_if_present, read_string, take_string}
 use jmap_backend_core::mime::write_message;
 use jmap_backend_core::object_data::ObjectData;
 use jmap_backend_core::trampoline::guard;
+use jmap_backend_core::weak::WeakBackend;
 use jmap_proto::mail::{Envelope, EnvelopeAddress};
 
 use crate::dispatch;
@@ -924,6 +925,8 @@ fn chosen(name: Option<&str>) -> Option<Choice> {
 struct PendingSchedule {
     link: Arc<AccountLink>,
     hold: u64,
+    /// Cleared when the composer closes during the build.
+    open: WeakBackend,
 }
 
 /// A preset click. The function calculates the moment *here*, not from the
@@ -966,7 +969,9 @@ unsafe fn schedule_hold(composer: *mut GObject, hold: u64) {
         return;
     }
 
-    let pending = Box::new(PendingSchedule { link, hold });
+    // SAFETY: the contract of this function makes the composer live.
+    let open = unsafe { WeakBackend::new(composer) };
+    let pending = Box::new(PendingSchedule { link, hold, open });
     // SAFETY: the composer is live. The box goes through GIO to `got_message`,
     // which takes it back one time only.
     unsafe {
@@ -1013,7 +1018,7 @@ unsafe extern "C" fn got_message(
                     g_error_free(error);
                     why
                 };
-                refuse_scheduled(composer, translate_with(REFUSED, &[&why]));
+                refuse_unless_closed(composer, &pending.open, translate_with(REFUSED, &[&why]));
                 return;
             }
             strip_evolution_headers(message);
@@ -1036,7 +1041,9 @@ unsafe extern "C" fn got_message(
                     why
                 };
                 // SAFETY: the GIO source_object is a live composer window.
-                unsafe { refuse_scheduled(composer, translate_with(REFUSED, &[&why])) };
+                unsafe {
+                    refuse_unless_closed(composer, &pending.open, translate_with(REFUSED, &[&why]))
+                };
                 return;
             }
         };
@@ -1044,22 +1051,24 @@ unsafe extern "C" fn got_message(
             Ok(envelope) => envelope,
             Err(why) => {
                 // SAFETY: as above.
-                unsafe { refuse_scheduled(composer, translate(why)) };
+                unsafe { refuse_unless_closed(composer, &pending.open, translate(why)) };
                 return;
             }
         };
 
-        let PendingSchedule { link, hold } = *pending;
+        let PendingSchedule { link, hold, open } = *pending;
         let work = move || submit::schedule_send(&link, bytes, envelope, hold);
-        let finish = |composer: *mut GObject, outcome: Result<String, String>| match outcome {
+        let finish = move |composer: *mut GObject, outcome: Result<String, String>| match outcome {
             Ok(send_at) => {
                 tracing::debug!(send_at, "message scheduled; closing the composer");
                 // SAFETY: `with_strong` gives back the live composer window.
                 // Evolution also destroys it after a successful send.
                 unsafe { gtk_widget_destroy(composer.cast()) };
             }
-            // SAFETY: as above; the window is still alive and shown.
-            Err(why) => unsafe { refuse_scheduled(composer, translate_with(REFUSED, &[&why])) },
+            // SAFETY: `with_strong` gives back a live composer object.
+            Err(why) => unsafe {
+                refuse_unless_closed(composer, &open, translate_with(REFUSED, &[&why]))
+            },
         };
         // SAFETY: the GIO source_object is a live composer window.
         unsafe { dispatch::spawn_for(composer, work, finish) };
@@ -1172,6 +1181,22 @@ unsafe fn refuse_scheduled(composer: *mut GObject, text: String) {
         }
         refuse_send(composer, text);
     }
+}
+
+/// Refuses as [`refuse_scheduled`] does while the composer is open. A closed
+/// composer gets no dialog: the refusal goes to the log only.
+///
+/// # Safety
+///
+/// `composer` must be a live object, on the main loop. `open` is a weak
+/// reference to it from before the message build.
+unsafe fn refuse_unless_closed(composer: *mut GObject, open: &WeakBackend, text: String) {
+    if open.with_strong(|_| ()).is_none() {
+        tracing::warn!(reason = %text, "the scheduled send failed after the composer closed");
+        return;
+    }
+    // SAFETY: per the contract; dispose did not run on the composer.
+    unsafe { refuse_scheduled(composer, text) };
 }
 
 /// Builds the modal explanation dialog `refuse_send` runs, without running it.
@@ -1605,6 +1630,46 @@ mod tests {
                     ["window destroyed", "dialog finalized", "refusal returned"]
                 );
             });
+        }
+
+        /// The user closes the composer while it builds the message, and the
+        /// build fails. GIO still holds the composer, but no error dialog may
+        /// show for a closed window. Needs a display; skips without one.
+        #[test]
+        fn a_refusal_after_the_composer_closed_shows_no_dialog() {
+            crate::gtk_test_main::run(|| {
+                if !display() {
+                    eprintln!("skipped: no display for GTK");
+                    return;
+                }
+                let events = observe(|| {
+                    // SAFETY: the test holds a reference, as GIO does for the
+                    // source object, so the destroyed window stays a live
+                    // object until the unref below.
+                    unsafe {
+                        let window: *mut GObject = gtk_window_new(0).cast();
+                        gobject_sys::g_object_ref(window.cast());
+                        gtk_widget_show_all(window.cast());
+                        let open = WeakBackend::new(window);
+                        gtk_widget_destroy(window.cast());
+                        let answer = g_idle_add(Some(answer_ok), ptr::null_mut());
+                        refuse_unless_closed(window, &open, "refused".to_owned());
+                        note("refusal returned");
+                        if !events_contain("dialog answered") {
+                            glib_sys::g_source_remove(answer);
+                        }
+                        g_object_unref(window.cast());
+                    }
+                });
+                assert_eq!(events, ["refusal returned"]);
+            });
+        }
+
+        fn events_contain(event: &str) -> bool {
+            EVENTS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains(&event)
         }
 
         /// GNOME HIG: every flow works with the keyboard only. The refusal
