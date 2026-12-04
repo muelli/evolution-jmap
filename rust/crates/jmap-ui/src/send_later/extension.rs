@@ -454,9 +454,9 @@ unsafe fn gate(composer: *mut GObject) {
         // and releases it immediately after this call.
         let outcome = unsafe { link::connect_account(source.as_ptr()) };
         drop(source);
-        (generation, outcome)
+        outcome
     };
-    let finish = |composer: *mut GObject, (generation, outcome)| {
+    let finish = move |composer: *mut GObject, outcome| {
         // SAFETY: `with_strong` gives back the live composer.
         unsafe { apply_gate(composer, generation, outcome) };
     };
