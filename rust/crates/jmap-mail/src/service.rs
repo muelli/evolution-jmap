@@ -104,7 +104,11 @@ use crate::server::{ServerConfig, network, take_string};
 /// service does the same cast.
 pub unsafe trait Connected: ObjectSubclass<Instance = Self> {
     /// Installs `sync` as the live connection, and replaces the previous one.
-    fn hold_connection(&self, sync: MailSync);
+    ///
+    /// Returns false and installs nothing if `superseded` returns true at the
+    /// moment of the install. A disconnect that replaced the connect can be
+    /// complete already.
+    fn hold_connection(&self, sync: MailSync, superseded: &dyn Fn() -> bool) -> bool;
     /// Drops the connection, if there is one. No connection is not a failure:
     /// Camel disconnects each service on shutdown, connected or not.
     ///
@@ -139,7 +143,13 @@ pub fn authenticate<T: Connected>(
     credentials: Credentials,
 ) -> Result<(), StoreError> {
     let sync = open_mail(config, credentials)?;
-    service.hold_connection(sync);
+    // Camel cancels a connect when a disconnect replaces it, for example at
+    // Work Offline. The connect can be past its last request then.
+    let cancelled = || jmap_client::transport::observed().is_some_and(|flag| flag.is_cancelled());
+    if !service.hold_connection(sync, &cancelled) {
+        tracing::debug!("a disconnect replaced this connect, dropping its connection");
+        return Err(StoreError::Client(jmap_client::Error::Cancelled));
+    }
     Ok(())
 }
 

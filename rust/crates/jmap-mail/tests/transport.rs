@@ -426,3 +426,22 @@ fn a_connect_during_a_disconnect_keeps_the_connection_that_camel_reports() {
         );
     }
 }
+
+/// A disconnect can replace a connect after the connect opened its
+/// connection. The transport must not install that connection afterwards.
+#[test]
+fn a_connect_that_a_disconnect_replaced_installs_nothing() {
+    let server = MockServer::builder().start();
+    let account = Account::open();
+    let transport = Transport::open(&account);
+
+    let installed = transport
+        .jmap()
+        .install_connection_unless(common::sync_against(&server), &|| true);
+
+    assert!(!installed, "the transport reports a replaced install");
+    assert!(
+        !transport.jmap().is_connected(),
+        "the transport keeps the connection of a replaced connect"
+    );
+}

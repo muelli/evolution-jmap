@@ -9,6 +9,10 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 `0.8.1-rc1` (2026-12-02) is the first release candidate for 0.8.1.
 
+- An account that you take offline while it connects stays offline.
+  Before, a connect that was almost complete when you chose Work Offline
+  could still keep its connection and its push stream open after the
+  disconnect.
 - A message no longer fails to open with "Failed to retrieve message"
   after Evolution downloaded nothing for some time. Before, Evolution sent
   a download on an old idle connection, however long it was idle. If the

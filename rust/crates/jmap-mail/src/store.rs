@@ -175,9 +175,22 @@ impl JmapStore {
     /// be different. The old tree has paths, message counts and JMAP ids that
     /// each later request uses.
     pub fn store_connection(&self, sync: MailSync) {
+        self.store_connection_unless(sync, &|| false);
+    }
+
+    /// Installs `sync` as [`JmapStore::store_connection`] does, unless
+    /// `superseded` returns true. Then it changes nothing and returns false.
+    ///
+    /// The check occurs under the transition lock and the connection write
+    /// lock. A disconnect that replaced this connect has ended before then, or
+    /// it starts after the install and drops the connection.
+    pub fn store_connection_unless(&self, sync: MailSync, superseded: &dyn Fn() -> bool) -> bool {
         let _transition = self.transition.get().map(lock);
         if let Some(connection) = self.connection() {
             let mut guard = write(connection);
+            if superseded() {
+                return false;
+            }
             self.forget_folders();
             tracing::debug!("storing mail connection in store");
             *guard = Some(Arc::new(sync));
@@ -188,6 +201,7 @@ impl JmapStore {
         // `store_connection` ran. Then it reports the account offline for a
         // change that did arrive.
         self.start_push();
+        true
     }
 
     /// Subscribes to the JMAP Push stream of the account, if the server has
@@ -1946,8 +1960,8 @@ fn write_newest_tree(persisted: &Mutex<u64>, refresh_id: u64, path: &std::path::
 // registers. That type derives from `CamelOfflineStore`, which derives from
 // `CamelStore`, which derives from `CamelService`.
 unsafe impl Connected for JmapStore {
-    fn hold_connection(&self, sync: MailSync) {
-        self.store_connection(sync);
+    fn hold_connection(&self, sync: MailSync, superseded: &dyn Fn() -> bool) -> bool {
+        self.store_connection_unless(sync, superseded)
     }
 
     fn release_connection(&self, superseded: &dyn Fn() -> bool) -> bool {
