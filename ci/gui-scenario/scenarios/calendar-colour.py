@@ -11,6 +11,9 @@
    list of account calendars" in the menu of the account. Evolution shows the new colour, and does not
    send its old colour back to the server.
 
+With --live, the scenario creates the calendar on the real server, and
+answers the password dialog of the account first.
+
 The registry reads the calendars of an account only when it starts, when it
 goes online, after an edit of the account, and on this refresh. Thus step 3
 needs the refresh, as for a CalDAV account.
@@ -22,9 +25,12 @@ import os
 import time
 
 from scenario import (
+    LIVE_PASSWORD,
+    LIVE_USER,
     SOURCES,
     Jmap,
     ScenarioFailure,
+    authenticate,
     click_at,
     evolution,
     expect_no_errors,
@@ -109,14 +115,22 @@ def pick_colour():
     say(f"picked {PICKED!r} for {CALENDAR!r}")
 
 
+def _server():
+    if LIVE_USER:
+        return Jmap(user=LIVE_USER, password=LIVE_PASSWORD, rebase=True)
+    return Jmap()
+
+
 def setup():
-    write_collection_account(ACCOUNT)
-    Jmap().create("Calendar", {"name": CALENDAR, "color": SERVER_COLOUR})
+    write_collection_account(ACCOUNT, user=LIVE_USER or None)
+    _server().create("Calendar", {"name": CALENDAR, "color": SERVER_COLOUR})
     say(f"setup: calendar {CALENDAR!r} with the colour {SERVER_COLOUR}")
 
 
 def run():
-    server = Jmap()
+    if LIVE_USER:
+        authenticate(LIVE_PASSWORD, remember=True, label="authentication-request", title="Authentication request")
+    server = _server()
     calendar_id = next(i for i, n in server.names("Calendar").items() if n == CALENDAR)
     wait_for(lambda: source_colour(CALENDAR) == SERVER_COLOUR, f"the colour {SERVER_COLOUR} in the source")
     say(f"source: {CALENDAR!r} has the server colour {SERVER_COLOUR}")
