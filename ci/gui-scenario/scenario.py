@@ -366,6 +366,8 @@ class Jmap:
 
     The calls go to `account_id`, by default the primary mail account. With
     no `user`, it sends no credentials, as every mock scenario needs.
+    `bearer` sends that token instead, for a token of `jmap-mockd
+    --bearer-identity`.
 
     `rebase`, for a --live scenario: keep only the path of each endpoint the
     server names (`apiUrl` and so on) and substitute this object's own
@@ -375,16 +377,21 @@ class Jmap:
     have every call after the first try to dial that address directly.
     """
 
-    def __init__(self, url=JMAP_URL, account_id=None, user=None, password=None, rebase=False):
+    def __init__(
+        self, url=JMAP_URL, account_id=None, user=None, password=None, rebase=False, bearer=None
+    ):
         self.url = url
         self.user = user
         self.password = password
+        self.bearer = bearer
         self.rebase = rebase
         session = wait_for(self._session, f"JMAP session at {url}", timeout=30)
         self.api_url = self._rebased(session["apiUrl"])
         self.account_id = account_id or session["primaryAccounts"][MAIL_CAPABILITY]
 
     def _auth_header(self):
+        if self.bearer:
+            return {"Authorization": f"Bearer {self.bearer}"}
         if not self.user:
             return {}
         token = base64.b64encode(f"{self.user}:{self.password}".encode()).decode()
