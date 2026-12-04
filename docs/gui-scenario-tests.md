@@ -394,8 +394,6 @@ and checks:
 
 Evolution must still run, and the log must show no error of evolution-jmap.
 
-The log must show no error of evolution-jmap.
-
 ### `sharing`
 
 One collection account. The mock has two address books, "Alpha Contacts"
@@ -419,6 +417,27 @@ share. After step 5, the share must arrive at the server, Evolution must
 still run, and the page must show the share when it opens again.
 
 With `run.sh --live`, bob signs in with the password from the state file.
+
+### `calendar-colour`
+
+One collection account with contacts and calendars. The server has the
+calendar "Team" with a colour. The scenario does these steps and checks:
+
+1. The source of "Team" has the colour of the server.
+2. Open **Properties** of "Team", click the colour button, select the
+   swatch **Purple** and click **Select**, then **OK**. The source and the
+   server must have the colour `#9141ac`.
+3. Another client sets a new colour on the server. Open the menu of the
+   account in the calendar list and click **Refresh list of account
+   calendars**. The source must have the new colour. After 5 seconds, the
+   server must still have the new colour: Evolution must not send its old
+   colour back.
+
+The registry reads the calendars of an account only when it starts, when it
+goes online, after an edit of the account, and on this refresh. Thus step 3
+needs the refresh, as for a CalDAV account.
+
+The log must show no error of evolution-jmap.
 
 ### `mail-password-auth`
 
