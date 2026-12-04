@@ -784,7 +784,14 @@ unsafe extern "C" fn run(
         // autoconfig wins (this caused imapx for the Fastmail account of the
         // operator).
         let resolver = jmap_backend_core::resolver::SystemResolver;
-        let Some(host) = probe_host(&email, servers.as_deref(), &resolver) else {
+        // The SRV lookup reads the cancel flag of this thread.
+        let srv_scope = jmap_client::transport::CancelScope::install(&cancel_flag);
+        let host = probe_host(&email, servers.as_deref(), &resolver);
+        drop(srv_scope);
+        if cancel_flag.is_cancelled() {
+            return;
+        }
+        let Some(host) = host else {
             return;
         };
         let Some(target) = parse_target(&host) else {
