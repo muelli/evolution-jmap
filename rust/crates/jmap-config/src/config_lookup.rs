@@ -509,6 +509,8 @@ unsafe fn param(params: *const ENamedParameters, name: &CStr) -> Option<String> 
     // SAFETY: from this function's contract.
     let value = unsafe { e_named_parameters_get(params, name.as_ptr()) };
     (!value.is_null()).then(|| {
+        // SAFETY: `value` is not NULL here. It is a NUL-terminated string that
+        // `params` owns, and `params` is valid for the call.
         unsafe { CStr::from_ptr(value) }
             .to_string_lossy()
             .into_owned()
@@ -757,6 +759,9 @@ unsafe extern "C" fn run(
     cancellable: *mut GCancellable,
     error: *mut *mut glib_sys::GError,
 ) {
+    // SAFETY: Evolution calls this vfunc with a live `config_lookup`, with
+    // `params` and `cancellable` that are NULL or valid for the call, and with
+    // an `error` that is NULL or points at a NULL `GError *`.
     guard("JmapConfigLookup::run", (), || unsafe {
         let Some(email) = param(params, E_CONFIG_LOOKUP_PARAM_EMAIL_ADDRESS) else {
             return;

@@ -689,9 +689,10 @@ unsafe fn queue_filing(
     else {
         return Ok(Filed::NoOp);
     };
-    // SAFETY: `info` is a live row for as long as this function holds it, and
-    // `folder` is a live folder of this provider.
-    if let Some(waiting) = unsafe { pending_filing(info.as_ptr()) }
+    // SAFETY: `info` is a live row for as long as this function holds it.
+    let waiting = unsafe { pending_filing(info.as_ptr()) };
+    if let Some(waiting) = waiting
+        // SAFETY: `folder` is a live folder by the contract above.
         && unsafe { arrived_here(folder, &waiting) }
     {
         // The message is not in this mailbox on the server yet. A copy out
@@ -1048,10 +1049,11 @@ pub(crate) unsafe fn replay_filing(
     // SAFETY: the contract above: a live folder of this provider.
     let leaves_here = unsafe { left_here(folder, &filing) };
     // SAFETY: the contract above.
-    // SAFETY: the contract above.
     let owner = unsafe { JmapFolder::borrow(folder) }.and_then(JmapFolder::owner);
     let crosses = filing.other_account().is_some();
-    let result = match (unsafe { parent_store(folder) }, crosses) {
+    // SAFETY: `folder` is live by the contract above.
+    let store = unsafe { parent_store(folder) };
+    let result = match (store, crosses) {
         (Some(store), false) => store.file_message(&Id::new(text), owner, &filing),
         (Some(store), true) => store
             .transfer_between_accounts(&Id::new(text), owner, &filing)
@@ -1062,9 +1064,10 @@ pub(crate) unsafe fn replay_filing(
         Ok(()) => {
             // A filing into a different account starts no chain: the message
             // has a new id there, so no later filing amends this one.
-            // SAFETY: `info` is still the live row.
             let settled = match crosses {
+                // SAFETY: `info` is still the live row.
                 true => unsafe { swap_pending_filing(info.as_ptr(), Some(&filing), None) }.is_ok(),
+                // SAFETY: as above.
                 false => unsafe { settle_sent_filing(info.as_ptr(), &filing, owner) },
             };
             if !settled {

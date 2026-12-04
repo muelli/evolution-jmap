@@ -225,11 +225,11 @@ unsafe impl ObjectSubclass for JmapSasl {
         // replaces it. If it stays, the `"XOAUTH2"` key goes to the class that
         // GLib walks last, and our own name gives NULL.
         //
+        let sasl = class.cast::<CamelSaslClass>();
         // SAFETY: the class starts with CamelSaslXOAuth2Class, which starts
         // with CamelSaslClass (the contract at the top of this impl).
         // `AUTH_TYPE` is `'static` and never reassigned, so the pointer stays
         // valid while Camel can reach the class.
-        let sasl = class.cast::<CamelSaslClass>();
         unsafe { (*sasl).auth_type = auth_type() };
     }
 }

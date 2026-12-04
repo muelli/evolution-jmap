@@ -324,9 +324,8 @@ unsafe impl ObjectSubclass for JmapFolder {
         // implementation cannot match a body that this provider did not
         // download. See `crate::search_body` for the cost if this slot stays
         // NULL.
-        //
-        // SAFETY: as above.
         #[cfg(camel_folder_search_body_sync)]
+        // SAFETY: as above.
         unsafe {
             crate::search_body::install_vfuncs(class.cast::<CamelFolderClass>())
         };
@@ -409,6 +408,9 @@ unsafe extern "C" fn search_by_expression(
     cancellable: *mut gio_sys::GCancellable,
     error: *mut *mut glib_sys::GError,
 ) -> *mut glib_sys::GPtrArray {
+    // SAFETY: Camel calls this vfunc with a live folder of this class, a
+    // NUL-terminated expression, a NULL or valid cancellable that outlives the
+    // call, and an `error` that is NULL or points at a NULL `GError *`.
     unsafe {
         guard_ptr("search_by_expression", error, || {
             let _cancel = observe(cancellable);
@@ -435,6 +437,9 @@ unsafe extern "C" fn search_by_uids(
     cancellable: *mut gio_sys::GCancellable,
     error: *mut *mut glib_sys::GError,
 ) -> *mut glib_sys::GPtrArray {
+    // SAFETY: Camel calls this vfunc with a live folder of this class, a
+    // NUL-terminated expression, a NULL or valid cancellable that outlives the
+    // call, and an `error` that is NULL or points at a NULL `GError *`.
     unsafe {
         guard_ptr("search_by_uids", error, || {
             let _cancel = observe(cancellable);
@@ -470,6 +475,8 @@ unsafe fn local_search_by_expression(
     cancellable: *mut gio_sys::GCancellable,
     error: *mut *mut glib_sys::GError,
 ) -> *mut glib_sys::GPtrArray {
+    // SAFETY: the arguments are valid by the contract above. `search` is a new
+    // object that this block owns until `Owned` releases it.
     unsafe {
         let Some(search) = Owned::from_raw(eds_sys::camel_folder_search_new()) else {
             return ptr::null_mut();
@@ -500,6 +507,8 @@ unsafe fn local_search_by_uids(
     cancellable: *mut gio_sys::GCancellable,
     error: *mut *mut glib_sys::GError,
 ) -> *mut glib_sys::GPtrArray {
+    // SAFETY: the arguments are valid by the contract above. `search` is a new
+    // object that this block owns until `Owned` releases it.
     unsafe {
         let Some(search) = Owned::from_raw(eds_sys::camel_folder_search_new()) else {
             return ptr::null_mut();

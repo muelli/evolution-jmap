@@ -69,9 +69,8 @@ impl Changes {
     pub fn new() -> Self {
         // SAFETY: no arguments; the allocation is owned by this value from here
         // until `drop`.
-        Self {
-            info: unsafe { camel_folder_change_info_new() },
-        }
+        let info = unsafe { camel_folder_change_info_new() };
+        Self { info }
     }
 
     /// Records a uid that was not in the folder before.

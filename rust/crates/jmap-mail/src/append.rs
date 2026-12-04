@@ -231,9 +231,9 @@ unsafe fn queue_append(
         return unsafe { fail_bool(error, &StoreError::Disconnected, StoreError::to_gerror) };
     }
 
-    // SAFETY: the contract above.
     let keywords = match info.is_null() {
         true => Keywords::default(),
+        // SAFETY: `info` is not NULL here, so it is a live row by the contract above.
         false => unsafe { row_keywords(info) },
     };
     // SAFETY: as above.
@@ -351,7 +351,9 @@ pub(crate) unsafe fn replay_append(
     // SAFETY: as above.
     let recv = unsafe { received_at(info.as_ptr()) };
 
-    let result = match unsafe { parent_store(folder) } {
+    // SAFETY: `folder` is live by the contract above.
+    let store = unsafe { parent_store(folder) };
+    let result = match store {
         Some(store) => {
             store.import_queued_message(append.mailbox(), owner, source, &keywords, recv)
         }

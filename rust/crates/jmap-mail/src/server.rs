@@ -74,9 +74,10 @@ impl ServerConfig {
     ///
     /// # Safety
     ///
-    /// `settings` must be a valid `CamelSettings`, i.e. the one
-    /// `camel_service_ref_settings` returned. It is only read from, and
-    /// nothing outlives the call.
+    /// `settings` must be NULL or a valid instance of the type that
+    /// [`crate::settings::settings_type`] registers, i.e. the one
+    /// `camel_service_ref_settings` returns for a JMAP service. It is only
+    /// read from, and nothing outlives the call.
     pub unsafe fn from_settings(settings: *mut CamelSettings) -> Result<Self, SourceError> {
         // SAFETY: the contract above.
         let network = unsafe { network(settings) }.ok_or(SourceError::MissingHost)?;
@@ -95,11 +96,14 @@ impl ServerConfig {
 
         // SAFETY: as above.
         let user = unsafe { take_string(camel_network_settings_dup_user(network)) };
+        // SAFETY: `network` implements the interface. The accessor returns a value, not a pointer.
         let port = unsafe { camel_network_settings_get_port(network) };
+        // SAFETY: as for the port.
         let secure = unsafe { camel_network_settings_get_security_method(network) }
             != CAMEL_NETWORK_SECURITY_METHOD_NONE;
 
-        // SAFETY: the contract above is the contract of `crate::settings::rebase_urls`.
+        // SAFETY: `network` gave a value, so `settings` is not NULL. By the
+        // contract above it is then an instance of the type that `rebase_urls` reads.
         let rebase_urls = unsafe { crate::settings::rebase_urls(settings) };
 
         Ok(Self {

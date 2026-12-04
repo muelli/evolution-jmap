@@ -148,9 +148,9 @@ unsafe impl ObjectSubclass for JmapSettings {
     }
 
     unsafe fn class_init(class: *mut Self::Class) {
-        // SAFETY: the class leads with the parent class struct, which derives
-        // from GObjectClass — the contract above.
         let object_class = class.cast::<GObjectClass>();
+        // SAFETY: the class leads with the parent class struct, which derives
+        // from GObjectClass: the contract above.
         unsafe {
             (*object_class).set_property = Some(set_property);
             (*object_class).get_property = Some(get_property);

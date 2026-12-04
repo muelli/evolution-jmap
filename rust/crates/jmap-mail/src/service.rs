@@ -392,6 +392,7 @@ unsafe extern "C" fn authenticate_sync<T: Connected>(
     match outcome {
         // SAFETY: `error` meets the contract by this vfunc's.
         Some(outcome) => unsafe { report_authentication(outcome, error) },
+        // SAFETY: as above.
         None => unsafe { fail_internal(error) },
     }
 }
@@ -406,6 +407,7 @@ unsafe fn attempt<T: Connected>(
     service: *mut CamelService,
     cancellable: *mut GCancellable,
 ) -> Result<(), StoreError> {
+    // SAFETY: `service` is an instance of `T` by the contract above.
     let connected = unsafe { instance::<T>(service) }.ok_or(StoreError::Disconnected)?;
 
     // Camel gives a reference. This code reads the config before it releases
@@ -417,6 +419,7 @@ unsafe fn attempt<T: Connected>(
     // requires that.
     let settings = unsafe { Owned::from_raw(camel_service_ref_settings(service)) };
     let settings_ptr = settings.as_ref().map_or(ptr::null_mut(), Owned::as_ptr);
+    // SAFETY: `settings_ptr` is NULL or the settings above, and `settings` holds its reference.
     let config = unsafe { ServerConfig::from_settings(settings_ptr) };
     // SAFETY: as above.
     let uses_oauth2 = unsafe { oauth2::uses_oauth2(settings_ptr) };
@@ -546,6 +549,7 @@ unsafe extern "C" fn disconnect_sync<T: Connected>(
 /// [`install_vfuncs`] installs for the same `T` meets this contract. The type
 /// parameter exists for that purpose only.
 unsafe fn instance<'a, T: Connected>(service: *mut CamelService) -> Option<&'a T> {
+    // SAFETY: NULL gives `None`. Each other pointer is an instance of `T` by the contract above.
     unsafe { service.cast::<T>().as_ref() }
 }
 

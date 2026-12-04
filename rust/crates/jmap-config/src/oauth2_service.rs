@@ -290,6 +290,10 @@ unsafe extern "C" fn extract_authorization_code(
     guard(
         "JmapOAuth2Service::extract_authorization_code",
         GFALSE,
+        // SAFETY: EDS calls this vfunc with a valid `source`, strings that are
+        // NULL or NUL-terminated, and an out pointer that is NULL or valid.
+        // The default vfunc gets them unchanged. After a `TRUE` result, a
+        // non-NULL `*out_authorization_code` is a `g_malloc` string of the caller.
         || unsafe {
             let Some(Some(default)) = DEFAULT_EXTRACT.get().copied() else {
                 return GFALSE;
@@ -454,6 +458,9 @@ unsafe extern "C" fn prepare_authentication_uri_query(
     guard(
         "JmapOAuth2Service::prepare_authentication_uri_query",
         (),
+        // SAFETY: EDS calls this vfunc with a valid `source` and a live table
+        // of strings that frees its keys and values with `g_free`. It checks
+        // both for NULL before the call.
         || unsafe {
             let uid = read_string(e_source_get_uid(source));
             let scope = oauth2::scope(source);
@@ -694,6 +701,9 @@ unsafe extern "C" fn prepare_get_token_form(
     _authorization_code: *const c_char,
     form: *mut GHashTable,
 ) {
+    // SAFETY: EDS calls this vfunc with a valid `source` and a live `form` of
+    // strings that frees its keys and values with `g_free`. It checks both
+    // for NULL before the call.
     guard("JmapOAuth2Service::prepare_get_token_form", (), || unsafe {
         let uid = read_string(e_source_get_uid(source));
         add_resource(source, form);
@@ -749,6 +759,9 @@ unsafe extern "C" fn prepare_refresh_token_form(
     guard(
         "JmapOAuth2Service::prepare_refresh_token_form",
         (),
+        // SAFETY: EDS calls this vfunc with a valid `source`, a NUL-terminated
+        // `refresh_token` and a live `form` of strings that frees its keys
+        // and values with `g_free`. It checks each for NULL before the call.
         || unsafe {
             let uid = read_string(e_source_get_uid(source));
             add_resource(source, form);
@@ -781,6 +794,7 @@ unsafe extern "C" fn get_client_id(
     _service: *mut EOAuth2Service,
     source: *mut ESource,
 ) -> *const c_char {
+    // SAFETY: EDS calls this vfunc with a valid `source`; it checks that before the call.
     guard("JmapOAuth2Service::get_client_id", ptr::null(), || unsafe {
         oauth2::client_id(source)
     })
@@ -793,6 +807,7 @@ unsafe extern "C" fn get_client_secret(
     guard(
         "JmapOAuth2Service::get_client_secret",
         ptr::null(),
+        // SAFETY: EDS calls this vfunc with a valid `source`; it checks that before the call.
         || unsafe { oauth2::client_secret(source) },
     )
 }
@@ -804,6 +819,7 @@ unsafe extern "C" fn get_authentication_uri(
     guard(
         "JmapOAuth2Service::get_authentication_uri",
         ptr::null(),
+        // SAFETY: EDS calls this vfunc with a valid `source`; it checks that before the call.
         || unsafe { oauth2::authorization_endpoint(source) },
     )
 }
@@ -815,6 +831,7 @@ unsafe extern "C" fn get_refresh_uri(
     guard(
         "JmapOAuth2Service::get_refresh_uri",
         ptr::null(),
+        // SAFETY: EDS calls this vfunc with a valid `source`; it checks that before the call.
         || unsafe { oauth2::token_endpoint(source) },
     )
 }
@@ -826,6 +843,7 @@ unsafe extern "C" fn get_redirect_uri(
     guard(
         "JmapOAuth2Service::get_redirect_uri",
         ptr::null(),
+        // SAFETY: EDS calls this vfunc with a valid `source`; it checks that before the call.
         || unsafe { oauth2::redirect_uri(source) },
     )
 }

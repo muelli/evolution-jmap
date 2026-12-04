@@ -471,9 +471,9 @@ unsafe impl ObjectSubclass for JmapTransport {
         // The settings class of the account, for the reason in the module docs:
         // the inherited class is `CamelSettings`, which has no server.
         //
+        let service = class.cast::<CamelServiceClass>();
         // SAFETY: the class starts with CamelTransportClass, which starts with
         // CamelServiceClass: the contract above.
-        let service = class.cast::<CamelServiceClass>();
         unsafe { (*service).settings_type = settings_type() };
 
         // Connect, authenticate, disconnect, and the name of this service: the

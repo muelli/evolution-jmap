@@ -286,10 +286,10 @@ unsafe impl ObjectSubclass for Extension {
         // field to match an extension name to a `GType`.
         unsafe { (*class).parent_class.name = EXTENSION_NAME.as_ptr() };
 
+        let object_class = class.cast::<GObjectClass>();
         // SAFETY: `ExtensionClass` starts with `ESourceExtensionClass`, which
         // starts with `GObjectClass`. `jmap_mail::settings` uses the same
         // transitive leading-field cast for `CamelJmapSettingsClass`.
-        let object_class = class.cast::<GObjectClass>();
         unsafe {
             (*object_class).set_property = Some(set_property);
             (*object_class).get_property = Some(get_property);
@@ -625,6 +625,8 @@ unsafe fn borrowed(
     else {
         return ptr::null();
     };
+    // SAFETY: the pointer is not NULL and points at an `Extension` that the
+    // valid `source` owns, so it is live for this call.
     let fields = unsafe { &*extension }
         .fields
         .get()
@@ -640,6 +642,7 @@ unsafe fn borrowed(
 ///
 /// `source` must be a valid `ESource`.
 pub unsafe fn client_id(source: *mut ESource) -> *const c_char {
+    // SAFETY: the contract above is the contract of `borrowed`.
     unsafe { borrowed(source, |fields| &fields.client_id) }
 }
 
@@ -651,6 +654,7 @@ pub unsafe fn client_id(source: *mut ESource) -> *const c_char {
 ///
 /// `source` must be a valid `ESource`.
 pub unsafe fn client_secret(source: *mut ESource) -> *const c_char {
+    // SAFETY: the contract above is the contract of `borrowed`.
     unsafe { borrowed(source, |fields| &fields.client_secret) }
 }
 
@@ -661,6 +665,7 @@ pub unsafe fn client_secret(source: *mut ESource) -> *const c_char {
 ///
 /// `source` must be a valid `ESource`.
 pub unsafe fn authorization_endpoint(source: *mut ESource) -> *const c_char {
+    // SAFETY: the contract above is the contract of `borrowed`.
     unsafe { borrowed(source, |fields| &fields.authorization_endpoint) }
 }
 
@@ -671,6 +676,7 @@ pub unsafe fn authorization_endpoint(source: *mut ESource) -> *const c_char {
 ///
 /// `source` must be a valid `ESource`.
 pub unsafe fn token_endpoint(source: *mut ESource) -> *const c_char {
+    // SAFETY: the contract above is the contract of `borrowed`.
     unsafe { borrowed(source, |fields| &fields.token_endpoint) }
 }
 
@@ -681,6 +687,7 @@ pub unsafe fn token_endpoint(source: *mut ESource) -> *const c_char {
 ///
 /// `source` must be a valid `ESource`.
 pub unsafe fn redirect_uri(source: *mut ESource) -> *const c_char {
+    // SAFETY: the contract above is the contract of `borrowed`.
     unsafe { borrowed(source, |fields| &fields.redirect_uri) }
 }
 
@@ -691,6 +698,7 @@ pub unsafe fn redirect_uri(source: *mut ESource) -> *const c_char {
 ///
 /// `source` must be a valid `ESource`.
 pub unsafe fn scope(source: *mut ESource) -> *const c_char {
+    // SAFETY: the contract above is the contract of `borrowed`.
     unsafe { borrowed(source, |fields| &fields.scope) }
 }
 
@@ -701,5 +709,6 @@ pub unsafe fn scope(source: *mut ESource) -> *const c_char {
 ///
 /// `source` must be a valid `ESource`.
 pub unsafe fn resource(source: *mut ESource) -> *const c_char {
+    // SAFETY: the contract above is the contract of `borrowed`.
     unsafe { borrowed(source, |fields| &fields.resource) }
 }
