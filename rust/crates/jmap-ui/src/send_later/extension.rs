@@ -417,6 +417,7 @@ unsafe extern "C" fn on_identity_changed(
 ///
 /// `composer` must be a live decorated composer, on the main loop.
 unsafe fn refuse_menu(composer: *mut GObject, why: &CStr) {
+    // SAFETY: the composer is live and decorated, on the main loop, per the contract.
     let Some(state) = (unsafe { state(composer) }) else {
         return;
     };
@@ -453,6 +454,7 @@ unsafe fn set_action_sensitive(action: MenuAction, sensitive: bool) {
 /// `composer` must be a live decorated composer.
 unsafe fn gate(composer: *mut GObject) {
     // Level 1 is synchronous. On `None`, it has already refused the menu.
+    // SAFETY: the composer is live and decorated, and `gate` runs on the main loop.
     let Some(connect_source) = (unsafe { jmap_connect_source(composer) }) else {
         return;
     };
@@ -462,6 +464,7 @@ unsafe fn gate(composer: *mut GObject) {
     let offline = unsafe { link::shell_is_offline() };
     let generation = GENERATIONS.fetch_add(1, Ordering::SeqCst);
     {
+        // SAFETY: the composer is live and decorated, and `gate` runs on the main loop.
         let Some(state) = (unsafe { state(composer) }) else {
             // SAFETY: this releases the reference that level 1 gave.
             unsafe { g_object_unref(connect_source.cast()) };
@@ -657,6 +660,7 @@ unsafe fn apply_gate(
     generation: u64,
     outcome: Result<AccountLink, String>,
 ) {
+    // SAFETY: the composer is live and decorated, on the main loop, per the contract.
     let Some(state) = (unsafe { state(composer) }) else {
         return;
     };
@@ -841,6 +845,7 @@ unsafe fn build_custom_time_dialog(composer: *mut GObject) -> (*mut GtkWidget, *
 unsafe fn activate_custom(composer: *mut GObject) {
     // The server sets the limit, thus the dialog is not necessary without a
     // link.
+    // SAFETY: the composer is live and decorated, on the main loop, per the contract.
     let Some(max_hold) = (unsafe { state(composer) }).and_then(|state| {
         let state = state.borrow();
         if state.in_flight {
@@ -999,6 +1004,7 @@ unsafe fn activate(composer: *mut GObject, preset: Preset) {
 /// `composer` must be a live decorated composer, on the main loop.
 unsafe fn schedule_hold(composer: *mut GObject, hold: u64) {
     let Some((link, max_hold)) =
+        // SAFETY: the composer is live and decorated, on the main loop, per the contract.
         (unsafe { state(composer) }).and_then(|state| state.borrow_mut().begin())
     else {
         // A race let a click through the insensitive menu, or a send is

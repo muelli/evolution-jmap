@@ -1447,6 +1447,7 @@ unsafe extern "C" fn on_picker_search(_emitter: *mut GObject, dialog: gpointer) 
 ///
 /// `dialog` must be the live picker dialog of the search.
 unsafe fn apply_picker_outcome(dialog: *mut GObject, outcome: Result<PrincipalSearch, String>) {
+    // SAFETY: the dialog is live, per the contract. The reference ends with this call.
     let Some(cell) = (unsafe { PICKER_STATE.get(dialog) }) else {
         return;
     };
@@ -1514,6 +1515,7 @@ unsafe extern "C" fn on_picker_selection_changed(_selection: *mut GObject, dialo
         };
         // SAFETY: both are live children of the picker.
         let selected = unsafe { selected_row(gtk_tree_view_get_selection(view.cast())) };
+        // SAFETY: `pick` is a live child of the picker, which is live.
         unsafe { gtk_widget_set_sensitive(pick, flag(selected.is_some())) };
     });
 }
@@ -1644,6 +1646,7 @@ unsafe fn apply_write_outcome(
     failed: &CStr,
     action: &'static str,
 ) {
+    // SAFETY: the page is live, per the contract. The reference ends with this call.
     let Some(cell) = (unsafe { state(page.cast()) }) else {
         return;
     };
@@ -1845,6 +1848,7 @@ unsafe fn start_load(page: *mut GObject) {
 ///
 /// `page` must be the live page of the load.
 unsafe fn apply_outcome(page: *mut GObject, outcome: LoadOutcome<(Arc<AccountLink>, Loaded)>) {
+    // SAFETY: the page is live, per the contract. The reference ends with this call.
     let Some(cell) = (unsafe { state(page) }) else {
         return;
     };

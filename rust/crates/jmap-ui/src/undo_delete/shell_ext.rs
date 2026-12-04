@@ -139,6 +139,8 @@ unsafe extern "C" fn on_source_changed(
     guard(
         "JmapUndoDeleteShellExtension::source-changed",
         (),
+        // SAFETY: `constructed` connected this handler for the live view, per the contract.
+        // The registry gives a live `source`.
         || unsafe {
             let view = view.cast::<EShellView>();
             // SAFETY: a live view, and its name is a static string.

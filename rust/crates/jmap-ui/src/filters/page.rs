@@ -1759,10 +1759,9 @@ unsafe fn run_pending_validation(
     // edit too, and arms this same debounce; its flag skips this one firing
     // so Tab or Enter does not reopen the popup on the word it just
     // completed.
-    // SAFETY: as `show_completion_for_word`'s and `close_completion`'s own
-    // contracts.
     let suppress = std::mem::replace(&mut cell.borrow_mut().suppress_next_auto_complete, false);
     if !suppress && auto_complete == AutoComplete::Drive {
+        // SAFETY: a live page on the main thread, and no borrow of `cell` is held.
         unsafe {
             if !show_completion_for_word(cell, AUTO_COMPLETE_MIN_CHARS) {
                 close_completion(cell);
@@ -1774,8 +1773,8 @@ unsafe fn run_pending_validation(
     // debounce is the chosen trigger over "leaving the script": it needs no
     // new signal connection and already fires on every pause in typing, so
     // a script left open and untouched still saves.
-    // SAFETY: as `maybe_save_text`.
     if problem.is_none() {
+        // SAFETY: `cell` is the state of the live page that `page` points to.
         unsafe { maybe_save_text(cell, page) };
     }
 }
@@ -2309,22 +2308,27 @@ unsafe extern "C" fn on_source_key_press(
         let showing = !cell.borrow().completion_candidates.is_empty();
         match completion_key_action(keyval, mod_state, showing) {
             CompletionKey::MoveSelection(delta) => {
+                // SAFETY: a live page on the main thread, and no borrow of `cell` is held.
                 unsafe { move_completion_selection(cell, delta) };
                 GTRUE
             }
             CompletionKey::Accept => {
+                // SAFETY: a live page on the main thread, and no borrow of `cell` is held.
                 unsafe { accept_completion(cell) };
                 GTRUE
             }
             CompletionKey::Close => {
+                // SAFETY: a live page on the main thread, and no borrow of `cell` is held.
                 unsafe { close_completion(cell) };
                 GTRUE
             }
             CompletionKey::CloseAndPropagate => {
+                // SAFETY: a live page on the main thread, and no borrow of `cell` is held.
                 unsafe { close_completion(cell) };
                 GFALSE
             }
             CompletionKey::Open => {
+                // SAFETY: a live page on the main thread, and no borrow of `cell` is held.
                 unsafe { open_completion(cell) };
                 GTRUE
             }
@@ -3984,6 +3988,7 @@ unsafe extern "C" fn submit(
 
         // SAFETY: the page is live, and the text view is its live child.
         let planned = unsafe { state(page.cast()) }.map(|cell| {
+            // SAFETY: a live page on the main thread, and no borrow of `cell` is held.
             unsafe { flush(cell) };
             let ui = cell.borrow();
             (ui.link.clone(), ui.form.plan())

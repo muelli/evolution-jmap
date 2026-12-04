@@ -29,6 +29,8 @@
 //! 2. The server-side facts in [`session_cache`] decide if the UI is
 //!    sensitive.
 
+#![cfg_attr(not(test), deny(clippy::undocumented_unsafe_blocks))]
+
 pub mod delegates;
 pub mod delegation;
 pub mod dispatch;

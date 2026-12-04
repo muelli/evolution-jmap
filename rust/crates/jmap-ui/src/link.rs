@@ -196,6 +196,8 @@ pub(crate) struct SendSource(*mut ESource);
 // SAFETY: see the doc of the type. Reference counting is thread-safe, and
 // EDS itself makes each call through the pointer from its worker threads.
 unsafe impl Send for SendSource {}
+// SAFETY: a shared reference gives only the pointer. The calls through it are
+// thread-safe, as for `Send`.
 unsafe impl Sync for SendSource {}
 
 impl SendSource {

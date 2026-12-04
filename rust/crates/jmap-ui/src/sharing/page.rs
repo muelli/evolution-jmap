@@ -803,6 +803,7 @@ unsafe extern "C" fn on_dialog_person_changed(_entry: *mut GObject, dialog: gpoi
         };
         // SAFETY: entry and dialog are live.
         let valid = model::is_valid_person_input(&unsafe { widget::get_text(entry.cast()) });
+        // SAFETY: the dialog is live, because its entry emitted.
         unsafe {
             gtk_dialog_set_response_sensitive(dialog.cast(), GTK_RESPONSE_OK, widget::flag(valid));
         }
@@ -1061,6 +1062,7 @@ unsafe extern "C" fn on_picker_selection_changed(_selection: *mut GObject, dialo
         };
         // SAFETY: view and pick are live children.
         let selected = unsafe { selected_row(gtk_tree_view_get_selection(view.cast())) };
+        // SAFETY: `pick` is a live child of the picker, which is live.
         unsafe { gtk_widget_set_sensitive(pick, widget::flag(selected.is_some())) };
     });
 }
@@ -1125,6 +1127,8 @@ unsafe extern "C" fn on_add(_button: *mut GObject, page: gpointer) {
     guard("JmapSharingPage::add", (), || {
         // SAFETY: page is live; Hold keeps it alive across the modal dialog.
         let hold = unsafe { Hold::new(page.cast()) };
+        // SAFETY: the page is live. `hold` keeps its state alive across the modal dialog,
+        // and this code reads it after the dialog only when the page is not disposed.
         let Some(cell) = (unsafe { state(page.cast()) }) else {
             return;
         };
@@ -1190,9 +1194,16 @@ unsafe extern "C" fn on_row_activated(
     });
 }
 
+/// Asks for the new access of the selected share, then writes it.
+///
+/// # Safety
+///
+/// `page` must be a live `JmapSharingPage`, on the main thread.
 unsafe fn act_change(page: *mut GObject) {
     // SAFETY: page is live; Hold keeps it alive across the modal dialog.
     let hold = unsafe { Hold::new(page) };
+    // SAFETY: the page is live. `hold` keeps its state alive across the modal dialog,
+    // and this code reads it after the dialog only when the page is not disposed.
     let Some(cell) = (unsafe { state(page) }) else {
         return;
     };
@@ -1406,6 +1417,7 @@ unsafe extern "C" fn submit(
     guard("JmapSharingPage::submit", (), || {
         // SAFETY: page is live; completes the GTask immediately.
         let task = unsafe { g_task_new(page.cast(), cancellable, callback, user_data) };
+        // SAFETY: `task` is the new task. This completes it and releases the local reference.
         unsafe {
             g_task_return_boolean(task, GTRUE);
             g_object_unref(task.cast());
