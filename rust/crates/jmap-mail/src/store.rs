@@ -51,8 +51,9 @@ use jmap_backend_core::retry::retry_once_after;
 use jmap_backend_core::subclass::{InterfaceDecl, ObjectSubclass, register_static};
 use jmap_client::Credentials;
 use jmap_mail_sync::{
-    Filing, FolderInfo, FolderListChange, FolderTree, FolderUpdate, KeywordChange, Keywords,
-    MailSync, MessageSummary, MessageUpdate, SyncError, folder_tree_from_json, folder_tree_to_json,
+    Filing, FolderInfo, FolderListChange, FolderTree, KeywordChange, Keywords, ListingUpdate,
+    MailSync, MessageSummary, MessageUpdate, SharedStates, SyncError, folder_tree_from_json,
+    folder_tree_to_json,
 };
 use jmap_proto::mail::EmailQueryFilter;
 use jmap_proto::methods::Filter;
@@ -74,6 +75,9 @@ use crate::subscribe::Subscribable;
 struct Listing {
     state: State,
     tree: Arc<FolderTree>,
+    /// The states of the shared accounts that belong to `tree`. A refresh
+    /// whose tree is not kept must not change them.
+    shared: SharedStates,
     /// Each in-place edit increments this value ([`JmapStore::set_subscribed`],
     /// [`JmapStore::create_folder`], [`JmapStore::delete_folder`],
     /// [`JmapStore::rename_folder`]). [`JmapStore::folders`] never does.
@@ -562,17 +566,15 @@ impl JmapStore {
     ///
     /// Without the bit, the held listing is the answer and no request occurs.
     /// With it, one `Mailbox/changes` decides if the tree must be read again.
-    /// [`MailSync::folder_tree_since`] tells why a mailbox delta cannot be
+    /// [`jmap_mail_sync::FolderUpdate`] tells why a mailbox delta cannot be
     /// applied one folder at a time.
     ///
     /// The first call has no listing, so it lists the account for all flags.
     /// Otherwise, an account opens empty and shows no mail until a refresh.
     ///
-    /// The listing merges in every account the login's session shares mail
-    /// from ([`MailSync::folder_tree_with_shared`]), under one `Shared/<owner>`
-    /// branch per sharing account (ROADMAP item 163). `MailSync::rebuild`
-    /// keeps the merge on every later full relist too, so only the first
-    /// listing needs to ask for it explicitly here.
+    /// The listing includes each account that shares mail with the login
+    /// ([`MailSync::list_folders`]), under one `Shared/<owner>` branch for each.
+    /// A rebuild after a change lists them too.
     ///
     /// This function does not read the other flags. `SUBSCRIBED` and
     /// `SUBSCRIPTION_LIST` ask for the tree filtered to the subscribed
@@ -613,11 +615,12 @@ impl JmapStore {
             (
                 listing.state.clone(),
                 Arc::clone(&listing.tree),
+                listing.shared.clone(),
                 listing.generation,
             )
         });
 
-        if let Some((_, tree, _)) = held.as_ref()
+        if let Some((_, tree, _, _)) = held.as_ref()
             && flags & CAMEL_STORE_FOLDER_INFO_REFRESH == 0
         {
             return Ok(Arc::clone(tree));
@@ -628,25 +631,27 @@ impl JmapStore {
         let baseline_generation;
         let my_refresh_id = self.refresh_sequence.fetch_add(1, Ordering::Relaxed) + 1;
         let listing = match held {
-            Some((state, tree, generation)) => {
+            Some((state, tree, shared, generation)) => {
                 baseline_generation = Some(generation);
                 match retry_once_after(
-                    || sync.folder_tree_since(&state),
+                    || sync.list_folders_since(&state, &shared),
                     SyncError::is_unauthorized,
                     || self.refresh_credentials(&sync),
                 ) {
                     // Keep the tree, do not make a new equal one. Camel
                     // compares the forests it gets to find created and deleted
                     // folders, and each caller above keeps the same `Arc`.
-                    Ok(FolderUpdate::Unchanged(state)) => Listing {
+                    Ok(ListingUpdate::Unchanged(state)) => Listing {
                         state,
                         tree,
+                        shared,
                         generation,
                         refresh_id: my_refresh_id,
                     },
-                    Ok(FolderUpdate::Rebuilt { state, tree }) => Listing {
-                        state,
-                        tree: Arc::new(tree),
+                    Ok(ListingUpdate::Rebuilt(listed)) => Listing {
+                        state: listed.state,
+                        tree: Arc::new(listed.tree),
+                        shared: listed.shared,
                         generation,
                         refresh_id: my_refresh_id,
                     },
@@ -659,13 +664,14 @@ impl JmapStore {
             None => {
                 baseline_generation = None;
                 match retry_once_after(
-                    || sync.folder_tree_with_shared(),
+                    || sync.list_folders(),
                     SyncError::is_unauthorized,
                     || self.refresh_credentials(&sync),
                 ) {
-                    Ok((state, tree)) => Listing {
-                        state,
-                        tree: Arc::new(tree),
+                    Ok(listed) => Listing {
+                        state: listed.state,
+                        tree: Arc::new(listed.tree),
+                        shared: listed.shared,
                         generation: 0,
                         refresh_id: my_refresh_id,
                     },
@@ -788,6 +794,7 @@ impl JmapStore {
             *guard = Some(Listing {
                 state,
                 tree: Arc::new(tree),
+                shared: SharedStates::default(),
                 generation: 0,
                 refresh_id: 0,
             });
