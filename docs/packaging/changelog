@@ -1,3 +1,151 @@
+evolution-jmap (0.8.1~rc2) unstable; urgency=medium
+
+  * Second release candidate for 0.8.1.
+  * An account that you take offline while it connects stays offline.
+    Before, a connect that was almost complete when you chose Work
+    Offline could still keep its connection and its push stream open
+    after the disconnect.
+  * A message no longer fails to open with "Failed to retrieve message"
+    after Evolution downloaded nothing for some time. Before, Evolution
+    sent a download on an old idle connection, however long it was idle.
+    If the server or a device in the network had dropped that connection
+    without a close, the download waited 30 seconds and failed. Now
+    Evolution opens a new connection after 15 seconds of idle time. The
+    fix is in ureq 3.4; a build needs that version or a later one.
+  * The folder that you have open stays selected when a different client
+    renames a folder that you are not subscribed to. Before, Evolution
+    built the full folder tree of the account again and lost the
+    selection. A server creates a folder as unsubscribed when the client
+    does not say otherwise, so this happened often with some other mail
+    clients.
+  * A read that Evolution sends over HTTP while its WebSocket is down no
+    longer waits for the 30 second timeout when the WebSocket comes
+    back. The read goes again over the new WebSocket at once. A read
+    that fails while the WebSocket is down logs at the debug level, not
+    as a warning.
+  * After a server restart, Evolution uses the WebSocket again for its
+    requests. Before, if the server refused one WebSocket connection,
+    for example while it restarted, Evolution sent every request over
+    plain HTTP until you closed Evolution. Now Evolution tries the
+    WebSocket again after a short time. The log has one info line when
+    it changes to HTTP and one when the WebSocket works again.
+  * A second "Look Up Account Details" in the collection account wizard
+    no longer reads the settings of the wizard from a background thread.
+    Before, a change of the account in the wizard during the lookup
+    could crash Evolution.
+  * The Server Filters, Vacation Responder, Delegates and Sharing pages
+    of the account editor now follow a change of the network state
+    around their load. A page that you open while Evolution is offline
+    loads its data when Evolution is online again. Before, it showed
+    "You are offline" until you closed the editor. A page whose load
+    ends after Evolution went offline is now read-only. Before, it was
+    editable and a save gave a network error.
+  * A mail push no longer gets lost when the system cannot start a
+    thread. Before, if the refresh thread did not start, a push that
+    arrived at the same time was dropped, and the folder showed the
+    change only at the next periodic refresh.
+  * A move or a copy of a message between your own folders and the
+    folders of a shared account now works, and the server copies the
+    message. Before, the server refused the move, or the message went
+    into a folder of the wrong account. If the server cannot copy
+    between the accounts, Evolution downloads the message and uploads it
+    again. A move that you make while offline shows in the destination
+    folder after Evolution is online again.
+  * Mail, contacts and calendars now get push notifications on the
+    WebSocket that their requests use. Before, each account opened a
+    second WebSocket only for push. When the WebSocket drops, push
+    continues over EventSource until the WebSocket connects again.
+  * A mail account no longer stays "not connected" after you save it in
+    the account editor. Before, if Evolution connected the account again
+    while the disconnect of the save still ran, the disconnect could
+    remove the new connection. Each folder refresh and each send then
+    failed until the next disconnect.
+  * If you correct the server of an account while its first login still
+    runs, a later correction now starts a new login again. Before, the
+    first login, with the old server, could mark the new server as
+    working. Then no edit of the account started a new login until you
+    turned the account off and on.
+  * A message no longer goes out two times when the connection drops
+    just after the server sent it. Before, Evolution kept the message in
+    the Outbox and sent it again. Now the send first looks on the server
+    for a submission of the same message.
+  * When you turn off the automatic replies, the filter script that was
+    active before is active again, also after you closed and opened the
+    account editor. Before, the account did not keep the name of that
+    script, so no filter script was active after the automatic replies.
+  * On the Filters page, a rule dialog or a name dialog no longer works
+    on old data. Before, if a save answered while the dialog was open
+    and the script had changed on the server, OK wrote the old rule over
+    the new one or did nothing. Now the page tells you to try again.
+    Also, a save no longer starts while a dialog is open.
+  * "Edit in External Editor" on the Filters page now saves into the
+    script that you opened. Before, if you removed a script above it
+    while the editor was open, the text of the editor went into a
+    different script.
+  * A message that you save or move into a mail folder while offline no
+    longer shows two times on the server. Before, if the connection
+    dropped just after the upload, the next synchronization uploaded the
+    message again. Now it first looks for the message on the server.
+  * After the push connection to the server drops and connects again,
+    mail, contacts and calendars now look for changes at once. Before, a
+    change made on the server during the interruption showed only after
+    the next change or the next scheduled refresh.
+  * An OAuth 2.0 sign-in now works through each sign-in address that the
+    dialog made, not only the newest one. Before, if you clicked "Open
+    in browser" or "Copy URL" again and then signed in through the
+    earlier page, the server refused the sign-in and the dialog opened
+    again.
+  * The Filters page no longer loses text that you type while it saves
+    the script. Before, the answer of the save put the saved text back
+    in the editor and moved the cursor to the end.
+  * The Delegates page stays locked while it writes a change, also when
+    the network drops and returns during the write.
+  * The Filters page stays locked while Activate, Deactivate, Rename,
+    Add or Remove writes to the server, also when the network drops and
+    returns. Before, you could type or select another script during the
+    write, and the answer of the write removed that text.
+  * The collection account wizard now shows only the parts that it
+    makes. While a JMAP result is ticked, the other Collection results,
+    such as CalDAV, and the Mail Receive and Mail Send groups are not
+    ticked. The account is JMAP only, so these parts had no effect. To
+    use one of them instead, tick it, and the wizard unticks the JMAP
+    results.
+  * A reminder at a fixed time, such as an absolute reminder from Apple
+    or Google Calendar or from an imported event, now stays on a JMAP
+    event. Evolution shows it on the Reminders page of the event editor
+    and keeps it when you save. Before, Evolution did not show the
+    reminder and a save was refused. The event editor of Evolution 3.56
+    cannot make such a reminder.
+  * When another client renames or moves a mail folder, the folder tree
+    now changes only the row of that folder and its subfolders. The
+    folder that you have open stays selected. Before, Evolution built
+    the full folder tree of the account again, and the open folder was
+    no longer selected.
+  * You can close the account editor while it saves the Vacation page.
+    Before, Evolution could crash when that save could not restore your
+    Sieve script.
+  * A bare EVOLUTION_JMAP_LOG=trace now raises only this project's own
+    modules. Before, it also raised the network and TLS libraries this
+    project uses, and one of them logged a WebSocket upgrade request in
+    full, with your sign-in token, at that level. See "Logs and debug
+    output" in the user guide.
+  * Each line in the journal now shows the details of the event in its
+    text, for example the method, the call id and the error of a JMAP
+    call that failed. Before, journalctl showed only "JMAP method call
+    failed".
+  * A JMAP account now sends every request over the RFC 8887 WebSocket
+    channel, not only push notifications, when the server offers it.
+    This can lower the time a mail, contacts or calendar change takes to
+    reach the server, and the number of connections Evolution keeps
+    open. Set EVOLUTION_JMAP_WEBSOCKET=0 to turn this off for
+    troubleshooting; see "Logs and debug output" in the user guide.
+  * Debug logs no longer show a password in the server address or the
+    query of an event stream address. A server address with a user name
+    and a password in it is now refused. Enter them in the account
+    instead.
+
+ -- Tobias Mueller <muelli@cryptobitch.de>  Fri, 04 Dec 2026 02:30:00 +0000
+
 evolution-jmap (0.8.1~rc1) unstable; urgency=medium
 
   * First release candidate for 0.8.1.
