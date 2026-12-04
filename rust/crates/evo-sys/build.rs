@@ -158,6 +158,12 @@ const ALLOWED_FUNCTIONS: &[&str] = &[
     // The shell view answers for its own `EUIManager`. Checked against
     // `e-rss-shell-view-extension.c`'s own use of it.
     "e_shell_view_get_ui_manager",
+    // The mail view keeps the open folder selected after another client
+    // renames it. The sidebar holds the folder tree as a property.
+    "e_shell_view_get_shell_sidebar",
+    "em_folder_tree_get_selected",
+    "em_folder_tree_set_selected",
+    "e_mail_folder_uri_build",
     // The registry the snooze gate resolves the folder's account source
     // against. The shell singleton is the one place certain to hold one.
     "e_shell_get_default",
@@ -657,6 +663,9 @@ const BLOCKED_EVO_TYPES: &[&str] = &[
     "_?EMailBrowser[A-Za-z]*",
     "_?EMailReader",
     "_?EMailReaderInterface",
+    // The folder tree of the mail view, reached only as a pointer.
+    "_?EMFolderTree",
+    "_?EMFolderTree(Class|Private)",
     // The EUIManager trio, reached only as pointers. Spelled exactly, so
     // `EUIActionEntry` stays generatable: jmap-ui writes its fields.
     "_?EUIManager",
@@ -724,6 +733,8 @@ const EVO_HANDLES: &[&str] = &[
     "EShellView",
     "EShellWindow",
     "EShellContent",
+    "EShellSidebar",
+    "EMFolderTree",
     "EMailBrowser",
     "EMailReader",
     // The EUIManager menu/action trio.

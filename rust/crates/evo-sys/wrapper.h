@@ -53,6 +53,8 @@
 #include <shell/e-shell-view.h>
 #include <mail/e-mail-reader.h>
 #include <mail/e-mail-browser.h>
+/* The folder tree of the mail view, and the URI of a folder. */
+#include <mail/em-folder-tree.h>
 
 /* The EUIManager menu/action classes: `EUIManager` itself, `EUIAction` and
  * its batch-registration entry struct, and `EUIActionGroup`, which is what a
