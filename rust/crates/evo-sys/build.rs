@@ -142,6 +142,11 @@ const ALLOWED_FUNCTIONS: &[&str] = &[
     "e_msg_composer_get_message",
     "e_msg_composer_get_message_finish",
     "e_html_editor_get_ui_manager",
+    // The activity that locks the composer while a scheduled send uploads,
+    // as `e_msg_composer_send` does for Send.
+    "e_html_editor_new_activity",
+    "e_activity_set_cancellable",
+    "e_activity_set_text",
     // The From gate's registry, reached through the header table. The
     // header table has no registry accessor of its own (checked against
     // `e-composer-header-table.c`, which keeps an `EClientCache` instead).
@@ -656,6 +661,9 @@ const BLOCKED_EVO_TYPES: &[&str] = &[
     // type) stays generatable.
     "_?EComposerHeader",
     "_?EComposerHeader(Class|Private)",
+    // Spelled exactly, so `EActivityState` stays generatable.
+    "_?EActivity",
+    "_?EActivity(Class|Private)",
     // The shell family and the two mail-window classes the snooze
     // extensions reach only as pointers. `EMailReader` appears twice,
     // spelled exactly, so `EMailReaderActionGroup` stays generatable.
@@ -726,6 +734,8 @@ const EVO_HANDLES: &[&str] = &[
     "EHTMLEditor",
     "EComposerHeaderTable",
     "EComposerHeader",
+    // The activity of the editor, reached only as a pointer.
+    "EActivity",
     // The snooze surfaces: the shell singleton, its view chain, the
     // detached message window, and the reader interface both surfaces
     // share.

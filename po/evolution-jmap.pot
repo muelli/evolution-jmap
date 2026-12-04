@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: evolution-jmap\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-04 08:34+0000\n"
+"POT-Creation-Date: 2026-12-04 16:16+0000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -115,9 +115,9 @@ msgstr ""
 #: rust/crates/jmap-backend-core/src/oauth2.rs:721
 #: rust/crates/jmap-backend-core/src/oauth2.rs:850
 #: rust/crates/jmap-ui/src/link.rs:405 rust/crates/jmap-ui/src/link.rs:410
-#: rust/crates/jmap-ui/src/send_later/extension.rs:1009
-#: rust/crates/jmap-ui/src/send_later/extension.rs:1012
-#: rust/crates/jmap-ui/src/send_later/extension.rs:1034
+#: rust/crates/jmap-ui/src/send_later/extension.rs:1063
+#: rust/crates/jmap-ui/src/send_later/extension.rs:1066
+#: rust/crates/jmap-ui/src/send_later/extension.rs:1088
 msgid "no further detail was given"
 msgstr ""
 
@@ -691,9 +691,9 @@ msgstr ""
 
 #: rust/crates/jmap-ui/src/delegates/page.rs:1004
 #: rust/crates/jmap-ui/src/delegates/page.rs:1169
-#: rust/crates/jmap-ui/src/filters/page.rs:3559
+#: rust/crates/jmap-ui/src/filters/page.rs:3573
 #: rust/crates/jmap-ui/src/filters/rule_dialog.rs:455
-#: rust/crates/jmap-ui/src/send_later/extension.rs:747
+#: rust/crates/jmap-ui/src/send_later/extension.rs:790
 #: rust/crates/jmap-ui/src/sharing/page.rs:723
 #: rust/crates/jmap-ui/src/sharing/page.rs:830
 msgid "_Cancel"
@@ -1032,7 +1032,7 @@ msgstr ""
 msgid "Disa_ble"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/page.rs:3562
+#: rust/crates/jmap-ui/src/filters/page.rs:3576
 #: rust/crates/jmap-ui/src/filters/rule_dialog.rs:458
 msgid "_OK"
 msgstr ""
@@ -1292,82 +1292,86 @@ msgstr ""
 msgid "the session document names no usable mail account"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/send_later/extension.rs:90
+#: rust/crates/jmap-ui/src/send_later/extension.rs:92
 msgid "Checking whether the sending account offers scheduled send…"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/send_later/extension.rs:91
+#: rust/crates/jmap-ui/src/send_later/extension.rs:93
 msgid "The selected sending account is not a JMAP account."
 msgstr ""
 
-#: rust/crates/jmap-ui/src/send_later/extension.rs:92
+#: rust/crates/jmap-ui/src/send_later/extension.rs:94
 msgid "The account’s server does not offer scheduled send."
 msgstr ""
 
-#: rust/crates/jmap-ui/src/send_later/extension.rs:93
+#: rust/crates/jmap-ui/src/send_later/extension.rs:95
 msgid "You are offline. A message cannot be scheduled until you reconnect."
 msgstr ""
 
 #. TRANSLATORS: %1$s is the reason the mail server gave.
-#: rust/crates/jmap-ui/src/send_later/extension.rs:95
+#: rust/crates/jmap-ui/src/send_later/extension.rs:97
 #: rust/crates/jmap-ui/src/snooze/action.rs:61
 #, c-format
 msgid "The account’s server could not be asked: %1$s"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/send_later/extension.rs:96
+#: rust/crates/jmap-ui/src/send_later/extension.rs:98
 msgid "The server holds the message and sends it at the chosen time."
 msgstr ""
 
-#: rust/crates/jmap-ui/src/send_later/extension.rs:99
+#: rust/crates/jmap-ui/src/send_later/extension.rs:101
 #, c-format
 msgid ""
 "The message could not be scheduled: %1$s (a copy may remain in the server’s "
 "Drafts folder)"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/send_later/extension.rs:101
+#: rust/crates/jmap-ui/src/send_later/extension.rs:103
 msgid "The message names no recipients."
 msgstr ""
 
-#: rust/crates/jmap-ui/src/send_later/extension.rs:102
+#: rust/crates/jmap-ui/src/send_later/extension.rs:104
 msgid "The message has no From address."
 msgstr ""
 
-#: rust/crates/jmap-ui/src/send_later/extension.rs:103
+#: rust/crates/jmap-ui/src/send_later/extension.rs:105
 msgid "The chosen time is further ahead than the server accepts."
 msgstr ""
 
-#: rust/crates/jmap-ui/src/send_later/extension.rs:104
+#: rust/crates/jmap-ui/src/send_later/extension.rs:106
 #: rust/crates/jmap-ui/src/snooze/action.rs:65
 msgid "The local calendar could not name the chosen time."
 msgstr ""
 
-#: rust/crates/jmap-ui/src/send_later/extension.rs:105
+#: rust/crates/jmap-ui/src/send_later/extension.rs:107
 msgid "That time has already passed. Choose one in the future."
 msgstr ""
 
-#: rust/crates/jmap-ui/src/send_later/extension.rs:106
+#: rust/crates/jmap-ui/src/send_later/extension.rs:108
 msgid "Send time"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/send_later/extension.rs:250
+#: rust/crates/jmap-ui/src/send_later/extension.rs:109
+msgid "Scheduling the message…"
+msgstr ""
+
+#: rust/crates/jmap-ui/src/send_later/extension.rs:292
 msgid "Send _Later"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/send_later/extension.rs:269
+#: rust/crates/jmap-ui/src/send_later/extension.rs:311
 msgid "_Custom Time…"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/send_later/extension.rs:271
+#: rust/crates/jmap-ui/src/send_later/extension.rs:313
 msgid "…"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/send_later/extension.rs:743
+#: rust/crates/jmap-ui/src/send_later/extension.rs:786
 msgid "Send Later"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/send_later/extension.rs:752
+#: rust/crates/jmap-ui/src/send_later/extension.rs:795
 msgid "_Send Later"
 msgstr ""
 
@@ -1562,23 +1566,23 @@ msgstr ""
 msgid "The message could not be snoozed: %1$s"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/snooze/action.rs:119
+#: rust/crates/jmap-ui/src/snooze/action.rs:125
 msgid "For One _Hour"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/snooze/action.rs:122
+#: rust/crates/jmap-ui/src/snooze/action.rs:128
 msgid "Until _Tomorrow Morning"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/snooze/action.rs:127
+#: rust/crates/jmap-ui/src/snooze/action.rs:133
 msgid "Until Next _Monday Morning"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/snooze/action.rs:197
+#: rust/crates/jmap-ui/src/snooze/action.rs:203
 msgid "S_nooze"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/snooze/action.rs:659
+#: rust/crates/jmap-ui/src/snooze/action.rs:669
 msgid "the server named no id for the snoozed mailbox"
 msgstr ""
 

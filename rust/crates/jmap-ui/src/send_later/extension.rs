@@ -44,14 +44,15 @@ use eds_sys::{
     e_source_mail_submission_dup_transport_uid, e_source_registry_ref_source,
 };
 use evo_sys::{
-    E_COMPOSER_HEADER_FROM, EHTMLEditor, EMsgComposer, GTK_BUTTONS_CLOSE,
+    E_COMPOSER_HEADER_FROM, EActivity, EHTMLEditor, EMsgComposer, GTK_BUTTONS_CLOSE,
     GTK_DIALOG_DESTROY_WITH_PARENT, GTK_DIALOG_MODAL, GTK_MESSAGE_ERROR, GTK_RESPONSE_CANCEL,
-    GTK_RESPONSE_CLOSE, GTK_RESPONSE_OK, GtkWidget, GtkWindow, e_composer_header_get_registry,
-    e_composer_header_table_dup_identity_uid, e_composer_header_table_get_header,
-    e_date_edit_get_entry, e_date_edit_get_time, e_date_edit_new, e_date_edit_set_show_time,
-    e_date_edit_set_time, e_html_editor_get_ui_manager, e_msg_composer_get_editor,
-    e_msg_composer_get_header_table, e_msg_composer_get_message, e_msg_composer_get_message_finish,
-    e_msg_composer_get_type, gtk_combo_box_get_type, gtk_container_add, gtk_container_get_children,
+    GTK_RESPONSE_CLOSE, GTK_RESPONSE_OK, GtkWidget, GtkWindow, e_activity_set_cancellable,
+    e_activity_set_text, e_composer_header_get_registry, e_composer_header_table_dup_identity_uid,
+    e_composer_header_table_get_header, e_date_edit_get_entry, e_date_edit_get_time,
+    e_date_edit_new, e_date_edit_set_show_time, e_date_edit_set_time, e_html_editor_get_ui_manager,
+    e_html_editor_new_activity, e_msg_composer_get_editor, e_msg_composer_get_header_table,
+    e_msg_composer_get_message, e_msg_composer_get_message_finish, e_msg_composer_get_type,
+    gtk_combo_box_get_type, gtk_container_add, gtk_container_get_children,
     gtk_container_set_border_width, gtk_dialog_add_button, gtk_dialog_get_content_area,
     gtk_dialog_new, gtk_dialog_run, gtk_dialog_set_default_response,
     gtk_entry_set_activates_default, gtk_message_dialog_new, gtk_widget_destroy,
@@ -105,6 +106,7 @@ const TOO_FAR: &CStr = N_(c"The chosen time is further ahead than the server acc
 const NO_CLOCK: &CStr = N_(c"The local calendar could not name the chosen time.");
 const NOT_FUTURE: &CStr = N_(c"That time has already passed. Choose one in the future.");
 const SEND_TIME_NAME: &CStr = N_(c"Send time");
+const SCHEDULING: &CStr = N_(c"Scheduling the message…");
 
 /// The action of the submenu.
 type MenuAction = *mut EUIAction;
@@ -124,6 +126,8 @@ struct SendState {
     /// True from a click until the server answers. A second click in this
     /// time must not stage and submit a second copy.
     in_flight: bool,
+    /// Locks the composer while a send is in flight.
+    busy: Option<Busy>,
     /// The action of the submenu. Its sensitivity and tooltip are the visible
     /// part of the gate.
     menu_action: MenuAction,
@@ -144,9 +148,46 @@ impl SendState {
         Some((link, max_hold))
     }
 
-    /// Allows the next click after a refused send.
-    fn end(&mut self) {
+    /// Allows the next click after a refused send. Returns the lock of the
+    /// composer; drop it after the borrow, because the unlock emits signals.
+    fn end(&mut self) -> Option<Busy> {
         self.in_flight = false;
+        self.busy.take()
+    }
+}
+
+/// An activity on the editor of the composer. While it exists, Evolution
+/// locks the body, the headers and Send, as it does while Send runs.
+/// A drop releases the activity, and the composer unlocks.
+struct Busy(*mut EActivity);
+
+impl Busy {
+    /// Locks `composer` and shows `SCHEDULING` in its activity bar.
+    ///
+    /// # Safety
+    ///
+    /// `composer` must be a live composer, on the main loop.
+    unsafe fn start(composer: *mut GObject) -> Option<Self> {
+        let text = CString::new(translate(SCHEDULING)).unwrap_or_default();
+        // SAFETY: per the contract. The new activity is owned (transfer
+        // full), and the setters copy their values.
+        unsafe {
+            let activity = e_html_editor_new_activity(e_msg_composer_get_editor(composer.cast()));
+            if activity.is_null() {
+                return None;
+            }
+            // The upload cannot stop, so the bar shows no Cancel button.
+            e_activity_set_cancellable(activity, ptr::null_mut());
+            e_activity_set_text(activity, text.as_ptr());
+            Some(Self(activity))
+        }
+    }
+}
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        // SAFETY: `start` owns one reference, and this releases it.
+        unsafe { g_object_unref(self.0.cast()) };
     }
 }
 
@@ -330,6 +371,7 @@ unsafe fn constructed(extension: *mut EExtension) {
             link: None,
             generation: 0,
             in_flight: false,
+            busy: None,
             menu_action,
             action_group,
         });
@@ -968,6 +1010,13 @@ unsafe fn schedule_hold(composer: *mut GObject, hold: u64) {
         unsafe { refuse_scheduled(composer, translate(TOO_FAR)) };
         return;
     }
+    // SAFETY: the contract of this function makes the composer live.
+    unsafe {
+        let busy = Busy::start(composer);
+        if let Some(state) = state(composer) {
+            state.borrow_mut().busy = busy;
+        }
+    }
 
     // SAFETY: the contract of this function makes the composer live.
     let open = unsafe { WeakBackend::new(composer) };
@@ -1063,7 +1112,11 @@ unsafe extern "C" fn got_message(
                 tracing::debug!(send_at, "message scheduled; closing the composer");
                 // SAFETY: `with_strong` gives back the live composer window.
                 // Evolution also destroys it after a successful send.
-                unsafe { gtk_widget_destroy(composer.cast()) };
+                unsafe {
+                    let busy = state(composer).and_then(|state| state.borrow_mut().busy.take());
+                    drop(busy);
+                    gtk_widget_destroy(composer.cast());
+                }
             }
             // SAFETY: `with_strong` gives back a live composer object.
             Err(why) => unsafe {
@@ -1176,9 +1229,8 @@ unsafe fn first_address(list: *mut CamelInternetAddress) -> Option<String> {
 unsafe fn refuse_scheduled(composer: *mut GObject, text: String) {
     // SAFETY: per the contract. The borrow ends before the dialog runs.
     unsafe {
-        if let Some(state) = state(composer) {
-            state.borrow_mut().end();
-        }
+        let busy = state(composer).and_then(|state| state.borrow_mut().end());
+        drop(busy);
         refuse_send(composer, text);
     }
 }
@@ -1307,6 +1359,7 @@ mod tests {
             link: Some(Arc::new(AccountLink::without_refresh(client, features))),
             generation: 0,
             in_flight: false,
+            busy: None,
             menu_action: ptr::null_mut(),
             action_group: ptr::null_mut(),
         }
