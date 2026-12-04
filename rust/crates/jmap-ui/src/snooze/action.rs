@@ -99,6 +99,12 @@ impl SnoozeState {
     }
 }
 
+/// True if the reader still shows a folder of the account whose fetch failed.
+/// Only then does the error of that fetch belong on the menu.
+fn error_is_for_shown_account(fetched: &str, shown: Option<&str>) -> bool {
+    shown == Some(fetched)
+}
+
 /// The [`SnoozeState`] of the owner, while the owner is alive.
 ///
 /// # Safety
@@ -359,11 +365,15 @@ pub(crate) unsafe fn update_sensitivity(owner: *mut GObject) {
                             snooze.pending = None;
                         }
                         if let Err(message) = outcome {
-                            let menu_action = snooze.menu_action;
+                            let (reader, menu_action) = (snooze.reader, snooze.menu_action);
                             drop(snooze);
-                            set_action_sensitive(menu_action, false);
-                            set_tooltip(menu_action, translate_with(NOT_REACHED, &[&message]));
-                            return;
+                            // The reader can show a folder of a different account now.
+                            let shown = jmap_service_uid(reader);
+                            if error_is_for_shown_account(&uid, shown.as_deref()) {
+                                set_action_sensitive(menu_action, false);
+                                set_tooltip(menu_action, translate_with(NOT_REACHED, &[&message]));
+                                return;
+                            }
                         }
                     }
                     update_sensitivity(owner);
@@ -720,7 +730,7 @@ mod tests {
     use jmap_proto::Id;
     use jmap_proto::mail::{EmailImport, role};
 
-    use super::snooze_all;
+    use super::{error_is_for_shown_account, snooze_all};
     use crate::link::AccountLink;
     use crate::send_later::schedule::tests::lands_from;
     use crate::session_cache::AccountFeatures;
@@ -828,6 +838,18 @@ mod tests {
             pending: None,
             busy: false,
         }
+    }
+
+    #[test]
+    fn a_failed_fetch_shows_its_error_while_the_reader_shows_that_account() {
+        assert!(error_is_for_shown_account("a", Some("a")));
+    }
+
+    #[test]
+    fn a_failed_fetch_of_another_account_leaves_the_menu_to_the_shown_account() {
+        // The user moved from a folder of account a to one of account b during the fetch.
+        assert!(!error_is_for_shown_account("a", Some("b")));
+        assert!(!error_is_for_shown_account("a", None));
     }
 
     #[test]

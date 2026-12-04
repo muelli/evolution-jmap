@@ -10,6 +10,9 @@ SPDX-License-Identifier: GPL-3.0-or-later
 `0.8.1-rc1` (2026-12-02) is the first release candidate for 0.8.1.
 `0.8.1-rc2` (2026-12-04) is the second release candidate.
 
+- The Snooze menu shows the state of the account whose folder you have
+  open. Before, when the server of a different account could not be
+  asked, the menu went off with the error of that account.
 - The Sharing, Delegates and Filters pages, and the snooze and send-later
   actions, show an error when an internal error stops a request. Before,
   the page stayed locked until you closed it.
