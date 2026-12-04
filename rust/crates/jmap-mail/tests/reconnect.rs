@@ -530,3 +530,75 @@ fn a_connect_that_camel_cancelled_during_a_disconnect_installs_nothing() {
         "the store listens for push after the disconnect"
     );
 }
+
+/// A folder listing with no connection reads the folder tree from the disk
+/// cache. A connect can install its connection during that read. The disk
+/// tree must then not become the listing of the new connection: the new
+/// connection can be a different server, and the disk tree has no request
+/// over it behind it.
+#[test]
+fn a_disk_tree_read_during_a_connect_is_not_the_listing_of_the_connection() {
+    let server = MockServer::builder().start();
+    let account_id = server.account_id();
+    server
+        .state()
+        .lock()
+        .unwrap()
+        .account_mut(&account_id)
+        .unwrap()
+        .seed_mailbox("Inbox", Some(role::INBOX));
+
+    let account = Account::open();
+    account.connect(common::sync_against(&server));
+    account.jmap().folders(0).expect("the first listing");
+    let cache_file = std::path::PathBuf::from(account.cache_dir()).join("folder-tree.json");
+    let cached = std::fs::read_to_string(&cache_file).expect("the listing wrote the cache file");
+    assert!(account.jmap().drop_connection(), "the store was connected");
+
+    // The server gets a folder that the disk tree does not have.
+    server
+        .state()
+        .lock()
+        .unwrap()
+        .account_mut(&account_id)
+        .unwrap()
+        .seed_mailbox("Fresh", None);
+
+    // A named pipe holds the disk read open until the test writes the tree.
+    std::fs::remove_file(&cache_file).expect("the cache file can be removed");
+    let status = std::process::Command::new("mkfifo")
+        .arg(&cache_file)
+        .status()
+        .expect("mkfifo runs");
+    assert!(status.success(), "mkfifo made the pipe");
+
+    // SAFETY: the test joins the thread below before `account` drops.
+    let store = unsafe { StorePtr::new(account.jmap()) };
+    let listing = std::thread::spawn(move || store.borrow().folders(0).map(|_| ()));
+
+    // The open of the write end returns when the listing opened the read end.
+    let (opened, writer) = std::sync::mpsc::channel();
+    let pipe = cache_file.clone();
+    std::thread::spawn(move || {
+        let _ = opened.send(std::fs::OpenOptions::new().write(true).open(pipe));
+    });
+    let mut writer = writer
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the listing must read the disk cache")
+        .expect("the write end of the pipe opens");
+
+    account.connect(common::sync_against(&server));
+    std::io::Write::write_all(&mut writer, cached.as_bytes()).expect("the tree is written");
+    drop(writer);
+    let _ = listing.join().expect("the listing thread ends");
+
+    let tree = account
+        .jmap()
+        .folders(0)
+        .expect("a listing on the new connection");
+    let paths: Vec<&str> = tree.iter().map(|folder| folder.path.as_str()).collect();
+    assert!(
+        paths.contains(&"Fresh"),
+        "the listing of the new connection is the disk tree: {paths:?}"
+    );
+}
