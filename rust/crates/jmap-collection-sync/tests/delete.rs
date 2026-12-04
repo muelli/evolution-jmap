@@ -308,23 +308,26 @@ fn deleting_the_collection_leaves_every_other_one_of_its_kind_alone() {
 }
 
 #[test]
-fn deleting_a_collection_the_server_does_not_hold_is_an_error() {
-    // On `TRUE`, EDS removes the source, and the next populate adds it again.
-    let server = MockServer::builder().start();
+fn deleting_a_collection_the_server_no_longer_holds_succeeds() {
+    // The answer to the first destroy can be lost. The second destroy then gets
+    // `notFound` (RFC 8620 Section 5.3), and the collection is gone, as asked.
+    for kind in [ChildKind::AddressBook, ChildKind::Calendar] {
+        let server = MockServer::builder().start();
+        let client = client(&server);
+        let child = create_collection(&client, &requested(kind, "Gone")).expect("the mock creates");
+        let doomed = Doomed {
+            kind,
+            collection_id: child.collection_id.clone(),
+        };
+        delete_collection(&client, &doomed).expect("the first destroy");
 
-    let failure = delete_collection(
-        &client(&server),
-        &Doomed {
-            kind: ChildKind::AddressBook,
-            collection_id: Id::new("no-such-address-book"),
-        },
-    )
-    .expect_err("the mock holds no such address book");
+        let again = delete_collection(&client, &doomed);
 
-    assert!(
-        matches!(failure, DeleteFailure::Client(_)),
-        "expected the server's own refusal, got {failure:?}"
-    );
+        assert!(
+            again.is_ok(),
+            "a destroy of a {kind:?} that the server no longer has was refused: {again:?}"
+        );
+    }
 }
 
 #[test]

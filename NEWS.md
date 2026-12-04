@@ -10,6 +10,10 @@ SPDX-License-Identifier: GPL-3.0-or-later
 `0.8.1-rc1` (2026-12-02) is the first release candidate for 0.8.1.
 `0.8.1-rc2` (2026-12-04) is the second release candidate.
 
+- You can delete an address book or a calendar that the server no longer
+  has. Before, for example after a delete whose answer was lost, each
+  later delete failed and showed the address book or calendar again,
+  until the next start or a refresh of the list.
 - A change on the server in the moment when Evolution connects shows at
   once. Before, a change in the short time before the push connection was
   ready could wait for the next change or the next scheduled check.
