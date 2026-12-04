@@ -158,6 +158,7 @@ fn main() {
     let mut seed_path: Option<String> = None;
     let mut seed_scale: Option<jmap_mock::ScaleSeedOptions> = None;
     let mut delays: Vec<(String, std::time::Duration)> = Vec::new();
+    let mut identities: Vec<(String, String)> = Vec::new();
     let mut builder = MockServer::builder();
 
     let mut arguments = std::env::args().skip(1);
@@ -354,6 +355,12 @@ fn main() {
             "--disable-principal-query" => {
                 builder = builder.disable_principal_query();
             }
+            "--bearer-identity" => {
+                let message = "--bearer-identity needs token:email";
+                let value = next_argument(&mut arguments, message);
+                let (token, email) = value.split_once(':').unwrap_or_else(|| usage(message));
+                identities.push((token.to_owned(), email.to_owned()));
+            }
             "--delay-method" => {
                 let value = next_argument(&mut arguments, "--delay-method needs METHOD:MS");
                 delays.push(parse_delay(&value));
@@ -455,6 +462,12 @@ fn main() {
         }
     }
 
+    for (token, email) in &identities {
+        let principal = principal_with_email(&server, email)
+            .unwrap_or_else(|| usage(&format!("--bearer-identity: no principal has {email}")));
+        server.identify_bearer_as(token, principal);
+    }
+
     println!("jmap-mockd listening on {}", server.origin());
     println!(
         "listening: {}",
@@ -475,6 +488,18 @@ fn main() {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
     });
+}
+
+/// Returns the id of the principal of the default account with `email`.
+fn principal_with_email(server: &MockServer, email: &str) -> Option<Id> {
+    let state = server.state();
+    let state = state.lock().expect("state lock");
+    let account = state.account(&server.account_id())?;
+    account
+        .principals
+        .iter()
+        .find(|(_, principal)| principal.email.as_deref() == Some(email))
+        .map(|(id, _)| id.clone())
 }
 
 /// Parses `METHOD:MS` of `--delay-method`.
@@ -825,7 +850,7 @@ fn usage(error: &str) -> ! {
          [--max-delayed-send N] [--snooze-extension] [--sieve-vacation-script] [--sieve-validate-long-error] \
          [--tasks] [--disable-principal-query] [--share] [--seed PATH] \
          [--seed-scale] [--scale-mails N] [--scale-mailboxes M] [--scale-contacts K] [--scale-events E] \
-         [--delay-method METHOD:MS] [--hostile SCENARIO]"
+         [--delay-method METHOD:MS] [--bearer-identity TOKEN:EMAIL] [--hostile SCENARIO]"
     );
     std::process::exit(if error.is_empty() { 0 } else { 2 });
 }

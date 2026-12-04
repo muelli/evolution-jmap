@@ -37,7 +37,14 @@ impl AuthConfig {
         self.identities.insert(header, principal);
     }
 
-    /// Return the principal from [`Self::allow_bearer_as`] when present.
+    /// Bind `token` to `principal` and keep the accepted credentials as they are.
+    /// With no accepted credentials, a request without this token stays the owner.
+    pub fn identify_bearer_as(&mut self, token: &str, principal: Id) {
+        self.identities.insert(format!("Bearer {token}"), principal);
+    }
+
+    /// Return the principal from [`Self::allow_bearer_as`] or
+    /// [`Self::identify_bearer_as`] when present.
     pub fn identity_for(&self, authorization: Option<&str>) -> Option<Id> {
         authorization.and_then(|value| self.identities.get(value).cloned())
     }

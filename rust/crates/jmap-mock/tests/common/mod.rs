@@ -44,6 +44,17 @@ impl Mockd {
 
     /// Send one HTTP request and return `(status_line, headers, body)`.
     pub fn request(&self, method: &str, path: &str, body: &[u8]) -> (String, Vec<String>, String) {
+        self.request_with_headers(method, path, body, &[])
+    }
+
+    /// Send one HTTP request with `headers` ("Name: value") added.
+    pub fn request_with_headers(
+        &self,
+        method: &str,
+        path: &str,
+        body: &[u8],
+        headers: &[&str],
+    ) -> (String, Vec<String>, String) {
         let address = self
             .origin
             .strip_prefix("http://")
@@ -58,6 +69,10 @@ impl Mockd {
         );
         if !body.is_empty() {
             head.push_str("Content-Type: application/json\r\n");
+        }
+        for header in headers {
+            head.push_str(header);
+            head.push_str("\r\n");
         }
         head.push_str("Connection: close\r\n\r\n");
 
