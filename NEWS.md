@@ -26,6 +26,10 @@ SPDX-License-Identifier: GPL-3.0-or-later
 - One occurrence of a recurring event can have its own location and
   attendees. Before, the occurrence showed the location and attendees of
   the series, and a change to them in Evolution was not saved.
+- A change on the server that arrives while a calendar refreshes shows
+  at once. Before, the calendar could ignore the notification, and the
+  change showed only after the next change or the next timed refresh
+  (60 minutes by default).
 - A message, contact or event that a server deletes and then stores again
   under the same id is read again at the next refresh. Before, Evolution
   kept the old copy when the delete and the new copy came in different

@@ -8,8 +8,9 @@
 //! study. The precedent is short: `ebb_ews_server_notification_cb` decides
 //! if a server notification concerns the folder of *this* backend. If it
 //! does, it calls `e_book_meta_backend_schedule_refresh` and nothing else.
-//! EDS does the rest: `schedule_refresh` coalesces (if a refresh already
-//! runs, it does nothing), dispatches through
+//! EDS does the rest: `schedule_refresh` does nothing if a refresh already
+//! runs or waits to run, so the backend must refresh again after a refresh
+//! that a push arrived in. Otherwise it dispatches through
 //! `e_book_backend_schedule_custom_operation`, and the refresh gets to
 //! `get_changes_sync` with the stored sync tag. Thus a burst of pushes costs
 //! one `/changes` round trip, and all of the sync logic stays where it is

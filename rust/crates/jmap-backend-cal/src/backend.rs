@@ -7,7 +7,7 @@
 use std::ffi::CStr;
 use std::ops::Deref;
 use std::ptr;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, RwLock};
 
 use eds_sys::{
@@ -31,7 +31,8 @@ use glib_sys::{
     GError, GFALSE, GSList, GTRUE, GType, g_clear_error, g_free, g_slist_free_full,
     g_slist_prepend, gboolean, gchar, guint16,
 };
-use gobject_sys::g_object_unref;
+use gobject_sys::{g_object_unref, g_signal_connect_data};
+use jmap_backend_core::callback::gcallback;
 use jmap_backend_core::cancel::observe;
 use jmap_backend_core::error::{cstring_lossy, set_raw_gerror};
 use jmap_backend_core::instance::Slot;
@@ -70,6 +71,8 @@ pub struct JmapCalBackend {
     cal_email_address: Slot<RwLock<Option<String>>>,
     /// Monotonic counter incremented whenever a refresh fetches server state.
     refresh_generation: AtomicU64,
+    /// Whether a push arrived that no `get_changes_sync` call has started after.
+    push_pending: AtomicBool,
 }
 
 /// Class struct holding vfunc pointers.
@@ -179,6 +182,18 @@ unsafe impl ObjectSubclass for JmapCalBackend {
             (*instance).last_known_color.init(RwLock::new(None));
             (*instance).cal_email_address.init(RwLock::new(None));
             (*instance).state.push.init(Mutex::new(None));
+            // GObject removes the handler when it finalizes the instance.
+            g_signal_connect_data(
+                instance.cast(),
+                c"refresh-completed".as_ptr(),
+                gcallback(
+                    refresh_completed
+                        as unsafe extern "C" fn(*mut ECalMetaBackend, glib_sys::gpointer),
+                ),
+                ptr::null_mut(),
+                None,
+                0,
+            );
         }
     }
 
@@ -364,6 +379,11 @@ unsafe extern "C" fn get_changes_sync(
     cancellable: *mut GCancellable,
     error: *mut *mut GError,
 ) -> gboolean {
+    // SAFETY: EDS passes a live instance to the vfunc.
+    if let Some(backend) = unsafe { instance(meta_backend) } {
+        // The request that follows gets the changes of each push up to now.
+        backend.push_pending.store(false, Ordering::Release);
+    }
     // SAFETY: Follows safety requirements of connect_sync.
     unsafe {
         with_connection(
@@ -1201,12 +1221,57 @@ unsafe fn start_push(meta_backend: *mut ECalMetaBackend, sync: &CalSync) -> Opti
 
 /// Schedules a refresh in response to push notification.
 ///
+/// EDS drops the schedule call while a refresh runs or waits to run. The flag
+/// lets [`refresh_completed`] schedule it again.
+///
 /// # Safety
 ///
-/// `object` must point to a live `ECalMetaBackend`.
+/// `object` must point to a live instance of this backend.
 unsafe extern "C" fn schedule_refresh(object: *mut gobject_sys::GObject) {
+    // SAFETY: `object` points to a live instance per function contract.
+    if let Some(backend) = unsafe { instance(object.cast()) } {
+        backend.push_pending.store(true, Ordering::Release);
+    }
     // SAFETY: `object` points to a live ECalMetaBackend per function contract.
     unsafe { e_cal_meta_backend_schedule_refresh(object.cast()) };
+}
+
+/// Schedules one more refresh when a push arrived after the refresh asked
+/// for the changes.
+///
+/// EDS emits `refresh-completed` after it clears its record of the refresh, so
+/// it accepts the schedule call here. The flag is cleared first: a refresh that
+/// ends before it asks for changes (offline) gets one more try, not a loop.
+///
+/// # Safety
+///
+/// `meta_backend` must point to a live instance of this backend.
+unsafe extern "C" fn refresh_completed(
+    meta_backend: *mut ECalMetaBackend,
+    _user_data: glib_sys::gpointer,
+) {
+    guard("refresh_completed", (), || {
+        // SAFETY: GObject emits the signal on a live instance.
+        let Some(backend) = (unsafe { instance(meta_backend) }) else {
+            return;
+        };
+        if backend.push_pending.swap(false, Ordering::AcqRel) {
+            tracing::debug!("a push arrived during the refresh; refreshing the calendar again");
+            // SAFETY: the instance is live for the time of the emission.
+            unsafe { e_cal_meta_backend_schedule_refresh(meta_backend) };
+        }
+    });
+}
+
+/// Runs the action of a push on `meta_backend`.
+///
+/// # Safety
+///
+/// `meta_backend` must point to a live instance of this backend.
+#[cfg(feature = "testing")]
+pub unsafe fn push_arrived(meta_backend: *mut ECalMetaBackend) {
+    // SAFETY: the contract of this function.
+    unsafe { schedule_refresh(meta_backend.cast()) };
 }
 
 /// Refreshes OAuth 2.0 access token and updates active connection credentials.
