@@ -929,6 +929,17 @@ impl WsTransportManager {
                 self.inner.record_failure(Some(conn_id));
                 ApiCallAttempt::FallbackToHttp
             }
+            Err(SendRequestError::TimedOut(err)) => {
+                // The keepalive judges a socket it watches; the other requests on it go on.
+                if self.inner.keepalive.ping_interval.is_zero() || conn.is_closed() {
+                    self.inner.record_failure(Some(conn_id));
+                }
+                if is_idempotent {
+                    ApiCallAttempt::FallbackToHttp
+                } else {
+                    ApiCallAttempt::Error(err)
+                }
+            }
             Err(SendRequestError::AfterSend(err)) => {
                 self.inner.record_failure(Some(conn_id));
                 if is_idempotent {

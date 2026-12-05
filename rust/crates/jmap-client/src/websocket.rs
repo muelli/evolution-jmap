@@ -291,8 +291,10 @@ enum PendingResponse {
 pub(crate) enum SendRequestError {
     /// Failed before any request bytes were sent on the WebSocket.
     NotSent(Error),
-    /// The socket failed or timed out after the request frame was written.
+    /// The socket failed after the request frame was written.
     AfterSend(Error),
+    /// No answer came within the request timeout; the socket may still be fine.
+    TimedOut(Error),
     /// Cancellation, JSON error, or server-returned `RequestError`.
     Other(Error),
 }
@@ -997,6 +999,7 @@ impl WebSocketConnection {
             .map_err(|err| match err {
                 SendRequestError::NotSent(e)
                 | SendRequestError::AfterSend(e)
+                | SendRequestError::TimedOut(e)
                 | SendRequestError::Other(e) => e,
             })
     }
@@ -1112,7 +1115,7 @@ impl WebSocketConnection {
             let elapsed = start.elapsed();
             if elapsed >= timeout {
                 self.pending.lock().unwrap().remove(&id);
-                return Err(SendRequestError::AfterSend(Error::Transport(
+                return Err(SendRequestError::TimedOut(Error::Transport(
                     "websocket request timed out".into(),
                 )));
             }
@@ -2308,7 +2311,7 @@ mod tests {
         let request = WebSocketRequest::new(["urn:ietf:params:jmap:core"]);
         let result = conn.send_request_detailed(request, None);
         assert!(
-            matches!(result, Err(SendRequestError::AfterSend(_))),
+            matches!(result, Err(SendRequestError::TimedOut(_))),
             "a request with no answer must time out after the write"
         );
         assert!(!conn.is_closed(), "a timed out answer keeps the socket");
