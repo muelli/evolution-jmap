@@ -113,6 +113,12 @@ The `functional` job in `.github/workflows/ci.yml` runs the tests on
 `ci/install-deps-functional.sh`. Then it runs `ci/functional.sh`. The job is
 not in `.gitlab-ci.yml`.
 
+`.github/workflows/eds-runtime-nightly.yml` runs the same steps each night on
+`master`, and on `workflow_dispatch`. When a test fails there,
+`ci/annotate_test_failures.py` prints each failed test with its panic message
+as an annotation of the job. To read the annotations, you do not need to sign
+in.
+
 ## The tests
 
 Each CTest test runs one file in `rust/crates/jmap-functional/tests/`.
