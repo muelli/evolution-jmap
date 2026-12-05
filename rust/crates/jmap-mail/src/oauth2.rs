@@ -34,7 +34,11 @@ use eds_sys::{
 };
 use gio_sys::GCancellable;
 use glib_sys::{GError, GFALSE, g_error_free};
+use jmap_backend_core::deadline::DeadlineCancellable;
 use jmap_backend_core::i18n::translate;
+
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use crate::connect::StoreError;
 use crate::server::{network, take_string};
@@ -163,6 +167,36 @@ unsafe fn trace_failure(error: *const GError) -> Option<String> {
         "failed to obtain OAuth 2.0 access token for a mail account"
     );
     message
+}
+
+/// [`access_token`] for a caller with no cancellable: the fetch ends at a deadline.
+///
+/// # Safety
+///
+/// `session` must be a valid `CamelSession` and `service` a valid
+/// `CamelService` registered on it.
+pub unsafe fn access_token_with_deadline(
+    session: *mut CamelSession,
+    service: *mut CamelService,
+) -> Result<String, StoreError> {
+    let total = Duration::from_millis(TOKEN_FETCH_TOTAL_MS.load(Ordering::SeqCst));
+    let deadline = DeadlineCancellable::new(total);
+    // SAFETY: the contract of this function, and a cancellable that `deadline` keeps alive.
+    let result = unsafe { access_token(session, service, deadline.as_ptr()) };
+    if deadline.expired() {
+        tracing::warn!(?total, "the sign-in service did not answer in time");
+    }
+    result
+}
+
+/// The deadline of [`access_token_with_deadline`], in milliseconds.
+static TOKEN_FETCH_TOTAL_MS: AtomicU64 =
+    AtomicU64::new(jmap_backend_core::oauth2::TOKEN_FETCH_TOTAL.as_millis() as u64);
+
+/// Sets the deadline of [`access_token_with_deadline`] for this process.
+#[cfg(feature = "testing")]
+pub fn set_token_fetch_total(total: Duration) {
+    TOKEN_FETCH_TOTAL_MS.store(total.as_millis() as u64, Ordering::SeqCst);
 }
 
 #[cfg(test)]
