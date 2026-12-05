@@ -168,6 +168,7 @@ unsafe fn folder_with_two_rows(account: &Account) -> *mut CamelFolder {
 /// # Safety
 ///
 /// `account` must outlive the returned folder.
+#[cfg(camel_folder_search_object)]
 unsafe fn disconnected_folder_with_two_subjects(account: &Account) -> (*mut CamelFolder, String) {
     // SAFETY: `account.store` is a live `CamelStore` for as long as the
     // `Account` is, and it was never given a connection.
