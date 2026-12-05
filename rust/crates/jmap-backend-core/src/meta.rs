@@ -121,7 +121,9 @@ impl<S> MetaState<S> {
     /// any prior subscription.
     pub fn store_push(&self, push: PushRefresh) {
         if let Some(slot) = self.push.get() {
-            *lock(slot) = Some(push);
+            // Stop the old subscription after the guard drops: the stop waits for its pump.
+            let previous = lock(slot).replace(push);
+            drop(previous);
         }
     }
 
@@ -129,10 +131,12 @@ impl<S> MetaState<S> {
     /// whether there was one. Once this returns, no refresh can still be
     /// scheduled from it.
     pub fn stop_push(&self) -> bool {
-        match self.push.get() {
-            Some(slot) => lock(slot).take().is_some(),
-            None => false,
-        }
+        let Some(slot) = self.push.get() else {
+            return false;
+        };
+        // Stop the subscription after the guard drops: a token refresh must not wait for the pump.
+        let push = lock(slot).take();
+        push.is_some()
     }
 
     /// Whether a push subscription is live.
@@ -163,7 +167,9 @@ mod tests {
     use super::MetaState;
     use crate::push::PushRefresh;
     use jmap_mock::MockServer;
-    use std::sync::{Mutex, RwLock};
+    use std::sync::{Mutex, RwLock, mpsc};
+    use std::thread;
+    use std::time::{Duration, Instant};
 
     /// A stand-in sync type: enough for `MetaState<S>` to store and compare, nothing more.
     #[derive(Debug, PartialEq, Eq, Clone)]
@@ -330,6 +336,120 @@ mod tests {
         assert!(!state.is_pushing());
         assert!(state.drop_connection());
         assert!(!state.is_connected());
+    }
+
+    /// A push whose action blocks until the test sends on the returned sender.
+    /// The receiver gets a message when the first-connect refresh enters the action.
+    fn blocked_push(server: &MockServer) -> (PushRefresh, mpsc::Receiver<()>, mpsc::Sender<()>) {
+        let url = jmap_client::eventsource::expand_url(
+            &format!("{}/eventsource", server.origin()),
+            &["ContactCard"],
+            false,
+            0,
+        );
+        let (entered_tx, entered) = mpsc::channel();
+        let (release, release_rx) = mpsc::channel::<()>();
+        let push = PushRefresh::start(
+            url,
+            Vec::new(),
+            server.account_id(),
+            vec!["ContactCard".to_owned()],
+            move |_types: &[String]| {
+                let _ = entered_tx.send(());
+                let _ = release_rx.recv();
+            },
+        );
+        (push, entered, release)
+    }
+
+    /// Sends the release to a blocked push action on drop, so that a failed check cannot hang the test.
+    struct Release(mpsc::Sender<()>);
+
+    impl Drop for Release {
+        fn drop(&mut self) {
+            let _ = self.0.send(());
+        }
+    }
+
+    /// Waits until the other thread holds the push slot, or for at most 100 ms.
+    /// A thread that keeps the slot locked while the pump ends is then seen.
+    fn wait_for_the_other_thread(state: &MetaState<StubSync>, started: &mpsc::Receiver<()>) {
+        started
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the other thread did not start");
+        let slot = state.push.get().unwrap();
+        let deadline = Instant::now() + Duration::from_millis(100);
+        while Instant::now() < deadline {
+            if matches!(slot.try_lock(), Err(std::sync::TryLockError::WouldBlock)) {
+                return;
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// Checks that a token refresh on another thread is not held up while
+    /// `replace` waits for a push action that runs.
+    fn assert_header_refresh_does_not_wait(replace: impl FnOnce(&MetaState<StubSync>) + Send) {
+        let server = MockServer::builder().start();
+        let state = detached();
+        let (push, entered, release) = blocked_push(&server);
+        let release = Release(release);
+        state.store_push(push);
+        entered
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the first-connect refresh never ran");
+
+        let state = &state;
+        thread::scope(|scope| {
+            let (started_tx, started) = mpsc::channel();
+            scope.spawn(move || {
+                let _ = started_tx.send(());
+                replace(state);
+            });
+            wait_for_the_other_thread(state, &started);
+            let (done_tx, done) = mpsc::channel();
+            scope.spawn(move || {
+                state.refresh_push_headers(vec![(
+                    "Authorization".to_owned(),
+                    "Bearer fresh-token".to_owned(),
+                )]);
+                let _ = done_tx.send(());
+            });
+            let waited = done.recv_timeout(Duration::from_millis(500));
+            drop(release);
+            assert!(
+                waited.is_ok(),
+                "the token refresh waited for the push mutex while a push was stopped"
+            );
+        });
+    }
+
+    #[test]
+    fn a_token_refresh_does_not_wait_for_a_push_that_stops() {
+        assert_header_refresh_does_not_wait(|state| {
+            assert!(state.stop_push());
+        });
+    }
+
+    #[test]
+    fn a_token_refresh_does_not_wait_for_a_push_that_a_new_push_replaces() {
+        let server = MockServer::builder().start();
+        let url = jmap_client::eventsource::expand_url(
+            &format!("{}/eventsource", server.origin()),
+            &["ContactCard"],
+            false,
+            0,
+        );
+        assert_header_refresh_does_not_wait(move |state| {
+            state.store_push(PushRefresh::start(
+                url,
+                Vec::new(),
+                server.account_id(),
+                vec!["ContactCard".to_owned()],
+                |_types: &[String]| {},
+            ));
+            assert!(state.stop_push());
+        });
     }
 }
 
