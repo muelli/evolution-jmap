@@ -581,9 +581,11 @@ pub const MAPPED_PROPERTIES: [&str; 20] = [
 /// and an occurrence whose reminders nothing reads has none to write; see
 /// [`maps_recurrence_override`], which is asked of the event for that one reason.
 ///
+/// `color` is here because the instance has its own `COLOR` line.
+///
 /// `showWithoutTime` is absent, one step further out: see
 /// `shows_without_time`, which is decided once for the whole document.
-pub const OVERRIDE_PROPERTIES: [&str; 13] = [
+pub const OVERRIDE_PROPERTIES: [&str; 14] = [
     "title",
     "description",
     "start",
@@ -593,6 +595,7 @@ pub const OVERRIDE_PROPERTIES: [&str; 13] = [
     "freeBusyStatus",
     "priority",
     "privacy",
+    "color",
     "keywords",
     "alerts",
     "locations",
@@ -1547,6 +1550,8 @@ pub fn maps_override_field(series: &CalendarEvent, name: &str, value: &Value) ->
         "priority" => value.is_null() || value.as_i64().is_some_and(known_priority),
         // Maps privacy to CLASS. Null resets to default.
         "privacy" => value.is_null() || value.as_str().is_some_and(known_privacy),
+        // Maps color to COLOR: CSS3 names only.
+        "color" => value.is_null() || value.as_str().is_some_and(known_color),
         // Maps keywords to CATEGORIES. Rejects empty map.
         "keywords" => {
             value.is_null()
@@ -2178,6 +2183,7 @@ fn modified_instance(event: &CalendarEvent, id: &str, patch: &Value) -> Option<C
             "status" => instance.status = text,
             "freeBusyStatus" => instance.free_busy_status = text,
             "privacy" => instance.privacy = text,
+            "color" => instance.color = text,
             "start" => instance.start = text,
             "timeZone" => instance.time_zone = text,
             // `excluded: false`, which says only that the instance happens :
@@ -3632,6 +3638,7 @@ pub fn instance_patch(series: &CalendarEvent, instance: &CalendarEvent, id: &str
             &instance.free_busy_status,
         ),
         ("privacy", &series.privacy, &instance.privacy),
+        ("color", &series.color, &instance.color),
     ] {
         if was != now {
             patch.insert(

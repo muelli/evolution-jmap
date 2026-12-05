@@ -191,7 +191,7 @@
 //! `recurrence_overrides_restated_round_trip` covers the restated-field shape
 //! (`OVERRIDE_PROPERTIES` on a `RECURRENCE-ID` instance). It uses the plain
 //! scalar members (`title`, `description`, `duration`, `status`,
-//! `freeBusyStatus`, `privacy`, `priority`) and `keywords` and `alerts`. Each
+//! `freeBusyStatus`, `privacy`, `priority`, `color`) and `keywords` and `alerts`. Each
 //! field is independently present or absent on each instance. `instance_patch`
 //! restates a field only when it differs from the series. `base()` keeps all
 //! these fields at the default, except `duration`, so the `duration` generator
@@ -852,6 +852,9 @@ fn arb_restated_override() -> impl Strategy<Value = Map<String, Value>> {
         prop::option::of(prop::sample::select(&["free", "busy"][..])),
         prop::option::of(prop::sample::select(&["public", "private", "secret"][..])),
         prop::option::of(0i64..=9),
+        prop::option::of(prop::sample::select(
+            &["crimson", "teal", "DarkSlateGray"][..],
+        )),
         prop::option::of(arb_restated_keywords()),
         prop::option::of(arb_restated_alerts()),
     )
@@ -865,6 +868,7 @@ fn arb_restated_override() -> impl Strategy<Value = Map<String, Value>> {
                 free_busy_status,
                 privacy,
                 priority,
+                color,
                 keywords,
                 alerts,
             )| {
@@ -875,6 +879,7 @@ fn arb_restated_override() -> impl Strategy<Value = Map<String, Value>> {
                     || free_busy_status.is_some()
                     || privacy.is_some()
                     || priority.is_some()
+                    || color.is_some()
                     || keywords.is_some()
                     || alerts.is_some()
             },
@@ -888,6 +893,7 @@ fn arb_restated_override() -> impl Strategy<Value = Map<String, Value>> {
                 free_busy_status,
                 privacy,
                 priority,
+                color,
                 keywords,
                 alerts,
             )| {
@@ -915,6 +921,9 @@ fn arb_restated_override() -> impl Strategy<Value = Map<String, Value>> {
                 }
                 if let Some(priority) = priority {
                     patch.insert("priority".to_owned(), Value::from(priority));
+                }
+                if let Some(color) = color {
+                    patch.insert("color".to_owned(), Value::String(color.to_owned()));
                 }
                 if let Some(keywords) = keywords {
                     // Serialising this set cannot fail: it holds only strings

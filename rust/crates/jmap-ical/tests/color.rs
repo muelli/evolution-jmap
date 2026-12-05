@@ -5,7 +5,7 @@
 //! Section 5.9's `COLOR`, in both directions.
 
 use jmap_ical::event::CSS3_COLOR_NAMES;
-use jmap_ical::{event_to_ical, ical_to_event};
+use jmap_ical::{event_to_ical, ical_to_event, maps_recurrence_override};
 use jmap_proto::calendars::CalendarEvent;
 use proptest::prelude::*;
 
@@ -98,6 +98,87 @@ fn an_edited_instance_inherits_the_series_colour_and_patches_no_colour() {
         overrides["2026-01-16T13:00:00"],
         serde_json::json!({"title": "Moved"})
     );
+}
+
+fn daily_teal(overrides: serde_json::Value) -> CalendarEvent {
+    let mut event = coloured("teal");
+    event.recurrence_rule = serde_json::from_value(serde_json::json!({
+        "@type": "RecurrenceRule", "frequency": "daily", "count": 3
+    }))
+    .ok();
+    event.recurrence_overrides = serde_json::from_value(overrides).ok();
+    event
+}
+
+fn occurrence_with(line: &str) -> String {
+    format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n\
+         BEGIN:VEVENT\r\nUID:c1\r\nDTSTART:20260115T120000Z\r\nDURATION:PT1H\r\n\
+         RRULE:FREQ=DAILY;COUNT=3\r\nCOLOR:teal\r\nEND:VEVENT\r\n\
+         BEGIN:VEVENT\r\nUID:c1\r\nRECURRENCE-ID:20260116T120000Z\r\n\
+         DTSTART:20260116T120000Z\r\nDURATION:PT1H\r\n{line}END:VEVENT\r\n\
+         END:VCALENDAR\r\n"
+    )
+}
+
+#[test]
+fn an_occurrence_with_its_own_colour_is_read_as_a_colour_override() {
+    let event = ical_to_event(&occurrence_with("COLOR:crimson\r\n")).expect("parses");
+
+    assert_eq!(event.color.as_deref(), Some("teal"));
+    assert_eq!(
+        event.recurrence_overrides.expect("overrides")["2026-01-16T12:00:00"],
+        serde_json::json!({"color": "crimson"})
+    );
+}
+
+#[test]
+fn an_occurrence_without_the_series_colour_clears_it() {
+    let event = ical_to_event(&occurrence_with("")).expect("parses");
+
+    assert_eq!(
+        event.recurrence_overrides.expect("overrides")["2026-01-16T12:00:00"],
+        serde_json::json!({"color": null})
+    );
+}
+
+#[test]
+fn a_colour_override_is_written_on_the_occurrence_alone() {
+    let overrides = serde_json::json!({"2026-01-16T13:00:00": {"color": "crimson"}});
+    let event = daily_teal(overrides.clone());
+    assert!(maps_recurrence_override(
+        &event,
+        "2026-01-16T13:00:00",
+        &overrides["2026-01-16T13:00:00"]
+    ));
+
+    let ics = event_to_ical(&event);
+    assert_eq!(color_lines(&ics), ["COLOR:teal", "COLOR:crimson"], "{ics}");
+    let back = ical_to_event(&ics).expect("parses");
+    assert_eq!(back.recurrence_overrides, event.recurrence_overrides);
+}
+
+#[test]
+fn a_colour_override_that_is_no_css3_name_is_refused() {
+    for value in [
+        serde_json::json!("#336699"),
+        serde_json::json!("rebeccapurple"),
+        serde_json::json!(1),
+    ] {
+        let patch = serde_json::json!({"color": value});
+        let event = daily_teal(serde_json::json!({"2026-01-16T13:00:00": patch}));
+        assert!(
+            !maps_recurrence_override(&event, "2026-01-16T13:00:00", &patch),
+            "{patch}"
+        );
+    }
+    let cleared = serde_json::json!({"color": null});
+    let event = daily_teal(serde_json::json!({"2026-01-16T13:00:00": cleared}));
+    assert!(maps_recurrence_override(
+        &event,
+        "2026-01-16T13:00:00",
+        &cleared
+    ));
 }
 
 proptest! {
