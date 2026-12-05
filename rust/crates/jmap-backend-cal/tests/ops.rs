@@ -374,6 +374,82 @@ fn saving_a_new_component_creates_it_under_the_identifier_the_server_assigns() {
     }
 }
 
+/// The colour of an event on the server, `None` without one.
+fn server_color(fixture: &Fixture, id: &Id) -> Option<String> {
+    fixture
+        .client()
+        .event_get(&fixture.account_id, std::slice::from_ref(id))
+        .unwrap()
+        .list
+        .into_iter()
+        .next()
+        .expect("the event exists")
+        .color
+}
+
+/// The colour that the event editor sets, changes and removes gets to the server and back.
+#[test]
+fn an_event_colour_is_created_changed_and_cleared_on_the_server() {
+    let fixture = Fixture::start();
+    let sync = fixture.sync();
+    let coloured = NEW_EVENT.replace(
+        "SUMMARY:Standup\r\n",
+        "SUMMARY:Standup\r\nCOLOR:turquoise\r\n",
+    );
+    let components = [instance(&coloured)];
+    let list = instance_list(&components);
+    let mut new_uid: *mut gchar = ptr::null_mut();
+    let mut error: *mut GError = ptr::null_mut();
+    let id = unsafe {
+        let ok = ops::save_component(
+            &sync,
+            GFALSE,
+            E_CONFLICT_RESOLUTION_KEEP_LOCAL,
+            list,
+            ptr::null(),
+            ptr::null_mut(),
+            Itip::Send,
+            &mut new_uid,
+            ptr::null_mut(),
+            &mut error,
+        );
+        assert_eq!(ok, GTRUE);
+        assert!(error.is_null());
+        drop_instances(list, &components);
+        Id::from(take_string(&mut new_uid).as_str())
+    };
+    assert_eq!(server_color(&fixture, &id).as_deref(), Some("turquoise"));
+
+    let extra = loaded_extra(&sync, &id);
+    assert!(extra.contains("COLOR:turquoise\r\n"), "{extra}");
+    let changed = master(&extra).replace("COLOR:turquoise", "COLOR:orangered");
+    let (ok, error, _) = save_edit(
+        &sync,
+        &changed,
+        &extra,
+        E_CONFLICT_RESOLUTION_KEEP_LOCAL,
+        Itip::Send,
+    );
+    assert_eq!(ok, GTRUE);
+    assert!(error.is_null());
+    assert_eq!(server_color(&fixture, &id).as_deref(), Some("orangered"));
+
+    let extra = loaded_extra(&sync, &id);
+    assert!(extra.contains("COLOR:orangered\r\n"), "{extra}");
+    let cleared = master(&extra).replace("COLOR:orangered\r\n", "");
+    let (ok, error, _) = save_edit(
+        &sync,
+        &cleared,
+        &extra,
+        E_CONFLICT_RESOLUTION_KEEP_LOCAL,
+        Itip::Send,
+    );
+    assert_eq!(ok, GTRUE);
+    assert!(error.is_null());
+    assert_eq!(server_color(&fixture, &id), None);
+    assert!(!loaded_extra(&sync, &id).contains("COLOR"));
+}
+
 #[test]
 fn saving_an_existing_component_patches_it_rather_than_adding_a_second() {
     let fixture = Fixture::start();
