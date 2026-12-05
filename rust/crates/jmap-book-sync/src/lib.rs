@@ -242,7 +242,7 @@ impl BookSync {
         // card's photo never carries a `blobId` (a vCard has no such
         // property), so diffing against the raw copy would read every
         // untouched `blobId` photo as edited.
-        let resolved = resolve_inline_photos(&self.client, &self.account_id, &current);
+        let resolved = resolve_inline_photos(&self.client, &self.account_id, &current)?;
         let patch = match base {
             Some(base) => {
                 let base_card = vcard_to_card(base.vcard).map(|mut base_card| {
@@ -425,8 +425,8 @@ impl ContactInfo {
     /// derived from its name; see [`default_file_as`].
     fn render(client: &Client, account_id: &Id, card: &ContactCard) -> Result<Self, SyncError> {
         let uid = jmap_object_sync::id_of::<Cards>(card)?.to_string();
-        let card = resolve_inline_photos(client, account_id, card);
-        let card = resolve_member_ids(client, account_id, &card);
+        let card = resolve_inline_photos(client, account_id, card)?;
+        let card = resolve_member_ids(client, account_id, &card)?;
         let card = default_file_as(&card);
         let vcard = card_to_vcard(&card);
         Ok(Self {
@@ -514,8 +514,15 @@ const MAX_INLINE_PHOTO_BYTES: u64 = 512 * 1024;
 /// type, or whose download fails, keeps its `blob_id` and gets no `uri`:
 /// [`card_to_vcard`] already renders such an entry as a hidden entry with no
 /// `PHOTO` line, the same fallback it gives a kind or URI scheme it does not
-/// understand. A later sync retries the download; nothing here is final.
-fn resolve_inline_photos(client: &Client, account_id: &Id, card: &ContactCard) -> ContactCard {
+/// understand.
+///
+/// A cancelled download is an error: EDS stores the result of a listing that
+/// succeeds, and a later sync does not ask again for a card that did not change.
+fn resolve_inline_photos(
+    client: &Client,
+    account_id: &Id,
+    card: &ContactCard,
+) -> Result<ContactCard, SyncError> {
     let mut card = card.clone();
     for (_, entry) in card.media.iter_mut().flatten() {
         if entry.kind.as_deref() != Some("photo") || entry.uri.is_some() {
@@ -530,13 +537,15 @@ fn resolve_inline_photos(client: &Client, account_id: &Id, card: &ContactCard) -
         if !media_type.starts_with("image/") {
             continue;
         }
-        if let Ok(bytes) =
-            client.download_blob(account_id, &blob_id, "photo", MAX_INLINE_PHOTO_BYTES)
-        {
-            entry.uri = Some(format!("data:{media_type};base64,{}", BASE64.encode(bytes)));
+        match client.download_blob(account_id, &blob_id, "photo", MAX_INLINE_PHOTO_BYTES) {
+            Ok(bytes) => {
+                entry.uri = Some(format!("data:{media_type};base64,{}", BASE64.encode(bytes)));
+            }
+            Err(jmap_client::Error::Cancelled) => return Err(jmap_client::Error::Cancelled.into()),
+            Err(_) => {}
         }
     }
-    card
+    Ok(card)
 }
 
 /// Give a group card's `members` the id EDS recognises for each member.
@@ -550,28 +559,37 @@ fn resolve_inline_photos(client: &Client, account_id: &Id, card: &ContactCard) -
 /// A member whose `uid` the server holds no card for (it was renamed away, or
 /// it was deleted) is dropped: there is no id to give EDS for it. A later sync
 /// edit then saves a card with that member already gone.
-fn resolve_member_ids(client: &Client, account_id: &Id, card: &ContactCard) -> ContactCard {
+///
+/// A cancelled lookup is an error, so that a stopped sync does not drop a member.
+fn resolve_member_ids(
+    client: &Client,
+    account_id: &Id,
+    card: &ContactCard,
+) -> Result<ContactCard, SyncError> {
     let mut card = card.clone();
     if !states_group_kind(card.kind.as_deref()) {
-        return card;
+        return Ok(card);
     }
     let Some(members) = card.members.take() else {
-        return card;
+        return Ok(card);
     };
     let mut resolved = BTreeMap::new();
     let mut uid_to_id = BTreeMap::new();
     for (uid, active) in members {
         let filter = jmap_proto::contacts::ContactCardQueryFilter::default().uid(uid.clone());
-        if let Ok(ids) = client.contact_query_every_id(account_id, filter)
-            && let Some(id) = ids.into_iter().next()
-        {
+        let ids = match client.contact_query_every_id(account_id, filter) {
+            Ok(ids) => ids,
+            Err(jmap_client::Error::Cancelled) => return Err(jmap_client::Error::Cancelled.into()),
+            Err(_) => continue,
+        };
+        if let Some(id) = ids.into_iter().next() {
             uid_to_id.insert(uid, id.to_string());
             resolved.insert(id.to_string(), active);
         }
     }
     card.members = (!resolved.is_empty()).then_some(resolved);
     rekey_member_details(&mut card, &uid_to_id);
-    card
+    Ok(card)
 }
 
 /// Rewrites `VENDOR_MEMBER_DETAILS`'s keys with `map` (old key to new key), the

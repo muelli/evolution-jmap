@@ -33,6 +33,11 @@ SPDX-License-Identifier: GPL-3.0-or-later
   a person. Select the folder in the `Item to share` list. `Read and
   write` lets the person add, remove and mark messages in the folder.
   The page shows mail folders only when the server can share them.
+- A first contact sync that Evolution stops no longer stores a contact
+  list without its members or a contact without its photo. Before, a
+  stop during these lookups left the list empty and the photo absent
+  until the contact changed on the server. Evolution stops the first
+  sign-in of a new account, so a new account could show this.
 - Name parts that Evolution adds to a contact go to the server in the
   order of the vCard name: family name, given name, additional names,
   prefix, suffix. Before, the prefix came first and the family name
