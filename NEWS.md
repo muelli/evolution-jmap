@@ -29,6 +29,9 @@ SPDX-License-Identifier: GPL-3.0-or-later
 - A request that a server redirects slowly from one address to the next
   stops after the timeout for the whole request. Before, each redirect
   got the full timeout again, so one request could take minutes.
+- A server with no WebSocket push that sends the head of its push
+  answer slowly gets a new push connection after the head timeout.
+  Before, push could stop with no message and no new try.
 - A server that sends its WebSocket answer slowly gives up the WebSocket
   after the connect timeout, and the requests go over HTTP. A stopped
   operation also stops the WebSocket connect. Before, a slow answer could
