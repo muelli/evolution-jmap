@@ -4,7 +4,7 @@
 #
 # Two Stalwart servers that send each other mail, and no mail to anyone else.
 #
-# Usage: sudo ci/two-server-lab.sh up|down|reset|test|status|mail-matrix|invite-matrix|sharing-matrix
+# Usage: sudo ci/two-server-lab.sh up|down|reset|test|status|mail-matrix|invite-matrix|sharing-matrix|mixed-matrix
 #
 #   up      start the lab; the first start creates the servers and accounts
 #   down    remove the containers and networks; keep the state directory
@@ -14,6 +14,7 @@
 #   mail-matrix [case...]  mail cases between the servers (docs/two-server-lab.md)
 #   invite-matrix          iMIP and server scheduling cases; needs LAB_CAL_AGENT
 #   sharing-matrix [case...]  delegation and sharing cases; needs LAB_CAL_AGENT
+#   mixed-matrix [case...]    mail and invite cases, bob on IMAP, SMTP, CalDAV, CardDAV
 #
 # Servers mail.a.test (alice, dave) and mail.b.test (bob, carol) and a DNS
 # stub sit on an internal Docker network without a route out. An nginx
@@ -47,6 +48,7 @@ declare -A OFFSET=([8080]=80 [443]=43 [587]=87 [465]=65 [143]=14 [993]=93 [80]=8
 DNS_PORT="${LAB_DNS_PORT:-18453}"
 export LAB_B_MAX_SIZE="${LAB_B_MAX_SIZE:-41943040}"
 export LAB_A_HTTP=$((BASE[a] + 80)) LAB_B_HTTP=$((BASE[b] + 80))
+export LAB_A_PORT_BASE="${BASE[a]}" LAB_B_PORT_BASE="${BASE[b]}"
 declare -A USERS=([a]="alice dave" [b]="bob carol")
 NET="$P-net"
 EDGE_NET="$P-edge"
@@ -332,7 +334,10 @@ cmd_matrix() {
 	done
 	log "$1: Stalwart $(docker exec "$P-a" stalwart --version 2>/dev/null || echo "($STALWART_IMAGE)")"
 	local script=matrix.py
-	[ "$1" = sharing-matrix ] && script=sharing.py
+	case "$1" in
+	sharing-matrix) script=sharing.py ;;
+	mixed-matrix) script=mixed.py ;;
+	esac
 	python3 "$ROOT/ci/two-server-lab/$script" "$@"
 }
 
@@ -342,6 +347,6 @@ down) cmd_down ;;
 reset) cmd_reset ;;
 test) cmd_test ;;
 status) cmd_status ;;
-mail-matrix | invite-matrix | sharing-matrix) cmd_matrix "$@" ;;
-*) die "usage: $0 up|down|reset|test|status|mail-matrix|invite-matrix|sharing-matrix" ;;
+mail-matrix | invite-matrix | sharing-matrix | mixed-matrix) cmd_matrix "$@" ;;
+*) die "usage: $0 up|down|reset|test|status|mail-matrix|invite-matrix|sharing-matrix|mixed-matrix" ;;
 esac
