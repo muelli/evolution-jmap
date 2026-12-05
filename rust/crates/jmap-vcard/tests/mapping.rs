@@ -16955,6 +16955,25 @@ fn vcard_40_nextcloud_and_carddav_fixture_import_and_roundtrip() {
 }
 
 #[test]
+fn an_impp_pref_and_type_convert_to_the_service_pref_and_contexts() {
+    let vcard = concat!(
+        "BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Camille\r\n",
+        "IMPP;PREF=1:matrix:camille:matrix.inria.example\r\n",
+        "IMPP;TYPE=work:xmpp:camille@jabber.inria.example\r\n",
+        "END:VCARD\r\n"
+    );
+    let card = vcard_to_card(vcard).expect("parse");
+    let services = card.online_services.as_ref().expect("online_services");
+    let matrix = &services["s1"];
+    assert_eq!(matrix.pref, Some(1));
+    assert_eq!(matrix.contexts, None);
+    let jabber = &services["s2"];
+    assert_eq!(jabber.pref, None);
+    assert_eq!(jabber.contexts, Some(json!({"work": true})));
+    assert!(card_to_vcard(&card).contains("X-JABBER;X-JMAP-KEY=s2;TYPE=WORK:"));
+}
+
+#[test]
 fn vcard_40_photo_data_uris_and_mediatype_parameters() {
     // 1. Direct data: URI with image/jpeg
     let vcard_data_jpeg = concat!(
@@ -23223,9 +23242,19 @@ fn username_parameter_metadata_is_not_retained_in_eds_profile() {
         "non-projected USERNAME metadata must be dropped on emit in this profile"
     );
 
+    // The EDS `X-` line states the slot, so the `TYPE` contexts do not come back.
+    assert_eq!(service.contexts, Some(json!({"work": true})));
+    let mut expected = parsed.clone();
+    if let Some(entry) = expected
+        .online_services
+        .as_mut()
+        .and_then(|s| s.get_mut("s1"))
+    {
+        entry.contexts = None;
+    }
     let reparsed = vcard_to_card(&emitted).expect("reparse normalized USERNAME profile probe");
     assert_eq!(
-        parsed, reparsed,
+        expected, reparsed,
         "profile reaches fixed point after one pass"
     );
 }

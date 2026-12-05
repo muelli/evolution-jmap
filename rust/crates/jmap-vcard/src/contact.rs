@@ -1959,9 +1959,11 @@ pub fn vcard_to_card(vcard: &str) -> Result<ContactCard, VCardError> {
                     if let Some(service) = matched_service
                         && plain_handle(handle)
                     {
-                        let entry_obj = OnlineService::new()
+                        let mut entry_obj = OnlineService::new()
                             .with_service(service.to_owned())
                             .with_user(handle.to_owned());
+                        entry_obj.contexts = read_flags(&CONTEXTS, entry);
+                        entry_obj.pref = entry_has_type(entry, "PREF").then_some(1);
                         online_services.insert(entry_key(entry, "s", &online_services), entry_obj);
                     }
                 }
