@@ -8,8 +8,9 @@
 //! not change these tests. Each case runs for the Vacation, Delegates,
 //! Sharing and Filters pages.
 
-use std::ffi::{c_char, c_int};
+use std::ffi::{CStr, c_char, c_int, c_uint};
 use std::ptr;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use eds_sys::ESource;
@@ -17,7 +18,11 @@ use evo_sys::{
     EMailConfigPage, GtkWidget, gtk_button_get_type, gtk_container_get_children,
     gtk_container_get_type, gtk_label_get_text, gtk_label_get_type, gtk_widget_destroy,
 };
-use glib_sys::{GFALSE, GList, GType, g_list_free, g_main_context_iteration};
+use glib_sys::{
+    G_LOG_FLAG_FATAL, G_LOG_FLAG_RECURSION, G_LOG_LEVEL_CRITICAL, GFALSE, GList, GLogLevelFlags,
+    GType, g_list_free, g_log_default_handler, g_log_remove_handler, g_log_set_handler,
+    g_main_context_iteration, gpointer,
+};
 use gobject_sys::{
     GObject, GTypeInstance, g_object_ref_sink, g_object_unref, g_type_check_instance_is_a,
 };
@@ -242,7 +247,69 @@ fn pump_for(time: Duration) {
     let _ = pump_until(|| Instant::now() >= deadline);
 }
 
-/// Runs `body` on the GTK test thread. Skips with no display.
+/// The number of CRITICAL messages of the watched log domains.
+static CRITICALS: AtomicUsize = AtomicUsize::new(0);
+
+/// The log domains of GTK, GObject and the Evolution widgets. Only the GTK
+/// test thread writes to them, so other tests do not add to the count.
+const WATCHED_DOMAINS: [&CStr; 4] = [c"Gtk", c"GLib-GObject", c"GLib", c"evolution-util"];
+
+unsafe extern "C" fn count_critical(
+    domain: *const c_char,
+    level: GLogLevelFlags,
+    message: *const c_char,
+    data: gpointer,
+) {
+    CRITICALS.fetch_add(1, Ordering::SeqCst);
+    // SAFETY: the arguments that GLib gave to this handler.
+    unsafe { g_log_default_handler(domain, level, message, data) };
+}
+
+/// Counts the CRITICAL messages of [`WATCHED_DOMAINS`] until the drop.
+struct CriticalWatch {
+    handlers: Vec<(&'static CStr, c_uint)>,
+    before: usize,
+}
+
+impl CriticalWatch {
+    fn start() -> Self {
+        let handlers = WATCHED_DOMAINS
+            .iter()
+            .map(|&domain| {
+                // SAFETY: a static domain name and a handler with no data.
+                let id = unsafe {
+                    g_log_set_handler(
+                        domain.as_ptr(),
+                        G_LOG_LEVEL_CRITICAL | G_LOG_FLAG_FATAL | G_LOG_FLAG_RECURSION,
+                        Some(count_critical),
+                        ptr::null_mut(),
+                    )
+                };
+                (domain, id)
+            })
+            .collect();
+        Self {
+            handlers,
+            before: CRITICALS.load(Ordering::SeqCst),
+        }
+    }
+
+    fn count(&self) -> usize {
+        CRITICALS.load(Ordering::SeqCst) - self.before
+    }
+}
+
+impl Drop for CriticalWatch {
+    fn drop(&mut self) {
+        for (domain, id) in &self.handlers {
+            // SAFETY: a handler that `start` installed for this domain.
+            unsafe { g_log_remove_handler(domain.as_ptr(), *id) };
+        }
+    }
+}
+
+/// Runs `body` on the GTK test thread. Skips with no display. Fails when GTK
+/// logs a CRITICAL message during the body, for example for a freed widget.
 fn on_gtk(body: impl FnOnce() + Send + 'static) {
     crate::gtk_test_main::run(|| {
         // SAFETY: no arguments. GTK stays on this thread for the whole test.
@@ -250,7 +317,9 @@ fn on_gtk(body: impl FnOnce() + Send + 'static) {
             eprintln!("skipped: no display for GTK");
             return;
         }
+        let watch = CriticalWatch::start();
         body();
+        assert_eq!(watch.count(), 0, "GTK logged CRITICAL messages");
     });
 }
 
