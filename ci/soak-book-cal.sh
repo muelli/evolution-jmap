@@ -727,6 +727,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import signal
 import sqlite3
 import subprocess
@@ -885,18 +886,43 @@ def inspect_cache_db(path, kind, check_integrity=False):
     return res
 
 
-def count_stalls_in_log(path):
-    if not os.path.isfile(path):
-        return 0
-    n = 0
-    try:
-        with open(path, encoding="utf-8", errors="ignore") as f:
-            for line in f:
-                if "main loop blocked for at least" in line:
-                    n += 1
-    except OSError:
-        pass
-    return n
+def read_factory_log_lines(path, pids=(), since_epoch=None):
+    lines = []
+    if path and os.path.isfile(path):
+        try:
+            with open(path, encoding="utf-8", errors="ignore") as f:
+                lines.extend(f.read().splitlines())
+        except OSError:
+            pass
+    if pids and shutil.which("journalctl"):
+        cmd = ["journalctl", "--user", "--no-pager", "-o", "cat"]
+        if since_epoch is not None:
+            cmd.extend(["--since", f"@{int(since_epoch)}"])
+        for pid in sorted(set(pids)):
+            cmd.append(f"_PID={int(pid)}")
+        try:
+            proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=10)
+            if proc.returncode == 0 and proc.stdout:
+                lines.extend(proc.stdout.splitlines())
+        except Exception:
+            pass
+    return lines
+
+
+def count_stalls_in_lines(lines):
+    return sum(1 for line in lines if "main loop blocked for at least" in line)
+
+
+def watchdog_armed_in_lines(lines):
+    return any("stall watchdog on:" in line for line in lines)
+
+
+def count_stalls_in_log(path, pids=(), since_epoch=None):
+    return count_stalls_in_lines(read_factory_log_lines(path, pids, since_epoch))
+
+
+def watchdog_armed_in_log(path, pids=(), since_epoch=None):
+    return watchdog_armed_in_lines(read_factory_log_lines(path, pids, since_epoch))
 
 
 class IncrementalSoakLogReader:
@@ -1146,19 +1172,24 @@ def main():
     book_proc = None
     cal_proc = None
     soak_proc = None
+    session_start_epoch = int(time.time()) - 1
+    seen_pids = {"book": set(), "cal": set()}
 
     def start_factory(kind):
         if kind == "book":
-            return subprocess.Popen(
+            p = subprocess.Popen(
                 ["/usr/libexec/evolution-addressbook-factory", "-r"],
                 stdout=book_log,
                 stderr=book_log,
             )
-        return subprocess.Popen(
-            ["/usr/libexec/evolution-calendar-factory", "-r"],
-            stdout=cal_log,
-            stderr=cal_log,
-        )
+        else:
+            p = subprocess.Popen(
+                ["/usr/libexec/evolution-calendar-factory", "-r"],
+                stdout=cal_log,
+                stderr=cal_log,
+            )
+        seen_pids[kind].add(p.pid)
+        return p
 
     try:
         reg_proc = subprocess.Popen(
@@ -1271,6 +1302,7 @@ def main():
             tot_fds = 0
             tot_fd_types = {"socket": 0, "anon_inode": 0, "pipe": 0, "file": 0, "other": 0}
             for pid, cmd in find_session_pids(needle):
+                seen_pids[kind].add(pid)
                 s = sample_pid_proc(pid, cmd)
                 if s is None:
                     continue
@@ -1297,7 +1329,7 @@ def main():
                 "total_fd_types": tot_fd_types,
                 "cache": cache,
                 "view_events": dict(view_counts[kind]),
-                "stall_warnings": count_stalls_in_log(log_path),
+                "stall_warnings": count_stalls_in_log(log_path, seen_pids[kind], session_start_epoch),
             }
 
         sample_idx = 0
@@ -1486,14 +1518,16 @@ def main():
             "book": {
                 "pre_refresh_sync_tag": pre_refresh_book_tag,
                 "db_final": book_db_final,
-                "stall_warnings": count_stalls_in_log(BOOK_LOG_PATH),
+                "stall_warnings": count_stalls_in_log(BOOK_LOG_PATH, seen_pids["book"], session_start_epoch),
+                "stall_watchdog_armed": watchdog_armed_in_log(BOOK_LOG_PATH, seen_pids["book"], session_start_epoch),
                 "view_events": view_counts["book"],
                 "cache_items": book_items,
             },
             "cal": {
                 "pre_refresh_sync_tag": pre_refresh_cal_tag,
                 "db_final": cal_db_final,
-                "stall_warnings": count_stalls_in_log(CAL_LOG_PATH),
+                "stall_warnings": count_stalls_in_log(CAL_LOG_PATH, seen_pids["cal"], session_start_epoch),
+                "stall_watchdog_armed": watchdog_armed_in_log(CAL_LOG_PATH, seen_pids["cal"], session_start_epoch),
                 "view_events": view_counts["cal"],
                 "cache_items": cal_items,
             },
@@ -1587,7 +1621,21 @@ def run_self_test():
     assert cmp_bad["extra_in_cache"] == ["u3"]
     assert len(cmp_bad["content_mismatches"]) == 1
 
-    print("PASS: soak-book-cal.sh self-test (duration, regression slope, pagination, comparison).")
+    # Test stall watchdog log parsing helpers embedded in the driver.
+    driver_ns = {}
+    helper_block = SESSION_DRIVER_CODE.split("\ndef read_factory_log_lines", 1)[1]
+    helper_block = "def read_factory_log_lines" + helper_block.split("\nclass IncrementalSoakLogReader:", 1)[0]
+    exec(helper_block, {"os": os, "shutil": shutil, "subprocess": subprocess}, driver_ns)
+    sample_lines = [
+        "stall watchdog on: limit 200 ms",
+        "main loop blocked for at least 312 ms; stack of the blocked thread:",
+    ]
+    assert driver_ns["watchdog_armed_in_lines"](sample_lines) is True
+    assert driver_ns["watchdog_armed_in_lines"](["unrelated line"]) is False
+    assert driver_ns["count_stalls_in_lines"](sample_lines) == 1
+    assert driver_ns["count_stalls_in_lines"](["unrelated line"]) == 0
+
+    print("PASS: soak-book-cal.sh self-test (duration, regression slope, pagination, comparison, watchdog).")
 
 
 def main():
@@ -1731,7 +1779,7 @@ def main():
             "JMAP_LIVE_SERVER_REBASE_URLS": "1",
             "EDS_ADDRESS_BOOK_MODULES": mod_dir_book,
             "EDS_CALENDAR_MODULES": mod_dir_cal,
-            "RUST_LOG": "warn,jmap_backend_core::stall=warn",
+            "EVOLUTION_JMAP_LOG": "warn,jmap_backend_core::stall=info",
         }
         if stall_ms > 0:
             env["EVOLUTION_JMAP_STALL_MS"] = str(stall_ms)
@@ -1794,6 +1842,7 @@ def main():
             "book": {
                 "crashes": driver_res["crashes"]["book"],
                 "stall_warnings": driver_res["book"]["stall_warnings"],
+                "stall_watchdog_armed": driver_res["book"]["stall_watchdog_armed"],
                 "view_events": driver_res["book"]["view_events"],
                 "pre_refresh_sync_tag": driver_res["book"]["pre_refresh_sync_tag"],
                 "push_caught_up_before_final_refresh": (driver_res["book"]["pre_refresh_sync_tag"] == server_book_state),
@@ -1805,6 +1854,7 @@ def main():
             "cal": {
                 "crashes": driver_res["crashes"]["cal"],
                 "stall_warnings": driver_res["cal"]["stall_warnings"],
+                "stall_watchdog_armed": driver_res["cal"]["stall_watchdog_armed"],
                 "view_events": driver_res["cal"]["view_events"],
                 "pre_refresh_sync_tag": driver_res["cal"]["pre_refresh_sync_tag"],
                 "push_caught_up_before_final_refresh": (driver_res["cal"]["pre_refresh_sync_tag"] == server_cal_state),
@@ -1842,6 +1892,8 @@ def main():
             failures.append(f"{label}: {len(section['crashes'])} factory crash(es)")
         if section["stall_warnings"] > 0:
             failures.append(f"{label}: {section['stall_warnings']} main-loop stall warning(s) over {stall_ms} ms")
+        if stall_ms > 0 and not section.get("stall_watchdog_armed", False):
+            failures.append(f"{label}: stall watchdog did not arm (EVOLUTION_JMAP_STALL_MS={stall_ms})")
         if section["db_final"].get("integrity") != ["ok"]:
             failures.append(f"{label}: SQLite integrity check failed ({section['db_final'].get('integrity')})")
         if not section["comparison"]["exact_match"]:
