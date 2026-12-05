@@ -123,10 +123,11 @@ to the server. Run only one `--live` scenario at a time.
 Use a test account made for this purpose, never a real user's account. The
 test account and its mail, contacts and calendars change with every run.
 
-Seven scenarios run this way today: `live-smoke` (checks the path itself,
+Nine scenarios run this way today: `live-smoke` (checks the path itself,
 with no mock equivalent), `work-offline`, `delegates`,
-`offline-queue-visible`, `offline-draft-restart`, `new-mail-no-refresh` and
-`two-server-mail-and-invite` (`--live` only). Other scenarios still run only
+`offline-queue-visible`, `offline-draft-restart`, `new-mail-no-refresh`,
+and `two-server-mail-and-invite`, `two-server-mail-matrix` and
+`two-server-invite-matrix` (`--live` only). Other scenarios still run only
 against `jmap-mockd`.
 
 `delegates` looks up principals on the server. Turn its directory service on
@@ -578,6 +579,56 @@ each side removes its copy of the meeting from its server.
 The server of bob must not file the invitation by itself (Stalwart does that
 only when alice is in the address book of bob). Bob then answers from the
 mail, as most users do.
+
+### `two-server-mail-matrix`
+
+Two instances, `--live` only, as `two-server-mail-and-invite`. Alice does
+each case in the composer. Bob's server copy must have the bytes of alice's
+Sent copy, except the fields that a server adds in transit
+(`ci/two-server-lab/rawcompare.py`, also used by `ci/two-server-lab.sh
+mail-matrix`). The cases:
+
+1. `html`: an HTML message with an inline image (the **Image…** tool).
+   Bob's copy must have the image with the same bytes, and the HTML must
+   refer to its `cid`.
+2. `attach`: a 1 MB and a 25 MB attachment (**Add Attachment…**), one
+   message each. The decoded part must have the bytes of the file. Bob's
+   preview must show the attachment bar.
+3. `non-ascii`: a non-ASCII subject, sender name and recipient name. Bob's
+   server and bob's message list must show them decoded.
+4. `thread`: bob replies to alice (**Reply to Sender**), and alice forwards
+   the reply to bob. Each server must have the three messages in one thread.
+5. `bcc`: alice sends to bob with carol as Bcc. Bob's copy must have no Bcc
+   field and no address of carol. The submission of alice must deliver to
+   carol too.
+6. `send-later`: **File > Send Later > Custom Time…** with a time two
+   minutes ahead. Alice's server must hold the message, and bob's server
+   must get it only at that time.
+
+`GUI_SCENARIO_CASES=html,bcc` runs only these cases.
+`GUI_SCENARIO_BCC_ADDRESS` sets the Bcc address (default: carol on the
+server of bob). The scenario opens the file choosers with real clicks: a
+chooser that runs inside an AT-SPI action call blocks the key events.
+
+### `two-server-invite-matrix`
+
+Two instances, `--live` only. Alice is the organizer in her calendar, and bob
+answers in the invitation mail. The cases:
+
+1. `answers`: alice makes three meetings. Bob answers them with
+   **Accept**, **Tentative** and **Decline**. Alice's server and alice's
+   meeting editor must show each answer.
+2. `time-change`: alice moves the accepted meeting one hour later and sends
+   the update. Bob's server must have the new start, and bob's message list
+   must show the update.
+3. `cancel`: alice deletes the tentative meeting and sends the
+   cancellation. Bob's server must keep no live copy.
+4. `cancel-declined`: alice deletes the declined meeting. The transcript
+   tells if bob gets a cancellation.
+
+A case that fails does not stop the next case; the scenario fails at the
+end. `GUI_SCENARIO_CASES` selects cases; the later cases need the meetings
+of `answers`.
 
 ### `mail-password-auth`
 
