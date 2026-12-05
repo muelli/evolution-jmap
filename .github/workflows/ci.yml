@@ -209,10 +209,12 @@ jobs:
     container: docker.io/library/fedora@sha256:6c75d5bf57cb0fa5aa4b92c6a83c86c791644496d9ac230de7711f5b8ec3b898
     continue-on-error: true
     steps:
-      - run: dnf -y install git evolution-data-server-devel evolution-devel pkgconf-pkg-config gcc clang-devel
+      # The checkout needs git. The install script comes with the checkout.
+      - run: dnf -y install git
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - run: ci/install-deps-eds-matrix.sh
       - run: curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable --profile minimal
       - run: echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - uses: Swatinem/rust-cache@v2

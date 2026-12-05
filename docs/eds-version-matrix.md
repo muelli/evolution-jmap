@@ -21,7 +21,7 @@ Without the matrix, the drift causes a segfault on the machine of a user.
   or on a pull request with the label `run-eds-version-matrix`. It runs
   `ci/eds-matrix.sh` (clippy with `-D warnings`, then `cargo test` for the
   same set of crates). It runs in a Fedora container that a digest pins. The
-  container has `evolution-data-server-devel` and `evolution-devel`. To see
+  container gets its packages from `ci/install-deps-eds-matrix.sh`. To see
   which EDS the digest gives, run `pkg-config --modversion camel-1.2` in the
   container. The job has `continue-on-error: true`.
 
@@ -37,8 +37,7 @@ pins:
 sudo docker run -d --name edsmatrix -v "$PWD:/src:ro" -w /work \
     fedora@sha256:6c75d5bf57cb0fa5aa4b92c6a83c86c791644496d9ac230de7711f5b8ec3b898 \
     sleep infinity
-sudo docker exec edsmatrix dnf -y install git evolution-data-server-devel \
-    evolution-devel pkgconf-pkg-config gcc clang-devel
+sudo docker exec edsmatrix /src/ci/install-deps-eds-matrix.sh
 sudo docker exec edsmatrix sh -c \
     'curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y \
      --default-toolchain stable --profile minimal'
