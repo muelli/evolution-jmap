@@ -6,23 +6,19 @@
 //! [`load`] registers backend, factory, and OAuth 2.0 service. [`unload`] handles teardown.
 
 use gobject_sys::GTypeModule;
-use jmap_backend_core::i18n::bind;
+use jmap_backend_core::module;
 use jmap_backend_core::subclass::register_dynamic;
-use jmap_backend_core::trampoline::guard;
 
 use crate::backend::JmapCalBackend;
 use crate::factory::{JmapCalFactory, remember_backend_type};
 
-/// Initializes logging and i18n, fills the zone table, and registers backend types on `type_module`.
+/// Initializes logging, the optional stall watchdog, and i18n, fills the zone table, and registers backend types on `type_module`.
 ///
 /// # Safety
 ///
 /// `type_module` must be a valid, live `GTypeModule` passed by EDS.
 pub unsafe extern "C" fn load(type_module: *mut GTypeModule) {
-    guard("e_module_load", (), || {
-        jmap_backend_core::logging::init();
-        jmap_backend_core::version::log_loaded(env!("CARGO_PKG_NAME"));
-        bind();
+    module::load(env!("CARGO_PKG_NAME"), "e_module_load", || {
         crate::marshal::load_builtin_zones();
         // SAFETY: `type_module` is a valid GTypeModule pointer per function contract.
         unsafe {
