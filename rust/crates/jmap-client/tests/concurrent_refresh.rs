@@ -285,3 +285,28 @@ fn live_server_refresh_session_through_shared_reference() {
     assert!(!client.session_snapshot().state.as_str().is_empty());
     assert!(!client.is_session_stale());
 }
+
+#[test]
+fn an_older_answer_of_two_requests_at_the_same_time_is_accepted() {
+    let server = jmap_mock::MockServer::builder().start();
+    let client = Arc::new(Client::connect(server.origin(), Credentials::none()).unwrap());
+
+    let hold = server.hold_next_method_at("Core/echo", jmap_mock::HoldPoint::BeforeResponse);
+    let older = {
+        let client = Arc::clone(&client);
+        thread::spawn(move || client.echo(json!({"call": "older"})))
+    };
+    hold.wait_until_held(Duration::from_secs(5));
+
+    // The server moves on while the first answer is on its way.
+    server.state().lock().unwrap().session_state = 2;
+    client.echo(json!({"call": "newer"})).unwrap();
+    hold.release();
+
+    let echo = older
+        .join()
+        .unwrap()
+        .expect("an older answer is not a regression");
+    assert_eq!(echo["call"], "older");
+    assert_eq!(client.last_session_state().unwrap().as_str(), "2");
+}
