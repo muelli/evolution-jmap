@@ -457,6 +457,21 @@ needs the refresh, as for a CalDAV account.
 
 The log must show no error of evolution-jmap.
 
+### `event-colour`
+
+One collection account with contacts and calendars. The server has the
+event "Probe Colour Event". The scenario does these steps in the event
+editor and checks the event on the server after each save:
+
+1. Click the colour button and the swatch orangered. The event must have
+   the colour `orangered`.
+2. Click the colour button and the swatch teal. The event must have the
+   colour `teal`.
+3. Click the colour button and **None**. The event must have no colour.
+
+The editor shows the colour button only when the calendar offers a colour
+for each event. The log must show no error of evolution-jmap.
+
 ### `new-mail-no-refresh`
 
 One mail account with the Inbox open. The account connects through its own
