@@ -1,0 +1,266 @@
+// SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! A `JmapCalBackend` as a real `ECalMetaBackend` with an `ECalCache` on disk.
+
+use std::collections::BTreeMap;
+use std::ffi::{CStr, CString};
+use std::path::PathBuf;
+use std::ptr;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
+
+use eds_sys::{
+    E_SOURCE_EXTENSION_AUTHENTICATION, E_SOURCE_EXTENSION_CALENDAR, E_SOURCE_EXTENSION_SECURITY,
+    EBackend, ECalBackend, ECalCache, ECalMetaBackend, I_CAL_VEVENT_COMPONENT,
+    e_backend_set_online, e_cal_backend_set_writable, e_cal_cache_get_component_as_string,
+    e_cal_cache_new, e_cal_cache_search_ids, e_cal_component_id_free, e_cal_component_id_get_rid,
+    e_cal_component_id_get_uid, e_cal_meta_backend_refresh_sync, e_cal_meta_backend_set_cache,
+    e_cal_meta_backend_set_connected_writable, e_cal_meta_backend_set_ever_connected,
+    e_source_authentication_set_host, e_source_authentication_set_port, e_source_get_extension,
+    e_source_security_set_secure,
+};
+use gio_sys::GCancellable;
+use glib_sys::{GError, GFALSE, GSList, GTRUE, g_error_free, g_free, g_slist_free_full, gchar};
+use gobject_sys::{g_object_new, g_object_unref};
+use jmap_backend_cal::backend::JmapCalBackend;
+use jmap_backend_core::marshal::read_string;
+use jmap_backend_core::source::OwnedSource;
+use jmap_backend_core::subclass::register_static;
+use jmap_client::{Client, Credentials};
+use jmap_mock::MockServer;
+
+static NEXT_DIR: AtomicUsize = AtomicUsize::new(1);
+
+pub struct TempDir(PathBuf);
+
+impl TempDir {
+    pub fn new(label: &str) -> Self {
+        let id = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
+        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("{label}-{}-{id}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        Self(dir)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Owned `JmapCalBackend` registered as a real `ECalMetaBackend` GObject
+/// with a SQLite `ECalCache` and live `CalSync` connection.
+pub struct LiveCalBackend {
+    pub raw: *mut ECalMetaBackend,
+    pub cache: *mut ECalCache,
+    _source: OwnedSource,
+    _dir: TempDir,
+}
+
+// SAFETY: `ECalMetaBackend` and `ECalCache` are refcounted GObjects designed by
+// EDS for concurrent worker access with internal locks.
+unsafe impl Send for LiveCalBackend {}
+unsafe impl Sync for LiveCalBackend {}
+
+impl LiveCalBackend {
+    pub fn new(server: &MockServer, calendar_id: &jmap_proto::Id) -> Self {
+        run_main_loop();
+        let dir = TempDir::new("cal-live-backend");
+        let port: u16 = server
+            .origin()
+            .rsplit_once(':')
+            .expect("origin has port")
+            .1
+            .parse()
+            .expect("numeric port");
+
+        let source = OwnedSource::new("jmap-cal-live-backend");
+        unsafe {
+            let _ = e_source_get_extension(source.as_ptr(), E_SOURCE_EXTENSION_CALENDAR.as_ptr());
+            let auth =
+                e_source_get_extension(source.as_ptr(), E_SOURCE_EXTENSION_AUTHENTICATION.as_ptr());
+            e_source_authentication_set_host(auth.cast(), c"127.0.0.1".as_ptr());
+            e_source_authentication_set_port(auth.cast(), port);
+            let sec = e_source_get_extension(source.as_ptr(), E_SOURCE_EXTENSION_SECURITY.as_ptr());
+            e_source_security_set_secure(sec.cast(), GFALSE);
+        }
+
+        let gtype = register_static::<JmapCalBackend>();
+        assert_ne!(gtype, 0, "JmapCalBackend failed to register");
+        let raw = unsafe {
+            g_object_new(
+                gtype,
+                c"source".as_ptr(),
+                source.as_ptr(),
+                c"kind".as_ptr(),
+                I_CAL_VEVENT_COMPONENT,
+                ptr::null::<std::ffi::c_void>(),
+            )
+        }
+        .cast::<ECalMetaBackend>();
+        assert!(!raw.is_null(), "g_object_new returned NULL");
+
+        let db_path = CString::new(dir.0.join("cache.db").to_str().expect("utf8 path"))
+            .expect("cstring path");
+        let mut error: *mut GError = ptr::null_mut();
+        let cache = unsafe { e_cal_cache_new(db_path.as_ptr(), ptr::null_mut(), &mut error) };
+        assert_no_gerror(error, "e_cal_cache_new");
+        assert!(!cache.is_null(), "e_cal_cache_new returned NULL");
+
+        let client = Client::connect(server.origin(), Credentials::none()).expect("client connect");
+        let sync = jmap_cal_sync::CalSync::new(client, server.account_id(), calendar_id.clone());
+
+        unsafe {
+            e_cal_meta_backend_set_cache(raw, cache);
+            (*raw.cast::<JmapCalBackend>()).store_connection(sync);
+            e_backend_set_online(raw.cast::<EBackend>(), GTRUE);
+            e_cal_backend_set_writable(raw.cast::<ECalBackend>(), GTRUE);
+            e_cal_meta_backend_set_ever_connected(raw, GTRUE);
+            e_cal_meta_backend_set_connected_writable(raw, GTRUE);
+        }
+
+        Self {
+            raw,
+            cache,
+            _source: source,
+            _dir: dir,
+        }
+    }
+
+    pub fn refresh(&self) {
+        let mut error: *mut GError = ptr::null_mut();
+        let ok = unsafe { e_cal_meta_backend_refresh_sync(self.raw, ptr::null_mut(), &mut error) };
+        assert_no_gerror(error, "e_cal_meta_backend_refresh_sync");
+        assert_eq!(ok, GTRUE, "refresh failed");
+    }
+
+    /// Runs one refresh that `cancellable` can stop; gives the error text of a failure.
+    pub fn refresh_with(&self, cancellable: *mut GCancellable) -> Result<(), String> {
+        let mut error: *mut GError = ptr::null_mut();
+        let ok = unsafe { e_cal_meta_backend_refresh_sync(self.raw, cancellable, &mut error) };
+        if error.is_null() {
+            return if ok == GTRUE {
+                Ok(())
+            } else {
+                Err("no error set".to_owned())
+            };
+        }
+        let message = unsafe { CStr::from_ptr((*error).message) }
+            .to_string_lossy()
+            .into_owned();
+        unsafe { g_error_free(error) };
+        Err(message)
+    }
+
+    /// Each component in the cache: its uid and recurrence id, and its iCalendar text.
+    pub fn cached_components(&self) -> BTreeMap<String, String> {
+        let mut ids: *mut GSList = ptr::null_mut();
+        let mut error: *mut GError = ptr::null_mut();
+        let ok = unsafe {
+            e_cal_cache_search_ids(
+                self.cache,
+                ptr::null(),
+                &mut ids,
+                ptr::null_mut(),
+                &mut error,
+            )
+        };
+        assert_no_gerror(error, "e_cal_cache_search_ids");
+        assert_eq!(ok, GTRUE, "the cache search failed");
+        let mut components = BTreeMap::new();
+        let mut link = ids;
+        while !link.is_null() {
+            let id = unsafe { (*link).data.cast::<eds_sys::ECalComponentId>() };
+            let uid = unsafe { read_string(e_cal_component_id_get_uid(id)) }.expect("a uid");
+            let rid = unsafe { e_cal_component_id_get_rid(id) };
+            let mut ical: *mut gchar = ptr::null_mut();
+            let c_uid = CString::new(uid.as_str()).expect("uid cstring");
+            let ok = unsafe {
+                e_cal_cache_get_component_as_string(
+                    self.cache,
+                    c_uid.as_ptr(),
+                    rid,
+                    &mut ical,
+                    ptr::null_mut(),
+                    &mut error,
+                )
+            };
+            assert_no_gerror(error, "e_cal_cache_get_component_as_string");
+            assert_eq!(ok, GTRUE, "a listed component is not in the cache");
+            let key = format!("{uid} {}", unsafe { read_string(rid) }.unwrap_or_default());
+            components.insert(key, unsafe { read_string(ical) }.expect("a component"));
+            unsafe { g_free(ical.cast()) };
+            link = unsafe { (*link).next };
+        }
+        unsafe { g_slist_free_full(ids, Some(e_cal_component_id_free)) };
+        components
+    }
+
+    pub fn try_cached_component_ical(&self, uid: &str) -> Option<String> {
+        let c_uid = CString::new(uid).expect("uid cstring");
+        let mut out: *mut gchar = ptr::null_mut();
+        let mut error: *mut GError = ptr::null_mut();
+        let ok = unsafe {
+            e_cal_cache_get_component_as_string(
+                self.cache,
+                c_uid.as_ptr(),
+                ptr::null(),
+                &mut out,
+                ptr::null_mut(),
+                &mut error,
+            )
+        };
+        if !error.is_null() {
+            unsafe { g_error_free(error) };
+        }
+        if ok == GFALSE || out.is_null() {
+            return None;
+        }
+        let value = unsafe { read_string(out) };
+        unsafe { g_free(out.cast()) };
+        value
+    }
+
+    pub fn cached_component_ical(&self, uid: &str) -> String {
+        self.try_cached_component_ical(uid)
+            .expect("component should be present in cache")
+    }
+}
+
+impl Drop for LiveCalBackend {
+    fn drop(&mut self) {
+        unsafe {
+            g_object_unref(self.cache.cast());
+            g_object_unref(self.raw.cast());
+        }
+    }
+}
+
+pub fn assert_no_gerror(error: *mut GError, context: &str) {
+    if !error.is_null() {
+        let msg = unsafe { CStr::from_ptr((*error).message) }
+            .to_string_lossy()
+            .into_owned();
+        unsafe { g_error_free(error) };
+        panic!("{context} failed: {msg}");
+    }
+}
+
+/// Runs the default main context in one thread for the life of the process.
+///
+/// EDS starts the next operation of a backend from the main loop, when the
+/// operation before it has finished.
+pub fn run_main_loop() {
+    static STARTED: std::sync::Once = std::sync::Once::new();
+    STARTED.call_once(|| {
+        thread::spawn(|| {
+            loop {
+                // SAFETY: NULL is the default main context.
+                unsafe { glib_sys::g_main_context_iteration(ptr::null_mut(), GTRUE) };
+            }
+        });
+    });
+}

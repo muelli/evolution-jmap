@@ -6,6 +6,8 @@
 
 #![allow(dead_code)]
 
+pub mod live;
+
 use eds_sys::{ECalMetaBackend, e_client_error_quark};
 use glib_sys::GError;
 use jmap_backend_cal::backend::JmapCalBackend;
