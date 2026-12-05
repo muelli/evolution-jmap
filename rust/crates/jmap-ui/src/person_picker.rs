@@ -275,19 +275,25 @@ unsafe fn ask_for_principal(
 unsafe extern "C" fn on_browse(_button: *mut GObject, dialog: gpointer) {
     guard("JmapPersonPicker::find", (), || {
         // SAFETY: the dialog is live, because its own Find button just emitted.
-        let Some((link, entry, texts)) = (unsafe { BROWSE_STATE.get(dialog.cast::<GObject>()) })
-            .map(|(link, entry, texts)| (link.clone(), *entry, *texts))
-        else {
-            return;
-        };
-        // SAFETY: as above. The picker is transient for the dialog and is
-        // destroyed before this call returns.
-        let chosen = unsafe { ask_for_principal(dialog.cast::<GtkWidget>(), link, texts) };
-        if let Some(principal_id) = chosen {
-            // SAFETY: `entry` is a live child of the dialog, which is still open.
-            unsafe { widget::set_text(entry.cast(), principal_id.as_str()) };
-        }
+        unsafe { dispatch::after_signal(dialog.cast(), "JmapPersonPicker::find", browse_now) };
     });
+}
+
+/// The body of [`on_browse`], after the signal returns.
+fn browse_now(dialog: *mut GObject) {
+    // SAFETY: `after_signal` holds a strong reference to the dialog.
+    let Some((link, entry, texts)) = (unsafe { BROWSE_STATE.get(dialog) })
+        .map(|(link, entry, texts)| (link.clone(), *entry, *texts))
+    else {
+        return;
+    };
+    // SAFETY: as above. The picker is transient for the dialog and is
+    // destroyed before this call returns.
+    let chosen = unsafe { ask_for_principal(dialog.cast::<GtkWidget>(), link, texts) };
+    if let Some(principal_id) = chosen {
+        // SAFETY: `entry` is a live child of the dialog, which is still open.
+        unsafe { widget::set_text(entry.cast(), principal_id.as_str()) };
+    }
 }
 
 /// The `clicked` and `activate` handler of the Search button and the search

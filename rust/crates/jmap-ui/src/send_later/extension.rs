@@ -913,7 +913,7 @@ unsafe fn activate_custom(composer: *mut GObject) {
 }
 
 /// The `activate` handler of all submenu items. It reads the action name and
-/// gives it to [`dispatch_activation`].
+/// gives it to [`dispatch_activation`] after the signal returns.
 ///
 /// # Safety
 ///
@@ -930,7 +930,14 @@ unsafe extern "C" fn on_activate(
         // `EUIAction` give the *map* name of a stateful action, which is a
         // different value.
         let name = unsafe { read_string(g_action_get_name(action.cast())) };
-        dispatch_activation(name.as_deref(), composer);
+        // SAFETY: the composer is live, because its menu emitted.
+        unsafe {
+            dispatch::after_signal(
+                composer.cast(),
+                "JmapSendLaterExtension::activate",
+                move |composer| dispatch_activation(name.as_deref(), composer.cast()),
+            );
+        }
     });
 }
 
@@ -939,7 +946,7 @@ unsafe extern "C" fn on_activate(
 /// differently, see the two `on_activate` functions). Thus a new preset needs
 /// only a line in [`schedule::offered`], not a new trampoline.
 fn dispatch_activation(name: Option<&str>, composer: gpointer) {
-    // SAFETY: the composer is alive, because its menu emitted the signal.
+    // SAFETY: `after_signal` holds a strong reference to the composer.
     unsafe {
         match chosen(name) {
             Some(Choice::Custom) => activate_custom(composer.cast()),

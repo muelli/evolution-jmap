@@ -2472,12 +2472,20 @@ unsafe extern "C" fn on_edit_as_text_toggled(_button: *mut GObject, page: gpoint
 
 unsafe extern "C" fn on_add(_button: *mut GObject, page: gpointer) {
     // SAFETY: the page is live, because its button emitted.
-    unsafe { add_now(page) };
+    unsafe {
+        dispatch::after_signal(page.cast(), "JmapFiltersPage::add", |page| {
+            add_now(page.cast())
+        })
+    };
 }
 
 unsafe extern "C" fn on_rename(_button: *mut GObject, page: gpointer) {
     // SAFETY: as above.
-    unsafe { rename_now(page) };
+    unsafe {
+        dispatch::after_signal(page.cast(), "JmapFiltersPage::rename", |page| {
+            rename_now(page.cast())
+        })
+    };
 }
 
 unsafe extern "C" fn on_remove(_button: *mut GObject, page: gpointer) {
@@ -3212,12 +3220,20 @@ enum RuleAction {
 
 unsafe extern "C" fn on_rule_add(_button: *mut GObject, page: gpointer) {
     // SAFETY: the page is live, because its button emitted.
-    unsafe { act_rule(page, RuleAction::Add) };
+    unsafe {
+        dispatch::after_signal(page.cast(), "JmapFiltersPage::rule-add", |page| {
+            act_rule(page.cast(), RuleAction::Add)
+        })
+    };
 }
 
 unsafe extern "C" fn on_rule_edit(_button: *mut GObject, page: gpointer) {
     // SAFETY: as above.
-    unsafe { act_rule(page, RuleAction::Edit) };
+    unsafe {
+        dispatch::after_signal(page.cast(), "JmapFiltersPage::rule-edit", |page| {
+            act_rule(page.cast(), RuleAction::Edit)
+        })
+    };
 }
 
 unsafe extern "C" fn on_rule_remove(_button: *mut GObject, page: gpointer) {

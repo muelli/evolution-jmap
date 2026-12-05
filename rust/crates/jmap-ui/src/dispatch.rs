@@ -23,6 +23,7 @@
 use std::ffi::CStr;
 use std::ptr;
 
+use glib_sys::{G_PRIORITY_DEFAULT_IDLE, GFALSE, g_idle_add_full, gboolean, gpointer};
 use gobject_sys::GObject;
 use jmap_backend_core::i18n::{N_, translate};
 use jmap_backend_core::invoke::invoke_in;
@@ -61,6 +62,61 @@ where
 {
     // SAFETY: NULL identifies the global main context.
     unsafe { invoke_in(ptr::null_mut(), "jmap-ui main-loop dispatch", f) };
+}
+
+/// A closure for [`after_signal`], with a weak reference to its object.
+struct Deferred {
+    object: WeakBackend,
+    label: &'static str,
+    f: Option<Box<dyn FnOnce(*mut GObject)>>,
+}
+
+/// Run `f(object)` from an idle callback, if `object` is still alive then.
+///
+/// AT-SPI `doAction`, which screen readers use, runs a signal handler inside
+/// the a11y bus dispatch. A modal dialog that runs there deadlocks at the
+/// first key press. Thus a handler that opens a modal dialog returns first
+/// and opens it from here.
+///
+/// # Safety
+///
+/// `object` must be a live `GObject`, on the main thread.
+pub unsafe fn after_signal<F>(object: *mut GObject, label: &'static str, f: F)
+where
+    F: FnOnce(*mut GObject) + 'static,
+{
+    let deferred = Box::new(Deferred {
+        // SAFETY: live, on the main thread, per the contract.
+        object: unsafe { WeakBackend::new(object) },
+        label,
+        f: Some(Box::new(f)),
+    });
+    // SAFETY: GLib calls `run_deferred` once, then `drop_deferred` once.
+    unsafe {
+        g_idle_add_full(
+            G_PRIORITY_DEFAULT_IDLE,
+            Some(run_deferred),
+            Box::into_raw(deferred).cast(),
+            Some(drop_deferred),
+        );
+    }
+}
+
+unsafe extern "C" fn run_deferred(data: gpointer) -> gboolean {
+    // SAFETY: the box of `after_signal`, alive until `drop_deferred`.
+    let deferred = unsafe { &mut *data.cast::<Deferred>() };
+    if let Some(f) = deferred.f.take() {
+        let object = &deferred.object;
+        guard(deferred.label, (), || {
+            object.with_strong(f);
+        });
+    }
+    GFALSE
+}
+
+unsafe extern "C" fn drop_deferred(data: gpointer) {
+    // SAFETY: the box of `after_signal`, and GLib calls this once.
+    drop(unsafe { Box::from_raw(data.cast::<Deferred>()) });
 }
 
 /// Run `work` on its own thread, then run `finish(object, answer)` on the
@@ -220,6 +276,53 @@ mod tests {
             assert!(
                 !finished.load(Ordering::SeqCst),
                 "finish must not run for an object that is gone"
+            );
+        });
+    }
+
+    #[test]
+    fn after_signal_runs_later_on_the_main_loop() {
+        crate::gtk_test_main::run(|| {
+            let object = plain_object();
+            let ran = Arc::new(AtomicBool::new(false));
+
+            let seen = ran.clone();
+            // SAFETY: a new object, with one reference held here.
+            unsafe { after_signal(object, "test", move |_| seen.store(true, Ordering::SeqCst)) };
+            assert!(
+                !ran.load(Ordering::SeqCst),
+                "the closure must not run inside the signal"
+            );
+            iterate_until(&ran);
+
+            // SAFETY: this releases the reference of this test.
+            unsafe { g_object_unref(object) };
+        });
+    }
+
+    #[test]
+    fn after_signal_skips_a_finalized_object() {
+        crate::gtk_test_main::run(|| {
+            let object = plain_object();
+            let dropped = Arc::new(AtomicBool::new(false));
+            let ran = Arc::new(AtomicBool::new(false));
+
+            let signal = Signal(dropped.clone());
+            let seen = ran.clone();
+            // SAFETY: a new object, with one reference held here.
+            unsafe {
+                after_signal(object, "test", move |_| {
+                    let _signal = &signal;
+                    seen.store(true, Ordering::SeqCst);
+                });
+            }
+            // SAFETY: this releases the last reference, before the idle runs.
+            unsafe { g_object_unref(object) };
+
+            iterate_until(&dropped);
+            assert!(
+                !ran.load(Ordering::SeqCst),
+                "the closure must not run for a finalized object"
             );
         });
     }

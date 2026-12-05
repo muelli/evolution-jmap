@@ -11,6 +11,12 @@ SPDX-License-Identifier: GPL-3.0-or-later
 `0.8.1-rc2` (2026-12-04) is the second release candidate.
 `0.8.1-rc3` (2026-12-05) is the third release candidate.
 
+- A screen reader could hang Evolution when it opened a dialog of this
+  plugin from a menu or a button: `Send Later` > `Custom Time…`, `Add` or
+  `Change` on the `Delegates`, `Sharing` and `Server Filters` pages, and
+  `Find…` in the delegate dialog. The first key press in the dialog
+  stopped Evolution. Now the dialog opens after the screen reader's
+  request has finished.
 - The `Sharing` page of the account editor can share a mail folder with
   a person. Select the folder in the `Item to share` list. `Read and
   write` lets the person add, remove and mark messages in the folder.

@@ -538,9 +538,9 @@ unsafe extern "C" fn activate_hour(
     _value: *mut GVariant,
     owner: gpointer,
 ) {
-    guard("snooze::hour", (), || unsafe {
+    guard("snooze::hour", (), || {
         // SAFETY: the owner is alive, because its menu sent the signal.
-        activate(owner.cast(), Preset::InOneHour);
+        unsafe { defer_activate(owner.cast(), Preset::InOneHour) };
     });
 }
 
@@ -549,9 +549,9 @@ unsafe extern "C" fn activate_tomorrow(
     _value: *mut GVariant,
     owner: gpointer,
 ) {
-    guard("snooze::tomorrow", (), || unsafe {
+    guard("snooze::tomorrow", (), || {
         // SAFETY: the same as `activate_hour`.
-        activate(owner.cast(), Preset::TimeOfDay(8));
+        unsafe { defer_activate(owner.cast(), Preset::TimeOfDay(8)) };
     });
 }
 
@@ -560,10 +560,24 @@ unsafe extern "C" fn activate_monday(
     _value: *mut GVariant,
     owner: gpointer,
 ) {
-    guard("snooze::monday", (), || unsafe {
+    guard("snooze::monday", (), || {
         // SAFETY: the same as `activate_hour`.
-        activate(owner.cast(), NEXT_MONDAY);
+        unsafe { defer_activate(owner.cast(), NEXT_MONDAY) };
     });
+}
+
+/// Runs [`activate`] after the signal returns: it can show a modal dialog.
+///
+/// # Safety
+///
+/// `owner` must be a live installed extensible, on the main loop.
+unsafe fn defer_activate(owner: *mut GObject, preset: Preset) {
+    // SAFETY: per the contract. `after_signal` holds a strong reference.
+    unsafe {
+        dispatch::after_signal(owner, "snooze::activate", move |owner| {
+            activate(owner, preset)
+        })
+    };
 }
 
 /// Handles a click. It copies the selection on the main loop and snoozes the
