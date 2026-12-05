@@ -2453,6 +2453,16 @@ fn maps_a_photo_onto_the_line_evolution_shows_it_on() {
 }
 
 #[test]
+fn an_inline_photo_whose_bytes_are_a_colon_comes_back() {
+    // The bytes `A:` encode as `QTo=`. Seen in the proptest of the photo round trip.
+    let card = one_photo("data:image/jpeg;base64,QTo=", Some("image/jpeg"));
+    let back = vcard_to_card(&card_to_vcard(&card)).expect("parse");
+    let media = &back.media.as_ref().expect("media present")["m1"];
+    assert_eq!(media.uri.as_deref(), Some("data:image/jpeg;base64,QTo="));
+    assert!(!card_to_vcard(&back).contains("X-JMAP-INLINE"));
+}
+
+#[test]
 fn a_picture_the_card_only_points_at_crosses_as_a_uri_line() {
     // Non-`data:` photos have no inline bytes, so PHOTO uses `VALUE=uri`.
     // EDS ignores URI-valued PHOTO lines without that parameter.

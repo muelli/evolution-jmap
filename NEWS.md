@@ -14,6 +14,9 @@ SPDX-License-Identifier: GPL-3.0-or-later
   after the connect timeout, and the requests go over HTTP. A stopped
   operation also stops the WebSocket connect. Before, a slow answer could
   hold all requests of the account for minutes.
+- A contact picture whose bytes read as text that starts like a link,
+  for example `A:`, stays on the contact. Before, it was lost when
+  Evolution read the contact back.
 - The dialog for a filter rule keeps its width when you choose a
   condition or an action. Before, for example, the Header condition made
   the dialog wider.

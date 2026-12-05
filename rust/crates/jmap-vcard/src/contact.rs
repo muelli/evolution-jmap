@@ -32,6 +32,10 @@ use crate::error::VCardError;
 const X_JMAP_UID: &str = "X-JMAP-UID";
 /// Store the JSContact map key for an `emails` or `phones` entry.
 const X_JMAP_KEY: &str = "X-JMAP-KEY";
+/// Marks a `PHOTO` line that states `ENCODING=b`, only while it is parsed.
+/// `calcard` drops the parameter and gives bytes that are UTF-8 as text,
+/// so the bytes `A:` would read as a URI.
+const X_JMAP_INLINE: &str = "X-JMAP-INLINE";
 
 /// JSContact name component kinds mapped to vCard `N` field order.
 const NAME_COMPONENTS: [(&str, usize); 5] = [
@@ -1405,10 +1409,30 @@ fn normalize_vcard_dates(vcard: &str) -> String {
                 out.push_str(ending);
                 continue;
             }
+            if prop_name.eq_ignore_ascii_case("PHOTO") && states_base64_encoding(header) {
+                out.push_str(header);
+                out.push(';');
+                out.push_str(X_JMAP_INLINE);
+                out.push_str("=TRUE:");
+                out.push_str(value);
+                out.push_str(ending);
+                continue;
+            }
         }
         out.push_str(line_with_ending);
     }
     out
+}
+
+/// Whether a property header states `ENCODING=b` (vCard 3.0) or
+/// `ENCODING=BASE64` (vCard 2.1).
+fn states_base64_encoding(header: &str) -> bool {
+    header.split(';').skip(1).any(|param| {
+        param.split_once('=').is_some_and(|(name, value)| {
+            name.trim().eq_ignore_ascii_case("ENCODING")
+                && (value.eq_ignore_ascii_case("b") || value.eq_ignore_ascii_case("BASE64"))
+        })
+    })
 }
 
 fn is_date_property_name(name: &str) -> bool {
@@ -2297,7 +2321,10 @@ fn read_photo(entry: &VCardEntry) -> Option<Media> {
     // Drop non-image types so parse and emit stay symmetric.
     let media_type = media_type_param.filter(|mt| image_subtype(mt).is_some());
 
-    if states_value_uri {
+    // Inline bytes are never a URI, whatever they look like.
+    let inline = entry_param(entry, X_JMAP_INLINE).is_some();
+
+    if states_value_uri && !inline {
         if states_remote_photo_uri(&raw_text) {
             return (!raw_text.is_empty()).then(|| photo_entry(raw_text, media_type));
         }
@@ -2306,19 +2333,22 @@ fn read_photo(entry: &VCardEntry) -> Option<Media> {
         }
     }
 
-    if states_remote_photo_uri(&raw_text) {
+    if !inline && states_remote_photo_uri(&raw_text) {
         return (!raw_text.is_empty()).then(|| photo_entry(raw_text, media_type));
     }
 
-    if states_unsupported_photo_uri(&raw_text) {
+    if !inline && states_unsupported_photo_uri(&raw_text) {
         return None;
     }
 
-    if states_empty_scheme_photo_uri(&raw_text) {
+    if !inline && states_empty_scheme_photo_uri(&raw_text) {
         return None;
     }
 
-    let (bytes, stated_media_type) = if strip_prefix_ci(&raw_text, DATA_SCHEME).is_some() {
+    let (bytes, stated_media_type) = if inline {
+        let bytes = entry_binary(entry).map_or_else(|| raw_text.into_bytes(), <[u8]>::to_vec);
+        (bytes, None)
+    } else if strip_prefix_ci(&raw_text, DATA_SCHEME).is_some() {
         if let Some(parsed) = data_uri(&raw_text) {
             let stated = parsed
                 .base64
