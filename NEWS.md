@@ -12,6 +12,12 @@ SPDX-License-Identifier: GPL-3.0-or-later
 `0.8.1-rc3` (2026-12-05) is the third release candidate.
 `0.8.1-rc4` (2026-12-05) is the fourth release candidate.
 
+- When the server cannot be reached, for example because the network is
+  down, a calendar or an address book now goes offline. Then it keeps the
+  events and contacts that you save and sends them when the server is
+  reachable again. Before, each save failed with an error until the
+  network was back, and the change was lost. The save that finds the
+  server unreachable still shows an error.
 - With an OAuth 2.0 sign-in, an account settings page, a send or a mail
   operation could wait with no end when the sign-in service of the account
   sent its answer very slowly. Now the wait ends after 60 seconds, and the

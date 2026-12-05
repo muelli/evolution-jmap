@@ -4,8 +4,8 @@
 // The GError of a backend is more than a log line: EDS routes on domain and
 // code. G_IO_ERROR_CANCELLED suppresses the error dialog,
 // E_CLIENT_ERROR_AUTHENTICATION_FAILED prompts again for credentials, and
-// E_CLIENT_ERROR_REPOSITORY_OFFLINE makes a meta backend use its cache and
-// not report a failure. A wrong mapping is a UX bug that correct JMAP cannot
+// G_IO_ERROR_HOST_NOT_FOUND sets a meta backend offline, so that it keeps new
+// changes in its cache. A wrong mapping is a UX bug that correct JMAP cannot
 // repair.
 
 use eds_sys::{
@@ -63,13 +63,22 @@ fn a_forbidden_response_maps_to_permission_denied() {
     assert_eq!(code, E_CLIENT_ERROR_PERMISSION_DENIED as i32);
 }
 
-/// The offline cache of the meta backend exists for a server that the backend
-/// cannot reach. Thus this case must not show as a generic failure.
+/// A failure after the connect is not a generic failure either.
 #[test]
 fn a_transport_failure_maps_to_repository_offline() {
-    let (domain, code, message) = mapped(&Error::Transport("dns lookup failed".into()));
+    let (domain, code, message) = mapped(&Error::Transport("connection reset".into()));
     assert_eq!(domain, unsafe { e_client_error_quark() });
     assert_eq!(code, E_CLIENT_ERROR_REPOSITORY_OFFLINE as i32);
+    assert!(message.contains("connection reset"), "{message}");
+}
+
+/// The meta backend goes offline only on this code, and then keeps new
+/// changes in its cache.
+#[test]
+fn an_unreachable_server_maps_to_host_not_found() {
+    let (domain, code, message) = mapped(&Error::Unreachable("dns lookup failed".into()));
+    assert_eq!(domain, unsafe { gio_sys::g_io_error_quark() });
+    assert_eq!(code, gio_sys::G_IO_ERROR_HOST_NOT_FOUND);
     assert!(message.contains("dns lookup failed"), "{message}");
 }
 

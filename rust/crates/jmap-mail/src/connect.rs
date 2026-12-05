@@ -486,7 +486,9 @@ impl StoreError {
             // The server is not reachable. Camel reads this code to set the
             // store offline instead of showing a wrong account. Thus this code
             // must not be generic.
-            Self::Client(Error::Transport(_)) => CAMEL_SERVICE_ERROR_UNAVAILABLE,
+            Self::Client(Error::Transport(_) | Error::Unreachable(_)) => {
+                CAMEL_SERVICE_ERROR_UNAVAILABLE
+            }
             Self::Client(error) if is_wrong_password(error) => {
                 CAMEL_SERVICE_ERROR_CANT_AUTHENTICATE
             }

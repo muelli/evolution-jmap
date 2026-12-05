@@ -61,7 +61,7 @@ pub fn describe(error: &jmap_client::Error) -> String {
         jmap_client::Error::Http { status: 429, .. } | jmap_client::Error::RateLimited { .. } => {
             describe_rate_limit(error)
         }
-        jmap_client::Error::Transport(detail) => translate_with(
+        jmap_client::Error::Transport(detail) | jmap_client::Error::Unreachable(detail) => translate_with(
             // TRANSLATORS: %1$s is the network error the transport reported.
             c"the server could not be reached: %1$s",
             &[detail],
