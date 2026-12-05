@@ -154,6 +154,19 @@ const MAILBOX_PROPERTIES_WITH_SHARING: &[&str] = &[
     "shareWith",
 ];
 
+/// Capabilities of the mail methods.
+const MAIL_USING: &[&str] = &[CAPABILITY_CORE, CAPABILITY_MAIL];
+
+fn mailbox_id(mailbox: &Mailbox) -> Option<&Id> {
+    mailbox.id.as_ref()
+}
+
+/// Return `true` if the server refused a `/get` as too large (RFC 8620 Section 5.1).
+fn is_request_too_large(error: &Error) -> bool {
+    matches!(error, Error::Method(error)
+        if error.error_type == jmap_proto::error::method::REQUEST_TOO_LARGE)
+}
+
 /// Return `true` if the server refused `shareWith` as an invalid argument (RFC 8620 Section 5.1).
 fn refuses_share_with(error: &Error) -> bool {
     let Error::Method(error) = error else {
@@ -177,23 +190,16 @@ impl Client {
     ///
     /// Returns the full response containing the mailbox list and state string.
     /// The state string is required for incremental sync via `Mailbox/changes`.
+    /// Over `maxObjectsInGet` mailboxes, it lists them with `Mailbox/query` and chunks.
     pub fn mailbox_get(&self, account_id: &Id) -> Result<GetResponse<Mailbox>, Error> {
-        const USING: &[&str] = &[CAPABILITY_CORE, CAPABILITY_MAIL];
-        let all = GetRequest::all(account_id.clone());
         let ask_share_with = self
             .session()
             .capabilities
             .contains_key(CAPABILITY_PRINCIPALS)
             && !self.mailbox_share_with_refused.load(Ordering::Relaxed);
         if ask_share_with {
-            let request = all.clone().properties(
-                MAILBOX_PROPERTIES_WITH_SHARING
-                    .iter()
-                    .copied()
-                    .map(String::from),
-            );
-            match self.single_call_expecting(USING, "Mailbox/get", &request, refuses_share_with) {
-                Ok(arguments) => return Ok(serde_json::from_value(arguments)?),
+            match self.mailbox_get_all(account_id, Some(MAILBOX_PROPERTIES_WITH_SHARING)) {
+                Ok(response) => return Ok(response),
                 Err(error) if refuses_share_with(&error) => {
                     // A server with principals can still lack Mailbox sharing (Cyrus 3.13).
                     tracing::debug!(%error, "the server refuses Mailbox shareWith; fetching without it");
@@ -203,8 +209,56 @@ impl Client {
                 Err(error) => return Err(error),
             }
         }
-        let arguments = self.single_call(USING, "Mailbox/get", &all)?;
-        Ok(serde_json::from_value(arguments)?)
+        self.mailbox_get_all(account_id, None)
+    }
+
+    /// `Mailbox/get` with `ids: null`, or by query and chunks if the server refuses it as too large.
+    fn mailbox_get_all(
+        &self,
+        account_id: &Id,
+        properties: Option<&[&str]>,
+    ) -> Result<GetResponse<Mailbox>, Error> {
+        let mut all = GetRequest::all(account_id.clone());
+        all.properties = properties.map(|names| names.iter().copied().map(String::from).collect());
+        let expected = |error: &Error| refuses_share_with(error) || is_request_too_large(error);
+        match self.single_call_expecting(MAIL_USING, "Mailbox/get", &all, expected) {
+            Ok(arguments) => Ok(serde_json::from_value(arguments)?),
+            Err(error) if is_request_too_large(&error) => {
+                self.mailbox_get_by_query(account_id, properties)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Every mailbox through `Mailbox/query` and `Mailbox/get` in chunks of `maxObjectsInGet`.
+    fn mailbox_get_by_query(
+        &self,
+        account_id: &Id,
+        properties: Option<&[&str]>,
+    ) -> Result<GetResponse<Mailbox>, Error> {
+        // The state from before the query, so `Mailbox/changes` reports each change during the listing.
+        let state = self
+            .get_chunked(
+                MAIL_USING,
+                "Mailbox/get",
+                account_id,
+                &[],
+                Some(&["id"]),
+                mailbox_id,
+            )?
+            .state;
+        let ids =
+            self.query_every_id(MAIL_USING, "Mailbox/query", account_id, None::<Value>, None)?;
+        let mut response = self.get_chunked(
+            MAIL_USING,
+            "Mailbox/get",
+            account_id,
+            &ids,
+            properties,
+            mailbox_id,
+        )?;
+        response.state = state;
+        Ok(response)
     }
 
     /// Create a mailbox (`Mailbox/set`).
