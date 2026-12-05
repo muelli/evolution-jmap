@@ -1054,6 +1054,7 @@ dependencies = [
 name = "jmap-functional"
 version = "0.8.1-rc.3"
 dependencies = [
+ "base64 0.22.1",
  "evolution-jmap-client",
  "evolution-jmap-mock",
  "evolution-jmap-proto",

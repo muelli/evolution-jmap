@@ -22,6 +22,8 @@
 
 use std::collections::BTreeMap;
 
+use base64::Engine as _;
+
 use jmap_functional::{Keyfile, Session, SourceKind, observations, required_path};
 use jmap_proto::Id;
 use jmap_proto::contacts::{
@@ -1969,9 +1971,26 @@ fn replacing_the_picture_through_eds_patches_the_entry_it_replaces() {
         Some(PHOTO_MEDIA_TYPE),
         "{card:?}"
     );
+    // An edited picture goes to the server as an upload, and the card names
+    // the blob (RFC 9610 §2). The bytes of that blob are the check.
     assert_eq!(
-        picture.uri.as_deref(),
-        Some(format!("data:{PHOTO_MEDIA_TYPE};base64,{REPLACEMENT_PHOTO_BASE64}").as_str()),
+        picture.uri, None,
+        "the edited picture went inline, not as an upload: {card:?}"
+    );
+    let blob_id = picture
+        .blob_id
+        .as_ref()
+        .unwrap_or_else(|| panic!("the edited picture names no blob: {card:?}"));
+    let blob = state
+        .account(&account_id)
+        .expect("the mock's default account")
+        .blobs
+        .get(blob_id)
+        .unwrap_or_else(|| panic!("the server has no blob {blob_id}: {card:?}"));
+    assert_eq!(blob.content_type, PHOTO_MEDIA_TYPE, "{card:?}");
+    assert_eq!(
+        base64::engine::general_purpose::STANDARD.encode(&blob.data),
+        REPLACEMENT_PHOTO_BASE64,
         "the picture the user chose did not reach the server: {card:?}"
     );
     let logo = &media[SEEDED_LOGO_KEY];
