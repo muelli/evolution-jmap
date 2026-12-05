@@ -12,6 +12,9 @@ SPDX-License-Identifier: GPL-3.0-or-later
 `0.8.1-rc3` (2026-12-05) is the third release candidate.
 `0.8.1-rc4` (2026-12-05) is the fourth release candidate.
 
+- A save to an address book or a calendar could wait about one second
+  when the account renewed its sign-in token while the account went
+  offline or connected again.
 - An address book or a calendar could stop to synchronize until the next
   start of its service. This occurred when the account signed in again
   while a refresh read the full list from the server, which it does when
