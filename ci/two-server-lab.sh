@@ -4,7 +4,7 @@
 #
 # Two Stalwart servers that send each other mail, and no mail to anyone else.
 #
-# Usage: sudo ci/two-server-lab.sh up|down|reset|test|status|mail-matrix|invite-matrix
+# Usage: sudo ci/two-server-lab.sh up|down|reset|test|status|mail-matrix|invite-matrix|sharing-matrix
 #
 #   up      start the lab; the first start creates the servers and accounts
 #   down    remove the containers and networks; keep the state directory
@@ -13,6 +13,7 @@
 #   status  list the containers and the client ports
 #   mail-matrix [case...]  mail cases between the servers (docs/two-server-lab.md)
 #   invite-matrix          iMIP and server scheduling cases; needs LAB_CAL_AGENT
+#   sharing-matrix [case...]  delegation and sharing cases; needs LAB_CAL_AGENT
 #
 # Servers mail.a.test (alice, dave) and mail.b.test (bob, carol) and a DNS
 # stub sit on an internal Docker network without a route out. An nginx
@@ -330,7 +331,9 @@ cmd_matrix() {
 		fi
 	done
 	log "$1: Stalwart $(docker exec "$P-a" stalwart --version 2>/dev/null || echo "($STALWART_IMAGE)")"
-	python3 "$ROOT/ci/two-server-lab/matrix.py" "$@"
+	local script=matrix.py
+	[ "$1" = sharing-matrix ] && script=sharing.py
+	python3 "$ROOT/ci/two-server-lab/$script" "$@"
 }
 
 case "${1:-}" in
@@ -339,6 +342,6 @@ down) cmd_down ;;
 reset) cmd_reset ;;
 test) cmd_test ;;
 status) cmd_status ;;
-mail-matrix | invite-matrix) cmd_matrix "$@" ;;
-*) die "usage: $0 up|down|reset|test|status|mail-matrix|invite-matrix" ;;
+mail-matrix | invite-matrix | sharing-matrix) cmd_matrix "$@" ;;
+*) die "usage: $0 up|down|reset|test|status|mail-matrix|invite-matrix|sharing-matrix" ;;
 esac

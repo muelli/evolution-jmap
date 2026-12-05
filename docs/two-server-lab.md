@@ -26,6 +26,7 @@ sudo ci/two-server-lab.sh down    # stop the lab, keep the data
 sudo ci/two-server-lab.sh reset   # delete all data, then start again
 sudo ci/two-server-lab.sh mail-matrix     # mail cases between the servers
 sudo LAB_CAL_AGENT=/path/to/cal-agent ci/two-server-lab.sh invite-matrix
+sudo LAB_CAL_AGENT=/path/to/cal-agent ci/two-server-lab.sh sharing-matrix
 ```
 
 The first `up` makes the servers and the accounts. This takes approximately
@@ -107,6 +108,24 @@ messages and checks the `method` parameter of the `text/calendar` part.
 JMAP has no method that sends a counter proposal. Thus `bob` sends the
 `COUNTER` as an iMIP message (RFC 6047).
 
+## Sharing matrix
+
+`sharing-matrix` tests delegation and sharing. You can give case names (for
+example `case_shared_mailbox`) to do only those cases. Each case gives the
+rights of a level of the Sharing page of Evolution (`shareWith`, RFC 9670),
+and removes the shares at the end.
+
+| Case | Steps and checks |
+|---|---|
+| `case_delegation` | `carol` shares her calendar and all her mailboxes with `bob` (same server). `alice` invites `carol`. `bob` sees the invitation mail in the inbox of `carol` and the event in the calendar of `carol`. `bob` accepts for `carol` through `cal-agent` with `SENT-BY` on the attendee, then changes to tentative with JMAP only (`sentBy`). `alice` sees each answer and gets one `REPLY` each time. The `REPLY` must name `bob` in `SENT-BY` (RFC 5546 3.2.3). |
+| `case_shared_calendar` | `dave` shares his calendar and his address book with `alice` (same server). Each adds a card that the other sees. `bob` invites `dave`: the event is in the shared calendar, and `alice` sees it there. `alice` accepts for `dave`. `alice` adds an event to the calendar of `dave`. |
+| `case_shared_mailbox` | `bob` shares his inbox and a new folder with `carol` (same server). `alice` sends mail to `bob`. `carol` sees the same message. `carol` sets a flag, `bob` moves the message, `carol` moves it back. Each user sees each change, and there is one copy only. |
+
+The card that `alice` adds to the address book of `dave` is for `bob`.
+Thus the server of `dave` puts the invitation of `bob` in the calendar
+without an answer. `carol` adds `alice` to her address book for the same
+reason.
+
 ## A different client
 
 Each case has a send step and checks. The checks read both accounts with
@@ -156,4 +175,4 @@ Environment variables change the defaults:
 | `LAB_BIND` | all host addresses |
 | `LAB_PREFIX` | `twolab` (names of containers and networks) |
 | `LAB_B_MAX_SIZE` | `41943040` (SMTP size limit of server `b`, set by the matrix) |
-| `LAB_CAL_AGENT` | `cal-agent` (path of the program for `invite-matrix`) |
+| `LAB_CAL_AGENT` | `cal-agent` (path of the program for `invite-matrix` and `sharing-matrix`) |
