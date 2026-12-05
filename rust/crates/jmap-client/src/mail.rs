@@ -261,6 +261,11 @@ impl Client {
         Ok(response)
     }
 
+    /// True after the server refused `shareWith` in `Mailbox/get`: it does not share mailboxes.
+    pub fn mailbox_share_with_refused(&self) -> bool {
+        self.mailbox_share_with_refused.load(Ordering::Relaxed)
+    }
+
     /// Create a mailbox (`Mailbox/set`).
     ///
     /// Returns the created mailbox, including its server-assigned ID.
