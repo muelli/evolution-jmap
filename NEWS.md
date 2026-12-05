@@ -21,6 +21,9 @@ SPDX-License-Identifier: GPL-3.0-or-later
 - A chat address from a vCard 4.0 `IMPP` line keeps its work or home
   context and its preferred flag. Before, the `TYPE` and `PREF` were
   lost, and Evolution showed a work chat address as a home one.
+- An account with more mail folders than the server sends in one answer
+  (500 on Stalwart) shows all its folders. Before, the server refused the
+  folder list, and the account showed no folders.
 - The WebSocket connection stays open when the Evolution process is
   stopped and continued (SIGSTOP and SIGCONT). Before, Linux interrupted
   the wait for data, and the connection was dropped and opened again.
