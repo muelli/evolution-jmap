@@ -294,10 +294,9 @@ def audit_delegates_dialogs(editor):
 def audit_send_later_dialog():
     """Open a composer and audit the Send Later custom-time dialog.
 
-    The Custom Time item's handler runs a nested `gtk_dialog_run`, the same
-    shape `click_at` works around for a button in `audit_name_and_rule_
-    dialogs`; `menu_item` already runs the activating `doAction` call in a
-    child process for exactly this reason, so it is used here unchanged.
+    `menu_item` opens the dialog with AT-SPI `doAction`, as a screen reader
+    does. The Tab walk then fails if the dialog runs inside that call: the
+    first key press deadlocks the a11y bus dispatch.
     """
     select_folder(ACCOUNT, "Inbox")
     menu_item("File/New/Mail Message")
@@ -313,14 +312,7 @@ def audit_send_later_dialog():
     dialog = wait_for(lambda: window("Send Later"), "the Send Later custom-time dialog")
     audit_dialog(dialog, "Send Later")
     audit_mnemonics(dialog, "Send Later")
-    # No audit_tab_reachability here: a synthetic Tab from its first field
-    # (the EDateEdit's own date entry) hangs the whole application (every
-    # thread blocked on futex_wait_queue), not just this AT-SPI walk; the
-    # structurally identical name and rule dialogs above, opened the same
-    # `gtk_dialog_run` way, walk cleanly, so the gap is specific to
-    # EDateEdit itself, not this crate's code. Cause pinned down as far as
-    # this container allows (no cap_sys_ptrace for a backtrace). Flagged to the operator for a
-    # manual evo-test check; not a one-claim fix.
+    audit_tab_reachability(dialog, "Send Later")
     click_button(dialog, "Cancel")
     wait_for(lambda: window("Send Later") is None, "the dialog closes")
 
