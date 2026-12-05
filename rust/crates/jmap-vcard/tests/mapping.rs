@@ -140,10 +140,10 @@ fn maps_name_components_onto_the_structured_n_property() {
             let mut name_val = Name::default();
             name_val.full = Some("Dr. Vera Marie Oldenburg MSc".to_owned());
             name_val.components = Some(vec![
-                NameComponent::new("title", "Dr."),
+                NameComponent::new("surname", "Oldenburg"),
                 NameComponent::new("given", "Vera"),
                 NameComponent::new("given2", "Marie"),
-                NameComponent::new("surname", "Oldenburg"),
+                NameComponent::new("title", "Dr."),
                 NameComponent::new("credential", "MSc"),
             ]);
             name_val
@@ -185,6 +185,19 @@ fn derives_the_missing_half_of_the_name() {
     let name = card.name.unwrap();
     assert_eq!(name.full.as_deref(), Some("Vera Oldenburg"));
     assert_eq!(name.components, None);
+}
+
+#[test]
+fn name_components_follow_the_order_of_the_n_values() {
+    // RFC 9555 §2.5.5: without JSCOMPS, the order follows `N` from left to right.
+    let card = vcard_to_card(concat!(
+        "BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Dr. Jane Marie Doe\r\n",
+        "N:Doe;Jane;Marie;Dr.;PhD\r\nEND:VCARD\r\n"
+    ))
+    .expect("parse");
+    let components = card.name.unwrap().components.unwrap();
+    let kinds: Vec<&str> = components.iter().map(|c| c.kind.as_str()).collect();
+    assert_eq!(kinds, ["surname", "given", "given2", "title", "credential"]);
 }
 
 #[test]
@@ -4018,10 +4031,10 @@ fn maps_name_with_all_components_and_empty_prefix_suffix_faithfully() {
             let mut name_val = Name::default();
             name_val.full = Some("Prof. Dr. Vera Marie Oldenburg MSc Ph.D.".to_owned());
             name_val.components = Some(vec![
-                NameComponent::new("title", "Prof. Dr."),
+                NameComponent::new("surname", "Oldenburg"),
                 NameComponent::new("given", "Vera"),
                 NameComponent::new("given2", "Marie"),
-                NameComponent::new("surname", "Oldenburg"),
+                NameComponent::new("title", "Prof. Dr."),
                 NameComponent::new("credential", "MSc Ph.D."),
             ]);
             name_val
@@ -4231,7 +4244,15 @@ fn emits_a_comprehensive_vcard_via_calcard_and_roundtrips() {
     let back = vcard_to_card(&vcard).expect("parse back");
     assert_eq!(back.id, card.id);
     assert_eq!(back.uid, card.uid);
-    assert_eq!(back.name, card.name);
+    let name = back.name.as_ref().unwrap();
+    assert_eq!(name.full, card.name.as_ref().unwrap().full);
+    assert_eq!(
+        name.components,
+        Some(vec![
+            NameComponent::new("surname", "Oldenburg"),
+            NameComponent::new("given", "Vera"),
+        ])
+    );
     assert_eq!(
         back.emails.as_ref().unwrap().len(),
         card.emails.as_ref().unwrap().len()
@@ -7450,12 +7471,12 @@ fn unknown_and_vendor_x_properties_are_safely_ignored_by_vcard_reader() {
         Some("Dr. Vera Schmidt")
     );
     let name_comps = card.name.as_ref().unwrap().components.as_ref().unwrap();
-    assert_eq!(name_comps[0].kind, "title");
-    assert_eq!(name_comps[0].value, "Dr.");
+    assert_eq!(name_comps[0].kind, "surname");
+    assert_eq!(name_comps[0].value, "Schmidt");
     assert_eq!(name_comps[1].kind, "given");
     assert_eq!(name_comps[1].value, "Vera");
-    assert_eq!(name_comps[2].kind, "surname");
-    assert_eq!(name_comps[2].value, "Schmidt");
+    assert_eq!(name_comps[2].kind, "title");
+    assert_eq!(name_comps[2].value, "Dr.");
     assert!(card.emails.as_ref().unwrap().contains_key("e1"));
     assert!(card.phones.as_ref().unwrap().contains_key("p1"));
     assert!(card.addresses.as_ref().unwrap().contains_key("a1"));
@@ -8635,10 +8656,10 @@ fn rfc2426_value_escaping_across_all_vcard_properties_roundtrip() {
         Some("Dr. Alice Smith, Ph.D.; Junior\\Senior")
     );
     let name_comps = read_name.components.as_ref().unwrap();
-    assert_eq!(name_comps[0].value, "Dr., Prof.");
+    assert_eq!(name_comps[0].value, "Smith, Jr.");
     assert_eq!(name_comps[1].value, "Alice; Marie");
     assert_eq!(name_comps[2].value, "B.\\C.");
-    assert_eq!(name_comps[3].value, "Smith, Jr.");
+    assert_eq!(name_comps[3].value, "Dr., Prof.");
     assert_eq!(name_comps[4].value, "III; Esq.");
 
     // Assert nickname, titles, spouse, email, phone, links, keywords
@@ -13933,12 +13954,12 @@ fn vcard_21_outlook_representative_fixture_import_and_normalization() {
     let name = card.name.as_ref().expect("name");
     assert_eq!(name.full.as_deref(), Some("Dr. Erika Mustermann"));
     let components = name.components.as_ref().expect("components");
-    assert_eq!(components[0].kind, "title");
-    assert_eq!(components[0].value, "Dr.");
+    assert_eq!(components[0].kind, "surname");
+    assert_eq!(components[0].value, "Mustermann");
     assert_eq!(components[1].kind, "given");
     assert_eq!(components[1].value, "Erika");
-    assert_eq!(components[2].kind, "surname");
-    assert_eq!(components[2].value, "Mustermann");
+    assert_eq!(components[2].kind, "title");
+    assert_eq!(components[2].value, "Dr.");
 
     let orgs = card.organizations.as_ref().expect("organizations");
     assert_eq!(orgs["o1"].name.as_deref(), Some("Musterfirma GmbH"));
@@ -14143,8 +14164,8 @@ fn vcard_21_legacy_charsets_iso_8859_1_and_windows_1252_import() {
     let name1 = card1.name.as_ref().expect("name1");
     assert_eq!(name1.full.as_deref(), Some("Hans Müller"));
     let components1 = name1.components.as_ref().expect("components1");
-    assert_eq!(components1[0].value, "Hans");
-    assert_eq!(components1[1].value, "Müller");
+    assert_eq!(components1[0].value, "Müller");
+    assert_eq!(components1[1].value, "Hans");
 
     let notes1 = card1.notes.as_ref().expect("notes1");
     assert_eq!(
@@ -14388,10 +14409,10 @@ fn vcard_21_quoted_printable_soft_line_breaks_and_continuation() {
     let name = card.name.as_ref().expect("name");
     assert_eq!(name.full.as_deref(), Some("Timothy O'Connor, Jr."));
     let components = name.components.as_ref().expect("components");
-    assert_eq!(components[0].kind, "given");
-    assert_eq!(components[0].value, "Timothy; Jr.");
-    assert_eq!(components[1].kind, "surname");
-    assert_eq!(components[1].value, "O'Connor");
+    assert_eq!(components[0].kind, "surname");
+    assert_eq!(components[0].value, "O'Connor");
+    assert_eq!(components[1].kind, "given");
+    assert_eq!(components[1].value, "Timothy; Jr.");
 
     let orgs = card.organizations.as_ref().expect("orgs");
     assert_eq!(orgs["o1"].name.as_deref(), Some("Acme, Inc."));

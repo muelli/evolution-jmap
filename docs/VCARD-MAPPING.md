@@ -130,6 +130,8 @@ This table shows where the code lives:
   `restore_name_components` puts the parts back if the field still reads as the
   joined parts. If the user edited the field, the new text replaces the parts.
   The mapping does not write `phonetic`. It stays on the server.
+  When the mapping reads `N`, the components are in the order of the fields
+  (RFC 9555 §2.5.5).
 - `NICKNAME`: one line for each keyed entry, so that each entry keeps its
   `X-JMAP-KEY`. EDS shows the first line. A foreign `NICKNAME:Rob,Robbie,Boss`
   becomes one nickname `"Rob,Robbie,Boss"`, because EDS gives the value back as
