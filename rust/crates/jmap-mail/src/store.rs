@@ -524,6 +524,27 @@ impl JmapStore {
         }
     }
 
+    /// The pooled connection, and the account to ask: `owner`, or the own
+    /// account of the store. The read lock ends before the return.
+    fn connection_for(&self, owner: Option<&Id>) -> Result<(Arc<MailSync>, Id), StoreError> {
+        let connection = self.connection().ok_or(StoreError::Disconnected)?;
+        let sync = Arc::clone(read(connection).as_ref().ok_or(StoreError::Disconnected)?);
+        let account = owner.cloned().unwrap_or_else(|| sync.account_id().clone());
+        Ok((sync, account))
+    }
+
+    /// Runs `attempt`, and runs it again after a 401 when new credentials
+    /// are available.
+    fn retried<T>(
+        &self,
+        sync: &MailSync,
+        attempt: impl FnMut() -> Result<T, SyncError>,
+    ) -> Result<T, SyncError> {
+        retry_once_after(attempt, SyncError::is_unauthorized, || {
+            self.refresh_credentials(sync)
+        })
+    }
+
     /// The origin of the connected account (see [`crate::origin`]), or `None`
     /// when the store has no connection. See [`crate::summary::adopt_origin`]
     /// for its use.
@@ -633,11 +654,7 @@ impl JmapStore {
         let listing = match held {
             Some((state, tree, shared, generation)) => {
                 baseline_generation = Some(generation);
-                match retry_once_after(
-                    || sync.list_folders_since(&state, &shared),
-                    SyncError::is_unauthorized,
-                    || self.refresh_credentials(&sync),
-                ) {
+                match self.retried(&sync, || sync.list_folders_since(&state, &shared)) {
                     // Keep the tree, do not make a new equal one. Camel
                     // compares the forests it gets to find created and deleted
                     // folders, and each caller above keeps the same `Arc`.
@@ -663,11 +680,7 @@ impl JmapStore {
             }
             None => {
                 baseline_generation = None;
-                match retry_once_after(
-                    || sync.list_folders(),
-                    SyncError::is_unauthorized,
-                    || self.refresh_credentials(&sync),
-                ) {
+                match self.retried(&sync, || sync.list_folders()) {
                     Ok(listed) => Listing {
                         state: listed.state,
                         tree: Arc::new(listed.tree),
@@ -994,19 +1007,9 @@ impl JmapStore {
         mailbox: &Id,
         owner: Option<&Id>,
     ) -> Result<(State, Vec<MessageSummary>), StoreError> {
-        let connection = self.connection().ok_or(StoreError::Disconnected)?;
-        let sync = {
-            let guard = read(connection);
-            let sync = guard.as_ref().ok_or(StoreError::Disconnected)?;
-            Arc::clone(sync)
-        };
-        let account = owner.cloned().unwrap_or_else(|| sync.account_id().clone());
+        let (sync, account) = self.connection_for(owner)?;
         tracing::debug!(mailbox_id = mailbox.as_str(), "listing messages in mailbox");
-        match retry_once_after(
-            || sync.messages_as(&account, mailbox),
-            SyncError::is_unauthorized,
-            || self.refresh_credentials(&sync),
-        ) {
+        match self.retried(&sync, || sync.messages_as(&account, mailbox)) {
             Ok((state, list)) => {
                 tracing::debug!(
                     mailbox_id = mailbox.as_str(),
@@ -1057,24 +1060,16 @@ impl JmapStore {
         since: &State,
         held: usize,
     ) -> Result<MessageUpdate, StoreError> {
-        let connection = self.connection().ok_or(StoreError::Disconnected)?;
-        let sync = {
-            let guard = read(connection);
-            let sync = guard.as_ref().ok_or(StoreError::Disconnected)?;
-            Arc::clone(sync)
-        };
-        let account = owner.cloned().unwrap_or_else(|| sync.account_id().clone());
+        let (sync, account) = self.connection_for(owner)?;
         tracing::debug!(
             mailbox_id = mailbox.as_str(),
             since = since.as_str(),
             held,
             "fetching message changes"
         );
-        match retry_once_after(
-            || sync.messages_since_as(&account, mailbox, since, held),
-            SyncError::is_unauthorized,
-            || self.refresh_credentials(&sync),
-        ) {
+        match self.retried(&sync, || {
+            sync.messages_since_as(&account, mailbox, since, held)
+        }) {
             Ok(update) => {
                 tracing::debug!(
                     mailbox_id = mailbox.as_str(),
@@ -1103,18 +1098,9 @@ impl JmapStore {
     /// [`MailSync::quotas`] gives: a JMAP quota is not specific to a mailbox,
     /// so each folder of the account answers from the same list.
     pub fn quotas(&self) -> Result<Vec<jmap_proto::quota::Quota>, StoreError> {
-        let connection = self.connection().ok_or(StoreError::Disconnected)?;
-        let sync = {
-            let guard = read(connection);
-            let sync = guard.as_ref().ok_or(StoreError::Disconnected)?;
-            Arc::clone(sync)
-        };
+        let (sync, _) = self.connection_for(None)?;
         tracing::debug!("fetching account quotas");
-        match retry_once_after(
-            || sync.quotas(),
-            SyncError::is_unauthorized,
-            || self.refresh_credentials(&sync),
-        ) {
+        match self.retried(&sync, || sync.quotas()) {
             Ok(quotas) => {
                 tracing::debug!(count = quotas.len(), "fetched account quotas");
                 Ok(quotas)
@@ -1141,19 +1127,9 @@ impl JmapStore {
     /// accounts, so a shared mailbox's message must be fetched from its own
     /// account, not this store's.
     pub fn message_source(&self, uid: &Id, owner: Option<&Id>) -> Result<Vec<u8>, StoreError> {
-        let connection = self.connection().ok_or(StoreError::Disconnected)?;
-        let sync = {
-            let guard = read(connection);
-            let sync = guard.as_ref().ok_or(StoreError::Disconnected)?;
-            Arc::clone(sync)
-        };
-        let account = owner.cloned().unwrap_or_else(|| sync.account_id().clone());
+        let (sync, account) = self.connection_for(owner)?;
         tracing::debug!(uid = uid.as_str(), "fetching message source");
-        match retry_once_after(
-            || sync.message_source_as(&account, uid),
-            SyncError::is_unauthorized,
-            || self.refresh_credentials(&sync),
-        ) {
+        match self.retried(&sync, || sync.message_source_as(&account, uid)) {
             Ok(source) => {
                 tracing::debug!(
                     uid = uid.as_str(),
@@ -1194,19 +1170,9 @@ impl JmapStore {
         change: &KeywordChange,
         owner: Option<&Id>,
     ) -> Result<(), StoreError> {
-        let connection = self.connection().ok_or(StoreError::Disconnected)?;
-        let sync = {
-            let guard = read(connection);
-            let sync = guard.as_ref().ok_or(StoreError::Disconnected)?;
-            Arc::clone(sync)
-        };
-        let account = owner.cloned().unwrap_or_else(|| sync.account_id().clone());
+        let (sync, account) = self.connection_for(owner)?;
         tracing::debug!(uid = uid.as_str(), "setting message keywords");
-        match retry_once_after(
-            || sync.set_keywords_as(&account, uid, change),
-            SyncError::is_unauthorized,
-            || self.refresh_credentials(&sync),
-        ) {
+        match self.retried(&sync, || sync.set_keywords_as(&account, uid, change)) {
             Ok(()) => {
                 tracing::debug!(uid = uid.as_str(), "set message keywords");
                 Ok(())
@@ -1250,19 +1216,9 @@ impl JmapStore {
         owner: Option<&Id>,
         filing: &Filing,
     ) -> Result<(), StoreError> {
-        let connection = self.connection().ok_or(StoreError::Disconnected)?;
-        let sync = {
-            let guard = read(connection);
-            let sync = guard.as_ref().ok_or(StoreError::Disconnected)?;
-            Arc::clone(sync)
-        };
-        let account = owner.cloned().unwrap_or_else(|| sync.account_id().clone());
+        let (sync, account) = self.connection_for(owner)?;
         tracing::debug!(uid = uid.as_str(), "filing message");
-        match retry_once_after(
-            || sync.file_message_as(&account, uid, filing),
-            SyncError::is_unauthorized,
-            || self.refresh_credentials(&sync),
-        ) {
+        match self.retried(&sync, || sync.file_message_as(&account, uid, filing)) {
             Ok(()) => {
                 tracing::debug!(uid = uid.as_str(), "filed message");
                 Ok(())
@@ -1285,19 +1241,9 @@ impl JmapStore {
         owner: Option<&Id>,
         filing: &Filing,
     ) -> Result<Id, StoreError> {
-        let connection = self.connection().ok_or(StoreError::Disconnected)?;
-        let sync = {
-            let guard = read(connection);
-            let sync = guard.as_ref().ok_or(StoreError::Disconnected)?;
-            Arc::clone(sync)
-        };
-        let account = owner.cloned().unwrap_or_else(|| sync.account_id().clone());
-        retry_once_after(
-            || sync.transfer_as(&account, uid, filing),
-            SyncError::is_unauthorized,
-            || self.refresh_credentials(&sync),
-        )
-        .map_err(StoreError::from)
+        let (sync, account) = self.connection_for(owner)?;
+        self.retried(&sync, || sync.transfer_as(&account, uid, filing))
+            .map_err(StoreError::from)
     }
 
     /// The ids of the messages in `mailbox` that match `filter`, as the server
@@ -1324,19 +1270,9 @@ impl JmapStore {
         owner: Option<&Id>,
         filter: Filter<EmailQueryFilter>,
     ) -> Result<Vec<Id>, StoreError> {
-        let connection = self.connection().ok_or(StoreError::Disconnected)?;
-        let sync = {
-            let guard = read(connection);
-            let sync = guard.as_ref().ok_or(StoreError::Disconnected)?;
-            Arc::clone(sync)
-        };
-        let account = owner.cloned().unwrap_or_else(|| sync.account_id().clone());
+        let (sync, account) = self.connection_for(owner)?;
         tracing::debug!(mailbox_id = mailbox.as_str(), "searching mailbox");
-        match retry_once_after(
-            || sync.search_as(&account, mailbox, filter.clone()),
-            SyncError::is_unauthorized,
-            || self.refresh_credentials(&sync),
-        ) {
+        match self.retried(&sync, || sync.search_as(&account, mailbox, filter.clone())) {
             Ok(ids) => {
                 tracing::debug!(
                     mailbox_id = mailbox.as_str(),
@@ -1376,18 +1312,10 @@ impl JmapStore {
         trash: &Id,
         owner: Option<&Id>,
     ) -> Result<(), StoreError> {
-        let connection = self.connection().ok_or(StoreError::Disconnected)?;
-        let sync = {
-            let guard = read(connection);
-            let sync = guard.as_ref().ok_or(StoreError::Disconnected)?;
-            Arc::clone(sync)
-        };
-        let account = owner.cloned().unwrap_or_else(|| sync.account_id().clone());
-        retry_once_after(
-            || sync.trash_message_as(&account, uid, mailbox, trash),
-            SyncError::is_unauthorized,
-            || self.refresh_credentials(&sync),
-        )
+        let (sync, account) = self.connection_for(owner)?;
+        self.retried(&sync, || {
+            sync.trash_message_as(&account, uid, mailbox, trash)
+        })
         .map_err(Into::into)
     }
 
@@ -1422,23 +1350,13 @@ impl JmapStore {
         mailbox: &Id,
         owner: Option<&Id>,
     ) -> Result<(), StoreError> {
-        let connection = self.connection().ok_or(StoreError::Disconnected)?;
-        let sync = {
-            let guard = read(connection);
-            let sync = guard.as_ref().ok_or(StoreError::Disconnected)?;
-            Arc::clone(sync)
-        };
-        let account = owner.cloned().unwrap_or_else(|| sync.account_id().clone());
+        let (sync, account) = self.connection_for(owner)?;
         tracing::debug!(
             uid = uid.as_str(),
             mailbox_id = mailbox.as_str(),
             "expunging message"
         );
-        match retry_once_after(
-            || sync.expunge_message_as(&account, uid, mailbox),
-            SyncError::is_unauthorized,
-            || self.refresh_credentials(&sync),
-        ) {
+        match self.retried(&sync, || sync.expunge_message_as(&account, uid, mailbox)) {
             Ok(()) => {
                 tracing::debug!(
                     uid = uid.as_str(),
@@ -1491,13 +1409,7 @@ impl JmapStore {
         keywords: &Keywords,
         received_at: Option<i64>,
     ) -> Result<Id, StoreError> {
-        let connection = self.connection().ok_or(StoreError::Disconnected)?;
-        let sync = {
-            let guard = read(connection);
-            let sync = guard.as_ref().ok_or(StoreError::Disconnected)?;
-            Arc::clone(sync)
-        };
-        let account = owner.cloned().unwrap_or_else(|| sync.account_id().clone());
+        let (sync, account) = self.connection_for(owner)?;
         tracing::debug!(
             mailbox_id = mailbox.as_str(),
             size = source.len(),
@@ -1507,11 +1419,9 @@ impl JmapStore {
         // value (it uploads them as a blob) and a retry must send them again.
         // The `attempt` of `retry_once_after` must be safe to run two times.
         // Each other retried call here meets this by taking references.
-        match retry_once_after(
-            || sync.import_message_as(&account, mailbox, source.clone(), keywords, received_at),
-            SyncError::is_unauthorized,
-            || self.refresh_credentials(&sync),
-        ) {
+        match self.retried(&sync, || {
+            sync.import_message_as(&account, mailbox, source.clone(), keywords, received_at)
+        }) {
             Ok(id) => {
                 tracing::debug!(
                     mailbox_id = mailbox.as_str(),
@@ -1544,19 +1454,12 @@ impl JmapStore {
         keywords: &Keywords,
         received_at: Option<i64>,
     ) -> Result<Id, StoreError> {
-        let connection = self.connection().ok_or(StoreError::Disconnected)?;
-        let sync = {
-            let guard = read(connection);
-            let sync = guard.as_ref().ok_or(StoreError::Disconnected)?;
-            Arc::clone(sync)
-        };
-        let account = owner.cloned().unwrap_or_else(|| sync.account_id().clone());
-        let found = retry_once_after(
-            || sync.find_import_as(&account, mailbox, &source, received_at),
-            SyncError::is_unauthorized,
-            || self.refresh_credentials(&sync),
-        )
-        .map_err(StoreError::from)?;
+        let (sync, account) = self.connection_for(owner)?;
+        let found = self
+            .retried(&sync, || {
+                sync.find_import_as(&account, mailbox, &source, received_at)
+            })
+            .map_err(StoreError::from)?;
         if let Some(id) = found {
             tracing::debug!(
                 mailbox_id = mailbox.as_str(),
@@ -1624,11 +1527,9 @@ impl JmapStore {
             subscribed,
             "setting folder subscription"
         );
-        if let Err(failure) = retry_once_after(
-            || sync.set_subscribed_as(&account, mailbox, subscribed),
-            SyncError::is_unauthorized,
-            || self.refresh_credentials(sync),
-        ) {
+        if let Err(failure) = self.retried(sync, || {
+            sync.set_subscribed_as(&account, mailbox, subscribed)
+        }) {
             tracing::debug!(
                 mailbox_id = mailbox.as_str(),
                 subscribed,
@@ -1694,11 +1595,7 @@ impl JmapStore {
             name,
             "creating mail folder"
         );
-        let created = match retry_once_after(
-            || sync.create_folder_as(&account, parent, name),
-            SyncError::is_unauthorized,
-            || self.refresh_credentials(sync),
-        ) {
+        let created = match self.retried(sync, || sync.create_folder_as(&account, parent, name)) {
             Ok(created) => created,
             Err(failure) => {
                 tracing::debug!(
@@ -1751,11 +1648,7 @@ impl JmapStore {
         let sync = connection.as_ref().ok_or(StoreError::Disconnected)?;
         let account = owner.cloned().unwrap_or_else(|| sync.account_id().clone());
         tracing::debug!(mailbox_id = mailbox.as_str(), "deleting mail folder");
-        if let Err(failure) = retry_once_after(
-            || sync.delete_folder_as(&account, mailbox),
-            SyncError::is_unauthorized,
-            || self.refresh_credentials(sync),
-        ) {
+        if let Err(failure) = self.retried(sync, || sync.delete_folder_as(&account, mailbox)) {
             tracing::debug!(
                 mailbox_id = mailbox.as_str(),
                 ?failure,
@@ -1822,11 +1715,9 @@ impl JmapStore {
             name,
             "renaming mail folder"
         );
-        let path = match retry_once_after(
-            || sync.rename_folder_as(&account, &folder.id, parent, name),
-            SyncError::is_unauthorized,
-            || self.refresh_credentials(sync),
-        ) {
+        let path = match self.retried(sync, || {
+            sync.rename_folder_as(&account, &folder.id, parent, name)
+        }) {
             Ok(path) => path,
             Err(failure) => {
                 tracing::debug!(
