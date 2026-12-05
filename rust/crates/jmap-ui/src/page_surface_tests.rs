@@ -31,7 +31,8 @@ use glib_sys::{
     g_main_context_iteration, g_timeout_add, gboolean, gpointer,
 };
 use gobject_sys::{
-    GObject, GTypeInstance, g_object_ref_sink, g_object_unref, g_type_check_instance_is_a,
+    GObject, GTypeInstance, g_object_ref, g_object_ref_sink, g_object_unref,
+    g_type_check_instance_is_a,
 };
 use jmap_backend_core::marshal::read_string;
 use jmap_backend_core::subclass::register_static;
@@ -445,6 +446,12 @@ impl Page {
 
     /// The text of the status label of the page.
     fn status(&self) -> String {
+        // SAFETY: a live label.
+        unsafe { read_string(gtk_label_get_text(self.status_label().cast())).unwrap_or_default() }
+    }
+
+    /// The status label of the page.
+    fn status_label(&self) -> *mut GtkWidget {
         let labels: Vec<_> = self
             .widgets()
             .into_iter()
@@ -455,8 +462,7 @@ impl Page {
             })
             .collect();
         assert_eq!(labels.len(), 1, "the page has no single status label");
-        // SAFETY: a live label.
-        unsafe { read_string(gtk_label_get_text(labels[0].cast())).unwrap_or_default() }
+        labels[0]
     }
 
     /// The number of buttons that the user can click now.
@@ -1022,6 +1028,12 @@ fn destroyed_during_a_write(kind: &'static PageKind, uid: &'static str) {
         // SAFETY: a loaded page on the GTK test thread.
         unsafe { (kind.write)(&page) };
         hold.wait_until_held(WAIT);
+        pump_for(Duration::from_millis(100));
+        // The test keeps the label alive, to see what the answer does to it.
+        let label = page.status_label();
+        // SAFETY: a live label; the reference is released below.
+        unsafe { g_object_ref(label.cast()) };
+        let status = page.status();
         page.destroy();
         hold.release();
         if !kind.locks_while_writing {
@@ -1034,6 +1046,15 @@ fn destroyed_during_a_write(kind: &'static PageKind, uid: &'static str) {
         assert!(
             page.widgets().is_empty(),
             "the answer after the destroy added widgets to the page"
+        );
+        // SAFETY: the label is destroyed but the reference of the test keeps it.
+        let after = unsafe { read_string(gtk_label_get_text(label.cast())).unwrap_or_default() };
+        // SAFETY: the reference taken above.
+        unsafe { g_object_unref(label.cast()) };
+        eprintln!("DBG status={status:?} after={after:?}");
+        assert_eq!(
+            after, status,
+            "the answer after the destroy changed the status"
         );
     });
 }
