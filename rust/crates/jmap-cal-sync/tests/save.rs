@@ -2217,6 +2217,115 @@ fn undoing_an_edit_to_one_occurrence_removes_the_override() {
     assert_eq!(fixture.event(&id).recurrence_overrides, None);
 }
 
+/// `seed_daily` held in Room A.
+fn seed_daily_in_room_a(fixture: &Fixture) -> jmap_proto::Id {
+    let id = seed_daily(fixture);
+    fixture.patch(
+        &id,
+        json!({"locations": {"l1": {"@type": "Location", "name": "Room A"}}}),
+    );
+    id
+}
+
+#[test]
+fn moving_one_occurrence_to_another_room_reaches_the_server() {
+    let fixture = Fixture::start();
+    let id = seed_daily_in_room_a(&fixture);
+    let sync = fixture.sync();
+
+    let icalendar = sync.load_component(id.as_str()).unwrap().icalendar;
+    let edited = with_instance(
+        &icalendar,
+        &format!(
+            "BEGIN:VEVENT\r\n\
+             UID:{id}\r\n\
+             RECURRENCE-ID:20260116T090000Z\r\n\
+             DTSTART:20260116T090000Z\r\n\
+             DTEND:20260116T100000Z\r\n\
+             SUMMARY:Standup\r\n\
+             LOCATION;X-JMAP-KEY=l1:Room B\r\n\
+             ATTENDEE;CN=Bob:mailto:bob@example.com\r\n\
+             END:VEVENT\r\n"
+        ),
+    );
+    sync.save_component(&edited, Some(id.as_str())).unwrap();
+
+    let stored = fixture.event(&id);
+    let patch = &stored.recurrence_overrides.expect("an override")["2026-01-16T09:00:00"];
+    assert_eq!(
+        patch["locations"],
+        json!({"l1": {"@type": "Location", "name": "Room B"}}),
+        "{patch}"
+    );
+    assert_eq!(
+        patch["participants"]["p1"]["calendarAddress"], "mailto:bob@example.com",
+        "{patch}"
+    );
+    assert_eq!(
+        stored.locations.unwrap()["l1"]["name"],
+        "Room A",
+        "the other occurrences stay in Room A"
+    );
+}
+
+#[test]
+fn an_occurrence_in_another_room_survives_an_edit_to_another_occurrence() {
+    let fixture = Fixture::start();
+    let id = seed_daily_in_room_a(&fixture);
+    fixture.patch(
+        &id,
+        json!({"recurrenceOverrides": {
+            "2026-01-20T09:00:00": {"locations/l1/name": "Room B"},
+        }}),
+    );
+    let sync = fixture.sync();
+
+    let icalendar = sync.load_component(id.as_str()).unwrap().icalendar;
+    assert!(
+        icalendar.contains("LOCATION;X-JMAP-KEY=l1:Room B"),
+        "{icalendar}"
+    );
+    assert!(!icalendar.contains("RDATE"), "{icalendar}");
+    // The series comes first; the EXDATE goes on it alone.
+    let edited = icalendar.replacen(
+        "END:VEVENT\r\n",
+        "EXDATE:20260116T090000Z\r\nEND:VEVENT\r\n",
+        1,
+    );
+    sync.save_component(&edited, Some(id.as_str())).unwrap();
+
+    assert_eq!(
+        fixture.event(&id).recurrence_overrides,
+        Some(
+            [
+                ("2026-01-16T09:00:00".to_owned(), json!({"excluded": true})),
+                (
+                    "2026-01-20T09:00:00".to_owned(),
+                    json!({"locations": {"l1": {"@type": "Location", "name": "Room B"}}}),
+                )
+            ]
+            .into()
+        ),
+    );
+}
+
+#[test]
+fn an_unedited_occurrence_in_another_room_is_not_rewritten() {
+    let fixture = Fixture::start();
+    let id = seed_daily_in_room_a(&fixture);
+    let overrides = json!({"2026-01-20T09:00:00": {"locations/l1/name": "Room B"}});
+    fixture.patch(&id, json!({"recurrenceOverrides": overrides}));
+    let sync = fixture.sync();
+
+    let icalendar = sync.load_component(id.as_str()).unwrap().icalendar;
+    sync.save_component(&icalendar, Some(id.as_str())).unwrap();
+
+    assert_eq!(
+        serde_json::to_value(fixture.event(&id).recurrence_overrides).unwrap(),
+        overrides
+    );
+}
+
 #[test]
 fn an_instance_the_server_says_is_not_excluded_stays_spelled_that_way() {
     // RFC 8984 §4.3.4 defaults `excluded` to false. So an override that states false and

@@ -55,11 +55,11 @@
 //! - **`recurrenceOverrides` has the same problem one level down.** An `EXDATE`,
 //!   an `RDATE` and a `RECURRENCE-ID` component can say that an instance is off,
 //!   that it occurs, or that it occurs with a different title, start, zone,
-//!   duration, description, status, transparency, priority, privacy, set of tags or
-//!   set of reminders. They cannot say that it occurs at a different place or with
-//!   different guests. An override that only a bare `RDATE` can show comes back as
-//!   the empty patch and deletes what was not shown. Thus, if a server override
-//!   fails [`sends_recurrence_override`], the save does not touch the property. The
+//!   duration, description, status, transparency, priority, privacy, set of tags,
+//!   set of reminders, place or guest list (only when the instance's lines state
+//!   them whole). An override that only a bare `RDATE` can show comes back as the
+//!   empty patch and deletes what was not shown. Thus, if a server override fails
+//!   [`sends_recurrence_override`], the save does not touch the property. The
 //!   same applies when an override from the *save* holds a value that the save
 //!   cannot send, as for the series' `timeZone`.
 //! - **`timeZones` is not compared: the save only adds to it.** The map defines the

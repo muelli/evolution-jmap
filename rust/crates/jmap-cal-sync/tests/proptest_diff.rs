@@ -207,6 +207,10 @@
 //! an override that holds a tag or alert that the gate refuses. That case needs
 //! the three-event "expected" shape.
 //!
+//! `recurrence_overrides_restated_places_and_guests_round_trip` covers an
+//! instance's own `locations` and `participants`, in the shapes the reader makes.
+//! `base()` holds neither, so a present value always differs and is restated.
+//!
 //! `recurrence_overrides_restated_start_and_time_zone_round_trip` covers
 //! `start` and `timeZone`. Unlike the other seven fields, these do not compare
 //! against a `None` baseline. `start` is restated only when it differs from the
@@ -944,6 +948,40 @@ fn arb_restated_overrides() -> impl Strategy<Value = BTreeMap<String, Value>> {
     })
 }
 
+/// One instance's own place and guest list, each independently present, in the
+/// shapes `read_locations` and `read_participants` make.
+fn arb_restated_places_and_guests() -> impl Strategy<Value = Map<String, Value>> {
+    (
+        prop::option::of((arb_key(), arb_text())),
+        prop::option::of(prop::collection::btree_set("[a-z]{1,8}", 1..4)),
+    )
+        .prop_filter_map("at least one field restated", |(place, guests)| {
+            let mut patch = Map::new();
+            if let Some((key, name)) = place {
+                patch.insert(
+                    "locations".to_owned(),
+                    json!({key: {"@type": "Location", "name": name}}),
+                );
+            }
+            if let Some(guests) = guests {
+                let guests: Map<String, Value> = guests
+                    .into_iter()
+                    .enumerate()
+                    .map(|(n, user)| {
+                        let guest = json!({
+                            "@type": "Participant",
+                            "calendarAddress": format!("mailto:{user}@example.com"),
+                            "roles": {"attendee": true},
+                        });
+                        (format!("p{}", n + 1), guest)
+                    })
+                    .collect();
+                patch.insert("participants".to_owned(), Value::Object(guests));
+            }
+            (!patch.is_empty()).then_some(patch)
+        })
+}
+
 /// The `start` and `timeZone` restated fields of one instance, each
 /// independently present or absent. The filter removes a `start` that is equal
 /// to the id. `instance_patch` restates `start` only when it differs from the
@@ -1651,6 +1689,28 @@ proptest! {
         new_event.recurrence_overrides = (!new.is_empty()).then_some(new);
         let current = stable(old_event);
         let edited = stable(new_event);
+        round_trips(&current, &edited)?;
+    }
+
+    #[test]
+    fn recurrence_overrides_restated_places_and_guests_round_trip(
+        old in prop::collection::btree_map(arb_start(), arb_restated_places_and_guests(), 0..3),
+        new in prop::collection::btree_map(arb_start(), arb_restated_places_and_guests(), 0..3),
+    ) {
+        let overrides = |entries: BTreeMap<String, Map<String, Value>>| {
+            let entries: BTreeMap<String, Value> =
+                entries.into_iter().map(|(id, patch)| (id, Value::Object(patch))).collect();
+            (!entries.is_empty()).then_some(entries)
+        };
+        let mut old_event = base();
+        old_event.recurrence_overrides = overrides(old);
+        let mut new_event = base();
+        new_event.recurrence_overrides = overrides(new);
+        let current = stable(old_event.clone());
+        let edited = stable(new_event.clone());
+        // The component carries them: a reading that dropped them would agree trivially.
+        prop_assert_eq!(&current.recurrence_overrides, &old_event.recurrence_overrides);
+        prop_assert_eq!(&edited.recurrence_overrides, &new_event.recurrence_overrides);
         round_trips(&current, &edited)?;
     }
 
