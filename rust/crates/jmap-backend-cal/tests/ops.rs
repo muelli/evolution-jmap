@@ -1857,6 +1857,47 @@ fn a_guests_removal_with_the_flag_sends_no_answer() {
 }
 
 #[test]
+fn a_declined_invitation_that_is_not_cached_answers_and_stores_nothing() {
+    let fixture = Fixture::start();
+    let sync = fixture.scheduling_sync();
+    let mut error: *mut GError = ptr::null_mut();
+    // SAFETY: a valid error out-parameter.
+    let ok = unsafe { ops::answer(&sync, &invitation("DECLINED"), false, &mut error) };
+    assert_eq!(ok, GTRUE);
+    assert!(error.is_null());
+    assert_eq!(fixture.sent(), ["REPLY"]);
+    assert!(
+        fixture.replies()[0].contains("PARTSTAT=DECLINED"),
+        "{:?}",
+        fixture.replies()
+    );
+    assert_eq!(fixture.stored(), 0);
+}
+
+#[test]
+fn a_declined_invitation_that_is_cached_answers_and_keeps_the_event_for_eds() {
+    let fixture = Fixture::start();
+    let sync = fixture.scheduling_sync();
+    sync.save_component_with(
+        &invitation("NEEDS-ACTION"),
+        None,
+        Itip::Received { reply: false },
+    )
+    .unwrap();
+    let mut error: *mut GError = ptr::null_mut();
+    // SAFETY: a valid error out-parameter.
+    let ok = unsafe { ops::answer(&sync, &invitation("DECLINED"), true, &mut error) };
+    assert_eq!(ok, GTRUE);
+    assert_eq!(fixture.sent(), ["REPLY"]);
+    assert!(
+        fixture.replies()[0].contains("PARTSTAT=DECLINED"),
+        "{:?}",
+        fixture.replies()
+    );
+    assert_eq!(fixture.stored(), 1);
+}
+
+#[test]
 fn loading_nothing_is_an_invalid_argument_not_a_panic() {
     let fixture = Fixture::start();
     let mut error: *mut GError = ptr::null_mut();

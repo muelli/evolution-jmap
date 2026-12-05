@@ -179,10 +179,16 @@ These items come from the sources of EDS 3.52 and Evolution 3.52 (GNOME 46).
      a meeting that the user organizes, or delete that meeting. The save fails
      with a permission error. While the backend is offline, `receive_objects`
      fails.
+   - A declined invitation: `ecmb_receive_object_sync` in EDS deletes the
+     cached event, or creates nothing if the cache does not have it. Thus no
+     save sends the answer. The backend first saves the invitation with the
+     answer and `sendSchedulingMessages`, so the server sends the REPLY. If
+     the cache does not have the event, the backend then deletes it without
+     messages. EDS then gets the flag, so it sends nothing more.
    - Within that, two cases never ask the server to schedule, whatever the
-     opflags say. A removal always comes from a received CANCEL (the only
-     iTip method `receive_objects` turns into a delete), and RFC 5546 defines
-     no response to a CANCEL. A create or edit whose payload is not a real
+     opflags say. A removal comes from a received CANCEL, to which RFC 5546
+     defines no response, or from a declined invitation, whose answer went
+     out before. A create or edit whose payload is not a real
      invitation (`METHOD` absent or `PUBLISH`, RFC 5546 1.4: a plain import or
      a backup restore) is not something the user answered, so it must not
      silently mail a foreign organizer a reply either. Only a create or edit
@@ -216,7 +222,9 @@ These items come from the sources of EDS 3.52 and Evolution 3.52 (GNOME 46).
     EDS uploads the change later. The account's `ParticipantIdentity`
     addresses tell if the user is the organizer. `remove_component_with`
     ignores `Itip::Received`'s `reply` field entirely: a removal it describes
-    is always a received CANCEL, which never earns a reply. For a create or
+    is a received CANCEL or a declined invitation, and neither earns a
+    message from the removal. With `Itip::Suppress`, it asks the server for
+    the event and still schedules if `isOrigin` is true. For a create or
     edit, `jmap_cal_sync::is_import` reads `receive_objects_sync`'s raw
     payload for a top-level `METHOD`; the calendar backend sets a second mark
     when it is absent or `PUBLISH`, and `Itip::Received`'s `reply` is forced

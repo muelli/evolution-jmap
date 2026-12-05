@@ -4,7 +4,7 @@
 //! `ECalMetaBackend` subclass for JMAP calendars.
 //! Bridges EDS calendar factory requests to [`ops`] and [`connect`] operations.
 
-use std::ffi::CStr;
+use std::ffi::{CStr, CString};
 use std::ops::Deref;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -12,19 +12,25 @@ use std::sync::{Mutex, RwLock};
 
 use eds_sys::{
     E_CACHE_LOCK_WRITE, E_CACHE_UNLOCK_COMMIT, E_CAL_CLIENT_ERROR_OBJECT_NOT_FOUND,
-    E_CAL_OBJ_MOD_ALL, E_CAL_OBJ_MOD_THIS, E_CLIENT_ERROR_REPOSITORY_OFFLINE,
-    E_SOURCE_EXTENSION_AUTHENTICATION, EBackend, ECalBackend, ECalBackendSync, ECalComponent,
-    ECalMetaBackend, ECalMetaBackendClass, ECalObjModType, ECalOperationFlags, EConflictResolution,
-    EDataCal, ENamedParameters, ESourceAuthentication, ESourceAuthenticationResult,
-    GTlsCertificateFlags, ICalComponent, e_backend_get_source, e_cache_lock, e_cache_unlock,
-    e_cal_backend_set_writable, e_cal_backend_sync_modify_objects, e_cal_cache_get_component,
-    e_cal_cache_get_component_extra, e_cal_client_error_create, e_cal_component_get_as_string,
-    e_cal_component_get_uid, e_cal_meta_backend_ensure_connected_sync, e_cal_meta_backend_get_type,
+    E_CAL_OBJ_MOD_ALL, E_CAL_OBJ_MOD_THIS, E_CAL_OPERATION_FLAG_DISABLE_ITIP_MESSAGE,
+    E_CLIENT_ERROR_REPOSITORY_OFFLINE, E_SOURCE_EXTENSION_AUTHENTICATION, EBackend, ECalBackend,
+    ECalBackendSync, ECalComponent, ECalMetaBackend, ECalMetaBackendClass, ECalObjModType,
+    ECalOperationFlags, EConflictResolution, EDataCal, ENamedParameters, ESourceAuthentication,
+    ESourceAuthenticationResult, GTlsCertificateFlags, I_CAL_METHOD_REQUEST,
+    I_CAL_RECURRENCEID_PROPERTY, I_CAL_VCALENDAR_COMPONENT, I_CAL_VEVENT_COMPONENT, ICalComponent,
+    e_backend_get_source, e_cache_lock, e_cache_unlock, e_cal_backend_get_registry,
+    e_cal_backend_set_writable, e_cal_backend_sync_modify_objects, e_cal_backend_user_declined,
+    e_cal_cache_get_component, e_cal_cache_get_component_extra,
+    e_cal_cache_get_components_by_uid_as_string, e_cal_client_error_create,
+    e_cal_component_get_as_string, e_cal_component_get_uid,
+    e_cal_meta_backend_ensure_connected_sync, e_cal_meta_backend_get_type,
     e_cal_meta_backend_info_free, e_cal_meta_backend_process_changes_sync,
     e_cal_meta_backend_ref_cache, e_cal_meta_backend_schedule_refresh,
     e_cal_util_set_alarm_acknowledged, e_client_error_create, e_source_authentication_dup_user,
-    e_source_authentication_get_type, e_util_free_nullable_object_slist, i_cal_component_get_uid,
-    time_t,
+    e_source_authentication_get_type, e_util_free_nullable_object_slist,
+    i_cal_component_get_first_component, i_cal_component_get_first_property,
+    i_cal_component_get_method, i_cal_component_get_uid, i_cal_component_isa,
+    i_cal_component_new_from_string, time_t,
 };
 use gio_sys::GCancellable;
 use glib_sys::{
@@ -47,7 +53,7 @@ use jmap_backend_core::retry::retry_on_authentication_failure;
 use jmap_backend_core::source::{backend_source, destination_address};
 use jmap_backend_core::subclass::{self, ObjectSubclass};
 use jmap_backend_core::trampoline::{guard, guard_bool, guard_value};
-use jmap_cal_sync::{CalSync, ComponentInfo, SyncError};
+use jmap_cal_sync::{CalSync, ComponentInfo, Itip, SyncError};
 use jmap_client::Credentials;
 
 use crate::connect::{self, ACCEPTED_AUTH_RESULT, write_auth_result};
@@ -686,6 +692,8 @@ unsafe extern "C" fn discard_alarm_sync(
 /// When `calobj`'s top-level `METHOD` is absent or `PUBLISH` (the shape of a
 /// plain import or backup restore, not a real invitation), the mark also
 /// tells the sync layer never to reply: see [`scheduling::received`].
+/// For a declined invitation, the server sends the answer first, and the
+/// meta backend then gets `E_CAL_OPERATION_FLAG_DISABLE_ITIP_MESSAGE`.
 /// The call fails while the backend cannot connect. If the backend goes offline
 /// after this check, the meta backend queues the change with the marked opflags.
 unsafe extern "C" fn receive_objects_sync(
@@ -709,10 +717,102 @@ unsafe extern "C" fn receive_objects_sync(
             {
                 return;
             }
-            let opflags =
-                scheduling::received(opflags, read_string(calobj).as_deref().unwrap_or_default());
+            let text = read_string(calobj).unwrap_or_default();
+            let mut opflags = scheduling::received(opflags, &text);
+            if scheduling::itip(opflags) == (Itip::Received { reply: true })
+                && let Some(uid) = declined_invitation(backend.cast(), calobj)
+            {
+                let cached = cached(backend.cast(), &uid, cancellable);
+                let answered = with_connection(
+                    "receive_objects_sync",
+                    backend.cast(),
+                    cancellable,
+                    error,
+                    |sync, error| ops::answer(sync, &text, cached, error),
+                );
+                if answered == GFALSE {
+                    return;
+                }
+                opflags |= E_CAL_OPERATION_FLAG_DISABLE_ITIP_MESSAGE;
+            }
             parent(backend, cal, cancellable, calobj, opflags, error);
         })
+    }
+}
+
+/// Returns the `UID` of a REQUEST in `calobj` that the user declined.
+///
+/// For it, `ecmb_receive_object_sync` (EDS `e-cal-meta-backend.c`) deletes
+/// the cached event or creates nothing, so no save sends the answer.
+/// Only a full event: an occurrence (`RECURRENCE-ID`) returns `None`.
+///
+/// # Safety
+///
+/// `backend` must point to a valid `ECalBackend`; `calobj` must be null or a valid string.
+unsafe fn declined_invitation(backend: *mut ECalBackend, calobj: *const gchar) -> Option<String> {
+    // SAFETY: `backend` is valid by contract; each libical object is freed once.
+    unsafe {
+        let registry = e_cal_backend_get_registry(backend);
+        if calobj.is_null() || registry.is_null() {
+            return None;
+        }
+        let top = i_cal_component_new_from_string(calobj);
+        if top.is_null() {
+            return None;
+        }
+        let mut uid = None;
+        if i_cal_component_isa(top) == I_CAL_VCALENDAR_COMPONENT
+            && i_cal_component_get_method(top) == I_CAL_METHOD_REQUEST
+        {
+            let event = i_cal_component_get_first_component(top, I_CAL_VEVENT_COMPONENT);
+            if !event.is_null() {
+                let rid = i_cal_component_get_first_property(event, I_CAL_RECURRENCEID_PROPERTY);
+                if rid.is_null() {
+                    if e_cal_backend_user_declined(registry, event) != GFALSE {
+                        uid = read_string(i_cal_component_get_uid(event));
+                    }
+                } else {
+                    g_object_unref(rid.cast());
+                }
+                g_object_unref(event.cast());
+            }
+        }
+        g_object_unref(top.cast());
+        uid
+    }
+}
+
+/// Whether the cache holds an event or an occurrence with `uid`, as `ecmb_receive_object_sync` asks.
+///
+/// # Safety
+///
+/// `meta_backend` must point to a valid `ECalMetaBackend`.
+unsafe fn cached(
+    meta_backend: *mut ECalMetaBackend,
+    uid: &str,
+    cancellable: *mut GCancellable,
+) -> bool {
+    let Ok(uid) = CString::new(uid) else {
+        return false;
+    };
+    // SAFETY: `meta_backend` is valid by contract; the cache ref and the list are freed here.
+    unsafe {
+        let cache = e_cal_meta_backend_ref_cache(meta_backend);
+        if cache.is_null() {
+            return false;
+        }
+        let mut found: *mut GSList = ptr::null_mut();
+        let ok = e_cal_cache_get_components_by_uid_as_string(
+            cache,
+            uid.as_ptr(),
+            &mut found,
+            cancellable,
+            ptr::null_mut(),
+        );
+        let held = ok != GFALSE && !found.is_null();
+        g_slist_free_full(found, Some(g_free));
+        g_object_unref(cache.cast());
+        held
     }
 }
 

@@ -12,6 +12,9 @@
  * 2. It receives an invitation from Vera, accepted by Olga.
  * 3. It creates a meeting of Olga with Ida, and then receives a REQUEST with
  *    the same UID that adds a third address as a guest.
+ * 4. It receives an invitation from Vera, declined by Olga. The calendar does
+ *    not have it.
+ * 5. It receives the invitation of step 2 again, now declined by Olga.
  *
  * `rust/crates/jmap-functional/tests/calendar-received.rs` runs this program
  * and does the assertions on the outbox of the mock. The program writes one
@@ -159,6 +162,24 @@ main (int argc,
 		g_print ("own-message=%s\n", error ? error->message : "");
 		g_clear_error (&error);
 	}
+
+	/* Step 4. */
+	if (!receive (E_CAL_CLIENT (client),
+		      request ("declined@functional", VERA,
+			       "ATTENDEE;PARTSTAT=ACCEPTED:" VERA "\r\n"
+			       "ATTENDEE;PARTSTAT=DECLINED;RSVP=TRUE:" OLGA "\r\n"),
+		      &error))
+		return functional_fail ("receive-declined", error);
+	g_print ("received-declined=1\n");
+
+	/* Step 5. */
+	if (!receive (E_CAL_CLIENT (client),
+		      request ("invitation@functional", VERA,
+			       "ATTENDEE;PARTSTAT=ACCEPTED:" VERA "\r\n"
+			       "ATTENDEE;PARTSTAT=DECLINED;RSVP=TRUE:" OLGA "\r\n"),
+		      &error))
+		return functional_fail ("receive-declined-cached", error);
+	g_print ("received-declined-cached=1\n");
 
 	g_free (own_uid);
 	g_object_unref (client);

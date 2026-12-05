@@ -26,6 +26,9 @@ const STRANGERS: [&str; 2] = [
     "mailto:second-stranger@example.net",
 ];
 
+const OLGA_IDENTITY: &str = "[Data Source]\nDisplayName=Olga\nEnabled=true\n\n\
+                             [Mail Identity]\nAddress=olga@example.com\nName=Olga\n";
+
 fn keyfile(port: u16) -> String {
     Keyfile::new(SourceKind::Calendar, port).to_string()
 }
@@ -56,6 +59,8 @@ fn received_components_never_make_the_server_invite_anyone_in_the_users_name() {
 
     let mut session = Session::new(format!("{}/calendar-received", env!("CARGO_TARGET_TMPDIR")));
     session.write_source("jmap-functional", &keyfile(port));
+    // EDS asks the mail identities if the user declined (`e_cal_backend_user_declined`).
+    session.write_source("olga-identity", OLGA_IDENTITY);
     session.stage_calendar_backend(&module);
 
     let output = session.run(&client, &["jmap-functional"]);
@@ -89,16 +94,36 @@ fn received_components_never_make_the_server_invite_anyone_in_the_users_name() {
         .collect();
     sent.sort();
 
-    // Only the user's own create invites (Ida), and the accepted invitation
-    // answers its organizer (Vera). No stranger gets a message.
+    // Only the user's own create invites (Ida). The accepted invitation and
+    // the two declined ones answer their organizer (Vera). No stranger gets a message.
     assert_eq!(
         sent,
         [
+            ("REPLY".to_owned(), VERA.to_owned()),
+            ("REPLY".to_owned(), VERA.to_owned()),
             ("REPLY".to_owned(), VERA.to_owned()),
             ("REQUEST".to_owned(), IDA.to_owned()),
         ],
         "{report}"
     );
+    let account = state
+        .account(&account_id)
+        .expect("the mock's default account");
+    let declined: Vec<_> = account
+        .scheduling_outbox
+        .iter()
+        .filter(|message| message.ical.contains("PARTSTAT=DECLINED"))
+        .filter_map(|message| message.uid.clone())
+        .collect();
+    assert_eq!(declined.len(), 2, "{declined:?}\n{report}");
+    assert!(
+        account
+            .calendar_events
+            .iter()
+            .all(|(_, event)| event.uid.as_deref() != Some("declined@functional")),
+        "a declined invitation stays on the server\n{report}"
+    );
+    assert_eq!(seen("received-declined-cached"), Some("1"), "{report}");
     assert!(
         sent.iter().all(|(_, to)| !STRANGERS.contains(&to.as_str())),
         "{report}"
