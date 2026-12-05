@@ -390,6 +390,7 @@ fn connect_and_stream(
 
     stream.set_read_timeout(Some(timeouts.read_head))?;
     stream.set_write_timeout(Some(timeouts.connect))?;
+    let head_socket = stream.try_clone()?;
 
     // Store a socket handle before starting the TLS handshake.
     // Calling `shutdown()` on this clone aborts pending I/O operations.
@@ -408,7 +409,7 @@ fn connect_and_stream(
         return Ok(());
     }
 
-    let mut conn = if parts.tls {
+    let conn = if parts.tls {
         let server_name = ServerName::try_from(parts.host.clone()).map_err(|error| {
             io::Error::other(format!(
                 "not a valid TLS server name: {:?}: {error}",
@@ -447,10 +448,20 @@ fn connect_and_stream(
         request.push_str("\r\n");
     }
     request.push_str("\r\n");
+    let mut conn = HeadDeadline {
+        inner: conn,
+        socket: head_socket,
+        deadline: Some(Instant::now() + timeouts.read_head),
+        write_timeout: timeouts.connect,
+    };
     conn.write_all(request.as_bytes())?;
 
     let mut reader = BufReader::new(conn);
     read_response_head(&mut reader)?;
+    reader.get_mut().deadline = None;
+    let socket = &reader.get_ref().socket;
+    socket.set_write_timeout(Some(timeouts.connect))?;
+    socket.set_read_timeout(Some(timeouts.stream_read))?;
 
     if is_reconnect {
         let count = ctx.reconnect_count.fetch_add(1, Ordering::SeqCst) + 1;
@@ -463,10 +474,6 @@ fn connect_and_stream(
             last_event_id: last_id,
             reconnect_count: count,
         });
-    }
-
-    if let Some(sock) = ctx.socket.lock().expect("socket lock poisoned").as_ref() {
-        let _ = sock.set_read_timeout(Some(timeouts.stream_read));
     }
 
     let mut body = BufReader::new(ChunkedBody::new(reader));
@@ -503,6 +510,55 @@ impl Write for Conn {
             Conn::Plain(stream) => stream.flush(),
             Conn::Tls(stream) => stream.flush(),
         }
+    }
+}
+
+/// Holds the request write and the response head to one deadline, against a server that drips header lines.
+struct HeadDeadline<S> {
+    inner: S,
+    socket: TcpStream,
+    deadline: Option<Instant>,
+    write_timeout: Duration,
+}
+
+impl<S> HeadDeadline<S> {
+    fn time_left(&self) -> io::Result<Option<Duration>> {
+        let Some(deadline) = self.deadline else {
+            return Ok(None);
+        };
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "eventsource response head did not arrive in time",
+            ));
+        }
+        Ok(Some(left))
+    }
+}
+
+impl<S: Read> Read for HeadDeadline<S> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if let Some(left) = self.time_left()? {
+            self.socket.set_read_timeout(Some(left))?;
+        }
+        self.inner.read(buf)
+    }
+}
+
+impl<S: Write> Write for HeadDeadline<S> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if let Some(left) = self.time_left()? {
+            // The TLS handshake reads inside this write.
+            self.socket.set_read_timeout(Some(left))?;
+            self.socket
+                .set_write_timeout(Some(left.min(self.write_timeout)))?;
+        }
+        self.inner.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
     }
 }
 
@@ -1166,6 +1222,49 @@ mod tests {
         ] {
             assert!(!safe_header_name(name), "{name:?} must be refused");
         }
+    }
+
+    #[test]
+    fn the_stream_gets_its_timeouts_back_after_the_head() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let url = format!("http://{}/es", listener.local_addr().expect("addr"));
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+            let mut line = String::new();
+            while reader.read_line(&mut line).expect("request") > 2 {
+                line.clear();
+            }
+            let data = serde_json::to_string(&changed("a1", "Mailbox", "s1")).expect("json");
+            let frame = format!("event: state\ndata: {data}\n\n");
+            let head = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
+            let body = format!("{:x}\r\n{frame}\r\n", frame.len());
+            stream
+                .write_all(format!("{head}{body}").as_bytes())
+                .expect("write");
+            stream
+        });
+        let timeouts = EventSourceTimeouts {
+            connect: Duration::from_secs(7),
+            read_head: Duration::from_secs(3),
+            stream_read: Duration::from_secs(300),
+        };
+        let mut subscription = EventSourceSubscription::start_with_timeouts(
+            url,
+            SharedHeaders::new(Vec::new()),
+            CancelFlag::default(),
+            timeouts,
+        );
+        assert!(subscription.recv_timeout(Duration::from_secs(5)).is_some());
+        let (read, write) = {
+            let socket = subscription.socket.lock().expect("lock");
+            let socket = socket.as_ref().expect("connected");
+            (socket.read_timeout().ok(), socket.write_timeout().ok())
+        };
+        subscription.stop();
+        drop(server.join());
+        assert_eq!(read, Some(Some(timeouts.stream_read)));
+        assert_eq!(write, Some(Some(timeouts.connect)));
     }
 
     /// A hostile server picks the bearer token and the `eventSourceUrl`. With
