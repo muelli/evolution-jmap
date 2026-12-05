@@ -664,7 +664,7 @@ impl WebSocketConnection {
         let addrs =
             host_lookup::resolve(&parsed.dial, deadline, &is_cancelled).map_err(|e| match e {
                 LookupError::Cancelled => WsConnectFailure::Cancelled,
-                LookupError::Failed(msg) => WsConnectFailure::transient(Error::Transport(msg)),
+                LookupError::Failed(msg) => WsConnectFailure::transient(Error::Unreachable(msg)),
             })?;
         for addr in addrs {
             if is_cancelled() {
@@ -689,7 +689,7 @@ impl WebSocketConnection {
             let msg = last_error
                 .map(|e| e.to_string())
                 .unwrap_or_else(|| format!("could not connect to {}", parsed.dial));
-            WsConnectFailure::transient(Error::Transport(msg))
+            WsConnectFailure::transient(Error::Unreachable(msg))
         })?;
 
         // Disable Nagle so small JMAP request frames flush immediately.
@@ -1961,7 +1961,7 @@ fn connect_and_stream_push(
     let addrs = match host_lookup::resolve(&parsed.dial, deadline, &|| cancel.is_cancelled()) {
         Ok(addrs) => addrs,
         Err(LookupError::Cancelled) => return Ok(()),
-        Err(LookupError::Failed(msg)) => return Err(Error::Transport(msg)),
+        Err(LookupError::Failed(msg)) => return Err(Error::Unreachable(msg)),
     };
     for addr in addrs {
         if cancel.is_cancelled() {
@@ -1986,7 +1986,7 @@ fn connect_and_stream_push(
         let msg = last_error
             .map(|e| e.to_string())
             .unwrap_or_else(|| format!("could not connect to {}", parsed.dial));
-        Error::Transport(msg)
+        Error::Unreachable(msg)
     })?;
 
     *ctx.socket.lock().unwrap() = Some(
@@ -2530,7 +2530,10 @@ mod tests {
         let start = Instant::now();
         let result = connect_and_stream_push(config, &CancelFlag::new(), &sender, &ctx, false);
         let elapsed = start.elapsed();
-        assert!(matches!(result, Err(Error::Transport(_))), "got {result:?}");
+        assert!(
+            matches!(result, Err(Error::Unreachable(_))),
+            "got {result:?}"
+        );
         assert!(
             elapsed < Duration::from_secs(1),
             "the connect timeout is 300 ms, the push connect took {elapsed:?}"

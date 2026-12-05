@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `Error::Unreachable` and `TransportError::Unreachable`: the name lookup or the connect to the server failed. Before, these were `Error::Transport`, which is now only for failures after the connect and for TLS. An exhaustive `match` on `Error` needs the new arm.
 - `UnifiedPushItem::FallbackConnected`: the fallback EventSource stream of a `UnifiedPushSubscription` connected, for the first time or after a drop. Before, the subscription dropped the connect and reconnect reports of that stream.
 - `EventSourceItem::Connected` and `WebSocketPushItem::Connected`: the first connection attempt gave a stream. A caller refreshes on it, because a change from before the stream gets no push. A first connect after a failed attempt is still `Reconnected`. An exhaustive `match` on these enums needs the new arm.
 - `Client::sieve_scripts_with_state`, which also returns the `SieveScript/get` state, for an `ifInState` guard on a later `SieveScript/set` (RFC 8620 Section 5.3).

@@ -166,6 +166,7 @@ pub fn discover(
         .map_err(|error| match error {
             TransportError::Cancelled => Error::Cancelled,
             TransportError::Failed(message) => Error::Transport(message),
+            TransportError::Unreachable(message) => Error::Unreachable(message),
             TransportError::ResponseTooLarge { limit } => Error::ResponseTooLarge { limit },
         })?;
 
@@ -316,6 +317,7 @@ pub fn register_client(
         .map_err(|error| match error {
             TransportError::Cancelled => Error::Cancelled,
             TransportError::Failed(message) => Error::Transport(message),
+            TransportError::Unreachable(message) => Error::Unreachable(message),
             TransportError::ResponseTooLarge { limit } => Error::ResponseTooLarge { limit },
         })?;
 
@@ -497,6 +499,7 @@ fn token_request(
         .map_err(|error| match error {
             TransportError::Cancelled => Error::Cancelled,
             TransportError::Failed(message) => Error::Transport(message),
+            TransportError::Unreachable(message) => Error::Unreachable(message),
             TransportError::ResponseTooLarge { limit } => Error::ResponseTooLarge { limit },
         })?;
 
