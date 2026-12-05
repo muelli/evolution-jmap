@@ -107,6 +107,17 @@ impl Backend {
         assert_eq!(ok, GTRUE, "connect_sync failed");
     }
 
+    fn disconnect(&self) {
+        let disconnect = self
+            .class()
+            .parent_class
+            .disconnect_sync
+            .expect("disconnect_sync");
+        // SAFETY: a live backend; a NULL cancellable and a NULL error are allowed.
+        let ok = unsafe { disconnect(self.raw, ptr::null_mut(), ptr::null_mut()) };
+        assert_eq!(ok, GTRUE, "disconnect_sync failed");
+    }
+
     fn rename(&self, name: &str) {
         let name = CString::new(name).unwrap();
         // SAFETY: a live source; the setter copies the string.
@@ -131,7 +142,7 @@ impl Backend {
             .parent_class
             .source_changed
             .expect("source_changed");
-        // SAFETY: a live, connected backend.
+        // SAFETY: a live backend, with or without a connection.
         unsafe { source_changed(self.raw) };
     }
 }
@@ -151,6 +162,19 @@ fn calendar_sets(server: &MockServer) -> usize {
         .iter()
         .filter(|name| *name == "Calendar/set")
         .count()
+}
+
+fn server_colors(server: &MockServer) -> Vec<String> {
+    let state = server.state();
+    let state = state.lock().expect("mock state lock");
+    let account = state
+        .account(&server.account_id())
+        .expect("the default account");
+    account
+        .calendars
+        .iter()
+        .filter_map(|(_, c)| c.color.clone())
+        .collect()
 }
 
 fn server_with_calendar() -> MockServer {
@@ -255,5 +279,85 @@ fn a_colour_change_on_the_server_is_not_sent_back() {
         calendar_sets(&server),
         1,
         "a colour change by the user after a server change must reach the server"
+    );
+}
+
+#[test]
+fn a_colour_change_before_the_first_connection_is_sent_at_the_connection() {
+    let server = server_with_calendar();
+    let backend = Backend::new(&server, Some("#ff8800"));
+
+    backend.recolor("#33d17a");
+    backend.connect();
+
+    assert_eq!(
+        calendar_sets(&server),
+        1,
+        "the colour that the user set before the first connection must reach the server once"
+    );
+    assert_eq!(server_colors(&server), vec!["#33d17a".to_owned()]);
+
+    backend.rename("Personal, renamed");
+    assert_eq!(calendar_sets(&server), 1, "a rename sent the colour again");
+}
+
+#[test]
+fn a_colour_change_without_a_connection_is_sent_at_the_next_connection() {
+    let server = server_with_calendar();
+    let backend = Backend::new(&server, Some("#ff8800"));
+    backend.connect();
+    backend.disconnect();
+
+    backend.recolor("#33d17a");
+    assert_eq!(calendar_sets(&server), 0, "no connection, no request");
+    backend.connect();
+
+    assert_eq!(
+        calendar_sets(&server),
+        1,
+        "the colour that the user set with no connection must reach the server once"
+    );
+    assert_eq!(server_colors(&server), vec!["#33d17a".to_owned()]);
+}
+
+#[test]
+fn a_rename_without_a_connection_sends_no_colour_at_the_next_connection() {
+    let server = server_with_calendar();
+    let backend = Backend::new(&server, Some("#ff8800"));
+
+    backend.rename("Personal, renamed");
+    backend.connect();
+    backend.disconnect();
+    backend.rename("Personal, renamed again");
+    backend.connect();
+
+    assert_eq!(
+        calendar_sets(&server),
+        0,
+        "a rename with no connection sent the colour to the server"
+    );
+}
+
+#[test]
+fn a_server_colour_that_comes_to_the_source_without_a_connection_is_not_sent_back() {
+    let server = MockServer::builder().start();
+    server.with_account_mut(server.account_id(), |account| {
+        let id = account.seed_calendar("Personal", true);
+        account
+            .calendars
+            .get_mut(&id)
+            .expect("the seeded calendar")
+            .color = Some("#33d17a".to_owned());
+    });
+    let backend = Backend::new(&server, Some("#ff8800"));
+
+    // The collection writes the server colour to the source before the backend connects.
+    backend.recolor("#33d17a");
+    backend.connect();
+
+    assert_eq!(
+        calendar_sets(&server),
+        0,
+        "the colour from the server went back to the server"
     );
 }

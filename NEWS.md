@@ -15,6 +15,9 @@ SPDX-License-Identifier: GPL-3.0-or-later
 - A save to an address book or a calendar could wait about one second
   when the account renewed its sign-in token while the account went
   offline or connected again.
+- A calendar colour that you changed while the calendar had no connection
+  to the server, for example offline or before the first sign-in, did not
+  go to the server. Now the calendar sends it when it connects again.
 - An address book or a calendar could stop to synchronize until the next
   start of its service. This occurred when the account signed in again
   while a refresh read the full list from the server, which it does when
