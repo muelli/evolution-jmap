@@ -161,7 +161,7 @@ impl LiveBookBackend {
         Err(message)
     }
 
-    /// Each contact in the cache: its uid and its vCard.
+    /// Each contact in the cache: its uid and its vCard, unfolded, with `<cache>` for the cache directory.
     pub fn cached_contacts(&self) -> BTreeMap<String, String> {
         let mut uids: *mut GSList = ptr::null_mut();
         let mut error: *mut GError = ptr::null_mut();
@@ -180,7 +180,10 @@ impl LiveBookBackend {
         let mut link = uids;
         while !link.is_null() {
             let uid = unsafe { read_string((*link).data.cast::<gchar>()) }.expect("a uid");
-            let vcard = self.cached_contact_vcard(&uid);
+            let vcard = self
+                .cached_contact_vcard(&uid)
+                .replace("\r\n ", "")
+                .replace(self._dir.0.to_str().expect("a UTF-8 path"), "<cache>");
             contacts.insert(uid, vcard);
             link = unsafe { (*link).next };
         }
