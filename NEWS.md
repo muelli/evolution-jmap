@@ -11,6 +11,10 @@ SPDX-License-Identifier: GPL-3.0-or-later
 `0.8.1-rc2` (2026-12-04) is the second release candidate.
 `0.8.1-rc3` (2026-12-05) is the third release candidate.
 
+- An address book or a calendar could stop to synchronize until the next
+  start of its service. This occurred when the account signed in again
+  while a refresh read the full list from the server, which it does when
+  the server cannot give the changes since the last refresh.
 - A screen reader could hang Evolution when it opened a dialog of this
   plugin from a menu or a button: `Send Later` > `Custom Time…`, `Add` or
   `Change` on the `Delegates`, `Sharing` and `Server Filters` pages, and
