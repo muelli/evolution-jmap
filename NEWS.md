@@ -402,6 +402,9 @@ SPDX-License-Identifier: GPL-3.0-or-later
   `CalendarEventParseRequest` and the three `*ParseResponse` names are now
   type aliases of them. Code that uses these names still compiles; a
   trait implemented for both request names now conflicts.
+- A change on a calendar could wait for the next change or the next timed
+  refresh when it arrived at the same moment as a new sign-in. Now the
+  calendar tries again at once.
 
 ## 0.8.0 (2026-12-01)
 
