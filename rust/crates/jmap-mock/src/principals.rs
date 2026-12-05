@@ -21,6 +21,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::dispatch::{account_mut, parse_arguments, to_result};
+use crate::setops::{recipient_get, recipient_set};
 use crate::state::AccountState;
 
 /// Use a fixed stand-in for "now" to keep tests reproducible.
@@ -482,37 +483,7 @@ pub fn share_notification_get(
     let request: GetRequest = parse_arguments(arguments)?;
     let account = account_mut(state, &request.account_id)?;
     let viewer = caller.or(account.current_user_principal_id.as_ref());
-
-    let mut list = Vec::new();
-    let mut not_found = Vec::new();
-    match &request.ids {
-        None => {
-            for (_, (recipient, notification)) in account.share_notifications.iter() {
-                if Some(recipient) == viewer {
-                    list.push(notification.clone());
-                }
-            }
-        }
-        Some(ids) => {
-            for id in ids {
-                match account.share_notifications.get(id) {
-                    Some((recipient, notification)) if Some(recipient) == viewer => {
-                        list.push(notification.clone());
-                    }
-                    _ => not_found.push(id.clone()),
-                }
-            }
-        }
-    }
-
-    to_result(
-        &GetResponse::new(
-            request.account_id,
-            account.share_notifications.state(),
-            list,
-        )
-        .with_not_found(not_found),
-    )
+    recipient_get(&account.share_notifications, request, viewer)
 }
 
 /// Handle `ShareNotification/set` (RFC 9670 §3.3).
@@ -527,64 +498,8 @@ pub fn share_notification_set(
     let viewer = caller
         .or(account.current_user_principal_id.as_ref())
         .cloned();
-
-    let old_state = account.share_notifications.state();
-    if let Some(expected) = &request.if_in_state
-        && expected != &old_state
-    {
-        return Err(MethodError::new(error::method::STATE_MISMATCH));
-    }
-
-    let mut not_created: BTreeMap<String, SetError> = BTreeMap::new();
-    for creation_id in request.create.unwrap_or_default().into_keys() {
-        not_created.insert(
-            creation_id,
-            SetError::new(error::set::FORBIDDEN)
-                .with_description("ShareNotification objects are server-created"),
-        );
-    }
-    let mut not_updated: BTreeMap<Id, SetError> = BTreeMap::new();
-    for id in request.update.unwrap_or_default().into_keys() {
-        not_updated.insert(
-            id,
-            SetError::new(error::set::FORBIDDEN)
-                .with_description("ShareNotification objects cannot be updated"),
-        );
-    }
-
-    let mut destroyed: Vec<Id> = Vec::new();
-    let mut not_destroyed: BTreeMap<Id, SetError> = BTreeMap::new();
-    account.share_notifications.transaction(|txn| {
-        for id in request.destroy.unwrap_or_default() {
-            let visible = txn
-                .get(&id)
-                .is_some_and(|(recipient, _)| Some(recipient) == viewer.as_ref());
-            if visible && txn.destroy(&id) {
-                destroyed.push(id);
-            } else {
-                not_destroyed.insert(id, SetError::new(error::set::NOT_FOUND));
-            }
-        }
-    });
-
-    let mut response = SetResponse::<ShareNotification>::new(
-        request.account_id,
-        account.share_notifications.state(),
-    )
-    .with_old_state(old_state);
-    if !destroyed.is_empty() {
-        response = response.with_destroyed(destroyed);
-    }
-    if !not_destroyed.is_empty() {
-        response = response.with_not_destroyed(not_destroyed);
-    }
-    if !not_created.is_empty() {
-        response = response.with_not_created(not_created);
-    }
-    if !not_updated.is_empty() {
-        response = response.with_not_updated(not_updated);
-    }
-    to_result(&response)
+    let store = &mut account.share_notifications;
+    recipient_set(store, request, viewer.as_ref(), "ShareNotification")
 }
 
 /// Handle `ShareNotification/query` with [`share_notification_get`] visibility.

@@ -1,17 +1,188 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Shared `/set` and `/changes` helpers for [`Store`]-backed JMAP types.
+//! Shared `/get`, `/set` and `/changes` helpers for [`Store`]-backed JMAP types.
 //! Use these helpers when store-level create, update, and destroy logic is enough.
 
 use std::collections::BTreeMap;
 
-use jmap_proto::Id;
 use jmap_proto::error::{self, MethodError, SetError};
-use jmap_proto::methods::{SetRequest, SetResponse};
+use jmap_proto::methods::{GetRequest, GetResponse, SetRequest, SetResponse};
+use jmap_proto::{Id, State};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::Value;
 
+use crate::dispatch::{account_mut, parse_arguments, to_result};
 use crate::patch::apply_patch;
-use crate::state::Store;
+use crate::state::{AccountState, ServerState, Store};
+
+/// Collect `ids` (every object when `None`). `visible` hides or reshapes an object.
+/// A hidden or missing id goes to `notFound`.
+pub(crate) fn collect_get<T, U>(
+    store: &Store<T>,
+    ids: Option<&[Id]>,
+    mut visible: impl FnMut(&T) -> Option<U>,
+) -> (Vec<U>, Vec<Id>) {
+    let mut list = Vec::new();
+    let mut not_found = Vec::new();
+    match ids {
+        None => list.extend(store.iter().filter_map(|(_, object)| visible(object))),
+        Some(ids) => {
+            for id in ids {
+                match store.get(id).and_then(&mut visible) {
+                    Some(object) => list.push(object),
+                    None => not_found.push(id.clone()),
+                }
+            }
+        }
+    }
+    (list, not_found)
+}
+
+/// Serve `/get` from `store` through [`collect_get`].
+pub(crate) fn store_get<T, U: Serialize>(
+    store: &Store<T>,
+    request: GetRequest,
+    visible: impl FnMut(&T) -> Option<U>,
+) -> Result<Value, MethodError> {
+    let (list, not_found) = collect_get(store, request.ids.as_deref(), visible);
+    to_result(&GetResponse::new(request.account_id, store.state(), list).with_not_found(not_found))
+}
+
+/// Serve `/get` of every object in the store that `select` picks.
+pub(crate) fn plain_get<T: Clone + Serialize>(
+    state: &mut ServerState,
+    arguments: Value,
+    select: fn(&AccountState) -> &Store<T>,
+) -> Result<Value, MethodError> {
+    let request: GetRequest = parse_arguments(arguments)?;
+    let account = account_mut(state, &request.account_id)?;
+    store_get(select(account), request, |object| Some(object.clone()))
+}
+
+/// Serve `/get` of notifications that belong to `viewer`.
+pub(crate) fn recipient_get<T: Clone + Serialize>(
+    store: &Store<(Id, T)>,
+    request: GetRequest,
+    viewer: Option<&Id>,
+) -> Result<Value, MethodError> {
+    store_get(store, request, |(recipient, notification)| {
+        (Some(recipient) == viewer).then(|| notification.clone())
+    })
+}
+
+/// Serve `/set` of server-created notifications: `viewer` can only destroy its own.
+pub(crate) fn recipient_set<T>(
+    store: &mut Store<(Id, T)>,
+    request: SetRequest<T>,
+    viewer: Option<&Id>,
+    type_name: &str,
+) -> Result<Value, MethodError>
+where
+    T: Serialize,
+{
+    let old_state = store.state();
+    check_if_in_state(request.if_in_state.as_ref(), &old_state)?;
+    let mut outcome = SetOutcome::<T>::default();
+    for creation_id in request.create.unwrap_or_default().into_keys() {
+        let description = format!("{type_name} objects are server-created");
+        let set_error = SetError::new(error::set::FORBIDDEN).with_description(description);
+        outcome.not_created.insert(creation_id, set_error);
+    }
+    for id in request.update.unwrap_or_default().into_keys() {
+        let description = format!("{type_name} objects cannot be updated");
+        let set_error = SetError::new(error::set::FORBIDDEN).with_description(description);
+        outcome.not_updated.insert(id, set_error);
+    }
+    store.transaction(|txn| {
+        for id in request.destroy.unwrap_or_default() {
+            let visible = txn
+                .get(&id)
+                .is_some_and(|(recipient, _)| Some(recipient) == viewer);
+            if visible && txn.destroy(&id) {
+                outcome.destroyed.push(id);
+            } else {
+                outcome
+                    .not_destroyed
+                    .insert(id, SetError::new(error::set::NOT_FOUND));
+            }
+        }
+    });
+    to_result(&outcome.into_response(request.account_id, old_state, store.state()))
+}
+
+/// Fail with `stateMismatch` when `ifInState` is given and is not `current`.
+pub(crate) fn check_if_in_state(
+    if_in_state: Option<&State>,
+    current: &State,
+) -> Result<(), MethodError> {
+    if if_in_state.is_some_and(|expected| expected != current) {
+        return Err(MethodError::new(error::method::STATE_MISMATCH));
+    }
+    Ok(())
+}
+
+/// Apply the PatchObject `patch` to a copy of `existing`. The outer error is `serverFail`.
+pub(crate) fn patched<T>(existing: &T, patch: &Value) -> Result<Result<T, SetError>, MethodError>
+where
+    T: Serialize + DeserializeOwned,
+{
+    let Some(patch_map) = patch.as_object() else {
+        return Ok(Err(SetError::new(error::set::INVALID_PATCH)));
+    };
+    let mut value = serde_json::to_value(existing).map_err(|e| {
+        MethodError::new(error::method::SERVER_FAIL).with_description(e.to_string())
+    })?;
+    Ok(apply_patch(&mut value, patch_map)
+        .map_err(|message| SetError::new(error::set::INVALID_PATCH).with_description(message))
+        .and_then(|()| {
+            serde_json::from_value::<T>(value).map_err(|e| {
+                SetError::new(error::set::INVALID_PATCH).with_description(e.to_string())
+            })
+        }))
+}
+
+/// The result maps of a `/set`. An empty map stays off the wire.
+pub(crate) struct SetOutcome<T> {
+    pub(crate) created: BTreeMap<String, T>,
+    pub(crate) updated: BTreeMap<Id, Option<T>>,
+    pub(crate) destroyed: Vec<Id>,
+    pub(crate) not_created: BTreeMap<String, SetError>,
+    pub(crate) not_updated: BTreeMap<Id, SetError>,
+    pub(crate) not_destroyed: BTreeMap<Id, SetError>,
+}
+
+impl<T> Default for SetOutcome<T> {
+    fn default() -> Self {
+        Self {
+            created: BTreeMap::new(),
+            updated: BTreeMap::new(),
+            destroyed: Vec::new(),
+            not_created: BTreeMap::new(),
+            not_updated: BTreeMap::new(),
+            not_destroyed: BTreeMap::new(),
+        }
+    }
+}
+
+impl<T> SetOutcome<T> {
+    pub(crate) fn into_response(
+        self,
+        account_id: Id,
+        old_state: State,
+        new_state: State,
+    ) -> SetResponse<T> {
+        let mut response = SetResponse::new(account_id, new_state).with_old_state(old_state);
+        response.created = (!self.created.is_empty()).then_some(self.created);
+        response.updated = (!self.updated.is_empty()).then_some(self.updated);
+        response.destroyed = (!self.destroyed.is_empty()).then_some(self.destroyed);
+        response.not_created = (!self.not_created.is_empty()).then_some(self.not_created);
+        response.not_updated = (!self.not_updated.is_empty()).then_some(self.not_updated);
+        response.not_destroyed = (!self.not_destroyed.is_empty()).then_some(self.not_destroyed);
+        response
+    }
+}
 
 /// Serve `/changes` from the store log, as RFC 8620 §5.2 defines.
 ///
@@ -146,111 +317,71 @@ where
     T: Clone + serde::Serialize + serde::de::DeserializeOwned,
 {
     let old_state = store.state();
-    if let Some(expected) = &request.if_in_state
-        && expected != &old_state
-    {
-        return Err(MethodError::new(error::method::STATE_MISMATCH));
-    }
-
-    let mut created: BTreeMap<String, T> = BTreeMap::new();
-    let mut not_created: BTreeMap<String, SetError> = BTreeMap::new();
+    check_if_in_state(request.if_in_state.as_ref(), &old_state)?;
+    let mut outcome = SetOutcome::default();
     let mut to_create: Vec<(Id, T)> = Vec::new();
     for (creation_id, mut object) in request.create.unwrap_or_default() {
         let id = store.alloc_id();
         match prepare(&id, &mut object) {
             Ok(()) => {
-                created.insert(creation_id, object.clone());
+                outcome.created.insert(creation_id, object.clone());
                 to_create.push((id, object));
             }
             Err(set_error) => {
-                not_created.insert(creation_id, set_error);
+                outcome.not_created.insert(creation_id, set_error);
             }
         }
     }
 
-    let mut updated: BTreeMap<Id, Option<T>> = BTreeMap::new();
-    let mut not_updated: BTreeMap<Id, SetError> = BTreeMap::new();
     let mut to_update: Vec<(Id, T)> = Vec::new();
     for (id, patch) in request.update.unwrap_or_default() {
         let Some(existing) = store.get(&id) else {
-            not_updated.insert(id, SetError::new(error::set::NOT_FOUND));
+            outcome
+                .not_updated
+                .insert(id, SetError::new(error::set::NOT_FOUND));
             continue;
         };
-        let Some(patch_map) = patch.as_object() else {
-            not_updated.insert(id, SetError::new(error::set::INVALID_PATCH));
-            continue;
-        };
-        let mut value = serde_json::to_value(existing).map_err(|e| {
-            MethodError::new(error::method::SERVER_FAIL).with_description(e.to_string())
-        })?;
-        let outcome = apply_patch(&mut value, patch_map)
-            .map_err(|message| SetError::new(error::set::INVALID_PATCH).with_description(message))
-            .and_then(|()| {
-                serde_json::from_value::<T>(value).map_err(|e| {
-                    SetError::new(error::set::INVALID_PATCH).with_description(e.to_string())
-                })
-            })
-            .and_then(|patched| {
-                validate_update(&id, existing, &patched)?;
-                Ok(patched)
-            });
-        match outcome {
+        let outcome_of_patch = patched(existing, &patch)?.and_then(|patched| {
+            validate_update(&id, existing, &patched)?;
+            Ok(patched)
+        });
+        match outcome_of_patch {
             Ok(patched) => to_update.push((id, patched)),
             Err(set_error) => {
-                not_updated.insert(id, set_error);
+                outcome.not_updated.insert(id, set_error);
             }
         }
     }
 
-    let mut destroyed: Vec<Id> = Vec::new();
-    let mut not_destroyed: BTreeMap<Id, SetError> = BTreeMap::new();
     store.transaction(|transaction| {
         for (id, object) in to_create {
             transaction.create(id, object);
         }
         for (id, object) in to_update {
             transaction.update(&id, object);
-            updated.insert(id, None);
+            outcome.updated.insert(id, None);
         }
         for id in request.destroy.unwrap_or_default() {
             match transaction.get(&id) {
                 None => {
-                    not_destroyed.insert(id, SetError::new(error::set::NOT_FOUND));
+                    outcome
+                        .not_destroyed
+                        .insert(id, SetError::new(error::set::NOT_FOUND));
                 }
                 Some(existing) => match validate_destroy(&id, existing) {
                     Ok(()) => {
                         transaction.destroy(&id);
-                        destroyed.push(id);
+                        outcome.destroyed.push(id);
                     }
                     Err(set_error) => {
-                        not_destroyed.insert(id, set_error);
+                        outcome.not_destroyed.insert(id, set_error);
                     }
                 },
             }
         }
     });
 
-    let mut response =
-        SetResponse::new(request.account_id, store.state()).with_old_state(old_state);
-    if !created.is_empty() {
-        response = response.with_created(created);
-    }
-    if !updated.is_empty() {
-        response = response.with_updated(updated);
-    }
-    if !destroyed.is_empty() {
-        response = response.with_destroyed(destroyed);
-    }
-    if !not_created.is_empty() {
-        response = response.with_not_created(not_created);
-    }
-    if !not_updated.is_empty() {
-        response = response.with_not_updated(not_updated);
-    }
-    if !not_destroyed.is_empty() {
-        response = response.with_not_destroyed(not_destroyed);
-    }
-    Ok(response)
+    Ok(outcome.into_response(request.account_id, old_state, store.state()))
 }
 
 #[cfg(test)]

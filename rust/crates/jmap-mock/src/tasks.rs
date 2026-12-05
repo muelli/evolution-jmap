@@ -7,43 +7,16 @@ use std::collections::BTreeSet;
 
 use jmap_proto::Id;
 use jmap_proto::error::{self, MethodError, SetError};
-use jmap_proto::methods::{GetRequest, GetResponse, QueryRequest, QueryResponse, SetRequest};
+use jmap_proto::methods::{QueryRequest, QueryResponse, SetRequest};
 use jmap_proto::tasks::{Task, TaskList, TaskQueryFilter, task_set_error};
 use serde_json::Value;
 
 use crate::dispatch::{account_mut, parse_arguments, to_result};
-use crate::setops::simple_set_with_validation;
+use crate::setops::{plain_get, simple_set_with_validation};
 use crate::state::ServerState;
 
 pub fn task_list_get(state: &mut ServerState, arguments: Value) -> Result<Value, MethodError> {
-    let request: GetRequest = parse_arguments(arguments)?;
-    let account = account_mut(state, &request.account_id)?;
-
-    let mut list = Vec::new();
-    let mut not_found = Vec::new();
-    match &request.ids {
-        None => {
-            list.extend(
-                account
-                    .task_lists
-                    .iter()
-                    .map(|(_, task_list)| task_list.clone()),
-            );
-        }
-        Some(ids) => {
-            for id in ids {
-                match account.task_lists.get(id) {
-                    Some(task_list) => list.push(task_list.clone()),
-                    None => not_found.push(id.clone()),
-                }
-            }
-        }
-    }
-
-    to_result(
-        &GetResponse::new(request.account_id, account.task_lists.state(), list)
-            .with_not_found(not_found),
-    )
+    plain_get(state, arguments, |account| &account.task_lists)
 }
 
 pub fn task_list_set(state: &mut ServerState, arguments: Value) -> Result<Value, MethodError> {
@@ -101,29 +74,7 @@ pub fn task_list_query(state: &mut ServerState, arguments: Value) -> Result<Valu
 }
 
 pub fn task_get(state: &mut ServerState, arguments: Value) -> Result<Value, MethodError> {
-    let request: GetRequest = parse_arguments(arguments)?;
-    let account = account_mut(state, &request.account_id)?;
-
-    let mut list = Vec::new();
-    let mut not_found = Vec::new();
-    match &request.ids {
-        None => {
-            list.extend(account.tasks.iter().map(|(_, task)| task.clone()));
-        }
-        Some(ids) => {
-            for id in ids {
-                match account.tasks.get(id) {
-                    Some(task) => list.push(task.clone()),
-                    None => not_found.push(id.clone()),
-                }
-            }
-        }
-    }
-
-    to_result(
-        &GetResponse::new(request.account_id, account.tasks.state(), list)
-            .with_not_found(not_found),
-    )
+    plain_get(state, arguments, |account| &account.tasks)
 }
 
 pub fn task_set(state: &mut ServerState, arguments: Value) -> Result<Value, MethodError> {

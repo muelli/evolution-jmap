@@ -7,38 +7,19 @@
 
 use jmap_proto::Id;
 use jmap_proto::error::MethodError;
-use jmap_proto::methods::{GetRequest, GetResponse, QueryRequest, QueryResponse};
+use jmap_proto::methods::{QueryRequest, QueryResponse};
 use jmap_proto::quota::{Quota, QuotaQueryFilter};
 use serde_json::Value;
 
 use crate::dispatch::{account_mut, parse_arguments, to_result};
+use crate::setops::plain_get;
 use crate::state::ServerState;
 
 /// Handle `Quota/get` as RFC 9425 §3 defines.
 /// Return all quotas when `ids` is `null`.
 /// Report unknown ids in `notFound`.
 pub fn quota_get(state: &mut ServerState, arguments: Value) -> Result<Value, MethodError> {
-    let request: GetRequest = parse_arguments(arguments)?;
-    let account = account_mut(state, &request.account_id)?;
-
-    let mut list = Vec::new();
-    let mut not_found = Vec::new();
-    match &request.ids {
-        None => list.extend(account.quotas.iter().map(|(_, quota)| quota.clone())),
-        Some(ids) => {
-            for id in ids {
-                match account.quotas.get(id) {
-                    Some(quota) => list.push(quota.clone()),
-                    None => not_found.push(id.clone()),
-                }
-            }
-        }
-    }
-
-    to_result(
-        &GetResponse::new(request.account_id, account.quotas.state(), list)
-            .with_not_found(not_found),
-    )
+    plain_get(state, arguments, |account| &account.quotas)
 }
 
 /// Handle `Quota/query` as RFC 9425 §4.4 defines.

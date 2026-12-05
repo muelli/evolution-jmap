@@ -12,6 +12,7 @@
 mod auth;
 mod blob;
 mod calendars;
+mod collection;
 mod contacts;
 mod dispatch;
 mod eventsource;

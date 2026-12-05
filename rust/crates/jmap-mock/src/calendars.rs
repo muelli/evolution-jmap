@@ -9,23 +9,24 @@ use std::collections::{BTreeMap, BTreeSet};
 use jmap_proto::Id;
 use jmap_proto::calendars::{
     Calendar, CalendarEvent, CalendarEventNotification, CalendarEventNotificationQueryFilter,
-    CalendarEventQueryFilter, CalendarEventSetRequest, CalendarRights, ParticipantIdentity,
+    CalendarEventQueryFilter, CalendarEventSetRequest, ParticipantIdentity,
     ParticipantIdentitySetRequest, RecurrenceRule, calendar_event_notification_type,
     calendar_event_set_error, participant_identity_set_error,
 };
 use jmap_proto::error::{self, MethodError, SetError};
-use jmap_proto::methods::{
-    GetRequest, GetResponse, QueryRequest, QueryResponse, SetRequest, SetResponse,
-};
+use jmap_proto::methods::{GetRequest, GetResponse, QueryRequest, QueryResponse, SetRequest};
 use jmap_proto::state::UtcDate;
 use serde_json::Value;
 
+use crate::collection::{SharedCollection, collection_get, collection_set};
 #[cfg(feature = "parse")]
 use crate::dispatch::project_properties;
 use crate::dispatch::{account_mut, parse_arguments, to_result};
-use crate::patch::apply_patch;
 use crate::scheduling::EventChange;
-use crate::setops::simple_set_with_validation;
+use crate::setops::{
+    SetOutcome, check_if_in_state, patched, plain_get, recipient_get, recipient_set,
+    simple_set_with_validation,
+};
 use crate::state::{AccountState, ServerState};
 
 /// Deterministic stand-in for "now". The mock has no clock.
@@ -38,87 +39,7 @@ pub fn calendar_get(
     arguments: Value,
     caller: Option<&Id>,
 ) -> Result<Value, MethodError> {
-    let request: GetRequest = parse_arguments(arguments)?;
-    let account = account_mut(state, &request.account_id)?;
-
-    let is_owner =
-        caller.is_none_or(|caller| account.current_user_principal_id.as_ref() == Some(caller));
-    if !is_owner {
-        let caller = caller.expect("is_owner is false only when caller is Some");
-        let shared_with_caller = account
-            .calendars
-            .iter()
-            .any(|(_, calendar)| calendar_rights_for(calendar, caller).is_some());
-        if !shared_with_caller {
-            return Err(MethodError::new(error::method::FORBIDDEN)
-                .with_description("no calendar in this account is shared with you"));
-        }
-    }
-
-    let mut list = Vec::new();
-    let mut not_found = Vec::new();
-    match &request.ids {
-        None => {
-            for (_, calendar) in account.calendars.iter() {
-                if let Some(visible) = visible_calendar(calendar, is_owner, caller) {
-                    list.push(visible);
-                }
-            }
-        }
-        Some(ids) => {
-            for id in ids {
-                match account.calendars.get(id) {
-                    Some(calendar) => match visible_calendar(calendar, is_owner, caller) {
-                        Some(visible) => list.push(visible),
-                        None => not_found.push(id.clone()),
-                    },
-                    None => not_found.push(id.clone()),
-                }
-            }
-        }
-    }
-
-    to_result(
-        &GetResponse::new(request.account_id, account.calendars.state(), list)
-            .with_not_found(not_found),
-    )
-}
-
-/// The rights `calendar.share_with` grants `principal`, if any.
-fn calendar_rights_for(calendar: &Calendar, principal: &Id) -> Option<CalendarRights> {
-    calendar.share_with.as_ref()?.get(principal).cloned()
-}
-
-/// Reject account owner in shareWith (RFC 9670 §4).
-fn validate_calendar_share_with(
-    share_with: Option<&BTreeMap<Id, CalendarRights>>,
-    owner_principal_id: Option<&Id>,
-) -> Result<(), SetError> {
-    if let Some(map) = share_with {
-        for principal_id in map.keys() {
-            if Some(principal_id) == owner_principal_id {
-                return Err(SetError::new(error::set::INVALID_PROPERTIES)
-                    .with_description("The account owner principal MUST NOT be in shareWith")
-                    .with_properties(["shareWith"]));
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Owners get calendars unchanged. Shared viewers with `mayReadItems` get granted `myRights`.
-fn visible_calendar(calendar: &Calendar, is_owner: bool, caller: Option<&Id>) -> Option<Calendar> {
-    if is_owner {
-        return Some(calendar.clone());
-    }
-    let caller = caller.expect("is_owner is false only when caller is Some");
-    let rights = calendar_rights_for(calendar, caller)?;
-    if rights.may_read_items != Some(true) {
-        return None;
-    }
-    let mut visible = calendar.clone();
-    visible.my_rights = Some(rights);
-    Some(visible)
+    collection_get::<Calendar>(state, arguments, caller)
 }
 
 /// `Calendar/set` (draft §4) has no hierarchy. It rejects create `id` and empty `name`.
@@ -137,188 +58,8 @@ pub fn calendar_set(
             )])),
         );
     }
-    let mut request: SetRequest<Calendar> = parse_arguments(arguments)?;
-    let default_unsubscribed = state.new_collections_default_unsubscribed;
-    let terse_collection_create = state.terse_collection_create;
-    let id_omitting_collection_create = state.id_omitting_collection_create;
-    let reject_collection_create = state.reject_collection_create;
-    let account_id = request.account_id.clone();
-    let account = account_mut(state, &account_id)?;
-    let is_owner =
-        caller.is_none_or(|caller| account.current_user_principal_id.as_ref() == Some(caller));
-
-    let mut forbidden_created: BTreeMap<String, SetError> = BTreeMap::new();
-    let mut forbidden_updated: BTreeMap<Id, SetError> = BTreeMap::new();
-    let mut forbidden_destroyed: BTreeMap<Id, SetError> = BTreeMap::new();
-    if !is_owner {
-        let caller = caller.expect("is_owner is false only when caller is Some");
-
-        if let Some(create) = request.create.take() {
-            for (creation_id, _) in create {
-                forbidden_created.insert(
-                    creation_id,
-                    SetError::new(error::set::FORBIDDEN)
-                        .with_description("you do not have write access to this calendar"),
-                );
-            }
-        }
-
-        if let Some(update) = request.update.take() {
-            let mut allowed = BTreeMap::new();
-            for (id, patch) in update {
-                let Some(calendar) = account.calendars.get(&id) else {
-                    allowed.insert(id, patch);
-                    continue;
-                };
-                let may_write = calendar_rights_for(calendar, caller)
-                    .is_some_and(|rights| rights.is_writable());
-                if may_write {
-                    allowed.insert(id, patch);
-                } else {
-                    forbidden_updated.insert(
-                        id,
-                        SetError::new(error::set::FORBIDDEN)
-                            .with_description("you do not have write access to this calendar"),
-                    );
-                }
-            }
-            request.update = (!allowed.is_empty()).then_some(allowed);
-        }
-
-        if let Some(destroy) = request.destroy.take() {
-            let mut allowed = Vec::new();
-            for id in destroy {
-                let Some(calendar) = account.calendars.get(&id) else {
-                    allowed.push(id);
-                    continue;
-                };
-                let may_delete = calendar_rights_for(calendar, caller)
-                    .and_then(|rights| rights.may_delete)
-                    .unwrap_or(false);
-                if may_delete {
-                    allowed.push(id);
-                } else {
-                    forbidden_destroyed.insert(
-                        id,
-                        SetError::new(error::set::FORBIDDEN)
-                            .with_description("you do not have write access to this calendar"),
-                    );
-                }
-            }
-            request.destroy = (!allowed.is_empty()).then_some(allowed);
-        }
-    }
-
-    // Keep pre-update `shareWith` values for `ShareNotification` diffs.
-    let old_share_with: BTreeMap<Id, Option<BTreeMap<Id, CalendarRights>>> = request
-        .update
-        .iter()
-        .flatten()
-        .filter_map(|(id, _)| {
-            account
-                .calendars
-                .get(id)
-                .map(|calendar| (id.clone(), calendar.share_with.clone()))
-        })
-        .collect();
-
-    let owner_principal_id = account.current_user_principal_id.clone();
-    let mut response = simple_set_with_validation(
-        &mut account.calendars,
-        request,
-        |id, calendar| {
-            if calendar.id.is_some() {
-                return Err(
-                    SetError::new(error::set::INVALID_PROPERTIES).with_description(
-                        "id is set by the server and must not be given in a create",
-                    ),
-                );
-            }
-            if calendar.name.is_empty() {
-                return Err(SetError::new(error::set::INVALID_PROPERTIES)
-                    .with_description("name must not be empty"));
-            }
-            validate_calendar_share_with(
-                calendar.share_with.as_ref(),
-                owner_principal_id.as_ref(),
-            )?;
-            if reject_collection_create {
-                return Err(SetError::new(error::set::FORBIDDEN)
-                    .with_description("this mock is configured to refuse calendar creates"));
-            }
-            calendar.id = Some(id.clone());
-            if default_unsubscribed && calendar.is_subscribed != Some(true) {
-                calendar.is_subscribed = Some(false);
-            }
-            Ok(())
-        },
-        |_id, _before, patched| {
-            validate_calendar_share_with(patched.share_with.as_ref(), owner_principal_id.as_ref())
-        },
-        |_id, _existing| Ok(()),
-    )?;
-
-    if !forbidden_created.is_empty() {
-        response
-            .not_created
-            .get_or_insert_with(BTreeMap::new)
-            .extend(forbidden_created);
-    }
-    if !forbidden_updated.is_empty() {
-        response
-            .not_updated
-            .get_or_insert_with(BTreeMap::new)
-            .extend(forbidden_updated);
-    }
-    if !forbidden_destroyed.is_empty() {
-        response
-            .not_destroyed
-            .get_or_insert_with(BTreeMap::new)
-            .extend(forbidden_destroyed);
-    }
-
-    if let Some(updated) = &response.updated {
-        for id in updated.keys() {
-            let new_share_with = account
-                .calendars
-                .get(id)
-                .and_then(|calendar| calendar.share_with.clone());
-            crate::principals::record_share_changes(
-                account,
-                jmap_proto::principals::share_notification_object_type::CALENDAR,
-                id,
-                &account_id,
-                old_share_with.get(id).and_then(Option::as_ref),
-                new_share_with.as_ref(),
-            );
-        }
-    }
-
-    let mut result = to_result(&response)?;
-
-    // RFC 8620 §5.3 terse mode strips only client-supplied `name`.
-    if terse_collection_create
-        && let Some(created) = result.get_mut("created").and_then(Value::as_object_mut)
-    {
-        for object in created.values_mut() {
-            if let Some(map) = object.as_object_mut() {
-                map.remove("name");
-            }
-        }
-    }
-
-    // Use optional RFC-violating test mode: omit required `id` in created objects.
-    if id_omitting_collection_create
-        && let Some(created) = result.get_mut("created").and_then(Value::as_object_mut)
-    {
-        for object in created.values_mut() {
-            if let Some(map) = object.as_object_mut() {
-                map.remove("id");
-            }
-        }
-    }
-
-    Ok(result)
+    let request: SetRequest<Calendar> = parse_arguments(arguments)?;
+    collection_set(state, request, caller, |_, _| Ok(()), |_, _| {})
 }
 
 pub fn calendar_event_get(
@@ -415,7 +156,7 @@ fn readable_calendar_event(account: &AccountState, event: &CalendarEvent, caller
         account
             .calendars
             .get(cal_id)
-            .and_then(|cal| calendar_rights_for(cal, caller))
+            .and_then(|cal| cal.rights_for(caller))
             .and_then(|r| r.may_read_items)
             .unwrap_or(false)
     })
@@ -658,7 +399,7 @@ pub fn calendar_event_set(
                                 account
                                     .calendars
                                     .get(cal_id)
-                                    .and_then(|cal| calendar_rights_for(cal, caller_id))
+                                    .and_then(|cal| cal.rights_for(caller_id))
                                     .is_some_and(|r| {
                                         r.may_write_all == Some(true)
                                             || r.may_write_own == Some(true)
@@ -692,7 +433,7 @@ pub fn calendar_event_set(
                                 account
                                     .calendars
                                     .get(cal_id)
-                                    .and_then(|cal| calendar_rights_for(cal, caller_id))
+                                    .and_then(|cal| cal.rights_for(caller_id))
                                     .is_some_and(|r| {
                                         r.may_write_all == Some(true)
                                             || r.may_write_own == Some(true)
@@ -726,7 +467,7 @@ pub fn calendar_event_set(
                                 account
                                     .calendars
                                     .get(cal_id)
-                                    .and_then(|cal| calendar_rights_for(cal, caller_id))
+                                    .and_then(|cal| cal.rights_for(caller_id))
                                     .is_some_and(|r| {
                                         r.may_write_all == Some(true)
                                             || r.may_write_own == Some(true)
@@ -1175,37 +916,7 @@ pub fn calendar_event_notification_get(
     let request: GetRequest = parse_arguments(arguments)?;
     let account = account_mut(state, &request.account_id)?;
     let viewer = caller.or(account.current_user_principal_id.as_ref());
-
-    let mut list = Vec::new();
-    let mut not_found = Vec::new();
-    match &request.ids {
-        None => {
-            for (_, (recipient, notification)) in account.calendar_event_notifications.iter() {
-                if Some(recipient) == viewer {
-                    list.push(notification.clone());
-                }
-            }
-        }
-        Some(ids) => {
-            for id in ids {
-                match account.calendar_event_notifications.get(id) {
-                    Some((recipient, notification)) if Some(recipient) == viewer => {
-                        list.push(notification.clone());
-                    }
-                    _ => not_found.push(id.clone()),
-                }
-            }
-        }
-    }
-
-    to_result(
-        &GetResponse::new(
-            request.account_id,
-            account.calendar_event_notifications.state(),
-            list,
-        )
-        .with_not_found(not_found),
-    )
+    recipient_get(&account.calendar_event_notifications, request, viewer)
 }
 
 /// `CalendarEventNotification/query` (draft §8) reuses `get` visibility and filters.
@@ -1306,64 +1017,8 @@ pub fn calendar_event_notification_set(
     let viewer = caller
         .or(account.current_user_principal_id.as_ref())
         .cloned();
-
-    let old_state = account.calendar_event_notifications.state();
-    if let Some(expected) = &request.if_in_state
-        && expected != &old_state
-    {
-        return Err(MethodError::new(error::method::STATE_MISMATCH));
-    }
-
-    let mut not_created: BTreeMap<String, SetError> = BTreeMap::new();
-    for creation_id in request.create.unwrap_or_default().into_keys() {
-        not_created.insert(
-            creation_id,
-            SetError::new(error::set::FORBIDDEN)
-                .with_description("CalendarEventNotification objects are server-created"),
-        );
-    }
-    let mut not_updated: BTreeMap<Id, SetError> = BTreeMap::new();
-    for id in request.update.unwrap_or_default().into_keys() {
-        not_updated.insert(
-            id,
-            SetError::new(error::set::FORBIDDEN)
-                .with_description("CalendarEventNotification objects cannot be updated"),
-        );
-    }
-
-    let mut destroyed: Vec<Id> = Vec::new();
-    let mut not_destroyed: BTreeMap<Id, SetError> = BTreeMap::new();
-    account.calendar_event_notifications.transaction(|txn| {
-        for id in request.destroy.unwrap_or_default() {
-            let visible = txn
-                .get(&id)
-                .is_some_and(|(recipient, _)| Some(recipient) == viewer.as_ref());
-            if visible && txn.destroy(&id) {
-                destroyed.push(id);
-            } else {
-                not_destroyed.insert(id, SetError::new(error::set::NOT_FOUND));
-            }
-        }
-    });
-
-    let mut response = SetResponse::<CalendarEventNotification>::new(
-        request.account_id,
-        account.calendar_event_notifications.state(),
-    )
-    .with_old_state(old_state);
-    if !destroyed.is_empty() {
-        response = response.with_destroyed(destroyed);
-    }
-    if !not_created.is_empty() {
-        response = response.with_not_created(not_created);
-    }
-    if !not_updated.is_empty() {
-        response = response.with_not_updated(not_updated);
-    }
-    if !not_destroyed.is_empty() {
-        response = response.with_not_destroyed(not_destroyed);
-    }
-    to_result(&response)
+    let store = &mut account.calendar_event_notifications;
+    recipient_set(store, request, viewer.as_ref(), "CalendarEventNotification")
 }
 
 impl AccountState {
@@ -1412,36 +1067,7 @@ pub fn participant_identity_get(
     state: &mut ServerState,
     arguments: Value,
 ) -> Result<Value, MethodError> {
-    let request: GetRequest = parse_arguments(arguments)?;
-    let account = account_mut(state, &request.account_id)?;
-
-    let mut list = Vec::new();
-    let mut not_found = Vec::new();
-    match &request.ids {
-        None => list.extend(
-            account
-                .participant_identities
-                .iter()
-                .map(|(_, identity)| identity.clone()),
-        ),
-        Some(ids) => {
-            for id in ids {
-                match account.participant_identities.get(id) {
-                    Some(identity) => list.push(identity.clone()),
-                    None => not_found.push(id.clone()),
-                }
-            }
-        }
-    }
-
-    to_result(
-        &GetResponse::new(
-            request.account_id,
-            account.participant_identities.state(),
-            list,
-        )
-        .with_not_found(not_found),
-    )
+    plain_get(state, arguments, |account| &account.participant_identities)
 }
 
 /// `ParticipantIdentity/set` keeps server-set `id` and `isDefault` values.
@@ -1459,11 +1085,7 @@ pub fn participant_identity_set(
     let account = account_mut(state, &account_id)?;
 
     let old_state = account.participant_identities.state();
-    if let Some(expected) = &set.if_in_state
-        && expected != &old_state
-    {
-        return Err(MethodError::new(error::method::STATE_MISMATCH));
-    }
+    check_if_in_state(set.if_in_state.as_ref(), &old_state)?;
 
     let has_default = account
         .participant_identities
@@ -1529,20 +1151,7 @@ pub fn participant_identity_set(
             not_updated.insert(id, SetError::new(error::set::NOT_FOUND));
             continue;
         };
-        let Some(patch_map) = patch.as_object() else {
-            not_updated.insert(id, SetError::new(error::set::INVALID_PATCH));
-            continue;
-        };
-        let mut value = serde_json::to_value(existing).map_err(|e| {
-            MethodError::new(error::method::SERVER_FAIL).with_description(e.to_string())
-        })?;
-        let patched = match apply_patch(&mut value, patch_map)
-            .map_err(|message| SetError::new(error::set::INVALID_PATCH).with_description(message))
-            .and_then(|()| {
-                serde_json::from_value::<ParticipantIdentity>(value).map_err(|e| {
-                    SetError::new(error::set::INVALID_PATCH).with_description(e.to_string())
-                })
-            }) {
+        let patched = match patched(existing, &patch)? {
             Ok(patched) => patched,
             Err(set_error) => {
                 not_updated.insert(id, set_error);
@@ -1639,27 +1248,16 @@ pub fn participant_identity_set(
         }
     }
 
-    let mut response = SetResponse::new(account_id, account.participant_identities.state())
-        .with_old_state(old_state);
-    if !created.is_empty() {
-        response = response.with_created(created);
-    }
-    if !updated.is_empty() {
-        response = response.with_updated(updated);
-    }
-    if !destroyed.is_empty() {
-        response = response.with_destroyed(destroyed);
-    }
-    if !not_created.is_empty() {
-        response = response.with_not_created(not_created);
-    }
-    if !not_updated.is_empty() {
-        response = response.with_not_updated(not_updated);
-    }
-    if !not_destroyed.is_empty() {
-        response = response.with_not_destroyed(not_destroyed);
-    }
-    to_result(&response)
+    let outcome = SetOutcome {
+        created,
+        updated,
+        destroyed,
+        not_created,
+        not_updated,
+        not_destroyed,
+    };
+    let new_state = account.participant_identities.state();
+    to_result(&outcome.into_response(account_id, old_state, new_state))
 }
 
 /// Make `target` the sole default identity (`onSuccessSetIsDefault`).

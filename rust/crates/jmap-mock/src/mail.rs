@@ -23,6 +23,7 @@ use serde_json::Value;
 
 use crate::dispatch::{account_mut, parse_arguments, project_properties, to_result};
 use crate::patch::apply_patch;
+use crate::setops::{SetOutcome, check_if_in_state, patched, plain_get};
 use crate::sieve::{deactivate_vacation_script, ensure_vacation_script};
 use crate::state::{AccountState, Blob, RecordedSubmission, ServerState};
 
@@ -1180,32 +1181,7 @@ fn header_matches(email: &Email, header: &[String]) -> bool {
 }
 
 pub fn identity_get(state: &mut ServerState, arguments: Value) -> Result<Value, MethodError> {
-    let request: GetRequest = parse_arguments(arguments)?;
-    let account = account_mut(state, &request.account_id)?;
-
-    let mut list = Vec::new();
-    let mut not_found = Vec::new();
-    match &request.ids {
-        None => list.extend(
-            account
-                .identities
-                .iter()
-                .map(|(_, identity)| identity.clone()),
-        ),
-        Some(ids) => {
-            for id in ids {
-                match account.identities.get(id) {
-                    Some(identity) => list.push(identity.clone()),
-                    None => not_found.push(id.clone()),
-                }
-            }
-        }
-    }
-
-    to_result(
-        &GetResponse::new(request.account_id, account.identities.state(), list)
-            .with_not_found(not_found),
-    )
+    plain_get(state, arguments, |account| &account.identities)
 }
 
 /// `VacationResponse/get` (RFC 8621 §8.1): singleton always exists.
@@ -1213,32 +1189,7 @@ pub fn vacation_response_get(
     state: &mut ServerState,
     arguments: Value,
 ) -> Result<Value, MethodError> {
-    let request: GetRequest = parse_arguments(arguments)?;
-    let account = account_mut(state, &request.account_id)?;
-
-    let mut list = Vec::new();
-    let mut not_found = Vec::new();
-    match &request.ids {
-        None => list.extend(
-            account
-                .vacation_response
-                .iter()
-                .map(|(_, vacation)| vacation.clone()),
-        ),
-        Some(ids) => {
-            for id in ids {
-                match account.vacation_response.get(id) {
-                    Some(vacation) => list.push(vacation.clone()),
-                    None => not_found.push(id.clone()),
-                }
-            }
-        }
-    }
-
-    to_result(
-        &GetResponse::new(request.account_id, account.vacation_response.state(), list)
-            .with_not_found(not_found),
-    )
+    plain_get(state, arguments, |account| &account.vacation_response)
 }
 
 /// `VacationResponse/set` (RFC 8621 §8.1): only `update` mutates state.
@@ -1254,11 +1205,7 @@ pub fn vacation_response_set(
     let account = account_mut(state, &request.account_id)?;
 
     let old_state = account.vacation_response.state();
-    if let Some(expected) = &request.if_in_state
-        && expected != &old_state
-    {
-        return Err(MethodError::new(error::method::STATE_MISMATCH));
-    }
+    check_if_in_state(request.if_in_state.as_ref(), &old_state)?;
 
     let not_created: BTreeMap<String, SetError> = request
         .create
@@ -1294,20 +1241,7 @@ pub fn vacation_response_set(
             not_updated.insert(id, SetError::new(error::set::NOT_FOUND));
             continue;
         };
-        let Some(patch_map) = patch.as_object() else {
-            not_updated.insert(id, SetError::new(error::set::INVALID_PATCH));
-            continue;
-        };
-        let mut value = serde_json::to_value(existing).map_err(|e| {
-            MethodError::new(error::method::SERVER_FAIL).with_description(e.to_string())
-        })?;
-        let patched = match apply_patch(&mut value, patch_map)
-            .map_err(|message| SetError::new(error::set::INVALID_PATCH).with_description(message))
-            .and_then(|()| {
-                serde_json::from_value::<VacationResponse>(value).map_err(|e| {
-                    SetError::new(error::set::INVALID_PATCH).with_description(e.to_string())
-                })
-            }) {
+        let patched = match patched(existing, &patch)? {
             Ok(patched) => patched,
             Err(set_error) => {
                 not_updated.insert(id, set_error);
@@ -1345,21 +1279,15 @@ pub fn vacation_response_set(
         }
     }
 
-    let mut response = SetResponse::new(request.account_id, account.vacation_response.state())
-        .with_old_state(old_state);
-    if !updated.is_empty() {
-        response = response.with_updated(updated);
-    }
-    if !not_created.is_empty() {
-        response = response.with_not_created(not_created);
-    }
-    if !not_updated.is_empty() {
-        response = response.with_not_updated(not_updated);
-    }
-    if !not_destroyed.is_empty() {
-        response = response.with_not_destroyed(not_destroyed);
-    }
-    to_result(&response)
+    let outcome = SetOutcome {
+        updated,
+        not_created,
+        not_updated,
+        not_destroyed,
+        ..SetOutcome::default()
+    };
+    let new_state = account.vacation_response.state();
+    to_result(&outcome.into_response(request.account_id, old_state, new_state))
 }
 
 /// Validate `Email.snoozed`: requires the snooze extension and snoozed mailbox.

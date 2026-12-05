@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use jmap_proto::Id;
 use jmap_proto::error::{self, MethodError, SetError};
-use jmap_proto::methods::{GetRequest, GetResponse, QueryRequest, QueryResponse, SetResponse};
+use jmap_proto::methods::{QueryRequest, QueryResponse};
 use jmap_proto::sieve::{
     SieveScript, SieveScriptQueryFilter, SieveScriptSetRequest, SieveScriptValidateRequest,
     SieveScriptValidateResponse, sieve_set_error,
@@ -15,7 +15,7 @@ use jmap_proto::sieve::{
 use serde_json::Value;
 
 use crate::dispatch::{account_mut, parse_arguments, to_result};
-use crate::patch::apply_patch;
+use crate::setops::{SetOutcome, check_if_in_state, patched, plain_get};
 use crate::state::{AccountState, ServerState};
 
 const VACATION_SCRIPT_CONTENT_TYPE: &str = "application/sieve";
@@ -79,32 +79,7 @@ enum SieveTokenKind {
 /// Return all scripts when `ids` is null.
 /// List unknown ids in `notFound`.
 pub fn sieve_script_get(state: &mut ServerState, arguments: Value) -> Result<Value, MethodError> {
-    let request: GetRequest = parse_arguments(arguments)?;
-    let account = account_mut(state, &request.account_id)?;
-
-    let mut list = Vec::new();
-    let mut not_found = Vec::new();
-    match &request.ids {
-        None => list.extend(
-            account
-                .sieve_scripts
-                .iter()
-                .map(|(_, script)| script.clone()),
-        ),
-        Some(ids) => {
-            for id in ids {
-                match account.sieve_scripts.get(id) {
-                    Some(script) => list.push(script.clone()),
-                    None => not_found.push(id.clone()),
-                }
-            }
-        }
-    }
-
-    to_result(
-        &GetResponse::new(request.account_id, account.sieve_scripts.state(), list)
-            .with_not_found(not_found),
-    )
+    plain_get(state, arguments, |account| &account.sieve_scripts)
 }
 
 /// `SieveScript/set` (RFC 9661 §2.4).
@@ -136,11 +111,7 @@ pub fn sieve_script_set(state: &mut ServerState, arguments: Value) -> Result<Val
     let account = account_mut(state, &account_id)?;
 
     let old_state = account.sieve_scripts.state();
-    if let Some(expected) = &set.if_in_state
-        && expected != &old_state
-    {
-        return Err(MethodError::new(error::method::STATE_MISMATCH));
-    }
+    check_if_in_state(set.if_in_state.as_ref(), &old_state)?;
 
     let mut names: BTreeMap<Id, String> = account
         .sieve_scripts
@@ -245,20 +216,7 @@ pub fn sieve_script_set(state: &mut ServerState, arguments: Value) -> Result<Val
             not_updated.insert(id, SetError::new(error::set::NOT_FOUND));
             continue;
         };
-        let Some(patch_map) = patch.as_object() else {
-            not_updated.insert(id, SetError::new(error::set::INVALID_PATCH));
-            continue;
-        };
-        let mut value = serde_json::to_value(existing).map_err(|e| {
-            MethodError::new(error::method::SERVER_FAIL).with_description(e.to_string())
-        })?;
-        let patched = match apply_patch(&mut value, patch_map)
-            .map_err(|message| SetError::new(error::set::INVALID_PATCH).with_description(message))
-            .and_then(|()| {
-                serde_json::from_value::<SieveScript>(value).map_err(|e| {
-                    SetError::new(error::set::INVALID_PATCH).with_description(e.to_string())
-                })
-            }) {
+        let patched = match patched(existing, &patch)? {
             Ok(patched) => patched,
             Err(set_error) => {
                 not_updated.insert(id, set_error);
@@ -357,27 +315,16 @@ pub fn sieve_script_set(state: &mut ServerState, arguments: Value) -> Result<Val
         activate(account, None);
     }
 
-    let mut response =
-        SetResponse::new(account_id, account.sieve_scripts.state()).with_old_state(old_state);
-    if !created.is_empty() {
-        response = response.with_created(created);
-    }
-    if !updated.is_empty() {
-        response = response.with_updated(updated);
-    }
-    if !destroyed.is_empty() {
-        response = response.with_destroyed(destroyed);
-    }
-    if !not_created.is_empty() {
-        response = response.with_not_created(not_created);
-    }
-    if !not_updated.is_empty() {
-        response = response.with_not_updated(not_updated);
-    }
-    if !not_destroyed.is_empty() {
-        response = response.with_not_destroyed(not_destroyed);
-    }
-    to_result(&response)
+    let outcome = SetOutcome {
+        created,
+        updated,
+        destroyed,
+        not_created,
+        not_updated,
+        not_destroyed,
+    };
+    let new_state = account.sieve_scripts.state();
+    to_result(&outcome.into_response(account_id, old_state, new_state))
 }
 
 /// `SieveScript/query` (RFC 9661 §2.5).

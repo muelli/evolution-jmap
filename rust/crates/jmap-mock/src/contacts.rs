@@ -4,13 +4,12 @@
 //! Implement contact methods (`AddressBook/get`, `ContactCard/get|set|query`,
 //! RFC 9610) and contact seed helpers.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use base64::Engine;
 use jmap_proto::Id;
 use jmap_proto::contacts::{
-    AddressBook, AddressBookRights, AddressBookSetRequest, ContactCard, ContactCardQueryFilter,
-    Media,
+    AddressBook, AddressBookSetRequest, ContactCard, ContactCardQueryFilter, Media,
 };
 use jmap_proto::error::{self, MethodError, SetError};
 use jmap_proto::methods::{
@@ -19,6 +18,7 @@ use jmap_proto::methods::{
 use percent_encoding::percent_decode_str;
 use serde_json::Value;
 
+use crate::collection::{collection_get, collection_set};
 #[cfg(feature = "parse")]
 use crate::dispatch::project_properties;
 use crate::dispatch::{account_mut, parse_arguments, to_result};
@@ -36,93 +36,7 @@ pub fn address_book_get(
     arguments: Value,
     caller: Option<&Id>,
 ) -> Result<Value, MethodError> {
-    let request: GetRequest = parse_arguments(arguments)?;
-    let account = account_mut(state, &request.account_id)?;
-
-    let is_owner =
-        caller.is_none_or(|caller| account.current_user_principal_id.as_ref() == Some(caller));
-    if !is_owner {
-        let caller = caller.expect("is_owner is false only when caller is Some");
-        let shared_with_caller = account
-            .address_books
-            .iter()
-            .any(|(_, book)| book_rights_for(book, caller).is_some());
-        if !shared_with_caller {
-            return Err(MethodError::new(error::method::FORBIDDEN)
-                .with_description("no address book in this account is shared with you"));
-        }
-    }
-
-    let mut list = Vec::new();
-    let mut not_found = Vec::new();
-    match &request.ids {
-        None => {
-            for (_, book) in account.address_books.iter() {
-                if let Some(visible) = visible_book(book, is_owner, caller) {
-                    list.push(visible);
-                }
-            }
-        }
-        Some(ids) => {
-            for id in ids {
-                match account.address_books.get(id) {
-                    Some(book) => match visible_book(book, is_owner, caller) {
-                        Some(visible) => list.push(visible),
-                        None => not_found.push(id.clone()),
-                    },
-                    None => not_found.push(id.clone()),
-                }
-            }
-        }
-    }
-
-    to_result(
-        &GetResponse::new(request.account_id, account.address_books.state(), list)
-            .with_not_found(not_found),
-    )
-}
-
-/// Return rights that `book.share_with` grants to `principal`.
-fn book_rights_for(
-    book: &AddressBook,
-    principal: &Id,
-) -> Option<jmap_proto::contacts::AddressBookRights> {
-    book.share_with.as_ref()?.get(principal).cloned()
-}
-
-/// Owners see all books unchanged.
-/// Non-owners see only shared books with caller-specific `myRights`.
-fn visible_book(book: &AddressBook, is_owner: bool, caller: Option<&Id>) -> Option<AddressBook> {
-    if is_owner {
-        return Some(book.clone());
-    }
-    let caller = caller.expect("is_owner is false only when caller is Some");
-    let rights = book_rights_for(book, caller)?;
-    let mut visible = book.clone();
-    visible.my_rights = Some(rights);
-    Some(visible)
-}
-
-/// Reject undefined permissions in AddressBookRights (RFC 9610 §2) or account owner in shareWith (RFC 9670 §4).
-fn validate_address_book_share_with(
-    share_with: Option<&BTreeMap<Id, AddressBookRights>>,
-    owner_principal_id: Option<&Id>,
-) -> Result<(), SetError> {
-    if let Some(map) = share_with {
-        for (principal_id, rights) in map {
-            if Some(principal_id) == owner_principal_id {
-                return Err(SetError::new(error::set::INVALID_PROPERTIES)
-                    .with_description("The account owner principal MUST NOT be in shareWith")
-                    .with_properties(["shareWith"]));
-            }
-            if let Some(invalid_name) = rights.extra.keys().next() {
-                return Err(SetError::new(error::set::INVALID_PROPERTIES)
-                    .with_description(format!("Invalid permission \"{invalid_name}\"."))
-                    .with_properties(["shareWith"]));
-            }
-        }
-    }
-    Ok(())
+    collection_get::<AddressBook>(state, arguments, caller)
 }
 
 /// `AddressBook/set` (RFC 9610 §2): create, update, and destroy books.
@@ -133,255 +47,76 @@ pub fn address_book_set(
     caller: Option<&Id>,
 ) -> Result<Value, MethodError> {
     let full_request: AddressBookSetRequest = parse_arguments(arguments)?;
-    let on_destroy_remove_contents = full_request.on_destroy_remove_contents.unwrap_or(false);
-    let mut request = full_request.set;
-    let default_unsubscribed = state.new_collections_default_unsubscribed;
-    let terse_collection_create = state.terse_collection_create;
-    let id_omitting_collection_create = state.id_omitting_collection_create;
-    let reject_collection_create = state.reject_collection_create;
-    let account_id = request.account_id.clone();
-    let account = account_mut(state, &account_id)?;
-    let is_owner =
-        caller.is_none_or(|caller| account.current_user_principal_id.as_ref() == Some(caller));
-
-    let mut forbidden_created: BTreeMap<String, SetError> = BTreeMap::new();
-    let mut forbidden_updated: BTreeMap<Id, SetError> = BTreeMap::new();
-    let mut forbidden_destroyed: BTreeMap<Id, SetError> = BTreeMap::new();
-    if !is_owner {
-        let caller = caller.expect("is_owner is false only when caller is Some");
-
-        if let Some(create) = request.create.take() {
-            for (creation_id, _) in create {
-                forbidden_created.insert(
-                    creation_id,
-                    SetError::new(error::set::FORBIDDEN)
-                        .with_description("you do not have write access to this address book"),
-                );
-            }
-        }
-
-        if let Some(update) = request.update.take() {
-            let mut allowed = BTreeMap::new();
-            for (id, patch) in update {
-                let Some(book) = account.address_books.get(&id) else {
-                    allowed.insert(id, patch);
-                    continue;
-                };
-                let may_write =
-                    book_rights_for(book, caller).is_some_and(|rights| rights.is_writable());
-                if may_write {
-                    allowed.insert(id, patch);
-                } else {
-                    forbidden_updated.insert(
-                        id,
-                        SetError::new(error::set::FORBIDDEN)
-                            .with_description("you do not have write access to this address book"),
-                    );
-                }
-            }
-            request.update = (!allowed.is_empty()).then_some(allowed);
-        }
-
-        if let Some(destroy) = request.destroy.take() {
-            let mut allowed = Vec::new();
-            for id in destroy {
-                let Some(book) = account.address_books.get(&id) else {
-                    allowed.push(id);
-                    continue;
-                };
-                let may_delete = book_rights_for(book, caller)
-                    .and_then(|rights| rights.may_delete)
-                    .unwrap_or(false);
-                if may_delete {
-                    allowed.push(id);
-                } else {
-                    forbidden_destroyed.insert(
-                        id,
-                        SetError::new(error::set::FORBIDDEN)
-                            .with_description("you do not have write access to this address book"),
-                    );
-                }
-            }
-            request.destroy = (!allowed.is_empty()).then_some(allowed);
-        }
-    }
-
-    // Keep pre-update `shareWith` values for `ShareNotification` comparisons.
-    let old_share_with: BTreeMap<Id, Option<BTreeMap<Id, AddressBookRights>>> = request
-        .update
+    let remove_contents = full_request.on_destroy_remove_contents.unwrap_or(false);
+    let account = account_mut(state, &full_request.set.account_id)?;
+    let filled_books: BTreeSet<Id> = account
+        .contact_cards
         .iter()
-        .flatten()
-        .filter_map(|(id, _)| {
-            account
-                .address_books
-                .get(id)
-                .map(|book| (id.clone(), book.share_with.clone()))
+        .flat_map(|(_, card)| card.address_book_ids.iter().flat_map(|books| books.keys()))
+        .cloned()
+        .collect();
+    let validate_destroy = |id: &Id, _: &AddressBook| {
+        if !remove_contents && filled_books.contains(id) {
+            return Err(SetError::new("addressBookHasContents").with_description(
+                "cannot destroy non-empty address book without onDestroyRemoveContents: true",
+            ));
+        }
+        Ok(())
+    };
+    let after = |account: &mut AccountState, response: &SetResponse<AddressBook>| {
+        if let (true, Some(destroyed)) = (remove_contents, &response.destroyed) {
+            remove_cards_from_books(account, destroyed);
+        }
+    };
+    collection_set(state, full_request.set, caller, validate_destroy, after)
+}
+
+/// Take destroyed books off each card. Destroy a card that is in no book after that.
+fn remove_cards_from_books(account: &mut AccountState, destroyed: &[Id]) {
+    let destroyed_set: BTreeSet<&Id> = destroyed.iter().collect();
+    let card_updates: Vec<(Id, Option<ContactCard>)> = account
+        .contact_cards
+        .iter()
+        .filter_map(|(card_id, card)| {
+            let mut updated_card = card.clone();
+            let mut modified = false;
+            if let Some(books) = updated_card.address_book_ids.as_mut() {
+                for book_id in &destroyed_set {
+                    if books.remove(*book_id).is_some() {
+                        modified = true;
+                    }
+                }
+            }
+            if modified {
+                let is_empty = updated_card
+                    .address_book_ids
+                    .as_ref()
+                    .is_none_or(|books| books.is_empty());
+                if is_empty {
+                    Some((card_id.clone(), None))
+                } else {
+                    Some((card_id.clone(), Some(updated_card)))
+                }
+            } else {
+                None
+            }
         })
         .collect();
 
-    let owner_principal_id = account.current_user_principal_id.clone();
-    let contact_cards = &account.contact_cards;
-    let mut response = simple_set_with_validation(
-        &mut account.address_books,
-        request,
-        |id, book| {
-            if book.id.is_some() {
-                return Err(
-                    SetError::new(error::set::INVALID_PROPERTIES).with_description(
-                        "id is set by the server and must not be given in a create",
-                    ),
-                );
-            }
-            if book.name.is_empty() {
-                return Err(SetError::new(error::set::INVALID_PROPERTIES)
-                    .with_description("name must not be empty"));
-            }
-            validate_address_book_share_with(
-                book.share_with.as_ref(),
-                owner_principal_id.as_ref(),
-            )?;
-            if reject_collection_create {
-                return Err(SetError::new(error::set::FORBIDDEN)
-                    .with_description("this mock is configured to refuse address book creates"));
-            }
-            book.id = Some(id.clone());
-            if default_unsubscribed && book.is_subscribed != Some(true) {
-                book.is_subscribed = Some(false);
-            }
-            Ok(())
-        },
-        |_id, _before, patched| {
-            validate_address_book_share_with(
-                patched.share_with.as_ref(),
-                owner_principal_id.as_ref(),
-            )
-        },
-        |id, _existing| {
-            if !on_destroy_remove_contents {
-                let has_cards = contact_cards.iter().any(|(_, card)| {
-                    card.address_book_ids
-                        .as_ref()
-                        .is_some_and(|b| b.contains_key(id))
-                });
-                if has_cards {
-                    return Err(SetError::new("addressBookHasContents").with_description(
-                        "cannot destroy non-empty address book without onDestroyRemoveContents: true",
-                    ));
-                }
-            }
-            Ok(())
-        },
-    )?;
-
-    if !forbidden_created.is_empty() {
-        response
-            .not_created
-            .get_or_insert_with(BTreeMap::new)
-            .extend(forbidden_created);
-    }
-    if !forbidden_updated.is_empty() {
-        response
-            .not_updated
-            .get_or_insert_with(BTreeMap::new)
-            .extend(forbidden_updated);
-    }
-    if !forbidden_destroyed.is_empty() {
-        response
-            .not_destroyed
-            .get_or_insert_with(BTreeMap::new)
-            .extend(forbidden_destroyed);
-    }
-
-    if on_destroy_remove_contents && let Some(destroyed) = &response.destroyed {
-        let destroyed_set: BTreeSet<&Id> = destroyed.iter().collect();
-        let card_updates: Vec<(Id, Option<ContactCard>)> = account
-            .contact_cards
-            .iter()
-            .filter_map(|(card_id, card)| {
-                let mut updated_card = card.clone();
-                let mut modified = false;
-                if let Some(books) = updated_card.address_book_ids.as_mut() {
-                    for book_id in &destroyed_set {
-                        if books.remove(*book_id).is_some() {
-                            modified = true;
-                        }
+    if !card_updates.is_empty() {
+        account.contact_cards.transaction(|transaction| {
+            for (card_id, maybe_card) in card_updates {
+                match maybe_card {
+                    Some(updated_card) => {
+                        transaction.update(&card_id, updated_card);
+                    }
+                    None => {
+                        transaction.destroy(&card_id);
                     }
                 }
-                if modified {
-                    let is_empty = updated_card
-                        .address_book_ids
-                        .as_ref()
-                        .is_none_or(|books| books.is_empty());
-                    if is_empty {
-                        Some((card_id.clone(), None))
-                    } else {
-                        Some((card_id.clone(), Some(updated_card)))
-                    }
-                } else {
-                    None
-                }
-            })
-            .collect();
-
-        if !card_updates.is_empty() {
-            account.contact_cards.transaction(|transaction| {
-                for (card_id, maybe_card) in card_updates {
-                    match maybe_card {
-                        Some(updated_card) => {
-                            transaction.update(&card_id, updated_card);
-                        }
-                        None => {
-                            transaction.destroy(&card_id);
-                        }
-                    }
-                }
-            });
-        }
-    }
-
-    if let Some(updated) = &response.updated {
-        for id in updated.keys() {
-            let new_share_with = account
-                .address_books
-                .get(id)
-                .and_then(|book| book.share_with.clone());
-            crate::principals::record_share_changes(
-                account,
-                jmap_proto::principals::share_notification_object_type::ADDRESS_BOOK,
-                id,
-                &account_id,
-                old_share_with.get(id).and_then(Option::as_ref),
-                new_share_with.as_ref(),
-            );
-        }
-    }
-
-    let mut result = to_result(&response)?;
-
-    // RFC 8620 §5.3 allows omitting client-supplied `created` properties.
-    // `terse_collection_create` keeps only `id`, `isDefault`, and `myRights`.
-    if terse_collection_create
-        && let Some(created) = result.get_mut("created").and_then(Value::as_object_mut)
-    {
-        for object in created.values_mut() {
-            if let Some(map) = object.as_object_mut() {
-                map.remove("name");
             }
-        }
+        });
     }
-
-    // Simulate a noncompliant server that omits `id` in `created`.
-    if id_omitting_collection_create
-        && let Some(created) = result.get_mut("created").and_then(Value::as_object_mut)
-    {
-        for object in created.values_mut() {
-            if let Some(map) = object.as_object_mut() {
-                map.remove("id");
-            }
-        }
-    }
-
-    Ok(result)
 }
 
 pub fn contact_card_get(state: &mut ServerState, arguments: Value) -> Result<Value, MethodError> {
@@ -728,7 +463,7 @@ fn parse_data_uri(uri: &str) -> Option<(String, Vec<u8>)> {
 #[cfg(feature = "parse")]
 fn apply_group_data_from_vcard(card: &mut ContactCard, text: &str) {
     let mut parsed_kind = None;
-    let mut parsed_members = BTreeMap::new();
+    let mut parsed_members = std::collections::BTreeMap::new();
 
     for line in unfold_vcard_lines(text) {
         let Some((name_and_params, value)) = line.split_once(':') else {
