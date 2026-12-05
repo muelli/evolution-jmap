@@ -81,9 +81,19 @@ impl ChangeSet {
     }
 }
 
-/// History of an object across a sync window.
+/// History of an object across a sync window, folded page by page.
 #[derive(Default)]
 struct Disposition {
+    /// The first page that names the id creates it: absent before the window.
+    new: bool,
+    /// The last page that names the id destroys it: absent after the window.
+    gone: bool,
+    updated: bool,
+}
+
+/// What one `/changes` page says about an id.
+#[derive(Default)]
+struct PageEntry {
     created: bool,
     updated: bool,
     destroyed: bool,
@@ -107,14 +117,25 @@ impl Client {
 
         for _ in 0..MAX_CHANGES_PAGES {
             let response = self.changes(account_id, type_name, &state)?;
+            let mut page: BTreeMap<Id, PageEntry> = BTreeMap::new();
             for id in response.created {
-                keep(&mut by_id, &mut budget, id, type_name)?.created = true;
+                page.entry(id).or_default().created = true;
             }
             for id in response.updated {
-                keep(&mut by_id, &mut budget, id, type_name)?.updated = true;
+                page.entry(id).or_default().updated = true;
             }
             for id in response.destroyed {
-                keep(&mut by_id, &mut budget, id, type_name)?.destroyed = true;
+                page.entry(id).or_default().destroyed = true;
+            }
+            for (id, entry) in page {
+                let seen = by_id.contains_key(&id);
+                let disposition = keep(&mut by_id, &mut budget, id, type_name)?;
+                if !seen {
+                    disposition.new = entry.created;
+                }
+                disposition.gone = entry.destroyed;
+                // A created id seen on an earlier page is a new object under an old id.
+                disposition.updated |= entry.updated || (seen && entry.created);
             }
 
             let advanced = response.new_state != state;
@@ -154,7 +175,7 @@ impl ChangeSet {
     fn classify(new_state: State, by_id: BTreeMap<Id, Disposition>) -> Self {
         let mut set = Self::nothing(new_state);
         for (id, disposition) in by_id {
-            match (disposition.created, disposition.destroyed) {
+            match (disposition.new, disposition.gone) {
                 // Discard objects created and destroyed in the same window.
                 (true, true) => {}
                 (true, false) => {
@@ -193,9 +214,9 @@ mod tests {
         by_id.insert(
             Id::new("transient"),
             Disposition {
-                created: true,
+                new: true,
                 updated: true,
-                destroyed: true,
+                gone: true,
             },
         );
         let set = ChangeSet::classify(State::new("state1"), by_id);
@@ -208,25 +229,25 @@ mod tests {
         by_id.insert(
             Id::new("c1"),
             Disposition {
-                created: true,
+                new: true,
                 updated: true,
-                destroyed: false,
+                gone: false,
             },
         );
         by_id.insert(
             Id::new("d1"),
             Disposition {
-                created: false,
+                new: false,
                 updated: true,
-                destroyed: true,
+                gone: true,
             },
         );
         by_id.insert(
             Id::new("u1"),
             Disposition {
-                created: false,
+                new: false,
                 updated: true,
-                destroyed: false,
+                gone: false,
             },
         );
         let set = ChangeSet::classify(State::new("state1"), by_id);
