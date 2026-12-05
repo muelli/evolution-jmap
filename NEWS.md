@@ -42,8 +42,8 @@ SPDX-License-Identifier: GPL-3.0-or-later
   lost, and the reply looked as if the guest had answered.
 - You can give an event its own colour in the event editor. The colour
   goes to the server. A colour that another client sets shows in the
-  calendar if it is a CSS colour name. An occurrence of a recurring event
-  has the colour of the series.
+  calendar if it is a CSS colour name. One occurrence of a recurring
+  event can have its own colour.
 - One occurrence of a recurring event can have its own location and
   attendees. Before, the occurrence showed the location and attendees of
   the series, and a change to them in Evolution was not saved.

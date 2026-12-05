@@ -754,14 +754,16 @@ occurrence as its key. iCalendar uses three forms:
 
 ### 8.1 Restatable properties
 
-`OVERRIDE_PROPERTIES` (13): `title`, `description`, `start`, `timeZone`,
-`duration`, `status`, `freeBusyStatus`, `priority`, `privacy`, `keywords`,
-`alerts`, `locations`, `participants`.
+`OVERRIDE_PROPERTIES` (14): `title`, `description`, `start`, `timeZone`,
+`duration`, `status`, `freeBusyStatus`, `priority`, `privacy`, `color`,
+`keywords`, `alerts`, `locations`, `participants`.
 
 - `timeZone` is restatable, because the own `DTSTART` of the instance carries
   its own `TZID`.
 - `keywords` and `alerts` are restatable, because the instance component has
   its own `CATEGORIES` and `VALARM`s.
+- `color` is restatable, because the instance component has its own `COLOR`
+  (RFC 7986 §5.9). The same CSS3 names apply as for the series (section 3.3).
 - `locations` and `participants` are restatable, because the instance
   component has its own `LOCATION`, `ORGANIZER` and `ATTENDEE` lines. RFC 8984
   §4.3.5: "individual properties of the occurrence can be modified by a patch".
@@ -808,7 +810,7 @@ occurrence as its key. iCalendar uses three forms:
 - The mapping skips a detached `VEVENT` with a `RANGE` parameter
   (`THISANDFUTURE`, RFC 5545 §3.2.13). One override entry cannot express "this
   and all later occurrences".
-- `instance_patch` compares the 13 properties with the series. A property that
+- `instance_patch` compares the 14 properties with the series. A property that
   the series has and the instance lacks becomes `null`. `locations` and
   `participants` come back as whole maps, also when the server stored a pointer. The function compares
   `start` with the key. It does not compare it with the series.
@@ -821,6 +823,7 @@ occurrence as its key. iCalendar uses three forms:
 | `excluded` | `true` only with no other field |
 | `title`, `description` | non-empty string or `null` (an empty string would come back as `null`) |
 | `status`, `freeBusyStatus`, `privacy` | known value or `null` |
+| `color` | CSS3 colour name or `null` |
 | `priority` | integer 0 to 9 or `null` |
 | `keywords` | non-empty set of drawable tags, or `null` |
 | `alerts` | non-empty map of drawable alerts, or `null`; never when the series has `useDefaultAlerts` |

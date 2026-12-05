@@ -20441,7 +20441,7 @@ fn differential_oracle_recurrence_override_property_allowlist_and_subobject_isol
     // In RFC 5545, detached VEVENT components have defined semantics for scalar properties,
     // but per-instance participant and location mutation creates severe scheduling and sync hazards.
     // Stalwart v1.0.0 parses properties present on detached components.
-    // In jmap-ical: OVERRIDE_PROPERTIES enforces a strict allowlist of 13 vetted properties.
+    // In jmap-ical: OVERRIDE_PROPERTIES enforces a strict allowlist of 14 vetted properties.
     // locations and participants pass only when the instance lines state them whole;
     // virtualLocations and links are refused and inherited from the series.
     let series = {
@@ -20454,7 +20454,7 @@ fn differential_oracle_recurrence_override_property_allowlist_and_subobject_isol
     };
     let id = "2026-09-08T11:00:00";
 
-    // Verify the exact 13 allowed properties in OVERRIDE_PROPERTIES
+    // Verify the exact 14 allowed properties in OVERRIDE_PROPERTIES
     let expected = [
         "title",
         "description",
@@ -20465,6 +20465,7 @@ fn differential_oracle_recurrence_override_property_allowlist_and_subobject_isol
         "freeBusyStatus",
         "priority",
         "privacy",
+        "color",
         "keywords",
         "alerts",
         "locations",
@@ -36041,8 +36042,8 @@ fn differential_oracle_mapped_vs_override_properties_scope_and_contract() {
         );
     }
 
-    // 2. OVERRIDE_PROPERTIES contains exactly 13 restatable properties
-    assert_eq!(OVERRIDE_PROPERTIES.len(), 13);
+    // 2. OVERRIDE_PROPERTIES contains exactly 14 restatable properties
+    assert_eq!(OVERRIDE_PROPERTIES.len(), 14);
     for prop in [
         "title",
         "description",
@@ -36053,6 +36054,7 @@ fn differential_oracle_mapped_vs_override_properties_scope_and_contract() {
         "freeBusyStatus",
         "priority",
         "privacy",
+        "color",
         "keywords",
         "alerts",
         "locations",
@@ -36071,7 +36073,6 @@ fn differential_oracle_mapped_vs_override_properties_scope_and_contract() {
         "showWithoutTime",
         "recurrenceRule",
         "recurrenceOverrides",
-        "color",
     ] {
         assert!(MAPPED_PROPERTIES.contains(&barred));
         assert!(!OVERRIDE_PROPERTIES.contains(&barred));
@@ -41783,8 +41784,8 @@ fn differential_oracle_recurrence_override_capability_gating_and_patch_validatio
         &json!("not an object")
     ));
 
-    // 3. Closed vocabulary OVERRIDE_PROPERTIES (13 allowed properties)
-    assert_eq!(jmap_ical::event::OVERRIDE_PROPERTIES.len(), 13);
+    // 3. Closed vocabulary OVERRIDE_PROPERTIES (14 allowed properties)
+    assert_eq!(jmap_ical::event::OVERRIDE_PROPERTIES.len(), 14);
     for prop in [
         "title",
         "description",
@@ -41795,6 +41796,7 @@ fn differential_oracle_recurrence_override_capability_gating_and_patch_validatio
         "freeBusyStatus",
         "priority",
         "privacy",
+        "color",
         "keywords",
         "alerts",
         "locations",
@@ -46455,7 +46457,7 @@ fn differential_oracle_recurrence_overrides_sub_entity_map_inheritance_and_patch
     // PatchObject and OVERRIDE_PROPERTIES.
 
     // 1. Inbound parsing computes minimal patch deltas restricted strictly to the
-    // 13 fields in OVERRIDE_PROPERTIES.
+    // 14 fields in OVERRIDE_PROPERTIES.
     let google_ics = include_str!("fixtures/google_calendar_export.ics");
     let ev_google = ical_to_event(google_ics).expect("parses google calendar");
     let overrides = ev_google
