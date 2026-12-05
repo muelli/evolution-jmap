@@ -108,6 +108,9 @@ versions are supported.
   CI only call them, so a local run gives the same result as CI.
 - A CI job builds twice in different paths and fails if the results are not
   the same (reproducible build).
+- Each week, a CI job compares our vCard and iCalendar mapping with
+  `vcard-rs`, `ical-rs` and libical (`ci/crosscheck.sh`). It does not stop
+  a merge.
 - Each release has `SHA256SUMS` and Sigstore provenance in the public Rekor
   log. See [verifying-artifacts.md](verifying-artifacts.md).
 - `cargo deny` accepts only dependencies with a GPL-3.0-compatible license.

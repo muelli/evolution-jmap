@@ -1,0 +1,40 @@
+# SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Weekly cross-check of our vCard and iCalendar mapping against vcard-rs,
+# ical-rs and libical. The logic is in ci/crosscheck.sh, which runs the same
+# way locally. It does not gate a push: the oracles are young third-party
+# crates, and a difference is a finding to sort, not a broken build.
+# Dispatch by hand with: gh workflow run crosscheck-weekly.yml
+
+name: Cross-check (weekly)
+
+on:
+  schedule:
+    - cron: "41 4 * * 3"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  crosscheck:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -q && sudo apt-get install -y --no-install-recommends libical3t64
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: crosscheck
+          workspaces: rust
+      - run: ci/crosscheck.sh build/crosscheck
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: crosscheck-output
+          path: build/crosscheck
