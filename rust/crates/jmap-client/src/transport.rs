@@ -188,6 +188,7 @@ pub use ureq_transport::UreqTransport;
 
 #[cfg(feature = "transport-ureq")]
 mod ureq_transport {
+    use std::io::Read;
     use std::time::Duration;
 
     use super::{HttpMethod, HttpRequest, HttpResponse, Transport, TransportError};
@@ -382,18 +383,14 @@ mod ureq_transport {
                 "received HTTP response"
             );
 
-            let body = response
+            // Before 3.5.2, a `ureq` limit counts gzip bytes on the wire; `take` counts inflated ones.
+            let mut body = Vec::new();
+            response
                 .into_body()
-                .with_config()
-                .limit(req.max_response_bytes.saturating_add(1))
-                .read_to_vec()
-                .map_err(|error| match error {
-                    ureq::Error::BodyExceedsLimit(_) => TransportError::ResponseTooLarge {
-                        limit: req.max_response_bytes,
-                    },
-                    error => TransportError::Failed(error.to_string()),
-                })?;
-            // Releases of `ureq` differ in whether a body of exactly the limit passes.
+                .into_reader()
+                .take(req.max_response_bytes.saturating_add(1))
+                .read_to_end(&mut body)
+                .map_err(|error| TransportError::Failed(ureq::Error::from(error).to_string()))?;
             if body.len() as u64 > req.max_response_bytes {
                 return Err(TransportError::ResponseTooLarge {
                     limit: req.max_response_bytes,
