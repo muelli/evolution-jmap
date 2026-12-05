@@ -418,6 +418,24 @@ still run, and the page must show the share when it opens again.
 
 With `run.sh --live`, bob signs in with the password from the state file.
 
+### `mail-folder-sharing`
+
+One collection account with two mail folders, "Shared Projects" and
+"Private Notes". The token of `--bearer-identity bob-token:bob@example.com`
+lets the scenario read the account as bob. The scenario does these steps on
+the **Sharing** page of the account editor:
+
+1. Share "Shared Projects" with bob, Read-only.
+2. Change the share to Read and write.
+3. Remove the share.
+
+After each step, the `shareWith` of each mailbox on the server must match
+the page. Read-only gives `mayReadItems` only. Read and write also gives
+`mayAddItems` and `mayRemoveItems`. "Private Notes" must stay unshared.
+Bob must see only the shared mailbox, with the rights of the share.
+
+With `run.sh --live`, bob signs in with the password from the state file.
+
 ### `calendar-colour`
 
 One collection account with contacts and calendars. The server has the

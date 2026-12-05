@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `JmapSharingPage`: the Sharing page of the account editor for per-collection
-//! JMAP address book and calendar sharing (RFC 9670).
+//! JMAP mail folder, address book and calendar sharing (RFC 9670).
 //!
 //! Pure logic lives in [`crate::sharing::model`], JMAP round trips live in
 //! [`crate::sharing::io`], and principal lookup / directory-off fallback are
@@ -73,8 +73,8 @@ const COLUMN_ACCESS: c_int = 1;
 
 const CONTACTING: &CStr = N_(c"Contacting the mail server…");
 const NOT_OFFERED: &CStr =
-    N_(c"This account’s server does not offer address book or calendar sharing.");
-const NO_COLLECTIONS: &CStr = N_(c"No address books or calendars to share.");
+    N_(c"This account’s server does not offer mail folder, address book or calendar sharing.");
+const NO_COLLECTIONS: &CStr = N_(c"No mail folders, address books or calendars to share.");
 const NO_SHARES: &CStr = N_(c"Not shared with anyone yet.");
 const CANNOT_SHARE: &CStr = N_(c"Sharing cannot be changed for this item.");
 const OFFLINE: &CStr = N_(c"You are offline. Sharing cannot be read until you reconnect.");
@@ -87,11 +87,13 @@ const CHANGE_FAILED: &CStr = N_(c"The share could not be changed: %1$s");
 // TRANSLATORS: %1$s is the reason the server gave.
 const REMOVE_FAILED: &CStr = N_(c"The share could not be removed: %1$s");
 
-const COLLECTION_LABEL: &CStr = N_(c"_Address book or calendar:");
+const COLLECTION_LABEL: &CStr = N_(c"_Item to share:");
 // TRANSLATORS: %1$s is the name of an address book.
 const BOOK_ITEM_FORMAT: &CStr = N_(c"Address Book: %1$s");
 // TRANSLATORS: %1$s is the name of a calendar.
 const CALENDAR_ITEM_FORMAT: &CStr = N_(c"Calendar: %1$s");
+// TRANSLATORS: %1$s is the path of a mail folder, for example "Inbox/Projects".
+const MAIL_FOLDER_ITEM_FORMAT: &CStr = N_(c"Mail Folder: %1$s");
 
 const SHARES_LIST_NAME: &CStr = N_(c"Shared with");
 const PERSON_COLUMN_TITLE: &CStr = N_(c"Person");
@@ -141,6 +143,7 @@ fn collection_combo_label(collection: &SharedCollection) -> String {
     let format = match collection.kind {
         CollectionKind::AddressBook => BOOK_ITEM_FORMAT,
         CollectionKind::Calendar => CALENDAR_ITEM_FORMAT,
+        CollectionKind::MailFolder => MAIL_FOLDER_ITEM_FORMAT,
     };
     translate_with(format, &[&collection.name])
 }
@@ -1116,6 +1119,21 @@ mod tests {
             assert_ne!(g_type_is_a(gtype, gtk_scrolled_window_get_type()), 0);
             assert_ne!(g_type_is_a(gtype, e_mail_config_page_get_type()), 0);
         }
+    }
+
+    #[test]
+    fn a_mail_folder_shows_its_path_in_the_selector() {
+        let folder = SharedCollection {
+            kind: CollectionKind::MailFolder,
+            id: Id::new("M-projects"),
+            name: "Inbox/Projects".to_owned(),
+            may_share: true,
+            shares: Vec::new(),
+        };
+        assert_eq!(
+            collection_combo_label(&folder),
+            "Mail Folder: Inbox/Projects"
+        );
     }
 
     #[test]

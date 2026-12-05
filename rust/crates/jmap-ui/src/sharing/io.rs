@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Server round trips for per-collection address book and calendar sharing.
+//! Server round trips for per-collection mail folder, address book and calendar sharing.
 //!
 //! Reuses principal label resolution and principal lookup from
 //! [`crate::delegation`] and [`crate::delegates::io`].
@@ -11,10 +11,14 @@ use std::collections::BTreeMap;
 use jmap_backend_core::i18n::translate;
 use jmap_client::Client;
 use jmap_proto::Id;
-use jmap_proto::session::{CAPABILITY_CALENDARS, CAPABILITY_CONTACTS, CAPABILITY_PRINCIPALS};
+use jmap_proto::session::{
+    CAPABILITY_CALENDARS, CAPABILITY_CONTACTS, CAPABILITY_MAIL, CAPABILITY_PRINCIPALS,
+};
 
 use crate::delegates::io as delegates_io;
-use crate::delegation::{self, AddressBookDelegationLevel, CalendarDelegationLevel};
+use crate::delegation::{
+    self, AddressBookDelegationLevel, CalendarDelegationLevel, MailDelegationLevel,
+};
 use crate::link::{self, AccountLink};
 use crate::sharing::model::{
     CollectionKind, GrantAccess, SharedCollection, build_collections, unique_principal_ids,
@@ -44,8 +48,17 @@ fn resolve_labels(client: &Client, collections: &[SharedCollection]) -> BTreeMap
     delegation::resolve_principal_labels(client, &account_id, &ids)
 }
 
-/// Reads all address books and calendars of the account's primary capability
-/// accounts and builds a [`Loaded`] snapshot.
+/// The mail account whose mailboxes can be shared: mail sharing needs principals (RFC 9670).
+fn mail_sharing_account(client: &Client) -> Option<Id> {
+    let session = client.session();
+    if !session.capabilities.contains_key(CAPABILITY_PRINCIPALS) {
+        return None;
+    }
+    session.resolve_primary_account(CAPABILITY_MAIL).cloned()
+}
+
+/// Reads all address books, calendars and mailboxes of the account's primary
+/// capability accounts and builds a [`Loaded`] snapshot.
 fn read_loaded(client: &Client) -> Result<Loaded, jmap_client::Error> {
     let session = client.session();
     let contacts_account = session
@@ -54,7 +67,15 @@ fn read_loaded(client: &Client) -> Result<Loaded, jmap_client::Error> {
     let calendars_account = session
         .resolve_primary_account(CAPABILITY_CALENDARS)
         .cloned();
-    let offered = contacts_account.is_some() || calendars_account.is_some();
+    let mut mailboxes = match mail_sharing_account(client) {
+        Some(account_id) => client.mailbox_get(&account_id)?.list,
+        None => Vec::new(),
+    };
+    if client.mailbox_share_with_refused() {
+        mailboxes.clear();
+    }
+    let offered =
+        contacts_account.is_some() || calendars_account.is_some() || !mailboxes.is_empty();
     let address_books = match &contacts_account {
         Some(account_id) => client.address_books(account_id)?,
         None => Vec::new(),
@@ -63,7 +84,7 @@ fn read_loaded(client: &Client) -> Result<Loaded, jmap_client::Error> {
         Some(account_id) => client.calendars(account_id)?,
         None => Vec::new(),
     };
-    let collections = build_collections(&address_books, &calendars);
+    let collections = build_collections(&address_books, &calendars, &mailboxes);
     let labels = resolve_labels(client, &collections);
     Ok(Loaded {
         collections,
@@ -72,7 +93,7 @@ fn read_loaded(client: &Client) -> Result<Loaded, jmap_client::Error> {
     })
 }
 
-/// Fetches the account's own address books and calendars, their `shareWith`
+/// Fetches the account's own mail folders, address books and calendars, their `shareWith`
 /// entries, and best-effort principal display labels.
 pub fn load(link: &AccountLink) -> Result<Loaded, String> {
     link.call(read_loaded)
@@ -80,7 +101,7 @@ pub fn load(link: &AccountLink) -> Result<Loaded, String> {
 }
 
 /// Applies `access` (`Some` to grant or change, `None` to remove) to
-/// `principal_id` on one address book or calendar, then reloads.
+/// `principal_id` on one mail folder, address book or calendar, then reloads.
 fn mutate_share(
     link: &AccountLink,
     kind: CollectionKind,
@@ -88,17 +109,20 @@ fn mutate_share(
     principal_id: &Id,
     access: Option<GrantAccess>,
 ) -> Result<Loaded, String> {
-    let capability = match kind {
-        CollectionKind::AddressBook => CAPABILITY_CONTACTS,
-        CollectionKind::Calendar => CAPABILITY_CALENDARS,
-    };
     let mut missing_capability = false;
     let result = link.call(|client| {
-        let Some(account_id) = client
-            .session()
-            .resolve_primary_account(capability)
-            .cloned()
-        else {
+        let account_id = match kind {
+            CollectionKind::AddressBook => client
+                .session()
+                .resolve_primary_account(CAPABILITY_CONTACTS)
+                .cloned(),
+            CollectionKind::Calendar => client
+                .session()
+                .resolve_primary_account(CAPABILITY_CALENDARS)
+                .cloned(),
+            CollectionKind::MailFolder => mail_sharing_account(client),
+        };
+        let Some(account_id) = account_id else {
             missing_capability = true;
             return read_loaded(client);
         };
@@ -127,6 +151,16 @@ fn mutate_share(
                     level,
                 )?;
             }
+            CollectionKind::MailFolder => {
+                let level = access.map_or(MailDelegationLevel::None, GrantAccess::mail_level);
+                delegation::apply_mail_delegation(
+                    client,
+                    &account_id,
+                    collection_id,
+                    principal_id,
+                    level,
+                )?;
+            }
         }
         read_loaded(client)
     });
@@ -136,12 +170,15 @@ fn mutate_share(
                 translate(c"This account does not offer address book sharing.")
             }
             CollectionKind::Calendar => translate(c"This account does not offer calendar sharing."),
+            CollectionKind::MailFolder => {
+                translate(c"This account does not offer mail folder sharing.")
+            }
         });
     }
     result.map_err(|error| link::describe(&error))
 }
 
-/// Sets `principal_id`'s access on one address book or calendar and reloads.
+/// Sets `principal_id`'s access on one mail folder, address book or calendar and reloads.
 pub fn set_share(
     link: &AccountLink,
     kind: CollectionKind,
@@ -166,8 +203,8 @@ pub fn add_share(
     set_share(link, kind, collection_id, &principal_id, access)
 }
 
-/// Removes `principal_id` from `shareWith` on one address book or calendar and
-/// reloads.
+/// Removes `principal_id` from `shareWith` on one mail folder, address book or
+/// calendar and reloads.
 pub fn remove_share(
     link: &AccountLink,
     kind: CollectionKind,
@@ -183,7 +220,7 @@ mod tests {
     use jmap_mock::MockServer;
     use jmap_proto::Id;
     use jmap_proto::principals::Principal;
-    use jmap_proto::session::{CAPABILITY_CALENDARS, CAPABILITY_CONTACTS};
+    use jmap_proto::session::{CAPABILITY_CALENDARS, CAPABILITY_CONTACTS, CAPABILITY_PRINCIPALS};
 
     use super::*;
     use crate::delegation::PrincipalSearch;
@@ -222,7 +259,14 @@ mod tests {
         .unwrap();
 
         assert!(loaded.offered);
-        assert_eq!(loaded.collections.len(), 2);
+        assert_eq!(
+            loaded
+                .collections
+                .iter()
+                .filter(|c| c.kind != CollectionKind::MailFolder)
+                .count(),
+            2
+        );
         let book = loaded
             .collections
             .iter()
@@ -413,10 +457,106 @@ mod tests {
     }
 
     #[test]
-    fn load_reports_not_offered_without_contacts_or_calendars() {
+    fn mail_folder_shares_change_only_the_target_folder() {
+        let server = MockServer::builder().start();
+        let account_id = server.account_id();
+        let (projects, private, bob_id) = {
+            let state = server.state();
+            let mut state = state.lock().unwrap();
+            let account = state.account_mut(&account_id).unwrap();
+            let projects = account.seed_mailbox("Projects", None);
+            let private = account.seed_mailbox("Private", None);
+            let bob_id =
+                account.seed_principal(Principal::new("Bob Jones").with_email("bob@example.com"));
+            (projects, private, bob_id)
+        };
+        let link = link_to(&server);
+        let shares_of = |loaded: &Loaded, id: &Id| {
+            loaded
+                .collections
+                .iter()
+                .find(|c| c.kind == CollectionKind::MailFolder && c.id == *id)
+                .unwrap()
+                .shares
+                .clone()
+        };
+
+        let loaded = add_share(
+            &link,
+            CollectionKind::MailFolder,
+            &projects,
+            "bob@example.com",
+            GrantAccess::ReadOnly,
+        )
+        .unwrap();
+        assert!(loaded.offered);
+        assert_eq!(
+            shares_of(&loaded, &projects),
+            vec![ShareEntry {
+                principal_id: bob_id.clone(),
+                access: ShareAccess::ReadOnly,
+            }]
+        );
+        assert!(shares_of(&loaded, &private).is_empty());
+        assert_eq!(
+            loaded.labels.get(&bob_id).map(String::as_str),
+            Some("Bob Jones <bob@example.com>")
+        );
+
+        let loaded = set_share(
+            &link,
+            CollectionKind::MailFolder,
+            &projects,
+            &bob_id,
+            GrantAccess::ReadWrite,
+        )
+        .unwrap();
+        assert_eq!(
+            shares_of(&loaded, &projects),
+            vec![ShareEntry {
+                principal_id: bob_id.clone(),
+                access: ShareAccess::ReadWrite,
+            }]
+        );
+
+        let loaded = remove_share(&link, CollectionKind::MailFolder, &projects, &bob_id).unwrap();
+        assert!(shares_of(&loaded, &projects).is_empty());
+        assert!(shares_of(&loaded, &private).is_empty());
+    }
+
+    #[test]
+    fn mail_folders_are_not_offered_without_principals() {
+        let server = MockServer::builder()
+            .without_capability(CAPABILITY_PRINCIPALS)
+            .start();
+
+        let loaded = load(&link_to(&server)).unwrap();
+
+        assert!(
+            loaded
+                .collections
+                .iter()
+                .all(|c| c.kind != CollectionKind::MailFolder),
+            "{:?}",
+            loaded.collections
+        );
+        let err = set_share(
+            &link_to(&server),
+            CollectionKind::MailFolder,
+            &Id::new("M-1"),
+            &Id::new("P-bob"),
+            GrantAccess::ReadOnly,
+        )
+        .unwrap_err();
+        assert!(err.contains("mail folder sharing"), "{err}");
+    }
+
+    #[test]
+    fn load_reports_not_offered_without_contacts_calendars_or_principals() {
         let server = MockServer::builder()
             .without_capability(CAPABILITY_CONTACTS)
             .without_capability(CAPABILITY_CALENDARS)
+            .without_capability(CAPABILITY_PRINCIPALS)
             .start();
 
         let loaded = load(&link_to(&server)).unwrap();
@@ -429,6 +569,7 @@ mod tests {
     fn load_works_with_only_contacts_or_only_calendars() {
         let contacts_only = MockServer::builder()
             .without_capability(CAPABILITY_CALENDARS)
+            .without_capability(CAPABILITY_PRINCIPALS)
             .start();
         {
             let state = contacts_only.state();
@@ -455,6 +596,7 @@ mod tests {
 
         let calendars_only = MockServer::builder()
             .without_capability(CAPABILITY_CONTACTS)
+            .without_capability(CAPABILITY_PRINCIPALS)
             .start();
         {
             let state = calendars_only.state();
