@@ -47,7 +47,7 @@
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, SyncSender};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -63,6 +63,7 @@ use jmap_proto::websocket::{WebSocketRequest, WebSocketRequestError, WebSocketRe
 
 use crate::concurrency::ConcurrencyLimiter;
 use crate::eventsource::SharedHeaders;
+use crate::host_lookup::{self, LookupError};
 use crate::transport::CancelFlag;
 use crate::{Client, Error};
 
@@ -652,12 +653,12 @@ impl WebSocketConnection {
 
         let mut connected_stream = None;
         let mut last_error = None;
-        for addr in parsed.dial.to_socket_addrs().map_err(|e| {
-            WsConnectFailure::transient(Error::Transport(format!(
-                "failed to resolve {}: {e}",
-                parsed.dial
-            )))
-        })? {
+        let addrs =
+            host_lookup::resolve(&parsed.dial, deadline, &is_cancelled).map_err(|e| match e {
+                LookupError::Cancelled => WsConnectFailure::Cancelled,
+                LookupError::Failed(msg) => WsConnectFailure::transient(Error::Transport(msg)),
+            })?;
+        for addr in addrs {
             if is_cancelled() {
                 return Err(WsConnectFailure::Cancelled);
             }
@@ -1932,11 +1933,12 @@ fn connect_and_stream_push(
 
     let mut connected_stream = None;
     let mut last_error = None;
-    for addr in parsed
-        .dial
-        .to_socket_addrs()
-        .map_err(|e| Error::Transport(format!("failed to resolve {}: {e}", parsed.dial)))?
-    {
+    let addrs = match host_lookup::resolve(&parsed.dial, deadline, &|| cancel.is_cancelled()) {
+        Ok(addrs) => addrs,
+        Err(LookupError::Cancelled) => return Ok(()),
+        Err(LookupError::Failed(msg)) => return Err(Error::Transport(msg)),
+    };
+    for addr in addrs {
         if cancel.is_cancelled() {
             return Ok(());
         }
@@ -2318,5 +2320,105 @@ mod tests {
         let _ = done_tx.send(());
         drop(conn);
         server_thread.join().unwrap();
+    }
+
+    fn stalled_lookup_params(
+        connect: Duration,
+        cancel: Option<CancelFlag>,
+    ) -> WebSocketConnectParams {
+        WebSocketConnectParams {
+            url: format!(
+                "ws://{}:443/jmap/ws",
+                crate::host_lookup::tests::STALLED_HOST
+            ),
+            supports_push: false,
+            auth_header: None,
+            limiter: Arc::new(ConcurrencyLimiter::new(None)),
+            max_size_request: Arc::new(AtomicU64::new(0)),
+            timeouts: WebSocketTimeouts {
+                connect,
+                request: connect,
+            },
+            keepalive: WebSocketKeepalive::default(),
+            limits: WebSocketLimits::default(),
+            on_state_change: None,
+            on_close: None,
+            cancel,
+        }
+    }
+
+    #[test]
+    fn a_stalled_host_lookup_ends_at_the_connect_timeout() {
+        let start = Instant::now();
+        let result = WebSocketConnection::connect_with_params(stalled_lookup_params(
+            Duration::from_millis(300),
+            None,
+        ));
+        let elapsed = start.elapsed();
+        assert!(
+            matches!(result, Err(WsConnectFailure::Transient(_))),
+            "a lookup that does not end must fail the connect"
+        );
+        assert!(
+            elapsed < Duration::from_secs(1),
+            "the connect timeout is 300 ms, the connect took {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn a_cancel_ends_a_stalled_host_lookup() {
+        let flag = CancelFlag::new();
+        let canceller = flag.clone();
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(100));
+            canceller.cancel();
+        });
+        let start = Instant::now();
+        let result = WebSocketConnection::connect_with_params(stalled_lookup_params(
+            Duration::from_secs(10),
+            Some(flag),
+        ));
+        let elapsed = start.elapsed();
+        assert!(
+            matches!(result, Err(WsConnectFailure::Cancelled)),
+            "the cancel must end the connect"
+        );
+        assert!(
+            elapsed < Duration::from_secs(1),
+            "the cancel came at 100 ms, the connect took {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn a_stalled_host_lookup_ends_the_push_connect_at_the_connect_timeout() {
+        let url = format!(
+            "ws://{}:443/jmap/ws",
+            crate::host_lookup::tests::STALLED_HOST
+        );
+        let config = PushStreamConfig {
+            url: &url,
+            data_types: None,
+            push_state: None,
+            headers: &[],
+            timeouts: WebSocketPushTimeouts {
+                connect: Duration::from_millis(300),
+                ..WebSocketPushTimeouts::default()
+            },
+            limits: WebSocketLimits::default(),
+        };
+        let ctx = PushConnectionContext {
+            socket: Arc::new(Mutex::new(None)),
+            push_state_slot: Arc::new(Mutex::new(None)),
+            reconnect_count: Arc::new(AtomicU64::new(0)),
+        };
+        let (sender, _receiver) = mpsc::channel();
+        let start = Instant::now();
+        let result = connect_and_stream_push(config, &CancelFlag::new(), &sender, &ctx, false);
+        let elapsed = start.elapsed();
+        assert!(matches!(result, Err(Error::Transport(_))), "got {result:?}");
+        assert!(
+            elapsed < Duration::from_secs(1),
+            "the connect timeout is 300 ms, the push connect took {elapsed:?}"
+        );
     }
 }
