@@ -4,13 +4,15 @@
 #
 # Two Stalwart servers that send each other mail, and no mail to anyone else.
 #
-# Usage: sudo ci/two-server-lab.sh up|down|reset|test|status
+# Usage: sudo ci/two-server-lab.sh up|down|reset|test|status|mail-matrix|invite-matrix
 #
 #   up      start the lab; the first start creates the servers and accounts
 #   down    remove the containers and networks; keep the state directory
 #   reset   down, delete the state directory, then up
 #   test    alice@a.test to bob@b.test over SMTP, and the outbound block
 #   status  list the containers and the client ports
+#   mail-matrix [case...]  mail cases between the servers (docs/two-server-lab.md)
+#   invite-matrix          iMIP and server scheduling cases; needs LAB_CAL_AGENT
 #
 # Servers mail.a.test (alice, dave) and mail.b.test (bob, carol) and a DNS
 # stub sit on an internal Docker network without a route out. An nginx
@@ -42,6 +44,7 @@ declare -A IP=([a]="$SUBNET.10" [b]="$SUBNET.20")
 declare -A BASE=([a]="${LAB_A_PORT_BASE:-18400}" [b]="${LAB_B_PORT_BASE:-18500}")
 declare -A OFFSET=([8080]=80 [443]=43 [587]=87 [465]=65 [143]=14 [993]=93 [80]=8)
 DNS_PORT="${LAB_DNS_PORT:-18453}"
+export LAB_B_MAX_SIZE="${LAB_B_MAX_SIZE:-41943040}"
 export LAB_A_HTTP=$((BASE[a] + 80)) LAB_B_HTTP=$((BASE[b] + 80))
 declare -A USERS=([a]="alice dave" [b]="bob carol")
 NET="$P-net"
@@ -315,11 +318,27 @@ cmd_test() {
 	return "$fail"
 }
 
+cmd_matrix() {
+	[ "$(id -u)" = 0 ] || die "run as root"
+	local s
+	for s in a b; do running "$P-$s" || die "the lab is not up"; done
+	local -A max=([a]=104857600 [b]="$LAB_B_MAX_SIZE")
+	for s in a b; do
+		if [ "$(lab_py matrix-config "$s" "${max[$s]}")" = changed ]; then
+			docker restart "$P-$s" >/dev/null
+			lab_py wait "$s"
+		fi
+	done
+	log "$1: Stalwart $(docker exec "$P-a" stalwart --version 2>/dev/null || echo "($STALWART_IMAGE)")"
+	python3 "$ROOT/ci/two-server-lab/matrix.py" "$@"
+}
+
 case "${1:-}" in
 up) cmd_up ;;
 down) cmd_down ;;
 reset) cmd_reset ;;
 test) cmd_test ;;
 status) cmd_status ;;
-*) die "usage: $0 up|down|reset|test|status" ;;
+mail-matrix | invite-matrix) cmd_matrix "$@" ;;
+*) die "usage: $0 up|down|reset|test|status|mail-matrix|invite-matrix" ;;
 esac
