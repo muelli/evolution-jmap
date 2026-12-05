@@ -1,3 +1,49 @@
+evolution-jmap (0.8.1~rc4) unstable; urgency=medium
+
+  * Fourth release candidate for 0.8.1.
+  * An address book or a calendar could stop to synchronize until the next
+    start of its service. This occurred when the account signed in again
+    while a refresh read the full list from the server, which it does when
+    the server cannot give the changes since the last refresh.
+  * When you declined a meeting invitation in the mail, the organizer did
+    not get your answer if the invitation was not yet in your calendar. Now
+    the server sends the answer, and the meeting does not stay in your
+    calendar.
+  * "Delete and Send Notice" on a meeting that you organize did not tell the
+    guests. Now the server sends them the cancellation. As with a CalDAV
+    calendar, every delete of a meeting that you organize does this.
+  * A screen reader could hang Evolution when it opened a dialog of this
+    plugin from a menu or a button: Send Later > Custom Time…, Add or Change
+    on the Delegates, Sharing and Server Filters pages, and Find… in the
+    delegate dialog. The first key press in the dialog stopped Evolution.
+    Now the dialog opens after the screen reader's request has finished.
+  * The Sharing page of the account editor can share a mail folder with a
+    person. Select the folder in the Item to share list. Read and write lets
+    the person add, remove and mark messages in the folder. The page shows
+    mail folders only when the server can share them.
+  * An account with more mail folders than the server sends in one answer
+    (500 on Stalwart) shows all its folders. Before, the server refused the
+    folder list, and the account showed no folders.
+  * When a delegate answers a meeting for a guest, the server and the
+    organizer see who answered. Before, the SENT-BY of the attendee was
+    lost, and the reply looked as if the guest had answered.
+  * You can give an event its own colour in the event editor. The colour
+    goes to the server. A colour that another client sets shows in the
+    calendar if it is a CSS colour name. One occurrence of a recurring event
+    can have its own colour.
+  * A change on the server just before push connects is now shown also when
+    push uses EventSource: on a server with no WebSocket push, and while the
+    WebSocket is down. Evolution refreshes one time when the EventSource
+    stream connects. Before, such a change waited for the next change or the
+    next periodic refresh.
+  * For developers: the jmap-proto crate has one ParseRequest and one
+    ParseResponse<T> in methods for /parse. ContactCardParseRequest,
+    CalendarEventParseRequest and the three *ParseResponse names are now
+    type aliases of them. Code that uses these names still compiles; a trait
+    implemented for both request names now conflicts.
+
+ -- Tobias Mueller <muelli@cryptobitch.de>  Sat, 05 Dec 2026 16:11:09 +0000
+
 evolution-jmap (0.8.1~rc3) unstable; urgency=medium
 
   * Third release candidate for 0.8.1.

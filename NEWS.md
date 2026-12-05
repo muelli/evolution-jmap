@@ -10,6 +10,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 `0.8.1-rc1` (2026-12-02) is the first release candidate for 0.8.1.
 `0.8.1-rc2` (2026-12-04) is the second release candidate.
 `0.8.1-rc3` (2026-12-05) is the third release candidate.
+`0.8.1-rc4` (2026-12-05) is the fourth release candidate.
 
 - An address book or a calendar could stop to synchronize until the next
   start of its service. This occurred when the account signed in again

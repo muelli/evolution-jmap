@@ -14,7 +14,7 @@ endif()
 # The Debian package name and the gettext domain of the Rust modules.
 set(PACKAGE_NAME "evolution-jmap")
 # Keep in step with rust/Cargo.toml and the release tag: CPack uses it.
-set(VERSION "0.8.1~rc3")
+set(VERSION "0.8.1~rc4")
 # Nightly builds set the .deb version only. Everything else keeps VERSION.
 # The modules also hold this version, see cmake/Rust.cmake.
 set(DEB_VERSION_OVERRIDE "" CACHE STRING "Version of the .deb, if not VERSION")
