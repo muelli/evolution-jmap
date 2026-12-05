@@ -306,6 +306,8 @@ pub(crate) enum WsConnectFailure {
     Unauthorized(Box<Error>),
     /// Transient transport, timeout, or 5xx/429 failure eligible for backoff retry.
     Transient(Box<Error>),
+    /// The cancel flag of the caller was set during the connect.
+    Cancelled,
 }
 
 impl WsConnectFailure {
@@ -329,6 +331,7 @@ impl WsConnectFailure {
             Self::Permanent { error, .. } | Self::Unauthorized(error) | Self::Transient(error) => {
                 *error
             }
+            Self::Cancelled => Error::Cancelled,
         }
     }
 }
@@ -346,6 +349,7 @@ pub(crate) struct WebSocketConnectParams {
     pub(crate) limits: WebSocketLimits,
     pub(crate) on_state_change: Option<StateChangeCallback>,
     pub(crate) on_close: Option<Arc<dyn Fn() + Send + Sync>>,
+    pub(crate) cancel: Option<CancelFlag>,
 }
 
 /// A connection abstraction for plain TCP and TLS streams.
@@ -361,6 +365,16 @@ pub(crate) enum WsStream {
 pub(crate) struct CountingWsStream {
     inner: WsStream,
     bytes_written: u64,
+    handshake: Option<HandshakeBound>,
+}
+
+/// How often a handshake read or write wakes to check its deadline and cancel flag.
+const HANDSHAKE_POLL: Duration = Duration::from_millis(50);
+
+/// The deadline and cancel flag of the TLS and upgrade handshake.
+struct HandshakeBound {
+    deadline: Instant,
+    cancel: Option<CancelFlag>,
 }
 
 impl CountingWsStream {
@@ -368,6 +382,40 @@ impl CountingWsStream {
         Self {
             inner,
             bytes_written: 0,
+            handshake: None,
+        }
+    }
+
+    /// Run `op` in short slices until it ends, the deadline passes or the cancel is set.
+    fn bounded<T>(
+        &mut self,
+        mut op: impl FnMut(&mut WsStream) -> std::io::Result<T>,
+    ) -> std::io::Result<T> {
+        let Some(bound) = &self.handshake else {
+            return op(&mut self.inner);
+        };
+        loop {
+            if bound.cancel.as_ref().is_some_and(CancelFlag::is_cancelled) {
+                return Err(std::io::Error::other("websocket handshake cancelled"));
+            }
+            let remaining = bound.deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "websocket handshake timed out",
+                ));
+            }
+            let slice = Some(remaining.min(HANDSHAKE_POLL));
+            let _ = self.inner.set_read_timeout(slice);
+            let _ = self.inner.set_write_timeout(slice);
+            match op(&mut self.inner) {
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) => {}
+                result => return result,
+            }
         }
     }
 
@@ -379,6 +427,10 @@ impl CountingWsStream {
         self.inner.set_read_timeout(timeout)
     }
 
+    fn set_write_timeout(&self, timeout: Option<Duration>) -> std::io::Result<()> {
+        self.inner.set_write_timeout(timeout)
+    }
+
     fn set_nonblocking(&self, nonblocking: bool) -> std::io::Result<()> {
         self.inner.set_nonblocking(nonblocking)
     }
@@ -386,19 +438,19 @@ impl CountingWsStream {
 
 impl Read for CountingWsStream {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        self.inner.read(buf)
+        self.bounded(|s| s.read(buf))
     }
 }
 
 impl Write for CountingWsStream {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        let n = self.inner.write(buf)?;
+        let n = self.bounded(|s| s.write(buf))?;
         self.bytes_written = self.bytes_written.saturating_add(n as u64);
         Ok(n)
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
-        self.inner.flush()
+        self.bounded(Write::flush)
     }
 }
 
@@ -432,6 +484,13 @@ impl WsStream {
         match self {
             Self::Plain(s) => s.set_read_timeout(timeout),
             Self::Tls(s) => s.get_ref().set_read_timeout(timeout),
+        }
+    }
+
+    fn set_write_timeout(&self, timeout: Option<Duration>) -> std::io::Result<()> {
+        match self {
+            Self::Plain(s) => s.set_write_timeout(timeout),
+            Self::Tls(s) => s.get_ref().set_write_timeout(timeout),
         }
     }
 
@@ -559,6 +618,7 @@ impl WebSocketConnection {
             limits,
             on_state_change: None,
             on_close: None,
+            cancel: crate::transport::observed(),
         })
         .map_err(WsConnectFailure::into_error)
     }
@@ -577,8 +637,11 @@ impl WebSocketConnection {
             limits,
             on_state_change,
             on_close,
+            cancel,
         } = params;
 
+        let deadline = Instant::now() + timeouts.connect;
+        let is_cancelled = || cancel.as_ref().is_some_and(CancelFlag::is_cancelled);
         let parsed = parse_websocket_url(&url).map_err(WsConnectFailure::transient)?;
 
         let mut connected_stream = None;
@@ -589,7 +652,14 @@ impl WebSocketConnection {
                 parsed.dial
             )))
         })? {
-            match TcpStream::connect_timeout(&addr, timeouts.connect) {
+            if is_cancelled() {
+                return Err(WsConnectFailure::Cancelled);
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            match TcpStream::connect_timeout(&addr, remaining) {
                 Ok(s) => {
                     connected_stream = Some(s);
                     break;
@@ -609,9 +679,6 @@ impl WebSocketConnection {
 
         // Disable Nagle so small JMAP request frames flush immediately.
         let _ = tcp_stream.set_nodelay(true);
-        // Allow the full connect timeout during the initial handshake.
-        let _ = tcp_stream.set_read_timeout(Some(timeouts.connect));
-        let _ = tcp_stream.set_write_timeout(Some(timeouts.connect));
 
         let raw_socket = tcp_stream.try_clone().map_err(|e| {
             WsConnectFailure::transient(Error::Transport(format!(
@@ -660,12 +727,22 @@ impl WebSocketConnection {
             .max_message_size(Some(limits.max_message_size))
             .max_frame_size(Some(limits.max_frame_size));
 
-        let (mut ws, response) = tungstenite::client::client_with_config(
-            builder,
-            CountingWsStream::new(ws_stream),
-            Some(ws_config),
-        )
-        .map_err(classify_handshake_error)?;
+        let mut stream = CountingWsStream::new(ws_stream);
+        stream.handshake = Some(HandshakeBound {
+            deadline,
+            cancel: cancel.clone(),
+        });
+        let (mut ws, response) =
+            tungstenite::client::client_with_config(builder, stream, Some(ws_config)).map_err(
+                |e| {
+                    if is_cancelled() {
+                        WsConnectFailure::Cancelled
+                    } else {
+                        classify_handshake_error(e)
+                    }
+                },
+            )?;
+        ws.get_mut().handshake = None;
 
         // RFC 8887 Section 2.1: the server MUST select the "jmap" subprotocol.
         let negotiated = response
@@ -1827,6 +1904,7 @@ fn connect_and_stream_push(
     ctx: &PushConnectionContext,
     is_reconnect: bool,
 ) -> Result<(), Error> {
+    let deadline = Instant::now() + config.timeouts.connect;
     let parsed = parse_websocket_url(config.url)?;
 
     let mut connected_stream = None;
@@ -1839,7 +1917,11 @@ fn connect_and_stream_push(
         if cancel.is_cancelled() {
             return Ok(());
         }
-        match TcpStream::connect_timeout(&addr, config.timeouts.connect) {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        match TcpStream::connect_timeout(&addr, remaining) {
             Ok(s) => {
                 connected_stream = Some(s);
                 break;
@@ -1856,9 +1938,6 @@ fn connect_and_stream_push(
             .unwrap_or_else(|| format!("could not connect to {}", parsed.dial));
         Error::Transport(msg)
     })?;
-
-    let _ = tcp_stream.set_read_timeout(Some(config.timeouts.connect));
-    let _ = tcp_stream.set_write_timeout(Some(config.timeouts.connect));
 
     *ctx.socket.lock().unwrap() = Some(
         tcp_stream
@@ -1894,9 +1973,18 @@ fn connect_and_stream_push(
         .max_message_size(Some(config.limits.max_message_size))
         .max_frame_size(Some(config.limits.max_frame_size));
 
+    let mut stream = CountingWsStream::new(ws_stream);
+    stream.handshake = Some(HandshakeBound {
+        deadline,
+        cancel: Some(cancel.clone()),
+    });
+    let handshake = tungstenite::client::client_with_config(builder, stream, Some(ws_config));
+    if cancel.is_cancelled() {
+        return Ok(());
+    }
     let (mut ws, response) =
-        tungstenite::client::client_with_config(builder, ws_stream, Some(ws_config))
-            .map_err(|e| Error::Transport(format!("websocket handshake failed: {e}")))?;
+        handshake.map_err(|e| Error::Transport(format!("websocket handshake failed: {e}")))?;
+    ws.get_mut().handshake = None;
 
     let negotiated = response
         .headers()
@@ -1915,6 +2003,10 @@ fn connect_and_stream_push(
     let _ = ws
         .get_ref()
         .set_read_timeout(Some(Duration::from_millis(20)));
+    // The handshake left its last short slice as the write timeout.
+    let _ = ws
+        .get_ref()
+        .set_write_timeout(Some(config.timeouts.connect));
 
     if is_reconnect {
         let count = ctx.reconnect_count.fetch_add(1, Ordering::SeqCst) + 1;
@@ -2120,6 +2212,7 @@ mod tests {
             keepalive: WebSocketKeepalive::default(),
             limits: WebSocketLimits::default(),
             on_state_change: None,
+            cancel: None,
             on_close: Some(Arc::new(move || {
                 let owned = slot_cb.lock().unwrap().take();
                 // Dropping the last Arc on the reader thread must not call
