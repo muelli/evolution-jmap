@@ -7311,6 +7311,167 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
         });
     }
 
+    /// The name of the selected script.
+    fn selected_name(cell: &RefCell<UiState>) -> Option<String> {
+        let ui = cell.borrow();
+        let row = ui.form.selected()?;
+        ui.form.entries().get(row).map(|entry| entry.name.clone())
+    }
+
+    /// The names of the listed scripts.
+    fn script_names(cell: &RefCell<UiState>) -> Vec<String> {
+        let ui = cell.borrow();
+        ui.form.entries().iter().map(|e| e.name.clone()).collect()
+    }
+
+    /// Selects the script `name` in the list.
+    ///
+    /// # Safety
+    ///
+    /// The widgets of `cell` are live, and no borrow of `cell` is held.
+    unsafe fn select_script(cell: &RefCell<UiState>, name: &str) {
+        let (view, row) = {
+            let ui = cell.borrow();
+            let row = ui.form.entries().iter().position(|e| e.name == name);
+            (ui.view, row.expect("the script is in the list"))
+        };
+        // SAFETY: the view is live, and `row` is one of its rows.
+        unsafe { set_cursor(view, row) };
+        assert_eq!(selected_name(cell).as_deref(), Some(name));
+    }
+
+    /// Each button write selects its script and clears the status when the
+    /// reload answers. Needs a display; skips without one.
+    #[test]
+    fn a_button_write_selects_its_script_and_clears_the_status() {
+        crate::gtk_test_main::run(|| {
+            // SAFETY: no arguments. GTK stays on this thread for the whole test.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            let server = jmap_mock::MockServer::builder().start();
+            // SAFETY: GTK is initialised, and the page stays live until the
+            // window is destroyed at the end.
+            unsafe {
+                let (window, page) = shown_page_with_one_script(&server);
+                let cell = state(page).expect("a loaded page has state");
+
+                g_idle_add(Some(answer_ok), ptr::null_mut());
+                add_now(page.cast());
+                pump_until_status_is_not(cell, ADDING);
+                assert_eq!(status_text(cell), "");
+                assert_eq!(selected_name(cell).as_deref(), Some(MANAGED_SCRIPT_NAME));
+
+                select_script(cell, "custom");
+                activate_now(page.cast());
+                pump_until_status_is_not(cell, ACTIVATING);
+                assert_eq!(status_text(cell), "");
+                assert_eq!(selected_name(cell).as_deref(), Some("custom"));
+                let active = cell.borrow().form.active_row();
+                assert_eq!(active, cell.borrow().form.selected());
+
+                g_idle_add(Some(answer_rename), ptr::null_mut());
+                rename_now(page.cast());
+                pump_until_status_is_not(cell, RENAMING);
+                assert_eq!(status_text(cell), "");
+                assert_eq!(selected_name(cell).as_deref(), Some("Renamed"));
+
+                deactivate_now(page.cast());
+                pump_until_status_is_not(cell, DEACTIVATING);
+                assert_eq!(status_text(cell), "");
+                assert_eq!(selected_name(cell).as_deref(), Some("Renamed"));
+                assert_eq!(cell.borrow().form.active_row(), None);
+
+                remove_now(page.cast());
+                pump_until_status_is_not(cell, REMOVING);
+                assert_eq!(status_text(cell), "");
+                assert_eq!(script_names(cell), [MANAGED_SCRIPT_NAME]);
+
+                gtk_widget_destroy(window);
+            }
+        });
+    }
+
+    /// Waits for the write of one button to fail. Checks that the form is
+    /// as `before` and that the status starts with `failed`.
+    ///
+    /// # Safety
+    ///
+    /// The widgets of `cell` are live, and no borrow of `cell` is held.
+    unsafe fn assert_refused(
+        cell: &RefCell<UiState>,
+        busy: &CStr,
+        failed: &CStr,
+        before: &[ScriptEntry],
+        active: Option<usize>,
+    ) {
+        pump_until_status_is_not(cell, busy);
+        let prefix = translate_with(failed, &[""]);
+        // SAFETY: as the contract of this function.
+        let text = unsafe { status_text(cell) };
+        assert!(
+            text.len() > prefix.len() && text.starts_with(&prefix),
+            "{text:?}"
+        );
+        assert_eq!(cell.borrow().form.entries(), before);
+        assert_eq!(cell.borrow().form.active_row(), active);
+    }
+
+    /// The server is gone. Each button write fails, puts the form back and
+    /// names its action in the status. Needs a display; skips without one.
+    #[test]
+    fn a_failed_button_write_undoes_its_change_and_names_its_action() {
+        crate::gtk_test_main::run(|| {
+            // SAFETY: no arguments. GTK stays on this thread for the whole test.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            let server = jmap_mock::MockServer::builder().start();
+            // SAFETY: GTK is initialised, and the page stays live until the
+            // window is destroyed at the end.
+            unsafe {
+                let (window, page) = shown_page_with_one_script(&server);
+                let cell = state(page).expect("a loaded page has state");
+                // Two scripts, "custom" active, so that each button has work.
+                g_idle_add(Some(answer_ok), ptr::null_mut());
+                add_now(page.cast());
+                pump_until_status_is_not(cell, ADDING);
+                select_script(cell, "custom");
+                activate_now(page.cast());
+                pump_until_status_is_not(cell, ACTIVATING);
+                drop(server);
+                let before = cell.borrow().form.entries().to_vec();
+                let active = cell.borrow().form.active_row();
+                assert!(active.is_some());
+
+                select_script(cell, "custom");
+                deactivate_now(page.cast());
+                assert_refused(cell, DEACTIVATING, DEACTIVATE_FAILED, &before, active);
+
+                select_script(cell, "custom");
+                g_idle_add(Some(answer_rename), ptr::null_mut());
+                rename_now(page.cast());
+                assert_refused(cell, RENAMING, RENAME_FAILED, &before, active);
+
+                select_script(cell, "custom");
+                remove_now(page.cast());
+                assert_refused(cell, REMOVING, REMOVE_FAILED, &before, active);
+
+                select_script(cell, MANAGED_SCRIPT_NAME);
+                activate_now(page.cast());
+                assert_refused(cell, ACTIVATING, ACTIVATE_FAILED, &before, active);
+
+                g_idle_add(Some(answer_rename), ptr::null_mut());
+                add_now(page.cast());
+                assert_refused(cell, ADDING, ADD_FAILED, &before, active);
+
+                gtk_widget_destroy(window);
+            }
+        });
+    }
+
     /// Item 180(c)'s "went offline while the page was open" half: going
     /// offline leaves every control insensitive and the buffer unchanged
     /// and non-editable, with the offline note; coming back online restores
