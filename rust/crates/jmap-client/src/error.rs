@@ -7,8 +7,12 @@ use jmap_proto::error::{MethodError, RequestError, SetError};
 
 #[derive(Debug)]
 pub enum Error {
-    /// Network/transport failure (DNS, connect, TLS, I/O).
+    /// Network/transport failure after the connect, or TLS.
     Transport(String),
+    /// No connection to the server: the name lookup or the connect failed.
+    ///
+    /// Treat it as [`Error::Transport`]. A caller can also go offline on it.
+    Unreachable(String),
     /// Non-success HTTP status.
     ///
     /// Includes parsed problem details when provided (RFC 8620 Section 3.6.1).
@@ -217,6 +221,7 @@ impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Error::Transport(message) => write!(f, "transport error: {message}"),
+            Error::Unreachable(message) => write!(f, "server unreachable: {message}"),
             Error::Http { status, problem } => match problem {
                 Some(problem) => write!(
                     f,

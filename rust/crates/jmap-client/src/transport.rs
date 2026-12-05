@@ -157,6 +157,8 @@ pub struct HttpResponse {
 pub enum TransportError {
     Cancelled,
     Failed(String),
+    /// No connection to the server: the name lookup or the connect failed.
+    Unreachable(String),
     /// Response exceeded the configured byte limit.
     ///
     /// `limit` records the maximum allowed size from [`HttpRequest::max_response_bytes`].
@@ -170,6 +172,7 @@ impl std::fmt::Display for TransportError {
         match self {
             TransportError::Cancelled => write!(f, "transport request cancelled"),
             TransportError::Failed(message) => write!(f, "transport error: {message}"),
+            TransportError::Unreachable(message) => write!(f, "server unreachable: {message}"),
             TransportError::ResponseTooLarge { limit } => {
                 write!(f, "response body exceeded maximum limit of {limit} bytes")
             }
@@ -225,6 +228,32 @@ mod ureq_transport {
     struct BlobTimeouts {
         per_io: Duration,
         total: Duration,
+    }
+
+    /// Whether `error` means that no connection to the server came up.
+    ///
+    /// A TLS failure, or a failure after the connect, is not one of them.
+    pub(super) fn is_unreachable(error: &ureq::Error) -> bool {
+        use std::io::ErrorKind;
+        match error {
+            ureq::Error::HostNotFound | ureq::Error::ConnectionFailed => true,
+            ureq::Error::Timeout(timeout) => {
+                matches!(timeout, ureq::Timeout::Resolve | ureq::Timeout::Connect)
+            }
+            ureq::Error::Io(io) => {
+                matches!(
+                    io.kind(),
+                    ErrorKind::ConnectionRefused
+                        | ErrorKind::HostUnreachable
+                        | ErrorKind::NetworkUnreachable
+                        | ErrorKind::NetworkDown
+                        | ErrorKind::AddrNotAvailable
+                )
+                    // std gives a failed getaddrinfo() no kind of its own, only this text.
+                    || io.to_string().starts_with("failed to lookup address information")
+            }
+            _ => false,
+        }
     }
 
     /// Gives one hop the time left of the call, and a blob its own timeouts.
@@ -363,7 +392,11 @@ mod ureq_transport {
 
             let response = result.map_err(|error| {
                 tracing::debug!(url = %crate::url::redact_url(&req.current_url), %error, "HTTP request failed");
-                TransportError::Failed(error.to_string())
+                if is_unreachable(&error) {
+                    TransportError::Unreachable(error.to_string())
+                } else {
+                    TransportError::Failed(error.to_string())
+                }
             })?;
 
             let status = response.status().as_u16();
@@ -787,8 +820,9 @@ mod ureq_transport {
             });
 
             assert!(
-                matches!(result, Err(TransportError::Failed(_))),
-                "connecting to a port nothing listens on should fail the transport"
+                matches!(result, Err(TransportError::Unreachable(_))),
+                "a port nothing listens on makes the server unreachable, got {:?}",
+                result.err()
             );
             assert!(
                 captured
@@ -796,6 +830,54 @@ mod ureq_transport {
                     .any(|(level, name, _)| *level == Level::DEBUG && name == "error"),
                 "expected a DEBUG error field on transport failure, got {captured:?}"
             );
+        }
+
+        #[test]
+        fn a_name_that_does_not_resolve_makes_the_server_unreachable() {
+            // RFC 6761 Section 6.4: a name under .invalid never resolves.
+            let (result, _) = run_captured(HttpRequest {
+                method: HttpMethod::Get,
+                url: "http://jmap.invalid/",
+                headers: &[],
+                body: None,
+                cancel: None,
+                max_response_bytes: 1_000_000,
+            });
+
+            assert!(
+                matches!(result, Err(TransportError::Unreachable(_))),
+                "got {:?}",
+                result.err()
+            );
+        }
+
+        #[test]
+        fn only_a_failed_lookup_or_connect_is_unreachable() {
+            use std::io::{Error as IoError, ErrorKind};
+            let unreachable = [
+                ureq::Error::HostNotFound,
+                ureq::Error::ConnectionFailed,
+                ureq::Error::Timeout(ureq::Timeout::Resolve),
+                ureq::Error::Timeout(ureq::Timeout::Connect),
+                ureq::Error::Io(IoError::from(ErrorKind::ConnectionRefused)),
+                ureq::Error::Io(IoError::from(ErrorKind::NetworkUnreachable)),
+                ureq::Error::Io(IoError::other(
+                    "failed to lookup address information: Temporary failure in name resolution",
+                )),
+            ];
+            for error in &unreachable {
+                assert!(is_unreachable(error), "{error} should be unreachable");
+            }
+            let reachable = [
+                ureq::Error::Timeout(ureq::Timeout::Global),
+                ureq::Error::Timeout(ureq::Timeout::RecvResponse),
+                ureq::Error::Io(IoError::from(ErrorKind::ConnectionReset)),
+                ureq::Error::Tls("bad certificate"),
+                ureq::Error::StatusCode(503),
+            ];
+            for error in &reachable {
+                assert!(!is_unreachable(error), "{error} is not unreachable");
+            }
         }
     }
 }

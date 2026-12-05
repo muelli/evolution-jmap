@@ -12,12 +12,13 @@
 //! - `E_CLIENT_ERROR_AUTHENTICATION_FAILED`: starts the credentials prompt.
 //!   With a different error for a 401, the user sees that the account is
 //!   broken, and has no way to repair it.
-//! - `E_CLIENT_ERROR_REPOSITORY_OFFLINE`: tells a meta backend that the
-//!   server is unreachable, so that it serves its cache. With a generic
-//!   failure, an unreliable network causes an empty address book.
+//! - `G_IO_ERROR_HOST_NOT_FOUND`: the only error on which an EDS meta backend
+//!   goes offline. Offline, it keeps new changes in its cache and sends them
+//!   when the server is reachable again. [`Error::Unreachable`] maps to it.
 //!
-//! All other errors are `E_CLIENT_ERROR_OTHER_ERROR` with the `Display` text
-//! of the client error. That text already contains the JMAP error type and
+//! Other transport failures are `E_CLIENT_ERROR_REPOSITORY_OFFLINE`. All
+//! other errors are `E_CLIENT_ERROR_OTHER_ERROR` with the `Display` text of
+//! the client error. That text already contains the JMAP error type and
 //! description.
 
 use std::ffi::{CString, c_int};
@@ -51,16 +52,15 @@ pub const JMAP_BACKEND_ERROR_INTERNAL: c_int = 1;
 pub fn to_gerror(err: &Error) -> *mut GError {
     let message = cstring_lossy(&err.to_string());
 
-    if matches!(err, Error::Cancelled) {
+    let io_code = match err {
+        Error::Cancelled => Some(gio_sys::G_IO_ERROR_CANCELLED),
+        Error::Unreachable(_) => Some(gio_sys::G_IO_ERROR_HOST_NOT_FOUND),
+        _ => None,
+    };
+    if let Some(code) = io_code {
         // SAFETY: the quark and the message pointer are valid. The function
         // copies the message.
-        return unsafe {
-            g_error_new_literal(
-                gio_sys::g_io_error_quark(),
-                gio_sys::G_IO_ERROR_CANCELLED,
-                message.as_ptr(),
-            )
-        };
+        return unsafe { g_error_new_literal(gio_sys::g_io_error_quark(), code, message.as_ptr()) };
     }
 
     // SAFETY: e_client_error_create copies the message and returns a new

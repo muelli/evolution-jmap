@@ -1040,7 +1040,7 @@ impl Client {
     /// The WebSocket loss causes the error. After the reconnect, the push of the backends refreshes the gap.
     fn failed_while_websocket_reconnects(&self, error: &Error) -> bool {
         #[cfg(feature = "websocket")]
-        if matches!(error, Error::Transport(_)) {
+        if matches!(error, Error::Transport(_) | Error::Unreachable(_)) {
             return self
                 .ws_transport
                 .as_ref()
@@ -1436,6 +1436,7 @@ impl Client {
         .map_err(|error| match error {
             TransportError::Cancelled => Error::Cancelled,
             TransportError::Failed(message) => Error::Transport(message),
+            TransportError::Unreachable(message) => Error::Unreachable(message),
             TransportError::ResponseTooLarge { limit } => Error::ResponseTooLarge { limit },
         })?;
 
