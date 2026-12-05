@@ -26,10 +26,11 @@ use evo_sys::{
     gtk_dialog_get_content_area, gtk_dialog_new, gtk_dialog_run, gtk_dialog_set_default_response,
     gtk_entry_new, gtk_entry_set_activates_default, gtk_label_new, gtk_label_new_with_mnemonic,
     gtk_label_set_mnemonic_widget, gtk_label_set_text, gtk_label_set_xalign,
-    gtk_scrolled_window_new, gtk_widget_destroy, gtk_widget_get_parent, gtk_widget_get_toplevel,
-    gtk_widget_set_hexpand, gtk_widget_set_sensitive, gtk_widget_set_size_request,
-    gtk_widget_set_tooltip_text, gtk_widget_set_visible, gtk_widget_show_all, gtk_window_get_type,
-    gtk_window_set_title, gtk_window_set_transient_for,
+    gtk_scrolled_window_new, gtk_widget_destroy, gtk_widget_get_parent,
+    gtk_widget_get_preferred_width, gtk_widget_get_toplevel, gtk_widget_set_hexpand,
+    gtk_widget_set_sensitive, gtk_widget_set_size_request, gtk_widget_set_tooltip_text,
+    gtk_widget_set_visible, gtk_widget_show_all, gtk_window_get_type, gtk_window_set_title,
+    gtk_window_set_transient_for,
 };
 use glib_sys::{GFALSE, GTRUE, gpointer};
 use gobject_sys::{GObject, GTypeInstance, g_signal_connect_data, g_type_check_instance_is_a};
@@ -538,6 +539,8 @@ unsafe fn build_rule_dialog(
                 action_rows: Vec::new(),
             }),
         );
+
+        reserve_row_width(dialog.cast(), rows);
 
         // The dialog is shown before the rows go in, and each row shows
         // itself. The other order would undo the rows' own work:
@@ -1089,6 +1092,67 @@ unsafe fn combo_in(
     }
 }
 
+/// Makes `rows` as wide as the widest choice of a condition row and of an
+/// action row. A shown window grows when its content needs more width, so
+/// without this a choice that shows a widget, such as the header name
+/// entry, widens the dialog.
+///
+/// # Safety
+///
+/// `dialog` must be the live dialog, with its state set and no rows yet.
+/// `rows` must be the live box that holds the rows.
+unsafe fn reserve_row_width(dialog: *mut GObject, rows: *mut GtkWidget) {
+    // SAFETY: the dialog is live, per the contract.
+    let Some(cell) = (unsafe { state(dialog) }) else {
+        return;
+    };
+    let natural = |widget: *mut GtkWidget| {
+        let (mut minimum, mut natural) = (0, 0);
+        // SAFETY: the widget is a live row of the dialog.
+        unsafe { gtk_widget_get_preferred_width(widget, &mut minimum, &mut natural) };
+        natural
+    };
+    // SAFETY: per the contract. The two rows are temporary: the choices
+    // below run the row handlers, which only borrow the state, and no
+    // borrow is held across them.
+    unsafe {
+        append_condition(dialog, None);
+        append_action(dialog, None);
+        let (condition, field, action, choice, offered) = {
+            let ui = cell.borrow();
+            let (condition, action) = (&ui.condition_rows[0], &ui.action_rows[0]);
+            (
+                condition.container,
+                condition.field,
+                action.container,
+                action.action,
+                ui.offered.len(),
+            )
+        };
+        let mut widest = 0;
+        // The operator combo keeps the width of the longest operator it
+        // held, so Header comes again after Size.
+        let size = index_of(&FIELD_CHOICES, FieldChoice::Size);
+        let header = index_of(&FIELD_CHOICES, FieldChoice::Header);
+        for index in (0..FIELD_CHOICES.len()).map(Some).chain([size, header]) {
+            set_combo(field, index);
+            widest = widest.max(natural(condition));
+        }
+        for index in 0..offered {
+            set_combo(choice, Some(index));
+            widest = widest.max(natural(action));
+        }
+        {
+            let mut ui = cell.borrow_mut();
+            ui.condition_rows.clear();
+            ui.action_rows.clear();
+        }
+        gtk_widget_destroy(condition);
+        gtk_widget_destroy(action);
+        gtk_widget_set_size_request(rows, widest, -1);
+    }
+}
+
 /// A bold-free section caption, left aligned.
 ///
 /// # Safety
@@ -1212,6 +1276,22 @@ mod tests {
     unsafe extern "C" {
         fn gtk_init_check(argc: *mut c_int, argv: *mut *mut *mut c_char) -> gboolean;
         fn gtk_window_new(kind: c_int) -> *mut GtkWidget;
+        fn gtk_widget_get_allocated_width(widget: *mut GtkWidget) -> c_int;
+        fn gtk_events_pending() -> gboolean;
+        fn gtk_main_iteration() -> gboolean;
+    }
+
+    /// Runs the main loop until the display has answered a resize.
+    fn settle() {
+        let end = std::time::Instant::now() + std::time::Duration::from_millis(200);
+        while std::time::Instant::now() < end {
+            // SAFETY: GTK is initialised on this thread.
+            while unsafe { gtk_events_pending() } != GFALSE {
+                // SAFETY: as above.
+                unsafe { gtk_main_iteration() };
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
     }
 
     fn extensions(names: &[&str]) -> Vec<String> {
@@ -1446,6 +1526,65 @@ mod tests {
                     height_request > 0,
                     "the rows scroller has no fixed height: it would grow without bound"
                 );
+
+                gtk_widget_destroy(dialog);
+                gtk_widget_destroy(window);
+            }
+        });
+    }
+
+    /// A choice in a row shows or hides widgets of the row, such as the
+    /// header name entry. The dialog keeps its width. Needs a display;
+    /// skips without one.
+    #[test]
+    fn a_choice_in_a_row_does_not_change_the_width_of_the_dialog() {
+        crate::gtk_test_main::run(|| {
+            // SAFETY: no arguments. GTK stays on this thread for the whole test.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            // SAFETY: as in the test above. The rows are live children of
+            // the dialog, which this test destroys last.
+            unsafe {
+                let window = gtk_window_new(0);
+                let all = extensions(&["fileinto", "copy", "imap4flags"]);
+                let dialog =
+                    build_rule_dialog(window.cast(), c"Test", &RuleDraft::new(), &[], &all);
+                append_condition(dialog.cast(), None);
+                append_action(dialog.cast(), None);
+                settle();
+                let opened = gtk_widget_get_allocated_width(dialog);
+
+                let (field, action, offered) = {
+                    let ui = state(dialog.cast()).unwrap().borrow();
+                    (
+                        ui.condition_rows[0].field,
+                        ui.action_rows[0].action,
+                        ui.offered.len(),
+                    )
+                };
+                let size = index_of(&FIELD_CHOICES, FieldChoice::Size);
+                let header = index_of(&FIELD_CHOICES, FieldChoice::Header);
+                for index in (0..FIELD_CHOICES.len()).map(Some).chain([size, header]) {
+                    set_combo(field, index);
+                    settle();
+                    assert_eq!(
+                        gtk_widget_get_allocated_width(dialog),
+                        opened,
+                        "field {:?} changed the width of the dialog",
+                        index.map(|index| FIELD_CHOICES[index])
+                    );
+                }
+                for index in 0..offered {
+                    set_combo(action, Some(index));
+                    settle();
+                    assert_eq!(
+                        gtk_widget_get_allocated_width(dialog),
+                        opened,
+                        "action {index} changed the width of the dialog"
+                    );
+                }
 
                 gtk_widget_destroy(dialog);
                 gtk_widget_destroy(window);

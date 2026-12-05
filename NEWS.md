@@ -10,6 +10,9 @@ SPDX-License-Identifier: GPL-3.0-or-later
 `0.8.1-rc1` (2026-12-02) is the first release candidate for 0.8.1.
 `0.8.1-rc2` (2026-12-04) is the second release candidate.
 
+- The dialog for a filter rule keeps its width when you choose a
+  condition or an action. Before, for example, the Header condition made
+  the dialog wider.
 - After a package upgrade, a process that still runs the old modules
   writes one warning to the log: the module file was replaced after the
   process loaded it. Before, nothing told that the background services of
