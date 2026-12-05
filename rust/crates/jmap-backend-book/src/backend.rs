@@ -54,28 +54,31 @@ use eds_sys::{
     E_CONTACT_ROLE, E_CONTACT_SPOUSE, E_CONTACT_TEL, E_CONTACT_TITLE, E_CONTACT_UID,
     E_CONTACT_VIDEO_URL, EBackend, EBookBackend, EBookBackendSync, EBookMetaBackend,
     EBookMetaBackendClass, EConflictResolution, EContact, EContactField, ENamedParameters,
-    ESourceAuthenticationResult, GTlsCertificateFlags, e_backend_get_source,
+    ESourceAuthenticationResult, GTlsCertificateFlags, e_backend_get_online, e_backend_get_source,
     e_book_backend_notify_remove, e_book_backend_notify_update,
     e_book_backend_schedule_custom_operation, e_book_backend_set_writable,
     e_book_cache_get_contact_extra, e_book_cache_put_contact, e_book_cache_remove_contact,
     e_book_meta_backend_get_type, e_book_meta_backend_ref_cache, e_book_meta_backend_refresh_sync,
     e_cache_lock, e_cache_unlock, e_client_error_create, e_contact_field_name, e_contact_get_const,
 };
-use gio_sys::GCancellable;
+use gio_sys::{GCancellable, g_cancellable_cancel, g_cancellable_is_cancelled, g_cancellable_new};
 use glib_sys::{
     GError, GFALSE, GSList, GTRUE, GType, g_clear_error, g_free, gboolean, gchar, gpointer,
     guint16, guint32,
 };
-use gobject_sys::{g_object_ref, g_object_unref};
+use gobject_sys::{GParamSpec, g_object_ref, g_object_unref, g_signal_connect_data};
+use jmap_backend_core::callback::gcallback;
 use jmap_backend_core::cancel::observe;
 use jmap_backend_core::error::{cstring_lossy, set_raw_gerror};
+use jmap_backend_core::instance::Slot;
 #[cfg(feature = "testing")]
 use jmap_backend_core::instance::zeroed_box;
 use jmap_backend_core::invoke::wait_for_queued;
 use jmap_backend_core::marshal::{dup_string, read_string};
 pub use jmap_backend_core::meta::MetaState;
 use jmap_backend_core::oauth2::{access_token, source_uses_oauth2};
-use jmap_backend_core::poison::read;
+use jmap_backend_core::owned::Owned;
+use jmap_backend_core::poison::{lock, read};
 use jmap_backend_core::push::{self, PushRefresh};
 use jmap_backend_core::retry::retry_on_authentication_failure;
 use jmap_backend_core::source::{backend_source, destination_address};
@@ -100,7 +103,15 @@ pub struct JmapBookBackend {
     refresh_queued: AtomicBool,
     /// Monotonic counter incremented whenever a refresh fetches server state.
     refresh_generation: AtomicU64,
+    /// The cancellable of the push refreshes in the queue and in work.
+    refresh_cancel: Slot<Mutex<Option<RefreshCancel>>>,
 }
+
+/// A reference to the cancellable that stops the push refreshes.
+struct RefreshCancel(Owned<GCancellable>);
+
+// SAFETY: a `GCancellable` is made for use from all threads, and its reference count is atomic.
+unsafe impl Send for RefreshCancel {}
 
 /// Class struct for [`JmapBookBackend`].
 #[repr(C)]
@@ -125,6 +136,7 @@ impl JmapBookBackend {
         let backend: Box<Self> = unsafe { zeroed_box() };
         backend.state.session.init(RwLock::new(None));
         backend.state.push.init(Mutex::new(None));
+        backend.refresh_cancel.init(Mutex::new(None));
         backend
     }
 
@@ -134,6 +146,36 @@ impl JmapBookBackend {
         let session = self.session()?;
         let guard = read(session);
         guard.as_ref().map(f)
+    }
+
+    /// Whether a push refresh is in the queue and has not started; for testing only.
+    #[cfg(feature = "testing")]
+    pub fn push_refresh_is_queued(&self) -> bool {
+        self.refresh_queued.load(Ordering::Acquire)
+    }
+
+    /// Stops the push refreshes that run or wait in the queue.
+    ///
+    /// EDS cancels only the refresh that it scheduled itself.
+    fn cancel_push_refresh(&self) {
+        let Some(slot) = self.refresh_cancel.get() else {
+            return;
+        };
+        let cancel = {
+            let mut guard = lock(slot);
+            let cancel = guard.take();
+            if cancel.is_some() {
+                // EDS drops a cancelled operation that did not start, so that operation cannot clear the flag.
+                self.refresh_queued.store(false, Ordering::Release);
+            }
+            cancel
+        };
+        // Cancel after the guard drops: the handlers of the cancellable run in this call.
+        if let Some(cancel) = cancel {
+            tracing::debug!("stopping the push refresh of the address book");
+            // SAFETY: a live cancellable, which `cancel` owns.
+            unsafe { g_cancellable_cancel(cancel.0.as_ptr()) };
+        }
     }
 
     /// The connection slot, or `None` on an instance whose `instance_init` has
@@ -183,6 +225,23 @@ unsafe impl ObjectSubclass for JmapBookBackend {
         unsafe { (*instance).state.session.init(RwLock::new(None)) };
         // SAFETY: as above.
         unsafe { (*instance).state.push.init(Mutex::new(None)) };
+        // SAFETY: as above.
+        unsafe { (*instance).refresh_cancel.init(Mutex::new(None)) };
+        // SAFETY: a live instance and a handler with the signature of `notify`.
+        // GObject removes the handler when it finalizes the instance.
+        unsafe {
+            g_signal_connect_data(
+                instance.cast(),
+                c"notify::online".as_ptr(),
+                gcallback(
+                    online_changed
+                        as unsafe extern "C" fn(*mut EBackend, *mut GParamSpec, gpointer),
+                ),
+                ptr::null_mut(),
+                None,
+                0,
+            );
+        }
     }
 
     unsafe fn finalize(instance: *mut Self::Instance) {
@@ -191,6 +250,8 @@ unsafe impl ObjectSubclass for JmapBookBackend {
         unsafe { (*instance).state.push.clear() };
         // SAFETY: Drops the connection and closes the socket during finalization.
         unsafe { (*instance).state.session.clear() };
+        // SAFETY: as above. No operation of the instance is left to cancel.
+        unsafe { (*instance).refresh_cancel.clear() };
     }
 }
 
@@ -271,6 +332,8 @@ unsafe extern "C" fn disconnect_sync(
     unsafe {
         guard_bool("disconnect_sync", error, || {
             // Clean up push subscription first, then drop connection.
+            // Do not stop the push refresh here: a refresh that waits for the
+            // credentials of a sign-in continues after this disconnect.
             if let Some(backend) = instance(meta_backend) {
                 let unsubscribed = backend.stop_push();
                 let dropped = backend.drop_connection();
@@ -851,19 +914,58 @@ unsafe extern "C" fn schedule_refresh(object: *mut gobject_sys::GObject) {
     let Some(backend) = (unsafe { instance(meta_backend) }) else {
         return;
     };
+    // The flag changes with the lock held, so a stop sees the flag and the cancellable agree.
+    let mut cancel = backend.refresh_cancel.get().map(lock);
     if backend.refresh_queued.swap(true, Ordering::AcqRel) {
         return;
     }
-    // SAFETY: the backend is live. The operation takes its own reference.
+    let cancellable = match cancel.as_deref_mut() {
+        Some(slot) => {
+            if slot.is_none() {
+                // SAFETY: the call gives one new reference, which the slot owns.
+                *slot = unsafe { Owned::from_raw(g_cancellable_new()) }.map(RefreshCancel);
+            }
+            slot.as_ref()
+                .map_or(ptr::null_mut(), |cancel| cancel.0.as_ptr())
+        }
+        None => ptr::null_mut(),
+    };
+    // SAFETY: the backend is live, and the slot keeps the cancellable alive for
+    // the call. The operation takes its own reference to each.
     unsafe {
         e_book_backend_schedule_custom_operation(
             meta_backend.cast(),
-            ptr::null_mut(),
+            cancellable,
             Some(refresh_after_main_loop),
             ptr::null_mut(),
             None,
         );
     }
+}
+
+/// Stops the push refresh when the backend goes offline.
+///
+/// EDS queues the disconnect of "go offline" behind the refresh. Without the
+/// stop, each later operation waits until the request of the refresh times out.
+///
+/// # Safety
+///
+/// `backend` must be a live instance of this type.
+unsafe extern "C" fn online_changed(
+    backend: *mut EBackend,
+    _pspec: *mut GParamSpec,
+    _user_data: gpointer,
+) {
+    guard("online_changed", (), || {
+        // SAFETY: GObject emits the signal on a live instance of this type.
+        let Some(instance) = (unsafe { instance(backend.cast()) }) else {
+            return;
+        };
+        // SAFETY: as above.
+        if unsafe { e_backend_get_online(backend) } == GFALSE {
+            instance.cancel_push_refresh();
+        }
+    });
 }
 
 /// Refreshes in the operation thread when the main loop has run the callbacks
@@ -897,14 +999,32 @@ unsafe extern "C" fn refresh_after_main_loop(
                     .as_ref()
                     .and_then(|error| read_string(error.message))
                     .unwrap_or_default();
-                tracing::warn!(
-                    error = message.as_str(),
-                    "the push refresh of the address book failed"
-                );
+                if g_cancellable_is_cancelled(cancellable) == GFALSE {
+                    tracing::warn!(
+                        error = message.as_str(),
+                        "the push refresh of the address book failed"
+                    );
+                } else {
+                    tracing::debug!(
+                        error = message.as_str(),
+                        "the push refresh of the address book was stopped"
+                    );
+                }
             }
             g_clear_error(&mut error);
         }
     });
+}
+
+/// Runs the action of a push on `meta_backend`.
+///
+/// # Safety
+///
+/// `meta_backend` must point to a live instance of this backend.
+#[cfg(feature = "testing")]
+pub unsafe fn push_arrived(meta_backend: *mut EBookMetaBackend) {
+    // SAFETY: the contract of this function.
+    unsafe { schedule_refresh(meta_backend.cast()) };
 }
 
 /// Refreshes OAuth 2.0 access token and updates client credentials and push headers.
