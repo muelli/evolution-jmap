@@ -148,6 +148,14 @@ These items come from the sources of EDS 3.52 and Evolution 3.52 (GNOME 46).
    - The exception: the operation flags carry
      `E_CAL_OPERATION_FLAG_DISABLE_ITIP_MESSAGE`. This means that the user
      chose not to send.
+   - A delete of a meeting that the user organizes always sends the
+     cancellation. Evolution 3.56 sets the flag on each such delete, also
+     after "Delete and Send Notice" (`comp-util.c`), and with
+     `save-schedules` it does not call `send_objects`. RFC 5546 3.2.5
+     requires the cancellation. The EDS CalDAV backend does the same: its
+     `Schedule-Reply: F` header (RFC 6638 8.1) stops only the answer of a
+     guest. Thus also "Delete" without a notice, and a move of the meeting to
+     a different calendar, send the cancellation.
    - A dismissed reminder never sends the flag. The dismissal changes only
      the alert of the user, so the guests must not get a message.
    - The flag goes out whether or not the event has participants. An event

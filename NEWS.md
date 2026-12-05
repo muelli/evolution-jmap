@@ -15,6 +15,9 @@ SPDX-License-Identifier: GPL-3.0-or-later
   start of its service. This occurred when the account signed in again
   while a refresh read the full list from the server, which it does when
   the server cannot give the changes since the last refresh.
+- "Delete and Send Notice" on a meeting that you organize did not tell
+  the guests. Now the server sends them the cancellation. As with a
+  CalDAV calendar, every delete of a meeting that you organize does this.
 - A screen reader could hang Evolution when it opened a dialog of this
   plugin from a menu or a button: `Send Later` > `Custom Time…`, `Add` or
   `Change` on the `Delegates`, `Sharing` and `Server Filters` pages, and
