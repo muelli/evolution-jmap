@@ -21,7 +21,7 @@
 mod common;
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -311,6 +311,7 @@ fn an_operation_cancelled_while_in_flight_stops_promptly_and_delivers_no_late_re
 fn a_cancelled_scope_does_not_dial_websocket() {
     use std::io::{Read, Write};
     use std::net::TcpListener;
+    use std::sync::atomic::AtomicUsize;
 
     let ws_listener = TcpListener::bind("127.0.0.1:0").expect("bind ws listener");
     let ws_port = ws_listener.local_addr().expect("ws addr").port();

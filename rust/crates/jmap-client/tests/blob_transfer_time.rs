@@ -68,8 +68,10 @@ fn blob_server(handler: fn(TcpStream)) -> String {
 }
 
 fn client_for(blob_origin: &str) -> Client {
-    Client::builder()
-        .use_websocket(false)
+    let builder = Client::builder();
+    #[cfg(feature = "websocket")]
+    let builder = builder.use_websocket(false);
+    builder
         .connect_timeout(READ)
         .read_timeout(READ)
         .timeout(TOTAL)
