@@ -1,3 +1,36 @@
+evolution-jmap (0.8.1) unstable; urgency=medium
+
+  * Release 0.8.1. Changes since 0.8.1~rc4:
+  * When the server cannot be reached, for example because the network is
+    down, a calendar or an address book now goes offline. Then it keeps the
+    events and contacts that you save and sends them when the server is
+    reachable again. Before, each save failed with an error until the
+    network was back, and the change was lost. The save that finds the
+    server unreachable still shows an error.
+  * With an OAuth 2.0 sign-in, an account settings page, a send or a mail
+    operation could wait with no end when the sign-in service of the account
+    sent its answer very slowly. Now the wait ends after 60 seconds, and the
+    page shows that the sign-in service did not answer in time.
+  * An address book could stay busy for up to 30 seconds after the account
+    went offline, when a change from the server arrived at that moment and
+    the server did not answer. Now the address book goes offline at once.
+  * A save to an address book or a calendar could wait about one second when
+    the account renewed its sign-in token while the account went offline or
+    connected again.
+  * A calendar colour that you changed while the calendar had no connection
+    to the server, for example offline or before the first sign-in, did not
+    go to the server. Now the calendar sends it when it connects again.
+  * A first contact sync that Evolution stops no longer stores a contact
+    list without its members or a contact without its photo. Before, a stop
+    during these lookups left the list empty and the photo absent until the
+    contact changed on the server. Evolution stops the first sign-in of a
+    new account, so a new account could show this.
+  * A change on a calendar could wait for the next change or the next timed
+    refresh when it arrived at the same moment as a new sign-in. Now the
+    calendar tries again at once.
+
+ -- Tobias Mueller <muelli@cryptobitch.de>  Sat, 05 Dec 2026 22:59:54 +0000
+
 evolution-jmap (0.8.1~rc4) unstable; urgency=medium
 
   * Fourth release candidate for 0.8.1.

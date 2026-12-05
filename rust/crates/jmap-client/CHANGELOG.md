@@ -12,6 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-05
+
 ### Added
 - `Error::Unreachable` and `TransportError::Unreachable`: the name lookup or the connect to the server failed. Before, these were `Error::Transport`, which is now only for failures after the connect and for TLS. An exhaustive `match` on `Error` needs the new arm.
 - `UnifiedPushItem::FallbackConnected`: the fallback EventSource stream of a `UnifiedPushSubscription` connected, for the first time or after a drop. Before, the subscription dropped the connect and reconnect reports of that stream.
