@@ -256,6 +256,158 @@ pub const PRIVACIES: [(&str, &str); 3] = [
     ("secret", "CONFIDENTIAL"),
 ];
 
+/// The CSS3 colour names (Section 4.3 of CSS Color Module Level 3), the only
+/// `color` values both RFC 7986 Section 5.9 and RFC 8984 Section 4.2.11 admit.
+pub const CSS3_COLOR_NAMES: [&str; 147] = [
+    "aliceblue",
+    "antiquewhite",
+    "aqua",
+    "aquamarine",
+    "azure",
+    "beige",
+    "bisque",
+    "black",
+    "blanchedalmond",
+    "blue",
+    "blueviolet",
+    "brown",
+    "burlywood",
+    "cadetblue",
+    "chartreuse",
+    "chocolate",
+    "coral",
+    "cornflowerblue",
+    "cornsilk",
+    "crimson",
+    "cyan",
+    "darkblue",
+    "darkcyan",
+    "darkgoldenrod",
+    "darkgray",
+    "darkgreen",
+    "darkgrey",
+    "darkkhaki",
+    "darkmagenta",
+    "darkolivegreen",
+    "darkorange",
+    "darkorchid",
+    "darkred",
+    "darksalmon",
+    "darkseagreen",
+    "darkslateblue",
+    "darkslategray",
+    "darkslategrey",
+    "darkturquoise",
+    "darkviolet",
+    "deeppink",
+    "deepskyblue",
+    "dimgray",
+    "dimgrey",
+    "dodgerblue",
+    "firebrick",
+    "floralwhite",
+    "forestgreen",
+    "fuchsia",
+    "gainsboro",
+    "ghostwhite",
+    "gold",
+    "goldenrod",
+    "gray",
+    "green",
+    "greenyellow",
+    "grey",
+    "honeydew",
+    "hotpink",
+    "indianred",
+    "indigo",
+    "ivory",
+    "khaki",
+    "lavender",
+    "lavenderblush",
+    "lawngreen",
+    "lemonchiffon",
+    "lightblue",
+    "lightcoral",
+    "lightcyan",
+    "lightgoldenrodyellow",
+    "lightgray",
+    "lightgreen",
+    "lightgrey",
+    "lightpink",
+    "lightsalmon",
+    "lightseagreen",
+    "lightskyblue",
+    "lightslategray",
+    "lightslategrey",
+    "lightsteelblue",
+    "lightyellow",
+    "lime",
+    "limegreen",
+    "linen",
+    "magenta",
+    "maroon",
+    "mediumaquamarine",
+    "mediumblue",
+    "mediumorchid",
+    "mediumpurple",
+    "mediumseagreen",
+    "mediumslateblue",
+    "mediumspringgreen",
+    "mediumturquoise",
+    "mediumvioletred",
+    "midnightblue",
+    "mintcream",
+    "mistyrose",
+    "moccasin",
+    "navajowhite",
+    "navy",
+    "oldlace",
+    "olive",
+    "olivedrab",
+    "orange",
+    "orangered",
+    "orchid",
+    "palegoldenrod",
+    "palegreen",
+    "paleturquoise",
+    "palevioletred",
+    "papayawhip",
+    "peachpuff",
+    "peru",
+    "pink",
+    "plum",
+    "powderblue",
+    "purple",
+    "red",
+    "rosybrown",
+    "royalblue",
+    "saddlebrown",
+    "salmon",
+    "sandybrown",
+    "seagreen",
+    "seashell",
+    "sienna",
+    "silver",
+    "skyblue",
+    "slateblue",
+    "slategray",
+    "slategrey",
+    "snow",
+    "springgreen",
+    "steelblue",
+    "tan",
+    "teal",
+    "thistle",
+    "tomato",
+    "turquoise",
+    "violet",
+    "wheat",
+    "white",
+    "whitesmoke",
+    "yellow",
+    "yellowgreen",
+];
+
 /// The RFC 8984 §4.4.6 `sendTo` method whose URI is what iCalendar puts on an
 /// `ATTENDEE`: iMIP (RFC 6047) is scheduling by mail, and its address is the
 /// `mailto:` an RFC 5545 §3.3.3 CAL-ADDRESS is in practice. A participant
@@ -370,7 +522,7 @@ pub const PARTICIPANT_KINDS: [(&str, &str); 4] = [
 /// `jmap_cal_sync::patch`, which is where the condition lives, since it is about
 /// which entry a patch path can reach. `participants` is named into as well, one
 /// guest at a time, under the key the server files each address under.
-pub const MAPPED_PROPERTIES: [&str; 19] = [
+pub const MAPPED_PROPERTIES: [&str; 20] = [
     "title",
     "description",
     "start",
@@ -381,6 +533,7 @@ pub const MAPPED_PROPERTIES: [&str; 19] = [
     "freeBusyStatus",
     "priority",
     "privacy",
+    "color",
     "locations",
     "virtualLocations",
     "links",
@@ -1714,6 +1867,11 @@ fn vevent_of(
         vevent = vevent.with(make_entry("CLASS", privacy));
     }
 
+    // Emit COLOR for a CSS3 name only (RFC 7986 5.9).
+    if let Some(color) = event.color.as_deref().filter(|color| known_color(color)) {
+        vevent = vevent.with(make_entry("COLOR", color));
+    }
+
     // Emit LOCATION with X-JMAP-KEY parameter.
     if let Some((key, name)) = drawn_place(event) {
         vevent = vevent.with(make_entry("LOCATION", name).with_named_param(X_JMAP_KEY, key));
@@ -2013,6 +2171,18 @@ pub fn read_privacy(vevent: &ICalendarComponent) -> Option<String> {
         .iter()
         .find(|(_, ical)| ical.eq_ignore_ascii_case(&privacy))
         .map(|(jscalendar, _)| (*jscalendar).to_owned())
+}
+
+/// Whether a colour is a CSS3 name, ignoring case: see [`CSS3_COLOR_NAMES`].
+pub fn known_color(color: &str) -> bool {
+    CSS3_COLOR_NAMES
+        .iter()
+        .any(|name| name.eq_ignore_ascii_case(color))
+}
+
+/// The `color` a `COLOR` states, kept in its own case, or `None` for a value that is no CSS3 name.
+pub fn read_color(vevent: &ICalendarComponent) -> Option<String> {
+    component_text(vevent, "COLOR").filter(|color| known_color(color))
 }
 
 /// Whether an importance is one both formats admit: see [`PRIORITIES`].
@@ -2869,6 +3039,7 @@ fn read_vevent(
     event.free_busy_status = read_transparency(vevent);
     event.priority = read_priority(vevent);
     event.privacy = read_privacy(vevent);
+    event.color = read_color(vevent);
     event.locations = read_locations(vevent);
     // Preserve original keys for patch stability. See [`read_virtual_locations`].
     event.virtual_locations = read_virtual_locations(vevent);

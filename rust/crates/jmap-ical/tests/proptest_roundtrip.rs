@@ -14,7 +14,7 @@
 //! 4. `calendar_ids`: ICAL-MAPPING 9.2 and JMAP 10.9.1 (container membership).
 //! 5. `is_origin` and `is_draft`: ICAL-MAPPING 9.2 (server flags).
 //! 6. `use_default_alerts`: ICAL-MAPPING 7.4 (no VALARM default syntax).
-//! 7. `color`, `locale`, `localizations`: ICAL-MAPPING 9.2 (unmodeled metadata).
+//! 7. `locale`, `localizations`: ICAL-MAPPING 9.2 (unmodeled metadata).
 //! 8. `Location.coordinates` and `description`: ICAL-MAPPING 3.4.
 //! 9. `Link.title` and `cid`: ICAL-MAPPING 3.6.
 
@@ -36,7 +36,6 @@ fn normalize_lossy_fields(mut event: CalendarEvent) -> CalendarEvent {
     event.is_origin = None;
     event.is_draft = None;
     event.use_default_alerts = None;
-    event.color = None;
     event.locale = None;
     event.localizations = None;
     event.time_zones = None;
@@ -142,6 +141,11 @@ fn arb_scalar_event() -> impl Strategy<Value = CalendarEvent> {
             Just(Some("private".to_string())),
             Just(Some("secret".to_string())),
         ],
+        prop_oneof![
+            Just(None),
+            Just(Some("turquoise".to_string())),
+            Just(Some("DarkSlateGray".to_string())),
+        ],
     )
         .prop_map(
             |(
@@ -156,6 +160,7 @@ fn arb_scalar_event() -> impl Strategy<Value = CalendarEvent> {
                 free_busy_status,
                 priority,
                 privacy,
+                color,
             )| {
                 {
                     let mut event_out = CalendarEvent::default();
@@ -170,6 +175,7 @@ fn arb_scalar_event() -> impl Strategy<Value = CalendarEvent> {
                     event_out.free_busy_status = free_busy_status;
                     event_out.priority = priority;
                     event_out.privacy = privacy;
+                    event_out.color = color;
                     event_out
                 }
             },
