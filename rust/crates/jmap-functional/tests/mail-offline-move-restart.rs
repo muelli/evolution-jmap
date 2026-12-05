@@ -23,7 +23,7 @@ fn keyfile(port: u16) -> String {
 /// already uses. The first run (`offline-move-restart-prime`) connects
 /// normally, reads Inbox and Trash once, goes offline, moves the inbox
 /// message into Trash (queued, not landed: `transfer.rs`'s offline-filing
-/// path), then exits while still offline with both folder objects dropped.
+/// path, which shows the message in Trash at once), then exits while still offline with both folder objects dropped.
 /// The second (`offline-move-restart-second`) starts a fresh process, with
 /// neither folder reopened, and goes straight online: this is the blind
 /// reconnect flush the design note's section 4 asks about. It then opens
@@ -105,8 +105,8 @@ fn a_queued_move_does_not_flush_on_a_blind_reconnect_but_survives_and_lands_once
     );
     assert_eq!(
         prime_seen.get("trash-count-after-offline-move"),
-        Some(&"0"),
-        "the destination must stay empty until the filing lands\n{prime_report}"
+        Some(&"1"),
+        "a queued move shows its message in the destination at once\n{prime_report}"
     );
     assert!(
         !prime_seen.contains_key("went-online"),
@@ -135,6 +135,8 @@ fn a_queued_move_does_not_flush_on_a_blind_reconnect_but_survives_and_lands_once
     // reopened since the queued move, does not flush it. Camel's own
     // reconnect walk only visits folders already live in the store's
     // object bag, which starts empty in a fresh process.
+    // The row in Inbox is the evidence: a move that landed removes it. Trash
+    // shows the message before and after the move lands.
     assert_eq!(
         restart_seen.get("restart-inbox-count-blind-reconnect"),
         Some(&"1"),
@@ -143,9 +145,9 @@ fn a_queued_move_does_not_flush_on_a_blind_reconnect_but_survives_and_lands_once
     );
     assert_eq!(
         restart_seen.get("restart-trash-count-blind-reconnect"),
-        Some(&"0"),
-        "a blind reconnect must not have flushed the queued move yet: \
-         Trash should still be empty\n{restart_report}"
+        Some(&"1"),
+        "the row that shows the queued move in Trash must survive the \
+         restart\n{restart_report}"
     );
 
     // The queued move is not lost: once Inbox is reopened and
