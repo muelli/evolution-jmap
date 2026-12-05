@@ -5,6 +5,8 @@
 //! with HTTP and EventSource fallback, exponential backoff reconnection,
 //! `pushState` preservation, and token refresh propagation.
 
+#![cfg(feature = "websocket")]
+
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
