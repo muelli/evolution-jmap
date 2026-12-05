@@ -350,10 +350,9 @@ impl JmapTransport {
         let Some(session) = (unsafe { Owned::from_raw(camel_service_ref_session(service)) }) else {
             return false;
         };
-        // SAFETY: a valid session and a valid, registered service. No
-        // cancellable: the user did not ask to stop this refresh, and
-        // `access_token` accepts NULL for "not cancellable".
-        match unsafe { oauth2::access_token(session.as_ptr(), service, ptr::null_mut()) } {
+        // SAFETY: a valid session and a valid, registered service. This call
+        // has no cancellable, so the fetch gets a deadline.
+        match unsafe { oauth2::access_token_with_deadline(session.as_ptr(), service) } {
             Ok(token) => {
                 tracing::debug!("refreshed the transport connection's OAuth 2.0 access token");
                 sync.client().set_credentials(Credentials::bearer(token));

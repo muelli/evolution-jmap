@@ -15,13 +15,17 @@ use std::path::PathBuf;
 use std::ptr;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use eds_sys::{
     CamelNetworkSettings, CamelService, CamelSession, CamelSessionClass,
     camel_network_settings_set_auth_mechanism, camel_service_get_uid, camel_service_ref_settings,
     camel_session_get_type,
 };
-use gio_sys::{G_IO_ERROR_CONNECTION_REFUSED, GCancellable, g_initable_new, g_io_error_quark};
+use gio_sys::{
+    G_IO_ERROR_CONNECTION_REFUSED, G_IO_ERROR_TIMED_OUT, GCancellable,
+    g_cancellable_set_error_if_cancelled, g_initable_new, g_io_error_quark,
+};
 use glib_sys::{GError, GFALSE, GTRUE, gboolean, gchar, gpointer};
 use gobject_sys::{GObject, g_object_new, g_object_unref, g_type_register_static_simple};
 use jmap_backend_core::oauth2::OAUTH2_METHOD;
@@ -47,6 +51,7 @@ fn answer(
     uid: &str,
     token: *mut *mut c_char,
     expires_in: *mut c_int,
+    cancellable: *mut GCancellable,
     error: *mut *mut GError,
 ) -> gboolean {
     match uid {
@@ -72,21 +77,56 @@ fn answer(
             }
             GFALSE
         }
+        // A token endpoint that sends bytes with no end: the fetch ends only
+        // when the caller cancels it.
+        "slow" => {
+            let start = Instant::now();
+            while start.elapsed() < SLOW_FETCH {
+                // SAFETY: NULL or the live cancellable of the caller, and the
+                // caller's error out-parameter.
+                if !cancellable.is_null()
+                    && unsafe { g_cancellable_set_error_if_cancelled(cancellable, error) } != GFALSE
+                {
+                    return GFALSE;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            // SAFETY: `error` is the caller's out-parameter, and the call
+            // copies the message.
+            unsafe {
+                glib_sys::g_set_error_literal(
+                    error,
+                    g_io_error_quark(),
+                    G_IO_ERROR_TIMED_OUT,
+                    c"the slow token fetch ended by itself".as_ptr(),
+                );
+            }
+            GFALSE
+        }
         other => panic!("no scripted answer for {other}"),
     }
 }
+
+/// The time that the "slow" token fetch takes when nothing cancels it.
+const SLOW_FETCH: Duration = Duration::from_secs(8);
 
 unsafe extern "C" fn scripted_token(
     _session: *mut CamelSession,
     service: *mut CamelService,
     token: *mut *mut c_char,
     expires_in: *mut c_int,
-    _cancellable: *mut GCancellable,
+    cancellable: *mut GCancellable,
     error: *mut *mut GError,
 ) -> gboolean {
     // SAFETY: the test passes a live service, whose uid it owns.
     let uid = unsafe { CStr::from_ptr(camel_service_get_uid(service)) };
-    answer(&uid.to_string_lossy(), token, expires_in, error)
+    answer(
+        &uid.to_string_lossy(),
+        token,
+        expires_in,
+        cancellable,
+        error,
+    )
 }
 
 unsafe extern "C" fn class_init(class: gpointer, _data: gpointer) {
@@ -326,5 +366,31 @@ fn a_rejected_refresh_reports_the_original_failure_once() {
         fixture.server.unauthorized_responses() - before,
         1,
         "a rejected refresh must not be retried again"
+    );
+}
+
+/// Camel gives the refresh no cancellable, and EDS gives the token request no
+/// total time. A token endpoint that sends a byte now and then must not hold
+/// the send.
+#[test]
+fn a_refresh_that_gets_no_answer_ends_at_its_deadline() {
+    let fixture = Fixture::start();
+    let transport = ScriptedTransport::new("slow");
+    transport.use_oauth2();
+    transport.jmap().install_connection(MailSync::new(
+        fixture.client(GOOD),
+        fixture.account_id.clone(),
+    ));
+    jmap_mail::oauth2::set_token_fetch_total(Duration::from_millis(300));
+
+    fixture.server.set_bearer_token(FRESH);
+    let start = Instant::now();
+    let result = fixture.send(transport.jmap());
+    let took = start.elapsed();
+
+    assert!(result.is_err(), "a send with no new token succeeded");
+    assert!(
+        took < SLOW_FETCH / 2,
+        "the token refresh did not stop at its deadline: the send took {took:?}"
     );
 }
