@@ -208,6 +208,10 @@ unsafe impl Populating for Collection {
     fn allow_rename(&self) {
         self.calls.borrow_mut().push("allow_rename");
     }
+
+    fn record_version(&self) {
+        self.calls.borrow_mut().push("record_version");
+    }
 }
 
 /// Runs the populate under test with the given account settings.
@@ -304,6 +308,7 @@ fn the_cache_is_claimed_after_the_chain_up_and_before_any_password_is_asked_for(
                 "publish",
                 "offer_creation",
                 "allow_rename",
+                "record_version",
                 "request_credentials",
                 "thaw",
             ]
@@ -450,6 +455,7 @@ fn an_account_with_only_mail_switched_on_is_not_asked_for_a_password() {
                 "claim_all_resources",
                 "offer_creation",
                 "allow_rename",
+                "record_version",
                 "thaw"
             ]
         );
@@ -571,6 +577,7 @@ fn an_account_that_names_no_user_is_authenticated_without_a_password() {
                 "claim_all_resources",
                 "offer_creation",
                 "allow_rename",
+                "record_version",
                 "authenticate_anonymously",
                 "thaw",
             ]

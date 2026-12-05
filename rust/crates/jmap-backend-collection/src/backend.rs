@@ -1236,6 +1236,17 @@ unsafe impl Populating for Live {
             e_source_collection_set_allow_sources_rename(collection, GTRUE);
         }
     }
+
+    fn record_version(&self) {
+        // SAFETY: a valid backend, and `e_backend_get_source` is `(transfer
+        // none)`. The account source lives as long as the backend.
+        let source = unsafe { e_backend_get_source(self.0.cast()) };
+        if source.is_null() {
+            return;
+        }
+        // SAFETY: a valid `ESource`, not NULL, checked above.
+        unsafe { jmap_config::registry_version::record(source) };
+    }
 }
 
 // SAFETY: `new_child` and `existing_children` both return what EDS referenced
