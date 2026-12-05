@@ -27,6 +27,7 @@ use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 
 use jmap_proto::push::StateChange;
 
+use crate::host_lookup::{self, LookupError};
 use crate::transport::CancelFlag;
 
 const INITIAL_BACKOFF: Duration = Duration::from_millis(500);
@@ -349,8 +350,6 @@ fn connect_and_stream(
     is_reconnect: bool,
     timeouts: EventSourceTimeouts,
 ) -> io::Result<()> {
-    use std::net::ToSocketAddrs;
-
     let parts = parse_url(url).ok_or_else(|| {
         io::Error::other(format!(
             "eventsource url is not a usable http(s) URL: {:?}",
@@ -368,9 +367,15 @@ fn connect_and_stream(
             "eventsource header {name:?} holds a character that is not allowed in a header"
         )));
     }
+    let deadline = Instant::now() + timeouts.connect;
+    let addrs = match host_lookup::resolve(&parts.dial, deadline, &|| cancel.is_cancelled()) {
+        Ok(addrs) => addrs,
+        Err(LookupError::Cancelled) => return Ok(()),
+        Err(LookupError::Failed(message)) => return Err(io::Error::other(message)),
+    };
     let mut connected_stream = None;
     let mut last_error = None;
-    for addr in parts.dial.to_socket_addrs()? {
+    for addr in addrs {
         if cancel.is_cancelled() {
             return Ok(());
         }
@@ -1126,6 +1131,56 @@ mod tests {
         assert!(!shown.contains("s3cret-pw"), "{shown}");
         assert!(!shown.contains("q-secret"), "{shown}");
         assert!(shown.contains("evil.example/es"), "{shown}");
+    }
+
+    fn connect_to_stalled_host(connect: Duration, cancel: &CancelFlag) -> io::Result<()> {
+        let ctx = ConnectionContext {
+            socket: Arc::new(Mutex::new(None)),
+            drop_pending: Arc::new(AtomicBool::new(false)),
+            last_id_slot: Arc::new(Mutex::new(None)),
+            reconnect_count: Arc::new(AtomicU64::new(0)),
+        };
+        let (sender, _receiver) = std::sync::mpsc::channel();
+        let url = format!("http://{}/es", crate::host_lookup::tests::STALLED_HOST);
+        let timeouts = EventSourceTimeouts {
+            connect,
+            ..EventSourceTimeouts::default()
+        };
+        connect_and_stream(&url, &[], cancel, &sender, &ctx, false, timeouts)
+    }
+
+    #[test]
+    fn a_stalled_host_lookup_ends_the_connect_at_the_connect_timeout() {
+        let start = Instant::now();
+        let result = connect_to_stalled_host(Duration::from_millis(300), &CancelFlag::new());
+        let elapsed = start.elapsed();
+        let error = result.expect_err("a lookup that does not end must fail the connect");
+        assert!(error.to_string().contains("timed out resolving"), "{error}");
+        assert!(
+            elapsed < Duration::from_secs(1),
+            "the connect timeout is 300 ms, the connect took {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn a_cancel_ends_a_stalled_host_lookup() {
+        let flag = CancelFlag::new();
+        let canceller = flag.clone();
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(100));
+            canceller.cancel();
+        });
+        let start = Instant::now();
+        let result = connect_to_stalled_host(Duration::from_secs(10), &flag);
+        let elapsed = start.elapsed();
+        assert!(
+            result.is_ok(),
+            "a cancel ends the attempt quietly: {result:?}"
+        );
+        assert!(
+            elapsed < Duration::from_secs(1),
+            "the cancel came at 100 ms, the connect took {elapsed:?}"
+        );
     }
 
     #[test]
