@@ -9,9 +9,10 @@
 //! gives one registered type, [`SettingExtension`] of that setting.
 //! `jmap_config::oauth2` tells why a custom extension is necessary.
 
-use std::ffi::CStr;
+use std::ffi::{CStr, CString};
 use std::marker::PhantomData;
 use std::ptr;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 
 use eds_sys::{
@@ -20,10 +21,11 @@ use eds_sys::{
 };
 use glib_sys::{GFALSE, GType};
 use gobject_sys::{
-    G_PARAM_READWRITE, G_TYPE_BOOLEAN, G_TYPE_INT64, GObject, GObjectClass, GParamSpec, GValue,
-    g_object_class_install_property, g_object_set_property, g_param_spec_boolean,
-    g_param_spec_int64, g_value_get_boolean, g_value_get_int64, g_value_init, g_value_set_boolean,
-    g_value_set_int64, g_value_unset,
+    G_PARAM_READWRITE, G_TYPE_BOOLEAN, G_TYPE_INT64, G_TYPE_STRING, GObject, GObjectClass,
+    GParamSpec, GValue, g_object_class_install_property, g_object_set_property,
+    g_param_spec_boolean, g_param_spec_int64, g_param_spec_string, g_value_get_boolean,
+    g_value_get_int64, g_value_get_string, g_value_init, g_value_set_boolean, g_value_set_int64,
+    g_value_set_string, g_value_unset,
 };
 
 use crate::marshal::extension_if_present;
@@ -38,7 +40,7 @@ pub trait Setting: 'static {
     const EXTENSION_NAME: &'static CStr;
     /// The property name. EDS makes the keyfile key from it.
     const PROPERTY: &'static CStr;
-    /// The type of the property: `bool` or `i64`.
+    /// The type of the property: `bool`, `i64` or `String`.
     type Value: SettingValue;
 }
 
@@ -46,11 +48,12 @@ mod sealed {
     pub trait Sealed {}
     impl Sealed for bool {}
     impl Sealed for i64 {}
+    impl Sealed for String {}
 }
 
 /// A property type that [`SettingExtension`] can store.
-pub trait SettingValue: Copy + sealed::Sealed + 'static {
-    /// The storage in the instance. Its zeroed bit pattern is the default.
+pub trait SettingValue: sealed::Sealed + 'static {
+    /// The storage in the instance. `instance_init` writes it, `finalize` drops it.
     #[doc(hidden)]
     type Cell: Send + Sync;
     #[doc(hidden)]
@@ -160,6 +163,62 @@ impl SettingValue for i64 {
     }
 }
 
+impl SettingValue for String {
+    type Cell = Mutex<String>;
+    const GTYPE: GType = G_TYPE_STRING;
+
+    fn new_cell() -> Mutex<String> {
+        Mutex::new(String::new())
+    }
+
+    fn load(cell: &Mutex<String>) -> String {
+        cell.lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone()
+    }
+
+    fn store(cell: &Mutex<String>, value: String) {
+        *cell.lock().unwrap_or_else(|poison| poison.into_inner()) = value;
+    }
+
+    unsafe fn param_spec(name: &CStr) -> *mut GParamSpec {
+        // SAFETY: `name` lives for the process, by the contract of the caller.
+        unsafe {
+            g_param_spec_string(
+                name.as_ptr(),
+                ptr::null(),
+                ptr::null(),
+                ptr::null(),
+                G_PARAM_READWRITE | E_SOURCE_PARAM_SETTING,
+            )
+        }
+    }
+
+    unsafe fn from_gvalue(value: *const GValue) -> String {
+        // SAFETY: a string `GValue`, by the contract of the caller. The result
+        // is NULL or a NUL-terminated string that the `GValue` owns.
+        let text = unsafe { g_value_get_string(value) };
+        if text.is_null() {
+            return String::new();
+        }
+        // SAFETY: not NULL, and alive as long as `value`.
+        unsafe { CStr::from_ptr(text) }
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    unsafe fn to_gvalue(self, value: *mut GValue) {
+        // A NUL ends the C string, so keep only the text before it.
+        let mut bytes = self.into_bytes();
+        if let Some(end) = bytes.iter().position(|&byte| byte == 0) {
+            bytes.truncate(end);
+        }
+        let text = CString::new(bytes).unwrap_or_default();
+        // SAFETY: a string `GValue`, by the contract of the caller. The setter copies `text`.
+        unsafe { g_value_set_string(value, text.as_ptr()) };
+    }
+}
+
 const PROP_VALUE: u32 = 1;
 
 /// The instance struct: the state of [`ESourceExtension`] and the value.
@@ -215,6 +274,12 @@ unsafe impl<S: Setting> ObjectSubclass for SettingExtension<S> {
         // SAFETY: a new zeroed instance. The code writes the default and does
         // not assume that zero is its bit pattern.
         unsafe { ptr::addr_of_mut!((*instance).value).write(S::Value::new_cell()) };
+    }
+
+    unsafe fn finalize(instance: *mut Self::Instance) {
+        // SAFETY: `instance_init` wrote the cell, and no other code can get to
+        // the instance now. A string cell owns heap memory, so drop it here.
+        unsafe { ptr::drop_in_place(ptr::addr_of_mut!((*instance).value)) };
     }
 }
 

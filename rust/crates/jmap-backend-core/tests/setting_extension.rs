@@ -32,7 +32,20 @@ impl Setting for Stamp {
     type Value = i64;
 }
 
-jmap_backend_core::initialise_parents_before_main!(SettingExtension<Flag>, SettingExtension<Stamp>);
+struct Text;
+
+impl Setting for Text {
+    const TYPE_NAME: &'static CStr = c"JmapTestTextSettingExtension";
+    const EXTENSION_NAME: &'static CStr = c"JMAP Test Text";
+    const PROPERTY: &'static CStr = c"text";
+    type Value = String;
+}
+
+jmap_backend_core::initialise_parents_before_main!(
+    SettingExtension<Flag>,
+    SettingExtension<Stamp>,
+    SettingExtension<Text>
+);
 
 /// The source as EDS writes it to its `.source` file.
 fn serialised(source: &OwnedSource) -> String {
@@ -185,4 +198,63 @@ fn a_write_emits_notify_for_the_property() {
     unsafe { setting_extension::write::<Stamp>(source.as_ptr(), 42) };
 
     assert_eq!(NOTIFIED.load(Ordering::SeqCst), before + 1);
+}
+
+#[test]
+fn a_text_value_reads_back_and_persists_into_the_keyfile() {
+    let source = OwnedSource::new("jmap-setting-text");
+
+    // SAFETY: a live source.
+    assert_eq!(
+        unsafe { setting_extension::read::<Text>(source.as_ptr()) },
+        None
+    );
+    // SAFETY: a live source.
+    unsafe {
+        setting_extension::write::<Text>(source.as_ptr(), "evolution-jmap 1.2 (abc)".to_owned())
+    };
+
+    // SAFETY: a live source.
+    assert_eq!(
+        unsafe { setting_extension::read::<Text>(source.as_ptr()) }.as_deref(),
+        Some("evolution-jmap 1.2 (abc)")
+    );
+    let text = serialised(&source);
+    let expected = format!("{}=evolution-jmap 1.2 (abc)", key_of(Text::PROPERTY));
+    assert!(
+        text.contains("[JMAP Test Text]"),
+        "no group in the keyfile:\n{text}"
+    );
+    assert!(
+        text.contains(&expected),
+        "no {expected} in the keyfile:\n{text}"
+    );
+}
+
+#[test]
+fn a_new_text_extension_holds_the_empty_string() {
+    let source = OwnedSource::new("jmap-setting-text-default");
+    setting_extension::ensure_registered::<Text>();
+    // SAFETY: the type is registered, and the source is alive and owns the result.
+    unsafe { e_source_get_extension(source.as_ptr(), Text::EXTENSION_NAME.as_ptr()) };
+
+    // SAFETY: a live source.
+    assert_eq!(
+        unsafe { setting_extension::read::<Text>(source.as_ptr()) }.as_deref(),
+        Some("")
+    );
+}
+
+#[test]
+fn a_text_value_with_a_nul_is_stored_up_to_the_nul() {
+    let source = OwnedSource::new("jmap-setting-text-nul");
+
+    // SAFETY: a live source.
+    unsafe { setting_extension::write::<Text>(source.as_ptr(), "before\0after".to_owned()) };
+
+    // SAFETY: a live source.
+    assert_eq!(
+        unsafe { setting_extension::read::<Text>(source.as_ptr()) }.as_deref(),
+        Some("before")
+    );
 }
