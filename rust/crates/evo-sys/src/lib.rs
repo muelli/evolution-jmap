@@ -75,5 +75,11 @@
 // As in eds-sys, bindgen's output is not this crate's to lint.
 #![allow(clippy::all)]
 #![allow(rustdoc::all)]
+#![cfg_attr(not(test), deny(clippy::undocumented_unsafe_blocks))]
 
-include!(concat!(env!("OUT_DIR"), "/bindings.rs"));
+// Unsafe blocks that bindgen writes have no SAFETY comment.
+#[allow(clippy::undocumented_unsafe_blocks)]
+mod generated {
+    include!(concat!(env!("OUT_DIR"), "/bindings.rs"));
+}
+pub use generated::*;
