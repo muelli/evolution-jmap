@@ -113,11 +113,17 @@ fn a_second_connect_pulls_a_change_through_get_changes_sync() {
             .any(|call| call == "ContactCard/get"),
         "the first connect's list_existing_sync should have called ContactCard/get\n{calls_after_first:?}"
     );
+    // The first connect of the push stream can refresh again, but only after the full query.
+    let first_query = calls_after_first
+        .iter()
+        .position(|call| call == "ContactCard/query");
+    let first_changes = calls_after_first
+        .iter()
+        .position(|call| call == "ContactCard/changes");
     assert!(
-        !calls_after_first
-            .iter()
-            .any(|call| call == "ContactCard/changes"),
-        "the first connect has no prior sync tag, so it should not have called ContactCard/changes\n{calls_after_first:?}"
+        first_query.is_some_and(|query| first_changes.is_none_or(|changes| query < changes)),
+        "the first connect has no prior sync tag, so it should have called ContactCard/query \
+         before any ContactCard/changes\n{calls_after_first:?}"
     );
 
     // A logged change: `Store::transaction` increments the state counter,
