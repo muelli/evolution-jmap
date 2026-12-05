@@ -87,6 +87,14 @@ if(PYTHON3_EXECUTABLE)
 	)
 	set_tests_properties(gui-scenario-helpers PROPERTIES
 		ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1")
+	# The unit tests of the Python helpers of the CI jobs.
+	add_test(
+		NAME ci-helpers
+		COMMAND ${PYTHON3_EXECUTABLE} -m unittest discover
+			-s "${CMAKE_SOURCE_DIR}/ci" -p "test_*.py"
+	)
+	set_tests_properties(ci-helpers PROPERTIES
+		ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1")
 endif()
 
 # The source tarball of HEAD.
