@@ -6,11 +6,11 @@
 //!
 //! The two folders are in one store, but in two JMAP accounts. `Email/set`
 //! cannot file a message into a mailbox of a different account, so the
-//! server copies the message. The mock has no `Email/copy`, so these tests
-//! use the second path: `Blob/copy` (RFC 8620 Section 6.3) and
+//! server copies the message. The mock refuses `Email/copy` here, so these
+//! tests use the second path: `Blob/copy` (RFC 8620 Section 6.3) and
 //! `Email/import` (RFC 8621 Section 4.8). The message bytes do not go
-//! through the client. `tests/live_server_transfer_between_accounts.rs` has
-//! the `Email/copy` path.
+//! through the client. `jmap-mail-sync` `tests/transfer.rs` has the
+//! `Email/copy` path.
 
 mod common;
 
@@ -32,6 +32,7 @@ use jmap_mail::folder::folder_type;
 use jmap_mail_sync::MailSync;
 use jmap_mock::{EmailSeed, MockServer, MockServerBuilder};
 use jmap_proto::Id;
+use jmap_proto::error::method::UNKNOWN_METHOD;
 use jmap_proto::mail::role;
 
 /// The body is large, so that an upload of the message shows in the byte
@@ -81,7 +82,7 @@ impl Fixture {
     }
 
     fn start_with(builder: MockServerBuilder) -> Self {
-        let server = builder.start();
+        let server = builder.refuse_email_copy(UNKNOWN_METHOD).start();
         let own_account = server.account_id();
         let shared_account = Id::new("agent-shared-owner");
         let own_raw = raw_message("own");
