@@ -18,9 +18,6 @@ SPDX-License-Identifier: GPL-3.0-or-later
   at the request timeout, and a stopped operation stops it. Before, a
   large request could hold all requests of the account with no time
   limit.
-- A server with no WebSocket push that sends the head of its push
-  answer slowly gets a new push connection after the head timeout.
-  Before, push could stop with no message and no new try.
 - A server that sends its WebSocket answer slowly gives up the WebSocket
   after the connect timeout, and the requests go over HTTP. A stopped
   operation also stops the WebSocket connect. Before, a slow answer could
