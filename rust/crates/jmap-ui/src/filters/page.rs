@@ -2524,102 +2524,11 @@ unsafe fn activate_now(page: gpointer) {
         if let Err(reason) = cell.borrow_mut().form.activate(row) {
             return refuse(cell, reason);
         }
-
-        let planned = {
-            let ui = cell.borrow();
-            (ui.link.clone(), ui.form.plan())
-        };
-        let (link, plan) = match planned {
-            // The activation above always makes the form dirty, so a `None`
-            // plan or link is not expected; leave nothing written either way.
-            (_, Ok(None)) | (None, Ok(Some(_))) => {
-                cell.borrow_mut().form.restore_active(previous_active);
-                // SAFETY: as above.
-                unsafe { refresh(cell) };
-                return;
-            }
-            (_, Err(reason)) => {
-                cell.borrow_mut().form.restore_active(previous_active);
-                let text = translate_with(ACTIVATE_FAILED, &[&reason]);
-                // SAFETY: as above.
-                unsafe {
-                    set_status(cell, &text);
-                    refresh(cell);
-                }
-                return;
-            }
-            (Some(link), Ok(Some(plan))) => (link, plan),
-        };
-
-        let script = cell
-            .borrow()
-            .form
-            .entries()
-            .get(row)
-            .map(|entry| entry.name.clone())
-            .unwrap_or_default();
-        tracing::trace!(script, "filters: script activate started");
-
-        // SAFETY: the widgets are live, and no borrow is held.
-        unsafe {
-            lock_for_write(cell);
-            set_status(cell, &translate(ACTIVATING));
-        }
-
-        let work = move || io::activate_now(&link, &plan);
-        let finish = move |page: *mut GObject, outcome: Result<ActivateOutcome, String>| {
-            // SAFETY: `with_strong` gives the live page.
-            let Some(cell) = (unsafe { state(page) }) else {
-                return;
-            };
-            cell.borrow_mut().busy = false;
-            match outcome {
-                Ok(ActivateOutcome::Reloaded(loaded)) => {
-                    let name = cell
-                        .borrow()
-                        .form
-                        .entries()
-                        .get(row)
-                        .map(|entry| entry.name.clone());
-                    {
-                        let mut ui = cell.borrow_mut();
-                        ui.form = FiltersForm::from_loaded(loaded);
-                        if let Some(name) = name {
-                            let found = ui.form.entries().iter().position(|e| e.name == name);
-                            ui.form.select(found);
-                        }
-                    }
-                    tracing::trace!(script, "filters: script activated");
-                    // SAFETY: as above.
-                    unsafe {
-                        set_status(cell, "");
-                        refresh(cell);
-                    }
-                }
-                Ok(ActivateOutcome::WrittenReloadFailed(reason)) => {
-                    tracing::trace!(script, reason, "filters: script activate reload failed");
-                    let text = translate_with(ACTIVATE_RELOAD_FAILED, &[&reason]);
-                    // SAFETY: as above.
-                    unsafe {
-                        set_status(cell, &text);
-                        refresh(cell);
-                    }
-                }
-                Err(reason) => {
-                    cell.borrow_mut().form.restore_active(previous_active);
-                    tracing::trace!(script, reason, "filters: script activate failed");
-                    let text = translate_with(ACTIVATE_FAILED, &[&reason]);
-                    // SAFETY: as above.
-                    unsafe {
-                        set_status(cell, &text);
-                        refresh(cell);
-                    }
-                }
-            }
-        };
-        // SAFETY: the page is live and the signal emission holds a reference
-        // to it for all of this call.
-        unsafe { dispatch::spawn_for(page.cast(), work, finish) };
+        let script = script_name(cell, row);
+        let undo = move |form: &mut FiltersForm| form.restore_active(previous_active);
+        // SAFETY: the signal emission holds a reference to the page for all
+        // of this call, and no borrow is held.
+        unsafe { write_now(page, cell, &ACTIVATE, script, Reselect::Row(row), undo) };
     });
 }
 
@@ -2722,103 +2631,11 @@ unsafe fn deactivate_now(page: gpointer) {
         if let Err(reason) = cell.borrow_mut().form.deactivate(row) {
             return refuse(cell, reason);
         }
-
-        let planned = {
-            let ui = cell.borrow();
-            (ui.link.clone(), ui.form.plan())
-        };
-        let (link, plan) = match planned {
-            // The deactivation above always makes the form dirty, so a
-            // `None` plan or link is not expected; leave nothing written
-            // either way.
-            (_, Ok(None)) | (None, Ok(Some(_))) => {
-                cell.borrow_mut().form.restore_active(previous_active);
-                // SAFETY: as above.
-                unsafe { refresh(cell) };
-                return;
-            }
-            (_, Err(reason)) => {
-                cell.borrow_mut().form.restore_active(previous_active);
-                let text = translate_with(DEACTIVATE_FAILED, &[&reason]);
-                // SAFETY: as above.
-                unsafe {
-                    set_status(cell, &text);
-                    refresh(cell);
-                }
-                return;
-            }
-            (Some(link), Ok(Some(plan))) => (link, plan),
-        };
-
-        let script = cell
-            .borrow()
-            .form
-            .entries()
-            .get(row)
-            .map(|entry| entry.name.clone())
-            .unwrap_or_default();
-        tracing::trace!(script, "filters: script deactivate started");
-
-        // SAFETY: the widgets are live, and no borrow is held.
-        unsafe {
-            lock_for_write(cell);
-            set_status(cell, &translate(DEACTIVATING));
-        }
-
-        let work = move || io::activate_now(&link, &plan);
-        let finish = move |page: *mut GObject, outcome: Result<ActivateOutcome, String>| {
-            // SAFETY: `with_strong` gives the live page.
-            let Some(cell) = (unsafe { state(page) }) else {
-                return;
-            };
-            cell.borrow_mut().busy = false;
-            match outcome {
-                Ok(ActivateOutcome::Reloaded(loaded)) => {
-                    let name = cell
-                        .borrow()
-                        .form
-                        .entries()
-                        .get(row)
-                        .map(|entry| entry.name.clone());
-                    {
-                        let mut ui = cell.borrow_mut();
-                        ui.form = FiltersForm::from_loaded(loaded);
-                        if let Some(name) = name {
-                            let found = ui.form.entries().iter().position(|e| e.name == name);
-                            ui.form.select(found);
-                        }
-                    }
-                    tracing::trace!(script, "filters: script deactivated");
-                    // SAFETY: as above.
-                    unsafe {
-                        set_status(cell, "");
-                        refresh(cell);
-                    }
-                }
-                Ok(ActivateOutcome::WrittenReloadFailed(reason)) => {
-                    tracing::trace!(script, reason, "filters: script deactivate reload failed");
-                    let text = translate_with(DEACTIVATE_RELOAD_FAILED, &[&reason]);
-                    // SAFETY: as above.
-                    unsafe {
-                        set_status(cell, &text);
-                        refresh(cell);
-                    }
-                }
-                Err(reason) => {
-                    cell.borrow_mut().form.restore_active(previous_active);
-                    tracing::trace!(script, reason, "filters: script deactivate failed");
-                    let text = translate_with(DEACTIVATE_FAILED, &[&reason]);
-                    // SAFETY: as above.
-                    unsafe {
-                        set_status(cell, &text);
-                        refresh(cell);
-                    }
-                }
-            }
-        };
-        // SAFETY: the page is live and the signal emission holds a reference
-        // to it for all of this call.
-        unsafe { dispatch::spawn_for(page.cast(), work, finish) };
+        let script = script_name(cell, row);
+        let undo = move |form: &mut FiltersForm| form.restore_active(previous_active);
+        // SAFETY: the signal emission holds a reference to the page for all
+        // of this call, and no borrow is held.
+        unsafe { write_now(page, cell, &DEACTIVATE, script, Reselect::Row(row), undo) };
     });
 }
 
@@ -2847,13 +2664,7 @@ unsafe fn rename_now(page: gpointer) {
         let Some(row) = cell.borrow().form.selected() else {
             return refuse(cell, NO_SCRIPT_SELECTED);
         };
-        let previous_name = cell
-            .borrow()
-            .form
-            .entries()
-            .get(row)
-            .map(|entry| entry.name.clone())
-            .unwrap_or_default();
+        let previous_name = script_name(cell, row);
 
         // The name dialog runs a nested main loop, so it must run with no
         // borrow of the state held: the handlers it lets through take their
@@ -2872,92 +2683,19 @@ unsafe fn rename_now(page: gpointer) {
         if let Err(reason) = cell.borrow_mut().form.rename(row, &name) {
             return refuse(cell, reason);
         }
-
-        let planned = {
-            let ui = cell.borrow();
-            (ui.link.clone(), ui.form.plan())
-        };
-        let (link, plan) = match planned {
-            // The rename above always makes the form dirty, so a `None`
-            // plan or link is not expected; leave nothing written either
-            // way.
-            (_, Ok(None)) | (None, Ok(Some(_))) => {
-                cell.borrow_mut().form.restore_name(row, previous_name);
-                // SAFETY: as above.
-                unsafe { refresh(cell) };
-                return;
-            }
-            (_, Err(reason)) => {
-                cell.borrow_mut().form.restore_name(row, previous_name);
-                let text = translate_with(RENAME_FAILED, &[&reason]);
-                // SAFETY: as above.
-                unsafe {
-                    set_status(cell, &text);
-                    refresh(cell);
-                }
-                return;
-            }
-            (Some(link), Ok(Some(plan))) => (link, plan),
-        };
-
-        tracing::trace!(script = name, "filters: script rename started");
-
-        // SAFETY: the widgets are live, and no borrow is held.
+        let undo = move |form: &mut FiltersForm| form.restore_name(row, previous_name);
+        // SAFETY: the hold keeps a reference to the page for all of this
+        // call, and no borrow is held.
         unsafe {
-            lock_for_write(cell);
-            set_status(cell, &translate(RENAMING));
-        }
-
-        let work = move || io::activate_now(&link, &plan);
-        let finish = move |page: *mut GObject, outcome: Result<ActivateOutcome, String>| {
-            // SAFETY: `with_strong` gives the live page.
-            let Some(cell) = (unsafe { state(page) }) else {
-                return;
-            };
-            cell.borrow_mut().busy = false;
-            match outcome {
-                Ok(ActivateOutcome::Reloaded(loaded)) => {
-                    {
-                        let mut ui = cell.borrow_mut();
-                        ui.form = FiltersForm::from_loaded(loaded);
-                        let found = ui.form.entries().iter().position(|e| e.name == name);
-                        ui.form.select(found);
-                    }
-                    tracing::trace!(script = name, "filters: script renamed");
-                    // SAFETY: as above.
-                    unsafe {
-                        set_status(cell, "");
-                        refresh(cell);
-                    }
-                }
-                Ok(ActivateOutcome::WrittenReloadFailed(reason)) => {
-                    tracing::trace!(
-                        script = name,
-                        reason,
-                        "filters: script rename reload failed"
-                    );
-                    let text = translate_with(RENAME_RELOAD_FAILED, &[&reason]);
-                    // SAFETY: as above.
-                    unsafe {
-                        set_status(cell, &text);
-                        refresh(cell);
-                    }
-                }
-                Err(reason) => {
-                    cell.borrow_mut().form.restore_name(row, previous_name);
-                    tracing::trace!(script = name, reason, "filters: script rename failed");
-                    let text = translate_with(RENAME_FAILED, &[&reason]);
-                    // SAFETY: as above.
-                    unsafe {
-                        set_status(cell, &text);
-                        refresh(cell);
-                    }
-                }
-            }
+            write_now(
+                page,
+                cell,
+                &RENAME,
+                name.clone(),
+                Reselect::Name(name),
+                undo,
+            )
         };
-        // SAFETY: the page is live and the signal emission holds a reference
-        // to it for all of this call.
-        unsafe { dispatch::spawn_for(page.cast(), work, finish) };
     });
 }
 
@@ -3012,87 +2750,10 @@ unsafe fn add_now(page: gpointer) {
             Ok(row) => row,
             Err(reason) => return refuse(cell, reason),
         };
-
-        let planned = {
-            let ui = cell.borrow();
-            (ui.link.clone(), ui.form.plan())
-        };
-        let (link, plan) = match planned {
-            // The add above always makes the form dirty, so a `None` plan
-            // or link is not expected; leave nothing written either way.
-            (_, Ok(None)) | (None, Ok(Some(_))) => {
-                cell.borrow_mut().form.restore_added(row);
-                // SAFETY: as above.
-                unsafe { refresh(cell) };
-                return;
-            }
-            (_, Err(reason)) => {
-                cell.borrow_mut().form.restore_added(row);
-                let text = translate_with(ADD_FAILED, &[&reason]);
-                // SAFETY: as above.
-                unsafe {
-                    set_status(cell, &text);
-                    refresh(cell);
-                }
-                return;
-            }
-            (Some(link), Ok(Some(plan))) => (link, plan),
-        };
-
-        tracing::trace!(script = name, "filters: script add started");
-
-        // SAFETY: the widgets are live, and no borrow is held.
-        unsafe {
-            lock_for_write(cell);
-            set_status(cell, &translate(ADDING));
-        }
-
-        let work = move || io::activate_now(&link, &plan);
-        let finish = move |page: *mut GObject, outcome: Result<ActivateOutcome, String>| {
-            // SAFETY: `with_strong` gives the live page.
-            let Some(cell) = (unsafe { state(page) }) else {
-                return;
-            };
-            cell.borrow_mut().busy = false;
-            match outcome {
-                Ok(ActivateOutcome::Reloaded(loaded)) => {
-                    {
-                        let mut ui = cell.borrow_mut();
-                        ui.form = FiltersForm::from_loaded(loaded);
-                        let found = ui.form.entries().iter().position(|e| e.name == name);
-                        ui.form.select(found);
-                    }
-                    tracing::trace!(script = name, "filters: script added");
-                    // SAFETY: as above.
-                    unsafe {
-                        set_status(cell, "");
-                        refresh(cell);
-                    }
-                }
-                Ok(ActivateOutcome::WrittenReloadFailed(reason)) => {
-                    tracing::trace!(script = name, reason, "filters: script add reload failed");
-                    let text = translate_with(ADD_RELOAD_FAILED, &[&reason]);
-                    // SAFETY: as above.
-                    unsafe {
-                        set_status(cell, &text);
-                        refresh(cell);
-                    }
-                }
-                Err(reason) => {
-                    cell.borrow_mut().form.restore_added(row);
-                    tracing::trace!(script = name, reason, "filters: script add failed");
-                    let text = translate_with(ADD_FAILED, &[&reason]);
-                    // SAFETY: as above.
-                    unsafe {
-                        set_status(cell, &text);
-                        refresh(cell);
-                    }
-                }
-            }
-        };
-        // SAFETY: the page is live and the signal emission holds a reference
-        // to it for all of this call.
-        unsafe { dispatch::spawn_for(page.cast(), work, finish) };
+        let undo = move |form: &mut FiltersForm| form.restore_added(row);
+        // SAFETY: the hold keeps a reference to the page for all of this
+        // call, and no borrow is held.
+        unsafe { write_now(page, cell, &ADD, name.clone(), Reselect::Name(name), undo) };
     });
 }
 
@@ -3123,88 +2784,182 @@ unsafe fn remove_now(page: gpointer) {
         if let Err(reason) = cell.borrow_mut().form.remove(row) {
             return refuse(cell, reason);
         }
-
-        let planned = {
-            let ui = cell.borrow();
-            (ui.link.clone(), ui.form.plan())
-        };
-        let (link, plan) = match planned {
-            // The removal above always makes the form dirty, so a `None`
-            // plan or link is not expected; leave nothing written either
-            // way.
-            (_, Ok(None)) | (None, Ok(Some(_))) => {
-                cell.borrow_mut().form.restore_removed(row, removed);
-                // SAFETY: as above.
-                unsafe { refresh(cell) };
-                return;
-            }
-            (_, Err(reason)) => {
-                cell.borrow_mut().form.restore_removed(row, removed);
-                let text = translate_with(REMOVE_FAILED, &[&reason]);
-                // SAFETY: as above.
-                unsafe {
-                    set_status(cell, &text);
-                    refresh(cell);
-                }
-                return;
-            }
-            (Some(link), Ok(Some(plan))) => (link, plan),
-        };
-
         let script = removed.name.clone();
-        tracing::trace!(script, "filters: script remove started");
+        let undo = move |form: &mut FiltersForm| form.restore_removed(row, removed);
+        // SAFETY: the signal emission holds a reference to the page for all
+        // of this call, and no borrow is held.
+        unsafe { write_now(page, cell, &REMOVE, script, Reselect::Keep, undo) };
+    });
+}
 
-        // SAFETY: the widgets are live, and no borrow is held.
-        unsafe {
-            lock_for_write(cell);
-            set_status(cell, &translate(REMOVING));
+/// The trace verbs and the status texts of one instant script write.
+struct WriteTexts {
+    verb: &'static str,
+    done: &'static str,
+    busy: &'static CStr,
+    failed: &'static CStr,
+    reload_failed: &'static CStr,
+}
+
+const ACTIVATE: WriteTexts = WriteTexts {
+    verb: "activate",
+    done: "activated",
+    busy: ACTIVATING,
+    failed: ACTIVATE_FAILED,
+    reload_failed: ACTIVATE_RELOAD_FAILED,
+};
+const DEACTIVATE: WriteTexts = WriteTexts {
+    verb: "deactivate",
+    done: "deactivated",
+    busy: DEACTIVATING,
+    failed: DEACTIVATE_FAILED,
+    reload_failed: DEACTIVATE_RELOAD_FAILED,
+};
+const RENAME: WriteTexts = WriteTexts {
+    verb: "rename",
+    done: "renamed",
+    busy: RENAMING,
+    failed: RENAME_FAILED,
+    reload_failed: RENAME_RELOAD_FAILED,
+};
+const ADD: WriteTexts = WriteTexts {
+    verb: "add",
+    done: "added",
+    busy: ADDING,
+    failed: ADD_FAILED,
+    reload_failed: ADD_RELOAD_FAILED,
+};
+const REMOVE: WriteTexts = WriteTexts {
+    verb: "remove",
+    done: "removed",
+    busy: REMOVING,
+    failed: REMOVE_FAILED,
+    reload_failed: REMOVE_RELOAD_FAILED,
+};
+
+/// The script that the list selects after the reload of an instant write.
+enum Reselect {
+    /// The script at this row before the reload.
+    Row(usize),
+    /// The script with this name.
+    Name(String),
+    /// The selection of the reload.
+    Keep,
+}
+
+/// The name of the script at `row`, or an empty name.
+fn script_name(cell: &RefCell<UiState>, row: usize) -> String {
+    let ui = cell.borrow();
+    ui.form
+        .entries()
+        .get(row)
+        .map(|e| e.name.clone())
+        .unwrap_or_default()
+}
+
+/// Writes the change that a script button staged in the form at once
+/// (item 180(a)): writes the plan on a worker thread and reloads the list.
+/// The page stays locked meanwhile. `undo` puts the form back when there is
+/// no plan or the server refuses the write.
+///
+/// # Safety
+///
+/// `page` is the live page of `cell`, with a reference held for all of this
+/// call. No borrow of `cell` is held.
+unsafe fn write_now(
+    page: gpointer,
+    cell: &RefCell<UiState>,
+    texts: &'static WriteTexts,
+    script: String,
+    reselect: Reselect,
+    undo: impl FnOnce(&mut FiltersForm) + Send + 'static,
+) {
+    let planned = {
+        let ui = cell.borrow();
+        (ui.link.clone(), ui.form.plan())
+    };
+    let (link, plan) = match planned {
+        // The staged change always makes the form dirty, so a `None` plan
+        // or link is not expected; leave nothing written either way.
+        (_, Ok(None)) | (None, Ok(Some(_))) => {
+            undo(&mut cell.borrow_mut().form);
+            // SAFETY: as the contract of this function.
+            unsafe { refresh(cell) };
+            return;
         }
+        (_, Err(reason)) => {
+            undo(&mut cell.borrow_mut().form);
+            let text = translate_with(texts.failed, &[&reason]);
+            // SAFETY: as the contract of this function.
+            unsafe {
+                set_status(cell, &text);
+                refresh(cell);
+            }
+            return;
+        }
+        (Some(link), Ok(Some(plan))) => (link, plan),
+    };
 
-        let work = move || io::activate_now(&link, &plan);
-        let finish = move |page: *mut GObject, outcome: Result<ActivateOutcome, String>| {
-            // SAFETY: `with_strong` gives the live page.
-            let Some(cell) = (unsafe { state(page) }) else {
-                return;
-            };
-            cell.borrow_mut().busy = false;
-            match outcome {
-                Ok(ActivateOutcome::Reloaded(loaded)) => {
-                    {
-                        let mut ui = cell.borrow_mut();
-                        ui.form = FiltersForm::from_loaded(loaded);
-                    }
-                    tracing::trace!(script, "filters: script removed");
-                    // SAFETY: as above.
-                    unsafe {
-                        set_status(cell, "");
-                        refresh(cell);
-                    }
-                }
-                Ok(ActivateOutcome::WrittenReloadFailed(reason)) => {
-                    tracing::trace!(script, reason, "filters: script remove reload failed");
-                    let text = translate_with(REMOVE_RELOAD_FAILED, &[&reason]);
-                    // SAFETY: as above.
-                    unsafe {
-                        set_status(cell, &text);
-                        refresh(cell);
-                    }
-                }
-                Err(reason) => {
-                    cell.borrow_mut().form.restore_removed(row, removed);
-                    tracing::trace!(script, reason, "filters: script remove failed");
-                    let text = translate_with(REMOVE_FAILED, &[&reason]);
-                    // SAFETY: as above.
-                    unsafe {
-                        set_status(cell, &text);
-                        refresh(cell);
+    tracing::trace!(script, "filters: script {} started", texts.verb);
+    // SAFETY: as the contract of this function.
+    unsafe {
+        lock_for_write(cell);
+        set_status(cell, &translate(texts.busy));
+    }
+
+    let work = move || io::activate_now(&link, &plan);
+    let finish = move |page: *mut GObject, outcome: Result<ActivateOutcome, String>| {
+        // SAFETY: `with_strong` gives the live page.
+        let Some(cell) = (unsafe { state(page) }) else {
+            return;
+        };
+        cell.borrow_mut().busy = false;
+        let text = match outcome {
+            Ok(ActivateOutcome::Reloaded(loaded)) => {
+                let name = match reselect {
+                    Reselect::Row(row) => cell
+                        .borrow()
+                        .form
+                        .entries()
+                        .get(row)
+                        .map(|e| e.name.clone()),
+                    Reselect::Name(name) => Some(name),
+                    Reselect::Keep => None,
+                };
+                {
+                    let mut ui = cell.borrow_mut();
+                    ui.form = FiltersForm::from_loaded(loaded);
+                    if let Some(name) = name {
+                        let found = ui.form.entries().iter().position(|e| e.name == name);
+                        ui.form.select(found);
                     }
                 }
+                tracing::trace!(script, "filters: script {}", texts.done);
+                String::new()
+            }
+            Ok(ActivateOutcome::WrittenReloadFailed(reason)) => {
+                tracing::trace!(
+                    script,
+                    reason,
+                    "filters: script {} reload failed",
+                    texts.verb
+                );
+                translate_with(texts.reload_failed, &[&reason])
+            }
+            Err(reason) => {
+                undo(&mut cell.borrow_mut().form);
+                tracing::trace!(script, reason, "filters: script {} failed", texts.verb);
+                translate_with(texts.failed, &[&reason])
             }
         };
-        // SAFETY: the page is live and the signal emission holds a reference
-        // to it for all of this call.
-        unsafe { dispatch::spawn_for(page.cast(), work, finish) };
-    });
+        // SAFETY: `with_strong` gives the live page, and no borrow is held.
+        unsafe {
+            set_status(cell, &text);
+            refresh(cell);
+        }
+    };
+    // SAFETY: as the contract of this function.
+    unsafe { dispatch::spawn_for(page.cast(), work, finish) };
 }
 
 /// What one rules-mode button press asks [`RulesEditor`] to do.
