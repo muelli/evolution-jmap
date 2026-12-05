@@ -35,7 +35,7 @@ mod websocket;
 #[cfg(test)]
 mod wire_tests;
 
-pub use hold::{HoldPoint, MethodHold};
+pub use hold::{EventSourceHold, HoldPoint, MethodHold};
 pub use hostile::HostileScenario;
 pub use mail::EmailSeed;
 pub use scale::{ScaleSeedOptions, seed_scale_account};

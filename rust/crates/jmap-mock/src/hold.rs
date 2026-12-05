@@ -35,7 +35,7 @@ pub(crate) struct HoldGate {
 }
 
 impl HoldGate {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             state: Mutex::new(GateState::default()),
             condvar: Condvar::new(),
@@ -135,6 +135,31 @@ impl MethodHold {
 
 impl Drop for MethodHold {
     fn drop(&mut self) {
+        self.gate.release();
+    }
+}
+
+/// Handle to a hold on the response head of each new `/eventsource` request.
+///
+/// A held client has no stream, so its push has not connected yet. Dropping
+/// the handle releases the held requests.
+pub struct EventSourceHold {
+    pub(crate) gate: Arc<HoldGate>,
+    pub(crate) state: Arc<Mutex<crate::ServerState>>,
+}
+
+impl EventSourceHold {
+    /// Lets the held requests and the later ones get their streams.
+    pub fn release(self) {}
+}
+
+impl Drop for EventSourceHold {
+    fn drop(&mut self) {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .event_source
+            .hold = None;
         self.gate.release();
     }
 }

@@ -361,6 +361,8 @@ struct Subscriber {
 #[derive(Default)]
 pub struct EventSourceHub {
     subscribers: Vec<Subscriber>,
+    /// Holds the response head of a new subscriber while set.
+    pub(crate) hold: Option<std::sync::Arc<crate::hold::HoldGate>>,
 }
 
 impl EventSourceHub {

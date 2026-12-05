@@ -1076,6 +1076,22 @@ impl MockServer {
         state.broadcast_state_change(change);
     }
 
+    /// Hold the response head of each new `/eventsource` request until the
+    /// returned hold is released. A test sets its client up first, and the
+    /// first connect of the push stream comes after.
+    pub fn hold_event_source(&self) -> crate::EventSourceHold {
+        let gate = Arc::new(crate::hold::HoldGate::new());
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .event_source
+            .hold = Some(Arc::clone(&gate));
+        crate::EventSourceHold {
+            gate,
+            state: Arc::clone(&self.state),
+        }
+    }
+
     /// Toggle whether `/jmap/ws` upgrades are rejected with HTTP 503.
     pub fn set_refuse_websocket_upgrade(&self, refuse: bool) {
         let mut state = self
