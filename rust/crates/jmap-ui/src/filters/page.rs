@@ -45,14 +45,13 @@ use evo_sys::{
     GDK_KEY_Return, GDK_KEY_Right, GDK_KEY_Tab, GDK_KEY_Up, GDK_KEY_space,
     GTK_ORIENTATION_HORIZONTAL, GTK_ORIENTATION_VERTICAL, GTK_RESPONSE_CANCEL, GTK_RESPONSE_OK,
     GTK_SELECTION_BROWSE, GTK_TEXT_WINDOW_WIDGET, GTK_WINDOW_POPUP, GdkEventKey, GdkRectangle,
-    GtkCellRenderer, GtkListStore, GtkSourceBuffer, GtkTextBuffer, GtkTextIter, GtkTextTag,
-    GtkTreeModel, GtkTreePath, GtkTreeSelection, GtkWidget, GtkWindow, e_mail_config_page_get_type,
-    e_shell_get_default, gdk_event_get_keyval, gdk_event_get_state, gdk_window_get_origin,
-    gtk_box_new, gtk_box_pack_start, gtk_button_new_with_mnemonic, gtk_cell_renderer_text_new,
-    gtk_check_button_new_with_mnemonic, gtk_container_add, gtk_container_get_children,
-    gtk_container_set_border_width, gtk_dialog_add_button, gtk_dialog_get_content_area,
-    gtk_dialog_new, gtk_dialog_run, gtk_dialog_set_default_response, gtk_entry_new,
-    gtk_entry_set_activates_default, gtk_label_new, gtk_label_new_with_mnemonic,
+    GtkListStore, GtkSourceBuffer, GtkTextBuffer, GtkTextIter, GtkTextTag, GtkTreeModel, GtkWidget,
+    GtkWindow, e_mail_config_page_get_type, e_shell_get_default, gdk_event_get_keyval,
+    gdk_event_get_state, gdk_window_get_origin, gtk_box_new, gtk_box_pack_start,
+    gtk_button_new_with_mnemonic, gtk_check_button_new_with_mnemonic, gtk_container_add,
+    gtk_container_get_children, gtk_container_set_border_width, gtk_dialog_add_button,
+    gtk_dialog_get_content_area, gtk_dialog_new, gtk_dialog_run, gtk_dialog_set_default_response,
+    gtk_entry_new, gtk_entry_set_activates_default, gtk_label_new, gtk_label_new_with_mnemonic,
     gtk_label_set_mnemonic_widget, gtk_label_set_text, gtk_label_set_xalign, gtk_list_store_clear,
     gtk_list_store_insert_with_valuesv, gtk_list_store_newv, gtk_scrolled_window_get_type,
     gtk_source_buffer_set_language, gtk_source_language_manager_get_default,
@@ -65,10 +64,7 @@ use evo_sys::{
     gtk_text_tag_new, gtk_text_tag_table_add, gtk_text_view_buffer_to_window_coords,
     gtk_text_view_get_buffer, gtk_text_view_get_iter_location, gtk_text_view_set_accepts_tab,
     gtk_text_view_set_editable, gtk_text_view_set_monospace, gtk_tree_path_free,
-    gtk_tree_path_get_indices_with_depth, gtk_tree_path_new_from_indicesv,
-    gtk_tree_selection_get_selected_rows, gtk_tree_selection_set_mode, gtk_tree_view_append_column,
-    gtk_tree_view_column_add_attribute, gtk_tree_view_column_new, gtk_tree_view_column_pack_start,
-    gtk_tree_view_column_set_expand, gtk_tree_view_column_set_title, gtk_tree_view_get_selection,
+    gtk_tree_path_new_from_indicesv, gtk_tree_selection_set_mode, gtk_tree_view_get_selection,
     gtk_tree_view_new_with_model, gtk_tree_view_set_cursor, gtk_tree_view_set_headers_visible,
     gtk_widget_destroy, gtk_widget_get_toplevel, gtk_widget_get_window, gtk_widget_hide,
     gtk_widget_set_hexpand, gtk_widget_set_sensitive, gtk_widget_set_size_request,
@@ -83,7 +79,7 @@ use gio_sys::{
 };
 use glib_sys::{
     G_SOURCE_CONTINUE, G_SOURCE_REMOVE, GError, GFALSE, GTRUE, GType, g_error_new_literal,
-    g_list_free, g_list_free_full, g_source_remove, g_timeout_add, gboolean, gpointer,
+    g_list_free, g_source_remove, g_timeout_add, gboolean, gpointer,
 };
 use gobject_sys::{
     G_TYPE_STRING, GObject, GObjectClass, GTypeInstance, GValue, g_object_ref, g_object_unref,
@@ -112,6 +108,7 @@ use crate::filters::validate;
 use crate::hold::Hold;
 use crate::link::{self, AccountLink, LoadOutcome, SendSource};
 use crate::page_load::{self, LoadWait, Settled, ShellChange};
+use crate::tree_list::{add_text_column, selected_row};
 use crate::widget::{self, flag, get_bool, get_text, set_bool, set_text};
 
 const NAME: &CStr = c"JmapFiltersPage";
@@ -131,14 +128,6 @@ const GTK_WRAP_WORD_CHAR: c_int = 3;
 /// ever scrolling sideways; a wrapped label or script line gives up height
 /// instead (`gtkscrolledwindow.h`: ALWAYS = 0, AUTOMATIC = 1, NEVER = 2).
 const GTK_POLICY_NEVER: c_int = 2;
-/// `GtkTreeViewColumn`'s `sizing` value that keeps a column's width from
-/// growing with its content, so a long script or rule name cannot force the
-/// page wider than the window (`gtktreeviewcolumn.h`: GROW_ONLY = 0,
-/// AUTOSIZE = 1, FIXED = 2).
-const GTK_TREE_VIEW_COLUMN_FIXED: c_int = 2;
-/// A starting width for a fixed-sizing name column; `expand` on the column
-/// still lets it grow into whatever room the view actually has.
-const NAME_COLUMN_WIDTH: c_int = 160;
 /// How long the text view waits after the last keystroke before running the
 /// local Sieve parse (item 171b). `SieveScript/validate` is a server round
 /// trip and is out of scope here; this only bounds how often the parser
@@ -1006,35 +995,6 @@ unsafe fn build_widgets(page: *mut GObject) {
             None,
             0,
         );
-    }
-}
-
-/// Adds one text column that reads `column` of the list store.
-///
-/// # Safety
-///
-/// `view` must be a live `GtkTreeView` with a model that has `column`.
-unsafe fn add_text_column(view: *mut GtkWidget, title: &'static CStr, column: c_int, expand: bool) {
-    // SAFETY: the column and the renderer are new, and the view takes the
-    // column, which takes the renderer.
-    unsafe {
-        let renderer: *mut GtkCellRenderer = gtk_cell_renderer_text_new();
-        let tree_column = gtk_tree_view_column_new();
-        gtk_tree_view_column_set_title(tree_column, translate_static(title));
-        gtk_tree_view_column_set_expand(tree_column, flag(expand));
-        if expand {
-            // A long script or rule name must not force the page wider
-            // than the window: a fixed sizing mode caps the column's own
-            // width request independently of its content, and the
-            // ellipsis marks that the name was cut off instead of
-            // clipping it with no visual cue.
-            widget::set_enum_named(tree_column.cast(), c"sizing", GTK_TREE_VIEW_COLUMN_FIXED);
-            widget::set_int_named(tree_column.cast(), c"fixed-width", NAME_COLUMN_WIDTH);
-            widget::set_enum_named(renderer.cast(), c"ellipsize", widget::PANGO_ELLIPSIZE_END);
-        }
-        gtk_tree_view_column_pack_start(tree_column, renderer, GTRUE);
-        gtk_tree_view_column_add_attribute(tree_column, renderer, c"text".as_ptr(), column);
-        gtk_tree_view_append_column(view.cast(), tree_column);
     }
 }
 
@@ -2395,57 +2355,6 @@ unsafe fn append_row(
         );
         g_value_unset(&mut values[0]);
         g_value_unset(&mut values[1]);
-    }
-}
-
-/// The row a `GtkTreePath` from the selection names.
-///
-/// # Safety
-///
-/// `path` must be a live path of the list store's model.
-unsafe fn row_of(path: *mut GtkTreePath) -> Option<usize> {
-    let mut depth: c_int = 0;
-    // SAFETY: the path is live, per the contract. The returned array belongs
-    // to the path and has `depth` entries.
-    let indices = unsafe { gtk_tree_path_get_indices_with_depth(path, &mut depth) };
-    if indices.is_null() || depth < 1 {
-        return None;
-    }
-    // SAFETY: `depth` is at least one, so the first entry is in bounds. A
-    // list store is one level deep, so that entry is the row.
-    let row = unsafe { *indices };
-    usize::try_from(row).ok()
-}
-
-/// Frees one `GtkTreePath` of the list that
-/// `gtk_tree_selection_get_selected_rows` returns.
-///
-/// # Safety
-///
-/// `data` must be a `GtkTreePath *` the caller owns.
-unsafe extern "C" fn free_tree_path(data: gpointer) {
-    // SAFETY: per the contract.
-    unsafe { gtk_tree_path_free(data.cast::<GtkTreePath>()) };
-}
-
-/// The selected row, or `None` when nothing is selected.
-///
-/// # Safety
-///
-/// `selection` must be the live selection of the page's list.
-unsafe fn selected_row(selection: *mut GtkTreeSelection) -> Option<usize> {
-    let mut model: *mut GtkTreeModel = ptr::null_mut();
-    // SAFETY: the selection is live. The caller owns the list and every path
-    // in it, which the free below releases together.
-    unsafe {
-        let rows = gtk_tree_selection_get_selected_rows(selection, &mut model);
-        if rows.is_null() {
-            return None;
-        }
-        let first = (*rows).data.cast::<GtkTreePath>();
-        let row = (!first.is_null()).then(|| row_of(first)).flatten();
-        g_list_free_full(rows, Some(free_tree_path));
-        row
     }
 }
 
@@ -4070,6 +3979,7 @@ mod tests {
     use tracing::Level;
 
     use super::*;
+    use crate::tree_list::{GTK_TREE_VIEW_COLUMN_FIXED, TEXT_COLUMN_WIDTH as NAME_COLUMN_WIDTH};
     use jmap_proto::Id;
 
     unsafe extern "C" {
