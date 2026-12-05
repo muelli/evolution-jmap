@@ -374,6 +374,9 @@ const BOUND_POLL: Duration = Duration::from_millis(50);
 /// The read timeout of the open socket, so the reader thread polls often.
 const READER_POLL: Duration = Duration::from_millis(20);
 
+/// The most messages the reader takes for each hold of the socket lock.
+const MAX_DRAIN_MESSAGES: usize = 64;
+
 /// The deadline and cancel flag of the handshake or of the write of one request.
 struct IoBound {
     deadline: Instant,
@@ -785,11 +788,18 @@ impl WebSocketConnection {
             let mut ping_sent_at: Option<Instant> = None;
             let mut ping_seq: u64 = 1;
             let mut capacity_limit: Option<u64> = None;
+            // A capped drain can leave whole frames in the buffer of `tungstenite`.
+            let mut maybe_buffered = false;
 
             'reader: while !r_closed.load(Ordering::Acquire) {
                 // Wait for inbound bytes outside `r_ws` so outbound writers
                 // never stall behind a reader timeout.
-                match peek_socket.peek(&mut peek_byte) {
+                let peeked = if maybe_buffered {
+                    Ok(0)
+                } else {
+                    peek_socket.peek(&mut peek_byte)
+                };
+                match peeked {
                     Ok(_) => {}
                     Err(ref e)
                         if e.kind() == std::io::ErrorKind::WouldBlock
@@ -830,7 +840,7 @@ impl WebSocketConnection {
                         break;
                     }
                     let _ = guard.get_ref().set_nonblocking(true);
-                    loop {
+                    while drained.len() < MAX_DRAIN_MESSAGES {
                         match guard.read() {
                             Ok(msg) => drained.push(msg),
                             Err(tungstenite::Error::Io(ref e))
@@ -847,6 +857,7 @@ impl WebSocketConnection {
                     }
                     let _ = guard.get_ref().set_nonblocking(false);
                 }
+                maybe_buffered = drained.len() >= MAX_DRAIN_MESSAGES;
 
                 for msg in drained {
                     match parse_inbound_message(&msg) {
