@@ -40,6 +40,10 @@
 # path: it needs the routes of the host to the server, and that bridge has
 # none.
 #
+# A scenario that names instances in its main() runs one Evolution for each
+# at the same time (see docs/gui-scenario-tests.md). In --live mode, the
+# second instance reads GUI_SCENARIO_JMAP_URL_2, _USER_2 and _PASSWORD_2.
+#
 # A scenario that compares against plain IMAP (item 175) needs
 # ci/dovecot-oracle.sh running first: `./ci/dovecot-oracle.sh start`. This
 # script always joins the same podman network the oracle does
@@ -128,6 +132,15 @@ prepare_image() {
 	fi
 }
 
+# Print the host and the port of the URL $1.
+host_and_port() {
+	python3 -c '
+import sys, urllib.parse
+u = urllib.parse.urlsplit(sys.argv[1])
+print(u.hostname, u.port or (443 if u.scheme == "https" else 80))
+' "$1"
+}
+
 host=0
 live=0
 locale=""
@@ -191,20 +204,20 @@ if [ "$host" -eq 0 ]; then
 		network_args=(--network pasta)
 		# A server on the loopback of the host (ci/cyrus-oracle.sh) is not
 		# in the namespace of the container. -T forwards its port to it.
-		read -r live_host live_port < <(python3 -c '
-import sys, urllib.parse
-u = urllib.parse.urlsplit(sys.argv[1])
-print(u.hostname, u.port or (443 if u.scheme == "https" else 80))
-' "$GUI_SCENARIO_JMAP_URL")
-		case "$live_host" in
-		127.* | localhost | ::1)
-			if [ "$live_port" = "${GUI_SCENARIO_PORT:-8090}" ]; then
-				echo "gui-scenario: the live server port $live_port is also GUI_SCENARIO_PORT; set a different GUI_SCENARIO_PORT" >&2
-				exit 2
-			fi
-			network_args=(--network "pasta:-T,$live_port")
-			;;
-		esac
+		forwards=""
+		for url in "$GUI_SCENARIO_JMAP_URL" ${GUI_SCENARIO_JMAP_URL_2:+"$GUI_SCENARIO_JMAP_URL_2"}; do
+			read -r live_host live_port < <(host_and_port "$url")
+			case "$live_host" in
+			127.* | localhost | ::1)
+				if [ "$live_port" = "${GUI_SCENARIO_PORT:-8090}" ]; then
+					echo "gui-scenario: the live server port $live_port is also GUI_SCENARIO_PORT; set a different GUI_SCENARIO_PORT" >&2
+					exit 2
+				fi
+				forwards="$forwards,-T,$live_port"
+				;;
+			esac
+		done
+		[ -z "$forwards" ] || network_args=(--network "pasta:${forwards#,}")
 	else
 		if ! podman network exists "$DOVECOT_ORACLE_NETWORK" 2>/dev/null; then
 			podman network create "$DOVECOT_ORACLE_NETWORK" >/dev/null || exit 2
@@ -251,6 +264,7 @@ print(u.hostname, u.port or (443 if u.scheme == "https" else 80))
 		# appears in this script, in its argv or in any log it writes.
 		live_env_args+=(-e GUI_SCENARIO_JMAP_URL -e GUI_SCENARIO_USER \
 			-e GUI_SCENARIO_PASSWORD -e GUI_SCENARIO_STATE_FILE \
+			-e GUI_SCENARIO_JMAP_URL_2 -e GUI_SCENARIO_USER_2 -e GUI_SCENARIO_PASSWORD_2 \
 			-e GUI_SCENARIO_SMTP_URL -e GUI_SCENARIO_SMTP_USER -e GUI_SCENARIO_SMTP_PASSWORD)
 		extra_flags=(--live)
 		# The state file is outside $ROOT (it holds a seeded account's
@@ -318,15 +332,6 @@ DISPLAY_NUM="${GUI_SCENARIO_DISPLAY:-:96}"
 MOCK_PORT="${GUI_SCENARIO_PORT:-8090}"
 WORK="$(mktemp -d)"
 
-LIVE_HOST=""
-LIVE_PORT=""
-if [ "$live" -eq 1 ]; then
-	read -r LIVE_HOST LIVE_PORT < <(python3 -c '
-import sys, urllib.parse
-u = urllib.parse.urlsplit(sys.argv[1])
-print(u.hostname, u.port or (443 if u.scheme == "https" else 80))
-' "$GUI_SCENARIO_JMAP_URL")
-fi
 
 PIDS=()
 # The runtime directory of the scenario that runs now. Only the keyring
@@ -405,16 +410,17 @@ restore_stage() {
 	cp -a --no-preserve=ownership,mode "$GUI_SCENARIO_STAGE/." /
 }
 
-run_scenario() {
-	local name="$1"
-	restore_stage || return 1
-	local out="$ARTIFACTS/$name"
-	local run_dir="$WORK/$name"
-	rm -rf "$out"
-	mkdir -p "$out" "$run_dir"/{home,config/evolution/sources,data,cache,runtime}
-	chmod 700 "$run_dir/runtime"
-
-	local session_env=(
+# Fill the session_env of the caller for instance $1 (0 is the first),
+# named $2 (empty when the scenario has one instance), with the artifacts in
+# $3 and the profile in $4. Instance N > 0 has its own display and port, and
+# in --live mode reads GUI_SCENARIO_JMAP_URL_<N+1>, _USER_<N+1> and
+# _PASSWORD_<N+1>.
+instance_env() {
+	local index="$1" instance="$2" out="$3" run_dir="$4" suffix=""
+	[ "$index" -eq 0 ] || suffix="_$((index + 1))"
+	local user_var="GUI_SCENARIO_USER$suffix" password_var="GUI_SCENARIO_PASSWORD$suffix"
+	local port=$((MOCK_PORT + 100 * index))
+	session_env=(
 		env -i
 		PATH="$PATH"
 		HOME="$run_dir/home"
@@ -422,7 +428,7 @@ run_scenario() {
 		XDG_DATA_HOME="$run_dir/data"
 		XDG_CACHE_HOME="$run_dir/cache"
 		XDG_RUNTIME_DIR="$run_dir/runtime"
-		DISPLAY="$DISPLAY_NUM"
+		DISPLAY=":$((${DISPLAY_NUM#:} + 10 * index))"
 		LANG="${locale:-C}"
 		LC_ALL="${locale:-C}"
 		NO_AT_BRIDGE=0
@@ -435,12 +441,15 @@ run_scenario() {
 		GUI_SCENARIO_GEOMETRY="${geometry:-1280x1024}"
 		GUI_SCENARIO_ARTIFACTS="$out"
 		GUI_SCENARIO_SOURCES="$run_dir/config/evolution/sources"
-		GUI_SCENARIO_MOCK_PORT="$MOCK_PORT"
-		GUI_SCENARIO_JMAP_URL="http://127.0.0.1:$MOCK_PORT"
+		GUI_SCENARIO_MOCK_PORT="$port"
+		GUI_SCENARIO_JMAP_URL="http://127.0.0.1:$port"
 		GUI_SCENARIO_IMAP_HOST="${JMAP_LIVE_SERVER_IMAP_CONTAINER_HOST:-}"
 		GUI_SCENARIO_IMAP_PORT="${JMAP_LIVE_SERVER_IMAP_CONTAINER_PORT:-}"
-		GUI_SCENARIO_USER="${GUI_SCENARIO_USER:-}"
-		GUI_SCENARIO_PASSWORD="${GUI_SCENARIO_PASSWORD:-}"
+		GUI_SCENARIO_USER="${!user_var:-}"
+		GUI_SCENARIO_PASSWORD="${!password_var:-}"
+		GUI_SCENARIO_INSTANCE="$instance"
+		GUI_SCENARIO_INSTANCES="$instance_list"
+		GUI_SCENARIO_SIGNALS="$signals"
 		GUI_SCENARIO_STATE_FILE="${GUI_SCENARIO_STATE_FILE:-}"
 		GUI_SCENARIO_KILLS="${GUI_SCENARIO_KILLS:-}"
 		GUI_SCENARIO_SEED="${GUI_SCENARIO_SEED:-}"
@@ -459,22 +468,76 @@ run_scenario() {
 		GUI_SCENARIO_SMTP_PASSWORD="${GUI_SCENARIO_SMTP_PASSWORD:-}"
 		JMAP_LIVE_SERVER_REBASE_URLS="$live"
 	)
+}
+
+# Run one scenario. A scenario that names instances (see scenario.py's
+# main) runs one Evolution for each, at the same time, each with its own
+# profile, display, D-Bus session, EDS and mock or relay. Their run steps
+# meet through the files in $GUI_SCENARIO_SIGNALS.
+run_scenario() {
+	local name="$1"
+	restore_stage || return 1
+	local instance_list="" signals="" session_env=() config
+	rm -rf "${ARTIFACTS:?}/$name"
+	instance_env 0 "" "$ARTIFACTS/$name" "$WORK/$name"
+	mapfile -t config < <("${session_env[@]}" python3 "$SCENARIOS/$name.py" config)
+	if [[ "${config[0]:-}" != instances=* ]]; then
+		run_instance "$name" 0 "" "$ARTIFACTS/$name" "$WORK/$name"
+		return
+	fi
+	local instances pids=() index verdict=0
+	instance_list="${config[0]#instances=}"
+	IFS=, read -ra instances <<<"$instance_list"
+	signals="$ARTIFACTS/$name/signals"
+	mkdir -p "$signals"
+	for index in "${!instances[@]}"; do
+		run_instance "$name" "$index" "${instances[index]}" \
+			"$ARTIFACTS/$name/${instances[index]}" "$WORK/$name/${instances[index]}" &
+		pids+=($!)
+	done
+	for index in "${!pids[@]}"; do
+		wait "${pids[index]}" || verdict=1
+	done
+	for index in "${!instances[@]}"; do
+		sed "s/^/  ${instances[index]}: /" "$ARTIFACTS/$name/${instances[index]}/transcript.txt"
+	done
+	return "$verdict"
+}
+
+# Run instance $3 (number $2) of scenario $1 with the artifacts in $4 and the
+# profile in $5.
+run_instance() {
+	local name="$1" index="$2" instance="$3" out="$4" run_dir="$5"
+	rm -rf "$out"
+	mkdir -p "$out" "$run_dir"/{home,config/evolution/sources,data,cache,runtime}
+	chmod 700 "$run_dir/runtime"
+
+	local session_env=()
+	instance_env "$index" "$instance" "$out" "$run_dir"
+	local display=":$((${DISPLAY_NUM#:} + 10 * index))" port=$((MOCK_PORT + 100 * index))
 
 	# The scenario names the Evolution component to start and the arguments of
 	# the mock. In --live mode there is no mock to configure, and the config
 	# step's own extra lines (jmap-mockd's own arguments) are unused.
-	local config component
+	local config component live_host live_port url_var="GUI_SCENARIO_JMAP_URL"
 	mapfile -t config < <("${session_env[@]}" python3 "$SCENARIOS/$name.py" config)
 	component="${config[0]:-mail}"
 
 	if [ "$live" -eq 1 ]; then
-		python3 "$ROOT/ci/gui-scenario/live_proxy.py" "$MOCK_PORT" "$LIVE_HOST" "$LIVE_PORT" \
+		[ "$index" -eq 0 ] || url_var="GUI_SCENARIO_JMAP_URL_$((index + 1))"
+		if [ -z "${!url_var:-}" ]; then
+			echo "gui-scenario: --live needs $url_var for instance $instance" >"$out/transcript.txt"
+			[ -z "$instance" ] || echo 2 >"$signals/.ended-$instance"
+			return 2
+		fi
+		read -r live_host live_port < <(host_and_port "${!url_var}")
+		python3 "$ROOT/ci/gui-scenario/live_proxy.py" "$port" "$live_host" "$live_port" \
 			"$out/transport.json" "$out/relay-drop" >"$out/mock.log" 2>&1 &
 	else
-		"$MOCK_BIN" --port "$MOCK_PORT" "${config[@]:1}" >"$out/mock.log" 2>&1 &
+		"$MOCK_BIN" --port "$port" "${config[@]:1}" >"$out/mock.log" 2>&1 &
 	fi
 	PIDS+=($!)
-	Xvfb "$DISPLAY_NUM" -screen 0 "${geometry:-1280x1024}x24" >"$run_dir/xvfb.log" 2>&1 &
+	Xvfb "$display" -screen 0 "${geometry:-1280x1024}x24" >"$run_dir/xvfb.log" 2>&1 &
 	PIDS+=($!)
 
 	# The setup step writes the sources and the server state before Evolution
@@ -568,7 +631,7 @@ run_scenario() {
 		PIDS+=($!)
 
 		local recording="$run_dir/recording.mp4"
-		ffmpeg -f x11grab -video_size "${geometry:-1280x1024}" -framerate 5 -i "$DISPLAY_NUM" \
+		ffmpeg -f x11grab -video_size "${geometry:-1280x1024}" -framerate 5 -i "$display" \
 			-y "$recording" >"$run_dir/ffmpeg.log" 2>&1 &
 		local rec_pid=$!
 
@@ -589,8 +652,9 @@ run_scenario() {
 		fi
 	fi
 
+	[ -z "$instance" ] || echo "$verdict" >"$signals/.ended-$instance"
 	cleanup
-	sed 's/^/  /' "$out/transcript.txt"
+	[ -n "$instance" ] || sed 's/^/  /' "$out/transcript.txt"
 	return "$verdict"
 }
 
