@@ -77,6 +77,8 @@ To try each part in Evolution against the mock server:
   Evolution in a container.
 - [manual-test-live-server.md](manual-test-live-server.md): the client
   against a real Stalwart server (`--features live-server`).
+- [two-server-lab.md](two-server-lab.md): two Stalwart servers that send
+  each other mail.
 - [FUZZING.md](FUZZING.md): the fuzz targets.
 
 ## Code structure

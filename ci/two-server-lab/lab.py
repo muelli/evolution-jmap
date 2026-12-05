@@ -1,0 +1,283 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# JMAP side of ci/two-server-lab.sh: set up the two Stalwart servers and
+# test mail between them. Secrets come from the state directory and are
+# never printed.
+
+import base64
+import json
+import os
+import secrets
+import sys
+import time
+import urllib.error
+import urllib.request
+
+STATE = os.environ["LAB_STATE"]
+HOST = os.environ.get("LAB_CLIENT_HOST", "127.0.0.1")
+PORTS = {"a": int(os.environ["LAB_A_HTTP"]), "b": int(os.environ["LAB_B_HTTP"])}
+PWFILE = os.path.join(STATE, "passwords")
+CORE = "urn:ietf:params:jmap:core"
+MAIL = "urn:ietf:params:jmap:mail"
+SUBMISSION = "urn:ietf:params:jmap:submission"
+ADMIN = "urn:stalwart:jmap"
+
+
+def passwords():
+    out = {}
+    if os.path.exists(PWFILE):
+        with open(PWFILE) as f:
+            for line in f:
+                key, _, value = line.rstrip("\n").partition("=")
+                if key:
+                    out[key] = value
+    return out
+
+
+def password(key):
+    pw = passwords().get(key)
+    if pw is None:
+        pw = secrets.token_urlsafe(18)
+        fd = os.open(PWFILE, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        with os.fdopen(fd, "a") as f:
+            f.write(f"{key}={pw}\n")
+    return pw
+
+
+def request(server, user, pw, path, body=None):
+    url = f"http://{HOST}:{PORTS[server]}{path}"
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(url, data=data, method="POST" if data else "GET")
+    req.add_header("Authorization", "Basic " + base64.b64encode(f"{user}:{pw}".encode()).decode())
+    if data:
+        req.add_header("Content-Type", "application/json")
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return r.status, json.loads(r.read() or b"null")
+    except urllib.error.HTTPError as e:
+        return e.code, None
+
+
+def call(server, user, pw, using, calls):
+    st, out = request(server, user, pw, "/jmap/", {"using": using, "methodCalls": calls})
+    if st != 200:
+        sys.exit(f"lab: JMAP call on server {server} as {user} failed: HTTP {st}")
+    return out["methodResponses"]
+
+
+def admin(server, method, args):
+    return call(server, "admin", password(f"admin-{server}"), [CORE, ADMIN],
+                [[method, {"accountId": admin_account(server), **args}, "0"]])[0][1]
+
+
+def admin_account(server):
+    st, s = request(server, "admin", password(f"admin-{server}"), "/jmap/session")
+    if st != 200:
+        sys.exit(f"lab: no admin session on server {server}: HTTP {st}")
+    return s["primaryAccounts"][ADMIN]
+
+
+def wait(server, seconds=60):
+    for _ in range(seconds):
+        try:
+            if request(server, "admin", password(f"admin-{server}"), "/jmap/session")[0] == 200:
+                return
+        except (OSError, urllib.error.URLError):
+            pass
+        time.sleep(1)
+    sys.exit(f"lab: server {server} did not answer in {seconds} s")
+
+
+def check_set(res, what):
+    bad = res.get("notCreated") or res.get("notUpdated") or res.get("notDestroyed")
+    if bad:
+        sys.exit(f"lab: {what} failed: {json.dumps(bad)}")
+    return res
+
+
+def cmd_bootstrap(server, domain):
+    res = admin(server, "x:Bootstrap/set", {"update": {"singleton": {
+        "defaultHostname": f"mail.{domain}",
+        "defaultDomain": domain,
+        "requestTlsCertificate": False,
+        "generateDkimKeys": False,
+        "tracer": {"@type": "Stdout", "ansi": False, "level": "info", "enable": True},
+    }}})
+    # The answer holds a new admin secret; the recovery admin stays valid, so drop it.
+    check_set(res, f"bootstrap of server {server}")
+
+
+def cmd_provision(server, domain, *users):
+    check_set(admin(server, "x:NetworkListener/set", {"create": {"l": {
+        "name": "http-autoconfig", "bind": {"[::]:80": True},
+        "protocol": "http", "useTls": False}}}), "port 80 listener")
+    # The lab servers have self-signed certificates.
+    tls = admin(server, "x:MtaTlsStrategy/get", {"ids": None})["list"]
+    tid = next(t["id"] for t in tls if t["name"] == "default")
+    check_set(admin(server, "x:MtaTlsStrategy/set", {"update": {tid: {"allowInvalidCerts": True}}}),
+              "TLS strategy")
+    domains = admin(server, "x:Domain/get", {"ids": None})["list"]
+    did = next(d["id"] for d in domains if d["name"] == domain)
+    create = {u: {"@type": "User", "name": u, "domainId": did,
+                  "credentials": {"0": {"@type": "Password", "secret": password(f"{u}@{domain}")}}}
+              for u in users}
+    check_set(admin(server, "x:Account/set", {"create": create}), "account creation")
+    for u in users:
+        print(f"lab: account {u}@{domain} on server {server}")
+
+
+def user_session(server, email):
+    pw = password(email)
+    st, s = request(server, email, pw, "/jmap/session")
+    if st != 200:
+        sys.exit(f"lab: {email} cannot sign in on server {server}: HTTP {st}")
+    return pw, s["primaryAccounts"][MAIL]
+
+
+def send(server, sender, to, subject):
+    pw, acc = user_session(server, sender)
+    using = [CORE, MAIL, SUBMISSION]
+    r = call(server, sender, pw, using, [
+        ["Mailbox/get", {"accountId": acc, "properties": ["role"]}, "m"],
+        ["Identity/get", {"accountId": acc}, "i"],
+    ])
+    drafts = next(m["id"] for m in r[0][1]["list"] if m["role"] == "drafts")
+    idents = [i for i in r[1][1]["list"] if i["email"] == sender]
+    if idents:
+        ident = idents[0]["id"]
+    else:
+        res = check_set(call(server, sender, pw, using, [["Identity/set", {
+            "accountId": acc, "create": {"i": {"email": sender, "name": sender}}}, "0"]])[0][1],
+            "identity creation")
+        ident = res["created"]["i"]["id"]
+    res = call(server, sender, pw, using, [
+        ["Email/set", {"accountId": acc, "create": {"e": {
+            "mailboxIds": {drafts: True}, "keywords": {"$draft": True},
+            "from": [{"email": sender}], "to": [{"email": to}], "subject": subject,
+            "bodyValues": {"t": {"value": f"{subject}\r\n"}},
+            "textBody": [{"partId": "t", "type": "text/plain"}]}}}, "e"],
+        ["EmailSubmission/set", {"accountId": acc, "create": {"s": {
+            "identityId": ident, "emailId": "#e",
+            "envelope": {"mailFrom": {"email": sender}, "rcptTo": [{"email": to}]}}}}, "s"],
+    ])
+    check_set(res[0][1], "draft creation")
+    check_set(res[1][1], "submission")
+    print(f"lab: {sender} sent '{subject}' to {to} through server {server}")
+
+
+def find(server, email, subject, seconds):
+    pw, acc = user_session(server, email)
+    for _ in range(seconds):
+        r = call(server, email, pw, [CORE, MAIL], [
+            ["Mailbox/get", {"accountId": acc, "properties": ["role"]}, "m"],
+            ["Email/query", {"accountId": acc, "filter": {"subject": subject}}, "q"],
+            ["Email/get", {"accountId": acc, "#ids": {"resultOf": "q", "name": "Email/query", "path": "/ids"},
+                           "properties": ["subject", "from", "mailboxIds", "header:Received:all"]}, "g"],
+        ])
+        roles = {m["id"]: m["role"] for m in r[0][1]["list"]}
+        found = [e for e in r[2][1]["list"] if e["subject"] == subject]
+        for e in found:
+            e["roles"] = sorted(str(roles.get(m)) for m in e["mailboxIds"])
+        if found:
+            return found
+        time.sleep(1)
+    return []
+
+
+def cmd_smoke():
+    subject = f"lab smoke {secrets.token_hex(4)}"
+    send("a", "alice@a.test", "bob@b.test", subject)
+    found = find("b", "bob@b.test", subject, 60)
+    if not found:
+        sys.exit("lab: FAIL: bob@b.test did not get the message in 60 s")
+    received = [" ".join(h.split()) for h in found[0]["header:Received:all"] or []]
+    if not any("from mail.a.test" in h for h in received):
+        sys.exit(f"lab: FAIL: no Received header from mail.a.test: {received}")
+    if found[0]["roles"] != ["inbox"]:
+        sys.exit(f"lab: FAIL: the message is in {found[0]['roles']}, not in the inbox")
+    print(f"lab: PASS: Email/query on server b finds '{subject}' in the inbox of bob@b.test")
+    print(f"lab: Received: {received[0]}")
+
+
+def queue_status(server, rcpt):
+    ids = admin(server, "x:QueuedMessage/query", {})["ids"]
+    for msg in admin(server, "x:QueuedMessage/get", {"ids": ids})["list"]:
+        for r, st in msg.get("recipients", {}).items():
+            if r == rcpt:
+                return st.get("status", {})
+    return None
+
+
+def cmd_routes():
+    for server in ("a", "b"):
+        routes = admin(server, "x:MtaRoute/get", {"ids": None})["list"]
+        kinds = sorted(r["@type"] for r in routes)
+        relays = [d["name"] for d in admin(server, "x:Domain/get", {"ids": None})["list"] if d["allowRelaying"]]
+        if "Relay" in kinds or relays:
+            sys.exit(f"lab: FAIL: server {server} has a relay: routes {kinds}, relaying domains {relays}")
+        print(f"lab: PASS: server {server} has no relay host and no relaying domain (routes: {', '.join(kinds)})")
+
+
+def cmd_outbound():
+    """Mail to the outside must bounce or wait in the queue, never leave."""
+    tag = secrets.token_hex(4)
+    since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 5))
+    # example.com does not resolve in the lab; the MX of internet.test is 1.1.1.1.
+    send("a", "alice@a.test", "outside@example.com", f"lab outbound {tag} example.com")
+    send("a", "alice@a.test", "outside@internet.test", f"lab outbound {tag} internet.test")
+    status = None
+    for _ in range(60):
+        status = queue_status("a", "outside@internet.test")
+        if status and status.get("@type") != "Scheduled":
+            break
+        time.sleep(1)
+    kind = (status or {}).get("@type", "not in the queue")
+    print(f"lab: queue of server a, outside@internet.test: {kind}: {json.dumps(status)[:300]}")
+    if kind != "TemporaryFailure":
+        sys.exit("lab: FAIL: the message to outside@internet.test is not held in the queue")
+    pw, acc = user_session("a", "alice@a.test")
+    dsn = []
+    for _ in range(60):
+        r = call("a", "alice@a.test", pw, [CORE, MAIL], [
+            ["Email/query", {"accountId": acc, "filter": {"after": since}}, "q"],
+            ["Email/get", {"accountId": acc, "#ids": {"resultOf": "q", "name": "Email/query", "path": "/ids"},
+                           "properties": ["subject", "from", "preview"]}, "g"],
+        ])
+        dsn = [e for e in r[1][1]["list"] if "outside@example.com" in e.get("preview", "")]
+        if dsn:
+            break
+        time.sleep(1)
+    if not dsn:
+        sys.exit("lab: FAIL: no delivery failure report for outside@example.com")
+    print(f"lab: alice@a.test got '{dsn[0]['subject']}': {' '.join(dsn[0]['preview'].split())[:200]}")
+    if queue_status("a", "outside@example.com") is not None:
+        sys.exit("lab: FAIL: outside@example.com is still in the queue")
+    held = admin("a", "x:QueuedMessage/query", {})["ids"]
+    check_set(admin("a", "x:QueuedMessage/set", {"destroy": held}), "queue cleanup")
+    print("lab: PASS: no message to the outside was delivered")
+
+
+def main():
+    cmd, *args = sys.argv[1:]
+    if cmd == "wait":
+        wait(*args)
+    elif cmd == "bootstrap":
+        cmd_bootstrap(*args)
+    elif cmd == "provision":
+        cmd_provision(*args)
+    elif cmd == "smoke":
+        cmd_smoke()
+    elif cmd == "routes":
+        cmd_routes()
+    elif cmd == "outbound":
+        cmd_outbound()
+    elif cmd == "password":
+        password(args[0])
+    else:
+        sys.exit(f"lab: unknown command {cmd}")
+
+
+if __name__ == "__main__":
+    main()
