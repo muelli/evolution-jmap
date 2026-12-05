@@ -166,8 +166,9 @@ impl BookSync {
 
     /// Store a vCard (`save_contact_sync`).
     ///
-    /// With no `existing_uid`, this is a create. The vCard's `UID` is a local
-    /// Evolution name (`pas-id-…`), so this drops it and the server assigns the id.
+    /// With no `existing_uid`, this is a create. The vCard's `UID` is not a
+    /// server id, so this drops it as the id and the server assigns the id.
+    /// The `UID` becomes the `uid` unless EDS made it locally (see `is_eds_local_uid`).
     /// Otherwise this is an edit: a PatchObject that names only the properties
     /// the vCard mapping covers (see [`patch`]).
     pub fn save_contact(
@@ -193,7 +194,7 @@ impl BookSync {
         resolve_member_uids(&self.client, &self.account_id, &mut card);
         let Some(uid) = existing_uid else {
             card.id = None;
-            if card.uid.is_none() {
+            if card.uid.as_deref().is_none_or(is_eds_local_uid) {
                 card.uid = Some(new_uid());
             }
             card.address_book_ids = Some(BTreeMap::from([(self.address_book_id.clone(), true)]));
@@ -381,6 +382,12 @@ impl BookSync {
             .ok_or_else(|| SyncError::NotFound(uid.to_owned()))?;
         Ok((card, state))
     }
+}
+
+/// A `UID` that EDS gives a new contact: `e_util_generate_uid()` (40 hex digits)
+/// from `EBookMetaBackend`, or `pas-id-` and one from the file backend.
+fn is_eds_local_uid(uid: &str) -> bool {
+    uid.starts_with("pas-id-") || (uid.len() == 40 && uid.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 /// A fresh JSContact `uid` (RFC 9553 section 2.1.8): a random UUID (RFC 4122),

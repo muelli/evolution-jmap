@@ -50,6 +50,65 @@ fn saving_a_new_contact_files_it_in_this_book_under_a_server_identifier() {
     assert_eq!(contacts, vec![saved]);
 }
 
+fn uid_after_create(fixture: &Fixture, uid_line: &str) -> String {
+    let vcard = NEW_CONTACT.replace("UID:pas-id-68A2F1C400000000", uid_line);
+    let saved = fixture.sync().save_contact(&vcard, None).unwrap();
+    fixture
+        .card(&saved.uid.as_str().into())
+        .uid
+        .expect("a stored uid")
+}
+
+#[test]
+fn a_create_replaces_a_uid_that_eds_made_locally() {
+    let fixture = Fixture::start();
+    // `EBookMetaBackend` gives a new contact a SHA-1 hex string, the file backend `pas-id-` and one.
+    for local in [
+        "UID:0123456789abcdef0123456789abcdef01234567",
+        "UID:pas-id-0123456789abcdef0123456789abcdef01234567",
+    ] {
+        let uid = uid_after_create(&fixture, local);
+        assert_ne!(format!("UID:{uid}"), local);
+        assert_eq!(uid.len(), 36, "a new UUID: {uid}");
+    }
+}
+
+#[test]
+fn a_create_keeps_the_uid_of_an_imported_vcard() {
+    let fixture = Fixture::start();
+    for imported in [
+        "urn:uuid:f81d4fae-7dec-11d0-a765-00a0c91e6bf6",
+        "d290f1ee-6c54-4b01-90e6-d701748f0851",
+    ] {
+        assert_eq!(
+            uid_after_create(&fixture, &format!("UID:{imported}")),
+            imported
+        );
+    }
+}
+
+#[test]
+fn an_edit_without_x_jmap_uid_keeps_the_server_uid() {
+    let fixture = Fixture::start();
+    let id = fixture.seed(&fixture.ours, "Vera Oldenburg", "vera@example.com");
+    let server_uid = fixture.card(&id).uid.expect("a seeded uid");
+    let sync = fixture.sync();
+
+    // Without `X-JMAP-UID`, the mapping reads `UID` (the JMAP id) as the uid.
+    let vcard = sync.load_contact(id.as_str()).unwrap().vcard;
+    let edited: String = vcard
+        .split_inclusive("\r\n")
+        .filter(|line| !line.starts_with("X-JMAP-UID:"))
+        .collect::<String>()
+        .replace("vera@example.com", "vera@example.org");
+    assert_ne!(edited, vcard);
+    sync.save_contact(&edited, Some(id.as_str())).unwrap();
+
+    let stored = fixture.card(&id);
+    assert_eq!(stored.uid, Some(server_uid));
+    assert_eq!(stored.emails.unwrap()["e0"].address, "vera@example.org");
+}
+
 #[test]
 fn editing_a_contact_leaves_unmapped_properties_alone() {
     let fixture = Fixture::start();

@@ -51,7 +51,7 @@ This table shows where the code lives:
 
 | vCard Property | vCard Parameters | JSContact Field (RFC 9553/9555) | EDS Field (`EContactField`) | Primary Helpers & Predicates | Lossy / Product Decision Notes |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **`UID`** | | `card.id` (or `card.uid`) | `E_CONTACT_UID` | `card_to_vcard`, `vcard_to_card` | `UID` carries the JMAP ID of the server for the EDS cache index. `X-JMAP-UID` carries the original JSContact UUID. |
+| **`UID`** | | `card.id` (or `card.uid`) | `E_CONTACT_UID` | `card_to_vcard`, `vcard_to_card` | `UID` carries the JMAP ID of the server for the EDS cache index. `X-JMAP-UID` carries the JSContact `uid` if it differs from `UID`. Without `X-JMAP-UID`, `UID` also gives `card.uid`. |
 | **`X-JMAP-UID`** | | `card.uid` | | `card_to_vcard`, `vcard_to_card` | Keeps the client-side JSContact UUID across vCard round trips. |
 | **`FN`** | `ALTID`, `LANGUAGE` | `card.name.full` | `E_CONTACT_FULL_NAME` | `derive_full`, `read_name` | The mapping selects the first `FN` in document order. If `FN` is absent, the mapping synthesizes it from `name.components`. |
 | **`N`** | `ALTID`, `LANGUAGE` | `card.name.components` (`surname`, `given`, `given2`, `title`, `credential`) | `E_CONTACT_FAMILY_NAME`, `E_CONTACT_GIVEN_NAME`, `E_CONTACT_ADDITIONAL_NAME`, `E_CONTACT_NAME_PREFIX`, `E_CONTACT_NAME_SUFFIX` | `name_fields`, `read_name`, `states_name_component`, `restore_name_components` | Structured name with 5 components. Double-barrelled given names share index 1. `restore_name_components` reconstructs them. The mapping drops the name `phonetic`. |
@@ -119,6 +119,10 @@ This table shows where the code lives:
   `X-JMAP-UID` carries the JSContact `uid` if it differs.
 - A contact that the user creates in Evolution has a local `UID`.
   `jmap-book-sync` does not send it as the `id`. The server assigns an `id`.
+- Without `X-JMAP-UID`, the mapping reads `UID` as the JSContact `uid` too
+  (RFC 9555 §2.11.8). A create therefore keeps the `UID` of an imported vCard.
+  A `UID` that EDS made for a new contact (40 hex digits, or `pas-id-` and more)
+  does not become the `uid`. `jmap-book-sync` makes a new UUID for it.
 
 ### 3.2 Names (`FN`, `N`, `NICKNAME`)
 
@@ -413,7 +417,7 @@ code differs because the EDS vCard 3.0 profile requires it.
 | 2.11.5 `PRODID` | `PRODID` gives `prodId`. | Input accepts `PRODID` parse-safely while mapped fields still load. The profile keeps no `prodId` field and normalized emit drops `PRODID` (`standard_vcard_properties_dropped_by_design_characterization_and_rationale`). | Deliberate divergence: exporter identity is not an EDS contact field. |
 | 2.11.6 `REV` | `REV` gives `updated`. | Input accepts `REV` parse-safely while mapped fields still load. The profile keeps no `updated` field and normalized emit drops `REV` (`standard_vcard_properties_dropped_by_design_characterization_and_rationale`, `standard_properties_individual_variations_and_parameters`). | Deliberate divergence: contact revision time is not an EDS contact field. |
 | 2.11.7 `SOUND` | `SOUND` gives one `media[*]` object with `kind` set to `sound` and `uri` set from the line value. `TYPE` and `PREF` convert by section 2.3. | Input accepts `SOUND` parse-safely while mapped fields still load. The profile reads and writes contact media through `PHOTO` only, so normalized emit drops `SOUND` (`sound_property_variations_audio_encodings_uris_and_fixpoint`, `standard_vcard_properties_dropped_by_design_characterization_and_rationale`). | Deliberate divergence: EDS stores contact picture media only. |
-| 2.11.8 `UID` | `UID` gives `uid`. | The mapping writes `UID` from `id` (or `uid` if there is no `id`). It writes the JSContact `uid` as `X-JMAP-UID` (`uid_is_the_jmap_id_and_the_jscontact_uid_is_kept_aside`). | Deliberate divergence: EDS finds contacts by `UID`, so `UID` holds the JMAP `id`. |
+| 2.11.8 `UID` | `UID` gives `uid`. | The mapping writes `UID` from `id` (or `uid` if there is no `id`). It writes the JSContact `uid` as `X-JMAP-UID` if it differs (`uid_is_the_jmap_id_and_the_jscontact_uid_is_kept_aside`). The reader takes `uid` from `X-JMAP-UID`, else from `UID` (`an_imported_uid_becomes_the_jscontact_uid`). | Deliberate divergence: EDS finds contacts by `UID`, so `UID` holds the JMAP `id`. |
 | 2.11.9 `URL` | `URL` gives `links[*].uri`. | The reader keeps punctuation in the URI and invents a key if none exists. The writer emits one keyed line for each link. | Match |
 | 2.11.9 `URL` | `TYPE` and `PREF` convert. | The reader maps neither. The writer emits none. Links of kind `contact` have no `URL` line and are dropped. | Deliberate divergence: the EDS profile treats `URL` as a bare URI. |
 | 2.11.10 `VERSION` | `VERSION` gives `vCardProps`. | The reader accepts versions 2.1, 3.0 and 4.0 and does not keep the value. The writer always emits `VERSION:3.0` (`emits_a_vcard_30_envelope`). | Deliberate divergence: EDS stores vCard 3.0. |

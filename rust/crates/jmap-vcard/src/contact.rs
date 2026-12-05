@@ -955,15 +955,20 @@ pub fn card_to_vcard(card: &ContactCard) -> String {
     // EDS caches contacts by vCard `UID` and returns it on load and remove.
     // Write server id to `UID`. Keep JSContact `uid` on `X-JMAP-UID`.
     // The two fields use different namespaces.
-    if let Some(uid) = card
+    let vcard_uid = card
         .id
         .as_ref()
         .map(|id| id.as_str())
-        .or(card.uid.as_deref())
-    {
+        .or(card.uid.as_deref());
+    if let Some(uid) = vcard_uid {
         entries.push(VCardEntry::new(VCardProperty::Uid).with_value(uid.to_owned()));
     }
-    if let Some(uid) = &card.uid {
+    // A `uid` equal to `UID` reads back from `UID`.
+    if let Some(uid) = card
+        .uid
+        .as_ref()
+        .filter(|uid| Some(uid.as_str()) != vcard_uid)
+    {
         entries.push(
             VCardEntry::new(VCardProperty::Other(X_JMAP_UID.to_owned())).with_value(uid.clone()),
         );
@@ -2009,7 +2014,8 @@ pub fn vcard_to_card(vcard: &str) -> Result<ContactCard, VCardError> {
     contact_card.address_book_ids = None;
     contact_card.card_type = Some("Card".to_owned());
     contact_card.version = Some("1.0".to_owned());
-    contact_card.uid = text(X_JMAP_UID);
+    // Without `X-JMAP-UID`, `UID` gives the uid (RFC 9555 2.11.8).
+    contact_card.uid = text(X_JMAP_UID).or_else(|| text("UID"));
     contact_card.name = name;
     contact_card.nicknames = (!nicknames.is_empty()).then_some(nicknames);
     contact_card.emails = (!emails.is_empty()).then_some(emails);
