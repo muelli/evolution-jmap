@@ -246,6 +246,11 @@ def invitation_cells(summary):
             if summary in (cell.name or "")]
 
 
+# Bob's mails about each meeting after his answer. A cancellation can arrive
+# before alice reports it.
+ANSWERED_CELLS = {}
+
+
 def bob_answers(jmap, calendar):
     wait_peer("invites-sent", timeout=TRANSFER_SECONDS * 3)
     select_folder(ACCOUNT, "Inbox")
@@ -270,6 +275,7 @@ def bob_answers(jmap, calendar):
                      f"bob {status} on the server of bob")
         elif len(events) > 1:
             raise ScenarioFailure(f"bob has {len(events)} copies of {summary!r}")
+        ANSWERED_CELLS[summary] = len(invitation_cells(summary))
     tell("answered")
 
 
@@ -293,7 +299,7 @@ def bob_time_change(jmap):
 
 def bob_cancel(jmap, answer):
     summary = wait_peer(f"cancelled-{answer}", timeout=TRANSFER_SECONDS * 2)
-    before = len(invitation_cells(summary))
+    before = ANSWERED_CELLS.get(summary, len(invitation_cells(summary)))
     try:
         wait_for(lambda: len(invitation_cells(summary)) > before, "the cancellation in bob's Inbox",
                  timeout=90)
