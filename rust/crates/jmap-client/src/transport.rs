@@ -200,7 +200,7 @@ pub use ureq_transport::UreqTransport;
 #[cfg(feature = "transport-ureq")]
 mod ureq_transport {
     use std::io::Read;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use super::{HttpMethod, HttpRequest, HttpResponse, Transport, TransportError};
 
@@ -227,16 +227,17 @@ mod ureq_transport {
         total: Duration,
     }
 
-    fn with_blob_timeouts<B>(
+    /// Gives one hop the time left of the call, and a blob its own timeouts.
+    fn with_hop_timeouts<B>(
         builder: ureq::RequestBuilder<B>,
         blob: Option<BlobTimeouts>,
+        left: Duration,
     ) -> ureq::RequestBuilder<B> {
+        let config = builder.config().timeout_global(Some(left));
         let Some(blob) = blob else {
-            return builder;
+            return config.build();
         };
-        builder
-            .config()
-            .timeout_global(Some(blob.total))
+        config
             .timeout_recv_body(None)
             .timeout_per_read(Some(blob.per_io))
             .timeout_per_write(Some(blob.per_io))
@@ -309,6 +310,8 @@ mod ureq_transport {
         max_response_bytes: u64,
         cancel: Option<&'a super::CancelFlag>,
         blob: Option<BlobTimeouts>,
+        /// The time for the call with all its redirects.
+        total: Duration,
     }
 
     fn execute_inner(
@@ -316,10 +319,16 @@ mod ureq_transport {
         mut req: RequestExecution<'_>,
     ) -> Result<(HttpResponse, Option<Duration>), TransportError> {
         let mut redirect_count = 0;
+        let deadline = Instant::now().checked_add(req.total);
 
         loop {
             if req.cancel.is_some_and(super::CancelFlag::is_cancelled) {
                 return Err(TransportError::Cancelled);
+            }
+            let left = deadline.map_or(req.total, |d| d.saturating_duration_since(Instant::now()));
+            if left.is_zero() {
+                let error = ureq::Error::Timeout(ureq::Timeout::Global);
+                return Err(TransportError::Failed(error.to_string()));
             }
 
             tracing::trace!(
@@ -331,14 +340,16 @@ mod ureq_transport {
 
             let result = match req.current_method {
                 HttpMethod::Get => {
-                    let mut builder = with_blob_timeouts(agent.get(&req.current_url), req.blob);
+                    let mut builder =
+                        with_hop_timeouts(agent.get(&req.current_url), req.blob, left);
                     for (name, value) in &req.current_headers {
                         builder = builder.header(name, value);
                     }
                     builder.call()
                 }
                 HttpMethod::Post => {
-                    let mut builder = with_blob_timeouts(agent.post(&req.current_url), req.blob);
+                    let mut builder =
+                        with_hop_timeouts(agent.post(&req.current_url), req.blob, left);
                     for (name, value) in &req.current_headers {
                         builder = builder.header(name, value);
                     }
@@ -483,6 +494,7 @@ mod ureq_transport {
             request: HttpRequest<'_>,
             blob: Option<BlobTimeouts>,
         ) -> Result<HttpResponse, TransportError> {
+            let total = blob.map_or(self.total, |blob| blob.total);
             let cancel = request.cancel.cloned().or_else(super::observed);
             let Some(flag) = cancel else {
                 let (response, retry_after) = execute_inner(
@@ -496,6 +508,7 @@ mod ureq_transport {
                         max_response_bytes: request.max_response_bytes,
                         cancel: None,
                         blob,
+                        total,
                     },
                 )?;
                 super::set_observed_retry_after(retry_after);
@@ -533,6 +546,7 @@ mod ureq_transport {
                                 max_response_bytes,
                                 cancel: Some(&flag_for_worker),
                                 blob,
+                                total,
                             },
                         );
                         let _ = tx.send(res);
@@ -579,6 +593,7 @@ mod ureq_transport {
                             max_response_bytes: request.max_response_bytes,
                             cancel: Some(&flag),
                             blob,
+                            total,
                         },
                     )?;
                     if flag.is_cancelled() {

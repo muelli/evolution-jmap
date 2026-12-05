@@ -22,6 +22,9 @@ SPDX-License-Identifier: GPL-3.0-or-later
   or download of a file stops when no data moves for 30 seconds. Before,
   each transfer stopped after 30 seconds in total, also when it made
   progress.
+- A request that a server redirects slowly from one address to the next
+  stops after the timeout for the whole request. Before, each redirect
+  got the full timeout again, so one request could take minutes.
 - A server that sends its WebSocket answer slowly gives up the WebSocket
   after the connect timeout, and the requests go over HTTP. A stopped
   operation also stops the WebSocket connect. Before, a slow answer could
