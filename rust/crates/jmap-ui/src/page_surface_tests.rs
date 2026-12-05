@@ -7,8 +7,13 @@
 //! widget tree, and the shell. Thus a change to the internals of a page does
 //! not change these tests. Each case runs for the Vacation, Delegates,
 //! Sharing and Filters pages.
+//!
+//! A write is the action of the page that changes the server. The Vacation
+//! page writes when the account editor saves. The other pages write when the
+//! user clicks a button.
 
-use std::ffi::{CStr, c_char, c_int, c_uint};
+use std::cell::RefCell;
+use std::ffi::{CStr, c_char, c_int, c_uint, c_void};
 use std::ptr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -18,26 +23,66 @@ use evo_sys::{
     EMailConfigPage, GtkWidget, gtk_button_get_type, gtk_container_get_children,
     gtk_container_get_type, gtk_label_get_text, gtk_label_get_type, gtk_widget_destroy,
 };
+use gio_sys::{GAsyncReadyCallback, GAsyncResult, GCancellable};
 use glib_sys::{
-    G_LOG_FLAG_FATAL, G_LOG_FLAG_RECURSION, G_LOG_LEVEL_CRITICAL, GFALSE, GList, GLogLevelFlags,
-    GType, g_list_free, g_log_default_handler, g_log_remove_handler, g_log_set_handler,
-    g_main_context_iteration, gpointer,
+    G_LOG_FLAG_FATAL, G_LOG_FLAG_RECURSION, G_LOG_LEVEL_CRITICAL, G_SOURCE_CONTINUE,
+    G_SOURCE_REMOVE, GError, GFALSE, GList, GLogLevelFlags, GTRUE, GType, g_clear_error,
+    g_list_free, g_log_default_handler, g_log_remove_handler, g_log_set_handler,
+    g_main_context_iteration, g_timeout_add, gboolean, gpointer,
 };
 use gobject_sys::{
     GObject, GTypeInstance, g_object_ref_sink, g_object_unref, g_type_check_instance_is_a,
 };
 use jmap_backend_core::marshal::read_string;
 use jmap_backend_core::subclass::register_static;
-use jmap_mock::{MockServer, MockServerBuilder};
+use jmap_client::{Activation, Client, Credentials};
+use jmap_mock::{HostileScenario, MockServer, MockServerBuilder};
+use jmap_proto::principals::Principal;
 
+use crate::delegation::{
+    AddressBookDelegationLevel, CalendarDelegationLevel, commit_address_book_delegation,
+    commit_calendar_delegation,
+};
 use crate::link::TestShell;
 use crate::link::connect_account_tests::{account_source, mock_port};
 use crate::widget;
 
 unsafe extern "C" {
-    fn gtk_init_check(argc: *mut c_int, argv: *mut *mut *mut c_char) -> glib_sys::gboolean;
-    fn gtk_widget_is_sensitive(widget: *mut GtkWidget) -> glib_sys::gboolean;
+    fn gtk_init_check(argc: *mut c_int, argv: *mut *mut *mut c_char) -> gboolean;
+    fn gtk_widget_is_sensitive(widget: *mut GtkWidget) -> gboolean;
+    fn gtk_button_clicked(button: *mut GtkWidget);
+    fn gtk_check_button_get_type() -> GType;
+    fn gtk_toggle_button_get_active(button: *mut GtkWidget) -> gboolean;
+    fn gtk_toggle_button_set_active(button: *mut GtkWidget, active: gboolean);
+    fn gtk_tree_view_get_type() -> GType;
+    fn gtk_tree_view_get_model(view: *mut GtkWidget) -> *mut GObject;
+    fn gtk_tree_view_set_cursor(
+        view: *mut GtkWidget,
+        path: *mut c_void,
+        column: *mut c_void,
+        start_editing: gboolean,
+    );
+    fn gtk_tree_model_iter_n_children(model: *mut GObject, iter: *mut c_void) -> c_int;
+    fn gtk_tree_path_new_first() -> *mut c_void;
+    fn gtk_tree_path_free(path: *mut c_void);
+    fn gtk_window_list_toplevels() -> *mut GList;
+    fn gtk_dialog_get_type() -> GType;
+    fn gtk_dialog_response(dialog: *mut GtkWidget, response: c_int);
+    fn e_mail_config_page_submit(
+        page: *mut EMailConfigPage,
+        cancellable: *mut GCancellable,
+        callback: GAsyncReadyCallback,
+        user_data: gpointer,
+    );
+    fn e_mail_config_page_submit_finish(
+        page: *mut EMailConfigPage,
+        result: *mut GAsyncResult,
+        error: *mut *mut GError,
+    ) -> gboolean;
 }
+
+/// `GTK_RESPONSE_CANCEL`.
+const RESPONSE_CANCEL: c_int = -6;
 
 /// The longest time that a test waits for a worker answer.
 const WAIT: Duration = Duration::from_secs(10);
@@ -58,10 +103,142 @@ struct PageKind {
     failing: &'static str,
     /// A method that the load of the page sends.
     load_method: &'static str,
+    /// Puts the data on the server that gives a write of the page a target.
+    seed: fn(&MockServer),
+    /// Starts one write through the widgets of a loaded page.
+    write: unsafe fn(&Page),
+    /// The method that the write sends.
+    write_method: &'static str,
+    /// Starts a write and takes it back before it gets to the server.
+    take_back: unsafe fn(&Page),
+    /// Whether the page locks its own controls while a write runs. The
+    /// account editor locks itself during its save, so the Vacation page
+    /// does not.
+    locks_while_writing: bool,
 }
 
 fn plain(builder: MockServerBuilder) -> MockServer {
     builder.start()
+}
+
+/// A client of the test, to put data on the server.
+fn seed_client(server: &MockServer) -> Client {
+    Client::connect(server.origin(), Credentials::none()).unwrap()
+}
+
+/// The principal that the seeded shares and delegations name.
+fn seed_bob(server: &MockServer) -> jmap_proto::Id {
+    let state = server.state();
+    let mut state = state.lock().unwrap();
+    let account = state.account_mut(&server.account_id()).unwrap();
+    account.seed_principal(Principal::new("Bob Jones").with_email("bob@example.com"))
+}
+
+fn no_seed(_server: &MockServer) {}
+
+/// Bob is a delegate on the calendars of the account.
+fn seed_delegate(server: &MockServer) {
+    {
+        let state = server.state();
+        let mut state = state.lock().unwrap();
+        let account = state.account_mut(&server.account_id()).unwrap();
+        account.seed_calendar("Work", false);
+    }
+    let bob = seed_bob(server);
+    let client = seed_client(server);
+    commit_calendar_delegation(
+        &client,
+        &server.account_id(),
+        &bob,
+        CalendarDelegationLevel::Editor,
+    )
+    .unwrap();
+}
+
+/// Bob has a share on each address book of the account.
+fn seed_share(server: &MockServer) {
+    let bob = seed_bob(server);
+    let client = seed_client(server);
+    commit_address_book_delegation(
+        &client,
+        &server.account_id(),
+        &bob,
+        AddressBookDelegationLevel::Reviewer,
+    )
+    .unwrap();
+}
+
+/// One active filter script.
+fn seed_script(server: &MockServer) {
+    seed_client(server)
+        .sieve_script_put(
+            &server.account_id(),
+            None,
+            "custom",
+            "keep;\n",
+            Activation::Activate,
+        )
+        .unwrap();
+}
+
+/// Vacation: the user turns the responder on, and the editor saves.
+unsafe fn vacation_write(page: &Page) {
+    page.toggle_check_button();
+    page.submit();
+}
+
+/// Vacation: the user turns the responder on and off again, and the editor saves.
+unsafe fn vacation_take_back(page: &Page) {
+    page.toggle_check_button();
+    page.toggle_check_button();
+    page.submit();
+}
+
+unsafe fn delegates_write(page: &Page) {
+    page.select_first_rows();
+    page.click("Re_voke");
+}
+
+unsafe fn sharing_write(page: &Page) {
+    page.select_first_rows();
+    page.click("_Remove");
+}
+
+unsafe fn filters_write(page: &Page) {
+    page.select_first_rows();
+    page.click("Deact_ivate");
+}
+
+/// The user opens the Add dialog and cancels it.
+unsafe fn cancel_add(page: &Page) {
+    // SAFETY: a callback with no data, on the main loop that the dialog runs.
+    unsafe { g_timeout_add(20, Some(cancel_dialogs), ptr::null_mut()) };
+    page.click("_Add…");
+}
+
+/// Cancels each open dialog. Runs again until a dialog is open.
+unsafe extern "C" fn cancel_dialogs(_data: gpointer) -> gboolean {
+    let mut found = false;
+    // SAFETY: the list and its windows are live on this thread. The list is
+    // freed below; GTK owns the windows.
+    unsafe {
+        let list = gtk_window_list_toplevels();
+        let mut node = list;
+        while !node.is_null() {
+            let window = (*node).data.cast::<GtkWidget>();
+            if is_a(window.cast(), gtk_dialog_get_type()) {
+                found = true;
+                gtk_dialog_response(window, RESPONSE_CANCEL);
+            }
+            node = (*node).next;
+        }
+        g_list_free(list);
+    }
+    if found {
+        G_SOURCE_REMOVE
+    } else {
+        G_SOURCE_CONTINUE
+    }
 }
 
 fn with_one_book(builder: MockServerBuilder) -> MockServer {
@@ -81,6 +258,11 @@ const VACATION: PageKind = PageKind {
     server: plain,
     failing: "VacationResponse/",
     load_method: "VacationResponse/get",
+    seed: no_seed,
+    write: vacation_write,
+    write_method: "VacationResponse/set",
+    take_back: vacation_take_back,
+    locks_while_writing: false,
 };
 
 const DELEGATES: PageKind = PageKind {
@@ -89,6 +271,11 @@ const DELEGATES: PageKind = PageKind {
     server: plain,
     failing: "Calendar/",
     load_method: "Calendar/get",
+    seed: seed_delegate,
+    write: delegates_write,
+    write_method: "Calendar/set",
+    take_back: cancel_add,
+    locks_while_writing: true,
 };
 
 const SHARING: PageKind = PageKind {
@@ -97,6 +284,11 @@ const SHARING: PageKind = PageKind {
     server: with_one_book,
     failing: "AddressBook/",
     load_method: "AddressBook/get",
+    seed: seed_share,
+    write: sharing_write,
+    write_method: "AddressBook/set",
+    take_back: cancel_add,
+    locks_while_writing: true,
 };
 
 const FILTERS: PageKind = PageKind {
@@ -105,10 +297,18 @@ const FILTERS: PageKind = PageKind {
     server: plain,
     failing: "urn:ietf:params:jmap:sieve",
     load_method: "SieveScript/get",
+    seed: seed_script,
+    write: filters_write,
+    write_method: "SieveScript/set",
+    take_back: cancel_add,
+    locks_while_writing: true,
 };
 
+/// The result of a save of the account editor: `None` until it ends.
+type Submitted = RefCell<Option<Result<(), String>>>;
+
 /// A page as Evolution holds it, with one reference of the test.
-struct Page(*mut GObject);
+struct Page(*mut GObject, Box<Submitted>);
 
 impl Page {
     /// Creates the page of `kind` for an account on `server`. The load starts.
@@ -130,7 +330,92 @@ impl Page {
             let page: *mut GObject = (kind.create)(source.as_ptr()).cast();
             assert!(!page.is_null(), "create gave no page");
             g_object_ref_sink(page.cast());
-            Self(page)
+            Self(page, Box::default())
+        }
+    }
+
+    /// Saves the page, as the account editor does on OK. [`Page::submitted`]
+    /// gives the result when the save ends.
+    fn submit(&self) {
+        *self.1.borrow_mut() = None;
+        let data: *const Submitted = &*self.1;
+        // SAFETY: a live page. The box lives as long as the page, and the
+        // test pumps the main loop until the callback ran.
+        unsafe {
+            e_mail_config_page_submit(
+                self.0.cast(),
+                ptr::null_mut(),
+                Some(submit_done),
+                data.cast_mut().cast(),
+            );
+        }
+    }
+
+    /// The result of the last [`Page::submit`], or `None` while it runs.
+    fn submitted(&self) -> Option<Result<(), String>> {
+        self.1.borrow().clone()
+    }
+
+    /// The live buttons with the label `label`.
+    fn buttons(&self, label: &str) -> Vec<*mut GtkWidget> {
+        self.widgets()
+            .into_iter()
+            // SAFETY: each widget is live.
+            .filter(|&w| unsafe {
+                is_a(w.cast(), gtk_button_get_type())
+                    && read_string(evo_sys::gtk_button_get_label(w.cast())).as_deref()
+                        == Some(label)
+            })
+            .collect()
+    }
+
+    /// Clicks the one button with the label `label`.
+    fn click(&self, label: &str) {
+        let buttons = self.buttons(label);
+        assert_eq!(buttons.len(), 1, "no single {label:?} button");
+        // SAFETY: a live button. The test gave the page time to make it usable.
+        unsafe {
+            assert!(
+                gtk_widget_is_sensitive(buttons[0]) != GFALSE,
+                "{label:?} is not usable; status: {:?}",
+                self.status()
+            );
+            gtk_button_clicked(buttons[0]);
+        }
+    }
+
+    /// Selects the first row of each list that has rows.
+    fn select_first_rows(&self) {
+        for view in self.widgets() {
+            // SAFETY: each widget is live; the path is ours to free.
+            unsafe {
+                if !is_a(view.cast(), gtk_tree_view_get_type()) {
+                    continue;
+                }
+                let model = gtk_tree_view_get_model(view);
+                if model.is_null() || gtk_tree_model_iter_n_children(model, ptr::null_mut()) == 0 {
+                    continue;
+                }
+                let path = gtk_tree_path_new_first();
+                gtk_tree_view_set_cursor(view, path, ptr::null_mut(), GFALSE);
+                gtk_tree_path_free(path);
+            }
+        }
+    }
+
+    /// Changes the state of the one check button of the page.
+    fn toggle_check_button(&self) {
+        let checks: Vec<_> = self
+            .widgets()
+            .into_iter()
+            // SAFETY: each widget is live.
+            .filter(|&w| unsafe { is_a(w.cast(), gtk_check_button_get_type()) })
+            .collect();
+        assert_eq!(checks.len(), 1, "the page has no single check button");
+        // SAFETY: a live check button.
+        unsafe {
+            let active = gtk_toggle_button_get_active(checks[0]);
+            gtk_toggle_button_set_active(checks[0], if active == GFALSE { GTRUE } else { GFALSE });
         }
     }
 
@@ -215,6 +500,29 @@ impl Drop for Page {
             g_object_unref(self.0.cast());
         }
     }
+}
+
+/// The callback of [`Page::submit`]. `data` is the [`Submitted`] of the page.
+unsafe extern "C" fn submit_done(source: *mut GObject, result: *mut GAsyncResult, data: gpointer) {
+    let mut error: *mut GError = ptr::null_mut();
+    // SAFETY: the page and the result that GIO gave to this callback.
+    let ok = unsafe { e_mail_config_page_submit_finish(source.cast(), result, &mut error) };
+    let outcome = if ok != GFALSE {
+        Ok(())
+    } else {
+        // SAFETY: a failed finish sets the error. It is ours to free.
+        unsafe {
+            let message = if error.is_null() {
+                String::new()
+            } else {
+                read_string((*error).message).unwrap_or_default()
+            };
+            g_clear_error(&mut error);
+            Err(message)
+        }
+    };
+    // SAFETY: the data that `Page::submit` gave; the page still holds it.
+    unsafe { *(*data.cast::<Submitted>()).borrow_mut() = Some(outcome) };
 }
 
 /// Whether `object` is an instance of `gtype`.
@@ -476,6 +784,260 @@ fn destroyed_during_the_load(kind: &'static PageKind, uid: &'static str) {
     });
 }
 
+/// Whether the server got a call of `method` after the first `before` calls.
+fn sent_after(server: &MockServer, before: usize, method: &str) -> bool {
+    server
+        .method_calls()
+        .iter()
+        .skip(before)
+        .any(|m| m == method)
+}
+
+/// The `/set` calls that got to the server after the first `before` calls.
+fn writes_after(server: &MockServer, before: usize) -> Vec<String> {
+    server
+        .method_calls()
+        .into_iter()
+        .skip(before)
+        .filter(|m| m.ends_with("/set"))
+        .collect()
+}
+
+/// Starts a server with the seed of `kind`, and a page that is loaded and
+/// usable on it.
+///
+/// # Safety
+///
+/// Call on the GTK test thread, after `gtk_init_check`.
+unsafe fn loaded_page(
+    kind: &'static PageKind,
+    uid: &str,
+    server: MockServerBuilder,
+) -> (MockServer, Page) {
+    let server = (kind.server)(server);
+    (kind.seed)(&server);
+    // SAFETY: the contract of this function.
+    let page = unsafe { Page::create(kind, &server, uid) };
+    assert!(
+        pump_until(|| page.usable_buttons() > 0),
+        "no load; status: {:?}",
+        page.status()
+    );
+    (server, page)
+}
+
+/// Whether the write that the test started on `page` ended. `before` is the
+/// number of calls before the write.
+fn write_ended(kind: &PageKind, server: &MockServer, before: usize, page: &Page) -> bool {
+    if kind.locks_while_writing {
+        sent_after(server, before, kind.write_method) && page.usable_buttons() > 0
+    } else {
+        page.submitted().is_some()
+    }
+}
+
+/// Save: the account editor saves a page with no change. The page sends no
+/// write, and the save succeeds.
+fn save_with_no_change_writes_nothing(kind: &'static PageKind, uid: &'static str) {
+    on_gtk(move || {
+        let _shell = TestShell::install(false);
+        // SAFETY: on the GTK test thread, after `gtk_init_check`.
+        let (server, page) = unsafe { loaded_page(kind, uid, MockServer::builder()) };
+        let before = server.method_calls().len();
+        page.submit();
+        assert!(
+            pump_until(|| page.submitted().is_some()),
+            "the save did not end"
+        );
+        assert_eq!(
+            page.submitted(),
+            Some(Ok(())),
+            "a save with no change failed"
+        );
+        pump_for(Duration::from_millis(200));
+        assert_eq!(
+            writes_after(&server, before),
+            Vec::<String>::new(),
+            "a save with no change wrote"
+        );
+    });
+}
+
+/// Save: a write gets to the server, and the page is usable after it.
+fn write_gets_to_the_server(kind: &'static PageKind, uid: &'static str) {
+    on_gtk(move || {
+        let _shell = TestShell::install(false);
+        // SAFETY: on the GTK test thread, after `gtk_init_check`.
+        let (server, page) = unsafe { loaded_page(kind, uid, MockServer::builder()) };
+        let before = server.method_calls().len();
+        // SAFETY: a loaded page on the GTK test thread.
+        unsafe { (kind.write)(&page) };
+        assert!(
+            pump_until(|| write_ended(kind, &server, before, &page)),
+            "the write did not end; calls: {:?}; status: {:?}",
+            server.method_calls(),
+            page.status()
+        );
+        assert!(
+            sent_after(&server, before, kind.write_method),
+            "no {} call: {:?}",
+            kind.write_method,
+            server.method_calls()
+        );
+        assert!(
+            !matches!(page.submitted(), Some(Err(_))),
+            "the save failed: {:?}",
+            page.submitted()
+        );
+        assert!(
+            !page.status().contains("could not"),
+            "the page shows a failure: {:?}",
+            page.status()
+        );
+        assert!(
+            page.usable_buttons() > 0,
+            "the page is not usable after the write"
+        );
+    });
+}
+
+/// Busy: while a write waits for the server, the user cannot start a
+/// second one. The page is usable again when the answer comes.
+fn write_in_flight_locks_the_page(kind: &'static PageKind, uid: &'static str) {
+    on_gtk(move || {
+        let _shell = TestShell::install(false);
+        // SAFETY: on the GTK test thread, after `gtk_init_check`.
+        let (server, page) = unsafe { loaded_page(kind, uid, MockServer::builder()) };
+        let hold = server.hold_next_method(kind.write_method);
+        let before = server.method_calls().len();
+        // SAFETY: a loaded page on the GTK test thread.
+        unsafe { (kind.write)(&page) };
+        // The change of the user can change the controls (Vacation dates).
+        let usable = page.usable_buttons();
+        hold.wait_until_held(WAIT);
+        pump_for(Duration::from_millis(100));
+        if kind.locks_while_writing {
+            assert_eq!(
+                page.usable_buttons(),
+                0,
+                "a control is usable during the write: {:?}",
+                page.usable_button_labels()
+            );
+        } else {
+            assert_eq!(
+                page.usable_buttons(),
+                usable,
+                "the page changed its controls during the save of the editor"
+            );
+            assert_eq!(page.submitted(), None, "the save ended before its answer");
+        }
+        hold.release();
+        assert!(
+            pump_until(|| write_ended(kind, &server, before, &page)),
+            "the page stayed busy after the answer; status: {:?}",
+            page.status()
+        );
+    });
+}
+
+/// Error: the server fails the write. The user sees why, and the page is
+/// usable again.
+fn failed_write_says_so(kind: &'static PageKind, uid: &'static str) {
+    on_gtk(move || {
+        let _shell = TestShell::install(false);
+        // SAFETY: on the GTK test thread, after `gtk_init_check`.
+        let (server, page) = unsafe { loaded_page(kind, uid, MockServer::builder()) };
+        {
+            let state = server.state();
+            let mut state = state.lock().unwrap();
+            state.failing_capability = Some(kind.write_method.to_owned());
+            state
+                .hostile_scenarios
+                .insert(HostileScenario::FailingAdvertisedCapability);
+        }
+        let before = server.method_calls().len();
+        // SAFETY: a loaded page on the GTK test thread.
+        unsafe { (kind.write)(&page) };
+        assert!(
+            pump_until(|| write_ended(kind, &server, before, &page)),
+            "the failed write did not end; status: {:?}",
+            page.status()
+        );
+        pump_for(Duration::from_millis(200));
+        let reported = match page.submitted() {
+            Some(Err(message)) => !message.is_empty(),
+            _ => page.status().contains("could not"),
+        };
+        assert!(
+            reported,
+            "the failure is not shown; save: {:?}; status: {:?}",
+            page.submitted(),
+            page.status()
+        );
+        assert!(
+            page.usable_buttons() > 0,
+            "the page stayed locked after a failed write"
+        );
+    });
+}
+
+/// Cancel: the user takes a write back before it gets to the server. The
+/// page sends nothing and stays usable.
+fn taken_back_write_sends_nothing(kind: &'static PageKind, uid: &'static str) {
+    on_gtk(move || {
+        let _shell = TestShell::install(false);
+        // SAFETY: on the GTK test thread, after `gtk_init_check`.
+        let (server, page) = unsafe { loaded_page(kind, uid, MockServer::builder()) };
+        let usable = page.usable_buttons();
+        let status = page.status();
+        let before = server.method_calls().len();
+        // SAFETY: a loaded page on the GTK test thread.
+        unsafe { (kind.take_back)(&page) };
+        if !kind.locks_while_writing {
+            assert!(
+                pump_until(|| page.submitted().is_some()),
+                "the save did not end"
+            );
+            assert_eq!(page.submitted(), Some(Ok(())));
+        }
+        pump_for(Duration::from_millis(300));
+        assert_eq!(
+            writes_after(&server, before),
+            Vec::<String>::new(),
+            "a write that the user took back got to the server"
+        );
+        assert_eq!(page.usable_buttons(), usable, "the controls changed");
+        assert_eq!(page.status(), status, "the status changed");
+    });
+}
+
+/// Destroyed mid-call: the editor closes while a write waits for the
+/// server. The answer comes after the destroy and changes nothing.
+fn destroyed_during_a_write(kind: &'static PageKind, uid: &'static str) {
+    on_gtk(move || {
+        let _shell = TestShell::install(false);
+        // SAFETY: on the GTK test thread, after `gtk_init_check`.
+        let (server, page) = unsafe { loaded_page(kind, uid, MockServer::builder()) };
+        let hold = server.hold_next_method(kind.write_method);
+        // SAFETY: a loaded page on the GTK test thread.
+        unsafe { (kind.write)(&page) };
+        hold.wait_until_held(WAIT);
+        page.destroy();
+        hold.release();
+        if !kind.locks_while_writing {
+            assert!(
+                pump_until(|| page.submitted().is_some()),
+                "the save did not end after the destroy"
+            );
+        }
+        pump_for(Duration::from_millis(500));
+        assert!(
+            page.widgets().is_empty(),
+            "the answer after the destroy added widgets to the page"
+        );
+    });
+}
+
 /// Makes one test for each page from one case.
 macro_rules! for_each_page {
     ($case:ident) => {
@@ -518,3 +1080,9 @@ for_each_page!(locks_offline_and_unlocks_online);
 for_each_page!(load_that_ends_offline_locks);
 for_each_page!(failed_load_says_so);
 for_each_page!(destroyed_during_the_load);
+for_each_page!(save_with_no_change_writes_nothing);
+for_each_page!(write_gets_to_the_server);
+for_each_page!(write_in_flight_locks_the_page);
+for_each_page!(failed_write_says_so);
+for_each_page!(taken_back_write_sends_nothing);
+for_each_page!(destroyed_during_a_write);
