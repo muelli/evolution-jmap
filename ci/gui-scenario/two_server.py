@@ -1,0 +1,244 @@
+# SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Shared steps of the scenarios with two Evolutions on the two-server lab."""
+
+import os
+import sys
+import time
+
+from scenario import (
+    INSTANCE,
+    LIVE_PASSWORD,
+    LIVE_USER,
+    Jmap,
+    ScenarioFailure,
+    authenticate,
+    authentication_request,
+    click_button,
+    descendants,
+    do_action,
+    double_click,
+    evolution,
+    find,
+    is_showing,
+    labelled_field,
+    menu_item,
+    pyatspi,
+    say,
+    screenshot,
+    set_text,
+    text_of,
+    wait_find,
+    wait_for,
+    window,
+    write_collection_mail_account,
+)
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "two-server-lab"))
+from rawcompare import compare, name, split  # noqa: E402, F401
+
+ACCOUNT = "JMAP two-server"
+# Delivery between the servers, and the server work on an iMIP mail.
+TRANSFER_SECONDS = 180
+RETURN_KEY = 0xFF0D
+# GUI_SCENARIO_CASES=a,b runs only these cases of a matrix scenario.
+CASES = [case for case in os.environ.get("GUI_SCENARIO_CASES", "").split(",") if case]
+
+
+def wanted(case):
+    return not CASES or case in CASES
+
+
+def setup(identity_name=None):
+    if not LIVE_USER:
+        raise ScenarioFailure("this scenario needs --live and two servers")
+    write_collection_mail_account(
+        ACCOUNT,
+        identity=(identity_name or INSTANCE.capitalize(), LIVE_USER),
+        user=LIVE_USER,
+        calendar=True,
+    )
+    say(f"setup: {INSTANCE} is {LIVE_USER}")
+
+
+def server():
+    return Jmap(user=LIVE_USER, password=LIVE_PASSWORD, rebase=True)
+
+
+def answer_passwords():
+    """Answer each password dialog, until none shows for 15 seconds."""
+    quiet_since = time.monotonic()
+    while time.monotonic() - quiet_since < 15:
+        for title in ("Mail authentication request", "Authentication request"):
+            if authentication_request(title) is not None:
+                authenticate(LIVE_PASSWORD, remember=True, title=title)
+                quiet_since = time.monotonic()
+        time.sleep(0.5)
+
+
+# Mail on the server.
+
+
+def copies(jmap, subject, role="inbox", properties=()):
+    """Return the messages of the mailbox with `role` whose subject is exactly `subject`.
+
+    The subject filter of RFC 8621 4.4.1 is fuzzy, so compare exactly.
+    """
+    box = jmap.mailbox_id(role)
+    found = jmap.call("Email/query", {"filter": {"subject": subject, "inMailbox": box}})["ids"]
+    if not found:
+        return []
+    wanted_properties = ["subject", "blobId", "threadId", "messageId", "from", "to", *properties]
+    emails = jmap.call("Email/get", {"ids": found, "properties": wanted_properties})["list"]
+    return [email for email in emails if email["subject"] == subject]
+
+
+def one_copy(jmap, subject, role="inbox", properties=(), timeout=TRANSFER_SECONDS):
+    """Wait until the mailbox with `role` has `subject`, then return its one copy."""
+    wait_for(lambda: copies(jmap, subject, role), f"{subject!r} in {role} of {INSTANCE}",
+             timeout=timeout)
+    # Stalwart's query can miss a message for a moment after delivery.
+    found, ones = [], 0
+    for _ in range(15):
+        time.sleep(1)
+        found = copies(jmap, subject, role, properties)
+        ones = ones + 1 if len(found) == 1 else 0
+        if ones == 2 or len(found) > 1:
+            break
+    if len(found) != 1:
+        raise ScenarioFailure(f"{role} of {INSTANCE} has {len(found)} copies of {subject!r}")
+    return found[0]
+
+
+# Calendars on the server.
+
+
+def calendar_name(jmap):
+    """Return the name of the default calendar of the account."""
+    calendars = jmap.call("Calendar/get", {"ids": None})["list"]
+    for calendar in calendars:
+        if calendar.get("isDefault"):
+            return calendar["name"]
+    return calendars[0]["name"]
+
+
+EVENT_PROPERTIES = ["title", "participants", "start", "duration", "timeZone", "sequence",
+                    "status", "uid", "recurrenceRules", "recurrenceOverrides"]
+
+
+def events_titled(jmap, title):
+    ids = jmap.call("CalendarEvent/query", {})["ids"]
+    if not ids:
+        return []
+    found = jmap.call("CalendarEvent/get", {"ids": ids, "properties": EVENT_PROPERTIES})
+    return [event for event in found["list"] if event.get("title") == title]
+
+
+def status_of(event, address):
+    """Return the participationStatus of `address` in `event`, or None."""
+    for participant in (event.get("participants") or {}).values():
+        email = participant.get("email") or participant.get("calendarAddress") or ""
+        if email.removeprefix("mailto:").lower() == address.lower():
+            return participant.get("participationStatus") or "needs-action"
+    return None
+
+
+def one_event(jmap, title):
+    events = events_titled(jmap, title)
+    if len(events) != 1:
+        raise ScenarioFailure(f"{len(events)} events {title!r} on the server of {INSTANCE}")
+    return events[0]
+
+
+def remove_event(jmap, title):
+    """Remove the meeting from the server, with no message to the other side."""
+    for event in events_titled(jmap, title):
+        jmap.call("CalendarEvent/set", {"destroy": [event["id"]]})
+        say(f"server: removed {title!r}")
+
+
+# Evolution.
+
+
+def attendee_status(editor, address):
+    """Return the Status cell text of `address` in the attendee table of `editor`."""
+    for table in descendants(editor, "table"):
+        names = [cell.name for cell in descendants(table, "table cell", max_depth=1)]
+        if address in names and len(names) >= names.index(address) + 4:
+            return names[names.index(address) + 3]
+    return None
+
+
+def banner(prefix):
+    """Return the showing text of the invitation that starts with `prefix`, or None."""
+    for node in descendants(evolution(), "section"):
+        try:
+            text = text_of(node)
+        except Exception:  # noqa: BLE001
+            continue
+        if text.startswith(prefix) and is_showing(node):
+            return text
+    return None
+
+
+def pick_calendar(calendar):
+    """Pick `calendar` in the list of the invitation, by typing its name.
+
+    The list is an HTML select. Its popup is not in the AT-SPI tree, but a
+    closed select takes the typed start of an option.
+    """
+    combo = wait_for(lambda: find(evolution(), "combo box", "Calendar:", showing=True),
+                     "the calendar list of the invitation")
+    combo.queryComponent().grabFocus()
+    time.sleep(0.5)
+    pyatspi.Registry.generateKeyboardEvent(0, calendar[:8], pyatspi.KEY_STRING)
+    time.sleep(1)
+    say(f"typed {calendar[:8]!r} in the calendar list")
+
+
+def create_meeting(jmap, peer, summary, calendar):
+    """Make a meeting with `peer` in `calendar` in the editor; return the server event."""
+    menu_item("File/New/Meeting")
+    editor = wait_for(lambda: window("Meeting"), "the meeting editor")
+    set_text(wait_for(lambda: labelled_field(editor, "Summary:"), "the Summary field"), summary)
+    combo = wait_for(lambda: find(editor, "combo box", prefix="    "), "the calendar of the meeting")
+    if combo.name.strip() != calendar:
+        raise ScenarioFailure(f"the meeting goes to {combo.name.strip()!r}, not {calendar!r}")
+    do_action(wait_find(None, "Add", root=editor))
+    time.sleep(1)
+    pyatspi.Registry.generateKeyboardEvent(0, peer, pyatspi.KEY_STRING)
+    pyatspi.Registry.generateKeyboardEvent(RETURN_KEY, None, pyatspi.KEY_SYM)
+    wait_for(lambda: attendee_status(editor, peer) == "Needs Action", f"{peer} in the attendee list")
+    screenshot("meeting-editor")
+    click_button(editor, "Save and Close")
+    wait_for(lambda: window("Meeting") is None, "the meeting editor closes")
+    event = wait_for(lambda: (events_titled(jmap, summary) or [None])[0], "the meeting on the server")
+    say(f"server: {summary!r} has {peer} as {status_of(event, peer)!r}")
+    return event
+
+
+def open_meeting(summary):
+    """Open the editor of the meeting `summary` in the calendar view; return its title."""
+    item = wait_find("Calendar Event", prefix=f"Calendar Event: Summary is {summary}", showing=True)
+    double_click(item)
+    title = f"Meeting — {summary}"
+    wait_for(lambda: window(title), "the meeting editor")
+    return title
+
+
+def expect_editor_status(summary, peer, status, timeout=TRANSFER_SECONDS):
+    """Open the meeting until its editor shows `peer` with `status` ("Accepted", ...)."""
+    deadline = time.monotonic() + timeout
+    while True:
+        title = open_meeting(summary)
+        shown = wait_for(lambda: attendee_status(window(title), peer), f"{peer} in the attendee list")
+        say(f"the editor shows {peer} as {shown!r}")
+        if shown == status:
+            screenshot(status.lower())
+        menu_item("File/Close", title)
+        wait_for(lambda: window(title) is None, "the meeting editor closes")
+        if shown == status:
+            return
+        if time.monotonic() > deadline:
+            raise ScenarioFailure(f"the editor of {INSTANCE} shows {peer} as {shown!r}, not {status}")
+        time.sleep(5)

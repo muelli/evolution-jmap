@@ -52,7 +52,7 @@
 # that does not need IMAP is unaffected: joining the network costs nothing
 # and changes no other scenario's behaviour.
 #
-# GUI_SCENARIO_KILLS and GUI_SCENARIO_SEED go to the scenario unchanged.
+# GUI_SCENARIO_KILLS, _SEED, _CASES and _BCC_ADDRESS go to the scenario unchanged.
 # So do GUI_SCENARIO_IDLE_SECONDS, _DROP_SECONDS, _FREEZE_SECONDS and, with
 # --live, GUI_SCENARIO_SMTP_URL, _USER and _PASSWORD (new-mail-no-refresh).
 # scenarios/sigkill-mail-sync.py reads them. The GUI_SCENARIO_SOAK_* settings
@@ -305,6 +305,8 @@ if [ "$host" -eq 0 ]; then
 		-e JMAP_LIVE_SERVER_IMAP_CONTAINER_PORT \
 		-e GUI_SCENARIO_KILLS \
 		-e GUI_SCENARIO_SEED \
+		-e GUI_SCENARIO_CASES \
+		-e GUI_SCENARIO_BCC_ADDRESS \
 		-e GUI_SCENARIO_SOAK_DURATION \
 		-e GUI_SCENARIO_SOAK_INTERVAL \
 		-e GUI_SCENARIO_SOAK_RATE \
@@ -453,6 +455,8 @@ instance_env() {
 		GUI_SCENARIO_STATE_FILE="${GUI_SCENARIO_STATE_FILE:-}"
 		GUI_SCENARIO_KILLS="${GUI_SCENARIO_KILLS:-}"
 		GUI_SCENARIO_SEED="${GUI_SCENARIO_SEED:-}"
+		GUI_SCENARIO_CASES="${GUI_SCENARIO_CASES:-}"
+		GUI_SCENARIO_BCC_ADDRESS="${GUI_SCENARIO_BCC_ADDRESS:-}"
 		GUI_SCENARIO_SOAK_DURATION="${GUI_SCENARIO_SOAK_DURATION:-}"
 		GUI_SCENARIO_SOAK_INTERVAL="${GUI_SCENARIO_SOAK_INTERVAL:-}"
 		GUI_SCENARIO_SOAK_RATE="${GUI_SCENARIO_SOAK_RATE:-}"

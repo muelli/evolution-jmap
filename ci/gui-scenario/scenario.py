@@ -436,6 +436,7 @@ class Jmap:
         self.rebase = rebase
         session = wait_for(self._session, f"JMAP session at {url}", timeout=30)
         self.api_url = self._rebased(session["apiUrl"])
+        self.download_url = self._rebased(session.get("downloadUrl") or "")
         self.account_id = account_id or session["primaryAccounts"][MAIL_CAPABILITY]
 
     def _auth_header(self):
@@ -488,6 +489,18 @@ class Jmap:
         if name == "error":
             raise ScenarioFailure(f"{method} failed: {result}")
         return result
+
+    def download(self, blob_id):
+        """Return the bytes of the blob `blob_id` of the account."""
+        url = (
+            self.download_url.replace("{accountId}", self.account_id)
+            .replace("{blobId}", blob_id)
+            .replace("{type}", "application/octet-stream")
+            .replace("{name}", "blob")
+        )
+        request = urllib.request.Request(url, headers=self._auth_header())
+        with urllib.request.urlopen(request, timeout=120) as response:
+            return response.read()
 
     def create(self, type_name, properties):
         """Create one object of `type_name` ("Calendar", ...) and return its id."""
