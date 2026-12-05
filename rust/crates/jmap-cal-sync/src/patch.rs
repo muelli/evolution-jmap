@@ -202,6 +202,8 @@ fn diff_mapped(current: &CalendarEvent, edited: &CalendarEvent) -> Map<String, V
         // value are the same state). It occurs one time, because after it the
         // baseline also shows `CLASS`.
         ("privacy", &baseline.privacy, &edited.privacy),
+        // Both sides drop a colour that is no CSS3 name, so a save keeps a hex colour.
+        ("color", &baseline.color, &edited.color),
     ] {
         let was_norm = was.as_deref().filter(|s| !s.is_empty());
         let now_norm = now.as_deref().filter(|s| !s.is_empty());
