@@ -15,6 +15,8 @@
 //! upstream release from failing this crate's build; the pin is raised by
 //! hand, on purpose, when there is a reason to.
 
+pub mod ical;
+
 use serde_json::Value;
 use vcard::tree::{cst::VcardCst, error::VcardParseError};
 
