@@ -296,6 +296,47 @@ fn websocket_push_enables_with_data_types_and_receives_state_change() {
 }
 
 #[test]
+fn websocket_push_reports_its_first_connect_after_the_push_enable() {
+    let ws_server = TestPushWsServer::start(move |mut ws, _conn_idx| {
+        // The server sends the change only after it has the enable frame.
+        if let Ok(Message::Text(_enable)) = ws.read() {
+            let change = json!({
+                "@type": "StateChange",
+                "changed": { "acc-1": { "Mailbox": "state-1" } }
+            });
+            ws.send(Message::Text(change.to_string().into())).unwrap();
+        }
+        while let Ok(msg) = ws.read() {
+            if msg.is_close() {
+                break;
+            }
+        }
+    });
+
+    let http_server = start_session_server(ws_server.ws_url());
+    let client = Client::builder()
+        .connect(http_server.origin(), Credentials::basic("user", "pass"))
+        .unwrap();
+    let mut sub = client.websocket_push(&["Mailbox"]).unwrap();
+
+    let first = sub
+        .recv_item_timeout(Duration::from_secs(3))
+        .expect("first item arrives");
+    assert_eq!(
+        first,
+        WebSocketPushItem::Connected,
+        "the first connect must be reported before the first change"
+    );
+    let second = sub
+        .recv_item_timeout(Duration::from_secs(3))
+        .expect("second item arrives");
+    assert!(matches!(second, WebSocketPushItem::State(_)));
+    assert_eq!(sub.reconnect_count(), 0);
+
+    sub.stop();
+}
+
+#[test]
 fn websocket_push_resumes_with_push_state_on_reconnect() {
     let enable_frames = Arc::new(Mutex::new(Vec::new()));
     let e_frames = Arc::clone(&enable_frames);
@@ -357,6 +398,11 @@ fn websocket_push_resumes_with_push_state_on_reconnect() {
         .websocket_push_with_timeouts(&["Mailbox"], timeouts)
         .unwrap();
 
+    assert_eq!(
+        sub.recv_item_timeout(Duration::from_secs(5)),
+        Some(WebSocketPushItem::Connected),
+        "the first connect comes first"
+    );
     // 1. First event arrives with initial pushState
     let first = sub
         .recv_item_timeout(Duration::from_secs(3))
@@ -382,7 +428,7 @@ fn websocket_push_resumes_with_push_state_on_reconnect() {
             assert_eq!(push_state.as_deref(), Some("token-ps-42"));
             assert_eq!(reconnect_count, 1);
         }
-        WebSocketPushItem::State(s) => panic!("unexpected state item: {:?}", s),
+        other => panic!("unexpected item: {other:?}"),
     }
 
     // 3. Post-reconnect StateChange arrives with updated pushState
@@ -458,6 +504,11 @@ fn websocket_push_ping_pong_keepalive_and_dead_connection_detection() {
         .websocket_push_with_timeouts(&["Mailbox"], timeouts)
         .unwrap();
 
+    assert_eq!(
+        sub.recv_item_timeout(Duration::from_secs(5)),
+        Some(WebSocketPushItem::Connected),
+        "the first connect comes first"
+    );
     // Await keepalive failure and subsequent reconnection
     let item = sub
         .recv_item_timeout(Duration::from_secs(3))
@@ -469,7 +520,7 @@ fn websocket_push_ping_pong_keepalive_and_dead_connection_detection() {
         } => {
             assert!(reconnect_count >= 1);
         }
-        WebSocketPushItem::State(_) => panic!("unexpected state change"),
+        other => panic!("unexpected item: {other:?}"),
     }
 
     assert!(sub.reconnect_count() >= 1);
@@ -525,6 +576,11 @@ fn websocket_push_set_headers_updates_credentials_on_reconnect() {
     )]);
     sub.drop_connection();
 
+    assert_eq!(
+        sub.recv_item_timeout(Duration::from_secs(5)),
+        Some(WebSocketPushItem::Connected),
+        "the first connect comes first"
+    );
     // Await reconnection item
     let reconnected = sub
         .recv_item_timeout(Duration::from_secs(3))

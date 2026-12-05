@@ -1614,6 +1614,10 @@ pub enum WebSocketPushItem {
         /// The total number of successful reconnections so far.
         reconnect_count: u64,
     },
+    /// The first connection attempt gave a socket, and the client sent
+    /// `WebSocketPushEnable` on it. The server sends no `StateChange` for a
+    /// change from before this item.
+    Connected,
 }
 
 /// Internal handles bundled together across reconnect attempts.
@@ -1771,7 +1775,7 @@ impl WebSocketPushSubscription {
             let remaining = deadline - now;
             match self.receiver.recv_timeout(remaining).ok()? {
                 WebSocketPushItem::State(change) => return Some(change),
-                WebSocketPushItem::Reconnected { .. } => continue,
+                WebSocketPushItem::Reconnected { .. } | WebSocketPushItem::Connected => continue,
             }
         }
     }
@@ -2074,6 +2078,10 @@ fn connect_and_stream_push(
     let json_str = serde_json::to_string(&enable).map_err(Error::Json)?;
     ws.send(tungstenite::Message::Text(json_str.into()))
         .map_err(|e| Error::Transport(format!("failed to send push enable: {e}")))?;
+    if !is_reconnect {
+        // Send this after the enable frame: before it, the server pushes nothing.
+        let _ = sender.send(WebSocketPushItem::Connected);
+    }
 
     let mut last_ping = Instant::now();
     let mut ping_in_flight: Option<Instant> = None;

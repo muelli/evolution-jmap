@@ -330,9 +330,9 @@ impl PushRefresh {
     /// (`jmap-mail`, message vs. folder list) needs it.
     ///
     /// `refresh` also runs with all of `types` after the stream connects
-    /// again, because the changes of the gap get no push. On the WebSocket
-    /// of the requests it runs one time when push is up for the first time,
-    /// because a change after the last read of the caller got no push.
+    /// again, because the changes of the gap get no push. It also runs one
+    /// time when push is up for the first time, because a change after the
+    /// last read of the caller got no push.
     pub fn start(
         url: String,
         headers: Vec<(String, String)>,
@@ -356,6 +356,7 @@ impl PushRefresh {
                 Some(match subscription.recv_item_timeout(POLL_INTERVAL)? {
                     EventSourceItem::State(change) => PushEvent::State(change),
                     EventSourceItem::Reconnected { .. } => PushEvent::Reconnected,
+                    EventSourceItem::Connected => PushEvent::Connected,
                 })
             },
             refresh,
@@ -383,6 +384,7 @@ impl PushRefresh {
                 Some(match subscription.recv_item_timeout(POLL_INTERVAL)? {
                     WebSocketPushItem::State(change) => PushEvent::State(change),
                     WebSocketPushItem::Reconnected { .. } => PushEvent::Reconnected,
+                    WebSocketPushItem::Connected => PushEvent::Connected,
                 })
             },
             refresh,
@@ -929,6 +931,18 @@ mod tests {
         );
     }
 
+    /// Waits for the one refresh that the first connect of a stream gives.
+    fn wait_for_first_connect_refresh(refreshes: &AtomicUsize) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while refreshes.load(Ordering::SeqCst) == 0 {
+            assert!(
+                Instant::now() < deadline,
+                "the first connect gave no refresh"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     /// The full pump, over a real socket: the mock pushes a `StateChange`,
     /// the reader receives it, and the refresh action runs.
     #[test]
@@ -953,10 +967,11 @@ mod tests {
         );
 
         server.wait_for_event_source_subscriber(Duration::from_secs(5));
+        wait_for_first_connect_refresh(&refreshes);
         server.push_state_change(&change("a1", "ContactCard"));
 
         let deadline = Instant::now() + Duration::from_secs(5);
-        while refreshes.load(Ordering::SeqCst) == 0 {
+        while refreshes.load(Ordering::SeqCst) < 2 {
             assert!(Instant::now() < deadline, "the refresh action never ran");
             thread::sleep(Duration::from_millis(10));
         }
@@ -988,6 +1003,7 @@ mod tests {
         );
 
         server.wait_for_event_source_subscriber(Duration::from_secs(5));
+        wait_for_first_connect_refresh(&refreshes);
         server.push_state_change(&change("someone-else", "ContactCard"));
         // Then push one that concerns this backend. This proves that the
         // pump was running and reading all the time, not only slow. Without
@@ -995,13 +1011,13 @@ mod tests {
         server.push_state_change(&change("a1", "ContactCard"));
 
         let deadline = Instant::now() + Duration::from_secs(5);
-        while refreshes.load(Ordering::SeqCst) == 0 {
+        while refreshes.load(Ordering::SeqCst) < 2 {
             assert!(Instant::now() < deadline, "the second push never arrived");
             thread::sleep(Duration::from_millis(10));
         }
         assert_eq!(
             refreshes.load(Ordering::SeqCst),
-            1,
+            2,
             "only the push naming this backend's account may refresh it"
         );
     }
@@ -1033,23 +1049,24 @@ mod tests {
         );
 
         server.wait_for_event_source_subscriber(Duration::from_secs(5));
+        wait_for_first_connect_refresh(&refreshes);
         server.push_state_change(&change_with_state("a1", "ContactCard", "s1"));
 
         let deadline = Instant::now() + Duration::from_secs(5);
-        while refreshes.load(Ordering::SeqCst) < 1 {
+        while refreshes.load(Ordering::SeqCst) < 2 {
             assert!(Instant::now() < deadline, "the first push never refreshed");
             thread::sleep(Duration::from_millis(10));
         }
 
         // The same state again must not cause a second refresh. Push a new
         // state immediately after it, and wait for THAT refresh. If the
-        // repeat counted incorrectly, the count would be 3, not 2, after the
+        // repeat counted incorrectly, the count would be 4, not 3, after the
         // new state arrives.
         server.push_state_change(&change_with_state("a1", "ContactCard", "s1"));
         server.push_state_change(&change_with_state("a1", "ContactCard", "s2"));
 
         let deadline = Instant::now() + Duration::from_secs(5);
-        while refreshes.load(Ordering::SeqCst) < 2 {
+        while refreshes.load(Ordering::SeqCst) < 3 {
             assert!(Instant::now() < deadline, "the new state never refreshed");
             thread::sleep(Duration::from_millis(10));
         }
@@ -1058,8 +1075,8 @@ mod tests {
         thread::sleep(Duration::from_millis(200));
         assert_eq!(
             refreshes.load(Ordering::SeqCst),
-            2,
-            "the repeated state must not have produced a third refresh"
+            3,
+            "the repeated state must not have produced one more refresh"
         );
     }
 
@@ -1086,15 +1103,20 @@ mod tests {
             move |types: &[String]| sink.lock().unwrap().push(types.to_vec()),
         );
         server.wait_for_event_source_subscriber(Duration::from_secs(5));
-        assert!(
-            seen.lock().unwrap().is_empty(),
-            "the first connection is not a gap"
-        );
+        let all = names(&["ContactCard", "AddressBook"]);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while seen.lock().unwrap().is_empty() {
+            assert!(
+                Instant::now() < deadline,
+                "the first connect gave no refresh"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
 
         push.drop_connection();
 
         let deadline = Instant::now() + Duration::from_secs(10);
-        while seen.lock().unwrap().is_empty() {
+        while seen.lock().unwrap().len() < 2 {
             assert!(
                 Instant::now() < deadline,
                 "the stream connected again, but no refresh ran for the gap"
@@ -1103,8 +1125,8 @@ mod tests {
         }
         assert_eq!(
             *seen.lock().unwrap(),
-            vec![names(&["ContactCard", "AddressBook"])],
-            "one refresh, for each watched type"
+            vec![all.clone(), all],
+            "one refresh for the first connect and one for the gap, each for each watched type"
         );
     }
 
@@ -1386,6 +1408,7 @@ mod tests {
             },
         );
         server.wait_for_event_source_subscriber(Duration::from_secs(5));
+        wait_for_first_connect_refresh(&refreshes);
 
         push.stop();
         server.push_state_change(&change("a1", "ContactCard"));
@@ -1393,7 +1416,7 @@ mod tests {
         thread::sleep(Duration::from_millis(500));
         assert_eq!(
             refreshes.load(Ordering::SeqCst),
-            0,
+            1,
             "a push arriving after stop() returned must not run the refresh action"
         );
     }
@@ -1423,6 +1446,7 @@ mod tests {
             },
         );
         server.wait_for_event_source_subscriber(Duration::from_secs(5));
+        wait_for_first_connect_refresh(&refreshes);
 
         drop(push);
         server.push_state_change(&change("a1", "ContactCard"));
@@ -1430,7 +1454,7 @@ mod tests {
         thread::sleep(Duration::from_millis(500));
         assert_eq!(
             refreshes.load(Ordering::SeqCst),
-            0,
+            1,
             "a push arriving after the PushRefresh is dropped must not run the refresh action"
         );
     }
