@@ -37,6 +37,7 @@ use std::ffi::CString;
 use std::path::PathBuf;
 use std::ptr;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use eds_sys::{
     CamelProvider, CamelService, CamelStore, camel_service_get_user_cache_dir,
@@ -282,6 +283,42 @@ impl Drop for Account {
             // already failed is not improved by a panic during its teardown.
             let _ = std::fs::remove_dir_all(&self.directory);
         }
+    }
+}
+
+/// Connects `account` and waits for the refresh of the first push connect.
+/// The store lists its folders before the stream is up, so that refresh ends
+/// with a `Mailbox/changes`.
+pub fn connect_and_wait_for_push(account: &Account, server: &MockServer, sync: MailSync) {
+    let hold = server.hold_event_source();
+    account.connect(sync);
+    account
+        .jmap()
+        .folders(0)
+        .expect("a connected store lists its folders");
+    let changes = calls_of(server, "Mailbox/changes");
+    hold.release();
+    wait_for_calls(server, "Mailbox/changes", changes + 1);
+}
+
+/// The number of `method` calls that the server got.
+pub fn calls_of(server: &MockServer, method: &str) -> usize {
+    server
+        .method_calls()
+        .iter()
+        .filter(|call| call.as_str() == method)
+        .count()
+}
+
+/// Waits until the server got `count` calls of `method` in all.
+pub fn wait_for_calls(server: &MockServer, method: &str, count: usize) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while calls_of(server, method) < count {
+        assert!(
+            Instant::now() < deadline,
+            "the server got no {method} call number {count}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
     }
 }
 

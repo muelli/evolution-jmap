@@ -135,9 +135,10 @@ fn keep_offline_copy(folder: *mut CamelFolder) {
 
 /// Opens the archive, sets its offline option, closes it, and restarts the
 /// account. Returns the restarted account, connected, with no folder open.
+/// Each account waits for the refresh of its first push connect.
 fn restart_after_archive_option(server: &MockServer) -> Account {
     let first = Account::open().keep_directory();
-    first.connect(sync_against(server));
+    common::connect_and_wait_for_push(&first, server, sync_against(server));
     let archive = open(&first, "Archive");
     keep_offline_copy(archive);
     // SAFETY: the one reference that `open` returned.
@@ -146,7 +147,7 @@ fn restart_after_archive_option(server: &MockServer) -> Account {
     drop(first);
 
     let restarted = Account::open_at(directory);
-    restarted.connect(sync_against(server));
+    common::connect_and_wait_for_push(&restarted, server, sync_against(server));
     restarted
 }
 
@@ -311,12 +312,8 @@ fn with_the_account_option_off_the_offline_sync_downloads_a_closed_folder_with_i
 #[test]
 fn on_the_main_thread_a_closed_folder_with_its_own_option_is_given_with_no_request() {
     let server = server_with_two_folders();
+    // The restarted store listed its folders once, as Evolution does at start.
     let restarted = restart_after_archive_option(&server);
-    // The connected store lists its folders once, as Evolution does at start.
-    restarted
-        .jmap()
-        .folders(0)
-        .expect("a connected store lists its folders");
     let calls_before = server.method_calls().len();
 
     // SAFETY: the default context exists for the life of the process. This
