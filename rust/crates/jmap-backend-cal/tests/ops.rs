@@ -1756,8 +1756,10 @@ fn a_save_the_user_chose_not_to_send_asks_the_server_for_nothing() {
     assert!(fixture.sent().is_empty(), "sent {:?}", fixture.sent());
 }
 
+/// Evolution sets `E_CAL_OPERATION_FLAG_DISABLE_ITIP_MESSAGE` on each delete by
+/// the organizer, also after "Delete and Send Notice".
 #[test]
-fn a_removal_passes_its_itip_through_to_the_server() {
+fn an_organisers_removal_cancels_with_or_without_the_flag() {
     let fixture = Fixture::start();
     let sync = fixture.scheduling_sync();
     let quiet = create_meeting_with_uid(&sync, Itip::Suppress, "quiet@localhost");
@@ -1772,7 +1774,7 @@ fn a_removal_passes_its_itip_through_to_the_server() {
             GTRUE
         );
     }
-    assert!(fixture.sent().is_empty(), "sent {:?}", fixture.sent());
+    assert_eq!(fixture.sent(), ["CANCEL"]);
 
     let loud = CString::new(loud).unwrap();
     // SAFETY: as above.
@@ -1782,7 +1784,76 @@ fn a_removal_passes_its_itip_through_to_the_server() {
             GTRUE
         );
     }
-    assert_eq!(fixture.sent(), ["CANCEL"]);
+    assert_eq!(fixture.sent(), ["CANCEL", "CANCEL"]);
+}
+
+/// [`MEETING`] as an invitation from Vera that Olga answers with `status`.
+fn invitation(status: &str) -> String {
+    format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:REQUEST\r\n{}END:VCALENDAR\r\n",
+        MEETING
+            .replace(
+                "ORGANIZER;CN=Olga:mailto:olga@example.com",
+                "ORGANIZER:mailto:vera@example.com",
+            )
+            .replace(
+                "ATTENDEE;CN=Olga;PARTSTAT=ACCEPTED:mailto:olga@example.com",
+                &format!("ATTENDEE;PARTSTAT={status}:mailto:olga@example.com"),
+            )
+            .replace(
+                "ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:vera@example.com",
+                "ATTENDEE;PARTSTAT=ACCEPTED:mailto:vera@example.com",
+            )
+    )
+}
+
+impl Fixture {
+    fn stored(&self) -> usize {
+        let state = self.server.state();
+        let state = state.lock().unwrap();
+        state
+            .account(&self.account_id)
+            .unwrap()
+            .calendar_events
+            .len()
+    }
+
+    /// The iCalendar text of each REPLY the server sent.
+    fn replies(&self) -> Vec<String> {
+        let state = self.server.state();
+        let state = state.lock().unwrap();
+        state
+            .account(&self.account_id)
+            .unwrap()
+            .scheduling_outbox
+            .iter()
+            .filter(|message| message.method == "REPLY")
+            .map(|message| message.ical.clone())
+            .collect()
+    }
+}
+
+#[test]
+fn a_guests_removal_with_the_flag_sends_no_answer() {
+    let fixture = Fixture::start();
+    let sync = fixture.scheduling_sync();
+    let saved = sync
+        .save_component_with(
+            &invitation("ACCEPTED"),
+            None,
+            Itip::Received { reply: false },
+        )
+        .unwrap();
+    let uid = CString::new(saved.uid).unwrap();
+    let mut error: *mut GError = ptr::null_mut();
+    // SAFETY: a NUL-terminated uid and a valid error out-parameter.
+    unsafe {
+        assert_eq!(
+            ops::remove_component(&sync, uid.as_ptr(), Itip::Suppress, &mut error),
+            GTRUE
+        );
+    }
+    assert!(fixture.sent().is_empty(), "sent {:?}", fixture.sent());
 }
 
 #[test]

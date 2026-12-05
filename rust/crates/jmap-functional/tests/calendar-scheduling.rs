@@ -28,6 +28,8 @@ use jmap_proto::Id;
 
 const ORGANIZER: &str = "mailto:olga@example.com";
 const SENT_GUEST: &str = "mailto:vera@example.com";
+/// Must match `QUIET_GUEST` in `cal-scheduling-client.c`.
+const QUIET_GUEST: &str = "mailto:ida@example.com";
 /// Must match `UNREACHABLE_GUEST` in `cal-scheduling-client.c`.
 const UNREACHABLE_GUEST: &str = "urn:uuid:5f0c9a4e-0000-4000-8000-0000000000d1";
 
@@ -142,12 +144,13 @@ fn by_default_the_server_tells_the_guests_and_evolution_is_told_not_to() {
         );
     }
     // The meeting sent without flags gets a REQUEST and then a CANCEL. The
-    // meeting that the user does not send asks the server for nothing, so
-    // its guest (Ida) gets no message.
+    // meeting that the user does not send gets no REQUEST, but its delete
+    // cancels: Evolution sets the flag on each delete by the organizer.
     assert_eq!(
         run.sent,
         [
             ("REQUEST".to_owned(), SENT_GUEST.to_owned()),
+            ("CANCEL".to_owned(), QUIET_GUEST.to_owned()),
             ("CANCEL".to_owned(), SENT_GUEST.to_owned()),
         ],
         "{}",
@@ -172,6 +175,7 @@ fn an_old_calendar_auto_schedule_off_still_has_the_server_tell_the_guests() {
         run.sent,
         [
             ("REQUEST".to_owned(), SENT_GUEST.to_owned()),
+            ("CANCEL".to_owned(), QUIET_GUEST.to_owned()),
             ("CANCEL".to_owned(), SENT_GUEST.to_owned()),
         ],
         "{}",

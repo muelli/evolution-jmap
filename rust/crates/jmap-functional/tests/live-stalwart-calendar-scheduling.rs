@@ -304,8 +304,8 @@ fn a_meeting_saved_in_evolution_reaches_the_guest_once_and_the_answer_comes_back
     );
 
     // A new Evolution view of the calendar of the organizer shows the
-    // answer. Then it removes the two meetings: the sent meeting with a
-    // cancellation, the other meeting without.
+    // answer. Then it removes the two meetings. Each delete by the organizer
+    // sends a cancellation, also with the flag.
     let settled = run_client(
         "settle",
         port,

@@ -159,9 +159,42 @@ fn with_the_switch_on_a_change_evolution_said_not_to_announce_mails_nobody() {
         .expect("the meeting is created");
     sync.save_component_with(&meeting(&[VERA]), Some(&saved.uid), Itip::Suppress)
         .expect("the edit is saved");
+    assert_eq!(fixture.sent(), Vec::<(String, String)>::new());
+}
+
+/// Evolution sets `E_CAL_OPERATION_FLAG_DISABLE_ITIP_MESSAGE` on each delete by
+/// the organizer, also after "Delete and Send Notice" (`comp-util.c`).
+#[test]
+fn deleting_a_meeting_the_user_organises_cancels_also_with_the_flag() {
+    let fixture = Fixture::start();
+    let sync = fixture.sync(true);
+    let saved = sync
+        .save_component(&meeting(&[VERA, IDA]), None)
+        .expect("the meeting is created");
     sync.remove_component_with(&saved.uid, Itip::Suppress)
         .expect("the meeting is deleted");
+    assert_eq!(
+        fixture.sent(),
+        vec![cancel(IDA), cancel(VERA), request(IDA), request(VERA)]
+    );
+    assert_eq!(fixture.stored(), 0);
+}
+
+#[test]
+fn a_guest_who_deletes_with_the_flag_sends_no_answer() {
+    let fixture = Fixture::start();
+    let sync = fixture.sync(true);
+    let invitation = meeting(&[]).replace(
+        &format!("ORGANIZER;CN=Olga:{OLGA}\r\nATTENDEE;CN=Olga;PARTSTAT=ACCEPTED:{OLGA}"),
+        &format!("ORGANIZER:{VERA}\r\nATTENDEE;PARTSTAT=ACCEPTED:{OLGA}"),
+    );
+    let saved = sync
+        .save_component_with(&invitation, None, Itip::Received { reply: false })
+        .expect("the guest copy is stored");
+    sync.remove_component_with(&saved.uid, Itip::Suppress)
+        .expect("the guest copy is deleted");
     assert_eq!(fixture.sent(), Vec::<(String, String)>::new());
+    assert_eq!(fixture.stored(), 0);
 }
 
 #[test]

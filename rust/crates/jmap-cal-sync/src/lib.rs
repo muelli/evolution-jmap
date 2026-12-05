@@ -127,15 +127,18 @@ pub enum Itip {
     #[default]
     Send,
     /// Ask the server to send nothing for this change.
+    ///
+    /// A remove of a meeting that this account organises still sends the
+    /// CANCEL: see [`CalSync::remove_component_with`].
     Suppress,
     /// The change comes from a received iTIP message or an import, not from the user.
     ///
     /// On a create or edit, the server sends at most the user's answer to
     /// another organizer, and only when `reply` is true. See
     /// [`CalSync::save_component_with`]. On a remove, the server never sends
-    /// anything: [`CalSync::remove_component_with`] ignores `reply`, because a
-    /// removal this variant describes always comes from a received CANCEL,
-    /// and RFC 5546 defines no response to a CANCEL.
+    /// anything: [`CalSync::remove_component_with`] ignores `reply`. Such a
+    /// removal comes from a received CANCEL, which RFC 5546 does not answer,
+    /// or from a declined invitation, whose answer goes out with a save first.
     Received {
         /// False when EDS set `E_CAL_OPERATION_FLAG_DISABLE_ITIP_MESSAGE`.
         reply: bool,
@@ -656,12 +659,16 @@ impl CalSync {
 
     /// [`CalSync::remove_component`], with a value that tells if the guests can
     /// get messages.
+    ///
+    /// [`Itip::Suppress`] stops only the answer of a guest. Evolution sets it on
+    /// each delete by the organizer, also after "Delete and Send Notice", and
+    /// sends no CANCEL itself. RFC 5546 3.2.5 requires the CANCEL, and the EDS
+    /// CalDAV backend also sends it (`Schedule-Reply`, RFC 6638 8.1, is for guests).
     pub fn remove_component_with(&self, uid: &str, itip: Itip) -> Result<(), SyncError> {
         let schedule = match itip {
-            // A removal that `Itip::Received` marks always comes from a
-            // received CANCEL: it is the only iTip method a receive turns
-            // into a delete. RFC 5546 defines no response to a CANCEL, so
-            // this never schedules, whatever `reply` says.
+            Itip::Suppress if self.server_schedules => self.organises(uid)?,
+            // A received CANCEL (RFC 5546 has no answer to it) or a declined
+            // invitation, whose answer the calendar backend sent before.
             Itip::Received { .. } => {
                 let own = self.own_addresses()?;
                 if organised_here(&self.fetch(uid)?, &own) {
@@ -694,6 +701,19 @@ impl CalSync {
             return Err(refused(error, schedule, None));
         }
         Ok(())
+    }
+
+    /// Whether this account organises the event `uid`. False when the server does not have it.
+    fn organises(&self, uid: &str) -> Result<bool, SyncError> {
+        let event = match self.fetch(uid) {
+            Ok(event) => event,
+            Err(SyncError::NotFound(_)) => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        match event.is_origin {
+            Some(origin) => Ok(origin),
+            None => Ok(organised_here(&event, &self.own_addresses()?)),
+        }
     }
 
     /// What changed since `since` (`get_changes_sync`).
