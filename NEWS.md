@@ -14,6 +14,9 @@ SPDX-License-Identifier: GPL-3.0-or-later
   gives up after the connect timeout, and a stopped operation stops it.
   Before, a slow name lookup could hold all requests of the account
   for as long as the system resolver waited.
+- A WebSocket request that gets no answer in time fails alone. Before,
+  its timeout closed the WebSocket, and each other request in flight
+  failed with no word on whether the server ran it.
 - A server that sends a flood of small WebSocket messages no longer
   blocks the requests of the account, and the memory use stays low.
   Before, a request could wait as long as the flood lasted, and the
