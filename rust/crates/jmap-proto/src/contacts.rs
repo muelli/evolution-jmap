@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::id::Id;
+use crate::methods::{ParseRequest, ParseResponse};
 use crate::state::UtcDate;
 
 /// An address book (RFC 9610 §2).
@@ -2912,89 +2913,10 @@ impl<'de> serde::Deserialize<'de> for LanguagePref {
 }
 
 /// `ContactCard/parse` arguments (RFC 9610 §3.4).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-#[non_exhaustive]
-pub struct ContactCardParseRequest {
-    /// The id of the account the blobs belong to.
-    pub account_id: Id,
-    /// The ids of the blobs to parse as contact cards.
-    pub blob_ids: Vec<Id>,
-    /// The properties to return for each parsed card. All properties if absent.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub properties: Option<Vec<String>>,
-}
-
-impl ContactCardParseRequest {
-    /// Create a request for the given account and blob ids.
-    pub fn new(
-        account_id: impl Into<Id>,
-        blob_ids: impl IntoIterator<Item = impl Into<Id>>,
-    ) -> Self {
-        Self {
-            account_id: account_id.into(),
-            blob_ids: blob_ids.into_iter().map(Into::into).collect(),
-            properties: None,
-        }
-    }
-
-    /// Set the properties to return for each parsed card.
-    pub fn properties(mut self, properties: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        self.properties = Some(properties.into_iter().map(Into::into).collect());
-        self
-    }
-}
+pub type ContactCardParseRequest = ParseRequest;
 
 /// `ContactCard/parse` response (RFC 9610 §3.4).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-#[non_exhaustive]
-pub struct ContactCardParseResponse {
-    /// The id of the account the blobs belong to.
-    pub account_id: Id,
-    /// The successfully parsed cards, keyed by the blob id they came from.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub parsed: Option<BTreeMap<Id, ContactCard>>,
-    /// The ids of blobs that could not be parsed as a contact card.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub not_parsable: Option<Vec<Id>>,
-    /// The ids of blobs that do not exist or the account cannot read.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub not_found: Option<Vec<Id>>,
-}
-
-impl ContactCardParseResponse {
-    /// Create an empty response for the given account with nothing parsed yet.
-    pub fn new(account_id: impl Into<Id>) -> Self {
-        Self {
-            account_id: account_id.into(),
-            parsed: None,
-            not_parsable: None,
-            not_found: None,
-        }
-    }
-
-    /// Set the successfully parsed cards.
-    pub fn with_parsed(mut self, parsed: BTreeMap<Id, ContactCard>) -> Self {
-        self.parsed = Some(parsed);
-        self
-    }
-
-    /// Set the ids of blobs that could not be parsed.
-    pub fn with_not_parsable(
-        mut self,
-        not_parsable: impl IntoIterator<Item = impl Into<Id>>,
-    ) -> Self {
-        self.not_parsable = Some(not_parsable.into_iter().map(Into::into).collect());
-        self
-    }
-
-    /// Set the ids of blobs that do not exist or the account cannot read.
-    pub fn with_not_found(mut self, not_found: impl IntoIterator<Item = impl Into<Id>>) -> Self {
-        self.not_found = Some(not_found.into_iter().map(Into::into).collect());
-        self
-    }
-}
+pub type ContactCardParseResponse = ParseResponse<ContactCard>;
 
 /// The `SetError` types RFC 9610 §3.2 adds for `ContactCard/set`.
 pub mod contact_card_set_error {

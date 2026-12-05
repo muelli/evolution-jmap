@@ -16,7 +16,7 @@ use serde_json::Value;
 
 use crate::error::SetError;
 use crate::id::Id;
-use crate::methods::SetRequest;
+use crate::methods::{ParseRequest, ParseResponse, SetRequest};
 #[cfg(feature = "principals")]
 use crate::principals::Principal;
 use crate::state::UtcDate;
@@ -1995,89 +1995,10 @@ pub const PER_USER_PROPERTIES: &[&str] = &[
 ];
 
 /// `CalendarEvent/parse` arguments (draft-ietf-jmap-calendars-33 §5.13).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-#[non_exhaustive]
-pub struct CalendarEventParseRequest {
-    /// The account to act on.
-    pub account_id: Id,
-    /// Blob ids of the iCalendar data to parse.
-    pub blob_ids: Vec<Id>,
-    /// Which `CalendarEvent` properties to return. Defaults to all.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub properties: Option<Vec<String>>,
-}
-
-impl CalendarEventParseRequest {
-    /// Create a new `CalendarEventParseRequest` for the given account and blobs.
-    pub fn new(
-        account_id: impl Into<Id>,
-        blob_ids: impl IntoIterator<Item = impl Into<Id>>,
-    ) -> Self {
-        Self {
-            account_id: account_id.into(),
-            blob_ids: blob_ids.into_iter().map(Into::into).collect(),
-            properties: None,
-        }
-    }
-
-    /// Set which properties to return.
-    pub fn properties(mut self, properties: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        self.properties = Some(properties.into_iter().map(Into::into).collect());
-        self
-    }
-}
+pub type CalendarEventParseRequest = ParseRequest;
 
 /// `CalendarEvent/parse` response (draft-ietf-jmap-calendars-33 §5.13).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-#[non_exhaustive]
-pub struct CalendarEventParseResponse {
-    /// The account acted on.
-    pub account_id: Id,
-    /// Parsed events, keyed by the blob id they came from.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub parsed: Option<BTreeMap<Id, CalendarEvent>>,
-    /// Blob ids that could not be parsed as a calendar event.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub not_parsable: Option<Vec<Id>>,
-    /// Blob ids that do not exist.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub not_found: Option<Vec<Id>>,
-}
-
-impl CalendarEventParseResponse {
-    /// Create a new `CalendarEventParseResponse` for the given account.
-    pub fn new(account_id: impl Into<Id>) -> Self {
-        Self {
-            account_id: account_id.into(),
-            parsed: None,
-            not_parsable: None,
-            not_found: None,
-        }
-    }
-
-    /// Set the parsed events.
-    pub fn with_parsed(mut self, parsed: BTreeMap<Id, CalendarEvent>) -> Self {
-        self.parsed = Some(parsed);
-        self
-    }
-
-    /// Set the blob ids that could not be parsed.
-    pub fn with_not_parsable(
-        mut self,
-        not_parsable: impl IntoIterator<Item = impl Into<Id>>,
-    ) -> Self {
-        self.not_parsable = Some(not_parsable.into_iter().map(Into::into).collect());
-        self
-    }
-
-    /// Set the blob ids that do not exist.
-    pub fn with_not_found(mut self, not_found: impl IntoIterator<Item = impl Into<Id>>) -> Self {
-        self.not_found = Some(not_found.into_iter().map(Into::into).collect());
-        self
-    }
-}
+pub type CalendarEventParseResponse = ParseResponse<CalendarEvent>;
 
 /// Calendars capability properties (draft-ietf-jmap-calendars-33 §1.5.1).
 ///
