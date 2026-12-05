@@ -132,6 +132,94 @@ pub unsafe fn shell_is_offline() -> bool {
     unsafe { e_shell_get_online(shell) == GFALSE || e_shell_get_network_available(shell) == GFALSE }
 }
 
+/// The shell singleton, or NULL when no shell runs. A page watches its
+/// `online` and `network-available` properties.
+///
+/// In a test, this is the stand-in object of a [`TestShell`] on this thread.
+///
+/// # Safety
+///
+/// Call on the main loop.
+pub(crate) unsafe fn default_shell() -> *mut gobject_sys::GObject {
+    #[cfg(test)]
+    {
+        let shell = TEST_SHELL.get();
+        if !shell.is_null() {
+            return shell;
+        }
+    }
+    // SAFETY: no arguments; the shell singleton is NULL or lives for the process.
+    unsafe { e_shell_get_default().cast() }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The stand-in shell of [`default_shell`] in a test, or NULL.
+    static TEST_SHELL: std::cell::Cell<*mut gobject_sys::GObject> =
+        const { std::cell::Cell::new(ptr::null_mut()) };
+}
+
+/// A plain object that stands in for the shell on this thread until the drop.
+/// A page that is built while it exists watches it, as it watches the shell.
+#[cfg(test)]
+pub(crate) struct TestShell {
+    object: *mut gobject_sys::GObject,
+    _offline: ShellOffline,
+}
+
+#[cfg(test)]
+impl TestShell {
+    /// Installs a stand-in shell that is online or offline.
+    pub(crate) fn install(offline: bool) -> Self {
+        // SAFETY: a new plain object; this guard owns the one reference.
+        let object = unsafe {
+            gobject_sys::g_object_new_with_properties(
+                gobject_sys::G_TYPE_OBJECT,
+                0,
+                ptr::null_mut(),
+                ptr::null(),
+            )
+        };
+        TEST_SHELL.set(object);
+        Self {
+            object,
+            _offline: ShellOffline::set(offline),
+        }
+    }
+
+    /// Changes the online state and emits `notify::online`, as the shell does.
+    ///
+    /// # Safety
+    ///
+    /// Call on the main loop of the test.
+    pub(crate) unsafe fn set_offline(&self, offline: bool) {
+        SHELL_OFFLINE_IN_TEST.set(Some(offline));
+        // SAFETY: the object is live until the drop. A handler of `notify`
+        // ignores the pspec, but the signal needs a valid one.
+        unsafe {
+            let pspec = gobject_sys::g_param_spec_boolean(
+                c"online".as_ptr(),
+                ptr::null(),
+                ptr::null(),
+                GFALSE,
+                gobject_sys::G_PARAM_READABLE,
+            );
+            gobject_sys::g_param_spec_ref_sink(pspec);
+            gobject_sys::g_signal_emit_by_name(self.object, c"notify::online".as_ptr(), pspec);
+            gobject_sys::g_param_spec_unref(pspec);
+        }
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestShell {
+    fn drop(&mut self) {
+        TEST_SHELL.set(ptr::null_mut());
+        // SAFETY: the reference that `install` took.
+        unsafe { gobject_sys::g_object_unref(self.object) };
+    }
+}
+
 #[cfg(test)]
 thread_local! {
     /// The answer of [`shell_is_offline`] in a test. A test has no shell.

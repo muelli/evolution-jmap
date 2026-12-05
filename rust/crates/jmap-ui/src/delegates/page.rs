@@ -37,18 +37,17 @@ use evo_sys::{
     EMailConfigPage, EMailConfigPageInterface, GTK_ORIENTATION_HORIZONTAL,
     GTK_ORIENTATION_VERTICAL, GTK_RESPONSE_CANCEL, GTK_RESPONSE_OK, GTK_SELECTION_BROWSE,
     GtkListStore, GtkTreeModel, GtkTreePath, GtkWidget, GtkWindow, e_mail_config_page_get_type,
-    e_shell_get_default, gtk_box_new, gtk_box_pack_start, gtk_button_new_with_mnemonic,
-    gtk_combo_box_get_active, gtk_combo_box_set_active, gtk_combo_box_text_append,
-    gtk_combo_box_text_new, gtk_container_add, gtk_container_set_border_width,
-    gtk_dialog_add_button, gtk_dialog_get_content_area, gtk_dialog_new, gtk_dialog_run,
-    gtk_dialog_set_default_response, gtk_dialog_set_response_sensitive, gtk_entry_new,
-    gtk_entry_set_activates_default, gtk_label_new, gtk_label_new_with_mnemonic,
-    gtk_label_set_mnemonic_widget, gtk_label_set_text, gtk_label_set_xalign, gtk_list_store_clear,
-    gtk_list_store_newv, gtk_scrolled_window_get_type, gtk_tree_selection_set_mode,
-    gtk_tree_view_get_selection, gtk_tree_view_new_with_model, gtk_tree_view_set_headers_visible,
-    gtk_widget_destroy, gtk_widget_get_toplevel, gtk_widget_set_hexpand, gtk_widget_set_sensitive,
-    gtk_widget_set_vexpand, gtk_widget_show_all, gtk_window_get_type, gtk_window_set_title,
-    gtk_window_set_transient_for,
+    gtk_box_new, gtk_box_pack_start, gtk_button_new_with_mnemonic, gtk_combo_box_get_active,
+    gtk_combo_box_set_active, gtk_combo_box_text_append, gtk_combo_box_text_new, gtk_container_add,
+    gtk_container_set_border_width, gtk_dialog_add_button, gtk_dialog_get_content_area,
+    gtk_dialog_new, gtk_dialog_run, gtk_dialog_set_default_response,
+    gtk_dialog_set_response_sensitive, gtk_entry_new, gtk_entry_set_activates_default,
+    gtk_label_new, gtk_label_new_with_mnemonic, gtk_label_set_mnemonic_widget, gtk_label_set_text,
+    gtk_label_set_xalign, gtk_list_store_clear, gtk_list_store_newv, gtk_scrolled_window_get_type,
+    gtk_tree_selection_set_mode, gtk_tree_view_get_selection, gtk_tree_view_new_with_model,
+    gtk_tree_view_set_headers_visible, gtk_widget_destroy, gtk_widget_get_toplevel,
+    gtk_widget_set_hexpand, gtk_widget_set_sensitive, gtk_widget_set_vexpand, gtk_widget_show_all,
+    gtk_window_get_type, gtk_window_set_title, gtk_window_set_transient_for,
 };
 use gio_sys::{
     GAsyncReadyCallback, GAsyncResult, GCancellable, GTask, g_task_new, g_task_propagate_boolean,
@@ -431,7 +430,7 @@ fn mail_level_label(level: MailDelegationLevel) -> String {
 /// `page` must be a freshly initialised `JmapDelegatesPage` instance.
 unsafe fn build_widgets(page: *mut GObject) {
     // SAFETY: the contract of this function. The shell singleton is NULL or live.
-    unsafe { build_widgets_with(page, e_shell_get_default().cast()) };
+    unsafe { build_widgets_with(page, link::default_shell()) };
 }
 
 /// [`build_widgets`] with the shell to watch, NULL for none.

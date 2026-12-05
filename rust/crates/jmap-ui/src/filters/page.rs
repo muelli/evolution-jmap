@@ -46,12 +46,12 @@ use evo_sys::{
     GTK_ORIENTATION_HORIZONTAL, GTK_ORIENTATION_VERTICAL, GTK_RESPONSE_CANCEL, GTK_RESPONSE_OK,
     GTK_SELECTION_BROWSE, GTK_TEXT_WINDOW_WIDGET, GTK_WINDOW_POPUP, GdkEventKey, GdkRectangle,
     GtkListStore, GtkSourceBuffer, GtkTextBuffer, GtkTextIter, GtkTextTag, GtkTreeModel, GtkWidget,
-    GtkWindow, e_mail_config_page_get_type, e_shell_get_default, gdk_event_get_keyval,
-    gdk_event_get_state, gdk_window_get_origin, gtk_box_new, gtk_box_pack_start,
-    gtk_button_new_with_mnemonic, gtk_check_button_new_with_mnemonic, gtk_container_add,
-    gtk_container_get_children, gtk_container_set_border_width, gtk_dialog_add_button,
-    gtk_dialog_get_content_area, gtk_dialog_new, gtk_dialog_run, gtk_dialog_set_default_response,
-    gtk_entry_new, gtk_entry_set_activates_default, gtk_label_new, gtk_label_new_with_mnemonic,
+    GtkWindow, e_mail_config_page_get_type, gdk_event_get_keyval, gdk_event_get_state,
+    gdk_window_get_origin, gtk_box_new, gtk_box_pack_start, gtk_button_new_with_mnemonic,
+    gtk_check_button_new_with_mnemonic, gtk_container_add, gtk_container_get_children,
+    gtk_container_set_border_width, gtk_dialog_add_button, gtk_dialog_get_content_area,
+    gtk_dialog_new, gtk_dialog_run, gtk_dialog_set_default_response, gtk_entry_new,
+    gtk_entry_set_activates_default, gtk_label_new, gtk_label_new_with_mnemonic,
     gtk_label_set_mnemonic_widget, gtk_label_set_text, gtk_label_set_xalign, gtk_list_store_clear,
     gtk_list_store_insert_with_valuesv, gtk_list_store_newv, gtk_scrolled_window_get_type,
     gtk_source_buffer_set_language, gtk_source_language_manager_get_default,
@@ -898,7 +898,7 @@ unsafe fn build_widgets(page: *mut GObject) {
         // of only on the next write. No shell instance (a headless test,
         // or none started yet) leaves both ids at 0: nothing to watch,
         // nothing for `Drop` to disconnect later.
-        let shell = e_shell_get_default();
+        let shell = crate::link::default_shell();
         let (shell_online_handler, shell_network_handler) = if shell.is_null() {
             (0, 0)
         } else {
