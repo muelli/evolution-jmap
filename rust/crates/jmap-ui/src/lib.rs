@@ -43,6 +43,8 @@ pub mod link;
 pub mod module;
 pub mod open_folder;
 pub(crate) mod page_load;
+#[cfg(test)]
+mod page_surface_tests;
 pub(crate) mod person_picker;
 pub mod send_later;
 pub mod session_cache;

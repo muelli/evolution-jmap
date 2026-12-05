@@ -41,9 +41,9 @@ use evo_sys::{
     EMailConfigPage, EMailConfigPageInterface, GTK_ORIENTATION_VERTICAL, GtkTextBuffer, GtkWidget,
     e_date_edit_get_date, e_date_edit_get_entry, e_date_edit_new,
     e_date_edit_set_allow_no_date_set, e_date_edit_set_date, e_date_edit_set_show_time,
-    e_date_edit_set_time, e_mail_config_page_get_type, e_shell_get_default, gtk_box_new,
-    gtk_box_pack_start, gtk_check_button_new_with_mnemonic, gtk_combo_box_get_type,
-    gtk_container_add, gtk_container_get_children, gtk_entry_new, gtk_grid_attach, gtk_grid_new,
+    e_date_edit_set_time, e_mail_config_page_get_type, gtk_box_new, gtk_box_pack_start,
+    gtk_check_button_new_with_mnemonic, gtk_combo_box_get_type, gtk_container_add,
+    gtk_container_get_children, gtk_entry_new, gtk_grid_attach, gtk_grid_new,
     gtk_grid_set_column_spacing, gtk_grid_set_row_spacing, gtk_label_get_text, gtk_label_new,
     gtk_label_new_with_mnemonic, gtk_label_set_mnemonic_widget, gtk_label_set_text,
     gtk_label_set_xalign, gtk_scrolled_window_get_type, gtk_text_view_get_buffer,
@@ -256,7 +256,7 @@ unsafe fn attach_row_targeted(
 /// `page` must be a freshly initialised `JmapVacationPage` instance.
 unsafe fn build_widgets(page: *mut GObject) {
     // SAFETY: the contract of this function. The shell singleton is NULL or live.
-    unsafe { build_widgets_with(page, e_shell_get_default().cast()) };
+    unsafe { build_widgets_with(page, link::default_shell()) };
 }
 
 /// [`build_widgets`] with the shell to watch, NULL for none.
