@@ -100,7 +100,10 @@ fn a_push_pending_survives_get_changes_finding_no_connection() {
     // SAFETY: `raw` is a live `JmapCalBackend` instance.
     unsafe { (*backend.raw.cast::<JmapCalBackend>()).drop_connection() };
     let result = call_get_changes_sync(&backend);
-    assert!(result.is_err(), "get_changes_sync must fail with no session");
+    assert!(
+        result.is_err(),
+        "get_changes_sync must fail with no session"
+    );
 
     assert!(
         pending(&backend),
