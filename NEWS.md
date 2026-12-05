@@ -10,6 +10,9 @@ SPDX-License-Identifier: GPL-3.0-or-later
 `0.8.1-rc1` (2026-12-02) is the first release candidate for 0.8.1.
 `0.8.1-rc2` (2026-12-04) is the second release candidate.
 
+- The WebSocket connection stays open when the Evolution process is
+  stopped and continued (SIGSTOP and SIGCONT). Before, Linux interrupted
+  the wait for data, and the connection was dropped and opened again.
 - A message, contact or event that a server deletes and then stores again
   under the same id is read again at the next refresh. Before, Evolution
   kept the old copy when the delete and the new copy came in different

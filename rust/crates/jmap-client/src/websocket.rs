@@ -809,9 +809,11 @@ impl WebSocketConnection {
                 };
                 match peeked {
                     Ok(_) => {}
+                    // Linux gives EINTR to a peek with a timeout after SIGSTOP and SIGCONT.
                     Err(ref e)
                         if e.kind() == std::io::ErrorKind::WouldBlock
-                            || e.kind() == std::io::ErrorKind::TimedOut =>
+                            || e.kind() == std::io::ErrorKind::TimedOut
+                            || e.kind() == std::io::ErrorKind::Interrupted =>
                     {
                         if !check_keepalive(
                             &r_ws,
