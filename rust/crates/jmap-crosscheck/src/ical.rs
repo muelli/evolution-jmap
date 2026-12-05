@@ -145,8 +145,8 @@ fn is_default(key: &str, value: &Value) -> bool {
 
 /// Normalizes a JSCalendar event for comparison.
 ///
-/// Drops [`SET_ASIDE`] members, defaults and empty collections, turns
-/// [`ARBITRARY_KEYS`] maps into sorted lists, reads our `id` as `uid` (our
+/// Drops `SET_ASIDE` members, defaults and empty collections, turns
+/// `ARBITRARY_KEYS` maps into sorted lists, reads our `id` as `uid` (our
 /// `UID` carries the `id`), spells the bis role `required` as RFC 8984's `attendee`, and
 /// applies each `recurrenceOverrides` patch to its series.
 pub fn normalize_event(event: &Value) -> Value {
@@ -221,7 +221,7 @@ fn apply_patch(target: &mut Value, pointer: &str, value: &Value) {
     }
 }
 
-/// Normalizes JSCalendar values by removing [`SET_ASIDE`] members, defaults
+/// Normalizes JSCalendar values by removing `SET_ASIDE` members, defaults
 /// and empty collections, recursively.
 pub fn normalize_jscalendar(value: &Value) -> Value {
     match value {
