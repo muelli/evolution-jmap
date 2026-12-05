@@ -170,6 +170,9 @@ the send step in that client and keep the checks.
 
 The GUI scenario `two-server-mail-and-invite` runs two Evolution instances,
 alice and bob, against the lab: a message, then a meeting that bob accepts.
+`two-server-mail-matrix` and `two-server-invite-matrix` do the mail and the
+invite cases in the two Evolutions and keep the byte compare and the server
+checks.
 See "Two Evolutions at the same time" in `docs/gui-scenario-tests.md`.
 
 ## Network
