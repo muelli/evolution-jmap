@@ -53,6 +53,7 @@ pub mod api_token;
 pub mod callback;
 pub mod cancel;
 pub mod connect;
+pub mod deadline;
 pub mod error;
 pub mod extension;
 pub mod factory;

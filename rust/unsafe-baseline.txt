@@ -14,7 +14,7 @@ jmap-backend-cal 182
 jmap-backend-cal-module 4
 jmap-backend-collection 293
 jmap-backend-collection-module 4
-jmap-backend-core 523
+jmap-backend-core 530
 jmap-book-sync 0
 jmap-cal-sync 0
 jmap-client 0
@@ -31,6 +31,6 @@ jmap-object-sync 0
 jmap-proto 0
 jmap-test-support 0
 jmap-tracing-capture 0
-jmap-ui 1465
+jmap-ui 1470
 jmap-vcard 0
 po-compile 0
