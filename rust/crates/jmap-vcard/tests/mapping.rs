@@ -1992,6 +1992,48 @@ fn maps_links_onto_url_lines() {
 }
 
 #[test]
+fn a_url_type_converts_to_the_link_contexts() {
+    // RFC 9555 2.3.22: TYPE home and work convert to contexts private and work.
+    let card = vcard_to_card(concat!(
+        "BEGIN:VCARD\r\nVERSION:4.0\r\n",
+        "URL;TYPE=work:https://work.example/\r\n",
+        "URL;TYPE=home:https://home.example/\r\n",
+        "URL:https://plain.example/\r\n",
+        "END:VCARD\r\n"
+    ))
+    .expect("parse");
+    let links = card.links.expect("links");
+    let contexts = |uri: &str| {
+        let link = links.values().find(|link| link.uri == uri).expect(uri);
+        assert!(link.extra.is_empty(), "{link:?}");
+        link.contexts.clone()
+    };
+    assert_eq!(
+        contexts("https://work.example/"),
+        Some(json!({"work": true}))
+    );
+    assert_eq!(
+        contexts("https://home.example/"),
+        Some(json!({"private": true}))
+    );
+    assert_eq!(contexts("https://plain.example/"), None);
+
+    // The written line keeps the context.
+    let mut card = one_link("l1", "https://work.example/");
+    card.links
+        .as_mut()
+        .expect("links")
+        .get_mut("l1")
+        .expect("l1")
+        .contexts = Some(json!({"work": true}));
+    let vcard = card_to_vcard(&card);
+    assert_eq!(
+        line(&vcard, "URL"),
+        "URL;X-JMAP-KEY=l1;TYPE=WORK:https://work.example/"
+    );
+}
+
+#[test]
 fn a_link_of_a_kind_no_vcard_30_property_states_gets_no_line() {
     // `kind=contact` maps to vCard 4.0 `CONTACT-URI`.
     // vCard 3.0 has no matching field, so omit this link.
@@ -15873,14 +15915,16 @@ fn apple_group_labels_for_url_slots_map_to_kind_or_context_without_fallback_labe
         .find(|entry| entry.uri == "https://example.test/work")
         .expect("work link");
     assert_eq!(work.kind, None);
-    assert_eq!(work.extra.get("contexts"), Some(&json!({"work": true})));
+    assert_eq!(work.contexts, Some(json!({"work": true})));
+    assert!(work.extra.is_empty());
 
     let home = links
         .values()
         .find(|entry| entry.uri == "https://example.test/private")
         .expect("home link");
     assert_eq!(home.kind, None);
-    assert_eq!(home.extra.get("contexts"), Some(&json!({"private": true})));
+    assert_eq!(home.contexts, Some(json!({"private": true})));
+    assert!(home.extra.is_empty());
 
     let other = links
         .values()

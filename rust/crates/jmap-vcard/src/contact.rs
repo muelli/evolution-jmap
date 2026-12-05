@@ -1192,12 +1192,16 @@ pub fn card_to_vcard(card: &ContactCard) -> String {
             Some("video") => VCardProperty::Other(X_EVOLUTION_VIDEO_URL.to_owned()),
             _ => continue,
         };
+        let mut params = vec![VCardParameter::new(
+            VCardParameterName::Other(X_JMAP_KEY.to_owned()),
+            param_value_text(key),
+        )];
+        for type_name in type_names(&CONTEXTS, link.contexts.as_ref()) {
+            params.push(VCardParameter::typ(param_value_text(type_name)));
+        }
         entries.push(
             VCardEntry::new(prop)
-                .with_param(VCardParameter::new(
-                    VCardParameterName::Other(X_JMAP_KEY.to_owned()),
-                    param_value_text(key),
-                ))
+                .with_params(params)
                 .with_value(link.uri.clone()),
         );
     }
@@ -1742,6 +1746,7 @@ pub fn vcard_to_card(vcard: &str) -> Result<ContactCard, VCardError> {
                 } else {
                     Some("video".to_owned())
                 };
+                let mut contexts = read_flags(&CONTEXTS, entry);
                 let mut extra = BTreeMap::new();
                 if let Some(group) = entry.group.as_deref()
                     && let Some(raw_label) = group_labels.get(group)
@@ -1756,13 +1761,10 @@ pub fn vcard_to_card(vcard: &str) -> Result<ContactCard, VCardError> {
                             kind = Some("blog".to_owned());
                         }
                         "work" | "school" => {
-                            extra.insert("contexts".to_owned(), serde_json::json!({"work": true}));
+                            contexts = Some(serde_json::json!({"work": true}));
                         }
                         "home" => {
-                            extra.insert(
-                                "contexts".to_owned(),
-                                serde_json::json!({"private": true}),
-                            );
+                            contexts = Some(serde_json::json!({"private": true}));
                         }
                         "other" => {}
                         _ => {
@@ -1774,6 +1776,7 @@ pub fn vcard_to_card(vcard: &str) -> Result<ContactCard, VCardError> {
                     let mut v = Link::default();
                     v.uri = entry_text(entry);
                     v.kind = kind;
+                    v.contexts = contexts;
                     v.extra = extra;
                     v
                 };
