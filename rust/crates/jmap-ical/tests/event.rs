@@ -1445,9 +1445,8 @@ fn an_edited_instance_is_drawn_at_the_series_place() {
         content_line(vevent(&ics, 1), "LOCATION"),
         "LOCATION;X-JMAP-KEY=loc1:Room 42"
     );
-    // And it is not read back as an instance that moved: an override may not
-    // name a place (see OVERRIDE_PROPERTIES), so a difference here would be one
-    // the save path could neither send nor explain.
+    // And it is not read back as an instance that moved: the instance inherits
+    // the series place, so no `locations` difference is restated.
     assert_eq!(
         ical_to_event(&ics).expect("parse").recurrence_overrides,
         event.recurrence_overrides
@@ -20437,11 +20436,9 @@ fn differential_oracle_recurrence_override_property_allowlist_and_subobject_isol
     // In RFC 5545, detached VEVENT components have defined semantics for scalar properties,
     // but per-instance participant and location mutation creates severe scheduling and sync hazards.
     // Stalwart v1.0.0 parses properties present on detached components.
-    // In jmap-ical: OVERRIDE_PROPERTIES enforces a strict allowlist of 11 vetted properties:
-    // ["title", "description", "start", "timeZone", "duration", "status", "freeBusyStatus",
-    //  "priority", "privacy", "keywords", "alerts"].
-    // Properties outside this list (such as locations, virtualLocations, participants, links)
-    // are refused by maps_override_field and inherited from the series.
+    // In jmap-ical: OVERRIDE_PROPERTIES enforces a strict allowlist of 13 vetted properties.
+    // locations and participants pass only when the instance lines state them whole;
+    // virtualLocations and links are refused and inherited from the series.
     let series = {
         let mut event_out = CalendarEvent::default();
         event_out.title = Some("Project Sync".to_owned());
@@ -20452,7 +20449,7 @@ fn differential_oracle_recurrence_override_property_allowlist_and_subobject_isol
     };
     let id = "2026-09-08T11:00:00";
 
-    // Verify the exact 11 allowed properties in OVERRIDE_PROPERTIES
+    // Verify the exact 13 allowed properties in OVERRIDE_PROPERTIES
     let expected = [
         "title",
         "description",
@@ -20465,6 +20462,8 @@ fn differential_oracle_recurrence_override_property_allowlist_and_subobject_isol
         "privacy",
         "keywords",
         "alerts",
+        "locations",
+        "participants",
     ];
     assert_eq!(OVERRIDE_PROPERTIES, expected);
 
@@ -36037,8 +36036,8 @@ fn differential_oracle_mapped_vs_override_properties_scope_and_contract() {
         );
     }
 
-    // 2. OVERRIDE_PROPERTIES contains exactly 11 restatable properties
-    assert_eq!(OVERRIDE_PROPERTIES.len(), 11);
+    // 2. OVERRIDE_PROPERTIES contains exactly 13 restatable properties
+    assert_eq!(OVERRIDE_PROPERTIES.len(), 13);
     for prop in [
         "title",
         "description",
@@ -36051,6 +36050,8 @@ fn differential_oracle_mapped_vs_override_properties_scope_and_contract() {
         "privacy",
         "keywords",
         "alerts",
+        "locations",
+        "participants",
     ] {
         assert!(
             OVERRIDE_PROPERTIES.contains(&prop),
@@ -36060,7 +36061,6 @@ fn differential_oracle_mapped_vs_override_properties_scope_and_contract() {
 
     // 3. Properties allowed on series but barred from occurrence overrides
     for barred in [
-        "locations",
         "virtualLocations",
         "links",
         "showWithoutTime",
@@ -41778,8 +41778,8 @@ fn differential_oracle_recurrence_override_capability_gating_and_patch_validatio
         &json!("not an object")
     ));
 
-    // 3. Closed vocabulary OVERRIDE_PROPERTIES (11 allowed properties)
-    assert_eq!(jmap_ical::event::OVERRIDE_PROPERTIES.len(), 11);
+    // 3. Closed vocabulary OVERRIDE_PROPERTIES (13 allowed properties)
+    assert_eq!(jmap_ical::event::OVERRIDE_PROPERTIES.len(), 13);
     for prop in [
         "title",
         "description",
@@ -41792,6 +41792,8 @@ fn differential_oracle_recurrence_override_capability_gating_and_patch_validatio
         "privacy",
         "keywords",
         "alerts",
+        "locations",
+        "participants",
     ] {
         assert!(jmap_ical::event::OVERRIDE_PROPERTIES.contains(&prop));
     }
@@ -46448,7 +46450,7 @@ fn differential_oracle_recurrence_overrides_sub_entity_map_inheritance_and_patch
     // PatchObject and OVERRIDE_PROPERTIES.
 
     // 1. Inbound parsing computes minimal patch deltas restricted strictly to the
-    // 11 fields in OVERRIDE_PROPERTIES, omitting multi-valued sub-entity maps.
+    // 13 fields in OVERRIDE_PROPERTIES.
     let google_ics = include_str!("fixtures/google_calendar_export.ics");
     let ev_google = ical_to_event(google_ics).expect("parses google calendar");
     let overrides = ev_google
@@ -46474,11 +46476,19 @@ fn differential_oracle_recurrence_overrides_sub_entity_map_inheritance_and_patch
     assert_eq!(patch_obj.get("alerts"), Some(&Value::Null));
     assert_eq!(patch_obj.get("keywords"), Some(&Value::Null));
 
-    // Sub-entity maps deliberately excluded from OVERRIDE_PROPERTIES:
-    assert!(
-        patch_obj.get("locations").is_none(),
-        "patch must not restate locations map"
+    // The instance's own LOCATION and ATTENDEE lines are restated whole:
+    assert_eq!(
+        patch_obj.get("locations"),
+        Some(&json!({"l1": {"@type": "Location", "name": "Main Auditorium / Google Meet"}}))
     );
+    assert_eq!(
+        patch_obj
+            .get("participants")
+            .and_then(Value::as_object)
+            .map(|guests| guests.len()),
+        Some(1)
+    );
+    // Sub-entity maps excluded from OVERRIDE_PROPERTIES:
     assert!(
         patch_obj.get("virtualLocations").is_none(),
         "patch must not restate virtualLocations map"
@@ -46486,10 +46496,6 @@ fn differential_oracle_recurrence_overrides_sub_entity_map_inheritance_and_patch
     assert!(
         patch_obj.get("links").is_none(),
         "patch must not restate links map"
-    );
-    assert!(
-        patch_obj.get("participants").is_none(),
-        "patch must not restate participants map"
     );
 
     // 2. Outbound serialization inherits the master series sub-entities so that
@@ -47411,7 +47417,7 @@ fn differential_oracle_recurrence_overrides_sub_entity_location_and_conference_i
         "master event defines conference virtual location"
     );
 
-    // Detached override patch delta: sub-entity maps are excluded from OVERRIDE_PROPERTIES.
+    // Detached override patch delta: the own LOCATION is restated, CONFERENCE is not.
     let overrides = ev_google
         .recurrence_overrides
         .as_ref()
@@ -47419,16 +47425,16 @@ fn differential_oracle_recurrence_overrides_sub_entity_location_and_conference_i
     let patch = overrides
         .get("2026-10-20T10:00:00")
         .expect("detached override patch");
-    assert!(
-        patch.get("locations").is_none(),
-        "locations map is excluded from instance patch delta"
+    assert_eq!(
+        patch["locations"]["l1"]["name"], "Main Auditorium / Google Meet",
+        "the occurrence's own location is in the instance patch delta"
     );
     assert!(
         patch.get("virtualLocations").is_none(),
         "virtualLocations map is excluded from instance patch delta"
     );
 
-    // 2. Outbound serialization: detached occurrence inherits master series CONFERENCE URI and location.
+    // 2. Outbound serialization: detached occurrence inherits the CONFERENCE URI, states its location.
     let out_google = event_to_ical(&ev_google);
     assert_eq!(
         vevents(&out_google),
@@ -47446,8 +47452,8 @@ fn differential_oracle_recurrence_overrides_sub_entity_location_and_conference_i
         "detached occurrence inherits master conference bridge"
     );
     assert!(
-        unfolded.contains("LOCATION;X-JMAP-KEY=l1:Conference Room 4B / Google Meet"),
-        "detached occurrence inherits master primary location"
+        unfolded.contains("LOCATION;X-JMAP-KEY=l1:Main Auditorium / Google Meet"),
+        "detached occurrence states its own location"
     );
 }
 
@@ -47860,11 +47866,8 @@ fn differential_oracle_recurrence_overrides_participant_roster_inheritance() {
     // Recurrence overrides participant roster inheritance vs per-occurrence stateless attendee dropping:
     // RFC 5545 Section 3.8.4.1 ATTENDEE vs RFC 8984 Section 4.4.6 Participant, Section 4.3.4 PatchObject, and OVERRIDE_PROPERTIES.
 
-    // 1. OVERRIDE_PROPERTIES excludes participants to preserve series attendee rosters.
-    assert!(
-        !OVERRIDE_PROPERTIES.contains(&"participants"),
-        "participants is excluded from OVERRIDE_PROPERTIES to prevent attendee loss across series"
-    );
+    // 1. OVERRIDE_PROPERTIES admits participants that ATTENDEE lines state whole.
+    assert!(OVERRIDE_PROPERTIES.contains(&"participants"));
 
     // 2. Inbound parsing: google_calendar_export.ics master defines 3 attendees.
     // Detached occurrence 2026-10-20T10:00:00 specifies only 1 attendee (Jane Doe).
@@ -47877,12 +47880,10 @@ fn differential_oracle_recurrence_overrides_participant_roster_inheritance() {
     let patch = overrides
         .get("2026-10-20T10:00:00")
         .expect("finds detached occurrence patch");
-    assert!(
-        patch.get("participants").is_none(),
-        "patch delta must not contain participants property"
-    );
+    let guests = patch["participants"].as_object().expect("own guest list");
+    assert_eq!(guests.len(), 1, "patch delta restates the one attendee");
 
-    // 3. Outbound serialization: modified_instance inherits series participants, and vevent_of emits ATTENDEE lines.
+    // 3. Outbound serialization: an override without participants inherits the series ones.
     let mut participants = BTreeMap::new();
     participants.insert(
         "p1".to_owned(),
@@ -47906,6 +47907,11 @@ fn differential_oracle_recurrence_overrides_participant_roster_inheritance() {
     );
     let mut ev_with_parts = ev_google.clone();
     ev_with_parts.participants = Some(participants);
+    for patch in ev_with_parts.recurrence_overrides.iter_mut().flatten() {
+        if let Some(patch) = patch.1.as_object_mut() {
+            patch.remove("participants");
+        }
+    }
 
     let out = event_to_ical(&ev_with_parts);
     let child = vevent(&out, 1);

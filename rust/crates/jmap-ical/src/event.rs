@@ -556,10 +556,10 @@ pub const MAPPED_PROPERTIES: [&str; 20] = [
 ///
 /// `keywords` is here because a `CATEGORIES` line is drawn whole and the
 /// instance has one of its own, so the tags an occurrence is filed under are
-/// stated where that occurrence is. `locations` is *not*, for the opposite
-/// reason: it is shown in part and patched into (see [`maps_locations`]), and an
-/// override's PatchObject would have to reach `locations/<key>/name` inside an
-/// entry the instance does not have.
+/// stated where that occurrence is. `locations` and `participants` are here for
+/// the same reason, but only when the instance's `LOCATION` and `ATTENDEE` lines
+/// state them whole (see [`restated_exactly`]); a pointer into the series entry
+/// is resolved first (see [`override_fields`]).
 ///
 /// `alerts` is here for the same reason as `keywords`, one component down: an
 /// instance's `VALARM`s are drawn whole on its own component, so the reminders one
@@ -571,7 +571,7 @@ pub const MAPPED_PROPERTIES: [&str; 20] = [
 ///
 /// `showWithoutTime` is absent, one step further out: see
 /// `shows_without_time`, which is decided once for the whole document.
-pub const OVERRIDE_PROPERTIES: [&str; 11] = [
+pub const OVERRIDE_PROPERTIES: [&str; 13] = [
     "title",
     "description",
     "start",
@@ -583,6 +583,8 @@ pub const OVERRIDE_PROPERTIES: [&str; 11] = [
     "privacy",
     "keywords",
     "alerts",
+    "locations",
+    "participants",
 ];
 
 /// Whether `locations` can be faithfully updated in place by a save patch.
@@ -1404,9 +1406,67 @@ pub fn override_maps_by(
     if excluded(patch) {
         return fields.len() == 1;
     }
-    fields
-        .iter()
-        .all(|(name, value)| field(series, name, value))
+    override_fields(series, patch).is_some_and(|fields| {
+        fields
+            .iter()
+            .all(|(name, value)| field(series, name, value))
+    })
+}
+
+/// The override with each pointer key (RFC 8984 §1.4.9) applied to the series
+/// value, so every key is a whole property. `None` for a patch §1.4.9 rejects.
+pub fn override_fields(series: &CalendarEvent, patch: &Value) -> Option<Map<String, Value>> {
+    let patch = patch.as_object()?;
+    let keys: Vec<&String> = patch.keys().collect();
+    // §1.4.9 rule 3: no pointer may be the prefix of another.
+    for key in &keys {
+        let prefix = format!("{key}/");
+        if keys.iter().any(|other| other.starts_with(&prefix)) {
+            return None;
+        }
+    }
+    let mut fields = Map::new();
+    let mut whole = None;
+    for (key, value) in patch {
+        let Some((name, path)) = key.split_once('/') else {
+            fields.insert(key.clone(), value.clone());
+            continue;
+        };
+        let name = unescaped_pointer(name);
+        if !fields.contains_key(&name) {
+            let series = whole.get_or_insert_with(|| serde_json::to_value(series).ok());
+            let held = series.as_ref()?.get(&name).cloned().unwrap_or(Value::Null);
+            fields.insert(name.clone(), held);
+        }
+        patch_at(fields.get_mut(&name)?, path, value)?;
+    }
+    Some(fields)
+}
+
+/// One RFC 6901 reference token with `~1` and `~0` undone.
+fn unescaped_pointer(token: &str) -> String {
+    token.replace("~1", "/").replace("~0", "~")
+}
+
+/// Applies one patch below `property`, or `None` where §1.4.9 rules 1 and 2
+/// make it invalid (a missing parent, or a parent that is not an object).
+fn patch_at(property: &mut Value, path: &str, value: &Value) -> Option<()> {
+    let tokens: Vec<String> = path.split('/').map(unescaped_pointer).collect();
+    let (last, parents) = tokens.split_last()?;
+    let mut parent = property;
+    for token in parents {
+        parent = parent.as_object_mut()?.get_mut(token)?;
+    }
+    let parent = parent.as_object_mut()?;
+    match value {
+        Value::Null => {
+            parent.remove(last);
+        }
+        _ => {
+            parent.insert(last.clone(), value.clone());
+        }
+    }
+    Some(())
 }
 
 /// Returns whether an override patch field maps losslessly to iCalendar.
@@ -1440,6 +1500,13 @@ pub fn maps_override_field(series: &CalendarEvent, name: &str, value: &Value) ->
                                 .all(|(key, alert)| drawn_alert(key, alert, None).is_some())
                     }))
         }
+        // The instance's own LOCATION and ATTENDEE lines state these whole.
+        "locations" | "participants" => {
+            value.is_null()
+                || value
+                    .as_object()
+                    .is_some_and(|map| !map.is_empty() && restated_exactly(name, value))
+        }
         // Validates start as an iCalendar DATE-TIME.
         "start" => value.as_str().and_then(to_ical_date_time).is_some(),
         // Validates timeZone against standard IANA names.
@@ -1449,6 +1516,24 @@ pub fn maps_override_field(series: &CalendarEvent, name: &str, value: &Value) ->
         // title, description.
         _ => value.is_null() || value.as_str().is_some_and(|text| !text.is_empty()),
     }
+}
+
+/// Whether an instance component carries `value` of `name` so that reading it
+/// gives the same value back, keys included: nothing the lines leave out is lost.
+pub fn restated_exactly(name: &str, value: &Value) -> bool {
+    let Ok(map) = serde_json::from_value::<BTreeMap<String, Value>>(value.clone()) else {
+        return false;
+    };
+    let mut probe = CalendarEvent::default();
+    probe.start = Some("2026-01-01T00:00:00".to_owned());
+    let pick: fn(&mut CalendarEvent) -> &mut Option<BTreeMap<String, Value>> = match name {
+        "locations" => |event| &mut event.locations,
+        "participants" => |event| &mut event.participants,
+        _ => return false,
+    };
+    *pick(&mut probe) = Some(map);
+    let wanted = pick(&mut probe).clone();
+    ical_to_event(&event_to_ical(&probe)).is_ok_and(|mut back| *pick(&mut back) == wanted)
 }
 
 /// Returns whether an override field can be drawn, admitting defined custom time zones.
@@ -1931,7 +2016,8 @@ fn modified_instance(event: &CalendarEvent, id: &str, patch: &Value) -> Option<C
     if excluded(patch) {
         return None;
     }
-    let fields = patch.as_object()?;
+    // A patch whose pointers do not resolve still draws its whole keys.
+    let fields = override_fields(event, patch).or_else(|| patch.as_object().cloned())?;
     let mut instance = CalendarEvent::default();
     instance.id = event.id.clone();
     instance.uid = event.uid.clone();
@@ -1966,8 +2052,18 @@ fn modified_instance(event: &CalendarEvent, id: &str, patch: &Value) -> Option<C
     instance.extra = event.extra.clone();
 
     let mut modified = false;
-    for (name, value) in fields {
+    for (name, value) in &fields {
         if !draws_override_field(event, name, value) {
+            continue;
+        }
+        // Whole maps, checked above: the instance's lines state them as given.
+        if name == "locations" || name == "participants" {
+            let map = serde_json::from_value(value.clone()).ok();
+            match name.as_str() {
+                "locations" => instance.locations = map,
+                _ => instance.participants = map,
+            }
+            modified = true;
             continue;
         }
         // The one restatable property that is not text. Checked above, so a null
@@ -3490,6 +3586,16 @@ pub fn instance_patch(series: &CalendarEvent, instance: &CalendarEvent, id: &str
                 None => Value::Null,
             },
         );
+    }
+    // Places and guests are replaced as whole maps, like keywords.
+    for (name, was, now) in [
+        ("locations", &series.locations, &instance.locations),
+        ("participants", &series.participants, &instance.participants),
+    ] {
+        if was != now {
+            let map = now.as_ref().and_then(|map| serde_json::to_value(map).ok());
+            patch.insert(name.to_owned(), map.unwrap_or(Value::Null));
+        }
     }
     // Alert sets are replaced as a whole map.
     if series.alerts != instance.alerts {

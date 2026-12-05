@@ -736,17 +736,30 @@ occurrence as its key. iCalendar uses three forms:
 
 ### 8.1 Restatable properties
 
-`OVERRIDE_PROPERTIES` (11): `title`, `description`, `start`, `timeZone`,
+`OVERRIDE_PROPERTIES` (13): `title`, `description`, `start`, `timeZone`,
 `duration`, `status`, `freeBusyStatus`, `priority`, `privacy`, `keywords`,
-`alerts`.
+`alerts`, `locations`, `participants`.
 
 - `timeZone` is restatable, because the own `DTSTART` of the instance carries
   its own `TZID`.
 - `keywords` and `alerts` are restatable, because the instance component has
   its own `CATEGORIES` and `VALARM`s.
-- `locations`, `virtualLocations`, `links` and `participants` are not
-  restatable. The instance inherits the values of the series. A patch would
-  have to reach inside an entry that the instance does not have.
+- `locations` and `participants` are restatable, because the instance
+  component has its own `LOCATION`, `ORGANIZER` and `ATTENDEE` lines. RFC 8984
+  §4.3.5: "individual properties of the occurrence can be modified by a patch".
+  RFC 5545 §3.8.4.4: the `RECURRENCE-ID` "allows the reference to an individual
+  instance within the recurrence set".
+- The mapping accepts a `locations` or `participants` value only if the lines
+  carry it whole: a read of the drawn lines gives the same map, keys included
+  (`restated_exactly`). For example, a location with a `description`, two
+  locations, or a guest with `sendTo` are refused.
+- A patch key can be a pointer, for example `locations/l1/name` (RFC 8984
+  §1.4.9). The mapping applies it to the series value first
+  (`override_fields`). A pointer to a missing entry, or two keys where one is
+  the prefix of the other, makes the patch invalid. §1.4.9: "Implementations
+  MUST reject a PatchObject in its entirety if any of its patches are invalid".
+- `virtualLocations` and `links` are not restatable. The instance inherits the
+  values of the series.
 - The mapping decides `showWithoutTime` once for the whole document.
 
 ### 8.2 Writing
@@ -755,13 +768,15 @@ occurrence as its key. iCalendar uses three forms:
   series.
 - An instance `VEVENT` starts as a copy of the series. It inherits everything,
   including participants, places and links. Then the mapping applies the patch
-  fields that `draws_override_field` accepts.
+  fields that `draws_override_field` accepts. A `locations` or `participants`
+  field replaces the whole map. `null` removes it from the instance.
 - The mapping writes `RECURRENCE-ID` in the zone of the series. It names the
   occurrence that the rule generated. The mapping writes the instance `DTSTART`
   in the own zone of the instance.
-- If an override has nothing drawable (for example only a `locations` patch),
-  the mapping writes a bare `RDATE`. The occurrence then still shows with the
-  title of the series.
+- If an override has nothing drawable (for example only a pointer to a
+  location that the series does not have), the mapping writes a bare `RDATE`.
+  The occurrence then still shows with the title of the series. If the
+  pointers of a patch are invalid, the mapping still draws its whole keys.
 
 ### 8.3 Reading
 
@@ -775,8 +790,9 @@ occurrence as its key. iCalendar uses three forms:
 - The mapping skips a detached `VEVENT` with a `RANGE` parameter
   (`THISANDFUTURE`, RFC 5545 §3.2.13). One override entry cannot express "this
   and all later occurrences".
-- `instance_patch` compares the 11 properties with the series. A property that
-  the series has and the instance lacks becomes `null`. The function compares
+- `instance_patch` compares the 13 properties with the series. A property that
+  the series has and the instance lacks becomes `null`. `locations` and
+  `participants` come back as whole maps, also when the server stored a pointer. The function compares
   `start` with the key. It does not compare it with the series.
 
 ### 8.4 Checks (`maps_override_field`)
@@ -793,6 +809,8 @@ occurrence as its key. iCalendar uses three forms:
 | `start` | writable date-time |
 | `timeZone` | `null` or IANA-shaped; `sends_recurrence_override` also accepts a custom zone that the series defines |
 | `duration` | valid length or `null` |
+| `locations`, `participants` | non-empty map that the instance lines carry whole (`restated_exactly`), or `null` |
+| pointer key | applied to the series value first, then checked as the whole property |
 | any other | refused |
 
 Save (`diff_overrides`): the save replaces `recurrenceOverrides` whole. It
@@ -806,8 +824,9 @@ Tests: `an_instance_edited_on_its_own_is_a_vevent_of_its_own`,
 `the_series_is_the_vevent_without_a_recurrence_id_whatever_the_order`,
 `an_override_for_this_and_future_instances_is_not_read_as_one_instance`,
 `an_override_the_mapping_cannot_draw_is_still_placed_at_the_parents_title`,
-`deleting_one_occurrence_reaches_the_server_as_an_excluded_override`
-(`jmap-cal-sync/tests/save.rs`).
+`deleting_one_occurrence_reaches_the_server_as_an_excluded_override`,
+`moving_one_occurrence_to_another_room_reaches_the_server`
+(`jmap-cal-sync/tests/save.rs`), `jmap-ical/tests/override_places.rs`.
 
 ---
 

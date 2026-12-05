@@ -13,6 +13,9 @@ SPDX-License-Identifier: GPL-3.0-or-later
 - The WebSocket connection stays open when the Evolution process is
   stopped and continued (SIGSTOP and SIGCONT). Before, Linux interrupted
   the wait for data, and the connection was dropped and opened again.
+- One occurrence of a recurring event can have its own location and
+  attendees. Before, the occurrence showed the location and attendees of
+  the series, and a change to them in Evolution was not saved.
 - A message, contact or event that a server deletes and then stores again
   under the same id is read again at the next refresh. Before, Evolution
   kept the old copy when the delete and the new copy came in different

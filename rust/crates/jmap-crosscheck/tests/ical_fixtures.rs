@@ -29,9 +29,6 @@ enum Known {
     OptionalRole,
     /// We keep a custom `VTIMEZONE` in `timeZones`; JSCalendar 2.0 has none.
     CustomTimeZones,
-    /// A detached instance states `LOCATION` or `ATTENDEE` lines other than
-    /// the series; we keep the series' ones.
-    InstanceRestated,
     /// A detached instance leaves out a property the series has; we inherit
     /// it, `ical-rs` removes it.
     InstanceOmitted,
@@ -61,16 +58,11 @@ fn kind_of(found: &Difference, text: &str) -> Option<Known> {
             Some(Known::OptionalRole)
         }
         "timeZones" if theirs.is_none() => Some(Known::CustomTimeZones),
-        "recurrenceOverrides/links"
-        | "recurrenceOverrides/locations"
-        | "recurrenceOverrides/participants"
-        | "recurrenceOverrides/virtualLocations" => match theirs {
-            None => Some(Known::InstanceOmitted),
-            Some(_) if member.ends_with("locations") || member.ends_with("participants") => {
-                Some(Known::InstanceRestated)
-            }
-            Some(_) => None,
-        },
+        "recurrenceOverrides/links" | "recurrenceOverrides/virtualLocations"
+            if theirs.is_none() =>
+        {
+            Some(Known::InstanceOmitted)
+        }
         "recurrenceRule"
             if found.path == "recurrenceRule/until"
                 && ours
@@ -175,7 +167,6 @@ fn every_fixture_differs_from_ical_rs_only_in_recorded_ways() {
         Known::AudioAlarm,
         Known::OptionalRole,
         Known::CustomTimeZones,
-        Known::InstanceRestated,
         Known::InstanceOmitted,
     ]);
     assert_eq!(
