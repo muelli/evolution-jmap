@@ -116,6 +116,12 @@ impl JmapCalBackend {
         guard.as_ref().map(f)
     }
 
+    /// Whether a push arrived that no `get_changes_sync` call has covered yet (testing only).
+    #[cfg(feature = "testing")]
+    pub fn push_pending(&self) -> bool {
+        self.push_pending.load(Ordering::Acquire)
+    }
+
     /// Accesses the session slot if initialized.
     fn session(&self) -> Option<&RwLock<Option<CalSync>>> {
         self.state.session.get()
@@ -413,11 +419,6 @@ unsafe extern "C" fn get_changes_sync(
     cancellable: *mut GCancellable,
     error: *mut *mut GError,
 ) -> gboolean {
-    // SAFETY: EDS passes a live instance to the vfunc.
-    if let Some(backend) = unsafe { instance(meta_backend) } {
-        // The request that follows gets the changes of each push up to now.
-        backend.push_pending.store(false, Ordering::Release);
-    }
     let mut list_instead = false;
     // SAFETY: Follows safety requirements of connect_sync.
     unsafe {
@@ -428,6 +429,12 @@ unsafe extern "C" fn get_changes_sync(
             error,
             |sync, error| {
                 list_instead = false;
+                // The request that follows gets the changes of each push up
+                // to now. Clear the flag here, not on vfunc entry: a session
+                // lost before this point must leave a pending push pending.
+                if let Some(backend) = instance(meta_backend) {
+                    backend.push_pending.store(false, Ordering::Release);
+                }
                 match ops::get_changes(
                     sync,
                     last_sync_tag,
