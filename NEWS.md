@@ -13,6 +13,10 @@ SPDX-License-Identifier: GPL-3.0-or-later
 - The dialog for a filter rule keeps its width when you choose a
   condition or an action. Before, for example, the Header condition made
   the dialog wider.
+- After a package upgrade, Evolution shows a bar when the background
+  services still run a different version of the JMAP modules. The bar
+  gives the versions and the steps to restart the services. Before, only
+  the log told it.
 - After a package upgrade, a process that still runs the old modules
   writes one warning to the log: the module file was replaced after the
   process loaded it. Before, nothing told that the background services of
