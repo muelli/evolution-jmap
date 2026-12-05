@@ -26,6 +26,7 @@
 // unions and pointers that it cannot prove `Send`. This crate cannot fix them.
 #![allow(clippy::all)]
 #![allow(rustdoc::all)]
+#![cfg_attr(not(test), deny(clippy::undocumented_unsafe_blocks))]
 
 /// The EDS version that pkg-config resolved when `build.rs` chose the include
 /// paths for these bindings.
@@ -50,7 +51,8 @@ pub mod compat;
 
 // Suppress the unnecessary_transmutes warnings that bindgen causes for the
 // _IO_FILE bitfield accessor of glibc in newer container and rustc environments.
-#[allow(unnecessary_transmutes)]
+// The unsafe blocks of these accessors come from bindgen and have no SAFETY comment.
+#[allow(unnecessary_transmutes, clippy::undocumented_unsafe_blocks)]
 mod generated {
     include!(concat!(env!("OUT_DIR"), "/bindings.rs"));
 }
