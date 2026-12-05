@@ -279,6 +279,12 @@ pub fn parse_inbound_text(text: &str) -> InboundFrameAction {
     }
 }
 
+/// Waiting requests by id; `None` marks a sent request whose caller stopped waiting.
+type PendingMap = HashMap<String, Option<SyncSender<PendingResponse>>>;
+
+/// The most abandoned request ids kept for one connection.
+const MAX_ABANDONED: usize = 64;
+
 enum PendingResponse {
     Success(WebSocketResponse),
     RequestError(WebSocketRequestError),
@@ -530,7 +536,7 @@ pub struct WebSocketConnection {
     timeouts: WebSocketTimeouts,
     ws: Arc<Mutex<tungstenite::WebSocket<CountingWsStream>>>,
     raw_socket: TcpStream,
-    pending: Arc<Mutex<HashMap<String, SyncSender<PendingResponse>>>>,
+    pending: Arc<Mutex<PendingMap>>,
     closed: Arc<AtomicBool>,
     limiter: Arc<ConcurrencyLimiter>,
     max_size_request: Arc<AtomicU64>,
@@ -777,8 +783,7 @@ impl WebSocketConnection {
         let _ = raw_socket.set_write_timeout(Some(timeouts.request));
 
         let ws = Arc::new(Mutex::new(ws));
-        let pending: Arc<Mutex<HashMap<String, SyncSender<PendingResponse>>>> =
-            Arc::new(Mutex::new(HashMap::new()));
+        let pending: Arc<Mutex<PendingMap>> = Arc::new(Mutex::new(HashMap::new()));
         let closed = Arc::new(AtomicBool::new(false));
 
         let r_ws = Arc::clone(&ws);
@@ -868,7 +873,7 @@ impl WebSocketConnection {
                             last_inbound = Instant::now();
                             ping_sent_at = None;
                             if let Some(id) = id
-                                && let Some(sender) = r_pending.lock().unwrap().remove(&id)
+                                && let Some(Some(sender)) = r_pending.lock().unwrap().remove(&id)
                             {
                                 let _ = sender.send(PendingResponse::Success(response));
                             }
@@ -878,10 +883,10 @@ impl WebSocketConnection {
                             ping_sent_at = None;
                             let mut map = r_pending.lock().unwrap();
                             let sender = if let Some(ref req_id) = id {
-                                map.remove(req_id)
+                                map.remove(req_id).flatten()
                             } else if map.len() == 1 {
                                 let sole_key = map.keys().next().cloned().unwrap();
-                                map.remove(&sole_key)
+                                map.remove(&sole_key).flatten()
                             } else {
                                 None
                             };
@@ -950,7 +955,7 @@ impl WebSocketConnection {
 
             r_closed.store(true, Ordering::Relaxed);
             let mut map = r_pending.lock().unwrap();
-            for (_, sender) in map.drain() {
+            for sender in map.drain().filter_map(|(_, sender)| sender) {
                 let err = match capacity_limit {
                     Some(limit) => Error::ResponseTooLarge { limit },
                     None => Error::Transport("connection closed".into()),
@@ -1042,7 +1047,7 @@ impl WebSocketConnection {
                     "connection is closed".into(),
                 )));
             }
-            map.insert(id.clone(), tx);
+            map.insert(id.clone(), Some(tx));
         }
 
         let json = match serde_json::to_string(&request) {
@@ -1109,12 +1114,12 @@ impl WebSocketConnection {
         let timeout = self.timeouts.request;
         loop {
             if cancel.as_ref().is_some_and(CancelFlag::is_cancelled) {
-                self.pending.lock().unwrap().remove(&id);
+                self.abandon(&id);
                 return Err(SendRequestError::Other(Error::Cancelled));
             }
             let elapsed = start.elapsed();
             if elapsed >= timeout {
-                self.pending.lock().unwrap().remove(&id);
+                self.abandon(&id);
                 return Err(SendRequestError::TimedOut(Error::Transport(
                     "websocket request timed out".into(),
                 )));
@@ -1218,9 +1223,20 @@ impl WebSocketConnection {
         Ok(())
     }
 
+    /// Keeps the id of a sent request whose caller stopped waiting, so a late answer is not misrouted.
+    fn abandon(&self, id: &str) {
+        let mut map = self.pending.lock().unwrap();
+        if map.values().filter(|sender| sender.is_none()).count() >= MAX_ABANDONED {
+            map.retain(|_, sender| sender.is_some());
+        }
+        if let Some(entry) = map.get_mut(id) {
+            *entry = None;
+        }
+    }
+
     fn drain_pending(&self) {
         let mut map = self.pending.lock().unwrap();
-        for (_, sender) in map.drain() {
+        for sender in map.drain().filter_map(|(_, sender)| sender) {
             let _ = sender.send(PendingResponse::Error(Error::Transport(
                 "connection closed".into(),
             )));
@@ -2321,6 +2337,92 @@ mod tests {
             Some(request_timeout)
         );
         let _ = done_tx.send(());
+        drop(conn);
+        server_thread.join().unwrap();
+    }
+
+    #[test]
+    fn a_late_error_with_no_id_does_not_fail_the_next_request() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr = listener.local_addr().unwrap();
+        let (timed_out_tx, timed_out_rx) = mpsc::channel::<()>();
+        let server_thread = thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("accept");
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+            #[allow(clippy::result_large_err)]
+            let mut ws = tungstenite::accept_hdr(
+                stream,
+                |_req: &tungstenite::handshake::server::Request,
+                 mut resp: tungstenite::handshake::server::Response| {
+                    resp.headers_mut().insert(
+                        "Sec-WebSocket-Protocol",
+                        tungstenite::http::HeaderValue::from_static("jmap"),
+                    );
+                    Ok(resp)
+                },
+            )
+            .expect("ws accept");
+            // The first request gets no answer until it timed out.
+            let _ = ws.read();
+            let _ = timed_out_rx.recv_timeout(Duration::from_secs(5));
+            let second = ws.read().expect("second request");
+            let second: serde_json::Value =
+                serde_json::from_str(second.to_text().unwrap()).unwrap();
+            let late = r#"{"@type":"RequestError","type":"urn:ietf:params:jmap:error:limit","status":400}"#;
+            ws.send(tungstenite::Message::Text(late.into())).unwrap();
+            let answer = serde_json::json!({
+                "@type": "Response",
+                "id": second["id"],
+                "methodResponses": [],
+            });
+            ws.send(tungstenite::Message::Text(answer.to_string().into()))
+                .unwrap();
+            let _ = ws.read();
+        });
+
+        let conn = WebSocketConnection::connect_with_params(WebSocketConnectParams {
+            url: format!("ws://{addr}/jmap/ws"),
+            supports_push: false,
+            auth_header: None,
+            limiter: Arc::new(ConcurrencyLimiter::new(None)),
+            max_size_request: Arc::new(AtomicU64::new(0)),
+            timeouts: WebSocketTimeouts {
+                connect: Duration::from_secs(2),
+                request: Duration::from_millis(500),
+            },
+            keepalive: WebSocketKeepalive::default(),
+            limits: WebSocketLimits::default(),
+            on_state_change: None,
+            cancel: None,
+            on_close: None,
+        })
+        .map_err(WsConnectFailure::into_error)
+        .expect("connect websocket");
+
+        let first =
+            conn.send_request_detailed(WebSocketRequest::new(["urn:ietf:params:jmap:core"]), None);
+        assert!(matches!(first, Err(SendRequestError::TimedOut(_))));
+        let _ = timed_out_tx.send(());
+        let second =
+            conn.send_request_detailed(WebSocketRequest::new(["urn:ietf:params:jmap:core"]), None);
+        assert!(
+            second.is_ok(),
+            "the error with no id may be the late one of the first request"
+        );
+        {
+            let mut map = conn.pending.lock().unwrap();
+            for n in 0..MAX_ABANDONED {
+                map.insert(format!("old-{n}"), None);
+            }
+            let (tx, _rx) = mpsc::sync_channel(1);
+            map.insert("live".into(), Some(tx));
+        }
+        conn.abandon("live");
+        assert_eq!(
+            conn.pending.lock().unwrap().len(),
+            1,
+            "the abandoned ids are capped"
+        );
         drop(conn);
         server_thread.join().unwrap();
     }
