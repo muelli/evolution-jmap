@@ -3,7 +3,7 @@
 
 //! Property tests for the plain scalar properties of `patch::diff` (RFC 8620
 //! §5.3): `title`, `description`, `duration`, `status`, `freeBusyStatus`,
-//! `privacy` and `priority`. For these properties, `diff` uses no keyed-map,
+//! `privacy`, `color` and `priority`. For these properties, `diff` uses no keyed-map,
 //! merge or rekey logic. It compares the *baseline* to `edited` and writes the
 //! property when they differ. The baseline is the server's event after
 //! `ical_to_event(event_to_ical(current))`.
@@ -1150,6 +1150,16 @@ proptest! {
     ) {
         let current = stable(base().with_privacy(old));
         let edited = stable(base().with_privacy(new));
+        round_trips(&current, &edited)?;
+    }
+
+    #[test]
+    fn color_round_trip(
+        old in prop::sample::select(&["teal", "Navy", "lightgoldenrodyellow"][..]),
+        new in prop::sample::select(&["teal", "Navy", "lightgoldenrodyellow"][..]),
+    ) {
+        let current = stable(base().with_color(old));
+        let edited = stable(base().with_color(new));
         round_trips(&current, &edited)?;
     }
 
