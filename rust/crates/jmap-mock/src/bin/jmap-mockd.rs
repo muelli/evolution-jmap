@@ -262,6 +262,9 @@ fn main() {
             "--mailbox-get-omits-unnamed-share-with" => {
                 builder = builder.mailbox_get_omits_unnamed_share_with();
             }
+            "--mailbox-get-refuses-all-over-limit" => {
+                builder = builder.mailbox_get_refuses_all_over_limit();
+            }
             "--contact-photo-uses-file-uri" => {
                 builder = builder.contact_photo_uses_file_uri();
             }
@@ -863,7 +866,7 @@ fn usage(error: &str) -> ! {
          [--changes-page-size N] [--changes-never-terminates] [--stalwart-shaped-unrecognized-changes-state] \
          [--objects-in-get N] [--query-page-size N] [--query-never-terminates] [--query-hides-limit] \
          [--size-request N] [--no-size-request] [--size-upload N] [--no-size-upload] [--sieve-extensions A,B,C] \
-         [--email-get-includes-unrequested] [--mailbox-get-omits-unnamed-share-with] \
+         [--email-get-includes-unrequested] [--mailbox-get-omits-unnamed-share-with] [--mailbox-get-refuses-all-over-limit] \
          [--contact-photo-uses-file-uri] [--contact-photo-data-uri-as-blob-id] \
          [--contact-create-omits-uid] [--calendar-event-link-uses-file-uri] \
          [--session-via-redirect] [--well-known-redirect-to ORIGIN] [--advertise-origin ORIGIN] \

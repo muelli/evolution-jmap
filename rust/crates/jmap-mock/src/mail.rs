@@ -37,7 +37,17 @@ pub fn mailbox_get(
 ) -> Result<Value, MethodError> {
     let request: GetRequest = parse_arguments(arguments)?;
     let omit_unnamed_share_with = state.mailbox_get_omits_unnamed_share_with;
+    let limit = state.objects_in_get();
+    let refuse_all_over_limit = state.mailbox_get_refuses_all_over_limit;
     let account = account_mut(state, &request.account_id)?;
+    let asked = request
+        .ids
+        .as_ref()
+        .map_or(account.mailboxes.iter().count(), Vec::len);
+    if (request.ids.is_some() || refuse_all_over_limit) && asked as u64 > limit {
+        return Err(MethodError::new(error::method::REQUEST_TOO_LARGE)
+            .with_description(format!("Mailbox/get accepts at most {limit} ids")));
+    }
 
     let is_owner =
         caller.is_none_or(|caller| account.current_user_principal_id.as_ref() == Some(caller));
@@ -129,6 +139,56 @@ pub fn mailbox_get(
         )
         .with_not_found(not_found),
     )
+}
+
+/// Handle `Mailbox/query` (RFC 8621 section 2.3) without a filter or sort, in id order.
+pub fn mailbox_query(
+    state: &mut ServerState,
+    arguments: Value,
+    caller: Option<&Id>,
+) -> Result<Value, MethodError> {
+    let request: QueryRequest<Value> = parse_arguments(arguments)?;
+    let page_size = state.query_page_size;
+    let hides_limit = state.query_hides_limit;
+    let account = account_mut(state, &request.account_id)?;
+    if request
+        .filter
+        .as_ref()
+        .is_some_and(|filter| !filter.is_null())
+    {
+        return Err(MethodError::new(error::method::UNSUPPORTED_FILTER)
+            .with_description("mock Mailbox/query has no filter"));
+    }
+    if request.sort.as_ref().is_some_and(|sort| !sort.is_empty()) {
+        return Err(MethodError::new(error::method::UNSUPPORTED_SORT)
+            .with_description("mock Mailbox/query has no sort"));
+    }
+    let is_owner = account_is_owner(account, caller);
+    let matches: Vec<Id> = account
+        .mailboxes
+        .iter()
+        .filter(|(_, mailbox)| visible_mailbox(mailbox, is_owner, caller).is_some())
+        .map(|(id, _)| id.clone())
+        .collect();
+
+    let total = matches.len() as u64;
+    let position = request.position.max(0) as usize;
+    let asked = request.limit.unwrap_or(u64::MAX);
+    let take = asked.min(page_size.unwrap_or(u64::MAX));
+    let ids: Vec<Id> = matches
+        .into_iter()
+        .skip(position)
+        .take(usize::try_from(take).unwrap_or(usize::MAX))
+        .collect();
+    let mut response = QueryResponse::new(request.account_id, account.mailboxes.state(), ids)
+        .with_position(position as u64);
+    if request.calculate_total {
+        response = response.with_total(total);
+    }
+    if page_size.is_some_and(|page_size| page_size < asked) && !hides_limit {
+        response = response.with_limit(take);
+    }
+    to_result(&response)
 }
 
 /// Return rights from `mailbox.share_with` for `principal`, if present.

@@ -345,6 +345,7 @@ fn handle_method(
         "Core/echo" => Ok(arguments),
         "Mailbox/get" => crate::mail::mailbox_get(state, arguments, caller),
         "Mailbox/set" => crate::mail::mailbox_set(state, arguments, caller),
+        "Mailbox/query" => crate::mail::mailbox_query(state, arguments, caller),
         "Email/get" => crate::mail::email_get(state, arguments, caller),
         "Thread/get" => crate::mail::thread_get(state, arguments),
         "SearchSnippet/get" => crate::mail::search_snippet_get(state, arguments),
