@@ -31,6 +31,10 @@ SPDX-License-Identifier: GPL-3.0-or-later
 - The WebSocket connection stays open when the Evolution process is
   stopped and continued (SIGSTOP and SIGCONT). Before, Linux interrupted
   the wait for data, and the connection was dropped and opened again.
+- You can give an event its own colour in the event editor. The colour
+  goes to the server. A colour that another client sets shows in the
+  calendar if it is a CSS colour name. An occurrence of a recurring event
+  has the colour of the series.
 - One occurrence of a recurring event can have its own location and
   attendees. Before, the occurrence showed the location and attendees of
   the series, and a change to them in Evolution was not saved.
