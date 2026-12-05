@@ -1057,8 +1057,22 @@ unsafe fn ask_for_grant(
 /// connection: the page the button belongs to.
 unsafe extern "C" fn on_add(_button: *mut GObject, page: gpointer) {
     guard("JmapDelegatesPage::add", (), || {
-        // SAFETY: the page is live, because its descendant emitted. The hold
-        // keeps the page and its state alive through the dialog below.
+        // SAFETY: the page is live, because its descendant emitted.
+        unsafe {
+            dispatch::after_signal(page.cast(), "JmapDelegatesPage::add", |page| act_add(page))
+        };
+    });
+}
+
+/// The body of [`on_add`], after the signal returns.
+///
+/// # Safety
+///
+/// `page` must be the live page, on the main thread.
+unsafe fn act_add(page: *mut GObject) {
+    guard("JmapDelegatesPage::add", (), || {
+        // SAFETY: the page is live, per the contract. The hold keeps the page
+        // and its state alive through the dialog below.
         let hold = unsafe { Hold::new(page.cast()) };
         // SAFETY: as above.
         let Some(cell) = (unsafe { state(page.cast()) }) else {
@@ -1157,7 +1171,11 @@ unsafe fn apply_write_outcome(
 unsafe extern "C" fn on_change(_button: *mut GObject, page: gpointer) {
     guard("JmapDelegatesPage::change", (), || {
         // SAFETY: the page is live, because its descendant emitted.
-        unsafe { act_change(page.cast()) };
+        unsafe {
+            dispatch::after_signal(page.cast(), "JmapDelegatesPage::change", |page| {
+                act_change(page)
+            })
+        };
     });
 }
 
@@ -1176,7 +1194,11 @@ unsafe extern "C" fn on_row_activated(
 ) {
     guard("JmapDelegatesPage::row-activated", (), || {
         // SAFETY: the page is live, because its descendant emitted.
-        unsafe { act_change(page.cast()) };
+        unsafe {
+            dispatch::after_signal(page.cast(), "JmapDelegatesPage::change", |page| {
+                act_change(page)
+            })
+        };
     });
 }
 
@@ -2984,7 +3006,7 @@ mod tests {
         fn destroying_the_page_during_the_add_dialog_keeps_it_until_the_action_ends() {
             unsafe fn add(page: *mut GObject) {
                 // SAFETY: the caller passes the live page.
-                unsafe { on_add(ptr::null_mut(), page.cast()) };
+                unsafe { act_add(page.cast()) };
             }
             crate::gtk_test_main::run(|| {
                 if let Some(events) = destroy_during_dialog(add) {

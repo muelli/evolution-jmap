@@ -760,6 +760,20 @@ unsafe fn apply_write_outcome(
 
 unsafe extern "C" fn on_add(_button: *mut GObject, page: gpointer) {
     guard("JmapSharingPage::add", (), || {
+        // SAFETY: page is live, because its descendant emitted.
+        unsafe {
+            dispatch::after_signal(page.cast(), "JmapSharingPage::add", |page| act_add(page))
+        };
+    });
+}
+
+/// The body of [`on_add`], after the signal returns.
+///
+/// # Safety
+///
+/// `page` must be a live `JmapSharingPage`, on the main thread.
+unsafe fn act_add(page: *mut GObject) {
+    guard("JmapSharingPage::add", (), || {
         // SAFETY: page is live; Hold keeps it alive across the modal dialog.
         let hold = unsafe { Hold::new(page.cast()) };
         // SAFETY: the page is live. `hold` keeps its state alive across the modal dialog,
@@ -812,8 +826,12 @@ unsafe extern "C" fn on_add(_button: *mut GObject, page: gpointer) {
 
 unsafe extern "C" fn on_change(_button: *mut GObject, page: gpointer) {
     guard("JmapSharingPage::change", (), || {
-        // SAFETY: page is live.
-        unsafe { act_change(page.cast()) };
+        // SAFETY: page is live, because its descendant emitted.
+        unsafe {
+            dispatch::after_signal(page.cast(), "JmapSharingPage::change", |page| {
+                act_change(page)
+            })
+        };
     });
 }
 
@@ -824,8 +842,12 @@ unsafe extern "C" fn on_row_activated(
     page: gpointer,
 ) {
     guard("JmapSharingPage::row-activated", (), || {
-        // SAFETY: page is live.
-        unsafe { act_change(page.cast()) };
+        // SAFETY: page is live, because its descendant emitted.
+        unsafe {
+            dispatch::after_signal(page.cast(), "JmapSharingPage::change", |page| {
+                act_change(page)
+            })
+        };
     });
 }
 
