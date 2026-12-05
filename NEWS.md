@@ -18,6 +18,10 @@ SPDX-License-Identifier: GPL-3.0-or-later
   at the request timeout, and a stopped operation stops it. Before, a
   large request could hold all requests of the account with no time
   limit.
+- A large attachment on a slow line can be sent and opened. The upload
+  or download of a file stops when no data moves for 30 seconds. Before,
+  each transfer stopped after 30 seconds in total, also when it made
+  progress.
 - A server that sends its WebSocket answer slowly gives up the WebSocket
   after the connect timeout, and the requests go over HTTP. A stopped
   operation also stops the WebSocket connect. Before, a slow answer could
