@@ -71,6 +71,7 @@ rust/crates/jmap-ui/src/filters/rule_dialog.rs
 rust/crates/jmap-ui/src/filters/rule_form.rs
 rust/crates/jmap-ui/src/filters/rules.rs
 rust/crates/jmap-ui/src/link.rs
+rust/crates/jmap-ui/src/person_picker.rs
 rust/crates/jmap-ui/src/send_later/extension.rs
 rust/crates/jmap-ui/src/send_later/schedule.rs
 rust/crates/jmap-ui/src/send_later/submit.rs

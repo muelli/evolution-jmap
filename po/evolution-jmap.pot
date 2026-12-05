@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: evolution-jmap\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-04 16:16+0000\n"
+"POT-Creation-Date: 2026-12-05 00:14+0000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -107,24 +107,24 @@ msgid "the server offers no default %1$s for this account"
 msgstr ""
 
 #. TRANSLATORS: %1$s is "address book" or "calendar".
-#: rust/crates/jmap-backend-core/src/connect.rs:719
+#: rust/crates/jmap-backend-core/src/connect.rs:721
 #, c-format
 msgid "the %1$s backend has no account to connect to"
 msgstr ""
 
-#: rust/crates/jmap-backend-core/src/oauth2.rs:721
-#: rust/crates/jmap-backend-core/src/oauth2.rs:850
-#: rust/crates/jmap-ui/src/link.rs:405 rust/crates/jmap-ui/src/link.rs:410
-#: rust/crates/jmap-ui/src/send_later/extension.rs:1063
-#: rust/crates/jmap-ui/src/send_later/extension.rs:1066
-#: rust/crates/jmap-ui/src/send_later/extension.rs:1088
+#: rust/crates/jmap-backend-core/src/oauth2.rs:736
+#: rust/crates/jmap-backend-core/src/oauth2.rs:866
+#: rust/crates/jmap-ui/src/link.rs:407 rust/crates/jmap-ui/src/link.rs:412
+#: rust/crates/jmap-ui/src/send_later/extension.rs:1069
+#: rust/crates/jmap-ui/src/send_later/extension.rs:1072
+#: rust/crates/jmap-ui/src/send_later/extension.rs:1094
 msgid "no further detail was given"
 msgstr ""
 
 #. TRANSLATORS: %1$s is the message bus's own text naming which service
 #. has no owner, e.g. "The name :1.4 was not provided by any .service
 #. files".
-#: rust/crates/jmap-backend-core/src/oauth2.rs:720
+#: rust/crates/jmap-backend-core/src/oauth2.rs:735
 #, c-format
 msgid ""
 "a service this account's sign-in needs is not running, so no access token "
@@ -133,7 +133,7 @@ msgstr ""
 
 #. TRANSLATORS: %1$s is EDS's own message for why the
 #. account's secret store (keyring) could not be reached.
-#: rust/crates/jmap-backend-core/src/oauth2.rs:849
+#: rust/crates/jmap-backend-core/src/oauth2.rs:865
 #, c-format
 msgid "the account's secret store (keyring) could not be reached: %1$s"
 msgstr ""
@@ -142,7 +142,7 @@ msgstr ""
 #. the account's stored token cannot be read because the
 #. system keyring is locked, which signing in again cannot
 #. fix.
-#: rust/crates/jmap-backend-core/src/oauth2.rs:881
+#: rust/crates/jmap-backend-core/src/oauth2.rs:897
 msgid ""
 "the login keyring is locked, so this account's OAuth 2.0 token can be "
 "neither read nor stored; unlock the keyring and try again"
@@ -151,7 +151,7 @@ msgstr ""
 #. TRANSLATORS: shown instead of a fresh sign-in window when
 #. the system has no keyring service at all, so a token
 #. obtained by signing in could not be saved anywhere.
-#: rust/crates/jmap-backend-core/src/oauth2.rs:908
+#: rust/crates/jmap-backend-core/src/oauth2.rs:924
 msgid ""
 "this system has no keyring service to store an OAuth 2.0 token in, so "
 "signing in again would not keep this account signed in; enable a keyring "
@@ -160,7 +160,7 @@ msgstr ""
 
 #. TRANSLATORS: shown when EDS refused an OAuth 2.0 account's
 #. access token but did not say why.
-#: rust/crates/jmap-backend-core/src/oauth2.rs:920
+#: rust/crates/jmap-backend-core/src/oauth2.rs:936
 msgid "the account has no OAuth 2.0 access token"
 msgstr ""
 
@@ -168,7 +168,7 @@ msgstr ""
 #. token that was empty rather than absent.
 #. TRANSLATORS: shown when the system gives the mail account an
 #. OAuth 2.0 token that is empty.
-#: rust/crates/jmap-backend-core/src/oauth2.rs:951
+#: rust/crates/jmap-backend-core/src/oauth2.rs:967
 #: rust/crates/jmap-mail/src/oauth2.rs:132
 msgid "the OAuth 2.0 service returned an empty access token"
 msgstr ""
@@ -252,35 +252,35 @@ msgid ""
 "removed: %1$s"
 msgstr ""
 
-#: rust/crates/jmap-config/src/backend.rs:333
+#: rust/crates/jmap-config/src/backend.rs:336
 msgid "_Server:"
 msgstr ""
 
-#: rust/crates/jmap-config/src/backend.rs:334
+#: rust/crates/jmap-config/src/backend.rs:337
 msgid "_Port:"
 msgstr ""
 
-#: rust/crates/jmap-config/src/backend.rs:335
+#: rust/crates/jmap-config/src/backend.rs:338
 msgid "_Username:"
 msgstr ""
 
-#: rust/crates/jmap-config/src/backend.rs:341
+#: rust/crates/jmap-config/src/backend.rs:344
 msgid "Use a _secure connection (TLS)"
 msgstr ""
 
-#: rust/crates/jmap-config/src/backend.rs:346
+#: rust/crates/jmap-config/src/backend.rs:349
 msgid "A_uthentication:"
 msgstr ""
 
-#: rust/crates/jmap-config/src/backend.rs:376
+#: rust/crates/jmap-config/src/backend.rs:379
 msgid "Password"
 msgstr ""
 
-#: rust/crates/jmap-config/src/backend.rs:377
+#: rust/crates/jmap-config/src/backend.rs:380
 msgid "OAuth 2.0"
 msgstr ""
 
-#: rust/crates/jmap-config/src/backend.rs:380
+#: rust/crates/jmap-config/src/backend.rs:383
 msgid "API Token"
 msgstr ""
 
@@ -306,24 +306,24 @@ msgstr ""
 msgid "Look up JMAP account details"
 msgstr ""
 
-#: rust/crates/jmap-config/src/config_lookup.rs:674
+#: rust/crates/jmap-config/src/config_lookup.rs:676
 msgid "JMAP account (OAuth 2.0)"
 msgstr ""
 
 #. TRANSLATORS: %1$s is the server this account was discovered
 #. against, shown in the account assistant's list of lookup results.
-#: rust/crates/jmap-config/src/config_lookup.rs:678
+#: rust/crates/jmap-config/src/config_lookup.rs:680
 #, c-format
 msgid "JMAP account at %1$s, using OAuth 2.0"
 msgstr ""
 
-#: rust/crates/jmap-config/src/config_lookup.rs:716
+#: rust/crates/jmap-config/src/config_lookup.rs:718
 msgid "JMAP account (password)"
 msgstr ""
 
 #. TRANSLATORS: %1$s is the server this account was discovered
 #. against, shown in the account assistant's list of lookup results.
-#: rust/crates/jmap-config/src/config_lookup.rs:720
+#: rust/crates/jmap-config/src/config_lookup.rs:722
 #, c-format
 msgid "JMAP account at %1$s, using a password"
 msgstr ""
@@ -331,7 +331,7 @@ msgstr ""
 #. TRANSLATORS: the name of an account type, in the list of account types
 #. Evolution offers when adding an account. A protocol name — leave it as it is
 #. unless your language writes it in another script.
-#: rust/crates/jmap-config/src/oauth2_service.rs:776
+#: rust/crates/jmap-config/src/oauth2_service.rs:789
 #: rust/crates/jmap-mail/src/provider.rs:63
 msgid "JMAP"
 msgstr ""
@@ -490,212 +490,171 @@ msgstr ""
 msgid "the server did not send an id for this principal"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/delegates/page.rs:129
-#: rust/crates/jmap-ui/src/filters/page.rs:158
-#: rust/crates/jmap-ui/src/sharing/page.rs:89
+#: rust/crates/jmap-ui/src/delegates/page.rs:104
+#: rust/crates/jmap-ui/src/filters/page.rs:147
+#: rust/crates/jmap-ui/src/sharing/page.rs:74
 #: rust/crates/jmap-ui/src/vacation/page.rs:93
 msgid "Contacting the mail server…"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/delegates/page.rs:131
+#: rust/crates/jmap-ui/src/delegates/page.rs:106
 msgid "This account’s server does not offer calendar or address book sharing."
 msgstr ""
 
-#: rust/crates/jmap-ui/src/delegates/page.rs:132
+#: rust/crates/jmap-ui/src/delegates/page.rs:107
 msgid "No delegates yet."
 msgstr ""
 
-#: rust/crates/jmap-ui/src/delegates/page.rs:133
+#: rust/crates/jmap-ui/src/delegates/page.rs:108
 msgid "You are offline. Delegates cannot be read until you reconnect."
 msgstr ""
 
 #. TRANSLATORS: %1$s is the reason the mail server gave.
-#: rust/crates/jmap-ui/src/delegates/page.rs:135
+#: rust/crates/jmap-ui/src/delegates/page.rs:110
 #, c-format
 msgid "Delegates could not be read: %1$s"
 msgstr ""
 
 #. TRANSLATORS: %1$s is the reason the mail server gave.
-#: rust/crates/jmap-ui/src/delegates/page.rs:137
+#: rust/crates/jmap-ui/src/delegates/page.rs:112
 #, c-format
 msgid "The delegate could not be removed: %1$s"
 msgstr ""
 
 #. TRANSLATORS: %1$s is the reason the mail server gave.
-#: rust/crates/jmap-ui/src/delegates/page.rs:139
+#: rust/crates/jmap-ui/src/delegates/page.rs:114
 #, c-format
 msgid "The delegate could not be added: %1$s"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/delegates/page.rs:141
+#: rust/crates/jmap-ui/src/delegates/page.rs:116
 msgid "Delegate"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/delegates/page.rs:142
+#: rust/crates/jmap-ui/src/delegates/page.rs:117
 msgid "Calendars"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/delegates/page.rs:143
+#: rust/crates/jmap-ui/src/delegates/page.rs:118
 msgid "Address Books"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/delegates/page.rs:144
+#: rust/crates/jmap-ui/src/delegates/page.rs:119
 msgid "Mail"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/delegates/page.rs:146
+#: rust/crates/jmap-ui/src/delegates/page.rs:121
 msgid "Re_voke"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/delegates/page.rs:147
-#: rust/crates/jmap-ui/src/filters/page.rs:172
-#: rust/crates/jmap-ui/src/sharing/page.rs:115
+#: rust/crates/jmap-ui/src/delegates/page.rs:122
+#: rust/crates/jmap-ui/src/filters/page.rs:161
+#: rust/crates/jmap-ui/src/sharing/page.rs:100
 msgid "_Add…"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/delegates/page.rs:151
-#: rust/crates/jmap-ui/src/sharing/page.rs:116
+#: rust/crates/jmap-ui/src/delegates/page.rs:126
+#: rust/crates/jmap-ui/src/sharing/page.rs:101
 msgid "_Add"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/delegates/page.rs:152
+#: rust/crates/jmap-ui/src/delegates/page.rs:127
 msgid "Add Delegate"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/delegates/page.rs:156
-#: rust/crates/jmap-ui/src/sharing/page.rs:118
+#: rust/crates/jmap-ui/src/delegates/page.rs:131
+#: rust/crates/jmap-ui/src/sharing/page.rs:103
 msgid "C_hange…"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/delegates/page.rs:158
-#: rust/crates/jmap-ui/src/sharing/page.rs:119
+#: rust/crates/jmap-ui/src/delegates/page.rs:133
+#: rust/crates/jmap-ui/src/sharing/page.rs:104
 msgid "_Change"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/delegates/page.rs:159
+#: rust/crates/jmap-ui/src/delegates/page.rs:134
 msgid "Change Delegate"
 msgstr ""
 
 #. TRANSLATORS: %1$s is the reason the mail server gave.
-#: rust/crates/jmap-ui/src/delegates/page.rs:161
+#: rust/crates/jmap-ui/src/delegates/page.rs:136
 #, c-format
 msgid "The delegate could not be changed: %1$s"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/delegates/page.rs:162
+#: rust/crates/jmap-ui/src/delegates/page.rs:137
 msgid "_Delegate:"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/delegates/page.rs:163
+#: rust/crates/jmap-ui/src/delegates/page.rs:138
 msgid "Ca_lendar access:"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/delegates/page.rs:164
+#: rust/crates/jmap-ui/src/delegates/page.rs:139
 msgid "Address _book access:"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/delegates/page.rs:165
+#: rust/crates/jmap-ui/src/delegates/page.rs:140
 msgid "_Mail access:"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/delegates/page.rs:167
-#: rust/crates/jmap-ui/src/sharing/page.rs:125
+#: rust/crates/jmap-ui/src/delegates/page.rs:142
+#: rust/crates/jmap-ui/src/sharing/page.rs:110
 msgid "_Find…"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/delegates/page.rs:168
+#: rust/crates/jmap-ui/src/delegates/page.rs:143
 msgid "Find Delegate"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/delegates/page.rs:169
-#: rust/crates/jmap-ui/src/sharing/page.rs:128
-msgid "_Search:"
-msgstr ""
-
-#: rust/crates/jmap-ui/src/delegates/page.rs:170
-#: rust/crates/jmap-ui/src/sharing/page.rs:129
-msgid "Search"
-msgstr ""
-
-#: rust/crates/jmap-ui/src/delegates/page.rs:171
-#: rust/crates/jmap-ui/src/sharing/page.rs:130
-msgid "Se_lect"
-msgstr ""
-
-#: rust/crates/jmap-ui/src/delegates/page.rs:172
-#: rust/crates/jmap-ui/src/filters/page.rs:735
-#: rust/crates/jmap-ui/src/filters/page.rs:840
-#: rust/crates/jmap-ui/src/sharing/page.rs:131
-msgid "Name"
-msgstr ""
-
-#: rust/crates/jmap-ui/src/delegates/page.rs:173
-#: rust/crates/jmap-ui/src/sharing/page.rs:132
-msgid "Email"
-msgstr ""
-
-#: rust/crates/jmap-ui/src/delegates/page.rs:174
+#: rust/crates/jmap-ui/src/delegates/page.rs:144
 msgid "No delegates matched."
 msgstr ""
 
-#: rust/crates/jmap-ui/src/delegates/page.rs:176
+#: rust/crates/jmap-ui/src/delegates/page.rs:146
 msgid ""
 "This server does not support directory search. Enter the delegate’s ID "
 "directly."
 msgstr ""
 
-#: rust/crates/jmap-ui/src/delegates/page.rs:177
-#: rust/crates/jmap-ui/src/sharing/page.rs:136
-msgid "Searching…"
-msgstr ""
-
-#. TRANSLATORS: %1$s is the reason the mail server gave.
-#. TRANSLATORS: %1$s is the reason the server gave.
-#: rust/crates/jmap-ui/src/delegates/page.rs:179
-#: rust/crates/jmap-ui/src/sharing/page.rs:138
-#, c-format
-msgid "The search failed: %1$s"
-msgstr ""
-
-#: rust/crates/jmap-ui/src/delegates/page.rs:378
+#: rust/crates/jmap-ui/src/delegates/page.rs:334
 msgid "Delegates"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/delegates/page.rs:547
-#: rust/crates/jmap-ui/src/delegates/page.rs:558
-#: rust/crates/jmap-ui/src/delegates/page.rs:567
+#: rust/crates/jmap-ui/src/delegates/page.rs:398
+#: rust/crates/jmap-ui/src/delegates/page.rs:409
+#: rust/crates/jmap-ui/src/delegates/page.rs:418
 msgid "No access"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/delegates/page.rs:548
-#: rust/crates/jmap-ui/src/sharing/page.rs:153
+#: rust/crates/jmap-ui/src/delegates/page.rs:399
+#: rust/crates/jmap-ui/src/sharing/page.rs:135
 msgid "Free/busy only"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/delegates/page.rs:549
-#: rust/crates/jmap-ui/src/delegates/page.rs:559
-#: rust/crates/jmap-ui/src/delegates/page.rs:568
+#: rust/crates/jmap-ui/src/delegates/page.rs:400
+#: rust/crates/jmap-ui/src/delegates/page.rs:410
+#: rust/crates/jmap-ui/src/delegates/page.rs:419
 msgid "Reviewer"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/delegates/page.rs:550
-#: rust/crates/jmap-ui/src/delegates/page.rs:560
-#: rust/crates/jmap-ui/src/delegates/page.rs:569
+#: rust/crates/jmap-ui/src/delegates/page.rs:401
+#: rust/crates/jmap-ui/src/delegates/page.rs:411
+#: rust/crates/jmap-ui/src/delegates/page.rs:420
 msgid "Author"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/delegates/page.rs:551
-#: rust/crates/jmap-ui/src/delegates/page.rs:570
+#: rust/crates/jmap-ui/src/delegates/page.rs:402
+#: rust/crates/jmap-ui/src/delegates/page.rs:421
 msgid "Editor"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/delegates/page.rs:1004
-#: rust/crates/jmap-ui/src/delegates/page.rs:1169
-#: rust/crates/jmap-ui/src/filters/page.rs:3573
-#: rust/crates/jmap-ui/src/filters/rule_dialog.rs:455
-#: rust/crates/jmap-ui/src/send_later/extension.rs:790
-#: rust/crates/jmap-ui/src/sharing/page.rs:723
-#: rust/crates/jmap-ui/src/sharing/page.rs:830
+#: rust/crates/jmap-ui/src/delegates/page.rs:804
+#: rust/crates/jmap-ui/src/filters/page.rs:3486
+#: rust/crates/jmap-ui/src/filters/rule_dialog.rs:457
+#: rust/crates/jmap-ui/src/person_picker.rs:146
+#: rust/crates/jmap-ui/src/send_later/extension.rs:794
+#: rust/crates/jmap-ui/src/sharing/page.rs:620
 msgid "_Cancel"
 msgstr ""
 
@@ -761,279 +720,285 @@ msgid ""
 "account editor, open it again and make the change again."
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/page.rs:159
+#: rust/crates/jmap-ui/src/filters/page.rs:148
 msgid "Your server does not offer server-side filters."
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/page.rs:161
+#: rust/crates/jmap-ui/src/filters/page.rs:150
 msgid "You are offline. Filters cannot be read or changed until you reconnect."
 msgstr ""
 
 #. TRANSLATORS: %1$s is the reason the mail server gave.
-#: rust/crates/jmap-ui/src/filters/page.rs:163
+#: rust/crates/jmap-ui/src/filters/page.rs:152
 #, c-format
 msgid "The filters could not be read: %1$s"
 msgstr ""
 
 #. TRANSLATORS: the Active column of the script list, for the one script
 #. the account runs. Every other row leaves the column empty.
-#: rust/crates/jmap-ui/src/filters/page.rs:166
+#: rust/crates/jmap-ui/src/filters/page.rs:155
 msgid "Yes"
 msgstr ""
 
 #. TRANSLATORS: %1$s is the name of a filter script on the server.
-#: rust/crates/jmap-ui/src/filters/page.rs:168
+#: rust/crates/jmap-ui/src/filters/page.rs:157
 #, c-format
 msgid "%1$s (used by the Vacation Responder)"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/page.rs:169
+#: rust/crates/jmap-ui/src/filters/page.rs:158
 msgid "New Filter Script"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/page.rs:170
+#: rust/crates/jmap-ui/src/filters/page.rs:159
 msgid "Rename Filter Script"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/page.rs:173
+#: rust/crates/jmap-ui/src/filters/page.rs:162
 msgid "_Rename…"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/page.rs:174
+#: rust/crates/jmap-ui/src/filters/page.rs:163
 #: rust/crates/jmap-ui/src/filters/rule_dialog.rs:339
 msgid "_Name:"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/page.rs:175
+#: rust/crates/jmap-ui/src/filters/page.rs:164
 msgid "Checking the script…"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/page.rs:176
+#: rust/crates/jmap-ui/src/filters/page.rs:165
 msgid "The script is valid."
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/page.rs:177
+#: rust/crates/jmap-ui/src/filters/page.rs:166
 msgid "Activating…"
 msgstr ""
 
 #. TRANSLATORS: %1$s is the reason the mail server gave.
-#: rust/crates/jmap-ui/src/filters/page.rs:179
+#: rust/crates/jmap-ui/src/filters/page.rs:168
 #, c-format
 msgid "The script could not be activated: %1$s"
 msgstr ""
 
 #. TRANSLATORS: %1$s is the reason the mail server gave. The activation
 #. already took effect; only the list on this page could not be refreshed.
-#: rust/crates/jmap-ui/src/filters/page.rs:182
+#: rust/crates/jmap-ui/src/filters/page.rs:171
 #, c-format
 msgid "Activated. The list could not be refreshed: %1$s"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/page.rs:183
+#: rust/crates/jmap-ui/src/filters/page.rs:172
 msgid "Deactivating…"
 msgstr ""
 
 #. TRANSLATORS: %1$s is the reason the mail server gave.
-#: rust/crates/jmap-ui/src/filters/page.rs:185
+#: rust/crates/jmap-ui/src/filters/page.rs:174
 #, c-format
 msgid "The script could not be deactivated: %1$s"
 msgstr ""
 
 #. TRANSLATORS: %1$s is the reason the mail server gave. The deactivation
 #. already took effect; only the list on this page could not be refreshed.
-#: rust/crates/jmap-ui/src/filters/page.rs:188
+#: rust/crates/jmap-ui/src/filters/page.rs:177
 #, c-format
 msgid "Deactivated. The list could not be refreshed: %1$s"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/page.rs:189
+#: rust/crates/jmap-ui/src/filters/page.rs:178
 msgid "Renaming…"
 msgstr ""
 
 #. TRANSLATORS: %1$s is the reason the mail server gave.
-#: rust/crates/jmap-ui/src/filters/page.rs:191
+#: rust/crates/jmap-ui/src/filters/page.rs:180
 #, c-format
 msgid "The script could not be renamed: %1$s"
 msgstr ""
 
 #. TRANSLATORS: %1$s is the reason the mail server gave. The rename already
 #. took effect; only the list on this page could not be refreshed.
-#: rust/crates/jmap-ui/src/filters/page.rs:194
+#: rust/crates/jmap-ui/src/filters/page.rs:183
 #, c-format
 msgid "Renamed. The list could not be refreshed: %1$s"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/page.rs:195
+#: rust/crates/jmap-ui/src/filters/page.rs:184
 msgid "Adding…"
 msgstr ""
 
 #. TRANSLATORS: %1$s is the reason the mail server gave.
-#: rust/crates/jmap-ui/src/filters/page.rs:197
+#: rust/crates/jmap-ui/src/filters/page.rs:186
 #, c-format
 msgid "The script could not be added: %1$s"
 msgstr ""
 
 #. TRANSLATORS: %1$s is the reason the mail server gave. The script was
 #. already created; only the list on this page could not be refreshed.
-#: rust/crates/jmap-ui/src/filters/page.rs:200
+#: rust/crates/jmap-ui/src/filters/page.rs:189
 #, c-format
 msgid "Added. The list could not be refreshed: %1$s"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/page.rs:201
+#: rust/crates/jmap-ui/src/filters/page.rs:190
 msgid "Removing…"
 msgstr ""
 
 #. TRANSLATORS: %1$s is the reason the mail server gave.
-#: rust/crates/jmap-ui/src/filters/page.rs:203
+#: rust/crates/jmap-ui/src/filters/page.rs:192
 #, c-format
 msgid "The script could not be removed: %1$s"
 msgstr ""
 
 #. TRANSLATORS: %1$s is the reason the mail server gave. The script was
 #. already removed; only the list on this page could not be refreshed.
-#: rust/crates/jmap-ui/src/filters/page.rs:206
+#: rust/crates/jmap-ui/src/filters/page.rs:195
 #, c-format
 msgid "Removed. The list could not be refreshed: %1$s"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/page.rs:207
+#: rust/crates/jmap-ui/src/filters/page.rs:196
 msgid "Saving…"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/page.rs:211
+#: rust/crates/jmap-ui/src/filters/page.rs:200
 msgid "The filter scripts changed while the dialog was open. Try again."
 msgstr ""
 
 #. TRANSLATORS: %1$s is the reason the mail server gave. The text stays in
 #. the editor either way.
-#: rust/crates/jmap-ui/src/filters/page.rs:214
+#: rust/crates/jmap-ui/src/filters/page.rs:203
 #, c-format
 msgid "The script could not be saved: %1$s"
 msgstr ""
 
 #. TRANSLATORS: %1$s is the reason the mail server gave. The save already
 #. took effect; only the list on this page could not be refreshed.
-#: rust/crates/jmap-ui/src/filters/page.rs:217
+#: rust/crates/jmap-ui/src/filters/page.rs:206
 #, c-format
 msgid "Saved. The list could not be refreshed: %1$s"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/page.rs:221
+#: rust/crates/jmap-ui/src/filters/page.rs:210
 msgid "Filter scripts"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/page.rs:222
+#: rust/crates/jmap-ui/src/filters/page.rs:211
 msgid "Rules of the selected script"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/page.rs:227
+#: rust/crates/jmap-ui/src/filters/page.rs:216
 msgid "Sieve completion suggestions"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/page.rs:233
+#: rust/crates/jmap-ui/src/filters/page.rs:222
 msgid "New Rule"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/page.rs:234
+#: rust/crates/jmap-ui/src/filters/page.rs:223
 msgid "Edit Rule"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/page.rs:235
+#: rust/crates/jmap-ui/src/filters/page.rs:224
 msgid "_Edit as text"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/page.rs:239
+#: rust/crates/jmap-ui/src/filters/page.rs:228
 msgid "Edi_t…"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/page.rs:242
+#: rust/crates/jmap-ui/src/filters/page.rs:231
 msgid "Deact_ivate"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/page.rs:246
+#: rust/crates/jmap-ui/src/filters/page.rs:235
 msgid "Acti_vate"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/page.rs:248
+#: rust/crates/jmap-ui/src/filters/page.rs:237
 msgid "A_dd…"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/page.rs:249
+#: rust/crates/jmap-ui/src/filters/page.rs:238
 msgid "Not in Evolution's rules format, so it shows as text."
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/page.rs:253
+#: rust/crates/jmap-ui/src/filters/page.rs:242
 msgid "Edit in E_xternal Editor"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/page.rs:255
+#: rust/crates/jmap-ui/src/filters/page.rs:244
 msgid ""
 "No external editor is configured. Set the External Editor plugin's command, "
 "or $VISUAL or $EDITOR."
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/page.rs:258
+#: rust/crates/jmap-ui/src/filters/page.rs:247
 msgid "The configured external editor command could not be parsed."
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/page.rs:261
+#: rust/crates/jmap-ui/src/filters/page.rs:250
 #, c-format
 msgid "The script could not be opened in an external editor: %1$s"
 msgstr ""
 
 #. TRANSLATORS: %1$s is the operating-system error.
-#: rust/crates/jmap-ui/src/filters/page.rs:263
+#: rust/crates/jmap-ui/src/filters/page.rs:252
 #, c-format
 msgid "The external editor could not be started: %1$s"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/page.rs:264
+#: rust/crates/jmap-ui/src/filters/page.rs:253
 msgid "C_heck"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/page.rs:657
+#: rust/crates/jmap-ui/src/filters/page.rs:646
 msgid "Server Filters"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/page.rs:736
+#: rust/crates/jmap-ui/src/filters/page.rs:724
+#: rust/crates/jmap-ui/src/filters/page.rs:829
+#: rust/crates/jmap-ui/src/person_picker.rs:75
+msgid "Name"
+msgstr ""
+
+#: rust/crates/jmap-ui/src/filters/page.rs:725
 msgid "Active"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/page.rs:750
+#: rust/crates/jmap-ui/src/filters/page.rs:739
 msgid "Re_move"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/page.rs:776
+#: rust/crates/jmap-ui/src/filters/page.rs:765
 msgid "_Script:"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/page.rs:839
+#: rust/crates/jmap-ui/src/filters/page.rs:828
 msgid "Enabled"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/page.rs:853
+#: rust/crates/jmap-ui/src/filters/page.rs:842
 msgid "Rem_ove"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/page.rs:854
+#: rust/crates/jmap-ui/src/filters/page.rs:843
 msgid "Move _Up"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/page.rs:855
+#: rust/crates/jmap-ui/src/filters/page.rs:844
 msgid "Move Do_wn"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/page.rs:856
+#: rust/crates/jmap-ui/src/filters/page.rs:845
 msgid "E_nable"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/page.rs:857
+#: rust/crates/jmap-ui/src/filters/page.rs:846
 msgid "Disa_ble"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/page.rs:3576
-#: rust/crates/jmap-ui/src/filters/rule_dialog.rs:458
+#: rust/crates/jmap-ui/src/filters/page.rs:3489
+#: rust/crates/jmap-ui/src/filters/rule_dialog.rs:460
 msgid "_OK"
 msgstr ""
 
@@ -1192,7 +1157,7 @@ msgstr ""
 msgid "Redirect address"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/rule_dialog.rs:808
+#: rust/crates/jmap-ui/src/filters/rule_dialog.rs:810
 msgid "_Keep a copy"
 msgstr ""
 
@@ -1288,8 +1253,34 @@ msgstr ""
 msgid "the server is busy. Try again later: %1$s"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/link.rs:333
+#: rust/crates/jmap-ui/src/link.rs:335
 msgid "the session document names no usable mail account"
+msgstr ""
+
+#: rust/crates/jmap-ui/src/person_picker.rs:72
+msgid "_Search:"
+msgstr ""
+
+#: rust/crates/jmap-ui/src/person_picker.rs:73
+msgid "Search"
+msgstr ""
+
+#: rust/crates/jmap-ui/src/person_picker.rs:74
+msgid "Se_lect"
+msgstr ""
+
+#: rust/crates/jmap-ui/src/person_picker.rs:76
+msgid "Email"
+msgstr ""
+
+#: rust/crates/jmap-ui/src/person_picker.rs:77
+msgid "Searching…"
+msgstr ""
+
+#. TRANSLATORS: %1$s is the reason the mail server gave.
+#: rust/crates/jmap-ui/src/person_picker.rs:79
+#, c-format
+msgid "The search failed: %1$s"
 msgstr ""
 
 #: rust/crates/jmap-ui/src/send_later/extension.rs:92
@@ -1367,11 +1358,11 @@ msgstr ""
 msgid "…"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/send_later/extension.rs:786
+#: rust/crates/jmap-ui/src/send_later/extension.rs:790
 msgid "Send Later"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/send_later/extension.rs:795
+#: rust/crates/jmap-ui/src/send_later/extension.rs:799
 msgid "_Send Later"
 msgstr ""
 
@@ -1420,127 +1411,127 @@ msgstr ""
 msgid "This account does not offer calendar sharing."
 msgstr ""
 
-#: rust/crates/jmap-ui/src/sharing/page.rs:91
+#: rust/crates/jmap-ui/src/sharing/page.rs:76
 msgid "This account’s server does not offer address book or calendar sharing."
 msgstr ""
 
-#: rust/crates/jmap-ui/src/sharing/page.rs:92
+#: rust/crates/jmap-ui/src/sharing/page.rs:77
 msgid "No address books or calendars to share."
 msgstr ""
 
-#: rust/crates/jmap-ui/src/sharing/page.rs:93
+#: rust/crates/jmap-ui/src/sharing/page.rs:78
 msgid "Not shared with anyone yet."
 msgstr ""
 
-#: rust/crates/jmap-ui/src/sharing/page.rs:94
+#: rust/crates/jmap-ui/src/sharing/page.rs:79
 msgid "Sharing cannot be changed for this item."
 msgstr ""
 
-#: rust/crates/jmap-ui/src/sharing/page.rs:95
+#: rust/crates/jmap-ui/src/sharing/page.rs:80
 msgid "You are offline. Sharing cannot be read until you reconnect."
 msgstr ""
 
 #. TRANSLATORS: %1$s is the reason the server gave.
-#: rust/crates/jmap-ui/src/sharing/page.rs:97
+#: rust/crates/jmap-ui/src/sharing/page.rs:82
 #, c-format
 msgid "Sharing settings could not be read: %1$s"
 msgstr ""
 
 #. TRANSLATORS: %1$s is the reason the server gave.
-#: rust/crates/jmap-ui/src/sharing/page.rs:99
+#: rust/crates/jmap-ui/src/sharing/page.rs:84
 #, c-format
 msgid "The share could not be added: %1$s"
 msgstr ""
 
 #. TRANSLATORS: %1$s is the reason the server gave.
-#: rust/crates/jmap-ui/src/sharing/page.rs:101
+#: rust/crates/jmap-ui/src/sharing/page.rs:86
 #, c-format
 msgid "The share could not be changed: %1$s"
 msgstr ""
 
 #. TRANSLATORS: %1$s is the reason the server gave.
-#: rust/crates/jmap-ui/src/sharing/page.rs:103
+#: rust/crates/jmap-ui/src/sharing/page.rs:88
 #, c-format
 msgid "The share could not be removed: %1$s"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/sharing/page.rs:105
+#: rust/crates/jmap-ui/src/sharing/page.rs:90
 msgid "_Address book or calendar:"
 msgstr ""
 
 #. TRANSLATORS: %1$s is the name of an address book.
-#: rust/crates/jmap-ui/src/sharing/page.rs:107
+#: rust/crates/jmap-ui/src/sharing/page.rs:92
 #, c-format
 msgid "Address Book: %1$s"
 msgstr ""
 
 #. TRANSLATORS: %1$s is the name of a calendar.
-#: rust/crates/jmap-ui/src/sharing/page.rs:109
+#: rust/crates/jmap-ui/src/sharing/page.rs:94
 #, c-format
 msgid "Calendar: %1$s"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/sharing/page.rs:111
+#: rust/crates/jmap-ui/src/sharing/page.rs:96
 msgid "Shared with"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/sharing/page.rs:112
+#: rust/crates/jmap-ui/src/sharing/page.rs:97
 msgid "Person"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/sharing/page.rs:113
+#: rust/crates/jmap-ui/src/sharing/page.rs:98
 msgid "Access"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/sharing/page.rs:117
+#: rust/crates/jmap-ui/src/sharing/page.rs:102
 msgid "Add Share"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/sharing/page.rs:120
+#: rust/crates/jmap-ui/src/sharing/page.rs:105
 msgid "Change Share"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/sharing/page.rs:121
+#: rust/crates/jmap-ui/src/sharing/page.rs:106
 msgid "_Remove"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/sharing/page.rs:123
+#: rust/crates/jmap-ui/src/sharing/page.rs:108
 msgid "_Person:"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/sharing/page.rs:124
+#: rust/crates/jmap-ui/src/sharing/page.rs:109
 msgid "A_ccess:"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/sharing/page.rs:127
+#: rust/crates/jmap-ui/src/sharing/page.rs:112
 msgid "Find Person"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/sharing/page.rs:133
+#: rust/crates/jmap-ui/src/sharing/page.rs:113
 msgid "No people matched."
 msgstr ""
 
-#: rust/crates/jmap-ui/src/sharing/page.rs:135
+#: rust/crates/jmap-ui/src/sharing/page.rs:115
 msgid ""
 "This server does not support directory search. Enter the person’s ID "
 "directly."
 msgstr ""
 
-#: rust/crates/jmap-ui/src/sharing/page.rs:144
-#: rust/crates/jmap-ui/src/sharing/page.rs:151
+#: rust/crates/jmap-ui/src/sharing/page.rs:126
+#: rust/crates/jmap-ui/src/sharing/page.rs:133
 msgid "Read-only"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/sharing/page.rs:145
-#: rust/crates/jmap-ui/src/sharing/page.rs:152
+#: rust/crates/jmap-ui/src/sharing/page.rs:127
+#: rust/crates/jmap-ui/src/sharing/page.rs:134
 msgid "Read and write"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/sharing/page.rs:154
+#: rust/crates/jmap-ui/src/sharing/page.rs:136
 msgid "Custom"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/sharing/page.rs:265
+#: rust/crates/jmap-ui/src/sharing/page.rs:236
 msgid "Sharing"
 msgstr ""
 
@@ -1578,11 +1569,11 @@ msgstr ""
 msgid "Until Next _Monday Morning"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/snooze/action.rs:203
+#: rust/crates/jmap-ui/src/snooze/action.rs:204
 msgid "S_nooze"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/snooze/action.rs:669
+#: rust/crates/jmap-ui/src/snooze/action.rs:674
 msgid "the server named no id for the snoozed mailbox"
 msgstr ""
 
@@ -1624,12 +1615,12 @@ msgid ""
 "this message closes."
 msgstr ""
 
-#: rust/crates/jmap-ui/src/undo_delete/shell_ext.rs:241
+#: rust/crates/jmap-ui/src/undo_delete/shell_ext.rs:243
 msgid "_Undo"
 msgstr ""
 
 #. TRANSLATORS: %1$s is the reason from the registry.
-#: rust/crates/jmap-ui/src/undo_delete/shell_ext.rs:317
+#: rust/crates/jmap-ui/src/undo_delete/shell_ext.rs:319
 #, c-format
 msgid "The delete could not be undone: %1$s"
 msgstr ""

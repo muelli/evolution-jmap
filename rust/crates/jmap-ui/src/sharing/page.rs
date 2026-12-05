@@ -18,34 +18,29 @@ use eds_sys::ESource;
 use evo_sys::{
     EMailConfigPage, EMailConfigPageInterface, GTK_ORIENTATION_HORIZONTAL,
     GTK_ORIENTATION_VERTICAL, GTK_RESPONSE_CANCEL, GTK_RESPONSE_OK, GTK_SELECTION_BROWSE,
-    GtkCellRenderer, GtkListStore, GtkTreeModel, GtkTreePath, GtkTreeSelection, GtkWidget,
-    GtkWindow, e_mail_config_page_get_type, e_shell_get_default, gtk_box_new, gtk_box_pack_start,
-    gtk_button_new_with_mnemonic, gtk_cell_renderer_text_new, gtk_combo_box_get_active,
-    gtk_combo_box_set_active, gtk_combo_box_text_append, gtk_combo_box_text_new,
-    gtk_combo_box_text_remove_all, gtk_container_add, gtk_container_set_border_width,
-    gtk_dialog_add_button, gtk_dialog_get_content_area, gtk_dialog_new, gtk_dialog_run,
-    gtk_dialog_set_default_response, gtk_dialog_set_response_sensitive, gtk_entry_new,
-    gtk_entry_set_activates_default, gtk_label_new, gtk_label_new_with_mnemonic,
-    gtk_label_set_mnemonic_widget, gtk_label_set_text, gtk_label_set_xalign, gtk_list_store_clear,
-    gtk_list_store_insert_with_valuesv, gtk_list_store_newv, gtk_scrolled_window_get_type,
-    gtk_scrolled_window_new, gtk_tree_path_free, gtk_tree_path_get_indices_with_depth,
-    gtk_tree_selection_get_selected_rows, gtk_tree_selection_set_mode, gtk_tree_view_append_column,
-    gtk_tree_view_column_add_attribute, gtk_tree_view_column_new, gtk_tree_view_column_pack_start,
-    gtk_tree_view_column_set_expand, gtk_tree_view_column_set_title, gtk_tree_view_get_selection,
-    gtk_tree_view_new_with_model, gtk_tree_view_set_headers_visible, gtk_widget_destroy,
-    gtk_widget_get_toplevel, gtk_widget_set_hexpand, gtk_widget_set_sensitive,
-    gtk_widget_set_size_request, gtk_widget_set_vexpand, gtk_widget_show_all, gtk_window_get_type,
-    gtk_window_set_title, gtk_window_set_transient_for,
+    GtkListStore, GtkTreeModel, GtkTreePath, GtkWidget, GtkWindow, e_mail_config_page_get_type,
+    e_shell_get_default, gtk_box_new, gtk_box_pack_start, gtk_button_new_with_mnemonic,
+    gtk_combo_box_get_active, gtk_combo_box_set_active, gtk_combo_box_text_append,
+    gtk_combo_box_text_new, gtk_combo_box_text_remove_all, gtk_container_add,
+    gtk_container_set_border_width, gtk_dialog_add_button, gtk_dialog_get_content_area,
+    gtk_dialog_new, gtk_dialog_run, gtk_dialog_set_default_response,
+    gtk_dialog_set_response_sensitive, gtk_entry_new, gtk_entry_set_activates_default,
+    gtk_label_new, gtk_label_new_with_mnemonic, gtk_label_set_mnemonic_widget, gtk_label_set_text,
+    gtk_label_set_xalign, gtk_list_store_clear, gtk_list_store_newv, gtk_scrolled_window_get_type,
+    gtk_tree_selection_set_mode, gtk_tree_view_get_selection, gtk_tree_view_new_with_model,
+    gtk_tree_view_set_headers_visible, gtk_widget_destroy, gtk_widget_get_toplevel,
+    gtk_widget_set_hexpand, gtk_widget_set_sensitive, gtk_widget_set_vexpand, gtk_widget_show_all,
+    gtk_window_get_type, gtk_window_set_title, gtk_window_set_transient_for,
 };
 use gio_sys::{
     GAsyncReadyCallback, GAsyncResult, GCancellable, GTask, g_task_new, g_task_propagate_boolean,
     g_task_return_boolean,
 };
-use glib_sys::{GFALSE, GTRUE, GType, g_list_free_full, gpointer};
+use glib_sys::{GFALSE, GTRUE, GType, gpointer};
 use gobject_sys::{
-    G_CONNECT_DEFAULT, G_TYPE_STRING, GObject, GObjectClass, GTypeInstance, GValue, g_object_ref,
+    G_CONNECT_DEFAULT, G_TYPE_STRING, GObject, GObjectClass, GTypeInstance, g_object_ref,
     g_object_unref, g_signal_connect_data, g_signal_connect_object, g_type_check_instance_is_a,
-    g_type_from_name, g_value_init, g_value_set_string, g_value_unset,
+    g_type_from_name,
 };
 use jmap_backend_core::callback::gcallback;
 use jmap_backend_core::error::cstring_lossy;
@@ -55,36 +50,26 @@ use jmap_backend_core::subclass::{InterfaceDecl, InterfaceImpl, ObjectSubclass, 
 use jmap_backend_core::trampoline::{guard, log_critical};
 use jmap_proto::Id;
 
-use crate::delegates::io as delegates_io;
-use crate::delegation::PrincipalSearch;
 use crate::dispatch;
 use crate::hold::Hold;
 use crate::link::{self, AccountLink, LoadOutcome, SendSource};
 use crate::page_load::{self, LoadWait, Settled, ShellChange};
+use crate::person_picker::{self, PickerTexts};
 use crate::sharing::io::{self, Loaded};
 use crate::sharing::model::{
     self, CollectionKey, CollectionKind, GrantAccess, ShareAccess, SharedCollection,
 };
+use crate::tree_list::{add_text_column, append_text_row, selected_row};
 use crate::widget;
 
 const NAME: &CStr = c"JmapSharingPage";
 const STATE: ObjectData<RefCell<UiState>> = ObjectData::new(c"jmap-sharing-page-state");
-const BROWSE_STATE: ObjectData<(Arc<AccountLink>, *mut GtkWidget)> =
-    ObjectData::new(c"jmap-sharing-add-browse-state");
 const DIALOG_ENTRY: ObjectData<*mut GtkWidget> = ObjectData::new(c"jmap-sharing-dialog-entry");
-const PICKER_STATE: ObjectData<RefCell<PickerState>> =
-    ObjectData::new(c"jmap-sharing-picker-state");
 
 const GTK_POLICY_NEVER: c_int = 2;
-const GTK_POLICY_AUTOMATIC: c_int = 1;
-const GTK_TREE_VIEW_COLUMN_FIXED: c_int = 2;
-const TEXT_COLUMN_WIDTH: c_int = 160;
-const PICKER_HEIGHT: c_int = 180;
 
 const COLUMN_PERSON: c_int = 0;
 const COLUMN_ACCESS: c_int = 1;
-const PICKER_COLUMN_NAME: c_int = 0;
-const PICKER_COLUMN_EMAIL: c_int = 1;
 
 const CONTACTING: &CStr = N_(c"Contacting the mail server…");
 const NOT_OFFERED: &CStr =
@@ -125,17 +110,14 @@ const ACCESS_LABEL: &CStr = N_(c"A_ccess:");
 const FIND_LABEL: &CStr = N_(c"_Find…");
 
 const PICKER_DIALOG_TITLE: &CStr = N_(c"Find Person");
-const PICKER_SEARCH_LABEL: &CStr = N_(c"_Search:");
-const PICKER_SEARCH_BUTTON: &CStr = N_(c"Search");
-const PICKER_PICK_LABEL: &CStr = N_(c"Se_lect");
-const PICKER_NAME_COLUMN_TITLE: &CStr = N_(c"Name");
-const PICKER_EMAIL_COLUMN_TITLE: &CStr = N_(c"Email");
 const PICKER_NO_RESULTS: &CStr = N_(c"No people matched.");
 const PICKER_NOT_SUPPORTED: &CStr =
     N_(c"This server does not support directory search. Enter the person’s ID directly.");
-const PICKER_SEARCHING: &CStr = N_(c"Searching…");
-// TRANSLATORS: %1$s is the reason the server gave.
-const PICKER_SEARCH_FAILED: &CStr = N_(c"The search failed: %1$s");
+static PICKER_TEXTS: PickerTexts = PickerTexts {
+    title: PICKER_DIALOG_TITLE,
+    no_results: PICKER_NO_RESULTS,
+    not_supported: PICKER_NOT_SUPPORTED,
+};
 
 const GRANT_ACCESS_CHOICES: [GrantAccess; 2] = [GrantAccess::ReadOnly, GrantAccess::ReadWrite];
 
@@ -204,17 +186,6 @@ struct UiState {
     offline: bool,
 }
 
-struct PickerState {
-    link: Arc<AccountLink>,
-    status: *mut GtkWidget,
-    view: *mut GtkWidget,
-    store: *mut GtkListStore,
-    search_entry: *mut GtkWidget,
-    search_button: *mut GtkWidget,
-    pick: *mut GtkWidget,
-    principals: Vec<Id>,
-}
-
 unsafe fn state<'a>(page: *mut GObject) -> Option<&'a RefCell<UiState>> {
     // SAFETY: `page` is a live `JmapSharingPage`; STATE is set in instance_init.
     unsafe { STATE.get(page) }
@@ -266,80 +237,6 @@ unsafe impl InterfaceImpl for PageInterface {
         vtable.sort_order = 553;
         vtable.submit = Some(submit);
         vtable.submit_finish = Some(submit_finish);
-    }
-}
-
-unsafe fn add_text_column(view: *mut GtkWidget, title: &'static CStr, column: c_int, expand: bool) {
-    // SAFETY: view is a live GtkTreeView; it takes ownership of column and renderer.
-    unsafe {
-        let renderer: *mut GtkCellRenderer = gtk_cell_renderer_text_new();
-        let tree_column = gtk_tree_view_column_new();
-        gtk_tree_view_column_set_title(tree_column, translate_static(title));
-        gtk_tree_view_column_set_expand(tree_column, widget::flag(expand));
-        if expand {
-            widget::set_enum_named(tree_column.cast(), c"sizing", GTK_TREE_VIEW_COLUMN_FIXED);
-            widget::set_int_named(tree_column.cast(), c"fixed-width", TEXT_COLUMN_WIDTH);
-            widget::set_enum_named(renderer.cast(), c"ellipsize", widget::PANGO_ELLIPSIZE_END);
-        }
-        gtk_tree_view_column_pack_start(tree_column, renderer, GTRUE);
-        gtk_tree_view_column_add_attribute(tree_column, renderer, c"text".as_ptr(), column);
-        gtk_tree_view_append_column(view.cast(), tree_column);
-    }
-}
-
-unsafe fn append_two_column_row(store: *mut GtkListStore, first: &str, second: &str) {
-    let first = cstring_lossy(first);
-    let second = cstring_lossy(second);
-    let mut columns = [0, 1];
-    // SAFETY: store is a live 2-string-column GtkListStore; GValues are initialized and unset.
-    unsafe {
-        let mut values: [GValue; 2] = [std::mem::zeroed(), std::mem::zeroed()];
-        for (value, text) in values.iter_mut().zip([&first, &second]) {
-            g_value_init(value, G_TYPE_STRING);
-            g_value_set_string(value, text.as_ptr());
-        }
-        gtk_list_store_insert_with_valuesv(
-            store,
-            ptr::null_mut(),
-            -1,
-            columns.as_mut_ptr(),
-            values.as_mut_ptr(),
-            2,
-        );
-        for value in values.iter_mut() {
-            g_value_unset(value);
-        }
-    }
-}
-
-unsafe fn row_of(path: *mut GtkTreePath) -> Option<usize> {
-    let mut depth: c_int = 0;
-    // SAFETY: path is a live GtkTreePath.
-    let indices = unsafe { gtk_tree_path_get_indices_with_depth(path, &mut depth) };
-    if indices.is_null() || depth < 1 {
-        return None;
-    }
-    // SAFETY: depth >= 1 guarantees index 0 is in bounds.
-    usize::try_from(unsafe { *indices }).ok()
-}
-
-unsafe extern "C" fn free_tree_path(data: gpointer) {
-    // SAFETY: owns the GtkTreePath from gtk_tree_selection_get_selected_rows.
-    unsafe { gtk_tree_path_free(data.cast::<GtkTreePath>()) };
-}
-
-unsafe fn selected_row(selection: *mut GtkTreeSelection) -> Option<usize> {
-    let mut model: *mut GtkTreeModel = ptr::null_mut();
-    // SAFETY: selection is live; list and paths are freed via g_list_free_full.
-    unsafe {
-        let rows = gtk_tree_selection_get_selected_rows(selection, &mut model);
-        if rows.is_null() {
-            return None;
-        }
-        let first = (*rows).data.cast::<GtkTreePath>();
-        let row = (!first.is_null()).then(|| row_of(first)).flatten();
-        g_list_free_full(rows, Some(free_tree_path));
-        row
     }
 }
 
@@ -418,7 +315,7 @@ unsafe fn refresh_selected_collection(cell: &RefCell<UiState>, preserve_status: 
     unsafe {
         gtk_list_store_clear(store);
         for (person, access) in rows {
-            append_two_column_row(store, &person, &access);
+            append_text_row(store, [&person, &access]);
         }
         if !preserve_status {
             set_status(status, &status_text);
@@ -751,15 +648,7 @@ unsafe fn build_share_dialog(
             gtk_widget_set_sensitive(person_entry, GFALSE);
             gtk_widget_set_sensitive(find, GFALSE);
         } else if let Some(link) = state(page).and_then(|cell| cell.borrow().link.clone()) {
-            BROWSE_STATE.set(dialog.cast(), (link, person_entry));
-            g_signal_connect_data(
-                find.cast(),
-                c"clicked".as_ptr(),
-                gcallback(on_browse as unsafe extern "C" fn(*mut GObject, gpointer)),
-                dialog.cast(),
-                None,
-                0,
-            );
+            person_picker::connect_find(dialog, find, person_entry, link, &PICKER_TEXTS);
         } else {
             gtk_widget_set_sensitive(find, GFALSE);
         }
@@ -807,263 +696,6 @@ unsafe extern "C" fn on_dialog_person_changed(_entry: *mut GObject, dialog: gpoi
         unsafe {
             gtk_dialog_set_response_sensitive(dialog.cast(), GTK_RESPONSE_OK, widget::flag(valid));
         }
-    });
-}
-
-unsafe fn build_picker_dialog(
-    parent_dialog: *mut GtkWidget,
-) -> (
-    *mut GtkWidget,
-    *mut GtkWidget,
-    *mut GtkWidget,
-    *mut GtkWidget,
-    *mut GtkWidget,
-    *mut GtkListStore,
-    *mut GtkWidget,
-) {
-    // SAFETY: parent_dialog is live; caller owns and destroys returned dialog.
-    unsafe {
-        let dialog = gtk_dialog_new();
-        gtk_window_set_title(dialog.cast(), translate_static(PICKER_DIALOG_TITLE));
-        gtk_window_set_transient_for(dialog.cast(), parent_dialog.cast::<GtkWindow>());
-        gtk_dialog_add_button(
-            dialog.cast(),
-            translate_static(N_(c"_Cancel")),
-            GTK_RESPONSE_CANCEL,
-        );
-        let pick = gtk_dialog_add_button(
-            dialog.cast(),
-            translate_static(PICKER_PICK_LABEL),
-            GTK_RESPONSE_OK,
-        );
-        gtk_widget_set_sensitive(pick, GFALSE);
-        gtk_dialog_set_default_response(dialog.cast(), GTK_RESPONSE_OK);
-
-        let content_area = gtk_dialog_get_content_area(dialog.cast());
-        gtk_container_set_border_width(content_area.cast(), 12);
-        let content = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
-        gtk_container_add(content_area.cast(), content);
-
-        let search_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
-        let search_label = gtk_label_new_with_mnemonic(translate_static(PICKER_SEARCH_LABEL));
-        let search_entry = gtk_entry_new();
-        gtk_label_set_mnemonic_widget(search_label.cast(), search_entry);
-        gtk_widget_set_hexpand(search_entry, GTRUE);
-        let search_button = gtk_button_new_with_mnemonic(translate_static(PICKER_SEARCH_BUTTON));
-        gtk_box_pack_start(search_row.cast(), search_label, GFALSE, GFALSE, 0);
-        gtk_box_pack_start(search_row.cast(), search_entry, GTRUE, GTRUE, 0);
-        gtk_box_pack_start(search_row.cast(), search_button, GFALSE, GFALSE, 0);
-        gtk_box_pack_start(content.cast(), search_row, GFALSE, GFALSE, 0);
-
-        let status = gtk_label_new(ptr::null());
-        gtk_label_set_xalign(status.cast(), 0.0);
-        widget::set_bool_named(status.cast(), c"wrap", true);
-        widget::set_enum_named(status.cast(), c"wrap-mode", widget::PANGO_WRAP_WORD_CHAR);
-        widget::set_accessible_role(status.cast(), evo_sys::ATK_ROLE_STATUSBAR);
-        gtk_box_pack_start(content.cast(), status, GFALSE, GFALSE, 0);
-
-        let scroller = gtk_scrolled_window_new(ptr::null_mut(), ptr::null_mut());
-        widget::set_enum_named(scroller.cast(), c"hscrollbar-policy", GTK_POLICY_NEVER);
-        widget::set_enum_named(scroller.cast(), c"vscrollbar-policy", GTK_POLICY_AUTOMATIC);
-        gtk_widget_set_size_request(scroller, -1, PICKER_HEIGHT);
-        gtk_box_pack_start(content.cast(), scroller, GTRUE, GTRUE, 0);
-
-        let mut column_types = [G_TYPE_STRING, G_TYPE_STRING];
-        let store = gtk_list_store_newv(2, column_types.as_mut_ptr());
-        let view = gtk_tree_view_new_with_model(store.cast::<GtkTreeModel>());
-        g_object_unref(store.cast());
-        gtk_tree_view_set_headers_visible(view.cast(), GTRUE);
-        widget::set_accessible_name(view.cast(), &translate(PICKER_DIALOG_TITLE));
-        add_text_column(view, PICKER_NAME_COLUMN_TITLE, PICKER_COLUMN_NAME, true);
-        add_text_column(view, PICKER_EMAIL_COLUMN_TITLE, PICKER_COLUMN_EMAIL, true);
-        let selection = gtk_tree_view_get_selection(view.cast());
-        gtk_tree_selection_set_mode(selection, GTK_SELECTION_BROWSE);
-        gtk_container_add(scroller.cast(), view);
-
-        (
-            dialog,
-            search_entry,
-            search_button,
-            status,
-            view,
-            store,
-            pick,
-        )
-    }
-}
-
-unsafe fn ask_for_principal(parent_dialog: *mut GtkWidget, link: Arc<AccountLink>) -> Option<Id> {
-    // SAFETY: parent_dialog is live; picker dialog is destroyed before return.
-    unsafe {
-        let (dialog, search_entry, search_button, status, view, store, pick) =
-            build_picker_dialog(parent_dialog);
-        PICKER_STATE.set(
-            dialog.cast(),
-            RefCell::new(PickerState {
-                link,
-                status,
-                view,
-                store,
-                search_entry,
-                search_button,
-                pick,
-                principals: Vec::new(),
-            }),
-        );
-        g_signal_connect_data(
-            search_button.cast(),
-            c"clicked".as_ptr(),
-            gcallback(on_picker_search as unsafe extern "C" fn(*mut GObject, gpointer)),
-            dialog.cast(),
-            None,
-            0,
-        );
-        g_signal_connect_data(
-            search_entry.cast(),
-            c"activate".as_ptr(),
-            gcallback(on_picker_search as unsafe extern "C" fn(*mut GObject, gpointer)),
-            dialog.cast(),
-            None,
-            0,
-        );
-        let selection = gtk_tree_view_get_selection(view.cast());
-        g_signal_connect_data(
-            selection.cast(),
-            c"changed".as_ptr(),
-            gcallback(on_picker_selection_changed as unsafe extern "C" fn(*mut GObject, gpointer)),
-            dialog.cast(),
-            None,
-            0,
-        );
-
-        gtk_widget_show_all(dialog);
-        let response = gtk_dialog_run(dialog.cast());
-        let result = (response == GTK_RESPONSE_OK)
-            .then(|| PICKER_STATE.get(dialog.cast()))
-            .flatten()
-            .and_then(|cell| {
-                let ui = cell.borrow();
-                let selection = gtk_tree_view_get_selection(ui.view.cast());
-                selected_row(selection).and_then(|row| ui.principals.get(row).cloned())
-            });
-        gtk_widget_destroy(dialog);
-        result
-    }
-}
-
-unsafe extern "C" fn on_browse(_button: *mut GObject, dialog: gpointer) {
-    guard("JmapSharingPage::find", (), || {
-        // SAFETY: dialog is live because its Find button emitted.
-        let Some((link, entry)) = (unsafe { BROWSE_STATE.get(dialog.cast::<GObject>()) })
-            .map(|(link, entry)| (link.clone(), *entry))
-        else {
-            return;
-        };
-        // SAFETY: picker is transient for dialog and destroys itself before return.
-        if let Some(principal_id) = unsafe { ask_for_principal(dialog.cast::<GtkWidget>(), link) } {
-            // SAFETY: entry is a live child of dialog.
-            unsafe { widget::set_text(entry.cast(), principal_id.as_str()) };
-        }
-    });
-}
-
-unsafe extern "C" fn on_picker_search(_emitter: *mut GObject, dialog: gpointer) {
-    guard("JmapSharingPicker::search", (), || {
-        let dialog = dialog.cast::<GObject>();
-        // SAFETY: picker dialog is live.
-        let Some(cell) = (unsafe { PICKER_STATE.get(dialog) }) else {
-            return;
-        };
-        let (link, text, search_entry, search_button, status) = {
-            let ui = cell.borrow();
-            // SAFETY: search_entry is a live child of picker.
-            let text = unsafe { widget::get_text(ui.search_entry.cast()) };
-            (
-                ui.link.clone(),
-                text,
-                ui.search_entry,
-                ui.search_button,
-                ui.status,
-            )
-        };
-        // SAFETY: widgets are live.
-        unsafe {
-            gtk_widget_set_sensitive(search_entry, GFALSE);
-            gtk_widget_set_sensitive(search_button, GFALSE);
-            set_status(status, &translate(PICKER_SEARCHING));
-        }
-        // Reuses `delegates::io::search` for `Principal/query` and directory-off fallback.
-        let work = move || delegates_io::search(&link, &text);
-        let finish = |dialog: *mut GObject, outcome: Result<PrincipalSearch, String>| {
-            // SAFETY: dialog is kept alive by dispatch::spawn_for.
-            unsafe { apply_picker_outcome(dialog, outcome) };
-        };
-        // SAFETY: dialog is live.
-        unsafe { dispatch::spawn_for(dialog, work, finish) };
-    });
-}
-
-unsafe fn apply_picker_outcome(dialog: *mut GObject, outcome: Result<PrincipalSearch, String>) {
-    // SAFETY: dialog is live.
-    let Some(cell) = (unsafe { PICKER_STATE.get(dialog) }) else {
-        return;
-    };
-    let (store, status, search_entry, search_button) = {
-        let ui = cell.borrow();
-        (ui.store, ui.status, ui.search_entry, ui.search_button)
-    };
-    // SAFETY: store is live; no borrow held.
-    unsafe { gtk_list_store_clear(store) };
-    cell.borrow_mut().principals.clear();
-    let (text, refused) = match outcome {
-        Ok(PrincipalSearch::Found(principals)) => {
-            for principal in principals {
-                let Some(id) = principal.id.clone() else {
-                    continue;
-                };
-                // SAFETY: store is live.
-                unsafe {
-                    append_two_column_row(
-                        store,
-                        &principal.name,
-                        principal.email.as_deref().unwrap_or(""),
-                    );
-                }
-                cell.borrow_mut().principals.push(id);
-            }
-            let text = if cell.borrow().principals.is_empty() {
-                translate(PICKER_NO_RESULTS)
-            } else {
-                String::new()
-            };
-            (text, false)
-        }
-        Ok(PrincipalSearch::QueryRefused) => (translate(PICKER_NOT_SUPPORTED), true),
-        Err(message) => (translate_with(PICKER_SEARCH_FAILED, &[&message]), false),
-    };
-    // SAFETY: widgets are live.
-    unsafe {
-        set_status(status, &text);
-        gtk_widget_set_sensitive(search_entry, widget::flag(!refused));
-        gtk_widget_set_sensitive(search_button, widget::flag(!refused));
-    }
-}
-
-unsafe extern "C" fn on_picker_selection_changed(_selection: *mut GObject, dialog: gpointer) {
-    guard("JmapSharingPicker::selection-changed", (), || {
-        let dialog = dialog.cast::<GObject>();
-        // SAFETY: picker dialog is live.
-        let Some(cell) = (unsafe { PICKER_STATE.get(dialog) }) else {
-            return;
-        };
-        let (view, pick) = {
-            let ui = cell.borrow();
-            (ui.view, ui.pick)
-        };
-        // SAFETY: view and pick are live children.
-        let selected = unsafe { selected_row(gtk_tree_view_get_selection(view.cast())) };
-        // SAFETY: `pick` is a live child of the picker, which is live.
-        unsafe { gtk_widget_set_sensitive(pick, widget::flag(selected.is_some())) };
     });
 }
 
@@ -1452,6 +1084,7 @@ mod tests {
     use jmap_proto::principals::Principal;
 
     use super::*;
+    use crate::delegation::PrincipalSearch;
     use crate::gtk_test_main::pump_until;
     use crate::link::ShellOffline;
     use crate::session_cache::AccountFeatures;
@@ -1618,22 +1251,10 @@ mod tests {
 
                 // Picker handles directory-off fallback cleanly.
                 let parent = gtk_dialog_new();
-                let (picker, search_entry, search_button, picker_status, view, store, pick) =
-                    build_picker_dialog(parent);
-                PICKER_STATE.set(
-                    picker.cast(),
-                    RefCell::new(PickerState {
-                        link,
-                        status: picker_status,
-                        view,
-                        store,
-                        search_entry,
-                        search_button,
-                        pick,
-                        principals: Vec::new(),
-                    }),
-                );
-                apply_picker_outcome(picker.cast(), Ok(PrincipalSearch::QueryRefused));
+                let picker = person_picker::build(parent, link, &PICKER_TEXTS);
+                let (picker_status, search_entry, search_button) =
+                    person_picker::search_widgets(picker);
+                person_picker::apply_outcome(picker.cast(), Ok(PrincipalSearch::QueryRefused));
                 assert_eq!(label_text(picker_status), translate(PICKER_NOT_SUPPORTED));
                 assert_eq!(gtk_widget_get_sensitive(search_entry), GFALSE);
                 assert_eq!(gtk_widget_get_sensitive(search_button), GFALSE);
