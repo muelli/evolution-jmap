@@ -493,6 +493,7 @@ version = "0.8.1-rc.3"
 dependencies = [
  "calcard",
  "evolution-jmap-proto",
+ "percent-encoding",
  "proptest",
  "serde_json",
 ]

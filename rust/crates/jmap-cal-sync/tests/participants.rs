@@ -111,6 +111,46 @@ fn a_guests_reply_is_patched_into_the_servers_own_entry() {
 }
 
 #[test]
+fn a_delegates_reply_patches_who_sent_it() {
+    // RFC 5546 3.2.3: a delegate answers for a guest with SENT-BY.
+    let current = normalised_meeting();
+    let icalendar = drawn(&current).replace(
+        "ATTENDEE;CN=Vera;PARTSTAT=NEEDS-ACTION:",
+        "ATTENDEE;CN=Vera;PARTSTAT=ACCEPTED;SENT-BY=\"mailto:bob@example.com\":",
+    );
+
+    let patch = diff(&current, &saved(&icalendar));
+
+    assert_eq!(
+        patch,
+        patch_of(&[
+            ("participants/v/participationStatus", json!("accepted")),
+            ("participants/v/sentBy", json!("bob@example.com")),
+        ])
+    );
+}
+
+#[test]
+fn a_sent_by_shown_to_evolution_is_not_patched_back() {
+    let mut current = normalised_meeting();
+    current
+        .participants
+        .as_mut()
+        .expect("guests")
+        .get_mut("v")
+        .expect("vera")["sentBy"] = json!("bob@example.com");
+    let icalendar = drawn(&current).replace("SUMMARY:Planning", "SUMMARY:Planning (moved)");
+    assert!(
+        icalendar.contains("SENT-BY=\"mailto:bob@example.com\""),
+        "{icalendar}"
+    );
+
+    let patch = diff(&current, &saved(&icalendar));
+
+    assert_eq!(patch, patch_of(&[("title", json!("Planning (moved)"))]));
+}
+
+#[test]
 fn a_guest_made_optional_keeps_the_roles_the_line_cannot_show() {
     let current = meeting(json!({
         "o": {

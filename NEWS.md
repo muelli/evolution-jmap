@@ -37,6 +37,9 @@ SPDX-License-Identifier: GPL-3.0-or-later
 - The WebSocket connection stays open when the Evolution process is
   stopped and continued (SIGSTOP and SIGCONT). Before, Linux interrupted
   the wait for data, and the connection was dropped and opened again.
+- When a delegate answers a meeting for a guest, the server and the
+  organizer see who answered. Before, the `SENT-BY` of the attendee was
+  lost, and the reply looked as if the guest had answered.
 - You can give an event its own colour in the event editor. The colour
   goes to the server. A colour that another client sets shows in the
   calendar if it is a CSS colour name. An occurrence of a recurring event
