@@ -5,6 +5,8 @@
 //!
 //! Exposes `e_module_load` and `e_module_unload`, delegating to [`jmap_backend_cal::module`].
 
+#![cfg_attr(not(test), deny(clippy::undocumented_unsafe_blocks))]
+
 use gobject_sys::GTypeModule;
 
 /// Implements `e_module_load` resolved by EDS.
