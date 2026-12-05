@@ -17,6 +17,9 @@ SPDX-License-Identifier: GPL-3.0-or-later
 - A contact web page marked as work or home keeps that mark. Before, an
   imported vCard lost the mark on the server, and the vCard that
   Evolution got from the server did not have it.
+- A chat address from a vCard 4.0 `IMPP` line keeps its work or home
+  context and its preferred flag. Before, the `TYPE` and `PREF` were
+  lost, and Evolution showed a work chat address as a home one.
 - The WebSocket connection stays open when the Evolution process is
   stopped and continued (SIGSTOP and SIGCONT). Before, Linux interrupted
   the wait for data, and the connection was dropped and opened again.
