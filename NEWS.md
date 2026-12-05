@@ -24,6 +24,10 @@ SPDX-License-Identifier: GPL-3.0-or-later
   under the same id is read again at the next refresh. Before, Evolution
   kept the old copy when the delete and the new copy came in different
   pages of changes.
+- A contact imported from a vCard file keeps the vCard `UID` as its
+  JSContact `uid` on the server. Before, the `UID` was dropped and the
+  server copy got a new `uid`, against RFC 9555. A contact created in
+  Evolution still gets a new `uid`.
 - A late error answer for a WebSocket request that timed out no longer
   fails the next request. Before, an error that named no request went
   to the one request still waiting, also when it was for another one.

@@ -86,10 +86,26 @@ fn a_card_without_a_jscontact_uid_omits_the_extra_property() {
     assert_eq!(line(&vcard, "UID:"), "UID:C9");
     assert!(!vcard.contains("X-JMAP-UID"), "{vcard}");
 
-    // After readback, the JMAP id is the only identifier.
+    // After readback, the JMAP id also gives the mandatory JSContact uid.
     let back = vcard_to_card(&vcard).expect("parse");
     assert_eq!(back.id.as_ref().unwrap().as_str(), "C9");
-    assert_eq!(back.uid, None);
+    assert_eq!(back.uid.as_deref(), Some("C9"));
+}
+
+#[test]
+fn an_imported_uid_becomes_the_jscontact_uid() {
+    // RFC 9555 2.11.8: the UID property converts to the Card uid.
+    let vcard = concat!(
+        "BEGIN:VCARD\r\nVERSION:4.0\r\n",
+        "UID:urn:uuid:f81d4fae-7dec-11d0-a765-00a0c91e6bf6\r\n",
+        "FN:Jane Doe\r\n",
+        "END:VCARD\r\n"
+    );
+    let card = vcard_to_card(vcard).expect("parse");
+    assert_eq!(
+        card.uid.as_deref(),
+        Some("urn:uuid:f81d4fae-7dec-11d0-a765-00a0c91e6bf6")
+    );
 }
 
 #[test]
