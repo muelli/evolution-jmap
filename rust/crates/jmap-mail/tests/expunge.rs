@@ -47,6 +47,7 @@ mod common;
 use std::collections::BTreeMap;
 use std::ffi::CString;
 use std::ptr;
+use std::time::{Duration, Instant};
 
 use common::Account;
 use common::signals::{Context, emissions, watch};
@@ -295,6 +296,26 @@ impl Fixture {
         account
             .emails
             .transaction(|transaction| transaction.update(uid, email));
+    }
+
+    /// Waits until the push streams sent `count` refreshes in all. Each
+    /// connection sends one `Email/changes` when its stream is up.
+    fn wait_for_push_refreshes(&self, count: usize) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let changes = || {
+            self.server
+                .method_calls()
+                .iter()
+                .filter(|call| call.as_str() == "Email/changes")
+                .count()
+        };
+        while changes() < count {
+            assert!(
+                Instant::now() < deadline,
+                "no refresh at the stream connect"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     /// Installs a new connection. The store then forgets its folder listing,
@@ -905,7 +926,9 @@ fn a_synchronisation_with_nothing_deleted_makes_no_request() {
     // Evolution synchronises every folder it closes. With no listing held,
     // a walk that went on would list the account each time.
     let fixture = Fixture::with_trash();
+    fixture.wait_for_push_refreshes(1);
     fixture.reconnect();
+    fixture.wait_for_push_refreshes(2);
     let before = fixture.server.api_requests();
 
     fixture.synchronize(false).expect_ok();
