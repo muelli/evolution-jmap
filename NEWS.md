@@ -12,6 +12,9 @@ SPDX-License-Identifier: GPL-3.0-or-later
 `0.8.1-rc3` (2026-12-05) is the third release candidate.
 `0.8.1-rc4` (2026-12-05) is the fourth release candidate.
 
+- An address book could stay busy for up to 30 seconds after the account
+  went offline, when a change from the server arrived at that moment and
+  the server did not answer. Now the address book goes offline at once.
 - A save to an address book or a calendar could wait about one second
   when the account renewed its sign-in token while the account went
   offline or connected again.
