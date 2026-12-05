@@ -259,6 +259,29 @@ def cmd_outbound():
     print("lab: PASS: no message to the outside was delivered")
 
 
+def cmd_matrix_config(server, max_size):
+    """Sets the SMTP size limit, raises the hourly upload quota (50 MB by
+    default) and turns off the per-recipient throttle: the matrix exceeds
+    both. Prints "changed" when a restart must apply it."""
+    changed = False
+    data = admin(server, "x:MtaStageData/get", {"ids": ["singleton"]})["list"][0]["maxMessageSize"]
+    if data.get("else") != max_size or data.get("match"):
+        check_set(admin(server, "x:MtaStageData/set", {"update": {"singleton": {
+            "maxMessageSize": {"match": {}, "else": max_size}}}}), "size limit")
+        changed = True
+    if admin(server, "x:Jmap/get", {"ids": ["singleton"]})["list"][0]["uploadQuota"] != 1000000000:
+        check_set(admin(server, "x:Jmap/set", {"update": {"singleton": {"uploadQuota": 1000000000}}}),
+                  "upload quota")
+        changed = True
+    for t in admin(server, "x:MtaInboundThrottle/get", {"ids": None})["list"]:
+        if t["enable"] and t["key"].get("rcpt"):
+            # 25 messages an hour from one domain to one address; the matrix sends more.
+            check_set(admin(server, "x:MtaInboundThrottle/set", {"update": {t["id"]: {"enable": False}}}),
+                      "recipient throttle")
+            changed = True
+    print("changed" if changed else "unchanged")
+
+
 def main():
     cmd, *args = sys.argv[1:]
     if cmd == "wait":
@@ -273,6 +296,8 @@ def main():
         cmd_routes()
     elif cmd == "outbound":
         cmd_outbound()
+    elif cmd == "matrix-config":
+        cmd_matrix_config(*args)
     elif cmd == "password":
         password(args[0])
     else:

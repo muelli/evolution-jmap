@@ -24,6 +24,8 @@ sudo ci/two-server-lab.sh test    # do the checks
 sudo ci/two-server-lab.sh status  # show the containers and the ports
 sudo ci/two-server-lab.sh down    # stop the lab, keep the data
 sudo ci/two-server-lab.sh reset   # delete all data, then start again
+sudo ci/two-server-lab.sh mail-matrix     # mail cases between the servers
+sudo LAB_CAL_AGENT=/path/to/cal-agent ci/two-server-lab.sh invite-matrix
 ```
 
 The first `up` makes the servers and the accounts. This takes approximately
@@ -43,6 +45,73 @@ The first `up` makes the servers and the accounts. This takes approximately
 
 The script prints `test: PASS` or `test: FAIL`. The exit status is 0 for a
 pass.
+
+## Mail matrix
+
+`mail-matrix` sends these messages between the servers. You can give case
+names (for example `mail_bcc`) to do only those cases.
+
+| Case | Checks |
+|---|---|
+| `mail_plain` | Plain text, `alice` to `bob` and `bob` to `alice`. |
+| `mail_html_inline` | HTML with an inline image (`cid:`). `bob` gets the image part with the same bytes. |
+| `mail_attachments` | Attachments of 1 KB, 1 MB, 10 MB and 25 MB. The decoded part has the same SHA-256. |
+| `mail_non_ascii` | Non-ASCII subject, names and body. The decoded names are the same. |
+| `mail_reply_forward` | A reply and a forward. All three messages are in one thread on each server. |
+| `mail_bcc` | `carol` is in Bcc. The copy of `bob` has no Bcc field and no address of `carol`. |
+| `mail_send_later` | `FUTURERELEASE` with `HOLDFOR=45`. The message arrives after 45 seconds, not before. |
+| `mail_bounce` | Mail to an unknown user. The sender gets a delivery status notification with status 5.1.x. |
+| `mail_oversize` | A message of approximately 42 MB. Server `b` accepts 40 MiB (`LAB_B_MAX_SIZE`). The sender gets a notification with status 5.2.x or 5.3.x. |
+
+The matrix sends as the Evolution JMAP provider sends: it uploads the
+message, imports it into Drafts with `Email/import`, then sends it with
+`EmailSubmission/set`. The message has the same fields as the message that
+the composer gives to the transport, also the Bcc field.
+
+Each case compares the bytes that the sender uploaded with the bytes of the
+copy that the recipient got. The compare does not include these fields,
+because servers add them in transit: `Received`, `Return-Path`,
+`Delivered-To`, `Authentication-Results`, `Received-SPF`, `ARC-*`,
+`DKIM-Signature` and `X-Spam-*`. All other fields and the body must be
+the same. The output gives the names of the fields that were added.
+
+Before the cases, the matrix changes three settings. It sets the size limit
+of server `b`. It sets the upload quota of both servers to 1 GB: by default,
+Stalwart lets an account upload 50 MB in each hour. It turns off the
+throttle "Sender address to recipient": by default, a server accepts 25
+messages in each hour from one domain to one address. The matrix sends more
+than these limits. The matrix
+restarts a server if a setting changes.
+
+## Invite matrix
+
+`invite-matrix` sends meeting invitations from `alice@a.test` to
+`bob@b.test` (the other server, iMIP over SMTP) and `dave@a.test` (the same
+server). Each user changes the calendar through `cal-agent`, the example
+program of the `jmap-cal-sync` crate. It uses the same code as the
+Evolution calendar backend: iCalendar to JSCalendar, then `CalendarEvent/set`
+with `sendSchedulingMessages`. Build it and give its path in
+`LAB_CAL_AGENT`:
+
+```
+cargo build --release -p evolution-jmap-cal-sync --example cal-agent
+```
+
+The steps are: request, accept, tentative, decline, time change, a weekly
+event with one moved and one cancelled instance, a counter proposal and a
+cancellation. After each step, the matrix reads the event of each user
+with `CalendarEvent/get`. It checks that each user has one copy and that
+the organizer sees the answer of each attendee. It also counts the iMIP
+messages and checks the `method` parameter of the `text/calendar` part.
+
+JMAP has no method that sends a counter proposal. Thus `bob` sends the
+`COUNTER` as an iMIP message (RFC 6047).
+
+## A different client
+
+Each case has a send step and checks. The checks read both accounts with
+JMAP. To test a different client (for example two Evolution instances), do
+the send step in that client and keep the checks.
 
 ## Network
 
@@ -86,3 +155,5 @@ Environment variables change the defaults:
 | `LAB_DNS_PORT` | `18453` |
 | `LAB_BIND` | all host addresses |
 | `LAB_PREFIX` | `twolab` (names of containers and networks) |
+| `LAB_B_MAX_SIZE` | `41943040` (SMTP size limit of server `b`, set by the matrix) |
+| `LAB_CAL_AGENT` | `cal-agent` (path of the program for `invite-matrix`) |
