@@ -173,16 +173,18 @@ A share does not carry over to a child mailbox you create inside it. It grants o
 
 When the owner revokes your access, the shared branch can stay in the folder list until the next push notice or the refresh interval of the account, not sooner. The server already refuses every request for the revoked mailbox; see Known limits.
 
-### Sharing address books and calendars
+### Sharing mail folders, address books and calendars
 
 Open the account settings. Look for the `Sharing` page of the JMAP account.
 
-Use this page to share one address book or one calendar with another person:
+Use this page to share one mail folder, one address book or one calendar with another person:
 
-1. Select an address book or a calendar from the `Address book or calendar` list.
+1. Select a mail folder, an address book or a calendar from the `Item to share` list.
 2. Click `Add…`.
 3. Enter the person's email address or principal ID, or click `Find…` to search the directory.
 4. Select `Read-only` or `Read and write`, then click `Add`.
+
+For a mail folder, `Read-only` lets the person read the messages. `Read and write` also lets the person add and remove messages and set flags. The share grants only the selected folder, not its subfolders. The list shows mail folders only when the server can share them.
 
 To change a person's access, select the person and click `Change…`. To stop sharing with a person, select the person and click `Remove`.
 

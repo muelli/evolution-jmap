@@ -1,21 +1,24 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Pure Rust model for per-collection address book and calendar sharing.
+//! Pure Rust model for per-collection mail folder, address book and calendar sharing.
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use jmap_mail_sync::folder::{FolderInfo, FolderTree};
 use jmap_proto::Id;
 use jmap_proto::calendars::{Calendar, CalendarRights};
 use jmap_proto::contacts::{AddressBook, AddressBookRights};
+use jmap_proto::mail::{Mailbox, MailboxRights};
 
-use crate::delegation::{AddressBookDelegationLevel, CalendarDelegationLevel};
+use crate::delegation::{AddressBookDelegationLevel, CalendarDelegationLevel, MailDelegationLevel};
 
 /// The kind of JMAP collection being shared.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum CollectionKind {
     AddressBook,
     Calendar,
+    MailFolder,
 }
 
 /// Stable identifier for one collection across reloads.
@@ -48,6 +51,15 @@ impl GrantAccess {
         match self {
             Self::ReadOnly => AddressBookDelegationLevel::Reviewer,
             Self::ReadWrite => AddressBookDelegationLevel::Author,
+        }
+    }
+
+    /// Maps this choice to the delegation level used for `Mailbox/set`
+    /// `shareWith` patches.
+    pub fn mail_level(self) -> MailDelegationLevel {
+        match self {
+            Self::ReadOnly => MailDelegationLevel::Reviewer,
+            Self::ReadWrite => MailDelegationLevel::Editor,
         }
     }
 }
@@ -86,6 +98,15 @@ impl ShareAccess {
         }
     }
 
+    /// Classifies an existing mailbox `shareWith` grant for display.
+    pub fn from_mailbox_rights(rights: &MailboxRights) -> Self {
+        match MailDelegationLevel::from_rights(rights) {
+            MailDelegationLevel::Editor | MailDelegationLevel::Author => Self::ReadWrite,
+            MailDelegationLevel::Reviewer => Self::ReadOnly,
+            MailDelegationLevel::None => Self::Other,
+        }
+    }
+
     /// The initial choice for the Change dialog when editing this entry.
     pub fn default_grant(self) -> GrantAccess {
         match self {
@@ -102,7 +123,7 @@ pub struct ShareEntry {
     pub access: ShareAccess,
 }
 
-/// One JMAP address book or calendar and its current shares.
+/// One JMAP mail folder, address book or calendar and its current shares.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SharedCollection {
     pub kind: CollectionKind,
@@ -132,13 +153,35 @@ fn collection_name(name: &str, id: &Id) -> String {
     }
 }
 
-/// Builds the sorted list of shareable address books and calendars from server
-/// responses.
+/// The folder paths of `mailboxes`, as `Parent/Child`; empty if the list does not form a tree.
+fn mail_folder_paths(mailboxes: &[Mailbox]) -> BTreeMap<Id, String> {
+    let mut paths = BTreeMap::new();
+    let Ok(tree) = FolderTree::from_mailboxes(mailboxes) else {
+        return paths;
+    };
+    let mut pending: Vec<(&FolderInfo, String)> = tree
+        .roots()
+        .iter()
+        .map(|folder| (folder, folder.display_name.clone()))
+        .collect();
+    while let Some((folder, path)) = pending.pop() {
+        for child in &folder.children {
+            pending.push((child, format!("{path}/{}", child.display_name)));
+        }
+        paths.insert(folder.id.clone(), path);
+    }
+    paths
+}
+
+/// Builds the sorted list of shareable address books, calendars and mail
+/// folders from server responses.
 pub fn build_collections(
     address_books: &[AddressBook],
     calendars: &[Calendar],
+    mailboxes: &[Mailbox],
 ) -> Vec<SharedCollection> {
-    let mut collections = Vec::with_capacity(address_books.len() + calendars.len());
+    let mut collections =
+        Vec::with_capacity(address_books.len() + calendars.len() + mailboxes.len());
 
     for book in address_books {
         let Some(id) = book.id.clone() else {
@@ -191,6 +234,39 @@ pub fn build_collections(
         let name = collection_name(&calendar.name, &id);
         collections.push(SharedCollection {
             kind: CollectionKind::Calendar,
+            id,
+            name,
+            may_share,
+            shares,
+        });
+    }
+
+    let paths = mail_folder_paths(mailboxes);
+    for mailbox in mailboxes {
+        let Some(id) = mailbox.id.clone() else {
+            continue;
+        };
+        let mut shares: Vec<ShareEntry> = mailbox
+            .share_with
+            .iter()
+            .flatten()
+            .map(|(principal_id, rights)| ShareEntry {
+                principal_id: principal_id.clone(),
+                access: ShareAccess::from_mailbox_rights(rights),
+            })
+            .collect();
+        shares.sort_by(|a, b| a.principal_id.cmp(&b.principal_id));
+        let may_share = mailbox
+            .my_rights
+            .as_ref()
+            .and_then(|rights| rights.may_share)
+            .unwrap_or(true);
+        let name = match paths.get(&id) {
+            Some(path) => collection_name(path, &id),
+            None => collection_name(&mailbox.name, &id),
+        };
+        collections.push(SharedCollection {
+            kind: CollectionKind::MailFolder,
             id,
             name,
             may_share,
@@ -272,6 +348,7 @@ mod tests {
     use jmap_proto::Id;
     use jmap_proto::calendars::{Calendar, CalendarRights};
     use jmap_proto::contacts::{AddressBook, AddressBookRights};
+    use jmap_proto::mail::{Mailbox, MailboxRights, role};
 
     use super::*;
 
@@ -378,7 +455,7 @@ mod tests {
         let mut blank_cal = Calendar::new("   ");
         blank_cal.id = Some(Id::new("cal-blank"));
 
-        let collections = build_collections(&[book_a, book_b], &[cal, blank_cal]);
+        let collections = build_collections(&[book_a, book_b], &[cal, blank_cal], &[]);
 
         assert_eq!(collections.len(), 4);
         assert_eq!(collections[0].kind, CollectionKind::AddressBook);
@@ -421,6 +498,94 @@ mod tests {
             unique_principal_ids(&collections),
             vec![Id::new("P-bob"), Id::new("P-carol")]
         );
+    }
+
+    #[test]
+    fn mail_folders_come_after_calendars_with_their_paths_and_shares() {
+        let inbox = Mailbox::new("Inbox")
+            .with_id("M-inbox")
+            .with_role(role::INBOX);
+        let projects = Mailbox::new("Projects")
+            .with_id("M-projects")
+            .with_parent_id("M-inbox")
+            .with_share_with(BTreeMap::from([
+                (Id::new("P-carol"), MailboxRights::read_only()),
+                (
+                    Id::new("P-bob"),
+                    GrantAccess::ReadWrite.mail_level().to_rights().unwrap(),
+                ),
+            ]));
+        let archive = Mailbox::new("Archive")
+            .with_id("M-archive")
+            .with_my_rights(MailboxRights::read_only().with_may_share(false));
+        let mut cal = Calendar::new("Team");
+        cal.id = Some(Id::new("cal-1"));
+
+        let collections = build_collections(&[], &[cal], &[projects, inbox, archive]);
+
+        let names: Vec<(CollectionKind, &str)> = collections
+            .iter()
+            .map(|c| (c.kind, c.name.as_str()))
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                (CollectionKind::Calendar, "Team"),
+                (CollectionKind::MailFolder, "Archive"),
+                (CollectionKind::MailFolder, "Inbox"),
+                (CollectionKind::MailFolder, "Inbox/Projects"),
+            ]
+        );
+        assert!(!collections[1].may_share);
+        assert!(collections[2].may_share);
+        assert_eq!(
+            collections[3].shares,
+            vec![
+                ShareEntry {
+                    principal_id: Id::new("P-bob"),
+                    access: ShareAccess::ReadWrite,
+                },
+                ShareEntry {
+                    principal_id: Id::new("P-carol"),
+                    access: ShareAccess::ReadOnly,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn mail_grants_map_to_mailbox_rights_and_back() {
+        let read_only = GrantAccess::ReadOnly.mail_level().to_rights().unwrap();
+        let read_write = GrantAccess::ReadWrite.mail_level().to_rights().unwrap();
+        assert_eq!(read_only.may_read_items, Some(true));
+        assert_ne!(read_only.may_add_items, Some(true));
+        assert_eq!(read_write.may_add_items, Some(true));
+        assert_eq!(read_write.may_remove_items, Some(true));
+        assert_eq!(
+            ShareAccess::from_mailbox_rights(&read_only),
+            ShareAccess::ReadOnly
+        );
+        assert_eq!(
+            ShareAccess::from_mailbox_rights(&read_write),
+            ShareAccess::ReadWrite
+        );
+        assert_eq!(
+            ShareAccess::from_mailbox_rights(&MailboxRights::default()),
+            ShareAccess::Other
+        );
+    }
+
+    #[test]
+    fn a_mail_folder_list_that_is_no_tree_keeps_the_plain_names() {
+        let unnamed = Mailbox::new("").with_id("M-unnamed");
+        let work = Mailbox::new("Work")
+            .with_id("M-work")
+            .with_parent_id("M-unnamed");
+
+        let collections = build_collections(&[], &[], &[unnamed, work]);
+
+        let names: Vec<&str> = collections.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, vec!["M-unnamed", "Work"]);
     }
 
     #[test]

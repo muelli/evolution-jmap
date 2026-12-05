@@ -11,6 +11,10 @@ SPDX-License-Identifier: GPL-3.0-or-later
 `0.8.1-rc2` (2026-12-04) is the second release candidate.
 `0.8.1-rc3` (2026-12-05) is the third release candidate.
 
+- The `Sharing` page of the account editor can share a mail folder with
+  a person. Select the folder in the `Item to share` list. `Read and
+  write` lets the person add, remove and mark messages in the folder.
+  The page shows mail folders only when the server can share them.
 - Name parts that Evolution adds to a contact go to the server in the
   order of the vCard name: family name, given name, additional names,
   prefix, suffix. Before, the prefix came first and the family name
