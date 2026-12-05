@@ -44,6 +44,7 @@ from scenario import (
     MOCK_PORT,
     Jmap,
     ScenarioFailure,
+    authenticate,
     evolution_log,
     find,
     main,
@@ -169,6 +170,8 @@ def problems(log):
 
 def run():
     try:
+        if LIVE_USER:
+            authenticate(LIVE_PASSWORD, remember=True)
         steps(server())
     finally:
         stop_proxy()

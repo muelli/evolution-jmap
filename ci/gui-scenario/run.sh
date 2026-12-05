@@ -49,6 +49,7 @@
 # and changes no other scenario's behaviour.
 #
 # GUI_SCENARIO_KILLS and GUI_SCENARIO_SEED go to the scenario unchanged.
+# So do GUI_SCENARIO_DROP_SECONDS and _FREEZE_SECONDS (new-mail-no-refresh).
 # scenarios/sigkill-mail-sync.py reads them. The GUI_SCENARIO_SOAK_* settings
 # also go to the scenario unchanged; scenarios/soak.py reads them (see
 # ci/soak.sh). GUI_SCENARIO_SOAK_LOAD names a file outside this tree, so the
@@ -294,6 +295,8 @@ print(u.hostname, u.port or (443 if u.scheme == "https" else 80))
 		-e GUI_SCENARIO_SOAK_STALL_FAIL_MS \
 		-e GUI_SCENARIO_SOAK_LOAD \
 		-e GUI_SCENARIO_SOAK_FAULTS \
+		-e GUI_SCENARIO_DROP_SECONDS \
+		-e GUI_SCENARIO_FREEZE_SECONDS \
 		-e GUI_SCENARIO_LOG_LEVEL \
 		-e EVOLUTION_JMAP_STALL_MS \
 		"${live_env_args[@]}" \
@@ -445,6 +448,8 @@ run_scenario() {
 		GUI_SCENARIO_SOAK_LOAD="${GUI_SCENARIO_SOAK_LOAD:-}"
 		GUI_SCENARIO_OLD_DEB="${GUI_SCENARIO_OLD_DEB:-}"
 		GUI_SCENARIO_SOAK_FAULTS="${GUI_SCENARIO_SOAK_FAULTS:-}"
+		GUI_SCENARIO_DROP_SECONDS="${GUI_SCENARIO_DROP_SECONDS:-}"
+		GUI_SCENARIO_FREEZE_SECONDS="${GUI_SCENARIO_FREEZE_SECONDS:-}"
 		JMAP_LIVE_SERVER_REBASE_URLS="$live"
 	)
 
