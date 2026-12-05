@@ -35,6 +35,9 @@ pub const NO_PROCEDURE_ALARMS: &str = "no-procedure-alarms";
 /// Static capability indicating `E_CAL_OBJ_MOD_THIS_AND_PRIOR` edits are not supported.
 pub const NO_THISANDPRIOR: &str = "no-thisandprior";
 
+/// Static capability indicating each event can have its own colour (`COLOR`).
+pub const COMPONENT_COLOR: &str = "component-color";
+
 /// Backend capabilities property name (`CLIENT_BACKEND_PROPERTY_CAPABILITIES`).
 pub const CAPABILITIES_PROPERTY: &CStr = c"capabilities";
 
@@ -48,7 +51,8 @@ pub const CAL_EMAIL_ADDRESS_PROPERTY: &CStr = c"cal-email-address";
 /// `THISANDPRIOR` edits that JSCalendar and `ECalMetaBackend` do not support,
 /// preventing silent data loss when saving. `no-thisandfuture` is intentionally
 /// omitted because `ECalMetaBackend` splits recurring series on `THIS_AND_FUTURE`.
-pub const BACKEND_CAPABILITIES: [&str; 8] = [
+/// `component-color` makes the event editor show the colour of one event.
+pub const BACKEND_CAPABILITIES: [&str; 9] = [
     CREATE_MESSAGES,
     SAVE_SCHEDULES,
     ITIP_SUPPRESS_ON_REMOVE_SUPPORTED,
@@ -57,6 +61,7 @@ pub const BACKEND_CAPABILITIES: [&str; 8] = [
     NO_EMAIL_ALARMS,
     NO_PROCEDURE_ALARMS,
     NO_THISANDPRIOR,
+    COMPONENT_COLOR,
 ];
 
 /// Returns the inherited capability list with JMAP calendar capabilities and the
