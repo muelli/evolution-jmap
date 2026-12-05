@@ -12,6 +12,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [0.8.1-rc.3] - 2026-12-05
+
 ### Added
 - `jmap-mockd --delay-method METHOD:MS` holds each `/jmap` request that
   calls `METHOD` for `MS` milliseconds before the server runs it. A GUI

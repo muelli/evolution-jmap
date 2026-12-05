@@ -1,3 +1,131 @@
+evolution-jmap (0.8.1~rc3) unstable; urgency=medium
+
+  * Third release candidate for 0.8.1.
+  * Name parts that Evolution adds to a contact go to the server in the
+    order of the vCard name: family name, given name, additional names,
+    prefix, suffix. Before, the prefix came first and the family name after
+    the additional names, against RFC 9555.
+  * A contact web page marked as work or home keeps that mark. Before, an
+    imported vCard lost the mark on the server, and the vCard that Evolution
+    got from the server did not have it.
+  * A chat address from a vCard 4.0 IMPP line keeps its work or home context
+    and its preferred flag. Before, the TYPE and PREF were lost, and
+    Evolution showed a work chat address as a home one.
+  * The WebSocket connection stays open when the Evolution process is
+    stopped and continued (SIGSTOP and SIGCONT). Before, Linux interrupted
+    the wait for data, and the connection was dropped and opened again.
+  * One occurrence of a recurring event can have its own location and
+    attendees. Before, the occurrence showed the location and attendees of
+    the series, and a change to them in Evolution was not saved.
+  * A change on the server that arrives while a calendar refreshes shows at
+    once. Before, the calendar could ignore the notification, and the change
+    showed only after the next change or the next timed refresh (60 minutes
+    by default).
+  * A message, contact or event that a server deletes and then stores again
+    under the same id is read again at the next refresh. Before, Evolution
+    kept the old copy when the delete and the new copy came in different
+    pages of changes.
+  * A contact imported from a vCard file keeps the vCard UID as its
+    JSContact uid on the server. Before, the UID was dropped and the server
+    copy got a new uid, against RFC 9555. A contact created in Evolution
+    still gets a new uid.
+  * A late error answer for a WebSocket request that timed out no longer
+    fails the next request. Before, an error that named no request went to
+    the one request still waiting, also when it was for another one.
+  * A push connection without WebSocket to a server whose name does not
+    resolve in time tries again after the connect timeout. Before, a slow
+    name lookup could stop push for as long as the system resolver waited.
+  * A WebSocket connect to a server whose name does not resolve in time
+    gives up after the connect timeout, and a stopped operation stops it.
+    Before, a slow name lookup could hold all requests of the account for as
+    long as the system resolver waited.
+  * A WebSocket request that gets no answer in time fails alone. Before, its
+    timeout closed the WebSocket, and each other request in flight failed
+    with no word on whether the server ran it.
+  * Two requests at the same time both succeed when the server changes its
+    session state between them. Before, the older answer could fail with
+    "session state regressed".
+  * A server that sends a flood of small WebSocket messages no longer blocks
+    the requests of the account, and the memory use stays low. Before, a
+    request could wait as long as the flood lasted, and the memory use grew.
+  * A request over the WebSocket to a server that reads it slowly fails at
+    the request timeout, and a stopped operation stops it. Before, a large
+    request could hold all requests of the account with no time limit.
+  * A large attachment on a slow line can be sent and opened. The upload or
+    download of a file stops when no data moves for 30 seconds. Before, each
+    transfer stopped after 30 seconds in total, also when it made progress.
+  * A request that a server redirects slowly from one address to the next
+    stops after the timeout for the whole request. Before, each redirect got
+    the full timeout again, so one request could take minutes.
+  * A server with no WebSocket push that sends the head of its push answer
+    slowly gets a new push connection after the head timeout. Before, push
+    could stop with no message and no new try.
+  * A server that sends its WebSocket answer slowly gives up the WebSocket
+    after the connect timeout, and the requests go over HTTP. A stopped
+    operation also stops the WebSocket connect. Before, a slow answer could
+    hold all requests of the account for minutes.
+  * A contact picture whose bytes read as text that starts like a link, for
+    example A:, stays on the contact. Before, it was lost when Evolution
+    read the contact back.
+  * The dialog for a filter rule keeps its width when you choose a condition
+    or an action. Before, for example, the Header condition made the dialog
+    wider.
+  * After a package upgrade, Evolution shows a bar when the background
+    services still run a different version of the JMAP modules. The bar
+    gives the versions and the steps to restart the services. Before, only
+    the log told it.
+  * After a package upgrade, a process that still runs the old modules
+    writes one warning to the log: the module file was replaced after the
+    process loaded it. Before, nothing told that the background services of
+    Evolution kept the old version until the next login.
+  * A new or renamed folder in a mailbox that another user shares with you
+    shows when two checks of the folder list run at the same time. Before,
+    the folder could stay hidden until the next folder change.
+  * You can delete an address book or a calendar that the server no longer
+    has. Before, for example after a delete whose answer was lost, each
+    later delete failed and showed the address book or calendar again, until
+    the next start or a refresh of the list.
+  * A change on the server in the moment when Evolution connects shows at
+    once. Before, a change in the short time before the push connection was
+    ready could wait for the next change or the next scheduled check.
+  * While Send Later sends a message to the server, the message window is
+    locked, as it is for Send. Before, you could edit the message in this
+    time, and the server got the message without the edit.
+  * Send Later shows no error dialog after you close the message window.
+    Before, when the message could not be prepared, an error dialog with no
+    parent window could show after the window had closed. The log keeps the
+    error.
+  * When the account wizard stops a lookup, for example when you close the
+    wizard, the lookup of the _jmap._tcp DNS record ends at once. Before, a
+    slow DNS server could keep it busy for up to 75 seconds.
+  * The Snooze menu shows the state of the account whose folder you have
+    open. Before, when the server of a different account could not be asked,
+    the menu went off with the error of that account.
+  * The Sharing, Delegates and Filters pages, and the snooze and send-later
+    actions, show an error when an internal error stops a request. Before,
+    the page stayed locked until you closed it.
+  * On the Filters page, a click on Check does not open the list of
+    completion suggestions. Before, a click soon after you typed could open
+    it.
+  * The folder list comes from the server when Evolution connects while it
+    reads the folder list from the disk cache. Before, the old list from the
+    disk could stay until the next folder refresh.
+  * A calendar keeps its colour when you change the account settings while
+    Evolution adds a new calendar from the server. Before, the new calendar
+    could get a second colour.
+  * Mail works on a server that has principals but no mail folder sharing,
+    for example Cyrus 3.13. Before, the server refused the folder list,
+    because Evolution asked for the share list of each folder. No folder
+    showed. Now Evolution asks again without the share list.
+  * In the collection account wizard, you can turn the JMAP account on again
+    after you turned on Mail Receive or Mail Send. Before, when the lookup
+    found only one JMAP result, for example on a server with no OAuth 2.0,
+    the JMAP result went off with no check box to turn it on again.
+  * The folder that you have open stays selected when a different client
+    renames it. Before, Evolution selected the next folder in the tree and
+    showed its messages.
+ -- Tobias Mueller <muelli@cryptobitch.de>  Sat, 05 Dec 2026 08:37:04 +0000
+
 evolution-jmap (0.8.1~rc2) unstable; urgency=medium
 
   * Second release candidate for 0.8.1.
