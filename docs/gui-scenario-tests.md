@@ -123,10 +123,11 @@ to the server. Run only one `--live` scenario at a time.
 Use a test account made for this purpose, never a real user's account. The
 test account and its mail, contacts and calendars change with every run.
 
-Six scenarios run this way today: `live-smoke` (checks the path itself,
+Seven scenarios run this way today: `live-smoke` (checks the path itself,
 with no mock equivalent), `work-offline`, `delegates`,
-`offline-queue-visible`, `offline-draft-restart` and `new-mail-no-refresh`. Other scenarios still
-run only against `jmap-mockd`.
+`offline-queue-visible`, `offline-draft-restart`, `new-mail-no-refresh` and
+`two-server-mail-and-invite` (`--live` only). Other scenarios still run only
+against `jmap-mockd`.
 
 `delegates` looks up principals on the server. Turn its directory service on
 before the run and off after, even if the run fails: the server may serve
@@ -154,6 +155,17 @@ variables:
 Each instance writes to its own directory, for example
 `build/gui-scenario/<scenario>/alice/`. The run steps of the instances meet
 through the files in `build/gui-scenario/<scenario>/signals/`.
+
+`two-server-mail-and-invite` runs this way. With the two-server lab
+(`docs/two-server-lab.md`), on a host that can reach the lab ports:
+
+```console
+$ GUI_SCENARIO_JMAP_URL=http://lab-host:18480 \
+  GUI_SCENARIO_USER=alice@a.test GUI_SCENARIO_PASSWORD=... \
+  GUI_SCENARIO_JMAP_URL_2=http://lab-host:18580 \
+  GUI_SCENARIO_USER_2=bob@b.test GUI_SCENARIO_PASSWORD_2=... \
+  ci/gui-scenario/run.sh --live two-server-mail-and-invite
+```
 
 ### A soak run
 
@@ -545,6 +557,27 @@ $ GUI_SCENARIO_JMAP_URL=http://127.0.0.1:18580 \
 
 Stalwart closes a WebSocket after 10 minutes with no message from the
 client. The lab relay closes a connection after 10 minutes with no traffic.
+
+### `two-server-mail-and-invite`
+
+Two instances at the same time, `--live` only: alice on the first server and
+bob on the second. Each account is a collection with mail and calendars.
+
+1. Alice writes a message to bob in the composer and sends it. Bob's message
+   list must show it, and bob's server must have one copy in the Inbox.
+2. Alice makes a meeting in her server calendar with bob as attendee, and
+   saves it. Bob selects the invitation mail, picks his server calendar and
+   clicks **Accept**. The invitation must say that the meeting went to that
+   calendar as accepted. Bob's server must have one copy, with bob accepted.
+3. Alice's server must show bob as accepted, and alice's meeting editor must
+   show bob as **Accepted**.
+
+The log of each instance must show no error of evolution-jmap. At the end,
+each side removes its copy of the meeting from its server.
+
+The server of bob must not file the invitation by itself (Stalwart does that
+only when alice is in the address book of bob). Bob then answers from the
+mail, as most users do.
 
 ### `mail-password-auth`
 

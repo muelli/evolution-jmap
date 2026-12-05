@@ -132,6 +132,10 @@ Each case has a send step and checks. The checks read both accounts with
 JMAP. To test a different client (for example two Evolution instances), do
 the send step in that client and keep the checks.
 
+The GUI scenario `two-server-mail-and-invite` runs two Evolution instances,
+alice and bob, against the lab: a message, then a meeting that bob accepts.
+See "Two Evolutions at the same time" in `docs/gui-scenario-tests.md`.
+
 ## Network
 
 The servers and the DNS stub are on an internal Docker network
