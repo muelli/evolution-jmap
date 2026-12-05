@@ -151,6 +151,7 @@ pub mod oauth2;
 pub mod oauth2_service;
 pub mod oauth2_setup;
 pub mod pending_delete;
+pub mod registry_version;
 pub mod source_config;
 pub mod wizard_ticks;
 
