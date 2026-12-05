@@ -445,3 +445,51 @@ fn the_default_budget_is_the_per_sync_one() {
         )
     );
 }
+
+/// A server may give a destroyed id to a new object, as Cyrus does for an
+/// email appended again. The paged fold must not drop such an id.
+#[test]
+fn an_id_destroyed_and_created_again_on_a_later_page_is_updated() {
+    let server = MockServer::builder().changes_page_size(1).start();
+    let account_id = server.account_id();
+    let book = {
+        let state = server.state();
+        let mut state = state.lock().unwrap();
+        state
+            .account_mut(&account_id)
+            .unwrap()
+            .seed_address_book("Personal", true)
+    };
+    let client = Client::connect(server.origin(), Credentials::none()).unwrap();
+    let card = ContactCard::simple(book, "Old", "old@example.com");
+    let reused = client
+        .contact_create(&account_id, &card)
+        .unwrap()
+        .id
+        .unwrap();
+    let since = client.contact_state(&account_id).unwrap();
+
+    client.contact_destroy(&account_id, &reused).unwrap();
+    {
+        let state = server.state();
+        let mut state = state.lock().unwrap();
+        let mut again = card.clone();
+        again.id = Some(reused.clone());
+        state
+            .account_mut(&account_id)
+            .unwrap()
+            .contact_cards
+            .transaction(|transaction| transaction.create(reused.clone(), again));
+    }
+
+    let changes = client
+        .all_changes(&account_id, "ContactCard", &since)
+        .unwrap();
+    assert_eq!(
+        changes.updated,
+        BTreeSet::from([reused]),
+        "the cached copy of a used-again id must be read again"
+    );
+    assert!(changes.created.is_empty());
+    assert!(changes.destroyed.is_empty());
+}
