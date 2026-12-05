@@ -146,6 +146,10 @@ pub struct ServerState {
     pub blob_copy_not_copied: Option<String>,
     /// Reject every `Email/import` item in `notCreated` with a `SetError` of this type.
     pub reject_email_import: Option<String>,
+    /// Refuse `Email/copy` with a method-level error of this type.
+    pub refuse_email_copy: Option<String>,
+    /// Answer every `Email/copy` item with `alreadyExists` and this `existingId`.
+    pub email_copy_already_exists: Option<Id>,
     /// Failing advertised capability name when simulated.
     pub failing_capability: Option<String>,
     /// Active hostile scenarios for simulating adversarial server conditions.
@@ -251,6 +255,8 @@ impl ServerState {
             refuse_blob_copy: None,
             blob_copy_not_copied: None,
             reject_email_import: None,
+            refuse_email_copy: None,
+            email_copy_already_exists: None,
             failing_capability: None,
             hostile_scenarios: BTreeSet::new(),
             cached_replayed_response: None,

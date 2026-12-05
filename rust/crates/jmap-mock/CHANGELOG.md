@@ -20,6 +20,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   advertises it in the session. `--websocket-idle-limit SECONDS` also closes
   a WebSocket connection that sends no frame for that time, as the idle
   limit of a real server does.
+- `Email/copy` (RFC 8621 Section 4.7) copies messages and their blobs
+  between accounts. `refuse_email_copy()` refuses the call, and
+  `email_copy_already_exists()` answers each item with `alreadyExists`.
 
 ## [0.8.1-rc.2] - 2026-12-04
 

@@ -125,6 +125,10 @@ pub struct Faults {
     pub blob_copy_not_copied: Option<String>,
     /// Reject every `Email/import` item in `notCreated` with a `SetError` of this type.
     pub reject_email_import: Option<String>,
+    /// Refuse `Email/copy` with a method-level error of this type.
+    pub refuse_email_copy: Option<String>,
+    /// Answer every `Email/copy` item with `alreadyExists` and this `existingId`.
+    pub email_copy_already_exists: Option<jmap_proto::Id>,
     /// Failing advertised capability name.
     pub failing_capability: Option<String>,
     /// Active hostile scenarios.
@@ -633,6 +637,19 @@ impl MockServerBuilder {
         self
     }
 
+    /// Refuse every `Email/copy` call with a method-level error of `error_type`.
+    pub fn refuse_email_copy(mut self, error_type: impl Into<String>) -> Self {
+        self.faults.refuse_email_copy = Some(error_type.into());
+        self
+    }
+
+    /// Answer every `Email/copy` item with `alreadyExists` and `existing_id`,
+    /// which need not name a message of the account.
+    pub fn email_copy_already_exists(mut self, existing_id: impl Into<jmap_proto::Id>) -> Self {
+        self.faults.email_copy_already_exists = Some(existing_id.into());
+        self
+    }
+
     /// Enable one hostile server scenario for adversarial testing.
     pub fn hostile(mut self, scenario: crate::hostile::HostileScenario) -> Self {
         self.faults.hostile_scenarios.insert(scenario);
@@ -746,6 +763,8 @@ impl MockServerBuilder {
         state.refuse_blob_copy = self.faults.refuse_blob_copy.clone();
         state.blob_copy_not_copied = self.faults.blob_copy_not_copied.clone();
         state.reject_email_import = self.faults.reject_email_import.clone();
+        state.refuse_email_copy = self.faults.refuse_email_copy.clone();
+        state.email_copy_already_exists = self.faults.email_copy_already_exists.clone();
         state.failing_capability = self.faults.failing_capability.clone();
         state.hostile_scenarios = self.faults.hostile_scenarios.clone();
         if state.has_hostile(crate::hostile::HostileScenario::CollidingAccountObjectIds) {

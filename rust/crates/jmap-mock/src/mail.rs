@@ -15,8 +15,8 @@ use jmap_proto::mail::{
     VacationResponse, email_import_error, role,
 };
 use jmap_proto::methods::{
-    ChangesRequest, Filter, GetRequest, GetResponse, QueryRequest, QueryResponse, SetRequest,
-    SetResponse, operator,
+    ChangesRequest, CopyRequest, CopyResponse, Filter, GetRequest, GetResponse, QueryRequest,
+    QueryResponse, SetRequest, SetResponse, operator,
 };
 use jmap_proto::{Id, UtcDate};
 use serde_json::Value;
@@ -1644,6 +1644,199 @@ fn filed_somewhere(account: &AccountState, email: &Email) -> Result<(), SetError
         ),
         None => Ok(()),
     }
+}
+
+/// `Email/copy` (RFC 8621 §4.7): copy messages and their blobs from
+/// `fromAccountId`. A property that an item does not name keeps the value
+/// of the original (RFC 8620 §5.4). `onSuccessDestroyOriginal` destroys
+/// the originals without the implicit `Email/set` response.
+pub fn email_copy(state: &mut ServerState, arguments: Value) -> Result<Value, MethodError> {
+    let CopyRequest::<Email> {
+        from_account_id,
+        if_from_in_state,
+        account_id,
+        if_in_state,
+        create,
+        on_success_destroy_original,
+        destroy_from_if_in_state,
+        ..
+    } = parse_arguments(arguments)?;
+    if let Some(error_type) = state.refuse_email_copy.clone() {
+        return Err(MethodError::new(error_type));
+    }
+    if from_account_id == account_id {
+        return Err(MethodError::new(error::method::INVALID_ARGUMENTS)
+            .with_description("fromAccountId and accountId must differ"));
+    }
+    let already_exists = state.email_copy_already_exists.clone();
+    let source = state
+        .account(&from_account_id)
+        .ok_or_else(|| MethodError::new(error::method::FROM_ACCOUNT_NOT_FOUND))?;
+    let from_state = source.emails.state();
+    if if_from_in_state.is_some_and(|expected| expected != from_state) {
+        return Err(MethodError::new(error::method::FROM_STATE_MISMATCH));
+    }
+    let destroy_originals = on_success_destroy_original
+        && destroy_from_if_in_state.is_none_or(|expected| expected == from_state);
+    let items: Vec<_> = create
+        .into_iter()
+        .map(|(creation_id, wanted)| {
+            let original = wanted
+                .id
+                .as_ref()
+                .and_then(|id| source.emails.get(id))
+                .map(|original| (original.clone(), referenced_blobs(source, original)));
+            (creation_id, wanted, original)
+        })
+        .collect();
+
+    let account = account_mut(state, &account_id)?;
+    let old_state = account.emails.state();
+    if if_in_state.is_some_and(|expected| expected != old_state) {
+        return Err(MethodError::new(error::method::STATE_MISMATCH));
+    }
+    let mut created: BTreeMap<String, Email> = BTreeMap::new();
+    let mut not_created: BTreeMap<String, SetError> = BTreeMap::new();
+    let mut to_create: Vec<Email> = Vec::new();
+    let mut originals: Vec<Id> = Vec::new();
+    for (creation_id, wanted, original) in items {
+        if let Some(existing) = &already_exists {
+            let extra = [("existingId".to_owned(), Value::from(existing.as_str()))].into();
+            not_created.insert(
+                creation_id,
+                SetError::new(error::set::ALREADY_EXISTS).with_extra(extra),
+            );
+            continue;
+        }
+        let Some((original, blobs)) = original else {
+            not_created.insert(creation_id, SetError::new(error::set::NOT_FOUND));
+            continue;
+        };
+        match copied(account, &original, wanted, blobs) {
+            Ok(email) => {
+                let mut summary = Email::default();
+                summary.id = email.id.clone();
+                summary.blob_id = email.blob_id.clone();
+                summary.thread_id = email.thread_id.clone();
+                summary.size = email.size;
+                created.insert(creation_id, summary);
+                originals.extend(original.id);
+                to_create.push(email);
+            }
+            Err(refusal) => {
+                not_created.insert(creation_id, refusal);
+            }
+        }
+    }
+    account.emails.transaction(|transaction| {
+        for email in &to_create {
+            transaction.create(email.id.clone().expect("a copy has an id"), email.clone());
+        }
+    });
+    account.threads.transaction(|transaction| {
+        for email in &to_create {
+            let id = email.id.clone().expect("a copy has an id");
+            let thread_id = email.thread_id.clone().expect("a copy has a threadId");
+            transaction.create(thread_id.clone(), Thread::new(thread_id, [id]));
+        }
+    });
+
+    let mut response =
+        CopyResponse::new(from_account_id.clone(), account_id, account.emails.state())
+            .with_old_state(old_state);
+    if !created.is_empty() {
+        response = response.with_created(created);
+    }
+    if !not_created.is_empty() {
+        response = response.with_not_created(not_created);
+    }
+    if destroy_originals {
+        let source = account_mut(state, &from_account_id)?;
+        for id in &originals {
+            source.destroy_email(id);
+        }
+    }
+    to_result(&response)
+}
+
+/// Run `visit` on each `blobId` string in `value`.
+fn each_blob_id(value: &mut Value, visit: &mut dyn FnMut(&mut String)) {
+    match value {
+        Value::Object(map) => {
+            for (key, member) in map.iter_mut() {
+                match (key.as_str(), member) {
+                    ("blobId", Value::String(id)) => visit(id),
+                    (_, member) => each_blob_id(member, visit),
+                }
+            }
+        }
+        Value::Array(members) => {
+            for member in members {
+                each_blob_id(member, visit);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The blobs that `email` names, by id, from `account`.
+fn referenced_blobs(account: &AccountState, email: &Email) -> Vec<(Id, String, Vec<u8>)> {
+    let mut ids = BTreeSet::new();
+    let mut value = serde_json::to_value(email).unwrap_or_default();
+    each_blob_id(&mut value, &mut |id| {
+        ids.insert(id.clone());
+    });
+    ids.into_iter()
+        .filter_map(|id| {
+            let id = Id::new(id);
+            let blob = account.blobs.get(&id)?;
+            Some((id, blob.content_type.clone(), blob.data.clone()))
+        })
+        .collect()
+}
+
+/// The copy of `original` in `account`, with the properties that `wanted`
+/// names, or the refusal. The copy gets new ids and its own blobs.
+fn copied(
+    account: &mut AccountState,
+    original: &Email,
+    wanted: Email,
+    blobs: Vec<(Id, String, Vec<u8>)>,
+) -> Result<Email, SetError> {
+    let mut email = original.clone();
+    if wanted.mailbox_ids.is_some() {
+        email.mailbox_ids = wanted.mailbox_ids;
+    }
+    if wanted.keywords.is_some() {
+        email.keywords = wanted.keywords;
+    }
+    if wanted.received_at.is_some() {
+        email.received_at = wanted.received_at;
+    }
+    filed_somewhere(account, &email)?;
+
+    let renamed: BTreeMap<String, String> = blobs
+        .into_iter()
+        .map(|(id, content_type, data)| {
+            let copy = account.add_blob(content_type, data);
+            (id.to_string(), copy.to_string())
+        })
+        .collect();
+    let mut value = serde_json::to_value(&email).map_err(|error| {
+        SetError::new(error::method::SERVER_FAIL).with_description(error.to_string())
+    })?;
+    each_blob_id(&mut value, &mut |id| {
+        if let Some(copy) = renamed.get(id.as_str()) {
+            *id = copy.clone();
+        }
+    });
+    let mut email: Email = serde_json::from_value(value).map_err(|error| {
+        SetError::new(error::method::SERVER_FAIL).with_description(error.to_string())
+    })?;
+    let id = account.emails.alloc_id();
+    email.thread_id = Some(new_thread_id(&id));
+    email.id = Some(id);
+    Ok(email)
 }
 
 /// `Email/import` (RFC 8621 §4.8): parse uploaded blobs and keep blob bytes.
