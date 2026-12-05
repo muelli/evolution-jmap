@@ -475,6 +475,40 @@ pub unsafe fn remove_component(
     }
 }
 
+/// Sends the user's answer in `icalendar` to its organizer, for `receive_objects_sync`.
+///
+/// The server keeps the event only if `cached`. Else EDS stores nothing, so the server must not.
+///
+/// # Safety
+///
+/// `error` must be null or a valid `GError **`.
+pub unsafe fn answer(
+    sync: &CalSync,
+    icalendar: &str,
+    cached: bool,
+    error: *mut *mut GError,
+) -> gboolean {
+    let outcome = sync
+        .save_component_with(icalendar, None, Itip::Received { reply: true })
+        .and_then(|info| {
+            if cached {
+                Ok(())
+            } else {
+                sync.remove_component_with(&info.uid, Itip::Received { reply: false })
+            }
+        });
+    tracing::debug!(
+        cached,
+        ok = outcome.is_ok(),
+        "sent the answer to an invitation"
+    );
+    match outcome {
+        Ok(()) => GTRUE,
+        // SAFETY: `error` is NULL or a valid `GError **`, by this function's contract.
+        Err(failure) => unsafe { fail_bool(error, &failure, to_gerror) },
+    }
+}
+
 /// Allocates a `GError` for `failure`, mapping `NotFound` to `E_CAL_CLIENT_ERROR_OBJECT_NOT_FOUND`.
 pub fn to_gerror(failure: &SyncError) -> *mut GError {
     match failure {

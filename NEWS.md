@@ -15,6 +15,10 @@ SPDX-License-Identifier: GPL-3.0-or-later
   start of its service. This occurred when the account signed in again
   while a refresh read the full list from the server, which it does when
   the server cannot give the changes since the last refresh.
+- When you declined a meeting invitation in the mail, the organizer did
+  not get your answer if the invitation was not yet in your calendar.
+  Now the server sends the answer, and the meeting does not stay in your
+  calendar.
 - "Delete and Send Notice" on a meeting that you organize did not tell
   the guests. Now the server sends them the cancellation. As with a
   CalDAV calendar, every delete of a meeting that you organize does this.
