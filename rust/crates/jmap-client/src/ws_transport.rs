@@ -21,7 +21,7 @@ use jmap_proto::websocket::WebSocketRequest;
 
 use crate::concurrency::ConcurrencyLimiter;
 use crate::error::Error;
-use crate::eventsource::{EventSourceSubscription, SharedHeaders, expand_url};
+use crate::eventsource::{EventSourceItem, EventSourceSubscription, SharedHeaders, expand_url};
 use crate::transport::CancelFlag;
 use crate::websocket::{
     SendRequestError, WebSocketConnectParams, WebSocketConnection, WebSocketKeepalive,
@@ -84,6 +84,9 @@ pub enum UnifiedPushItem {
         /// Total number of successful WebSocket reconnections so far.
         ws_reconnects: u64,
     },
+    /// The fallback EventSource stream connected, for the first time or after
+    /// a drop. The server sends no event for a change from before this item.
+    FallbackConnected,
 }
 
 /// Outcome of attempting one JMAP API request over the managed WebSocket.
@@ -1091,7 +1094,9 @@ impl UnifiedPushSubscription {
             }
             match self.receiver.recv_timeout(deadline - now).ok()? {
                 UnifiedPushItem::State(change) => return Some(change),
-                UnifiedPushItem::ModeChanged { .. } => continue,
+                UnifiedPushItem::ModeChanged { .. } | UnifiedPushItem::FallbackConnected => {
+                    continue;
+                }
             }
         }
     }
@@ -1383,8 +1388,14 @@ fn poll_fallback_or_wait(
     wait: Duration,
 ) {
     if let Some(es) = fallback_es {
-        if let Some(change) = es.recv_timeout(wait) {
-            let _ = sender.send(UnifiedPushItem::State(change));
+        match es.recv_item_timeout(wait) {
+            Some(EventSourceItem::State(change)) => {
+                let _ = sender.send(UnifiedPushItem::State(change));
+            }
+            Some(EventSourceItem::Connected | EventSourceItem::Reconnected { .. }) => {
+                let _ = sender.send(UnifiedPushItem::FallbackConnected);
+            }
+            None => {}
         }
     } else {
         let guard = inner.state.lock().unwrap_or_else(PoisonError::into_inner);
