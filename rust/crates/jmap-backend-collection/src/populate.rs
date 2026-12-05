@@ -163,8 +163,8 @@ pub unsafe trait Populating {
     /// whether Evolution can offer this account as the location for a new
     /// address book or calendar.
     ///
-    /// This is the only value that a populate writes on the account and not on
-    /// a child. It is also the gate for `create_resource_sync`.
+    /// A populate writes this value, `allow_rename` and `record_version` on the
+    /// account, not on a child. It is also the gate for `create_resource_sync`.
     /// `server_side_source_remote_create_sync()` refuses a collection source
     /// without this flag, so without it the vfunc never runs.
     ///
@@ -180,6 +180,12 @@ pub unsafe trait Populating {
     /// [`offer_creation`](Populating::offer_creation). The value never changes,
     /// and [`populate`] always calls it.
     fn allow_rename(&self);
+
+    /// `jmap_config::registry_version::record (account_source)`: writes the
+    /// version of this module to the account, so that Evolution can compare it
+    /// with its own after an upgrade. [`populate`] always calls it. The write
+    /// does nothing when the account already holds this version.
+    fn record_version(&self);
 }
 
 /// How this populate asked for authentication. The authentication causes the
@@ -310,6 +316,7 @@ pub unsafe fn populate<P: Populating + ?Sized>(
     report.creatable = parts.wants(ChildKind::AddressBook) || parts.wants(ChildKind::Calendar);
     collection.offer_creation(report.creatable);
     collection.allow_rename();
+    collection.record_version();
 
     // Do this last: the cached children must be in the sidebar before a login
     // that can fail. See the numbered list in the module documentation.

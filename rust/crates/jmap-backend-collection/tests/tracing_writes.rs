@@ -276,6 +276,8 @@ unsafe impl Populating for MockPopulating {
     }
 
     fn allow_rename(&self) {}
+
+    fn record_version(&self) {}
 }
 
 #[test]
