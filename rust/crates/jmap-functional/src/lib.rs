@@ -38,6 +38,8 @@
 //! reports what EDS told it. The mock records what the backend requested from
 //! the server. The test files make all decisions about this evidence.
 
+#![cfg_attr(not(test), deny(clippy::undocumented_unsafe_blocks))]
+
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fs;

@@ -3,6 +3,8 @@
 
 //! Run a standalone mock JMAP server for manual tests with curl or Evolution.
 
+#![cfg_attr(not(test), deny(clippy::undocumented_unsafe_blocks))]
+
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 
