@@ -110,6 +110,9 @@ pub enum EventSourceItem {
         /// The total number of successful reconnections so far.
         reconnect_count: u64,
     },
+    /// The first connection attempt gave a stream. The server sends no event
+    /// for a change from before this item.
+    Connected,
 }
 
 /// A live subscription to one account's `eventSourceUrl`, kept alive on its
@@ -195,7 +198,7 @@ impl EventSourceSubscription {
             let remaining = deadline - now;
             match self.receiver.recv_timeout(remaining).ok()? {
                 EventSourceItem::State(change) => return Some(change),
-                EventSourceItem::Reconnected { .. } => continue,
+                EventSourceItem::Reconnected { .. } | EventSourceItem::Connected => continue,
             }
         }
     }
@@ -479,6 +482,8 @@ fn connect_and_stream(
             last_event_id: last_id,
             reconnect_count: count,
         });
+    } else {
+        let _ = sender.send(EventSourceItem::Connected);
     }
 
     let mut body = BufReader::new(ChunkedBody::new(reader));

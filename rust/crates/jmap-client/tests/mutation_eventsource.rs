@@ -189,6 +189,11 @@ fn eventsource_recv_timeout_and_recv_item_timeout_precision() {
     let subscription =
         EventSourceSubscription::start(url, SharedHeaders::new(Vec::new()), CancelFlag::new());
 
+    assert_eq!(
+        subscription.recv_item_timeout(Duration::from_secs(5)),
+        Some(EventSourceItem::Connected),
+        "the first connect comes first"
+    );
     // 1. First event arrives via recv_item_timeout
     let item1 = subscription
         .recv_item_timeout(Duration::from_secs(5))
@@ -246,6 +251,11 @@ fn eventsource_reconnect_count_and_first_connection_is_not_reconnect() {
 
     assert_eq!(subscription.reconnect_count(), 0);
 
+    assert_eq!(
+        subscription.recv_item_timeout(Duration::from_secs(5)),
+        Some(EventSourceItem::Connected),
+        "the first connect comes first"
+    );
     // First event received after connection 1 drops must be Reconnected with count 1
     let item1 = subscription
         .recv_item_timeout(Duration::from_secs(5))
@@ -646,6 +656,11 @@ fn eventsource_stream_events_frame_parsing_and_resets() {
     let subscription =
         EventSourceSubscription::start(url, SharedHeaders::new(Vec::new()), CancelFlag::new());
 
+    assert_eq!(
+        subscription.recv_item_timeout(Duration::from_secs(5)),
+        Some(EventSourceItem::Connected),
+        "the first connect comes first"
+    );
     let ev1 = subscription
         .recv_item_timeout(Duration::from_secs(5))
         .expect("first event");
@@ -721,6 +736,11 @@ fn eventsource_drop_connection_shuts_down_socket_and_reconnects() {
     // Calling drop_connection must shut down the socket and trigger reconnect
     subscription.drop_connection();
 
+    assert_eq!(
+        subscription.recv_item_timeout(Duration::from_secs(5)),
+        Some(EventSourceItem::Connected),
+        "the first connect comes first"
+    );
     let item = subscription
         .recv_item_timeout(Duration::from_secs(5))
         .expect("reconnect notification");

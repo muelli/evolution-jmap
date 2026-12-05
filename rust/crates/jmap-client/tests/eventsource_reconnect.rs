@@ -28,6 +28,60 @@ fn make_state_change(account: &str, kind: &str, state: &str) -> StateChange {
 }
 
 #[test]
+fn eventsource_reports_its_first_connect() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind listener");
+    let addr = listener.local_addr().expect("local addr");
+    let change = make_state_change("a1", "Mailbox", "st-1");
+    let srv_change = change.clone();
+    let stop = common::stop_flag();
+    let stop_srv = Arc::clone(&stop);
+
+    let server_handle = common::BoundedThread::spawn("es-first-connect-server", move || {
+        if let Some(mut stream) =
+            common::accept_bounded(&listener, &stop_srv, Duration::from_secs(10))
+        {
+            let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                    break;
+                }
+            }
+            let data = serde_json::to_string(&srv_change).expect("serialize");
+            let frame = format!("id: ev-1\nevent: state\ndata: {data}\n\n");
+            let body = format!("{:x}\r\n{}\r\n", frame.len(), frame);
+            let resp = format!("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{body}");
+            let _ = stream.write_all(resp.as_bytes());
+            let _ = stream.flush();
+            let mut buf = [0u8; 1];
+            let _ = stream.read(&mut buf);
+        }
+    });
+
+    let url = format!("http://{addr}/eventsource?types=*&closeafter=no&ping=0");
+    let mut subscription =
+        EventSourceSubscription::start(url, SharedHeaders::new(Vec::new()), CancelFlag::new());
+
+    let first = subscription
+        .recv_item_timeout(Duration::from_secs(5))
+        .expect("first item arrives");
+    assert_eq!(
+        first,
+        EventSourceItem::Connected,
+        "the first connect must be reported before the first change"
+    );
+    let second = subscription
+        .recv_item_timeout(Duration::from_secs(5))
+        .expect("second item arrives");
+    assert_eq!(second, EventSourceItem::State(change));
+    assert_eq!(subscription.reconnect_count(), 0);
+
+    subscription.stop();
+    stop.store(true, Ordering::Release);
+    server_handle.finish_within(Duration::from_secs(10));
+}
+
+#[test]
 fn eventsource_resumes_with_last_event_id_and_delivers_missed_changes() {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind listener");
     let addr = listener.local_addr().expect("local addr");
@@ -105,6 +159,11 @@ fn eventsource_resumes_with_last_event_id_and_delivers_missed_changes() {
     let subscription =
         EventSourceSubscription::start(url, SharedHeaders::new(Vec::new()), CancelFlag::new());
 
+    assert_eq!(
+        subscription.recv_item_timeout(Duration::from_secs(5)),
+        Some(EventSourceItem::Connected),
+        "the first connect comes first"
+    );
     // 1. First event arrives
     let first = subscription
         .recv_item_timeout(Duration::from_secs(5))
@@ -199,6 +258,11 @@ fn drop_connection_triggers_reconnect_and_increments_reconnect_count() {
     // Drop connection from client side
     subscription.drop_connection();
 
+    assert_eq!(
+        subscription.recv_item_timeout(Duration::from_secs(5)),
+        Some(EventSourceItem::Connected),
+        "the first connect comes first"
+    );
     // Wait for reconnect notification
     let item = subscription
         .recv_item_timeout(Duration::from_secs(5))

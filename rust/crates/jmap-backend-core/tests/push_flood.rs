@@ -135,8 +135,10 @@ fn a_push_flood_runs_the_action_once_for_each_new_state() {
     let written = flood.stop();
     assert!(written > 1000, "the flood wrote only {written} frames");
 
+    // The first connect of the stream runs the action one more time.
+    let expected = written + 1;
     let deadline = Instant::now() + Duration::from_secs(20);
-    while refreshes.load(Ordering::SeqCst) < written {
+    while refreshes.load(Ordering::SeqCst) < expected {
         assert!(
             Instant::now() < deadline,
             "{} of {written} pushes ran the action",
@@ -145,7 +147,7 @@ fn a_push_flood_runs_the_action_once_for_each_new_state() {
         thread::sleep(Duration::from_millis(10));
     }
     thread::sleep(Duration::from_millis(100));
-    assert_eq!(refreshes.load(Ordering::SeqCst), written);
+    assert_eq!(refreshes.load(Ordering::SeqCst), expected);
     push.stop();
 }
 
