@@ -384,6 +384,7 @@ impl WsTransportInner {
     /// or attempt to establish one if backoff allows.
     fn ensure_connected(
         self: &Arc<Self>,
+        cancel: Option<&CancelFlag>,
     ) -> Result<(u64, Arc<WebSocketConnection>), WsConnectFailure> {
         if self.shutdown.load(Ordering::Acquire) {
             return Err(WsConnectFailure::transient(Error::Transport(
@@ -542,6 +543,7 @@ impl WsTransportInner {
                 limits: config.limits,
                 on_state_change: Some(on_state_change),
                 on_close: Some(on_close),
+                cancel: cancel.cloned(),
             }) {
                 Ok(conn) => Arc::new(conn),
                 Err(WsConnectFailure::Permanent { reason, error }) => {
@@ -556,6 +558,7 @@ impl WsTransportInner {
                     self.record_failure(None);
                     return Err(WsConnectFailure::Transient(err));
                 }
+                Err(WsConnectFailure::Cancelled) => return Err(WsConnectFailure::Cancelled),
             };
 
             // If credentials changed mid-handshake, discard this stale socket and
@@ -896,9 +899,10 @@ impl WsTransportManager {
             }
         }
 
-        let (conn_id, conn) = match self.inner.ensure_connected() {
+        let (conn_id, conn) = match self.inner.ensure_connected(cancel) {
             Ok(pair) => pair,
             Err(WsConnectFailure::Unauthorized(err)) => return ApiCallAttempt::Error(*err),
+            Err(WsConnectFailure::Cancelled) => return ApiCallAttempt::Error(Error::Cancelled),
             Err(WsConnectFailure::Permanent { .. } | WsConnectFailure::Transient(_)) => {
                 return ApiCallAttempt::FallbackToHttp;
             }
@@ -1289,7 +1293,7 @@ fn run_push_supervisor(
             let wait = remaining.min(Duration::from_millis(25));
             poll_fallback_or_wait(&inner, fallback_es.as_ref(), &sender, wait);
         } else {
-            match inner.ensure_connected() {
+            match inner.ensure_connected(Some(&cancel)) {
                 Ok((conn_id, conn)) => {
                     if let Some(mut es) = fallback_es.take() {
                         es.stop();
@@ -1305,6 +1309,7 @@ fn run_push_supervisor(
                     );
                     continue;
                 }
+                Err(WsConnectFailure::Cancelled) => continue,
                 Err(_) => {
                     if fallback_es.is_none() {
                         fallback_es =

@@ -10,6 +10,10 @@ SPDX-License-Identifier: GPL-3.0-or-later
 `0.8.1-rc1` (2026-12-02) is the first release candidate for 0.8.1.
 `0.8.1-rc2` (2026-12-04) is the second release candidate.
 
+- A server that sends its WebSocket answer slowly gives up the WebSocket
+  after the connect timeout, and the requests go over HTTP. A stopped
+  operation also stops the WebSocket connect. Before, a slow answer could
+  hold all requests of the account for minutes.
 - The dialog for a filter rule keeps its width when you choose a
   condition or an action. Before, for example, the Header condition made
   the dialog wider.
