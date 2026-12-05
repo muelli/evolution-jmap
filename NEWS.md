@@ -10,6 +10,10 @@ SPDX-License-Identifier: GPL-3.0-or-later
 `0.8.1-rc1` (2026-12-02) is the first release candidate for 0.8.1.
 `0.8.1-rc2` (2026-12-04) is the second release candidate.
 
+- Name parts that Evolution adds to a contact go to the server in the
+  order of the vCard name: family name, given name, additional names,
+  prefix, suffix. Before, the prefix came first and the family name
+  after the additional names, against RFC 9555.
 - The WebSocket connection stays open when the Evolution process is
   stopped and continued (SIGSTOP and SIGCONT). Before, Linux interrupted
   the wait for data, and the connection was dropped and opened again.

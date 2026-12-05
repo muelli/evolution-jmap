@@ -394,8 +394,8 @@ fn editing_the_structured_name_replaces_only_the_mapped_components() {
         vec![
             ("given", "Vera"),
             ("generation", "III"),
-            ("title", "Dr."),
             ("surname", "Oldenburg-Meier"),
+            ("title", "Dr."),
         ]
     );
 }

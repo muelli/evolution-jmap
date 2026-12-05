@@ -2749,12 +2749,15 @@ fn read_name(entries: &[VCardEntry]) -> Option<Name> {
     // Read only the kind and value that each `N` field states.
     // RFC 9553 §2.2.1 `phonetic` data has no vCard 3.0 slot here.
     // The save path restores it on the matching component.
+    // RFC 9555 §2.5.5: the components follow the `N` fields from left to right.
     let mut components = Vec::new();
-    for (kind, index) in NAME_COMPONENTS {
-        let Some(value) = fields.get(index).filter(|value| !value.is_empty()) else {
+    for (index, value) in fields.iter().enumerate() {
+        let Some((kind, _)) = NAME_COMPONENTS.iter().find(|(_, at)| *at == index) else {
             continue;
         };
-        components.push(NameComponent::new(kind, value));
+        if !value.is_empty() {
+            components.push(NameComponent::new(*kind, value.as_str()));
+        }
     }
 
     let mut extra = BTreeMap::new();
