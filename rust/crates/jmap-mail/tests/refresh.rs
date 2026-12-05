@@ -122,7 +122,8 @@ fn with_mail_on(builder: MockServerBuilder) -> Mailbox {
     });
 
     let account = Account::open();
-    account.connect(sync_against(&server));
+    // The refresh of the first push connect comes before the tests count calls.
+    common::connect_and_wait_for_push(&account, &server, sync_against(&server));
     let folder = open(&account, "Inbox");
     Mailbox {
         server,
