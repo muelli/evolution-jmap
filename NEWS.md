@@ -14,6 +14,9 @@ SPDX-License-Identifier: GPL-3.0-or-later
   under the same id is read again at the next refresh. Before, Evolution
   kept the old copy when the delete and the new copy came in different
   pages of changes.
+- A late error answer for a WebSocket request that timed out no longer
+  fails the next request. Before, an error that named no request went
+  to the one request still waiting, also when it was for another one.
 - A WebSocket connect to a server whose name does not resolve in time
   gives up after the connect timeout, and a stopped operation stops it.
   Before, a slow name lookup could hold all requests of the account
