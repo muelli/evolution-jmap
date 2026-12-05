@@ -104,6 +104,11 @@ fn evolution_source_registry_creates_and_deletes_a_calendar() {
         "the created child is not writable, so a rename would fail\n{report}"
     );
     assert_eq!(
+        seen.get("delete-pending"),
+        Some(&"1"),
+        "the delete did not hide the child for the undo window first\n{report}"
+    );
+    assert_eq!(
         seen.get("deleted"),
         Some(&"1"),
         "e_source_remote_delete_sync did not make the created child \
