@@ -39,6 +39,8 @@
 //! guard, and a second guard is a second place to get the panic boundary
 //! wrong.
 
+#![cfg_attr(not(test), deny(clippy::undocumented_unsafe_blocks))]
+
 use gobject_sys::GTypeModule;
 
 /// The `e_module_load` symbol that the registry resolves.

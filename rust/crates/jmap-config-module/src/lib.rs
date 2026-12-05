@@ -16,6 +16,8 @@
 //! This crate only delegates, so it cannot drift from the bodies that the
 //! tests call. It needs no `guard`, because the bodies have their own guards.
 
+#![cfg_attr(not(test), deny(clippy::undocumented_unsafe_blocks))]
+
 use gobject_sys::GTypeModule;
 
 /// `e_module_load`, as the Evolution shell resolves it.
