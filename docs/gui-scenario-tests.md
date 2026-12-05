@@ -135,6 +135,26 @@ other users too.
 Use the same command on an automated test runner or on a desktop machine
 with a real Evolution session.
 
+### Two Evolutions at the same time
+
+A scenario can start two Evolution instances at the same time, for example
+two users on two servers. Each instance has its own profile, display, D-Bus
+session, secret store, EDS and mock or relay. The second instance uses the
+display number plus 10 and the port plus 100.
+
+With `--live`, give the account of the second instance in three more
+variables:
+
+| Variable | Meaning |
+|---|---|
+| `GUI_SCENARIO_JMAP_URL_2` | The address of the server of the second instance |
+| `GUI_SCENARIO_USER_2` | The address of its test account |
+| `GUI_SCENARIO_PASSWORD_2` | The password of that account |
+
+Each instance writes to its own directory, for example
+`build/gui-scenario/<scenario>/alice/`. The run steps of the instances meet
+through the files in `build/gui-scenario/<scenario>/signals/`.
+
 ### A soak run
 
 `ci/soak.sh` runs the `soak` scenario against a real server for a long time
@@ -617,14 +637,22 @@ in on its own web page.
 ## Write a scenario
 
 A scenario is a Python file in `ci/gui-scenario/scenarios/`. It calls
-`main(setup, run)` from `ci/gui-scenario/scenario.py`. Two optional arguments
+`main(setup, run)` from `ci/gui-scenario/scenario.py`. Three optional arguments
 of `main()` change the start: `component` is the Evolution view to open
-(default `mail`), and `mock_args` are more arguments for `jmap-mockd`.
+(default `mail`), `mock_args` are more arguments for `jmap-mockd`, and
+`instances` names two or more Evolution instances that run at the same time.
 
 - `setup()` runs before Evolution starts. Write the source files and the
   server state here (for example `write_standalone_mail_account()` and
   `Jmap().create_mailbox()`).
 - `run()` runs after Evolution starts. Do the user steps and the checks here.
+
+With `instances`, each instance runs `setup()` and `run()` in its own
+session. `INSTANCE` is the name of the instance, and `component` can be a
+dict from that name to the view. To wait for the other instance, call
+`tell(name, value)` on one side and `wait_peer(name)` on the other side.
+`wait_peer()` returns the value, and fails at once when the other instance
+has ended.
 
 Obey these rules:
 

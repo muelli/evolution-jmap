@@ -37,6 +37,11 @@ IMAP_PORT = os.environ.get("GUI_SCENARIO_IMAP_PORT", "")
 LIVE_USER = os.environ.get("GUI_SCENARIO_USER", "")
 LIVE_PASSWORD = os.environ.get("GUI_SCENARIO_PASSWORD", "")
 LIVE_STATE_FILE = os.environ.get("GUI_SCENARIO_STATE_FILE", "")
+# A scenario with two Evolutions (see main's `instances`): the name of this
+# one, the names of all, and the directory where their run steps meet.
+INSTANCE = os.environ.get("GUI_SCENARIO_INSTANCE", "")
+INSTANCES = [name for name in os.environ.get("GUI_SCENARIO_INSTANCES", "").split(",") if name]
+SIGNALS = os.environ.get("GUI_SCENARIO_SIGNALS", "")
 DEFAULT_TIMEOUT = 60
 POLL_SECONDS = 0.5
 # The X keysym of the Menu key.
@@ -78,6 +83,46 @@ def wait_for(probe, what, timeout=DEFAULT_TIMEOUT):
             detail = f" (last error: {last_error})" if last_error else ""
             raise ScenarioFailure(f"timed out after {timeout}s: {what}{detail}")
         time.sleep(POLL_SECONDS)
+
+
+# Two Evolutions.
+
+
+def tell(name, value=""):
+    """Tell the other instances that this one reached the step `name`.
+
+    `value` is a string the other side reads with wait_peer.
+    """
+    path = os.path.join(SIGNALS, f"{INSTANCE}.{name}")
+    with open(path + ".new", "w", encoding="utf-8") as out:
+        out.write(value)
+    os.replace(path + ".new", path)
+    say(f"told {name!r}")
+
+
+def wait_peer(name, timeout=DEFAULT_TIMEOUT, peer=None):
+    """Wait until instance `peer` tells `name`, and return its value.
+
+    `peer` defaults to the one other instance. Fail at once when the peer
+    ends first.
+    """
+    if peer is None:
+        others = [other for other in INSTANCES if other != INSTANCE]
+        if len(others) != 1:
+            raise ScenarioFailure(f"wait_peer needs a peer name: instances are {INSTANCES}")
+        peer = others[0]
+    path = os.path.join(SIGNALS, f"{peer}.{name}")
+    deadline = time.monotonic() + timeout
+    while not os.path.exists(path):
+        if os.path.exists(os.path.join(SIGNALS, f".ended-{peer}")):
+            raise ScenarioFailure(f"{peer} ended before it told {name!r}")
+        if time.monotonic() >= deadline:
+            raise ScenarioFailure(f"timed out after {timeout}s: {peer} to tell {name!r}")
+        time.sleep(POLL_SECONDS)
+    with open(path, encoding="utf-8") as found:
+        value = found.read()
+    say(f"{peer} told {name!r}")
+    return value
 
 
 # Screenshots.
@@ -1049,13 +1094,19 @@ def _activate_menu_item(path, window_prefix):
 
 
 def evolution_pids():
-    """Return the ids of the running Evolution processes."""
+    """Return the ids of the running Evolution processes of this instance."""
+    marker = f"XDG_RUNTIME_DIR={os.environ.get('XDG_RUNTIME_DIR', '')}".encode()
     pids = []
     for entry in os.listdir("/proc"):
         try:
             with open(f"/proc/{entry}/comm", encoding="utf-8") as comm:
-                if comm.read().strip() == "evolution":
-                    pids.append(int(entry))
+                if comm.read().strip() != "evolution":
+                    continue
+            if INSTANCES:
+                with open(f"/proc/{entry}/environ", "rb") as environ:
+                    if marker not in environ.read().split(b"\0"):
+                        continue
+            pids.append(int(entry))
         except (OSError, ValueError):
             continue
     return pids
@@ -1440,15 +1491,25 @@ def expect_no_errors(log="evolution.log"):
     say(f"log: no errors in {log}")
 
 
-def main(setup, run, component="mail", mock_args=()):
+def main(setup, run, component="mail", mock_args=(), instances=()):
     """Dispatch a step from the command line to the scenario.
 
     The steps are "setup" and "run". The step "config" prints the Evolution
     component to start on the first line, then one argument of jmap-mockd per
     line. ci/gui-scenario/run.sh reads it.
+
+    `instances` names two or more Evolutions that run at the same time; the
+    steps read INSTANCE to know which one they are. `component` can then be
+    a dict from instance name to component. Without INSTANCE, "config"
+    prints "instances=a,b" first.
     """
     step = sys.argv[1] if len(sys.argv) > 1 else "run"
     if step == "config":
+        if instances and not INSTANCE:
+            print("instances=" + ",".join(instances))
+            return
+        if isinstance(component, dict):
+            component = component[INSTANCE]
         print("\n".join([component, *mock_args]))
         return
     try:
