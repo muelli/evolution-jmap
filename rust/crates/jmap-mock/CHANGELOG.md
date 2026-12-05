@@ -15,6 +15,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ## [0.8.1-rc.3] - 2026-12-05
 
 ### Added
+- `Mailbox/query` (RFC 8621 Section 2.3) without a filter or sort.
+  `Mailbox/get` refuses more ids than `maxObjectsInGet` with
+  `requestTooLarge`. `mailbox_get_refuses_all_over_limit()` (and
+  `jmap-mockd --mailbox-get-refuses-all-over-limit`) also refuses `ids: null`
+  when the account has more mailboxes than that, as Stalwart does.
 - `jmap-mockd --delay-method METHOD:MS` holds each `/jmap` request that
   calls `METHOD` for `MS` milliseconds before the server runs it. A GUI
   scenario uses it to keep a save in flight.
