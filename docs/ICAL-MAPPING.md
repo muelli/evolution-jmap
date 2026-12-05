@@ -86,6 +86,7 @@ bis or JMAP section.
 | `TRANSP` | `freeBusyStatus` | closed vocabulary | closed vocabulary | 3.3 |
 | `PRIORITY` | `priority` | 0 to 9 | 0 to 9 | 3.3 |
 | `CLASS` | `privacy` | closed vocabulary | closed vocabulary | 3.3 |
+| `COLOR` | `color` | CSS3 names | CSS3 names | 3.3 |
 | `LOCATION` | `locations` (one entry) | yes | first named entry | 3.4 |
 | `CONFERENCE` | `virtualLocations` | every line | every entry with a URI | 3.5 |
 | `ATTACH` | `links` | URI values only | non-icon links | 3.6 |
@@ -205,6 +206,7 @@ ignores the case (RFC 5545 §3.1 makes enumerated values case-insensitive).
 | `freeBusyStatus`: `busy`, `free` | `TRANSP`: `OPAQUE`, `TRANSPARENT` | Both formats default to busy/opaque. An absent value is therefore written as no line. |
 | `priority`: 0 to 9 | `PRIORITY`: 0 to 9 | Same meaning (0 undefined, 1 highest). 0 is written as `PRIORITY:0`. |
 | `privacy`: `public`, `private`, `secret` | `CLASS`: `PUBLIC`, `PRIVATE`, `CONFIDENTIAL` | `public` is written although it is the default, because Evolution writes `CLASS` on every save. `CLASS:secret` is not read as `secret`. |
+| `color`: the 147 CSS3 colour names | `COLOR`: the same names | The case stays. RFC 7986 §5.9 admits only these names. A hexadecimal `color` (RFC 8984 §4.2.11) is not written, and the save keeps it on the server. |
 
 Evolution writes `CLASS` on every save. The first save of an event that has no
 `privacy` therefore sends `privacy: "public"` once. That value is the default.
@@ -834,7 +836,8 @@ members that do not reach the component therefore stay on the server:
 | `calendarIds` | membership comes from the EDS source; set by the create path |
 | `isDraft`, `isOrigin`, `hideAttendees`, `mayInviteSelf`, `mayInviteOthers`, `scheduleSequence`, `scheduleUpdated` | server or scheduling state (JMAP Calendars §5) |
 | `useDefaultAlerts` | no iCalendar form (section 7.4) |
-| `color`, `locale`, `localizations`, `endTimeZone`, `mainLocationId` | no counterpart in the `VEVENT` that Evolution edits |
+| `locale`, `localizations`, `endTimeZone`, `mainLocationId` | no counterpart in the `VEVENT` that Evolution edits |
+| a `color` that is not a CSS3 colour name | RFC 7986 §5.9 admits only these names (section 3.3) |
 | `Location` members other than `name` | section 3.4 |
 | `VirtualLocation.description` | section 3.5 |
 | `Link.title`, `Link.cid` | section 3.6 |
@@ -844,8 +847,9 @@ members that do not reach the component therefore stay on the server:
 
 The mapping drops this iCalendar data on read:
 
-- `GEO`, `URL`, `RELATED-TO`, `RESOURCES`, `CONTACT`, `COMMENT`, `COLOR`,
-  `ALTREP` and `LANGUAGE`
+- `GEO`, `URL`, `RELATED-TO`, `RESOURCES`, `CONTACT`, `COMMENT`, `ALTREP`
+  and `LANGUAGE`
+- a `COLOR` that is not a CSS3 colour name
 - every `X-` property
 - binary and `file:` attachments
 - `RRULE` lines after the first

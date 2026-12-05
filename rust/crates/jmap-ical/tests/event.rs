@@ -17410,13 +17410,8 @@ END:VCALENDAR\r\n";
 }
 
 #[test]
-fn differential_oracle_color_property_and_source_level_styling_boundary() {
-    // Compared with Stalwart's own CalendarEvent/parse:
-    // RFC 7986 section 5.9 defines COLOR. Stalwart v1.0.0 maps COLOR to event.color.
-    // In contrast, jmap-ical drops COLOR on import without polluting extra.
-    // Rationale: In Evolution Data Server, event styling is governed by the parent
-    // calendar source (E_SOURCE_EXTENSION_CALENDAR) rather than per-event attributes.
-    // Dropping per-event COLOR avoids uncoordinated styling overrides in desktop UI.
+fn differential_oracle_color_property_maps_like_stalwart() {
+    // Stalwart v1.0.0 also maps RFC 7986 section 5.9 COLOR to event.color.
     let ics = "BEGIN:VCALENDAR\r\n\
 VERSION:2.0\r\n\
 PRODID:-//Example Exporter//EN\r\n\
@@ -17431,12 +17426,12 @@ END:VCALENDAR\r\n";
 
     let event = ical_to_event(ics).expect("parse ics");
 
-    assert_eq!(event.color, None, "COLOR must be dropped on import");
+    assert_eq!(event.color.as_deref(), Some("maroon"));
     assert!(!event.extra.contains_key("color"));
     assert!(!event.extra.contains_key("COLOR"));
 
     let out = event_to_ical(&event);
-    assert!(without(&out, "COLOR"));
+    assert!(out.contains("COLOR:maroon\r\n"), "{out}");
 }
 
 #[test]
@@ -36012,8 +36007,8 @@ END:VCALENDAR\r\n";
 fn differential_oracle_mapped_vs_override_properties_scope_and_contract() {
     use jmap_ical::event::{MAPPED_PROPERTIES, OVERRIDE_PROPERTIES};
 
-    // 1. MAPPED_PROPERTIES contains exactly 19 vetted properties
-    assert_eq!(MAPPED_PROPERTIES.len(), 19);
+    // 1. MAPPED_PROPERTIES contains exactly 20 vetted properties
+    assert_eq!(MAPPED_PROPERTIES.len(), 20);
     for prop in [
         "title",
         "description",
@@ -36025,6 +36020,7 @@ fn differential_oracle_mapped_vs_override_properties_scope_and_contract() {
         "freeBusyStatus",
         "priority",
         "privacy",
+        "color",
         "locations",
         "virtualLocations",
         "links",
@@ -36070,6 +36066,7 @@ fn differential_oracle_mapped_vs_override_properties_scope_and_contract() {
         "showWithoutTime",
         "recurrenceRule",
         "recurrenceOverrides",
+        "color",
     ] {
         assert!(MAPPED_PROPERTIES.contains(&barred));
         assert!(!OVERRIDE_PROPERTIES.contains(&barred));
@@ -36078,7 +36075,6 @@ fn differential_oracle_mapped_vs_override_properties_scope_and_contract() {
     // 4. Server-only and unmodeled properties excluded from both sets
     for unmapped in [
         "calendarIds",
-        "color",
         "locale",
         "localizations",
         "useDefaultAlerts",
