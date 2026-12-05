@@ -169,3 +169,14 @@ fn a_refused_share_with_is_not_asked_for_again_in_the_session() {
         "the second fetch must not ask for shareWith again: {later:?}"
     );
 }
+
+#[test]
+fn the_client_tells_whether_the_server_refused_mailbox_share_with() {
+    let transport = CyrusLikeTransport::default();
+    let client = connect(&transport);
+    assert!(!client.mailbox_share_with_refused());
+
+    client.mailbox_get(&Id::from("acc-1")).expect("Mailbox/get");
+
+    assert!(client.mailbox_share_with_refused());
+}
