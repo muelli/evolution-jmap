@@ -318,12 +318,12 @@ Lossy: the mapping does not map `title`, `cid` and the `FILENAME` parameter
 - The address of a participant is `calendarAddress`, else `sendTo.imip`. It
   must be a URI. Otherwise the mapping does not write the participant.
 - The first participant with the role `owner` gets
-  `ORGANIZER;CN=<name>:<address>`.
+  `ORGANIZER;CN=<name>;SENT-BY=<sentBy>:<address>`.
   - An owner with no other role that the table below can write gets only that
     line.
   - An owner with another role also gets an `ATTENDEE` line.
 - Every other participant gets
-  `ATTENDEE;CN;CUTYPE;ROLE;PARTSTAT;RSVP=TRUE:<address>`. The mapping writes
+  `ATTENDEE;CN;CUTYPE;ROLE;PARTSTAT;RSVP=TRUE;SENT-BY:<address>`. The mapping writes
   each parameter only if it is known.
 
 | JSCalendar | iCalendar |
@@ -333,14 +333,29 @@ Lossy: the mapping does not map `title`, `cid` and the `FILENAME` parameter
 | `participationStatus`: `needs-action`, `accepted`, `declined`, `tentative`, `delegated` | `PARTSTAT`: same words, upper case |
 | `expectReply: true` | `RSVP=TRUE` |
 | `name` (not empty) | `CN` |
+| `sentBy`: one email address | `SENT-BY="mailto:<address>"`, percent-encoded (RFC 6068 §2) |
+
+`SENT-BY` (RFC 5545 §3.2.18) names the calendar user that acts for the
+participant, for example a delegate who answers for a guest (RFC 5546 §3.2.3).
+RFC 5545 §3.2.18: "The parameter value MUST be a mailto URI". JSCalendar has
+`sentBy` as an email address (RFC 8984 §4.4.6, bis §3.4.6).
+draft-ietf-calext-jscalendar-icalendar-32 §2.3.4 converts the two: "If that URI
+is a "mailto" URI [RFC6068] that contains exactly one "addr-spec" and no header
+fields, [...] then the SENT-BY parameter converts to the "sentBy" property".
+Its §3.6 converts back: "The "sentBy" property converts to a SENT-BY parameter
+with a "mailto" URI value". Stalwart 1.2.3 copies a stored `sentBy` into the
+`REPLY` it sends. Thus the mapping converts both directions.
 
 **In** (`read_participants`, `read_organizer`):
 
 - `ORGANIZER` becomes `organizerCalendarAddress` and a participant with
-  `roles: {"owner": true}`. An `ATTENDEE` with the same address (compared
+  `roles: {"owner": true}`. Its `SENT-BY` becomes the `sentBy` of that
+  participant (draft §2.3.27, §3.6). The event-level `sentBy` (bis §3.4.5) is
+  not mapped. An `ATTENDEE` with the same address (compared
   case-insensitively) merges into that participant.
 - Each `ATTENDEE` becomes a participant with `calendarAddress` (never the
-  reserved `sendTo`), `name`, `kind`, `participationStatus` and `expectReply`.
+  reserved `sendTo`), `name`, `kind`, `participationStatus`, `expectReply` and
+  `sentBy`.
   The mapping sets each of them only if it is readable. Whitespace in `CN`
   is trimmed and consecutive spaces or tabs collapse to match calcard's unfolding
   tokenizer rules.
@@ -353,6 +368,8 @@ Lossy: the mapping does not map `title`, `cid` and the `FILENAME` parameter
 
   The writer draws each `ROLE` from these sets. The round trip is therefore
   stable.
+- The mapping drops a `SENT-BY` that is not a `mailto` URI with one address
+  and no headers, and a `sentBy` that is not one email address.
 - The mapping drops a line whose value is not a URI. The keys are `p1, p2, ...`
   in document order, organizer first. No `X-JMAP-KEY` is on these lines. The
   mapping matches guests by address.
@@ -363,21 +380,22 @@ are both in `MAPPED_PROPERTIES`.
 - The save matches each guest by address to the own entry of the server. It
   patches only the members that an `ATTENDEE` line shows
   (`participants/<key>/<member>`). `sendTo`, `invitedBy` and the scheduling
-  members therefore stay.
+  members therefore stay. For an owner with no `ATTENDEE` line, it patches
+  only `name` and `sentBy`, which the `ORGANIZER` line shows.
 - The save compares roles as servers normalise them (section 10). It writes
   changed roles whole. It keeps the roles that no `ROLE` can spell.
 - An added guest gets a `pN` key that the server does not use. The save removes
   a removed guest by key. The save leaves alone an address that the server
   files under several keys.
 
-Not mapped: `SENT-BY`, `DIR`, `DELEGATED-TO` and `DELEGATED-FROM`, `MEMBER`,
+Not mapped: `DIR`, `DELEGATED-TO` and `DELEGATED-FROM`, `MEMBER`,
 `SCHEDULE-AGENT`, `SCHEDULE-STATUS` and `SCHEDULE-FORCE-SEND`, and `sendTo`
 methods that are not iMIP.
 
 Sending invitations is not part of the mapping. See `MEETING-SCHEDULING.md`.
 
 Tests: `the_guest_list_of_a_meeting_is_read_back_as_participants`,
-`each_role_reads_back_as_the_set_that_draws_it` (`jmap-ical`);
+`each_role_reads_back_as_the_set_that_draws_it`, `jmap-ical/tests/sent_by.rs`;
 `jmap-cal-sync/tests/participants.rs`.
 
 ### 3.9 Recurrence rule (`RRULE`)

@@ -934,8 +934,15 @@ fn diff_participant(
         changes.insert(path("roles"), Value::Object(roles));
     }
     let attends = roles_after.iter().any(|role| role != OWNER_ROLE);
-    for member in ["name", "kind", "participationStatus", "expectReply"] {
-        if member != "name" && !attends {
+    for member in [
+        "name",
+        "sentBy",
+        "kind",
+        "participationStatus",
+        "expectReply",
+    ] {
+        // The ORGANIZER line also carries CN and SENT-BY.
+        if !matches!(member, "name" | "sentBy") && !attends {
             continue;
         }
         let value = after.get(member);

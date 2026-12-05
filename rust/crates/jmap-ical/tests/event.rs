@@ -18814,11 +18814,8 @@ fn differential_oracle_contact_and_scheduling_parameters_sent_by_dir_boundary() 
     // RFC 5545 sections 3.2.18 and 3.2.6 specify SENT-BY and DIR parameters on ORGANIZER and ATTENDEE.
     // RFC 8984 section 4.4 models sentBy on Participant and participants with roles: {"contact": true}.
     // Stalwart v1.0.0 parses CONTACT into participant entries or related contacts, and maps SENT-BY to Participant.sentBy.
-    // In contrast, jmap-ical:
-    // 1. Drops CONTACT on inbound parse without polluting event.extra.
-    // 2. Drops ORGANIZER and ATTENDEE on inbound parse (participants: None) for scheduling boundary safety.
-    // 3. Outbound export renders ORGANIZER/ATTENDEE when participants is populated, but emits no CONTACT lines
-    //    and omits SENT-BY and DIR parameters.
+    // jmap-ical agrees on SENT-BY (draft-ietf-calext-jscalendar-icalendar-32 2.3.4,
+    // 2.3.27: the decoded mailto address is Participant.sentBy) and drops CONTACT and DIR.
     let ics = "BEGIN:VCALENDAR\r\n\
 VERSION:2.0\r\n\
 PRODID:-//Example Exporter//EN\r\n\
@@ -18834,22 +18831,30 @@ END:VEVENT\r\n\
 END:VCALENDAR\r\n";
     let ev = ical_to_event(ics).expect("parse event with contact and scheduling parameters");
     assert_eq!(ev.title.as_deref(), Some("Executive Briefing"));
-    // The guests are read; SENT-BY and DIR are not, and say nothing about who
-    // the participant is.
+    // The organizer's SENT-BY is its sentBy; DIR says nothing about who the participant is.
     assert_eq!(
         addresses(&ev),
         ["mailto:boss@example.com", "mailto:engineer@example.com"]
     );
-    assert!(
-        by_address(&ev)
-            .values()
-            .all(|p| p.get("sentBy").is_none() && p.get("sendTo").is_none())
+    let guests = by_address(&ev);
+    assert_eq!(
+        guests["mailto:boss@example.com"].get("sentBy"),
+        Some(&json!("assistant@example.com"))
     );
+    assert!(
+        guests["mailto:engineer@example.com"]
+            .get("sentBy")
+            .is_none()
+    );
+    assert!(guests.values().all(|p| p.get("sendTo").is_none()));
     assert!(ev.extra.is_empty());
 
     let out = event_to_ical(&ev);
     assert!(without(&out, "CONTACT:"));
-    assert!(without(&out, "SENT-BY"));
+    assert!(
+        out.replace("\r\n ", "")
+            .contains("ORGANIZER;SENT-BY=\"mailto:assistant@example.com\":mailto:boss@example.com")
+    );
     assert!(without(&out, "DIR="));
 }
 

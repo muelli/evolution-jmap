@@ -20,6 +20,7 @@ use calcard::icalendar::{
 };
 use calcard::{Entry, Parser};
 use jmap_proto::calendars::{CalendarEvent, NDay, RecurrenceRule};
+use percent_encoding::{AsciiSet, CONTROLS, percent_decode_str, utf8_percent_encode};
 use serde_json::{Map, Value, json};
 
 use crate::error::ICalError;
@@ -139,6 +140,7 @@ pub trait EntryExt {
     where
         I: IntoIterator<Item = S>,
         S: AsRef<str>;
+    fn with_sent_by(self, participant: &Value) -> Self;
 }
 
 impl EntryExt for ICalendarEntry {
@@ -157,6 +159,16 @@ impl EntryExt for ICalendarEntry {
             self.params.push(ICalendarParameter::new(
                 param_name.clone(),
                 ICalendarParameterValue::Text(caret_encoded(val.as_ref())),
+            ));
+        }
+        self
+    }
+
+    fn with_sent_by(mut self, participant: &Value) -> Self {
+        if let Some(uri) = sent_by_uri(participant) {
+            self.params.push(ICalendarParameter::new(
+                ICalendarParameterName::SentBy,
+                ICalendarParameterValue::Uri(Uri::Location(uri)),
             ));
         }
         self
@@ -858,7 +870,8 @@ pub fn drawn_participants(event: &CalendarEvent) -> Vec<ICalendarEntry> {
             organizer_drawn = true;
             lines.push(
                 make_uri_entry("ORGANIZER", address)
-                    .with_named_params("CN", stated_name(participant)),
+                    .with_named_params("CN", stated_name(participant))
+                    .with_sent_by(participant),
             );
         }
         if owns && role.is_none() {
@@ -879,7 +892,8 @@ pub fn drawn_participants(event: &CalendarEvent) -> Vec<ICalendarEntry> {
                         participant.get("participationStatus"),
                     ),
                 )
-                .with_named_params("RSVP", expects_reply(participant).then_some("TRUE")),
+                .with_named_params("RSVP", expects_reply(participant).then_some("TRUE"))
+                .with_sent_by(participant),
         );
     }
     lines
@@ -1136,6 +1150,57 @@ pub fn holds_role(participant: &Value, role: &str) -> bool {
 /// only a stated `true` is written.
 pub fn expects_reply(participant: &Value) -> bool {
     participant.get("expectReply") == Some(&Value::Bool(true))
+}
+
+/// The octets RFC 6068 Section 2 percent-encodes in a `mailto` address.
+const MAILTO_ENCODED: &AsciiSet = &CONTROLS
+    .add(b' ')
+    .add(b'"')
+    .add(b'#')
+    .add(b'%')
+    .add(b',')
+    .add(b'/')
+    .add(b'<')
+    .add(b'>')
+    .add(b'?')
+    .add(b'[')
+    .add(b'\\')
+    .add(b']')
+    .add(b'^')
+    .add(b'`')
+    .add(b'{')
+    .add(b'|')
+    .add(b'}');
+
+/// Whether `address` is one email address: a local part, one `@` and a domain (bis 1.6.3).
+pub fn is_email_address(address: &str) -> bool {
+    let mut parts = address.split('@');
+    let (Some(local), Some(domain), None) = (parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    !local.is_empty()
+        && !domain.is_empty()
+        && !address
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '<' | '>' | ','))
+}
+
+/// The `sentBy` of a `SENT-BY`: the decoded address of a `mailto` URI with no headers.
+pub fn read_sent_by(line: &ICalendarEntry) -> Option<String> {
+    let uri = entry_param(line, "SENT-BY")?;
+    let (scheme, address) = uri.split_at_checked("mailto:".len())?;
+    if !scheme.eq_ignore_ascii_case("mailto:") || address.contains(['?', '#', ',']) {
+        return None;
+    }
+    let address = percent_decode_str(address).decode_utf8().ok()?;
+    is_email_address(&address).then(|| address.into_owned())
+}
+
+/// The `SENT-BY` URI for a participant's `sentBy`, or `None` if it is no email address.
+pub fn sent_by_uri(participant: &Value) -> Option<String> {
+    let address = participant.get("sentBy")?.as_str()?;
+    is_email_address(address)
+        .then(|| format!("mailto:{}", utf8_percent_encode(address, MAILTO_ENCODED)))
 }
 
 /// The iCalendar spelling one of this mapping's tables gives a JSCalendar value,
@@ -3204,6 +3269,9 @@ pub fn read_participants(vevent: &ICalendarComponent) -> Option<BTreeMap<String,
             let participant = entry(&mut people, address);
             named(line, participant);
             participant.insert("roles".to_owned(), json!({ OWNER_ROLE: true }));
+            if let Some(sent_by) = read_sent_by(line) {
+                participant.insert("sentBy".to_owned(), Value::String(sent_by));
+            }
         }
     }
     for line in component_entries(vevent, "ATTENDEE") {
@@ -3249,6 +3317,9 @@ pub fn read_participants(vevent: &ICalendarComponent) -> Option<BTreeMap<String,
         }
         if entry_param(line, "RSVP").is_some_and(|rsvp| rsvp.eq_ignore_ascii_case("TRUE")) {
             participant.insert("expectReply".to_owned(), Value::Bool(true));
+        }
+        if let Some(sent_by) = read_sent_by(line) {
+            participant.insert("sentBy".to_owned(), Value::String(sent_by));
         }
     }
 
