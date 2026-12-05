@@ -7173,8 +7173,9 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
         assert_eq!(cell.borrow().form.active_row(), active);
     }
 
-    /// The server is gone. Each button write fails, puts the form back and
-    /// names its action in the status. Needs a display; skips without one.
+    /// The server fails each Sieve method. Each button write fails, puts the
+    /// form back and names its action in the status. Needs a display; skips
+    /// without one.
     #[test]
     fn a_failed_button_write_undoes_its_change_and_names_its_action() {
         crate::gtk_test_main::run(|| {
@@ -7196,7 +7197,14 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
                 select_script(cell, "custom");
                 activate_now(page.cast());
                 pump_until_status_is_not(cell, ACTIVATING);
-                drop(server);
+                // A dropped mock keeps the open connection and does not
+                // answer on it, so the next call waits for its timeout.
+                server
+                    .state()
+                    .lock()
+                    .unwrap()
+                    .hostile_scenarios
+                    .insert(jmap_mock::HostileScenario::FailingAdvertisedCapability);
                 let before = cell.borrow().form.entries().to_vec();
                 let active = cell.borrow().form.active_row();
                 assert!(active.is_some());
