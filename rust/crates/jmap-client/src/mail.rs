@@ -875,11 +875,14 @@ impl Client {
             .session()
             .upload_url
             .replace("{accountId}", &encode_template_value(account_id.as_str()));
-        let response = match self.execute_with_content_type(
+        let response = match self.execute_within(
             HttpMethod::Post,
             &url,
             Some(data),
             Some(content_type),
+            "application/json",
+            crate::limits::MAX_API_RESPONSE_BYTES,
+            Some(size),
         ) {
             Ok(response) => response,
             Err(Error::Http {
@@ -936,8 +939,15 @@ impl Client {
             .replace("{blobId}", &encode_template_value(blob_id.as_str()))
             .replace("{name}", &encode_template_value(name))
             .replace("{type}", &encode_template_value("application/octet-stream"));
-        let response =
-            self.execute_idempotent_within(HttpMethod::Get, &url, None, None, "*/*", max_bytes)?;
+        let response = self.execute_idempotent_within(
+            HttpMethod::Get,
+            &url,
+            None,
+            None,
+            "*/*",
+            max_bytes,
+            Some(max_bytes),
+        )?;
         if !crate::url::same_origin(&url, &response.final_url) {
             return Err(Error::CrossOriginRedirect {
                 requested: crate::url::origin_of(&url).into_owned(),

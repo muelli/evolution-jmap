@@ -181,6 +181,17 @@ impl std::error::Error for TransportError {}
 
 pub trait Transport: Send + Sync + 'static {
     fn execute(&self, request: HttpRequest<'_>) -> Result<HttpResponse, TransportError>;
+
+    /// As [`Transport::execute`], for a blob of about `bytes` bytes that may
+    /// take longer than the total timeout while it makes progress.
+    fn execute_blob(
+        &self,
+        request: HttpRequest<'_>,
+        bytes: u64,
+    ) -> Result<HttpResponse, TransportError> {
+        let _ = bytes;
+        self.execute(request)
+    }
 }
 
 #[cfg(feature = "transport-ureq")]
@@ -199,9 +210,37 @@ mod ureq_transport {
     /// after 30 seconds. The client must stop first.
     pub const MAX_IDLE_AGE: Duration = Duration::from_secs(15);
 
+    /// The slowest blob transfer that is not cut at the total timeout.
+    const MIN_BLOB_BYTES_PER_SECOND: u64 = 32 * 1024;
+
     /// Default [`Transport`] built on `ureq` (blocking, rustls).
     pub struct UreqTransport {
         agent: ureq::Agent,
+        read: Duration,
+        total: Duration,
+    }
+
+    /// Timeouts for a blob: each read or write, and the whole call.
+    #[derive(Clone, Copy)]
+    struct BlobTimeouts {
+        per_io: Duration,
+        total: Duration,
+    }
+
+    fn with_blob_timeouts<B>(
+        builder: ureq::RequestBuilder<B>,
+        blob: Option<BlobTimeouts>,
+    ) -> ureq::RequestBuilder<B> {
+        let Some(blob) = blob else {
+            return builder;
+        };
+        builder
+            .config()
+            .timeout_global(Some(blob.total))
+            .timeout_recv_body(None)
+            .timeout_per_read(Some(blob.per_io))
+            .timeout_per_write(Some(blob.per_io))
+            .build()
     }
 
     impl UreqTransport {
@@ -237,6 +276,16 @@ mod ureq_transport {
                 .build();
             Self {
                 agent: config.into(),
+                read,
+                total,
+            }
+        }
+
+        fn blob_timeouts(&self, bytes: u64) -> BlobTimeouts {
+            let transfer = Duration::from_secs(bytes / MIN_BLOB_BYTES_PER_SECOND);
+            BlobTimeouts {
+                per_io: self.read,
+                total: self.total.saturating_add(transfer),
             }
         }
 
@@ -259,6 +308,7 @@ mod ureq_transport {
         body: Option<&'a [u8]>,
         max_response_bytes: u64,
         cancel: Option<&'a super::CancelFlag>,
+        blob: Option<BlobTimeouts>,
     }
 
     fn execute_inner(
@@ -281,14 +331,14 @@ mod ureq_transport {
 
             let result = match req.current_method {
                 HttpMethod::Get => {
-                    let mut builder = agent.get(&req.current_url);
+                    let mut builder = with_blob_timeouts(agent.get(&req.current_url), req.blob);
                     for (name, value) in &req.current_headers {
                         builder = builder.header(name, value);
                     }
                     builder.call()
                 }
                 HttpMethod::Post => {
-                    let mut builder = agent.post(&req.current_url);
+                    let mut builder = with_blob_timeouts(agent.post(&req.current_url), req.blob);
                     for (name, value) in &req.current_headers {
                         builder = builder.header(name, value);
                     }
@@ -415,6 +465,24 @@ mod ureq_transport {
 
     impl Transport for UreqTransport {
         fn execute(&self, request: HttpRequest<'_>) -> Result<HttpResponse, TransportError> {
+            self.execute_with(request, None)
+        }
+
+        fn execute_blob(
+            &self,
+            request: HttpRequest<'_>,
+            bytes: u64,
+        ) -> Result<HttpResponse, TransportError> {
+            self.execute_with(request, Some(self.blob_timeouts(bytes)))
+        }
+    }
+
+    impl UreqTransport {
+        fn execute_with(
+            &self,
+            request: HttpRequest<'_>,
+            blob: Option<BlobTimeouts>,
+        ) -> Result<HttpResponse, TransportError> {
             let cancel = request.cancel.cloned().or_else(super::observed);
             let Some(flag) = cancel else {
                 let (response, retry_after) = execute_inner(
@@ -427,6 +495,7 @@ mod ureq_transport {
                         body: request.body,
                         max_response_bytes: request.max_response_bytes,
                         cancel: None,
+                        blob,
                     },
                 )?;
                 super::set_observed_retry_after(retry_after);
@@ -463,6 +532,7 @@ mod ureq_transport {
                                 body: body.as_deref(),
                                 max_response_bytes,
                                 cancel: Some(&flag_for_worker),
+                                blob,
                             },
                         );
                         let _ = tx.send(res);
@@ -508,6 +578,7 @@ mod ureq_transport {
                             body: request.body,
                             max_response_bytes: request.max_response_bytes,
                             cancel: Some(&flag),
+                            blob,
                         },
                     )?;
                     if flag.is_cancelled() {

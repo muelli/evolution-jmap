@@ -491,6 +491,7 @@ impl Client {
             None,
             "application/json",
             limits::MAX_API_RESPONSE_BYTES,
+            None,
         )?;
         // The transport did not send the credentials to another origin, so its session must not direct them.
         if !crate::url::same_origin(&self.session_url, &response.final_url) {
@@ -680,6 +681,7 @@ impl Client {
     }
 
     /// Execute an idempotent HTTP request with automatic rate limit backoff and retry.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn execute_idempotent_within(
         &self,
         method: HttpMethod,
@@ -688,12 +690,21 @@ impl Client {
         content_type: Option<&str>,
         accept: &str,
         max_response_bytes: u64,
+        blob_bytes: Option<u64>,
     ) -> Result<HttpResponse, Error> {
         let max_attempts = self.max_rate_limit_retries.max(1);
         let mut attempt = 0;
         loop {
             attempt += 1;
-            match self.execute_within(method, url, body, content_type, accept, max_response_bytes) {
+            match self.execute_within(
+                method,
+                url,
+                body,
+                content_type,
+                accept,
+                max_response_bytes,
+                blob_bytes,
+            ) {
                 Ok(response) => return Ok(response),
                 Err(Error::Http {
                     status: 429,
@@ -1348,10 +1359,14 @@ impl Client {
             content_type,
             "application/json",
             limits::MAX_API_RESPONSE_BYTES,
+            None,
         )
     }
 
     /// Execute an HTTP request with explicit Accept header and response size limits.
+    ///
+    /// `blob_bytes` is the size of a blob that the request sends or fetches.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn execute_within(
         &self,
         method: HttpMethod,
@@ -1360,6 +1375,7 @@ impl Client {
         content_type: Option<&str>,
         accept: &str,
         max_response_bytes: u64,
+        blob_bytes: Option<u64>,
     ) -> Result<HttpResponse, Error> {
         let cancel = self.cancel_for_request();
         if cancel.as_ref().is_some_and(CancelFlag::is_cancelled) {
@@ -1386,21 +1402,23 @@ impl Client {
 
         crate::transport::set_observed_retry_after(None);
 
-        let response = self
-            .transport
-            .execute(HttpRequest {
-                method,
-                url,
-                headers: &headers,
-                body,
-                cancel: cancel.as_ref(),
-                max_response_bytes,
-            })
-            .map_err(|error| match error {
-                TransportError::Cancelled => Error::Cancelled,
-                TransportError::Failed(message) => Error::Transport(message),
-                TransportError::ResponseTooLarge { limit } => Error::ResponseTooLarge { limit },
-            })?;
+        let request = HttpRequest {
+            method,
+            url,
+            headers: &headers,
+            body,
+            cancel: cancel.as_ref(),
+            max_response_bytes,
+        };
+        let response = match blob_bytes {
+            Some(bytes) => self.transport.execute_blob(request, bytes),
+            None => self.transport.execute(request),
+        }
+        .map_err(|error| match error {
+            TransportError::Cancelled => Error::Cancelled,
+            TransportError::Failed(message) => Error::Transport(message),
+            TransportError::ResponseTooLarge { limit } => Error::ResponseTooLarge { limit },
+        })?;
 
         if response.status == 401
             && headers
