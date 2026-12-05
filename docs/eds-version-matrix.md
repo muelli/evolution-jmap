@@ -24,9 +24,13 @@ Without the matrix, the drift causes a segfault on the machine of a user.
   container gets its packages from `ci/install-deps-eds-matrix.sh`. To see
   which EDS the digest gives, run `pkg-config --modversion camel-1.2` in the
   container. The job has `continue-on-error: true`.
+  `.github/workflows/eds-runtime-nightly.yml` runs the same steps each night
+  on `master`, without `continue-on-error`: a failure there shows as a red
+  run, with the failed tests as annotations of the job.
 
 A digest pins the container. A move to a newer EDS is therefore an explicit
-change to `ci.yml`.
+change to `ci.yml` and to `eds-runtime-nightly.yml`. A test (`ci/test_workflows.py`)
+fails when the two digests differ.
 
 ## Reproducing the newer-EDS leg locally
 

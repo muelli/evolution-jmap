@@ -1,0 +1,85 @@
+# SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Nightly run of the two jobs that ci.yml runs only on dispatch or on a
+# labelled pull request: the functional tests against real EDS daemons
+# (docs/functional-tests.md) and the build and tests against a newer EDS
+# (docs/eds-version-matrix.md). Not on every push: both are slower than the
+# push gate. Without a schedule, nobody sees when they start to fail.
+# The matrix job has no continue-on-error here, so a failure shows as red.
+# Each job prints its failed tests as annotations, which need no sign-in:
+#   curl https://api.github.com/repos/OWNER/REPO/check-runs/JOB_ID/annotations
+# Dispatch by hand with: gh workflow run eds-runtime-nightly.yml
+
+name: EDS runtime and version matrix (nightly)
+
+on:
+  schedule:
+    - cron: "47 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  functional:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: ci/install-deps.sh
+      - run: ci/install-deps-functional.sh
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: functional
+          workspaces: rust
+      - name: Run the functional tests
+        shell: bash
+        run: |
+          set -o pipefail
+          ci/functional.sh 2>&1 | tee "$RUNNER_TEMP/test.log"
+      - name: Report the failed tests
+        if: failure()
+        run: python3 ci/annotate_test_failures.py "$RUNNER_TEMP/test.log"
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: functional-log
+          path: ${{ runner.temp }}/test.log
+
+  eds-version-matrix:
+    runs-on: ubuntu-26.04
+    container: docker.io/library/fedora@sha256:6c75d5bf57cb0fa5aa4b92c6a83c86c791644496d9ac230de7711f5b8ec3b898
+    timeout-minutes: 90
+    steps:
+      # The checkout needs git. The report step needs python3.
+      - run: dnf -y install git python3
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: ci/install-deps-eds-matrix.sh
+      - run: curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable --profile minimal
+      - run: echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: eds-version-matrix
+          workspaces: rust
+      - name: Run the build and the tests
+        shell: bash
+        run: |
+          set -o pipefail
+          ci/eds-matrix.sh 2>&1 | tee "$RUNNER_TEMP/test.log"
+      - name: Report the failed tests
+        if: failure()
+        run: python3 ci/annotate_test_failures.py "$RUNNER_TEMP/test.log"
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: eds-version-matrix-log
+          path: ${{ runner.temp }}/test.log
