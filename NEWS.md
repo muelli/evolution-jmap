@@ -5,12 +5,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 # NEWS
 
-## 0.8.1 (unreleased)
-
-`0.8.1-rc1` (2026-12-02) is the first release candidate for 0.8.1.
-`0.8.1-rc2` (2026-12-04) is the second release candidate.
-`0.8.1-rc3` (2026-12-05) is the third release candidate.
-`0.8.1-rc4` (2026-12-05) is the fourth release candidate.
+## 0.8.1 (2026-12-05)
 
 - When the server cannot be reached, for example because the network is
   down, a calendar or an address book now goes offline. Then it keeps the

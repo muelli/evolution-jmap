@@ -12,6 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-05
+
 ### Changed
 - `/parse` uses one generic shape: `methods::ParseRequest` and `methods::ParseResponse<T>`. `ContactCardParseRequest` and `CalendarEventParseRequest` are now aliases of `ParseRequest`, and `ContactCardParseResponse`, `CalendarEventParseResponse` and `EmailParseResponse` are aliases of `ParseResponse<T>`. The wire format does not change. Breaking: the two request aliases are one type, so a trait cannot have a separate implementation for each, and `Debug` output shows `ParseRequest` or `ParseResponse`.
 
