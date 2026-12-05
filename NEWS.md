@@ -10,6 +10,10 @@ SPDX-License-Identifier: GPL-3.0-or-later
 `0.8.1-rc1` (2026-12-02) is the first release candidate for 0.8.1.
 `0.8.1-rc2` (2026-12-04) is the second release candidate.
 
+- A server that sends a flood of small WebSocket messages no longer
+  blocks the requests of the account, and the memory use stays low.
+  Before, a request could wait as long as the flood lasted, and the
+  memory use grew.
 - A request over the WebSocket to a server that reads it slowly fails
   at the request timeout, and a stopped operation stops it. Before, a
   large request could hold all requests of the account with no time
