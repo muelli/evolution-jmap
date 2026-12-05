@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: evolution-jmap\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-05 00:14+0000\n"
+"POT-Creation-Date: 2026-12-05 01:22+0000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -1684,4 +1684,38 @@ msgstr ""
 
 #: rust/crates/jmap-ui/src/vacation/page.rs:331
 msgid "_Message:"
+msgstr ""
+
+#: rust/crates/jmap-ui/src/version_mix/compare.rs:91
+#, c-format
+msgid "Evolution runs %1$s."
+msgstr ""
+
+#: rust/crates/jmap-ui/src/version_mix/compare.rs:93
+msgid "a version from before 0.8.1"
+msgstr ""
+
+#: rust/crates/jmap-ui/src/version_mix/compare.rs:96
+#, c-format
+msgid "The account service runs %1$s."
+msgstr ""
+
+#: rust/crates/jmap-ui/src/version_mix/compare.rs:98
+#, c-format
+msgid "The address book service runs %1$s."
+msgstr ""
+
+#: rust/crates/jmap-ui/src/version_mix/compare.rs:100
+#, c-format
+msgid "The calendar service runs %1$s."
+msgstr ""
+
+#: rust/crates/jmap-ui/src/version_mix/compare.rs:105
+msgid ""
+"To finish the upgrade, quit Evolution, run “evolution --force-shutdown” in a "
+"terminal, and start Evolution again."
+msgstr ""
+
+#: rust/crates/jmap-ui/src/version_mix/compare.rs:108
+msgid "The JMAP services run a different version"
 msgstr ""
