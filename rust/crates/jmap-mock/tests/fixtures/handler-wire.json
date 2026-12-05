@@ -1,0 +1,1922 @@
+[
+  {
+    "caller": null,
+    "response": [
+      "AddressBook/get",
+      {
+        "accountId": "A1",
+        "list": [
+          {
+            "id": "AB1",
+            "isDefault": true,
+            "isSubscribed": true,
+            "name": "Book"
+          }
+        ],
+        "notFound": [],
+        "state": "1"
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": "P-other",
+    "response": [
+      "error",
+      {
+        "description": "no address book in this account is shared with you",
+        "type": "forbidden"
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": null,
+    "response": [
+      "AddressBook/set",
+      {
+        "accountId": "A1",
+        "created": {
+          "hidden": {
+            "id": "AB3",
+            "name": "Hidden",
+            "shareWith": {
+              "P-other": {
+                "mayDelete": true
+              }
+            }
+          },
+          "ok": {
+            "id": "AB5",
+            "name": "Shared",
+            "shareWith": {
+              "P-other": {
+                "mayRead": true
+              }
+            }
+          }
+        },
+        "newState": "2",
+        "notCreated": {
+          "badRight": {
+            "description": "Invalid permission \"mayFly\".",
+            "properties": [
+              "shareWith"
+            ],
+            "type": "invalidProperties"
+          },
+          "noName": {
+            "description": "name must not be empty",
+            "type": "invalidProperties"
+          },
+          "owner": {
+            "description": "The account owner principal MUST NOT be in shareWith",
+            "properties": [
+              "shareWith"
+            ],
+            "type": "invalidProperties"
+          },
+          "withId": {
+            "description": "id is set by the server and must not be given in a create",
+            "type": "invalidProperties"
+          }
+        },
+        "oldState": "1"
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": null,
+    "response": [
+      "error",
+      {
+        "type": "stateMismatch"
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": null,
+    "response": [
+      "AddressBook/set",
+      {
+        "accountId": "A1",
+        "newState": "3",
+        "notDestroyed": {
+          "AB1": {
+            "description": "cannot destroy non-empty address book without onDestroyRemoveContents: true",
+            "type": "addressBookHasContents"
+          },
+          "missing": {
+            "type": "notFound"
+          }
+        },
+        "notUpdated": {
+          "missing": {
+            "type": "notFound"
+          }
+        },
+        "oldState": "2",
+        "updated": {
+          "AB1": null
+        }
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": null,
+    "response": [
+      "AddressBook/set",
+      {
+        "accountId": "A1",
+        "newState": "3",
+        "notUpdated": {
+          "AB1": {
+            "description": "The account owner principal MUST NOT be in shareWith",
+            "properties": [
+              "shareWith"
+            ],
+            "type": "invalidProperties"
+          }
+        },
+        "oldState": "3"
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": "P-other",
+    "response": [
+      "AddressBook/get",
+      {
+        "accountId": "A1",
+        "list": [
+          {
+            "id": "AB1",
+            "isDefault": true,
+            "isSubscribed": true,
+            "myRights": {
+              "mayRead": true
+            },
+            "name": "Book",
+            "shareWith": {
+              "P-other": {
+                "mayRead": true
+              }
+            }
+          },
+          {
+            "id": "AB3",
+            "myRights": {
+              "mayDelete": true
+            },
+            "name": "Hidden",
+            "shareWith": {
+              "P-other": {
+                "mayDelete": true
+              }
+            }
+          },
+          {
+            "id": "AB5",
+            "myRights": {
+              "mayRead": true
+            },
+            "name": "Shared",
+            "shareWith": {
+              "P-other": {
+                "mayRead": true
+              }
+            }
+          }
+        ],
+        "notFound": [],
+        "state": "3"
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": "P-other",
+    "response": [
+      "AddressBook/get",
+      {
+        "accountId": "A1",
+        "list": [
+          {
+            "id": "AB1",
+            "isDefault": true,
+            "isSubscribed": true,
+            "myRights": {
+              "mayRead": true
+            },
+            "name": "Book",
+            "shareWith": {
+              "P-other": {
+                "mayRead": true
+              }
+            }
+          },
+          {
+            "id": "AB3",
+            "myRights": {
+              "mayDelete": true
+            },
+            "name": "Hidden",
+            "shareWith": {
+              "P-other": {
+                "mayDelete": true
+              }
+            }
+          },
+          {
+            "id": "AB5",
+            "myRights": {
+              "mayRead": true
+            },
+            "name": "Shared",
+            "shareWith": {
+              "P-other": {
+                "mayRead": true
+              }
+            }
+          }
+        ],
+        "notFound": [
+          "missing"
+        ],
+        "state": "3"
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": "P-other",
+    "response": [
+      "AddressBook/set",
+      {
+        "accountId": "A1",
+        "newState": "3",
+        "notCreated": {
+          "c": {
+            "description": "you do not have write access to this address book",
+            "type": "forbidden"
+          }
+        },
+        "notDestroyed": {
+          "AB1": {
+            "description": "you do not have write access to this address book",
+            "type": "forbidden"
+          },
+          "AB5": {
+            "description": "you do not have write access to this address book",
+            "type": "forbidden"
+          },
+          "missing": {
+            "type": "notFound"
+          }
+        },
+        "notUpdated": {
+          "AB1": {
+            "description": "you do not have write access to this address book",
+            "type": "forbidden"
+          },
+          "AB5": {
+            "description": "you do not have write access to this address book",
+            "type": "forbidden"
+          },
+          "missing": {
+            "type": "notFound"
+          }
+        },
+        "oldState": "3"
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": null,
+    "response": [
+      "AddressBook/set",
+      {
+        "accountId": "A1",
+        "destroyed": [
+          "AB5"
+        ],
+        "newState": "4",
+        "oldState": "3",
+        "updated": {
+          "AB3": null
+        }
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": null,
+    "response": [
+      "Calendar/get",
+      {
+        "accountId": "A1",
+        "list": [
+          {
+            "id": "CAL1",
+            "isDefault": true,
+            "isSubscribed": true,
+            "name": "Calendar"
+          }
+        ],
+        "notFound": [],
+        "state": "1"
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": "P-other",
+    "response": [
+      "error",
+      {
+        "description": "no calendar in this account is shared with you",
+        "type": "forbidden"
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": null,
+    "response": [
+      "Calendar/set",
+      {
+        "accountId": "A1",
+        "created": {
+          "badRight": {
+            "id": "CAL2",
+            "name": "b",
+            "shareWith": {
+              "P-other": {
+                "mayFly": true
+              }
+            }
+          },
+          "hidden": {
+            "id": "CAL3",
+            "name": "Hidden",
+            "shareWith": {
+              "P-other": {
+                "mayDelete": true
+              }
+            }
+          },
+          "ok": {
+            "id": "CAL5",
+            "name": "Shared",
+            "shareWith": {
+              "P-other": {
+                "mayReadFreeBusy": true,
+                "mayReadItems": true
+              }
+            }
+          }
+        },
+        "newState": "2",
+        "notCreated": {
+          "noName": {
+            "description": "name must not be empty",
+            "type": "invalidProperties"
+          },
+          "owner": {
+            "description": "The account owner principal MUST NOT be in shareWith",
+            "properties": [
+              "shareWith"
+            ],
+            "type": "invalidProperties"
+          },
+          "withId": {
+            "description": "id is set by the server and must not be given in a create",
+            "type": "invalidProperties"
+          }
+        },
+        "oldState": "1"
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": null,
+    "response": [
+      "error",
+      {
+        "type": "stateMismatch"
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": null,
+    "response": [
+      "Calendar/set",
+      {
+        "accountId": "A1",
+        "destroyed": [
+          "CAL1"
+        ],
+        "newState": "3",
+        "notDestroyed": {
+          "missing": {
+            "type": "notFound"
+          }
+        },
+        "notUpdated": {
+          "missing": {
+            "type": "notFound"
+          }
+        },
+        "oldState": "2",
+        "updated": {
+          "CAL1": null
+        }
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": null,
+    "response": [
+      "Calendar/set",
+      {
+        "accountId": "A1",
+        "newState": "3",
+        "notUpdated": {
+          "CAL1": {
+            "type": "notFound"
+          }
+        },
+        "oldState": "3"
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": "P-other",
+    "response": [
+      "Calendar/get",
+      {
+        "accountId": "A1",
+        "list": [
+          {
+            "id": "CAL5",
+            "myRights": {
+              "mayReadFreeBusy": true,
+              "mayReadItems": true
+            },
+            "name": "Shared",
+            "shareWith": {
+              "P-other": {
+                "mayReadFreeBusy": true,
+                "mayReadItems": true
+              }
+            }
+          }
+        ],
+        "notFound": [],
+        "state": "3"
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": "P-other",
+    "response": [
+      "Calendar/get",
+      {
+        "accountId": "A1",
+        "list": [
+          {
+            "id": "CAL5",
+            "myRights": {
+              "mayReadFreeBusy": true,
+              "mayReadItems": true
+            },
+            "name": "Shared",
+            "shareWith": {
+              "P-other": {
+                "mayReadFreeBusy": true,
+                "mayReadItems": true
+              }
+            }
+          }
+        ],
+        "notFound": [
+          "CAL1",
+          "CAL2",
+          "CAL3",
+          "missing"
+        ],
+        "state": "3"
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": "P-other",
+    "response": [
+      "Calendar/set",
+      {
+        "accountId": "A1",
+        "destroyed": [
+          "CAL3"
+        ],
+        "newState": "4",
+        "notCreated": {
+          "c": {
+            "description": "you do not have write access to this calendar",
+            "type": "forbidden"
+          }
+        },
+        "notDestroyed": {
+          "CAL1": {
+            "type": "notFound"
+          },
+          "missing": {
+            "type": "notFound"
+          }
+        },
+        "notUpdated": {
+          "CAL1": {
+            "type": "notFound"
+          },
+          "CAL3": {
+            "description": "you do not have write access to this calendar",
+            "type": "forbidden"
+          },
+          "missing": {
+            "type": "notFound"
+          }
+        },
+        "oldState": "3"
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": null,
+    "response": [
+      "Calendar/set",
+      {
+        "accountId": "A1",
+        "newState": "5",
+        "notDestroyed": {
+          "CAL3": {
+            "type": "notFound"
+          }
+        },
+        "oldState": "4",
+        "updated": {
+          "CAL2": null
+        }
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": null,
+    "response": [
+      "ShareNotification/get",
+      {
+        "accountId": "A1",
+        "list": [],
+        "notFound": [],
+        "state": "4"
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": "P-other",
+    "response": [
+      "ShareNotification/get",
+      {
+        "accountId": "A1",
+        "list": [
+          {
+            "created": "2026-01-01T00:00:00Z",
+            "id": "SN1",
+            "newRights": {
+              "mayRead": true
+            },
+            "objectAccountId": "A1",
+            "objectId": "AB1",
+            "objectType": "AddressBook"
+          },
+          {
+            "created": "2026-01-01T00:00:00Z",
+            "id": "SN2",
+            "objectAccountId": "A1",
+            "objectId": "AB3",
+            "objectType": "AddressBook",
+            "oldRights": {
+              "mayDelete": true
+            }
+          },
+          {
+            "created": "2026-01-01T00:00:00Z",
+            "id": "SN3",
+            "objectAccountId": "A1",
+            "objectId": "CAL2",
+            "objectType": "Calendar",
+            "oldRights": {
+              "mayFly": true
+            }
+          }
+        ],
+        "notFound": [],
+        "state": "4"
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": "P-other",
+    "response": [
+      "ShareNotification/get",
+      {
+        "accountId": "A1",
+        "list": [
+          {
+            "created": "2026-01-01T00:00:00Z",
+            "id": "SN1",
+            "newRights": {
+              "mayRead": true
+            },
+            "objectAccountId": "A1",
+            "objectId": "AB1",
+            "objectType": "AddressBook"
+          },
+          {
+            "created": "2026-01-01T00:00:00Z",
+            "id": "SN2",
+            "objectAccountId": "A1",
+            "objectId": "AB3",
+            "objectType": "AddressBook",
+            "oldRights": {
+              "mayDelete": true
+            }
+          },
+          {
+            "created": "2026-01-01T00:00:00Z",
+            "id": "SN3",
+            "objectAccountId": "A1",
+            "objectId": "CAL2",
+            "objectType": "Calendar",
+            "oldRights": {
+              "mayFly": true
+            }
+          }
+        ],
+        "notFound": [
+          "missing"
+        ],
+        "state": "4"
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": "P-other",
+    "response": [
+      "error",
+      {
+        "type": "stateMismatch"
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": "P-other",
+    "response": [
+      "ShareNotification/set",
+      {
+        "accountId": "A1",
+        "destroyed": [
+          "SN1",
+          "SN2",
+          "SN3"
+        ],
+        "newState": "5",
+        "notCreated": {
+          "n": {
+            "description": "ShareNotification objects are server-created",
+            "type": "forbidden"
+          }
+        },
+        "notDestroyed": {
+          "missing": {
+            "type": "notFound"
+          }
+        },
+        "notUpdated": {
+          "SN1": {
+            "description": "ShareNotification objects cannot be updated",
+            "type": "forbidden"
+          }
+        },
+        "oldState": "4"
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": "P-other",
+    "response": [
+      "ShareNotification/get",
+      {
+        "accountId": "A1",
+        "list": [],
+        "notFound": [],
+        "state": "5"
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": null,
+    "response": [
+      "CalendarEventNotification/get",
+      {
+        "accountId": "A1",
+        "list": [],
+        "notFound": [],
+        "state": "1"
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": "P-other",
+    "response": [
+      "CalendarEventNotification/get",
+      {
+        "accountId": "A1",
+        "list": [
+          {
+            "@type": "CalendarEventNotification",
+            "created": "2026-01-01T00:00:00Z",
+            "eventId": "E1",
+            "type": "created"
+          }
+        ],
+        "notFound": [],
+        "state": "1"
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": "P-other",
+    "response": [
+      "CalendarEventNotification/get",
+      {
+        "accountId": "A1",
+        "list": [
+          {
+            "@type": "CalendarEventNotification",
+            "created": "2026-01-01T00:00:00Z",
+            "eventId": "E1",
+            "type": "created"
+          }
+        ],
+        "notFound": [
+          "CEN2",
+          "missing"
+        ],
+        "state": "1"
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": "P-other",
+    "response": [
+      "error",
+      {
+        "type": "stateMismatch"
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": "P-other",
+    "response": [
+      "CalendarEventNotification/set",
+      {
+        "accountId": "A1",
+        "destroyed": [
+          "CEN1"
+        ],
+        "newState": "2",
+        "notCreated": {
+          "n": {
+            "description": "CalendarEventNotification objects are server-created",
+            "type": "forbidden"
+          }
+        },
+        "notDestroyed": {
+          "CEN2": {
+            "type": "notFound"
+          },
+          "missing": {
+            "type": "notFound"
+          }
+        },
+        "notUpdated": {
+          "CEN1": {
+            "description": "CalendarEventNotification objects cannot be updated",
+            "type": "forbidden"
+          }
+        },
+        "oldState": "1"
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": "P-other",
+    "response": [
+      "CalendarEventNotification/get",
+      {
+        "accountId": "A1",
+        "list": [],
+        "notFound": [],
+        "state": "2"
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": null,
+    "response": [
+      "Identity/get",
+      {
+        "accountId": "A1",
+        "list": [
+          {
+            "email": "owner@example.com",
+            "id": "I1",
+            "mayDelete": false,
+            "name": "Owner"
+          }
+        ],
+        "notFound": [],
+        "state": "1"
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": null,
+    "response": [
+      "Identity/get",
+      {
+        "accountId": "A1",
+        "list": [],
+        "notFound": [
+          "missing"
+        ],
+        "state": "1"
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": null,
+    "response": [
+      "error",
+      {
+        "type": "accountNotFound"
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": null,
+    "response": [
+      "ParticipantIdentity/get",
+      {
+        "accountId": "A1",
+        "list": [
+          {
+            "calendarAddress": "mailto:owner@example.com",
+            "id": "PI1",
+            "isDefault": true,
+            "name": "Owner"
+          },
+          {
+            "calendarAddress": "mailto:second@example.com",
+            "id": "PI2",
+            "isDefault": false,
+            "name": "Second"
+          }
+        ],
+        "notFound": [],
+        "state": "1"
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": null,
+    "response": [
+      "ParticipantIdentity/get",
+      {
+        "accountId": "A1",
+        "list": [],
+        "notFound": [
+          "missing"
+        ],
+        "state": "1"
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": null,
+    "response": [
+      "error",
+      {
+        "type": "accountNotFound"
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": null,
+    "response": [
+      "VacationResponse/get",
+      {
+        "accountId": "A1",
+        "list": [
+          {
+            "id": "singleton",
+            "isEnabled": false
+          }
+        ],
+        "notFound": [],
+        "state": "1"
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": null,
+    "response": [
+      "VacationResponse/get",
+      {
+        "accountId": "A1",
+        "list": [],
+        "notFound": [
+          "missing"
+        ],
+        "state": "1"
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": null,
+    "response": [
+      "error",
+      {
+        "type": "accountNotFound"
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": null,
+    "response": [
+      "SieveScript/get",
+      {
+        "accountId": "A1",
+        "list": [
+          {
+            "blobId": "B1",
+            "isActive": false,
+            "name": "one"
+          }
+        ],
+        "notFound": [],
+        "state": "1"
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": null,
+    "response": [
+      "SieveScript/get",
+      {
+        "accountId": "A1",
+        "list": [],
+        "notFound": [
+          "missing"
+        ],
+        "state": "1"
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": null,
+    "response": [
+      "error",
+      {
+        "type": "accountNotFound"
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": null,
+    "response": [
+      "Quota/get",
+      {
+        "accountId": "A1",
+        "list": [
+          {
+            "hardLimit": 1073741824,
+            "id": "Q1",
+            "name": "Mail",
+            "resourceType": "octets",
+            "scope": "account",
+            "types": [
+              "Email"
+            ],
+            "used": 0
+          }
+        ],
+        "notFound": [],
+        "state": "1"
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": null,
+    "response": [
+      "Quota/get",
+      {
+        "accountId": "A1",
+        "list": [],
+        "notFound": [
+          "missing"
+        ],
+        "state": "1"
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": null,
+    "response": [
+      "error",
+      {
+        "type": "accountNotFound"
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": null,
+    "response": [
+      "TaskList/get",
+      {
+        "accountId": "A1",
+        "list": [
+          {
+            "name": "List"
+          }
+        ],
+        "notFound": [],
+        "state": "1"
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": null,
+    "response": [
+      "TaskList/get",
+      {
+        "accountId": "A1",
+        "list": [],
+        "notFound": [
+          "missing"
+        ],
+        "state": "1"
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": null,
+    "response": [
+      "error",
+      {
+        "type": "accountNotFound"
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": null,
+    "response": [
+      "Task/get",
+      {
+        "accountId": "A1",
+        "list": [],
+        "notFound": [],
+        "state": "1"
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": null,
+    "response": [
+      "Task/get",
+      {
+        "accountId": "A1",
+        "list": [],
+        "notFound": [
+          "missing"
+        ],
+        "state": "1"
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": null,
+    "response": [
+      "error",
+      {
+        "type": "accountNotFound"
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": null,
+    "response": [
+      "error",
+      {
+        "type": "stateMismatch"
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": null,
+    "response": [
+      "ParticipantIdentity/set",
+      {
+        "accountId": "A1",
+        "created": {
+          "n": {
+            "calendarAddress": "mailto:new@example.com",
+            "id": "PI3",
+            "isDefault": false,
+            "name": "New"
+          }
+        },
+        "destroyed": [
+          "PI2"
+        ],
+        "newState": "2",
+        "notCreated": {
+          "dup": {
+            "description": "calendarAddress is already in use by another ParticipantIdentity",
+            "type": "calendarAddressInUse"
+          },
+          "id": {
+            "description": "id is set by the server and must not be given in a create",
+            "type": "invalidProperties"
+          }
+        },
+        "notDestroyed": {
+          "PI1": {
+            "type": "cannotDestroyDefault"
+          },
+          "missing": {
+            "type": "notFound"
+          }
+        },
+        "notUpdated": {
+          "PI1": {
+            "description": "id is immutable",
+            "type": "invalidProperties"
+          },
+          "missing": {
+            "type": "notFound"
+          }
+        },
+        "oldState": "1",
+        "updated": {
+          "PI2": null
+        }
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": null,
+    "response": [
+      "error",
+      {
+        "type": "stateMismatch"
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": null,
+    "response": [
+      "VacationResponse/set",
+      {
+        "accountId": "A1",
+        "newState": "2",
+        "notCreated": {
+          "v": {
+            "description": "VacationResponse cannot be created, it always exists",
+            "type": "singleton"
+          }
+        },
+        "notDestroyed": {
+          "singleton": {
+            "description": "VacationResponse cannot be destroyed",
+            "type": "singleton"
+          }
+        },
+        "notUpdated": {
+          "missing": {
+            "type": "notFound"
+          }
+        },
+        "oldState": "1",
+        "updated": {
+          "singleton": null
+        }
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": null,
+    "response": [
+      "VacationResponse/set",
+      {
+        "accountId": "A1",
+        "newState": "2",
+        "notUpdated": {
+          "singleton": {
+            "description": "invalid type: string \"yes\", expected a boolean",
+            "type": "invalidPatch"
+          }
+        },
+        "oldState": "2"
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": null,
+    "response": [
+      "VacationResponse/set",
+      {
+        "accountId": "A1",
+        "newState": "2",
+        "notUpdated": {
+          "singleton": {
+            "description": "id is immutable",
+            "type": "invalidProperties"
+          }
+        },
+        "oldState": "2"
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": null,
+    "response": [
+      "error",
+      {
+        "type": "stateMismatch"
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": null,
+    "response": [
+      "SieveScript/set",
+      {
+        "accountId": "A1",
+        "created": {
+          "s": {
+            "blobId": "B2",
+            "id": "SV2",
+            "isActive": false,
+            "name": "two"
+          }
+        },
+        "newState": "3",
+        "notCreated": {
+          "dup": {
+            "type": "alreadyExists"
+          }
+        },
+        "notUpdated": {
+          "SV1": {
+            "description": "id is immutable",
+            "type": "invalidProperties"
+          },
+          "missing": {
+            "type": "notFound"
+          }
+        },
+        "oldState": "1"
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": null,
+    "response": [
+      "SieveScript/set",
+      {
+        "accountId": "A1",
+        "destroyed": [
+          "SV1"
+        ],
+        "newState": "4",
+        "notDestroyed": {
+          "SV2": {
+            "type": "sieveIsActive"
+          },
+          "missing": {
+            "type": "notFound"
+          }
+        },
+        "oldState": "3"
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": null,
+    "response": [
+      "SieveScript/get",
+      {
+        "accountId": "A1",
+        "list": [
+          {
+            "blobId": "B2",
+            "id": "SV2",
+            "isActive": true,
+            "name": "two"
+          }
+        ],
+        "notFound": [],
+        "state": "4"
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": null,
+    "response": [
+      "AddressBook/set",
+      {
+        "accountId": "A1",
+        "created": {
+          "a": {
+            "id": "AB2"
+          },
+          "b": {
+            "id": "AB3",
+            "isSubscribed": true
+          }
+        },
+        "newState": "2",
+        "oldState": "1"
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": null,
+    "response": [
+      "AddressBook/set",
+      {
+        "accountId": "A1",
+        "destroyed": [
+          "AB1"
+        ],
+        "newState": "3",
+        "oldState": "2"
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": null,
+    "response": [
+      "Calendar/set",
+      {
+        "accountId": "A1",
+        "created": {
+          "a": {
+            "id": "CAL2"
+          },
+          "b": {
+            "id": "CAL3",
+            "isSubscribed": true
+          }
+        },
+        "newState": "2",
+        "oldState": "1"
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": null,
+    "response": [
+      "Calendar/set",
+      {
+        "accountId": "A1",
+        "destroyed": [
+          "CAL1"
+        ],
+        "newState": "3",
+        "oldState": "2"
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": null,
+    "response": [
+      "ContactCard/get",
+      {
+        "accountId": "A1",
+        "list": [],
+        "notFound": [],
+        "state": "2"
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": null,
+    "response": [
+      "AddressBook/set",
+      {
+        "accountId": "A1",
+        "created": {
+          "a": {
+            "name": "A"
+          },
+          "b": {
+            "isSubscribed": true,
+            "name": "B"
+          }
+        },
+        "newState": "2",
+        "oldState": "1"
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": null,
+    "response": [
+      "AddressBook/set",
+      {
+        "accountId": "A1",
+        "destroyed": [
+          "AB1"
+        ],
+        "newState": "3",
+        "oldState": "2"
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": null,
+    "response": [
+      "Calendar/set",
+      {
+        "accountId": "A1",
+        "created": {
+          "a": {
+            "name": "A"
+          },
+          "b": {
+            "isSubscribed": true,
+            "name": "B"
+          }
+        },
+        "newState": "2",
+        "oldState": "1"
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": null,
+    "response": [
+      "Calendar/set",
+      {
+        "accountId": "A1",
+        "destroyed": [
+          "CAL1"
+        ],
+        "newState": "3",
+        "oldState": "2"
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": null,
+    "response": [
+      "ContactCard/get",
+      {
+        "accountId": "A1",
+        "list": [],
+        "notFound": [],
+        "state": "2"
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": null,
+    "response": [
+      "AddressBook/set",
+      {
+        "accountId": "A1",
+        "newState": "1",
+        "notCreated": {
+          "a": {
+            "description": "this mock is configured to refuse address book creates",
+            "type": "forbidden"
+          },
+          "b": {
+            "description": "this mock is configured to refuse address book creates",
+            "type": "forbidden"
+          }
+        },
+        "oldState": "1"
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": null,
+    "response": [
+      "AddressBook/set",
+      {
+        "accountId": "A1",
+        "destroyed": [
+          "AB1"
+        ],
+        "newState": "2",
+        "oldState": "1"
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": null,
+    "response": [
+      "Calendar/set",
+      {
+        "accountId": "A1",
+        "newState": "1",
+        "notCreated": {
+          "a": {
+            "description": "this mock is configured to refuse calendar creates",
+            "type": "forbidden"
+          },
+          "b": {
+            "description": "this mock is configured to refuse calendar creates",
+            "type": "forbidden"
+          }
+        },
+        "oldState": "1"
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": null,
+    "response": [
+      "Calendar/set",
+      {
+        "accountId": "A1",
+        "destroyed": [
+          "CAL1"
+        ],
+        "newState": "2",
+        "oldState": "1"
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": null,
+    "response": [
+      "ContactCard/get",
+      {
+        "accountId": "A1",
+        "list": [],
+        "notFound": [],
+        "state": "2"
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": null,
+    "response": [
+      "AddressBook/set",
+      {
+        "accountId": "A1",
+        "created": {
+          "a": {
+            "id": "AB2",
+            "isSubscribed": false,
+            "name": "A"
+          },
+          "b": {
+            "id": "AB3",
+            "isSubscribed": true,
+            "name": "B"
+          }
+        },
+        "newState": "2",
+        "oldState": "1"
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": null,
+    "response": [
+      "AddressBook/set",
+      {
+        "accountId": "A1",
+        "destroyed": [
+          "AB1"
+        ],
+        "newState": "3",
+        "oldState": "2"
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": null,
+    "response": [
+      "Calendar/set",
+      {
+        "accountId": "A1",
+        "created": {
+          "a": {
+            "id": "CAL2",
+            "isSubscribed": false,
+            "name": "A"
+          },
+          "b": {
+            "id": "CAL3",
+            "isSubscribed": true,
+            "name": "B"
+          }
+        },
+        "newState": "2",
+        "oldState": "1"
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": null,
+    "response": [
+      "Calendar/set",
+      {
+        "accountId": "A1",
+        "destroyed": [
+          "CAL1"
+        ],
+        "newState": "3",
+        "oldState": "2"
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": null,
+    "response": [
+      "ContactCard/get",
+      {
+        "accountId": "A1",
+        "list": [],
+        "notFound": [],
+        "state": "2"
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": null,
+    "response": [
+      "AddressBook/set",
+      {
+        "accountId": "A1",
+        "created": {
+          "a": {
+            "id": "AB2",
+            "name": "A"
+          },
+          "b": {
+            "id": "AB3",
+            "isSubscribed": true,
+            "name": "B"
+          }
+        },
+        "newState": "2",
+        "oldState": "1"
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": null,
+    "response": [
+      "AddressBook/set",
+      {
+        "accountId": "A1",
+        "destroyed": [
+          "AB1"
+        ],
+        "newState": "3",
+        "oldState": "2"
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": null,
+    "response": [
+      "Calendar/set",
+      {
+        "accountId": "A1",
+        "created": {
+          "a": {
+            "id": "CAL2",
+            "name": "A"
+          },
+          "b": {
+            "id": "CAL3",
+            "isSubscribed": true,
+            "name": "B"
+          }
+        },
+        "newState": "2",
+        "oldState": "1"
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": null,
+    "response": [
+      "error",
+      {
+        "arguments": [
+          "onDestroyRemoveContents"
+        ],
+        "type": "invalidArguments"
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": null,
+    "response": [
+      "ContactCard/get",
+      {
+        "accountId": "A1",
+        "list": [],
+        "notFound": [],
+        "state": "2"
+      },
+      "c"
+    ],
+    "status": 200
+  }
+]

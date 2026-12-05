@@ -31,6 +31,8 @@ mod state;
 mod tasks;
 mod time;
 mod websocket;
+#[cfg(test)]
+mod wire_tests;
 
 pub use hold::{HoldPoint, MethodHold};
 pub use hostile::HostileScenario;
