@@ -37,7 +37,7 @@ use glib_sys::{
     GError, GFALSE, GSList, GTRUE, GType, g_clear_error, g_free, g_slist_free_full,
     g_slist_prepend, gboolean, gchar, guint16,
 };
-use gobject_sys::{g_object_unref, g_signal_connect_data};
+use gobject_sys::{GObject, g_object_unref, g_signal_connect_data};
 use jmap_backend_core::callback::gcallback;
 use jmap_backend_core::cancel::observe;
 use jmap_backend_core::error::{cstring_lossy, set_raw_gerror};
@@ -69,7 +69,7 @@ pub struct JmapCalBackend {
     /// Connection and push lifecycle state.
     pub state: MetaState<CalSync>,
     /// The colour that the server and the source agree on, for `source_changed`.
-    /// The outer `None` means "not known yet": `connect_sync` sets it once from the source.
+    /// The outer `None` means "not known yet": `constructed` sets it from the source.
     last_known_color: Slot<RwLock<Option<Option<String>>>>,
     /// Last resolved calendar owner email address (`cal-email-address` backend property).
     /// Populated on `connect_sync` from `ParticipantIdentity` with session/source fallback,
@@ -147,6 +147,13 @@ unsafe impl ObjectSubclass for JmapCalBackend {
     unsafe fn class_init(class: *mut Self::Class) {
         // SAFETY: `class` points to an allocated class struct containing parent fields.
         let vfuncs = unsafe { &mut (*class).parent_class };
+        // Takes the colour baseline before the source can change.
+        vfuncs
+            .parent_class
+            .parent_class
+            .parent_class
+            .parent_class
+            .constructed = Some(constructed);
         vfuncs.connect_sync = Some(connect_sync);
         vfuncs.disconnect_sync = Some(disconnect_sync);
         vfuncs.list_existing_sync = Some(list_existing_sync);
@@ -229,6 +236,33 @@ pub fn parent_class() -> Option<&'static ECalMetaBackendClass> {
 // ---------------------------------------------------------------------------
 // the vfunc slots
 
+/// Chains up, then takes the colour of the source as the baseline.
+unsafe extern "C" fn constructed(object: *mut GObject) {
+    // SAFETY: GObject gives a valid instance of this type, alive for the call.
+    unsafe {
+        let chain = parent_class().and_then(|class| {
+            class
+                .parent_class
+                .parent_class
+                .parent_class
+                .parent_class
+                .constructed
+        });
+        if let Some(chain) = chain {
+            chain(object);
+        }
+        guard("constructed", (), || {
+            let Some(backend) = instance(object.cast()) else {
+                return;
+            };
+            let source = e_backend_get_source(object.cast());
+            if let Some(slot) = backend.last_known_color() {
+                *write(slot) = Some(marshal::selectable_color(source));
+            }
+        });
+    }
+}
+
 unsafe extern "C" fn connect_sync(
     meta_backend: *mut ECalMetaBackend,
     credentials: *const ENamedParameters,
@@ -303,14 +337,8 @@ unsafe extern "C" fn connect_sync(
                 |sync| start_push(meta_backend, sync),
                 |sync| push::authorization_headers(sync.client()),
             );
-            // The source holds the server colour or the local pick. A later
-            // change for another reason, such as a rename, must not send it.
-            if let Some(slot) = backend.last_known_color() {
-                let mut baseline = write(slot);
-                if baseline.is_none() {
-                    *baseline = Some(marshal::selectable_color(source));
-                }
-            }
+            // The user can change the colour while there is no connection.
+            reconcile_color(backend, marshal::selectable_color(source));
             // Sets writable on the backend; EDS overwrites connected-writable from this value.
             e_cal_backend_set_writable(
                 meta_backend.cast(),
@@ -548,35 +576,37 @@ unsafe extern "C" fn source_changed(meta_backend: *mut ECalMetaBackend) {
             let Some(backend) = instance(meta_backend) else {
                 return;
             };
-            let Some(session) = backend.session() else {
-                return;
-            };
-            let Some(baseline_slot) = backend.last_known_color() else {
-                return;
-            };
-
-            let guard = read(session);
-            let Some(sync) = guard.as_ref() else {
-                return;
-            };
-
             let source = e_backend_get_source(meta_backend.cast());
-            // SAFETY: `source` belongs to a valid backend instance.
-            let current = marshal::selectable_color(source);
-
-            let mut baseline = write(baseline_slot);
-            // Without a baseline, the current colour is not a change by the user.
-            let Some(known) = baseline.as_ref() else {
-                *baseline = Some(current);
-                return;
-            };
-            match ops::on_source_changed(sync, current.as_deref(), known.as_deref()) {
-                ops::ColorOutcome::Unchanged | ops::ColorOutcome::Failed => {}
-                ops::ColorOutcome::Pushed(color) | ops::ColorOutcome::Adopted(color) => {
-                    *baseline = Some(color);
-                }
-            }
+            reconcile_color(backend, marshal::selectable_color(source));
         });
+    }
+}
+
+/// Sends `current`, the colour of the source, to the server if it differs from the baseline.
+///
+/// Without a connection, the baseline stays, and the next connection sends the colour.
+fn reconcile_color(backend: &JmapCalBackend, current: Option<String>) {
+    let Some(session) = backend.session() else {
+        return;
+    };
+    let Some(baseline_slot) = backend.last_known_color() else {
+        return;
+    };
+    let guard = read(session);
+    let Some(sync) = guard.as_ref() else {
+        return;
+    };
+    let mut baseline = write(baseline_slot);
+    // Without a baseline, the current colour is not a change by the user.
+    let Some(known) = baseline.as_ref() else {
+        *baseline = Some(current);
+        return;
+    };
+    match ops::on_source_changed(sync, current.as_deref(), known.as_deref()) {
+        ops::ColorOutcome::Unchanged | ops::ColorOutcome::Failed => {}
+        ops::ColorOutcome::Pushed(color) | ops::ColorOutcome::Adopted(color) => {
+            *baseline = Some(color);
+        }
     }
 }
 
