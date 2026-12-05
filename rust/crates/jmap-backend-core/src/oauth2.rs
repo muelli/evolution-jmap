@@ -737,6 +737,13 @@ fn service_gone_error(message: Option<String>) -> ConnectError {
     ))
 }
 
+/// The longest time for one token fetch of a caller with no cancellable.
+///
+/// EDS ends a token request only after a time with no byte from the server
+/// (90 s in EDS 3.56). It has no total time. A token endpoint usually
+/// answers in less than a few seconds.
+pub const TOKEN_FETCH_TOTAL: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// The OAuth 2.0 access token for this account's requests, from the
 /// `EOAuth2Service` that claims `source`.
 ///

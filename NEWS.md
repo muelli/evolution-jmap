@@ -12,6 +12,10 @@ SPDX-License-Identifier: GPL-3.0-or-later
 `0.8.1-rc3` (2026-12-05) is the third release candidate.
 `0.8.1-rc4` (2026-12-05) is the fourth release candidate.
 
+- With an OAuth 2.0 sign-in, an account settings page, a send or a mail
+  operation could wait with no end when the sign-in service of the account
+  sent its answer very slowly. Now the wait ends after 60 seconds, and the
+  page shows that the sign-in service did not answer in time.
 - An address book could stay busy for up to 30 seconds after the account
   went offline, when a change from the server arrived at that moment and
   the server did not answer. Now the address book goes offline at once.

@@ -29,12 +29,15 @@
 
 use std::ffi::{CStr, c_char};
 use std::ptr;
+use std::time::Duration;
 
 use eds_sys::{ESource, e_source_lookup_password_sync};
 use evo_sys::{e_shell_get_default, e_shell_get_network_available, e_shell_get_online};
 use glib_sys::{GError, GFALSE, g_error_free, g_free};
+use jmap_backend_core::deadline::DeadlineCancellable;
 use jmap_backend_core::i18n::{translate, translate_with};
 use jmap_backend_core::marshal::read_string;
+use jmap_backend_core::oauth2::TOKEN_FETCH_TOTAL;
 use jmap_backend_core::{connect, oauth2, retry, source};
 use jmap_client::{Client, Credentials};
 
@@ -361,19 +364,26 @@ impl AccountLink {
     /// `false` when there is no token to refresh or the refresh failed.
     /// Then the caller reports the original 401.
     fn refresh_token(&self) -> bool {
+        self.refresh_token_within(TOKEN_FETCH_TOTAL)
+    }
+
+    /// [`Self::refresh_token`] with the deadline of the token fetch as a parameter.
+    fn refresh_token_within(&self, total: Duration) -> bool {
         let Some(source) = self.refreshable.as_ref() else {
             return false;
         };
+        let deadline = DeadlineCancellable::new(total);
         // SAFETY: a live source, which `SendSource` keeps referenced for the
-        // life of this link. No cancellable: this thread can block.
-        match unsafe { oauth2::access_token(source.as_ptr(), ptr::null_mut()) } {
+        // life of this link, and a cancellable that `deadline` keeps alive.
+        match unsafe { oauth2::access_token(source.as_ptr(), deadline.as_ptr()) } {
             Ok(token) => {
                 tracing::debug!("refreshed the UI module's OAuth 2.0 access token");
                 self.client.set_credentials(Credentials::bearer(token));
                 true
             }
             Err(failure) => {
-                tracing::debug!(%failure, "could not refresh the access token");
+                let timed_out = deadline.expired();
+                tracing::debug!(%failure, timed_out, "could not refresh the access token");
                 false
             }
         }
@@ -395,6 +405,19 @@ impl AccountLink {
 /// the duration of the call. This function blocks: never call it on the
 /// main loop.
 pub unsafe fn connect_account(source: *mut ESource) -> Result<AccountLink, String> {
+    // SAFETY: the contract of this function.
+    unsafe { connect_account_within(source, TOKEN_FETCH_TOTAL) }
+}
+
+/// [`connect_account`] with the deadline of the token fetch as a parameter.
+///
+/// # Safety
+///
+/// As [`connect_account`].
+unsafe fn connect_account_within(
+    source: *mut ESource,
+    total: Duration,
+) -> Result<AccountLink, String> {
     // SAFETY: `source` is valid per this function's contract.
     let config = unsafe { source::SourceConfig::from_source(source) }
         .map_err(|failure| gerror_message(failure.to_gerror()))?;
@@ -404,17 +427,27 @@ pub unsafe fn connect_account(source: *mut ESource) -> Result<AccountLink, Strin
     // Only the API-token and password schemes call this libsecret lookup.
     // SAFETY: a valid source, as above.
     let password = || unsafe { stored_password(source) };
-    // SAFETY: a valid source, as above. No cancellable: this thread can block.
+    // Only the OAuth 2.0 scheme reads the cancellable, for its token fetch.
+    let deadline = DeadlineCancellable::new(total);
+    // SAFETY: a valid source, as above, and a cancellable that `deadline` keeps alive.
     let credentials = unsafe {
         connect::resolve_credentials(
             source,
             scheme,
             config.user.as_deref(),
             password,
-            ptr::null_mut(),
+            deadline.as_ptr(),
         )
     }
-    .map_err(|failure| gerror_message(failure.to_gerror()))?;
+    .map_err(|failure| {
+        if deadline.expired() {
+            // TRANSLATORS: the OAuth 2.0 service of the account gave no access token before the time limit.
+            translate(c"the sign-in service did not answer in time")
+        } else {
+            gerror_message(failure.to_gerror())
+        }
+    })?;
+    drop(deadline);
 
     let client = source::connect(&config.target, config.rebase_urls, credentials)
         .map_err(|error| error.to_string())?;
@@ -786,7 +819,7 @@ mod refresh_token_tests {
     /// other place EDS's token vfunc is scripted this way.
     unsafe extern "C" fn scripted_token(
         source: *mut ESource,
-        _cancellable: *mut GCancellable,
+        cancellable: *mut GCancellable,
         token: *mut *mut c_char,
         expires_in: *mut c_int,
         error: *mut *mut GError,
@@ -816,9 +849,40 @@ mod refresh_token_tests {
                 };
                 GFALSE
             }
+            // A token endpoint that sends bytes with no end: the fetch ends
+            // only when the caller cancels it.
+            "slow" => {
+                let start = std::time::Instant::now();
+                while start.elapsed() < SLOW_FETCH {
+                    // SAFETY: NULL or the live cancellable of the caller, and
+                    // the caller's error out-parameter.
+                    if !cancellable.is_null()
+                        && unsafe {
+                            gio_sys::g_cancellable_set_error_if_cancelled(cancellable, error)
+                        } != GFALSE
+                    {
+                        return GFALSE;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                // SAFETY: `error` is the caller's out-parameter, and the call
+                // copies the message.
+                unsafe {
+                    glib_sys::g_set_error_literal(
+                        error,
+                        gio_sys::g_io_error_quark(),
+                        gio_sys::G_IO_ERROR_TIMED_OUT,
+                        c"the slow token fetch ended by itself".as_ptr(),
+                    )
+                };
+                GFALSE
+            }
             other => panic!("no scripted answer for {other}"),
         }
     }
+
+    /// The time that the "slow" token fetch takes when nothing cancels it.
+    pub(super) const SLOW_FETCH: std::time::Duration = std::time::Duration::from_secs(8);
 
     unsafe extern "C" fn class_init(class: gpointer, _data: gpointer) {
         // SAFETY: GLib calls this with the class struct of the type below,
@@ -899,6 +963,25 @@ mod refresh_token_tests {
         assert!(!link.refresh_token());
     }
 
+    /// EDS gives the token request no total time. A token endpoint that
+    /// sends a byte now and then holds the fetch, and a second fetch for the
+    /// same account waits for the first.
+    #[test]
+    fn a_refresh_that_gets_no_answer_ends_at_its_deadline() {
+        let server = MockServer::builder().start();
+        let link = linked_with_refreshable(&server, "slow:a");
+
+        let start = std::time::Instant::now();
+        let refreshed = link.refresh_token_within(std::time::Duration::from_millis(300));
+        let took = start.elapsed();
+
+        assert!(!refreshed, "a fetch that was stopped gives no token");
+        assert!(
+            took < SLOW_FETCH / 2,
+            "the token refresh did not stop at its deadline: it took {took:?}"
+        );
+    }
+
     /// `AccountLink::call` is the only path a page or a composer extension
     /// uses; this is the retry branch that a password or API-token link
     /// (`jmap-ui/tests/link.rs`) cannot reach, because only an OAuth 2.0
@@ -970,8 +1053,8 @@ pub(crate) mod connect_account_tests {
     use jmap_backend_core::oauth2::OAUTH2_METHOD;
     use jmap_mock::MockServer;
 
-    use super::refresh_token_tests::scripted_type;
-    use super::{AccountLink, SendSource, connect_account};
+    use super::refresh_token_tests::{SLOW_FETCH, scripted_type};
+    use super::{AccountLink, SendSource, connect_account, connect_account_within};
 
     /// A source with `[Authentication]` set as a settings page reads it, and
     /// plain HTTP, as the mock serves it. The uid prefix selects the answer
@@ -1110,6 +1193,37 @@ pub(crate) mod connect_account_tests {
             kept.as_ptr(),
             source.as_ptr(),
             "the link keeps its own source"
+        );
+    }
+
+    /// The first token fetch of a page has the same deadline as a refresh,
+    /// and the user reads why the page did not connect.
+    #[test]
+    fn an_oauth2_account_whose_token_fetch_gets_no_answer_fails_at_the_deadline() {
+        let server = MockServer::builder().start();
+        let source = account_source(
+            "slow:oauth2",
+            Some("127.0.0.1"),
+            mock_port(&server),
+            Some("vera@example.com"),
+            OAUTH2_METHOD,
+        );
+
+        let start = std::time::Instant::now();
+        // SAFETY: a live source for the call.
+        let outcome = unsafe {
+            connect_account_within(source.as_ptr(), std::time::Duration::from_millis(300))
+        };
+        let took = start.elapsed();
+
+        assert!(
+            took < SLOW_FETCH / 2,
+            "the connect did not stop at the deadline of the token fetch: it took {took:?}"
+        );
+        let message = outcome.err().expect("no token, so no connection");
+        assert!(
+            message.contains("did not answer in time"),
+            "the message does not name the cause: {message}"
         );
     }
 

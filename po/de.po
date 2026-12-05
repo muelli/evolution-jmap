@@ -574,6 +574,11 @@ msgstr ""
 msgid "the session document names no usable mail account"
 msgstr "das Sitzungsdokument nennt kein nutzbares E-Mail-Konto"
 
+#. TRANSLATORS: the OAuth 2.0 service of the account gave no access token before the time limit.
+#: rust/crates/jmap-ui/src/link.rs:445
+msgid "the sign-in service did not answer in time"
+msgstr "der Anmeldedienst hat nicht rechtzeitig geantwortet"
+
 #: rust/crates/jmap-ui/src/send_later/extension.rs:100
 msgid "Checking whether the sending account offers scheduled send…"
 msgstr "Es wird geprüft, ob das Absendekonto zeitgesteuertes Senden anbietet …"
