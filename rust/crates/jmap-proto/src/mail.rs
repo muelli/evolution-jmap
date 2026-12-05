@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::id::Id;
+use crate::methods::ParseResponse;
 use crate::state::UtcDate;
 
 /// A mailbox (folder/label), RFC 8621 §2.
@@ -1141,7 +1142,7 @@ impl EmailGetRequest {
     }
 }
 
-/// `Email/parse` arguments (RFC 8621 §4.7).
+/// `Email/parse` arguments (RFC 8621 §4.9).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
@@ -1236,56 +1237,8 @@ impl EmailParseRequest {
     }
 }
 
-/// `Email/parse` response (RFC 8621 §4.7).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-#[non_exhaustive]
-pub struct EmailParseResponse {
-    /// The account the parsed blobs belong to.
-    pub account_id: Id,
-    /// The parsed emails, keyed by blob id.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub parsed: Option<BTreeMap<Id, Email>>,
-    /// The blob ids that were not parsable RFC 5322 messages.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub not_parsable: Option<Vec<Id>>,
-    /// The blob ids that do not exist.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub not_found: Option<Vec<Id>>,
-}
-
-impl EmailParseResponse {
-    /// Create a response with nothing parsed, not parsable or not found yet.
-    pub fn new(account_id: impl Into<Id>) -> Self {
-        Self {
-            account_id: account_id.into(),
-            parsed: None,
-            not_parsable: None,
-            not_found: None,
-        }
-    }
-
-    /// Set the parsed emails, keyed by blob id.
-    pub fn with_parsed(mut self, parsed: BTreeMap<Id, Email>) -> Self {
-        self.parsed = Some(parsed);
-        self
-    }
-
-    /// Set the blob ids that were not parsable RFC 5322 messages.
-    pub fn with_not_parsable(
-        mut self,
-        not_parsable: impl IntoIterator<Item = impl Into<Id>>,
-    ) -> Self {
-        self.not_parsable = Some(not_parsable.into_iter().map(Into::into).collect());
-        self
-    }
-
-    /// Set the blob ids that do not exist.
-    pub fn with_not_found(mut self, not_found: impl IntoIterator<Item = impl Into<Id>>) -> Self {
-        self.not_found = Some(not_found.into_iter().map(Into::into).collect());
-        self
-    }
-}
+/// `Email/parse` response (RFC 8621 §4.9).
+pub type EmailParseResponse = ParseResponse<Email>;
 
 /// The `SetError` type RFC 8621 §4.8 adds for `Email/import`.
 /// `invalidEmail` indicates the blob content is not a parsable RFC 5322 message.

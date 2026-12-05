@@ -106,6 +106,93 @@ impl<T> GetResponse<T> {
     }
 }
 
+/// `Foo/parse` arguments (RFC 8621 §4.9, RFC 9610 §3.4, draft-ietf-jmap-calendars §5.13).
+///
+/// `Email/parse` has more options; it uses [`crate::mail::EmailParseRequest`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct ParseRequest {
+    /// The account the blobs belong to.
+    pub account_id: Id,
+    /// The ids of the blobs to parse.
+    pub blob_ids: Vec<Id>,
+    /// The properties to return for each parsed object, or `None` for every property.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub properties: Option<Vec<String>>,
+}
+
+impl ParseRequest {
+    /// Creates a request to parse the given blobs.
+    pub fn new(
+        account_id: impl Into<Id>,
+        blob_ids: impl IntoIterator<Item = impl Into<Id>>,
+    ) -> Self {
+        Self {
+            account_id: account_id.into(),
+            blob_ids: blob_ids.into_iter().map(Into::into).collect(),
+            properties: None,
+        }
+    }
+
+    /// Sets the properties to return for each parsed object.
+    pub fn properties(mut self, properties: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.properties = Some(properties.into_iter().map(Into::into).collect());
+        self
+    }
+}
+
+/// `Foo/parse` response (RFC 8621 §4.9, RFC 9610 §3.4, draft-ietf-jmap-calendars §5.13).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct ParseResponse<T> {
+    /// The account the blobs belong to.
+    pub account_id: Id,
+    /// The parsed objects, keyed by the blob id they came from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parsed: Option<BTreeMap<Id, T>>,
+    /// The blob ids that could not be parsed as this type.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_parsable: Option<Vec<Id>>,
+    /// The blob ids that do not exist or the account cannot read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_found: Option<Vec<Id>>,
+}
+
+impl<T> ParseResponse<T> {
+    /// Creates a response with nothing parsed, not parsable or not found yet.
+    pub fn new(account_id: impl Into<Id>) -> Self {
+        Self {
+            account_id: account_id.into(),
+            parsed: None,
+            not_parsable: None,
+            not_found: None,
+        }
+    }
+
+    /// Sets the parsed objects, keyed by blob id.
+    pub fn with_parsed(mut self, parsed: BTreeMap<Id, T>) -> Self {
+        self.parsed = Some(parsed);
+        self
+    }
+
+    /// Sets the blob ids that could not be parsed.
+    pub fn with_not_parsable(
+        mut self,
+        not_parsable: impl IntoIterator<Item = impl Into<Id>>,
+    ) -> Self {
+        self.not_parsable = Some(not_parsable.into_iter().map(Into::into).collect());
+        self
+    }
+
+    /// Sets the blob ids that do not exist.
+    pub fn with_not_found(mut self, not_found: impl IntoIterator<Item = impl Into<Id>>) -> Self {
+        self.not_found = Some(not_found.into_iter().map(Into::into).collect());
+        self
+    }
+}
+
 /// `Foo/set` arguments (RFC 8620 §5.3).
 ///
 /// `update` values are `PatchObject`s: maps of paths to new values, kept untyped.

@@ -367,6 +367,11 @@ SPDX-License-Identifier: GPL-3.0-or-later
 - Debug logs no longer show a password in the server address or the query
   of an event stream address. A server address with a user name and a
   password in it is now refused. Enter them in the account instead.
+- For developers: the `jmap-proto` crate has one `ParseRequest` and one
+  `ParseResponse<T>` in `methods` for `/parse`. `ContactCardParseRequest`,
+  `CalendarEventParseRequest` and the three `*ParseResponse` names are now
+  type aliases of them. Code that uses these names still compiles; a
+  trait implemented for both request names now conflicts.
 
 ## 0.8.0 (2026-12-01)
 
