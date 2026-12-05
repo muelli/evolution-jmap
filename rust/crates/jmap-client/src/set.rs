@@ -505,7 +505,10 @@ where
             merged.old_state = response.old_state;
         }
         if response.new_state.is_some() {
-            current_state = response.new_state.clone();
+            // Guard the next chunk only when the caller guarded the request.
+            if current_state.is_some() {
+                current_state = response.new_state.clone();
+            }
             merged.new_state = response.new_state;
         }
 

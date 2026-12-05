@@ -1006,3 +1006,60 @@ mod proptests {
         }
     }
 }
+
+/// Forwards to `inner` and runs `after_first_set` once, after the first `/set` answer.
+struct ChangeAfterFirstSet {
+    inner: LimitingTransport,
+    after_first_set: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
+}
+
+impl Transport for ChangeAfterFirstSet {
+    fn execute(&self, request: HttpRequest<'_>) -> Result<HttpResponse, TransportError> {
+        let is_set = request
+            .body
+            .is_some_and(|b| String::from_utf8_lossy(b).contains("/set\""));
+        let response = self.inner.execute(request)?;
+        if is_set && let Some(change) = self.after_first_set.lock().unwrap().take() {
+            change();
+        }
+        Ok(response)
+    }
+}
+
+#[test]
+fn unguarded_set_is_not_guarded_after_the_first_chunk() {
+    let (server, _client, _transport, account_id, calendar_id) = setup_test(2);
+    let other_client = Client::builder()
+        .connect(server.origin(), Credentials::none())
+        .unwrap();
+    let other_calendar = calendar_id.clone();
+    let other_account = account_id.clone();
+    let transport = ChangeAfterFirstSet {
+        inner: LimitingTransport::new(2),
+        after_first_set: std::sync::Mutex::new(Some(Box::new(move || {
+            let event =
+                CalendarEvent::simple(other_calendar, "Other", "2026-10-21T10:00:00", "PT1H");
+            other_client.event_create(&other_account, &event).unwrap();
+        }))),
+    };
+    let client = Client::builder()
+        .transport(transport)
+        .connect(server.origin(), Credentials::none())
+        .unwrap();
+
+    let mut set_req = SetRequest::<CalendarEvent>::new(account_id.clone());
+    for i in 0..3 {
+        let event = CalendarEvent::simple(
+            calendar_id.clone(),
+            &format!("Event {i}"),
+            "2026-10-20T10:00:00",
+            "PT1H",
+        );
+        set_req = set_req.create(format!("c{i}"), event);
+    }
+
+    let response = client
+        .event_set(&CalendarEventSetRequest::new(set_req))
+        .expect("a change by another client between chunks does not fail an unguarded set");
+    assert_eq!(response.created.as_ref().map_or(0, |m| m.len()), 3);
+}
