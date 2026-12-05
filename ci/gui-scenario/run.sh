@@ -49,7 +49,8 @@
 # and changes no other scenario's behaviour.
 #
 # GUI_SCENARIO_KILLS and GUI_SCENARIO_SEED go to the scenario unchanged.
-# So do GUI_SCENARIO_DROP_SECONDS and _FREEZE_SECONDS (new-mail-no-refresh).
+# So do GUI_SCENARIO_IDLE_SECONDS, _DROP_SECONDS, _FREEZE_SECONDS and, with
+# --live, GUI_SCENARIO_SMTP_URL, _USER and _PASSWORD (new-mail-no-refresh).
 # scenarios/sigkill-mail-sync.py reads them. The GUI_SCENARIO_SOAK_* settings
 # also go to the scenario unchanged; scenarios/soak.py reads them (see
 # ci/soak.sh). GUI_SCENARIO_SOAK_LOAD names a file outside this tree, so the
@@ -249,7 +250,8 @@ print(u.hostname, u.port or (443 if u.scheme == "https" else 80))
 		# environment. Never given a literal value here, so it never
 		# appears in this script, in its argv or in any log it writes.
 		live_env_args+=(-e GUI_SCENARIO_JMAP_URL -e GUI_SCENARIO_USER \
-			-e GUI_SCENARIO_PASSWORD -e GUI_SCENARIO_STATE_FILE)
+			-e GUI_SCENARIO_PASSWORD -e GUI_SCENARIO_STATE_FILE \
+			-e GUI_SCENARIO_SMTP_URL -e GUI_SCENARIO_SMTP_USER -e GUI_SCENARIO_SMTP_PASSWORD)
 		extra_flags=(--live)
 		# The state file is outside $ROOT (it holds a seeded account's
 		# password, so it belongs next to the other harness secrets, not
@@ -295,6 +297,7 @@ print(u.hostname, u.port or (443 if u.scheme == "https" else 80))
 		-e GUI_SCENARIO_SOAK_STALL_FAIL_MS \
 		-e GUI_SCENARIO_SOAK_LOAD \
 		-e GUI_SCENARIO_SOAK_FAULTS \
+		-e GUI_SCENARIO_IDLE_SECONDS \
 		-e GUI_SCENARIO_DROP_SECONDS \
 		-e GUI_SCENARIO_FREEZE_SECONDS \
 		-e GUI_SCENARIO_LOG_LEVEL \
@@ -448,8 +451,12 @@ run_scenario() {
 		GUI_SCENARIO_SOAK_LOAD="${GUI_SCENARIO_SOAK_LOAD:-}"
 		GUI_SCENARIO_OLD_DEB="${GUI_SCENARIO_OLD_DEB:-}"
 		GUI_SCENARIO_SOAK_FAULTS="${GUI_SCENARIO_SOAK_FAULTS:-}"
+		GUI_SCENARIO_IDLE_SECONDS="${GUI_SCENARIO_IDLE_SECONDS:-}"
 		GUI_SCENARIO_DROP_SECONDS="${GUI_SCENARIO_DROP_SECONDS:-}"
 		GUI_SCENARIO_FREEZE_SECONDS="${GUI_SCENARIO_FREEZE_SECONDS:-}"
+		GUI_SCENARIO_SMTP_URL="${GUI_SCENARIO_SMTP_URL:-}"
+		GUI_SCENARIO_SMTP_USER="${GUI_SCENARIO_SMTP_USER:-}"
+		GUI_SCENARIO_SMTP_PASSWORD="${GUI_SCENARIO_SMTP_PASSWORD:-}"
 		JMAP_LIVE_SERVER_REBASE_URLS="$live"
 	)
 

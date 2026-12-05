@@ -123,9 +123,9 @@ to the server. Run only one `--live` scenario at a time.
 Use a test account made for this purpose, never a real user's account. The
 test account and its mail, contacts and calendars change with every run.
 
-Five scenarios run this way today: `live-smoke` (checks the path itself,
+Six scenarios run this way today: `live-smoke` (checks the path itself,
 with no mock equivalent), `work-offline`, `delegates`,
-`offline-queue-visible` and `offline-draft-restart`. Other scenarios still
+`offline-queue-visible`, `offline-draft-restart` and `new-mail-no-refresh`. Other scenarios still
 run only against `jmap-mockd`.
 
 `delegates` looks up principals on the server. Turn its directory service on
@@ -481,8 +481,35 @@ must show no warning or error of evolution-jmap before the faults, and no
 error after them.
 
 With `--live`, set `GUI_SCENARIO_FREEZE_SECONDS` to longer than the WebSocket
-idle limit of the server. `GUI_SCENARIO_DROP_SECONDS` sets the length of the
-drop.
+idle limit of the server. `GUI_SCENARIO_IDLE_SECONDS` sets the length of step
+1, and `GUI_SCENARIO_DROP_SECONDS` sets the length of the drop. Each subject
+then has a tag of the run.
+
+To send each message over SMTP, set these variables too. The scenario then
+sends each message with implicit TLS, as this user, to the user of the
+account. It does not check the certificate.
+
+| Variable | Meaning |
+|---|---|
+| `GUI_SCENARIO_SMTP_URL` | `smtps://host:port` of the submission service |
+| `GUI_SCENARIO_SMTP_USER` | The sender, also the SMTP user name |
+| `GUI_SCENARIO_SMTP_PASSWORD` | The password of the sender |
+
+With the two-server lab (`docs/two-server-lab.md`), `alice@a.test` sends
+through `mail.a.test`, and that server sends to `mail.b.test` over SMTP. On
+the lab host:
+
+```console
+$ GUI_SCENARIO_JMAP_URL=http://127.0.0.1:18580 \
+  GUI_SCENARIO_USER=bob@b.test GUI_SCENARIO_PASSWORD=... \
+  GUI_SCENARIO_SMTP_URL=smtps://127.0.0.1:18465 \
+  GUI_SCENARIO_SMTP_USER=alice@a.test GUI_SCENARIO_SMTP_PASSWORD=... \
+  GUI_SCENARIO_IDLE_SECONDS=660 GUI_SCENARIO_FREEZE_SECONDS=900 \
+  ci/gui-scenario/run.sh --live new-mail-no-refresh
+```
+
+Stalwart closes a WebSocket after 10 minutes with no message from the
+client. The lab relay closes a connection after 10 minutes with no traffic.
 
 ### `mail-password-auth`
 

@@ -25,16 +25,24 @@ each fallback to HTTP in the log has a return to WebSocket after it, the log
 has no WARN or ERROR of our crates before the faults, and no ERROR after them.
 
 With `--live`, the account is the live user's. Set `GUI_SCENARIO_FREEZE_SECONDS`
-to longer than the WebSocket idle limit of the server, for example 900.
+to longer than the WebSocket idle limit of the server, for example 900, and
+`GUI_SCENARIO_IDLE_SECONDS` to longer than that limit too. With
+`GUI_SCENARIO_SMTP_URL` (`smtps://host:port`), `GUI_SCENARIO_SMTP_USER` and
+`GUI_SCENARIO_SMTP_PASSWORD`, each message comes over SMTP from that user, not
+from `Email/set`. A live subject has a tag of the run, so old mail does not
+match.
 """
 
 import os
 import re
 import signal
+import smtplib
+import ssl
 import subprocess
 import sys
 import time
 import urllib.parse
+from email.message import EmailMessage
 
 from scenario import (
     ARTIFACTS,
@@ -62,6 +70,9 @@ IDLE_LIMIT = 45
 ARRIVAL_SECONDS = 60
 DROP_SECONDS = int(os.environ.get("GUI_SCENARIO_DROP_SECONDS") or "50")
 FREEZE_SECONDS = int(os.environ.get("GUI_SCENARIO_FREEZE_SECONDS") or str(IDLE_LIMIT + 25))
+IDLE_SECONDS = int(os.environ.get("GUI_SCENARIO_IDLE_SECONDS") or str(IDLE_LIMIT + 15))
+SMTP_URL = os.environ.get("GUI_SCENARIO_SMTP_URL", "") if LIVE_USER else ""
+TAG = f" {int(time.time())}" if LIVE_USER else ""
 PROXY_PORT = int(MOCK_PORT) + 1
 PID_FILE = os.path.join(ARTIFACTS, "new-mail-proxy.pid")
 DROP_FILE = os.path.join(ARTIFACTS, "new-mail-drop")
@@ -109,6 +120,9 @@ def stop_proxy():
 
 def deliver(jmap, inbox, subject):
     """Add a new unread message to the Inbox, as a delivery does."""
+    subject += TAG
+    if SMTP_URL:
+        return deliver_smtp(subject)
     created = jmap.call("Email/set", {"create": {"n": {
         "mailboxIds": {inbox: True},
         "from": [{"name": "Sender", "email": "sender@example.test"}],
@@ -124,7 +138,29 @@ def deliver(jmap, inbox, subject):
     return time.monotonic()
 
 
+def deliver_smtp(subject):
+    """Submit a message to the live user over SMTP with implicit TLS."""
+    parsed = urllib.parse.urlsplit(SMTP_URL)
+    if parsed.scheme != "smtps":
+        raise ScenarioFailure(f"GUI_SCENARIO_SMTP_URL must be smtps://, not {parsed.scheme}://")
+    sender = os.environ["GUI_SCENARIO_SMTP_USER"]
+    message = EmailMessage()
+    message["From"], message["To"], message["Subject"] = sender, LIVE_USER, subject
+    message.set_content(f"{subject}.")
+    # A test server with a self-signed certificate.
+    context = ssl.create_default_context()
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
+    with smtplib.SMTP_SSL(parsed.hostname, parsed.port or 465, timeout=30,
+                          context=context) as smtp:
+        smtp.login(sender, os.environ["GUI_SCENARIO_SMTP_PASSWORD"])
+        smtp.send_message(message)
+    say(f"smtp: {sender} sent {subject!r}")
+    return time.monotonic()
+
+
 def expect_shown(subject, since):
+    subject += TAG
     wait_for(lambda: find(message_list(), "table cell", subject),
              f"message {subject!r} in the message list", timeout=ARRIVAL_SECONDS)
     say(f"the message list shows {subject!r} after {time.monotonic() - since:.1f} s")
@@ -184,8 +220,8 @@ def steps(jmap):
     first = connections()
     say(f"log: WebSocket in use ({first} connection)")
 
-    say(f"idle: no action for {IDLE_LIMIT + 15} s, longer than the idle limit of the server")
-    time.sleep(IDLE_LIMIT + 15)
+    say(f"idle: no action for {IDLE_SECONDS} s")
+    time.sleep(IDLE_SECONDS)
     expect_shown("New mail while idle", deliver(jmap, inbox, "New mail while idle"))
     if connections() != first:
         raise ScenarioFailure(
