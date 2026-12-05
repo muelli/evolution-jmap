@@ -91,7 +91,6 @@ mod concurrency;
 mod contacts;
 mod error;
 pub mod eventsource;
-#[cfg(feature = "websocket")]
 mod host_lookup;
 pub mod limits;
 mod mail;

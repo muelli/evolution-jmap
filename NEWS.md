@@ -17,6 +17,9 @@ SPDX-License-Identifier: GPL-3.0-or-later
 - A late error answer for a WebSocket request that timed out no longer
   fails the next request. Before, an error that named no request went
   to the one request still waiting, also when it was for another one.
+- A push connection without WebSocket to a server whose name does not
+  resolve in time tries again after the connect timeout. Before, a slow
+  name lookup could stop push for as long as the system resolver waited.
 - A WebSocket connect to a server whose name does not resolve in time
   gives up after the connect timeout, and a stopped operation stops it.
   Before, a slow name lookup could hold all requests of the account
