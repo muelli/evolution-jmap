@@ -299,7 +299,7 @@ Address={address}
 
 
 def write_collection_mail_account(
-    name="JMAP scenario mail", identity=("Alice", "alice@example.com"), user=None
+    name="JMAP scenario mail", identity=("Alice", "alice@example.com"), user=None, calendar=False
 ):
     """Write a mail account in a collection, as the account assistant makes it.
 
@@ -309,7 +309,8 @@ def write_collection_mail_account(
     has the account name: the account editor names the account after it.
     `user` gives the account a user name, so that Evolution asks for a
     password and sends Basic authentication, the same as
-    `write_standalone_mail_account`'s own `user`. Return the display name.
+    `write_standalone_mail_account`'s own `user`. `calendar` also turns on
+    the calendars of the collection. Return the display name.
     """
     credential = f"User={user}\n" if user else ""
     write_source(
@@ -322,7 +323,7 @@ Enabled=true
 BackendName=jmap
 Identity={identity[1]}
 ContactsEnabled=false
-CalendarEnabled=false
+CalendarEnabled={"true" if calendar else "false"}
 MailEnabled=true
 
 [Authentication]
