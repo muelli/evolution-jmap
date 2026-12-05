@@ -36,8 +36,12 @@
  * backend fail the run instead of hang it. */
 #define WAIT_SECONDS 30
 
+/* The maximum wait for a deleted child to go. The backend destroys the
+ * collection only after its undo window of 60 seconds. */
+#define DELETE_WAIT_SECONDS 90
+
 /* Polls `condition` every 100ms in a nested main loop, until it is TRUE or
- * `WAIT_SECONDS` is over. `collection-client.c::wait_for_children` uses the
+ * `seconds` are over. `collection-client.c::wait_for_children` uses the
  * same method. */
 typedef gboolean (*PollCondition) (gpointer user_data);
 
@@ -65,7 +69,8 @@ poll_tick_cb (gpointer user_data)
 
 static gboolean
 wait_until (PollCondition condition,
-            gpointer user_data)
+            gpointer user_data,
+            guint seconds)
 {
 	Poll poll;
 	GSource *tick;
@@ -76,7 +81,7 @@ wait_until (PollCondition condition,
 	poll.condition = condition;
 	poll.user_data = user_data;
 	poll.loop = g_main_loop_new (NULL, FALSE);
-	poll.deadline = g_get_monotonic_time () + WAIT_SECONDS * G_TIME_SPAN_SECOND;
+	poll.deadline = g_get_monotonic_time () + seconds * G_TIME_SPAN_SECOND;
 	poll.satisfied = FALSE;
 
 	tick = g_timeout_source_new (100);
@@ -137,6 +142,14 @@ child_appeared (gpointer user_data)
 	find->found = address_book_child_of (find->registry, find->parent_uid);
 
 	return find->found != NULL;
+}
+
+static gboolean
+source_is_disabled (gpointer user_data)
+{
+	ESource *source = user_data;
+
+	return !e_source_get_enabled (source);
 }
 
 static gboolean
@@ -210,7 +223,7 @@ main (gint argc,
 
 	/* `e_source_remote_create_sync` needs this flag. The first populate
 	 * sets it. */
-	if (!wait_until (account_is_remote_creatable, account)) {
+	if (!wait_until (account_is_remote_creatable, account, WAIT_SECONDS)) {
 		g_print ("account-creatable=0\n");
 		g_object_unref (account);
 		g_object_unref (registry);
@@ -250,7 +263,7 @@ main (gint argc,
 	find.registry = registry;
 	find.parent_uid = account_uid;
 	find.found = NULL;
-	if (!wait_until (child_appeared, &find)) {
+	if (!wait_until (child_appeared, &find, WAIT_SECONDS)) {
 		g_print ("created=0\n");
 		g_object_unref (registry);
 		return 1;
@@ -263,15 +276,22 @@ main (gint argc,
 	 * `remote-deletable` flag, which `child_added` in
 	 * `jmap-backend-collection` sets on each child. */
 	removed = e_source_remote_delete_sync (created, NULL, &error);
-	g_object_unref (created);
 	if (!removed) {
 		g_printerr ("e_source_remote_delete_sync: %s\n", error->message);
 		g_error_free (error);
+		g_object_unref (created);
 		g_object_unref (registry);
 		return 1;
 	}
 
-	if (!wait_until (child_is_gone, &find)) {
+	/* The backend first hides the child for the undo window. The child goes
+	 * only after the server destroyed the collection. */
+	g_print ("delete-pending=%d\n",
+		wait_until (source_is_disabled, created, WAIT_SECONDS) &&
+		!child_is_gone (&find));
+	g_object_unref (created);
+
+	if (!wait_until (child_is_gone, &find, DELETE_WAIT_SECONDS)) {
 		g_print ("deleted=0\n");
 		g_object_unref (registry);
 		return 1;
