@@ -27,6 +27,7 @@ sudo ci/two-server-lab.sh reset   # delete all data, then start again
 sudo ci/two-server-lab.sh mail-matrix     # mail cases between the servers
 sudo LAB_CAL_AGENT=/path/to/cal-agent ci/two-server-lab.sh invite-matrix
 sudo LAB_CAL_AGENT=/path/to/cal-agent ci/two-server-lab.sh sharing-matrix
+sudo LAB_CAL_AGENT=/path/to/cal-agent ci/two-server-lab.sh mixed-matrix
 ```
 
 The first `up` makes the servers and the accounts. This takes approximately
@@ -126,6 +127,41 @@ Thus the server of `dave` puts the invitation of `bob` in the calendar
 without an answer. `carol` adds `alice` to her address book for the same
 reason.
 
+## Mixed matrix
+
+`mixed-matrix` does the cases of the mail matrix and of the invite matrix
+again. `bob@b.test` uses the protocols of a client without JMAP: IMAPS,
+SMTP submission (port 465), CalDAV and CardDAV (HTTPS). `alice@a.test` and
+`dave@a.test` use JMAP. You can give case names (for example `mail_bcc`,
+`invite_matrix`, or `mail` for all mail cases). The invite cases need
+`LAB_CAL_AGENT`.
+
+The client of `bob` does the same steps as Evolution:
+
+- To send, it sends the message over SMTP without the Bcc field, then
+  stores the full message in the Sent folder with IMAP `APPEND`.
+- To read, it gets the message with IMAP `FETCH BODY.PEEK[]`.
+- Stalwart gives `calendar-auto-schedule` in the `DAV` header. Thus the
+  Evolution CalDAV backend lets the server send the iTIP messages. To
+  answer an invitation, the client changes `PARTSTAT` and writes the event
+  with `PUT`. If the event is not in the calendar, the client writes the
+  event from the invitation mail.
+- It sends a counter proposal as an iMIP message over SMTP.
+
+Mail cases in both directions: plain, HTML with an inline image, non-ASCII,
+attachments (1 MB and 25 MB from `bob`), reply and forward, Bcc. Only
+`alice` sends later (`FUTURERELEASE`); Evolution keeps a later SMTP message
+in its local Outbox. `bob` sends to an unknown user on server `a` and gets
+a delivery status notification in his inbox. Server `b` refuses an
+over-size message from `bob` at submission.
+
+The invite cases are the cases of the invite matrix. Each check of `bob`
+reads his calendar with a CalDAV `REPORT` and his iMIP mails with IMAP.
+One more case adds `alice` to the address book of `bob` with CardDAV.
+Then the server of `bob` puts the next invitation of `alice` in his
+calendar, and `bob` answers with a `PUT` on that event. At the end, `bob`
+removes the card.
+
 ## A different client
 
 Each case has a send step and checks. The checks read both accounts with
@@ -179,4 +215,4 @@ Environment variables change the defaults:
 | `LAB_BIND` | all host addresses |
 | `LAB_PREFIX` | `twolab` (names of containers and networks) |
 | `LAB_B_MAX_SIZE` | `41943040` (SMTP size limit of server `b`, set by the matrix) |
-| `LAB_CAL_AGENT` | `cal-agent` (path of the program for `invite-matrix` and `sharing-matrix`) |
+| `LAB_CAL_AGENT` | `cal-agent` (path of the program for `invite-matrix`, `sharing-matrix` and `mixed-matrix`) |
