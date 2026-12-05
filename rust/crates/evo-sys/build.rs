@@ -173,6 +173,11 @@ const ALLOWED_FUNCTIONS: &[&str] = &[
     // against. The shell singleton is the one place certain to hold one.
     "e_shell_get_default",
     "e_shell_get_registry",
+    // The clients that Evolution opened. Their capabilities hold the version
+    // of the book and calendar backends.
+    "e_shell_get_client_cache",
+    "e_client_cache_ref_cached_client",
+    "e_client_get_capabilities",
     // Whether the shell is offline, checked before a settings page's own
     // network call so it can report "you are offline" at once instead of
     // waiting out a connection timeout.
@@ -670,6 +675,9 @@ const BLOCKED_EVO_TYPES: &[&str] = &[
     // extensions reach only as pointers. `EMailReader` appears twice,
     // spelled exactly, so `EMailReaderActionGroup` stays generatable.
     "_?EShell[A-Za-z]*",
+    // The client cache and its EDS client: `EClient`, `EClientCache` and
+    // their `Class` and `Private` structs.
+    "_?EClient(Cache)?(Class|Private)?",
     "_?EMailBrowser[A-Za-z]*",
     "_?EMailReader",
     "_?EMailReaderInterface",
@@ -704,6 +712,10 @@ const BLOCKED_EVO_TYPES: &[&str] = &[
 /// [`GTK_HANDLES`]: nothing here subclasses any of them, or reads a field of
 /// one.
 const EVO_HANDLES: &[&str] = &[
+    // The client cache of the shell, and the EDS client that it gives. This
+    // crate reads only the capabilities of a client.
+    "EClientCache",
+    "EClient",
     // The subject of `tests/page.rs`. It is what
     // `e_mail_config_service_backend_get_page` and
     // `e_mail_config_service_page_get_email_address` work with.

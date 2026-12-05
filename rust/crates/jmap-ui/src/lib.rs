@@ -51,4 +51,5 @@ pub mod snooze;
 pub(crate) mod tree_list;
 pub mod undo_delete;
 pub mod vacation;
+pub mod version_mix;
 pub mod widget;
