@@ -508,6 +508,8 @@ const ALLOWED_GTK_FUNCTIONS: &[&str] = &[
     // reaches that row from the button it was pressed on.
     "gtk_container_remove",
     "gtk_widget_get_parent",
+    // The rule dialog reserves the width of its widest row before it shows.
+    "gtk_widget_get_preferred_width",
     // The results table of the collection wizard. `jmap-config` reads and
     // writes its `GtkTreeStore` through the iterator that
     // `gtk_tree_model_foreach` gives, so this crate allocates no
