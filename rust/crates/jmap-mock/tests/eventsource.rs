@@ -226,3 +226,30 @@ fn closeafter_no_keeps_the_connection_open_past_one_push() {
         }
     }
 }
+
+#[test]
+fn a_held_eventsource_gets_its_response_head_only_after_the_release() {
+    let server = MockServer::builder().start();
+    let hold = server.hold_event_source();
+    let stream = open_eventsource(&server, "types=*&closeafter=no&ping=0");
+    let mut reader = BufReader::new(stream);
+    server.wait_for_event_source_subscriber(Duration::from_secs(5));
+
+    reader
+        .get_ref()
+        .set_read_timeout(Some(Duration::from_millis(200)))
+        .expect("set the read timeout");
+    let mut status = String::new();
+    assert!(
+        reader.read_line(&mut status).is_err(),
+        "the held request got a response: {status}"
+    );
+
+    hold.release();
+    reader
+        .get_ref()
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("set the read timeout");
+    reader.read_line(&mut status).expect("read the status line");
+    assert!(status.starts_with("HTTP/1.1 200"), "{status}");
+}

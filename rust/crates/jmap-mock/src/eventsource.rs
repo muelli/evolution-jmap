@@ -53,16 +53,20 @@ fn parse_params(query: &str) -> EventSourceParams {
 /// Subscribe this request and stream events on one dedicated thread.
 pub fn spawn_and_respond(request: tiny_http::Request, query: &str, state: &Mutex<ServerState>) {
     let params = parse_params(query);
-    let (receiver, hostile_unknown, hostile_invalid_utf8) = {
+    let (receiver, hold, hostile_unknown, hostile_invalid_utf8) = {
         let mut state = state.lock().expect("mock state lock");
         (
             state.event_source.subscribe(params.types.clone()),
+            state.event_source.hold.clone(),
             state.has_hostile(crate::hostile::HostileScenario::EventsourceUnknown),
             state.has_hostile(crate::hostile::HostileScenario::InvalidUtf8EventSource)
                 || state.has_hostile(crate::hostile::HostileScenario::InvalidUtf8),
         )
     };
     std::thread::spawn(move || {
+        if let Some(hold) = hold {
+            hold.arrive_and_wait();
+        }
         let mut writer = request.into_writer();
         let head = "HTTP/1.1 200 OK\r\n\
              Content-Type: text/event-stream\r\n\
