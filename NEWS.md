@@ -108,10 +108,11 @@ SPDX-License-Identifier: GPL-3.0-or-later
 - A change on the server in the moment when Evolution connects shows at
   once. Before, a change in the short time before the push connection was
   ready could wait for the next change or the next scheduled check.
-- A change on the server just before push connects is now shown also on
-  a server with no WebSocket push. Evolution refreshes one time when the
-  EventSource stream connects for the first time. Before, such a change
-  waited for the next change or the next periodic refresh.
+- A change on the server just before push connects is now shown also
+  when push uses EventSource: on a server with no WebSocket push, and
+  while the WebSocket is down. Evolution refreshes one time when the
+  EventSource stream connects. Before, such a change waited for the next
+  change or the next periodic refresh.
 - While Send Later sends a message to the server, the message window is
   locked, as it is for Send. Before, you could edit the message in this
   time, and the server got the message without the edit.

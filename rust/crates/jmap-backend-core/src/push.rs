@@ -128,8 +128,12 @@ impl UnifiedGaps {
 
     /// Records the gap that `item` or a changed `reconnects` shows. The first
     /// mode report is the first connect, not a gap. With WebSocket as its
-    /// mode, push is up; the EventSource of the other modes can still connect.
+    /// mode, push is up. The EventSource of the other modes reports its own
+    /// connect, and each such connect is a gap.
     fn observe(&mut self, item: Option<&UnifiedPushItem>, reconnects: u64) {
+        if let Some(UnifiedPushItem::FallbackConnected) = item {
+            self.pending = true;
+        }
         if let Some(UnifiedPushItem::ModeChanged { mode, .. }) = item {
             if self.seen_mode {
                 self.pending = true;
@@ -1154,10 +1158,13 @@ mod tests {
 
     #[test]
     fn a_first_mode_without_websocket_is_not_a_connection() {
-        // The EventSource of the fallback has no report of its first connect.
+        // The EventSource of the fallback reports its own connect.
         let mut gaps = UnifiedGaps::new(0);
         gaps.observe(Some(&mode(TransportMode::HttpFallback)), 0);
         assert!(gaps.take().is_none());
+        gaps.observe(Some(&UnifiedPushItem::FallbackConnected), 0);
+        assert!(matches!(gaps.take(), Some(PushEvent::Reconnected)));
+        assert!(gaps.take().is_none(), "one event for one connect");
         gaps.observe(Some(&mode(TransportMode::WebSocket)), 0);
         assert!(matches!(gaps.take(), Some(PushEvent::Reconnected)));
     }

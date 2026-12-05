@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use jmap_client::{
-    Client, Credentials, TransportMode, WebSocketLimits, WebSocketTimeouts,
+    Client, Credentials, TransportMode, UnifiedPushItem, WebSocketLimits, WebSocketTimeouts,
     WebSocketTransportConfig,
 };
 use jmap_mock::MockServer;
@@ -113,6 +113,43 @@ fn requests_and_push_share_one_websocket_connection() {
     );
     assert_eq!(server.active_websocket_connections(), 1);
 
+    sub.stop();
+}
+
+#[test]
+fn the_fallback_eventsource_reports_its_connect_before_its_first_change() {
+    let server = MockServer::builder().refuse_websocket_upgrade(true).start();
+    let client = Client::builder()
+        .websocket_config(fast_ws_config())
+        .connect(server.origin(), Credentials::none())
+        .expect("connect");
+    let mut sub = client.unified_push(&["Email"]).expect("start unified push");
+
+    server.wait_for_event_source_subscriber(Duration::from_secs(2));
+    let change = state_change("A1", "Email", "100");
+    server.push_state_change(&change);
+
+    let mut items = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        match sub.recv_item_timeout(Duration::from_millis(100)) {
+            Some(UnifiedPushItem::State(_)) => {
+                items.push("state");
+                break;
+            }
+            Some(UnifiedPushItem::FallbackConnected) => items.push("connected"),
+            Some(UnifiedPushItem::ModeChanged { mode, .. }) => {
+                assert_eq!(mode, TransportMode::HttpFallback);
+                items.push("mode");
+            }
+            None => {}
+        }
+    }
+    assert_eq!(
+        items,
+        ["mode", "connected", "state"],
+        "the fallback stream must report its connect before its first change"
+    );
     sub.stop();
 }
 

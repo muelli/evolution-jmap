@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! A change before the push stream is up gets one refresh on the first
-//! connect, for EventSource and for a second WebSocket that carries only push.
+//! connect, for EventSource, for a second WebSocket that carries only push,
+//! and for the EventSource fallback of the shared WebSocket.
 
 use std::collections::BTreeMap;
 use std::ptr;
@@ -12,6 +13,7 @@ use std::time::Duration;
 use gobject_sys::{G_TYPE_OBJECT, GObject, g_object_new_with_properties, g_object_unref};
 use jmap_backend_core::push;
 use jmap_client::transport::UreqTransport;
+use jmap_client::ws_transport::WebSocketTransportConfig;
 use jmap_client::{Client, Credentials};
 use jmap_mock::MockServer;
 use jmap_proto::State;
@@ -89,6 +91,27 @@ fn a_change_before_the_second_push_socket_is_up_gets_a_refresh_on_the_first_conn
     // gets its own socket.
     let client = Client::builder()
         .transport(UreqTransport::default())
+        .connect(server.origin(), Credentials::bearer("token"))
+        .expect("connect");
+    expect_a_refresh_on_the_first_connect(&server, &client, true);
+    assert_eq!(server.websocket_requests(), 0);
+}
+
+#[test]
+fn a_change_before_the_fallback_eventsource_is_up_gets_a_refresh_on_its_connect() {
+    // The server offers WebSocket push but refuses the upgrade, so the push
+    // of the shared socket uses its EventSource fallback.
+    let server = MockServer::builder()
+        .refuse_websocket_upgrade(true)
+        .bearer_token("token")
+        .start();
+    let client = Client::builder()
+        .websocket_config(WebSocketTransportConfig {
+            initial_backoff: Duration::from_secs(30),
+            max_backoff: Duration::from_secs(30),
+            event_source_ping_seconds: 0,
+            ..WebSocketTransportConfig::default()
+        })
         .connect(server.origin(), Credentials::bearer("token"))
         .expect("connect");
     expect_a_refresh_on_the_first_connect(&server, &client, true);
