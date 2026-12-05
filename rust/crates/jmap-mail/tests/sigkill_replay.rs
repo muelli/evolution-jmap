@@ -29,12 +29,13 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use common::Account;
+use eds_sys::compat::{summary_dup_uids, summary_free_uids};
 use eds_sys::{
     CAMEL_MESSAGE_FLAGGED, CAMEL_MESSAGE_SEEN, CAMEL_STORE_FOLDER_NONE, CamelFolder,
     CamelFolderSummary, camel_folder_get_folder_summary, camel_folder_refresh_info_sync,
-    camel_folder_summary_free_array, camel_folder_summary_get, camel_folder_summary_get_array,
-    camel_folder_summary_get_saved_count, camel_folder_summary_get_unread_count,
-    camel_folder_summary_save, camel_message_info_get_flags, camel_store_get_folder_sync,
+    camel_folder_summary_get, camel_folder_summary_get_saved_count,
+    camel_folder_summary_get_unread_count, camel_folder_summary_save, camel_message_info_get_flags,
+    camel_store_get_folder_sync,
 };
 use glib_sys::{GError, GFALSE, g_clear_error, gpointer};
 use gobject_sys::{GParamSpec, g_object_unref, g_signal_connect_data};
@@ -517,11 +518,11 @@ fn server_inbox(server: &MockServer, inbox: &Id) -> BTreeMap<String, (bool, bool
 /// `folder` must be a live folder of this provider.
 unsafe fn summary_rows(folder: *mut CamelFolder) -> (BTreeMap<String, (bool, bool)>, usize, usize) {
     // SAFETY: the contract above. Each row reference is released after use,
-    // and the array goes back through Camel's own free function.
+    // and the array goes back through the free function of its accessor.
     unsafe {
         let summary: *mut CamelFolderSummary = camel_folder_get_folder_summary(folder);
         assert!(!summary.is_null(), "the folder has no summary");
-        let uids = camel_folder_summary_get_array(summary);
+        let uids = summary_dup_uids(summary);
         let mut rows = BTreeMap::new();
         for index in 0..(*uids).len as usize {
             let uid = (*(*uids).pdata.add(index)).cast::<std::ffi::c_char>();
@@ -537,7 +538,7 @@ unsafe fn summary_rows(folder: *mut CamelFolder) -> (BTreeMap<String, (bool, boo
                 ),
             );
         }
-        camel_folder_summary_free_array(uids);
+        summary_free_uids(uids);
         let saved = camel_folder_summary_get_saved_count(summary) as usize;
         let unread = camel_folder_summary_get_unread_count(summary) as usize;
         (rows, saved, unread)
