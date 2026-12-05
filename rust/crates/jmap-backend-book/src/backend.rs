@@ -325,14 +325,16 @@ unsafe extern "C" fn get_changes_sync(
     cancellable: *mut GCancellable,
     error: *mut *mut GError,
 ) -> gboolean {
+    let mut list_instead = false;
     // SAFETY: as `connect_sync`.
     unsafe {
-        with_connection(
+        let reported = with_connection(
             "get_changes_sync",
             meta_backend,
             cancellable,
             error,
             |sync, error| {
+                list_instead = false;
                 match ops::get_changes(
                     sync,
                     last_sync_tag,
@@ -353,27 +355,34 @@ unsafe extern "C" fn get_changes_sync(
                         GTRUE
                     }
                     Outcome::Failed => GFALSE,
-                    // Fall back to parent EBookMetaBackend implementation when changes cannot be calculated.
                     Outcome::ListInstead => {
-                        match parent_class().and_then(|class| class.get_changes_sync) {
-                            Some(chain_up) => chain_up(
-                                meta_backend,
-                                last_sync_tag,
-                                is_repeat,
-                                out_new_sync_tag,
-                                out_repeat,
-                                out_created_objects,
-                                out_modified_objects,
-                                out_removed_objects,
-                                cancellable,
-                                error,
-                            ),
-                            None => fail_offline(error),
-                        }
+                        list_instead = true;
+                        GTRUE
                     }
                 }
             },
-        )
+        );
+        if !list_instead {
+            return reported;
+        }
+        // The parent lists the address book when the changes cannot be calculated.
+        // It takes the connect lock of EDS. A sign-in holds that lock and waits for
+        // the session lock, so chain up only after `with_connection` released it.
+        match parent_class().and_then(|class| class.get_changes_sync) {
+            Some(chain_up) => chain_up(
+                meta_backend,
+                last_sync_tag,
+                is_repeat,
+                out_new_sync_tag,
+                out_repeat,
+                out_created_objects,
+                out_modified_objects,
+                out_removed_objects,
+                cancellable,
+                error,
+            ),
+            None => fail_offline(error),
+        }
     }
 }
 
