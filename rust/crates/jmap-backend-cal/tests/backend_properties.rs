@@ -280,6 +280,19 @@ fn capabilities_advertise_unsupported_alarms_and_this_and_prior() {
     );
 }
 
+/// Evolution shows the colour of one event in its editor only with this capability.
+#[test]
+fn capabilities_offer_a_colour_for_each_event() {
+    let backend = Backend::offline(None);
+    let caps = backend
+        .property(c"capabilities")
+        .expect("capabilities property must be returned");
+    assert!(
+        caps.split(',').any(|cap| cap == "component-color"),
+        "{caps:?}"
+    );
+}
+
 #[test]
 fn cal_email_address_resolves_default_participant_identity_on_connect() {
     let server = server_with_calendar();
