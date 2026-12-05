@@ -365,14 +365,17 @@ pub(crate) enum WsStream {
 pub(crate) struct CountingWsStream {
     inner: WsStream,
     bytes_written: u64,
-    handshake: Option<HandshakeBound>,
+    bound: Option<IoBound>,
 }
 
-/// How often a handshake read or write wakes to check its deadline and cancel flag.
-const HANDSHAKE_POLL: Duration = Duration::from_millis(50);
+/// How often a bounded read or write wakes to check its deadline and cancel flag.
+const BOUND_POLL: Duration = Duration::from_millis(50);
 
-/// The deadline and cancel flag of the TLS and upgrade handshake.
-struct HandshakeBound {
+/// The read timeout of the open socket, so the reader thread polls often.
+const READER_POLL: Duration = Duration::from_millis(20);
+
+/// The deadline and cancel flag of the handshake or of the write of one request.
+struct IoBound {
     deadline: Instant,
     cancel: Option<CancelFlag>,
 }
@@ -382,7 +385,7 @@ impl CountingWsStream {
         Self {
             inner,
             bytes_written: 0,
-            handshake: None,
+            bound: None,
         }
     }
 
@@ -391,21 +394,21 @@ impl CountingWsStream {
         &mut self,
         mut op: impl FnMut(&mut WsStream) -> std::io::Result<T>,
     ) -> std::io::Result<T> {
-        let Some(bound) = &self.handshake else {
+        let Some(bound) = &self.bound else {
             return op(&mut self.inner);
         };
         loop {
             if bound.cancel.as_ref().is_some_and(CancelFlag::is_cancelled) {
-                return Err(std::io::Error::other("websocket handshake cancelled"));
+                return Err(std::io::Error::other("websocket I/O cancelled"));
             }
             let remaining = bound.deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::TimedOut,
-                    "websocket handshake timed out",
+                    "websocket I/O timed out",
                 ));
             }
-            let slice = Some(remaining.min(HANDSHAKE_POLL));
+            let slice = Some(remaining.min(BOUND_POLL));
             let _ = self.inner.set_read_timeout(slice);
             let _ = self.inner.set_write_timeout(slice);
             match op(&mut self.inner) {
@@ -728,7 +731,7 @@ impl WebSocketConnection {
             .max_frame_size(Some(limits.max_frame_size));
 
         let mut stream = CountingWsStream::new(ws_stream);
-        stream.handshake = Some(HandshakeBound {
+        stream.bound = Some(IoBound {
             deadline,
             cancel: cancel.clone(),
         });
@@ -742,7 +745,7 @@ impl WebSocketConnection {
                     }
                 },
             )?;
-        ws.get_mut().handshake = None;
+        ws.get_mut().bound = None;
 
         // RFC 8887 Section 2.1: the server MUST select the "jmap" subprotocol.
         let negotiated = response
@@ -764,9 +767,7 @@ impl WebSocketConnection {
 
         // Switch to a low read timeout so the reader thread can poll cancellation,
         // keepalive timers, and closure.
-        let _ = ws
-            .get_ref()
-            .set_read_timeout(Some(Duration::from_millis(20)));
+        let _ = ws.get_ref().set_read_timeout(Some(READER_POLL));
         let _ = raw_socket.set_write_timeout(Some(timeouts.request));
 
         let ws = Arc::new(Mutex::new(ws));
@@ -1044,7 +1045,7 @@ impl WebSocketConnection {
                 limit: size_limit,
             }));
         }
-        {
+        let start = {
             let mut guard = self.ws.lock().map_err(|_| {
                 self.pending.lock().unwrap().remove(&id);
                 SendRequestError::NotSent(Error::Transport("websocket lock poisoned".into()))
@@ -1055,10 +1056,31 @@ impl WebSocketConnection {
                     "connection is closed".into(),
                 )));
             }
+            if cancel.as_ref().is_some_and(CancelFlag::is_cancelled) {
+                self.pending.lock().unwrap().remove(&id);
+                return Err(SendRequestError::Other(Error::Cancelled));
+            }
+            let start = Instant::now();
             let written_before = guard.get_ref().bytes_written();
-            if let Err(e) = guard.send(tungstenite::Message::Text(json.into())) {
+            guard.get_mut().bound = Some(IoBound {
+                deadline: start + self.timeouts.request,
+                cancel: cancel.clone(),
+            });
+            let sent = guard
+                .send(tungstenite::Message::Text(json.into()))
+                .and_then(|()| guard.flush());
+            guard.get_mut().bound = None;
+            let _ = guard.get_ref().set_read_timeout(Some(READER_POLL));
+            let _ = guard
+                .get_ref()
+                .set_write_timeout(Some(self.timeouts.request));
+            if let Err(e) = sent {
                 self.pending.lock().unwrap().remove(&id);
                 self.closed.store(true, Ordering::Release);
+                // A cancel stops the write before the frame is whole: the server cannot run it.
+                if cancel.as_ref().is_some_and(CancelFlag::is_cancelled) {
+                    return Err(SendRequestError::Other(Error::Cancelled));
+                }
                 let written_after = guard.get_ref().bytes_written();
                 let err = Error::Transport(format!("failed to send websocket frame: {e}"));
                 if written_after == written_before {
@@ -1066,19 +1088,9 @@ impl WebSocketConnection {
                 }
                 return Err(SendRequestError::AfterSend(err));
             }
-            if let Err(e) = guard.flush() {
-                self.pending.lock().unwrap().remove(&id);
-                self.closed.store(true, Ordering::Release);
-                let written_after = guard.get_ref().bytes_written();
-                let err = Error::Transport(format!("failed to flush websocket frame: {e}"));
-                if written_after == written_before {
-                    return Err(SendRequestError::NotSent(err));
-                }
-                return Err(SendRequestError::AfterSend(err));
-            }
-        }
+            start
+        };
 
-        let start = std::time::Instant::now();
         let timeout = self.timeouts.request;
         loop {
             if cancel.as_ref().is_some_and(CancelFlag::is_cancelled) {
@@ -1974,7 +1986,7 @@ fn connect_and_stream_push(
         .max_frame_size(Some(config.limits.max_frame_size));
 
     let mut stream = CountingWsStream::new(ws_stream);
-    stream.handshake = Some(HandshakeBound {
+    stream.bound = Some(IoBound {
         deadline,
         cancel: Some(cancel.clone()),
     });
@@ -1984,7 +1996,7 @@ fn connect_and_stream_push(
     }
     let (mut ws, response) =
         handshake.map_err(|e| Error::Transport(format!("websocket handshake failed: {e}")))?;
-    ws.get_mut().handshake = None;
+    ws.get_mut().bound = None;
 
     let negotiated = response
         .headers()
@@ -2000,9 +2012,7 @@ fn connect_and_stream_push(
         )));
     }
 
-    let _ = ws
-        .get_ref()
-        .set_read_timeout(Some(Duration::from_millis(20)));
+    let _ = ws.get_ref().set_read_timeout(Some(READER_POLL));
     // The handshake left its last short slice as the write timeout.
     let _ = ws
         .get_ref()
@@ -2233,6 +2243,69 @@ mod tests {
         srv_done_rx
             .recv_timeout(Duration::from_secs(5))
             .expect("server thread finished");
+        server_thread.join().unwrap();
+    }
+
+    #[test]
+    fn a_request_write_restores_the_socket_timeouts() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr = listener.local_addr().unwrap();
+        let (done_tx, done_rx) = mpsc::channel::<()>();
+        let server_thread = thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("accept");
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+            #[allow(clippy::result_large_err)]
+            let mut ws = tungstenite::accept_hdr(
+                stream,
+                |_req: &tungstenite::handshake::server::Request,
+                 mut resp: tungstenite::handshake::server::Response| {
+                    resp.headers_mut().insert(
+                        "Sec-WebSocket-Protocol",
+                        tungstenite::http::HeaderValue::from_static("jmap"),
+                    );
+                    Ok(resp)
+                },
+            )
+            .expect("ws accept");
+            // Read the request and never answer it.
+            let _ = ws.read();
+            let _ = done_rx.recv_timeout(Duration::from_secs(5));
+        });
+
+        let request_timeout = Duration::from_millis(300);
+        let conn = WebSocketConnection::connect_with_params(WebSocketConnectParams {
+            url: format!("ws://{addr}/jmap/ws"),
+            supports_push: false,
+            auth_header: None,
+            limiter: Arc::new(ConcurrencyLimiter::new(None)),
+            max_size_request: Arc::new(AtomicU64::new(0)),
+            timeouts: WebSocketTimeouts {
+                connect: Duration::from_secs(2),
+                request: request_timeout,
+            },
+            keepalive: WebSocketKeepalive::default(),
+            limits: WebSocketLimits::default(),
+            on_state_change: None,
+            cancel: None,
+            on_close: None,
+        })
+        .map_err(WsConnectFailure::into_error)
+        .expect("connect websocket");
+
+        let request = WebSocketRequest::new(["urn:ietf:params:jmap:core"]);
+        let result = conn.send_request_detailed(request, None);
+        assert!(
+            matches!(result, Err(SendRequestError::AfterSend(_))),
+            "a request with no answer must time out after the write"
+        );
+        assert!(!conn.is_closed(), "a timed out answer keeps the socket");
+        assert_eq!(conn.raw_socket.read_timeout().unwrap(), Some(READER_POLL));
+        assert_eq!(
+            conn.raw_socket.write_timeout().unwrap(),
+            Some(request_timeout)
+        );
+        let _ = done_tx.send(());
+        drop(conn);
         server_thread.join().unwrap();
     }
 }
