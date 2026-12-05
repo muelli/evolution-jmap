@@ -4,16 +4,19 @@
 //! Drives one calendar account through `CalSync`, the path the Evolution
 //! calendar backend takes, for `ci/two-server-lab.sh invite-matrix`.
 //!
-//! `cal-agent <origin> <user>` reads the password from the first stdin line,
-//! then one JSON command per line, and writes one JSON answer per line:
+//! `cal-agent <origin> <user> [account [calendar]]` reads the password from
+//! the first stdin line, then one JSON command per line, and writes one JSON answer per line:
 //! `{"op":"list"}`, `{"op":"save","ics":..,"id":..,"itip":..}`,
 //! `{"op":"remove","id":..,"itip":..}`. `itip` is `send` (the default),
-//! `suppress`, `received` or `received-noreply`.
+//! `suppress`, `received` or `received-noreply`. Without `account`, it uses
+//! the primary calendar account; a shared account works as a shared
+//! calendar in Evolution.
 
 use std::io::{BufRead, Write};
 
 use jmap_cal_sync::{CalSync, ComponentInfo, Itip};
 use jmap_client::{Client, Credentials};
+use jmap_proto::Id;
 use jmap_proto::session::CAPABILITY_CALENDARS;
 use serde_json::{Value, json};
 
@@ -57,7 +60,9 @@ fn run(sync: &CalSync, command: &Value) -> Result<Value, String> {
 fn main() {
     let mut args = std::env::args().skip(1);
     let (Some(origin), Some(user)) = (args.next(), args.next()) else {
-        eprintln!("usage: cal-agent <origin> <user> (password on the first stdin line)");
+        eprintln!(
+            "usage: cal-agent <origin> <user> [account [calendar]] (password on the first stdin line)"
+        );
         std::process::exit(2);
     };
     let stdin = std::io::stdin();
@@ -68,18 +73,22 @@ fn main() {
         .connect(&origin, Credentials::Basic { user, password })
         .unwrap_or_else(|e| panic!("cannot connect to {origin}: {e}"));
     let session = client.session();
-    let account = session
-        .primary_accounts
-        .get(CAPABILITY_CALENDARS)
-        .expect("the session names a calendar account")
-        .clone();
-    let calendars = client.calendars(&account).expect("Calendar/get");
-    let calendar = calendars
-        .iter()
-        .find(|c| c.is_default == Some(true))
-        .or(calendars.first())
-        .and_then(|c| c.id.clone())
-        .expect("the account has a calendar");
+    let account = args.next().map(Id::new).unwrap_or_else(|| {
+        session
+            .primary_accounts
+            .get(CAPABILITY_CALENDARS)
+            .expect("the session names a calendar account")
+            .clone()
+    });
+    let calendar = args.next().map(Id::new).unwrap_or_else(|| {
+        let calendars = client.calendars(&account).expect("Calendar/get");
+        calendars
+            .iter()
+            .find(|c| c.is_default == Some(true))
+            .or(calendars.first())
+            .and_then(|c| c.id.clone())
+            .expect("the account has a calendar")
+    });
     let sync = CalSync::new(client, account, calendar).with_server_scheduling(true);
     let mut out = std::io::stdout().lock();
     for line in lines.map_while(Result::ok) {
