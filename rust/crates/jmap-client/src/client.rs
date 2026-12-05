@@ -758,6 +758,7 @@ impl Client {
         let mut moved_to_websocket = false;
         loop {
             attempt += 1;
+            let known_state = self.last_session_state();
             let methods = MethodList(&request.method_calls);
             let result: Result<Response, Error> = {
                 #[cfg(feature = "websocket")]
@@ -845,7 +846,7 @@ impl Client {
             };
             match result {
                 Ok(parsed) => {
-                    self.validate_response(request, &parsed)?;
+                    self.validate_response(request, &parsed, known_state.as_ref())?;
                     return Ok(parsed);
                 }
                 Err(Error::Http {
@@ -880,30 +881,48 @@ impl Client {
     }
 
     /// Validate server response envelope against request invocations and session state (RFC 8620 §3.4).
-    fn validate_response(&self, request: &Request, response: &Response) -> Result<(), Error> {
-        self.validate_session_state(&response.session_state)?;
+    fn validate_response(
+        &self,
+        request: &Request,
+        response: &Response,
+        known_state: Option<&jmap_proto::State>,
+    ) -> Result<(), Error> {
+        self.validate_session_state(&response.session_state, known_state)?;
         self.validate_method_responses(request, response)?;
         Ok(())
     }
 
-    /// Reject session state that regresses backwards numerically.
-    fn validate_session_state(&self, response_state: &jmap_proto::State) -> Result<(), Error> {
+    /// Reject a session state older than the one known when the request was sent.
+    ///
+    /// An answer that is older than one received meanwhile is valid, but does not
+    /// replace the newer state.
+    fn validate_session_state(
+        &self,
+        response_state: &jmap_proto::State,
+        known_state: Option<&jmap_proto::State>,
+    ) -> Result<(), Error> {
+        let older = |prev: &jmap_proto::State| {
+            matches!(
+                (response_state.as_str().parse::<u64>(), prev.as_str().parse::<u64>()),
+                (Ok(curr), Ok(prev)) if curr < prev
+            )
+        };
+        if let Some(prev) = known_state
+            && older(prev)
+        {
+            return Err(Error::Protocol(format!(
+                "session state regressed backwards: {} < {}",
+                response_state.as_str(),
+                prev.as_str()
+            )));
+        }
         let mut last_state = self
             .last_session_state
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        if let Some(prev) = &*last_state
-            && let (Ok(curr_num), Ok(prev_num)) = (
-                response_state.as_str().parse::<u64>(),
-                prev.as_str().parse::<u64>(),
-            )
-            && curr_num < prev_num
-        {
-            return Err(Error::Protocol(format!(
-                "session state regressed backwards: {curr_num} < {prev_num}"
-            )));
+        if !last_state.as_ref().is_some_and(older) {
+            *last_state = Some(response_state.clone());
         }
-        *last_state = Some(response_state.clone());
         Ok(())
     }
 

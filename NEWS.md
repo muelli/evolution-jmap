@@ -17,6 +17,9 @@ SPDX-License-Identifier: GPL-3.0-or-later
 - A WebSocket request that gets no answer in time fails alone. Before,
   its timeout closed the WebSocket, and each other request in flight
   failed with no word on whether the server ran it.
+- Two requests at the same time both succeed when the server changes
+  its session state between them. Before, the older answer could fail
+  with "session state regressed".
 - A server that sends a flood of small WebSocket messages no longer
   blocks the requests of the account, and the memory use stays low.
   Before, a request could wait as long as the flood lasted, and the
