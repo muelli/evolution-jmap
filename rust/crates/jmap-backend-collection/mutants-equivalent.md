@@ -49,31 +49,30 @@ territory as `Live`.
 
 `LiveChild` (the handle a [`deferred_delete`](deferred_delete.rs) `watch`
 thread holds for a child pending delete) and its `Drop` and `PendingChild`
-impls are the same live-EDS-only territory, found on a 2026-10-27 re-sweep
-(line numbers shifted the rest of this section above; these methods are new
-since the file's 2026-10-18 sweep, added together with the deferred-delete
-feature):
+impls were marked live-EDS-only territory on a 2026-10-27 re-sweep. On
+2026-12-06, `live_child_tests` in `src/backend.rs` found that claim too
+broad: `uid`, `enabled`, `due`, `clear_due`, `enable` touch only `self.child`,
+a plain `ESource` that `jmap_backend_core::source::OwnedSource` builds with
+no registry; `remove` reaches a real `e_source_remove_sync` against an
+in-process `ESourceRegistryServer` and an `EServerSideSource` built the same
+way `tests/removal.rs`'s `ServerSide` does, with no D-Bus session needed
+either. All six now have a red-first test and are no longer listed here.
+Still out of scope, because they need what the paragraph above describes
+(a running `evolution-source-registry` on the session bus, or a `self.backend`
+genuinely typed as `ECollectionBackend`):
 
-- `Drop::drop` replaced with `()` (line 893): the two `g_object_unref` calls
-  it makes have no observable effect without a live GObject to check the
-  refcount of.
-- `PendingChild::uid` replaced with `String::new()` or `"xyzzy".into()`
-  (line 905): a single call to `e_source_get_uid` on a live `ESource`.
-- `PendingChild::present` replaced with `true`/`false`, and its `!=` to `==`
-  (line 910): a single call to `e_server_side_source_get_exported`.
-- `PendingChild::enabled` replaced with `true`/`false`, and its `!=` to `==`
-  (line 915): a single call to `e_source_get_enabled`.
-- `PendingChild::due` replaced with `None` (line 920): a single call to
-  `jmap_config::pending_delete::read` on a live source.
-- `PendingChild::clear_due` replaced with `()` (line 925): a single call to
-  `jmap_config::pending_delete::write`.
-- `PendingChild::enable` replaced with `()` (line 930): a single call to
-  `e_source_set_enabled`.
-- `PendingChild::destroy_on_server` replaced with `Ok(())` (line 935): needs
-  a live `self.child` and `self.account` to resolve `doomed_of` and
-  `login_for` before any server call.
-- `PendingChild::remove` replaced with `Ok(())` (line 955): a single call to
-  `remove_source` on a live child source.
+- `Drop::drop` replaced with `()`: the two `g_object_unref` calls it makes
+  have no observable effect without a live GObject to check the refcount of.
+- `PendingChild::present` replaced with `true`/`false`, and its `!=` to `==`:
+  a single call to `e_server_side_source_get_exported`. Not attempted: this
+  needs an `EServerSideSource` whose `exported` flag is `TRUE`, which (unlike
+  `remove`'s `e_source_remove_sync`) no test in this crate has yet shown that
+  `e_source_registry_server_add_source` can set with no live D-Bus session.
+- `PendingChild::destroy_on_server` replaced with `Ok(())`: needs a live
+  `self.backend` and `self.account` to resolve `doomed_of` and `login_for`
+  before any server call; `self.backend` in the tests above is a plain
+  `ESource` stand-in, read only for its refcount, never as an
+  `ECollectionBackend`.
 
 ## `src/child_added.rs`
 
@@ -175,3 +174,22 @@ No test is weakened or skipped for these three: a 20s hang under a known
 bad mutation is itself evidence the real code's behaviour differs, cargo-
 mutants simply has no way to turn that into a pass/fail inside its test
 timeout.
+
+## `src/fan_out.rs`
+
+- `Collection::used_colors`'s default body, `Vec::new()`, replaced with
+  `vec![]` (2026-12-06). The two are the same value, so no test, in this
+  crate or any other, can tell them apart.
+  `used_colors_default_tests::the_default_used_colors_is_empty` catches the
+  other two mutants cargo-mutants tried here (`vec![String::new()]`,
+  `vec!["xyzzy".into()]`).
+
+## `src/source_changed.rs`
+
+- `AccountWatch::proven` replaced `fan_out.0 | PROVEN` with `fan_out.0 ^
+  PROVEN` (2026-12-06). `FanOut` has one private constructor,
+  `fan_out_starts`, and it always clears the `PROVEN` bit before wrapping the
+  value (`self.proof.load(..) & !PROVEN`). So every `FanOut` that can reach
+  `proven` already has that bit at 0, and OR and XOR agree for every input
+  with a 0 at the bit being combined. No caller outside this module can build
+  a `FanOut` with the bit set to tell the two forms apart.

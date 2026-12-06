@@ -12,7 +12,7 @@ jmap-backend-book 131
 jmap-backend-book-module 4
 jmap-backend-cal 182
 jmap-backend-cal-module 4
-jmap-backend-collection 293
+jmap-backend-collection 300
 jmap-backend-collection-module 4
 jmap-backend-core 530
 jmap-book-sync 0
