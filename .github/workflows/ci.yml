@@ -253,3 +253,30 @@ jobs:
             coverage-summary.txt
             rust/target/llvm-cov/coverage.lcov
           if-no-files-found: error
+
+  # Report only, never gating: the per-crate count of unsafe *operations*
+  # (FFI calls, unsafe method calls, raw pointer reads and writes), not
+  # unsafe blocks. `ci/checks.sh`'s own meter counts blocks, so a refactor
+  # that only merges blocks lowers that count without making anything
+  # safer. Gated like coverage: a second full clippy pass of the whole
+  # workspace, on a scratch copy, costs much more than the every-push path
+  # should pay.
+  unsafe-ops-report:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'run-unsafe-ops-report')
+    runs-on: ubuntu-26.04
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: ci/install-deps.sh
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: unsafe-ops-report
+          workspaces: rust
+      - run: ci/unsafe-ops-report.sh unsafe-ops-summary.txt
+      - run: |
+          echo '## Unsafe operations per crate' >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          cat unsafe-ops-summary.txt >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
