@@ -30,7 +30,8 @@ use jmap_backend_core::i18n::{N_, translate_static};
 
 use crate::widget;
 
-const CLOSE_LABEL: &std::ffi::CStr = N_(c"_Close");
+// No mnemonic: the dialogs that hold this bar already use Alt+C for "_Cancel".
+const CLOSE_LABEL: &std::ffi::CStr = N_(c"Close");
 
 /// The kind of a status message. Picks the info bar's colour and icon, and
 /// whether a close button lets the user dismiss it.
@@ -194,7 +195,12 @@ mod tests {
         fn gtk_init_check(argc: *mut c_int, argv: *mut *mut *mut c_char) -> gboolean;
         fn gtk_widget_get_visible(widget: *mut GtkWidget) -> gboolean;
         fn gtk_widget_get_sensitive(widget: *mut GtkWidget) -> gboolean;
+        fn gtk_bin_get_child(bin: *mut GtkWidget) -> *mut GtkWidget;
+        fn gtk_label_get_mnemonic_keyval(label: *mut GtkWidget) -> u32;
     }
+
+    /// `GDK_KEY_VoidSymbol`: the keyval of a label with no mnemonic.
+    const NO_MNEMONIC: u32 = 0x00ff_ffff;
 
     /// A content box with a status bar, or `None` with no display to build on.
     unsafe fn bar_for_test() -> Option<StatusBar> {
@@ -284,6 +290,27 @@ mod tests {
                 unsafe { gtk_widget_get_visible(status.bar()) },
                 GTRUE,
                 "a later status stayed hidden after the bar was closed"
+            );
+        });
+    }
+
+    /// The bar sits in dialogs that already have a "_Cancel" button, such as
+    /// the Find dialog. A "_Close" button there gave Alt+C to two buttons.
+    #[test]
+    fn the_close_button_takes_no_alt_key_from_the_dialog_it_is_in() {
+        crate::gtk_test_main::run(|| {
+            // SAFETY: the bar is live until this closure returns.
+            let Some(status) = (unsafe { bar_for_test() }) else {
+                return;
+            };
+            // SAFETY: the bar is live; its close button is a GtkButton with a label child.
+            let keyval = unsafe {
+                status.set("the search failed", StatusKind::Error);
+                gtk_label_get_mnemonic_keyval(gtk_bin_get_child(status.close_button()))
+            };
+            assert_eq!(
+                keyval, NO_MNEMONIC,
+                "the close button has an Alt key that can clash with the dialog's own buttons"
             );
         });
     }
