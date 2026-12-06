@@ -43,6 +43,7 @@
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fs;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -52,7 +53,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 /// A scratch EDS installation: XDG directories, a sources directory, and a
-/// module directory, all under one root. The root is removed when a session
+/// module directory, all under one root except the runtime directory (see
+/// [`short_runtime_directory`]). The root is removed when a session
 /// is created, not when it is dropped, so a failed run keeps its tree for
 /// examination.
 pub struct Session {
@@ -92,18 +94,23 @@ impl Session {
             ("XDG_CONFIG_HOME", "config"),
             ("XDG_DATA_HOME", "data"),
             ("XDG_CACHE_HOME", "cache"),
-            ("XDG_RUNTIME_DIR", "runtime"),
         ] {
             let path = root.join(directory);
             fs::create_dir_all(&path).expect("create the session's XDG directory");
             environment.insert(variable.into(), path.clone().into_os_string());
         }
 
+        let runtime = short_runtime_directory(&root);
+        if runtime.exists() {
+            fs::remove_dir_all(&runtime).expect("clear the previous session's runtime directory");
+        }
+        fs::create_dir_all(&runtime).expect("create the session's XDG_RUNTIME_DIR");
         // D-Bus refuses a runtime directory that other users can read. It
         // gives only a warning, and the bus then puts its socket in an
         // unexpected location.
-        fs::set_permissions(root.join("runtime"), fs::Permissions::from_mode(0o700))
+        fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700))
             .expect("lock down the session's XDG_RUNTIME_DIR");
+        environment.insert("XDG_RUNTIME_DIR".into(), runtime.into_os_string());
 
         let session = Self { root, environment };
         fs::create_dir_all(session.sources_directory()).expect("create the sources directory");
@@ -322,7 +329,7 @@ impl Session {
     /// uses it to find daemons. A test can use it to make sure that no daemon
     /// from [`Self::run`] is still alive.
     pub fn runtime_directory(&self) -> PathBuf {
-        self.root.join("runtime")
+        PathBuf::from(&self.environment[OsStr::new("XDG_RUNTIME_DIR")])
     }
 
     /// Run `program` on a private session bus with the session environment,
@@ -548,6 +555,15 @@ fn process_peak_rss_kb(pid: i32) -> Option<u64> {
     })
 }
 
+/// A runtime directory for `root` with a short path. `gnome-keyring-daemon`
+/// silently truncates a control socket path longer than `sun_path` (108
+/// bytes), and the truncated socket it leaves blocks the next daemon.
+fn short_runtime_directory(root: &Path) -> PathBuf {
+    let mut hasher = DefaultHasher::new();
+    root.hash(&mut hasher);
+    std::env::temp_dir().join(format!("jmap-functional-{:016x}", hasher.finish()))
+}
+
 /// A path that CTest gives to the test. CTest knows the CMake output and the
 /// EDS runtime locations. If the variable is absent, the test started with a
 /// plain `cargo test`, which this crate does not support (see
@@ -762,9 +778,22 @@ impl std::fmt::Display for Keyfile {
 
 #[cfg(test)]
 mod tests {
-    use super::{Keyfile, SourceKind, wait_for_name_then_exec};
+    use super::{Keyfile, Session, SourceKind, wait_for_name_then_exec};
     use std::process::Command;
     use std::time::{Duration, Instant};
+
+    /// The longest socket that a session gets, the keyring control socket,
+    /// must fit `sun_path` (108 bytes) even when the root path is long.
+    #[test]
+    fn a_long_root_still_gives_a_keyring_socket_path_that_fits_sun_path() {
+        let root = std::env::temp_dir().join("r".repeat(120));
+        let session = Session::new(&root);
+        let socket = session.runtime_directory().join("keyring/control");
+        let length = socket.as_os_str().len();
+        std::fs::remove_dir_all(&root).expect("remove the test root");
+        std::fs::remove_dir_all(session.runtime_directory()).expect("remove the runtime dir");
+        assert!(length < 108, "{length} bytes: {}", socket.display());
+    }
 
     /// `org.freedesktop.DBus` is the bus itself: it always has an owner, from
     /// the moment the private session bus of `dbus-run-session` comes up.

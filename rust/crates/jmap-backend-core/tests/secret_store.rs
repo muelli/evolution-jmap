@@ -40,6 +40,7 @@
 
 use std::env;
 use std::fs::{self, File};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -98,13 +99,28 @@ fn scratch(name: &str) -> PathBuf {
     if root.exists() {
         fs::remove_dir_all(&root).expect("clear the previous run's tree");
     }
-    for directory in ["data", "config", "cache", "run"] {
+    for directory in ["data", "config", "cache"] {
         fs::create_dir_all(root.join(directory)).expect("create the scratch tree");
     }
+    let run = runtime_directory(&root);
+    if run.exists() {
+        fs::remove_dir_all(&run).expect("clear the previous run's runtime directory");
+    }
+    fs::create_dir_all(&run).expect("create the scratch runtime directory");
     // gnome-keyring-daemon refuses a world-readable runtime directory.
-    fs::set_permissions(root.join("run"), fs::Permissions::from_mode(0o700))
+    fs::set_permissions(&run, fs::Permissions::from_mode(0o700))
         .expect("lock down the scratch runtime directory");
     root
+}
+
+/// The scratch `XDG_RUNTIME_DIR` of `root`, on a short path.
+/// `gnome-keyring-daemon` silently truncates a control socket path longer
+/// than `sun_path` (108 bytes), and the truncated socket blocks the next
+/// daemon.
+fn runtime_directory(root: &Path) -> PathBuf {
+    let mut hasher = DefaultHasher::new();
+    root.hash(&mut hasher);
+    env::temp_dir().join(format!("secret-store-{:016x}", hasher.finish()))
 }
 
 /// Run [`probe`] on a private session bus in `root`, after `setup`, and
@@ -195,11 +211,11 @@ fn run_probe(root: &Path, setup: &str, servicedir: Option<&Path>) -> String {
         .env("XDG_DATA_HOME", root.join("data"))
         .env("XDG_CONFIG_HOME", root.join("config"))
         .env("XDG_CACHE_HOME", root.join("cache"))
-        .env("XDG_RUNTIME_DIR", root.join("run"))
+        .env("XDG_RUNTIME_DIR", runtime_directory(root))
         .env(PROBE, "1")
         .status()
         .expect("run the probe under dbus-run-session (is dbus-run-session installed?)");
-    reap_keyring_daemons(&root.join("run"));
+    reap_keyring_daemons(&runtime_directory(root));
 
     let stdout = fs::read_to_string(&stdout_path).expect("read the probe's stdout");
     let stderr = fs::read_to_string(&stderr_path).expect("read the probe's stderr");
@@ -352,7 +368,10 @@ fn an_unlocked_login_keyring_reports_itself_unlocked() {
     // This check is necessary. A keyring daemon continues to run after its
     // bus stops. A scenario that does not stop its daemon leaves one process
     // per run, permanently.
-    assert_eq!(keyring_daemons(&root.join("run")), Vec::<i32>::new());
+    assert_eq!(
+        keyring_daemons(&runtime_directory(&root)),
+        Vec::<i32>::new()
+    );
 }
 
 /// A secret service that is locked, not absent. A locked collection must be a
@@ -452,7 +471,10 @@ fn a_startable_secret_service_counts_as_available_and_is_not_started() {
 fn a_running_secret_service_reports_available() {
     let root = scratch("running-available");
     assert_eq!(availability_in(&root, UNLOCK, None), "Some(true)");
-    assert_eq!(keyring_daemons(&root.join("run")), Vec::<i32>::new());
+    assert_eq!(
+        keyring_daemons(&runtime_directory(&root)),
+        Vec::<i32>::new()
+    );
 }
 
 /// The behaviours of the fake secret service. `gnome-keyring-daemon` cannot
