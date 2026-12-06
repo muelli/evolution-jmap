@@ -54,7 +54,7 @@ use std::time::Duration;
 
 /// A scratch EDS installation: XDG directories, a sources directory, and a
 /// module directory, all under one root except the runtime directory (see
-/// [`short_runtime_directory`]). The root is removed when a session
+/// `short_runtime_directory`). The root is removed when a session
 /// is created, not when it is dropped, so a failed run keeps its tree for
 /// examination.
 pub struct Session {
