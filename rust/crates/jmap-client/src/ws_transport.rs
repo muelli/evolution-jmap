@@ -152,7 +152,6 @@ struct WsConnState {
     ever_connected: bool,
     ws_reconnect_count: u64,
     in_fallback: bool,
-    permanent_http_fallback: bool,
     /// `true` after the INFO line for a failed upgrade; the next connect logs the return.
     upgrade_fallback_logged: bool,
     /// HTTP requests that a new connection cancels, so that they go again over it.
@@ -167,7 +166,7 @@ impl WsConnState {
             .active
             .as_ref()
             .is_some_and(|a| !a.conn.is_closed() && a.auth_version == current_auth_version);
-        self.ever_connected && !self.permanent_http_fallback && !live
+        self.ever_connected && !live
     }
 }
 
@@ -225,9 +224,6 @@ impl WsTransportInner {
         drop(info);
 
         let guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if guard.permanent_http_fallback {
-            return TransportMode::HttpFallback;
-        }
         let current_ver = self.auth_version.load(Ordering::Acquire);
         if let Some(ref active) = guard.active
             && !active.conn.is_closed()
@@ -242,21 +238,12 @@ impl WsTransportInner {
         }
     }
 
-    fn is_permanent_http_fallback(&self) -> bool {
-        self.state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .permanent_http_fallback
-    }
-
     fn will_use_websocket(&self) -> bool {
-        let has_ws = self
-            .session
+        self.session
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .ws_url
-            .is_some();
-        has_ws && !self.is_permanent_http_fallback()
+            .is_some()
     }
 
     fn ws_reconnect_count(&self) -> u64 {
@@ -339,43 +326,28 @@ impl WsTransportInner {
         self.wakeup.notify_all();
     }
 
+    /// A server that refuses or breaks the upgrade, even on the first try this
+    /// session, can be mid-restart: retry with backoff instead of giving up.
     fn record_permanent_upgrade_failure(&self, ws_url: &str, reason: &str) {
         let stale_conn = {
             let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-            // A server that accepted the upgrade before can fail it during a restart, so retry.
-            if guard.ever_connected {
-                let config = *self.config.read().unwrap_or_else(PoisonError::into_inner);
-                let now = Instant::now();
-                if guard.next_retry_at.is_none_or(|t| t <= now) {
-                    let delay = guard.backoff.max(Duration::from_millis(1));
-                    guard.next_retry_at = Some(now + delay);
-                    guard.backoff = (delay * 2).min(config.max_backoff.max(config.initial_backoff));
-                }
-                guard.in_fallback = true;
-                if !guard.upgrade_fallback_logged {
-                    guard.upgrade_fallback_logged = true;
-                    tracing::info!(
-                        url = %crate::url::redact_url(ws_url),
-                        reason = %reason,
-                        "WebSocket upgrade failed; falling back to HTTP until WebSocket works again"
-                    );
-                }
-                guard.active.take().map(|a| a.conn)
-            } else {
-                let first_time = !guard.permanent_http_fallback;
-                guard.permanent_http_fallback = true;
-                guard.in_fallback = true;
-                guard.next_retry_at = None;
-                let removed = guard.active.take().map(|a| a.conn);
-                if first_time {
-                    tracing::info!(
-                        url = %crate::url::redact_url(ws_url),
-                        reason = %reason,
-                        "WebSocket upgrade failed; falling back to HTTP for this session"
-                    );
-                }
-                removed
+            let config = *self.config.read().unwrap_or_else(PoisonError::into_inner);
+            let now = Instant::now();
+            if guard.next_retry_at.is_none_or(|t| t <= now) {
+                let delay = guard.backoff.max(Duration::from_millis(1));
+                guard.next_retry_at = Some(now + delay);
+                guard.backoff = (delay * 2).min(config.max_backoff.max(config.initial_backoff));
             }
+            guard.in_fallback = true;
+            if !guard.upgrade_fallback_logged {
+                guard.upgrade_fallback_logged = true;
+                tracing::info!(
+                    url = %crate::url::redact_url(ws_url),
+                    reason = %reason,
+                    "WebSocket upgrade failed; falling back to HTTP until WebSocket works again"
+                );
+            }
+            guard.active.take().map(|a| a.conn)
         };
         if let Some(conn) = stale_conn {
             let _ = conn.close();
@@ -398,12 +370,6 @@ impl WsTransportInner {
         let current_ver = self.auth_version.load(Ordering::Acquire);
         {
             let guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-            if guard.permanent_http_fallback {
-                return Err(WsConnectFailure::permanent(
-                    "session already in HTTP fallback".into(),
-                    Error::Transport("websocket disabled for session".into()),
-                ));
-            }
             if let Some(ref active) = guard.active
                 && !active.conn.is_closed()
                 && active.auth_version == current_ver
@@ -435,12 +401,6 @@ impl WsTransportInner {
             let connect_ver = self.auth_version.load(Ordering::Acquire);
             let (stale_conn, conn_id) = {
                 let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-                if guard.permanent_http_fallback {
-                    return Err(WsConnectFailure::permanent(
-                        "session already in HTTP fallback".into(),
-                        Error::Transport("websocket disabled for session".into()),
-                    ));
-                }
                 if let Some(ref active) = guard.active
                     && !active.conn.is_closed()
                     && active.auth_version == connect_ver
@@ -517,16 +477,14 @@ impl WsTransportInner {
                     // `guard.active` before `close()` ran.
                     if guard.active.as_ref().is_some_and(|a| a.id == conn_id) {
                         guard.active = None;
-                        if !guard.permanent_http_fallback {
-                            let now = Instant::now();
-                            if guard.next_retry_at.is_none_or(|t| t <= now) {
-                                let delay = guard.backoff.max(Duration::from_millis(1));
-                                guard.next_retry_at = Some(now + delay);
-                                guard.backoff =
-                                    (delay * 2).min(config.max_backoff.max(config.initial_backoff));
-                            }
-                            guard.in_fallback = true;
+                        let now = Instant::now();
+                        if guard.next_retry_at.is_none_or(|t| t <= now) {
+                            let delay = guard.backoff.max(Duration::from_millis(1));
+                            guard.next_retry_at = Some(now + delay);
+                            guard.backoff =
+                                (delay * 2).min(config.max_backoff.max(config.initial_backoff));
                         }
+                        guard.in_fallback = true;
                         transitioned = true;
                     }
                 }
@@ -732,7 +690,6 @@ impl WsTransportManager {
                     ever_connected: false,
                     ws_reconnect_count: 0,
                     in_fallback: false,
-                    permanent_http_fallback: false,
                     upgrade_fallback_logged: false,
                     reconnect_waiters: Vec::new(),
                     next_waiter_id: 0,
@@ -764,7 +721,6 @@ impl WsTransportManager {
                     .state
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner);
-                guard.permanent_http_fallback = false;
                 guard.in_fallback = false;
                 guard.next_retry_at = None;
                 guard.active.take().map(|a| a.conn)
@@ -1220,11 +1176,7 @@ fn run_push_supervisor(
             es_auth_version = current_auth_ver;
         }
 
-        if info.ws_url.is_none()
-            || !info.supports_push
-            || info.is_cyrus
-            || inner.is_permanent_http_fallback()
-        {
+        if info.ws_url.is_none() || !info.supports_push || info.is_cyrus {
             if !info.is_cyrus && fallback_es.is_none() {
                 fallback_es = start_fallback_eventsource(&inner, &info, data_types.as_deref());
                 es_auth_version = current_auth_ver;

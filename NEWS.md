@@ -427,6 +427,10 @@ SPDX-License-Identifier: GPL-3.0-or-later
   fails has a close button, so you can try again; a server that does not
   support directory search locks the search field and button, so this has
   none.
+- A server restart during the very first WebSocket connect of a session
+  used to turn off WebSocket for the rest of that session. Now the
+  account retries the WebSocket connection with backoff, the same way it
+  already did after a later drop.
 
 ## 0.8.0 (2026-12-01)
 

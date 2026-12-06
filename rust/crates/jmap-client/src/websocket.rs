@@ -307,9 +307,9 @@ pub(crate) enum SendRequestError {
 
 /// Classification of WebSocket handshake failures for managed transport fallback.
 pub(crate) enum WsConnectFailure {
-    /// Permanent upgrade rejection for the session (non-401/429 4xx, proxy
-    /// 2xx/3xx/501, wrong or missing `Sec-WebSocket-Protocol`, or handshake
-    /// protocol error).
+    /// Upgrade rejection that does not name a retry delay (non-401/429 4xx,
+    /// proxy 2xx/3xx/501, wrong or missing `Sec-WebSocket-Protocol`, or
+    /// handshake protocol error): the managed transport retries with backoff.
     Permanent { reason: String, error: Box<Error> },
     /// HTTP 401 Unauthorized (expired or invalid credentials).
     Unauthorized(Box<Error>),
