@@ -410,6 +410,9 @@ SPDX-License-Identifier: GPL-3.0-or-later
   bar with an icon, not as plain text. A failed share has a close button,
   so you can read the rest of the page while it shows. Being offline or
   a failed load still locks the page, so these have no close button.
+- The `Delegates` page of the account editor shows its status the same
+  way: a coloured bar with an icon, and a close button on a failed grant,
+  revoke or change.
 
 ## 0.8.0 (2026-12-01)
 
