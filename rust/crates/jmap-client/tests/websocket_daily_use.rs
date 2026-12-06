@@ -10,11 +10,10 @@
 //!   an error to the caller instead.
 //! - Expired or refreshed tokens on long-lived sockets reconnect with the new
 //!   token without disabling WebSocket or forcing a sign-in prompt.
-//! - Permanent upgrade failures (proxy 200/407, non-401/429 4xx, wrong or
-//!   missing `Sec-WebSocket-Protocol`) fall back to HTTP for the session and
-//!   log once at INFO.
-//! - After a WebSocket worked in the session, a failed upgrade falls back to
-//!   HTTP until a retry with backoff works again.
+//! - Any failed upgrade (proxy 200/407, non-401/429 4xx, wrong or missing
+//!   `Sec-WebSocket-Protocol`, a drop mid-restart), on the first attempt or
+//!   after WebSocket worked in the session, falls back to HTTP until a retry
+//!   with backoff works again, logging the fallback and the return once each.
 //! - `maxConcurrentRequests`, `maxSizeRequest`, and response size limits hold
 //!   over WebSocket too.
 
@@ -687,7 +686,9 @@ fn proactive_token_refresh_on_open_socket_reconnects_without_401() {
     sub.stop();
 }
 
-fn assert_permanent_upgrade_fallback_logs_once_at_info(fault: WebSocketUpgradeFault) {
+/// A fault on the very first upgrade, before any WebSocket ever worked this
+/// session, must still retry with backoff rather than pin HTTP forever (D1).
+fn assert_first_upgrade_failure_retries_websocket(fault: WebSocketUpgradeFault) {
     let server = MockServer::builder()
         .websocket_upgrade_fault(fault.clone())
         .start();
@@ -697,60 +698,55 @@ fn assert_permanent_upgrade_fallback_logs_once_at_info(fault: WebSocketUpgradeFa
         .expect("connect");
 
     let (_, events) = capture_logs(|| {
-        for i in 0..4 {
-            let echo = client
-                .echo(json!({"call": i}))
-                .expect("HTTP fallback call must succeed");
-            assert_eq!(echo, json!({"call": i}));
-            // Sleep past initial_backoff (30 ms) to prove WS is NOT retried for the session.
-            thread::sleep(Duration::from_millis(45));
-        }
+        assert_eq!(
+            client
+                .echo(json!({"call": 0}))
+                .expect("HTTP fallback call must succeed"),
+            json!({"call": 0})
+        );
+        assert_eq!(
+            server.websocket_requests(),
+            0,
+            "the first call must not use a failed WebSocket for fault {fault:?}"
+        );
 
-        let mut sub = client
-            .unified_push(&["Email"])
-            .expect("unified_push must fall back to EventSource");
-        server.wait_for_event_source_subscriber(Duration::from_secs(2));
-        let pushed = state_change("A1", "Email", "700");
-        server.push_state_change(&pushed);
-        let got = sub
-            .recv_timeout(Duration::from_secs(2))
-            .expect("EventSource must deliver push after permanent WS fallback");
-        assert_eq!(got.changed, pushed.changed);
-
-        thread::sleep(Duration::from_millis(80));
-        sub.stop();
+        // The server is fixed: WebSocket must carry requests once retried.
+        server.set_websocket_upgrade_fault(None);
+        assert!(
+            wait_until(Duration::from_secs(2), || {
+                let _ = client.echo(json!({"call": 1})).expect("HTTP or WS call");
+                server.websocket_requests() > 0
+            }),
+            "the client must retry the upgrade and use WebSocket for fault {fault:?}"
+        );
+        let after = server.api_requests();
+        let _ = client.echo(json!({"call": 2})).expect("echo");
+        assert_eq!(
+            server.api_requests(),
+            after,
+            "no more HTTP calls for fault {fault:?}"
+        );
+        assert_eq!(client.transport_mode(), TransportMode::WebSocket);
     });
 
-    assert_eq!(
-        server.api_requests(),
-        4,
-        "all 4 requests must use HTTP for fault {fault:?}"
-    );
-    assert_eq!(
-        server.websocket_requests(),
-        0,
-        "no requests may run over failed WebSocket for fault {fault:?}"
-    );
-    assert_eq!(
-        server.websocket_upgrade_attempts(),
-        1,
-        "permanent upgrade failure {fault:?} must not retry WebSocket during the session"
-    );
-
-    let info_fallbacks: Vec<&RecordedEvent> = events
+    let info: Vec<&str> = events
         .iter()
-        .filter(|e| {
-            e.level == Level::INFO
-                && e.message().is_some_and(|m| {
-                    let lower = m.to_ascii_lowercase();
-                    lower.contains("websocket") && lower.contains("http")
-                })
-        })
+        .filter(|e| e.level == Level::INFO)
+        .filter_map(RecordedEvent::message)
         .collect();
     assert_eq!(
-        info_fallbacks.len(),
+        info.iter()
+            .filter(|m| m.starts_with("WebSocket upgrade failed; falling back to HTTP"))
+            .count(),
         1,
-        "must log WebSocket-to-HTTP session fallback exactly once at INFO for fault {fault:?}, got {events:#?}"
+        "one INFO line for the fallback for fault {fault:?}, got {info:#?}"
+    );
+    assert_eq!(
+        info.iter()
+            .filter(|m| m.starts_with("WebSocket works again"))
+            .count(),
+        1,
+        "one INFO line for the return for fault {fault:?}, got {info:#?}"
     );
 
     let warns_or_errors: Vec<&RecordedEvent> = events
@@ -764,25 +760,23 @@ fn assert_permanent_upgrade_fallback_logs_once_at_info(fault: WebSocketUpgradeFa
 }
 
 #[test]
-fn upgrade_failure_4xx_falls_back_to_http_for_session_and_logs_once_at_info() {
-    assert_permanent_upgrade_fallback_logs_once_at_info(WebSocketUpgradeFault::HttpStatus(403));
-    assert_permanent_upgrade_fallback_logs_once_at_info(WebSocketUpgradeFault::HttpStatus(404));
+fn upgrade_failure_4xx_before_any_websocket_retries_websocket() {
+    assert_first_upgrade_failure_retries_websocket(WebSocketUpgradeFault::HttpStatus(403));
+    assert_first_upgrade_failure_retries_websocket(WebSocketUpgradeFault::HttpStatus(404));
 }
 
 #[test]
-fn upgrade_failure_proxy_falls_back_to_http_for_session_and_logs_once_at_info() {
-    assert_permanent_upgrade_fallback_logs_once_at_info(WebSocketUpgradeFault::HttpStatus(200));
-    assert_permanent_upgrade_fallback_logs_once_at_info(WebSocketUpgradeFault::HttpStatus(407));
+fn upgrade_failure_proxy_before_any_websocket_retries_websocket() {
+    assert_first_upgrade_failure_retries_websocket(WebSocketUpgradeFault::HttpStatus(200));
+    assert_first_upgrade_failure_retries_websocket(WebSocketUpgradeFault::HttpStatus(407));
 }
 
 #[test]
-fn upgrade_failure_wrong_subprotocol_falls_back_to_http_for_session_and_logs_once_at_info() {
-    assert_permanent_upgrade_fallback_logs_once_at_info(WebSocketUpgradeFault::WrongSubprotocol(
-        Some("chat".to_owned()),
-    ));
-    assert_permanent_upgrade_fallback_logs_once_at_info(WebSocketUpgradeFault::WrongSubprotocol(
-        None,
-    ));
+fn upgrade_failure_wrong_subprotocol_before_any_websocket_retries_websocket() {
+    assert_first_upgrade_failure_retries_websocket(WebSocketUpgradeFault::WrongSubprotocol(Some(
+        "chat".to_owned(),
+    )));
+    assert_first_upgrade_failure_retries_websocket(WebSocketUpgradeFault::WrongSubprotocol(None));
 }
 
 fn assert_failed_upgrade_after_websocket_worked_retries_websocket(fault: WebSocketUpgradeFault) {
