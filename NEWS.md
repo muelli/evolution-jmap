@@ -419,6 +419,9 @@ SPDX-License-Identifier: GPL-3.0-or-later
 - The `Server Filters` page of the account editor shows its status the
   same way: a coloured bar with an icon, and a close button on a failed
   script write or a Check that found a problem.
+- Sharing with or delegating to an id the server does not know now names
+  that id in the error, and tells you to check it or use Find. Before,
+  the server's own text did not always name the id or say what to do.
 
 ## 0.8.0 (2026-12-01)
 
