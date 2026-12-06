@@ -10,6 +10,8 @@
 # It installs a minimal window manager (openbox).
 # The GUI scenario tests (ci/gui-scenario/) need the window manager for real
 # clicks and key presses.
+# It installs gdb. A GUI scenario runs Evolution under it, so a fatal signal
+# leaves a backtrace in the scenario's artifacts instead of a silent crash.
 # Without a window manager, Xvfb never gives a window an absolute screen
 # position or X input focus.
 # Without that position and focus, neither coordinate-based mouse synthesis
@@ -30,4 +32,5 @@ $SUDO apt-get install -y --no-install-recommends \
     openbox \
     python3-pyatspi \
     imagemagick \
-    ffmpeg
+    ffmpeg \
+    gdb
