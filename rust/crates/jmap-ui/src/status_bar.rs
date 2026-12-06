@@ -114,6 +114,18 @@ impl StatusBar {
         }
     }
 
+    /// A placeholder with no real widgets, for a test that builds a page's
+    /// state by hand to check state logic with no display, and never shows
+    /// or reads this bar.
+    #[cfg(test)]
+    pub(crate) fn null() -> StatusBar {
+        StatusBar {
+            bar: std::ptr::null_mut(),
+            label: std::ptr::null_mut(),
+            close: std::ptr::null_mut(),
+        }
+    }
+
     /// The label inside the bar. No production caller reads a status
     /// message back; this exists for a test that checks the text shown.
     #[cfg(test)]

@@ -416,6 +416,9 @@ SPDX-License-Identifier: GPL-3.0-or-later
 - The `Vacation Responder` page of the account editor shows its status
   the same way: a coloured bar with an icon. Being offline or a failed
   load locks the page, so these have no close button.
+- The `Server Filters` page of the account editor shows its status the
+  same way: a coloured bar with an icon, and a close button on a failed
+  script write or a Check that found a problem.
 
 ## 0.8.0 (2026-12-01)
 

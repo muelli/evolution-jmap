@@ -108,6 +108,7 @@ use crate::filters::validate;
 use crate::hold::Hold;
 use crate::link::{self, AccountLink, LoadOutcome, SendSource};
 use crate::page_load::{self, LoadWait, Settled, ShellChange};
+use crate::status_bar::{StatusBar, StatusKind};
 use crate::tree_list::{add_text_column, selected_row};
 use crate::widget::{self, flag, get_bool, get_text, set_bool, set_text};
 
@@ -275,7 +276,7 @@ struct UiState {
     source_label: *mut GtkWidget,
     source_view: *mut GtkWidget,
     buffer: *mut GtkTextBuffer,
-    status: *mut GtkWidget,
+    status: StatusBar,
     add: *mut GtkWidget,
     rename: *mut GtkWidget,
     remove: *mut GtkWidget,
@@ -693,16 +694,8 @@ unsafe fn build_widgets(page: *mut GObject) {
         let content = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
         gtk_container_add(page.cast(), content);
 
-        let status = gtk_label_new(ptr::null());
-        gtk_label_set_xalign(status.cast(), 0.0);
-        widget::set_bool_named(status.cast(), c"wrap", true);
-        widget::set_enum_named(status.cast(), c"wrap-mode", widget::PANGO_WRAP_WORD_CHAR);
-        // A screen reader otherwise stays silent on a later `set_text`: a
-        // status role tells it this is an announcement, not a redraw.
-        widget::set_accessible_role(status.cast(), evo_sys::ATK_ROLE_STATUSBAR);
-        gtk_box_pack_start(content.cast(), status, GFALSE, GFALSE, 0);
-        let contacting = cstring_lossy(&translate(CONTACTING));
-        gtk_label_set_text(status.cast(), contacting.as_ptr());
+        let status = StatusBar::build(content.cast());
+        status.set(&translate(CONTACTING), StatusKind::Info);
 
         // The script list, beside a column of buttons that act on it.
         let row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
@@ -1147,7 +1140,7 @@ unsafe fn apply_outcome(
             // SAFETY: the widgets are live children of the page, and no
             // borrow is held across the GTK calls inside.
             unsafe {
-                set_status(cell, "");
+                set_status(cell, "", StatusKind::Info);
                 refresh(cell);
             }
             // The shell can go offline during the load. Its handler finds
@@ -1160,7 +1153,7 @@ unsafe fn apply_outcome(
         }
         Settled::Loaded(_) => {
             // SAFETY: as above.
-            unsafe { set_status(cell, &translate(NOT_OFFERED)) };
+            unsafe { set_status(cell, &translate(NOT_OFFERED), StatusKind::Info) };
         }
         Settled::Retry => {
             // SAFETY: the page is live, and this runs on the main loop.
@@ -1177,18 +1170,18 @@ unsafe fn apply_outcome(
                 }
                 // SAFETY: as above.
                 unsafe {
-                    set_status(cell, &translate(OFFLINE));
+                    set_status(cell, &translate(OFFLINE), StatusKind::Warning);
                     refresh(cell);
                 }
             } else {
                 // SAFETY: as above.
-                unsafe { set_status(cell, &translate(OFFLINE)) };
+                unsafe { set_status(cell, &translate(OFFLINE), StatusKind::Warning) };
             }
         }
         Settled::Failed(message) => {
             let text = translate_with(LOAD_FAILED, &[&message]);
             // SAFETY: as above.
-            unsafe { set_status(cell, &text) };
+            unsafe { set_status(cell, &text, StatusKind::BlockingError) };
         }
     }
 }
@@ -1497,7 +1490,7 @@ unsafe fn show_selected(cell: &RefCell<UiState>) {
         cell.borrow_mut().syncing = false;
 
         if let Some(note) = plan.status_note {
-            set_status(cell, &translate(note));
+            set_status(cell, &translate(note), StatusKind::Info);
         }
     }
 }
@@ -1537,16 +1530,16 @@ unsafe fn apply_offline_change(page: *mut GObject, offline: bool) {
         ShellChange::Apply => {}
     }
     tracing::trace!(offline, "filters: page offline state changed");
-    let note = if offline {
-        translate(OFFLINE)
+    let (note, kind) = if offline {
+        (translate(OFFLINE), StatusKind::Warning)
     } else {
-        String::new()
+        (String::new(), StatusKind::Info)
     };
     // SAFETY: as `show_selected`.
     unsafe {
         flush(cell);
         show_selected(cell);
-        set_status(cell, &note);
+        set_status(cell, &note, kind);
     }
 }
 
@@ -1790,7 +1783,7 @@ unsafe fn maybe_save_text(cell: &RefCell<UiState>, page: *mut GObject) {
         (_, Ok(None)) | (None, Ok(Some(_))) => return,
         (_, Err(reason)) => {
             // SAFETY: as above.
-            unsafe { set_status(cell, &reason) };
+            unsafe { set_status(cell, &reason, StatusKind::Error) };
             return;
         }
         (Some(link), Ok(Some(plan))) => (link, plan),
@@ -1826,7 +1819,7 @@ unsafe fn maybe_save_text(cell: &RefCell<UiState>, page: *mut GObject) {
     // SAFETY: the widgets are live, and no borrow is held.
     unsafe {
         set_script_controls_sensitive(cell, false);
-        set_status(cell, &translate(SAVING_TEXT));
+        set_status(cell, &translate(SAVING_TEXT), StatusKind::Info);
     }
 
     let work = move || io::activate_now(&link, &plan);
@@ -1868,7 +1861,7 @@ unsafe fn maybe_save_text(cell: &RefCell<UiState>, page: *mut GObject) {
                 // SAFETY: as above.
                 unsafe {
                     if current {
-                        set_status(cell, "");
+                        set_status(cell, "", StatusKind::Info);
                     }
                     refresh(cell);
                 }
@@ -1879,7 +1872,7 @@ unsafe fn maybe_save_text(cell: &RefCell<UiState>, page: *mut GObject) {
                 // SAFETY: as above.
                 unsafe {
                     if current {
-                        set_status(cell, &text);
+                        set_status(cell, &text, StatusKind::Error);
                     }
                     refresh(cell);
                 }
@@ -1890,7 +1883,7 @@ unsafe fn maybe_save_text(cell: &RefCell<UiState>, page: *mut GObject) {
                 // SAFETY: as above.
                 unsafe {
                     if current {
-                        set_status(cell, &text);
+                        set_status(cell, &text, StatusKind::Error);
                     }
                     refresh(cell);
                 }
@@ -2307,16 +2300,16 @@ fn row_label(entry: &ScriptEntry) -> String {
     }
 }
 
-/// Writes `text` in the status label.
+/// Shows `text` in the status bar with the colour and icon of `kind`. An
+/// empty `text` hides the bar.
 ///
 /// # Safety
 ///
 /// As [`refresh`].
-unsafe fn set_status(cell: &RefCell<UiState>, text: &str) {
+unsafe fn set_status(cell: &RefCell<UiState>, text: &str, kind: StatusKind) {
     let status = cell.borrow().status;
-    let text = cstring_lossy(text);
-    // SAFETY: the label is a live child of the page.
-    unsafe { gtk_label_set_text(status.cast(), text.as_ptr()) };
+    // SAFETY: the bar is a live child of the page.
+    unsafe { status.set(text, kind) };
 }
 
 /// Appends one row of two string columns to a list store: `first` in
@@ -2892,7 +2885,7 @@ unsafe fn write_now(
             let text = translate_with(texts.failed, &[&reason]);
             // SAFETY: as the contract of this function.
             unsafe {
-                set_status(cell, &text);
+                set_status(cell, &text, StatusKind::Error);
                 refresh(cell);
             }
             return;
@@ -2904,7 +2897,7 @@ unsafe fn write_now(
     // SAFETY: as the contract of this function.
     unsafe {
         lock_for_write(cell);
-        set_status(cell, &translate(texts.busy));
+        set_status(cell, &translate(texts.busy), StatusKind::Info);
     }
 
     let work = move || io::activate_now(&link, &plan);
@@ -2914,7 +2907,7 @@ unsafe fn write_now(
             return;
         };
         cell.borrow_mut().busy = false;
-        let text = match outcome {
+        let (text, kind) = match outcome {
             Ok(ActivateOutcome::Reloaded(loaded)) => {
                 let name = match reselect {
                     Reselect::Row(row) => cell
@@ -2935,7 +2928,7 @@ unsafe fn write_now(
                     }
                 }
                 tracing::trace!(script, "filters: script {}", texts.done);
-                String::new()
+                (String::new(), StatusKind::Info)
             }
             Ok(ActivateOutcome::WrittenReloadFailed(reason)) => {
                 tracing::trace!(
@@ -2944,17 +2937,20 @@ unsafe fn write_now(
                     "filters: script {} reload failed",
                     texts.verb
                 );
-                translate_with(texts.reload_failed, &[&reason])
+                (
+                    translate_with(texts.reload_failed, &[&reason]),
+                    StatusKind::Error,
+                )
             }
             Err(reason) => {
                 undo(&mut cell.borrow_mut().form);
                 tracing::trace!(script, reason, "filters: script {} failed", texts.verb);
-                translate_with(texts.failed, &[&reason])
+                (translate_with(texts.failed, &[&reason]), StatusKind::Error)
             }
         };
         // SAFETY: `with_strong` gives the live page, and no borrow is held.
         unsafe {
-            set_status(cell, &text);
+            set_status(cell, &text, kind);
             refresh(cell);
         }
     };
@@ -3151,7 +3147,7 @@ unsafe fn write_back_rules(cell: &RefCell<UiState>) {
     let _ = cell.borrow_mut().form.set_text(row, &generated);
     // SAFETY: the widgets are live, and no borrow is held.
     unsafe {
-        set_status(cell, "");
+        set_status(cell, "", StatusKind::Info);
         refresh(cell);
     }
 }
@@ -3220,7 +3216,7 @@ unsafe fn ask_for_name_in_dialog(
 fn refuse(cell: &RefCell<UiState>, reason: &CStr) {
     // SAFETY: the status label is a live child of the page, and no borrow is
     // held across the call.
-    unsafe { set_status(cell, &translate(reason)) };
+    unsafe { set_status(cell, &translate(reason), StatusKind::Error) };
 }
 
 /// Builds the name dialog, unshown and not yet run. Returns the dialog and
@@ -3354,7 +3350,7 @@ unsafe extern "C" fn on_check(_button: *mut GObject, page: gpointer) {
         };
         let generation = cell.borrow_mut().begin_check();
         // SAFETY: the widgets are live, and no borrow is held.
-        unsafe { set_status(cell, &translate(CHECKING)) };
+        unsafe { set_status(cell, &translate(CHECKING), StatusKind::Info) };
 
         let work = move || io::check(&job.link, &job.text);
         let finish = move |page: *mut GObject, answer: Result<Option<String>, String>| {
@@ -3366,12 +3362,12 @@ unsafe extern "C" fn on_check(_button: *mut GObject, page: gpointer) {
             if !cell.borrow().check_is_current(generation) {
                 return;
             }
-            let text = match answer {
-                Ok(None) => translate(SCRIPT_VALID),
-                Ok(Some(detail)) | Err(detail) => detail,
+            let (text, kind) = match answer {
+                Ok(None) => (translate(SCRIPT_VALID), StatusKind::Info),
+                Ok(Some(detail)) | Err(detail) => (detail, StatusKind::Error),
             };
             // SAFETY: as above.
-            unsafe { set_status(cell, &text) };
+            unsafe { set_status(cell, &text, kind) };
         };
         // SAFETY: the page is live and the signal emission holds a
         // reference to it for all of this call.
@@ -3445,7 +3441,7 @@ unsafe fn start_external_edit_with_command(
         // design: a default-handler launch gives no child process of
         // ours to poll, so we have no way to notice when editing ends.
         // SAFETY: as above.
-        return unsafe { set_status(cell, &translate(NO_EXTERNAL_EDITOR)) };
+        return unsafe { set_status(cell, &translate(NO_EXTERNAL_EDITOR), StatusKind::Error) };
     };
 
     let dir = std::env::temp_dir();
@@ -3457,6 +3453,7 @@ unsafe fn start_external_edit_with_command(
                 set_status(
                     cell,
                     &translate_with(EXTERNAL_EDITOR_WRITE_FAILED, &[&failure.to_string()]),
+                    StatusKind::Error,
                 )
             };
         }
@@ -3464,7 +3461,13 @@ unsafe fn start_external_edit_with_command(
     let Some(argv) = external_editor::build_argv(&command, &path) else {
         let _ = std::fs::remove_file(&path);
         // SAFETY: as above.
-        return unsafe { set_status(cell, &translate(EXTERNAL_EDITOR_BAD_COMMAND)) };
+        return unsafe {
+            set_status(
+                cell,
+                &translate(EXTERNAL_EDITOR_BAD_COMMAND),
+                StatusKind::Error,
+            )
+        };
     };
     let snapshot = match external_editor::snapshot_file(&path) {
         Ok(snapshot) => snapshot,
@@ -3475,6 +3478,7 @@ unsafe fn start_external_edit_with_command(
                 set_status(
                     cell,
                     &translate_with(EXTERNAL_EDITOR_WRITE_FAILED, &[&failure.to_string()]),
+                    StatusKind::Error,
                 )
             };
         }
@@ -3488,6 +3492,7 @@ unsafe fn start_external_edit_with_command(
                 set_status(
                     cell,
                     &translate_with(EXTERNAL_EDITOR_SPAWN_FAILED, &[&failure.to_string()]),
+                    StatusKind::Error,
                 )
             };
         }
@@ -3735,9 +3740,10 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use evo_sys::{
-        gtk_container_get_border_width, gtk_label_get_text, gtk_source_buffer_get_language,
-        gtk_source_view_get_auto_indent, gtk_text_buffer_new, gtk_text_view_get_accepts_tab,
-        gtk_tree_view_get_column, gtk_window_get_default_widget,
+        GTK_MESSAGE_ERROR, gtk_container_get_border_width, gtk_info_bar_get_message_type,
+        gtk_label_get_text, gtk_source_buffer_get_language, gtk_source_view_get_auto_indent,
+        gtk_text_buffer_new, gtk_text_view_get_accepts_tab, gtk_tree_view_get_column,
+        gtk_window_get_default_widget,
     };
     use glib_sys::{
         G_LOG_LEVEL_CRITICAL, G_LOG_LEVEL_WARNING, G_SOURCE_REMOVE, GList, GLogLevelFlags,
@@ -3759,6 +3765,7 @@ mod tests {
         fn gtk_window_list_toplevels() -> *mut GList;
         fn gtk_dialog_response(dialog: *mut GtkWidget, response: c_int);
         fn gtk_widget_get_sensitive(widget: *mut GtkWidget) -> gboolean;
+        fn gtk_widget_get_visible(widget: *mut GtkWidget) -> gboolean;
         fn gtk_text_view_get_editable(view: *mut GtkWidget) -> gboolean;
     }
 
@@ -4617,7 +4624,7 @@ mod tests {
             source_label: ptr::null_mut(),
             source_view: ptr::null_mut(),
             buffer: ptr::null_mut(),
-            status: ptr::null_mut(),
+            status: StatusBar::null(),
             add: ptr::null_mut(),
             rename: ptr::null_mut(),
             remove: ptr::null_mut(),
@@ -4896,7 +4903,8 @@ mod tests {
                 apply_outcome(page, LoadOutcome::Offline, None);
 
                 let status = state(page).unwrap().borrow().status;
-                let text = read_string(gtk_label_get_text(status.cast())).unwrap_or_default();
+                let text =
+                    read_string(gtk_label_get_text(status.label().cast())).unwrap_or_default();
                 assert_eq!(
                     text,
                     translate(OFFLINE),
@@ -4976,7 +4984,8 @@ mod tests {
                 );
 
                 let status = cell.borrow().status;
-                let text = read_string(gtk_label_get_text(status.cast())).unwrap_or_default();
+                let text =
+                    read_string(gtk_label_get_text(status.label().cast())).unwrap_or_default();
                 assert_eq!(text, translate(OFFLINE));
 
                 let source_view = cell.borrow().source_view;
@@ -5186,7 +5195,8 @@ mod tests {
                         "a control stayed usable while Deactivate's write was in flight"
                     );
                 }
-                let text = read_string(gtk_label_get_text(status.cast())).unwrap_or_default();
+                let text =
+                    read_string(gtk_label_get_text(status.label().cast())).unwrap_or_default();
                 assert_eq!(
                     text,
                     translate(DEACTIVATING),
@@ -5410,7 +5420,8 @@ mod tests {
                         "a control stayed usable while Rename's write was in flight"
                     );
                 }
-                let text = read_string(gtk_label_get_text(status.cast())).unwrap_or_default();
+                let text =
+                    read_string(gtk_label_get_text(status.label().cast())).unwrap_or_default();
                 assert_eq!(
                     text,
                     translate(RENAMING),
@@ -5645,7 +5656,7 @@ mod tests {
         pump_until(
             || {
                 // SAFETY: the label is a live child of the page.
-                let text = unsafe { read_string(gtk_label_get_text(status.cast())) };
+                let text = unsafe { read_string(gtk_label_get_text(status.label().cast())) };
                 text.unwrap_or_default() != translate(busy)
             },
             Duration::from_secs(5),
@@ -6138,14 +6149,15 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
                 pump_until(|| !cell.borrow().saving_text, Duration::from_secs(5));
                 pump_until(
                     || {
-                        let text =
-                            read_string(gtk_label_get_text(status.cast())).unwrap_or_default();
+                        let text = read_string(gtk_label_get_text(status.label().cast()))
+                            .unwrap_or_default();
                         text != translate(SAVING_TEXT) && text != translate(CHECKING)
                     },
                     Duration::from_secs(5),
                 );
 
-                let text = read_string(gtk_label_get_text(status.cast())).unwrap_or_default();
+                let text =
+                    read_string(gtk_label_get_text(status.label().cast())).unwrap_or_default();
                 assert_eq!(
                     text, LONG_ERROR_DETAIL,
                     "a stale debounce-save reply overwrote the Check click's own answer"
@@ -6241,14 +6253,15 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
 
                 pump_until(
                     || {
-                        let text =
-                            read_string(gtk_label_get_text(status.cast())).unwrap_or_default();
+                        let text = read_string(gtk_label_get_text(status.label().cast()))
+                            .unwrap_or_default();
                         text != translate(CHECKING) && !cell.borrow().saving_text
                     },
                     Duration::from_secs(5),
                 );
 
-                let text = read_string(gtk_label_get_text(status.cast())).unwrap_or_default();
+                let text =
+                    read_string(gtk_label_get_text(status.label().cast())).unwrap_or_default();
                 assert_eq!(
                     text,
                     translate(SCRIPT_VALID),
@@ -6401,7 +6414,8 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
 
                 assert!(cell.borrow().external_editor_session.is_none());
                 let status = cell.borrow().status;
-                let text = read_string(gtk_label_get_text(status.cast())).unwrap_or_default();
+                let text =
+                    read_string(gtk_label_get_text(status.label().cast())).unwrap_or_default();
                 assert_eq!(text, translate(NO_SCRIPT_SELECTED));
 
                 gtk_widget_destroy(page.cast());
@@ -6448,7 +6462,8 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
 
                 assert!(cell.borrow().external_editor_session.is_none());
                 let status = cell.borrow().status;
-                let text = read_string(gtk_label_get_text(status.cast())).unwrap_or_default();
+                let text =
+                    read_string(gtk_label_get_text(status.label().cast())).unwrap_or_default();
                 assert_eq!(text, translate(NO_EXTERNAL_EDITOR));
 
                 gtk_widget_destroy(page.cast());
@@ -6812,7 +6827,8 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
                         "a control stayed usable while Add's write was in flight"
                     );
                 }
-                let text = read_string(gtk_label_get_text(status.cast())).unwrap_or_default();
+                let text =
+                    read_string(gtk_label_get_text(status.label().cast())).unwrap_or_default();
                 assert_eq!(
                     text,
                     translate(ADDING),
@@ -6905,7 +6921,8 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
                         "a control stayed usable while Remove's write was in flight"
                     );
                 }
-                let text = read_string(gtk_label_get_text(status.cast())).unwrap_or_default();
+                let text =
+                    read_string(gtk_label_get_text(status.label().cast())).unwrap_or_default();
                 assert_eq!(
                     text,
                     translate(REMOVING),
@@ -7235,6 +7252,50 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
         });
     }
 
+    /// Before, a refused write showed its error as plain status text, the
+    /// same look as "contacting the server". Needs a display; skips without
+    /// one.
+    #[test]
+    fn a_failed_button_write_shows_an_error_bar_with_a_close_button() {
+        crate::gtk_test_main::run(|| {
+            // SAFETY: no arguments. GTK stays on this thread for the whole test.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            let server = jmap_mock::MockServer::builder().start();
+            // SAFETY: GTK is initialised, and the page stays live until the
+            // window is destroyed at the end.
+            unsafe {
+                let (window, page) = shown_page_with_one_script(&server);
+                let cell = state(page).expect("a loaded page has state");
+                server
+                    .state()
+                    .lock()
+                    .unwrap()
+                    .hostile_scenarios
+                    .insert(jmap_mock::HostileScenario::FailingAdvertisedCapability);
+
+                select_script(cell, "custom");
+                deactivate_now(page.cast());
+                pump_until_status_is_not(cell, DEACTIVATING);
+
+                let status = cell.borrow().status;
+                let text = status_text(cell);
+                let prefix = translate_with(DEACTIVATE_FAILED, &[""]);
+                assert!(text.starts_with(&prefix), "{text:?}");
+                assert_eq!(
+                    gtk_info_bar_get_message_type(status.bar().cast()),
+                    GTK_MESSAGE_ERROR
+                );
+                assert_eq!(gtk_widget_get_visible(status.close_button()), GTRUE);
+                assert_eq!(gtk_widget_get_sensitive(status.close_button()), GTRUE);
+
+                gtk_widget_destroy(window);
+            }
+        });
+    }
+
     /// Item 180(c)'s "went offline while the page was open" half: going
     /// offline leaves every control insensitive and the buffer unchanged
     /// and non-editable, with the offline note; coming back online restores
@@ -7361,7 +7422,7 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
                     "going offline changed the buffer text"
                 );
                 let offline_text =
-                    read_string(gtk_label_get_text(status.cast())).unwrap_or_default();
+                    read_string(gtk_label_get_text(status.label().cast())).unwrap_or_default();
                 assert_eq!(
                     offline_text,
                     translate(OFFLINE),
@@ -7388,7 +7449,7 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
                     "reconnecting changed the buffer text"
                 );
                 let online_text =
-                    read_string(gtk_label_get_text(status.cast())).unwrap_or_default();
+                    read_string(gtk_label_get_text(status.label().cast())).unwrap_or_default();
                 assert_eq!(
                     online_text, "",
                     "the offline note stayed after reconnecting"
@@ -7429,7 +7490,7 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
                 );
 
                 let text = read_string(gtk_label_get_text(
-                    state(page).unwrap().borrow().status.cast(),
+                    state(page).unwrap().borrow().status.label().cast(),
                 ))
                 .unwrap_or_default();
                 assert_eq!(
@@ -7648,7 +7709,7 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
     unsafe fn status_text(cell: &RefCell<UiState>) -> String {
         let status = cell.borrow().status;
         // SAFETY: the label is a live child of the page.
-        unsafe { read_string(gtk_label_get_text(status.cast())) }.unwrap_or_default()
+        unsafe { read_string(gtk_label_get_text(status.label().cast())) }.unwrap_or_default()
     }
 
     /// Another client removes the managed script, and the answer of a text
