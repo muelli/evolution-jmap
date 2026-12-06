@@ -224,7 +224,7 @@ def loaded(editor):
 
 
 def structural_nodes(editor):
-    """Return (the rules list's button box, the page's status label).
+    """Return (the rules list's button box, the page's status info bar).
 
     Both lack a usable AT-SPI name of their own ("Add…" and "Remove" name
     both the script list's and the rules list's buttons; the status label's
@@ -232,7 +232,7 @@ def structural_nodes(editor):
     unique, so this walks up from it: the header's table is the rules
     `GtkTreeView`, its parent is the row that holds the view and its
     buttons, and that row's parent is the page's own content box, whose
-    first child is the status label.
+    first child is the status info bar.
     """
     header = wait_for(
         lambda: find(editor, "table column header", "Enabled"), "the 'Enabled' column header"
@@ -252,8 +252,14 @@ def rule_button(editor, name):
 
 
 def status_text(editor):
-    _, status = structural_nodes(editor)
-    return _name(status)
+    """Return the status message, or "" when there is none.
+
+    The info bar's own name is its message type ("Error"); the text is
+    the name of the "status bar" label inside it.
+    """
+    _, bar = structural_nodes(editor)
+    label = find(bar, "status bar")
+    return _name(label) if label is not None else ""
 
 
 def script_cell(editor, text):
