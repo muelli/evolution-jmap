@@ -152,7 +152,7 @@ def script_row_and_content(editor):
     The script list's "Active" column header is unique, so this walks up
     from it: the header's table is the script `GtkTreeView`, its parent is
     the row holding the view and its buttons, and that row's parent is the
-    page's own content box, whose first child is the status label. Mirrors
+    page's own content box, whose first child is the status info bar. Mirrors
     `server-filters.py`'s `structural_nodes`, for the script list instead
     of the rules list.
     """
@@ -175,8 +175,14 @@ def script_buttons(editor):
 
 
 def status_text(editor):
+    """Return the status message, or "" when there is none.
+
+    The info bar's own name is its message type; the text is the name of
+    the "status bar" label inside it.
+    """
     _, content = script_row_and_content(editor)
-    return _name(content.getChildAtIndex(0))
+    label = find(content.getChildAtIndex(0), "status bar")
+    return _name(label) if label is not None else ""
 
 
 def script_button(editor, name):
