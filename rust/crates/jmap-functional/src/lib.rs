@@ -350,14 +350,20 @@ impl Session {
     /// function stops it before it returns. It finds the daemon by its unique
     /// `XDG_RUNTIME_DIR` in `/proc/<pid>/environ`, as
     /// `jmap-backend-core/tests/secret_store.rs` does.
+    ///
+    /// `program` starts only after `org.freedesktop.secrets` has an owner, so
+    /// it never races D-Bus into starting a second keyring daemon.
     pub fn run(&self, program: &Path, arguments: &[&str]) -> Output {
         // `sh -c SCRIPT ARG0 ARG1...`: ARG0 becomes $0 and the rest becomes
         // "$@" for the `exec`. Thus the script text never contains the path.
-        let unlock_and_exec = r#"
+        let unlock_and_exec = format!(
+            r#"
             printf '\n' | gnome-keyring-daemon --daemonize --unlock --components=secrets >/dev/null ||
-                { echo "gnome-keyring-daemon --unlock failed; is gnome-keyring installed? EDS D-Bus-activates org.freedesktop.secrets on credential lookups and needs a running keyring daemon to answer it." >&2; exit 97; }
-            exec "$0" "$@"
-        "#;
+                {{ echo "gnome-keyring-daemon --unlock failed; is gnome-keyring installed? EDS D-Bus-activates org.freedesktop.secrets on credential lookups and needs a running keyring daemon to answer it." >&2; exit 97; }}
+            {wait}
+        "#,
+            wait = wait_for_name_then_exec("org.freedesktop.secrets")
+        );
         let stdout_path = self.root.join("run.stdout");
         let stderr_path = self.root.join("run.stderr");
         // Use files, not pipes. `Command::output()` waits for end-of-file on
@@ -499,6 +505,35 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
     haystack
         .windows(needle.len())
         .any(|window| window == needle)
+}
+
+/// A `sh` snippet that waits a few seconds for `bus_name` to have an owner on
+/// the session bus, then runs `exec "$0" "$@"`. Exits 98 with a message on
+/// the standard error stream if nobody claims the name in time.
+///
+/// A program that starts `gnome-keyring-daemon` by hand and then asks
+/// D-Bus for `org.freedesktop.secrets` races D-Bus itself: D-Bus activates
+/// a second `gnome-keyring-daemon` for any name with no owner yet, and the
+/// second instance can fail to bind the control socket that the first
+/// instance already holds. Waiting for the name to have an owner first
+/// means D-Bus never has a reason to activate a second instance.
+fn wait_for_name_then_exec(bus_name: &str) -> String {
+    format!(
+        r#"
+            i=0
+            while [ "$i" -lt 200 ]; do
+                if dbus-send --session --print-reply --dest=org.freedesktop.DBus \
+                    /org/freedesktop/DBus org.freedesktop.DBus.NameHasOwner \
+                    string:{bus_name} 2>/dev/null | grep -q 'boolean true'; then
+                    exec "$0" "$@"
+                fi
+                i=$((i + 1))
+                sleep 0.01
+            done
+            echo "{bus_name} never got an owner in time" >&2
+            exit 98
+        "#
+    )
 }
 
 /// The `VmHWM` (peak resident set size, in kB) of `pid`, from
@@ -727,7 +762,50 @@ impl std::fmt::Display for Keyfile {
 
 #[cfg(test)]
 mod tests {
-    use super::{Keyfile, SourceKind};
+    use super::{Keyfile, SourceKind, wait_for_name_then_exec};
+    use std::process::Command;
+    use std::time::{Duration, Instant};
+
+    /// `org.freedesktop.DBus` is the bus itself: it always has an owner, from
+    /// the moment the private session bus of `dbus-run-session` comes up.
+    #[test]
+    fn a_name_already_owned_lets_the_program_run_at_once() {
+        let script = wait_for_name_then_exec("org.freedesktop.DBus");
+        let start = Instant::now();
+        let status = Command::new("dbus-run-session")
+            .arg("--")
+            .arg("sh")
+            .arg("-c")
+            .arg(&script)
+            .arg("/usr/bin/true")
+            .status()
+            .expect("run dbus-run-session");
+        assert!(status.success());
+        let elapsed = start.elapsed();
+        assert!(elapsed < Duration::from_millis(500), "took {elapsed:?}");
+    }
+
+    /// Nobody ever claims this made-up name. A caller that skipped the wait
+    /// (the gap this function closes) would run the program anyway.
+    #[test]
+    fn a_name_nobody_claims_times_out_instead_of_running_the_program() {
+        let script = wait_for_name_then_exec("org.evolutionjmap.test.never_claimed");
+        let start = Instant::now();
+        let output = Command::new("dbus-run-session")
+            .arg("--")
+            .arg("sh")
+            .arg("-c")
+            .arg(&script)
+            .arg("/usr/bin/true")
+            .output()
+            .expect("run dbus-run-session");
+        assert_eq!(output.status.code(), Some(98));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("never got an owner"), "{stderr}");
+        // A loop with no wait at all would return almost at once; the wait
+        // must have actually run, not merely be present in the script text.
+        assert!(start.elapsed() >= Duration::from_millis(500));
+    }
 
     #[test]
     fn a_plain_keyfile_names_the_kind_host_and_port() {
