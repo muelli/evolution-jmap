@@ -15,6 +15,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use jmap_backend_core::i18n::translate_with;
 use jmap_client::{Client, Error};
 use jmap_proto::Id;
 use jmap_proto::calendars::{Calendar, CalendarRights};
@@ -536,9 +537,60 @@ pub fn search_principals(
     ))
 }
 
+/// Describes a write that failed to share or delegate with `principal_id`
+/// (item 246(c)): live Stalwart answers an unknown or not-found id with
+/// "Invalid account id." or "Account id z99 is invalid.", neither of which
+/// names a next step. Names the id and suggests one, keeping the server's
+/// own words so no detail is lost. Falls back to [`crate::link::describe`]
+/// for every other error.
+pub fn describe_share_error(error: &Error, principal_id: &Id) -> String {
+    let Error::Set(set_error) = error else {
+        return crate::link::describe(error);
+    };
+    let detail = set_error
+        .description
+        .clone()
+        .unwrap_or_else(|| set_error.error_type.clone());
+    // TRANSLATORS: %1$s is the principal id the share named; %2$s is the
+    // reason the mail server gave.
+    translate_with(
+        c"the server refused to share with the id \"%1$s\": %2$s Check the id, or use Find to search by name.",
+        &[principal_id.as_str(), &detail],
+    )
+}
+
 #[cfg(test)]
 mod tests {
+    use jmap_proto::error::SetError;
+
     use super::*;
+
+    /// Item 246(c): a live Stalwart share with an id it has never seen
+    /// answers `invalidProperties` with "Invalid account id.", naming no id
+    /// and giving no next step. A share with an id shaped like a real one,
+    /// but not found, answers "Account id z99 is invalid.": it names the id,
+    /// but still gives no next step. Both need the same fix.
+    #[test]
+    fn describe_share_error_names_the_id_and_a_next_step_even_when_the_server_does_not() {
+        let principal_id = Id::new("z99");
+        let generic =
+            Error::Set(SetError::new("invalidProperties").with_description("Invalid account id."));
+        let text = describe_share_error(&generic, &principal_id);
+        assert!(
+            text.contains("z99"),
+            "the text did not name the refused id: {text}"
+        );
+        assert!(text.contains("Find"), "the text gave no next step: {text}");
+
+        let named = Error::Set(
+            SetError::new("invalidProperties").with_description("Account id z99 is invalid."),
+        );
+        let text = describe_share_error(&named, &principal_id);
+        assert!(
+            text.contains("Find"),
+            "the text gave no next step when the server already named the id: {text}"
+        );
+    }
 
     #[test]
     fn calendar_none_removes_the_share() {
