@@ -18,18 +18,17 @@ use evo_sys::{
     GTK_SELECTION_BROWSE, GtkListStore, GtkTreeModel, GtkWidget, GtkWindow, gtk_box_new,
     gtk_box_pack_start, gtk_button_new_with_mnemonic, gtk_container_add,
     gtk_container_set_border_width, gtk_dialog_add_button, gtk_dialog_get_content_area,
-    gtk_dialog_new, gtk_dialog_run, gtk_dialog_set_default_response, gtk_entry_new, gtk_label_new,
-    gtk_label_new_with_mnemonic, gtk_label_set_mnemonic_widget, gtk_label_set_text,
-    gtk_label_set_xalign, gtk_list_store_clear, gtk_list_store_newv, gtk_scrolled_window_new,
-    gtk_tree_selection_set_mode, gtk_tree_view_get_selection, gtk_tree_view_new_with_model,
-    gtk_tree_view_set_headers_visible, gtk_widget_destroy, gtk_widget_set_hexpand,
-    gtk_widget_set_sensitive, gtk_widget_set_size_request, gtk_widget_show_all,
-    gtk_window_set_title, gtk_window_set_transient_for,
+    gtk_dialog_new, gtk_dialog_run, gtk_dialog_set_default_response, gtk_entry_new,
+    gtk_label_new_with_mnemonic, gtk_label_set_mnemonic_widget, gtk_list_store_clear,
+    gtk_list_store_newv, gtk_scrolled_window_new, gtk_tree_selection_set_mode,
+    gtk_tree_view_get_selection, gtk_tree_view_new_with_model, gtk_tree_view_set_headers_visible,
+    gtk_widget_destroy, gtk_widget_set_hexpand, gtk_widget_set_sensitive,
+    gtk_widget_set_size_request, gtk_widget_show_all, gtk_window_set_title,
+    gtk_window_set_transient_for,
 };
 use glib_sys::{GFALSE, GTRUE, gpointer};
 use gobject_sys::{G_TYPE_STRING, GObject, g_object_unref, g_signal_connect_data};
 use jmap_backend_core::callback::gcallback;
-use jmap_backend_core::error::cstring_lossy;
 use jmap_backend_core::i18n::{N_, translate, translate_static, translate_with};
 use jmap_backend_core::object_data::ObjectData;
 use jmap_backend_core::trampoline::guard;
@@ -39,6 +38,7 @@ use crate::delegates::io;
 use crate::delegation::PrincipalSearch;
 use crate::dispatch;
 use crate::link::AccountLink;
+use crate::status_bar::{StatusBar, StatusKind};
 use crate::tree_list::{add_text_column, append_text_row, selected_row};
 use crate::widget;
 
@@ -82,7 +82,7 @@ const SEARCH_FAILED: &CStr = N_(c"The search failed: %1$s");
 struct PickerState {
     link: Arc<AccountLink>,
     texts: &'static PickerTexts,
-    status: *mut GtkWidget,
+    status: StatusBar,
     view: *mut GtkWidget,
     store: *mut GtkListStore,
     search_entry: *mut GtkWidget,
@@ -167,12 +167,7 @@ pub(crate) unsafe fn build(
         gtk_box_pack_start(search_row.cast(), search_button, GFALSE, GFALSE, 0);
         gtk_box_pack_start(content.cast(), search_row, GFALSE, GFALSE, 0);
 
-        let status = gtk_label_new(ptr::null());
-        gtk_label_set_xalign(status.cast(), 0.0);
-        widget::set_bool_named(status.cast(), c"wrap", true);
-        widget::set_enum_named(status.cast(), c"wrap-mode", widget::PANGO_WRAP_WORD_CHAR);
-        widget::set_accessible_role(status.cast(), evo_sys::ATK_ROLE_STATUSBAR);
-        gtk_box_pack_start(content.cast(), status, GFALSE, GFALSE, 0);
+        let status = StatusBar::build(content.cast());
 
         let scroller = gtk_scrolled_window_new(ptr::null_mut(), ptr::null_mut());
         widget::set_enum_named(scroller.cast(), c"hscrollbar-policy", GTK_POLICY_NEVER);
@@ -323,12 +318,11 @@ unsafe extern "C" fn on_search(_emitter: *mut GObject, dialog: gpointer) {
                 ui.status,
             )
         };
-        let searching = cstring_lossy(&translate(SEARCHING));
         // SAFETY: the three widgets are live children of the picker.
         unsafe {
             gtk_widget_set_sensitive(search_entry, GFALSE);
             gtk_widget_set_sensitive(search_button, GFALSE);
-            gtk_label_set_text(status.cast(), searching.as_ptr());
+            status.set(&translate(SEARCHING), StatusKind::Info);
         }
         let work = move || io::search(&link, &text);
         let finish = |dialog: *mut GObject, outcome: Result<PrincipalSearch, String>| {
@@ -367,7 +361,7 @@ pub(crate) unsafe fn apply_outcome(dialog: *mut GObject, outcome: Result<Princip
     // is held across this call.
     unsafe { gtk_list_store_clear(store) };
     cell.borrow_mut().principals.clear();
-    let (text, refused) = match outcome {
+    let (text, kind, refused) = match outcome {
         Ok(PrincipalSearch::Found(principals)) => {
             for principal in principals {
                 let Some(id) = principal.id.clone() else {
@@ -384,21 +378,29 @@ pub(crate) unsafe fn apply_outcome(dialog: *mut GObject, outcome: Result<Princip
             } else {
                 String::new()
             };
-            (text, false)
+            (text, StatusKind::Info, false)
         }
-        Ok(PrincipalSearch::QueryRefused) => (translate(texts.not_supported), true),
-        Err(message) => (translate_with(SEARCH_FAILED, &[&message]), false),
+        // The server will not answer the next search either, so this locks
+        // the search controls the way being offline locks a page.
+        Ok(PrincipalSearch::QueryRefused) => {
+            (translate(texts.not_supported), StatusKind::Warning, true)
+        }
+        // A new search can still succeed, so the controls stay usable.
+        Err(message) => (
+            translate_with(SEARCH_FAILED, &[&message]),
+            StatusKind::Error,
+            false,
+        ),
     };
-    let text = cstring_lossy(&text);
     // SAFETY: the three widgets are live children of the picker.
     unsafe {
-        gtk_label_set_text(status.cast(), text.as_ptr());
+        status.set(&text, kind);
         gtk_widget_set_sensitive(search_entry, widget::flag(!refused));
         gtk_widget_set_sensitive(search_button, widget::flag(!refused));
     }
 }
 
-/// The status label, the search entry and the search button of a picker.
+/// The status bar, the search entry and the search button of a picker.
 ///
 /// # Safety
 ///
@@ -406,7 +408,7 @@ pub(crate) unsafe fn apply_outcome(dialog: *mut GObject, outcome: Result<Princip
 #[cfg(test)]
 pub(crate) unsafe fn search_widgets(
     dialog: *mut GtkWidget,
-) -> (*mut GtkWidget, *mut GtkWidget, *mut GtkWidget) {
+) -> (StatusBar, *mut GtkWidget, *mut GtkWidget) {
     // SAFETY: the dialog is live, per the contract.
     let cell = unsafe { PICKER_STATE.get(dialog.cast()) }.expect("a picker from `build`");
     let ui = cell.borrow();
@@ -437,4 +439,159 @@ unsafe extern "C" fn on_selection_changed(_selection: *mut GObject, dialog: gpoi
         // SAFETY: `pick` is a live child of the picker, which is live.
         unsafe { gtk_widget_set_sensitive(pick, widget::flag(selected.is_some())) };
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::{CStr, c_char};
+
+    use evo_sys::{
+        GTK_MESSAGE_ERROR, GTK_MESSAGE_INFO, GTK_MESSAGE_WARNING, gtk_info_bar_get_message_type,
+        gtk_label_get_text,
+    };
+    use glib_sys::gboolean;
+    use jmap_client::{Client, Credentials};
+    use jmap_mock::MockServer;
+
+    use super::*;
+    use crate::session_cache::AccountFeatures;
+
+    unsafe extern "C" {
+        fn gtk_init_check(argc: *mut c_int, argv: *mut *mut *mut c_char) -> gboolean;
+        fn gtk_widget_get_sensitive(widget: *mut GtkWidget) -> gboolean;
+        fn gtk_widget_get_visible(widget: *mut GtkWidget) -> gboolean;
+    }
+
+    // Not wrapped in `N_`: these are test fixtures, not real UI text, and
+    // the translation catalogue lint would otherwise expect them in it.
+    const TEST_TITLE: &CStr = c"Find";
+    const TEST_NO_RESULTS: &CStr = c"No matches.";
+    const TEST_NOT_SUPPORTED: &CStr = c"This server does not support directory search.";
+    static TEST_TEXTS: PickerTexts = PickerTexts {
+        title: TEST_TITLE,
+        no_results: TEST_NO_RESULTS,
+        not_supported: TEST_NOT_SUPPORTED,
+    };
+
+    fn label_text(label: *mut GtkWidget) -> String {
+        // SAFETY: label is a live GtkLabel.
+        let ptr = unsafe { gtk_label_get_text(label.cast()) };
+        if ptr.is_null() {
+            String::new()
+        } else {
+            // SAFETY: NUL-terminated string owned by GtkLabel.
+            unsafe { CStr::from_ptr(ptr) }
+                .to_string_lossy()
+                .into_owned()
+        }
+    }
+
+    /// A picker dialog on a fresh mock account, and its parent dialog, or
+    /// `None` with no display to build on. The caller destroys both.
+    unsafe fn picker_for_test() -> Option<(*mut GtkWidget, *mut GtkWidget)> {
+        // SAFETY: a fresh dialog, built on the test thread; no network call
+        // happens here, the mock client's constructor makes none either.
+        unsafe {
+            if gtk_init_check(ptr::null_mut(), ptr::null_mut()) == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return None;
+            }
+            let server = MockServer::builder().start();
+            let client = Client::connect(server.origin(), Credentials::none()).unwrap();
+            let features = AccountFeatures::from_session(&client.session()).unwrap();
+            let link = Arc::new(AccountLink::without_refresh(client, features));
+            let parent = gtk_dialog_new();
+            let picker = build(parent, link, &TEST_TEXTS);
+            Some((parent, picker))
+        }
+    }
+
+    /// A server that refuses `Principal/query` locks the search controls the
+    /// way being offline locks a page: a new search would get the same
+    /// answer, so a close button would invite a retry that cannot work.
+    #[test]
+    fn a_refused_directory_search_locks_the_controls_with_a_warning_bar() {
+        crate::gtk_test_main::run(|| {
+            // SAFETY: the picker is live until destroyed below.
+            let Some((parent, picker)) = (unsafe { picker_for_test() }) else {
+                return;
+            };
+            // SAFETY: as above.
+            unsafe {
+                apply_outcome(picker.cast(), Ok(PrincipalSearch::QueryRefused));
+                let (status, search_entry, search_button) = search_widgets(picker);
+                assert_eq!(
+                    gtk_info_bar_get_message_type(status.bar().cast()),
+                    GTK_MESSAGE_WARNING,
+                    "a refused directory search is a warning, not a plain error"
+                );
+                assert_eq!(gtk_widget_get_visible(status.close_button()), GFALSE);
+                assert_eq!(gtk_widget_get_sensitive(search_entry), GFALSE);
+                assert_eq!(gtk_widget_get_sensitive(search_button), GFALSE);
+                gtk_widget_destroy(picker);
+                gtk_widget_destroy(parent);
+            }
+        });
+    }
+
+    /// A search failure (for example a transport error) is recoverable: a
+    /// new search can still succeed, so the controls stay usable and the
+    /// user can dismiss the message.
+    #[test]
+    fn a_search_failure_names_the_reason_in_a_closable_bar_and_keeps_the_controls_usable() {
+        crate::gtk_test_main::run(|| {
+            // SAFETY: the picker is live until destroyed below.
+            let Some((parent, picker)) = (unsafe { picker_for_test() }) else {
+                return;
+            };
+            // SAFETY: as above.
+            unsafe {
+                apply_outcome(picker.cast(), Err("server unavailable".to_string()));
+                let (status, search_entry, search_button) = search_widgets(picker);
+                assert_eq!(
+                    gtk_info_bar_get_message_type(status.bar().cast()),
+                    GTK_MESSAGE_ERROR
+                );
+                assert_eq!(gtk_widget_get_visible(status.close_button()), GTRUE);
+                let text = label_text(status.label());
+                assert!(
+                    text.contains("server unavailable"),
+                    "the error bar does not name the reason: {text}"
+                );
+                assert_eq!(gtk_widget_get_sensitive(search_entry), GTRUE);
+                assert_eq!(gtk_widget_get_sensitive(search_button), GTRUE);
+                gtk_widget_destroy(picker);
+                gtk_widget_destroy(parent);
+            }
+        });
+    }
+
+    /// A search that found nobody is not a failure: the server answered,
+    /// there is just nothing to show.
+    #[test]
+    fn no_matches_is_plain_information_not_an_error() {
+        crate::gtk_test_main::run(|| {
+            // SAFETY: the picker is live until destroyed below.
+            let Some((parent, picker)) = (unsafe { picker_for_test() }) else {
+                return;
+            };
+            // SAFETY: as above.
+            unsafe {
+                apply_outcome(picker.cast(), Ok(PrincipalSearch::Found(Vec::new())));
+                let (status, _search_entry, _search_button) = search_widgets(picker);
+                assert_eq!(
+                    gtk_info_bar_get_message_type(status.bar().cast()),
+                    GTK_MESSAGE_INFO
+                );
+                assert_eq!(gtk_widget_get_visible(status.close_button()), GFALSE);
+                assert_eq!(
+                    label_text(status.label()),
+                    translate(TEST_NO_RESULTS),
+                    "the no-results text did not reach the bar"
+                );
+                gtk_widget_destroy(picker);
+                gtk_widget_destroy(parent);
+            }
+        });
+    }
 }
