@@ -51,6 +51,7 @@ use crate::widget;
 unsafe extern "C" {
     fn gtk_init_check(argc: *mut c_int, argv: *mut *mut *mut c_char) -> gboolean;
     fn gtk_widget_is_sensitive(widget: *mut GtkWidget) -> gboolean;
+    fn gtk_widget_get_visible(widget: *mut GtkWidget) -> gboolean;
     fn gtk_button_clicked(button: *mut GtkWidget);
     fn gtk_check_button_get_type() -> GType;
     fn gtk_toggle_button_get_active(button: *mut GtkWidget) -> gboolean;
@@ -311,6 +312,21 @@ type Submitted = RefCell<Option<Result<(), String>>>;
 /// A page as Evolution holds it, with one reference of the test.
 struct Page(*mut GObject, Box<Submitted>);
 
+/// A button the user can click now: shown, and not locked.
+///
+/// A hidden button with no page code of its own that ever shows it (for
+/// example a `GtkInfoBar`'s own built-in close button, template-built and
+/// left at its default sensitivity) stays sensitive while hidden. Checking
+/// only sensitivity would count it as usable.
+unsafe fn is_usable_button(w: *mut GtkWidget) -> bool {
+    // SAFETY: w is a live widget, per the contract.
+    unsafe {
+        is_a(w.cast(), gtk_button_get_type())
+            && gtk_widget_is_sensitive(w) != GFALSE
+            && gtk_widget_get_visible(w) != GFALSE
+    }
+}
+
 impl Page {
     /// Creates the page of `kind` for an account on `server`. The load starts.
     ///
@@ -470,9 +486,7 @@ impl Page {
         self.widgets()
             .into_iter()
             // SAFETY: each widget is live.
-            .filter(|&w| unsafe {
-                is_a(w.cast(), gtk_button_get_type()) && gtk_widget_is_sensitive(w) != GFALSE
-            })
+            .filter(|&w| unsafe { is_usable_button(w) })
             .count()
     }
 
@@ -481,9 +495,7 @@ impl Page {
         self.widgets()
             .into_iter()
             // SAFETY: each widget is live.
-            .filter(|&w| unsafe {
-                is_a(w.cast(), gtk_button_get_type()) && gtk_widget_is_sensitive(w) != GFALSE
-            })
+            .filter(|&w| unsafe { is_usable_button(w) })
             // SAFETY: a live button.
             .map(|w| unsafe {
                 read_string(evo_sys::gtk_button_get_label(w.cast())).unwrap_or_default()

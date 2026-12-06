@@ -50,6 +50,7 @@ pub mod send_later;
 pub mod session_cache;
 pub mod sharing;
 pub mod snooze;
+pub(crate) mod status_bar;
 pub(crate) mod tree_list;
 pub mod undo_delete;
 pub mod vacation;

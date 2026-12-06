@@ -24,13 +24,12 @@ use evo_sys::{
     gtk_combo_box_text_remove_all, gtk_container_add, gtk_container_set_border_width,
     gtk_dialog_add_button, gtk_dialog_get_content_area, gtk_dialog_new, gtk_dialog_run,
     gtk_dialog_set_default_response, gtk_dialog_set_response_sensitive, gtk_entry_new,
-    gtk_entry_set_activates_default, gtk_label_new, gtk_label_new_with_mnemonic,
-    gtk_label_set_mnemonic_widget, gtk_label_set_text, gtk_label_set_xalign, gtk_list_store_clear,
-    gtk_list_store_newv, gtk_scrolled_window_get_type, gtk_tree_selection_set_mode,
-    gtk_tree_view_get_selection, gtk_tree_view_new_with_model, gtk_tree_view_set_headers_visible,
-    gtk_widget_destroy, gtk_widget_get_toplevel, gtk_widget_set_hexpand, gtk_widget_set_sensitive,
-    gtk_widget_set_vexpand, gtk_widget_show_all, gtk_window_get_type, gtk_window_set_title,
-    gtk_window_set_transient_for,
+    gtk_entry_set_activates_default, gtk_label_new_with_mnemonic, gtk_label_set_mnemonic_widget,
+    gtk_list_store_clear, gtk_list_store_newv, gtk_scrolled_window_get_type,
+    gtk_tree_selection_set_mode, gtk_tree_view_get_selection, gtk_tree_view_new_with_model,
+    gtk_tree_view_set_headers_visible, gtk_widget_destroy, gtk_widget_get_toplevel,
+    gtk_widget_set_hexpand, gtk_widget_set_sensitive, gtk_widget_set_vexpand, gtk_widget_show_all,
+    gtk_window_get_type, gtk_window_set_title, gtk_window_set_transient_for,
 };
 use gio_sys::{
     GAsyncReadyCallback, GAsyncResult, GCancellable, GTask, g_task_new, g_task_propagate_boolean,
@@ -59,6 +58,7 @@ use crate::sharing::io::{self, Loaded};
 use crate::sharing::model::{
     self, CollectionKey, CollectionKind, GrantAccess, ShareAccess, SharedCollection,
 };
+use crate::status_bar::{StatusBar, StatusKind};
 use crate::tree_list::{add_text_column, append_text_row, selected_row};
 use crate::widget;
 
@@ -174,7 +174,7 @@ struct UiState {
     /// The account source and the wait for the shell.
     load: LoadWait,
     link: Option<Arc<AccountLink>>,
-    status: *mut GtkWidget,
+    status: StatusBar,
     collection_combo: *mut GtkWidget,
     view: *mut GtkWidget,
     store: *mut GtkListStore,
@@ -243,12 +243,6 @@ unsafe impl InterfaceImpl for PageInterface {
     }
 }
 
-unsafe fn set_status(status: *mut GtkWidget, text: &str) {
-    let text = cstring_lossy(text);
-    // SAFETY: status is a live GtkLabel.
-    unsafe { gtk_label_set_text(status.cast(), text.as_ptr()) };
-}
-
 unsafe fn update_sensitivity(cell: &RefCell<UiState>) {
     let (collection_combo, view, add, change, remove, interactive, can_add, can_edit) = {
         let ui = cell.borrow();
@@ -284,7 +278,7 @@ unsafe fn update_sensitivity(cell: &RefCell<UiState>) {
 /// collection. Does not overwrite an error message when `preserve_status` is
 /// true.
 unsafe fn refresh_selected_collection(cell: &RefCell<UiState>, preserve_status: bool) {
-    let (store, status, rows, status_text) = {
+    let (store, status, rows, status_text, status_kind) = {
         let ui = cell.borrow();
         let collection = ui
             .selected_collection
@@ -302,17 +296,17 @@ unsafe fn refresh_selected_collection(cell: &RefCell<UiState>, preserve_status: 
                 .collect(),
             None => Vec::new(),
         };
-        let status_text = if ui.offline {
-            translate(OFFLINE)
+        let (status_text, status_kind) = if ui.offline {
+            (translate(OFFLINE), StatusKind::Warning)
         } else {
             match collection {
-                None => translate(NO_COLLECTIONS),
-                Some(c) if !c.may_share => translate(CANNOT_SHARE),
-                Some(c) if c.shares.is_empty() => translate(NO_SHARES),
-                Some(_) => String::new(),
+                None => (translate(NO_COLLECTIONS), StatusKind::Info),
+                Some(c) if !c.may_share => (translate(CANNOT_SHARE), StatusKind::Info),
+                Some(c) if c.shares.is_empty() => (translate(NO_SHARES), StatusKind::Info),
+                Some(_) => (String::new(), StatusKind::Info),
             }
         };
-        (ui.store, ui.status, rows, status_text)
+        (ui.store, ui.status, rows, status_text, status_kind)
     };
     // SAFETY: store and status are live children; no RefCell borrow is held.
     unsafe {
@@ -321,7 +315,7 @@ unsafe fn refresh_selected_collection(cell: &RefCell<UiState>, preserve_status: 
             append_text_row(store, [&person, &access]);
         }
         if !preserve_status {
-            set_status(status, &status_text);
+            status.set(&status_text, status_kind);
         }
         update_sensitivity(cell);
     }
@@ -375,13 +369,8 @@ unsafe fn build_widgets_with(page: *mut GObject, shell: *mut GObject) {
         let content = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
         gtk_container_add(page.cast(), content);
 
-        let status = gtk_label_new(ptr::null());
-        gtk_label_set_xalign(status.cast(), 0.0);
-        widget::set_bool_named(status.cast(), c"wrap", true);
-        widget::set_enum_named(status.cast(), c"wrap-mode", widget::PANGO_WRAP_WORD_CHAR);
-        widget::set_accessible_role(status.cast(), evo_sys::ATK_ROLE_STATUSBAR);
-        gtk_box_pack_start(content.cast(), status, GFALSE, GFALSE, 0);
-        set_status(status, &translate(CONTACTING));
+        let status = StatusBar::build(content.cast());
+        status.set(&translate(CONTACTING), StatusKind::Info);
 
         let selector_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
         let selector_label = gtk_label_new_with_mnemonic(translate_static(COLLECTION_LABEL));
@@ -751,7 +740,7 @@ unsafe fn apply_write_outcome(
             let status = cell.borrow().status;
             // SAFETY: widgets are live.
             unsafe {
-                set_status(status, &text);
+                status.set(&text, StatusKind::Error);
                 update_sensitivity(cell);
             }
         }
@@ -1041,7 +1030,7 @@ unsafe fn apply_outcome(page: *mut GObject, outcome: LoadOutcome<(Arc<AccountLin
         Settled::Loaded(_) => {
             let status = cell.borrow().status;
             // SAFETY: status is live.
-            unsafe { set_status(status, &translate(NOT_OFFERED)) };
+            unsafe { status.set(&translate(NOT_OFFERED), StatusKind::Info) };
         }
         Settled::Retry => {
             // SAFETY: page is live, and this runs on the main loop.
@@ -1054,13 +1043,13 @@ unsafe fn apply_outcome(page: *mut GObject, outcome: LoadOutcome<(Arc<AccountLin
                 ui.status
             };
             // SAFETY: status is live.
-            unsafe { set_status(status, &translate(OFFLINE)) };
+            unsafe { status.set(&translate(OFFLINE), StatusKind::Warning) };
         }
         Settled::Failed(message) => {
             let text = translate_with(LOAD_FAILED, &[&message]);
             let status = cell.borrow().status;
             // SAFETY: status is live.
-            unsafe { set_status(status, &text) };
+            unsafe { status.set(&text, StatusKind::BlockingError) };
         }
     }
 }
@@ -1098,9 +1087,9 @@ mod tests {
     use std::ffi::{CStr, c_char};
 
     use evo_sys::{
-        gtk_container_get_border_width, gtk_dialog_get_content_area,
-        gtk_dialog_get_widget_for_response, gtk_label_get_text, gtk_scrolled_window_get_type,
-        gtk_window_get_default_widget,
+        GTK_MESSAGE_ERROR, gtk_container_get_border_width, gtk_dialog_get_content_area,
+        gtk_dialog_get_widget_for_response, gtk_info_bar_get_message_type, gtk_label_get_text,
+        gtk_scrolled_window_get_type, gtk_window_get_default_widget,
     };
     use gobject_sys::g_type_is_a;
     use jmap_backend_core::subclass::register_static;
@@ -1117,6 +1106,7 @@ mod tests {
     unsafe extern "C" {
         fn gtk_init_check(argc: *mut c_int, argv: *mut *mut *mut c_char) -> glib_sys::gboolean;
         fn gtk_widget_get_sensitive(widget: *mut GtkWidget) -> glib_sys::gboolean;
+        fn gtk_widget_get_visible(widget: *mut GtkWidget) -> glib_sys::gboolean;
     }
 
     fn label_text(label: *mut GtkWidget) -> String {
@@ -1164,6 +1154,53 @@ mod tests {
             assert_eq!(grant_access_at(grant_combo_index(choice)), choice);
         }
         assert_eq!(grant_access_at(-1), GrantAccess::ReadOnly);
+    }
+
+    /// Before, a refused share showed its error as plain status text, the
+    /// same look as "contacting the server".
+    #[test]
+    fn a_failed_add_shows_an_error_bar_that_names_the_refused_id() {
+        crate::gtk_test_main::run(|| {
+            // SAFETY: GTK stays on this test thread.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            let gtype = register_static::<SharingPage>();
+            // SAFETY: widgets created and destroyed on the GTK thread.
+            unsafe {
+                let page = gobject_sys::g_object_new_with_properties(
+                    gtype,
+                    0,
+                    ptr::null_mut(),
+                    ptr::null(),
+                );
+                let preferred = CollectionKey {
+                    kind: CollectionKind::AddressBook,
+                    id: Id::new("book-1"),
+                };
+                apply_write_outcome(
+                    page,
+                    Err("No user with the id carol@example.com on this server".to_owned()),
+                    preferred,
+                    ADD_FAILED,
+                    "add",
+                );
+                let status = state(page).unwrap().borrow().status;
+                let text = label_text(status.label());
+                assert!(
+                    text.contains("carol@example.com"),
+                    "the error did not name the refused id: {text}"
+                );
+                assert_eq!(
+                    gtk_info_bar_get_message_type(status.bar().cast()),
+                    GTK_MESSAGE_ERROR
+                );
+                assert_eq!(gtk_widget_get_visible(status.close_button()), GTRUE);
+                assert_eq!(gtk_widget_get_sensitive(status.close_button()), GTRUE);
+                gtk_widget_destroy(page.cast());
+            }
+        });
     }
 
     #[test]
@@ -1275,7 +1312,7 @@ mod tests {
                 let cell = state(page).unwrap();
                 let (combo, status, add) = {
                     let ui = cell.borrow();
-                    (ui.collection_combo, ui.status, ui.add)
+                    (ui.collection_combo, ui.status.label(), ui.add)
                 };
                 assert_eq!(label_text(status), "");
                 assert_eq!(gtk_widget_get_sensitive(add), GTRUE);
@@ -1347,7 +1384,7 @@ mod tests {
             unsafe {
                 let page = page_for(&server, "token:sharing-cold-offline");
                 let cell = state(page).unwrap();
-                let status = cell.borrow().status;
+                let status = cell.borrow().status.label();
 
                 let shell = ShellOffline::set(true);
                 start_load(page);
@@ -1395,7 +1432,7 @@ mod tests {
                 let loaded = pump_until(|| cell.borrow().link.is_some());
                 let (status, add) = {
                     let ui = cell.borrow();
-                    (ui.status, ui.add)
+                    (ui.status.label(), ui.add)
                 };
                 let text = label_text(status);
                 let add = gtk_widget_get_sensitive(add);

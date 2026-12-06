@@ -70,6 +70,8 @@ const CLASSES: &[(&str, unsafe extern "C" fn() -> GType)] = &[
     ("GtkTreeStore", gtk_tree_store_get_type),
     ("GtkCellLayout", gtk_cell_layout_get_type),
     ("GtkCellRendererToggle", gtk_cell_renderer_toggle_get_type),
+    // The account editor pages' status bar.
+    ("GtkInfoBar", gtk_info_bar_get_type),
 ];
 
 /// This function registers the classes exactly once. On GTK 3, registering
@@ -248,6 +250,7 @@ fn the_widget_handles_carry_no_layout() {
         0,
         "GtkContainer is no longer opaque"
     );
+    assert_eq!(size_of::<GtkInfoBar>(), 0, "GtkInfoBar is no longer opaque");
     assert_eq!(size_of::<EDateEdit>(), 0, "EDateEdit is no longer opaque");
     // The script list's own types. GtkTreeIter is the one name here that is
     // a real struct in GTK, not a class. It must stay opaque: nothing in
@@ -577,6 +580,24 @@ fn every_widget_entry_point_this_crate_offers_resolves() {
         ("gtk_widget_hide", gtk_widget_hide as *const ()),
         ("gdk_event_get_keyval", gdk_event_get_keyval as *const ()),
         ("gdk_event_get_state", gdk_event_get_state as *const ()),
+        ("gtk_info_bar_new", gtk_info_bar_new as *const ()),
+        (
+            "gtk_info_bar_get_content_area",
+            gtk_info_bar_get_content_area as *const (),
+        ),
+        (
+            "gtk_info_bar_add_button",
+            gtk_info_bar_add_button as *const (),
+        ),
+        (
+            "gtk_info_bar_set_message_type",
+            gtk_info_bar_set_message_type as *const (),
+        ),
+        (
+            "gtk_info_bar_get_message_type",
+            gtk_info_bar_get_message_type as *const (),
+        ),
+        ("gtk_info_bar_response", gtk_info_bar_response as *const ()),
     ];
     for (name, address) in entry_points {
         assert!(!address.is_null(), "{name} resolved to NULL");
