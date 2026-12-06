@@ -92,13 +92,14 @@ def move_to_folder(subject, folder):
 def start_fault_proxy():
     """Start `fault_proxy.py` detached, in front of the mock, resetting the
     connection the first time it sees a filing (a request that patches
-    `mailboxIds`). Its pid outlives this "setup" process; "run" stops it
-    by `PID_FILE`.
+    `mailboxIds/...`; an `Email/get` that lists the `mailboxIds` property
+    must not spend the trigger). Its pid outlives this "setup" process;
+    "run" stops it by `PID_FILE`.
     """
     log_path = os.path.join(ARTIFACTS, "fault-proxy.log")
     with open(log_path, "w", encoding="utf-8") as log:
         proc = subprocess.Popen(
-            [sys.executable, "-m", "fault_proxy", str(PROXY_PORT), str(MOCK_PORT), "mailboxIds"],
+            [sys.executable, "-m", "fault_proxy", str(PROXY_PORT), str(MOCK_PORT), "mailboxIds/"],
             stdout=log,
             stderr=log,
         )
