@@ -406,6 +406,10 @@ SPDX-License-Identifier: GPL-3.0-or-later
 - A change on a calendar could wait for the next change or the next timed
   refresh when it arrived at the same moment as a new sign-in. Now the
   calendar tries again at once.
+- The `Sharing` page of the account editor shows an error in a coloured
+  bar with an icon, not as plain text. A failed share has a close button,
+  so you can read the rest of the page while it shows. Being offline or
+  a failed load still locks the page, so these have no close button.
 
 ## 0.8.0 (2026-12-01)
 

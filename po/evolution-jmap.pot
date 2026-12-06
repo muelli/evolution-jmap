@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: evolution-jmap\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-05 20:15+0000\n"
+"POT-Creation-Date: 2026-12-06 01:19+0000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -654,7 +654,7 @@ msgstr ""
 #: rust/crates/jmap-ui/src/filters/rule_dialog.rs:458
 #: rust/crates/jmap-ui/src/person_picker.rs:146
 #: rust/crates/jmap-ui/src/send_later/extension.rs:794
-#: rust/crates/jmap-ui/src/sharing/page.rs:623
+#: rust/crates/jmap-ui/src/sharing/page.rs:612
 msgid "_Cancel"
 msgstr ""
 
@@ -1592,6 +1592,10 @@ msgstr ""
 
 #: rust/crates/jmap-ui/src/snooze/action.rs:688
 msgid "the server named no id for the snoozed mailbox"
+msgstr ""
+
+#: rust/crates/jmap-ui/src/status_bar.rs:33
+msgid "_Close"
 msgstr ""
 
 #. TRANSLATORS: %1$s is the name of the calendar.

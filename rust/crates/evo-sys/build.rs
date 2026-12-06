@@ -334,6 +334,19 @@ const ALLOWED_GTK_FUNCTIONS: &[&str] = &[
     "gtk_message_dialog_new",
     "gtk_dialog_run",
     "gtk_widget_destroy",
+    // The account editor pages' status bar. A page packs its label into the
+    // content area, adds its own close button rather than the bar's built-in
+    // one (that one stays sensitive once created, hidden or not, so a
+    // disabled page would still have a usable control), and picks the
+    // message type for the current state. `_get` lets a test confirm the
+    // message type without a display.
+    "gtk_info_bar_new",
+    "gtk_info_bar_get_content_area",
+    "gtk_info_bar_add_button",
+    "gtk_info_bar_set_message_type",
+    "gtk_info_bar_get_message_type",
+    // A test's stand-in for a click on the close button.
+    "gtk_info_bar_response",
     // The custom-time dialog. It is built via `_add_button`, not the
     // variadic `_new_with_buttons`.
     "gtk_dialog_new",
@@ -366,6 +379,7 @@ const ALLOWED_GTK_FUNCTIONS: &[&str] = &[
     "gtk_combo_box_text_get_type",
     "gtk_text_view_get_type",
     "gtk_text_buffer_get_type",
+    "gtk_info_bar_get_type",
     // The Undo button of the info bar after a collection delete.
     "gtk_button_new_with_mnemonic",
     "gtk_button_get_type",
@@ -802,8 +816,10 @@ const GTK_HANDLES: &[&str] = &[
     "GtkMessageDialog",
     "GtkDialog",
     "GtkWindow",
-    // The Undo button of the info bar after a collection delete.
+    // The Undo button of the info bar after a collection delete, and the
+    // account editor pages' own status bar.
     "GtkButton",
+    "GtkInfoBar",
     // `EWebViewElementClickedFunc`'s click-position argument. A plain
     // `typedef GdkRectangle GtkAllocation` in the real header, not a class;
     // this crate never reads a field of it, only passes the pointer on.
@@ -991,6 +1007,8 @@ fn main() {
         .raw_line("pub const GTK_DIALOG_MODAL: GtkDialogFlags = 1;")
         .raw_line("pub const GTK_DIALOG_DESTROY_WITH_PARENT: GtkDialogFlags = 2;")
         .raw_line("pub type GtkMessageType = ::std::os::raw::c_uint;")
+        .raw_line("pub const GTK_MESSAGE_INFO: GtkMessageType = 0;")
+        .raw_line("pub const GTK_MESSAGE_WARNING: GtkMessageType = 1;")
         .raw_line("pub const GTK_MESSAGE_ERROR: GtkMessageType = 3;")
         .raw_line("pub type GtkButtonsType = ::std::os::raw::c_uint;")
         .raw_line("pub const GTK_BUTTONS_CLOSE: GtkButtonsType = 2;")
