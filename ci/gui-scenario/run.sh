@@ -342,6 +342,10 @@ KEYRING_RUNTIME=""
 cleanup() {
 	local pid
 	for pid in "${PIDS[@]}"; do
+		# gdb (item 251) is a tracked PID with Evolution as its own child,
+		# not a grandchild of this script; killing gdb alone would leave it
+		# running.
+		pkill -P "$pid" 2>/dev/null
 		kill "$pid" 2>/dev/null
 	done
 	wait 2>/dev/null
@@ -639,7 +643,14 @@ run_instance() {
 			-y "$recording" >"$run_dir/ffmpeg.log" 2>&1 &
 		local rec_pid=$!
 
-		"${session_env[@]}" evolution -c "$component" --force-online >"$out/evolution.log" 2>&1 &
+		# Runs under gdb so a fatal signal leaves a backtrace in evolution.log
+		# instead of a silent crash (item 251). gdb is the backgrounded
+		# process, so cleanup's pkill -P reaches Evolution, its direct child.
+		"${session_env[@]}" gdb -q --batch -ex run \
+			-ex 'echo \n===EVOLUTION-CRASH-BACKTRACE===\n' \
+			-ex "thread apply all bt full" -ex quit \
+			--args evolution -c "$component" --force-online \
+			>"$out/evolution.log" 2>&1 &
 		PIDS+=($!)
 
 		"${session_env[@]}" python3 "$SCENARIOS/$name.py" run \
