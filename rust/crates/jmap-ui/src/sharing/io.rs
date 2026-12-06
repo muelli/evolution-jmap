@@ -175,7 +175,7 @@ fn mutate_share(
             }
         });
     }
-    result.map_err(|error| link::describe(&error))
+    result.map_err(|error| delegation::describe_share_error(&error, principal_id))
 }
 
 /// Sets `principal_id`'s access on one mail folder, address book or calendar and reloads.

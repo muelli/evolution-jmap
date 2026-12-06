@@ -156,7 +156,7 @@ pub fn grant(
             labels,
         })
     })
-    .map_err(|error| link::describe(&error))
+    .map_err(|error| delegation::describe_share_error(&error, principal_id))
 }
 
 /// Clears `principal_id`'s calendar, address book and mail access. [`grant`]
