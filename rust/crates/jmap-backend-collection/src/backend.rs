@@ -1489,3 +1489,126 @@ mod debug_print_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod live_child_tests {
+    use std::ffi::CString;
+    use std::path::PathBuf;
+
+    use eds_sys::{e_server_side_source_new, e_source_registry_server_new, g_file_new_for_path};
+    use jmap_backend_core::source::OwnedSource;
+    use jmap_collection_sync::pending::Due;
+
+    use super::*;
+
+    /// A `LiveChild` on a plain `ESource`, with no registry. Enough for the
+    /// methods that touch only `child`: `uid`, `enabled`, `enable`, `due` and
+    /// `clear_due`. `stub` stands in for `backend` (which `new` only takes its
+    /// own reference to; these methods never read it as an
+    /// `ECollectionBackend`) and for `account` (which these methods never
+    /// read at all).
+    struct TestChild {
+        /// Kept alive for `live`; never read back by a test.
+        #[allow(dead_code)]
+        stub: OwnedSource,
+        child: OwnedSource,
+        live: LiveChild,
+    }
+
+    impl TestChild {
+        fn new() -> Self {
+            let stub = OwnedSource::new("jmap-live-child-test-stub");
+            let child = OwnedSource::new("jmap-live-child-test-child");
+            // SAFETY: `stub` and `child` are live sources, kept alive by this
+            // struct for as long as `live` is. `stub` is never read as an
+            // `ECollectionBackend` by the methods these tests call.
+            let live =
+                unsafe { LiveChild::new(stub.as_ptr().cast(), stub.as_ptr(), child.as_ptr()) };
+            Self { stub, child, live }
+        }
+    }
+
+    #[test]
+    fn uid_reads_the_source_uid() {
+        let fixture = TestChild::new();
+        assert_eq!(fixture.live.uid(), "jmap-live-child-test-child");
+    }
+
+    #[test]
+    fn enabled_reads_the_source_and_enable_sets_it() {
+        let fixture = TestChild::new();
+        // SAFETY: a live source, owned by the fixture for the life of this test.
+        unsafe { e_source_set_enabled(fixture.child.as_ptr(), GFALSE) };
+        assert!(!fixture.live.enabled(), "expected enabled() to read GFALSE");
+
+        fixture.live.enable();
+        assert!(fixture.live.enabled(), "enable() did not set the property");
+    }
+
+    #[test]
+    fn due_and_clear_due_round_trip_through_the_source() {
+        let fixture = TestChild::new();
+        assert_eq!(fixture.live.due(), None, "a fresh source has no due time");
+
+        let due = Due::after_window(SystemTime::now());
+        // SAFETY: a live source, owned by the fixture for the life of this test.
+        unsafe { jmap_config::pending_delete::write(fixture.child.as_ptr(), Some(due)) };
+        assert_eq!(fixture.live.due(), Some(due));
+
+        fixture.live.clear_due();
+        assert_eq!(
+            fixture.live.due(),
+            None,
+            "clear_due() left a due time stored"
+        );
+    }
+
+    /// A real `EServerSideSource` with a keyfile on disk, as
+    /// `evolution-source-registry` holds a child: the shape `remove()` needs.
+    /// `tests/removal.rs` has the same construction for `remove_source`
+    /// itself; this proves `LiveChild::remove` reaches it.
+    #[test]
+    fn remove_deletes_a_registry_backed_source() {
+        let keyfile = std::env::temp_dir().join(format!(
+            "jmap-backend-collection-live-child-remove-{}.source",
+            std::process::id()
+        ));
+        let path = CString::new(
+            PathBuf::from(&keyfile)
+                .into_os_string()
+                .into_encoded_bytes(),
+        )
+        .expect("no NUL in a temp path");
+        let mut error = ptr::null_mut();
+        // SAFETY: the constructor takes no arguments. The path is
+        // NUL-terminated and the callee copies it. This code releases the
+        // `GFile` once the source holds what it needs from it.
+        let (server, child) = unsafe {
+            let server = e_source_registry_server_new().cast::<ESourceRegistryServer>();
+            let file = g_file_new_for_path(path.as_ptr());
+            let child = e_server_side_source_new(server, file, &mut error);
+            gobject_sys::g_object_unref(file.cast());
+            (server, child)
+        };
+        assert!(!child.is_null(), "e_server_side_source_new failed");
+        std::fs::write(&keyfile, "[Data Source]\n").expect("write the keyfile");
+
+        let stub = OwnedSource::new("jmap-live-child-test-stub");
+        // SAFETY: `server` and `child` are live. `new` takes its own
+        // reference to `backend` (the `stub` stand-in) and to `child`.
+        let live = unsafe { LiveChild::new(stub.as_ptr().cast(), stub.as_ptr(), child) };
+
+        assert!(live.remove().is_ok(), "EDS refused the removal");
+        assert!(!keyfile.exists(), "the removal kept the keyfile");
+
+        // SAFETY: releases this test's own reference to `child` (the one
+        // `e_server_side_source_new` gave it; `live`'s reference is separate
+        // and its own `Drop` releases it), and to the server that `child`
+        // weakly refers to.
+        unsafe {
+            gobject_sys::g_object_unref(child.cast());
+            gobject_sys::g_object_unref(server.cast());
+        }
+        let _ = std::fs::remove_file(&keyfile);
+    }
+}

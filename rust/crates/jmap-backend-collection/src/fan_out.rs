@@ -377,3 +377,49 @@ pub unsafe fn adopt<C: Collection + ?Sized>(
         Err(setting) => Adopted::Abandoned(setting),
     }
 }
+
+#[cfg(test)]
+mod used_colors_default_tests {
+    use std::ptr;
+
+    use eds_sys::ESource;
+
+    use super::Collection;
+
+    /// Overrides nothing but what every `Collection` must, so that
+    /// `used_colors` keeps the trait's default. `Live` and the test double of
+    /// `tests/fan_out.rs` both override it; nothing else calls these methods.
+    struct NoColors;
+
+    // SAFETY: every method either returns NULL/empty or is never called, so
+    // this satisfies the no-reference-leak contract trivially.
+    unsafe impl Collection for NoColors {
+        fn new_child(&self, _resource_id: &str) -> *mut ESource {
+            ptr::null_mut()
+        }
+
+        fn is_new_child(&self, _child: *mut ESource) -> bool {
+            false
+        }
+
+        fn is_exported(&self, _child: *mut ESource) -> bool {
+            false
+        }
+
+        fn publish(&self, _child: *mut ESource) {}
+
+        fn existing_children(&self) -> Vec<*mut ESource> {
+            Vec::new()
+        }
+
+        fn set_remote_deletable(&self, _child: *mut ESource, _deletable: bool) {}
+    }
+
+    /// Without this test, the default body of `used_colors` could return
+    /// anything and nothing would notice it: every current implementor
+    /// overrides it.
+    #[test]
+    fn the_default_used_colors_is_empty() {
+        assert_eq!(NoColors.used_colors(), Vec::<String>::new());
+    }
+}
