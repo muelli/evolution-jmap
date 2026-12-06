@@ -794,7 +794,7 @@ fn upload_inline_photos(client: &Client, account_id: &Id, patch: &mut Map<String
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jmap_proto::contacts::Media;
+    use jmap_proto::contacts::{Media, NameComponent};
     use jmap_proto::error::{RequestError, SetError, set};
     use serde_json::json;
 
@@ -949,5 +949,142 @@ mod tests {
             refused(&card, error),
             SyncError::PhotoTooLarge { .. }
         ));
+    }
+
+    #[test]
+    fn an_all_hex_uid_the_wrong_length_is_not_an_eds_local_uid() {
+        assert!(is_eds_local_uid("pas-id-0001"));
+        assert!(is_eds_local_uid(&"a".repeat(40)));
+        assert!(!is_eds_local_uid("deadbeef"), "8 hex digits, not 40");
+        assert!(!is_eds_local_uid(
+            "urn:uuid:12345678-1234-1234-1234-123456789012"
+        ));
+    }
+
+    #[test]
+    fn new_uid_is_a_v4_uuid_every_time() {
+        // The version nibble and the variant nibble are fixed by masking the
+        // random bytes first, then forcing the bits RFC 4122 states; every
+        // other nibble stays whatever the random source gave it.
+        for _ in 0..200 {
+            let uid = new_uid();
+            let b = uid.as_bytes();
+            assert_eq!(uid.len(), 36, "{uid}");
+            assert_eq!(b[8], b'-', "{uid}");
+            assert_eq!(b[13], b'-', "{uid}");
+            assert_eq!(b[14], b'4', "version nibble: {uid}");
+            assert_eq!(b[18], b'-', "{uid}");
+            assert!(
+                matches!(b[19], b'8' | b'9' | b'a' | b'b'),
+                "variant nibble: {uid}"
+            );
+            assert_eq!(b[23], b'-', "{uid}");
+        }
+    }
+
+    #[test]
+    fn a_card_that_already_states_a_file_as_keeps_it() {
+        let mut name = Name::default();
+        name.components = Some(vec![
+            NameComponent::new(name_component_kind::SURNAME, "Doe"),
+            NameComponent::new(name_component_kind::GIVEN, "Jane"),
+        ]);
+        name.extra.insert(
+            "fileAs".to_owned(),
+            Value::String("Custom Order".to_owned()),
+        );
+        let mut card = ContactCard::simple("b", "Jane Doe", "jane@example.test");
+        card.name = Some(name);
+
+        let result = default_file_as(&card);
+
+        assert_eq!(
+            result.name.unwrap().extra.get("fileAs"),
+            Some(&Value::String("Custom Order".to_owned())),
+            "a file-as the card already states must not be overwritten"
+        );
+    }
+
+    #[test]
+    fn a_group_card_with_no_file_as_gets_none_derived() {
+        // Components that would give `derive_file_as` a result (surname and
+        // given), so a bypassed group check would be caught here.
+        let mut name = Name::default();
+        name.components = Some(vec![
+            NameComponent::new(name_component_kind::SURNAME, "Doe"),
+            NameComponent::new(name_component_kind::GIVEN, "Everyone"),
+        ]);
+        let mut card = ContactCard::simple("b", "Everyone", "list@example.test");
+        card.kind = Some("group".to_owned());
+        card.name = Some(name);
+
+        let result = default_file_as(&card);
+
+        assert!(
+            !result.name.unwrap().extra.contains_key("fileAs"),
+            "card_to_vcard derives a group's own file-as; default_file_as must leave it alone"
+        );
+    }
+
+    #[test]
+    fn derive_file_as_reads_the_surname_and_given_components_by_kind() {
+        let mut name = Name::default();
+        name.components = Some(vec![
+            NameComponent::new(name_component_kind::PREFIX, "Dr."),
+            NameComponent::new(name_component_kind::SURNAME, "Doe"),
+            NameComponent::new(name_component_kind::GIVEN, "Jane"),
+        ]);
+
+        assert_eq!(derive_file_as(&name).as_deref(), Some("Doe, Jane"));
+    }
+
+    #[test]
+    fn derive_file_as_falls_back_to_splitting_full_on_whitespace() {
+        let name = Name::new("Jane Doe");
+        assert_eq!(derive_file_as(&name).as_deref(), Some("Doe, Jane"));
+    }
+
+    #[test]
+    fn derive_file_as_gives_none_when_full_is_a_single_word() {
+        // `full` is trimmed before the split, so trailing whitespace never
+        // reaches `split_once`: a single word has no whitespace left to split on.
+        let name = Name::new("John   ");
+        assert_eq!(derive_file_as(&name), None);
+    }
+
+    #[test]
+    fn upload_inline_photos_leaves_a_key_that_is_not_a_media_uri_alone() {
+        let server = jmap_mock::MockServer::builder().start();
+        let client =
+            jmap_client::Client::connect(server.origin(), jmap_client::Credentials::none())
+                .unwrap();
+        let account_id = server.account_id();
+
+        let data_uri = "data:image/png;base64,aGVsbG8=";
+        let mut patch = Map::new();
+        patch.insert(
+            "media/m1/uri".to_owned(),
+            Value::String(data_uri.to_owned()),
+        );
+        // Starts with "media/" but does not end with "/uri": not an inline
+        // photo entry, even though its value also looks like a data URI.
+        patch.insert(
+            "media/m2/mediaType".to_owned(),
+            Value::String(data_uri.to_owned()),
+        );
+
+        upload_inline_photos(&client, &account_id, &mut patch);
+
+        assert_eq!(
+            patch.get("media/m2/mediaType"),
+            Some(&Value::String(data_uri.to_owned())),
+            "a key not ending in /uri must stay untouched: {patch:?}"
+        );
+        assert_eq!(
+            patch.get("media/m1/uri"),
+            Some(&Value::Null),
+            "the real inline photo is cleared and replaced with a blobId: {patch:?}"
+        );
+        assert!(patch.contains_key("media/m1/blobId"));
     }
 }
