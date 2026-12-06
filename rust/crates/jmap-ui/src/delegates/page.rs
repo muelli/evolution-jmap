@@ -42,12 +42,12 @@ use evo_sys::{
     gtk_container_set_border_width, gtk_dialog_add_button, gtk_dialog_get_content_area,
     gtk_dialog_new, gtk_dialog_run, gtk_dialog_set_default_response,
     gtk_dialog_set_response_sensitive, gtk_entry_new, gtk_entry_set_activates_default,
-    gtk_label_new, gtk_label_new_with_mnemonic, gtk_label_set_mnemonic_widget, gtk_label_set_text,
-    gtk_label_set_xalign, gtk_list_store_clear, gtk_list_store_newv, gtk_scrolled_window_get_type,
-    gtk_tree_selection_set_mode, gtk_tree_view_get_selection, gtk_tree_view_new_with_model,
-    gtk_tree_view_set_headers_visible, gtk_widget_destroy, gtk_widget_get_toplevel,
-    gtk_widget_set_hexpand, gtk_widget_set_sensitive, gtk_widget_set_vexpand, gtk_widget_show_all,
-    gtk_window_get_type, gtk_window_set_title, gtk_window_set_transient_for,
+    gtk_label_new_with_mnemonic, gtk_label_set_mnemonic_widget, gtk_list_store_clear,
+    gtk_list_store_newv, gtk_scrolled_window_get_type, gtk_tree_selection_set_mode,
+    gtk_tree_view_get_selection, gtk_tree_view_new_with_model, gtk_tree_view_set_headers_visible,
+    gtk_widget_destroy, gtk_widget_get_toplevel, gtk_widget_set_hexpand, gtk_widget_set_sensitive,
+    gtk_widget_set_vexpand, gtk_widget_show_all, gtk_window_get_type, gtk_window_set_title,
+    gtk_window_set_transient_for,
 };
 use gio_sys::{
     GAsyncReadyCallback, GAsyncResult, GCancellable, GTask, g_task_new, g_task_propagate_boolean,
@@ -76,6 +76,7 @@ use crate::hold::Hold;
 use crate::link::{self, AccountLink, LoadOutcome, SendSource};
 use crate::page_load::{self, LoadWait, Settled, ShellChange};
 use crate::person_picker::{self, PickerTexts};
+use crate::status_bar::{StatusBar, StatusKind};
 use crate::tree_list::{add_text_column, append_text_row, selected_row};
 use crate::widget;
 
@@ -243,7 +244,7 @@ impl GrantDraft {
 /// All page state, in a box as qdata.
 struct UiState {
     link: Option<Arc<AccountLink>>,
-    status: *mut GtkWidget,
+    status: StatusBar,
     view: *mut GtkWidget,
     store: *mut GtkListStore,
     revoke: *mut GtkWidget,
@@ -373,14 +374,14 @@ unsafe fn fill_list(cell: &RefCell<UiState>, loaded: &Loaded) {
                 ],
             );
         }
-        let text = if offline {
-            cstring_lossy(&translate(OFFLINE))
+        let (text, kind) = if offline {
+            (translate(OFFLINE), StatusKind::Warning)
         } else if loaded.delegates.is_empty() {
-            cstring_lossy(&translate(NO_DELEGATES))
+            (translate(NO_DELEGATES), StatusKind::Info)
         } else {
-            cstring_lossy("")
+            (String::new(), StatusKind::Info)
         };
-        gtk_label_set_text(status.cast(), text.as_ptr());
+        status.set(&text, kind);
     }
     {
         let mut ui = cell.borrow_mut();
@@ -448,16 +449,8 @@ unsafe fn build_widgets_with(page: *mut GObject, shell: *mut GObject) {
         let content = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
         gtk_container_add(page.cast(), content);
 
-        let status = gtk_label_new(ptr::null());
-        gtk_label_set_xalign(status.cast(), 0.0);
-        widget::set_bool_named(status.cast(), c"wrap", true);
-        widget::set_enum_named(status.cast(), c"wrap-mode", widget::PANGO_WRAP_WORD_CHAR);
-        // A screen reader otherwise stays silent on a later `set_text`: a
-        // status role tells it this is an announcement, not a redraw.
-        widget::set_accessible_role(status.cast(), evo_sys::ATK_ROLE_STATUSBAR);
-        gtk_box_pack_start(content.cast(), status, GFALSE, GFALSE, 0);
-        let contacting = cstring_lossy(&translate(CONTACTING));
-        gtk_label_set_text(status.cast(), contacting.as_ptr());
+        let status = StatusBar::build(content.cast());
+        status.set(&translate(CONTACTING), StatusKind::Info);
 
         let mut column_types = [G_TYPE_STRING, G_TYPE_STRING, G_TYPE_STRING, G_TYPE_STRING];
         let store = gtk_list_store_newv(4, column_types.as_mut_ptr());
@@ -663,15 +656,15 @@ unsafe fn apply_offline_change(page: *mut GObject, offline: bool) {
     }
     tracing::trace!(offline, "delegates: page offline state changed");
     let status = cell.borrow().status;
-    let text = if offline {
-        cstring_lossy(&translate(OFFLINE))
+    let (text, kind) = if offline {
+        (translate(OFFLINE), StatusKind::Warning)
     } else {
-        cstring_lossy("")
+        (String::new(), StatusKind::Info)
     };
-    // SAFETY: the label is a live child of the page. No borrow of `cell` is
+    // SAFETY: the bar is a live child of the page. No borrow of `cell` is
     // held during these calls.
     unsafe {
-        gtk_label_set_text(status.cast(), text.as_ptr());
+        status.set(&text, kind);
         update_sensitivity(cell);
     }
 }
@@ -1150,10 +1143,9 @@ unsafe fn apply_write_outcome(
         Err(message) => {
             tracing::trace!(action, "delegates: action failed");
             let text = translate_with(failed, &[&message]);
-            let text = cstring_lossy(&text);
             let status = cell.borrow().status;
-            // SAFETY: the status label is a live child of the page.
-            unsafe { gtk_label_set_text(status.cast(), text.as_ptr()) };
+            // SAFETY: the bar is a live child of the page.
+            unsafe { status.set(&text, StatusKind::Error) };
         }
     }
     // SAFETY: the widgets are live, and no borrow of `cell` is held.
@@ -1368,10 +1360,9 @@ unsafe fn apply_outcome(page: *mut GObject, outcome: LoadOutcome<(Arc<AccountLin
             }
         }
         Settled::Loaded(_) => {
-            let text = cstring_lossy(&translate(NOT_OFFERED));
             let status = cell.borrow().status;
-            // SAFETY: the status label is a live child of the page.
-            unsafe { gtk_label_set_text(status.cast(), text.as_ptr()) };
+            // SAFETY: the bar is a live child of the page.
+            unsafe { status.set(&translate(NOT_OFFERED), StatusKind::Info) };
         }
         Settled::Retry => {
             // SAFETY: the page is live, and this runs on the main loop.
@@ -1383,16 +1374,14 @@ unsafe fn apply_outcome(page: *mut GObject, outcome: LoadOutcome<(Arc<AccountLin
                 ui.load.wait();
                 ui.status
             };
-            let text = cstring_lossy(&translate(OFFLINE));
             // SAFETY: as above.
-            unsafe { gtk_label_set_text(status.cast(), text.as_ptr()) };
+            unsafe { status.set(&translate(OFFLINE), StatusKind::Warning) };
         }
         Settled::Failed(message) => {
             let text = translate_with(LOAD_FAILED, &[&message]);
-            let text = cstring_lossy(&text);
             let status = cell.borrow().status;
             // SAFETY: as above.
-            unsafe { gtk_label_set_text(status.cast(), text.as_ptr()) };
+            unsafe { status.set(&text, StatusKind::BlockingError) };
         }
     }
 }
@@ -1678,6 +1667,8 @@ mod tests {
             hadjustment: *mut c_void,
             vadjustment: *mut c_void,
         ) -> *mut GtkWidget;
+        fn gtk_widget_get_sensitive(widget: *mut GtkWidget) -> glib_sys::gboolean;
+        fn gtk_widget_get_visible(widget: *mut GtkWidget) -> glib_sys::gboolean;
     }
 
     /// Layout and accessibility: the list starts insensitive, contacting
@@ -1713,8 +1704,8 @@ mod tests {
                 );
 
                 let ui = state(page.cast()).unwrap().borrow();
-                let text =
-                    read_string(evo_sys::gtk_label_get_text(ui.status.cast())).unwrap_or_default();
+                let text = read_string(evo_sys::gtk_label_get_text(ui.status.label().cast()))
+                    .unwrap_or_default();
                 assert_eq!(text, translate(CONTACTING));
 
                 assert!(!evo_sys::gtk_tree_view_get_column(ui.view.cast(), 0).is_null());
@@ -1806,10 +1797,10 @@ mod tests {
     ///
     /// `page` must be a live page.
     unsafe fn status_text(page: *mut GObject) -> String {
-        // SAFETY: the status label is a live child of the page.
+        // SAFETY: the bar is a live child of the page.
         unsafe {
             let status = state(page).unwrap().borrow().status;
-            read_string(evo_sys::gtk_label_get_text(status.cast())).unwrap_or_default()
+            read_string(evo_sys::gtk_label_get_text(status.label().cast())).unwrap_or_default()
         }
     }
 
@@ -1909,8 +1900,8 @@ mod tests {
                 apply_outcome(page.cast(), LoadOutcome::Offline);
 
                 let status = state(page.cast()).unwrap().borrow().status;
-                let text =
-                    read_string(evo_sys::gtk_label_get_text(status.cast())).unwrap_or_default();
+                let text = read_string(evo_sys::gtk_label_get_text(status.label().cast()))
+                    .unwrap_or_default();
                 assert_eq!(
                     text,
                     translate(OFFLINE),
@@ -2096,8 +2087,8 @@ mod tests {
                 assert!(!get_sensitive(add), "Add stayed usable while offline");
                 assert!(!get_sensitive(revoke), "Revoke stayed usable while offline");
                 assert!(!get_sensitive(change), "Change stayed usable while offline");
-                let offline_text =
-                    read_string(evo_sys::gtk_label_get_text(status.cast())).unwrap_or_default();
+                let offline_text = read_string(evo_sys::gtk_label_get_text(status.label().cast()))
+                    .unwrap_or_default();
                 assert_eq!(
                     offline_text,
                     translate(OFFLINE),
@@ -2126,8 +2117,8 @@ mod tests {
                     get_sensitive(change),
                     "Change did not restore after reconnecting with a row still selected"
                 );
-                let online_text =
-                    read_string(evo_sys::gtk_label_get_text(status.cast())).unwrap_or_default();
+                let online_text = read_string(evo_sys::gtk_label_get_text(status.label().cast()))
+                    .unwrap_or_default();
                 assert_eq!(
                     online_text, "",
                     "the offline note stayed after reconnecting"
@@ -2168,7 +2159,7 @@ mod tests {
                 );
 
                 let text = read_string(evo_sys::gtk_label_get_text(
-                    state(page.cast()).unwrap().borrow().status.cast(),
+                    state(page.cast()).unwrap().borrow().status.label().cast(),
                 ))
                 .unwrap_or_default();
                 assert_eq!(
@@ -2416,8 +2407,8 @@ mod tests {
 
                 assert!(!get_sensitive(view), "the list is usable while offline");
                 assert!(!get_sensitive(add), "Add is usable while offline");
-                let text =
-                    read_string(evo_sys::gtk_label_get_text(status.cast())).unwrap_or_default();
+                let text = read_string(evo_sys::gtk_label_get_text(status.label().cast()))
+                    .unwrap_or_default();
                 assert_eq!(text, translate(OFFLINE), "the status does not say offline");
 
                 apply_offline_change(page.cast(), false);
@@ -2485,6 +2476,47 @@ mod tests {
                     has(&captured, Level::TRACE, "action", "revoke"),
                     "expected the trace line to name the revoke action, got {captured:?}"
                 );
+
+                gtk_widget_destroy(page);
+            }
+        });
+    }
+
+    /// Before, a refused grant showed its error as plain status text, the
+    /// same look as "contacting the server".
+    #[test]
+    fn a_failed_grant_shows_an_error_bar_that_names_the_refused_id() {
+        crate::gtk_test_main::run(|| {
+            // SAFETY: no arguments. GTK stays on this thread for the whole test.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            // SAFETY: a plain `GtkScrolledWindow` stands in for the page; no
+            // network call happens, the outcome is applied directly.
+            unsafe {
+                let page = gtk_scrolled_window_new(ptr::null_mut(), ptr::null_mut());
+                build_widgets(page.cast());
+
+                apply_write_outcome(
+                    page.cast(),
+                    Err("No user with the id carol@example.com on this server".to_owned()),
+                    GRANT_FAILED,
+                    "grant",
+                );
+                let status = state(page.cast()).unwrap().borrow().status;
+                let text = read_string(evo_sys::gtk_label_get_text(status.label().cast()))
+                    .unwrap_or_default();
+                assert!(
+                    text.contains("carol@example.com"),
+                    "the error did not name the refused id: {text}"
+                );
+                assert_eq!(
+                    evo_sys::gtk_info_bar_get_message_type(status.bar().cast()),
+                    evo_sys::GTK_MESSAGE_ERROR
+                );
+                assert_eq!(gtk_widget_get_visible(status.close_button()), GTRUE);
+                assert_eq!(gtk_widget_get_sensitive(status.close_button()), GTRUE);
 
                 gtk_widget_destroy(page);
             }
