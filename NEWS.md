@@ -422,6 +422,11 @@ SPDX-License-Identifier: GPL-3.0-or-later
 - Sharing with or delegating to an id the server does not know now names
   that id in the error, and tells you to check it or use Find. Before,
   the server's own text did not always name the id or say what to do.
+- The `Find` dialog that the `Delegates` and `Sharing` pages open shows
+  its status the same way: a coloured bar with an icon. A search that
+  fails has a close button, so you can try again; a server that does not
+  support directory search locks the search field and button, so this has
+  none.
 
 ## 0.8.0 (2026-12-01)
 

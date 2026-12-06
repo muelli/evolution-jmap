@@ -1087,9 +1087,10 @@ mod tests {
     use std::ffi::{CStr, c_char};
 
     use evo_sys::{
-        GTK_MESSAGE_ERROR, gtk_container_get_border_width, gtk_dialog_get_content_area,
-        gtk_dialog_get_widget_for_response, gtk_info_bar_get_message_type, gtk_label_get_text,
-        gtk_scrolled_window_get_type, gtk_window_get_default_widget,
+        GTK_MESSAGE_ERROR, GTK_MESSAGE_WARNING, gtk_container_get_border_width,
+        gtk_dialog_get_content_area, gtk_dialog_get_widget_for_response,
+        gtk_info_bar_get_message_type, gtk_label_get_text, gtk_scrolled_window_get_type,
+        gtk_window_get_default_widget,
     };
     use gobject_sys::g_type_is_a;
     use jmap_backend_core::subclass::register_static;
@@ -1332,7 +1333,15 @@ mod tests {
                 let (picker_status, search_entry, search_button) =
                     person_picker::search_widgets(picker);
                 person_picker::apply_outcome(picker.cast(), Ok(PrincipalSearch::QueryRefused));
-                assert_eq!(label_text(picker_status), translate(PICKER_NOT_SUPPORTED));
+                assert_eq!(
+                    label_text(picker_status.label()),
+                    translate(PICKER_NOT_SUPPORTED)
+                );
+                assert_eq!(
+                    gtk_info_bar_get_message_type(picker_status.bar().cast()),
+                    GTK_MESSAGE_WARNING,
+                    "a refused directory search is a warning, not a plain error"
+                );
                 assert_eq!(gtk_widget_get_sensitive(search_entry), GFALSE);
                 assert_eq!(gtk_widget_get_sensitive(search_button), GFALSE);
 
