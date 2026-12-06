@@ -44,10 +44,10 @@ use evo_sys::{
     e_date_edit_set_time, e_mail_config_page_get_type, gtk_box_new, gtk_box_pack_start,
     gtk_check_button_new_with_mnemonic, gtk_combo_box_get_type, gtk_container_add,
     gtk_container_get_children, gtk_entry_new, gtk_grid_attach, gtk_grid_new,
-    gtk_grid_set_column_spacing, gtk_grid_set_row_spacing, gtk_label_get_text, gtk_label_new,
-    gtk_label_new_with_mnemonic, gtk_label_set_mnemonic_widget, gtk_label_set_text,
-    gtk_label_set_xalign, gtk_scrolled_window_get_type, gtk_text_view_get_buffer,
-    gtk_text_view_new, gtk_text_view_set_accepts_tab, gtk_widget_hide, gtk_widget_set_hexpand,
+    gtk_grid_set_column_spacing, gtk_grid_set_row_spacing, gtk_label_get_text,
+    gtk_label_new_with_mnemonic, gtk_label_set_mnemonic_widget, gtk_label_set_xalign,
+    gtk_scrolled_window_get_type, gtk_text_view_get_buffer, gtk_text_view_new,
+    gtk_text_view_set_accepts_tab, gtk_widget_hide, gtk_widget_set_hexpand,
     gtk_widget_set_sensitive, gtk_widget_set_vexpand, gtk_widget_show_all,
 };
 use gio_sys::{
@@ -72,6 +72,7 @@ use jmap_proto::State;
 
 use crate::link::{self, AccountLink, LoadOutcome, SendSource};
 use crate::page_load::{self, LoadWait, Settled, ShellChange};
+use crate::status_bar::{StatusBar, StatusKind};
 use crate::vacation::form::VacationForm;
 use crate::vacation::io;
 use crate::vacation::settings::{self, VacationSettings};
@@ -113,7 +114,7 @@ struct UiState {
     to_date: *mut GtkWidget,
     subject: *mut GtkWidget,
     buffer: *mut GtkTextBuffer,
-    status: *mut GtkWidget,
+    status: StatusBar,
     grid: *mut GtkWidget,
     /// Item 180(c)'s "went offline while the page was open" half: true once
     /// [`apply_offline_change`] has made this page read-only. A page whose
@@ -276,16 +277,8 @@ unsafe fn build_widgets_with(page: *mut GObject, shell: *mut GObject) {
         let content = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
         gtk_container_add(page.cast(), content);
 
-        let status = gtk_label_new(ptr::null());
-        gtk_label_set_xalign(status.cast(), 0.0);
-        widget::set_bool_named(status.cast(), c"wrap", true);
-        widget::set_enum_named(status.cast(), c"wrap-mode", widget::PANGO_WRAP_WORD_CHAR);
-        // A screen reader otherwise stays silent on a later `set_text`: a
-        // status role tells it this is an announcement, not a redraw.
-        widget::set_accessible_role(status.cast(), evo_sys::ATK_ROLE_STATUSBAR);
-        gtk_box_pack_start(content.cast(), status, GFALSE, GFALSE, 0);
-        let contacting = cstring_lossy(&translate(CONTACTING));
-        gtk_label_set_text(status.cast(), contacting.as_ptr());
+        let status = StatusBar::build(content.cast());
+        status.set(&translate(CONTACTING), StatusKind::Info);
 
         let enabled = gtk_check_button_new_with_mnemonic({
             static LABEL: &CStr = N_(c"Send _automatic replies");
@@ -446,13 +439,12 @@ unsafe fn apply_offline_change(page: *mut GObject, offline: bool) {
         if offline {
             gtk_widget_set_sensitive(enabled, GFALSE);
             gtk_widget_set_sensitive(grid, GFALSE);
-            let text = cstring_lossy(&translate(OFFLINE));
-            gtk_label_set_text(status.cast(), text.as_ptr());
+            status.set(&translate(OFFLINE), StatusKind::Warning);
         } else {
             gtk_widget_set_sensitive(enabled, GTRUE);
             let on = get_bool(enabled.cast());
             gtk_widget_set_sensitive(grid, if on { GTRUE } else { GFALSE });
-            gtk_label_set_text(status.cast(), c"".as_ptr());
+            status.set("", StatusKind::Info);
         }
     }
 }
@@ -591,7 +583,7 @@ unsafe fn apply_outcome(
                 set_date(to_date, &form.to_date);
                 set_text(subject.cast(), &form.subject);
                 set_text(buffer.cast(), &form.body);
-                gtk_label_set_text(status.cast(), c"".as_ptr());
+                status.set("", StatusKind::Info);
                 gtk_widget_set_sensitive(enabled, GTRUE);
                 gtk_widget_set_sensitive(grid, if form.enabled { GTRUE } else { GFALSE });
             }
@@ -610,10 +602,9 @@ unsafe fn apply_outcome(
             }
         }
         Settled::Loaded(_) => {
-            let text = cstring_lossy(&translate(NOT_OFFERED));
             let status = cell.borrow().status;
-            // SAFETY: the status label is a live child of the page.
-            unsafe { gtk_label_set_text(status.cast(), text.as_ptr()) };
+            // SAFETY: the bar is a live child of the page.
+            unsafe { status.set(&translate(NOT_OFFERED), StatusKind::Info) };
         }
         Settled::Retry => {
             // SAFETY: the page is live, and this runs on the main loop.
@@ -625,16 +616,14 @@ unsafe fn apply_outcome(
                 ui.load.wait();
                 ui.status
             };
-            let text = cstring_lossy(&translate(OFFLINE));
             // SAFETY: as above.
-            unsafe { gtk_label_set_text(status.cast(), text.as_ptr()) };
+            unsafe { status.set(&translate(OFFLINE), StatusKind::Warning) };
         }
         Settled::Failed(message) => {
             let text = translate_with(LOAD_FAILED, &[&message]);
-            let text = cstring_lossy(&text);
             let status = cell.borrow().status;
             // SAFETY: as above.
-            unsafe { gtk_label_set_text(status.cast(), text.as_ptr()) };
+            unsafe { status.set(&text, StatusKind::BlockingError) };
         }
     }
 }
@@ -817,9 +806,8 @@ unsafe extern "C" fn submit_finish(
             .and_then(|job| job.notice.lock().ok().and_then(|mut lock| lock.take()));
         // SAFETY: the task holds a reference to the page, so the page is live.
         if let (Some(notice), Some(cell)) = (notice, unsafe { state(page.cast()) }) {
-            let text = cstring_lossy(&notice);
-            // SAFETY: a notice is present only when dispose did not run, so the label is live.
-            unsafe { gtk_label_set_text(cell.borrow().status.cast(), text.as_ptr()) };
+            // SAFETY: a notice is present only when dispose did not run, so the bar is live.
+            unsafe { cell.borrow().status.set(&notice, StatusKind::Info) };
         }
         // SAFETY: `result` is the task from submit. The GIO contract gives
         // finish the same result that the callback received.
@@ -965,6 +953,7 @@ mod tests {
         /// The message row's column (`attach_row`'s `input`), row 3.
         fn gtk_grid_get_child_at(grid: *mut GtkWidget, left: c_int, top: c_int) -> *mut GtkWidget;
         fn gtk_widget_get_visible(widget: *mut GtkWidget) -> glib_sys::gboolean;
+        fn gtk_widget_get_sensitive(widget: *mut GtkWidget) -> glib_sys::gboolean;
     }
 
     /// Layout (item 174 (a)): the message body must not force the page to
@@ -1202,12 +1191,57 @@ mod tests {
                 apply_outcome(page.cast(), LoadOutcome::Offline);
 
                 let status = state(page.cast()).unwrap().borrow().status;
-                let text = read_string(gtk_label_get_text(status.cast())).unwrap_or_default();
+                let text =
+                    read_string(gtk_label_get_text(status.label().cast())).unwrap_or_default();
                 assert_eq!(
                     text,
                     translate(OFFLINE),
                     "the status label does not say the account is offline"
                 );
+
+                gtk_widget_destroy(page);
+            }
+        });
+    }
+
+    /// A failed load locks the whole page, so its error bar has no close
+    /// button: closing it would not free up anything else to use.
+    #[test]
+    fn a_failed_load_shows_an_error_bar_with_no_close_button() {
+        crate::gtk_test_main::run(|| {
+            // SAFETY: no arguments. GTK stays on this thread for the whole test.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            // SAFETY: a plain `GtkScrolledWindow` stands in for the page; no
+            // network call happens, the outcome is applied directly.
+            unsafe {
+                let page = gtk_scrolled_window_new(ptr::null_mut(), ptr::null_mut());
+                build_widgets(page.cast());
+
+                apply_outcome(
+                    page.cast(),
+                    LoadOutcome::Failed("server unreachable".to_owned()),
+                );
+
+                let status = state(page.cast()).unwrap().borrow().status;
+                let text =
+                    read_string(gtk_label_get_text(status.label().cast())).unwrap_or_default();
+                assert!(
+                    text.contains("server unreachable"),
+                    "the error did not name the reason: {text}"
+                );
+                assert_eq!(
+                    evo_sys::gtk_info_bar_get_message_type(status.bar().cast()),
+                    evo_sys::GTK_MESSAGE_ERROR
+                );
+                assert_eq!(
+                    gtk_widget_get_visible(status.close_button()),
+                    GFALSE,
+                    "a failed load let the user close its error and use the rest of the page"
+                );
+                assert_eq!(gtk_widget_get_sensitive(status.close_button()), GFALSE);
 
                 gtk_widget_destroy(page);
             }
@@ -1305,7 +1339,7 @@ mod tests {
                     "going offline changed the message buffer"
                 );
                 let offline_text =
-                    read_string(gtk_label_get_text(status.cast())).unwrap_or_default();
+                    read_string(gtk_label_get_text(status.label().cast())).unwrap_or_default();
                 assert_eq!(
                     offline_text,
                     translate(OFFLINE),
@@ -1328,7 +1362,7 @@ mod tests {
                     "reconnecting changed the message buffer"
                 );
                 let online_text =
-                    read_string(gtk_label_get_text(status.cast())).unwrap_or_default();
+                    read_string(gtk_label_get_text(status.label().cast())).unwrap_or_default();
                 assert_eq!(
                     online_text, "",
                     "the offline note stayed after reconnecting"
@@ -1383,7 +1417,8 @@ mod tests {
                 let shell = ShellOffline::set(true);
                 start_load(page);
                 let status = cell.borrow().status;
-                let text = || read_string(gtk_label_get_text(status.cast())).unwrap_or_default();
+                let text =
+                    || read_string(gtk_label_get_text(status.label().cast())).unwrap_or_default();
                 assert!(
                     pump_until(|| text() == translate(OFFLINE)),
                     "no offline note on a page opened offline"
@@ -1433,7 +1468,8 @@ mod tests {
                     (ui.enabled, ui.status)
                 };
                 let sensitive = get_sensitive(enabled);
-                let text = read_string(gtk_label_get_text(status.cast())).unwrap_or_default();
+                let text =
+                    read_string(gtk_label_get_text(status.label().cast())).unwrap_or_default();
                 gtk_widget_destroy(page.cast());
                 assert!(loaded, "the load did not end");
                 assert!(!sensitive, "the page is usable while the shell is offline");
@@ -1471,7 +1507,7 @@ mod tests {
                 );
 
                 let text = read_string(gtk_label_get_text(
-                    state(page.cast()).unwrap().borrow().status.cast(),
+                    state(page.cast()).unwrap().borrow().status.label().cast(),
                 ))
                 .unwrap_or_default();
                 assert_eq!(
@@ -1568,8 +1604,9 @@ mod tests {
             gobject_sys::g_object_ref_sink(page.cast());
             build_widgets_with(page, ptr::null_mut());
             let status = state(page).expect("page state").borrow().status;
-            g_object_ref(status.cast());
-            gtk_label_set_text(status.cast(), c"before".as_ptr());
+            let label = status.label();
+            g_object_ref(label.cast());
+            evo_sys::gtk_label_set_text(label.cast(), c"before".as_ptr());
 
             let task = g_task_new(page.cast(), ptr::null_mut(), None, ptr::null_mut());
             let job = Box::new(job_with_notice(page, link, "the script is gone"));
@@ -1580,11 +1617,11 @@ mod tests {
             }
             let mut error: *mut GError = ptr::null_mut();
             let saved = submit_finish(page.cast(), task.cast(), &mut error);
-            let text = CStr::from_ptr(evo_sys::gtk_label_get_text(status.cast()))
+            let text = CStr::from_ptr(evo_sys::gtk_label_get_text(label.cast()))
                 .to_string_lossy()
                 .into_owned();
             g_object_unref(task.cast());
-            g_object_unref(status.cast());
+            g_object_unref(label.cast());
             g_object_unref(page.cast());
             assert_eq!(saved, GTRUE);
             text
