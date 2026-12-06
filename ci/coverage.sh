@@ -22,11 +22,11 @@
 #   With an argument, the merged text summary is also written there.
 
 set -euo pipefail
+# Resolve the output file against the caller's directory, before any cd.
+summary_out=${1:+$(realpath -m -- "$1")}
 cd "$(dirname "$0")/.."
 
 have() { command -v "$1" >/dev/null 2>&1; }
-
-summary_out=${1:-}
 
 cd rust
 
