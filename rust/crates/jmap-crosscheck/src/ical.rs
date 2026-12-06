@@ -377,3 +377,111 @@ pub fn their_instants(
         .map(|instant| instant.id_instant)
         .collect())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{civil_seconds, is_default, normalize_jscalendar};
+    use serde_json::json;
+
+    /// Each `is_default` key with its own RFC 8984 default value. A real
+    /// server omits the member when its value is this one.
+    #[test]
+    fn is_default_holds_for_each_members_own_default_value() {
+        let cases = [
+            ("privacy", json!("public")),
+            ("freeBusyStatus", json!("busy")),
+            ("priority", json!(0)),
+            ("scheduleSequence", json!(0)),
+            ("status", json!("confirmed")),
+            ("showWithoutTime", json!(false)),
+            ("excluded", json!(false)),
+            ("expectReply", json!(false)),
+            ("useDefaultAlerts", json!(false)),
+            ("duration", json!("PT0S")),
+            ("interval", json!(1)),
+            ("rscale", json!("gregorian")),
+            ("skip", json!("omit")),
+            ("firstDayOfWeek", json!("mo")),
+            ("participationStatus", json!("needs-action")),
+            ("relativeTo", json!("start")),
+            ("action", json!("display")),
+        ];
+        for (key, value) in cases {
+            assert!(
+                is_default(key, &value),
+                "{key} should be default at {value}"
+            );
+        }
+    }
+
+    /// A value a server would always send because it differs from the
+    /// default: `is_default` must not drop it.
+    #[test]
+    fn is_default_does_not_hold_for_a_changed_value() {
+        let cases = [
+            ("freeBusyStatus", json!("free")),
+            ("priority", json!(5)),
+            ("scheduleSequence", json!(2)),
+            ("status", json!("cancelled")),
+            ("showWithoutTime", json!(true)),
+            ("excluded", json!(true)),
+            ("expectReply", json!(true)),
+            ("useDefaultAlerts", json!(true)),
+            ("duration", json!("PT1H")),
+            ("rscale", json!("chinese")),
+            ("skip", json!("forward")),
+            ("firstDayOfWeek", json!("su")),
+            ("participationStatus", json!("accepted")),
+            ("relativeTo", json!("end")),
+            ("action", json!("audio")),
+        ];
+        for (key, value) in cases {
+            assert!(
+                !is_default(key, &value),
+                "{key} at {value} is not the RFC 8984 default"
+            );
+        }
+    }
+
+    /// A member whose value normalizes to an empty object is dropped
+    /// entirely, not kept as `{}`.
+    #[test]
+    fn normalize_jscalendar_drops_a_member_that_normalizes_to_an_empty_object() {
+        let value = json!({"keptProp": 1, "emptiedProp": {"status": "confirmed"}});
+        assert_eq!(normalize_jscalendar(&value), json!({"keptProp": 1}));
+    }
+
+    /// A member that is already an empty array is dropped, the same as an
+    /// empty object.
+    #[test]
+    fn normalize_jscalendar_drops_a_member_that_is_an_empty_array() {
+        let value = json!({"keptProp": 1, "emptyList": []});
+        assert_eq!(normalize_jscalendar(&value), json!({"keptProp": 1}));
+    }
+
+    /// A top-level array is recursed into, the same as an object: its own
+    /// default and set-aside members are stripped from each entry.
+    #[test]
+    fn normalize_jscalendar_recurses_into_array_elements() {
+        let value = json!([{"status": "confirmed", "keptProp": 1}]);
+        assert_eq!(normalize_jscalendar(&value), json!([{"keptProp": 1}]));
+    }
+
+    /// A date-only `LocalDate` reads as midnight: no hour, minute or second
+    /// term is added.
+    #[test]
+    fn civil_seconds_of_a_date_only_value_is_midnight() {
+        let midnight = civil_seconds("2026-06-15T00:00:00").expect("a full midnight parses");
+        let date_only = civil_seconds("2026-06-15").expect("a date-only value parses");
+        assert_eq!(date_only, midnight);
+    }
+
+    /// The hour, minute and second terms of a full `LocalDateTime` are added
+    /// with their own distinct weights, not confused with one another.
+    #[test]
+    fn civil_seconds_adds_hour_minute_and_second_at_their_own_weight() {
+        let midnight = civil_seconds("2026-06-15T00:00:00").expect("a full midnight parses");
+        let at = civil_seconds("2026-06-15T02:03:04").expect("a full datetime parses");
+        assert_eq!(at - midnight, 2 * 3600 + 3 * 60 + 4);
+    }
+}
