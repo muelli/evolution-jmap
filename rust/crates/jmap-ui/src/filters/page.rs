@@ -7269,6 +7269,13 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
             unsafe {
                 let (window, page) = shown_page_with_one_script(&server);
                 let cell = state(page).expect("a loaded page has state");
+                // The seed creates "custom" inactive; activate it first, so
+                // Deactivate below has an active script to turn off.
+                select_script(cell, "custom");
+                activate_now(page.cast());
+                pump_until_status_is_not(cell, ACTIVATING);
+                assert!(cell.borrow().form.active_row().is_some());
+
                 server
                     .state()
                     .lock()
