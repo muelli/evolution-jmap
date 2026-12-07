@@ -10,8 +10,12 @@
 //! backend runs there. A Camel provider has no daemon: it loads into the
 //! process of the mail client. Thus this test measures
 //! `functional-mail-live-client`, which is in place of Evolution. Its `scale`
-//! phase reports three steps:
+//! phase reports four steps:
 //!
+//! - The folder tree, which lists each mailbox of the account. The test
+//!   checks that it has as many folders as the server has mailboxes. Use an
+//!   account with more mailboxes than `maxObjectsInGet` to test the chunked
+//!   `Mailbox/get`.
 //! - The open of the inbox, which does the first sync (it gets each row and
 //!   writes it into the Camel summary).
 //! - A delta refresh, as each later open does.
@@ -175,6 +179,18 @@ fn camels_first_open_of_a_real_sized_inbox_is_measured() {
         .expect("the write-test account needs an inbox")
         .id
         .expect("the server named the inbox");
+    // `Mailbox/query` counts every mailbox, also over `maxObjectsInGet`.
+    let mailbox_total = retrying(|| {
+        raw_client.single_call(
+            &[CAPABILITY_CORE, CAPABILITY_MAIL],
+            "Mailbox/query",
+            &json!({ "accountId": account_id, "calculateTotal": true, "limit": 1 }),
+        )
+    })
+    .expect("Mailbox/query failed for the raw seeding client")
+    .get("total")
+    .and_then(Value::as_u64)
+    .expect("the server sent no Mailbox/query total");
     let batch = raw_client
         .session()
         .max_objects_in_set()
@@ -251,11 +267,20 @@ fn camels_first_open_of_a_real_sized_inbox_is_measured() {
             .unwrap_or_else(|_| panic!("'{key}' was not a number\n{report}"))
     };
     assert_eq!(
+        number("folder-count"),
+        mailbox_total,
+        "Camel's folder tree should have each of the {mailbox_total} mailboxes of the server\n{report}"
+    );
+    assert_eq!(
         number("inbox-matching"),
         n as u64,
         "Camel's first listing should see exactly the {n} messages this run just seeded\n{report}"
     );
 
+    eprintln!(
+        "SCALE: Camel's folder tree of {mailbox_total} mailboxes took {} ms",
+        number("folder-info-ms"),
+    );
     eprintln!(
         "SCALE: Camel's first open of an inbox of {} messages ({n} seeded by this run): \
          open (first sync) {} ms, delta refresh {} ms, summary read {} ms, \

@@ -310,8 +310,10 @@ message_body (CamelMimeMessage *message,
 /* The `scale` phase: the first open of a folder by the Evolution message list,
  * on an inbox that the harness filled before this process started.
  *
- * Three steps, timed separately because their costs are different. The first
- * sync occurs when the inbox opens: the jmap-mail `get_folder_sync` refreshes
+ * Four steps, timed separately because their costs are different. First the
+ * store lists each folder, as the Evolution folder tree does before the first
+ * open. The account can have more mailboxes than the server gives in one
+ * `Mailbox/get`. The first sync occurs when the inbox opens: the jmap-mail `get_folder_sync` refreshes
  * a folder with no summary state, so it fetches each row and writes it into
  * the summary. The next `refresh_info_sync` is the delta refresh of each later
  * open, with nothing new on the server. The loop then reads one
@@ -324,11 +326,29 @@ run_scale_phase (CamelStore *store,
 		 const gchar *prefix)
 {
 	GError *error = NULL;
+	CamelFolderInfo *info;
 	CamelFolder *inbox;
+	GPtrArray *names;
 	GPtrArray *uids;
 	gint64 started;
 	guint index;
 	guint matching = 0;
+
+	started = g_get_monotonic_time ();
+	info = camel_store_get_folder_info_sync (store, NULL,
+						 CAMEL_STORE_FOLDER_INFO_RECURSIVE,
+						 NULL, &error);
+	if (!info) {
+		functional_fail ("folder-info", error);
+		return FALSE;
+	}
+	g_print ("folder-info-ms=%" G_GINT64_FORMAT "\n",
+		 (g_get_monotonic_time () - started) / 1000);
+	names = g_ptr_array_new_with_free_func (g_free);
+	collect_folder_names (info, names);
+	camel_folder_info_free (info);
+	g_print ("folder-count=%u\n", names->len);
+	g_ptr_array_unref (names);
 
 	started = g_get_monotonic_time ();
 	inbox = camel_store_get_inbox_folder_sync (store, NULL, &error);
