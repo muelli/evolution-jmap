@@ -4,7 +4,9 @@
 //! `MailSync::folder_tree_with_shared` against a mock server, item 163's
 //! next slice after the pure merge in `tests/shared_tree.rs`.
 
-use jmap_mail_sync::{FolderUpdate, ListingUpdate};
+use jmap_client::{Client, Credentials};
+use jmap_mail_sync::{FolderUpdate, ListingUpdate, MailSync};
+use jmap_mock::MockServer;
 use jmap_proto::Id;
 
 mod common;
@@ -239,4 +241,55 @@ fn the_states_of_the_kept_listing_find_a_change_that_a_later_listing_read() {
             .unwrap(),
         ListingUpdate::Unchanged(_)
     ));
+}
+
+/// The session lists a shared account whenever its own JMAP capability says
+/// so, before any mailbox there grants rights to the caller (as
+/// `mailbox_shared_with_a_principal_is_visible_only_to_them` shows for a
+/// direct `Mailbox/get`). A listing must still surface this as a real
+/// failure: unlike a revoked share (`accountNotFound`), nothing here says
+/// the account is gone, so folding it into "drop and keep going" would hide
+/// a mailbox the user still expects to see.
+#[test]
+fn a_shared_account_s_forbidden_error_fails_the_whole_listing() {
+    let alice = Id::new("P-alice");
+    let bob = Id::new("P-bob");
+    let server = MockServer::builder()
+        .bearer_token_as("alice-token", alice.clone())
+        .start();
+    let account_id = server.account_id();
+
+    let shared = Id::new("A2");
+    {
+        let state = server.state();
+        let mut state = state.lock().unwrap();
+        state
+            .account_mut(&account_id)
+            .unwrap()
+            .current_user_principal_id = Some(alice.clone());
+        state
+            .account_mut(&account_id)
+            .unwrap()
+            .seed_mailbox("Inbox", Some("inbox"));
+
+        let sharer = state.add_account(shared.clone(), "Bob");
+        sharer.is_personal = false;
+        sharer.current_user_principal_id = Some(bob);
+        // No `shareWith` grant for `alice` on any of Bob's mailboxes.
+        sharer.seed_mailbox("Projects", None);
+    }
+
+    let client = Client::connect(server.origin(), Credentials::bearer("alice-token")).unwrap();
+    let sync = MailSync::new(client, account_id);
+
+    let error = sync
+        .list_folders()
+        .expect_err("a shared account's own error must not be swallowed as a revoked share");
+    match error {
+        jmap_mail_sync::SyncError::Client(error) => assert!(
+            !error.is_account_not_found(),
+            "expected forbidden, got: {error}"
+        ),
+        other => panic!("expected a client error, got: {other}"),
+    }
 }
