@@ -165,26 +165,46 @@ type KeywordNames = Box<[Box<str>]>;
 #[repr(C)]
 pub struct JmapMessageInfo {
     parent: CamelMessageInfoBase,
-    /// The keywords that the last listing found on the message.
+    /// The columns that Camel has no field for.
     ///
     /// A [`Slot`], as all instance fields in this crate: the struct arrives
-    /// zeroed and is freed without a destructor. A [`Mutex`] because, unlike
-    /// the mailbox id of a folder, this field gets many writes: each refresh
-    /// renews it, and Camel uses a folder from more than one thread.
+    /// zeroed and is freed without a destructor. A [`Mutex`] because each
+    /// refresh writes it, and Camel uses a folder from more than one thread.
+    /// One slot for all columns, because Camel holds each row of an open
+    /// folder in memory, and each heap block costs an allocator header.
+    data: Slot<Mutex<RowData>>,
+}
+
+/// The Rust columns of a row. Each accessor locks the row once and holds no
+/// other lock in that time.
+#[derive(Default)]
+struct RowData {
+    /// The keywords that the last listing found on the message.
     ///
     /// The names as [`Keywords::iter`] spells them, not a [`Keywords`]. A
-    /// `BTreeMap` allocates a node of about 540 bytes for its first entry,
-    /// and Camel holds each row of an open folder in memory.
-    server: Slot<Mutex<KeywordNames>>,
+    /// `BTreeMap` allocates a node of about 540 bytes for its first entry.
+    server: KeywordNames,
     /// The thread id that `Email/get` gave for this message, or `None` if this
     /// provider has no thread id for the row.
-    thread: Slot<Mutex<Option<Id>>>,
+    thread: Option<Id>,
     /// A move or copy that [`crate::transfer`] could not send to the server
-    /// yet (offline), or `None` if the row carries no such filing.
-    filing: Slot<Mutex<Option<Filing>>>,
+    /// yet (offline), or `None` if the row carries no such filing. Boxed,
+    /// because almost no row has one.
+    filing: Option<Box<Filing>>,
     /// An append that [`crate::append`] could not send to the server yet
     /// (offline), or `None` if the row carries no such append.
-    append: Slot<Mutex<Option<PendingAppend>>>,
+    append: Option<PendingAppend>,
+}
+
+impl JmapMessageInfo {
+    /// The locked columns of the row, or `None` if the slot is empty.
+    fn data(&self) -> Option<std::sync::MutexGuard<'_, RowData>> {
+        let slot = self.data.get()?;
+        Some(
+            slot.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
+    }
 }
 
 /// An append that could not reach the server while offline: the mailbox the
@@ -297,26 +317,14 @@ unsafe impl ObjectSubclass for JmapMessageInfo {
         //
         // SAFETY: the instance is in construction, so this is the only
         // reference to it.
-        unsafe { (*instance).server.init(Mutex::new(KeywordNames::default())) };
-        // SAFETY: as above.
-        unsafe { (*instance).thread.init(Mutex::new(None)) };
-        // SAFETY: as above.
-        unsafe { (*instance).filing.init(Mutex::new(None)) };
-        // SAFETY: as above.
-        unsafe { (*instance).append.init(Mutex::new(None)) };
+        unsafe { (*instance).data.init(Mutex::new(RowData::default())) };
     }
 
     unsafe fn finalize(instance: *mut Self::Instance) {
         // SAFETY: the instance is in finalization, so nothing can still get
         // to it and no borrow from `get` is alive. Without this, the set
         // leaks once for each row that the folder listed.
-        unsafe { (*instance).server.clear() };
-        // SAFETY: as above.
-        unsafe { (*instance).thread.clear() };
-        // SAFETY: as above.
-        unsafe { (*instance).filing.clear() };
-        // SAFETY: as above.
-        unsafe { (*instance).append.clear() };
+        unsafe { (*instance).data.clear() };
     }
 }
 
@@ -341,12 +349,8 @@ pub fn message_info_type() -> GType {
 pub unsafe fn server_keywords(info: *mut CamelMessageInfo) -> Option<Keywords> {
     // SAFETY: the contract above, and `borrow` checks the type.
     let row = unsafe { JmapMessageInfo::borrow(info) }?;
-    let names = row
-        .server
-        .get()?
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    Some(names.iter().map(|name| name.to_string()).collect())
+    let data = row.data()?;
+    Some(data.server.iter().map(|name| name.to_string()).collect())
 }
 
 /// The keyword set that the row shows *now*: the other end of a flag change.
@@ -403,11 +407,8 @@ pub(crate) unsafe fn set_server_keywords(info: *mut CamelMessageInfo, keywords: 
     let Some(row) = (unsafe { JmapMessageInfo::borrow(info) }) else {
         return;
     };
-    if let Some(slot) = row.server.get() {
-        *slot
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            keywords.iter().map(Box::from).collect();
+    if let Some(mut data) = row.data() {
+        data.server = keywords.iter().map(Box::from).collect();
     }
 }
 
@@ -420,11 +421,7 @@ pub(crate) unsafe fn set_server_keywords(info: *mut CamelMessageInfo, keywords: 
 pub unsafe fn server_thread_id(info: *mut CamelMessageInfo) -> Option<Id> {
     // SAFETY: the contract above, and `borrow` checks the type.
     let row = unsafe { JmapMessageInfo::borrow(info) }?;
-    row.thread
-        .get()?
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone()
+    row.data()?.thread.clone()
 }
 
 /// Records the thread id of the row: from the listing in [`new_message_info`],
@@ -442,10 +439,8 @@ unsafe fn set_server_thread_id(info: *mut CamelMessageInfo, thread_id: Option<Id
     let Some(row) = (unsafe { JmapMessageInfo::borrow(info) }) else {
         return;
     };
-    if let Some(slot) = row.thread.get() {
-        *slot
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = thread_id;
+    if let Some(mut data) = row.data() {
+        data.thread = thread_id;
     }
 }
 
@@ -459,11 +454,7 @@ unsafe fn set_server_thread_id(info: *mut CamelMessageInfo, thread_id: Option<Id
 pub unsafe fn pending_filing(info: *mut CamelMessageInfo) -> Option<Filing> {
     // SAFETY: the contract above, and `borrow` checks the type.
     let row = unsafe { JmapMessageInfo::borrow(info) }?;
-    row.filing
-        .get()?
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone()
+    row.data()?.filing.as_deref().cloned()
 }
 
 /// Writes `next` on the row, but only while the row still holds `expected`.
@@ -488,17 +479,14 @@ pub(crate) unsafe fn swap_pending_filing(
     next: Option<Filing>,
 ) -> Result<(), Option<Filing>> {
     // SAFETY: the contract above, and `borrow` checks the type.
-    let slot = unsafe { JmapMessageInfo::borrow(info) }.and_then(|row| row.filing.get());
-    let Some(slot) = slot else {
+    let data = unsafe { JmapMessageInfo::borrow(info) }.and_then(JmapMessageInfo::data);
+    let Some(mut data) = data else {
         return Ok(());
     };
-    let mut held = slot
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if held.as_ref() != expected {
-        return Err(held.clone());
+    if data.filing.as_deref() != expected {
+        return Err(data.filing.as_deref().cloned());
     }
-    *held = next;
+    data.filing = next.map(Box::new);
     Ok(())
 }
 
@@ -517,10 +505,8 @@ pub(crate) unsafe fn set_pending_filing(info: *mut CamelMessageInfo, filing: Opt
     let Some(row) = (unsafe { JmapMessageInfo::borrow(info) }) else {
         return;
     };
-    if let Some(slot) = row.filing.get() {
-        *slot
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = filing;
+    if let Some(mut data) = row.data() {
+        data.filing = filing.map(Box::new);
     }
 }
 
@@ -534,11 +520,7 @@ pub(crate) unsafe fn set_pending_filing(info: *mut CamelMessageInfo, filing: Opt
 pub unsafe fn pending_append(info: *mut CamelMessageInfo) -> Option<PendingAppend> {
     // SAFETY: the contract above, and `borrow` checks the type.
     let row = unsafe { JmapMessageInfo::borrow(info) }?;
-    row.append
-        .get()?
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone()
+    row.data()?.append.clone()
 }
 
 /// Records the append that a message could not send while offline, or clears
@@ -559,10 +541,8 @@ pub(crate) unsafe fn set_pending_append(
     let Some(row) = (unsafe { JmapMessageInfo::borrow(info) }) else {
         return;
     };
-    if let Some(slot) = row.append.get() {
-        *slot
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = append;
+    if let Some(mut data) = row.data() {
+        data.append = append;
     }
 }
 

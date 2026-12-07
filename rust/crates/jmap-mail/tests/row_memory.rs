@@ -23,18 +23,21 @@ struct Counting;
 
 thread_local! {
     static LIVE: Cell<isize> = const { Cell::new(0) };
+    static BLOCKS: Cell<isize> = const { Cell::new(0) };
 }
 
 // SAFETY: each call goes to `System` unchanged. The count is a side effect.
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         LIVE.with(|live| live.set(live.get() + layout.size() as isize));
+        BLOCKS.with(|blocks| blocks.set(blocks.get() + 1));
         // SAFETY: the caller gives a valid layout.
         unsafe { System.alloc(layout) }
     }
 
     unsafe fn dealloc(&self, block: *mut u8, layout: Layout) {
         LIVE.with(|live| live.set(live.get() - layout.size() as isize));
+        BLOCKS.with(|blocks| blocks.set(blocks.get() - 1));
         // SAFETY: the caller gives a block from `alloc` with its layout.
         unsafe { System.dealloc(block, layout) }
     }
@@ -45,6 +48,10 @@ static ALLOCATOR: Counting = Counting;
 
 fn live() -> isize {
     LIVE.with(Cell::get)
+}
+
+fn blocks() -> isize {
+    BLOCKS.with(Cell::get)
 }
 
 fn message(index: usize, seen: bool) -> MessageSummary {
@@ -70,21 +77,27 @@ fn message(index: usize, seen: bool) -> MessageSummary {
     }
 }
 
-/// The live bytes per row of `count` rows, on this thread.
-fn bytes_per_row(count: usize, seen: bool) -> isize {
+/// The live bytes and blocks per row of `count` rows, on this thread.
+fn held_per_row(count: usize, seen: bool) -> (isize, isize) {
     let messages: Vec<MessageSummary> = (0..count).map(|index| message(index, seen)).collect();
-    let before = live();
+    let (bytes_before, blocks_before) = (live(), blocks());
     let rows: Vec<*mut CamelMessageInfo> = messages
         .iter()
         // SAFETY: NULL is a valid summary for a row that no folder holds.
         .map(|message| unsafe { new_message_info(ptr::null_mut(), message) })
         .collect();
-    let held = live() - before - (rows.capacity() * size_of::<*mut CamelMessageInfo>()) as isize;
+    let bytes =
+        live() - bytes_before - (rows.capacity() * size_of::<*mut CamelMessageInfo>()) as isize;
+    let held_blocks = blocks() - blocks_before - 1;
     for row in rows {
         // SAFETY: each row is a new object that this function owns.
         unsafe { g_object_unref(row.cast()) };
     }
-    held / count as isize
+    (bytes / count as isize, held_blocks / count as isize)
+}
+
+fn bytes_per_row(count: usize, seen: bool) -> isize {
+    held_per_row(count, seen).0
 }
 
 /// Most messages of a real inbox are read. Thus `$seen` is on most rows, and
@@ -100,5 +113,19 @@ fn a_keyword_adds_few_bytes_to_a_row() {
     assert!(
         seen - unseen <= 64,
         "a read message costs {seen} bytes of Rust memory a row, an unread one {unseen}"
+    );
+}
+
+/// Each block also costs the allocator a header, and most rows carry no
+/// thread id, filing or pending append.
+#[test]
+fn an_unread_row_holds_one_small_block() {
+    held_per_row(1, false);
+
+    let (bytes, blocks) = held_per_row(1000, false);
+
+    assert!(
+        blocks <= 1 && bytes <= 96,
+        "an unread row holds {bytes} bytes of Rust memory in {blocks} blocks"
     );
 }
