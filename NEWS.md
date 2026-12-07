@@ -7,6 +7,10 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 ## 0.8.1 (2026-12-05)
 
+- An open mail folder uses less memory. Each read message used about 540
+  bytes more than an unread one, for the copy of its server keywords. Now
+  the difference is about 20 bytes. For a folder of 20,000 read messages,
+  this is about 11 MB less.
 - A message that you moved to another folder while offline could stay in
   its first folder on the server. This occurred when the folder refreshed
   after the account went online and before Evolution sent the move, and
