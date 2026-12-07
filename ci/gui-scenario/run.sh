@@ -59,6 +59,7 @@
 # also go to the scenario unchanged; scenarios/soak.py reads them (see
 # ci/soak.sh). GUI_SCENARIO_SOAK_LOAD names a file outside this tree, so the
 # container mounts it read-only at the same path.
+# The GUI_SCENARIO_SCALE_* settings go to scenarios/scale-stalls.py unchanged.
 # The upgrade-downgrade scenarios install a released package. The host gets it
 # with ci/gui-scenario/fetch-release.sh (GUI_SCENARIO_OLD_VERSION, default
 # 0.8.0), and the scenarios read its path in GUI_SCENARIO_OLD_DEB. Before each
@@ -313,6 +314,9 @@ if [ "$host" -eq 0 ]; then
 		-e GUI_SCENARIO_SOAK_STALL_FAIL_MS \
 		-e GUI_SCENARIO_SOAK_LOAD \
 		-e GUI_SCENARIO_SOAK_FAULTS \
+		-e GUI_SCENARIO_SCALE_STALL_FAIL_MS \
+		-e GUI_SCENARIO_SCALE_SWITCHES \
+		-e GUI_SCENARIO_SCALE_SEARCH \
 		-e GUI_SCENARIO_IDLE_SECONDS \
 		-e GUI_SCENARIO_DROP_SECONDS \
 		-e GUI_SCENARIO_FREEZE_SECONDS \
@@ -470,6 +474,9 @@ instance_env() {
 		GUI_SCENARIO_SOAK_LOAD="${GUI_SCENARIO_SOAK_LOAD:-}"
 		GUI_SCENARIO_OLD_DEB="${GUI_SCENARIO_OLD_DEB:-}"
 		GUI_SCENARIO_SOAK_FAULTS="${GUI_SCENARIO_SOAK_FAULTS:-}"
+		GUI_SCENARIO_SCALE_STALL_FAIL_MS="${GUI_SCENARIO_SCALE_STALL_FAIL_MS:-}"
+		GUI_SCENARIO_SCALE_SWITCHES="${GUI_SCENARIO_SCALE_SWITCHES:-}"
+		GUI_SCENARIO_SCALE_SEARCH="${GUI_SCENARIO_SCALE_SEARCH:-}"
 		GUI_SCENARIO_IDLE_SECONDS="${GUI_SCENARIO_IDLE_SECONDS:-}"
 		GUI_SCENARIO_DROP_SECONDS="${GUI_SCENARIO_DROP_SECONDS:-}"
 		GUI_SCENARIO_FREEZE_SECONDS="${GUI_SCENARIO_FREEZE_SECONDS:-}"

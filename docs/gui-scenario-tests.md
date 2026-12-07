@@ -123,10 +123,10 @@ to the server. Run only one `--live` scenario at a time.
 Use a test account made for this purpose, never a real user's account. The
 test account and its mail, contacts and calendars change with every run.
 
-Nine scenarios run this way today: `live-smoke` (checks the path itself,
+Ten scenarios run this way today: `live-smoke` (checks the path itself,
 with no mock equivalent), `work-offline`, `delegates`,
 `offline-queue-visible`, `offline-draft-restart`, `new-mail-no-refresh`,
-and `two-server-mail-and-invite`, `two-server-mail-matrix` and
+and `scale-stalls`, `two-server-mail-and-invite`, `two-server-mail-matrix` and
 `two-server-invite-matrix` (`--live` only). Other scenarios still run only
 against `jmap-mockd`.
 
@@ -189,6 +189,26 @@ with the server. It fails when Evolution ends early, when a stall in jmap
 code is longer than 1 second, or when the cache does not match. The results
 are `soak-samples.csv` and `soak-summary.json` in the `soak` output
 directory. The header of `ci/soak.sh` lists all settings.
+
+### A scale run
+
+The `scale-stalls` scenario measures the main-loop stalls of Evolution on a
+large account. Use an account with many mailboxes and a large Inbox. The
+scenario shows only the subscribed mailboxes, as Evolution does.
+
+```sh
+EVOLUTION_JMAP_STALL_MS=200 GUI_SCENARIO_SCALE_SEARCH=<text> \
+GUI_SCENARIO_JMAP_URL=... GUI_SCENARIO_USER=... GUI_SCENARIO_PASSWORD=... \
+  ci/gui-scenario/run.sh --live scale-stalls
+```
+
+The scenario opens the folder tree and the Inbox, scrolls the message list,
+opens other folders, searches the subject for `<text>` and quits. The text
+must match fewer messages than the Inbox has. The result is
+`scale-stalls.json`: the time and the stalls of each step. A stall in jmap
+code that is longer than 1 second fails the run. The step times include the
+time of the accessibility calls of the scenario. With many folders, these
+calls take most of the time of a folder change.
 
 ## The output
 
