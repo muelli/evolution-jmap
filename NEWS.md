@@ -26,6 +26,9 @@ SPDX-License-Identifier: GPL-3.0-or-later
 - A calendar colour that you changed while the calendar had no connection
   to the server, for example offline or before the first sign-in, did not
   go to the server. Now the calendar sends it when it connects again.
+- A search for text in the message body (for example "Body contains") of a
+  JMAP folder opened each message of the folder and downloaded it. In a
+  large folder this took a long time. Now the server does the search.
 - A calendar colour that you changed again quickly, while the calendar
   still sent the colour before it, did not go to the server. Now the
   calendar sends the last colour that you chose.

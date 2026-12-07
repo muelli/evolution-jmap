@@ -29,8 +29,6 @@ use std::cmp::Ordering;
 use std::ffi::{CStr, CString};
 use std::ptr;
 
-#[cfg(camel_folder_search_object)]
-use eds_sys::camel_pstring_strdup;
 use eds_sys::{
     CAMEL_FOLDER_FILTER_JUNK, CAMEL_FOLDER_FILTER_RECENT, CAMEL_FOLDER_HAS_SUMMARY_CAPABILITY,
     CAMEL_MESSAGE_ANSWERED, CAMEL_MESSAGE_DELETED, CAMEL_MESSAGE_DRAFT, CAMEL_MESSAGE_FLAGGED,
@@ -38,6 +36,10 @@ use eds_sys::{
     CAMEL_MESSAGE_USER, CamelFolder, CamelFolderClass, CamelFolderFlags, CamelOfflineFolder,
     CamelOfflineFolderClass, CamelService, CamelStore, camel_folder_get_parent_store,
     camel_folder_set_flags, camel_offline_folder_get_type, camel_service_get_user_cache_dir,
+};
+#[cfg(camel_folder_search_object)]
+use eds_sys::{
+    camel_folder_get_folder_summary, camel_folder_summary_get_info_flags, camel_pstring_strdup,
 };
 use glib_sys::{GType, gchar, gint};
 #[cfg(camel_folder_search_object)]
@@ -543,7 +545,10 @@ unsafe fn server_matches(
 ) -> Option<Result<Vec<String>, StoreError>> {
     // SAFETY: the contract above.
     let expression = unsafe { read_string(expression) }?;
-    let filter = search_sexp::translate(&expression)?;
+    let (filter, hide_deleted) = match search_sexp::translate(&expression) {
+        Some(filter) => (filter, false),
+        None => (search_sexp::translate_hiding_deleted(&expression)?, true),
+    };
     // SAFETY: as above.
     let folder_ref = unsafe { JmapFolder::borrow(folder) }?;
     let mailbox = folder_ref.mailbox()?.clone();
@@ -555,11 +560,43 @@ unsafe fn server_matches(
         Err(StoreError::Disconnected) => return None,
         Err(failure) => return Some(Err(failure)),
     };
-    let matches = matches.into_iter().map(|id| id.as_str().to_owned());
+    let mut matches: Vec<String> = matches
+        .into_iter()
+        .map(|id| id.as_str().to_owned())
+        .collect();
+    if hide_deleted {
+        // SAFETY: as above.
+        unsafe { remove_marked_deleted(folder, &mut matches) };
+    }
+    let matches = matches.into_iter();
     Some(Ok(match restrict {
         Some(restrict) => narrow(matches, restrict),
         None => matches.collect(),
     }))
+}
+
+/// Removes the uids with the local deleted flag from `uids`. A uid that is not
+/// in the summary stays: the server has it, and nothing marked it locally.
+///
+/// # Safety
+///
+/// `folder` must be live.
+#[cfg(camel_folder_search_object)]
+unsafe fn remove_marked_deleted(folder: *mut CamelFolder, uids: &mut Vec<String>) {
+    // SAFETY: the contract above. The folder owns its summary for the call.
+    let summary = unsafe { camel_folder_get_folder_summary(folder) };
+    if summary.is_null() {
+        return;
+    }
+    uids.retain(|uid| {
+        let Ok(uid) = CString::new(uid.as_str()) else {
+            return true;
+        };
+        // SAFETY: `summary` is live, and `uid` is NUL-terminated for the call.
+        let flags = unsafe { camel_folder_summary_get_info_flags(summary, uid.as_ptr()) };
+        // `!0` means that the summary has no such uid.
+        flags == !0 || flags & CAMEL_MESSAGE_DELETED == 0
+    });
 }
 
 /// The server match set, limited to the uids that the caller asked about.

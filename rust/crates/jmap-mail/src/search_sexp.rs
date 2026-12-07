@@ -49,6 +49,85 @@ pub fn translate(expression: &str) -> Option<Filter<EmailQueryFilter>> {
     translate_bool(&expr)
 }
 
+/// Translates a body search of the Evolution message list, without its
+/// "hide deleted" term.
+///
+/// `message-list.c` puts `(not (system-flag "deleted"))` in an `and` with each
+/// search. JMAP has no deleted flag, so [`translate`] refuses the expression,
+/// and a local body search opens each message of the folder. This function
+/// removes that term from each `and` and `match-all`, and only there. The
+/// caller must remove the messages with the local deleted flag from the result.
+///
+/// Returns `None` if the rest has no `body-contains` (the local summary
+/// answers it), or if the rest is not translatable.
+pub fn translate_hiding_deleted(expression: &str) -> Option<Filter<EmailQueryFilter>> {
+    let (expr, rest) = parse_value(expression.trim_start(), 0)?;
+    if !rest.trim().is_empty() {
+        return None;
+    }
+    let expr = without_not_deleted(&expr)?;
+    if !has_body_contains(&expr) {
+        return None;
+    }
+    translate_bool(&expr)
+}
+
+/// `expr` with each `(not (system-flag "deleted"))` removed from `and` and
+/// `match-all`. `None` means that only such terms were left, so the node
+/// matches every message.
+fn without_not_deleted(expr: &SExpr) -> Option<SExpr> {
+    if is_not_deleted(expr) {
+        return None;
+    }
+    let SExpr::List(items) = expr else {
+        return Some(expr.clone());
+    };
+    let [SExpr::Ident(func), args @ ..] = items.as_slice() else {
+        return Some(expr.clone());
+    };
+    match func.to_ascii_lowercase().as_str() {
+        "match-all" if args.len() == 1 => without_not_deleted(&args[0])
+            .map(|inner| SExpr::List(vec![SExpr::Ident(func.clone()), inner])),
+        "and" if !args.is_empty() => {
+            let kept: Vec<SExpr> = args.iter().filter_map(without_not_deleted).collect();
+            if kept.is_empty() {
+                return None;
+            }
+            let mut list = vec![SExpr::Ident(func.clone())];
+            list.extend(kept);
+            Some(SExpr::List(list))
+        }
+        _ => Some(expr.clone()),
+    }
+}
+
+/// True for `(not (system-flag "deleted"))`, with the name in any case.
+fn is_not_deleted(expr: &SExpr) -> bool {
+    let SExpr::List(items) = expr else {
+        return false;
+    };
+    let [SExpr::Ident(not), SExpr::List(inner)] = items.as_slice() else {
+        return false;
+    };
+    let [SExpr::Ident(flag), SExpr::Str(name)] = inner.as_slice() else {
+        return false;
+    };
+    not.eq_ignore_ascii_case("not")
+        && flag.eq_ignore_ascii_case("system-flag")
+        && name.eq_ignore_ascii_case("deleted")
+}
+
+/// True if a `body-contains` occurs anywhere in `expr`.
+fn has_body_contains(expr: &SExpr) -> bool {
+    let SExpr::List(items) = expr else {
+        return false;
+    };
+    match items.first() {
+        Some(SExpr::Ident(func)) if func.eq_ignore_ascii_case("body-contains") => true,
+        _ => items.iter().any(has_body_contains),
+    }
+}
+
 /// The maximum nesting depth of `(`. The parser refuses a deeper expression.
 ///
 /// [`parse_value`] and [`parse_list`] recurse once for each `(`. Without a
@@ -263,6 +342,64 @@ fn translate_bool(expr: &SExpr) -> Option<Filter<EmailQueryFilter>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The search of the Evolution 3.56 message list for "Body contains x".
+    const MESSAGE_LIST_BODY: &str = r#"(and (match-all (and (not (system-flag "deleted")) (not (system-flag "junk")))) (match-all (body-contains "x")))"#;
+
+    #[test]
+    fn the_message_list_body_search_translates_without_its_deleted_term() {
+        assert_eq!(translate(MESSAGE_LIST_BODY), None);
+        assert_eq!(
+            translate_hiding_deleted(MESSAGE_LIST_BODY),
+            translate(
+                r#"(and (match-all (and (not (system-flag "junk")))) (match-all (body-contains "x")))"#
+            )
+        );
+        assert!(translate_hiding_deleted(MESSAGE_LIST_BODY).is_some());
+    }
+
+    #[test]
+    fn hiding_deleted_drops_a_match_all_with_only_the_deleted_term() {
+        assert_eq!(
+            translate_hiding_deleted(
+                r#"(and (match-all (not (system-flag "Deleted"))) (body-contains "x"))"#
+            ),
+            translate(r#"(and (body-contains "x"))"#)
+        );
+    }
+
+    #[test]
+    fn hiding_deleted_leaves_a_search_with_no_body_term_to_the_summary() {
+        assert_eq!(
+            translate_hiding_deleted(
+                r#"(match-all (and (not (system-flag "deleted")) (header-contains "subject" "x")))"#
+            ),
+            None
+        );
+        assert_eq!(
+            translate_hiding_deleted(r#"(match-all (not (system-flag "deleted")))"#),
+            None
+        );
+    }
+
+    #[test]
+    fn hiding_deleted_keeps_the_deleted_term_outside_an_and() {
+        // In an `or` or under a `not`, the term changes the result.
+        assert_eq!(
+            translate_hiding_deleted(r#"(or (not (system-flag "deleted")) (body-contains "x"))"#),
+            None
+        );
+        assert_eq!(
+            translate_hiding_deleted(
+                r#"(and (not (and (not (system-flag "deleted")) (body-contains "y"))) (body-contains "x"))"#
+            ),
+            None
+        );
+        assert_eq!(
+            translate_hiding_deleted(r#"(and (system-flag "deleted") (body-contains "x"))"#),
+            None
+        );
+    }
 
     /// Without [`MAX_DEPTH`], 100 000 `(` overflow the stack and stop the
     /// process. With it, the result is `None` ("search locally").

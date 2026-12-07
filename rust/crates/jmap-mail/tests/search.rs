@@ -510,3 +510,69 @@ fn a_translatable_expression_asked_of_a_never_connected_store_still_answers_loca
         g_object_unref(folder.cast());
     }
 }
+
+/// The search that the Evolution 3.56 message list makes for "Body contains
+/// clock" in a normal folder. `message-list.c` adds "hide deleted" and "hide
+/// junk" to each search in an `and`.
+#[cfg(camel_folder_search_object)]
+const MESSAGE_LIST_BODY_SEARCH: &CStr = c"(and (match-all (and (not (system-flag \"deleted\")) (not (system-flag \"junk\")))) (match-all (body-contains \"clock\")))";
+
+/// The server answers a body search of the message list.
+///
+/// Without the server, Camel opens each message of the folder to read its
+/// body, and downloads the full folder. The summary is empty, so only the
+/// server can find the match.
+#[cfg(camel_folder_search_object)]
+#[test]
+fn a_body_search_of_the_message_list_is_answered_by_the_server() {
+    // SAFETY: the account outlives the folder, which this test unrefs.
+    unsafe {
+        let (_server, _account, folder, lunch, _other) = connected_folder_with_two_subjects();
+
+        assert_eq!(
+            search(folder, MESSAGE_LIST_BODY_SEARCH),
+            vec![lunch.as_str().to_owned()],
+            "the server should find the body word"
+        );
+
+        g_object_unref(folder.cast());
+    }
+}
+
+/// A message with the local deleted mark stays out of the answer of a
+/// message-list body search, as it does in the local search. A queued move
+/// sets this mark on the source row until the server has done the move.
+#[cfg(camel_folder_search_object)]
+#[test]
+fn a_body_search_of_the_message_list_hides_a_message_marked_deleted() {
+    // SAFETY: the account outlives the folder, which this test unrefs. The
+    // summary and the message info belong to the live folder.
+    unsafe {
+        let (_server, _account, folder, lunch, other) = connected_folder_with_two_subjects();
+        let summary = camel_folder_get_folder_summary(folder);
+        apply_listing(
+            summary,
+            &[
+                message(lunch.as_str(), MessageFlags::default()),
+                message(other.as_str(), MessageFlags::default()),
+            ],
+        );
+        let uid = std::ffi::CString::new(lunch.as_str()).unwrap();
+        let info = eds_sys::camel_folder_summary_get(summary, uid.as_ptr());
+        assert!(!info.is_null(), "the listed row has no message info");
+        eds_sys::camel_message_info_set_flags(
+            info,
+            eds_sys::CAMEL_MESSAGE_DELETED,
+            eds_sys::CAMEL_MESSAGE_DELETED,
+        );
+        g_object_unref(info.cast());
+
+        assert_eq!(
+            search(folder, MESSAGE_LIST_BODY_SEARCH),
+            Vec::<String>::new(),
+            "the row marked deleted should stay hidden"
+        );
+
+        g_object_unref(folder.cast());
+    }
+}
