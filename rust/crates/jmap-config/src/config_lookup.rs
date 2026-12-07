@@ -111,7 +111,7 @@ use jmap_backend_core::cancel::CancelBridge;
 use jmap_backend_core::error::cstring_lossy;
 use jmap_backend_core::extension::{Extension, ExtensionObject};
 use jmap_backend_core::i18n::{self, N_, translate_with};
-use jmap_backend_core::invoke::invoke_in;
+use jmap_backend_core::invoke::queue_in;
 use jmap_backend_core::marshal::{extension_if_present, take_string};
 use jmap_backend_core::oauth2::OAUTH2_AUTH_METHOD;
 use jmap_backend_core::subclass::{InterfaceDecl, InterfaceImpl, registered_type};
@@ -367,9 +367,8 @@ unsafe fn prior_server_from_main(
     // SAFETY: a valid lookup by this function's contract.
     let weak = unsafe { WeakBackend::new(config_lookup.cast()) };
     let email = email.to_owned();
-    let (reply, answer) = mpsc::channel();
     let read = move || {
-        let server = weak.with_strong(|lookup| {
+        weak.with_strong(|lookup| {
             // SAFETY: `with_strong` holds a reference to the lookup. The
             // source is NULL or one that the handler owns (`transfer none`).
             unsafe {
@@ -377,17 +376,44 @@ unsafe fn prior_server_from_main(
                     e_config_lookup_get_source(lookup.cast(), E_CONFIG_LOOKUP_SOURCE_COLLECTION);
                 prior_server_of(source, &email)
             }
-        });
+        })
+    };
+    // SAFETY: a valid context or NULL, by this function's contract.
+    unsafe { run_in_context(context, "JmapConfigLookup::prior_server", cancel, read) }
+        .flatten()
+        .flatten()
+}
+
+/// Runs `read` in the thread that iterates `context` and waits for its value.
+///
+/// It returns `None` when `cancel` is set first, or when `context` drops
+/// `read` before it runs. `read` never runs in the calling thread.
+///
+/// # Safety
+///
+/// `context` must be NULL (the default main context) or a valid `GMainContext`.
+unsafe fn run_in_context<T, F>(
+    context: *mut GMainContext,
+    label: &'static str,
+    cancel: &CancelFlag,
+    read: F,
+) -> Option<T>
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    let (reply, answer) = mpsc::channel();
+    let job = move || {
         // A worker that stopped waiting dropped the receiver.
-        let _ = reply.send(server.flatten());
+        let _ = reply.send(read());
     };
     // SAFETY: a valid context or NULL, by this function's contract. Evolution
     // iterates the default context in the main thread. A dropped closure
     // closes the channel.
-    unsafe { invoke_in(context, "JmapConfigLookup::prior_server", read) };
+    unsafe { queue_in(context, label, job) };
     loop {
         match answer.recv_timeout(CANCEL_POLL) {
-            Ok(server) => return server,
+            Ok(value) => return Some(value),
             Err(RecvTimeoutError::Disconnected) => return None,
             Err(RecvTimeoutError::Timeout) if cancel.is_cancelled() => return None,
             Err(RecvTimeoutError::Timeout) => {}
@@ -868,7 +894,7 @@ mod tests {
     use std::ptr;
     use std::time::Duration;
 
-    use glib_sys::GMainContext;
+    use glib_sys::{GFALSE, GMainContext};
     use jmap_client::CancelFlag;
 
     use eds_sys::e_source_new_with_uid;
@@ -879,7 +905,7 @@ mod tests {
 
     use super::{
         PRIORITY, REDIRECT_URI, parse_target, prior_server, prior_server_from_main,
-        prior_server_of, probe_host,
+        prior_server_of, probe_host, run_in_context,
     };
     use crate::account::{self, Account};
 
@@ -1252,5 +1278,37 @@ mod tests {
         }
         assert_eq!(server, None);
         assert!(waited < Duration::from_secs(2), "the wait took {waited:?}");
+    }
+
+    #[test]
+    fn the_read_runs_in_the_thread_that_iterates_a_free_context() {
+        // Before the main loop starts, no thread owns the default context.
+        // The read must then wait for the main loop, not run in the worker.
+        // The worker thread has no thread-default context, as an EDS worker.
+        let (done, wait_done) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let cancel = CancelFlag::new();
+            // SAFETY: NULL is the default main context. No other test in this
+            // crate uses it.
+            let ran_in = unsafe {
+                run_in_context(ptr::null_mut(), "test", &cancel, || {
+                    std::thread::current().id()
+                })
+            };
+            done.send(ran_in).expect("the test waits");
+        });
+        // The main thread is slow to start its loop.
+        let early = wait_done.recv_timeout(Duration::from_millis(500)).ok();
+        let ran_in = early.unwrap_or_else(|| {
+            loop {
+                // SAFETY: NULL is the default main context, which no thread owns.
+                unsafe { glib_sys::g_main_context_iteration(ptr::null_mut(), GFALSE) };
+                if let Ok(ran_in) = wait_done.recv_timeout(Duration::from_millis(10)) {
+                    break ran_in;
+                }
+            }
+        });
+        worker.join().expect("the worker does not panic");
+        assert_eq!(ran_in, Some(std::thread::current().id()));
     }
 }
