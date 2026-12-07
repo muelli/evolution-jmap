@@ -134,7 +134,9 @@ use crate::changes::Changes;
 use crate::connect::StoreError;
 use crate::expunge::Walk;
 use crate::folder::{JmapFolder, parent_store};
-use crate::message_info::{pending_append, row_keywords, server_keywords, set_server_keywords};
+use crate::message_info::{
+    pending_append, pending_filing, row_keywords, server_keywords, set_server_keywords,
+};
 use crate::transfer::replay_filing;
 
 /// Installs the write vfunc of the folder on a class whose first member is a
@@ -346,6 +348,9 @@ pub(crate) unsafe fn push_queued_keywords(
 ///   write that can never succeed. The next refresh removes the row, because a
 ///   refresh finds messages that left the mailbox.
 ///
+/// A row with a queued filing is not settled by a write or by no write: it
+/// keeps its mark until [`replay_filing`] sends the filing.
+///
 /// [`crate::transfer`] also calls this function before it removes a row. A move
 /// removes the row, and the row is the only record of a change the user has not saved.
 ///
@@ -437,10 +442,15 @@ pub(crate) unsafe fn push_row(
             Ok(()) => {
                 // IMAPX takes the same two locks in the same order. A click
                 // during the request incremented the stamp: keep its mark.
+                // A queued filing keeps the mark too: `replay_filing` clears
+                // it when the filing lands. A refresh calls this function
+                // and never replays a filing.
                 camel_folder_summary_lock(summary);
                 camel_message_info_property_lock(info.as_ptr());
                 set_server_keywords(info.as_ptr(), after);
-                if camel_message_info_get_folder_flagged_stamp(info.as_ptr()) == stamp {
+                if camel_message_info_get_folder_flagged_stamp(info.as_ptr()) == stamp
+                    && pending_filing(info.as_ptr()).is_none()
+                {
                     camel_message_info_set_folder_flagged(info.as_ptr(), GFALSE);
                 }
                 camel_message_info_property_unlock(info.as_ptr());

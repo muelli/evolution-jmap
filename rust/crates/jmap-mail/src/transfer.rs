@@ -1073,7 +1073,7 @@ pub(crate) unsafe fn replay_filing(
             if !settled {
                 // The row still has a filing to send. Keep it on the work
                 // list: an empty join cleared the mark with the filing it
-                // took away, and `push_row` cleared it before the request.
+                // took away.
                 // SAFETY: `info` is still the live row.
                 unsafe { camel_message_info_set_folder_flagged(info.as_ptr(), GTRUE) };
                 tracing::trace!(uid = text, "amended a filing queued during the replay");
@@ -1088,10 +1088,8 @@ pub(crate) unsafe fn replay_filing(
             }
         }
         Err(StoreError::Disconnected) => {
-            // Still offline. `push_row`, called just before this in the same
-            // walk, clears the row's mark whenever it finds no keyword change
-            // of its own to write; restore it here, or the row would fall off
-            // the work list with its filing still unsent.
+            // Still offline. Keep the mark, or the row falls off the work
+            // list with its filing still unsent.
             // SAFETY: `info` is still the live row.
             unsafe { camel_message_info_set_folder_flagged(info.as_ptr(), GTRUE) };
             Replay::nothing()
@@ -1155,9 +1153,7 @@ pub(crate) unsafe fn replay_filing(
         Err(other) => {
             // Still pending: a transport failure (a DNS failure, a refused
             // connection, a TLS failure) is as unsent as `Disconnected`
-            // above, and needs the same restore of the mark `push_row`
-            // may have cleared, or the filing falls off the work list with
-            // no way back onto it.
+            // above. Keep the mark the same way.
             // SAFETY: `info` is still the live row.
             unsafe { camel_message_info_set_folder_flagged(info.as_ptr(), GTRUE) };
             tracing::trace!(uid = text, "kept filing pending after a transport failure");

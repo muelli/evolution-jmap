@@ -362,9 +362,8 @@ pub(crate) unsafe fn replay_append(
     let new_uid = match result {
         Ok(new_uid) => new_uid,
         Err(StoreError::Disconnected) => {
-            // Still offline. Unlike `replay_filing`'s own row, `push_row`
-            // never touches a pending-append row's mark (see its own guard),
-            // so there is nothing to restore here.
+            // Still offline. Keep the mark, as `replay_filing` does for a
+            // filing. `push_row` skips a pending-append row (see its guard).
             // SAFETY: `info` is still the live row.
             unsafe { camel_message_info_set_folder_flagged(info.as_ptr(), GTRUE) };
             return Ok(None);

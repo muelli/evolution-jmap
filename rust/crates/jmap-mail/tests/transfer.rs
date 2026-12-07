@@ -1201,6 +1201,52 @@ fn a_queued_move_lands_once_the_store_reconnects() {
     );
 }
 
+/// A refresh can come before the reconnect walk: Work Online skips its flush
+/// when the store is already connecting, and a push refreshes the open
+/// folders. The refresh sends the queued keyword changes first. The row of a
+/// queued move has none, and it must keep its mark for its filing.
+///
+/// This reads the mark, as `a_transport_failure_restores_the_filing_mark`
+/// does: Camel's in-memory `dirty` bit keeps a loaded row on the work list
+/// too, but a save clears that bit and a restart loses it.
+#[test]
+fn a_refresh_before_the_reconnect_walk_keeps_the_filing_mark() {
+    let fixture = Fixture::start();
+    assert!(fixture.account.jmap().drop_connection());
+    fixture
+        .transfer_straight(fixture.inbox, fixture.archive, &[fixture.uid()], true)
+        .expect_ok();
+
+    fixture.reconnect();
+    fixture.refresh(fixture.inbox);
+
+    assert!(
+        is_marked(fixture.inbox, fixture.uid()),
+        "the refresh took the queued move off the work list"
+    );
+    fixture.synchronize(fixture.inbox).expect_ok();
+    assert_eq!(
+        fixture.mailboxes_on_server(fixture.uid()),
+        BTreeMap::from([(fixture.archive_id.clone(), true)]),
+        "the queued move never reached the server"
+    );
+}
+
+/// Whether the row of `uid` in `folder` waits for the server.
+fn is_marked(folder: *mut CamelFolder, uid: &Id) -> bool {
+    let uid = CString::new(uid.as_str()).expect("a uid with no NUL");
+    // SAFETY: a live folder with a summary, a NUL-terminated uid alive
+    // across the call, and one reference to the row, released here.
+    unsafe {
+        let summary = camel_folder_get_folder_summary(folder);
+        let info: *mut CamelMessageInfo = camel_folder_summary_get(summary, uid.as_ptr());
+        assert!(!info.is_null(), "the folder has no row for the message");
+        let marked = camel_message_info_get_flags(info) & CAMEL_MESSAGE_FOLDER_FLAGGED != 0;
+        g_object_unref(info.cast());
+        marked
+    }
+}
+
 /// ROADMAP item 181(b): a transport failure (a DNS failure, a refused
 /// connection, a TLS failure) is `StoreError::Client`, not
 /// `StoreError::Disconnected`. `push_row`, run just before `replay_filing` in
