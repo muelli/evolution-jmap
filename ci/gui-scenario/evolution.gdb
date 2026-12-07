@@ -7,6 +7,9 @@
 # Scenarios send signals to Evolution on purpose. gdb passes these signals on
 # and does not stop for them.
 handle SIGTERM SIGHUP SIGPIPE SIGCONT SIGUSR1 SIGUSR2 nostop noprint pass
+# The stall watchdog (EVOLUTION_JMAP_STALL_MS) samples the stack with SIGRTMIN + 5.
+# glibc puts SIGRTMIN at 34, so gdb calls this signal SIG39.
+handle SIG39 nostop noprint pass
 run
 python
 import os
