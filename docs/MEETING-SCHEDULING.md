@@ -185,6 +185,11 @@ These items come from the sources of EDS 3.52 and Evolution 3.52 (GNOME 46).
      answer and `sendSchedulingMessages`, so the server sends the REPLY. If
      the cache does not have the event, the backend then deletes it without
      messages. EDS then gets the flag, so it sends nothing more.
+     For a declined occurrence (`RECURRENCE-ID`), the backend writes only
+     the user's participation status into that occurrence's override of the
+     series on the server, with `sendSchedulingMessages`. The series stays.
+     If the calendar does not hold the series, the answer fails and nothing
+     is sent.
    - Within that, two cases never ask the server to schedule, whatever the
      opflags say. A removal comes from a received CANCEL, to which RFC 5546
      defines no response, or from a declined invitation, whose answer went

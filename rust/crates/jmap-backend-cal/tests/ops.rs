@@ -1897,6 +1897,90 @@ fn a_declined_invitation_that_is_cached_answers_and_keeps_the_event_for_eds() {
     assert_eq!(fixture.stored(), 1);
 }
 
+/// [`invitation`] as a weekly series of four, with Olga's answer `status`.
+fn recurring_invitation(status: &str) -> String {
+    invitation(status).replace(
+        "DURATION:PT1H\r\n",
+        "DURATION:PT1H\r\nRRULE:FREQ=WEEKLY;COUNT=4\r\n",
+    )
+}
+
+/// The REQUEST for the second occurrence of [`recurring_invitation`], with Olga's answer `status`.
+fn occurrence_invitation(status: &str) -> String {
+    invitation(status).replace(
+        "DTSTART:20260922T110000Z\r\n",
+        "RECURRENCE-ID:20260929T110000Z\r\nDTSTART:20260929T110000Z\r\n",
+    )
+}
+
+impl Fixture {
+    /// The occurrence that each REPLY the server sent is about, `None` for the series.
+    fn reply_scopes(&self) -> Vec<Option<String>> {
+        let state = self.server.state();
+        let state = state.lock().unwrap();
+        state
+            .account(&self.account_id)
+            .unwrap()
+            .scheduling_outbox
+            .iter()
+            .filter(|message| message.method == "REPLY")
+            .map(|message| message.recurrence_id.clone())
+            .collect()
+    }
+}
+
+#[test]
+fn a_declined_occurrence_answers_for_that_occurrence_and_keeps_the_series() {
+    let fixture = Fixture::start();
+    let sync = fixture.scheduling_sync();
+    let series = sync
+        .save_component_with(
+            &recurring_invitation("NEEDS-ACTION"),
+            None,
+            Itip::Received { reply: false },
+        )
+        .unwrap();
+    let mut error: *mut GError = ptr::null_mut();
+    // SAFETY: a valid error out-parameter.
+    let ok = unsafe { ops::answer(&sync, &occurrence_invitation("DECLINED"), false, &mut error) };
+    assert_eq!(ok, GTRUE);
+    assert!(error.is_null());
+    assert_eq!(fixture.sent(), ["REPLY"]);
+    assert_eq!(
+        fixture.reply_scopes(),
+        [Some("2026-09-29T11:00:00".to_owned())]
+    );
+    assert!(
+        fixture.replies()[0].contains("PARTSTAT=DECLINED"),
+        "{:?}",
+        fixture.replies()
+    );
+    assert_eq!(fixture.stored(), 1);
+    let stored = sync.load_component(&series.uid).unwrap().icalendar;
+    assert!(stored.contains("RRULE:FREQ=WEEKLY;COUNT=4"), "{stored}");
+    assert!(stored.contains("DTSTART:20260922T110000Z"), "{stored}");
+    let series_part = stored.split("RECURRENCE-ID").next().unwrap();
+    assert!(
+        series_part.contains("PARTSTAT=NEEDS-ACTION"),
+        "the series keeps Olga's answer: {stored}"
+    );
+}
+
+#[test]
+fn a_declined_occurrence_of_a_series_the_server_does_not_hold_fails_and_sends_nothing() {
+    let fixture = Fixture::start();
+    let sync = fixture.scheduling_sync();
+    let mut error: *mut GError = ptr::null_mut();
+    // SAFETY: a valid error out-parameter.
+    let ok = unsafe { ops::answer(&sync, &occurrence_invitation("DECLINED"), false, &mut error) };
+    assert_eq!(ok, GFALSE);
+    assert!(!error.is_null());
+    // SAFETY: `error` is a GError that this test owns.
+    unsafe { g_error_free(error) };
+    assert!(fixture.sent().is_empty(), "sent {:?}", fixture.sent());
+    assert_eq!(fixture.stored(), 0);
+}
+
 #[test]
 fn loading_nothing_is_an_invalid_argument_not_a_panic() {
     let fixture = Fixture::start();

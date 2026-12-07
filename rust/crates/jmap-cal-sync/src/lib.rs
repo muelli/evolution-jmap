@@ -30,7 +30,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use jmap_client::{ChangeSet, Client, expect_updated};
 use jmap_ical::{
     event_to_ical, ical_to_event, maps_recurrence_rule, maps_time_zone, prune_time_zones,
-    unstateable_until,
+    read_occurrences, unstateable_until,
 };
 use jmap_object_sync::{ObjectKind, revision_of};
 use jmap_proto::calendars::{
@@ -235,6 +235,42 @@ fn answers(event: &CalendarEvent, own: &[String]) -> bool {
         .organizer_calendar_address
         .as_deref()
         .is_some_and(|organizer| !own.is_empty() && !own.contains(&organizer.to_ascii_lowercase()))
+}
+
+/// The participant of `event` whose `calendarAddress` is one of `own`, with its id.
+fn own_participant<'a>(event: &'a CalendarEvent, own: &[String]) -> Option<(&'a str, &'a Value)> {
+    event
+        .participants
+        .iter()
+        .flatten()
+        .find_map(|(id, participant)| {
+            participant
+                .get("calendarAddress")
+                .and_then(Value::as_str)
+                .filter(|address| own.contains(&address.to_ascii_lowercase()))
+                .map(|_| (id.as_str(), participant))
+        })
+}
+
+/// Sets `participationStatus` of `participant` in the override PatchObject `entry`.
+///
+/// RFC 8984 4.3.5 forbids a patch path that is the prefix of another path in the
+/// same PatchObject. Thus a status inside an existing `participants` or
+/// `participants/<id>` value changes there.
+fn pin_status(entry: &mut Map<String, Value>, participant: &str, status: Value) {
+    let segment = jmap_proto::text::escape_pointer_segment(participant);
+    let whole = format!("participants/{segment}");
+    if let Some(Value::Object(participants)) = entry.get_mut("participants")
+        && let Some(Value::Object(value)) = participants.get_mut(participant)
+    {
+        value.insert("participationStatus".to_owned(), status);
+        return;
+    }
+    if let Some(Value::Object(value)) = entry.get_mut(&whole) {
+        value.insert("participationStatus".to_owned(), status);
+        return;
+    }
+    entry.insert(format!("{whole}/participationStatus"), status);
 }
 
 /// Whether the patch entry `key` changes the guests or the organizer, also in an override.
@@ -628,6 +664,94 @@ impl CalSync {
         }
     }
 
+    /// Sends the user's answer to occurrences of a series that a different account organises.
+    ///
+    /// `icalendar` holds only occurrences, as an iTIP REQUEST about one occurrence
+    /// (RFC 5546 2.1.4). [`CalSync::save_component_with`] reads such a document as the
+    /// full series, so the answer would apply to each occurrence. Here only the user's
+    /// participation status goes into the series' override of each occurrence.
+    ///
+    /// Returns `Ok(None)` when `icalendar` holds a series. Fails with
+    /// [`SyncError::NotFound`] when this calendar holds no series with the `UID`, and
+    /// with [`SyncError::OwnMeeting`] when this account organises the series.
+    pub fn answer_occurrences(&self, icalendar: &str) -> Result<Option<ComponentInfo>, SyncError> {
+        let occurrences = read_occurrences(icalendar)?;
+        let Some((_, first)) = occurrences.first() else {
+            return Ok(None);
+        };
+        let named = first
+            .uid
+            .clone()
+            .or_else(|| first.id.as_ref().map(Id::to_string))
+            .unwrap_or_default();
+        let id = self
+            .holding(&named)?
+            .ok_or_else(|| SyncError::NotFound(named.clone()))?;
+        self.write_answers(&id, &occurrences, true).map(Some)
+    }
+
+    /// Pins the user's status from each of `occurrences` in the overrides of event `id`.
+    fn write_answers(
+        &self,
+        id: &str,
+        occurrences: &[(String, CalendarEvent)],
+        retry: bool,
+    ) -> Result<ComponentInfo, SyncError> {
+        let (current, state) = self.fetch_with_state(id)?;
+        let own = self.own_addresses()?;
+        if organised_here(&current, &own) {
+            return Err(SyncError::OwnMeeting);
+        }
+        let mut patch = Map::new();
+        for (key, occurrence) in occurrences {
+            let (Some(status), Some(participant)) = (
+                own_participant(occurrence, &own)
+                    .and_then(|(_, value)| value.get("participationStatus").cloned()),
+                own_participant(&current, &own).map(|(participant, _)| participant),
+            ) else {
+                continue;
+            };
+            let mut entry = current
+                .recurrence_overrides
+                .as_ref()
+                .and_then(|overrides| overrides.get(key))
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+            pin_status(&mut entry, participant, status);
+            patch.insert(
+                format!(
+                    "recurrenceOverrides/{}",
+                    jmap_proto::text::escape_pointer_segment(key)
+                ),
+                Value::Object(entry),
+            );
+        }
+        if patch.is_empty() {
+            return ComponentInfo::render(&current);
+        }
+        let schedule = self.server_schedules && !own.is_empty();
+        tracing::debug!(id, schedule, "answering occurrences of a calendar event");
+        let set = SetRequest::<CalendarEvent>::new(self.account_id.clone())
+            .update(Id::from(id), Value::Object(patch))
+            .if_in_state(state);
+        let mut request = CalendarEventSetRequest::new(set);
+        if schedule {
+            request = request.send_scheduling_messages(true);
+        }
+        let outcome = self
+            .client
+            .event_set(&request)
+            .and_then(|response| expect_updated(&response, &Id::from(id)));
+        match outcome {
+            Ok(()) => self.load_component(id),
+            Err(error) if retry && error.is_state_mismatch() => {
+                self.write_answers(id, occurrences, false)
+            }
+            Err(error) => Err(refused(error, schedule, None)),
+        }
+    }
+
     /// The calendar addresses of this account's participant identities, in lower case.
     fn own_addresses(&self) -> Result<Vec<String>, SyncError> {
         let identities = self.client.participant_identities(&self.account_id)?;
@@ -817,6 +941,35 @@ mod tests {
             event_out.organizer_calendar_address = organizer.map(str::to_owned);
             event_out
         }
+    }
+
+    #[test]
+    fn a_status_pin_never_adds_a_path_under_one_the_override_already_sets() {
+        let mut empty = Map::new();
+        pin_status(&mut empty, "p/1", Value::from("declined"));
+        assert_eq!(
+            Value::Object(empty),
+            serde_json::json!({"participants/p~11/participationStatus": "declined"})
+        );
+        let mut whole =
+            serde_json::json!({"participants": {"p1": {"participationStatus": "accepted"}}})
+                .as_object()
+                .cloned()
+                .unwrap();
+        pin_status(&mut whole, "p1", Value::from("declined"));
+        assert_eq!(
+            Value::Object(whole),
+            serde_json::json!({"participants": {"p1": {"participationStatus": "declined"}}})
+        );
+        let mut one = serde_json::json!({"title": "Moved", "participants/p1": {"participationStatus": "accepted"}})
+            .as_object()
+            .cloned()
+            .unwrap();
+        pin_status(&mut one, "p1", Value::from("declined"));
+        assert_eq!(
+            Value::Object(one),
+            serde_json::json!({"title": "Moved", "participants/p1": {"participationStatus": "declined"}})
+        );
     }
 
     #[test]

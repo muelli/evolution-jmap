@@ -34,6 +34,9 @@ SPDX-License-Identifier: GPL-3.0-or-later
   not get your answer if the invitation was not yet in your calendar.
   Now the server sends the answer, and the meeting does not stay in your
   calendar.
+- When you declined one occurrence of a recurring meeting in the mail, the
+  organizer did not get your answer. Now the server sends it for that
+  occurrence only. The other occurrences keep your earlier answer.
 - "Delete and Send Notice" on a meeting that you organize did not tell
   the guests. Now the server sends them the cancellation. As with a
   CalDAV calendar, every delete of a meeting that you organize does this.

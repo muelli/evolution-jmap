@@ -478,6 +478,7 @@ pub unsafe fn remove_component(
 /// Sends the user's answer in `icalendar` to its organizer, for `receive_objects_sync`.
 ///
 /// The server keeps the event only if `cached`. Else EDS stores nothing, so the server must not.
+/// An answer to occurrences only goes into the series on the server, which stays.
 ///
 /// # Safety
 ///
@@ -488,15 +489,19 @@ pub unsafe fn answer(
     cached: bool,
     error: *mut *mut GError,
 ) -> gboolean {
-    let outcome = sync
-        .save_component_with(icalendar, None, Itip::Received { reply: true })
-        .and_then(|info| {
-            if cached {
-                Ok(())
-            } else {
-                sync.remove_component_with(&info.uid, Itip::Received { reply: false })
-            }
-        });
+    let outcome = match sync.answer_occurrences(icalendar) {
+        Ok(Some(_)) => Ok(()),
+        Err(failure) => Err(failure),
+        Ok(None) => sync
+            .save_component_with(icalendar, None, Itip::Received { reply: true })
+            .and_then(|info| {
+                if cached {
+                    Ok(())
+                } else {
+                    sync.remove_component_with(&info.uid, Itip::Received { reply: false })
+                }
+            }),
+    };
     tracing::debug!(
         cached,
         ok = outcome.is_ok(),
