@@ -332,6 +332,8 @@ mod tests {
                 "the timer is still there after it found the change"
             );
             glib_sys::g_main_context_unref(context);
+            // SAFETY: the `Box::leak` above made `watch`, and its source is gone.
+            drop(Box::from_raw(std::ptr::from_ref(watch).cast_mut()));
         }
         std::fs::remove_dir_all(dir).unwrap();
     }
