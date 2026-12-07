@@ -582,10 +582,22 @@ unsafe extern "C" fn source_changed(meta_backend: *mut ECalMetaBackend) {
                 return;
             };
             let source = e_backend_get_source(meta_backend.cast());
-            reconcile_color(backend, marshal::selectable_color(source));
+            // EDS drops a `source_changed` call while this one runs, so read the colour again.
+            let mut current = marshal::selectable_color(source);
+            for _ in 0..COLOR_ROUNDS {
+                reconcile_color(backend, current.clone());
+                let after = marshal::selectable_color(source);
+                if after == current {
+                    break;
+                }
+                current = after;
+            }
         });
     }
 }
+
+/// The most colour pushes that one `source_changed` call makes.
+const COLOR_ROUNDS: usize = 4;
 
 /// Sends `current`, the colour of the source, to the server if it differs from the baseline.
 ///

@@ -26,6 +26,9 @@ SPDX-License-Identifier: GPL-3.0-or-later
 - A calendar colour that you changed while the calendar had no connection
   to the server, for example offline or before the first sign-in, did not
   go to the server. Now the calendar sends it when it connects again.
+- A calendar colour that you changed again quickly, while the calendar
+  still sent the colour before it, did not go to the server. Now the
+  calendar sends the last colour that you chose.
 - An address book or a calendar could stop to synchronize until the next
   start of its service. This occurred when the account signed in again
   while a refresh read the full list from the server, which it does when

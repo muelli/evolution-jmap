@@ -8,6 +8,7 @@
 
 use std::ffi::{CStr, CString};
 use std::ptr;
+use std::time::Duration;
 
 use eds_sys::{
     E_SOURCE_EXTENSION_AUTHENTICATION, E_SOURCE_EXTENSION_CALENDAR, E_SOURCE_EXTENSION_SECURITY,
@@ -126,6 +127,12 @@ impl Backend {
     }
 
     fn recolor(&self, color: &str) {
+        self.set_source_color(color);
+        self.source_changed();
+    }
+
+    /// Changes the colour of the source with no `source_changed` call.
+    fn set_source_color(&self, color: &str) {
         let color = CString::new(color).unwrap();
         // SAFETY: a live source with a calendar extension; the setter copies.
         unsafe {
@@ -133,7 +140,6 @@ impl Backend {
                 e_source_get_extension(self.source.as_ptr(), E_SOURCE_EXTENSION_CALENDAR.as_ptr());
             e_source_selectable_set_color(calendar.cast::<ESourceSelectable>(), color.as_ptr());
         }
-        self.source_changed();
     }
 
     fn source_changed(&self) {
@@ -359,5 +365,39 @@ fn a_server_colour_that_comes_to_the_source_without_a_connection_is_not_sent_bac
         calendar_sets(&server),
         0,
         "the colour from the server went back to the server"
+    );
+}
+
+/// Lets a test thread use the backend while the main thread holds it.
+struct Shared<'a>(&'a Backend);
+
+// SAFETY: GObject reference counts and ESource setters are thread-safe, and
+// EDS calls `source_changed` from a worker thread too.
+unsafe impl Send for Shared<'_> {}
+
+#[test]
+fn a_colour_change_while_a_colour_push_runs_reaches_the_server() {
+    let server = server_with_calendar();
+    let backend = Backend::new(&server, Some("#ff8800"));
+    backend.connect();
+
+    let hold = server.hold_next_method("Calendar/set");
+    std::thread::scope(|scope| {
+        let shared = Shared(&backend);
+        let first = scope.spawn(move || {
+            let shared = shared;
+            shared.0.recolor("#33d17a");
+        });
+        hold.wait_until_held(Duration::from_secs(10));
+        // EDS drops a second `source_changed` while the first one runs.
+        backend.set_source_color("#e01b24");
+        hold.release();
+        first.join().expect("the first source_changed");
+    });
+
+    assert_eq!(
+        server_colors(&server),
+        vec!["#e01b24".to_owned()],
+        "the colour that the user set while the first push ran did not reach the server"
     );
 }
