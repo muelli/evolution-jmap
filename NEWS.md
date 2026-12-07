@@ -11,6 +11,10 @@ SPDX-License-Identifier: GPL-3.0-or-later
   bytes more than an unread one, for the copy of its server keywords. Now
   the difference is about 20 bytes. For a folder of 20,000 read messages,
   this is about 11 MB less.
+- Each message of an open mail folder uses about 180 bytes less memory.
+  The provider kept its own columns of a message in four separate blocks.
+  Now it keeps them in one block. For a folder of 20,000 messages, this is
+  about 3.7 MB less.
 - A message that you moved to another folder while offline could stay in
   its first folder on the server. This occurred when the folder refreshed
   after the account went online and before Evolution sent the move, and
