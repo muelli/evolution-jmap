@@ -157,6 +157,9 @@ use jmap_proto::mail::EmailAddress;
 
 use crate::folder_info::c_string;
 
+/// The server keywords of a row, in the compact form that the row stores.
+type KeywordNames = Box<[Box<str>]>;
+
 /// The instance struct: the Camel row, plus the data that Camel has no field
 /// for.
 #[repr(C)]
@@ -168,7 +171,11 @@ pub struct JmapMessageInfo {
     /// zeroed and is freed without a destructor. A [`Mutex`] because, unlike
     /// the mailbox id of a folder, this field gets many writes: each refresh
     /// renews it, and Camel uses a folder from more than one thread.
-    server: Slot<Mutex<Keywords>>,
+    ///
+    /// The names as [`Keywords::iter`] spells them, not a [`Keywords`]. A
+    /// `BTreeMap` allocates a node of about 540 bytes for its first entry,
+    /// and Camel holds each row of an open folder in memory.
+    server: Slot<Mutex<KeywordNames>>,
     /// The thread id that `Email/get` gave for this message, or `None` if this
     /// provider has no thread id for the row.
     thread: Slot<Mutex<Option<Id>>>,
@@ -290,7 +297,7 @@ unsafe impl ObjectSubclass for JmapMessageInfo {
         //
         // SAFETY: the instance is in construction, so this is the only
         // reference to it.
-        unsafe { (*instance).server.init(Mutex::new(Keywords::default())) };
+        unsafe { (*instance).server.init(Mutex::new(KeywordNames::default())) };
         // SAFETY: as above.
         unsafe { (*instance).thread.init(Mutex::new(None)) };
         // SAFETY: as above.
@@ -334,12 +341,12 @@ pub fn message_info_type() -> GType {
 pub unsafe fn server_keywords(info: *mut CamelMessageInfo) -> Option<Keywords> {
     // SAFETY: the contract above, and `borrow` checks the type.
     let row = unsafe { JmapMessageInfo::borrow(info) }?;
-    let keywords = row
+    let names = row
         .server
         .get()?
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    Some(keywords.clone())
+    Some(names.iter().map(|name| name.to_string()).collect())
 }
 
 /// The keyword set that the row shows *now*: the other end of a flag change.
@@ -399,7 +406,8 @@ pub(crate) unsafe fn set_server_keywords(info: *mut CamelMessageInfo, keywords: 
     if let Some(slot) = row.server.get() {
         *slot
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = keywords;
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            keywords.iter().map(Box::from).collect();
     }
 }
 
