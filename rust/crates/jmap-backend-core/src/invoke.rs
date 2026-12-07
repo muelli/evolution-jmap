@@ -7,8 +7,9 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
 use glib_sys::{
-    G_PRIORITY_DEFAULT, G_PRIORITY_DEFAULT_IDLE, GFALSE, GMainContext, g_main_context_invoke_full,
-    gboolean, gpointer,
+    G_PRIORITY_DEFAULT, G_PRIORITY_DEFAULT_IDLE, GFALSE, GMainContext, g_idle_source_new,
+    g_main_context_invoke_full, g_source_attach, g_source_set_callback, g_source_set_priority,
+    g_source_unref, gboolean, gpointer,
 };
 
 use crate::poison::lock;
@@ -54,6 +55,42 @@ where
 {
     // SAFETY: the contract of this function.
     unsafe { invoke_at(context, G_PRIORITY_DEFAULT, label, f) };
+}
+
+/// Run `f` one time on the thread that iterates `context`, inside a panic
+/// guard that logs `label`.
+///
+/// Different from [`invoke_in`], `f` always waits in the queue of `context`.
+/// It never runs on the calling thread, also when no thread owns `context`.
+/// Use this for code that must run in the thread of `context`.
+///
+/// # Safety
+///
+/// As [`invoke_in`].
+pub unsafe fn queue_in<F>(context: *mut GMainContext, label: &'static str, f: F)
+where
+    F: FnOnce() + Send + 'static,
+{
+    let job = Box::new(Job {
+        label,
+        f: Some(Box::new(f)),
+    });
+    // SAFETY: a new source that this function owns until the unref. GLib owns
+    // the job from `g_source_set_callback` until `drop_job`. `context` is NULL
+    // or valid, by the contract of this function. The attached context keeps
+    // its own reference to the source.
+    unsafe {
+        let source = g_idle_source_new();
+        g_source_set_priority(source, G_PRIORITY_DEFAULT);
+        g_source_set_callback(
+            source,
+            Some(call),
+            Box::into_raw(job).cast(),
+            Some(drop_job),
+        );
+        g_source_attach(source, context);
+        g_source_unref(source);
+    }
 }
 
 /// Wait until `context` dispatches the sources that are ready before this

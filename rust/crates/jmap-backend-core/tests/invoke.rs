@@ -11,9 +11,10 @@ use std::time::{Duration, Instant};
 
 use glib_sys::{
     GFALSE, GMainContext, g_main_context_acquire, g_main_context_iteration, g_main_context_new,
-    g_main_context_release, g_main_context_unref,
+    g_main_context_pop_thread_default, g_main_context_push_thread_default, g_main_context_release,
+    g_main_context_unref,
 };
-use jmap_backend_core::invoke::{invoke_in, wait_for_queued};
+use jmap_backend_core::invoke::{invoke_in, queue_in, wait_for_queued};
 
 struct Context(*mut GMainContext);
 
@@ -174,4 +175,38 @@ fn the_wait_gives_up_when_the_owner_does_not_iterate() {
     };
     assert!(!waiter.join().unwrap(), "nothing iterated the context");
     context.destroy();
+}
+
+#[test]
+fn a_queued_closure_waits_for_the_iteration_of_a_free_context() {
+    // No thread owns the context, and it is the thread default of the caller.
+    // `invoke_in` runs the closure at once in this case, `queue_in` does not.
+    // SAFETY: a new context that only this test uses.
+    let context = unsafe { g_main_context_new() };
+    // SAFETY: a valid context, popped below on this thread.
+    unsafe { g_main_context_push_thread_default(context) };
+    let ran = Arc::new(AtomicBool::new(false));
+    let flag = ran.clone();
+    // SAFETY: the context lives until the unref below.
+    unsafe {
+        queue_in(context, "queue test", move || {
+            flag.store(true, Ordering::SeqCst)
+        })
+    };
+    let ran_at_once = ran.load(Ordering::SeqCst);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !ran.load(Ordering::SeqCst) && Instant::now() < deadline {
+        // SAFETY: a valid context. This thread acquires it for the iteration.
+        unsafe { g_main_context_iteration(context, GFALSE) };
+    }
+    // SAFETY: paired with the push and the new above.
+    unsafe {
+        g_main_context_pop_thread_default(context);
+        g_main_context_unref(context);
+    }
+    assert!(!ran_at_once, "the closure ran on the calling thread");
+    assert!(
+        ran.load(Ordering::SeqCst),
+        "the iteration never ran the closure"
+    );
 }
