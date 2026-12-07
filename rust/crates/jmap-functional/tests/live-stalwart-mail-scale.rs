@@ -10,7 +10,7 @@
 //! backend runs there. A Camel provider has no daemon: it loads into the
 //! process of the mail client. Thus this test measures
 //! `functional-mail-live-client`, which is in place of Evolution. Its `scale`
-//! phase reports four steps:
+//! phase reports five steps:
 //!
 //! - The folder tree, which lists each mailbox of the account. The test
 //!   checks that it has as many folders as the server has mailboxes. Use an
@@ -21,6 +21,8 @@
 //! - A delta refresh, as each later open does.
 //! - A summary read for each listed message, as the message list does to
 //!   show its rows.
+//! - A subject search and a body search, in the form that the message list
+//!   of Evolution 3.56 sends them.
 //!
 //! A raw [`Client`] creates the messages over JMAP in `Email/set` batches
 //! before Camel connects. Thus the open is the first open of a large inbox.
@@ -277,6 +279,21 @@ fn camels_first_open_of_a_real_sized_inbox_is_measured() {
         "Camel's first listing should see exactly the {n} messages this run just seeded\n{report}"
     );
 
+    // Each message that this test makes has "fnmailscale" in its subject and
+    // "scale" in its body, also the messages of earlier runs.
+    for search in ["subject-search", "body-search"] {
+        assert!(
+            number(&format!("{search}-count")) >= n as u64,
+            "the {search} should find at least the {n} messages of this run\n{report}"
+        );
+    }
+    eprintln!(
+        "SCALE: message-list searches: subject {} ms ({} matches), body {} ms ({} matches)",
+        number("subject-search-ms"),
+        number("subject-search-count"),
+        number("body-search-ms"),
+        number("body-search-count"),
+    );
     eprintln!(
         "SCALE: Camel's folder tree of {mailbox_total} mailboxes took {} ms",
         number("folder-info-ms"),
