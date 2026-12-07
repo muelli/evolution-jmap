@@ -440,6 +440,15 @@ impl CalSync {
         existing_uid: Option<&str>,
         itip: Itip,
     ) -> Result<ComponentInfo, SyncError> {
+        // An answer about occurrences of a series that this calendar holds, as
+        // EDS creates it for an accepted occurrence: only the user's status changes.
+        if let (true, None, Itip::Received { reply }) = (base.is_none(), existing_uid, itip) {
+            match self.answer_occurrences_with(icalendar, reply) {
+                Ok(Some(info)) => return Ok(info),
+                Ok(None) | Err(SyncError::NotFound(_)) => {}
+                Err(failure) => return Err(failure),
+            }
+        }
         let schedule = self.schedules(itip);
         let mut event = ical_to_event(icalendar)?;
         // A create of a meeting that this calendar already holds: the
@@ -675,6 +684,15 @@ impl CalSync {
     /// [`SyncError::NotFound`] when this calendar holds no series with the `UID`, and
     /// with [`SyncError::OwnMeeting`] when this account organises the series.
     pub fn answer_occurrences(&self, icalendar: &str) -> Result<Option<ComponentInfo>, SyncError> {
+        self.answer_occurrences_with(icalendar, true)
+    }
+
+    /// [`CalSync::answer_occurrences`]; the server sends the answer only if `reply`.
+    fn answer_occurrences_with(
+        &self,
+        icalendar: &str,
+        reply: bool,
+    ) -> Result<Option<ComponentInfo>, SyncError> {
         let occurrences = read_occurrences(icalendar)?;
         let Some((_, first)) = occurrences.first() else {
             return Ok(None);
@@ -687,7 +705,7 @@ impl CalSync {
         let id = self
             .holding(&named)?
             .ok_or_else(|| SyncError::NotFound(named.clone()))?;
-        self.write_answers(&id, &occurrences, true).map(Some)
+        self.write_answers(&id, &occurrences, reply, true).map(Some)
     }
 
     /// Pins the user's status from each of `occurrences` in the overrides of event `id`.
@@ -695,6 +713,7 @@ impl CalSync {
         &self,
         id: &str,
         occurrences: &[(String, CalendarEvent)],
+        reply: bool,
         retry: bool,
     ) -> Result<ComponentInfo, SyncError> {
         let (current, state) = self.fetch_with_state(id)?;
@@ -730,7 +749,7 @@ impl CalSync {
         if patch.is_empty() {
             return ComponentInfo::render(&current);
         }
-        let schedule = self.server_schedules && !own.is_empty();
+        let schedule = reply && self.server_schedules && !own.is_empty();
         tracing::debug!(id, schedule, "answering occurrences of a calendar event");
         let set = SetRequest::<CalendarEvent>::new(self.account_id.clone())
             .update(Id::from(id), Value::Object(patch))
@@ -746,7 +765,7 @@ impl CalSync {
         match outcome {
             Ok(()) => self.load_component(id),
             Err(error) if retry && error.is_state_mismatch() => {
-                self.write_answers(id, occurrences, false)
+                self.write_answers(id, occurrences, reply, false)
             }
             Err(error) => Err(refused(error, schedule, None)),
         }
