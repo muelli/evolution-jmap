@@ -28,6 +28,9 @@ cd "$(dirname "$0")/.."
 
 have() { command -v "$1" >/dev/null 2>&1; }
 
+SUDO=""
+[ "$(id -u)" -eq 0 ] || SUDO="sudo"
+
 cd rust
 
 toolchain=${COVERAGE_TOOLCHAIN:-nightly}
@@ -63,8 +66,29 @@ if [ "$eds_headers" -eq 1 ]; then
     # thread-safe: two threads that build one at the same time can
     # corrupt process-wide state. One thread, as cmake/Rust.cmake's
     # rust-test-jmap-ui test does.
-    echo "== jmap-ui (single-threaded) =="
-    llvm_cov --no-report -p jmap-ui -- --test-threads=1
+    #
+    # Most of its tests skip without a display (`gtk_init_check` fails), so
+    # this job starts one of its own when none is set. One test also needs
+    # `sieve.lang` where GtkSourceView looks for it: the package build
+    # installs that file (cmake/Backends.cmake), this script instead points
+    # `XDG_DATA_DIRS` at a scratch copy.
+    xvfb_pid=""
+    cleanup_xvfb() { [ -z "$xvfb_pid" ] || kill "$xvfb_pid" 2>/dev/null || true; }
+    trap cleanup_xvfb EXIT
+    if [ -z "${DISPLAY:-}" ]; then
+        have Xvfb || { $SUDO apt-get update -q && $SUDO apt-get install -y --no-install-recommends xvfb; }
+        Xvfb :97 -screen 0 1280x1024x24 >/dev/null 2>&1 &
+        xvfb_pid=$!
+        export DISPLAY=:97
+        sleep 1
+    fi
+    sieve_lang_dir="$PWD/target/coverage-sieve-lang"
+    mkdir -p "$sieve_lang_dir/gtksourceview-4/language-specs"
+    cp crates/jmap-ui/sieve.lang "$sieve_lang_dir/gtksourceview-4/language-specs/"
+
+    echo "== jmap-ui (single-threaded, under a display) =="
+    XDG_DATA_DIRS="$sieve_lang_dir:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}" \
+        llvm_cov --no-report -p jmap-ui -- --test-threads=1
 else
     echo "-- EDS dev headers not available; skipping the EDS-gated crates --" >&2
 fi
