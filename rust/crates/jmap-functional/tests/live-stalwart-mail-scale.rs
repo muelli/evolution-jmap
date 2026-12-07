@@ -42,8 +42,19 @@
 //!
 //! When `JMAP_LIVE_SERVER_WRITE_USER`/`_PASSWORD` are not set, the test skips
 //! and does not fail.
+//!
+//! ## Comparison with IMAP
+//!
+//! Set `JMAP_SCALE_TEST_IMAP` to the `host:port` of a plain IMAP listener of
+//! the same server. Then the test runs the same steps a second time with the
+//! stock IMAPX provider, on the same account and the same inbox. IMAPX opens
+//! the inbox from its empty summary and fetches the rows in the first
+//! refresh, so its first open is the open plus the first refresh. The server
+//! must accept a plain-text login on that listener.
 
 use std::env;
+use std::fs;
+use std::path::Path;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
@@ -235,80 +246,188 @@ fn camels_first_open_of_a_real_sized_inbox_is_measured() {
         .trim_start_matches("http://");
     let port = spawn_loopback_proxy(authority.to_owned());
 
-    let mut session = Session::new(concat!(
-        env!("CARGO_TARGET_TMPDIR"),
-        "/live-stalwart-mail-scale"
-    ));
-    session.write_source("jmap-functional", &keyfile(port, &user));
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("live-stalwart-mail-scale");
+    let mut session = Session::new(&root);
+    session.write_source(SOURCE_UID, &keyfile(port, &user));
     session.set_variable("JMAP_FUNCTIONAL_STORE_PASSWORD", &password);
     session.set_variable("JMAP_LIVE_SERVER_REBASE_URLS", "1");
     session.stage_camel_provider(&module, &urls);
+    let jmap = Leg::run(&session, &root, &client_binary, &prefix);
 
-    let open_start = Instant::now();
-    let (output, peak_rss_kb) = session.run_measuring_peak_rss(
-        &client_binary,
-        &["jmap-functional", &prefix, "scale"],
-        "functional-mail-live-client",
-    );
-    let open_elapsed = open_start.elapsed();
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let report = format!("--- client stdout ---\n{stdout}--- client stderr ---\n{stderr}");
-    assert!(
-        output.status.success(),
-        "the client failed against the real server with {}\n{report}",
-        output.status
-    );
-
-    let seen = observations(&stdout);
-    let number = |key: &str| -> u64 {
-        seen.get(key)
-            .unwrap_or_else(|| panic!("no '{key}' observation\n{report}"))
-            .parse()
-            .unwrap_or_else(|_| panic!("'{key}' was not a number\n{report}"))
-    };
     assert_eq!(
-        number("folder-count"),
+        jmap.number("folder-count"),
         mailbox_total,
-        "Camel's folder tree should have each of the {mailbox_total} mailboxes of the server\n{report}"
+        "Camel's folder tree should have each of the {mailbox_total} mailboxes of the server\n{}",
+        jmap.report
     );
-    assert_eq!(
-        number("inbox-matching"),
-        n as u64,
-        "Camel's first listing should see exactly the {n} messages this run just seeded\n{report}"
-    );
+    jmap.check_listing(n);
+    jmap.print("JMAP", n, mailbox_total);
 
-    // Each message that this test makes has "fnmailscale" in its subject and
-    // "scale" in its body, also the messages of earlier runs.
-    for search in ["subject-search", "body-search"] {
-        assert!(
-            number(&format!("{search}-count")) >= n as u64,
-            "the {search} should find at least the {n} messages of this run\n{report}"
+    // The same steps for stock Evolution's IMAPX provider on the same account.
+    // This session stages no provider, so Camel loads the installed ones.
+    if let Some((host, imap_port)) = imap_address() {
+        let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("live-stalwart-mail-scale-imap");
+        let mut session = Session::new(&root);
+        session.write_source(SOURCE_UID, &imap_keyfile(&host, imap_port, &user));
+        session.set_variable("JMAP_FUNCTIONAL_STORE_PASSWORD", &password);
+        let imap = Leg::run(&session, &root, &client_binary, &prefix);
+        assert_eq!(
+            imap.observation("protocol"),
+            "imapx",
+            "the IMAP leg should run the stock IMAPX provider\n{}",
+            imap.report
         );
+        imap.check_listing(n);
+        imap.print("IMAP", n, mailbox_total);
     }
-    eprintln!(
-        "SCALE: message-list searches: subject {} ms ({} matches), body {} ms ({} matches)",
-        number("subject-search-ms"),
-        number("subject-search-count"),
-        number("body-search-ms"),
-        number("body-search-count"),
-    );
-    eprintln!(
-        "SCALE: Camel's folder tree of {mailbox_total} mailboxes took {} ms",
-        number("folder-info-ms"),
-    );
-    eprintln!(
-        "SCALE: Camel's first open of an inbox of {} messages ({n} seeded by this run): \
-         open (first sync) {} ms, delta refresh {} ms, summary read {} ms, \
-         whole client run {open_elapsed:?}",
-        number("inbox-count"),
-        number("open-ms"),
-        number("refresh-ms"),
-        number("summary-ms"),
-    );
-    match peak_rss_kb {
-        Some(kb) => eprintln!("SCALE: functional-mail-live-client peak RSS {kb} kB"),
-        None => eprintln!("SCALE: never saw the client process to measure"),
+}
+
+/// The source UID of both legs.
+const SOURCE_UID: &str = "jmap-functional";
+
+/// `JMAP_SCALE_TEST_IMAP` as `(host, port)`: a plain IMAP listener for the
+/// same account, or `None` to skip the IMAP leg.
+fn imap_address() -> Option<(String, u16)> {
+    let value = env::var("JMAP_SCALE_TEST_IMAP").ok()?;
+    let (host, port) = value
+        .rsplit_once(':')
+        .expect("set JMAP_SCALE_TEST_IMAP to host:port");
+    let port = port
+        .parse()
+        .expect("the port of JMAP_SCALE_TEST_IMAP is a number");
+    Some((host.to_owned(), port))
+}
+
+/// A stock IMAPX account. It uses plain IMAP with SASL PLAIN, because the JMAP
+/// leg also uses plain HTTP. The other settings are the IMAPX defaults.
+fn imap_keyfile(host: &str, port: u16, user: &str) -> String {
+    format!(
+        "[Data Source]\nDisplayName=JMAP functional live-Stalwart IMAP scale test\n\
+         Enabled=true\n\n[Mail Account]\nBackendName=imapx\n\n\
+         [Authentication]\nHost={host}\nPort={port}\nUser={user}\nMethod=PLAIN\n\n\
+         [Security]\nMethod=none\n"
+    )
+}
+
+/// One run of the `scale` phase of the client in a fresh session.
+struct Leg {
+    stdout: String,
+    report: String,
+    peak_rss_kb: Option<u64>,
+    elapsed: Duration,
+    disk_bytes: u64,
+}
+
+impl Leg {
+    fn run(session: &Session, root: &Path, client_binary: &Path, prefix: &str) -> Self {
+        let start = Instant::now();
+        let (output, peak_rss_kb) = session.run_measuring_peak_rss(
+            client_binary,
+            &[SOURCE_UID, prefix, "scale"],
+            "functional-mail-live-client",
+        );
+        let elapsed = start.elapsed();
+        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let report = format!("--- client stdout ---\n{stdout}--- client stderr ---\n{stderr}");
+        assert!(
+            output.status.success(),
+            "the client failed against the real server with {}\n{report}",
+            output.status
+        );
+        // Camel keeps the summary database in the data directory of the
+        // account and the message cache in its cache directory.
+        let disk_bytes = ["data", "cache"]
+            .iter()
+            .map(|directory| directory_size(&root.join(directory).join(SOURCE_UID)))
+            .sum();
+        Self {
+            stdout,
+            report,
+            peak_rss_kb,
+            elapsed,
+            disk_bytes,
+        }
     }
+
+    fn observation(&self, key: &str) -> String {
+        observations(&self.stdout)
+            .get(key)
+            .unwrap_or_else(|| panic!("no '{key}' observation\n{}", self.report))
+            .to_string()
+    }
+
+    fn number(&self, key: &str) -> u64 {
+        self.observation(key)
+            .parse()
+            .unwrap_or_else(|_| panic!("'{key}' was not a number\n{}", self.report))
+    }
+
+    /// The listing and both searches see the `n` messages of this run.
+    fn check_listing(&self, n: usize) {
+        assert_eq!(
+            self.number("inbox-matching"),
+            n as u64,
+            "Camel's first listing should see exactly the {n} messages this run just seeded\n{}",
+            self.report
+        );
+        // Each message that this test makes has "fnmailscale" in its subject
+        // and "scale" in its body, also the messages of earlier runs.
+        for search in ["subject-search", "body-search"] {
+            assert!(
+                self.number(&format!("{search}-count")) >= n as u64,
+                "the {search} should find at least the {n} messages of this run\n{}",
+                self.report
+            );
+        }
+    }
+
+    fn print(&self, label: &str, n: usize, mailbox_total: u64) {
+        eprintln!(
+            "SCALE {label}: message-list searches: subject {} ms ({} matches), body {} ms ({} matches)",
+            self.number("subject-search-ms"),
+            self.number("subject-search-count"),
+            self.number("body-search-ms"),
+            self.number("body-search-count"),
+        );
+        eprintln!(
+            "SCALE {label}: Camel's folder tree of {} folders ({mailbox_total} mailboxes on the server) took {} ms",
+            self.number("folder-count"),
+            self.number("folder-info-ms"),
+        );
+        eprintln!(
+            "SCALE {label}: Camel's first open of an inbox of {} messages ({n} seeded by this run): \
+             open {} ms, first refresh {} ms, second refresh {} ms, summary read {} ms, \
+             whole client run {:?}",
+            self.number("inbox-count"),
+            self.number("open-ms"),
+            self.number("refresh-ms"),
+            self.number("refresh-again-ms"),
+            self.number("summary-ms"),
+            self.elapsed,
+        );
+        eprintln!(
+            "SCALE {label}: Camel's files of the account take {} kB",
+            self.disk_bytes / 1024
+        );
+        match self.peak_rss_kb {
+            Some(kb) => eprintln!("SCALE {label}: functional-mail-live-client peak RSS {kb} kB"),
+            None => eprintln!("SCALE {label}: never saw the client process to measure"),
+        }
+    }
+}
+
+/// The bytes of the regular files under `path`, or 0 when it does not exist.
+fn directory_size(path: &Path) -> u64 {
+    let Ok(entries) = fs::read_dir(path) else {
+        return 0;
+    };
+    entries
+        .filter_map(Result::ok)
+        .map(|entry| match entry.file_type() {
+            Ok(kind) if kind.is_dir() => directory_size(&entry.path()),
+            Ok(kind) if kind.is_file() => entry.metadata().map_or(0, |data| data.len()),
+            _ => 0,
+        })
+        .sum()
 }

@@ -161,6 +161,9 @@ server. For their environment, see `docs/functional-tests.md`.
 The scale tests (`live_server_scale.rs` in `jmap-book-sync`, `jmap-cal-sync`
 and `jmap-mail-sync`) take their sizes from `JMAP_SCALE_TEST_CARDS`,
 `JMAP_SCALE_TEST_EVENTS` and `JMAP_SCALE_TEST_MESSAGES`.
+`live-stalwart-mail-scale.rs` of `jmap-functional` also runs its steps with the
+stock IMAPX provider when `JMAP_SCALE_TEST_IMAP` names a plain IMAP listener
+(`host:port`) of the same server.
 
 ## What the tests cover
 

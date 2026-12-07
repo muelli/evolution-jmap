@@ -106,6 +106,9 @@ static guint password_prompts = 0;
 static ESource *account_source = NULL;
 static const gchar *account_uid = NULL;
 static const gchar *account_protocol = NULL;
+/* The `scale` phase sets this, because the IMAPX provider refuses to connect
+ * in an offline session. Evolution starts its session online. */
+static gboolean session_online = FALSE;
 
 /* The phase of one run (see the file header). All phases share the preamble (a
  * connected store and one known message appended to the inbox), except
@@ -332,6 +335,23 @@ scale_search (CamelFolder *folder,
 	return TRUE;
 }
 
+/* The full name of the inbox in the folder tree `info`, or NULL. */
+static gchar *
+find_inbox_name (CamelFolderInfo *info)
+{
+	for (; info; info = info->next) {
+		gchar *name;
+
+		if ((info->flags & CAMEL_FOLDER_TYPE_MASK) == CAMEL_FOLDER_TYPE_INBOX)
+			return g_strdup (info->full_name);
+		name = find_inbox_name (info->child);
+		if (name)
+			return name;
+	}
+
+	return NULL;
+}
+
 /* The `scale` phase: the first open of a folder by the Evolution message list,
  * on an inbox that the harness filled before this process started.
  *
@@ -341,7 +361,8 @@ scale_search (CamelFolder *folder,
  * `Mailbox/get`. The first sync occurs when the inbox opens: the jmap-mail `get_folder_sync` refreshes
  * a folder with no summary state, so it fetches each row and writes it into
  * the summary. The next `refresh_info_sync` is the delta refresh of each later
- * open, with nothing new on the server. The loop then reads one
+ * open, with nothing new on the server. A second refresh follows, see below.
+ * The loop then reads one
  * `CamelMessageInfo` for each UID, as the message list does to show its rows.
  * Last, it runs a subject search and a body search as the message list does.
  * `prefix` is the subject prefix of this run. The harness checks the count of
@@ -354,6 +375,7 @@ run_scale_phase (CamelStore *store,
 	GError *error = NULL;
 	CamelFolderInfo *info;
 	CamelFolder *inbox;
+	gchar *inbox_name;
 	GPtrArray *names;
 	GPtrArray *uids;
 	gint64 started;
@@ -372,12 +394,22 @@ run_scale_phase (CamelStore *store,
 		 (g_get_monotonic_time () - started) / 1000);
 	names = g_ptr_array_new_with_free_func (g_free);
 	collect_folder_names (info, names);
+	inbox_name = find_inbox_name (info);
 	camel_folder_info_free (info);
 	g_print ("folder-count=%u\n", names->len);
 	g_ptr_array_unref (names);
+	if (!inbox_name) {
+		g_printerr ("folder-info: no folder has the inbox type\n");
+		return FALSE;
+	}
 
+	/* Open the inbox by name, as the message list does. IMAPX writes the
+	 * fetched rows into the folder that `camel_store_get_folder_sync` keeps.
+	 * `camel_store_get_inbox_folder_sync` returns another object, which
+	 * then stays empty. */
 	started = g_get_monotonic_time ();
-	inbox = camel_store_get_inbox_folder_sync (store, NULL, &error);
+	inbox = camel_store_get_folder_sync (store, inbox_name, 0, NULL, &error);
+	g_free (inbox_name);
 	if (!inbox) {
 		functional_fail ("inbox", error);
 		return FALSE;
@@ -392,6 +424,17 @@ run_scale_phase (CamelStore *store,
 		return FALSE;
 	}
 	g_print ("refresh-ms=%" G_GINT64_FORMAT "\n",
+		 (g_get_monotonic_time () - started) / 1000);
+
+	/* IMAPX opens a folder from its local summary and fetches the rows in
+	 * the first refresh. Thus its delta refresh is this second one. */
+	started = g_get_monotonic_time ();
+	if (!camel_folder_refresh_info_sync (inbox, NULL, &error)) {
+		g_object_unref (inbox);
+		functional_fail ("refresh-again", error);
+		return FALSE;
+	}
+	g_print ("refresh-again-ms=%" G_GINT64_FORMAT "\n",
 		 (g_get_monotonic_time () - started) / 1000);
 
 	started = g_get_monotonic_time ();
@@ -463,6 +506,7 @@ open_store (const gchar *data_dir,
 				"user-data-dir", data_dir,
 				"user-cache-dir", cache_dir,
 				NULL);
+	camel_session_set_online (session, session_online);
 
 	service = camel_session_add_service (session, account_uid, account_protocol,
 					     CAMEL_PROVIDER_STORE, error);
@@ -479,6 +523,15 @@ open_store (const gchar *data_dir,
 	 * harness gives it. See the file header. */
 	if (seed_password && *seed_password)
 		camel_service_set_password (service, seed_password);
+
+	/* An offline store also has its own online state, which Evolution sets
+	 * when the session goes online. */
+	if (session_online && CAMEL_IS_OFFLINE_STORE (service) &&
+	    !camel_offline_store_set_online_sync (CAMEL_OFFLINE_STORE (service), TRUE, NULL, error)) {
+		g_object_unref (service);
+		g_object_unref (session);
+		return NULL;
+	}
 
 	if (!camel_service_connect_sync (service, NULL, error)) {
 		g_object_unref (service);
@@ -1005,6 +1058,7 @@ main (int argc,
 		phase_id = PHASE_PASSWORD_PROMPT;
 	} else if (g_strcmp0 (phase, "scale") == 0) {
 		phase_id = PHASE_SCALE;
+		session_online = TRUE;
 	} else if (g_strcmp0 (phase, "offline-move-restart-prime") == 0) {
 		phase_id = PHASE_OFFLINE_MOVE_RESTART_PRIME;
 	} else if (g_strcmp0 (phase, "offline-move-restart-second") == 0) {
