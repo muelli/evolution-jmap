@@ -25,6 +25,8 @@ use eds_sys::{
     camel_folder_synchronize_sync, camel_folder_transfer_messages_to_sync,
     camel_store_get_folder_sync,
 };
+#[cfg(camel_folder_get_uids)]
+use glib_sys::g_free;
 use glib_sys::{GError, GFALSE, GPtrArray, g_error_free, g_ptr_array_unref, gboolean};
 use gobject_sys::{g_object_unref, g_type_class_ref, g_type_class_unref};
 use jmap_client::{Client, Credentials};
@@ -380,10 +382,13 @@ impl Transferred {
 impl Drop for Transferred {
     fn drop(&mut self) {
         // SAFETY: both are references that this value took from the call.
-        // The test leaks the uid strings on an EDS where the array does not
-        // own them; the process ends after the test.
+        // Before EDS 3.58 the array does not own its uid strings.
         unsafe {
             if !self.uids.is_null() {
+                #[cfg(camel_folder_get_uids)]
+                for index in 0..(*self.uids).len {
+                    g_free(*(*self.uids).pdata.add(index as usize));
+                }
                 g_ptr_array_unref(self.uids);
             }
             if !self.error.is_null() {
