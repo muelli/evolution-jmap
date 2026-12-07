@@ -307,6 +307,31 @@ message_body (CamelMimeMessage *message,
 	return g_strstrip (text);
 }
 
+/* Runs one search on `folder` and prints its time and match count, with
+ * `key` as the name prefix. */
+static gboolean
+scale_search (CamelFolder *folder,
+	      const gchar *key,
+	      const gchar *expression)
+{
+	GError *error = NULL;
+	GPtrArray *matches;
+	gint64 started;
+
+	started = g_get_monotonic_time ();
+	matches = camel_folder_search_by_expression (folder, expression, NULL, &error);
+	if (!matches) {
+		functional_fail (key, error);
+		return FALSE;
+	}
+	g_print ("%s-ms=%" G_GINT64_FORMAT "\n", key,
+		 (g_get_monotonic_time () - started) / 1000);
+	g_print ("%s-count=%u\n", key, matches->len);
+	camel_folder_search_free (folder, matches);
+
+	return TRUE;
+}
+
 /* The `scale` phase: the first open of a folder by the Evolution message list,
  * on an inbox that the harness filled before this process started.
  *
@@ -318,6 +343,7 @@ message_body (CamelMimeMessage *message,
  * the summary. The next `refresh_info_sync` is the delta refresh of each later
  * open, with nothing new on the server. The loop then reads one
  * `CamelMessageInfo` for each UID, as the message list does to show its rows.
+ * Last, it runs a subject search and a body search as the message list does.
  * `prefix` is the subject prefix of this run. The harness checks the count of
  * messages with this prefix, because a throwaway account can also hold mail
  * from other runs. */
@@ -393,6 +419,19 @@ run_scale_phase (CamelStore *store,
 	g_print ("inbox-count=%u\n", uids->len);
 	g_print ("inbox-matching=%u\n", matching);
 	folder_free_uids (inbox, uids);
+
+	/* The two searches of the Evolution 3.56 message list for "Subject
+	 * contains" and "Body contains". The word "scale" is in the body of each
+	 * message that the harness makes. */
+	if (!scale_search (inbox, "subject-search",
+			   "(match-all (and (not (system-flag \"deleted\")) (not (system-flag \"junk\"))"
+			   " (header-contains \"subject\" \"fnmailscale\")))") ||
+	    !scale_search (inbox, "body-search",
+			   "(and (match-all (and (not (system-flag \"deleted\")) (not (system-flag \"junk\"))))"
+			   " (match-all (body-contains \"scale\")))")) {
+		g_object_unref (inbox);
+		return FALSE;
+	}
 
 	/* Camel's queued `folder_changed` emissions refer to the folder, so
 	 * process them while it exists (see the end of main). */
