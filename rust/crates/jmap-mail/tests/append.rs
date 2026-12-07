@@ -772,6 +772,45 @@ fn appending_to_a_folder_of_a_disconnected_account_is_queued_and_shown_locally()
     );
 }
 
+/// Going offline normally lets a queued append succeed locally
+/// ([`appending_to_a_folder_of_a_disconnected_account_is_queued_and_shown_locally`]),
+/// because queuing is only a local disk write. That write can itself fail,
+/// for example a full disk or a cache directory a sweep left read-only. The
+/// append must then fail and report no uid, not claim success for a draft it
+/// could not even remember.
+#[test]
+fn an_offline_append_whose_local_queue_cannot_be_written_fails_cleanly() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = Fixture::start();
+    fixture.account.jmap().drop_connection();
+
+    let cache_dir = std::path::PathBuf::from(fixture.account.cache_dir());
+    std::fs::set_permissions(&cache_dir, std::fs::Permissions::from_mode(0o500))
+        .expect("the cache directory exists and is writable");
+
+    let appended = fixture.append_straight(&Message::parsed(MESSAGE), ptr::null_mut());
+
+    // Restore write access before any assertion can panic, so the fixture's
+    // own teardown can still remove the directory.
+    std::fs::set_permissions(&cache_dir, std::fs::Permissions::from_mode(0o700))
+        .expect("the cache directory still exists");
+
+    // SAFETY: no arguments, and the quark registers itself.
+    let quark = unsafe { eds_sys::camel_service_error_quark() };
+    assert_eq!(
+        appended.failure(),
+        (quark, eds_sys::CAMEL_SERVICE_ERROR_NOT_CONNECTED as i32),
+        "{}",
+        appended.message()
+    );
+    assert_eq!(appended.reported(), None, "a failed append reported a uid");
+    assert!(
+        listed(fixture.archive).is_empty(),
+        "an append that could not even be queued must leave no row behind"
+    );
+}
+
 /// ROADMAP item 176(b)'s reconnect walk: synchronising a folder that still
 /// holds an unsent append must not fail. Before the walk learned to skip a
 /// pending-append row, `push_row` read the row's own flags and labels as a
