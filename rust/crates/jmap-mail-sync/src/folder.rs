@@ -1545,6 +1545,154 @@ mod tests {
         assert!(delta.destroyed.is_empty() && delta.resubscribed.is_empty());
     }
 
+    /// A role change reshapes the list by itself. It must return before the
+    /// walk can fold in an unrelated new folder as a mere delta.
+    #[test]
+    fn change_to_reshapes_for_a_role_even_with_a_new_folder_too() {
+        let before = work_tree();
+        let mut after = before.to_vec();
+        after[1].role = Some(role::ARCHIVE.to_owned());
+        after.push(mailbox("4", "Drafts", None, 0, 0));
+
+        let tree = FolderTree::from_mailboxes(&before).unwrap();
+        let after = FolderTree::from_mailboxes(&after).unwrap();
+        assert_eq!(tree.change_to(&after), FolderListChange::Reshaped);
+    }
+
+    /// A rename that also unsubscribes a folder reshapes the list by
+    /// itself, even when another folder has an unrelated, legitimate
+    /// resubscribe the walk could otherwise fold into a plain delta.
+    #[test]
+    fn change_to_reshapes_for_a_rename_that_unsubscribes_with_an_unrelated_resubscribe() {
+        let x = mailbox("1", "X", None, 0, 0);
+        let mut y = mailbox("2", "Y", None, 0, 0);
+        y.is_subscribed = Some(false);
+
+        let before = FolderTree::from_mailboxes(&[x.clone(), y.clone()]).unwrap();
+
+        let mut x2 = x;
+        x2.name = "Renamed".to_owned();
+        x2.is_subscribed = Some(false);
+        let mut y2 = y;
+        y2.is_subscribed = Some(true);
+
+        let after = FolderTree::from_mailboxes(&[x2, y2]).unwrap();
+        assert_eq!(before.change_to(&after), FolderListChange::Reshaped);
+    }
+
+    /// Two unsubscribed siblings swap places. Neither has a row, but the
+    /// sibling order still reshapes the list.
+    #[test]
+    fn change_to_reshapes_a_reorder_of_two_hidden_folders() {
+        let mut a = mailbox("1", "A", None, 0, 0);
+        a.is_subscribed = Some(false);
+        let a = a.with_sort_order(1);
+        let mut b = mailbox("2", "B", None, 0, 0);
+        b.is_subscribed = Some(false);
+        let b = b.with_sort_order(2);
+
+        let before = FolderTree::from_mailboxes(&[a.clone(), b.clone()]).unwrap();
+
+        let mut a2 = a;
+        a2.sort_order = Some(2);
+        let mut b2 = b;
+        b2.sort_order = Some(1);
+
+        let after = FolderTree::from_mailboxes(&[a2, b2]).unwrap();
+        assert_eq!(before.change_to(&after), FolderListChange::Reshaped);
+    }
+
+    /// A folder for a direct `same_rows` test: every field a caller asks
+    /// for, with no server round trip.
+    fn folder_info(
+        id: &str,
+        path: &str,
+        name: &str,
+        role: Option<FolderRole>,
+        subscribed: bool,
+        children: Vec<FolderInfo>,
+    ) -> FolderInfo {
+        FolderInfo {
+            id: Id::from(id),
+            path: path.to_owned(),
+            display_name: name.to_owned(),
+            role,
+            total: 0,
+            unread: 0,
+            subscribed,
+            may_add_items: None,
+            may_set_seen: None,
+            may_set_keywords: None,
+            account_id: None,
+            children,
+        }
+    }
+
+    /// `same_rows` compares every field. Each equality is load-bearing on
+    /// its own, not just the chain's overall truth value.
+    #[test]
+    fn same_rows_notices_a_different_path() {
+        let left = vec![folder_info("1", "A", "A", None, true, vec![])];
+        let right = vec![folder_info("1", "B", "A", None, true, vec![])];
+
+        assert!(!same_rows(&left, &right));
+    }
+
+    #[test]
+    fn same_rows_notices_a_different_display_name() {
+        let left = vec![folder_info("1", "A", "A", None, true, vec![])];
+        let right = vec![folder_info("1", "A", "B", None, true, vec![])];
+
+        assert!(!same_rows(&left, &right));
+    }
+
+    #[test]
+    fn same_rows_notices_a_different_role() {
+        let left = vec![folder_info("1", "A", "A", None, true, vec![])];
+        let right = vec![folder_info(
+            "1",
+            "A",
+            "A",
+            Some(FolderRole::Archive),
+            true,
+            vec![],
+        )];
+
+        assert!(!same_rows(&left, &right));
+    }
+
+    /// The child stays subscribed on both sides, so the top folder has a
+    /// row and stays in the compared list no matter its own subscription.
+    #[test]
+    fn same_rows_notices_a_different_subscription_under_a_subscribed_child() {
+        let child = folder_info("2", "A/Sub", "Sub", None, true, vec![]);
+        let left = vec![folder_info("1", "A", "A", None, true, vec![child.clone()])];
+        let right = vec![folder_info("1", "A", "A", None, false, vec![child])];
+
+        assert!(!same_rows(&left, &right));
+    }
+
+    #[test]
+    fn same_rows_notices_a_different_child() {
+        let left_child = folder_info("2", "A/Sub", "Sub", None, true, vec![]);
+        let right_child = folder_info("2", "A/Sub", "Sub", Some(FolderRole::Archive), true, vec![]);
+        let left = vec![folder_info("1", "A", "A", None, true, vec![left_child])];
+        let right = vec![folder_info("1", "A", "A", None, true, vec![right_child])];
+
+        assert!(!same_rows(&left, &right));
+    }
+
+    #[test]
+    fn same_rows_notices_an_added_folder() {
+        let left = vec![folder_info("1", "A", "A", None, true, vec![])];
+        let right = vec![
+            folder_info("1", "A", "A", None, true, vec![]),
+            folder_info("2", "B", "B", None, true, vec![]),
+        ];
+
+        assert!(!same_rows(&left, &right));
+    }
+
     /// An on-disk listing from before this field existed still deserialises,
     /// as a tree with no shared folders, instead of being discarded as
     /// unreadable (the `#[serde(default)]` on `FolderInfo::account_id`).
