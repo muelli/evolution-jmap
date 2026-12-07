@@ -190,6 +190,11 @@ These items come from the sources of EDS 3.52 and Evolution 3.52 (GNOME 46).
      series on the server, with `sendSchedulingMessages`. The series stays.
      If the calendar does not hold the series, the answer fails and nothing
      is sent.
+   - An accepted or tentative occurrence: EDS creates it as a new event,
+     because its cache keys events by JMAP id, not by the invitation's `UID`.
+     If the calendar holds the series, the sync layer changes only the
+     user's status in that occurrence's override, as for a decline. Else it
+     creates the event as before.
    - Within that, two cases never ask the server to schedule, whatever the
      opflags say. A removal comes from a received CANCEL, to which RFC 5546
      defines no response, or from a declined invitation, whose answer went

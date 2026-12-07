@@ -1967,6 +1967,41 @@ fn a_declined_occurrence_answers_for_that_occurrence_and_keeps_the_series() {
 }
 
 #[test]
+fn an_accepted_occurrence_answers_for_that_occurrence_and_keeps_the_series() {
+    let fixture = Fixture::start();
+    let sync = fixture.scheduling_sync();
+    let series = sync
+        .save_component_with(
+            &recurring_invitation("NEEDS-ACTION"),
+            None,
+            Itip::Received { reply: false },
+        )
+        .unwrap();
+    // EDS creates an accepted invitation that its cache does not hold.
+    let saved = sync
+        .save_component_with(
+            &occurrence_invitation("ACCEPTED"),
+            None,
+            Itip::Received { reply: true },
+        )
+        .unwrap();
+    assert_eq!(saved.uid, series.uid);
+    assert_eq!(
+        fixture.reply_scopes(),
+        [Some("2026-09-29T11:00:00".to_owned())]
+    );
+    assert_eq!(fixture.stored(), 1);
+    let stored = sync.load_component(&series.uid).unwrap().icalendar;
+    assert!(stored.contains("RRULE:FREQ=WEEKLY;COUNT=4"), "{stored}");
+    assert!(stored.contains("DTSTART:20260922T110000Z"), "{stored}");
+    let series_part = stored.split("RECURRENCE-ID").next().unwrap();
+    assert!(
+        series_part.contains("PARTSTAT=NEEDS-ACTION"),
+        "the series keeps Olga's answer: {stored}"
+    );
+}
+
+#[test]
 fn a_declined_occurrence_of_a_series_the_server_does_not_hold_fails_and_sends_nothing() {
     let fixture = Fixture::start();
     let sync = fixture.scheduling_sync();
