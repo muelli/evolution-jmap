@@ -56,7 +56,12 @@ fn child_refreshes_until_killed() {
     // SAFETY: a live folder of this process.
     let state = unsafe { summary_state(camel_folder_get_folder_summary(inbox)) }
         .expect("the refresh recorded a state");
-    std::fs::write(marker(Path::new(&directory)), state.as_str()).expect("the marker file");
+    // Write under another name, then rename. The parent waits for the marker
+    // name, so it never reads a file that is created but not yet written.
+    let done = marker(Path::new(&directory));
+    let partial = done.with_extension("partial");
+    std::fs::write(&partial, state.as_str()).expect("the marker file");
+    std::fs::rename(&partial, &done).expect("the marker file");
     // The user reads mail for a while. Wait for the kill.
     std::thread::sleep(Duration::from_secs(120));
     panic!("the parent did not kill the child");
