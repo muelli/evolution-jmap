@@ -7,6 +7,11 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 ## 0.8.1 (2026-12-05)
 
+- A message that you moved to another folder while offline could stay in
+  its first folder on the server. This occurred when the folder refreshed
+  after the account went online and before Evolution sent the move, and
+  Evolution then saved the folder or closed. Now the move stays queued
+  until the server has it.
 - When the server cannot be reached, for example because the network is
   down, a calendar or an address book now goes offline. Then it keeps the
   events and contacts that you save and sends them when the server is
