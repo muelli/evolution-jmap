@@ -346,6 +346,8 @@ cleanup() {
 		# not a grandchild of this script; killing gdb alone would leave it
 		# running.
 		pkill -P "$pid" 2>/dev/null
+		# A child that a scenario stopped gets SIGTERM only after SIGCONT.
+		pkill -CONT -P "$pid" 2>/dev/null
 		kill "$pid" 2>/dev/null
 	done
 	wait 2>/dev/null
@@ -646,9 +648,7 @@ run_instance() {
 		# Runs under gdb so a fatal signal leaves a backtrace in evolution.log
 		# instead of a silent crash. gdb is the backgrounded
 		# process, so cleanup's pkill -P reaches Evolution, its direct child.
-		"${session_env[@]}" gdb -q --batch -ex run \
-			-ex 'echo \n===EVOLUTION-CRASH-BACKTRACE===\n' \
-			-ex "thread apply all bt full" -ex quit \
+		"${session_env[@]}" gdb -q --batch -x "$ROOT/ci/gui-scenario/evolution.gdb" \
 			--args evolution -c "$component" --force-online \
 			>"$out/evolution.log" 2>&1 &
 		PIDS+=($!)
