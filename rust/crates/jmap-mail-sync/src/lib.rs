@@ -2088,7 +2088,128 @@ const MAX_OBJECTS_PER_GET: usize = 500;
 
 #[cfg(test)]
 mod tests {
-    use super::{created_folder_name, message_id_of};
+    use super::{ListingUpdate, MailSync, SharedStates, created_folder_name, message_id_of};
+    use jmap_client::{Client, Credentials};
+    use jmap_mock::MockServer;
+    use jmap_proto::{Id, State};
+    use std::collections::BTreeMap;
+
+    /// `SharedStates` has no public constructor: a caller only ever gets one
+    /// back from a listing. These tests build one directly, the only way to
+    /// give `shared_accounts_changed` a state for an account it never
+    /// listed itself, so they live here and not in the integration tests of
+    /// `tests/shared_folder_tree.rs`.
+    #[test]
+    fn a_shared_account_in_an_unrecognized_state_causes_a_rebuild() {
+        let server = MockServer::builder().start();
+        let account_id = server.account_id();
+        let shared = Id::new("A2");
+        {
+            let state = server.state();
+            let mut state = state.lock().unwrap();
+            state
+                .account_mut(&account_id)
+                .unwrap()
+                .seed_mailbox("Inbox", None);
+            let sharer = state.add_account(shared.clone(), "Bob");
+            sharer.is_personal = false;
+            sharer.seed_mailbox("Projects", None);
+        }
+        let client = Client::connect(server.origin(), Credentials::none()).unwrap();
+        let sync = MailSync::new(client, account_id);
+        let (primary_state, _) = sync.folder_tree().unwrap();
+        let known = SharedStates(BTreeMap::from([(shared, State::new("nonsense"))]));
+
+        match sync.list_folders_since(&primary_state, &known).unwrap() {
+            ListingUpdate::Rebuilt(_) => {}
+            ListingUpdate::Unchanged(state) => panic!(
+                "a shared account's state the server does not recognize must \
+                 cause a rebuild, not report nothing new at {state}"
+            ),
+        }
+    }
+
+    /// The counterpart of `a_revoked_shared_account_drops_out_of_the_merge…`
+    /// (`tests/shared_folder_tree.rs`) for the incremental refresh path: the
+    /// cached session still lists a shared account after its grantor
+    /// revokes the share server-side, so `Mailbox/changes` for it answers
+    /// `accountNotFound`. That must still trigger a rebuild, not an error:
+    /// the rebuild itself then drops the account, the same as a fresh
+    /// listing would.
+    #[test]
+    fn an_account_not_found_response_for_a_shared_account_causes_a_rebuild_not_a_failure() {
+        let server = MockServer::builder().start();
+        let account_id = server.account_id();
+        let shared = Id::new("A2");
+        {
+            let state = server.state();
+            let mut state = state.lock().unwrap();
+            state
+                .account_mut(&account_id)
+                .unwrap()
+                .seed_mailbox("Inbox", None);
+            let sharer = state.add_account(shared.clone(), "Bob");
+            sharer.is_personal = false;
+            sharer.seed_mailbox("Projects", None);
+        }
+        let client = Client::connect(server.origin(), Credentials::none()).unwrap();
+        let sync = MailSync::new(client, account_id);
+        // Caches the session, which still lists the shared account below.
+        let (primary_state, _) = sync.folder_tree().unwrap();
+        let known = SharedStates(BTreeMap::from([(shared.clone(), State::new("0"))]));
+
+        {
+            let state = server.state();
+            state.lock().unwrap().accounts.remove(&shared);
+        }
+
+        match sync.list_folders_since(&primary_state, &known).unwrap() {
+            ListingUpdate::Rebuilt(listing) => {
+                assert!(listing.shared.0.is_empty(), "the revoked account is gone");
+            }
+            ListingUpdate::Unchanged(state) => panic!(
+                "a revoked shared account must cause a rebuild, not report nothing new at {state}"
+            ),
+        }
+    }
+
+    /// A shared account that the session now lists in place of a different
+    /// one still known from before (same count, different id) must still
+    /// cause a rebuild. [`MailSync::shared_accounts_changed`] only reaches
+    /// its per-account loop once this case is ruled out, so a wrong check
+    /// here (`&&` instead of `||`) looks up the new account's id in the old
+    /// map and panics instead.
+    #[test]
+    fn a_different_shared_account_than_the_known_one_causes_a_rebuild() {
+        let server = MockServer::builder().start();
+        let account_id = server.account_id();
+        let shared = Id::new("A2");
+        {
+            let state = server.state();
+            let mut state = state.lock().unwrap();
+            state
+                .account_mut(&account_id)
+                .unwrap()
+                .seed_mailbox("Inbox", None);
+            let sharer = state.add_account(shared.clone(), "Bob");
+            sharer.is_personal = false;
+            sharer.seed_mailbox("Projects", None);
+        }
+        let client = Client::connect(server.origin(), Credentials::none()).unwrap();
+        let sync = MailSync::new(client, account_id);
+        let (primary_state, _) = sync.folder_tree().unwrap();
+        // A different shared account id than the one the session answers
+        // with now, so the counts match but the id does not.
+        let known = SharedStates(BTreeMap::from([(Id::new("A9"), State::new("0"))]));
+
+        match sync.list_folders_since(&primary_state, &known).unwrap() {
+            ListingUpdate::Rebuilt(_) => {}
+            ListingUpdate::Unchanged(state) => panic!(
+                "a different shared account than the known one must cause a \
+                 rebuild, not report nothing new at {state}"
+            ),
+        }
+    }
 
     #[test]
     fn the_message_id_comes_from_the_header_block_only() {
