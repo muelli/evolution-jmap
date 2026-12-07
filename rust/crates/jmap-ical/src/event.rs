@@ -2651,6 +2651,41 @@ pub fn ical_to_event(text: &str) -> Result<CalendarEvent, ICalError> {
     Ok(event)
 }
 
+/// Reads a document that holds only occurrences of a series, such as an iTIP
+/// REQUEST about one occurrence (RFC 5546 2.1.4).
+///
+/// Returns each occurrence's override key (the `RECURRENCE-ID` as a
+/// LocalDateTime, as [`ical_to_event`] keys `recurrenceOverrides`) with the
+/// occurrence read as an event. A document that holds a series returns an
+/// empty list, because [`ical_to_event`] reads its occurrences. An occurrence
+/// with a `RANGE` is skipped, as in [`ical_to_event`].
+pub fn read_occurrences(text: &str) -> Result<Vec<(String, CalendarEvent)>, ICalError> {
+    let calendar = parse_ical(text)?;
+    let components = &calendar.components;
+    let vevents: Vec<&ICalendarComponent> = components
+        .iter()
+        .filter(|child| child.component_type.as_str().eq_ignore_ascii_case("VEVENT"))
+        .collect();
+    if vevents
+        .iter()
+        .any(|vevent| component_entry(vevent, RECURRENCE_ID).is_none())
+    {
+        return Ok(Vec::new());
+    }
+    let zones = stated_zones(components);
+    Ok(vevents
+        .iter()
+        .filter_map(|vevent| {
+            let property = component_entry(vevent, RECURRENCE_ID)?;
+            if entry_param(property, "RANGE").is_some() {
+                return None;
+            }
+            let key = to_local_date_time(&entry_raw_value(property))?;
+            Some((key, read_vevent(vevent, &zones, components)))
+        })
+        .collect())
+}
+
 /// Returns whether `value` is a valid JSCalendar `TimeZoneId` (RFC 8984 1.4.8).
 ///
 /// Matches standard IANA names with slash-separated alphanumeric segments.

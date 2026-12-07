@@ -49183,3 +49183,44 @@ fn days_from_civil_handles_extreme_inputs_without_overflow() {
     let max_val = jmap_ical::event::days_from_civil(i64::MAX, i64::MAX, i64::MAX);
     assert_eq!(max_val, i64::MAX);
 }
+
+const OCCURRENCE_REQUEST: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:REQUEST\r\n\
+BEGIN:VEVENT\r\nUID:series@example.com\r\nRECURRENCE-ID:20260929T110000Z\r\n\
+DTSTART:20260929T110000Z\r\nDURATION:PT1H\r\nSUMMARY:Planning\r\n\
+ATTENDEE;PARTSTAT=DECLINED:mailto:olga@example.com\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+
+#[test]
+fn a_document_of_occurrences_only_reads_each_with_its_override_key() {
+    let occurrences = jmap_ical::read_occurrences(OCCURRENCE_REQUEST).unwrap();
+    assert_eq!(occurrences.len(), 1);
+    let (key, event) = &occurrences[0];
+    assert_eq!(key, "2026-09-29T11:00:00");
+    assert_eq!(
+        event.id.as_ref().map(|id| id.as_str()),
+        Some("series@example.com")
+    );
+    let participant = event
+        .participants
+        .as_ref()
+        .unwrap()
+        .values()
+        .next()
+        .unwrap();
+    assert_eq!(participant["participationStatus"], "declined");
+}
+
+#[test]
+fn a_document_with_a_series_reads_no_occurrences() {
+    let with_series = OCCURRENCE_REQUEST.replace(
+        "METHOD:REQUEST\r\n",
+        "METHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:series@example.com\r\n\
+DTSTART:20260922T110000Z\r\nRRULE:FREQ=WEEKLY;COUNT=4\r\nEND:VEVENT\r\n",
+    );
+    assert!(
+        jmap_ical::read_occurrences(&with_series)
+            .unwrap()
+            .is_empty()
+    );
+    let ranged = OCCURRENCE_REQUEST.replace("RECURRENCE-ID:", "RECURRENCE-ID;RANGE=THISANDFUTURE:");
+    assert!(jmap_ical::read_occurrences(&ranged).unwrap().is_empty());
+}

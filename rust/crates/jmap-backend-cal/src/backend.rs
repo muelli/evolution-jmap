@@ -17,20 +17,18 @@ use eds_sys::{
     ECalBackendSync, ECalComponent, ECalMetaBackend, ECalMetaBackendClass, ECalObjModType,
     ECalOperationFlags, EConflictResolution, EDataCal, ENamedParameters, ESourceAuthentication,
     ESourceAuthenticationResult, GTlsCertificateFlags, I_CAL_METHOD_REQUEST,
-    I_CAL_RECURRENCEID_PROPERTY, I_CAL_VCALENDAR_COMPONENT, I_CAL_VEVENT_COMPONENT, ICalComponent,
-    e_backend_get_source, e_cache_lock, e_cache_unlock, e_cal_backend_get_registry,
-    e_cal_backend_set_writable, e_cal_backend_sync_modify_objects, e_cal_backend_user_declined,
-    e_cal_cache_get_component, e_cal_cache_get_component_extra,
-    e_cal_cache_get_components_by_uid_as_string, e_cal_client_error_create,
-    e_cal_component_get_as_string, e_cal_component_get_uid,
+    I_CAL_VCALENDAR_COMPONENT, I_CAL_VEVENT_COMPONENT, ICalComponent, e_backend_get_source,
+    e_cache_lock, e_cache_unlock, e_cal_backend_get_registry, e_cal_backend_set_writable,
+    e_cal_backend_sync_modify_objects, e_cal_backend_user_declined, e_cal_cache_get_component,
+    e_cal_cache_get_component_extra, e_cal_cache_get_components_by_uid_as_string,
+    e_cal_client_error_create, e_cal_component_get_as_string, e_cal_component_get_uid,
     e_cal_meta_backend_ensure_connected_sync, e_cal_meta_backend_get_type,
     e_cal_meta_backend_info_free, e_cal_meta_backend_process_changes_sync,
     e_cal_meta_backend_ref_cache, e_cal_meta_backend_schedule_refresh,
     e_cal_util_set_alarm_acknowledged, e_client_error_create, e_source_authentication_dup_user,
     e_source_authentication_get_type, e_util_free_nullable_object_slist,
-    i_cal_component_get_first_component, i_cal_component_get_first_property,
-    i_cal_component_get_method, i_cal_component_get_uid, i_cal_component_isa,
-    i_cal_component_new_from_string, time_t,
+    i_cal_component_get_first_component, i_cal_component_get_method, i_cal_component_get_uid,
+    i_cal_component_isa, i_cal_component_new_from_string, time_t,
 };
 use gio_sys::GCancellable;
 use glib_sys::{
@@ -781,7 +779,7 @@ unsafe extern "C" fn receive_objects_sync(
 ///
 /// For it, `ecmb_receive_object_sync` (EDS `e-cal-meta-backend.c`) deletes
 /// the cached event or creates nothing, so no save sends the answer.
-/// Only a full event: an occurrence (`RECURRENCE-ID`) returns `None`.
+/// For an occurrence (`RECURRENCE-ID`), [`ops::answer`] changes only that occurrence.
 ///
 /// # Safety
 ///
@@ -803,13 +801,8 @@ unsafe fn declined_invitation(backend: *mut ECalBackend, calobj: *const gchar) -
         {
             let event = i_cal_component_get_first_component(top, I_CAL_VEVENT_COMPONENT);
             if !event.is_null() {
-                let rid = i_cal_component_get_first_property(event, I_CAL_RECURRENCEID_PROPERTY);
-                if rid.is_null() {
-                    if e_cal_backend_user_declined(registry, event) != GFALSE {
-                        uid = read_string(i_cal_component_get_uid(event));
-                    }
-                } else {
-                    g_object_unref(rid.cast());
+                if e_cal_backend_user_declined(registry, event) != GFALSE {
+                    uid = read_string(i_cal_component_get_uid(event));
                 }
                 g_object_unref(event.cast());
             }
