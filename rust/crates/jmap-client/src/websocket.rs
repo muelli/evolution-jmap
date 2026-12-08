@@ -796,8 +796,8 @@ impl WebSocketConnection {
             let mut ping_sent_at: Option<Instant> = None;
             let mut ping_seq: u64 = 1;
             let mut capacity_limit: Option<u64> = None;
-            // A capped drain can leave whole frames in the buffer of `tungstenite`.
-            let mut maybe_buffered = false;
+            // The 101 upgrade read or a capped drain can leave whole frames in `tungstenite`'s buffer.
+            let mut maybe_buffered = true;
 
             'reader: while !r_closed.load(Ordering::Acquire) {
                 // Wait for inbound bytes outside `r_ws` so outbound writers
@@ -2537,6 +2537,470 @@ mod tests {
         assert!(
             elapsed < Duration::from_secs(1),
             "the connect timeout is 300 ms, the push connect took {elapsed:?}"
+        );
+    }
+
+    fn accept_jmap_ws(stream: TcpStream) -> tungstenite::WebSocket<TcpStream> {
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+        let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+        #[allow(clippy::result_large_err)]
+        tungstenite::accept_hdr(
+            stream,
+            |_req: &tungstenite::handshake::server::Request,
+             mut resp: tungstenite::handshake::server::Response| {
+                resp.headers_mut().insert(
+                    "Sec-WebSocket-Protocol",
+                    tungstenite::http::HeaderValue::from_static("jmap"),
+                );
+                Ok(resp)
+            },
+        )
+        .expect("ws accept")
+    }
+
+    fn connect_plain_test_ws(
+        addr: std::net::SocketAddr,
+        timeouts: WebSocketTimeouts,
+        keepalive: WebSocketKeepalive,
+    ) -> WebSocketConnection {
+        WebSocketConnection::connect_with_params(WebSocketConnectParams {
+            url: format!("ws://{addr}/jmap/ws"),
+            supports_push: true,
+            auth_header: None,
+            limiter: Arc::new(ConcurrencyLimiter::new(None)),
+            max_size_request: Arc::new(AtomicU64::new(0)),
+            timeouts,
+            keepalive,
+            limits: WebSocketLimits::default(),
+            on_state_change: None,
+            on_close: None,
+            cancel: None,
+        })
+        .map_err(WsConnectFailure::into_error)
+        .expect("connect websocket")
+    }
+
+    #[test]
+    fn keepalive_disabled_sends_no_ping_and_pong_keeps_connection_alive() {
+        // 1. ping_interval == ZERO disables client-initiated pings.
+        let listener_off = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr_off = listener_off.local_addr().unwrap();
+        let (saw_ping_tx, saw_ping_rx) = mpsc::channel::<bool>();
+        let server_off = thread::spawn(move || {
+            let (stream, _) = listener_off.accept().expect("accept");
+            let mut ws = accept_jmap_ws(stream);
+            let _ = ws
+                .get_ref()
+                .set_read_timeout(Some(Duration::from_millis(120)));
+            let saw_ping = matches!(ws.read(), Ok(tungstenite::Message::Ping(_)));
+            let _ = saw_ping_tx.send(saw_ping);
+        });
+
+        let conn_off = connect_plain_test_ws(
+            addr_off,
+            WebSocketTimeouts {
+                connect: Duration::from_secs(2),
+                request: Duration::from_secs(2),
+            },
+            WebSocketKeepalive {
+                ping_interval: Duration::ZERO,
+                ping_timeout: Duration::from_millis(50),
+            },
+        );
+        assert!(
+            !saw_ping_rx
+                .recv_timeout(Duration::from_secs(2))
+                .expect("server check"),
+            "ping_interval == ZERO must send no Ping frames"
+        );
+        drop(conn_off);
+        server_off.join().unwrap();
+
+        // 2. Answering client keepalive Pings with Pong resets ping_sent_at and keeps the socket open.
+        let listener_on = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr_on = listener_on.local_addr().unwrap();
+        let (pongs_tx, pongs_rx) = mpsc::channel::<usize>();
+        let server_on = thread::spawn(move || {
+            let (stream, _) = listener_on.accept().expect("accept");
+            let mut ws = accept_jmap_ws(stream);
+            let _ = ws.get_ref().set_read_timeout(Some(Duration::from_secs(2)));
+            let mut replied = 0usize;
+            loop {
+                match ws.read() {
+                    Ok(tungstenite::Message::Ping(payload)) => {
+                        ws.send(tungstenite::Message::Pong(payload)).unwrap();
+                        ws.flush().unwrap();
+                        replied += 1;
+                        if replied == 3 {
+                            let _ = pongs_tx.send(replied);
+                        }
+                    }
+                    Ok(tungstenite::Message::Close(_)) | Err(_) => break,
+                    Ok(_) => {}
+                }
+            }
+        });
+
+        let conn_on = connect_plain_test_ws(
+            addr_on,
+            WebSocketTimeouts {
+                connect: Duration::from_secs(2),
+                request: Duration::from_secs(2),
+            },
+            WebSocketKeepalive {
+                ping_interval: Duration::from_millis(60),
+                ping_timeout: Duration::from_millis(100),
+            },
+        );
+        // Receiving 3 consecutive Pings (3 * 60 ms = 180 ms > 100 ms ping_timeout) proves each
+        // Pong reset ping_sent_at instead of letting the first Ping expire the connection.
+        let replied = pongs_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("server replied to 3 consecutive keepalive pings");
+        assert_eq!(replied, 3);
+        assert!(
+            !conn_on.is_closed(),
+            "receiving Pong must reset ping_sent_at and keep the connection alive"
+        );
+        drop(conn_on);
+        server_on.join().unwrap();
+    }
+
+    #[test]
+    fn noisy_peer_sending_ignored_frames_without_pong_hits_post_drain_keepalive_timeout() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr = listener.local_addr().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let s_stop = Arc::clone(&stop);
+        let server = thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("accept");
+            let mut ws = accept_jmap_ws(stream);
+            let _ = ws
+                .get_ref()
+                .set_write_timeout(Some(Duration::from_millis(200)));
+            // Keep sending Binary frames (parsed as Ignored, so last_inbound does not advance)
+            // so the reader hits the post-drain check_keepalive call instead of peek timeout.
+            while !s_stop.load(Ordering::Relaxed) {
+                let _ = ws.send(tungstenite::Message::Binary(vec![0u8].into()));
+                let _ = ws.flush();
+                thread::sleep(Duration::from_millis(5));
+            }
+        });
+
+        let conn = connect_plain_test_ws(
+            addr,
+            WebSocketTimeouts {
+                connect: Duration::from_secs(2),
+                request: Duration::from_secs(2),
+            },
+            WebSocketKeepalive {
+                ping_interval: Duration::from_millis(50),
+                ping_timeout: Duration::from_millis(80),
+            },
+        );
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !conn.is_closed() {
+            assert!(
+                Instant::now() < deadline,
+                "ignored frames without Pong must still trigger keepalive timeout"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        stop.store(true, Ordering::Relaxed);
+        drop(conn);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn check_keepalive_handles_contended_lock_closed_after_lock_and_ping_write_failure() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr = listener.local_addr().unwrap();
+        let (done_tx, done_rx) = mpsc::channel::<()>();
+        let server = thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("accept");
+            let _ws = accept_jmap_ws(stream);
+            let _ = done_rx.recv_timeout(Duration::from_secs(3));
+        });
+
+        let conn = connect_plain_test_ws(
+            addr,
+            WebSocketTimeouts {
+                connect: Duration::from_secs(2),
+                request: Duration::from_secs(2),
+            },
+            WebSocketKeepalive {
+                ping_interval: Duration::ZERO,
+                ping_timeout: Duration::from_secs(1),
+            },
+        );
+
+        let ka = WebSocketKeepalive {
+            ping_interval: Duration::from_millis(10),
+            ping_timeout: Duration::from_millis(100),
+        };
+        let past = Instant::now() - Duration::from_secs(1);
+        let mut ping_sent_at = None;
+        let mut ping_seq = 1u64;
+
+        // 1. Contended r_ws lock: try_lock returns WouldBlock -> returns true without blocking.
+        {
+            let _held = conn.ws.lock().unwrap();
+            let alive = check_keepalive(
+                &conn.ws,
+                &conn.raw_socket,
+                &conn.closed,
+                ka,
+                Duration::from_secs(1),
+                past,
+                &mut ping_sent_at,
+                &mut ping_seq,
+            );
+            assert!(alive, "contended lock must defer ping rather than closing");
+            assert!(ping_sent_at.is_none());
+        }
+
+        // 2. Write-shutdown socket makes Ping send fail -> sets r_closed and returns false.
+        let _ = conn.raw_socket.shutdown(std::net::Shutdown::Write);
+        let alive = check_keepalive(
+            &conn.ws,
+            &conn.raw_socket,
+            &conn.closed,
+            ka,
+            Duration::from_secs(1),
+            past,
+            &mut ping_sent_at,
+            &mut ping_seq,
+        );
+        assert!(!alive, "failed keepalive ping must mark connection dead");
+        assert!(conn.is_closed());
+
+        let _ = done_tx.send(());
+        drop(conn);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn write_shutdown_before_send_reports_not_sent_and_fails_disable_push_and_close() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr = listener.local_addr().unwrap();
+        let (done_tx, done_rx) = mpsc::channel::<()>();
+        let server = thread::spawn(move || {
+            let (stream1, _) = listener.accept().expect("accept 1");
+            let _ws1 = accept_jmap_ws(stream1);
+            let (stream2, _) = listener.accept().expect("accept 2");
+            let _ws2 = accept_jmap_ws(stream2);
+            let _ = done_rx.recv_timeout(Duration::from_secs(3));
+        });
+
+        let timeouts = WebSocketTimeouts {
+            connect: Duration::from_secs(2),
+            request: Duration::from_secs(2),
+        };
+        let ka = WebSocketKeepalive {
+            ping_interval: Duration::ZERO,
+            ping_timeout: Duration::from_secs(1),
+        };
+        let conn1 = connect_plain_test_ws(addr, timeouts, ka);
+        conn1
+            .raw_socket
+            .shutdown(std::net::Shutdown::Write)
+            .expect("shutdown write 1");
+
+        let disable_err = conn1.disable_push().unwrap_err();
+        assert!(
+            disable_err
+                .to_string()
+                .contains("failed to send push disable"),
+            "unexpected push disable error: {disable_err:?}"
+        );
+
+        let req = WebSocketRequest::new(["urn:ietf:params:jmap:core"]);
+        let send_err = conn1.send_request_detailed(req, None);
+        assert!(
+            matches!(send_err, Err(SendRequestError::NotSent(_))),
+            "a write failure with zero bytes written must classify as NotSent"
+        );
+        assert!(conn1.is_closed());
+
+        // Second connection: write-shutdown before close_with_outcome fails sending close frame.
+        let conn2 = connect_plain_test_ws(addr, timeouts, ka);
+        conn2
+            .raw_socket
+            .shutdown(std::net::Shutdown::Write)
+            .expect("shutdown write 2");
+        let close_err = conn2.close_with_outcome().unwrap_err();
+        assert!(
+            close_err
+                .to_string()
+                .contains("failed to send websocket close frame")
+                || close_err
+                    .to_string()
+                    .contains("failed to flush websocket close frame"),
+            "unexpected close error: {close_err:?}"
+        );
+
+        let _ = done_tx.send(());
+        drop(conn1);
+        drop(conn2);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn connect_and_stream_push_handles_cancel_zero_timeout_dropped_receiver_and_ping_error() {
+        let make_ctx = || PushConnectionContext {
+            socket: Arc::new(Mutex::new(None)),
+            push_state_slot: Arc::new(Mutex::new(None)),
+            reconnect_count: Arc::new(AtomicU64::new(0)),
+        };
+
+        // 1. Pre-cancelled with STALLED_HOST hits LookupError::Cancelled.
+        let cancel = CancelFlag::new();
+        cancel.cancel();
+        let stalled_url = format!("ws://{}:443/ws", crate::host_lookup::tests::STALLED_HOST);
+        let (tx, _rx) = mpsc::channel();
+        let res = connect_and_stream_push(
+            PushStreamConfig {
+                url: &stalled_url,
+                data_types: None,
+                push_state: None,
+                headers: &[],
+                timeouts: WebSocketPushTimeouts::default(),
+                limits: WebSocketLimits::default(),
+            },
+            &cancel,
+            &tx,
+            &make_ctx(),
+            false,
+        );
+        assert!(res.is_ok(), "cancelled lookup must exit cleanly: {res:?}");
+
+        // 2. Pre-cancelled with IP literal hits cancel check in TCP connect loop.
+        let res = connect_and_stream_push(
+            PushStreamConfig {
+                url: "ws://127.0.0.1:9/ws",
+                data_types: None,
+                push_state: None,
+                headers: &[],
+                timeouts: WebSocketPushTimeouts::default(),
+                limits: WebSocketLimits::default(),
+            },
+            &cancel,
+            &tx,
+            &make_ctx(),
+            false,
+        );
+        assert!(
+            res.is_ok(),
+            "cancelled connect loop must exit cleanly: {res:?}"
+        );
+
+        // 3. Zero connect timeout with IP literal hits remaining.is_zero() and Unreachable.
+        let zero_err = connect_and_stream_push(
+            PushStreamConfig {
+                url: "ws://127.0.0.1:9/ws",
+                data_types: None,
+                push_state: None,
+                headers: &[],
+                timeouts: WebSocketPushTimeouts {
+                    connect: Duration::ZERO,
+                    ..WebSocketPushTimeouts::default()
+                },
+                limits: WebSocketLimits::default(),
+            },
+            &CancelFlag::new(),
+            &tx,
+            &make_ctx(),
+            false,
+        )
+        .unwrap_err();
+        assert!(matches!(zero_err, Error::Unreachable(_)));
+        assert!(zero_err.to_string().contains("could not connect to"));
+
+        // 4. Dropped receiver exits cleanly when a StateChange arrives.
+        let listener_drop = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr_drop = listener_drop.local_addr().unwrap();
+        let server_drop = thread::spawn(move || {
+            let (stream, _) = listener_drop.accept().expect("accept");
+            let mut ws = accept_jmap_ws(stream);
+            let _ = ws.read(); // WebSocketPushEnable
+            let sc = r#"{"@type":"StateChange","changed":{"a1":{"Email":"s2"}},"pushState":"ps2"}"#;
+            let _ = ws.send(tungstenite::Message::Text(sc.into()));
+            let _ = ws.flush();
+            let _ = ws.read();
+        });
+        let (tx_drop, rx_drop) = mpsc::channel();
+        drop(rx_drop);
+        let drop_url = format!("ws://{addr_drop}/ws");
+        let res = connect_and_stream_push(
+            PushStreamConfig {
+                url: &drop_url,
+                data_types: None,
+                push_state: None,
+                headers: &[],
+                timeouts: WebSocketPushTimeouts {
+                    connect: Duration::from_secs(2),
+                    ..WebSocketPushTimeouts::default()
+                },
+                limits: WebSocketLimits::default(),
+            },
+            &CancelFlag::new(),
+            &tx_drop,
+            &make_ctx(),
+            false,
+        );
+        assert!(res.is_ok(), "dropped receiver must return Ok(()): {res:?}");
+        server_drop.join().unwrap();
+
+        // 5. Write-shutdown on ctx.socket makes keepalive Ping fail in push loop.
+        let listener_ping = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr_ping = listener_ping.local_addr().unwrap();
+        let (done_tx, done_rx) = mpsc::channel::<()>();
+        let server_ping = thread::spawn(move || {
+            let (stream, _) = listener_ping.accept().expect("accept");
+            let mut ws = accept_jmap_ws(stream);
+            let _ = ws.read(); // WebSocketPushEnable
+            let _ = done_rx.recv_timeout(Duration::from_secs(3));
+        });
+        let ctx_ping = make_ctx();
+        let sock_arc = Arc::clone(&ctx_ping.socket);
+        let (tx_ping, rx_ping) = mpsc::channel();
+        let ping_url = format!("ws://{addr_ping}/ws");
+        let shutdown_thread = thread::spawn(move || {
+            // Wait for Connected (meaning WebSocketPushEnable was sent), then shut down writes.
+            let _ = rx_ping.recv_timeout(Duration::from_secs(2));
+            let guard = sock_arc.lock().unwrap();
+            let _ = guard
+                .as_ref()
+                .expect("socket installed")
+                .shutdown(std::net::Shutdown::Write);
+        });
+        let ping_err = connect_and_stream_push(
+            PushStreamConfig {
+                url: &ping_url,
+                data_types: None,
+                push_state: None,
+                headers: &[],
+                timeouts: WebSocketPushTimeouts {
+                    connect: Duration::from_secs(2),
+                    ping_interval: Duration::from_millis(60),
+                    ping_timeout: Duration::from_millis(200),
+                    ..WebSocketPushTimeouts::default()
+                },
+                limits: WebSocketLimits::default(),
+            },
+            &CancelFlag::new(),
+            &tx_ping,
+            &ctx_ping,
+            false,
+        )
+        .unwrap_err();
+        let _ = done_tx.send(());
+        shutdown_thread.join().unwrap();
+        server_ping.join().unwrap();
+        assert!(
+            ping_err.to_string().contains("failed to send ping"),
+            "unexpected ping error: {ping_err:?}"
         );
     }
 }
