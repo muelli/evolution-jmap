@@ -43,6 +43,10 @@ impl TempDir {
         std::fs::create_dir_all(&dir).expect("create temp dir");
         Self(dir)
     }
+
+    pub fn path(&self) -> &std::path::Path {
+        &self.0
+    }
 }
 
 impl Drop for TempDir {
