@@ -18,8 +18,8 @@
 //! `instance_init` has already built the widgets (they need no
 //! configuration). Then `create` starts the asynchronous load (connect, get
 //! the `VacationResponse`) through [`crate::dispatch::spawn_for`].
-//! `apply_outcome` fills the widgets, or shows the problem in the status
-//! label.
+//! `page_load::apply_outcome` fills the widgets, or shows the problem in the
+//! status label.
 //!
 //! Save follows the `EMailConfigPage` contract. The OK button of the account
 //! editor calls the asynchronous `submit` of the interface. Here, `submit`
@@ -122,9 +122,9 @@ pub(crate) struct UiState {
     status: StatusBar,
     grid: *mut GtkWidget,
     /// Item 180(c)'s "went offline while the page was open" half: true once
-    /// [`page_load::apply_offline_change`] has made this page read-only. A page whose
-    /// initial load never finished (`link` is still `None`) never sets this:
-    /// it already shows its own offline message.
+    /// [`page_load::apply_offline_change`] has made this page read-only. A
+    /// page whose initial load never finished (`link` is still `None`) never
+    /// sets this: it already shows its own offline message.
     offline: bool,
 }
 

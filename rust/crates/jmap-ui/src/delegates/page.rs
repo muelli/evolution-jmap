@@ -261,9 +261,9 @@ pub(crate) struct UiState {
     /// Change dialog's read-only principal field instead of the raw id.
     labels: BTreeMap<Id, String>,
     /// Item 180(c)'s "went offline while the page was open" half: true once
-    /// [`apply_offline_change`] has made this page read-only. A page whose
-    /// initial load never finished (`link` is still `None`) never sets this:
-    /// it already shows its own offline message.
+    /// [`page_load::apply_offline_change`] has made this page read-only. A
+    /// page whose initial load never finished (`link` is still `None`) never
+    /// sets this: it already shows its own offline message.
     offline: bool,
     /// True from the start of a write until its answer arrives. The page is
     /// read-only meanwhile, so that a second write cannot start.
