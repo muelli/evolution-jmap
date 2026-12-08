@@ -37,20 +37,52 @@ pub trait ObjectKind {
     fn membership(object: &Self::Object) -> Option<&BTreeMap<Id, bool>>;
     /// The PatchObject from `current` to `edited`.
     fn diff(current: &Self::Object, edited: &Self::Object) -> Map<String, Value>;
+    /// [`ObjectKind::diff`] without the parts that [`ObjectKind::complete`] adds.
+    fn diff_properties(current: &Self::Object, edited: &Self::Object) -> Map<String, Value> {
+        Self::diff(current, edited)
+    }
+    /// Adds to `patch` what the properties in it need, for example the time zones they name.
+    fn complete(_patch: &mut Map<String, Value>, _current: &Self::Object, _edited: &Self::Object) {}
     /// [`ObjectKind::diff`] limited to the properties that differ between `base` and
     /// `edited`, without the properties in `kept`.
+    ///
+    /// `base` is the copy that the user edited. A property that only a different
+    /// client changed keeps the server's value.
     fn diff_since_except(
         base: &Self::Object,
         current: &Self::Object,
         edited: &Self::Object,
         kept: &BTreeSet<String>,
-    ) -> Map<String, Value>;
-    /// The properties that the user and a different client both changed after `base`.
+    ) -> Map<String, Value> {
+        let touched = Self::diff_properties(base, edited);
+        let mut patch = Self::diff_properties(current, edited);
+        patch.retain(|path, _| {
+            let name = property(path);
+            !kept.contains(name) && touched.keys().any(|edit| property(edit) == name)
+        });
+        Self::complete(&mut patch, current, edited);
+        patch
+    }
+    /// The properties that the user and a different client both changed after
+    /// `base`, to different values.
     fn conflicts(
         base: &Self::Object,
         current: &Self::Object,
         edited: &Self::Object,
-    ) -> BTreeSet<String>;
+    ) -> BTreeSet<String> {
+        let remote = Self::diff_properties(current, base);
+        Self::diff_since_except(base, current, edited, &BTreeSet::new())
+            .keys()
+            .map(|path| property(path))
+            .filter(|name| remote.keys().any(|theirs| property(theirs) == *name))
+            .map(str::to_owned)
+            .collect()
+    }
+}
+
+/// The top-level property that a patch path names.
+fn property(path: &str) -> &str {
+    path.split('/').next().unwrap_or(path)
 }
 
 /// What a save does with a property that the user and a different client both
@@ -229,6 +261,7 @@ pub fn revision_of(rendered: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     /// The EDS cache keeps revisions across restarts, so the published FNV-1a
     /// 64-bit test vectors pin the digest. A drift makes every cached object look changed.
@@ -484,5 +517,133 @@ mod tests {
             ),
             Err(OutOfSync)
         );
+    }
+
+    /// Objects as JSON maps. A nested map patches by member path, as `name/given`.
+    /// A patch with a `when` path also gets `zone`, as an event gets its time zones.
+    struct Props;
+
+    type Object = BTreeMap<String, Value>;
+
+    fn object(value: Value) -> Object {
+        serde_json::from_value(value).unwrap()
+    }
+
+    impl ObjectKind for Props {
+        type Object = Object;
+        const TYPE: &'static str = "Props";
+        const NOUN: &'static str = "props";
+        const A_NOUN: &'static str = "props";
+        const MEMBERSHIP: &'static str = "propsIds";
+
+        fn id(_object: &Object) -> Option<&Id> {
+            None
+        }
+
+        fn membership(_object: &Object) -> Option<&BTreeMap<Id, bool>> {
+            None
+        }
+
+        fn diff(current: &Object, edited: &Object) -> Map<String, Value> {
+            let mut patch = Self::diff_properties(current, edited);
+            Self::complete(&mut patch, current, edited);
+            patch
+        }
+
+        fn diff_properties(current: &Object, edited: &Object) -> Map<String, Value> {
+            let mut patch = Map::new();
+            let keys: BTreeSet<&String> = current.keys().chain(edited.keys()).collect();
+            for key in keys {
+                match (current.get(key), edited.get(key)) {
+                    (Some(Value::Object(was)), Some(Value::Object(now))) => {
+                        for (member, value) in now {
+                            if was.get(member) != Some(value) {
+                                patch.insert(format!("{key}/{member}"), value.clone());
+                            }
+                        }
+                    }
+                    (was, now) if was != now => {
+                        patch.insert(key.clone(), now.cloned().unwrap_or(Value::Null));
+                    }
+                    _ => {}
+                }
+            }
+            patch
+        }
+
+        fn complete(patch: &mut Map<String, Value>, _current: &Object, _edited: &Object) {
+            if patch.keys().any(|path| path.starts_with("when")) {
+                patch.insert("zone".to_owned(), Value::Bool(true));
+            }
+        }
+    }
+
+    /// A kind with no `complete` step needs no separate property diff.
+    #[test]
+    fn the_property_diff_is_the_diff_by_default() {
+        let object = TestObject::default();
+        assert_eq!(
+            TestKind::diff_properties(&object, &object),
+            TestKind::diff(&object, &object)
+        );
+        assert!(!TestKind::diff_properties(&object, &object).is_empty());
+    }
+
+    #[test]
+    fn an_edit_patches_only_what_the_user_changed_since_the_base() {
+        let base = object(json!({"a": 1, "b": 1}));
+        let current = object(json!({"a": 1, "b": 2}));
+        let edited = object(json!({"a": 5, "b": 1}));
+        let patch = Props::diff_since_except(&base, &current, &edited, &BTreeSet::new());
+        assert_eq!(Value::Object(patch), json!({"a": 5}));
+        assert!(Props::conflicts(&base, &current, &edited).is_empty());
+    }
+
+    #[test]
+    fn a_kept_property_keeps_the_value_of_the_server() {
+        let base = object(json!({"a": 1, "n": {"x": 1}}));
+        let current = base.clone();
+        let edited = object(json!({"a": 2, "n": {"x": 2}}));
+        let kept = BTreeSet::from(["n".to_owned()]);
+        let patch = Props::diff_since_except(&base, &current, &edited, &kept);
+        assert_eq!(Value::Object(patch), json!({"a": 2}));
+    }
+
+    #[test]
+    fn a_member_edit_patches_every_changed_member_of_that_property() {
+        let base = object(json!({"n": {"x": 1, "y": 1}}));
+        let current = object(json!({"n": {"x": 1, "y": 2}}));
+        let edited = object(json!({"n": {"x": 3, "y": 1}}));
+        let patch = Props::diff_since_except(&base, &current, &edited, &BTreeSet::new());
+        assert_eq!(Value::Object(patch), json!({"n/x": 3, "n/y": 1}));
+        assert_eq!(
+            Props::conflicts(&base, &current, &edited),
+            BTreeSet::from(["n".to_owned()])
+        );
+    }
+
+    #[test]
+    fn only_a_property_both_sides_changed_to_different_values_conflicts() {
+        let base = object(json!({"a": 1}));
+        let edited = object(json!({"a": 3}));
+        assert_eq!(
+            Props::conflicts(&base, &object(json!({"a": 2})), &edited),
+            BTreeSet::from(["a".to_owned()])
+        );
+        assert!(Props::conflicts(&base, &edited, &edited).is_empty());
+    }
+
+    #[test]
+    fn complete_adds_to_the_patch_only_for_what_stays_in_it() {
+        let base = object(json!({"when": 1, "a": 1}));
+        let edited = object(json!({"when": 2, "a": 2}));
+        let patch = Props::diff_since_except(&base, &base, &edited, &BTreeSet::new());
+        assert_eq!(
+            Value::Object(patch),
+            json!({"when": 2, "a": 2, "zone": true})
+        );
+        let kept = BTreeSet::from(["when".to_owned()]);
+        let patch = Props::diff_since_except(&base, &base, &edited, &kept);
+        assert_eq!(Value::Object(patch), json!({"a": 2}));
     }
 }

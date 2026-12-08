@@ -44,7 +44,7 @@ surviving mutant, so neither needs a new test.
   mutant never makes; it hits its own, longer, internal wait instead of
   failing fast, and the mutant run's 36 s budget expires first. The mutant is
   still caught in effect, only more slowly than a plain assertion failure.
-- `crates/jmap-book-sync/src/patch.rs:1317:27`: delete `!` in `free_key`'s
+- `crates/jmap-book-sync/src/patch.rs:1267:27`: delete `!` in `free_key`'s
   `.find(|candidate| !taken.contains(candidate))`. `(2..)` is an unbounded
   range; deleting the `!` makes `find` search forever for a candidate that
   the finite `taken` set does contain, once none of `taken`'s entries happen

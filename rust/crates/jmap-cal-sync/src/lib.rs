@@ -25,7 +25,7 @@ pub mod error;
 pub mod freebusy;
 pub mod patch;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use jmap_client::{ChangeSet, Client, expect_updated};
 use jmap_ical::{
@@ -95,21 +95,12 @@ impl ObjectKind for Events {
         patch::diff(current, edited)
     }
 
-    fn diff_since_except(
-        base: &CalendarEvent,
-        current: &CalendarEvent,
-        edited: &CalendarEvent,
-        kept: &BTreeSet<String>,
-    ) -> Map<String, Value> {
-        patch::diff_since_except(base, current, edited, kept)
+    fn diff_properties(current: &CalendarEvent, edited: &CalendarEvent) -> Map<String, Value> {
+        patch::diff_mapped(current, edited)
     }
 
-    fn conflicts(
-        base: &CalendarEvent,
-        current: &CalendarEvent,
-        edited: &CalendarEvent,
-    ) -> BTreeSet<String> {
-        patch::conflicts(base, current, edited)
+    fn complete(patch: &mut Map<String, Value>, current: &CalendarEvent, edited: &CalendarEvent) {
+        patch::diff_time_zones(patch, current, edited);
     }
 }
 

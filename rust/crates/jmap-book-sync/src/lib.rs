@@ -19,7 +19,7 @@
 pub mod error;
 pub mod patch;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -82,23 +82,6 @@ impl ObjectKind for Cards {
 
     fn diff(current: &ContactCard, edited: &ContactCard) -> Map<String, Value> {
         patch::diff(current, edited)
-    }
-
-    fn diff_since_except(
-        base: &ContactCard,
-        current: &ContactCard,
-        edited: &ContactCard,
-        kept: &BTreeSet<String>,
-    ) -> Map<String, Value> {
-        patch::diff_since_except(base, current, edited, kept)
-    }
-
-    fn conflicts(
-        base: &ContactCard,
-        current: &ContactCard,
-        edited: &ContactCard,
-    ) -> BTreeSet<String> {
-        patch::conflicts(base, current, edited)
     }
 }
 
