@@ -123,11 +123,11 @@ to the server. Run only one `--live` scenario at a time.
 Use a test account made for this purpose, never a real user's account. The
 test account and its mail, contacts and calendars change with every run.
 
-Ten scenarios run this way today: `live-smoke` (checks the path itself,
+Eleven scenarios run this way today: `live-smoke` (checks the path itself,
 with no mock equivalent), `work-offline`, `delegates`,
 `offline-queue-visible`, `offline-draft-restart`, `new-mail-no-refresh`,
-and `scale-stalls`, `two-server-mail-and-invite`, `two-server-mail-matrix` and
-`two-server-invite-matrix` (`--live` only). Other scenarios still run only
+and `scale-stalls`, `two-server-mail-and-invite`, `two-server-mail-matrix`,
+`two-server-invite-matrix` and `two-server-sharing` (`--live` only). Other scenarios still run only
 against `jmap-mockd`.
 
 `delegates` looks up principals on the server. Turn its directory service on
@@ -674,6 +674,29 @@ The scenario also runs with Cyrus as bob's server
 (`ci/two-server-lab-cyrus.sh`, JMAP at `http://127.0.0.1:18580/jmap/`).
 Push is off for a Cyrus account, so bob refreshes the Inbox while he waits
 for a mail.
+
+### `two-server-sharing`
+
+Two instances, `--live` only. Alice and a colleague (`dave`) use the same
+server, and bob uses the other server. Set `GUI_SCENARIO_COLLEAGUE_USER` and
+`GUI_SCENARIO_COLLEAGUE_PASSWORD` to the account of the colleague. Before
+Evolution starts, the colleague shares the default calendar with alice
+(the **Editor** level of the Sharing page) and adds bob to the address book.
+Then the server of the colleague files an invitation of bob in that
+calendar. The cases:
+
+1. `invite`: bob invites the colleague in his Evolution. The colleague's
+   server must have one copy. Alice's Evolution must show the meeting in the
+   shared calendar within 60 seconds, by push. If it does not, the case
+   fails, and alice refreshes the shared calendar from its context menu.
+   Alice's own calendar must have no copy. The transcript names the items
+   of the context menu of the meeting. When Evolution offers **Accept**,
+   alice accepts, and bob's server must show the colleague as accepted.
+   Otherwise the colleague must stay "needs-action" on both servers.
+2. `appointment`: alice makes an appointment in the shared calendar. The
+   colleague's server must have one copy, and alice's own calendar none.
+
+At the end, the colleague removes the share, the card and the events.
 
 ### `mail-password-auth`
 
