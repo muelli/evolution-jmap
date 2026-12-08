@@ -317,3 +317,15 @@ $ GUI_SCENARIO_JMAP_URL_2=http://127.0.0.1:18480 \
 
 Stalwart sends no push to alice when a shared mailbox of `dave` changes.
 Then a new message and the move by dave show at alice only after a refresh.
+
+To run the delegation cases (`two-server-delegation`), give `dave@a.test`
+as the colleague of alice, as for `two-server-sharing`:
+
+```console
+$ GUI_SCENARIO_COLLEAGUE_USER=dave@a.test \
+  GUI_SCENARIO_COLLEAGUE_PASSWORD=... \
+  ci/gui-scenario/run.sh --live two-server-delegation
+```
+
+Evolution adds no `SENT-BY` to the answer of a delegate, so the `sentBy`
+checks fail.
