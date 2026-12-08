@@ -349,9 +349,9 @@ pub(crate) struct UiState {
     /// clears the flag and skips that one reopen instead.
     suppress_next_auto_complete: bool,
     /// True once this page is read-only: set either by
-    /// [`apply_offline_change`], item 180(c)'s "went offline while the page
-    /// was open" half, or by [`apply_outcome`] finding a cold-start cache
-    /// hit for a page whose initial load never ran at all (`link` stays
+    /// [`page_load::apply_offline_change`], item 180(c)'s "went offline
+    /// while the page was open" half, or by [`page_load::apply_outcome`]
+    /// finding a cold-start cache hit for a page whose initial load never ran at all (`link` stays
     /// `None` in that second case). A page whose initial load never ran and
     /// found no cache leaves this `false`: it shows its own offline message
     /// instead, with nothing to lock.
@@ -1261,7 +1261,7 @@ struct ShowPlan {
     /// Item 180(c): true while the shell is offline. Every sensitivity flag
     /// below is cleared when this is set, so a selection change made while
     /// offline (which runs this same plan) cannot re-enable a control
-    /// [`apply_offline_change`] just disabled.
+    /// [`page_load::apply_offline_change`] just disabled.
     offline: bool,
     /// True while a button write is in flight: as `offline`, and the list is
     /// insensitive too.
