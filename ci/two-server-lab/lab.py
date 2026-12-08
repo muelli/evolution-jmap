@@ -305,6 +305,25 @@ def cmd_cyrus_acl(port, *addresses):
     imap.logout()
 
 
+def cmd_cyrus_imip_sieve(*addresses):
+    """Cyrus files an incoming iMIP message in the calendar only through the Sieve
+    action processcalendar (RFC 9671). Each address gets an active script with it."""
+    script = b'require ["processcalendar"];\r\nprocesscalendar;\r\n'
+    for address in addresses:
+        pw, acc = user_session("b", address)
+        req = urllib.request.Request(f"http://{HOST}:{PORTS['b']}/jmap/upload/{acc}/", data=script)
+        req.add_header("Authorization", "Basic " + base64.b64encode(f"{address}:{pw}".encode()).decode())
+        req.add_header("Content-Type", "application/sieve")
+        with urllib.request.urlopen(req, timeout=30) as r:
+            blob = json.loads(r.read())["blobId"]
+        res = call("b", address, pw, [CORE, "urn:ietf:params:jmap:sieve"], [["SieveScript/set", {
+            "accountId": acc, "create": {"s": {"name": "imip", "blobId": blob}},
+            "onSuccessActivateScript": "#s"}, "0"]])
+        if not (res[0][1].get("created") or {}).get("s"):
+            sys.exit(f"lab: {address}: SieveScript/set failed: {json.dumps(res)[:300]}")
+        print(f"lab: {address} files iMIP messages in the calendar")
+
+
 def main():
     cmd, *args = sys.argv[1:]
     if cmd == "wait":
@@ -323,6 +342,8 @@ def main():
         cmd_matrix_config(*args)
     elif cmd == "cyrus-acl":
         cmd_cyrus_acl(*args)
+    elif cmd == "cyrus-imip-sieve":
+        cmd_cyrus_imip_sieve(*args)
     elif cmd == "password":
         password(args[0])
     else:

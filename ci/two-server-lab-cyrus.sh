@@ -21,7 +21,7 @@
 # with no route out; an nginx container publishes the client ports on
 # 127.0.0.1. Server B keeps no state: each start creates it again.
 #
-# Needs podman (no root), python3 and curl.
+# Needs podman (no root), python3, curl and dpkg-deb.
 
 set -euo pipefail
 
@@ -48,6 +48,9 @@ B_ADMIN=$((B_BASE + 1))
 B_IMAP=$((B_BASE + 14))
 # The SMTP size limit of server B, as on the Stalwart lab.
 export LAB_B_MAX_SIZE="${LAB_B_MAX_SIZE:-41943040}"
+# notifyd of the Cyrus image needs libzephyr.so.4, which the image does not hold.
+ZEPHYR_DEB_URL="${LAB_ZEPHYR_DEB_URL:-http://deb.debian.org/debian/pool/main/z/zephyr/libzephyr4_3.1.2-1.1+b1_amd64.deb}"
+ZEPHYR_DEB_SHA256=167b80cd11c113704427c3ef8a4d0efdbbb273c88d9c97e9154ff0ad7896f3c1
 USERS_A="alice dave"
 USERS_B="bob carol"
 NET="$P-net"
@@ -167,12 +170,41 @@ provision_b() {
 	done
 	# shellcheck disable=SC2046 # one word per account
 	lab_py cyrus-acl "$B_IMAP" $(printf '%s@b.test ' $USERS_B)
+	# shellcheck disable=SC2046 # one word per account
+	lab_py cyrus-imip-sieve $(printf '%s@b.test ' $USERS_B)
 	# Postfix refuses an unknown recipient at RCPT, as a real MX does, not with a later bounce.
 	# shellcheck disable=SC2086 # USERS_B holds a word list
 	printf '%s@b.test OK\n' $USERS_B | podman exec -i "$P-b" sh -c \
 		'cat >/etc/postfix/vmailbox && postmap /etc/postfix/vmailbox'
 	podman exec "$P-b" postconf -e virtual_mailbox_maps=hash:/etc/postfix/vmailbox
 	podman exec "$P-b" postfix reload >/dev/null 2>&1
+	enable_imip_b
+}
+
+# The image sends no iMIP: its notifyd does not start, and stock Cyrus has no
+# notifyd method that mails an iMIP message. Start notifyd and give the
+# messages to a program that mails them through Postfix.
+enable_imip_b() {
+	local deb="$LAB_STATE/libzephyr4.deb" dir
+	if [ ! -s "$deb" ]; then
+		curl -sfL -o "$deb.part" "$ZEPHYR_DEB_URL" || die "cannot download $ZEPHYR_DEB_URL"
+		mv "$deb.part" "$deb"
+	fi
+	echo "$ZEPHYR_DEB_SHA256  $deb" | sha256sum -c --quiet - || die "$deb: wrong checksum"
+	dir="$(mktemp -d)"
+	dpkg-deb -x "$deb" "$dir"
+	podman cp "$dir/usr/lib/x86_64-linux-gnu/libzephyr.so.4.0.0" "$P-b:/usr/lib/x86_64-linux-gnu/libzephyr.so.4"
+	rm -rf "$dir"
+	podman cp "$ROOT/ci/two-server-lab/cyrus-imip-mailer.pl" "$P-b:/usr/local/bin/imip-mailer"
+	podman exec "$P-b" sh -c '
+		chmod 755 /usr/local/bin/imip-mailer
+		mkdir -p /var/imap/config/socket && chown cyrus /var/imap/config/socket
+		sed -i "s|^imipnotifier:.*|imipnotifier: external|" /etc/imapd.conf
+		grep -q "^notify_external:" /etc/imapd.conf ||
+			echo "notify_external: /usr/local/bin/imip-mailer" >>/etc/imapd.conf
+		grep -q "cmd=\"notifyd\"" /etc/cyrus.conf ||
+			sed -i "/^SERVICES {/a\    notify cmd=\"notifyd\" listen=\"/var/imap/config/socket/notify\" proto=\"udp\" prefork=1" /etc/cyrus.conf
+		kill -HUP "$(cat /var/run/cyrus/master.pid)"'
 }
 
 cmd_up() {
