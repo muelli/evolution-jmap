@@ -1967,6 +1967,40 @@ fn a_declined_occurrence_answers_for_that_occurrence_and_keeps_the_series() {
 }
 
 #[test]
+fn a_declined_occurrence_of_a_series_with_no_overrides_patches_only_existing_paths() {
+    let fixture = Fixture::start();
+    // RFC 8620 section 5.3: each part of a patch path before the last must exist (Cyrus).
+    fixture
+        .server
+        .state()
+        .lock()
+        .unwrap()
+        .calendar_event_patch_needs_parents = true;
+    let sync = fixture.scheduling_sync();
+    let series = sync
+        .save_component_with(
+            &recurring_invitation("ACCEPTED"),
+            None,
+            Itip::Received { reply: false },
+        )
+        .unwrap();
+    let mut error: *mut GError = ptr::null_mut();
+    // SAFETY: a valid error out-parameter.
+    let ok = unsafe { ops::answer(&sync, &occurrence_invitation("DECLINED"), false, &mut error) };
+    assert_eq!(ok, GTRUE, "the server refused the patch");
+    assert!(error.is_null());
+    assert_eq!(
+        fixture.reply_scopes(),
+        [Some("2026-09-29T11:00:00".to_owned())]
+    );
+    let stored = sync.load_component(&series.uid).unwrap().icalendar;
+    assert!(stored.contains("RRULE:FREQ=WEEKLY;COUNT=4"), "{stored}");
+    let (series_part, occurrence) = stored.split_once("RECURRENCE-ID").unwrap();
+    assert!(series_part.contains("PARTSTAT=ACCEPTED"), "{stored}");
+    assert!(occurrence.contains("PARTSTAT=DECLINED"), "{stored}");
+}
+
+#[test]
 fn an_accepted_occurrence_answers_for_that_occurrence_and_keeps_the_series() {
     let fixture = Fixture::start();
     let sync = fixture.scheduling_sync();

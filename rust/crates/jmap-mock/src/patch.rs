@@ -46,9 +46,29 @@ pub(crate) fn apply_patch(target: &mut Value, patch: &Map<String, Value>) -> Res
     Ok(())
 }
 
+/// The first path of `patch` with a parent that `target` does not hold.
+/// RFC 8620 section 5.3 requires each part before the last to exist.
+pub(crate) fn missing_parent<'a>(target: &Value, patch: &'a Map<String, Value>) -> Option<&'a str> {
+    patch.keys().map(String::as_str).find(|path| {
+        let mut segments: Vec<String> = path
+            .split('/')
+            .map(|segment| segment.replace("~1", "/").replace("~0", "~"))
+            .collect();
+        segments.pop();
+        let mut current = target;
+        segments.iter().any(|parent| match current.get(parent) {
+            Some(next) if next.is_object() => {
+                current = next;
+                false
+            }
+            _ => true,
+        })
+    })
+}
+
 #[cfg(test)]
 mod tests {
-    use super::apply_patch;
+    use super::{apply_patch, missing_parent};
     use serde_json::json;
 
     #[test]
@@ -66,6 +86,23 @@ mod tests {
                 "keywords": {"$draft": true, "$seen": true},
                 "mailboxIds": {"M2": true},
             })
+        );
+    }
+
+    #[test]
+    fn a_parent_must_exist() {
+        let target = json!({"keywords": {}, "overrides": null});
+        let patch = json!({"keywords/$seen": true, "title": "x"});
+        assert_eq!(missing_parent(&target, patch.as_object().unwrap()), None);
+        let patch = json!({"overrides/a/b": true});
+        assert_eq!(
+            missing_parent(&target, patch.as_object().unwrap()),
+            Some("overrides/a/b")
+        );
+        let patch = json!({"absent/a": 1});
+        assert_eq!(
+            missing_parent(&target, patch.as_object().unwrap()),
+            Some("absent/a")
         );
     }
 }

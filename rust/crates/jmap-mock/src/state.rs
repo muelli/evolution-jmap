@@ -103,6 +103,9 @@ pub struct ServerState {
     /// Reject `sendSchedulingMessages` in `CalendarEvent/set` as unknown.
     /// See RFC 8620 section 3.9.
     pub without_scheduling: bool,
+    /// Whether `CalendarEvent/set` refuses a patch whose parent path does not exist.
+    /// Cyrus does this; RFC 8620 section 5.3 requires it.
+    pub calendar_event_patch_needs_parents: bool,
     /// Whether collection create omits echoed `name` and keeps the server value.
     pub terse_collection_create: bool,
     /// Whether collection create omits `id` to model an RFC-violating server.
@@ -233,6 +236,7 @@ impl ServerState {
             new_mailboxes_default_unsubscribed: false,
             terse_calendar_event_create: false,
             without_scheduling: false,
+            calendar_event_patch_needs_parents: false,
             terse_collection_create: false,
             id_omitting_collection_create: false,
             reject_collection_create: false,

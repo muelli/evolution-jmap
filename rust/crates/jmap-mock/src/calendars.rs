@@ -22,6 +22,7 @@ use crate::collection::{SharedCollection, collection_get, collection_set};
 #[cfg(feature = "parse")]
 use crate::dispatch::project_properties;
 use crate::dispatch::{account_mut, parse_arguments, to_result};
+use crate::patch::missing_parent;
 use crate::scheduling::EventChange;
 use crate::setops::{
     SetOutcome, check_if_in_state, patched, plain_get, recipient_get, recipient_set,
@@ -351,6 +352,7 @@ pub fn calendar_event_set(
             .with_description("unknown argument: sendSchedulingMessages"));
     }
     let send_scheduling_messages = request.send_scheduling_messages.unwrap_or(false);
+    let patch_needs_parents = state.calendar_event_patch_needs_parents;
     let mut request = request.set;
     let account = account_mut(state, &request.account_id)?;
 
@@ -384,6 +386,27 @@ pub fn calendar_event_set(
     let mut forbidden_created: BTreeMap<String, SetError> = BTreeMap::new();
     let mut forbidden_updated: BTreeMap<Id, SetError> = BTreeMap::new();
     let mut forbidden_destroyed: BTreeMap<Id, SetError> = BTreeMap::new();
+
+    if patch_needs_parents && let Some(update) = request.update.as_mut() {
+        update.retain(|id, patch| {
+            let existing = account
+                .calendar_events
+                .get(id)
+                .and_then(|event| serde_json::to_value(event).ok());
+            let missing = existing
+                .zip(patch.as_object())
+                .and_then(|(existing, patch)| missing_parent(&existing, patch).map(str::to_owned));
+            let Some(path) = missing else {
+                return true;
+            };
+            forbidden_updated.insert(
+                id.clone(),
+                SetError::new(error::set::INVALID_PATCH)
+                    .with_description(format!("{path}: the parent does not exist")),
+            );
+            false
+        });
+    }
 
     if !is_owner {
         let caller_id = caller.expect("caller is Some for non-owner");

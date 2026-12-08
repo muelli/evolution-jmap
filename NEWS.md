@@ -7,6 +7,10 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 ## 0.8.1 (2026-12-05)
 
+- On a Cyrus server, an answer to one occurrence of a recurring meeting
+  failed when the series had no changed occurrences yet. Cyrus refused the
+  change as an invalid patch, and the organizer got no reply. Now the
+  answer is sent in a form that each server accepts.
 - An open mail folder uses less memory. Each read message used about 540
   bytes more than an unread one, for the copy of its server keywords. Now
   the difference is about 20 bytes. For a folder of 20,000 read messages,
