@@ -72,15 +72,33 @@ if [ "$eds_headers" -eq 1 ]; then
     # `sieve.lang` where GtkSourceView looks for it: the package build
     # installs that file (cmake/Backends.cmake), this script instead points
     # `XDG_DATA_DIRS` at a scratch copy.
+    #
+    # A sandbox with no root cannot install Xvfb. GTK's own broadway GDK
+    # backend needs no new package on a host with GTK already installed, so
+    # this job falls back to it instead of failing outright.
     xvfb_pid=""
-    cleanup_xvfb() { [ -z "$xvfb_pid" ] || kill "$xvfb_pid" 2>/dev/null || true; }
-    trap cleanup_xvfb EXIT
-    if [ -z "${DISPLAY:-}" ]; then
-        have Xvfb || { $SUDO apt-get update -q && $SUDO apt-get install -y --no-install-recommends xvfb; }
-        Xvfb :97 -screen 0 1280x1024x24 >/dev/null 2>&1 &
-        xvfb_pid=$!
-        export DISPLAY=:97
-        sleep 1
+    broadwayd_pid=""
+    cleanup_display() {
+        [ -z "$xvfb_pid" ] || kill "$xvfb_pid" 2>/dev/null || true
+        [ -z "$broadwayd_pid" ] || kill "$broadwayd_pid" 2>/dev/null || true
+    }
+    trap cleanup_display EXIT
+    if [ -z "${DISPLAY:-}" ] && [ -z "${GDK_BACKEND:-}" ]; then
+        if have Xvfb || { $SUDO apt-get update -q && $SUDO apt-get install -y --no-install-recommends xvfb; }; then
+            Xvfb :97 -screen 0 1280x1024x24 >/dev/null 2>&1 &
+            xvfb_pid=$!
+            export DISPLAY=:97
+            sleep 1
+        elif have broadwayd; then
+            echo "-- no root to install Xvfb; using the broadway GDK backend instead --" >&2
+            broadwayd :97 >/dev/null 2>&1 &
+            broadwayd_pid=$!
+            export GDK_BACKEND=broadway
+            export BROADWAY_DISPLAY=:97
+            sleep 1
+        else
+            echo "-- no virtual display available; jmap-ui tests needing one will skip --" >&2
+        fi
     fi
     sieve_lang_dir="$PWD/target/coverage-sieve-lang"
     mkdir -p "$sieve_lang_dir/gtksourceview-4/language-specs"
