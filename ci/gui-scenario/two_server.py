@@ -10,6 +10,8 @@ from scenario import (
     INSTANCE,
     LIVE_PASSWORD,
     LIVE_USER,
+    MAIL_IMAP_URL,
+    MAIL_SMTP_URL,
     Jmap,
     ScenarioFailure,
     authenticate,
@@ -33,6 +35,7 @@ from scenario import (
     wait_for,
     window,
     write_collection_mail_account,
+    write_imap_smtp_account,
 )
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "two-server-lab"))
@@ -53,6 +56,11 @@ def wanted(case):
 def setup(identity_name=None):
     if not LIVE_USER:
         raise ScenarioFailure("this scenario needs --live and two servers")
+    if MAIL_IMAP_URL:
+        write_imap_smtp_account(ACCOUNT, (identity_name or INSTANCE.capitalize(), LIVE_USER),
+                                LIVE_USER, MAIL_IMAP_URL, MAIL_SMTP_URL)
+        say(f"setup: {INSTANCE} is {LIVE_USER} on IMAP and SMTP")
+        return
     write_collection_mail_account(
         ACCOUNT,
         identity=(identity_name or INSTANCE.capitalize(), LIVE_USER),
