@@ -7518,3 +7518,753 @@ fn a_split_mailbox_set_resolves_creation_ids_on_the_real_server() {
         cleanup.not_destroyed
     );
 }
+
+#[cfg(feature = "websocket")]
+mod live_ws_upgrade_refusal {
+    use super::*;
+    use std::io::Write;
+    use std::sync::{Arc, Mutex, OnceLock};
+    use std::thread;
+
+    use jmap_client::{
+        TransportMode, UnifiedPushItem, WebSocketKeepalive, WebSocketLimits, WebSocketTimeouts,
+        WebSocketTransportConfig,
+    };
+    use tracing::field::{Field, Visit};
+    use tracing::span::{Attributes, Id as SpanId, Record};
+    use tracing::{Event, Level, Metadata, Subscriber};
+
+    #[derive(Debug, Clone)]
+    struct RecordedEvent {
+        level: Level,
+        fields: Vec<(String, String)>,
+    }
+
+    impl RecordedEvent {
+        fn field(&self, name: &str) -> Option<&str> {
+            self.fields
+                .iter()
+                .find(|(k, _)| k == name)
+                .map(|(_, v)| v.as_str())
+        }
+
+        fn message(&self) -> Option<&str> {
+            self.field("message")
+        }
+    }
+
+    struct GlobalLogSink {
+        events: Mutex<Vec<RecordedEvent>>,
+        log_file: Mutex<Option<fs::File>>,
+    }
+
+    static GLOBAL_SINK: OnceLock<Arc<GlobalLogSink>> = OnceLock::new();
+
+    struct GlobalSubscriber;
+
+    struct FieldCollector {
+        fields: Vec<(String, String)>,
+    }
+
+    impl Visit for FieldCollector {
+        fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+            self.fields
+                .push((field.name().to_owned(), format!("{value:?}")));
+        }
+
+        fn record_str(&mut self, field: &Field, value: &str) {
+            self.fields
+                .push((field.name().to_owned(), value.to_owned()));
+        }
+    }
+
+    fn format_utc_now() -> String {
+        let dur = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default();
+        let secs = dur.as_secs();
+        let millis = dur.subsec_millis();
+        format!("{secs}.{millis:03}")
+    }
+
+    impl Subscriber for GlobalSubscriber {
+        fn enabled(&self, _metadata: &Metadata<'_>) -> bool {
+            true
+        }
+
+        fn new_span(&self, _span: &Attributes<'_>) -> SpanId {
+            SpanId::from_u64(1)
+        }
+
+        fn record(&self, _span: &SpanId, _values: &Record<'_>) {}
+
+        fn record_follows_from(&self, _span: &SpanId, _follows: &SpanId) {}
+
+        fn event(&self, event: &Event<'_>) {
+            let Some(sink) = GLOBAL_SINK.get() else {
+                return;
+            };
+            let mut collector = FieldCollector { fields: Vec::new() };
+            event.record(&mut collector);
+            let level = *event.metadata().level();
+            let target = event.metadata().target();
+            let line = format!(
+                "{} {:5} {} {}\n",
+                format_utc_now(),
+                level,
+                target,
+                collector
+                    .fields
+                    .iter()
+                    .map(|(k, v)| format!("{k}={v}"))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            );
+            if let Ok(mut guard) = sink.log_file.lock()
+                && let Some(ref mut file) = *guard
+            {
+                let _ = file.write_all(line.as_bytes());
+                let _ = file.flush();
+            }
+            if let Ok(mut guard) = sink.events.lock() {
+                guard.push(RecordedEvent {
+                    level,
+                    fields: collector.fields,
+                });
+            }
+        }
+
+        fn enter(&self, _span: &SpanId) {}
+
+        fn exit(&self, _span: &SpanId) {}
+    }
+
+    fn init_global_log(log_path: Option<&Path>) -> Arc<GlobalLogSink> {
+        let sink = GLOBAL_SINK
+            .get_or_init(|| {
+                let sink = Arc::new(GlobalLogSink {
+                    events: Mutex::new(Vec::new()),
+                    log_file: Mutex::new(None),
+                });
+                let _ = tracing::subscriber::set_global_default(GlobalSubscriber);
+                sink
+            })
+            .clone();
+        if let Some(path) = log_path {
+            let file = fs::OpenOptions::new()
+                .create(true)
+                .truncate(true)
+                .write(true)
+                .open(path)
+                .expect("open client log file");
+            *sink.log_file.lock().unwrap() = Some(file);
+        }
+        sink
+    }
+
+    fn take_events(sink: &GlobalLogSink) -> Vec<RecordedEvent> {
+        std::mem::take(&mut *sink.events.lock().unwrap())
+    }
+
+    fn clear_events(sink: &GlobalLogSink) {
+        sink.events.lock().unwrap().clear();
+    }
+
+    fn log_marker(sink: &GlobalLogSink, marker: &str) {
+        if let Ok(mut guard) = sink.log_file.lock()
+            && let Some(ref mut file) = *guard
+        {
+            let _ = writeln!(file, "=== {} {} ===", format_utc_now(), marker);
+            let _ = file.flush();
+        }
+        eprintln!("[live-ws-refusal] {marker}");
+    }
+
+    fn wait_until(timeout: Duration, mut pred: impl FnMut() -> bool) -> bool {
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            if pred() {
+                return true;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        pred()
+    }
+
+    fn read_relay_counts(path: Option<&Path>) -> Option<serde_json::Value> {
+        let path = path?;
+        let text = fs::read_to_string(path).ok()?;
+        serde_json::from_str(&text).ok()
+    }
+
+    fn wait_for_mailbox_state(
+        sub: &jmap_client::UnifiedPushSubscription,
+        account_id: &Id,
+        expected_state: &jmap_proto::State,
+        timeout: Duration,
+    ) -> (bool, TransportMode, Option<String>) {
+        let deadline = Instant::now() + timeout;
+        let mut saw_change = false;
+        while Instant::now() < deadline {
+            let rem = deadline.saturating_duration_since(Instant::now());
+            let step = rem.min(Duration::from_millis(500));
+            let Some(item) = sub.recv_item_timeout(step) else {
+                continue;
+            };
+            match item {
+                UnifiedPushItem::State(change) => {
+                    if change
+                        .changed
+                        .get(account_id)
+                        .and_then(|ts| ts.get("Mailbox"))
+                        == Some(expected_state)
+                    {
+                        saw_change = true;
+                        break;
+                    }
+                }
+                UnifiedPushItem::ModeChanged { .. } | UnifiedPushItem::FallbackConnected => {}
+            }
+        }
+        (saw_change, sub.mode(), sub.push_state())
+    }
+
+    fn create_mailbox_with_state(
+        direct: &Client,
+        account_id: &Id,
+        name: String,
+    ) -> (Id, jmap_proto::State) {
+        let req = SetRequest::<Mailbox>::new(account_id.clone()).create("m", Mailbox::new(name));
+        let resp = direct.mailbox_set(&req).expect("create mailbox");
+        assert!(resp.not_created.is_none(), "{:?}", resp.not_created);
+        let id = resp
+            .created
+            .expect("created map")
+            .remove("m")
+            .expect("created m")
+            .id
+            .expect("server mailbox id");
+        (id, resp.new_state.expect("server returned newState"))
+    }
+
+    fn rename_mailbox_with_state(
+        direct: &Client,
+        account_id: &Id,
+        id: &Id,
+        new_name: String,
+    ) -> jmap_proto::State {
+        let req = SetRequest::<Mailbox>::new(account_id.clone())
+            .update(id.clone(), json!({"name": new_name}));
+        let resp = direct.mailbox_set(&req).expect("rename mailbox");
+        assert!(resp.not_updated.is_none(), "{:?}", resp.not_updated);
+        resp.new_state.expect("server returned newState")
+    }
+
+    fn destroy_mailbox_with_state(direct: &Client, account_id: &Id, id: &Id) -> jmap_proto::State {
+        let req = SetRequest::<Mailbox>::new(account_id.clone()).with_destroy([id.clone()]);
+        let resp = direct.mailbox_set(&req).expect("destroy mailbox");
+        assert!(resp.not_destroyed.is_none(), "{:?}", resp.not_destroyed);
+        resp.new_state.expect("server returned newState")
+    }
+
+    fn wait_for_fallback_connected(
+        sub: &jmap_client::UnifiedPushSubscription,
+        timeout: Duration,
+    ) -> bool {
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            let rem = deadline.saturating_duration_since(Instant::now());
+            let step = rem.min(Duration::from_millis(250));
+            if let Some(UnifiedPushItem::FallbackConnected) = sub.recv_item_timeout(step) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn count_info(events: &[RecordedEvent], prefix: &str) -> usize {
+        events
+            .iter()
+            .filter(|e| {
+                e.level == Level::INFO && e.message().is_some_and(|m| m.starts_with(prefix))
+            })
+            .count()
+    }
+
+    fn count_transport(events: &[RecordedEvent], transport: &str, method: &str) -> usize {
+        events
+            .iter()
+            .filter(|e| {
+                e.level == Level::DEBUG
+                    && e.message() == Some("JMAP API request completed")
+                    && e.field("transport") == Some(transport)
+                    && e.field("methods") == Some(method)
+            })
+            .count()
+    }
+
+    fn assert_no_warn_or_error(events: &[RecordedEvent], label: &str) {
+        let bad: Vec<&RecordedEvent> = events
+            .iter()
+            .filter(|e| e.level == Level::WARN || e.level == Level::ERROR)
+            .collect();
+        assert!(
+            bad.is_empty(),
+            "{label}: unexpected WARN/ERROR events: {bad:#?}"
+        );
+    }
+
+    fn connect_relay_client(origin: &str, user: &str, password: &str) -> Client {
+        let ws_cfg = WebSocketTransportConfig {
+            timeouts: WebSocketTimeouts {
+                connect: Duration::from_secs(5),
+                request: Duration::from_secs(10),
+            },
+            limits: WebSocketLimits::default(),
+            initial_backoff: Duration::from_secs(1),
+            max_backoff: Duration::from_secs(4),
+            event_source_ping_seconds: 30,
+        };
+        let keepalive = WebSocketKeepalive {
+            ping_interval: Duration::from_millis(500),
+            ping_timeout: Duration::from_secs(2),
+        };
+        Client::builder()
+            .rebase_urls_to_origin(true)
+            .websocket_config(ws_cfg)
+            .websocket_keepalive(keepalive)
+            .connect(origin, Credentials::basic(user, password))
+            .expect("connect client through fault relay")
+    }
+
+    fn connect_direct_client(origin: &str, user: &str, password: &str) -> Client {
+        Client::builder()
+            .rebase_urls_to_origin(true)
+            .use_websocket(false)
+            .connect(origin, Credentials::basic(user, password))
+            .expect("connect direct helper client")
+    }
+
+    /// Live verification against a real JMAP server behind a fault relay that
+    /// refuses WebSocket upgrades without restarting the server.
+    ///
+    /// Covers three live cases:
+    /// 1. First WebSocket upgrade refused with HTTP 404 on a fresh session.
+    /// 2. Active WebSocket dropped by the relay, then one upgrade refused with HTTP 404.
+    /// 3. Active WebSocket dropped by the relay, then two consecutive upgrades closed
+    ///    before any HTTP response (simulating a server restart mid-handshake).
+    ///
+    /// In every case, verifies:
+    /// - The fallback INFO line logs once, and the return INFO line logs once.
+    /// - Zero WARN or ERROR lines occur.
+    /// - Requests use HTTP while WebSocket is down and return to WebSocket after backoff.
+    /// - Push falls back to EventSource, delivers StateChange, preserves pushState across
+    ///   fallback and reconnect, and delivers StateChange over the recovered WebSocket.
+    #[test]
+    #[ignore = "needs a real JMAP server behind a WebSocket upgrade-refusal fault relay"]
+    fn websocket_refused_upgrade_recovers_after_backoff_through_fault_relay() {
+        let (Ok(user), Ok(password)) = (
+            env::var("JMAP_LIVE_SERVER_WRITE_USER"),
+            env::var("JMAP_LIVE_SERVER_WRITE_PASSWORD"),
+        ) else {
+            eprintln!("JMAP_LIVE_SERVER_WRITE_USER/_PASSWORD not set; skipping");
+            return;
+        };
+        let Ok(refuse_path_str) = env::var("JMAP_LIVE_RELAY_REFUSE_FILE") else {
+            eprintln!("JMAP_LIVE_RELAY_REFUSE_FILE not set; skipping");
+            return;
+        };
+        let Ok(drop_path_str) = env::var("JMAP_LIVE_RELAY_DROP_FILE") else {
+            eprintln!("JMAP_LIVE_RELAY_DROP_FILE not set; skipping");
+            return;
+        };
+        let relay_origin = env::var("JMAP_LIVE_SERVER_URL").expect("set JMAP_LIVE_SERVER_URL");
+        let direct_origin =
+            env::var("JMAP_LIVE_SERVER_DIRECT_URL").unwrap_or_else(|_| relay_origin.clone());
+        let count_path = env::var("JMAP_LIVE_RELAY_COUNT_FILE")
+            .ok()
+            .map(PathBuf::from);
+        let log_path = env::var("JMAP_LIVE_CLIENT_LOG_FILE")
+            .ok()
+            .map(PathBuf::from);
+        let refuse_path = PathBuf::from(refuse_path_str);
+        let drop_path = PathBuf::from(drop_path_str);
+
+        let sink = init_global_log(log_path.as_deref());
+        let direct = connect_direct_client(&direct_origin, &user, &password);
+        let account_id = direct
+            .primary_account(CAPABILITY_MAIL)
+            .expect("write account needs mail capability");
+        // Materialize default mailboxes on a freshly created account before
+        // starting the push assertions.
+        let _ = direct
+            .mailbox_get(&account_id)
+            .expect("initial Mailbox/get");
+
+        // Ensure no stale fault files exist before starting.
+        let _ = fs::remove_file(&refuse_path);
+        let _ = fs::remove_file(&drop_path);
+
+        // --- Scenario 1: First upgrade refused with HTTP 404 (404:1) ---
+        log_marker(&sink, "SCENARIO 1: first upgrade refused with HTTP 404:1");
+        clear_events(&sink);
+        fs::write(&refuse_path, "404:1\n").expect("arm refuse 404:1");
+
+        let client1 = connect_relay_client(&relay_origin, &user, &password);
+        let mut sub1 = client1
+            .unified_push(&["Mailbox", "Email"])
+            .expect("start unified push 1");
+
+        // First call triggers the refused upgrade and falls back to HTTP.
+        let echo_fb = client1
+            .echo(json!({"scenario": 1, "phase": "fallback"}))
+            .expect("echo over HTTP fallback");
+        assert_eq!(echo_fb, json!({"scenario": 1, "phase": "fallback"}));
+        assert_eq!(
+            client1.transport_mode(),
+            TransportMode::HttpFallback,
+            "scenario 1 must enter HttpFallback after first upgrade is refused"
+        );
+
+        // Wait for EventSource fallback and allow the server to register the listener.
+        let got_es = wait_for_fallback_connected(&sub1, Duration::from_secs(5));
+        assert!(
+            got_es,
+            "scenario 1 must connect fallback EventSource while WebSocket backs off"
+        );
+        thread::sleep(Duration::from_millis(200));
+
+        let mb1_name = format!("ws-refusal-s1-{}", unique_suffix());
+        let (mb1_id, s1_create_state) = create_mailbox_with_state(&direct, &account_id, mb1_name);
+        let (saw_s1_create, s1_create_mode, ps_s1_create) = wait_for_mailbox_state(
+            &sub1,
+            &account_id,
+            &s1_create_state,
+            Duration::from_secs(15),
+        );
+        assert!(
+            saw_s1_create,
+            "scenario 1 must receive exact Mailbox state {s1_create_state} during fallback"
+        );
+        assert_eq!(
+            s1_create_mode,
+            TransportMode::HttpFallback,
+            "scenario 1 fallback StateChange must arrive over EventSource before WebSocket returns"
+        );
+        log_marker(
+            &sink,
+            &format!(
+                "scenario 1 received Mailbox state={s1_create_state} mode={s1_create_mode:?} push_state={ps_s1_create:?}"
+            ),
+        );
+
+        // Wait for backoff to elapse and WebSocket to connect.
+        assert!(
+            wait_until(Duration::from_secs(10), || {
+                client1.transport_mode() == TransportMode::WebSocket
+            }),
+            "scenario 1 must return to WebSocket after backoff"
+        );
+
+        let before_ws_echo = take_events(&sink);
+        assert_eq!(
+            count_info(
+                &before_ws_echo,
+                "WebSocket upgrade failed; falling back to HTTP"
+            ),
+            1,
+            "scenario 1 must log fallback INFO once"
+        );
+        assert_eq!(
+            count_info(&before_ws_echo, "WebSocket works again"),
+            1,
+            "scenario 1 must log WebSocket return INFO once"
+        );
+        assert!(
+            count_transport(&before_ws_echo, "http", "Core/echo") >= 1,
+            "scenario 1 must complete fallback Core/echo over HTTP"
+        );
+        assert_no_warn_or_error(&before_ws_echo, "scenario 1");
+
+        // Subsequent calls must go over WebSocket, not HTTP.
+        let echo_ws1 = client1
+            .echo(json!({"scenario": 1, "phase": "recovered-1"}))
+            .expect("echo over recovered WS 1");
+        let echo_ws2 = client1
+            .echo(json!({"scenario": 1, "phase": "recovered-2"}))
+            .expect("echo over recovered WS 2");
+        assert_eq!(echo_ws1, json!({"scenario": 1, "phase": "recovered-1"}));
+        assert_eq!(echo_ws2, json!({"scenario": 1, "phase": "recovered-2"}));
+
+        // Live push over the recovered WebSocket.
+        thread::sleep(Duration::from_millis(150));
+        let s1_destroy_state = destroy_mailbox_with_state(&direct, &account_id, &mb1_id);
+        let (saw_s1_destroy, s1_destroy_mode, ps_s1_destroy) = wait_for_mailbox_state(
+            &sub1,
+            &account_id,
+            &s1_destroy_state,
+            Duration::from_secs(15),
+        );
+        assert!(
+            saw_s1_destroy,
+            "scenario 1 must receive exact Mailbox state {s1_destroy_state} over recovered WebSocket"
+        );
+        assert_eq!(s1_destroy_mode, TransportMode::WebSocket);
+        log_marker(
+            &sink,
+            &format!(
+                "scenario 1 received Mailbox state={s1_destroy_state} mode={s1_destroy_mode:?} push_state={ps_s1_destroy:?}"
+            ),
+        );
+
+        let after_ws_echo = take_events(&sink);
+        assert_eq!(
+            count_transport(&after_ws_echo, "websocket", "Core/echo"),
+            2,
+            "scenario 1 recovered calls must use WebSocket"
+        );
+        assert_eq!(
+            count_transport(&after_ws_echo, "http", "Core/echo"),
+            0,
+            "scenario 1 recovered calls must not use HTTP"
+        );
+        assert_no_warn_or_error(&after_ws_echo, "scenario 1 recovered");
+        sub1.stop();
+        drop(client1);
+
+        // --- Helper for scenarios 2 and 3: working WS -> drop -> refused upgrade(s) -> return ---
+        let run_after_working_ws = |label: &str, refuse_spec: &str| {
+            log_marker(
+                &sink,
+                &format!("{label}: working WS -> drop -> refuse {refuse_spec} -> return"),
+            );
+            clear_events(&sink);
+
+            let client = connect_relay_client(&relay_origin, &user, &password);
+            assert_eq!(
+                client
+                    .echo(json!({"scenario": label, "phase": "warm"}))
+                    .expect("warm WS echo"),
+                json!({"scenario": label, "phase": "warm"})
+            );
+            assert_eq!(client.transport_mode(), TransportMode::WebSocket);
+
+            let mut sub = client
+                .unified_push(&["Mailbox", "Email"])
+                .expect("start unified push");
+            assert!(
+                wait_until(Duration::from_secs(5), || {
+                    sub.mode() == TransportMode::WebSocket
+                }),
+                "{label}: initial WebSocket push mode"
+            );
+            // Allow WebSocketPushEnable to settle on the server.
+            thread::sleep(Duration::from_millis(300));
+
+            let mb_name = format!("ws-refusal-{label}-{}", unique_suffix());
+            let (mb_id, create_state) =
+                create_mailbox_with_state(&direct, &account_id, mb_name.clone());
+
+            let (saw_initial_push, initial_mode, push_state_before) =
+                wait_for_mailbox_state(&sub, &account_id, &create_state, Duration::from_secs(15));
+            assert!(
+                saw_initial_push,
+                "{label}: initial exact Mailbox state {create_state} must arrive over WebSocket"
+            );
+            assert_eq!(initial_mode, TransportMode::WebSocket);
+            log_marker(
+                &sink,
+                &format!(
+                    "{label} initial Mailbox state={create_state} mode={initial_mode:?} push_state={push_state_before:?}"
+                ),
+            );
+
+            // Arm upgrade refusal BEFORE dropping the live socket via live_proxy.Drop.
+            fs::write(&refuse_path, format!("{refuse_spec}\n")).expect("arm refuse");
+            fs::write(&drop_path, "").expect("begin drop");
+            // Wait > ping_interval (500ms) so live_proxy.Drop discards a keepalive Ping
+            // and marks the active WebSocket connection for reset.
+            thread::sleep(Duration::from_millis(900));
+            fs::remove_file(&drop_path).expect("end drop");
+
+            // Wait until the client sees the drop, attempts the refused upgrade,
+            // and logs the fallback INFO line.
+            assert!(
+                wait_until(Duration::from_secs(12), || {
+                    let guard = sink.events.lock().unwrap();
+                    count_info(&guard, "WebSocket upgrade failed; falling back to HTTP") >= 1
+                }),
+                "{label}: client must attempt reconnect, hit refused upgrade, and log fallback INFO"
+            );
+
+            // Verify push_state was NOT lost during fallback.
+            assert_eq!(
+                sub.push_state(),
+                push_state_before,
+                "{label}: push_state must not be lost during HTTP fallback"
+            );
+
+            // While in fallback (during the 2 s+ backoff), run an HTTP API call
+            // and trigger a server mutation to prove no push state is missed.
+            let echo_fb = client
+                .echo(json!({"scenario": label, "phase": "fallback"}))
+                .expect("HTTP fallback echo");
+            assert_eq!(echo_fb, json!({"scenario": label, "phase": "fallback"}));
+
+            let rename_state = rename_mailbox_with_state(
+                &direct,
+                &account_id,
+                &mb_id,
+                format!("{mb_name}-renamed"),
+            );
+
+            let (saw_fallback_push, fallback_mode, push_state_during) =
+                wait_for_mailbox_state(&sub, &account_id, &rename_state, Duration::from_secs(15));
+            assert!(
+                saw_fallback_push,
+                "{label}: fallback exact Mailbox state {rename_state} must not be lost"
+            );
+            assert_eq!(
+                fallback_mode,
+                TransportMode::HttpFallback,
+                "{label}: fallback StateChange must arrive over EventSource before WebSocket returns"
+            );
+            if push_state_before.is_some() {
+                assert!(
+                    push_state_during.is_some(),
+                    "{label}: push_state must remain populated after fallback push"
+                );
+            }
+            log_marker(
+                &sink,
+                &format!(
+                    "{label} fallback Mailbox state={rename_state} mode={fallback_mode:?} push_state={push_state_during:?}"
+                ),
+            );
+
+            // Wait for the refused upgrade(s) to clear and WebSocket to reconnect.
+            assert!(
+                wait_until(Duration::from_secs(15), || {
+                    client.transport_mode() == TransportMode::WebSocket
+                        && sub.ws_reconnect_count() >= 1
+                }),
+                "{label}: client must return to WebSocket after backoff (reconnects={}, mode={:?})",
+                sub.ws_reconnect_count(),
+                client.transport_mode()
+            );
+
+            let phase_events = take_events(&sink);
+            assert_eq!(
+                count_info(
+                    &phase_events,
+                    "WebSocket upgrade failed; falling back to HTTP"
+                ),
+                1,
+                "{label}: fallback INFO must be logged exactly once"
+            );
+            assert_eq!(
+                count_info(&phase_events, "WebSocket works again"),
+                1,
+                "{label}: return INFO must be logged exactly once"
+            );
+            assert!(
+                count_transport(&phase_events, "http", "Core/echo") >= 1,
+                "{label}: fallback call must use HTTP"
+            );
+            assert_no_warn_or_error(&phase_events, label);
+
+            // Confirm subsequent API calls go over the reconnected WebSocket.
+            assert_eq!(
+                client
+                    .echo(json!({"scenario": label, "phase": "recovered-1"}))
+                    .expect("recovered WS echo 1"),
+                json!({"scenario": label, "phase": "recovered-1"})
+            );
+            assert_eq!(
+                client
+                    .echo(json!({"scenario": label, "phase": "recovered-2"}))
+                    .expect("recovered WS echo 2"),
+                json!({"scenario": label, "phase": "recovered-2"})
+            );
+
+            // Confirm live push works on the reconnected WebSocket.
+            thread::sleep(Duration::from_millis(150));
+            let destroy_state = destroy_mailbox_with_state(&direct, &account_id, &mb_id);
+            let (saw_recovered_push, recovered_mode, push_state_after) =
+                wait_for_mailbox_state(&sub, &account_id, &destroy_state, Duration::from_secs(15));
+            assert!(
+                saw_recovered_push,
+                "{label}: recovered exact Mailbox state {destroy_state} must arrive over WebSocket"
+            );
+            assert_eq!(recovered_mode, TransportMode::WebSocket);
+            if push_state_before.is_some() {
+                assert!(
+                    push_state_after.is_some(),
+                    "{label}: push_state must remain populated after WebSocket reconnect"
+                );
+            }
+            log_marker(
+                &sink,
+                &format!(
+                    "{label} recovered Mailbox state={destroy_state} mode={recovered_mode:?} push_state={push_state_after:?}"
+                ),
+            );
+
+            let recovered_events = take_events(&sink);
+            assert_eq!(
+                count_transport(&recovered_events, "websocket", "Core/echo"),
+                2,
+                "{label}: recovered calls must use WebSocket"
+            );
+            assert_eq!(
+                count_transport(&recovered_events, "http", "Core/echo"),
+                0,
+                "{label}: recovered calls must not use HTTP"
+            );
+            assert_no_warn_or_error(&recovered_events, &format!("{label} recovered"));
+
+            sub.stop();
+            drop(client);
+        };
+
+        run_after_working_ws("s2-http-404", "404:1");
+        run_after_working_ws("s3-close-before-resp", "close:2");
+
+        // Give the relay a moment to flush final transport counts.
+        thread::sleep(Duration::from_millis(400));
+        if let Some(counts) = read_relay_counts(count_path.as_deref()) {
+            eprintln!(
+                "[live-ws-refusal] final relay counts: {}",
+                serde_json::to_string_pretty(&counts).unwrap()
+            );
+            let accepted = counts["websocket_upgrades"]["accepted"]
+                .as_u64()
+                .unwrap_or(0);
+            let refused_404 = counts["websocket_upgrades"]["refused"]["404"]
+                .as_u64()
+                .unwrap_or(0);
+            let refused_close = counts["websocket_upgrades"]["refused"]["0"]
+                .as_u64()
+                .unwrap_or(0);
+            let ws_reqs = counts["websocket_requests"].as_u64().unwrap_or(0);
+            let http_api = counts["http_api_requests"].as_u64().unwrap_or(0);
+            assert!(
+                accepted >= 5,
+                "expected >= 5 accepted WS upgrades, got {accepted}"
+            );
+            assert_eq!(refused_404, 2, "expected 2 HTTP 404 refused upgrades");
+            assert_eq!(
+                refused_close, 2,
+                "expected 2 close-before-response refused upgrades"
+            );
+            assert!(ws_reqs >= 8, "expected >= 8 WS requests, got {ws_reqs}");
+            assert!(
+                (3..=10).contains(&http_api),
+                "expected brief HTTP fallback only (3..=10), got {http_api}"
+            );
+        }
+
+        let _ = fs::remove_file(&refuse_path);
+        let _ = fs::remove_file(&drop_path);
+    }
+}
