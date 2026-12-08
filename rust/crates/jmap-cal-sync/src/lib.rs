@@ -721,7 +721,7 @@ impl CalSync {
         if organised_here(&current, &own) {
             return Err(SyncError::OwnMeeting);
         }
-        let mut patch = Map::new();
+        let mut answers = Map::new();
         for (key, occurrence) in occurrences {
             let (Some(status), Some(participant)) = (
                 own_participant(occurrence, &own)
@@ -738,17 +738,23 @@ impl CalSync {
                 .cloned()
                 .unwrap_or_default();
             pin_status(&mut entry, participant, status);
-            patch.insert(
-                format!(
-                    "recurrenceOverrides/{}",
-                    jmap_proto::text::escape_pointer_segment(key)
-                ),
-                Value::Object(entry),
-            );
+            answers.insert(key.clone(), Value::Object(entry));
         }
-        if patch.is_empty() {
+        if answers.is_empty() {
             return ComponentInfo::render(&current);
         }
+        // RFC 8620 section 5.3: the parent of a patch path must exist.
+        let patch: Map<String, Value> = if current.recurrence_overrides.is_some() {
+            answers
+                .into_iter()
+                .map(|(key, entry)| {
+                    let segment = jmap_proto::text::escape_pointer_segment(&key);
+                    (format!("recurrenceOverrides/{segment}"), entry)
+                })
+                .collect()
+        } else {
+            Map::from_iter([("recurrenceOverrides".to_owned(), Value::Object(answers))])
+        };
         let schedule = reply && self.server_schedules && !own.is_empty();
         tracing::debug!(id, schedule, "answering occurrences of a calendar event");
         let set = SetRequest::<CalendarEvent>::new(self.account_id.clone())
