@@ -214,6 +214,24 @@ fn unreachable_addresses(event: &CalendarEvent) -> Vec<String> {
         .collect()
 }
 
+/// Whether `after` excludes an occurrence that `before` does not exclude.
+fn excludes_occurrences(before: &CalendarEvent, after: &CalendarEvent) -> bool {
+    let excluded = |event: &CalendarEvent, key: &str| {
+        event
+            .recurrence_overrides
+            .as_ref()
+            .and_then(|overrides| overrides.get(key))
+            .and_then(|patch| patch.get("excluded"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    };
+    after
+        .recurrence_overrides
+        .iter()
+        .flatten()
+        .any(|(key, _)| excluded(after, key) && !excluded(before, key))
+}
+
 /// Whether this account is the scheduling origin of the stored `event`.
 ///
 /// The server's `isOrigin` decides when it is present. Otherwise the account is
@@ -630,6 +648,11 @@ impl CalSync {
                     reply && self.server_schedules && !own.is_empty()
                 }
             }
+            // Evolution deletes one occurrence as an edit with the flag, also
+            // after "Delete and Send Notice". RFC 5546 3.2.5 requires the CANCEL.
+            Itip::Suppress if self.server_schedules && excludes_occurrences(&current, event) => {
+                self.organises_event(&current)?
+            }
             Itip::Send | Itip::Suppress => default_schedule,
         };
         if patch.is_empty() {
@@ -859,9 +882,14 @@ impl CalSync {
             Err(SyncError::NotFound(_)) => return Ok(false),
             Err(error) => return Err(error),
         };
+        self.organises_event(&event)
+    }
+
+    /// Whether this account organises `event`.
+    fn organises_event(&self, event: &CalendarEvent) -> Result<bool, SyncError> {
         match event.is_origin {
             Some(origin) => Ok(origin),
-            None => Ok(organised_here(&event, &self.own_addresses()?)),
+            None => Ok(organised_here(event, &self.own_addresses()?)),
         }
     }
 
