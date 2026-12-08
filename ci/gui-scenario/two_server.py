@@ -7,6 +7,7 @@ import sys
 import time
 
 from scenario import (
+    CALDAV_URL,
     INSTANCE,
     LIVE_PASSWORD,
     LIVE_USER,
@@ -35,6 +36,7 @@ from scenario import (
     wait_find,
     wait_for,
     window,
+    write_caldav_calendar,
     write_collection_mail_account,
     write_imap_smtp_account,
 )
@@ -43,6 +45,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 from rawcompare import compare, name, split  # noqa: E402, F401
 
 ACCOUNT = "JMAP two-server"
+# The display name of the stock CalDAV calendar (GUI_SCENARIO_CALDAV_URL).
+CALDAV_CALENDAR = "CalDAV two-server"
 # Delivery between the servers, and the server work on an iMIP mail.
 TRANSFER_SECONDS = 180
 RETURN_KEY = 0xFF0D
@@ -60,7 +64,10 @@ def setup(identity_name=None):
     if MAIL_IMAP_URL:
         write_imap_smtp_account(ACCOUNT, (identity_name or INSTANCE.capitalize(), LIVE_USER),
                                 LIVE_USER, MAIL_IMAP_URL, MAIL_SMTP_URL)
-        say(f"setup: {INSTANCE} is {LIVE_USER} on IMAP and SMTP")
+        if CALDAV_URL:
+            write_caldav_calendar(CALDAV_CALENDAR, LIVE_USER, CALDAV_URL, LIVE_USER)
+        say(f"setup: {INSTANCE} is {LIVE_USER} on IMAP and SMTP"
+            + (" and CalDAV" if CALDAV_URL else ""))
         return
     write_collection_mail_account(
         ACCOUNT,
@@ -75,15 +82,43 @@ def server():
     return Jmap(user=LIVE_USER, password=LIVE_PASSWORD, rebase=True)
 
 
+def caldav_reconnect():
+    """Return the Reconnect button of the alert about the CalDAV calendar, or None.
+
+    Evolution does not ask for the password of a new CalDAV calendar: it shows
+    "Failed to connect" with HTTP error 401. Reconnect asks for the password.
+    """
+    for bar in descendants(evolution(), "info bar"):
+        if is_showing(bar) and any(CALDAV_CALENDAR in (text_of(label) or "")
+                                   for label in descendants(bar, "label")):
+            return find(bar, "button", "Reconnect", showing=True)
+    return None
+
+
 def answer_passwords():
-    """Answer each password dialog, until none shows for 15 seconds."""
+    """Answer each password dialog, until none shows for 15 seconds.
+
+    With a CalDAV calendar, wait until its password was given.
+    """
     quiet_since = time.monotonic()
-    while time.monotonic() - quiet_since < 15:
-        for title in ("Mail authentication request", "Authentication request"):
+    caldav_done = not CALDAV_URL
+    while time.monotonic() - quiet_since < 15 or (
+            not caldav_done and time.monotonic() - quiet_since < 90):
+        for title in ("Mail authentication request", "Authentication request",
+                      "Calendar authentication request"):
             if authentication_request(title) is not None:
+                if title == "Calendar authentication request":
+                    caldav_done = True
                 authenticate(LIVE_PASSWORD, remember=True, title=title)
                 quiet_since = time.monotonic()
+        button = caldav_reconnect() if CALDAV_URL else None
+        if button is not None:
+            click_at(button)
+            say("clicked 'Reconnect' of the CalDAV calendar")
+            quiet_since = time.monotonic()
         time.sleep(0.5)
+    if not caldav_done:
+        raise ScenarioFailure("Evolution did not ask for the password of the CalDAV calendar")
 
 
 # Mail on the server.
@@ -124,7 +159,9 @@ def one_copy(jmap, subject, role="inbox", properties=(), timeout=TRANSFER_SECOND
 
 
 def calendar_name(jmap):
-    """Return the name of the default calendar of the account."""
+    """Return the name of the default calendar of the account in Evolution."""
+    if CALDAV_URL:
+        return CALDAV_CALENDAR
     calendars = jmap.call("Calendar/get", {"ids": None})["list"]
     for calendar in calendars:
         if calendar.get("isDefault"):

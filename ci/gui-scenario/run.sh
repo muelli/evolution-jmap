@@ -46,6 +46,8 @@
 # GUI_SCENARIO_MAIL_IMAP_URL and _MAIL_SMTP_URL (imap:// and smtp://, _2 for
 # the second instance) give that instance stock IMAP and SMTP accounts in
 # Evolution instead of JMAP; the checks still read its server over JMAP.
+# GUI_SCENARIO_CALDAV_URL (_2 for the second instance) gives that instance a
+# stock CalDAV calendar at that collection URL as well.
 #
 # A scenario that compares against plain IMAP (item 175) needs
 # ci/dovecot-oracle.sh running first: `./ci/dovecot-oracle.sh start`. This
@@ -214,10 +216,14 @@ if [ "$host" -eq 0 ]; then
 			${GUI_SCENARIO_MAIL_IMAP_URL:+"$GUI_SCENARIO_MAIL_IMAP_URL"} \
 			${GUI_SCENARIO_MAIL_SMTP_URL:+"$GUI_SCENARIO_MAIL_SMTP_URL"} \
 			${GUI_SCENARIO_MAIL_IMAP_URL_2:+"$GUI_SCENARIO_MAIL_IMAP_URL_2"} \
-			${GUI_SCENARIO_MAIL_SMTP_URL_2:+"$GUI_SCENARIO_MAIL_SMTP_URL_2"}; do
+			${GUI_SCENARIO_MAIL_SMTP_URL_2:+"$GUI_SCENARIO_MAIL_SMTP_URL_2"} \
+			${GUI_SCENARIO_CALDAV_URL:+"$GUI_SCENARIO_CALDAV_URL"} \
+			${GUI_SCENARIO_CALDAV_URL_2:+"$GUI_SCENARIO_CALDAV_URL_2"}; do
 			read -r live_host live_port < <(host_and_port "$url")
 			case "$live_host" in
 			127.* | localhost | ::1)
+				# CalDAV and JMAP of one server can share a port.
+				case "$forwards," in *",-T,$live_port,"*) continue ;; esac
 				if [ "$live_port" = "${GUI_SCENARIO_PORT:-8090}" ]; then
 					echo "gui-scenario: the live server port $live_port is also GUI_SCENARIO_PORT; set a different GUI_SCENARIO_PORT" >&2
 					exit 2
@@ -276,6 +282,7 @@ if [ "$host" -eq 0 ]; then
 			-e GUI_SCENARIO_JMAP_URL_2 -e GUI_SCENARIO_USER_2 -e GUI_SCENARIO_PASSWORD_2 \
 			-e GUI_SCENARIO_MAIL_IMAP_URL -e GUI_SCENARIO_MAIL_SMTP_URL \
 			-e GUI_SCENARIO_MAIL_IMAP_URL_2 -e GUI_SCENARIO_MAIL_SMTP_URL_2 \
+			-e GUI_SCENARIO_CALDAV_URL -e GUI_SCENARIO_CALDAV_URL_2 \
 			-e GUI_SCENARIO_SMTP_URL -e GUI_SCENARIO_SMTP_USER -e GUI_SCENARIO_SMTP_PASSWORD \
 			-e GUI_SCENARIO_COLLEAGUE_USER -e GUI_SCENARIO_COLLEAGUE_PASSWORD)
 		extra_flags=(--live)
@@ -443,6 +450,7 @@ instance_env() {
 	[ "$index" -eq 0 ] || suffix="_$((index + 1))"
 	local user_var="GUI_SCENARIO_USER$suffix" password_var="GUI_SCENARIO_PASSWORD$suffix"
 	local imap_var="GUI_SCENARIO_MAIL_IMAP_URL$suffix" smtp_var="GUI_SCENARIO_MAIL_SMTP_URL$suffix"
+	local caldav_var="GUI_SCENARIO_CALDAV_URL$suffix"
 	local port=$((MOCK_PORT + 100 * index))
 	session_env=(
 		env -i
@@ -473,6 +481,7 @@ instance_env() {
 		GUI_SCENARIO_PASSWORD="${!password_var:-}"
 		GUI_SCENARIO_MAIL_IMAP_URL="${!imap_var:-}"
 		GUI_SCENARIO_MAIL_SMTP_URL="${!smtp_var:-}"
+		GUI_SCENARIO_CALDAV_URL="${!caldav_var:-}"
 		GUI_SCENARIO_INSTANCE="$instance"
 		GUI_SCENARIO_INSTANCES="$instance_list"
 		GUI_SCENARIO_SIGNALS="$signals"
