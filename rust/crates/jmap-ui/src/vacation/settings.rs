@@ -340,4 +340,23 @@ mod tests {
         // SAFETY: this test thread is the only user of the default context.
         while unsafe { g_main_context_iteration(std::ptr::null_mut(), GFALSE) } != GFALSE {}
     }
+
+    /// `vacation/io.rs` clears the remembered script once it restores the
+    /// user's own script. A clear that leaves the old value in place would
+    /// restore a stale script the next time vacation turns off.
+    #[test]
+    fn a_cleared_script_is_forgotten() {
+        let source = OwnedSource::new("jmap-vacation-settings-clear");
+        // SAFETY: `source` owns a live ESource until the end of this block.
+        let settings = unsafe { SourceSettings::new(source.as_ptr()) };
+        let script = RememberedScript {
+            id: "script-1".to_owned(),
+            name: "my rules".to_owned(),
+        };
+        settings.store_remembered_script(Some(&script));
+        assert_eq!(settings.load_remembered_script(), Some(script));
+
+        settings.store_remembered_script(None);
+        assert_eq!(settings.load_remembered_script(), None);
+    }
 }
