@@ -278,3 +278,46 @@ fn a_message_destroyed_between_the_copy_check_and_the_fallback_transfer_is_no_su
         other => panic!("expected NoSuchMessage, not {other}"),
     }
 }
+
+/// `copy_email_as` copies the message first, then removes the original.
+/// Another client can remove that same original between the two calls; the
+/// server then answers the removal with `notFound`. The move already
+/// happened (the copy exists), so this must still succeed, not fail the
+/// transfer.
+#[test]
+fn a_message_destroyed_between_the_copy_and_its_own_removal_still_succeeds() {
+    let accounts = Accounts::start();
+    let hold = accounts
+        .fixture
+        .server
+        .hold_next_method_at("Email/copy", HoldPoint::BeforeResponse);
+
+    let arrived = {
+        let filing = Filing::moved(accounts.own_inbox.clone(), accounts.shared_archive.clone())
+            .into_other_account(OtherAccount::Shared(accounts.shared.clone()));
+        let account_id = accounts.fixture.account_id.clone();
+        let uid = accounts.uid.clone();
+        let sync = accounts.fixture.sync();
+        let moved = thread::spawn(move || sync.transfer_as(&account_id, &uid, &filing));
+
+        hold.wait_until_held(Duration::from_secs(5));
+        accounts.fixture.edit(|account| {
+            account.emails.transaction(|txn| {
+                txn.destroy(&accounts.uid);
+            });
+        });
+        hold.release();
+
+        moved.join().unwrap().expect(
+            "another client's removal of the already-copied original must not fail the move",
+        )
+    };
+
+    assert_eq!(
+        accounts
+            .shared_email(&arrived)
+            .map(|(mailboxes, _)| mailboxes),
+        Some(vec![accounts.shared_archive.clone()]),
+        "the copy still landed in the shared Archive"
+    );
+}
