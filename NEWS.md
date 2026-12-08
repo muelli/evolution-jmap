@@ -7,6 +7,12 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 ## 0.8.1 (2026-12-05)
 
+- An invitation in the mail view did not find the copy that the server had
+  already put in a calendar. The view then offered the default calendar,
+  and Accept could put a second copy there. For an invitation in the
+  shared Inbox of a colleague, the answer went to your own calendar, not
+  to the calendar of the colleague. Now the view finds the copy, and the
+  answer goes to the calendar that holds it.
 - When you deleted one occurrence of a recurring meeting that you organize,
   the guests got no cancellation, also after "Delete and Send Notice". Now
   the server sends each guest the cancellation of that occurrence.

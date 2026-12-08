@@ -62,3 +62,53 @@ fn a_resend_edits_the_event_holding_its_own_uid_not_whichever_is_first() {
         alpha_reloaded.icalendar
     );
 }
+
+/// Files an event with the JSCalendar `uid` in `calendar`, as a server files an
+/// invitation that came by mail.
+fn file_invitation(fixture: &Fixture, calendar: &jmap_proto::Id, uid: &str) -> jmap_proto::Id {
+    let mut event = jmap_proto::calendars::CalendarEvent::simple(
+        calendar.clone(),
+        "Filed invitation",
+        "2026-01-15T15:00:00",
+        "PT30M",
+    );
+    event.uid = Some(uid.to_owned());
+    fixture
+        .client()
+        .event_create(&fixture.account_id, &event)
+        .unwrap()
+        .id
+        .expect("server assigned id")
+}
+
+#[test]
+fn a_load_by_the_uid_of_an_invitation_finds_the_event_the_server_filed() {
+    let fixture = Fixture::start();
+    let id = file_invitation(&fixture, &fixture.ours, "invitation-cccc@example.org");
+
+    // Evolution looks up an invitation from a mail by its iCalendar UID, not by the JMAP id.
+    let found = fixture
+        .sync()
+        .load_component("invitation-cccc@example.org")
+        .expect("the filed event is found by its uid");
+
+    assert_eq!(
+        found.uid,
+        id.to_string(),
+        "the answer names the event by its JMAP id"
+    );
+    assert!(found.icalendar.contains("SUMMARY:Filed invitation"));
+}
+
+#[test]
+fn a_load_by_uid_does_not_find_an_event_of_a_different_calendar() {
+    let fixture = Fixture::start();
+    file_invitation(&fixture, &fixture.theirs, "invitation-dddd@example.org");
+
+    let result = fixture.sync().load_component("invitation-dddd@example.org");
+
+    assert!(
+        matches!(result, Err(jmap_cal_sync::SyncError::NotFound(_))),
+        "an event of the Team calendar is not an event of Personal: {result:?}"
+    );
+}
