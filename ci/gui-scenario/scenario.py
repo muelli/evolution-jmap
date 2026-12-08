@@ -1108,9 +1108,41 @@ def click_at(node):
     pyatspi.Registry.generateMouseEvent(x, y, "b1c")
 
 
+def _toplevel(node):
+    """Return the window that holds `node`: the ancestor below the application."""
+    while node.parent is not None and _role(node.parent) != canonical_role("application"):
+        node = node.parent
+    return node
+
+
+def _settled_extents(node, timeout=DEFAULT_TIMEOUT):
+    """Wait until the window of `node` is active and `node` keeps its place for 1 s.
+
+    Return the extents. Evolution drops a synthetic click that comes just after
+    a window maps or unmaps, or while a view draws a new item: the window is
+    not active yet, and the click has no effect.
+    """
+    window_node = _toplevel(node)
+    last = []
+
+    def probe():
+        if not window_node.getState().contains(pyatspi.STATE_ACTIVE):
+            last.clear()
+            return None
+        box = node.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
+        place = (box.x, box.y, box.width, box.height)
+        last.append(place)
+        del last[:-3]
+        if len(last) == 3 and len(set(last)) == 1 and box.width > 0 and box.height > 0:
+            return box
+        return None
+
+    return wait_for(probe, f"{_name(node)!r} active and in one place", timeout)
+
+
 def double_click(node):
     """Double-click the centre of `node` with the synthetic mouse."""
-    extents = node.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
+    extents = _settled_extents(node)
     x = extents.x + extents.width // 2
     y = extents.y + extents.height // 2
     pyatspi.Registry.generateMouseEvent(x, y, "b1d")
