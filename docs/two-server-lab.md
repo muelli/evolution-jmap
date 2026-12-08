@@ -300,3 +300,20 @@ $ GUI_SCENARIO_COLLEAGUE_USER=dave@a.test \
 
 Stalwart sends no push to alice when the shared calendar of `dave`
 changes, so the scenario waits 60 seconds and then refreshes it.
+
+To run the shared mailbox cases (`two-server-shared-mailbox`), give
+`dave@a.test` as the second instance and as the colleague, and send the
+mail of bob over the SMTP port of server `b`:
+
+```console
+$ GUI_SCENARIO_JMAP_URL_2=http://127.0.0.1:18480 \
+  GUI_SCENARIO_USER_2=dave@a.test GUI_SCENARIO_PASSWORD_2=... \
+  GUI_SCENARIO_COLLEAGUE_USER=dave@a.test \
+  GUI_SCENARIO_COLLEAGUE_PASSWORD=... \
+  GUI_SCENARIO_SMTP_URL=smtp://127.0.0.1:18525 \
+  GUI_SCENARIO_SMTP_USER=bob@b.test \
+  ci/gui-scenario/run.sh --live two-server-shared-mailbox
+```
+
+Stalwart sends no push to alice when a shared mailbox of `dave` changes.
+Then a new message and the move by dave show at alice only after a refresh.
