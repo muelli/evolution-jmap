@@ -31,28 +31,25 @@ use evo_sys::{
     gtk_widget_set_hexpand, gtk_widget_set_sensitive, gtk_widget_set_vexpand, gtk_widget_show_all,
     gtk_window_get_type, gtk_window_set_title, gtk_window_set_transient_for,
 };
-use gio_sys::{
-    GAsyncReadyCallback, GAsyncResult, GCancellable, GTask, g_task_new, g_task_propagate_boolean,
-    g_task_return_boolean,
-};
 use glib_sys::{GFALSE, GTRUE, GType, gpointer};
 use gobject_sys::{
-    G_CONNECT_DEFAULT, G_TYPE_STRING, GObject, GObjectClass, GTypeInstance, g_object_ref,
-    g_object_unref, g_signal_connect_data, g_signal_connect_object, g_type_check_instance_is_a,
-    g_type_from_name,
+    G_TYPE_STRING, GObject, GObjectClass, GTypeInstance, g_object_unref, g_signal_connect_data,
+    g_type_check_instance_is_a,
 };
 use jmap_backend_core::callback::gcallback;
 use jmap_backend_core::error::cstring_lossy;
 use jmap_backend_core::i18n::{N_, translate, translate_static, translate_with};
 use jmap_backend_core::object_data::ObjectData;
 use jmap_backend_core::subclass::{InterfaceDecl, InterfaceImpl, ObjectSubclass, TypeSizes};
-use jmap_backend_core::trampoline::{guard, log_critical};
+use jmap_backend_core::trampoline::guard;
 use jmap_proto::Id;
 
 use crate::dispatch;
 use crate::hold::Hold;
-use crate::link::{self, AccountLink, LoadOutcome, SendSource};
-use crate::page_load::{self, LoadWait, Settled, ShellChange};
+#[cfg(test)]
+use crate::link::LoadOutcome;
+use crate::link::{self, AccountLink, SendSource};
+use crate::page_load::{self, LoadWait, LoadedPage, ShellChange};
 use crate::person_picker::{self, PickerTexts};
 use crate::sharing::io::{self, Loaded};
 use crate::sharing::model::{
@@ -170,7 +167,7 @@ struct ShareDraft {
     access: GrantAccess,
 }
 
-struct UiState {
+pub(crate) struct UiState {
     /// The account source and the wait for the shell.
     load: LoadWait,
     link: Option<Arc<AccountLink>>,
@@ -238,8 +235,8 @@ unsafe impl InterfaceImpl for PageInterface {
         let vtable = unsafe { &mut *vtable };
         vtable.title = translate_static(N_(c"Sharing"));
         vtable.sort_order = 553;
-        vtable.submit = Some(submit);
-        vtable.submit_finish = Some(submit_finish);
+        vtable.submit = Some(page_load::submit_nothing);
+        vtable.submit_finish = Some(page_load::submit_nothing_finish);
     }
 }
 
@@ -415,20 +412,7 @@ unsafe fn build_widgets_with(page: *mut GObject, shell: *mut GObject) {
 
         gtk_widget_show_all(page.cast());
 
-        if !shell.is_null() {
-            for signal in [c"notify::online", c"notify::network-available"] {
-                g_signal_connect_object(
-                    shell.cast(),
-                    signal.as_ptr(),
-                    gcallback(
-                        on_shell_online_changed
-                            as unsafe extern "C" fn(*mut GObject, gpointer, gpointer),
-                    ),
-                    page.cast(),
-                    G_CONNECT_DEFAULT,
-                );
-            }
-        }
+        page_load::connect_shell::<SharingPage>(page, shell);
 
         STATE.set(
             page,
@@ -508,50 +492,6 @@ unsafe fn build_widgets_with(page: *mut GObject, shell: *mut GObject) {
             0,
         );
     }
-}
-
-/// Applies a change of the shell state. A page with no link that waits for
-/// the shell starts its load when the shell goes online.
-///
-/// # Safety
-///
-/// `page` must be a live page. Call on the main loop.
-unsafe fn apply_offline_change(page: *mut GObject, offline: bool) {
-    // SAFETY: the page is live, per the contract of this function.
-    let Some(cell) = (unsafe { state(page) }) else {
-        return;
-    };
-    let change = {
-        let mut ui = cell.borrow_mut();
-        let ui = &mut *ui;
-        ui.load
-            .shell_change(ui.link.is_some(), &mut ui.offline, offline)
-    };
-    match change {
-        ShellChange::Ignore => return,
-        ShellChange::Reload => {
-            // SAFETY: the page is live, and this runs on the main loop.
-            unsafe { start_load(page) };
-            return;
-        }
-        ShellChange::Apply => {}
-    }
-    tracing::trace!(offline, "sharing: page offline state changed");
-    // SAFETY: widgets are live and no borrow is held.
-    unsafe { refresh_selected_collection(cell, false) };
-}
-
-unsafe extern "C" fn on_shell_online_changed(
-    _shell: *mut GObject,
-    _pspec: gpointer,
-    page: gpointer,
-) {
-    guard("JmapSharingPage::shell-notify", (), || {
-        // SAFETY: called on the GTK main loop.
-        let offline = unsafe { link::shell_is_offline() };
-        // SAFETY: page is live; dispose disconnects g_signal_connect_object.
-        unsafe { apply_offline_change(page.cast(), offline) };
-    });
 }
 
 unsafe extern "C" fn on_collection_changed(combo: *mut GObject, page: gpointer) {
@@ -957,129 +897,84 @@ unsafe extern "C" fn on_remove(_button: *mut GObject, page: gpointer) {
 ///
 /// # Safety
 ///
-/// `connect_source` must be a live `ESource`.
+/// `connect_source` must be a live `ESource`. Call on the main loop.
 pub unsafe fn create(connect_source: *mut ESource) -> *mut EMailConfigPage {
-    // SAFETY: NAME is a static NUL-terminated C string.
-    let gtype = unsafe { g_type_from_name(NAME.as_ptr()) };
-    if gtype == 0 {
-        log_critical("JmapSharingPage: not registered; was the module loaded?");
-        return ptr::null_mut();
-    }
-    // SAFETY: type is registered; floating ref is sunk by notebook_add_page.
-    let page = unsafe {
-        gobject_sys::g_object_new_with_properties(gtype, 0, ptr::null_mut(), ptr::null())
-    };
-    if page.is_null() {
-        return ptr::null_mut();
-    }
-
-    // SAFETY: source is live; SendSource releases the ref when dropped.
-    let page_source = unsafe { SendSource::adopt(g_object_ref(connect_source.cast()).cast()) };
-    // SAFETY: page is live.
-    if let Some(cell) = unsafe { state(page) } {
-        cell.borrow_mut().load.set_source(page_source);
-    }
-    // SAFETY: page is live, and `create` runs on the main loop.
-    unsafe { start_load(page) };
-
-    page.cast()
+    // SAFETY: the contract of this function.
+    unsafe { page_load::create::<SharingPage>(connect_source) }
 }
 
-/// Starts the load of the page from its source. If the shell is offline, the
-/// answer is [`LoadOutcome::Offline`] and no network call runs.
-///
-/// # Safety
-///
-/// `page` must be a live page. Call on the main loop.
+impl LoadedPage for SharingPage {
+    type State = UiState;
+    type Loaded = (Arc<AccountLink>, Loaded);
+    type Context = ();
+
+    const NAME: &'static CStr = NAME;
+    const LOG_NAME: &'static str = "sharing";
+    const NOT_OFFERED: &'static CStr = NOT_OFFERED;
+    const OFFLINE: &'static CStr = OFFLINE;
+    const LOAD_FAILED: &'static CStr = LOAD_FAILED;
+
+    unsafe fn state<'a>(page: *mut GObject) -> Option<&'a RefCell<UiState>> {
+        // SAFETY: the contract of this method.
+        unsafe { state(page) }
+    }
+
+    fn load_wait(ui: &mut UiState) -> &mut LoadWait {
+        &mut ui.load
+    }
+
+    fn shell_change(ui: &mut UiState, offline: bool) -> ShellChange {
+        ui.load
+            .shell_change(ui.link.is_some(), &mut ui.offline, offline)
+    }
+
+    fn status(ui: &UiState) -> StatusBar {
+        ui.status
+    }
+
+    unsafe fn context(_source: &SendSource) {}
+
+    fn load(link: AccountLink) -> Result<Self::Loaded, String> {
+        io::load(&link).map(|loaded| (Arc::new(link), loaded))
+    }
+
+    unsafe fn fill(
+        _page: *mut GObject,
+        cell: &RefCell<UiState>,
+        (link, loaded): Self::Loaded,
+        _context: &(),
+    ) -> bool {
+        if !loaded.offered {
+            return false;
+        }
+        cell.borrow_mut().link = Some(link);
+        // SAFETY: widgets are live; no borrow held.
+        unsafe { fill_loaded(cell, &loaded, None) };
+        true
+    }
+
+    unsafe fn show_offline(cell: &RefCell<UiState>, _offline: bool) {
+        // SAFETY: widgets are live and no borrow is held.
+        unsafe { refresh_selected_collection(cell, false) };
+    }
+}
+
+#[cfg(test)]
 unsafe fn start_load(page: *mut GObject) {
-    // SAFETY: the page is live, per the contract of this function.
-    let Some(cell) = (unsafe { state(page) }) else {
-        return;
-    };
-    let Some(source) = cell.borrow().load.source() else {
-        return;
-    };
-    let load = |link: AccountLink| io::load(&link).map(|loaded| (Arc::new(link), loaded));
-    let finish = |page: *mut GObject, outcome| {
-        // SAFETY: `with_strong` gives the live page.
-        unsafe { apply_outcome(page, outcome) };
-    };
-    // SAFETY: `page` is live, and this runs on the main loop, per the contract.
-    unsafe { page_load::spawn_load(page, source, load, finish) };
+    // SAFETY: the contract of `page_load::start_load`.
+    unsafe { page_load::start_load::<SharingPage>(page) }
 }
 
+#[cfg(test)]
 unsafe fn apply_outcome(page: *mut GObject, outcome: LoadOutcome<(Arc<AccountLink>, Loaded)>) {
-    // SAFETY: page is live.
-    let Some(cell) = (unsafe { state(page) }) else {
-        return;
-    };
-    // SAFETY: the load answer arrives on the main loop.
-    match unsafe { page_load::settle(outcome) } {
-        Settled::Loaded((link, loaded)) if loaded.offered => {
-            cell.borrow_mut().link = Some(link);
-            // SAFETY: widgets are live; no borrow held.
-            unsafe { fill_loaded(cell, &loaded, None) };
-            // The shell can go offline during the load. Its handler finds
-            // no link then, so read the state again.
-            // SAFETY: this runs on the main loop, and the page is live.
-            unsafe {
-                let offline = link::shell_is_offline();
-                apply_offline_change(page, offline);
-            }
-        }
-        Settled::Loaded(_) => {
-            let status = cell.borrow().status;
-            // SAFETY: status is live.
-            unsafe { status.set(&translate(NOT_OFFERED), StatusKind::Info) };
-        }
-        Settled::Retry => {
-            // SAFETY: page is live, and this runs on the main loop.
-            unsafe { start_load(page) };
-        }
-        Settled::Offline => {
-            let status = {
-                let mut ui = cell.borrow_mut();
-                ui.load.wait();
-                ui.status
-            };
-            // SAFETY: status is live.
-            unsafe { status.set(&translate(OFFLINE), StatusKind::Warning) };
-        }
-        Settled::Failed(message) => {
-            let text = translate_with(LOAD_FAILED, &[&message]);
-            let status = cell.borrow().status;
-            // SAFETY: status is live.
-            unsafe { status.set(&text, StatusKind::BlockingError) };
-        }
-    }
+    // SAFETY: the contract of `page_load::apply_outcome`.
+    unsafe { page_load::apply_outcome::<SharingPage>(page, outcome, &()) }
 }
 
-unsafe extern "C" fn submit(
-    page: *mut EMailConfigPage,
-    cancellable: *mut GCancellable,
-    callback: GAsyncReadyCallback,
-    user_data: gpointer,
-) {
-    guard("JmapSharingPage::submit", (), || {
-        // SAFETY: page is live; completes the GTask immediately.
-        let task = unsafe { g_task_new(page.cast(), cancellable, callback, user_data) };
-        // SAFETY: `task` is the new task. This completes it and releases the local reference.
-        unsafe {
-            g_task_return_boolean(task, GTRUE);
-            g_object_unref(task.cast());
-        }
-    });
-}
-
-unsafe extern "C" fn submit_finish(
-    _page: *mut EMailConfigPage,
-    result: *mut GAsyncResult,
-    error: *mut *mut glib_sys::GError,
-) -> glib_sys::gboolean {
-    guard("JmapSharingPage::submit_finish", GFALSE, || {
-        // SAFETY: result is the GTask created by submit.
-        unsafe { g_task_propagate_boolean(result.cast::<GTask>(), error) }
-    })
+#[cfg(test)]
+unsafe fn apply_offline_change(page: *mut GObject, offline: bool) {
+    // SAFETY: the contract of `page_load::apply_offline_change`.
+    unsafe { page_load::apply_offline_change::<SharingPage>(page, offline) }
 }
 
 #[cfg(test)]
