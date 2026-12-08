@@ -43,6 +43,9 @@
 # A scenario that names instances in its main() runs one Evolution for each
 # at the same time (see docs/gui-scenario-tests.md). In --live mode, the
 # second instance reads GUI_SCENARIO_JMAP_URL_2, _USER_2 and _PASSWORD_2.
+# GUI_SCENARIO_MAIL_IMAP_URL and _MAIL_SMTP_URL (imap:// and smtp://, _2 for
+# the second instance) give that instance stock IMAP and SMTP accounts in
+# Evolution instead of JMAP; the checks still read its server over JMAP.
 #
 # A scenario that compares against plain IMAP (item 175) needs
 # ci/dovecot-oracle.sh running first: `./ci/dovecot-oracle.sh start`. This
@@ -207,7 +210,11 @@ if [ "$host" -eq 0 ]; then
 		# A server on the loopback of the host (ci/cyrus-oracle.sh) is not
 		# in the namespace of the container. -T forwards its port to it.
 		forwards=""
-		for url in "$GUI_SCENARIO_JMAP_URL" ${GUI_SCENARIO_JMAP_URL_2:+"$GUI_SCENARIO_JMAP_URL_2"}; do
+		for url in "$GUI_SCENARIO_JMAP_URL" ${GUI_SCENARIO_JMAP_URL_2:+"$GUI_SCENARIO_JMAP_URL_2"} \
+			${GUI_SCENARIO_MAIL_IMAP_URL:+"$GUI_SCENARIO_MAIL_IMAP_URL"} \
+			${GUI_SCENARIO_MAIL_SMTP_URL:+"$GUI_SCENARIO_MAIL_SMTP_URL"} \
+			${GUI_SCENARIO_MAIL_IMAP_URL_2:+"$GUI_SCENARIO_MAIL_IMAP_URL_2"} \
+			${GUI_SCENARIO_MAIL_SMTP_URL_2:+"$GUI_SCENARIO_MAIL_SMTP_URL_2"}; do
 			read -r live_host live_port < <(host_and_port "$url")
 			case "$live_host" in
 			127.* | localhost | ::1)
@@ -267,6 +274,8 @@ if [ "$host" -eq 0 ]; then
 		live_env_args+=(-e GUI_SCENARIO_JMAP_URL -e GUI_SCENARIO_USER \
 			-e GUI_SCENARIO_PASSWORD -e GUI_SCENARIO_STATE_FILE \
 			-e GUI_SCENARIO_JMAP_URL_2 -e GUI_SCENARIO_USER_2 -e GUI_SCENARIO_PASSWORD_2 \
+			-e GUI_SCENARIO_MAIL_IMAP_URL -e GUI_SCENARIO_MAIL_SMTP_URL \
+			-e GUI_SCENARIO_MAIL_IMAP_URL_2 -e GUI_SCENARIO_MAIL_SMTP_URL_2 \
 			-e GUI_SCENARIO_SMTP_URL -e GUI_SCENARIO_SMTP_USER -e GUI_SCENARIO_SMTP_PASSWORD \
 			-e GUI_SCENARIO_COLLEAGUE_USER -e GUI_SCENARIO_COLLEAGUE_PASSWORD)
 		extra_flags=(--live)
@@ -433,6 +442,7 @@ instance_env() {
 	local index="$1" instance="$2" out="$3" run_dir="$4" suffix=""
 	[ "$index" -eq 0 ] || suffix="_$((index + 1))"
 	local user_var="GUI_SCENARIO_USER$suffix" password_var="GUI_SCENARIO_PASSWORD$suffix"
+	local imap_var="GUI_SCENARIO_MAIL_IMAP_URL$suffix" smtp_var="GUI_SCENARIO_MAIL_SMTP_URL$suffix"
 	local port=$((MOCK_PORT + 100 * index))
 	session_env=(
 		env -i
@@ -461,6 +471,8 @@ instance_env() {
 		GUI_SCENARIO_IMAP_PORT="${JMAP_LIVE_SERVER_IMAP_CONTAINER_PORT:-}"
 		GUI_SCENARIO_USER="${!user_var:-}"
 		GUI_SCENARIO_PASSWORD="${!password_var:-}"
+		GUI_SCENARIO_MAIL_IMAP_URL="${!imap_var:-}"
+		GUI_SCENARIO_MAIL_SMTP_URL="${!smtp_var:-}"
 		GUI_SCENARIO_INSTANCE="$instance"
 		GUI_SCENARIO_INSTANCES="$instance_list"
 		GUI_SCENARIO_SIGNALS="$signals"

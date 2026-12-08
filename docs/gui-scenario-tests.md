@@ -154,6 +154,12 @@ variables:
 | `GUI_SCENARIO_PASSWORD_2` | The password of that account |
 | `GUI_SCENARIO_COLLEAGUE_USER` | Optional: a second account on the server of the first instance |
 | `GUI_SCENARIO_COLLEAGUE_PASSWORD` | The password of that account |
+| `GUI_SCENARIO_MAIL_IMAP_URL_2` | Optional: `imap://host:port`. The second instance uses stock IMAP and SMTP for mail, not JMAP |
+| `GUI_SCENARIO_MAIL_SMTP_URL_2` | With the IMAP setting: `smtp://host:port`, with no authentication |
+
+The checks of a scenario still read the server of each instance over JMAP.
+`GUI_SCENARIO_MAIL_IMAP_URL` and `GUI_SCENARIO_MAIL_SMTP_URL` do the same for
+the first instance.
 
 Each instance writes to its own directory, for example
 `build/gui-scenario/<scenario>/alice/`. The run steps of the instances meet

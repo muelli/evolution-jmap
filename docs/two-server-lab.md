@@ -243,6 +243,7 @@ The script publishes these ports on `127.0.0.1` only:
 | 18580 | JMAP of server `b` (session at `/jmap/`) |
 | 18501 | web admin of the Cyrus image |
 | 18514 | IMAP of server `b` |
+| 18525 | SMTP of server `b`, with no authentication |
 
 Server `b` keeps no data: each start makes it again. The passwords are in
 `~/.local/state/two-server-lab-cyrus/passwords`. Cyrus accepts each
@@ -259,6 +260,18 @@ The script sets up server `b` as follows:
 - Postfix refuses an unknown recipient at `RCPT TO`. It sends all mail that
   is not for `b.test` to server `a`.
 - The SMTP size limit of Postfix is `LAB_B_MAX_SIZE`.
+- Postfix sends mail from port 18525 to all recipients, so that a client
+  with IMAP and SMTP (for example stock Evolution) can send as `bob`.
 
 The byte compare also leaves out `X-Cyrus-Session-Id` and `X-Sieve`. Cyrus
 adds them at delivery.
+
+To run the mail matrix through two Evolutions, with `alice` on JMAP and
+`bob` on stock IMAP and SMTP, add these settings to the command of
+"Two Evolutions at the same time" in `docs/gui-scenario-tests.md`:
+
+```console
+$ GUI_SCENARIO_MAIL_IMAP_URL_2=imap://127.0.0.1:18514 \
+  GUI_SCENARIO_MAIL_SMTP_URL_2=smtp://127.0.0.1:18525 \
+  ci/gui-scenario/run.sh --live two-server-mail-matrix
+```

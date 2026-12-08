@@ -13,7 +13,8 @@ Each case is a user action in the composer and checks of both servers:
 - non-ascii: a subject and names with non-ASCII characters. Bob's server
   and bob's message list show them decoded.
 - thread: bob replies to a message of alice, and alice forwards the reply
-  to bob. On each server the three messages are in one thread.
+  to bob. On each server the three messages are in one thread. Alice's
+  copy of the reply is compared with bob's Sent copy.
 - bcc: alice sends to bob with carol as Bcc. Bob's copy names no carol;
   alice's submission delivers to carol too.
 - send-later: alice uses File > Send Later > Custom Time with a time two
@@ -23,10 +24,13 @@ Each received copy is compared with alice's Sent copy byte by byte,
 without the fields a server adds in transit (ci/two-server-lab/rawcompare.py).
 GUI_SCENARIO_CASES=html,bcc runs only these cases. GUI_SCENARIO_BCC_ADDRESS
 sets the Bcc address (default carol on the server of bob).
+With GUI_SCENARIO_MAIL_IMAP_URL_2 and _MAIL_SMTP_URL_2, bob uses stock IMAP
+and SMTP in Evolution (ci/gui-scenario/run.sh).
 """
 
 import email
 import email.policy
+import glob
 import hashlib
 import os
 import random
@@ -77,6 +81,10 @@ from two_server import (
 TAG = str(int(time.time()))
 ALICE_NAME = "Ålice Ünïcode"
 BOB_NAME = "Bøb Ñandú 山田"
+# Stock Evolution keeps these in a Sent copy it appends over IMAP, not in the copy it sends.
+EVOLUTION_FIELDS = ("x-evolution-identity", "x-evolution-fcc", "x-evolution-transport",
+                    "x-evolution-source-folder", "x-evolution-source-message",
+                    "x-evolution-source-flags", "x-evolution-source")
 # Both instances read the files and alice's Sent copies here.
 FILES = os.path.join(os.path.dirname(SIGNALS), "files")
 # A 1x1 red PNG.
@@ -183,7 +191,7 @@ def sent_raw(jmap, subject):
 
 
 def share_sent(jmap, case, subject):
-    """Save alice's Sent copy of `subject` for bob, then tell bob the subject."""
+    """Save the Sent copy of `subject` for the peer, then tell the peer the subject."""
     raw = sent_raw(jmap, subject)
     with open(os.path.join(FILES, f"{case}.eml"), "wb") as out:
         out.write(raw)
@@ -192,13 +200,13 @@ def share_sent(jmap, case, subject):
 
 
 def received(jmap, case, subject, allow_missing=()):
-    """Return bob's copy of `subject` after a byte compare with alice's Sent copy."""
+    """Return this side's copy of `subject` after a byte compare with the Sent copy of the peer."""
     raw = jmap.download(one_copy(jmap, subject)["blobId"])
     with open(os.path.join(FILES, f"{case}.eml"), "rb") as source:
         sent = source.read()
     equal, detail = compare(sent, raw, allow_missing)
     if not equal:
-        raise ScenarioFailure(f"{case}: bob's copy differs from alice's Sent copy: {detail}")
+        raise ScenarioFailure(f"{case}: the copy of {INSTANCE} differs from the Sent copy: {detail}")
     say(f"server: {case}: {len(raw)} bytes; {detail}")
     return raw
 
@@ -228,6 +236,31 @@ def alice_html(jmap, peer):
     return subject
 
 
+def open_by_a_process(path):
+    """Return True if a process of this container has `path` open."""
+    for fd_dir in glob.glob("/proc/[0-9]*/fd"):
+        try:
+            links = [os.readlink(os.path.join(fd_dir, fd)) for fd in os.listdir(fd_dir)]
+        except OSError:
+            continue
+        if path in links:
+            return True
+    return False
+
+
+def wait_attachment_loaded(path):
+    """Wait until the composer has read the file at `path`.
+
+    Evolution 3.56 builds the message before it waits for a loading attachment,
+    so a Send during the load sends the message without it.
+    """
+    quiet = 0
+    while quiet < 4:
+        time.sleep(0.5)
+        quiet = 0 if open_by_a_process(path) else quiet + 1
+    say(f"no process has {os.path.basename(path)} open")
+
+
 def alice_attach(jmap, peer, size_name, size):
     subject = f"Attachment {size_name} {TAG}"
     path = write_file(f"attachment-{size_name}-{TAG}.bin", size)
@@ -236,6 +269,7 @@ def alice_attach(jmap, peer, size_name, size):
     pick_file("Add Attachment", path)
     wait_for(lambda: find(window(title), None, prefix=os.path.basename(path)),
              "the attachment in the composer")
+    wait_attachment_loaded(path)
     screenshot(f"attach-{size_name}")
     started = time.time()
     send(title)
@@ -313,6 +347,7 @@ def alice():
         select_folder(ACCOUNT, "Inbox")
         wait_for(lambda: find(message_list(), "table cell", reply), f"{reply!r} in the Inbox",
                  timeout=TRANSFER_SECONDS)
+        received(jmap, "thread-replied", reply, allow_missing=EVOLUTION_FIELDS)
         select_message(reply)
         menu_item("Message/Forward")
         forward_title = wait_for(lambda: window(f"Fwd: {reply}") and f"Fwd: {reply}",
@@ -436,7 +471,7 @@ def bob():
         reply = f"Re: {subject}"
         wait_for(lambda: window(reply), "the reply composer")
         send(reply)
-        tell("thread-replied", reply)
+        share_sent(jmap, "thread-replied", reply)
         forward = wait_peer("thread-forwarded", timeout=TRANSFER_SECONDS)
         bob_sees(forward)
         received(jmap, "thread-forwarded", forward)

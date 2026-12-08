@@ -37,6 +37,9 @@ IMAP_PORT = os.environ.get("GUI_SCENARIO_IMAP_PORT", "")
 LIVE_USER = os.environ.get("GUI_SCENARIO_USER", "")
 LIVE_PASSWORD = os.environ.get("GUI_SCENARIO_PASSWORD", "")
 LIVE_STATE_FILE = os.environ.get("GUI_SCENARIO_STATE_FILE", "")
+# Stock IMAP and SMTP for this instance instead of JMAP (ci/gui-scenario/run.sh).
+MAIL_IMAP_URL = os.environ.get("GUI_SCENARIO_MAIL_IMAP_URL", "")
+MAIL_SMTP_URL = os.environ.get("GUI_SCENARIO_MAIL_SMTP_URL", "")
 # A scenario with two Evolutions (see main's `instances`): the name of this
 # one, the names of all, and the directory where their run steps meet.
 INSTANCE = os.environ.get("GUI_SCENARIO_INSTANCE", "")
@@ -293,6 +296,77 @@ Enabled=true
 [Mail Identity]
 Name={sender}
 Address={address}
+""",
+    )
+    return name
+
+
+def write_imap_smtp_account(name, identity, user, imap_url, smtp_url, key="imap-smtp"):
+    """Write a stock IMAP account with an SMTP transport, as the account assistant makes it.
+
+    `imap_url` and `smtp_url` give the servers (imap://host:port, smtp://host:port).
+    IMAP logs in as `user`; SMTP has no authentication. Sent and Drafts are the
+    folders of the account. Return the display name.
+    """
+    imap = urllib.parse.urlsplit(imap_url)
+    smtp = urllib.parse.urlsplit(smtp_url)
+    if imap.scheme != "imap" or smtp.scheme != "smtp":
+        raise ScenarioFailure(f"need imap:// and smtp://, not {imap_url!r} and {smtp_url!r}")
+    write_source(
+        f"{key}-mail",
+        f"""[Data Source]
+DisplayName={name}
+Enabled=true
+
+[Mail Account]
+BackendName=imapx
+IdentityUid={key}-identity
+
+[Authentication]
+Host={imap.hostname}
+Port={imap.port}
+User={user}
+
+[Security]
+Method=none
+""",
+    )
+    sender, address = identity
+    write_source(
+        f"{key}-identity",
+        f"""[Data Source]
+DisplayName={sender}
+Enabled=true
+
+[Mail Identity]
+Name={sender}
+Address={address}
+
+[Mail Submission]
+TransportUid={key}-transport
+SentFolder=folder://{key}-mail/Sent
+UseSentFolder=true
+
+[Mail Composition]
+DraftsFolder=folder://{key}-mail/Drafts
+""",
+    )
+    write_source(
+        f"{key}-transport",
+        f"""[Data Source]
+DisplayName={name} transport
+Enabled=true
+
+[Mail Transport]
+BackendName=smtp
+
+[Authentication]
+Host={smtp.hostname}
+Port={smtp.port}
+User=
+
+[Security]
+Method=none
 """,
     )
     return name
