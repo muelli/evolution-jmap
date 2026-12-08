@@ -33,6 +33,7 @@
 
 use std::cell::RefCell;
 use std::ffi::{CStr, c_int};
+#[cfg(test)]
 use std::ptr;
 use std::sync::{Arc, Mutex};
 
@@ -56,22 +57,26 @@ use gio_sys::{
     g_task_run_in_thread, g_task_set_task_data,
 };
 use glib_sys::{GError, GFALSE, GTRUE, GType, g_error_new_literal, gboolean, gpointer};
+#[cfg(test)]
+use gobject_sys::g_object_ref;
 use gobject_sys::{
-    G_CONNECT_DEFAULT, GObject, GObjectClass, GTypeInstance, g_object_ref, g_object_unref,
-    g_signal_connect_data, g_signal_connect_object, g_type_check_instance_is_a, g_type_from_name,
+    GObject, GObjectClass, GTypeInstance, g_object_unref, g_signal_connect_data,
+    g_type_check_instance_is_a,
 };
 use jmap_backend_core::callback::gcallback;
 use jmap_backend_core::error::cstring_lossy;
-use jmap_backend_core::i18n::{N_, translate, translate_static, translate_with};
+use jmap_backend_core::i18n::{N_, translate, translate_static};
 use jmap_backend_core::marshal::read_string;
 use jmap_backend_core::object_data::ObjectData;
 use jmap_backend_core::subclass::{InterfaceDecl, InterfaceImpl, ObjectSubclass, TypeSizes};
-use jmap_backend_core::trampoline::{guard, log_critical};
+use jmap_backend_core::trampoline::guard;
 use jmap_backend_core::weak::WeakBackend;
 use jmap_proto::State;
 
-use crate::link::{self, AccountLink, LoadOutcome, SendSource};
-use crate::page_load::{self, LoadWait, Settled, ShellChange};
+#[cfg(test)]
+use crate::link::LoadOutcome;
+use crate::link::{self, AccountLink, SendSource};
+use crate::page_load::{self, LoadWait, LoadedPage, ShellChange};
 use crate::status_bar::{StatusBar, StatusKind};
 use crate::vacation::form::VacationForm;
 use crate::vacation::io;
@@ -101,7 +106,7 @@ const LOAD_FAILED: &CStr = N_(c"The autoresponder could not be read: %1$s");
 /// All page state, in a box as qdata. It holds the widget pointers (main
 /// thread only) and the account link from the load. The `Arc` shares the
 /// link with the `GTask` submit threads.
-struct UiState {
+pub(crate) struct UiState {
     /// The account source, for a later load and for the settings of a save.
     load: LoadWait,
     link: Option<Arc<AccountLink>>,
@@ -117,7 +122,7 @@ struct UiState {
     status: StatusBar,
     grid: *mut GtkWidget,
     /// Item 180(c)'s "went offline while the page was open" half: true once
-    /// [`apply_offline_change`] has made this page read-only. A page whose
+    /// [`page_load::apply_offline_change`] has made this page read-only. A page whose
     /// initial load never finished (`link` is still `None`) never sets this:
     /// it already shows its own offline message.
     offline: bool,
@@ -341,22 +346,7 @@ unsafe fn build_widgets_with(page: *mut GObject, shell: *mut GObject) {
             0,
         );
 
-        // Watch the online state of the shell, so that an open page goes
-        // read-only at once. The page's dispose removes both connections.
-        if !shell.is_null() {
-            for signal in [c"notify::online", c"notify::network-available"] {
-                g_signal_connect_object(
-                    shell.cast(),
-                    signal.as_ptr(),
-                    gcallback(
-                        on_shell_online_changed
-                            as unsafe extern "C" fn(*mut GObject, gpointer, gpointer),
-                    ),
-                    page.cast(),
-                    G_CONNECT_DEFAULT,
-                );
-            }
-        }
+        page_load::connect_shell::<VacationPage>(page, shell);
 
         let ui = RefCell::new(UiState {
             load: LoadWait::default(),
@@ -400,232 +390,142 @@ unsafe extern "C" fn on_toggled(_button: *mut GObject, page: gpointer) {
     });
 }
 
-/// Item 180(c)'s "went offline while the page was open" half. Leaves the
-/// buffer and the other fields untouched: only the check button's and the
-/// grid's sensitivity, and the status note, change. A page with no link
-/// that waits for the shell starts its load when the shell goes online. A
-/// page with no link for a different cause keeps its message.
-///
-/// # Safety
-///
-/// `page` must be a live page whose widgets are still alive.
-unsafe fn apply_offline_change(page: *mut GObject, offline: bool) {
-    // SAFETY: the page is live, per the contract of this function.
-    let Some(cell) = (unsafe { state(page) }) else {
-        return;
-    };
-    let change = {
-        let mut ui = cell.borrow_mut();
-        let ui = &mut *ui;
-        ui.load
-            .shell_change(ui.link.is_some(), &mut ui.offline, offline)
-    };
-    match change {
-        ShellChange::Ignore => return,
-        ShellChange::Reload => {
-            // SAFETY: the page is live, and this runs on the main loop.
-            unsafe { start_load(page) };
-            return;
-        }
-        ShellChange::Apply => {}
-    }
-    let (enabled, grid, status) = {
-        let ui = cell.borrow();
-        (ui.enabled, ui.grid, ui.status)
-    };
-    // SAFETY: these are live children of the page. No borrow of `cell` is
-    // held during these calls.
-    unsafe {
-        if offline {
-            gtk_widget_set_sensitive(enabled, GFALSE);
-            gtk_widget_set_sensitive(grid, GFALSE);
-            status.set(&translate(OFFLINE), StatusKind::Warning);
-        } else {
-            gtk_widget_set_sensitive(enabled, GTRUE);
-            let on = get_bool(enabled.cast());
-            gtk_widget_set_sensitive(grid, if on { GTRUE } else { GFALSE });
-            status.set("", StatusKind::Info);
-        }
-    }
-}
-
-/// The handler of `notify::online` and `notify::network-available` on the
-/// shell. Each signal makes it read [`link::shell_is_offline`] again and
-/// apply a change.
-///
-/// # Safety
-///
-/// The GLib signal system calls this with the page as the data pointer.
-unsafe extern "C" fn on_shell_online_changed(
-    _shell: *mut GObject,
-    _pspec: gpointer,
-    page: gpointer,
-) {
-    guard("JmapVacationPage::shell-notify", (), || {
-        // SAFETY: the page is live and not disposed. Its dispose removes this
-        // connection, and the emission holds a reference to the page.
-        // SAFETY: this handler runs on the main loop, the same thread that
-        // writes the shell's `online` and `network-available` properties.
-        let offline = unsafe { link::shell_is_offline() };
-        // SAFETY: as `apply_offline_change`.
-        unsafe { apply_offline_change(page.cast(), offline) };
-    });
-}
-
 /// Makes the registered page for the account of `connect_source` and starts
 /// its load. Returns NULL if the type or the instance is missing.
 ///
-/// A missing type means that [`crate::module::load`] did not run. The
-/// function logs this, because a missing page looks the same as a refused
-/// gate.
-///
 /// # Safety
 ///
-/// `connect_source` must be a valid `ESource`. The function keeps a reference
-/// to it during the load.
+/// `connect_source` must be a valid `ESource`. Call on the main loop. The
+/// page keeps a reference to the source.
 pub unsafe fn create(connect_source: *mut ESource) -> *mut EMailConfigPage {
-    // SAFETY: NAME is a 'static NUL-terminated string.
-    let gtype = unsafe { g_type_from_name(NAME.as_ptr()) };
-    if gtype == 0 {
-        log_critical("JmapVacationPage: not registered; was the module loaded?");
-        return ptr::null_mut();
-    }
-    // SAFETY: the widget type is registered. The new GtkWidget is floating,
-    // and the container of e_mail_config_notebook_add_page sinks it.
-    let page = unsafe {
-        gobject_sys::g_object_new_with_properties(gtype, 0, ptr::null_mut(), ptr::null())
-    };
-    if page.is_null() {
-        return ptr::null_mut();
-    }
-
-    // SAFETY: the source is valid, per the contract of this function. The
-    // page owns the reference and releases it.
-    let page_source = unsafe { SendSource::adopt(g_object_ref(connect_source.cast()).cast()) };
-    // SAFETY: `page` is the live new page, on the main loop.
-    if let Some(cell) = unsafe { state(page) } {
-        cell.borrow_mut().load.set_source(page_source);
-    }
-    // SAFETY: `page` is the live new instance, and `create` runs on the main loop.
-    unsafe { start_load(page) };
-
-    page.cast()
+    // SAFETY: the contract of this function.
+    unsafe { page_load::create::<VacationPage>(connect_source) }
 }
 
-/// Starts the load of the page from its source. If the shell is offline, the
-/// answer is [`LoadOutcome::Offline`] and no network call runs.
-///
-/// # Safety
-///
-/// `page` must be a live page. Call on the main loop.
-unsafe fn start_load(page: *mut GObject) {
-    // SAFETY: the page is live, per the contract of this function.
-    let Some(cell) = (unsafe { state(page) }) else {
-        return;
-    };
-    let Some(source) = cell.borrow().load.source() else {
-        return;
-    };
-    let load = |link: AccountLink| {
+impl LoadedPage for VacationPage {
+    type State = UiState;
+    type Loaded = (Arc<AccountLink>, VacationForm, State);
+    type Context = ();
+
+    const NAME: &'static CStr = NAME;
+    const LOG_NAME: &'static str = "vacation";
+    const NOT_OFFERED: &'static CStr = NOT_OFFERED;
+    const OFFLINE: &'static CStr = OFFLINE;
+    const LOAD_FAILED: &'static CStr = LOAD_FAILED;
+
+    unsafe fn state<'a>(page: *mut GObject) -> Option<&'a RefCell<UiState>> {
+        // SAFETY: the contract of this method.
+        unsafe { state(page) }
+    }
+
+    fn load_wait(ui: &mut UiState) -> &mut LoadWait {
+        &mut ui.load
+    }
+
+    fn shell_change(ui: &mut UiState, offline: bool) -> ShellChange {
+        ui.load
+            .shell_change(ui.link.is_some(), &mut ui.offline, offline)
+    }
+
+    fn status(ui: &UiState) -> StatusBar {
+        ui.status
+    }
+
+    unsafe fn context(_source: &SendSource) {}
+
+    fn load(link: AccountLink) -> Result<Self::Loaded, String> {
         let loaded = io::load(&link)?;
         let form = VacationForm::from_response(&loaded.response);
         Ok((Arc::new(link), form, loaded.state))
-    };
-    let finish = |page: *mut GObject, outcome| {
-        // SAFETY: `with_strong` gives the live page.
-        unsafe { apply_outcome(page, outcome) };
-    };
-    // SAFETY: `page` is live, and this runs on the main loop, per the contract.
-    unsafe { page_load::spawn_load(page, source, load, finish) };
+    }
+
+    unsafe fn fill(
+        _page: *mut GObject,
+        cell: &RefCell<UiState>,
+        (link, form, load_state): Self::Loaded,
+        _context: &(),
+    ) -> bool {
+        if !link.features.vacation {
+            return false;
+        }
+        // Copy the widget pointers in a short borrow, and release it before a
+        // widget call. `set_bool` on `enabled` emits `"toggled"`
+        // synchronously when the value changes (an enabled responder does
+        // this). Then `on_toggled` borrows this `RefCell` again. A
+        // `borrow_mut` held across that call causes a panic ("already
+        // mutably borrowed").
+        let (enabled, from_date, to_date, subject, buffer, status, grid) = {
+            let ui = cell.borrow();
+            (
+                ui.enabled,
+                ui.from_date,
+                ui.to_date,
+                ui.subject,
+                ui.buffer,
+                ui.status,
+                ui.grid,
+            )
+        };
+        // SAFETY: these are live children of the page. No borrow of `cell` is
+        // held during these calls.
+        unsafe {
+            set_bool(enabled.cast(), form.enabled);
+            set_date(from_date, &form.from_date);
+            set_date(to_date, &form.to_date);
+            set_text(subject.cast(), &form.subject);
+            set_text(buffer.cast(), &form.body);
+            status.set("", StatusKind::Info);
+            gtk_widget_set_sensitive(enabled, GTRUE);
+            gtk_widget_set_sensitive(grid, if form.enabled { GTRUE } else { GFALSE });
+        }
+        let mut ui = cell.borrow_mut();
+        ui.baseline = Some(form);
+        ui.link = Some(link);
+        ui.state = Some(load_state);
+        true
+    }
+
+    unsafe fn show_offline(cell: &RefCell<UiState>, offline: bool) {
+        let (enabled, grid, status) = {
+            let ui = cell.borrow();
+            (ui.enabled, ui.grid, ui.status)
+        };
+        // SAFETY: these are live children of the page. No borrow of `cell` is
+        // held during these calls.
+        unsafe {
+            if offline {
+                gtk_widget_set_sensitive(enabled, GFALSE);
+                gtk_widget_set_sensitive(grid, GFALSE);
+                status.set(&translate(OFFLINE), StatusKind::Warning);
+            } else {
+                gtk_widget_set_sensitive(enabled, GTRUE);
+                let on = get_bool(enabled.cast());
+                gtk_widget_set_sensitive(grid, if on { GTRUE } else { GFALSE });
+                status.set("", StatusKind::Info);
+            }
+        }
+    }
 }
 
-/// Fills the widgets with the load result, or shows why the load failed.
-/// The weak reference of dispatch makes sure that this runs on the main loop
-/// and that the page is alive.
-///
-/// # Safety
-///
-/// `page` must be the live page of the load.
+#[cfg(test)]
+unsafe fn start_load(page: *mut GObject) {
+    // SAFETY: the contract of `page_load::start_load`.
+    unsafe { page_load::start_load::<VacationPage>(page) }
+}
+
+#[cfg(test)]
 unsafe fn apply_outcome(
     page: *mut GObject,
     outcome: LoadOutcome<(Arc<AccountLink>, VacationForm, State)>,
 ) {
-    // SAFETY: the page is live, per the contract. The reference ends with this call.
-    let Some(cell) = (unsafe { state(page) }) else {
-        return;
-    };
-    // SAFETY: the load answer arrives on the main loop.
-    match unsafe { page_load::settle(outcome) } {
-        Settled::Loaded((link, form, load_state)) if link.features.vacation => {
-            // Copy the widget pointers in a short borrow, and release it
-            // before a widget call. `set_bool` on `enabled` emits `"toggled"`
-            // synchronously when the value changes (an enabled responder does
-            // this). Then `on_toggled` borrows this `RefCell` again. A
-            // `borrow_mut` held across that call causes a panic ("already
-            // mutably borrowed").
-            let (enabled, from_date, to_date, subject, buffer, status, grid) = {
-                let ui = cell.borrow();
-                (
-                    ui.enabled,
-                    ui.from_date,
-                    ui.to_date,
-                    ui.subject,
-                    ui.buffer,
-                    ui.status,
-                    ui.grid,
-                )
-            };
-            // SAFETY: these are live children of the page. No borrow of
-            // `cell` is held during these calls.
-            unsafe {
-                set_bool(enabled.cast(), form.enabled);
-                set_date(from_date, &form.from_date);
-                set_date(to_date, &form.to_date);
-                set_text(subject.cast(), &form.subject);
-                set_text(buffer.cast(), &form.body);
-                status.set("", StatusKind::Info);
-                gtk_widget_set_sensitive(enabled, GTRUE);
-                gtk_widget_set_sensitive(grid, if form.enabled { GTRUE } else { GFALSE });
-            }
-            {
-                let mut ui = cell.borrow_mut();
-                ui.baseline = Some(form);
-                ui.link = Some(link);
-                ui.state = Some(load_state);
-            }
-            // The shell can go offline during the load. Its handler finds
-            // no link then, so read the state again.
-            // SAFETY: this runs on the main loop, and the page is live.
-            unsafe {
-                let offline = link::shell_is_offline();
-                apply_offline_change(page, offline);
-            }
-        }
-        Settled::Loaded(_) => {
-            let status = cell.borrow().status;
-            // SAFETY: the bar is a live child of the page.
-            unsafe { status.set(&translate(NOT_OFFERED), StatusKind::Info) };
-        }
-        Settled::Retry => {
-            // SAFETY: the page is live, and this runs on the main loop.
-            unsafe { start_load(page) };
-        }
-        Settled::Offline => {
-            let status = {
-                let mut ui = cell.borrow_mut();
-                ui.load.wait();
-                ui.status
-            };
-            // SAFETY: as above.
-            unsafe { status.set(&translate(OFFLINE), StatusKind::Warning) };
-        }
-        Settled::Failed(message) => {
-            let text = translate_with(LOAD_FAILED, &[&message]);
-            let status = cell.borrow().status;
-            // SAFETY: as above.
-            unsafe { status.set(&text, StatusKind::BlockingError) };
-        }
-    }
+    // SAFETY: the contract of `page_load::apply_outcome`.
+    unsafe { page_load::apply_outcome::<VacationPage>(page, outcome, &()) }
+}
+
+#[cfg(test)]
+unsafe fn apply_offline_change(page: *mut GObject, offline: bool) {
+    // SAFETY: the contract of `page_load::apply_offline_change`.
+    unsafe { page_load::apply_offline_change::<VacationPage>(page, offline) }
 }
 
 /// The data that one submit writes, for the `GTask` thread. The link keeps
