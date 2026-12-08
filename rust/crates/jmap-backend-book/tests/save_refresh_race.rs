@@ -4,17 +4,36 @@
 //! Deterministic concurrency tests for contact saves racing with refreshes on
 //! a live `EBookMetaBackend` and `EBookCache`.
 
-use std::ffi::CString;
-use std::sync::Arc;
-use std::sync::mpsc;
+use std::ffi::{CStr, CString, c_char, c_int};
+use std::ptr;
+use std::sync::{Arc, OnceLock, mpsc};
 use std::thread;
 use std::time::Duration;
 
 use eds_sys::compat::e_vcard_to_string_vcard_30;
-use eds_sys::{E_CONTACT_EMAIL_1, E_CONTACT_FULL_NAME, e_contact_set};
-use glib_sys::g_free;
-use gobject_sys::{g_object_ref, g_object_unref};
+use eds_sys::{
+    E_CONTACT_EMAIL_1, E_CONTACT_FULL_NAME, E_CONTACT_NOTE, E_CONTACT_UID,
+    E_SOURCE_EXTENSION_ADDRESS_BOOK, E_SOURCE_EXTENSION_AUTHENTICATION,
+    E_SOURCE_EXTENSION_SECURITY, EBackend, EBookBackend, EBookBackendSync, EBookCache,
+    EBookMetaBackend, EContact, ESource, ESourceClass, e_backend_set_online,
+    e_book_backend_set_writable, e_book_backend_sync_modify_contacts, e_book_cache_get_contact,
+    e_book_cache_new, e_book_meta_backend_refresh_sync, e_book_meta_backend_set_cache,
+    e_book_meta_backend_set_connected_writable, e_book_meta_backend_set_ever_connected,
+    e_contact_get_const, e_contact_set, e_source_authentication_set_host,
+    e_source_authentication_set_method, e_source_authentication_set_port, e_source_get_extension,
+    e_source_get_type, e_source_get_uid, e_source_security_set_secure,
+};
+use gio_sys::{G_IO_ERROR_CONNECTION_REFUSED, GCancellable, g_initable_new, g_io_error_quark};
+use glib_sys::{
+    GError, GFALSE, GSList, GTRUE, g_error_free, g_free, g_set_error_literal, g_slist_free_full,
+    g_strdup, gboolean, gpointer,
+};
+use gobject_sys::{
+    GObject, g_object_new, g_object_ref, g_object_unref, g_type_register_static_simple,
+};
+use jmap_backend_book::backend::JmapBookBackend;
 use jmap_backend_core::marshal::read_string;
+use jmap_backend_core::subclass::register_static;
 use jmap_book_sync::edit_base;
 use jmap_client::{Client, Credentials};
 use jmap_mock::{HoldPoint, MockServer};
@@ -22,7 +41,7 @@ use jmap_proto::contacts::ContactCard;
 use serde_json::json;
 
 mod common;
-use common::live::LiveBookBackend;
+use common::live::{LiveBookBackend, TempDir, assert_no_gerror};
 
 const WAIT: Duration = Duration::from_secs(5);
 
@@ -377,5 +396,973 @@ fn create_racing_with_refresh_removes_contact_deleted_remotely() {
     assert!(
         backend.try_cached_contact_vcard(&created_uid).is_none(),
         "cache kept a zombie contact after remote delete raced with create"
+    );
+}
+
+const OLD_TOKEN: &str = "book-race-old-token";
+const FRESH_TOKEN: &str = "book-race-fresh-token";
+
+unsafe extern "C" fn scripted_token(
+    source: *mut ESource,
+    _cancellable: *mut GCancellable,
+    token: *mut *mut c_char,
+    expires_in: *mut c_int,
+    error: *mut *mut GError,
+) -> gboolean {
+    // SAFETY: EDS invokes the vfunc on a live source whose uid it owns.
+    let uid = unsafe { CStr::from_ptr(e_source_get_uid(source)) }
+        .to_string_lossy()
+        .into_owned();
+    match uid.split_once(':').map_or(uid.as_str(), |(key, _)| key) {
+        "fresh" => {
+            // SAFETY: caller owns out-parameters; `g_strdup` allocates a GLib string.
+            unsafe {
+                *token = g_strdup(c"book-race-fresh-token".as_ptr());
+                *expires_in = 3600;
+            }
+            GTRUE
+        }
+        "rejected" => {
+            // SAFETY: `error` is writable; GLib copies the message literal.
+            unsafe {
+                g_set_error_literal(
+                    error,
+                    g_io_error_quark(),
+                    G_IO_ERROR_CONNECTION_REFUSED,
+                    c"invalid_grant".as_ptr(),
+                );
+            }
+            GFALSE
+        }
+        other => panic!("unexpected scripted source uid: {other}"),
+    }
+}
+
+unsafe extern "C" fn scripted_source_class_init(class: gpointer, _data: gpointer) {
+    // SAFETY: GLib passes the class struct for our `ESource` subclass.
+    let class = unsafe { &mut *class.cast::<ESourceClass>() };
+    class.get_oauth2_access_token_sync = Some(scripted_token);
+}
+
+fn scripted_source_type() -> glib_sys::GType {
+    static TYPE: OnceLock<glib_sys::GType> = OnceLock::new();
+    *TYPE.get_or_init(|| {
+        // SAFETY: unique static type name and exact `ESourceClass`/`ESource` sizes.
+        let gtype = unsafe {
+            g_type_register_static_simple(
+                e_source_get_type(),
+                c"JmapBookRaceScriptedOAuth2Source".as_ptr(),
+                size_of::<ESourceClass>() as u32,
+                Some(scripted_source_class_init),
+                size_of::<ESource>() as u32,
+                None,
+                0,
+            )
+        };
+        assert_ne!(gtype, 0, "registering scripted source type failed");
+        gtype
+    })
+}
+
+/// Real `EBookMetaBackend` + SQLite `EBookCache` backed by a scripted OAuth 2.0 `ESource`.
+struct ScriptedLiveBookBackend {
+    raw: *mut EBookMetaBackend,
+    cache: *mut EBookCache,
+    source: *mut ESource,
+    _dir: TempDir,
+}
+
+// SAFETY: `EBookMetaBackend` and `EBookCache` are thread-safe refcounted GObjects.
+unsafe impl Send for ScriptedLiveBookBackend {}
+unsafe impl Sync for ScriptedLiveBookBackend {}
+
+impl ScriptedLiveBookBackend {
+    fn new(uid: &str, server: &MockServer, book_id: &jmap_proto::Id, token: &str) -> Self {
+        let dir = TempDir::new("book-race-oauth2");
+        let port: u16 = server
+            .origin()
+            .rsplit_once(':')
+            .expect("origin has port")
+            .1
+            .parse()
+            .expect("numeric port");
+        let c_uid = CString::new(uid).unwrap();
+        let mut error: *mut GError = ptr::null_mut();
+        // SAFETY: `ESource` subclass is `GInitable`, property list is NUL-terminated.
+        let source = unsafe {
+            g_initable_new(
+                scripted_source_type(),
+                ptr::null_mut(),
+                &mut error,
+                c"uid".as_ptr(),
+                c_uid.as_ptr(),
+                ptr::null::<c_char>(),
+            )
+        }
+        .cast::<ESource>();
+        assert_no_gerror(error, "g_initable_new");
+        assert!(!source.is_null());
+
+        // SAFETY: live source; extensions are owned by the source.
+        unsafe {
+            let _ = e_source_get_extension(source, E_SOURCE_EXTENSION_ADDRESS_BOOK.as_ptr());
+            let auth = e_source_get_extension(source, E_SOURCE_EXTENSION_AUTHENTICATION.as_ptr());
+            e_source_authentication_set_host(auth.cast(), c"127.0.0.1".as_ptr());
+            e_source_authentication_set_port(auth.cast(), port);
+            e_source_authentication_set_method(auth.cast(), c"OAuth2".as_ptr());
+            let sec = e_source_get_extension(source, E_SOURCE_EXTENSION_SECURITY.as_ptr());
+            e_source_security_set_secure(sec.cast(), GFALSE);
+        }
+
+        let gtype = register_static::<JmapBookBackend>();
+        assert_ne!(gtype, 0, "JmapBookBackend failed to register");
+        // SAFETY: registered type and valid construct properties.
+        let raw = unsafe {
+            g_object_new(
+                gtype,
+                c"source".as_ptr(),
+                source,
+                ptr::null::<std::ffi::c_void>(),
+            )
+        }
+        .cast::<EBookMetaBackend>();
+        assert!(!raw.is_null(), "g_object_new returned NULL");
+
+        let db_path = CString::new(
+            std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+                .join(format!("book-race-oauth2-{uid}-{}.db", std::process::id()))
+                .to_str()
+                .expect("utf8 path"),
+        )
+        .expect("cstring path");
+        let _ = std::fs::remove_file(db_path.to_str().unwrap());
+        let mut error: *mut GError = ptr::null_mut();
+        // SAFETY: valid path, live source, and writable error out-parameter.
+        let cache =
+            unsafe { e_book_cache_new(db_path.as_ptr(), source, ptr::null_mut(), &mut error) };
+        assert_no_gerror(error, "e_book_cache_new");
+        assert!(!cache.is_null());
+
+        let client = Client::connect(server.origin(), Credentials::bearer(token)).expect("connect");
+        let sync = jmap_book_sync::BookSync::new(client, server.account_id(), book_id.clone());
+        // SAFETY: `raw` is a live `JmapBookBackend`.
+        unsafe {
+            e_book_meta_backend_set_cache(raw, cache);
+            (*raw.cast::<JmapBookBackend>()).store_connection(sync);
+            e_backend_set_online(raw.cast::<EBackend>(), GTRUE);
+            e_book_backend_set_writable(raw.cast::<EBookBackend>(), GTRUE);
+            e_book_meta_backend_set_ever_connected(raw, GTRUE);
+            e_book_meta_backend_set_connected_writable(raw, GTRUE);
+        }
+
+        Self {
+            raw,
+            cache,
+            source,
+            _dir: dir,
+        }
+    }
+
+    fn refresh(&self) {
+        let mut error: *mut GError = ptr::null_mut();
+        // SAFETY: live backend and writable error out-parameter.
+        let ok = unsafe { e_book_meta_backend_refresh_sync(self.raw, ptr::null_mut(), &mut error) };
+        assert_no_gerror(error, "e_book_meta_backend_refresh_sync");
+        assert_eq!(ok, GTRUE, "refresh failed");
+    }
+
+    fn try_cached_contact_vcard(&self, uid: &str) -> Option<String> {
+        let c_uid = CString::new(uid).expect("uid cstring");
+        let mut contact: *mut EContact = ptr::null_mut();
+        let mut error: *mut GError = ptr::null_mut();
+        // SAFETY: live cache and valid out-parameters.
+        let ok = unsafe {
+            e_book_cache_get_contact(
+                self.cache,
+                c_uid.as_ptr(),
+                GFALSE,
+                &mut contact,
+                ptr::null_mut(),
+                &mut error,
+            )
+        };
+        if !error.is_null() {
+            // SAFETY: owned GError from `e_book_cache_get_contact`.
+            unsafe { g_error_free(error) };
+        }
+        if ok == GFALSE || contact.is_null() {
+            return None;
+        }
+        // SAFETY: live contact ref returned by cache, unreffed below.
+        unsafe {
+            let raw_str = e_vcard_to_string_vcard_30(contact.cast());
+            let vcard = read_string(raw_str);
+            g_free(raw_str.cast());
+            g_object_unref(contact.cast());
+            vcard
+        }
+    }
+
+    fn cached_contact_fields(&self, uid: &str) -> (Option<String>, Option<String>) {
+        let c_uid = CString::new(uid).expect("uid cstring");
+        let mut contact: *mut EContact = ptr::null_mut();
+        let mut error: *mut GError = ptr::null_mut();
+        // SAFETY: live cache and writable out-parameters.
+        let ok = unsafe {
+            e_book_cache_get_contact(
+                self.cache,
+                c_uid.as_ptr(),
+                GFALSE,
+                &mut contact,
+                ptr::null_mut(),
+                &mut error,
+            )
+        };
+        assert_no_gerror(error, "e_book_cache_get_contact");
+        assert_eq!(ok, GTRUE, "contact not in cache");
+        // SAFETY: live contact owned by this call, unreffed before returning.
+        unsafe {
+            let email = read_string(e_contact_get_const(contact, E_CONTACT_EMAIL_1).cast());
+            let note = read_string(e_contact_get_const(contact, E_CONTACT_NOTE).cast());
+            g_object_unref(contact.cast());
+            (email, note)
+        }
+    }
+
+    fn modify_contact(&self, vcard: &str) -> Result<Option<String>, String> {
+        let c_vcard = CString::new(vcard).expect("vcard cstring");
+        let vcards = [c_vcard.as_ptr(), ptr::null()];
+        let mut out_contacts: *mut GSList = ptr::null_mut();
+        let mut error: *mut GError = ptr::null_mut();
+        // SAFETY: live backend, NULL-terminated vcard array, writable out-parameters.
+        let ok = unsafe {
+            e_book_backend_sync_modify_contacts(
+                self.raw.cast::<EBookBackendSync>(),
+                vcards.as_ptr(),
+                0,
+                &mut out_contacts,
+                ptr::null_mut(),
+                &mut error,
+            )
+        };
+        let returned_note = if ok == GTRUE && !out_contacts.is_null() {
+            // SAFETY: `out_contacts` holds an `EContact *` allocated by EDS.
+            unsafe {
+                let contact = (*out_contacts).data.cast::<EContact>();
+                if !contact.is_null() {
+                    read_string(e_contact_get_const(contact, E_CONTACT_NOTE).cast())
+                } else {
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        unsafe extern "C" fn unref_obj(ptr: *mut std::ffi::c_void) {
+            // SAFETY: each element in `out_contacts` is an owned `EContact`.
+            unsafe { g_object_unref(ptr.cast()) };
+        }
+        // SAFETY: frees the list and unrefs each returned `EContact`.
+        unsafe { g_slist_free_full(out_contacts, Some(unref_obj)) };
+        if ok == GTRUE {
+            assert_no_gerror(error, "modify_contacts returned TRUE with error");
+            Ok(returned_note)
+        } else {
+            let msg = if error.is_null() {
+                "unknown error".to_owned()
+            } else {
+                // SAFETY: owned non-NULL GError.
+                let s = unsafe { CStr::from_ptr((*error).message) }
+                    .to_string_lossy()
+                    .into_owned();
+                // SAFETY: frees the owned GError once.
+                unsafe { g_error_free(error) };
+                s
+            };
+            Err(msg)
+        }
+    }
+}
+
+impl Drop for ScriptedLiveBookBackend {
+    fn drop(&mut self) {
+        // SAFETY: each holds one owned reference.
+        unsafe {
+            g_object_unref(self.cache.cast());
+            g_object_unref(self.raw.cast());
+            g_object_unref(self.source.cast::<GObject>());
+        }
+    }
+}
+
+fn modify_contacts_batch(
+    backend: &LiveBookBackend,
+    vcards: &[String],
+) -> Result<Vec<(String, Option<String>)>, String> {
+    let c_vcards: Vec<CString> = vcards
+        .iter()
+        .map(|v| CString::new(v.as_str()).expect("vcard cstring"))
+        .collect();
+    let mut ptrs: Vec<*const c_char> = c_vcards.iter().map(|c| c.as_ptr()).collect();
+    ptrs.push(ptr::null());
+    let mut out_contacts: *mut GSList = ptr::null_mut();
+    let mut error: *mut GError = ptr::null_mut();
+    // SAFETY: live backend, NULL-terminated vcard array, writable out-parameters.
+    let ok = unsafe {
+        e_book_backend_sync_modify_contacts(
+            backend.raw.cast::<EBookBackendSync>(),
+            ptrs.as_ptr(),
+            0,
+            &mut out_contacts,
+            ptr::null_mut(),
+            &mut error,
+        )
+    };
+    let mut results = Vec::new();
+    if ok == GTRUE {
+        let mut link = out_contacts;
+        while !link.is_null() {
+            // SAFETY: each element in `out_contacts` is a live `EContact *`.
+            unsafe {
+                let contact = (*link).data.cast::<EContact>();
+                if !contact.is_null() {
+                    let uid = read_string(e_contact_get_const(contact, E_CONTACT_UID).cast())
+                        .expect("returned contact has UID");
+                    let note = read_string(e_contact_get_const(contact, E_CONTACT_NOTE).cast());
+                    results.push((uid, note));
+                }
+                link = (*link).next;
+            }
+        }
+    }
+    unsafe extern "C" fn unref_obj(ptr: *mut std::ffi::c_void) {
+        // SAFETY: each element in `out_contacts` is an owned `EContact`.
+        unsafe { g_object_unref(ptr.cast()) };
+    }
+    // SAFETY: frees the list and unrefs each returned `EContact`.
+    unsafe { g_slist_free_full(out_contacts, Some(unref_obj)) };
+    if ok == GTRUE {
+        assert_no_gerror(error, "modify_contacts returned TRUE with error");
+        Ok(results)
+    } else {
+        let msg = if error.is_null() {
+            "unknown error".to_owned()
+        } else {
+            // SAFETY: owned non-NULL GError.
+            let s = unsafe { CStr::from_ptr((*error).message) }
+                .to_string_lossy()
+                .into_owned();
+            // SAFETY: frees the owned GError once.
+            unsafe { g_error_free(error) };
+            s
+        };
+        Err(msg)
+    }
+}
+
+#[test]
+fn create_contacts_without_a_concurrent_refresh_succeeds_without_reconcile() {
+    let server = MockServer::builder().start();
+    let account_id = server.account_id();
+    let book_id = server.with_account_mut(account_id, |account| {
+        account.seed_address_book("Personal", true)
+    });
+
+    let backend = LiveBookBackend::new(&server, &book_id);
+    backend.refresh();
+
+    let new_vcard = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:pas-id-solo-create\r\nFN:Solo Contact\r\nEMAIL:solo@example.com\r\nEND:VCARD\r\n";
+    let (created_uid, _) = backend
+        .create_contact(new_vcard)
+        .expect("create without race should succeed");
+    assert!(
+        backend
+            .cached_contact_vcard(&created_uid)
+            .contains("FN:Solo Contact")
+    );
+}
+
+#[test]
+fn create_and_modify_on_server_error_return_early_without_reconciling() {
+    let server = MockServer::builder().start();
+    let account_id = server.account_id();
+    let (book_id, contact_id) = server.with_account_mut(account_id.clone(), |account| {
+        let book = account.seed_address_book("Personal", true);
+        let id = account.contact_cards.alloc_id();
+        let mut card = ContactCard::simple(book.clone(), "Initial Name", "init@example.com");
+        card.id = Some(id.clone());
+        card.uid = Some(format!("urn:example:card:{}", id.as_str()));
+        account.contact_cards.seed_with_id(id.clone(), card);
+        (book, id)
+    });
+
+    let backend = LiveBookBackend::new(&server, &book_id);
+    backend.refresh();
+    let cached_vcard = backend.cached_contact_vcard(contact_id.as_str());
+
+    // Remove the account on the server so ContactCard/set fails with accountNotFound.
+    server.state().lock().unwrap().accounts.remove(&account_id);
+
+    let create_err = backend
+        .create_contact(
+            "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:pas-id-blocked\r\nFN:Blocked\r\nEND:VCARD\r\n",
+        )
+        .expect_err("create on missing account must fail");
+    assert!(!create_err.is_empty());
+
+    let modify_err = backend
+        .modify_contact(&with_field(
+            &cached_vcard,
+            E_CONTACT_FULL_NAME,
+            "Blocked Edit",
+        ))
+        .expect_err("modify on missing account must fail");
+    assert!(!modify_err.is_empty());
+}
+
+#[test]
+fn batch_modify_racing_with_refresh_reconciles_both_contacts() {
+    let server = MockServer::builder().start();
+    let account_id = server.account_id();
+    let (book_id, id_a, id_b) = server.with_account_mut(account_id.clone(), |account| {
+        let book = account.seed_address_book("Personal", true);
+        let id_a = account.contact_cards.alloc_id();
+        let mut card_a = ContactCard::simple(book.clone(), "Alpha One", "a@example.com");
+        card_a.id = Some(id_a.clone());
+        card_a.uid = Some(format!("urn:example:card:{}", id_a.as_str()));
+        account.contact_cards.seed_with_id(id_a.clone(), card_a);
+
+        let id_b = account.contact_cards.alloc_id();
+        let mut card_b = ContactCard::simple(book.clone(), "Beta Two", "b@example.com");
+        card_b.id = Some(id_b.clone());
+        card_b.uid = Some(format!("urn:example:card:{}", id_b.as_str()));
+        account.contact_cards.seed_with_id(id_b.clone(), card_b);
+        (book, id_a, id_b)
+    });
+
+    let backend = Arc::new(LiveBookBackend::new(&server, &book_id));
+    backend.refresh();
+
+    let v2_a = with_field(
+        &backend.cached_contact_vcard(id_a.as_str()),
+        E_CONTACT_EMAIL_1,
+        "a@local.example",
+    );
+    let v2_b = with_field(
+        &backend.cached_contact_vcard(id_b.as_str()),
+        E_CONTACT_EMAIL_1,
+        "b@local.example",
+    );
+
+    let set_hold = server.hold_next_method("ContactCard/set");
+    let save_backend = Arc::clone(&backend);
+    let (save_tx, save_rx) = mpsc::channel();
+    let save_thread = thread::spawn(move || {
+        // SAFETY: keeps the GObject alive for the worker call.
+        unsafe { g_object_ref(save_backend.raw.cast()) };
+        let result = modify_contacts_batch(&save_backend, &[v2_a, v2_b]);
+        // SAFETY: releases the reference acquired above.
+        unsafe { g_object_unref(save_backend.raw.cast()) };
+        save_tx.send(result).expect("send batch save result");
+    });
+
+    set_hold.wait_until_held(WAIT);
+
+    let changes_hold = server.hold_next_method("ContactCard/changes");
+    let refresh_backend = Arc::clone(&backend);
+    let (refresh_tx, refresh_rx) = mpsc::channel();
+    let refresh_thread = thread::spawn(move || {
+        // SAFETY: keeps the GObject alive for the worker call.
+        unsafe { g_object_ref(refresh_backend.raw.cast()) };
+        refresh_backend.refresh();
+        // SAFETY: releases the reference acquired above.
+        unsafe { g_object_unref(refresh_backend.raw.cast()) };
+        refresh_tx.send(()).expect("send refresh result");
+    });
+
+    changes_hold.wait_until_held(WAIT);
+
+    // Release the first ContactCard/set; EDS saves the two contacts sequentially
+    // before acquiring the cache lock to commit the batch.
+    set_hold.release();
+
+    // Wait until the first contact has our local email on the server (so EDS saved
+    // contact A and is now blocked on the cache write lock held by refresh before
+    // processing contact B).
+    let deadline = std::time::Instant::now() + WAIT;
+    loop {
+        let a_saved = server.with_account(account_id.clone(), |account| {
+            account
+                .contact_cards
+                .get(&id_a)
+                .and_then(|c| c.emails.as_ref())
+                .is_some_and(|e| e.values().any(|v| v.address == "a@local.example"))
+        });
+        if a_saved {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "batch modify did not reach the server for contact A"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        save_rx.recv_timeout(Duration::from_millis(100)).is_err(),
+        "batch modify should wait for the cache lock held by refresh"
+    );
+
+    let third_party = Client::connect(server.origin(), Credentials::none()).expect("third-party");
+    third_party
+        .contact_update(
+            &account_id,
+            &id_a,
+            json!({"notes": {"n1": {"note": "Remote A v3"}}}),
+        )
+        .expect("remote edit A");
+    third_party
+        .contact_update(
+            &account_id,
+            &id_b,
+            json!({"notes": {"n1": {"note": "Remote B v3"}}}),
+        )
+        .expect("remote edit B");
+    changes_hold.release();
+
+    refresh_rx.recv_timeout(WAIT).expect("refresh finishes");
+    let returned = save_rx
+        .recv_timeout(WAIT)
+        .expect("batch save finishes")
+        .expect("batch save succeeds");
+    save_thread.join().expect("save thread joins");
+    refresh_thread.join().expect("refresh thread joins");
+
+    assert_eq!(returned.len(), 2);
+    assert!(
+        returned
+            .iter()
+            .any(|(uid, note)| uid == id_a.as_str() && note.as_deref() == Some("Remote A v3")),
+        "returned batch out_contacts missing reconciled A: {returned:?}"
+    );
+    assert!(
+        returned
+            .iter()
+            .any(|(uid, note)| uid == id_b.as_str() && note.as_deref() == Some("Remote B v3")),
+        "returned batch out_contacts missing reconciled B: {returned:?}"
+    );
+    assert_eq!(
+        backend.cached_contact_fields(id_a.as_str()).1.as_deref(),
+        Some("Remote A v3")
+    );
+    assert_eq!(
+        backend.cached_contact_fields(id_b.as_str()).1.as_deref(),
+        Some("Remote B v3")
+    );
+}
+
+#[test]
+fn modify_race_handles_disconnect_before_reconcile_without_crashing() {
+    let server = MockServer::builder().start();
+    let account_id = server.account_id();
+    let (book_id, contact_id) = server.with_account_mut(account_id.clone(), |account| {
+        let book = account.seed_address_book("Personal", true);
+        let id = account.contact_cards.alloc_id();
+        let mut card = ContactCard::simple(book.clone(), "Disconnect Reconcile", "d@example.com");
+        card.id = Some(id.clone());
+        card.uid = Some(format!("urn:example:card:{}", id.as_str()));
+        account.contact_cards.seed_with_id(id.clone(), card);
+        (book, id)
+    });
+
+    let backend = Arc::new(LiveBookBackend::new(&server, &book_id));
+    backend.refresh();
+    let v2_vcard = with_field(
+        &backend.cached_contact_vcard(contact_id.as_str()),
+        E_CONTACT_EMAIL_1,
+        "d@local.example",
+    );
+
+    let set_hold = server.hold_next_method("ContactCard/set");
+    let save_backend = Arc::clone(&backend);
+    let (save_tx, save_rx) = mpsc::channel();
+    let save_thread = thread::spawn(move || {
+        // SAFETY: keeps the GObject alive for the worker call.
+        unsafe { g_object_ref(save_backend.raw.cast()) };
+        let result = save_backend.modify_contact(&v2_vcard);
+        // SAFETY: releases the reference acquired above.
+        unsafe { g_object_unref(save_backend.raw.cast()) };
+        save_tx.send(result).expect("send save result");
+    });
+
+    set_hold.wait_until_held(WAIT);
+
+    let changes_hold = server.hold_next_method("ContactCard/changes");
+    let refresh_backend = Arc::clone(&backend);
+    let (refresh_tx, refresh_rx) = mpsc::channel();
+    let refresh_thread = thread::spawn(move || {
+        // SAFETY: keeps the GObject alive for the worker call.
+        unsafe { g_object_ref(refresh_backend.raw.cast()) };
+        refresh_backend.refresh();
+        // SAFETY: releases the reference acquired above.
+        unsafe { g_object_unref(refresh_backend.raw.cast()) };
+        refresh_tx.send(()).expect("send refresh result");
+    });
+
+    changes_hold.wait_until_held(WAIT);
+
+    let get_after_set = server.hold_next_method_at("ContactCard/get", HoldPoint::BeforeResponse);
+    let get_in_load = server.hold_next_method_at("ContactCard/get", HoldPoint::BeforeResponse);
+    set_hold.release();
+
+    get_after_set.wait_until_held(WAIT);
+    get_after_set.release();
+    if get_in_load.try_wait_until_held(Duration::from_secs(1)) {
+        get_in_load.release();
+    } else {
+        drop(get_in_load);
+    }
+
+    assert!(save_rx.recv_timeout(Duration::from_millis(100)).is_err());
+
+    Client::connect(server.origin(), Credentials::none())
+        .expect("connect third-party")
+        .contact_update(
+            &account_id,
+            &contact_id,
+            json!({"notes": {"n1": {"note": "Remote v3 before disconnect"}}}),
+        )
+        .expect("third-party edit");
+
+    // Hold the refresh's ContactCard/get, then drop the backend connection so
+    // `load_contact_for_reconcile` hits the disconnected arm after refresh finishes.
+    let refresh_get_hold = server.hold_next_method_at("ContactCard/get", HoldPoint::BeforeResponse);
+    changes_hold.release();
+
+    refresh_get_hold.wait_until_held(WAIT);
+    let drop_backend = Arc::clone(&backend);
+    let (dropped_tx, dropped_rx) = mpsc::channel();
+    let drop_thread = thread::spawn(move || {
+        // SAFETY: `drop_backend.raw` is a live `JmapBookBackend`.
+        unsafe { (*drop_backend.raw.cast::<JmapBookBackend>()).drop_connection() };
+        dropped_tx.send(()).expect("notify dropped");
+    });
+    refresh_get_hold.release();
+
+    refresh_rx.recv_timeout(WAIT).expect("refresh finishes");
+    dropped_rx.recv_timeout(WAIT).expect("connection dropped");
+    save_rx
+        .recv_timeout(WAIT)
+        .expect("save finishes")
+        .expect("save completed despite disconnect before reconcile");
+    drop_thread.join().expect("drop thread joins");
+    save_thread.join().expect("save thread joins");
+    refresh_thread.join().expect("refresh thread joins");
+}
+
+#[test]
+fn modify_race_handles_reconcile_load_server_error_without_crashing() {
+    let server = MockServer::builder().start();
+    let account_id = server.account_id();
+    let (book_id, contact_id) = server.with_account_mut(account_id.clone(), |account| {
+        let book = account.seed_address_book("Personal", true);
+        let id = account.contact_cards.alloc_id();
+        let mut card = ContactCard::simple(book.clone(), "Error Reconcile", "e@example.com");
+        card.id = Some(id.clone());
+        card.uid = Some(format!("urn:example:card:{}", id.as_str()));
+        account.contact_cards.seed_with_id(id.clone(), card);
+        (book, id)
+    });
+
+    let backend = Arc::new(LiveBookBackend::new(&server, &book_id));
+    backend.refresh();
+    let v2_vcard = with_field(
+        &backend.cached_contact_vcard(contact_id.as_str()),
+        E_CONTACT_EMAIL_1,
+        "e@local.example",
+    );
+
+    let set_hold = server.hold_next_method("ContactCard/set");
+    let save_backend = Arc::clone(&backend);
+    let (save_tx, save_rx) = mpsc::channel();
+    let save_thread = thread::spawn(move || {
+        // SAFETY: keeps the GObject alive for the worker call.
+        unsafe { g_object_ref(save_backend.raw.cast()) };
+        let result = save_backend.modify_contact(&v2_vcard);
+        // SAFETY: releases the reference acquired above.
+        unsafe { g_object_unref(save_backend.raw.cast()) };
+        save_tx.send(result).expect("send save result");
+    });
+
+    set_hold.wait_until_held(WAIT);
+
+    let changes_hold = server.hold_next_method("ContactCard/changes");
+    let refresh_backend = Arc::clone(&backend);
+    let (refresh_tx, refresh_rx) = mpsc::channel();
+    let refresh_thread = thread::spawn(move || {
+        // SAFETY: keeps the GObject alive for the worker call.
+        unsafe { g_object_ref(refresh_backend.raw.cast()) };
+        refresh_backend.refresh();
+        // SAFETY: releases the reference acquired above.
+        unsafe { g_object_unref(refresh_backend.raw.cast()) };
+        refresh_tx.send(()).expect("send refresh result");
+    });
+
+    changes_hold.wait_until_held(WAIT);
+
+    let get_after_set = server.hold_next_method_at("ContactCard/get", HoldPoint::BeforeResponse);
+    let get_in_load = server.hold_next_method_at("ContactCard/get", HoldPoint::BeforeResponse);
+    set_hold.release();
+
+    get_after_set.wait_until_held(WAIT);
+    get_after_set.release();
+    if get_in_load.try_wait_until_held(Duration::from_secs(1)) {
+        get_in_load.release();
+    } else {
+        drop(get_in_load);
+    }
+
+    assert!(save_rx.recv_timeout(Duration::from_millis(100)).is_err());
+
+    Client::connect(server.origin(), Credentials::none())
+        .expect("connect third-party")
+        .contact_update(
+            &account_id,
+            &contact_id,
+            json!({"notes": {"n1": {"note": "Remote v3 before account removal"}}}),
+        )
+        .expect("third-party edit");
+
+    // Hold the refresh's ContactCard/get so we can make the subsequent reconcile
+    // ContactCard/get fail with accountNotFound (a non-401 SyncError).
+    let refresh_get_hold = server.hold_next_method_at("ContactCard/get", HoldPoint::BeforeResponse);
+    changes_hold.release();
+
+    refresh_get_hold.wait_until_held(WAIT);
+    server.state().lock().unwrap().accounts.remove(&account_id);
+    refresh_get_hold.release();
+
+    refresh_rx.recv_timeout(WAIT).expect("refresh finishes");
+    save_rx
+        .recv_timeout(WAIT)
+        .expect("save finishes")
+        .expect("save itself succeeded before reconcile error");
+    save_thread.join().expect("save thread joins");
+    refresh_thread.join().expect("refresh thread joins");
+}
+
+/// Drives a save/refresh race on a scripted OAuth 2.0 backend and rotates the
+/// server bearer token to `rotated_token` right before reconcile runs its
+/// `ContactCard/get`.
+fn run_oauth2_reconcile_race(
+    uid: &str,
+    rotated_token: &str,
+    third_party_mutation: impl FnOnce(&MockServer, &jmap_proto::Id, &jmap_proto::Id),
+) -> (
+    MockServer,
+    Arc<ScriptedLiveBookBackend>,
+    jmap_proto::Id,
+    Result<Option<String>, String>,
+) {
+    let server = MockServer::builder().bearer_token(OLD_TOKEN).start();
+    let account_id = server.account_id();
+    let (book_id, contact_id) = server.with_account_mut(account_id.clone(), |account| {
+        let book = account.seed_address_book("Personal", true);
+        let id = account.contact_cards.alloc_id();
+        let mut card = ContactCard::simple(book.clone(), "OAuth2 Reconcile", "o@example.com");
+        card.id = Some(id.clone());
+        card.uid = Some(format!("urn:example:card:{}", id.as_str()));
+        account.contact_cards.seed_with_id(id.clone(), card);
+        (book, id)
+    });
+
+    let backend = Arc::new(ScriptedLiveBookBackend::new(
+        uid, &server, &book_id, OLD_TOKEN,
+    ));
+    backend.refresh();
+    let v1_vcard = backend
+        .try_cached_contact_vcard(contact_id.as_str())
+        .expect("initial contact cached");
+    let v2_vcard = with_field(&v1_vcard, E_CONTACT_EMAIL_1, "o@local.example");
+
+    let set_hold = server.hold_next_method("ContactCard/set");
+    let save_backend = Arc::clone(&backend);
+    let (save_tx, save_rx) = mpsc::channel();
+    let save_thread = thread::spawn(move || {
+        // SAFETY: keeps the GObject alive for the worker call.
+        unsafe { g_object_ref(save_backend.raw.cast()) };
+        let result = save_backend.modify_contact(&v2_vcard);
+        // SAFETY: releases the reference acquired above.
+        unsafe { g_object_unref(save_backend.raw.cast()) };
+        save_tx.send(result).expect("send save result");
+    });
+
+    set_hold.wait_until_held(WAIT);
+
+    let changes_hold = server.hold_next_method("ContactCard/changes");
+    let refresh_backend = Arc::clone(&backend);
+    let (refresh_tx, refresh_rx) = mpsc::channel();
+    let refresh_thread = thread::spawn(move || {
+        // SAFETY: keeps the GObject alive for the worker call.
+        unsafe { g_object_ref(refresh_backend.raw.cast()) };
+        refresh_backend.refresh();
+        // SAFETY: releases the reference acquired above.
+        unsafe { g_object_unref(refresh_backend.raw.cast()) };
+        refresh_tx.send(()).expect("send refresh result");
+    });
+
+    changes_hold.wait_until_held(WAIT);
+
+    let get_after_set = server.hold_next_method_at("ContactCard/get", HoldPoint::BeforeResponse);
+    let get_in_load = server.hold_next_method_at("ContactCard/get", HoldPoint::BeforeResponse);
+    set_hold.release();
+
+    get_after_set.wait_until_held(WAIT);
+    get_after_set.release();
+    if get_in_load.try_wait_until_held(Duration::from_secs(1)) {
+        get_in_load.release();
+    } else {
+        drop(get_in_load);
+    }
+
+    assert!(save_rx.recv_timeout(Duration::from_millis(100)).is_err());
+
+    third_party_mutation(&server, &account_id, &contact_id);
+
+    // If the contact still exists, refresh will call ContactCard/get and we rotate
+    // the bearer token while that get is held. If the contact was deleted, refresh
+    // does not call ContactCard/get, so we rotate the token after changes finishes
+    // (or hold ContactCard/changes before response to rotate right before reconcile).
+    let contact_still_exists = server.with_account(account_id.clone(), |account| {
+        account.contact_cards.get(&contact_id).is_some()
+    });
+    if contact_still_exists {
+        let refresh_get_hold =
+            server.hold_next_method_at("ContactCard/get", HoldPoint::BeforeResponse);
+        changes_hold.release();
+        refresh_get_hold.wait_until_held(WAIT);
+        server.set_bearer_token(rotated_token);
+        refresh_get_hold.release();
+    } else {
+        // `changes_hold` is already past HTTP auth; rotating the token before releasing
+        // lets ContactCard/changes finish with `destroyed` while the following reconcile
+        // ContactCard/get hits 401 and must refresh the OAuth 2.0 token.
+        server.set_bearer_token(rotated_token);
+        changes_hold.release();
+    }
+
+    refresh_rx.recv_timeout(WAIT).expect("refresh finishes");
+    let save_result = save_rx.recv_timeout(WAIT).expect("save finishes");
+    save_thread.join().expect("save thread joins");
+    refresh_thread.join().expect("refresh thread joins");
+    (server, backend, contact_id, save_result)
+}
+
+#[test]
+fn modify_race_refreshes_oauth2_token_when_reconcile_load_hits_401() {
+    let (_server, backend, contact_id, result) = run_oauth2_reconcile_race(
+        "fresh:reconcile-edit",
+        FRESH_TOKEN,
+        |server, account_id, contact_id| {
+            Client::connect(server.origin(), Credentials::bearer(OLD_TOKEN))
+                .expect("connect third-party")
+                .contact_update(
+                    account_id,
+                    contact_id,
+                    json!({"notes": {"n1": {"note": "Remote v3 after token rotation"}}}),
+                )
+                .expect("third-party edit");
+        },
+    );
+
+    let returned_note = result.expect("save succeeds");
+    assert_eq!(
+        returned_note.as_deref(),
+        Some("Remote v3 after token rotation"),
+        "reconcile did not refresh token and fetch v3"
+    );
+    assert_eq!(
+        backend
+            .cached_contact_fields(contact_id.as_str())
+            .1
+            .as_deref(),
+        Some("Remote v3 after token rotation"),
+        "cache did not receive reconciled v3 after OAuth2 refresh"
+    );
+}
+
+#[test]
+fn modify_race_removes_remotely_deleted_contact_after_oauth2_refresh_on_reconcile_401() {
+    let (server, backend, contact_id, result) = run_oauth2_reconcile_race(
+        "fresh:reconcile-delete",
+        FRESH_TOKEN,
+        |server, account_id, contact_id| {
+            Client::connect(server.origin(), Credentials::bearer(OLD_TOKEN))
+                .expect("connect third-party")
+                .contact_destroy(account_id, contact_id)
+                .expect("third-party delete");
+        },
+    );
+
+    result.expect("save completes");
+    assert!(
+        server.unauthorized_responses() >= 1,
+        "reconcile load must have hit 401 before retrying"
+    );
+    assert!(
+        backend
+            .try_cached_contact_vcard(contact_id.as_str())
+            .is_none(),
+        "reconcile did not remove zombie contact after OAuth2 refresh returned NotFound"
+    );
+}
+
+#[test]
+fn modify_race_survives_error_on_reconcile_retry_after_oauth2_refresh() {
+    // Rotate server token to one that neither OLD_TOKEN nor FRESH_TOKEN matches,
+    // so the retry after OAuth 2.0 refresh fails once instead of looping.
+    let (server, _backend, _contact_id, result) = run_oauth2_reconcile_race(
+        "fresh:reconcile-retry-fail",
+        "book-race-other-token",
+        |server, account_id, contact_id| {
+            Client::connect(server.origin(), Credentials::bearer(OLD_TOKEN))
+                .expect("connect third-party")
+                .contact_update(
+                    account_id,
+                    contact_id,
+                    json!({"notes": {"n1": {"note": "Remote v3 with rejected retry token"}}}),
+                )
+                .expect("third-party edit");
+        },
+    );
+
+    result.expect("save completed despite reconcile retry failure");
+    assert_eq!(
+        server.unauthorized_responses(),
+        2,
+        "reconcile must try once with old token and once with refreshed token, then stop"
+    );
+}
+
+#[test]
+fn modify_race_survives_rejected_oauth2_refresh_on_reconcile_401() {
+    let (server, _backend, _contact_id, result) = run_oauth2_reconcile_race(
+        "rejected:reconcile-reject",
+        FRESH_TOKEN,
+        |server, account_id, contact_id| {
+            Client::connect(server.origin(), Credentials::bearer(OLD_TOKEN))
+                .expect("connect third-party")
+                .contact_update(
+                    account_id,
+                    contact_id,
+                    json!({"notes": {"n1": {"note": "Remote v3 with rejected refresh"}}}),
+                )
+                .expect("third-party edit");
+        },
+    );
+
+    result.expect("save completed despite rejected reconcile refresh");
+    assert!(
+        server.unauthorized_responses() >= 1,
+        "reconcile load must have hit 401"
     );
 }

@@ -219,3 +219,122 @@ fn a_push_refresh_works_after_one_was_stopped_in_the_queue() {
         },
     );
 }
+
+#[test]
+fn going_offline_with_no_pending_push_refresh_succeeds_cleanly() {
+    let fixture = Fixture::start();
+
+    // No push refresh was ever scheduled, so `cancel_push_refresh` finds an empty slot.
+    set_online(&fixture.backend, false);
+    fixture.wait_until(
+        PROMPT,
+        "the address book did not disconnect when going offline",
+        || !is_connected(&fixture.backend),
+    );
+    wait_for_the_queue(&fixture.backend);
+
+    // Coming back online and reconnecting lets later push refreshes work normally.
+    set_online(&fixture.backend, true);
+    fixture.connect_again();
+    let carol = fixture.add_contact("Carol Clark");
+    push(&fixture.backend);
+    fixture.wait_until(
+        WAIT,
+        "push refresh after offline without pending push did not fetch new contact",
+        || {
+            fixture
+                .backend
+                .try_cached_contact_vcard(carol.as_str())
+                .is_some()
+        },
+    );
+}
+
+#[test]
+fn multiple_pushes_while_one_is_already_queued_coalesce_into_a_single_refresh() {
+    let fixture = Fixture::start();
+    let changes_before = fixture
+        .server
+        .method_calls()
+        .iter()
+        .filter(|m| m.as_str() == "ContactCard/changes")
+        .count();
+
+    let hold = fixture.push_refresh_that_waits_for_the_server();
+    // Second push queues one follow-up; third and fourth must coalesce while it waits.
+    push(&fixture.backend);
+    assert!(
+        instance(&fixture.backend).push_refresh_is_queued(),
+        "second push should mark a follow-up refresh as queued"
+    );
+    push(&fixture.backend);
+    push(&fixture.backend);
+
+    let dave = fixture.add_contact("Dave Davis");
+    hold.release();
+    wait_for_the_queue(&fixture.backend);
+
+    assert!(
+        fixture
+            .backend
+            .try_cached_contact_vcard(dave.as_str())
+            .is_some(),
+        "coalesced follow-up refresh did not fetch the contact added while first refresh ran"
+    );
+    let changes_after = fixture
+        .server
+        .method_calls()
+        .iter()
+        .filter(|m| m.as_str() == "ContactCard/changes")
+        .count();
+    assert_eq!(
+        changes_after - changes_before,
+        2,
+        "three pushes while one refresh was in flight must coalesce into two refreshes total"
+    );
+}
+
+#[test]
+fn a_push_refresh_that_fails_on_server_error_does_not_wedge_later_pushes() {
+    let fixture = Fixture::start();
+    let account_id = fixture.server.account_id();
+
+    // Temporarily remove the account so the push refresh fails without being cancelled.
+    let saved_account = fixture
+        .server
+        .state()
+        .lock()
+        .unwrap()
+        .accounts
+        .remove(&account_id)
+        .expect("seeded account exists");
+
+    push(&fixture.backend);
+    wait_for_the_queue(&fixture.backend);
+    assert!(
+        !instance(&fixture.backend).push_refresh_is_queued(),
+        "failed push refresh must still clear refresh_queued"
+    );
+
+    // Restore the account and verify a subsequent push refresh succeeds normally.
+    fixture
+        .server
+        .state()
+        .lock()
+        .unwrap()
+        .accounts
+        .insert(account_id, saved_account);
+
+    let eve = fixture.add_contact("Eve Evans");
+    push(&fixture.backend);
+    fixture.wait_until(
+        WAIT,
+        "push refresh after a non-cancelled failure did not fetch the new contact",
+        || {
+            fixture
+                .backend
+                .try_cached_contact_vcard(eve.as_str())
+                .is_some()
+        },
+    );
+}
