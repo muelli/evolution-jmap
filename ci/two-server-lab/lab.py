@@ -7,6 +7,7 @@
 # never printed.
 
 import base64
+import imaplib
 import json
 import os
 import secrets
@@ -23,6 +24,9 @@ CORE = "urn:ietf:params:jmap:core"
 MAIL = "urn:ietf:params:jmap:mail"
 SUBMISSION = "urn:ietf:params:jmap:submission"
 ADMIN = "urn:stalwart:jmap"
+# Server B is Stalwart, or Cyrus with ci/two-server-lab-cyrus.sh; Cyrus has its session at /jmap/.
+B_KIND = os.environ.get("LAB_B_KIND", "stalwart")
+SESSION = {"a": "/jmap/session", "b": "/jmap/" if B_KIND == "cyrus" else "/jmap/session"}
 
 
 def passwords():
@@ -130,7 +134,7 @@ def cmd_provision(server, domain, *users):
 
 def user_session(server, email):
     pw = password(email)
-    st, s = request(server, email, pw, "/jmap/session")
+    st, s = request(server, email, pw, SESSION[server])
     if st != 200:
         sys.exit(f"lab: {email} cannot sign in on server {server}: HTTP {st}")
     return pw, s["primaryAccounts"][MAIL]
@@ -282,6 +286,25 @@ def cmd_matrix_config(server, max_size):
     print("changed" if changed else "unchanged")
 
 
+def cmd_cyrus_acl(port, *addresses):
+    """The Cyrus test image sets the owner ACL on the top folder of a user in
+    a virtual domain only, so the owner cannot write to Drafts or Sent. Its
+    IMAP admin is admin/admin."""
+    imap = imaplib.IMAP4(HOST, int(port))
+    imap.login("admin", "admin")
+    for address in addresses:
+        local, domain = address.split("@")
+        typ, folders = imap.list('""', f"user/{local}/*@{domain}")
+        names = [f"user/{local}@{domain}"]
+        names += [line.decode().rsplit(' "/" ', 1)[1] for line in folders or [] if line]
+        for folder in names:
+            typ, res = imap.setacl(folder, address, "lrswipkxtecdan")
+            if typ != "OK":
+                sys.exit(f"lab: SETACL {folder} failed: {res}")
+        print(f"lab: {address} has all rights on {len(names)} folders")
+    imap.logout()
+
+
 def main():
     cmd, *args = sys.argv[1:]
     if cmd == "wait":
@@ -298,6 +321,8 @@ def main():
         cmd_outbound()
     elif cmd == "matrix-config":
         cmd_matrix_config(*args)
+    elif cmd == "cyrus-acl":
+        cmd_cyrus_acl(*args)
     elif cmd == "password":
         password(args[0])
     else:

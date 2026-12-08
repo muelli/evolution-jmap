@@ -219,3 +219,46 @@ Environment variables change the defaults:
 | `LAB_PREFIX` | `twolab` (names of containers and networks) |
 | `LAB_B_MAX_SIZE` | `41943040` (SMTP size limit of server `b`, set by the matrix) |
 | `LAB_CAL_AGENT` | `cal-agent` (path of the program for `invite-matrix`, `sharing-matrix` and `mixed-matrix`) |
+
+## Server B on Cyrus
+
+`ci/two-server-lab-cyrus.sh` makes the same lab with Cyrus IMAP as server
+`b`. It uses rootless podman, so it needs no root access and no Docker.
+Server `a` is Stalwart. Server `b` is the Cyrus image of
+`ci/cyrus-oracle.sh` (Cyrus 3.13.8), with Postfix as its MX.
+
+```
+ci/two-server-lab-cyrus.sh up            # start the lab
+ci/two-server-lab-cyrus.sh test          # alice@a.test to bob@b.test
+ci/two-server-lab-cyrus.sh mail-matrix   # the mail cases above
+ci/two-server-lab-cyrus.sh down          # stop the lab
+ci/two-server-lab-cyrus.sh reset         # delete all data, then start again
+```
+
+The script publishes these ports on `127.0.0.1` only:
+
+| Port | Use |
+|---|---|
+| 18480 | JMAP of server `a` (session at `/jmap/session`) |
+| 18580 | JMAP of server `b` (session at `/jmap/`) |
+| 18501 | web admin of the Cyrus image |
+| 18514 | IMAP of server `b` |
+
+Server `b` keeps no data: each start makes it again. The passwords are in
+`~/.local/state/two-server-lab-cyrus/passwords`. Cyrus accepts each
+password for `bob@b.test` and `carol@b.test`.
+
+The script sets up server `b` as follows:
+
+- `b.test` is not the default domain of Cyrus. Cyrus 3.13 gives a user of
+  the default domain an identity with an empty email address, and it does
+  not support `Identity/set`. Then a client cannot send.
+- The Cyrus image gives the owner rights on the top folder of a user in a
+  domain only. The script gives the owner all rights on each folder over
+  IMAP.
+- Postfix refuses an unknown recipient at `RCPT TO`. It sends all mail that
+  is not for `b.test` to server `a`.
+- The SMTP size limit of Postfix is `LAB_B_MAX_SIZE`.
+
+The byte compare also leaves out `X-Cyrus-Session-Id` and `X-Sieve`. Cyrus
+adds them at delivery.
