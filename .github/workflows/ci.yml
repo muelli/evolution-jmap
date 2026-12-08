@@ -231,6 +231,11 @@ jobs:
     if: github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'run-coverage')
     runs-on: ubuntu-26.04
     continue-on-error: true
+    # actions: read, on top of the workflow's own contents: read, so the
+    # trend step can list and download the previous run's artifact.
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@v4
         with:
@@ -241,11 +246,24 @@ jobs:
           shared-key: coverage
           workspaces: rust
       - run: ci/coverage.sh coverage-summary.txt
+      - name: Compare with the previous successful run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          previous_run=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=coverage-report&per_page=20" \
+            --jq "[.artifacts[] | select(.workflow_run.id != $GITHUB_RUN_ID and .expired == false)] | sort_by(.created_at) | last | .workflow_run.id // empty") || previous_run=""
+          if [ -n "$previous_run" ] && gh run download "$previous_run" -n coverage-report -D previous-coverage; then
+            python3 ci/coverage_trend.py coverage-summary.txt previous-coverage/coverage-summary.txt > coverage-trend.txt
+          else
+            python3 ci/coverage_trend.py coverage-summary.txt > coverage-trend.txt
+          fi
       - run: |
           echo '## Coverage summary' >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
           cat coverage-summary.txt >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
+          echo '## Coverage trend' >> "$GITHUB_STEP_SUMMARY"
+          cat coverage-trend.txt >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
           name: coverage-report
