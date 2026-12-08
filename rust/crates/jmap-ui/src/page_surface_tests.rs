@@ -44,8 +44,8 @@ use crate::delegation::{
     AddressBookDelegationLevel, CalendarDelegationLevel, commit_address_book_delegation,
     commit_calendar_delegation,
 };
-use crate::link::TestShell;
 use crate::link::connect_account_tests::{account_source, mock_port};
+use crate::link::{ShellOffline, TestShell};
 use crate::widget;
 
 unsafe extern "C" {
@@ -697,6 +697,28 @@ fn opened_offline_loads_when_online(kind: &'static PageKind, uid: &'static str) 
     });
 }
 
+/// Offline: the load did not run because the shell was offline. The shell
+/// is online again when the answer comes, with no signal. The page loads.
+fn offline_answer_after_the_shell_came_back_loads(kind: &'static PageKind, uid: &'static str) {
+    on_gtk(move || {
+        let server = (kind.server)(MockServer::builder());
+        let _shell = TestShell::install(true);
+        // SAFETY: on the GTK test thread, after `gtk_init_check`.
+        let page = unsafe { Page::create(kind, &server, uid) };
+        // No `notify::online`: only the answer of the load sees the change.
+        let _online = ShellOffline::set(false);
+        assert!(
+            pump_until(|| page.usable_buttons() > 0),
+            "the page did not load again; status: {:?}",
+            page.status()
+        );
+        assert!(
+            !page.status().starts_with(OFFLINE_NOTE),
+            "the offline note stayed after the load"
+        );
+    });
+}
+
 /// Offline: a loaded page locks when the shell goes offline, and unlocks
 /// when it comes back.
 fn locks_offline_and_unlocks_online(kind: &'static PageKind, uid: &'static str) {
@@ -1109,6 +1131,7 @@ macro_rules! for_each_page {
 
 for_each_page!(loads_online);
 for_each_page!(opened_offline_loads_when_online);
+for_each_page!(offline_answer_after_the_shell_came_back_loads);
 for_each_page!(locks_offline_and_unlocks_online);
 for_each_page!(load_that_ends_offline_locks);
 for_each_page!(failed_load_says_so);
