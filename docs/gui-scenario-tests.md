@@ -123,12 +123,12 @@ to the server. Run only one `--live` scenario at a time.
 Use a test account made for this purpose, never a real user's account. The
 test account and its mail, contacts and calendars change with every run.
 
-Twelve scenarios run this way today: `live-smoke` (checks the path itself,
+Thirteen scenarios run this way today: `live-smoke` (checks the path itself,
 with no mock equivalent), `work-offline`, `delegates`,
 `offline-queue-visible`, `offline-draft-restart`, `new-mail-no-refresh`,
 and `scale-stalls`, `two-server-mail-and-invite`, `two-server-mail-matrix`,
-`two-server-invite-matrix`, `two-server-sharing` and
-`two-server-shared-mailbox` (`--live` only). Other scenarios still run only
+`two-server-invite-matrix`, `two-server-sharing`,
+`two-server-shared-mailbox` and `two-server-delegation` (`--live` only). Other scenarios still run only
 against `jmap-mockd`.
 
 `delegates` looks up principals on the server. Turn its directory service on
@@ -723,6 +723,29 @@ Inbox with alice (the **Editor** level of the Sharing page). Then:
 A change that does not show within 60 seconds fails its case. The scenario
 then refreshes the folder and checks again. At the end, dave removes the
 shares, the folder and the message.
+
+### `two-server-delegation`
+
+Two instances, `--live` only, as `two-server-sharing`: `alice` on the first
+server of the two-server lab, `bob` on the other server, and the colleague
+`dave` on the server of alice. Before Evolution starts, dave makes alice his
+delegate: he shares his default calendar and his Inbox with her (the
+**Editor** levels of the Sharing page). The identity of alice has the
+address of dave as an alias. Evolution finds the attendee that a delegate
+answers for by the addresses of the identities. Then:
+
+1. Bob invites dave to a meeting in his Evolution.
+2. Alice refreshes the calendar of dave, opens his Inbox under **Shared**,
+   selects the invitation and clicks **Accept**. The invitation must find
+   the copy in the calendar of dave.
+3. Dave's server must show dave as accepted, with alice as `sentBy`, and no
+   participant for alice. Dave's calendar has one copy, alice's own calendar
+   none.
+4. Bob's server must get one answer for dave, with `SENT-BY` on the
+   `ATTENDEE` line, and must show dave as accepted.
+
+With `GUI_SCENARIO_CASES=no-alias`, the identity of alice has no alias.
+At the end, dave removes the shares, the card and the events.
 
 ### `mail-password-auth`
 

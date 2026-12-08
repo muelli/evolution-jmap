@@ -24,6 +24,7 @@ from scenario import (
     double_click,
     evolution,
     find,
+    folder_cells,
     is_showing,
     labelled_field,
     menu_item,
@@ -58,7 +59,7 @@ def wanted(case):
     return not CASES or case in CASES
 
 
-def setup(identity_name=None):
+def setup(identity_name=None, aliases=()):
     if not LIVE_USER:
         raise ScenarioFailure("this scenario needs --live and two servers")
     if MAIL_IMAP_URL:
@@ -74,6 +75,7 @@ def setup(identity_name=None):
         identity=(identity_name or INSTANCE.capitalize(), LIVE_USER),
         user=LIVE_USER,
         calendar=True,
+        aliases=aliases,
     )
     say(f"setup: {INSTANCE} is {LIVE_USER}")
 
@@ -327,3 +329,50 @@ def expect_editor_status(summary, peer, status, timeout=TRANSFER_SECONDS):
         if time.monotonic() > deadline:
             raise ScenarioFailure(f"the editor of {INSTANCE} shows {peer} as {shown!r}, not {status}")
         time.sleep(5)
+
+
+# Shared folders in the folder tree.
+
+
+def owner_heading(alice_jmap, dave):
+    """Return the name of dave's heading under "Shared" in alice's folder tree."""
+    return alice_jmap._session()["accounts"][dave.account_id]["name"]
+
+
+def cell_after(cells, heading, folder):
+    """Return the first cell named `folder` after the cell `heading` in `cells`, or None."""
+    names = [cell.name for cell in cells]
+    starts = [i for i, name in enumerate(names) if name == heading or name.startswith(f"{heading} (")]
+    if not starts:
+        return None
+    for cell in cells[starts[0] + 1:]:
+        if cell.name == folder or cell.name.startswith(f"{folder} ("):
+            return cell
+    return None
+
+
+def expand(cell):
+    if not cell.getState().contains(pyatspi.STATE_EXPANDED):
+        do_action(cell, "expand or contract")
+        time.sleep(1)
+
+
+def shared_cell(heading, folder):
+    cells = folder_cells(ACCOUNT)
+    root = next((cell for cell in cells if cell.name == "Shared"), None)
+    if root is None:
+        return None
+    expand(root)
+    owner = cell_after(folder_cells(ACCOUNT), "Shared", heading)
+    if owner is None:
+        return None
+    expand(owner)
+    return cell_after(folder_cells(ACCOUNT), heading, folder)
+
+
+def select_shared(heading, folder):
+    cell = wait_for(lambda: shared_cell(heading, folder), f"{folder!r} of {heading!r} in the folder tree",
+                    timeout=120)
+    cell.queryComponent().grabFocus()
+    time.sleep(2)
+    say(f"selected the shared folder {folder!r} of {heading!r}")
