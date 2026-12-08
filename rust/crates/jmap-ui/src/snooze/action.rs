@@ -54,12 +54,13 @@ use crate::session_cache;
 
 const STATE: ObjectData<RefCell<SnoozeState>> = ObjectData::new(c"jmap-snooze-state");
 
-const NOT_JMAP: &CStr = N_(c"The folder does not belong to a JMAP account.");
-const CHECKING: &CStr = N_(c"Checking whether the account’s server offers snooze…");
-const NOT_OFFERED: &CStr = N_(c"The account’s server does not offer snooze.");
+pub(super) const NOT_JMAP: &CStr = N_(c"The folder does not belong to a JMAP account.");
+pub(super) const CHECKING: &CStr = N_(c"Checking whether the account’s server offers snooze…");
+pub(super) const NOT_OFFERED: &CStr = N_(c"The account’s server does not offer snooze.");
 // TRANSLATORS: %1$s is the reason the mail server gave.
 const NOT_REACHED: &CStr = N_(c"The account’s server could not be asked: %1$s");
-const OFFERED: &CStr = N_(c"The server hides the message until then and wakes it in the inbox.");
+pub(super) const OFFERED: &CStr =
+    N_(c"The server hides the message until then and wakes it in the inbox.");
 // TRANSLATORS: %1$s is the reason the mail server gave.
 const SNOOZE_FAILED: &CStr = N_(c"The message could not be snoozed: %1$s");
 const NO_CLOCK: &CStr = N_(c"The local calendar could not name the chosen time.");
@@ -503,6 +504,11 @@ impl Drop for SendStore {
 unsafe fn connect_source_of(reader: *mut EMailReader) -> Option<*mut ESource> {
     // SAFETY: the reader is live, on the main loop, per the contract.
     let service_uid = unsafe { jmap_service_uid(reader) }?;
+    #[cfg(test)]
+    if let Some(source) = TEST_REGISTRY.with_borrow(|sources| sources.get(&service_uid).copied()) {
+        // SAFETY: the test keeps a live source in the registry. The caller owns this reference.
+        return Some(unsafe { g_object_ref(source.cast()) }.cast());
+    }
     let service_uid = CString::new(service_uid).ok()?;
     // SAFETY: the process owns the shell singleton and its registry.
     // This code releases each source reference, but not the returned reference.
@@ -531,6 +537,14 @@ unsafe fn connect_source_of(reader: *mut EMailReader) -> Option<*mut ESource> {
             None => account,
         })
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The source of each service uid in a test. A test has no shell and no registry.
+    /// The test owns each source and keeps it alive while it is in the map.
+    pub(crate) static TEST_REGISTRY: RefCell<std::collections::HashMap<String, *mut ESource>> =
+        RefCell::new(std::collections::HashMap::new());
 }
 
 unsafe extern "C" fn activate_hour(

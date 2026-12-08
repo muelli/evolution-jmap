@@ -31,3 +31,6 @@
 
 pub mod action;
 pub mod reader_ext;
+
+#[cfg(test)]
+mod surface_tests;
