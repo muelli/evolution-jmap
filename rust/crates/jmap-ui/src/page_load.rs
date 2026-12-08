@@ -418,7 +418,7 @@ pub(crate) unsafe fn connect_shell<P: LoadedPage>(page: *mut GObject, shell: *mu
 /// # Safety
 ///
 /// The GLib signal system calls this with the page as the data pointer.
-unsafe extern "C" fn on_shell_online_changed<P: LoadedPage>(
+pub(crate) unsafe extern "C" fn on_shell_online_changed<P: LoadedPage>(
     _shell: *mut GObject,
     _pspec: gpointer,
     page: gpointer,
