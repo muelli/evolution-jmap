@@ -3,6 +3,8 @@
 
 //! Calendar operations (draft-ietf-jmap-calendars).
 
+use std::sync::atomic::Ordering;
+
 use jmap_proto::calendars::{
     Calendar, CalendarEvent, CalendarEventNotification, CalendarEventNotificationQueryFilter,
     CalendarEventParseRequest, CalendarEventParseResponse, CalendarEventQueryFilter,
@@ -26,6 +28,14 @@ use crate::set::{expect_created, expect_destroyed, expect_updated};
 
 const CAPABILITY_CALENDARS_PARSE: &str = "urn:ietf:params:jmap:calendars:parse";
 const USING: &[&str] = &[CAPABILITY_CORE, CAPABILITY_CALENDARS];
+
+fn is_invalid_arguments(error: &Error) -> bool {
+    matches!(
+        error,
+        Error::Method(method)
+            if method.error_type == jmap_proto::error::method::INVALID_ARGUMENTS
+    )
+}
 
 impl Client {
     /// Fetch all calendars (`Calendar/get` with `ids: null`).
@@ -108,7 +118,7 @@ impl Client {
     ) -> Result<CalendarEvent, Error> {
         let request =
             SetRequest::<CalendarEvent>::new(account_id.clone()).create("new", event.clone());
-        let response = self.event_set_scheduling(request, send_scheduling_messages)?;
+        let response = self.event_set_with_scheduling(&request, send_scheduling_messages)?;
         expect_created(&response, "new")
     }
 
@@ -164,7 +174,7 @@ impl Client {
     ) -> Result<(), Error> {
         let request =
             SetRequest::<CalendarEvent>::new(account_id.clone()).update(id.clone(), patch);
-        let response = self.event_set_scheduling(request, send_scheduling_messages)?;
+        let response = self.event_set_with_scheduling(&request, send_scheduling_messages)?;
         expect_updated(&response, id)
     }
 
@@ -183,7 +193,7 @@ impl Client {
         send_scheduling_messages: bool,
     ) -> Result<(), Error> {
         let request = SetRequest::<CalendarEvent>::new(account_id.clone()).destroy(id.clone());
-        let response = self.event_set_scheduling(request, send_scheduling_messages)?;
+        let response = self.event_set_with_scheduling(&request, send_scheduling_messages)?;
         expect_destroyed(&response, id)
     }
 
@@ -283,17 +293,78 @@ impl Client {
         })
     }
 
-    // Omits `sendSchedulingMessages` when false for server compatibility.
-    fn event_set_scheduling(
+    /// Modify calendar events (`CalendarEvent/set`, draft-ietf-jmap-calendars §5.9)
+    /// with explicit control over `sendSchedulingMessages`.
+    ///
+    /// When `send_scheduling_messages` is true, every chunk sends
+    /// `"sendSchedulingMessages": true` and returns any server refusal as an error.
+    /// When false, sends `"sendSchedulingMessages": false` explicitly so servers that
+    /// schedule when the argument is absent (such as Cyrus 3.13) stay quiet. If a
+    /// server without scheduling refuses the argument with `invalidArguments`
+    /// (RFC 8620 §3.9), retries the chunk once without `sendSchedulingMessages` and
+    /// caches that refusal for subsequent quiet calls on this client.
+    pub fn event_set_with_scheduling(
         &self,
-        request: SetRequest<CalendarEvent>,
+        request: &SetRequest<CalendarEvent>,
         send_scheduling_messages: bool,
     ) -> Result<SetResponse<CalendarEvent>, Error> {
-        let request = CalendarEventSetRequest::new(request);
-        self.event_set(&if send_scheduling_messages {
-            request.send_scheduling_messages(true)
-        } else {
-            request
+        let limit = self
+            .session()
+            .max_objects_in_set()
+            .and_then(|l| usize::try_from(l).ok());
+
+        crate::set::execute_set_chunked(request, limit, |chunk_set, created_ids| {
+            let arguments = if send_scheduling_messages {
+                let chunk_req =
+                    CalendarEventSetRequest::new(chunk_set.clone()).send_scheduling_messages(true);
+                self.single_call_with_created_ids(
+                    USING,
+                    "CalendarEvent/set",
+                    &chunk_req,
+                    created_ids,
+                )?
+            } else if self
+                .send_scheduling_messages_refused
+                .load(Ordering::Relaxed)
+            {
+                let chunk_req = CalendarEventSetRequest::new(chunk_set.clone());
+                self.single_call_with_created_ids(
+                    USING,
+                    "CalendarEvent/set",
+                    &chunk_req,
+                    created_ids,
+                )?
+            } else {
+                let explicit =
+                    CalendarEventSetRequest::new(chunk_set.clone()).send_scheduling_messages(false);
+                match self.single_call_with_created_ids_expecting(
+                    USING,
+                    "CalendarEvent/set",
+                    &explicit,
+                    created_ids,
+                    is_invalid_arguments,
+                ) {
+                    Ok(arguments) => arguments,
+                    Err(error) if is_invalid_arguments(&error) => {
+                        tracing::debug!(
+                            %error,
+                            "server refused sendSchedulingMessages: false; retrying without it"
+                        );
+                        let omitted = CalendarEventSetRequest::new(chunk_set.clone());
+                        let arguments = self.single_call_with_created_ids(
+                            USING,
+                            "CalendarEvent/set",
+                            &omitted,
+                            created_ids,
+                        )?;
+                        self.send_scheduling_messages_refused
+                            .store(true, Ordering::Relaxed);
+                        arguments
+                    }
+                    Err(error) => return Err(error),
+                }
+            };
+            Ok(serde_json::from_value(arguments)?)
         })
     }
 

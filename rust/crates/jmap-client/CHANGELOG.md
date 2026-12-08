@@ -12,6 +12,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `Client::event_set_with_scheduling`: chunked `CalendarEvent/set` with explicit `sendSchedulingMessages` handling and `invalidArguments` fallback when false.
+
+### Changed
+- `Client::event_create`, `event_create_with_scheduling`, `event_update`, `event_update_with_scheduling`, `event_destroy`, and `event_destroy_with_scheduling` now send `"sendSchedulingMessages": false` explicitly when scheduling is false (preventing servers such as Cyrus 3.13 from scheduling on an omitted argument), falling back to omitting the argument on `invalidArguments` for servers that do not implement it.
+
 ## [0.8.1] - 2026-12-05
 
 ### Added

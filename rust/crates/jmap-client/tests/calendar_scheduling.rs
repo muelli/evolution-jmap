@@ -1088,3 +1088,389 @@ fn a_server_without_scheduling_refuses_the_argument_it_does_not_know() {
     assert_eq!(account.calendar_events.len(), 1);
     assert!(account.scheduling_outbox.is_empty(), "nobody is told");
 }
+
+mod wire_send_scheduling_messages {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    use jmap_client::transport::{
+        HttpMethod, HttpRequest, HttpResponse, Transport, TransportError,
+    };
+    use jmap_proto::session::{CAPABILITY_CALENDARS, CAPABILITY_CORE};
+    use tracing::span::{Attributes, Id as SpanId, Record};
+    use tracing::{Event, Level, Metadata, Subscriber};
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Mode {
+        /// Models Cyrus 3.13.8: treats omitted `sendSchedulingMessages` as scheduling.
+        OmittedSchedules,
+        /// Models a server without scheduling (RFC 8620 §3.9): refuses any `sendSchedulingMessages`.
+        RefuseArgument,
+        /// Returns `invalidArguments` when `title == "bad-arg"` regardless of `sendSchedulingMessages`.
+        RejectBadTitle,
+    }
+
+    #[derive(Clone)]
+    struct RecordingTransport {
+        mode: Mode,
+        max_objects_in_set: u64,
+        /// Recorded `sendSchedulingMessages` value for every `CalendarEvent/set` call.
+        wire_flags: Arc<Mutex<Vec<Option<Value>>>>,
+        /// Count of calls where the server would have sent scheduling messages.
+        scheduled_calls: Arc<Mutex<usize>>,
+    }
+
+    impl RecordingTransport {
+        fn new(mode: Mode) -> Self {
+            Self {
+                mode,
+                max_objects_in_set: 500,
+                wire_flags: Arc::new(Mutex::new(Vec::new())),
+                scheduled_calls: Arc::new(Mutex::new(0)),
+            }
+        }
+
+        fn session_json(&self) -> Vec<u8> {
+            serde_json::to_vec(&json!({
+                "capabilities": {
+                    CAPABILITY_CORE: {
+                        "maxSizeUpload": 50_000_000,
+                        "maxConcurrentUpload": 4,
+                        "maxSizeRequest": 10_000_000,
+                        "maxConcurrentRequests": 4,
+                        "maxCallsInRequest": 16,
+                        "maxObjectsInGet": 500,
+                        "maxObjectsInSet": self.max_objects_in_set,
+                        "collationAlgorithms": []
+                    },
+                    CAPABILITY_CALENDARS: {}
+                },
+                "accounts": {
+                    "acc-1": {
+                        "name": "bob@b.test",
+                        "isPersonal": true,
+                        "isReadOnly": false,
+                        "accountCapabilities": {
+                            CAPABILITY_CORE: {},
+                            CAPABILITY_CALENDARS: {}
+                        }
+                    }
+                },
+                "primaryAccounts": {CAPABILITY_CALENDARS: "acc-1"},
+                "username": "bob@b.test",
+                "apiUrl": "https://jmap.example.test/jmap/",
+                "downloadUrl": "https://jmap.example.test/download/{accountId}/{blobId}/{name}",
+                "uploadUrl": "https://jmap.example.test/upload/{accountId}/",
+                "eventSourceUrl": "https://jmap.example.test/eventsource/",
+                "state": "1"
+            }))
+            .unwrap()
+        }
+    }
+
+    impl Transport for RecordingTransport {
+        fn execute(&self, request: HttpRequest<'_>) -> Result<HttpResponse, TransportError> {
+            let body = if request.method == HttpMethod::Get {
+                self.session_json()
+            } else {
+                let parsed: Value = serde_json::from_slice(request.body.unwrap_or(b"{}")).unwrap();
+                let call = &parsed["methodCalls"][0];
+                assert_eq!(call[0], "CalendarEvent/set", "unexpected call {call}");
+                let args = &call[1];
+                let flag = args.get("sendSchedulingMessages").cloned();
+                self.wire_flags.lock().unwrap().push(flag.clone());
+
+                let has_bad_title =
+                    args.get("create")
+                        .and_then(Value::as_object)
+                        .is_some_and(|map| {
+                            map.values().any(|ev| {
+                                ev.get("title").and_then(Value::as_str) == Some("bad-arg")
+                            })
+                        });
+
+                let answer = if self.mode == Mode::RefuseArgument && flag.is_some() {
+                    json!(["error", {
+                        "type": "invalidArguments",
+                        "description": "unknown argument: sendSchedulingMessages"
+                    }, call[2]])
+                } else if self.mode == Mode::RejectBadTitle && has_bad_title {
+                    json!(["error", {
+                        "type": "invalidArguments",
+                        "description": "invalid test argument"
+                    }, call[2]])
+                } else {
+                    if self.mode == Mode::OmittedSchedules
+                        && flag.as_ref().and_then(Value::as_bool) != Some(false)
+                    {
+                        *self.scheduled_calls.lock().unwrap() += 1;
+                    }
+                    let created: serde_json::Map<String, Value> = args
+                        .get("create")
+                        .and_then(Value::as_object)
+                        .map(|map| {
+                            map.keys()
+                                .map(|k| (k.clone(), json!({"id": format!("ev-{k}")})))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let updated: serde_json::Map<String, Value> = args
+                        .get("update")
+                        .and_then(Value::as_object)
+                        .map(|map| map.keys().map(|k| (k.clone(), Value::Null)).collect())
+                        .unwrap_or_default();
+                    let destroyed: Vec<Value> = args
+                        .get("destroy")
+                        .and_then(Value::as_array)
+                        .cloned()
+                        .unwrap_or_default();
+                    json!(["CalendarEvent/set", {
+                        "accountId": "acc-1",
+                        "oldState": "1",
+                        "newState": "2",
+                        "created": if created.is_empty() { Value::Null } else { Value::Object(created) },
+                        "updated": if updated.is_empty() { Value::Null } else { Value::Object(updated) },
+                        "destroyed": if destroyed.is_empty() { Value::Null } else { Value::Array(destroyed) },
+                    }, call[2]])
+                };
+                serde_json::to_vec(&json!({"sessionState": "1", "methodResponses": [answer]}))
+                    .unwrap()
+            };
+            Ok(HttpResponse {
+                status: 200,
+                content_type: Some("application/json".to_owned()),
+                body,
+                final_url: request.url.to_owned(),
+            })
+        }
+    }
+
+    struct LevelRecorder(Arc<Mutex<Vec<Level>>>);
+
+    impl Subscriber for LevelRecorder {
+        fn enabled(&self, _metadata: &Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _span: &Attributes<'_>) -> SpanId {
+            SpanId::from_u64(1)
+        }
+        fn record(&self, _span: &SpanId, _values: &Record<'_>) {}
+        fn record_follows_from(&self, _span: &SpanId, _follows: &SpanId) {}
+        fn event(&self, event: &Event<'_>) {
+            self.0.lock().unwrap().push(*event.metadata().level());
+        }
+        fn enter(&self, _span: &SpanId) {}
+        fn exit(&self, _span: &SpanId) {}
+    }
+
+    fn connect(transport: &RecordingTransport) -> Client {
+        Client::builder()
+            .transport(transport.clone())
+            .connect("https://jmap.example.test", Credentials::none())
+            .expect("stub session must connect")
+    }
+
+    #[test]
+    fn quiet_create_update_and_destroy_send_explicit_send_scheduling_messages_false() {
+        let transport = RecordingTransport::new(Mode::OmittedSchedules);
+        let client = connect(&transport);
+        let account = Id::from("acc-1");
+        let calendar = Id::from("cal-1");
+        let event = invitation(&calendar);
+
+        let id = client.event_create(&account, &event).unwrap().id.unwrap();
+        client
+            .event_create_with_scheduling(&account, &event, false)
+            .unwrap();
+        client
+            .event_update(&account, &id, json!({"title": "quiet"}))
+            .unwrap();
+        client
+            .event_update_with_scheduling(&account, &id, json!({"title": "quiet-2"}), false)
+            .unwrap();
+        client.event_destroy(&account, &id).unwrap();
+        client
+            .event_destroy_with_scheduling(&account, &id, false)
+            .unwrap();
+
+        let flags = transport.wire_flags.lock().unwrap().clone();
+        assert_eq!(
+            flags,
+            vec![Some(json!(false)); 6],
+            "every quiet CalendarEvent/set helper must send explicit sendSchedulingMessages: false"
+        );
+        assert_eq!(
+            *transport.scheduled_calls.lock().unwrap(),
+            0,
+            "a server that schedules on omitted sendSchedulingMessages must not schedule on explicit false"
+        );
+
+        client
+            .event_create_with_scheduling(&account, &event, true)
+            .unwrap();
+        client
+            .event_update_with_scheduling(&account, &id, json!({"title": "loud"}), true)
+            .unwrap();
+        client
+            .event_destroy_with_scheduling(&account, &id, true)
+            .unwrap();
+
+        let flags = transport.wire_flags.lock().unwrap().clone();
+        assert_eq!(
+            &flags[6..],
+            &[Some(json!(true)), Some(json!(true)), Some(json!(true))],
+            "scheduling calls must send sendSchedulingMessages: true"
+        );
+        assert_eq!(*transport.scheduled_calls.lock().unwrap(), 3);
+    }
+
+    #[test]
+    fn a_server_without_scheduling_caches_the_refusal_for_quiet_calls_without_warning() {
+        let transport = RecordingTransport::new(Mode::RefuseArgument);
+        let client = connect(&transport);
+        let account = Id::from("acc-1");
+        let calendar = Id::from("cal-1");
+        let event = meeting(&calendar);
+        let levels = Arc::new(Mutex::new(Vec::new()));
+
+        let id = tracing::subscriber::with_default(LevelRecorder(levels.clone()), || {
+            client
+                .event_create_with_scheduling(&account, &event, false)
+                .expect("quiet create must fall back when server refuses sendSchedulingMessages")
+                .id
+                .unwrap()
+        });
+        assert!(
+            !levels
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|level| *level == Level::WARN || *level == Level::ERROR),
+            "expected refusal of sendSchedulingMessages: false must not log WARN or ERROR: {:?}",
+            levels.lock().unwrap()
+        );
+
+        let after_first = transport.wire_flags.lock().unwrap().clone();
+        assert_eq!(
+            after_first,
+            vec![Some(json!(false)), None],
+            "first quiet call sends false and falls back to omitting it once"
+        );
+
+        client
+            .event_update_with_scheduling(&account, &id, json!({"title": "edited"}), false)
+            .expect("second quiet call omits sendSchedulingMessages");
+        client
+            .event_destroy_with_scheduling(&account, &id, false)
+            .expect("third quiet call omits sendSchedulingMessages");
+
+        let after_quiet = transport.wire_flags.lock().unwrap().clone();
+        assert_eq!(
+            &after_quiet[2..],
+            &[None, None],
+            "subsequent quiet calls must omit sendSchedulingMessages on the first attempt"
+        );
+
+        let error = client
+            .event_create_with_scheduling(&account, &event, true)
+            .expect_err("send_scheduling_messages = true must never fall back");
+        assert!(
+            matches!(&error, jmap_client::Error::Method(m) if m.error_type == "invalidArguments"),
+            "{error:?}"
+        );
+        assert_eq!(
+            transport.wire_flags.lock().unwrap().last(),
+            Some(&Some(json!(true))),
+            "true must still be sent even after a prior quiet refusal was cached"
+        );
+    }
+
+    #[test]
+    fn an_unrelated_invalid_arguments_does_not_disable_explicit_false() {
+        let transport = RecordingTransport::new(Mode::RejectBadTitle);
+        let client = connect(&transport);
+        let account = Id::from("acc-1");
+        let calendar = Id::from("cal-1");
+
+        let mut bad = meeting(&calendar);
+        bad.title = Some("bad-arg".to_owned());
+        let error = client
+            .event_create_with_scheduling(&account, &bad, false)
+            .expect_err("unrelated invalidArguments must still fail");
+        assert!(
+            matches!(&error, jmap_client::Error::Method(m) if m.error_type == "invalidArguments"),
+            "{error:?}"
+        );
+
+        client
+            .event_destroy_with_scheduling(&account, &Id::from("ev-1"), false)
+            .expect("subsequent quiet destroy must succeed");
+
+        let flags = transport.wire_flags.lock().unwrap().clone();
+        assert_eq!(
+            flags,
+            vec![Some(json!(false)), None, Some(json!(false))],
+            "unrelated invalidArguments must not cache sendSchedulingMessages as refused"
+        );
+    }
+
+    #[test]
+    fn event_set_preserves_caller_send_scheduling_messages_option_verbatim() {
+        let transport = RecordingTransport::new(Mode::RefuseArgument);
+        let client = connect(&transport);
+        let account = Id::from("acc-1");
+        let set = SetRequest::<CalendarEvent>::new(account.clone()).destroy(Id::from("ev-1"));
+
+        client
+            .event_set(&CalendarEventSetRequest::new(set.clone()))
+            .expect("event_set with None omits sendSchedulingMessages");
+        let error = client
+            .event_set(&CalendarEventSetRequest::new(set).send_scheduling_messages(false))
+            .expect_err("event_set with explicit Some(false) does not silently hide refusal");
+        assert!(
+            matches!(&error, jmap_client::Error::Method(m) if m.error_type == "invalidArguments"),
+            "{error:?}"
+        );
+        assert_eq!(
+            transport.wire_flags.lock().unwrap().clone(),
+            vec![None, Some(json!(false))]
+        );
+    }
+
+    #[test]
+    fn event_set_with_scheduling_chunks_explicit_false_and_caches_fallback() {
+        let mut cyrus = RecordingTransport::new(Mode::OmittedSchedules);
+        cyrus.max_objects_in_set = 2;
+        let client = connect(&cyrus);
+        let account = Id::from("acc-1");
+        let calendar = Id::from("cal-1");
+        let set = SetRequest::<CalendarEvent>::new(account.clone())
+            .create("c1", invitation(&calendar))
+            .create("c2", invitation(&calendar))
+            .create("c3", invitation(&calendar));
+
+        let response = client
+            .event_set_with_scheduling(&set, false)
+            .expect("chunked quiet set must succeed");
+        assert_eq!(response.created.as_ref().map(|m| m.len()), Some(3));
+        assert_eq!(
+            cyrus.wire_flags.lock().unwrap().clone(),
+            vec![Some(json!(false)), Some(json!(false))],
+            "every chunk must send sendSchedulingMessages: false"
+        );
+        assert_eq!(*cyrus.scheduled_calls.lock().unwrap(), 0);
+
+        let mut no_sched = RecordingTransport::new(Mode::RefuseArgument);
+        no_sched.max_objects_in_set = 2;
+        let client = connect(&no_sched);
+        let response = client
+            .event_set_with_scheduling(&set, false)
+            .expect("chunked quiet set must fall back on server without scheduling");
+        assert_eq!(response.created.as_ref().map(|m| m.len()), Some(3));
+        assert_eq!(
+            no_sched.wire_flags.lock().unwrap().clone(),
+            vec![Some(json!(false)), None, None],
+            "chunk 1 retries without the argument and chunk 2 omits it on the first try"
+        );
+    }
+}
