@@ -13,11 +13,32 @@
 //! - [`settle`] reads the shell state again when the answer arrives.
 //! - [`LoadWait`] keeps the account source and tells the page what to do for
 //!   a change of the shell state.
+//! - [`LoadedPage`] and its functions ([`create`], [`apply_outcome`],
+//!   [`apply_offline_change`], [`connect_shell`]) do the full cycle for a
+//!   page: make it, load it, show the answer and follow the shell.
 
-use gobject_sys::GObject;
+use std::cell::RefCell;
+use std::ffi::CStr;
+use std::ptr;
+
+use eds_sys::ESource;
+use evo_sys::EMailConfigPage;
+use gio_sys::{
+    GAsyncReadyCallback, GAsyncResult, GCancellable, GTask, g_task_new, g_task_propagate_boolean,
+    g_task_return_boolean,
+};
+use glib_sys::{GFALSE, GTRUE, gpointer};
+use gobject_sys::{
+    G_CONNECT_DEFAULT, GObject, g_object_ref, g_object_unref, g_signal_connect_object,
+    g_type_from_name,
+};
+use jmap_backend_core::callback::gcallback;
+use jmap_backend_core::i18n::{translate, translate_with};
+use jmap_backend_core::trampoline::{guard, log_critical};
 
 use crate::dispatch;
 use crate::link::{self, AccountLink, LoadOutcome, SendSource};
+use crate::status_bar::{StatusBar, StatusKind};
 
 /// What a page does with the answer of its load.
 pub(crate) enum Settled<T> {
@@ -144,6 +165,313 @@ where
     };
     // SAFETY: `page` is live, per the contract of this function.
     unsafe { dispatch::spawn_for(page, work, finish) };
+}
+
+/// A settings page of the account editor whose load and shell state the
+/// functions of this module control.
+///
+/// The page keeps its state in a `RefCell` in its object data. The functions
+/// of this module never hold a borrow of it across a call of a hook.
+pub(crate) trait LoadedPage: 'static {
+    /// The state of the page.
+    type State: 'static;
+    /// What the worker thread loads from the server.
+    type Loaded: Send + 'static;
+    /// What the page reads on the main loop before the load, for the answer.
+    type Context: Send + 'static;
+
+    /// The registered type name of the page.
+    const NAME: &'static CStr;
+    /// The name of the page in the trace log.
+    const LOG_NAME: &'static str;
+    /// The note when the server does not offer the feature of the page.
+    const NOT_OFFERED: &'static CStr;
+    /// The note when the shell is offline.
+    const OFFLINE: &'static CStr;
+    /// The note when the load fails, with the message as `%1$s`.
+    const LOAD_FAILED: &'static CStr;
+
+    /// The state of `page`, or `None` before `instance_init`.
+    ///
+    /// # Safety
+    ///
+    /// `page` must be a live page of this type.
+    unsafe fn state<'a>(page: *mut GObject) -> Option<&'a RefCell<Self::State>>;
+
+    /// The load data in the state.
+    fn load_wait(ui: &mut Self::State) -> &mut LoadWait;
+
+    /// Decides what a change of the shell state to `offline` does, with
+    /// [`LoadWait::shell_change`].
+    fn shell_change(ui: &mut Self::State, offline: bool) -> ShellChange;
+
+    /// The status bar of the page.
+    fn status(ui: &Self::State) -> StatusBar;
+
+    /// Reads the data for the answer from the account source.
+    ///
+    /// # Safety
+    ///
+    /// Call on the main loop.
+    unsafe fn context(source: &SendSource) -> Self::Context;
+
+    /// Loads the data of the page. This runs on a worker thread.
+    fn load(link: AccountLink) -> Result<Self::Loaded, String>;
+
+    /// Fills the widgets with `loaded`. Returns false, with no change, when
+    /// the server does not offer the feature of the page.
+    ///
+    /// # Safety
+    ///
+    /// `cell` is the state of the live `page`, on the main loop. No borrow of
+    /// it is held.
+    unsafe fn fill(
+        page: *mut GObject,
+        cell: &RefCell<Self::State>,
+        loaded: Self::Loaded,
+        context: &Self::Context,
+    ) -> bool;
+
+    /// Shows an offline load. The page waits for the shell already.
+    ///
+    /// # Safety
+    ///
+    /// As [`LoadedPage::fill`].
+    unsafe fn show_offline_load(cell: &RefCell<Self::State>, _context: &Self::Context) {
+        let status = Self::status(&cell.borrow());
+        // SAFETY: the bar is a live child of the page, per the contract.
+        unsafe { status.set(&translate(Self::OFFLINE), StatusKind::Warning) };
+    }
+
+    /// Locks the widgets of a loaded page when `offline`, or unlocks them.
+    ///
+    /// # Safety
+    ///
+    /// As [`LoadedPage::fill`].
+    unsafe fn show_offline(cell: &RefCell<Self::State>, offline: bool);
+}
+
+/// Makes the page `P` for the account of `connect_source` and starts its
+/// load. Returns NULL if the type or the instance is missing.
+///
+/// A missing type means that [`crate::module::load`] did not run. The
+/// function logs this, because a missing page looks the same as a refused
+/// gate.
+///
+/// # Safety
+///
+/// `connect_source` must be a valid `ESource`. Call on the main loop. The
+/// page keeps a reference to the source.
+pub(crate) unsafe fn create<P: LoadedPage>(connect_source: *mut ESource) -> *mut EMailConfigPage {
+    // SAFETY: NAME is a 'static NUL-terminated string.
+    let gtype = unsafe { g_type_from_name(P::NAME.as_ptr()) };
+    if gtype == 0 {
+        log_critical(&format!(
+            "{}: not registered; was the module loaded?",
+            P::NAME.to_string_lossy()
+        ));
+        return ptr::null_mut();
+    }
+    // SAFETY: the widget type is registered. The new GtkWidget is floating,
+    // and the container of e_mail_config_notebook_add_page sinks it.
+    let page = unsafe {
+        gobject_sys::g_object_new_with_properties(gtype, 0, ptr::null_mut(), ptr::null())
+    };
+    if page.is_null() {
+        return ptr::null_mut();
+    }
+    // SAFETY: the source is valid, per the contract of this function. The
+    // page owns the reference and releases it.
+    let page_source = unsafe { SendSource::adopt(g_object_ref(connect_source.cast()).cast()) };
+    // SAFETY: `page` is the live new instance of `P`.
+    if let Some(cell) = unsafe { P::state(page) } {
+        P::load_wait(&mut cell.borrow_mut()).set_source(page_source);
+    }
+    // SAFETY: `page` is the live new instance, and this runs on the main loop.
+    unsafe { start_load::<P>(page) };
+    page.cast()
+}
+
+/// Starts the load of the page from its source. If the shell is offline, the
+/// answer is [`LoadOutcome::Offline`] and no network call runs.
+///
+/// # Safety
+///
+/// `page` must be a live page of `P`. Call on the main loop.
+pub(crate) unsafe fn start_load<P: LoadedPage>(page: *mut GObject) {
+    // SAFETY: the page is live, per the contract of this function.
+    let Some(cell) = (unsafe { P::state(page) }) else {
+        return;
+    };
+    let Some(source) = P::load_wait(&mut cell.borrow_mut()).source() else {
+        return;
+    };
+    // SAFETY: this runs on the main loop, per the contract.
+    let context = unsafe { P::context(&source) };
+    let finish = move |page: *mut GObject, outcome| {
+        // SAFETY: `with_strong` gives the live page, on the main loop.
+        unsafe { apply_outcome::<P>(page, outcome, &context) };
+    };
+    // SAFETY: `page` is live, and this runs on the main loop, per the contract.
+    unsafe { spawn_load(page, source, P::load, finish) };
+}
+
+/// Fills the page with the answer of its load, or shows why the load failed.
+///
+/// # Safety
+///
+/// `page` must be the live page of the load. Call on the main loop.
+pub(crate) unsafe fn apply_outcome<P: LoadedPage>(
+    page: *mut GObject,
+    outcome: LoadOutcome<P::Loaded>,
+    context: &P::Context,
+) {
+    // SAFETY: the page is live, per the contract.
+    let Some(cell) = (unsafe { P::state(page) }) else {
+        return;
+    };
+    let status = || P::status(&cell.borrow());
+    // SAFETY: the answer arrives on the main loop. The page is live, and no
+    // borrow of `cell` is held during the calls of the hooks.
+    unsafe {
+        match settle(outcome) {
+            Settled::Loaded(loaded) => {
+                if P::fill(page, cell, loaded, context) {
+                    // The shell can go offline during the load. Its handler
+                    // finds no link then, so read the state again.
+                    apply_offline_change::<P>(page, link::shell_is_offline());
+                } else {
+                    status().set(&translate(P::NOT_OFFERED), StatusKind::Info);
+                }
+            }
+            Settled::Retry => start_load::<P>(page),
+            Settled::Offline => {
+                P::load_wait(&mut cell.borrow_mut()).wait();
+                P::show_offline_load(cell, context);
+            }
+            Settled::Failed(message) => {
+                let text = translate_with(P::LOAD_FAILED, &[&message]);
+                status().set(&text, StatusKind::BlockingError);
+            }
+        }
+    }
+}
+
+/// Follows a change of the shell state to `offline`: a waiting page loads
+/// again, and a loaded page locks or unlocks its widgets.
+///
+/// # Safety
+///
+/// `page` must be a live page of `P`. Call on the main loop.
+pub(crate) unsafe fn apply_offline_change<P: LoadedPage>(page: *mut GObject, offline: bool) {
+    // SAFETY: the page is live, per the contract of this function.
+    let Some(cell) = (unsafe { P::state(page) }) else {
+        return;
+    };
+    let change = P::shell_change(&mut cell.borrow_mut(), offline);
+    match change {
+        ShellChange::Ignore => {}
+        // SAFETY: the page is live, and this runs on the main loop.
+        ShellChange::Reload => unsafe { start_load::<P>(page) },
+        ShellChange::Apply => {
+            tracing::trace!(page = P::LOG_NAME, offline, "page offline state changed");
+            // SAFETY: the page is live, and no borrow of `cell` is held.
+            unsafe { P::show_offline(cell, offline) };
+        }
+    }
+}
+
+/// Connects the page to `notify::online` and `notify::network-available` of
+/// the shell, so that an open page goes read-only at once. The dispose of the
+/// page removes both connections.
+///
+/// # Safety
+///
+/// `page` must be a live page of `P`, and `shell` NULL or a live shell. Call
+/// on the main loop.
+pub(crate) unsafe fn connect_shell<P: LoadedPage>(page: *mut GObject, shell: *mut GObject) {
+    if shell.is_null() {
+        return;
+    }
+    for signal in [c"notify::online", c"notify::network-available"] {
+        // SAFETY: both objects are live, per the contract. The connection
+        // ends when either object is disposed.
+        unsafe {
+            g_signal_connect_object(
+                shell.cast(),
+                signal.as_ptr(),
+                gcallback(
+                    on_shell_online_changed::<P>
+                        as unsafe extern "C" fn(*mut GObject, gpointer, gpointer),
+                ),
+                page.cast(),
+                G_CONNECT_DEFAULT,
+            )
+        };
+    }
+}
+
+/// The handler of `notify::online` and `notify::network-available` on the
+/// shell. Each signal makes it read [`link::shell_is_offline`] again and
+/// apply a change.
+///
+/// # Safety
+///
+/// The GLib signal system calls this with the page as the data pointer.
+unsafe extern "C" fn on_shell_online_changed<P: LoadedPage>(
+    _shell: *mut GObject,
+    _pspec: gpointer,
+    page: gpointer,
+) {
+    guard("page_load::shell-notify", (), || {
+        // SAFETY: this handler runs on the main loop, the same thread that
+        // writes the shell's `online` and `network-available` properties.
+        // The page is live: its dispose removes this connection, and the
+        // emission holds a reference to the page.
+        unsafe { apply_offline_change::<P>(page.cast(), link::shell_is_offline()) };
+    });
+}
+
+/// `EMailConfigPage.submit` of a page that writes each change at once. The
+/// save button of the account editor has nothing to write then.
+///
+/// # Safety
+///
+/// The interface vtable calls this with a live page. `cancellable` is NULL
+/// or valid. `callback` and `user_data` are the usual GIO pair.
+pub(crate) unsafe extern "C" fn submit_nothing(
+    page: *mut EMailConfigPage,
+    cancellable: *mut GCancellable,
+    callback: GAsyncReadyCallback,
+    user_data: gpointer,
+) {
+    guard("page_load::submit_nothing", (), || {
+        // SAFETY: the page is live, per the vfunc contract. This completes
+        // the new task and releases the local reference.
+        unsafe {
+            let task = g_task_new(page.cast(), cancellable, callback, user_data);
+            g_task_return_boolean(task, GTRUE);
+            g_object_unref(task.cast());
+        }
+    });
+}
+
+/// `EMailConfigPage.submit_finish` for [`submit_nothing`].
+///
+/// # Safety
+///
+/// The interface vtable calls this. `result` is the `GTask` of
+/// [`submit_nothing`]. `error` is NULL or writable.
+pub(crate) unsafe extern "C" fn submit_nothing_finish(
+    _page: *mut EMailConfigPage,
+    result: *mut GAsyncResult,
+    error: *mut *mut glib_sys::GError,
+) -> glib_sys::gboolean {
+    guard("page_load::submit_nothing_finish", GFALSE, || {
+        // SAFETY: `result` is the task of submit. The GIO contract gives
+        // finish the same result that the callback received.
+        unsafe { g_task_propagate_boolean(result.cast::<GTask>(), error) }
+    })
 }
 
 #[cfg(test)]
