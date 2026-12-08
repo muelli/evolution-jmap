@@ -396,8 +396,21 @@ impl CalSync {
     /// This does not check that the event is in this calendar. EDS asks by the
     /// identifier that it has. [`CalSync::get_changes`] reports an event that
     /// moved out as removed, so loads do not fail for it.
+    ///
+    /// When no event has `uid` as its id, this loads the event of this calendar
+    /// with `uid` as its JSCalendar `uid`. Evolution looks up the event of an
+    /// invitation mail by the iCalendar `UID` of the mail. The answer names the
+    /// event by its id, and EDS keeps it under that id.
     pub fn load_component(&self, uid: &str) -> Result<ComponentInfo, SyncError> {
-        ComponentInfo::render(&self.fetch(uid)?)
+        match self.fetch(uid) {
+            Err(SyncError::NotFound(_)) => {
+                let id = self
+                    .holding(uid)?
+                    .ok_or_else(|| SyncError::NotFound(uid.to_owned()))?;
+                ComponentInfo::render(&self.fetch(&id)?)
+            }
+            fetched => ComponentInfo::render(&fetched?),
+        }
     }
 
     /// Stores an iCalendar object (`save_component_sync`).
