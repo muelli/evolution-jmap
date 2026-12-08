@@ -1,13 +1,13 @@
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Scenario: a shared calendar of the two-server lab, used in two Evolutions.
+"""Scenario: a shared calendar and address book of the two-server lab, in two Evolutions.
 
 Alice (GUI_SCENARIO_JMAP_URL) and a colleague on her server
 (GUI_SCENARIO_COLLEAGUE_USER, "dave") use the same server. Bob
 (GUI_SCENARIO_JMAP_URL_2) is on the other server. Before Evolution starts,
-dave shares his default calendar with alice (the Editor level of the
-Sharing page) and adds bob to his address book, so that his server files
-an invitation of bob in his calendar.
+dave shares his default calendar and his default address book with alice
+(Editor, Read and write) and adds bob to his address book, so that his
+server files an invitation of bob in his calendar.
 
 1. Alice's Evolution shows dave's calendar.
 2. Bob invites dave to a meeting in his Evolution. Dave's server has one
@@ -22,10 +22,12 @@ an invitation of bob in his calendar.
    alice clicks it, and bob's server must show dave as accepted.
 4. Alice adds an appointment to dave's calendar in her Evolution. Dave's
    server has one copy, and alice's own calendar has none.
+5. Alice's Evolution shows dave's address book. She adds a contact there.
+   Dave's server has one copy, and alice's own address book has none.
 
-At the end, dave removes the share, the card and the events.
+At the end, dave removes the shares, the card, the contact and the events.
 
-GUI_SCENARIO_CASES=invite or =appointment runs only that case.
+GUI_SCENARIO_CASES=invite, =appointment or =book runs only that case.
 """
 
 import os
@@ -44,6 +46,7 @@ from scenario import (
     expect_no_errors,
     find,
     is_showing,
+    labelled_by_name,
     labelled_field,
     main,
     menu_item,
@@ -76,6 +79,7 @@ ESCAPE_KEY = 0xFF1B
 TAG = str(int(time.time()))
 MEETING = f"Meeting in a shared calendar {TAG}"
 APPOINTMENT = f"Appointment in a shared calendar {TAG}"
+CONTACT_NAME = f"Shared Book Contact {TAG}"
 COLLEAGUE = os.environ.get("GUI_SCENARIO_COLLEAGUE_USER", "")
 COLLEAGUE_PASSWORD = os.environ.get("GUI_SCENARIO_COLLEAGUE_PASSWORD", "")
 PRINCIPALS = "urn:ietf:params:jmap:principals"
@@ -83,6 +87,8 @@ OWNER = "urn:ietf:params:jmap:principals:owner"
 # The rights of the Editor level of the jmap-ui Sharing page.
 CAL_EDITOR = {"mayReadFreeBusy": True, "mayReadItems": True, "mayWriteOwn": True,
               "mayRSVP": True, "mayWriteAll": True, "mayUpdatePrivate": True}
+# The rights of the Read and write level of the jmap-ui Sharing page, for an address book.
+BOOK_EDITOR = {"mayRead": True, "mayWrite": True}
 # The time in which a change of dave's calendar reaches alice by push.
 PUSH_SECONDS = 60
 FAILURES = []
@@ -118,6 +124,15 @@ def share(dave, alice_principal, rights):
     return calendar
 
 
+def share_book(dave, alice_principal, rights):
+    book = default_book(dave)
+    result = dave.call("AddressBook/set", {"update": {
+        book["id"]: {f"shareWith/{alice_principal}": rights}}}, extra_using=(PRINCIPALS,))
+    if result.get("notUpdated"):
+        raise ScenarioFailure(f"dave could not change the book share: {result['notUpdated']}")
+    return book
+
+
 def cards_of(dave, address):
     ids = dave.call("ContactCard/query", {})["ids"]
     if not ids:
@@ -125,6 +140,14 @@ def cards_of(dave, address):
     cards = dave.call("ContactCard/get", {"ids": ids})["list"]
     return [card["id"] for card in cards
             if any(e.get("address") == address for e in (card.get("emails") or {}).values())]
+
+
+def cards_named(dave, full_name):
+    ids = dave.call("ContactCard/query", {})["ids"]
+    if not ids:
+        return []
+    cards = dave.call("ContactCard/get", {"ids": ids})["list"]
+    return [card["id"] for card in cards if (card.get("name") or {}).get("full") == full_name]
 
 
 def setup_sharing():
@@ -135,19 +158,21 @@ def setup_sharing():
     alice_principal = principal_of(server())
     calendar = share(dave, alice_principal, CAL_EDITOR)
     say(f"setup: {COLLEAGUE} shares {calendar['name']!r} with {LIVE_USER} (Editor)")
+    book = share_book(dave, alice_principal, BOOK_EDITOR)
+    say(f"setup: {COLLEAGUE} shares {book['name']!r} with {LIVE_USER} (Read and write)")
 
 
 def add_card(dave, peer):
     """Dave adds `peer` to his address book: his server then files an invitation of `peer`."""
     if not cards_of(dave, peer):
         dave.create("ContactCard", {"name": {"full": peer}, "emails": {"e": {"address": peer}},
-                                    "addressBookIds": {default_book(dave): True}})
+                                    "addressBookIds": {default_book(dave)["id"]: True}})
         say(f"server: {COLLEAGUE} adds {peer} to his address book")
 
 
 def default_book(dave):
     books = dave.call("AddressBook/get", {"ids": None})["list"]
-    return next((b for b in books if b.get("isDefault")), books[0])["id"]
+    return next((b for b in books if b.get("isDefault")), books[0])
 
 
 def shared_display(alice_jmap, dave):
@@ -155,6 +180,13 @@ def shared_display(alice_jmap, dave):
     session = alice_jmap._session()
     account_name = session["accounts"][dave.account_id]["name"]
     return f"{account_name}: {default_calendar(dave)['name']}"
+
+
+def shared_book_display(alice_jmap, dave):
+    """Return the name of dave's address book in alice's source selector."""
+    session = alice_jmap._session()
+    account_name = session["accounts"][dave.account_id]["name"]
+    return f"{account_name}: {default_book(dave)['name']}"
 
 
 def event_item(summary):
@@ -199,6 +231,20 @@ def create_appointment(summary, display):
     return target
 
 
+def create_contact(full_name, display):
+    """Make a contact of `full_name` in the selected address book `display`."""
+    select_source(display)
+    menu_item("File/New/Contact")
+    editor = wait_for(lambda: window("Contact Editor"), "the contact editor")
+    field = wait_for(lambda: next((node for node in descendants(editor, "text")
+                                   if labelled_by_name(node) in ("Full Name...", "Full Name…")),
+                                  None), "the Full Name field")
+    set_text(field, full_name)
+    screenshot("contact-editor")
+    click_button(editor, "Save")
+    wait_for(lambda: window("Contact Editor") is None, "the contact editor closes")
+
+
 def alice():
     jmap = server()
     dave = colleague()
@@ -216,6 +262,8 @@ def alice():
             alice_invite(jmap, dave, shared, summary, display)
         if wanted("appointment"):
             alice_appointment(jmap, dave, display)
+        if wanted("book"):
+            alice_book(jmap, dave)
         expect_no_errors()
         expect_no_errors("dbus.log")
         if FAILURES:
@@ -226,9 +274,12 @@ def alice():
             remove_event(dave, title)
             remove_event(jmap, title)
         share(dave, principal_of(jmap), None)
+        share_book(dave, principal_of(jmap), None)
         for card in cards_of(dave, peer):
             dave.call("ContactCard/set", {"destroy": [card]})
-        say("cleanup: dave removed the share and the card")
+        for card in cards_named(dave, CONTACT_NAME):
+            dave.call("ContactCard/set", {"destroy": [card]})
+        say("cleanup: dave removed the shares and the cards")
 
 
 def refresh_source(display):
@@ -318,6 +369,30 @@ def alice_appointment(jmap, dave, display):
     if own:
         failed("appointment: copies", f"alice's own calendar has {len(own)} copies")
     screenshot("appointment-done")
+
+
+def alice_book(jmap, dave):
+    display = shared_book_display(jmap, dave)
+    menu_item("View/Window/Contacts")
+    try:
+        wait_for(lambda: source_cell(display), f"{display!r} in the source selector", timeout=120)
+    except ScenarioFailure as failure:
+        failed("book: shown at alice", str(failure))
+        return
+    say(f"alice's Evolution shows {display!r}")
+    screenshot("shared-book")
+    create_contact(CONTACT_NAME, display)
+    try:
+        wait_for(lambda: len(cards_named(dave, CONTACT_NAME)) == 1,
+                 "the contact on the server of dave", timeout=60)
+        say("server: dave has one copy of the contact")
+    except ScenarioFailure as failure:
+        failed("book: at dave", f"{failure}; dave has {len(cards_named(dave, CONTACT_NAME))}")
+    own = cards_named(jmap, CONTACT_NAME)
+    if own:
+        failed("book: copies", f"alice's own address book has {len(own)} copies")
+    screenshot("book-done")
+    menu_item("View/Window/Calendar")
 
 
 def bob():

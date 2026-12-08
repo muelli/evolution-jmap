@@ -289,8 +289,8 @@ $ GUI_SCENARIO_MAIL_IMAP_URL_2=imap://127.0.0.1:18514 \
 Cyrus schedules for the CalDAV calendar (RFC 6638), so Evolution sends no
 iTIP mail for it.
 
-To run the shared calendar cases (`two-server-sharing`), give `dave@a.test`
-as the colleague of alice:
+To run the shared calendar and address book cases (`two-server-sharing`),
+give `dave@a.test` as the colleague of alice:
 
 ```console
 $ GUI_SCENARIO_COLLEAGUE_USER=dave@a.test \

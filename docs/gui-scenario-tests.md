@@ -681,10 +681,10 @@ for a mail.
 Two instances, `--live` only. Alice and a colleague (`dave`) use the same
 server, and bob uses the other server. Set `GUI_SCENARIO_COLLEAGUE_USER` and
 `GUI_SCENARIO_COLLEAGUE_PASSWORD` to the account of the colleague. Before
-Evolution starts, the colleague shares the default calendar with alice
-(the **Editor** level of the Sharing page) and adds bob to the address book.
-Then the server of the colleague files an invitation of bob in that
-calendar. The cases:
+Evolution starts, the colleague shares the default calendar (the **Editor**
+level of the Sharing page) and the default address book (**Read and
+write**) with alice, and adds bob to the address book. Then the server of
+the colleague files an invitation of bob in that calendar. The cases:
 
 1. `invite`: bob invites the colleague in his Evolution. The colleague's
    server must have one copy. Alice's Evolution must show the meeting in the
@@ -696,8 +696,11 @@ calendar. The cases:
    Otherwise the colleague must stay "needs-action" on both servers.
 2. `appointment`: alice makes an appointment in the shared calendar. The
    colleague's server must have one copy, and alice's own calendar none.
+3. `book`: alice switches to the Contacts view and makes a contact in the
+   shared address book. The colleague's server must have one copy, and
+   alice's own address book none.
 
-At the end, the colleague removes the share, the card and the events.
+At the end, the colleague removes the shares, the card, the contact and the events.
 
 ### `two-server-shared-mailbox`
 
