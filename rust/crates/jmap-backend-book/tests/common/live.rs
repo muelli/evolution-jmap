@@ -11,15 +11,15 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use eds_sys::compat::e_vcard_to_string_vcard_30;
 use eds_sys::{
-    E_CONTACT_EMAIL_1, E_CONTACT_NOTE, E_SOURCE_EXTENSION_ADDRESS_BOOK,
+    E_CONTACT_EMAIL_1, E_CONTACT_NOTE, E_CONTACT_UID, E_SOURCE_EXTENSION_ADDRESS_BOOK,
     E_SOURCE_EXTENSION_AUTHENTICATION, E_SOURCE_EXTENSION_SECURITY, EBackend, EBookBackend,
     EBookBackendSync, EBookCache, EBookMetaBackend, EContact, e_backend_set_online,
-    e_book_backend_set_writable, e_book_backend_sync_modify_contacts, e_book_cache_get_contact,
-    e_book_cache_get_contact_extra, e_book_cache_new, e_book_cache_search_uids,
-    e_book_meta_backend_refresh_sync, e_book_meta_backend_set_cache,
-    e_book_meta_backend_set_connected_writable, e_book_meta_backend_set_ever_connected,
-    e_contact_get_const, e_source_authentication_set_host, e_source_authentication_set_port,
-    e_source_get_extension, e_source_security_set_secure,
+    e_book_backend_set_writable, e_book_backend_sync_create_contacts,
+    e_book_backend_sync_modify_contacts, e_book_cache_get_contact, e_book_cache_get_contact_extra,
+    e_book_cache_new, e_book_cache_search_uids, e_book_meta_backend_refresh_sync,
+    e_book_meta_backend_set_cache, e_book_meta_backend_set_connected_writable,
+    e_book_meta_backend_set_ever_connected, e_contact_get_const, e_source_authentication_set_host,
+    e_source_authentication_set_port, e_source_get_extension, e_source_security_set_secure,
 };
 use gio_sys::GCancellable;
 use glib_sys::{GError, GFALSE, GSList, GTRUE, g_error_free, g_free, g_slist_free_full, gchar};
@@ -271,6 +271,67 @@ impl LiveBookBackend {
         let value = unsafe { read_string(extra) };
         unsafe { g_free(extra.cast()) };
         value
+    }
+
+    pub fn create_contact(&self, vcard: &str) -> Result<(String, Option<String>), String> {
+        let c_vcard = CString::new(vcard).expect("vcard cstring");
+        let vcards = [c_vcard.as_ptr(), ptr::null()];
+        let mut out_contacts: *mut GSList = ptr::null_mut();
+        let mut error: *mut GError = ptr::null_mut();
+        // SAFETY: live backend, NULL-terminated vcard array, writable out-parameters.
+        let ok = unsafe {
+            e_book_backend_sync_create_contacts(
+                self.raw.cast::<EBookBackendSync>(),
+                vcards.as_ptr(),
+                0,
+                &mut out_contacts,
+                ptr::null_mut(),
+                &mut error,
+            )
+        };
+        let returned = if ok == GTRUE && !out_contacts.is_null() {
+            // SAFETY: `out_contacts` holds an `EContact *` allocated by EDS.
+            unsafe {
+                let contact = (*out_contacts).data.cast::<EContact>();
+                if !contact.is_null() {
+                    let uid =
+                        read_string(e_contact_get_const(contact, E_CONTACT_UID).cast::<gchar>())
+                            .expect("created contact has UID");
+                    let note =
+                        read_string(e_contact_get_const(contact, E_CONTACT_NOTE).cast::<gchar>());
+                    Some((uid, note))
+                } else {
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        unsafe extern "C" fn unref_obj(ptr: *mut std::ffi::c_void) {
+            // SAFETY: each element in `out_contacts` is an owned `EContact` GObject.
+            unsafe { g_object_unref(ptr.cast()) };
+        }
+        // SAFETY: frees the list and unrefs every returned `EContact`.
+        unsafe {
+            g_slist_free_full(out_contacts, Some(unref_obj));
+        }
+        if ok == GTRUE {
+            assert_no_gerror(error, "create_contacts returned TRUE with error");
+            Ok(returned.expect("create_contacts returned no contact"))
+        } else {
+            let msg = if error.is_null() {
+                "unknown error".to_owned()
+            } else {
+                // SAFETY: non-NULL GError owned by this test.
+                let s = unsafe { CStr::from_ptr((*error).message) }
+                    .to_string_lossy()
+                    .into_owned();
+                // SAFETY: frees the owned GError once.
+                unsafe { g_error_free(error) };
+                s
+            };
+            Err(msg)
+        }
     }
 
     pub fn modify_contact(&self, vcard: &str) -> Result<Option<String>, String> {

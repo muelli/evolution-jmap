@@ -209,3 +209,173 @@ fn save_racing_with_refresh_removes_contact_deleted_remotely() {
         "cache kept a zombie contact after remote delete raced with save"
     );
 }
+
+/// Drives the deterministic interleaving where a create has saved and loaded v1
+/// without the cache lock while a refresh holds the cache write lock at
+/// `ContactCard/changes`, runs `third_party_mutation` on the newly assigned ID,
+/// then releases the refresh.
+fn run_create_refresh_interleaving(
+    server: &MockServer,
+    account_id: &jmap_proto::Id,
+    backend: &Arc<LiveBookBackend>,
+    new_vcard: String,
+    third_party_mutation: impl FnOnce(&jmap_proto::Id),
+) -> Result<(String, Option<String>), String> {
+    let set_hold = server.hold_next_method("ContactCard/set");
+
+    let create_backend = Arc::clone(backend);
+    let (create_tx, create_rx) = mpsc::channel();
+    let create_thread = thread::spawn(move || {
+        // SAFETY: keeps the GObject alive for the duration of the worker call.
+        unsafe { g_object_ref(create_backend.raw.cast()) };
+        let result = create_backend.create_contact(&new_vcard);
+        // SAFETY: releases the reference acquired above.
+        unsafe { g_object_unref(create_backend.raw.cast()) };
+        create_tx.send(result).expect("send create result");
+    });
+
+    set_hold.wait_until_held(WAIT);
+
+    let changes_hold = server.hold_next_method("ContactCard/changes");
+
+    let refresh_backend = Arc::clone(backend);
+    let (refresh_tx, refresh_rx) = mpsc::channel();
+    let refresh_thread = thread::spawn(move || {
+        // SAFETY: keeps the GObject alive for the duration of the worker call.
+        unsafe { g_object_ref(refresh_backend.raw.cast()) };
+        refresh_backend.refresh();
+        // SAFETY: releases the reference acquired above.
+        unsafe { g_object_unref(refresh_backend.raw.cast()) };
+        refresh_tx.send(()).expect("send refresh result");
+    });
+
+    changes_hold.wait_until_held(WAIT);
+
+    let get_after_set = server.hold_next_method_at("ContactCard/get", HoldPoint::BeforeResponse);
+    let get_in_load = server.hold_next_method_at("ContactCard/get", HoldPoint::BeforeResponse);
+
+    set_hold.release();
+
+    get_after_set.wait_until_held(WAIT);
+    get_after_set.release();
+    if get_in_load.try_wait_until_held(Duration::from_secs(1)) {
+        get_in_load.release();
+    } else {
+        drop(get_in_load);
+    }
+
+    assert!(
+        create_rx.recv_timeout(Duration::from_millis(100)).is_err(),
+        "create should be blocked on the cache lock while refresh holds it"
+    );
+
+    let created_id = server.with_account(account_id.clone(), |account| {
+        account
+            .contact_cards
+            .iter()
+            .next()
+            .map(|(id, _)| id.clone())
+            .expect("created contact present on mock server")
+    });
+
+    third_party_mutation(&created_id);
+    changes_hold.release();
+
+    refresh_rx.recv_timeout(WAIT).expect("refresh finishes");
+    let create_result = create_rx.recv_timeout(WAIT).expect("create finishes");
+    create_thread.join().expect("create thread joins");
+    refresh_thread.join().expect("refresh thread joins");
+    create_result
+}
+
+#[test]
+fn create_racing_with_refresh_does_not_leave_stale_contact_in_cache() {
+    let server = MockServer::builder().start();
+    let account_id = server.account_id();
+    let book_id = server.with_account_mut(account_id.clone(), |account| {
+        account.seed_address_book("Personal", true)
+    });
+
+    let backend = Arc::new(LiveBookBackend::new(&server, &book_id));
+    backend.refresh();
+
+    let new_vcard = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:pas-id-local-create-1\r\nFN:Clara Chen\r\nEMAIL:clara@local.example\r\nEND:VCARD\r\n".to_owned();
+
+    let (created_uid, returned_note) =
+        run_create_refresh_interleaving(&server, &account_id, &backend, new_vcard, |created_id| {
+            Client::connect(server.origin(), Credentials::none())
+                .expect("connect third-party client")
+                .contact_update(
+                    &account_id,
+                    created_id,
+                    json!({"notes": {"n1": {"note": "Remote v2 note"}}}),
+                )
+                .expect("third-party v2 edit");
+        })
+        .expect("create should succeed");
+
+    assert_ne!(
+        created_uid, "pas-id-local-create-1",
+        "server should assign a new identifier"
+    );
+    assert_eq!(
+        returned_note.as_deref(),
+        Some("Remote v2 note"),
+        "out_contacts returned by create_contacts_sync should reflect reconciled v2"
+    );
+
+    backend.refresh();
+    let (email_after_refresh, note_after_refresh) = backend.cached_contact_fields(&created_uid);
+    let extra_after_refresh = backend.cached_extra(&created_uid);
+
+    assert_eq!(email_after_refresh.as_deref(), Some("clara@local.example"));
+    assert_eq!(
+        note_after_refresh.as_deref(),
+        Some("Remote v2 note"),
+        "cache kept stale v1 instead of v2 after create raced with refresh"
+    );
+
+    let v2_vcard = backend.cached_contact_vcard(&created_uid);
+    let (_plain, v2_stamp) = edit_base::unstamp(&v2_vcard);
+    assert!(
+        edit_base::base_for(extra_after_refresh.as_deref(), v2_stamp.as_deref()).is_ok(),
+        "extra lost v2 stamp {v2_stamp:?}: extra={extra_after_refresh:?}"
+    );
+
+    let v3_vcard = with_field(&v2_vcard, E_CONTACT_FULL_NAME, "Clara C. Chen");
+    backend
+        .modify_contact(&v3_vcard)
+        .expect("edit from v2 copy should succeed without OutOfSync");
+    let (final_email, final_note) = backend.cached_contact_fields(&created_uid);
+    assert_eq!(final_email.as_deref(), Some("clara@local.example"));
+    assert_eq!(final_note.as_deref(), Some("Remote v2 note"));
+}
+
+#[test]
+fn create_racing_with_refresh_removes_contact_deleted_remotely() {
+    let server = MockServer::builder().start();
+    let account_id = server.account_id();
+    let book_id = server.with_account_mut(account_id.clone(), |account| {
+        account.seed_address_book("Personal", true)
+    });
+
+    let backend = Arc::new(LiveBookBackend::new(&server, &book_id));
+    backend.refresh();
+
+    let new_vcard = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:pas-id-local-create-2\r\nFN:Dora Diaz\r\nEMAIL:dora@local.example\r\nEND:VCARD\r\n".to_owned();
+
+    let (created_uid, _) =
+        run_create_refresh_interleaving(&server, &account_id, &backend, new_vcard, |created_id| {
+            Client::connect(server.origin(), Credentials::none())
+                .expect("connect third-party client")
+                .contact_destroy(&account_id, created_id)
+                .expect("third-party delete");
+        })
+        .expect("create should complete");
+
+    backend.refresh();
+    assert!(
+        backend.try_cached_contact_vcard(&created_uid).is_none(),
+        "cache kept a zombie contact after remote delete raced with create"
+    );
+}

@@ -17,15 +17,17 @@ use eds_sys::{
     E_CAL_OBJ_MOD_ALL, E_CAL_OPERATION_FLAG_NONE, E_SOURCE_EXTENSION_AUTHENTICATION,
     E_SOURCE_EXTENSION_CALENDAR, E_SOURCE_EXTENSION_SECURITY, EBackend, ECalBackend,
     ECalBackendSync, ECalCache, ECalComponent, ECalMetaBackend, I_CAL_VEVENT_COMPONENT,
-    e_backend_set_online, e_cal_backend_set_writable, e_cal_backend_sync_modify_objects,
-    e_cal_cache_get_component_as_string, e_cal_cache_get_component_extra, e_cal_cache_new,
-    e_cal_component_get_as_string, e_cal_meta_backend_refresh_sync, e_cal_meta_backend_set_cache,
+    e_backend_set_online, e_cal_backend_set_writable, e_cal_backend_sync_create_objects,
+    e_cal_backend_sync_modify_objects, e_cal_cache_get_component_as_string,
+    e_cal_cache_get_component_extra, e_cal_cache_new, e_cal_component_get_as_string,
+    e_cal_meta_backend_refresh_sync, e_cal_meta_backend_set_cache,
     e_cal_meta_backend_set_connected_writable, e_cal_meta_backend_set_ever_connected,
     e_source_authentication_set_host, e_source_authentication_set_port, e_source_get_extension,
     e_source_security_set_secure, e_util_free_nullable_object_slist,
 };
 use glib_sys::{
-    GError, GFALSE, GSList, GTRUE, g_error_free, g_free, g_slist_free, g_slist_prepend, gchar,
+    GError, GFALSE, GSList, GTRUE, g_error_free, g_free, g_slist_free, g_slist_free_full,
+    g_slist_prepend, gchar,
 };
 use gobject_sys::{g_object_new, g_object_ref, g_object_unref};
 use jmap_backend_cal::backend::JmapCalBackend;
@@ -194,6 +196,71 @@ impl LiveCalBackend {
         let value = unsafe { read_string(extra) };
         unsafe { g_free(extra.cast()) };
         value
+    }
+
+    fn create_event(&self, ical: &str) -> Result<(String, Option<String>), String> {
+        let c_ical = CString::new(ical).expect("ical cstring");
+        // SAFETY: allocates a single-node GSList pointing at the stack CString for the call.
+        let objects =
+            unsafe { g_slist_prepend(ptr::null_mut(), c_ical.as_ptr().cast_mut().cast()) };
+        let mut uids: *mut GSList = ptr::null_mut();
+        let mut new_components: *mut GSList = ptr::null_mut();
+        let mut error: *mut GError = ptr::null_mut();
+        // SAFETY: live backend, valid single-element object list, writable out-parameters.
+        unsafe {
+            e_cal_backend_sync_create_objects(
+                self.raw.cast::<ECalBackendSync>(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                objects,
+                E_CAL_OPERATION_FLAG_NONE,
+                &mut uids,
+                &mut new_components,
+                &mut error,
+            );
+        }
+        let returned_uid = if error.is_null() && !uids.is_null() {
+            // SAFETY: `uids` holds NUL-terminated GLib strings allocated by EDS.
+            unsafe { read_string((*uids).data.cast::<gchar>()) }
+        } else {
+            None
+        };
+        let returned_ical = if error.is_null() && !new_components.is_null() {
+            // SAFETY: `new_components` holds owned `ECalComponent *` objects.
+            unsafe {
+                let comp = (*new_components).data.cast::<ECalComponent>();
+                if !comp.is_null() {
+                    let raw = e_cal_component_get_as_string(comp);
+                    let text = read_string(raw);
+                    g_free(raw.cast());
+                    text
+                } else {
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        // SAFETY: frees all lists and components allocated above or by EDS.
+        unsafe {
+            g_slist_free(objects);
+            g_slist_free_full(uids, Some(g_free));
+            e_util_free_nullable_object_slist(new_components);
+        }
+        if error.is_null() {
+            Ok((
+                returned_uid.expect("create_objects returned no UID"),
+                returned_ical,
+            ))
+        } else {
+            // SAFETY: non-NULL GError owned by this test.
+            let msg = unsafe { CStr::from_ptr((*error).message) }
+                .to_string_lossy()
+                .into_owned();
+            // SAFETY: frees the owned GError once.
+            unsafe { g_error_free(error) };
+            Err(msg)
+        }
     }
 
     fn modify_event(&self, ical: &str) -> Result<Option<String>, String> {
@@ -448,5 +515,176 @@ fn save_racing_with_refresh_removes_event_deleted_remotely() {
             .try_cached_component_ical(event_id.as_str())
             .is_none(),
         "cache kept a zombie event after remote delete raced with save"
+    );
+}
+
+/// Drives the deterministic interleaving where a create has saved and loaded v1
+/// without the cache lock while a refresh holds the cache write lock at
+/// `CalendarEvent/changes`, runs `third_party_mutation` on the newly assigned ID,
+/// then releases the refresh.
+fn run_create_refresh_interleaving(
+    server: &MockServer,
+    account_id: &jmap_proto::Id,
+    backend: &Arc<LiveCalBackend>,
+    new_ical: String,
+    third_party_mutation: impl FnOnce(&jmap_proto::Id),
+) -> Result<(String, Option<String>), String> {
+    let set_hold = server.hold_next_method("CalendarEvent/set");
+
+    let create_backend = Arc::clone(backend);
+    let (create_tx, create_rx) = mpsc::channel();
+    let create_thread = thread::spawn(move || {
+        // SAFETY: keeps the GObject alive for the duration of the worker call.
+        unsafe { g_object_ref(create_backend.raw.cast()) };
+        let result = create_backend.create_event(&new_ical);
+        // SAFETY: releases the reference acquired above.
+        unsafe { g_object_unref(create_backend.raw.cast()) };
+        create_tx.send(result).expect("send create result");
+    });
+
+    set_hold.wait_until_held(WAIT);
+
+    let changes_hold = server.hold_next_method("CalendarEvent/changes");
+
+    let refresh_backend = Arc::clone(backend);
+    let (refresh_tx, refresh_rx) = mpsc::channel();
+    let refresh_thread = thread::spawn(move || {
+        // SAFETY: keeps the GObject alive for the duration of the worker call.
+        unsafe { g_object_ref(refresh_backend.raw.cast()) };
+        refresh_backend.refresh();
+        // SAFETY: releases the reference acquired above.
+        unsafe { g_object_unref(refresh_backend.raw.cast()) };
+        refresh_tx.send(()).expect("send refresh result");
+    });
+
+    changes_hold.wait_until_held(WAIT);
+
+    let get_after_set = server.hold_next_method_at("CalendarEvent/get", HoldPoint::BeforeResponse);
+    let get_in_load = server.hold_next_method_at("CalendarEvent/get", HoldPoint::BeforeResponse);
+
+    set_hold.release();
+
+    get_after_set.wait_until_held(WAIT);
+    get_after_set.release();
+    if get_in_load.try_wait_until_held(Duration::from_secs(1)) {
+        get_in_load.release();
+    } else {
+        drop(get_in_load);
+    }
+
+    assert!(
+        create_rx.recv_timeout(Duration::from_millis(100)).is_err(),
+        "create should be blocked on the cache lock while refresh holds it"
+    );
+
+    let created_id = server.with_account(account_id.clone(), |account| {
+        account
+            .calendar_events
+            .iter()
+            .next()
+            .map(|(id, _)| id.clone())
+            .expect("created event present on mock server")
+    });
+
+    third_party_mutation(&created_id);
+    changes_hold.release();
+
+    refresh_rx.recv_timeout(WAIT).expect("refresh finishes");
+    let create_result = create_rx.recv_timeout(WAIT).expect("create finishes");
+    create_thread.join().expect("create thread joins");
+    refresh_thread.join().expect("refresh thread joins");
+    create_result
+}
+
+#[test]
+fn create_racing_with_refresh_does_not_leave_stale_event_in_cache() {
+    let server = MockServer::builder().start();
+    let account_id = server.account_id();
+    let calendar_id = server.with_account_mut(account_id.clone(), |account| {
+        account.seed_calendar("Personal", true)
+    });
+
+    let backend = Arc::new(LiveCalBackend::new(&server, &calendar_id));
+    backend.refresh();
+
+    let new_ical = "BEGIN:VEVENT\r\nUID:local-create-event-1@localhost\r\nSUMMARY:Design Review\r\nDTSTART:20260117T100000Z\r\nDURATION:PT1H\r\nEND:VEVENT\r\n".to_owned();
+
+    let (created_uid, returned_ical) =
+        run_create_refresh_interleaving(&server, &account_id, &backend, new_ical, |created_id| {
+            Client::connect(server.origin(), Credentials::none())
+                .expect("connect third-party client")
+                .event_update(
+                    &account_id,
+                    created_id,
+                    json!({"description": "Remote v2 description"}),
+                )
+                .expect("third-party v2 edit");
+        })
+        .expect("create should succeed");
+    let returned_ical = returned_ical.expect("new_components returned");
+
+    assert_ne!(
+        created_uid, "local-create-event-1@localhost",
+        "server should assign a new identifier"
+    );
+    assert!(
+        returned_ical.contains("DESCRIPTION:Remote v2 description"),
+        "new_components returned by create_objects_sync should reflect reconciled v2:\n{returned_ical}"
+    );
+
+    backend.refresh();
+    let ical_after_refresh = backend.cached_component_ical(&created_uid);
+    let extra_after_refresh = backend.cached_extra(&created_uid);
+
+    assert!(
+        ical_after_refresh.contains("SUMMARY:Design Review"),
+        "created summary missing from cache: {ical_after_refresh}"
+    );
+    assert!(
+        ical_after_refresh.contains("DESCRIPTION:Remote v2 description"),
+        "cache kept stale v1 instead of v2 after create raced with refresh:\n{ical_after_refresh}"
+    );
+
+    let (_plain, v2_stamp) = edit_base::unstamp(&ical_after_refresh);
+    assert!(
+        edit_base::base_for(extra_after_refresh.as_deref(), v2_stamp.as_deref()).is_ok(),
+        "extra lost v2 stamp {v2_stamp:?}: extra={extra_after_refresh:?}"
+    );
+
+    let v3_ical = ical_after_refresh.replace("SUMMARY:Design Review", "SUMMARY:Design Review (v3)");
+    backend
+        .modify_event(&v3_ical)
+        .expect("edit from v2 copy should succeed without OutOfSync");
+    let final_ical = backend.cached_component_ical(&created_uid);
+    assert!(final_ical.contains("SUMMARY:Design Review (v3)"));
+    assert!(final_ical.contains("DESCRIPTION:Remote v2 description"));
+}
+
+#[test]
+fn create_racing_with_refresh_removes_event_deleted_remotely() {
+    let server = MockServer::builder().start();
+    let account_id = server.account_id();
+    let calendar_id = server.with_account_mut(account_id.clone(), |account| {
+        account.seed_calendar("Personal", true)
+    });
+
+    let backend = Arc::new(LiveCalBackend::new(&server, &calendar_id));
+    backend.refresh();
+
+    let new_ical = "BEGIN:VEVENT\r\nUID:local-create-event-2@localhost\r\nSUMMARY:Cancelled Sync\r\nDTSTART:20260118T110000Z\r\nDURATION:PT30M\r\nEND:VEVENT\r\n".to_owned();
+
+    let (created_uid, _) =
+        run_create_refresh_interleaving(&server, &account_id, &backend, new_ical, |created_id| {
+            Client::connect(server.origin(), Credentials::none())
+                .expect("connect third-party client")
+                .event_destroy(&account_id, created_id)
+                .expect("third-party delete");
+        })
+        .expect("create should complete");
+
+    backend.refresh();
+    assert!(
+        backend.try_cached_component_ical(&created_uid).is_none(),
+        "cache kept a zombie event after remote delete raced with create"
     );
 }
