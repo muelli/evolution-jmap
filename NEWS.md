@@ -5,7 +5,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 # NEWS
 
-## 0.8.1 (2026-12-05)
+## 0.8.2 (unreleased)
 
 - An invitation in the mail view did not find the copy that the server had
   already put in a calendar. The view then offered the default calendar,
@@ -33,6 +33,45 @@ SPDX-License-Identifier: GPL-3.0-or-later
   after the account went online and before Evolution sent the move, and
   Evolution then saved the folder or closed. Now the move stays queued
   until the server has it.
+- A search for text in the message body (for example "Body contains") of a
+  JMAP folder opened each message of the folder and downloaded it. In a
+  large folder this took a long time. Now the server does the search.
+- A calendar colour that you changed again quickly, while the calendar
+  still sent the colour before it, did not go to the server. Now the
+  calendar sends the last colour that you chose.
+- When you declined one occurrence of a recurring meeting in the mail, the
+  organizer did not get your answer. When you accepted one occurrence, the
+  server sent your answer for all occurrences. Now the server sends the
+  answer for that occurrence only. The other occurrences keep your earlier
+  answer.
+- The `Sharing` page of the account editor shows an error in a coloured
+  bar with an icon, not as plain text. A failed share has a close button,
+  so you can read the rest of the page while it shows. Being offline or
+  a failed load still locks the page, so these have no close button.
+- The `Delegates` page of the account editor shows its status the same
+  way: a coloured bar with an icon, and a close button on a failed grant,
+  revoke or change.
+- The `Vacation Responder` page of the account editor shows its status
+  the same way: a coloured bar with an icon. Being offline or a failed
+  load locks the page, so these have no close button.
+- The `Server Filters` page of the account editor shows its status the
+  same way: a coloured bar with an icon, and a close button on a failed
+  script write or a Check that found a problem.
+- Sharing with or delegating to an id the server does not know now names
+  that id in the error, and tells you to check it or use Find. Before,
+  the server's own text did not always name the id or say what to do.
+- The `Find` dialog that the `Delegates` and `Sharing` pages open shows
+  its status the same way: a coloured bar with an icon. A search that
+  fails has a close button, so you can try again; a server that does not
+  support directory search locks the search field and button, so this has
+  none.
+- A server restart during the very first WebSocket connect of a session
+  used to turn off WebSocket for the rest of that session. Now the
+  account retries the WebSocket connection with backoff, the same way it
+  already did after a later drop.
+
+## 0.8.1 (2026-12-05)
+
 - When the server cannot be reached, for example because the network is
   down, a calendar or an address book now goes offline. Then it keeps the
   events and contacts that you save and sends them when the server is
@@ -52,12 +91,6 @@ SPDX-License-Identifier: GPL-3.0-or-later
 - A calendar colour that you changed while the calendar had no connection
   to the server, for example offline or before the first sign-in, did not
   go to the server. Now the calendar sends it when it connects again.
-- A search for text in the message body (for example "Body contains") of a
-  JMAP folder opened each message of the folder and downloaded it. In a
-  large folder this took a long time. Now the server does the search.
-- A calendar colour that you changed again quickly, while the calendar
-  still sent the colour before it, did not go to the server. Now the
-  calendar sends the last colour that you chose.
 - An address book or a calendar could stop to synchronize until the next
   start of its service. This occurred when the account signed in again
   while a refresh read the full list from the server, which it does when
@@ -66,11 +99,6 @@ SPDX-License-Identifier: GPL-3.0-or-later
   not get your answer if the invitation was not yet in your calendar.
   Now the server sends the answer, and the meeting does not stay in your
   calendar.
-- When you declined one occurrence of a recurring meeting in the mail, the
-  organizer did not get your answer. When you accepted one occurrence, the
-  server sent your answer for all occurrences. Now the server sends the
-  answer for that occurrence only. The other occurrences keep your earlier
-  answer.
 - "Delete and Send Notice" on a meeting that you organize did not tell
   the guests. Now the server sends them the cancellation. As with a
   CalDAV calendar, every delete of a meeting that you organize does this.
@@ -443,31 +471,6 @@ SPDX-License-Identifier: GPL-3.0-or-later
 - A change on a calendar could wait for the next change or the next timed
   refresh when it arrived at the same moment as a new sign-in. Now the
   calendar tries again at once.
-- The `Sharing` page of the account editor shows an error in a coloured
-  bar with an icon, not as plain text. A failed share has a close button,
-  so you can read the rest of the page while it shows. Being offline or
-  a failed load still locks the page, so these have no close button.
-- The `Delegates` page of the account editor shows its status the same
-  way: a coloured bar with an icon, and a close button on a failed grant,
-  revoke or change.
-- The `Vacation Responder` page of the account editor shows its status
-  the same way: a coloured bar with an icon. Being offline or a failed
-  load locks the page, so these have no close button.
-- The `Server Filters` page of the account editor shows its status the
-  same way: a coloured bar with an icon, and a close button on a failed
-  script write or a Check that found a problem.
-- Sharing with or delegating to an id the server does not know now names
-  that id in the error, and tells you to check it or use Find. Before,
-  the server's own text did not always name the id or say what to do.
-- The `Find` dialog that the `Delegates` and `Sharing` pages open shows
-  its status the same way: a coloured bar with an icon. A search that
-  fails has a close button, so you can try again; a server that does not
-  support directory search locks the search field and button, so this has
-  none.
-- A server restart during the very first WebSocket connect of a session
-  used to turn off WebSocket for the rest of that session. Now the
-  account retries the WebSocket connection with backoff, the same way it
-  already did after a later drop.
 
 ## 0.8.0 (2026-12-01)
 
