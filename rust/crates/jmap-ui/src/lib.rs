@@ -42,6 +42,7 @@ pub mod hold;
 pub mod link;
 pub mod module;
 pub mod open_folder;
+pub mod page_extension;
 pub(crate) mod page_load;
 #[cfg(test)]
 mod page_surface_tests;
