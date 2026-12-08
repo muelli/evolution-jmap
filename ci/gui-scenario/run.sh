@@ -54,7 +54,8 @@
 #
 # GUI_SCENARIO_KILLS, _SEED, _CASES and _BCC_ADDRESS go to the scenario unchanged.
 # So do GUI_SCENARIO_IDLE_SECONDS, _DROP_SECONDS, _FREEZE_SECONDS and, with
-# --live, GUI_SCENARIO_SMTP_URL, _USER and _PASSWORD (new-mail-no-refresh).
+# --live, GUI_SCENARIO_SMTP_URL, _USER and _PASSWORD (new-mail-no-refresh), and
+# GUI_SCENARIO_COLLEAGUE_USER and _PASSWORD, a second account on the first server.
 # scenarios/sigkill-mail-sync.py reads them. The GUI_SCENARIO_SOAK_* settings
 # also go to the scenario unchanged; scenarios/soak.py reads them (see
 # ci/soak.sh). GUI_SCENARIO_SOAK_LOAD names a file outside this tree, so the
@@ -266,7 +267,8 @@ if [ "$host" -eq 0 ]; then
 		live_env_args+=(-e GUI_SCENARIO_JMAP_URL -e GUI_SCENARIO_USER \
 			-e GUI_SCENARIO_PASSWORD -e GUI_SCENARIO_STATE_FILE \
 			-e GUI_SCENARIO_JMAP_URL_2 -e GUI_SCENARIO_USER_2 -e GUI_SCENARIO_PASSWORD_2 \
-			-e GUI_SCENARIO_SMTP_URL -e GUI_SCENARIO_SMTP_USER -e GUI_SCENARIO_SMTP_PASSWORD)
+			-e GUI_SCENARIO_SMTP_URL -e GUI_SCENARIO_SMTP_USER -e GUI_SCENARIO_SMTP_PASSWORD \
+			-e GUI_SCENARIO_COLLEAGUE_USER -e GUI_SCENARIO_COLLEAGUE_PASSWORD)
 		extra_flags=(--live)
 		# The state file is outside $ROOT (it holds a seeded account's
 		# password, so it belongs next to the other harness secrets, not
@@ -483,6 +485,8 @@ instance_env() {
 		GUI_SCENARIO_SMTP_URL="${GUI_SCENARIO_SMTP_URL:-}"
 		GUI_SCENARIO_SMTP_USER="${GUI_SCENARIO_SMTP_USER:-}"
 		GUI_SCENARIO_SMTP_PASSWORD="${GUI_SCENARIO_SMTP_PASSWORD:-}"
+		GUI_SCENARIO_COLLEAGUE_USER="${GUI_SCENARIO_COLLEAGUE_USER:-}"
+		GUI_SCENARIO_COLLEAGUE_PASSWORD="${GUI_SCENARIO_COLLEAGUE_PASSWORD:-}"
 		JMAP_LIVE_SERVER_REBASE_URLS="$live"
 	)
 }

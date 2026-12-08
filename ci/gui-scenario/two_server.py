@@ -14,6 +14,7 @@ from scenario import (
     ScenarioFailure,
     authenticate,
     authentication_request,
+    click_at,
     click_button,
     descendants,
     do_action,
@@ -122,15 +123,12 @@ def calendar_name(jmap):
     return calendars[0]["name"]
 
 
-EVENT_PROPERTIES = ["title", "participants", "start", "duration", "timeZone", "sequence",
-                    "status", "uid", "recurrenceRules", "recurrenceOverrides"]
-
-
 def events_titled(jmap, title):
     ids = jmap.call("CalendarEvent/query", {})["ids"]
     if not ids:
         return []
-    found = jmap.call("CalendarEvent/get", {"ids": ids, "properties": EVENT_PROPERTIES})
+    # All properties: Cyrus 3.13 rejects "recurrenceRules" (RFC 8984) in a property list.
+    found = jmap.call("CalendarEvent/get", {"ids": ids})
     return [event for event in found["list"] if event.get("title") == title]
 
 
@@ -151,9 +149,12 @@ def one_event(jmap, title):
 
 
 def remove_event(jmap, title):
-    """Remove the meeting from the server, with no message to the other side."""
+    """Remove the meeting from the server, with no message to the other side.
+
+    Cyrus 3.13 sends a decline when the argument is absent, so give it.
+    """
     for event in events_titled(jmap, title):
-        jmap.call("CalendarEvent/set", {"destroy": [event["id"]]})
+        jmap.call("CalendarEvent/set", {"destroy": [event["id"]], "sendSchedulingMessages": False})
         say(f"server: removed {title!r}")
 
 
@@ -196,25 +197,50 @@ def pick_calendar(calendar):
     say(f"typed {calendar[:8]!r} in the calendar list")
 
 
-def create_meeting(jmap, peer, summary, calendar):
-    """Make a meeting with `peer` in `calendar` in the editor; return the server event."""
+def create_meeting(jmap, peer, summary, calendar, occurrences=None):
+    """Make a meeting with `peer` in `calendar` in the editor; return the server event.
+
+    `peer` is one address or a list. With `occurrences`, the meeting repeats
+    daily that many times.
+    """
+    peers = [peer] if isinstance(peer, str) else list(peer)
     menu_item("File/New/Meeting")
     editor = wait_for(lambda: window("Meeting"), "the meeting editor")
     set_text(wait_for(lambda: labelled_field(editor, "Summary:"), "the Summary field"), summary)
     combo = wait_for(lambda: find(editor, "combo box", prefix="    "), "the calendar of the meeting")
     if combo.name.strip() != calendar:
         raise ScenarioFailure(f"the meeting goes to {combo.name.strip()!r}, not {calendar!r}")
-    do_action(wait_find(None, "Add", root=editor))
-    time.sleep(1)
-    pyatspi.Registry.generateKeyboardEvent(0, peer, pyatspi.KEY_STRING)
-    pyatspi.Registry.generateKeyboardEvent(RETURN_KEY, None, pyatspi.KEY_SYM)
-    wait_for(lambda: attendee_status(editor, peer) == "Needs Action", f"{peer} in the attendee list")
+    for address in peers:
+        do_action(wait_find(None, "Add", root=editor))
+        time.sleep(1)
+        pyatspi.Registry.generateKeyboardEvent(0, address, pyatspi.KEY_STRING)
+        pyatspi.Registry.generateKeyboardEvent(RETURN_KEY, None, pyatspi.KEY_SYM)
+        wait_for(lambda: attendee_status(editor, address) == "Needs Action",
+                 f"{address} in the attendee list")
+    if occurrences:
+        set_daily_recurrence(editor, occurrences)
     screenshot("meeting-editor")
     click_button(editor, "Save and Close")
     wait_for(lambda: window("Meeting") is None, "the meeting editor closes")
     event = wait_for(lambda: (events_titled(jmap, summary) or [None])[0], "the meeting on the server")
-    say(f"server: {summary!r} has {peer} as {status_of(event, peer)!r}")
+    for address in peers:
+        say(f"server: {summary!r} has {address} as {status_of(event, address)!r}")
     return event
+
+
+def set_daily_recurrence(editor, occurrences):
+    """Make the meeting in `editor` repeat daily, `occurrences` times, on its Recurrence page."""
+    click_at(wait_for(lambda: find(editor, "page tab", "Recurrence"), "the Recurrence page"))
+    check = wait_for(lambda: find(editor, "check box", "This appointment recurs", showing=True),
+                     "the recurrence check box")
+    do_action(check)
+    # The page starts at "every 1 day(s) for 2 occurrences"; the count is the spin with 2.
+    count = wait_for(lambda: next((node for node in descendants(editor, "spin button")
+                                   if is_showing(node) and node.queryValue().currentValue == 2),
+                                  None), "the occurrence count")
+    count.queryValue().currentValue = float(occurrences)
+    say(f"the meeting repeats daily, {occurrences} times")
+    screenshot("recurrence-page")
 
 
 def open_meeting(summary):

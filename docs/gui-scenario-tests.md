@@ -152,6 +152,8 @@ variables:
 | `GUI_SCENARIO_JMAP_URL_2` | The address of the server of the second instance |
 | `GUI_SCENARIO_USER_2` | The address of its test account |
 | `GUI_SCENARIO_PASSWORD_2` | The password of that account |
+| `GUI_SCENARIO_COLLEAGUE_USER` | Optional: a second account on the server of the first instance |
+| `GUI_SCENARIO_COLLEAGUE_PASSWORD` | The password of that account |
 
 Each instance writes to its own directory, for example
 `build/gui-scenario/<scenario>/alice/`. The run steps of the instances meet
@@ -645,10 +647,26 @@ answers in the invitation mail. The cases:
    cancellation. Bob's server must keep no live copy.
 4. `cancel-declined`: alice deletes the declined meeting. The transcript
    tells if bob gets a cancellation.
+5. `recurring`: alice makes a meeting that repeats daily three times, and
+   bob accepts the series. Alice moves the second occurrence one hour later
+   (**This Instance Only**) and deletes the third occurrence with
+   **Delete and Send Notice**. Bob's server must have one copy, with the
+   new start of the second occurrence and the third occurrence excluded.
+6. `same-server`: alice invites bob and a colleague on her own server to
+   one meeting. Bob accepts in Evolution, and the colleague accepts over
+   JMAP. Alice's server and meeting editor must show both answers, and
+   each side must have one copy. Set `GUI_SCENARIO_COLLEAGUE_USER` and
+   `GUI_SCENARIO_COLLEAGUE_PASSWORD` to the colleague's account (for
+   example `dave@a.test` of the lab).
 
 A case that fails does not stop the next case; the scenario fails at the
-end. `GUI_SCENARIO_CASES` selects cases; the later cases need the meetings
-of `answers`.
+end. `GUI_SCENARIO_CASES` selects cases; the cases 2 to 4 need the
+meetings of `answers`.
+
+The scenario also runs with Cyrus as bob's server
+(`ci/two-server-lab-cyrus.sh`, JMAP at `http://127.0.0.1:18580/jmap/`).
+Push is off for a Cyrus account, so bob refreshes the Inbox while he waits
+for a mail.
 
 ### `mail-password-auth`
 
