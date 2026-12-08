@@ -4,32 +4,35 @@
 //! Deterministic concurrency tests for event saves racing with refreshes on
 //! a live `ECalMetaBackend` and `ECalCache`.
 
-use std::ffi::{CStr, CString};
+use std::ffi::{CStr, CString, c_char, c_int};
 use std::path::PathBuf;
 use std::ptr;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc;
+use std::sync::{Arc, OnceLock, mpsc};
 use std::thread;
 use std::time::Duration;
 
 use eds_sys::{
     E_CAL_OBJ_MOD_ALL, E_CAL_OPERATION_FLAG_NONE, E_SOURCE_EXTENSION_AUTHENTICATION,
     E_SOURCE_EXTENSION_CALENDAR, E_SOURCE_EXTENSION_SECURITY, EBackend, ECalBackend,
-    ECalBackendSync, ECalCache, ECalComponent, ECalMetaBackend, I_CAL_VEVENT_COMPONENT,
-    e_backend_set_online, e_cal_backend_set_writable, e_cal_backend_sync_create_objects,
-    e_cal_backend_sync_modify_objects, e_cal_cache_get_component_as_string,
-    e_cal_cache_get_component_extra, e_cal_cache_new, e_cal_component_get_as_string,
-    e_cal_meta_backend_refresh_sync, e_cal_meta_backend_set_cache,
+    ECalBackendSync, ECalCache, ECalComponent, ECalMetaBackend, ESource, ESourceClass,
+    I_CAL_VEVENT_COMPONENT, e_backend_set_online, e_cal_backend_set_writable,
+    e_cal_backend_sync_create_objects, e_cal_backend_sync_modify_objects,
+    e_cal_cache_get_component_as_string, e_cal_cache_get_component_extra, e_cal_cache_new,
+    e_cal_component_get_as_string, e_cal_meta_backend_refresh_sync, e_cal_meta_backend_set_cache,
     e_cal_meta_backend_set_connected_writable, e_cal_meta_backend_set_ever_connected,
-    e_source_authentication_set_host, e_source_authentication_set_port, e_source_get_extension,
+    e_source_authentication_set_host, e_source_authentication_set_method,
+    e_source_authentication_set_port, e_source_get_extension, e_source_get_type, e_source_get_uid,
     e_source_security_set_secure, e_util_free_nullable_object_slist,
 };
+use gio_sys::{G_IO_ERROR_CONNECTION_REFUSED, GCancellable, g_initable_new, g_io_error_quark};
 use glib_sys::{
-    GError, GFALSE, GSList, GTRUE, g_error_free, g_free, g_slist_free, g_slist_free_full,
-    g_slist_prepend, gchar,
+    GError, GFALSE, GSList, GTRUE, g_error_free, g_free, g_set_error_literal, g_slist_free,
+    g_slist_free_full, g_slist_prepend, g_strdup, gboolean, gchar, gpointer,
 };
-use gobject_sys::{g_object_new, g_object_ref, g_object_unref};
+use gobject_sys::{
+    GObject, g_object_new, g_object_ref, g_object_unref, g_type_register_static_simple,
+};
 use jmap_backend_cal::backend::JmapCalBackend;
 use jmap_backend_core::marshal::read_string;
 use jmap_backend_core::source::OwnedSource;
@@ -67,7 +70,8 @@ impl Drop for TempDir {
 struct LiveCalBackend {
     raw: *mut ECalMetaBackend,
     cache: *mut ECalCache,
-    _source: OwnedSource,
+    _source: Option<OwnedSource>,
+    raw_source: *mut ESource,
     _dir: TempDir,
 }
 
@@ -75,6 +79,71 @@ struct LiveCalBackend {
 // EDS for concurrent worker access with internal locks.
 unsafe impl Send for LiveCalBackend {}
 unsafe impl Sync for LiveCalBackend {}
+
+const OLD_TOKEN: &str = "cal-race-old-token";
+const FRESH_TOKEN: &str = "cal-race-fresh-token";
+
+unsafe extern "C" fn scripted_token(
+    source: *mut ESource,
+    _cancellable: *mut GCancellable,
+    token: *mut *mut c_char,
+    expires_in: *mut c_int,
+    error: *mut *mut GError,
+) -> gboolean {
+    // SAFETY: EDS calls this on a live source whose uid it owns.
+    let uid = unsafe { CStr::from_ptr(e_source_get_uid(source)) }
+        .to_string_lossy()
+        .into_owned();
+    match uid.split_once(':').map_or(uid.as_str(), |(key, _)| key) {
+        "fresh" => {
+            // SAFETY: caller owns out-parameters; `g_strdup` allocates a GLib string.
+            unsafe {
+                *token = g_strdup(c"cal-race-fresh-token".as_ptr());
+                *expires_in = 3600;
+            }
+            GTRUE
+        }
+        "rejected" => {
+            // SAFETY: `error` is writable; GLib copies the message literal.
+            unsafe {
+                g_set_error_literal(
+                    error,
+                    g_io_error_quark(),
+                    G_IO_ERROR_CONNECTION_REFUSED,
+                    c"invalid_grant".as_ptr(),
+                );
+            }
+            GFALSE
+        }
+        other => panic!("unexpected scripted source uid: {other}"),
+    }
+}
+
+unsafe extern "C" fn scripted_source_class_init(class: gpointer, _data: gpointer) {
+    // SAFETY: GLib passes the class struct for our `ESource` subclass.
+    let class = unsafe { &mut *class.cast::<ESourceClass>() };
+    class.get_oauth2_access_token_sync = Some(scripted_token);
+}
+
+fn scripted_source_type() -> glib_sys::GType {
+    static TYPE: OnceLock<glib_sys::GType> = OnceLock::new();
+    *TYPE.get_or_init(|| {
+        // SAFETY: unique static type name and exact `ESourceClass`/`ESource` sizes.
+        let gtype = unsafe {
+            g_type_register_static_simple(
+                e_source_get_type(),
+                c"JmapCalRaceScriptedOAuth2Source".as_ptr(),
+                size_of::<ESourceClass>() as u32,
+                Some(scripted_source_class_init),
+                size_of::<ESource>() as u32,
+                None,
+                0,
+            )
+        };
+        assert_ne!(gtype, 0, "registering scripted source type failed");
+        gtype
+    })
+}
 
 impl LiveCalBackend {
     fn new(server: &MockServer, calendar_id: &jmap_proto::Id) -> Self {
@@ -135,7 +204,97 @@ impl LiveCalBackend {
         Self {
             raw,
             cache,
-            _source: source,
+            _source: Some(source),
+            raw_source: ptr::null_mut(),
+            _dir: dir,
+        }
+    }
+
+    fn new_scripted_oauth2(
+        uid: &str,
+        server: &MockServer,
+        calendar_id: &jmap_proto::Id,
+        token: &str,
+    ) -> Self {
+        let dir = TempDir::new("cal-save-refresh-race-oauth2");
+        let port: u16 = server
+            .origin()
+            .rsplit_once(':')
+            .expect("origin has port")
+            .1
+            .parse()
+            .expect("numeric port");
+
+        let c_uid = CString::new(uid).unwrap();
+        let mut source_err: *mut GError = ptr::null_mut();
+        // SAFETY: `ESource` subclass is `GInitable`, property list is NUL-terminated.
+        let source = unsafe {
+            g_initable_new(
+                scripted_source_type(),
+                ptr::null_mut(),
+                &mut source_err,
+                c"uid".as_ptr(),
+                c_uid.as_ptr(),
+                ptr::null::<c_char>(),
+            )
+        }
+        .cast::<ESource>();
+        assert_no_gerror(source_err, "scripted ESource");
+        assert!(!source.is_null());
+
+        // SAFETY: live source; extensions are owned by the source.
+        unsafe {
+            let _ = e_source_get_extension(source, E_SOURCE_EXTENSION_CALENDAR.as_ptr());
+            let auth = e_source_get_extension(source, E_SOURCE_EXTENSION_AUTHENTICATION.as_ptr());
+            e_source_authentication_set_host(auth.cast(), c"127.0.0.1".as_ptr());
+            e_source_authentication_set_port(auth.cast(), port);
+            e_source_authentication_set_method(auth.cast(), c"OAuth2".as_ptr());
+            let sec = e_source_get_extension(source, E_SOURCE_EXTENSION_SECURITY.as_ptr());
+            e_source_security_set_secure(sec.cast(), GFALSE);
+        }
+
+        let gtype = register_static::<JmapCalBackend>();
+        // SAFETY: registered type and valid construct properties.
+        let raw = unsafe {
+            g_object_new(
+                gtype,
+                c"source".as_ptr(),
+                source,
+                c"kind".as_ptr(),
+                I_CAL_VEVENT_COMPONENT,
+                ptr::null::<std::ffi::c_void>(),
+            )
+        }
+        .cast::<ECalMetaBackend>();
+        assert!(!raw.is_null());
+
+        let db_path = CString::new(dir.0.join("cache.db").to_str().expect("utf8 path"))
+            .expect("cstring path");
+        let mut error: *mut GError = ptr::null_mut();
+        // SAFETY: valid path and writable error pointer.
+        let cache = unsafe { e_cal_cache_new(db_path.as_ptr(), ptr::null_mut(), &mut error) };
+        assert_no_gerror(error, "e_cal_cache_new");
+        assert!(!cache.is_null());
+
+        let client =
+            Client::connect(server.origin(), Credentials::bearer(token)).expect("client connect");
+        let sync = jmap_cal_sync::CalSync::new(client, server.account_id(), calendar_id.clone());
+
+        // SAFETY: live backend and cache.
+        unsafe {
+            e_cal_meta_backend_set_cache(raw, cache);
+            (*raw.cast::<JmapCalBackend>()).store_connection(sync);
+            e_backend_set_online(raw.cast::<EBackend>(), GTRUE);
+            e_cal_backend_set_writable(raw.cast::<ECalBackend>(), GTRUE);
+            e_cal_meta_backend_set_ever_connected(raw, GTRUE);
+            e_cal_meta_backend_set_connected_writable(raw, GTRUE);
+        }
+
+        Self {
+            raw,
+            cache,
+            _source: None,
+            raw_source: source,
             _dir: dir,
         }
     }
@@ -320,6 +479,9 @@ impl Drop for LiveCalBackend {
         unsafe {
             g_object_unref(self.cache.cast());
             g_object_unref(self.raw.cast());
+            if !self.raw_source.is_null() {
+                g_object_unref(self.raw_source.cast::<GObject>());
+            }
         }
     }
 }
@@ -687,4 +849,483 @@ fn create_racing_with_refresh_removes_event_deleted_remotely() {
         backend.try_cached_component_ical(&created_uid).is_none(),
         "cache kept a zombie event after remote delete raced with create"
     );
+}
+
+#[test]
+fn create_objects_without_a_concurrent_refresh_succeeds_without_reconcile() {
+    let server = MockServer::builder().start();
+    let account_id = server.account_id();
+    let calendar_id = server.with_account_mut(account_id, |account| {
+        account.seed_calendar("Personal", true)
+    });
+
+    let backend = LiveCalBackend::new(&server, &calendar_id);
+    backend.refresh();
+
+    let new_ical = "BEGIN:VEVENT\r\nUID:local-no-race@localhost\r\nSUMMARY:Solo Create\r\nDTSTART:20260119T100000Z\r\nDURATION:PT1H\r\nEND:VEVENT\r\n";
+    let (created_uid, returned_ical) = backend
+        .create_event(new_ical)
+        .expect("create without race should succeed");
+    assert!(
+        returned_ical
+            .expect("new_components returned")
+            .contains("SUMMARY:Solo Create")
+    );
+    assert!(
+        backend
+            .cached_component_ical(&created_uid)
+            .contains("SUMMARY:Solo Create")
+    );
+}
+
+#[test]
+fn create_and_modify_on_server_error_return_early_without_reconciling() {
+    let server = MockServer::builder().start();
+    let account_id = server.account_id();
+    let (calendar_id, event_id) = server.with_account_mut(account_id.clone(), |account| {
+        let cal = account.seed_calendar("Personal", true);
+        let id = account.calendar_events.alloc_id();
+        let mut ev = CalendarEvent::simple(cal.clone(), "Initial", "2026-01-19T10:00:00", "PT1H");
+        ev.id = Some(id.clone());
+        ev.uid = Some(id.to_string());
+        account.calendar_events.seed_with_id(id.clone(), ev);
+        (cal, id)
+    });
+
+    let backend = LiveCalBackend::new(&server, &calendar_id);
+    backend.refresh();
+    let cached_ical = backend.cached_component_ical(event_id.as_str());
+
+    // Remove the account on the server so CalendarEvent/set fails with accountNotFound.
+    server.state().lock().unwrap().accounts.remove(&account_id);
+
+    let create_err = backend
+        .create_event(
+            "BEGIN:VEVENT\r\nUID:readonly-create@localhost\r\nSUMMARY:Blocked\r\nDTSTART:20260120T100000Z\r\nDURATION:PT1H\r\nEND:VEVENT\r\n",
+        )
+        .expect_err("create on missing account must fail");
+    assert!(!create_err.is_empty());
+
+    let modify_err = backend
+        .modify_event(&cached_ical.replace("SUMMARY:Initial", "SUMMARY:Blocked Edit"))
+        .expect_err("modify on missing account must fail");
+    assert!(!modify_err.is_empty());
+}
+
+#[test]
+fn modify_race_handles_disconnect_before_reconcile_without_crashing() {
+    let server = MockServer::builder().start();
+    let account_id = server.account_id();
+    let (calendar_id, event_id) = server.with_account_mut(account_id.clone(), |account| {
+        let cal = account.seed_calendar("Personal", true);
+        let id = account.calendar_events.alloc_id();
+        let mut ev = CalendarEvent::simple(
+            cal.clone(),
+            "Disconnect Reconcile",
+            "2026-01-21T10:00:00",
+            "PT1H",
+        );
+        ev.id = Some(id.clone());
+        ev.uid = Some(id.to_string());
+        account.calendar_events.seed_with_id(id.clone(), ev);
+        (cal, id)
+    });
+
+    let backend = Arc::new(LiveCalBackend::new(&server, &calendar_id));
+    backend.refresh();
+    let v1_ical = backend.cached_component_ical(event_id.as_str());
+    let v2_ical = v1_ical.replace(
+        "SUMMARY:Disconnect Reconcile",
+        "SUMMARY:Disconnect Reconcile (v2)",
+    );
+
+    let set_hold = server.hold_next_method("CalendarEvent/set");
+    let save_backend = Arc::clone(&backend);
+    let (save_tx, save_rx) = mpsc::channel();
+    let save_thread = thread::spawn(move || {
+        // SAFETY: keeps the GObject alive for the worker call.
+        unsafe { g_object_ref(save_backend.raw.cast()) };
+        let result = save_backend.modify_event(&v2_ical);
+        // SAFETY: releases the reference acquired above.
+        unsafe { g_object_unref(save_backend.raw.cast()) };
+        save_tx.send(result).expect("send save result");
+    });
+
+    set_hold.wait_until_held(WAIT);
+
+    let changes_hold = server.hold_next_method("CalendarEvent/changes");
+    let refresh_backend = Arc::clone(&backend);
+    let (refresh_tx, refresh_rx) = mpsc::channel();
+    let refresh_thread = thread::spawn(move || {
+        // SAFETY: keeps the GObject alive for the worker call.
+        unsafe { g_object_ref(refresh_backend.raw.cast()) };
+        refresh_backend.refresh();
+        // SAFETY: releases the reference acquired above.
+        unsafe { g_object_unref(refresh_backend.raw.cast()) };
+        refresh_tx.send(()).expect("send refresh result");
+    });
+
+    changes_hold.wait_until_held(WAIT);
+
+    let get_after_set = server.hold_next_method_at("CalendarEvent/get", HoldPoint::BeforeResponse);
+    let get_in_load = server.hold_next_method_at("CalendarEvent/get", HoldPoint::BeforeResponse);
+    set_hold.release();
+
+    get_after_set.wait_until_held(WAIT);
+    get_after_set.release();
+    if get_in_load.try_wait_until_held(Duration::from_secs(1)) {
+        get_in_load.release();
+    } else {
+        drop(get_in_load);
+    }
+
+    assert!(save_rx.recv_timeout(Duration::from_millis(100)).is_err());
+
+    Client::connect(server.origin(), Credentials::none())
+        .expect("connect third-party")
+        .event_update(
+            &account_id,
+            &event_id,
+            json!({"description": "Remote v3 before disconnect"}),
+        )
+        .expect("third-party edit");
+
+    // Hold the refresh's CalendarEvent/get, then drop the backend connection so
+    // `load_component_for_reconcile` hits the disconnected arm after refresh finishes.
+    let refresh_get_hold =
+        server.hold_next_method_at("CalendarEvent/get", HoldPoint::BeforeResponse);
+    changes_hold.release();
+
+    refresh_get_hold.wait_until_held(WAIT);
+    // Drop the connection in a background thread because refresh holds the session
+    // read lock while its CalendarEvent/get is in flight.
+    let drop_backend = Arc::clone(&backend);
+    let (dropped_tx, dropped_rx) = mpsc::channel();
+    let drop_thread = thread::spawn(move || {
+        // SAFETY: `drop_backend.raw` is a live `JmapCalBackend`.
+        unsafe { (*drop_backend.raw.cast::<JmapCalBackend>()).drop_connection() };
+        dropped_tx.send(()).expect("notify dropped");
+    });
+    refresh_get_hold.release();
+
+    refresh_rx.recv_timeout(WAIT).expect("refresh finishes");
+    dropped_rx.recv_timeout(WAIT).expect("connection dropped");
+    let save_result = save_rx
+        .recv_timeout(WAIT)
+        .expect("save finishes")
+        .expect("save completed despite disconnect before reconcile");
+    assert!(save_result.is_some());
+    drop_thread.join().expect("drop thread joins");
+    save_thread.join().expect("save thread joins");
+    refresh_thread.join().expect("refresh thread joins");
+}
+
+#[test]
+fn modify_race_handles_reconcile_load_server_error_without_crashing() {
+    let server = MockServer::builder().start();
+    let account_id = server.account_id();
+    let (calendar_id, event_id) = server.with_account_mut(account_id.clone(), |account| {
+        let cal = account.seed_calendar("Personal", true);
+        let id = account.calendar_events.alloc_id();
+        let mut ev = CalendarEvent::simple(
+            cal.clone(),
+            "Error Reconcile",
+            "2026-01-23T10:00:00",
+            "PT1H",
+        );
+        ev.id = Some(id.clone());
+        ev.uid = Some(id.to_string());
+        account.calendar_events.seed_with_id(id.clone(), ev);
+        (cal, id)
+    });
+
+    let backend = Arc::new(LiveCalBackend::new(&server, &calendar_id));
+    backend.refresh();
+    let v1_ical = backend.cached_component_ical(event_id.as_str());
+    let v2_ical = v1_ical.replace("SUMMARY:Error Reconcile", "SUMMARY:Error Reconcile (v2)");
+
+    let set_hold = server.hold_next_method("CalendarEvent/set");
+    let save_backend = Arc::clone(&backend);
+    let (save_tx, save_rx) = mpsc::channel();
+    let save_thread = thread::spawn(move || {
+        // SAFETY: keeps the GObject alive for the worker call.
+        unsafe { g_object_ref(save_backend.raw.cast()) };
+        let result = save_backend.modify_event(&v2_ical);
+        // SAFETY: releases the reference acquired above.
+        unsafe { g_object_unref(save_backend.raw.cast()) };
+        save_tx.send(result).expect("send save result");
+    });
+
+    set_hold.wait_until_held(WAIT);
+
+    let changes_hold = server.hold_next_method("CalendarEvent/changes");
+    let refresh_backend = Arc::clone(&backend);
+    let (refresh_tx, refresh_rx) = mpsc::channel();
+    let refresh_thread = thread::spawn(move || {
+        // SAFETY: keeps the GObject alive for the worker call.
+        unsafe { g_object_ref(refresh_backend.raw.cast()) };
+        refresh_backend.refresh();
+        // SAFETY: releases the reference acquired above.
+        unsafe { g_object_unref(refresh_backend.raw.cast()) };
+        refresh_tx.send(()).expect("send refresh result");
+    });
+
+    changes_hold.wait_until_held(WAIT);
+
+    let get_after_set = server.hold_next_method_at("CalendarEvent/get", HoldPoint::BeforeResponse);
+    let get_in_load = server.hold_next_method_at("CalendarEvent/get", HoldPoint::BeforeResponse);
+    set_hold.release();
+
+    get_after_set.wait_until_held(WAIT);
+    get_after_set.release();
+    if get_in_load.try_wait_until_held(Duration::from_secs(1)) {
+        get_in_load.release();
+    } else {
+        drop(get_in_load);
+    }
+
+    assert!(save_rx.recv_timeout(Duration::from_millis(100)).is_err());
+
+    Client::connect(server.origin(), Credentials::none())
+        .expect("connect third-party")
+        .event_update(
+            &account_id,
+            &event_id,
+            json!({"description": "Remote v3 before account removal"}),
+        )
+        .expect("third-party edit");
+
+    // Hold the refresh's CalendarEvent/get so we can make the subsequent reconcile
+    // CalendarEvent/get fail with accountNotFound (a non-401 SyncError).
+    let refresh_get_hold =
+        server.hold_next_method_at("CalendarEvent/get", HoldPoint::BeforeResponse);
+    changes_hold.release();
+
+    refresh_get_hold.wait_until_held(WAIT);
+    server.state().lock().unwrap().accounts.remove(&account_id);
+    refresh_get_hold.release();
+
+    refresh_rx.recv_timeout(WAIT).expect("refresh finishes");
+    let save_result = save_rx
+        .recv_timeout(WAIT)
+        .expect("save finishes")
+        .expect("save itself succeeded before reconcile error");
+    assert!(save_result.is_some());
+    save_thread.join().expect("save thread joins");
+    refresh_thread.join().expect("refresh thread joins");
+}
+
+#[test]
+fn modify_race_refreshes_oauth2_token_when_reconcile_load_hits_401() {
+    let server = MockServer::builder().bearer_token(OLD_TOKEN).start();
+    let account_id = server.account_id();
+    let (calendar_id, event_id) = server.with_account_mut(account_id.clone(), |account| {
+        let cal = account.seed_calendar("Personal", true);
+        let id = account.calendar_events.alloc_id();
+        let mut ev = CalendarEvent::simple(
+            cal.clone(),
+            "OAuth2 Reconcile",
+            "2026-01-24T10:00:00",
+            "PT1H",
+        );
+        ev.id = Some(id.clone());
+        ev.uid = Some(id.to_string());
+        account.calendar_events.seed_with_id(id.clone(), ev);
+        (cal, id)
+    });
+
+    let backend = Arc::new(LiveCalBackend::new_scripted_oauth2(
+        "fresh:reconcile",
+        &server,
+        &calendar_id,
+        OLD_TOKEN,
+    ));
+    backend.refresh();
+    let v1_ical = backend.cached_component_ical(event_id.as_str());
+    let v2_ical = v1_ical.replace("SUMMARY:OAuth2 Reconcile", "SUMMARY:OAuth2 Reconcile (v2)");
+
+    let set_hold = server.hold_next_method("CalendarEvent/set");
+    let save_backend = Arc::clone(&backend);
+    let (save_tx, save_rx) = mpsc::channel();
+    let save_thread = thread::spawn(move || {
+        // SAFETY: keeps the GObject alive for the worker call.
+        unsafe { g_object_ref(save_backend.raw.cast()) };
+        let result = save_backend.modify_event(&v2_ical);
+        // SAFETY: releases the reference acquired above.
+        unsafe { g_object_unref(save_backend.raw.cast()) };
+        save_tx.send(result).expect("send save result");
+    });
+
+    set_hold.wait_until_held(WAIT);
+
+    let changes_hold = server.hold_next_method("CalendarEvent/changes");
+    let refresh_backend = Arc::clone(&backend);
+    let (refresh_tx, refresh_rx) = mpsc::channel();
+    let refresh_thread = thread::spawn(move || {
+        // SAFETY: keeps the GObject alive for the worker call.
+        unsafe { g_object_ref(refresh_backend.raw.cast()) };
+        refresh_backend.refresh();
+        // SAFETY: releases the reference acquired above.
+        unsafe { g_object_unref(refresh_backend.raw.cast()) };
+        refresh_tx.send(()).expect("send refresh result");
+    });
+
+    changes_hold.wait_until_held(WAIT);
+
+    let get_after_set = server.hold_next_method_at("CalendarEvent/get", HoldPoint::BeforeResponse);
+    let get_in_load = server.hold_next_method_at("CalendarEvent/get", HoldPoint::BeforeResponse);
+    set_hold.release();
+
+    get_after_set.wait_until_held(WAIT);
+    get_after_set.release();
+    if get_in_load.try_wait_until_held(Duration::from_secs(1)) {
+        get_in_load.release();
+    } else {
+        drop(get_in_load);
+    }
+
+    assert!(save_rx.recv_timeout(Duration::from_millis(100)).is_err());
+
+    Client::connect(server.origin(), Credentials::bearer(OLD_TOKEN))
+        .expect("connect third-party")
+        .event_update(
+            &account_id,
+            &event_id,
+            json!({"description": "Remote v3 after token rotation"}),
+        )
+        .expect("third-party edit");
+
+    // Hold the refresh's CalendarEvent/get, rotate the bearer token while it is held,
+    // so only the reconcile load hits 401 and must refresh the OAuth2 token.
+    let refresh_get_hold =
+        server.hold_next_method_at("CalendarEvent/get", HoldPoint::BeforeResponse);
+    changes_hold.release();
+
+    refresh_get_hold.wait_until_held(WAIT);
+    server.set_bearer_token(FRESH_TOKEN);
+    refresh_get_hold.release();
+
+    refresh_rx.recv_timeout(WAIT).expect("refresh finishes");
+    let returned_ical = save_rx
+        .recv_timeout(WAIT)
+        .expect("save finishes")
+        .expect("save succeeds")
+        .expect("new_components returned");
+    save_thread.join().expect("save thread joins");
+    refresh_thread.join().expect("refresh thread joins");
+
+    assert!(
+        returned_ical.contains("DESCRIPTION:Remote v3 after token rotation"),
+        "reconcile did not refresh token and fetch v3:\n{returned_ical}"
+    );
+    let cached = backend.cached_component_ical(event_id.as_str());
+    assert!(
+        cached.contains("DESCRIPTION:Remote v3 after token rotation"),
+        "cache did not receive reconciled v3 after OAuth2 refresh:\n{cached}"
+    );
+}
+
+#[test]
+fn modify_race_survives_rejected_oauth2_refresh_on_reconcile_401() {
+    let server = MockServer::builder().bearer_token(OLD_TOKEN).start();
+    let account_id = server.account_id();
+    let (calendar_id, event_id) = server.with_account_mut(account_id.clone(), |account| {
+        let cal = account.seed_calendar("Personal", true);
+        let id = account.calendar_events.alloc_id();
+        let mut ev = CalendarEvent::simple(
+            cal.clone(),
+            "Rejected OAuth2 Reconcile",
+            "2026-01-25T10:00:00",
+            "PT1H",
+        );
+        ev.id = Some(id.clone());
+        ev.uid = Some(id.to_string());
+        account.calendar_events.seed_with_id(id.clone(), ev);
+        (cal, id)
+    });
+
+    let backend = Arc::new(LiveCalBackend::new_scripted_oauth2(
+        "rejected:reconcile",
+        &server,
+        &calendar_id,
+        OLD_TOKEN,
+    ));
+    backend.refresh();
+    let v1_ical = backend.cached_component_ical(event_id.as_str());
+    let v2_ical = v1_ical.replace(
+        "SUMMARY:Rejected OAuth2 Reconcile",
+        "SUMMARY:Rejected OAuth2 Reconcile (v2)",
+    );
+
+    let set_hold = server.hold_next_method("CalendarEvent/set");
+    let save_backend = Arc::clone(&backend);
+    let (save_tx, save_rx) = mpsc::channel();
+    let save_thread = thread::spawn(move || {
+        // SAFETY: keeps the GObject alive for the worker call.
+        unsafe { g_object_ref(save_backend.raw.cast()) };
+        let result = save_backend.modify_event(&v2_ical);
+        // SAFETY: releases the reference acquired above.
+        unsafe { g_object_unref(save_backend.raw.cast()) };
+        save_tx.send(result).expect("send save result");
+    });
+
+    set_hold.wait_until_held(WAIT);
+
+    let changes_hold = server.hold_next_method("CalendarEvent/changes");
+    let refresh_backend = Arc::clone(&backend);
+    let (refresh_tx, refresh_rx) = mpsc::channel();
+    let refresh_thread = thread::spawn(move || {
+        // SAFETY: keeps the GObject alive for the worker call.
+        unsafe { g_object_ref(refresh_backend.raw.cast()) };
+        refresh_backend.refresh();
+        // SAFETY: releases the reference acquired above.
+        unsafe { g_object_unref(refresh_backend.raw.cast()) };
+        refresh_tx.send(()).expect("send refresh result");
+    });
+
+    changes_hold.wait_until_held(WAIT);
+
+    let get_after_set = server.hold_next_method_at("CalendarEvent/get", HoldPoint::BeforeResponse);
+    let get_in_load = server.hold_next_method_at("CalendarEvent/get", HoldPoint::BeforeResponse);
+    set_hold.release();
+
+    get_after_set.wait_until_held(WAIT);
+    get_after_set.release();
+    if get_in_load.try_wait_until_held(Duration::from_secs(1)) {
+        get_in_load.release();
+    } else {
+        drop(get_in_load);
+    }
+
+    assert!(save_rx.recv_timeout(Duration::from_millis(100)).is_err());
+
+    Client::connect(server.origin(), Credentials::bearer(OLD_TOKEN))
+        .expect("connect third-party")
+        .event_update(
+            &account_id,
+            &event_id,
+            json!({"description": "Remote v3 with rejected refresh"}),
+        )
+        .expect("third-party edit");
+
+    let refresh_get_hold =
+        server.hold_next_method_at("CalendarEvent/get", HoldPoint::BeforeResponse);
+    changes_hold.release();
+
+    refresh_get_hold.wait_until_held(WAIT);
+    server.set_bearer_token(FRESH_TOKEN);
+    refresh_get_hold.release();
+
+    refresh_rx.recv_timeout(WAIT).expect("refresh finishes");
+    let save_result = save_rx
+        .recv_timeout(WAIT)
+        .expect("save finishes")
+        .expect("save completed despite rejected reconcile refresh");
+    assert!(save_result.is_some());
+    assert!(
+        server.unauthorized_responses() >= 1,
+        "reconcile load must have hit 401"
+    );
+    save_thread.join().expect("save thread joins");
+    refresh_thread.join().expect("refresh thread joins");
 }

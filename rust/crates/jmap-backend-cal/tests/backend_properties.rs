@@ -11,12 +11,12 @@ use std::ptr;
 
 use eds_sys::{
     E_SOURCE_CREDENTIAL_PASSWORD, E_SOURCE_EXTENSION_AUTHENTICATION, E_SOURCE_EXTENSION_SECURITY,
-    ECalMetaBackend, I_CAL_VEVENT_COMPONENT, e_named_parameters_free, e_named_parameters_new,
-    e_named_parameters_set, e_source_authentication_set_host, e_source_authentication_set_method,
-    e_source_authentication_set_port, e_source_authentication_set_user, e_source_get_extension,
-    e_source_security_set_secure,
+    EBackend, ECalBackendSync, ECalMetaBackend, I_CAL_VEVENT_COMPONENT, e_named_parameters_free,
+    e_named_parameters_new, e_named_parameters_set, e_source_authentication_set_host,
+    e_source_authentication_set_method, e_source_authentication_set_port,
+    e_source_authentication_set_user, e_source_get_extension, e_source_security_set_secure,
 };
-use glib_sys::{GError, GTRUE, g_error_free};
+use glib_sys::{GError, GFALSE, GSList, GTRUE, g_error_free, g_free, g_slist_free_full, gchar};
 use gobject_sys::{g_object_new, g_object_unref, g_type_class_peek};
 use jmap_backend_cal::backend::{JmapCalBackend, JmapCalBackendClass};
 use jmap_backend_cal::marshal::take_string;
@@ -414,6 +414,84 @@ fn participant_identity_failure_does_not_fail_connect_sync() {
         backend.property(c"cal-email-address").as_deref(),
         Some("fallback@example.com")
     );
+}
+
+#[test]
+fn get_backend_property_handles_null_name_unknown_property_and_auth_without_user() {
+    // Source with an [Authentication] extension (host+port) but no user set.
+    let no_user = Backend::for_origin("http://127.0.0.1:8080", None, None);
+    assert_eq!(no_user.property(c"cal-email-address"), None);
+
+    // Non-special property chains up to parent without altering it.
+    assert_eq!(no_user.property(c"jmap-unknown-test-property"), None);
+
+    // Passing a NULL property name must not dereference NULL or panic.
+    let get_prop = no_user
+        .class()
+        .parent_class
+        .parent_class
+        .parent_class
+        .impl_get_backend_property
+        .expect("impl_get_backend_property");
+    // SAFETY: live backend, testing NULL `prop_name` guard.
+    let raw = unsafe { get_prop(no_user.raw.cast(), ptr::null()) };
+    assert!(raw.is_null(), "NULL property name should return NULL");
+}
+
+#[test]
+fn get_destination_address_returns_false_when_source_has_no_host() {
+    let backend = Backend::offline(None);
+    let get_dest = backend
+        .class()
+        .parent_class
+        .parent_class
+        .parent_class
+        .parent_class
+        .get_destination_address
+        .expect("get_destination_address");
+
+    let mut host: *mut gchar = ptr::null_mut();
+    let mut port: u16 = 0;
+    // SAFETY: live backend and writable out-parameters.
+    let ok = unsafe { get_dest(backend.raw.cast::<EBackend>(), &mut host, &mut port) };
+    assert_eq!(
+        ok, GFALSE,
+        "source without a configured host must return FALSE"
+    );
+    assert!(host.is_null(), "host out-parameter must stay NULL");
+    assert_eq!(port, 0, "port out-parameter must stay untouched");
+}
+
+#[test]
+fn get_free_busy_when_disconnected_chains_up_to_parent() {
+    let backend = Backend::offline(None);
+    let get_fb = backend
+        .class()
+        .parent_class
+        .parent_class
+        .get_free_busy_sync
+        .expect("get_free_busy_sync");
+    let mut out_freebusy: *mut GSList = ptr::null_mut();
+    let mut error: *mut GError = ptr::null_mut();
+    // SAFETY: live backend, NULL users list, writable out-parameters.
+    unsafe {
+        get_fb(
+            backend.raw.cast::<ECalBackendSync>(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null(),
+            1_788_220_800,
+            1_788_307_200,
+            &mut out_freebusy,
+            &mut error,
+        );
+        if !out_freebusy.is_null() {
+            g_slist_free_full(out_freebusy, Some(g_free));
+        }
+        if !error.is_null() {
+            g_error_free(error);
+        }
+    }
 }
 
 #[test]
