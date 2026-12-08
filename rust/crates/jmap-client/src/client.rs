@@ -366,6 +366,7 @@ impl ClientBuilder {
             max_size_request,
             upload_limiter: ConcurrencyLimiter::new(None),
             mailbox_share_with_refused: AtomicBool::new(false),
+            send_scheduling_messages_refused: AtomicBool::new(false),
             #[cfg(feature = "websocket")]
             websocket_disabled_by_config,
             #[cfg(feature = "websocket")]
@@ -413,6 +414,8 @@ pub struct Client {
     pub(crate) upload_limiter: ConcurrencyLimiter,
     /// True after the server refused `shareWith` in `Mailbox/get` `properties`.
     pub(crate) mailbox_share_with_refused: AtomicBool,
+    /// True after the server refused `sendSchedulingMessages: false` in `CalendarEvent/set`.
+    pub(crate) send_scheduling_messages_refused: AtomicBool,
     #[cfg(feature = "websocket")]
     websocket_disabled_by_config: bool,
     #[cfg(feature = "websocket")]
@@ -997,6 +1000,18 @@ impl Client {
         created_ids: &BTreeMap<Id, Id>,
     ) -> Result<Value, Error> {
         self.single_call_with_log_policy(using, method, arguments, created_ids, |_| false)
+    }
+
+    /// Send one method call with `createdIds`, logging errors matched by `extra_handled` at DEBUG.
+    pub(crate) fn single_call_with_created_ids_expecting(
+        &self,
+        using: &[&str],
+        method: &str,
+        arguments: &impl serde::Serialize,
+        created_ids: &BTreeMap<Id, Id>,
+        extra_handled: impl FnOnce(&Error) -> bool,
+    ) -> Result<Value, Error> {
+        self.single_call_with_log_policy(using, method, arguments, created_ids, extra_handled)
     }
 
     /// Execute one method call, logging errors matched by `extra_handled` at
