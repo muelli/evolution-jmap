@@ -46,6 +46,8 @@ B_BASE="${LAB_B_PORT_BASE:-18500}"
 export LAB_A_HTTP=$((A_BASE + 80)) LAB_B_HTTP=$((B_BASE + 80))
 B_ADMIN=$((B_BASE + 1))
 B_IMAP=$((B_BASE + 14))
+# SMTP of server B for a client such as Evolution with IMAP and SMTP (no authentication).
+B_SMTP=$((B_BASE + 25))
 # The SMTP size limit of server B, as on the Stalwart lab.
 export LAB_B_MAX_SIZE="${LAB_B_MAX_SIZE:-41943040}"
 # notifyd of the Cyrus image needs libzephyr.so.4, which the image does not hold.
@@ -115,6 +117,7 @@ stream {
 	server { listen $LAB_B_HTTP; proxy_pass ${IP[b]}:8080; }
 	server { listen $B_ADMIN; proxy_pass ${IP[b]}:8001; }
 	server { listen $B_IMAP; proxy_pass ${IP[b]}:8143; }
+	server { listen $B_SMTP; proxy_pass ${IP[b]}:25; }
 }
 EOF
 }
@@ -158,8 +161,9 @@ B_FOLDERS='{"mailboxes": [{"name": "INBOX", "subscribed": true},
 
 provision_b() {
 	local u
+	# Postfix relays for the edge, which forwards the SMTP port of the clients.
 	podman exec "$P-b" postconf -e myhostname=mail.b.test mydestination= virtual_mailbox_domains=b.test \
-		"message_size_limit=$LAB_B_MAX_SIZE" mailbox_size_limit=0
+		"message_size_limit=$LAB_B_MAX_SIZE" mailbox_size_limit=0 "mynetworks=127.0.0.0/8 $IP_EDGE/32"
 	for u in $USERS_B; do
 		# The web admin of the image creates the user with the folders of ci/cyrus-oracle.sh.
 		curl -sf -X PUT "http://$LAB_CLIENT_HOST:$B_ADMIN/$u@b.test" \
@@ -225,7 +229,7 @@ cmd_up() {
 	if ! running "$P-edge"; then
 		podman rm -f "$P-edge" >/dev/null 2>&1 || true
 		local port publish=()
-		for port in "$LAB_A_HTTP" "$LAB_B_HTTP" "$B_ADMIN" "$B_IMAP"; do
+		for port in "$LAB_A_HTTP" "$LAB_B_HTTP" "$B_ADMIN" "$B_IMAP" "$B_SMTP"; do
 			publish+=(-p "$LAB_CLIENT_HOST:$port:$port")
 		done
 		podman run -d --name "$P-edge" --network "$EDGE_NET" \
@@ -287,6 +291,7 @@ cmd_status() {
 	podman ps -a --filter "name=^$P-" --format '{{.Names}} {{.Status}}'
 	log "mail.a.test (Stalwart): JMAP http://$LAB_CLIENT_HOST:$LAB_A_HTTP accounts: $USERS_A"
 	log "mail.b.test (Cyrus): JMAP http://$LAB_CLIENT_HOST:$LAB_B_HTTP/jmap/ accounts: $USERS_B"
+	log "mail.b.test (Cyrus): IMAP imap://$LAB_CLIENT_HOST:$B_IMAP SMTP smtp://$LAB_CLIENT_HOST:$B_SMTP"
 	log "passwords: $LAB_STATE/passwords"
 }
 
