@@ -75,6 +75,7 @@ from two_server import (
     server,
     setup as two_server_setup,
     split,
+    wait_in_list,
     wanted,
 )
 
@@ -345,8 +346,7 @@ def alice():
         share_sent(jmap, "thread", subject)
         reply = wait_peer("thread-replied", timeout=TRANSFER_SECONDS)
         select_folder(ACCOUNT, "Inbox")
-        wait_for(lambda: find(message_list(), "table cell", reply), f"{reply!r} in the Inbox",
-                 timeout=TRANSFER_SECONDS)
+        wait_in_list(reply)
         received(jmap, "thread-replied", reply, allow_missing=EVOLUTION_FIELDS)
         select_message(reply)
         menu_item("Message/Forward")
@@ -398,8 +398,7 @@ def expect_one_thread(jmap, messages):
 
 def bob_sees(subject):
     """Wait until bob's message list shows `subject`, and select it."""
-    wait_for(lambda: find(message_list(), "table cell", subject), f"{subject!r} in the Inbox",
-             timeout=TRANSFER_SECONDS)
+    wait_in_list(subject)
     select_message(subject)
     say(f"bob's message list shows {subject!r}")
 

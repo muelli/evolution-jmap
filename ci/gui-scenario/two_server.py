@@ -26,6 +26,7 @@ from scenario import (
     is_showing,
     labelled_field,
     menu_item,
+    message_list,
     pyatspi,
     say,
     screenshot,
@@ -167,6 +168,19 @@ def remove_event(jmap, title):
 
 
 # Evolution.
+
+
+def wait_in_list(subject, timeout=TRANSFER_SECONDS):
+    """Wait until the message list shows `subject`.
+
+    Push is off for a Cyrus account, so refresh the folder while waiting.
+    """
+    deadline = time.monotonic() + timeout
+    while find(message_list(), "table cell", subject) is None:
+        if time.monotonic() > deadline:
+            raise ScenarioFailure(f"timed out after {timeout}s: {subject!r} in the message list")
+        menu_item("Folder/Refresh")
+        time.sleep(10)
 
 
 def attendee_status(editor, address):
