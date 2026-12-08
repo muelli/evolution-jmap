@@ -275,3 +275,16 @@ $ GUI_SCENARIO_MAIL_IMAP_URL_2=imap://127.0.0.1:18514 \
   GUI_SCENARIO_MAIL_SMTP_URL_2=smtp://127.0.0.1:18525 \
   ci/gui-scenario/run.sh --live two-server-mail-matrix
 ```
+
+To run the invite matrix with `bob` on stock IMAP, SMTP and CalDAV, also
+give the calendar collection of `bob` on server `b`:
+
+```console
+$ GUI_SCENARIO_MAIL_IMAP_URL_2=imap://127.0.0.1:18514 \
+  GUI_SCENARIO_MAIL_SMTP_URL_2=smtp://127.0.0.1:18525 \
+  GUI_SCENARIO_CALDAV_URL_2=http://127.0.0.1:18580/dav/calendars/user/bob@b.test/Default/ \
+  ci/gui-scenario/run.sh --live two-server-invite-matrix
+```
+
+Cyrus schedules for the CalDAV calendar (RFC 6638), so Evolution sends no
+iTIP mail for it.

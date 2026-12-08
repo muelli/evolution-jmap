@@ -40,6 +40,8 @@ LIVE_STATE_FILE = os.environ.get("GUI_SCENARIO_STATE_FILE", "")
 # Stock IMAP and SMTP for this instance instead of JMAP (ci/gui-scenario/run.sh).
 MAIL_IMAP_URL = os.environ.get("GUI_SCENARIO_MAIL_IMAP_URL", "")
 MAIL_SMTP_URL = os.environ.get("GUI_SCENARIO_MAIL_SMTP_URL", "")
+# A stock CalDAV calendar for this instance (the URL of the calendar collection).
+CALDAV_URL = os.environ.get("GUI_SCENARIO_CALDAV_URL", "")
 # A scenario with two Evolutions (see main's `instances`): the name of this
 # one, the names of all, and the directory where their run steps meet.
 INSTANCE = os.environ.get("GUI_SCENARIO_INSTANCE", "")
@@ -367,6 +369,48 @@ User=
 
 [Security]
 Method=none
+""",
+    )
+    return name
+
+
+def write_caldav_calendar(name, user, url, address, key="caldav"):
+    """Write a stock CalDAV calendar, as the "New Calendar" dialog makes it.
+
+    `url` is the http:// URL of the calendar collection; `user` logs in with a
+    password. `address` is the email address of the user as an attendee.
+    The server schedules (RFC 6638), so Evolution sends no iTIP mail itself.
+    Return the display name.
+    """
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme not in ("http", "https"):
+        raise ScenarioFailure(f"need an http:// or https:// CalDAV URL, not {url!r}")
+    secure = "tls" if parts.scheme == "https" else "none"
+    write_source(
+        f"{key}-calendar",
+        f"""[Data Source]
+DisplayName={name}
+Enabled=true
+Parent=caldav-stub
+
+[Calendar]
+BackendName=caldav
+Color=#3465a4
+Selected=true
+
+[Authentication]
+Host={parts.hostname}
+Method=plain/password
+Port={parts.port or (443 if parts.scheme == "https" else 80)}
+User={user}
+
+[Security]
+Method={secure}
+
+[WebDAV Backend]
+ResourcePath={parts.path}
+CalendarAutoSchedule=true
+EmailAddress={address}
 """,
     )
     return name
