@@ -4,8 +4,11 @@
 //! `MailSync::transfer_as` against a mock server with an own and a shared
 //! account: the `Email/copy` path and its answers.
 
-use jmap_mail_sync::{Filing, OtherAccount};
-use jmap_mock::{EmailSeed, MockServer, MockServerBuilder};
+use std::thread;
+use std::time::Duration;
+
+use jmap_mail_sync::{Filing, OtherAccount, SyncError};
+use jmap_mock::{EmailSeed, HoldPoint, MockServer, MockServerBuilder};
 use jmap_proto::Id;
 use jmap_proto::mail::{keyword, role};
 
@@ -209,4 +212,69 @@ fn an_email_copy_that_names_a_missing_message_takes_the_next_path() {
         !accounts.own_has(&accounts.uid),
         "a move removes the original"
     );
+}
+
+/// [`MailSync::transfer_as`] maps a `notFound` refusal of the fallback
+/// transfer to [`SyncError::NoSuchMessage`] (the race below covers that
+/// case), but any other `Set` refusal of `Email/import` is a generic
+/// failure: the message was not missing, the import itself was refused.
+#[test]
+fn an_import_refusal_in_the_fallback_path_is_not_treated_as_a_missing_message() {
+    let accounts = Accounts::started_with(
+        MockServer::builder()
+            .email_copy_already_exists("gone")
+            .reject_email_import(jmap_proto::error::set::INVALID_PROPERTIES),
+    );
+    let filing = Filing::moved(accounts.own_inbox.clone(), accounts.shared_archive.clone())
+        .into_other_account(OtherAccount::Shared(accounts.shared.clone()));
+
+    let error = accounts
+        .fixture
+        .sync()
+        .transfer_as(&accounts.fixture.account_id, &accounts.uid, &filing)
+        .expect_err("a refused import must fail the transfer");
+
+    match error {
+        SyncError::Client(_) => {}
+        other => panic!("expected a generic client error, not {other}"),
+    }
+}
+
+/// A real race: another client destroys the original between
+/// `copy_email_as`'s own `Email/get` check (whose answer is already
+/// computed and held here, before it reaches the wire) and the fallback
+/// transfer's own, later `Email/get` of the same id. That second call finds
+/// nothing and synthesizes a `notFound` `Set` error; `transfer_as` must
+/// report that as `SyncError::NoSuchMessage`, not a generic client error.
+#[test]
+fn a_message_destroyed_between_the_copy_check_and_the_fallback_transfer_is_no_such_message() {
+    let accounts = Accounts::started_with(MockServer::builder().email_copy_already_exists("gone"));
+    let hold = accounts
+        .fixture
+        .server
+        .hold_next_method_at("Email/get", HoldPoint::BeforeResponse);
+
+    let filing = Filing::moved(accounts.own_inbox.clone(), accounts.shared_archive.clone())
+        .into_other_account(OtherAccount::Shared(accounts.shared.clone()));
+    let account_id = accounts.fixture.account_id.clone();
+    let uid = accounts.uid.clone();
+    let sync = accounts.fixture.sync();
+    let moved = thread::spawn(move || sync.transfer_as(&account_id, &uid, &filing));
+
+    hold.wait_until_held(Duration::from_secs(5));
+    accounts.fixture.edit(|account| {
+        account.emails.transaction(|txn| {
+            txn.destroy(&accounts.uid);
+        });
+    });
+    hold.release();
+
+    let error = moved
+        .join()
+        .unwrap()
+        .expect_err("the fallback transfer must not find the destroyed message");
+    match error {
+        SyncError::NoSuchMessage(id) => assert_eq!(id, accounts.uid),
+        other => panic!("expected NoSuchMessage, not {other}"),
+    }
 }
