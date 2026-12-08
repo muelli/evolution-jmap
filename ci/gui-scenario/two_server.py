@@ -76,6 +76,7 @@ def setup(identity_name=None, aliases=()):
         user=LIVE_USER,
         calendar=True,
         aliases=aliases,
+        book=True,
     )
     say(f"setup: {INSTANCE} is {LIVE_USER}")
 
