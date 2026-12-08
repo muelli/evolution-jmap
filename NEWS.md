@@ -7,6 +7,9 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 ## 0.8.1 (2026-12-05)
 
+- When you deleted one occurrence of a recurring meeting that you organize,
+  the guests got no cancellation, also after "Delete and Send Notice". Now
+  the server sends each guest the cancellation of that occurrence.
 - On a Cyrus server, an answer to one occurrence of a recurring meeting
   failed when the series had no changed occurrences yet. Cyrus refused the
   change as an invalid patch, and the organizer got no reply. Now the

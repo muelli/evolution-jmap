@@ -156,6 +156,10 @@ These items come from the sources of EDS 3.52 and Evolution 3.52 (GNOME 46).
      `Schedule-Reply: F` header (RFC 6638 8.1) stops only the answer of a
      guest. Thus also "Delete" without a notice, and a move of the meeting to
      a different calendar, send the cancellation.
+   - The same applies to a delete of one occurrence. EDS gives it to the
+     backend as an edit of the series that excludes the occurrence, with the
+     flag. When the user organizes the meeting, such an edit sends the
+     cancellation of the occurrence.
    - A dismissed reminder never sends the flag. The dismissal changes only
      the alert of the user, so the guests must not get a message.
    - The flag goes out whether or not the event has participants. An event

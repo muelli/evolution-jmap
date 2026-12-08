@@ -180,6 +180,56 @@ fn deleting_a_meeting_the_user_organises_cancels_also_with_the_flag() {
     assert_eq!(fixture.stored(), 0);
 }
 
+/// Returns `meeting` as a daily series of three, with the occurrences in `excluded` removed.
+fn daily(meeting: &str, excluded: &[&str]) -> String {
+    let mut lines = String::from("RRULE:FREQ=DAILY;COUNT=3\r\n");
+    for occurrence in excluded {
+        lines.push_str(&format!("EXDATE:{occurrence}\r\n"));
+    }
+    meeting.replace("DURATION:PT1H\r\n", &format!("DURATION:PT1H\r\n{lines}"))
+}
+
+/// Evolution deletes one occurrence as an edit of the series that excludes it.
+/// It sets the flag also after "Delete and Send Notice" (`comp-util.c`).
+#[test]
+fn deleting_one_occurrence_of_a_meeting_the_user_organises_cancels_it_also_with_the_flag() {
+    let fixture = Fixture::start();
+    let sync = fixture.sync(true);
+    let saved = sync
+        .save_component_with(&daily(&meeting(&[VERA, IDA]), &[]), None, Itip::Suppress)
+        .expect("the series is created");
+    sync.save_component_with(
+        &daily(&meeting(&[VERA, IDA]), &["20260923T110000Z"]),
+        Some(&saved.uid),
+        Itip::Suppress,
+    )
+    .expect("the occurrence is deleted");
+    assert_eq!(fixture.sent(), vec![cancel(IDA), cancel(VERA)]);
+}
+
+/// The server refuses `sendSchedulingMessages`, so the edit fails if it asks the server to send.
+#[test]
+fn a_guest_who_deletes_one_occurrence_with_the_flag_sends_no_answer() {
+    let fixture = Fixture::on(MockServer::builder().without_scheduling().start());
+    let sync = fixture.sync(true);
+    let invitation = |excluded: &[&str]| {
+        daily(&meeting(&[]), excluded).replace(
+            &format!("ORGANIZER;CN=Olga:{OLGA}\r\nATTENDEE;CN=Olga;PARTSTAT=ACCEPTED:{OLGA}"),
+            &format!("ORGANIZER:{VERA}\r\nATTENDEE;PARTSTAT=ACCEPTED:{OLGA}"),
+        )
+    };
+    let saved = sync
+        .save_component_with(&invitation(&[]), None, Itip::Received { reply: false })
+        .expect("the guest copy is stored");
+    sync.save_component_with(
+        &invitation(&["20260923T110000Z"]),
+        Some(&saved.uid),
+        Itip::Suppress,
+    )
+    .expect("the guest deletes the occurrence");
+    assert_eq!(fixture.sent(), Vec::<(String, String)>::new());
+}
+
 #[test]
 fn a_guest_who_deletes_with_the_flag_sends_no_answer() {
     let fixture = Fixture::start();
