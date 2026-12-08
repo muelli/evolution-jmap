@@ -123,11 +123,12 @@ to the server. Run only one `--live` scenario at a time.
 Use a test account made for this purpose, never a real user's account. The
 test account and its mail, contacts and calendars change with every run.
 
-Eleven scenarios run this way today: `live-smoke` (checks the path itself,
+Twelve scenarios run this way today: `live-smoke` (checks the path itself,
 with no mock equivalent), `work-offline`, `delegates`,
 `offline-queue-visible`, `offline-draft-restart`, `new-mail-no-refresh`,
 and `scale-stalls`, `two-server-mail-and-invite`, `two-server-mail-matrix`,
-`two-server-invite-matrix` and `two-server-sharing` (`--live` only). Other scenarios still run only
+`two-server-invite-matrix`, `two-server-sharing` and
+`two-server-shared-mailbox` (`--live` only). Other scenarios still run only
 against `jmap-mockd`.
 
 `delegates` looks up principals on the server. Turn its directory service on
@@ -697,6 +698,31 @@ calendar. The cases:
    colleague's server must have one copy, and alice's own calendar none.
 
 At the end, the colleague removes the share, the card and the events.
+
+### `two-server-shared-mailbox`
+
+Two instances, `--live` only: `alice` and `dave`, both on the first server
+of the two-server lab. Give dave as the second instance
+(`GUI_SCENARIO_JMAP_URL_2` is the first server) and also as
+`GUI_SCENARIO_COLLEAGUE_USER`. Bob on the other server sends a mail over
+the SMTP port of his server: set `GUI_SCENARIO_SMTP_URL` (`smtp://`, with no
+authentication) and `GUI_SCENARIO_SMTP_USER` (the address of bob). Before
+Evolution starts, dave makes a folder `Team <number>` and shares it and his
+Inbox with alice (the **Editor** level of the Sharing page). Then:
+
+1. Alice's folder tree shows both folders under **Shared** and dave.
+2. Bob mails dave while both Evolutions show the Inbox of dave. Dave's
+   server must have one copy in the Inbox, and alice's account none. Both
+   Evolutions must show the message.
+3. Alice marks the message **Important**. Dave's server must have `$seen`
+   and `$flagged`, and dave's Evolution must show the star.
+4. Dave moves the message to `Team`. Alice's Evolution must show the move.
+5. Alice marks the message **Unimportant** and moves it back to dave's
+   Inbox. Dave's Evolution must show it there with no star.
+
+A change that does not show within 60 seconds fails its case. The scenario
+then refreshes the folder and checks again. At the end, dave removes the
+shares, the folder and the message.
 
 ### `mail-password-auth`
 

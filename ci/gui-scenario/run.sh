@@ -59,7 +59,8 @@
 #
 # GUI_SCENARIO_KILLS, _SEED, _CASES and _BCC_ADDRESS go to the scenario unchanged.
 # So do GUI_SCENARIO_IDLE_SECONDS, _DROP_SECONDS, _FREEZE_SECONDS and, with
-# --live, GUI_SCENARIO_SMTP_URL, _USER and _PASSWORD (new-mail-no-refresh), and
+# --live, GUI_SCENARIO_SMTP_URL, _USER and _PASSWORD (new-mail-no-refresh and
+# two-server-shared-mailbox; a loopback SMTP_URL is forwarded as the others), and
 # GUI_SCENARIO_COLLEAGUE_USER and _PASSWORD, a second account on the first server.
 # scenarios/sigkill-mail-sync.py reads them. The GUI_SCENARIO_SOAK_* settings
 # also go to the scenario unchanged; scenarios/soak.py reads them (see
@@ -218,7 +219,8 @@ if [ "$host" -eq 0 ]; then
 			${GUI_SCENARIO_MAIL_IMAP_URL_2:+"$GUI_SCENARIO_MAIL_IMAP_URL_2"} \
 			${GUI_SCENARIO_MAIL_SMTP_URL_2:+"$GUI_SCENARIO_MAIL_SMTP_URL_2"} \
 			${GUI_SCENARIO_CALDAV_URL:+"$GUI_SCENARIO_CALDAV_URL"} \
-			${GUI_SCENARIO_CALDAV_URL_2:+"$GUI_SCENARIO_CALDAV_URL_2"}; do
+			${GUI_SCENARIO_CALDAV_URL_2:+"$GUI_SCENARIO_CALDAV_URL_2"} \
+			${GUI_SCENARIO_SMTP_URL:+"$GUI_SCENARIO_SMTP_URL"}; do
 			read -r live_host live_port < <(host_and_port "$url")
 			case "$live_host" in
 			127.* | localhost | ::1)
