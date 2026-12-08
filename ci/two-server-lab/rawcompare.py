@@ -8,7 +8,9 @@
 TRACE = {"received", "return-path", "delivered-to", "authentication-results",
          "received-spf", "arc-seal", "arc-message-signature",
          "arc-authentication-results", "dkim-signature", "x-spam-status",
-         "x-spam-result", "x-spam-score", "x-spam-llm"}
+         "x-spam-result", "x-spam-score", "x-spam-llm",
+         # Cyrus lmtpd adds these at delivery.
+         "x-cyrus-session-id", "x-sieve"}
 
 
 def split(raw):
