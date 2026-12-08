@@ -4,7 +4,7 @@
 #
 # The two-server lab with Cyrus IMAP as server B, in rootless podman.
 #
-# Usage: ci/two-server-lab-cyrus.sh up|down|reset|test|status|mail-matrix [case...]
+# Usage: ci/two-server-lab-cyrus.sh up|down|reset|test|status|mail-matrix|invite-matrix
 #
 #   up      start the lab; the first start creates server A and its accounts
 #   down    remove the containers and networks; keep the state of server A
@@ -12,6 +12,7 @@
 #   test    alice@a.test to bob@b.test and back over SMTP
 #   status  list the containers and the client ports
 #   mail-matrix [case...]  the mail cases of ci/two-server-lab.sh
+#   invite-matrix          the invite cases of ci/two-server-lab.sh; needs LAB_CAL_AGENT
 #
 # Server A is Stalwart (mail.a.test: alice, dave). Server B is the Cyrus
 # test image of ci/cyrus-oracle.sh (mail.b.test: bob, carol); its Postfix
@@ -283,6 +284,6 @@ down) cmd_down ;;
 reset) cmd_reset ;;
 test) cmd_test ;;
 status) cmd_status ;;
-mail-matrix) cmd_matrix "$@" ;;
-*) die "usage: $0 up|down|reset|test|status|mail-matrix [case...]" ;;
+mail-matrix | invite-matrix) cmd_matrix "$@" ;;
+*) die "usage: $0 up|down|reset|test|status|mail-matrix|invite-matrix" ;;
 esac
