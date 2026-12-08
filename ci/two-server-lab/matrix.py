@@ -650,6 +650,7 @@ def invite_matrix(u):
                    f"patched to null: {bad}" if bad else "none patched to null")
         mails = imip_mails(bob, since, ruid)
         note("recurring: iMIP to bob", f"{[m['method'] for m in mails]}")
+        decline_one_occurrence(u, ag, ruid, stamp(t0 + 21 * 86400))
 
     # Counter: no JMAP method sends one, so bob's client mails it (RFC 6047).
     since = now_iso()
@@ -694,6 +695,53 @@ def invite_matrix(u):
     for agent in ag.values():
         agent.proc.stdin.close()
         agent.proc.wait(10)
+
+
+def decline_one_occurrence(u, ag, ruid, rid):
+    """bob declines the occurrence at rid; the series keeps his acceptance."""
+    alice, bob = u["alice"], u["bob"]
+    case = "recurring: decline one occurrence (bob)"
+    since = now_iso()
+    copies = ag["bob"].copies(ruid)
+    if len(copies) != 1:
+        result(False, case, f"bob has {len(copies)} copies through the backend")
+        return
+    # The occurrence only, as Evolution saves an answer for one occurrence.
+    text = "\r\n".join([
+        "BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//two-server-lab//matrix//EN",
+        "BEGIN:VEVENT", f"UID:{ruid}", "DTSTAMP:" + stamp(time.time()), f"RECURRENCE-ID:{rid}",
+        f"DTSTART:{rid}", "DURATION:PT1H", "SUMMARY:Matrix weekly",
+        f"ORGANIZER;CN=Organizer:mailto:{alice.email}",
+        f"ATTENDEE;CN={bob.email};PARTSTAT=DECLINED:mailto:{bob.email}",
+        "END:VEVENT", "END:VCALENDAR", ""])
+    r = ag["bob"].cmd(op="save", ics=text, itip="received")
+    result(r["ok"], f"{case}: bob saves", r.get("error", "")[:300] or "saved")
+    key = time.strftime("%Y-%m-%dT%H:%M:%S", time.strptime(rid, "%Y%m%dT%H%M%SZ"))
+
+    def statuses(ev):
+        e = ev[0]
+        over = next((v for k, v in (e.get("recurrenceOverrides") or {}).items() if k.startswith(key)), {})
+        mine = [v for k, v in over.items() if k.endswith("/participationStatus")]
+        for p in (over.get("participants") or {}).values():
+            if (p.get("calendarAddress") or "").lower() == f"mailto:{bob.email}":
+                mine.append(p.get("participationStatus"))
+        return status_of(e, bob.email), mine
+
+    def declined_once(a, ev):
+        series, occ = statuses(ev)
+        return series == "accepted" and "declined" in occ
+    expect_copies(case, [alice, bob], ruid, check=declined_once)
+    for acct in (alice, bob):
+        ev = events(acct, ruid)
+        if ev:
+            note(case, f"{acct.email}: series and occurrence status of bob {statuses(ev)}")
+    mails = imip_check(case, alice, since, ruid, "REPLY", sender=bob.email)
+    for m in mails:
+        body = m["ics"].replace("\r\n ", "")
+        scoped = re.search(r"(?m)^RECURRENCE-ID[^:\r\n]*:(\S+)", body)
+        ok = bool(scoped) and scoped.group(1).rstrip("Z") == rid.rstrip("Z") and "PARTSTAT=DECLINED" in body
+        result(ok, f"{case}: the REPLY names that occurrence only",
+               f"RECURRENCE-ID {scoped and scoped.group(1)}, DECLINED {'PARTSTAT=DECLINED' in body}")
 
 
 def _utc_start(e):
