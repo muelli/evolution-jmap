@@ -33,7 +33,9 @@
 
 use std::cell::{Cell, RefCell};
 use std::ffi::{CStr, c_int, c_uint, c_ulong};
-use std::path::{Path, PathBuf};
+#[cfg(test)]
+use std::path::Path;
+use std::path::PathBuf;
 use std::process::Child;
 use std::ptr;
 use std::sync::Arc;
@@ -82,17 +84,19 @@ use glib_sys::{
     g_list_free, g_source_remove, g_timeout_add, gboolean, gpointer,
 };
 use gobject_sys::{
-    G_TYPE_STRING, GObject, GObjectClass, GTypeInstance, GValue, g_object_ref, g_object_unref,
-    g_signal_connect_data, g_signal_handler_disconnect, g_type_check_instance_is_a,
-    g_type_from_name, g_value_init, g_value_set_string, g_value_unset,
+    G_TYPE_STRING, GObject, GObjectClass, GTypeInstance, GValue, g_object_unref,
+    g_signal_connect_data, g_signal_handler_disconnect, g_type_check_instance_is_a, g_value_init,
+    g_value_set_string, g_value_unset,
 };
+#[cfg(test)]
+use gobject_sys::{g_object_ref, g_type_from_name};
 use jmap_backend_core::callback::gcallback;
 use jmap_backend_core::error::cstring_lossy;
 use jmap_backend_core::i18n::{N_, translate, translate_static, translate_with};
 use jmap_backend_core::marshal::{read_string, take_string};
 use jmap_backend_core::object_data::ObjectData;
 use jmap_backend_core::subclass::{InterfaceDecl, InterfaceImpl, ObjectSubclass, TypeSizes};
-use jmap_backend_core::trampoline::{guard, log_critical};
+use jmap_backend_core::trampoline::guard;
 
 use crate::dispatch;
 use crate::filters::cache;
@@ -106,8 +110,10 @@ use crate::filters::rules::{Folder, MANAGED_SCRIPT_NAME, Rule};
 use crate::filters::script;
 use crate::filters::validate;
 use crate::hold::Hold;
-use crate::link::{self, AccountLink, LoadOutcome, SendSource};
-use crate::page_load::{self, LoadWait, Settled, ShellChange};
+#[cfg(test)]
+use crate::link::LoadOutcome;
+use crate::link::{AccountLink, SendSource};
+use crate::page_load::{self, LoadWait, LoadedPage, ShellChange};
 use crate::status_bar::{StatusBar, StatusKind};
 use crate::tree_list::{add_text_column, selected_row};
 use crate::widget::{self, flag, get_bool, get_text, set_bool, set_text};
@@ -256,7 +262,7 @@ const CHECK_LABEL: &CStr = N_(c"C_heck");
 /// All page state, in a box as qdata. It holds the widget pointers (main
 /// thread only), the staged scripts, and the account link from the load.
 /// The `Arc` shares the link with the `GTask` submit threads.
-struct UiState {
+pub(crate) struct UiState {
     link: Option<Arc<AccountLink>>,
     form: FiltersForm,
     /// The row whose source the text view or the rules list currently holds.
@@ -900,7 +906,7 @@ unsafe fn build_widgets(page: *mut GObject) {
                     shell.cast(),
                     c"notify::online".as_ptr(),
                     gcallback(
-                        on_shell_online_changed
+                        page_load::on_shell_online_changed::<FiltersPage>
                             as unsafe extern "C" fn(*mut GObject, gpointer, gpointer),
                     ),
                     page.cast(),
@@ -911,7 +917,7 @@ unsafe fn build_widgets(page: *mut GObject) {
                     shell.cast(),
                     c"notify::network-available".as_ptr(),
                     gcallback(
-                        on_shell_online_changed
+                        page_load::on_shell_online_changed::<FiltersPage>
                             as unsafe extern "C" fn(*mut GObject, gpointer, gpointer),
                     ),
                     page.cast(),
@@ -1026,164 +1032,161 @@ unsafe fn add_button(
 ///
 /// # Safety
 ///
-/// `connect_source` must be a valid `ESource`. The function keeps a reference
-/// to it during the load.
+/// `connect_source` must be a valid `ESource`. Call on the main loop. The
+/// page keeps a reference to the source.
 pub unsafe fn create(connect_source: *mut ESource) -> *mut EMailConfigPage {
-    // SAFETY: NAME is a 'static NUL-terminated string.
-    let gtype = unsafe { g_type_from_name(NAME.as_ptr()) };
-    if gtype == 0 {
-        log_critical("JmapFiltersPage: not registered; was the module loaded?");
-        return ptr::null_mut();
-    }
-    // SAFETY: the widget type is registered. The new GtkWidget is floating,
-    // and the container of e_mail_config_notebook_add_page sinks it.
-    let page = unsafe {
-        gobject_sys::g_object_new_with_properties(gtype, 0, ptr::null_mut(), ptr::null())
-    };
-    if page.is_null() {
-        return ptr::null_mut();
-    }
-
-    // SAFETY: the source is valid, per the contract of this function. The
-    // page owns the reference and releases it.
-    let page_source = unsafe { SendSource::adopt(g_object_ref(connect_source.cast()).cast()) };
-    // SAFETY: `page` is the live new instance.
-    if let Some(cell) = unsafe { state(page) } {
-        cell.borrow_mut().load.set_source(page_source);
-    }
-    // SAFETY: `page` is the live new instance, and `create` runs on the main loop.
-    unsafe { start_load(page) };
-
-    page.cast()
+    // SAFETY: the contract of this function.
+    unsafe { page_load::create::<FiltersPage>(connect_source) }
 }
 
-/// Starts the load of the page from its source. If the shell is offline, the
-/// answer is [`LoadOutcome::Offline`] and no network call runs.
-///
-/// # Safety
-///
-/// `page` must be a live page. Call on the main loop.
-unsafe fn start_load(page: *mut GObject) {
-    // SAFETY: the page is live, per the contract of this function.
-    let Some(cell) = (unsafe { state(page) }) else {
-        return;
-    };
-    let Some(source) = cell.borrow().load.source() else {
-        return;
-    };
-    // SAFETY: `source` is a live source. The main loop reads the UID before
-    // the worker thread gets the source.
-    let uid = unsafe { read_string(e_source_get_uid(source.as_ptr())) };
-    let cache_dir = cache::cache_dir();
-    let load = |link: AccountLink| io::load(&link).map(|loaded| (Arc::new(link), loaded));
-    // Item 180(c)'s cold-start cache: `None` when the source had no UID to
-    // read, which skips both halves below.
-    let cache_slot = uid.map(|uid| (cache_dir, uid));
-    let finish = move |page: *mut GObject, outcome| {
-        let slot = cache_slot
-            .as_ref()
-            .map(|(dir, uid)| (dir.as_path(), uid.as_str()));
-        // SAFETY: `with_strong` gives the live page.
-        unsafe { apply_outcome(page, outcome, slot) };
-    };
-    // SAFETY: `page` is live, and this runs on the main loop, per the contract.
-    unsafe { page_load::spawn_load(page, source, load, finish) };
-}
+impl LoadedPage for FiltersPage {
+    type State = UiState;
+    type Loaded = (Arc<AccountLink>, Loaded);
+    /// The slot of the cold-start cache: the cache directory and the UID of
+    /// the account source. `None` for a source with no UID, which skips the
+    /// cache.
+    type Context = Option<(PathBuf, String)>;
 
-/// Fills the widgets with the load result, or shows why the load failed.
-///
-/// `cache`, item 180(c)'s cold-start cache slot (the cache directory and
-/// this account's `ESource` UID), is `None` for a page with no UID to key
-/// the cache by, or a caller that does not care about it (most tests here).
-/// A successful load then saves to it; an offline load with no server
-/// connection loads from it and shows what it finds, read-only, instead of
-/// just this page's own offline message.
-///
-/// # Safety
-///
-/// `page` must be the live page of the load.
-unsafe fn apply_outcome(
-    page: *mut GObject,
-    outcome: LoadOutcome<(Arc<AccountLink>, Loaded)>,
-    cache: Option<(&Path, &str)>,
-) {
-    // SAFETY: the page is live, per the contract.
-    let Some(cell) = (unsafe { state(page) }) else {
-        return;
-    };
-    // SAFETY: the load answer arrives on the main loop.
-    match unsafe { page_load::settle(outcome) } {
-        Settled::Loaded((link, loaded)) if link.features.sieve => {
-            {
-                let mut ui = cell.borrow_mut();
-                ui.form = FiltersForm::from_loaded(loaded);
-                ui.link = Some(link);
-                // An earlier offline answer can have locked the page.
-                ui.offline = false;
-            }
-            if let Some((dir, uid)) = cache {
-                let scripts: Vec<cache::CachedScript> = cell
-                    .borrow()
-                    .form
-                    .entries()
-                    .iter()
-                    .map(|entry| cache::CachedScript {
-                        name: entry.name.clone(),
-                        text: entry.text.clone(),
-                        active: entry.active,
-                    })
-                    .collect();
-                if let Err(failure) = cache::save(dir, uid, &scripts) {
-                    tracing::debug!(%failure, "could not save the Server Filters cold-start cache");
-                }
-            }
-            // SAFETY: the widgets are live children of the page, and no
-            // borrow is held across the GTK calls inside.
-            unsafe {
-                set_status(cell, "", StatusKind::Info);
-                refresh(cell);
-            }
-            // The shell can go offline during the load. Its handler finds
-            // no link then, so read the state again.
-            // SAFETY: this runs on the main loop, and the page is live.
-            unsafe {
-                let offline = link::shell_is_offline();
-                apply_offline_change(page, offline);
+    const NAME: &'static CStr = NAME;
+    const LOG_NAME: &'static str = "filters";
+    const NOT_OFFERED: &'static CStr = NOT_OFFERED;
+    const OFFLINE: &'static CStr = OFFLINE;
+    const LOAD_FAILED: &'static CStr = LOAD_FAILED;
+
+    unsafe fn state<'a>(page: *mut GObject) -> Option<&'a RefCell<UiState>> {
+        // SAFETY: the contract of this method.
+        unsafe { state(page) }
+    }
+
+    fn load_wait(ui: &mut UiState) -> &mut LoadWait {
+        &mut ui.load
+    }
+
+    fn shell_change(ui: &mut UiState, offline: bool) -> ShellChange {
+        ui.load
+            .shell_change(ui.link.is_some(), &mut ui.offline, offline)
+    }
+
+    fn status(ui: &UiState) -> StatusBar {
+        ui.status
+    }
+
+    unsafe fn context(source: &SendSource) -> Self::Context {
+        // SAFETY: `source` is a live source. The main loop reads the UID
+        // before the worker thread gets the source.
+        let uid = unsafe { read_string(e_source_get_uid(source.as_ptr())) };
+        uid.map(|uid| (cache::cache_dir(), uid))
+    }
+
+    fn load(link: AccountLink) -> Result<Self::Loaded, String> {
+        io::load(&link).map(|loaded| (Arc::new(link), loaded))
+    }
+
+    /// A successful load also saves the scripts to the cold-start cache.
+    unsafe fn fill(
+        _page: *mut GObject,
+        cell: &RefCell<UiState>,
+        (link, loaded): Self::Loaded,
+        cache: &Self::Context,
+    ) -> bool {
+        if !link.features.sieve {
+            return false;
+        }
+        {
+            let mut ui = cell.borrow_mut();
+            ui.form = FiltersForm::from_loaded(loaded);
+            ui.link = Some(link);
+            // An earlier offline answer can have locked the page.
+            ui.offline = false;
+        }
+        if let Some((dir, uid)) = cache {
+            let scripts: Vec<cache::CachedScript> = cell
+                .borrow()
+                .form
+                .entries()
+                .iter()
+                .map(|entry| cache::CachedScript {
+                    name: entry.name.clone(),
+                    text: entry.text.clone(),
+                    active: entry.active,
+                })
+                .collect();
+            if let Err(failure) = cache::save(dir, uid, &scripts) {
+                tracing::debug!(%failure, "could not save the Server Filters cold-start cache");
             }
         }
-        Settled::Loaded(_) => {
-            // SAFETY: as above.
-            unsafe { set_status(cell, &translate(NOT_OFFERED), StatusKind::Info) };
+        // SAFETY: the widgets are live children of the page, and no borrow
+        // is held across the GTK calls inside.
+        unsafe {
+            set_status(cell, "", StatusKind::Info);
+            refresh(cell);
         }
-        Settled::Retry => {
-            // SAFETY: the page is live, and this runs on the main loop.
-            unsafe { start_load(page) };
-        }
-        Settled::Offline => {
-            cell.borrow_mut().load.wait();
-            let cached = cache.and_then(|(dir, uid)| cache::load(dir, uid));
+        true
+    }
+
+    /// Shows the scripts of the cold-start cache read-only, if the cache has
+    /// them, with the offline note.
+    unsafe fn show_offline_load(cell: &RefCell<UiState>, cache: &Self::Context) {
+        let cached = cache.as_ref().and_then(|(dir, uid)| cache::load(dir, uid));
+        // SAFETY: as `fill`.
+        unsafe {
             if let Some(scripts) = cached {
                 {
                     let mut ui = cell.borrow_mut();
                     ui.form = FiltersForm::from_cached(&scripts);
                     ui.offline = true;
                 }
-                // SAFETY: as above.
-                unsafe {
-                    set_status(cell, &translate(OFFLINE), StatusKind::Warning);
-                    refresh(cell);
-                }
+                set_status(cell, &translate(OFFLINE), StatusKind::Warning);
+                refresh(cell);
             } else {
-                // SAFETY: as above.
-                unsafe { set_status(cell, &translate(OFFLINE), StatusKind::Warning) };
+                set_status(cell, &translate(OFFLINE), StatusKind::Warning);
             }
         }
-        Settled::Failed(message) => {
-            let text = translate_with(LOAD_FAILED, &[&message]);
-            // SAFETY: as above.
-            unsafe { set_status(cell, &text, StatusKind::BlockingError) };
+    }
+
+    /// Flushes the buffer into the form first, so going offline never loses
+    /// a keystroke made just before it. Then redraws through
+    /// [`show_selected`], whose own sensitivity computation clears every
+    /// control while [`UiState::offline`] is set, and sets or clears the
+    /// offline note.
+    unsafe fn show_offline(cell: &RefCell<UiState>, offline: bool) {
+        let (note, kind) = if offline {
+            (translate(OFFLINE), StatusKind::Warning)
+        } else {
+            (String::new(), StatusKind::Info)
+        };
+        // SAFETY: as `show_selected`.
+        unsafe {
+            flush(cell);
+            show_selected(cell);
+            set_status(cell, &note, kind);
         }
     }
+}
+
+#[cfg(test)]
+unsafe fn start_load(page: *mut GObject) {
+    // SAFETY: the contract of `page_load::start_load`.
+    unsafe { page_load::start_load::<FiltersPage>(page) }
+}
+
+/// `cache` is the slot of the cold-start cache, or `None` for a test that
+/// does not use it.
+#[cfg(test)]
+unsafe fn apply_outcome(
+    page: *mut GObject,
+    outcome: LoadOutcome<(Arc<AccountLink>, Loaded)>,
+    cache: Option<(&Path, &str)>,
+) {
+    let cache = cache.map(|(dir, uid)| (dir.to_path_buf(), uid.to_owned()));
+    // SAFETY: the contract of `page_load::apply_outcome`.
+    unsafe { page_load::apply_outcome::<FiltersPage>(page, outcome, &cache) }
+}
+
+#[cfg(test)]
+unsafe fn apply_offline_change(page: *mut GObject, offline: bool) {
+    // SAFETY: the contract of `page_load::apply_offline_change`.
+    unsafe { page_load::apply_offline_change::<FiltersPage>(page, offline) }
 }
 
 /// Rebuilds the list from the form, then shows the selected script.
@@ -1493,76 +1496,6 @@ unsafe fn show_selected(cell: &RefCell<UiState>) {
             set_status(cell, &translate(note), StatusKind::Info);
         }
     }
-}
-
-/// Item 180(c)'s "went offline while the page was open" half. Flushes the
-/// buffer into the form first, so going offline never loses a keystroke
-/// made just before it (the buffer and the form stay in step either way,
-/// since neither this function nor the later [`show_selected`] ever writes
-/// one from a stale copy of the other). Then redraws through
-/// [`show_selected`], whose own sensitivity computation now clears every
-/// control while [`UiState::offline`] is set, and sets or clears the
-/// offline note. A page with no link that waits for the shell starts its
-/// load when the shell goes online. A page with no link for a different
-/// cause keeps its message.
-///
-/// # Safety
-///
-/// `page` must be a live page. Call on the main loop.
-unsafe fn apply_offline_change(page: *mut GObject, offline: bool) {
-    // SAFETY: the page is live, per the contract of this function.
-    let Some(cell) = (unsafe { state(page) }) else {
-        return;
-    };
-    let change = {
-        let mut ui = cell.borrow_mut();
-        let ui = &mut *ui;
-        ui.load
-            .shell_change(ui.link.is_some(), &mut ui.offline, offline)
-    };
-    match change {
-        ShellChange::Ignore => return,
-        ShellChange::Reload => {
-            // SAFETY: the page is live, and this runs on the main loop.
-            unsafe { start_load(page) };
-            return;
-        }
-        ShellChange::Apply => {}
-    }
-    tracing::trace!(offline, "filters: page offline state changed");
-    let (note, kind) = if offline {
-        (translate(OFFLINE), StatusKind::Warning)
-    } else {
-        (String::new(), StatusKind::Info)
-    };
-    // SAFETY: as `show_selected`.
-    unsafe {
-        flush(cell);
-        show_selected(cell);
-        set_status(cell, &note, kind);
-    }
-}
-
-/// The shell's `notify::online` and `notify::network-available` handler
-/// (item 180(c)). Both signals share it: either firing is reason enough to
-/// recheck [`link::shell_is_offline`] and apply the change, if any.
-///
-/// # Safety
-///
-/// The GLib signal system calls this with the page as the data pointer.
-unsafe extern "C" fn on_shell_online_changed(
-    _shell: *mut GObject,
-    _pspec: gpointer,
-    page: gpointer,
-) {
-    guard("JmapFiltersPage::shell-notify", (), || {
-        // SAFETY: this handler runs on the main loop, the same thread that
-        // writes the shell's `online` and `network-available` properties.
-        let offline = unsafe { link::shell_is_offline() };
-        // SAFETY: the page is live: `Drop` disconnects this handler before
-        // the page is freed.
-        unsafe { apply_offline_change(page.cast(), offline) };
-    });
 }
 
 /// Copies the text view back into the script it belongs to. Every action
