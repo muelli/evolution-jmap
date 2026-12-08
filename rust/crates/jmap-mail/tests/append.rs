@@ -778,23 +778,25 @@ fn appending_to_a_folder_of_a_disconnected_account_is_queued_and_shown_locally()
 /// for example a full disk or a cache directory a sweep left read-only. The
 /// append must then fail and report no uid, not claim success for a draft it
 /// could not even remember.
+///
+/// A regular file takes the place of the store's subdirectory. A read-only
+/// directory does not stop root, and CI runs some legs as root.
 #[test]
 fn an_offline_append_whose_local_queue_cannot_be_written_fails_cleanly() {
-    use std::os::unix::fs::PermissionsExt;
-
     let fixture = Fixture::start();
     fixture.account.jmap().drop_connection();
 
-    let cache_dir = std::path::PathBuf::from(fixture.account.cache_dir());
-    std::fs::set_permissions(&cache_dir, std::fs::Permissions::from_mode(0o500))
-        .expect("the cache directory exists and is writable");
+    let blocker = std::path::Path::new(&fixture.account.cache_dir()).join("pending-append");
+    if blocker.is_dir() {
+        std::fs::remove_dir_all(&blocker).expect("the empty store can be removed");
+    }
+    std::fs::write(&blocker, b"").expect("the cache directory is writable");
 
     let appended = fixture.append_straight(&Message::parsed(MESSAGE), ptr::null_mut());
 
-    // Restore write access before any assertion can panic, so the fixture's
-    // own teardown can still remove the directory.
-    std::fs::set_permissions(&cache_dir, std::fs::Permissions::from_mode(0o700))
-        .expect("the cache directory still exists");
+    // Remove the file before any assertion can panic, so that the teardown
+    // of the fixture finds the directory it expects.
+    std::fs::remove_file(&blocker).expect("the file is still there");
 
     // SAFETY: no arguments, and the quark registers itself.
     let quark = unsafe { eds_sys::camel_service_error_quark() };
