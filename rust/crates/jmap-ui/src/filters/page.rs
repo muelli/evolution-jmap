@@ -4286,6 +4286,69 @@ mod tests {
         );
     }
 
+    /// While the popup is open, Up and Down move its selection, Escape
+    /// closes it, and another key closes it and still reaches the buffer.
+    #[test]
+    fn up_down_and_escape_drive_the_open_popup() {
+        assert_eq!(
+            completion_key_action(GDK_KEY_Up, 0, true),
+            CompletionKey::MoveSelection(-1)
+        );
+        assert_eq!(
+            completion_key_action(GDK_KEY_Down, 0, true),
+            CompletionKey::MoveSelection(1)
+        );
+        assert_eq!(
+            completion_key_action(GDK_KEY_Escape, 0, true),
+            CompletionKey::Close
+        );
+        assert_eq!(
+            completion_key_action(GDK_KEY_space, 0, true),
+            CompletionKey::CloseAndPropagate
+        );
+    }
+
+    /// With no popup, only Ctrl+Space opens it. Space alone and another
+    /// key with Ctrl are left to the buffer.
+    #[test]
+    fn only_ctrl_space_opens_the_popup() {
+        assert_eq!(
+            completion_key_action(GDK_KEY_space, GDK_CONTROL_MASK, false),
+            CompletionKey::Open
+        );
+        assert_eq!(
+            completion_key_action(GDK_KEY_space, 0, false),
+            CompletionKey::Ignore
+        );
+        assert_eq!(
+            completion_key_action(GDK_KEY_Tab, GDK_CONTROL_MASK, false),
+            CompletionKey::Ignore
+        );
+    }
+
+    /// The Name column marks the script of the vacation responder and
+    /// shows the name of another script as it is.
+    #[test]
+    fn the_name_column_marks_only_the_vacation_script() {
+        let form = FiltersForm::from_cached(&[
+            crate::filters::cache::CachedScript {
+                name: "vacation".to_owned(),
+                text: String::new(),
+                active: true,
+            },
+            crate::filters::cache::CachedScript {
+                name: "work".to_owned(),
+                text: String::new(),
+                active: false,
+            },
+        ]);
+        assert_eq!(
+            row_label(&form.entries()[0]),
+            "vacation (used by the Vacation Responder)"
+        );
+        assert_eq!(row_label(&form.entries()[1]), "work");
+    }
+
     /// Item 180(e): with the popup closed, Right arrow is not a completion
     /// key, so the buffer moves the cursor as usual.
     #[test]
@@ -4594,6 +4657,20 @@ mod tests {
             shell_network_handler: 0,
             external_editor_session: None,
         }
+    }
+
+    /// A rule edit after a dialog changes the staged rules. It is refused
+    /// when an answer took the rules away during the dialog.
+    #[test]
+    fn a_rule_edit_needs_the_staged_rules() {
+        let cell = RefCell::new(fresh_state());
+        assert_eq!(with_rules(&cell, |_| Ok(())), Err(CHANGED_DURING_DIALOG));
+        cell.borrow_mut().rules = Some(RulesEditor::from_rules(Vec::new()));
+        assert_eq!(with_rules(&cell, |_| Ok(())), Ok(true));
+        assert_eq!(
+            with_rules(&cell, |_| Err(rule_form::ALREADY_FIRST)),
+            Err(rule_form::ALREADY_FIRST)
+        );
     }
 
     /// Two Check clicks before the first answers: the first click's reply

@@ -1044,6 +1044,25 @@ mod tests {
         );
     }
 
+    /// The add and change dialog lists each access level with its own name.
+    #[test]
+    fn the_access_choices_of_the_dialog_have_their_own_names() {
+        assert_eq!(grant_access_label(GrantAccess::ReadOnly), "Read-only");
+        assert_eq!(grant_access_label(GrantAccess::ReadWrite), "Read and write");
+    }
+
+    /// The share list shows the access of each share with its own name.
+    #[test]
+    fn the_share_list_names_the_access_of_each_share() {
+        assert_eq!(share_access_label(ShareAccess::ReadOnly), "Read-only");
+        assert_eq!(share_access_label(ShareAccess::ReadWrite), "Read and write");
+        assert_eq!(
+            share_access_label(ShareAccess::FreeBusyOnly),
+            "Free/busy only"
+        );
+        assert_eq!(share_access_label(ShareAccess::Other), "Custom");
+    }
+
     #[test]
     fn grant_access_round_trips_through_combo_index() {
         for choice in GRANT_ACCESS_CHOICES {
