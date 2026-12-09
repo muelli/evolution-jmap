@@ -1086,14 +1086,21 @@ mod tests {
         let path = path.join("M1");
         let path = path.to_str().unwrap();
 
-        let before = TEMPORARY_NAMES.load(Ordering::Relaxed);
-        let result = create_temporary(path);
-        let after = TEMPORARY_NAMES.load(Ordering::Relaxed);
+        // Parallel tests also take names, so one call can see more than its
+        // own. Use the smallest count: a retry takes 8 names on each call.
+        let fewest = (0..5)
+            .map(|_| {
+                let before = TEMPORARY_NAMES.load(Ordering::Relaxed);
+                let result = create_temporary(path);
+                let after = TEMPORARY_NAMES.load(Ordering::Relaxed);
+                assert!(result.is_err(), "a missing directory did not fail the open");
+                after - before
+            })
+            .min();
 
-        assert!(result.is_err(), "a missing directory did not fail the open");
         assert_eq!(
-            after - before,
-            1,
+            fewest,
+            Some(1),
             "the call retried an error that was not a collision"
         );
     }
