@@ -750,6 +750,71 @@ mod tests {
     }
 
     #[test]
+    fn ticking_the_collection_group_with_no_jmap_result_on_changes_nothing() {
+        let mut rows = defaults();
+        set(&mut rows, (0, Some(0)), false);
+        assert_eq!(plan(&classify(&rows), Some((0, None))), []);
+    }
+
+    #[test]
+    fn ticking_a_second_mail_result_in_a_ticked_group_unticks_jmap() {
+        let mut rows = defaults();
+        rows.insert(
+            6,
+            result(
+                (1, Some(1)),
+                true,
+                E_CONFIG_LOOKUP_RESULT_MAIL_RECEIVE,
+                false,
+            ),
+        );
+        assert_eq!(
+            plan(&classify(&rows), Some((1, Some(1)))),
+            [Edit::Enabled((0, Some(0)), false)]
+        );
+    }
+
+    /// The table of a password-only server that also has IMAP and SMTP. The
+    /// lone JMAP result has no check box of its own.
+    fn lone_jmap_and_two_mail_groups() -> Vec<RawRow> {
+        vec![
+            group(0, true, true),
+            result((0, Some(0)), true, E_CONFIG_LOOKUP_RESULT_COLLECTION, true),
+            group(1, false, false),
+            result(
+                (1, Some(0)),
+                true,
+                E_CONFIG_LOOKUP_RESULT_MAIL_RECEIVE,
+                false,
+            ),
+            group(2, false, false),
+            result((2, Some(0)), true, E_CONFIG_LOOKUP_RESULT_MAIL_SEND, false),
+        ]
+    }
+
+    #[test]
+    fn a_lone_jmap_result_counts_only_the_results_of_its_own_group() {
+        let mut rows = lone_jmap_and_two_mail_groups();
+        set(&mut rows, (1, None), true);
+        assert_eq!(
+            plan(&classify(&rows), Some((1, None))),
+            [
+                Edit::Enabled((0, None), false),
+                Edit::Sensitive((0, Some(0)), false),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_unticked_group_of_a_lone_jmap_result_gets_no_edit() {
+        let mut rows = lone_jmap_and_two_mail_groups();
+        set(&mut rows, (0, None), false);
+        set(&mut rows, (1, None), true);
+        set(&mut rows, (2, None), true);
+        assert_eq!(plan(&classify(&rows), Some((2, None))), []);
+    }
+
+    #[test]
     fn a_toggled_path_is_a_group_or_a_result() {
         assert_eq!(parse_position("2"), Some((2, None)));
         assert_eq!(parse_position("0:3"), Some((0, Some(3))));
