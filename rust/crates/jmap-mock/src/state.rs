@@ -140,6 +140,9 @@ pub struct ServerState {
     /// Answer every `Email/set` update with `notFound`, without removing the
     /// email from the account.
     pub email_update_always_not_found: bool,
+    /// Answer every `Email/set` destroy with a `SetError` of this type,
+    /// without removing the email from the account.
+    pub email_destroy_rejects: Option<String>,
     /// Reject a `Calendar/set` destroy that names the standard
     /// `onDestroyRemoveContents` argument with `invalidArguments`, modeling
     /// Cyrus's pre-standardization `Calendar/set` parser (CYRUS-RFC-FINDINGS.md
@@ -261,6 +264,7 @@ impl ServerState {
             tasks_enabled: false,
             disable_principal_query: false,
             email_update_always_not_found: false,
+            email_destroy_rejects: None,
             calendar_destroy_rejects_remove_contents: false,
             refuse_mailbox_changes_for: None,
             refuse_blob_copy: None,

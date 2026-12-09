@@ -118,6 +118,8 @@ pub struct Faults {
     /// email from the account: models a server that loses track of an id for
     /// a write while still listing it everywhere else.
     pub email_update_always_not_found: bool,
+    /// Answer every `Email/set` destroy with a `SetError` of this type.
+    pub email_destroy_rejects: Option<String>,
     /// Reject a `Calendar/set` destroy naming `onDestroyRemoveContents` with
     /// `invalidArguments`, modeling Cyrus's pre-standardization parser.
     pub calendar_destroy_rejects_remove_contents: bool,
@@ -619,6 +621,13 @@ impl MockServerBuilder {
         self
     }
 
+    /// Answer every `Email/set` destroy with a `SetError` of `error_type`,
+    /// without removing the email from the account.
+    pub fn reject_email_destroy(mut self, error_type: impl Into<String>) -> Self {
+        self.faults.email_destroy_rejects = Some(error_type.into());
+        self
+    }
+
     /// Reject a `Calendar/set` destroy naming `onDestroyRemoveContents` with
     /// `invalidArguments`, modeling Cyrus's pre-standardization parser
     /// (CYRUS-RFC-FINDINGS.md Finding 21).
@@ -767,6 +776,7 @@ impl MockServerBuilder {
         state.websocket_idle_limit = self.websocket_idle_limit;
         state.disable_principal_query = self.faults.disable_principal_query;
         state.email_update_always_not_found = self.faults.email_update_always_not_found;
+        state.email_destroy_rejects = self.faults.email_destroy_rejects.clone();
         state.calendar_destroy_rejects_remove_contents =
             self.faults.calendar_destroy_rejects_remove_contents;
         state.refuse_blob_copy = self.faults.refuse_blob_copy.clone();
