@@ -256,6 +256,15 @@ mod tests {
     }
 
     #[test]
+    fn select_of_a_row_past_the_end_selects_nothing() {
+        let mut editor = RulesEditor::from_rules(vec![rule("a"), rule("b")]);
+        editor.select(Some(1));
+        assert_eq!(editor.selected(), Some(1));
+        editor.select(Some(2));
+        assert_eq!(editor.selected(), None);
+    }
+
+    #[test]
     fn from_rules_of_an_empty_script_selects_nothing() {
         let editor = RulesEditor::from_rules(Vec::new());
         assert_eq!(editor.selected(), None);

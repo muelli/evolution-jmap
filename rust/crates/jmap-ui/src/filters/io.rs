@@ -906,6 +906,50 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_refused_write_is_sent_once_and_names_the_reason_of_the_server() {
+        let server = MockServer::builder().start();
+        let link = link_to(&server);
+        let id = seed_script(&link, "keep;\n", true);
+        let loaded = load(&link).unwrap();
+        let sets = || {
+            server
+                .method_calls()
+                .iter()
+                .filter(|call| *call == "SieveScript/set")
+                .count()
+        };
+        let sets_before = sets();
+
+        // The update targets a script the server does not have. This is not
+        // a state mismatch, so the save must not retry it, and the script that
+        // is active stays as it is.
+        let error = save(
+            &link,
+            &SavePlan {
+                writes: vec![ScriptWrite::Update {
+                    id: Id::from("missing-script"),
+                    name: "first".to_owned(),
+                    text: "stop;\n".to_owned(),
+                }],
+                baseline: loaded.baseline(),
+                if_in_state: Some(loaded.state),
+                ..SavePlan::default()
+            },
+        )
+        .unwrap_err();
+
+        assert_eq!(sets() - sets_before, 1, "one SieveScript/set, no retry");
+        assert!(
+            error.starts_with("the server rejected the change: "),
+            "{error}"
+        );
+        let after = load(&link).unwrap();
+        assert_eq!(after.scripts.len(), 1);
+        assert_eq!(after.scripts[0].script.id, Some(id));
+        assert!(after.scripts[0].script.is_active);
+    }
+
     /// Turns the vacation responder on. On a server that keeps it as a Sieve
     /// script, this changes the script state and activates that script.
     fn enable_vacation(link: &AccountLink) {
