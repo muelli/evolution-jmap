@@ -62,6 +62,31 @@ pub struct Session {
     environment: BTreeMap<OsString, OsString>,
 }
 
+/// The variables of the caller that a session keeps.
+///
+/// Do not inherit the rest of the environment of the caller. It contains
+/// DBUS_SESSION_BUS_ADDRESS (the session bus of the developer and its
+/// daemons) and XDG variables that point to real Evolution data.
+///
+/// PATH is the first exception: `dbus-run-session` uses it to exec
+/// `dbus-daemon`. The activated services have `/usr/libexec` paths in
+/// their `.service` files, but they start child processes of their own.
+fn inherited_environment(
+    caller: impl Fn(&str) -> Option<OsString>,
+) -> BTreeMap<OsString, OsString> {
+    let mut environment = BTreeMap::new();
+    environment.insert(
+        "PATH".into(),
+        caller("PATH").unwrap_or_else(|| "/usr/bin:/bin".into()),
+    );
+    // LLVM_PROFILE_FILE is the second exception. A coverage build writes the
+    // counters of each daemon to that path, so `ci/coverage.sh` can count them.
+    if let Some(profile) = caller("LLVM_PROFILE_FILE") {
+        environment.insert("LLVM_PROFILE_FILE".into(), profile);
+    }
+    environment
+}
+
 impl Session {
     /// Create a session at `root`. If `root` exists, remove it first.
     ///
@@ -73,18 +98,7 @@ impl Session {
             fs::remove_dir_all(&root).expect("clear the previous session's tree");
         }
 
-        let mut environment = BTreeMap::new();
-        // Do not inherit the environment of the caller. It contains
-        // DBUS_SESSION_BUS_ADDRESS (the session bus of the developer and its
-        // daemons) and XDG variables that point to real Evolution data.
-        //
-        // PATH is the exception: `dbus-run-session` uses it to exec
-        // `dbus-daemon`. The activated services have `/usr/libexec` paths in
-        // their `.service` files, but they start child processes of their own.
-        environment.insert(
-            "PATH".into(),
-            std::env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin".into()),
-        );
+        let mut environment = inherited_environment(|name| std::env::var_os(name));
         // The tests read EDS error messages. A translated message does not
         // match.
         environment.insert("LC_ALL".into(), "C".into());
@@ -778,7 +792,8 @@ impl std::fmt::Display for Keyfile {
 
 #[cfg(test)]
 mod tests {
-    use super::{Keyfile, Session, SourceKind, wait_for_name_then_exec};
+    use super::{Keyfile, Session, SourceKind, inherited_environment, wait_for_name_then_exec};
+    use std::ffi::OsString;
     use std::process::Command;
     use std::time::{Duration, Instant};
 
@@ -834,6 +849,33 @@ mod tests {
         // A loop with no wait at all would return almost at once; the wait
         // must have actually run, not merely be present in the script text.
         assert!(start.elapsed() >= Duration::from_millis(500));
+    }
+
+    /// A coverage build writes its counters where `LLVM_PROFILE_FILE` says.
+    /// The daemons must get that path, or their counters are lost.
+    #[test]
+    fn a_session_keeps_path_and_the_profile_file_of_the_caller() {
+        let caller = |name: &str| match name {
+            "PATH" => Some(OsString::from("/p")),
+            "LLVM_PROFILE_FILE" => Some(OsString::from("/c/%p.profraw")),
+            "DBUS_SESSION_BUS_ADDRESS" => Some(OsString::from("unix:path=/b")),
+            _ => None,
+        };
+        let kept: Vec<_> = inherited_environment(caller).into_iter().collect();
+        assert_eq!(
+            kept,
+            [
+                ("LLVM_PROFILE_FILE".into(), "/c/%p.profraw".into()),
+                ("PATH".into(), "/p".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_session_with_no_profile_file_sets_none() {
+        let kept = inherited_environment(|_| None);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[&OsString::from("PATH")], "/usr/bin:/bin");
     }
 
     #[test]
