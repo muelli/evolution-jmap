@@ -17,7 +17,8 @@ use eds_sys::{
     E_SOURCE_EXTENSION_SECURITY, EBackend, EBookBackend, EBookBackendSync, EBookCache,
     EBookMetaBackend, EContact, ESource, ESourceClass, e_backend_set_online,
     e_book_backend_set_writable, e_book_backend_sync_modify_contacts, e_book_cache_get_contact,
-    e_book_cache_new, e_book_meta_backend_refresh_sync, e_book_meta_backend_set_cache,
+    e_book_cache_new, e_book_meta_backend_dup_sync_tag, e_book_meta_backend_info_free,
+    e_book_meta_backend_refresh_sync, e_book_meta_backend_set_cache,
     e_book_meta_backend_set_connected_writable, e_book_meta_backend_set_ever_connected,
     e_contact_get_const, e_contact_set, e_source_authentication_set_host,
     e_source_authentication_set_method, e_source_authentication_set_port, e_source_get_extension,
@@ -26,7 +27,7 @@ use eds_sys::{
 use gio_sys::{G_IO_ERROR_CONNECTION_REFUSED, GCancellable, g_initable_new, g_io_error_quark};
 use glib_sys::{
     GError, GFALSE, GSList, GTRUE, g_error_free, g_free, g_set_error_literal, g_slist_free_full,
-    g_strdup, gboolean, gpointer,
+    g_strdup, gboolean, gchar, gpointer,
 };
 use gobject_sys::{
     GObject, g_object_new, g_object_ref, g_object_unref, g_type_register_static_simple,
@@ -1364,5 +1365,135 @@ fn modify_race_survives_rejected_oauth2_refresh_on_reconcile_401() {
     assert!(
         server.unauthorized_responses() >= 1,
         "reconcile load must have hit 401"
+    );
+}
+
+fn seed_alice(server: &MockServer) -> (jmap_proto::Id, jmap_proto::Id) {
+    server.with_account_mut(server.account_id(), |account| {
+        let book_id = account.seed_address_book("Personal", true);
+        let id = account.contact_cards.alloc_id();
+        let mut card = ContactCard::simple(book_id.clone(), "Alice Adams", "alice@example.com");
+        card.id = Some(id.clone());
+        card.uid = Some(format!("urn:example:card:{}", id.as_str()));
+        account.contact_cards.seed_with_id(id.clone(), card);
+        (book_id, id)
+    })
+}
+
+/// The sync tag that the last refresh of `backend` stored.
+fn sync_tag(backend: &LiveBookBackend) -> CString {
+    // SAFETY: live backend; the call gives an owned string or NULL.
+    let raw = unsafe { e_book_meta_backend_dup_sync_tag(backend.raw) };
+    // SAFETY: `raw` is an owned GLib string or NULL.
+    let tag = unsafe { read_string(raw) }.expect("a refresh stored a sync tag");
+    // SAFETY: frees the string that `e_book_meta_backend_dup_sync_tag` returned.
+    unsafe { g_free(raw.cast()) };
+    CString::new(tag).expect("tag cstring")
+}
+
+/// The UIDs that `get_changes_sync` of `backend` reports as modified since `tag`.
+fn modified_since(backend: &LiveBookBackend, tag: &CStr) -> Vec<String> {
+    let mut new_tag: *mut gchar = ptr::null_mut();
+    let mut repeat: gboolean = GFALSE;
+    let mut created: *mut GSList = ptr::null_mut();
+    let mut modified: *mut GSList = ptr::null_mut();
+    let mut removed: *mut GSList = ptr::null_mut();
+    let mut error: *mut GError = ptr::null_mut();
+    // SAFETY: the instance class of a live backend is an `EBookMetaBackendClass`.
+    let get_changes = unsafe {
+        (*(*backend.raw.cast::<gobject_sys::GTypeInstance>())
+            .g_class
+            .cast::<eds_sys::EBookMetaBackendClass>())
+        .get_changes_sync
+        .expect("get_changes_sync")
+    };
+    // SAFETY: live backend, valid tag and writable out-parameters.
+    let ok = unsafe {
+        get_changes(
+            backend.raw,
+            tag.as_ptr(),
+            GFALSE,
+            &mut new_tag,
+            &mut repeat,
+            &mut created,
+            &mut modified,
+            &mut removed,
+            ptr::null_mut(),
+            &mut error,
+        )
+    };
+    assert_no_gerror(error, "get_changes_sync");
+    assert_eq!(ok, GTRUE, "get_changes_sync failed");
+    let mut uids = Vec::new();
+    let mut link = modified;
+    while !link.is_null() {
+        // SAFETY: the list holds `EBookMetaBackendInfo` nodes with GLib strings.
+        unsafe {
+            let info = (*link).data.cast::<eds_sys::EBookMetaBackendInfo>();
+            uids.extend(read_string((*info).uid));
+            link = (*link).next;
+        }
+    }
+    // SAFETY: frees what the vfunc returned.
+    unsafe {
+        g_free(new_tag.cast());
+        g_slist_free_full(created, Some(e_book_meta_backend_info_free));
+        g_slist_free_full(modified, Some(e_book_meta_backend_info_free));
+        g_slist_free_full(removed, Some(e_book_meta_backend_info_free));
+    }
+    uids
+}
+
+/// A push after an own save must not report the saved contact again. EDS would
+/// load it again and notify every open view.
+#[test]
+fn changes_leave_out_the_contacts_of_an_own_save() {
+    let server = MockServer::builder().start();
+    let (book_id, contact_id) = seed_alice(&server);
+    let backend = LiveBookBackend::new(&server, &book_id);
+    backend.refresh();
+    let tag = sync_tag(&backend);
+
+    let vcard = backend.cached_contact_vcard(contact_id.as_str());
+    backend
+        .modify_contact(&with_field(
+            &vcard,
+            E_CONTACT_EMAIL_1,
+            "alice@local.example",
+        ))
+        .expect("own save");
+
+    assert_eq!(modified_since(&backend, &tag), Vec::<String>::new());
+}
+
+/// A change of another client after an own save still comes in.
+#[test]
+fn changes_keep_a_remote_edit_that_follows_an_own_save() {
+    let server = MockServer::builder().start();
+    let (book_id, contact_id) = seed_alice(&server);
+    let backend = LiveBookBackend::new(&server, &book_id);
+    backend.refresh();
+    let tag = sync_tag(&backend);
+
+    let vcard = backend.cached_contact_vcard(contact_id.as_str());
+    backend
+        .modify_contact(&with_field(
+            &vcard,
+            E_CONTACT_EMAIL_1,
+            "alice@local.example",
+        ))
+        .expect("own save");
+    Client::connect(server.origin(), Credentials::none())
+        .expect("connect another client")
+        .contact_update(
+            &server.account_id(),
+            &contact_id,
+            json!({"notes": {"n1": {"note": "Remote"}}}),
+        )
+        .expect("remote edit");
+
+    assert_eq!(
+        modified_since(&backend, &tag),
+        vec![contact_id.as_str().to_owned()]
     );
 }
