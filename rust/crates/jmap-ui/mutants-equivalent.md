@@ -56,3 +56,9 @@ what the page holds outside its widget tree. `build_widgets` connects
 same things first. GTK 3 emits `destroy` in `gtk_widget_dispose`, before the
 finalize that frees the state. Thus `drop` finds nothing left to release.
 Equivalent.
+
+## `src/filters/completion.rs`
+
+In `word_under_cursor`, `start > 0` survives replaced with `start >= 0`. At
+`start == 0`, the slice `text[..0]` is empty, and an empty text never ends
+with `:`. Thus the two conditions give the same result. Equivalent.
