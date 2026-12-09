@@ -13,18 +13,19 @@ use eds_sys::{
     ETimezoneCache, I_CAL_ANY_PROPERTY, I_CAL_RECURRENCEID_PROPERTY, I_CAL_TZID_PARAMETER,
     I_CAL_TZID_PROPERTY, I_CAL_VCALENDAR_COMPONENT, I_CAL_VEVENT_COMPONENT, ICalComponent,
     ICalComponentKind, ICalTimezone, e_cal_component_get_icalcomponent,
-    e_cal_meta_backend_info_new, e_source_selectable_dup_color, e_timezone_cache_get_timezone,
-    i_cal_component_as_ical_string, i_cal_component_clone, i_cal_component_get_first_component,
-    i_cal_component_get_first_property, i_cal_component_get_next_component,
-    i_cal_component_get_next_property, i_cal_component_get_timezone, i_cal_component_get_uid,
-    i_cal_component_isa, i_cal_component_new_from_string, i_cal_component_new_vcalendar,
-    i_cal_component_take_component, i_cal_parameter_get_tzid, i_cal_property_get_first_parameter,
-    i_cal_property_set_tzid, i_cal_timezone_get_builtin_timezone,
-    i_cal_timezone_get_builtin_timezone_from_tzid, i_cal_timezone_get_component, time_t,
+    e_cal_meta_backend_info_free, e_cal_meta_backend_info_new, e_source_selectable_dup_color,
+    e_timezone_cache_get_timezone, i_cal_component_as_ical_string, i_cal_component_clone,
+    i_cal_component_get_first_component, i_cal_component_get_first_property,
+    i_cal_component_get_next_component, i_cal_component_get_next_property,
+    i_cal_component_get_timezone, i_cal_component_get_uid, i_cal_component_isa,
+    i_cal_component_new_from_string, i_cal_component_new_vcalendar, i_cal_component_take_component,
+    i_cal_parameter_get_tzid, i_cal_property_get_first_parameter, i_cal_property_set_tzid,
+    i_cal_timezone_get_builtin_timezone, i_cal_timezone_get_builtin_timezone_from_tzid,
+    i_cal_timezone_get_component, time_t,
 };
 use glib_sys::{
     GSList, g_date_time_format, g_date_time_new_from_unix_utc, g_date_time_unref, g_free,
-    g_slist_prepend, gchar,
+    g_slist_delete_link, g_slist_prepend, gchar,
 };
 pub use jmap_backend_core::marshal::take_string;
 use jmap_backend_core::marshal::{dup_string, extension_if_present, read_string};
@@ -103,6 +104,40 @@ pub unsafe fn keep_versions(list: *mut GSList, cached: impl Fn(*const gchar) -> 
             link = (*link).next;
         }
     }
+}
+
+/// Removes the nodes of `list` that the cache holds in the same server version.
+///
+/// The changes after an own save report the saved object again. EDS loads each node
+/// again and redraws it in each open view, so leave these nodes out. `cached` gives
+/// the cached extra for a UID. Returns the new head of the list.
+///
+/// # Safety
+///
+/// `list` must be null or a valid `GSList` of `ECalMetaBackendInfo` that [`info_list`] made.
+pub unsafe fn drop_cached(
+    list: *mut GSList,
+    cached: impl Fn(*const gchar) -> Option<String>,
+) -> *mut GSList {
+    let mut head = list;
+    let mut link = list;
+    while !link.is_null() {
+        // SAFETY: the caller guarantees a valid list of infos with GLib-allocated strings.
+        unsafe {
+            let next = (*link).next;
+            let info = (*link).data.cast::<ECalMetaBackendInfo>();
+            if let Some(node) = info.as_ref()
+                && let Some(current) = read_string(node.extra)
+                && let Some(previous) = cached(node.uid)
+                && edit_base::versions_of(&previous).first() == Some(&current)
+            {
+                head = g_slist_delete_link(head, link);
+                e_cal_meta_backend_info_free(info.cast());
+            }
+            link = next;
+        }
+    }
+    head
 }
 
 /// Wraps removed `uids` as a `GSList` of `ECalMetaBackendInfo` with only `uid` set.

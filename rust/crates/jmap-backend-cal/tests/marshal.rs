@@ -1888,6 +1888,40 @@ fn keep_versions_updates_extra_with_previous_cached_version() {
     }
 }
 
+/// The infos whose server version is the newest cached one leave the list.
+#[test]
+fn drop_cached_removes_the_infos_the_cache_already_holds() {
+    let newer = UNZONED_OBJECT.replace("BEGIN:VEVENT", "BEGIN:VEVENT\r\nSEQUENCE:1");
+    let infos = [
+        info("D1", "r1", UNZONED_OBJECT),
+        info("D2", "r2", &newer),
+        info("D3", "r3", UNZONED_OBJECT),
+        info("D4", "r4", UNZONED_OBJECT),
+    ];
+    let list = marshal::info_list(&infos);
+    // D1: newest cached version. D2: the cache holds an older one. D3: the same
+    // version only as an older one. D4: not cached.
+    let cached_d2 = serde_json::json!([UNZONED_OBJECT]).to_string();
+    let cached_d3 = serde_json::json!([OBJECT, UNZONED_OBJECT]).to_string();
+
+    unsafe {
+        let list = marshal::drop_cached(list, |uid| match CStr::from_ptr(uid).to_str().unwrap() {
+            "D1" => Some(UNZONED_OBJECT.to_owned()),
+            "D2" => Some(cached_d2.clone()),
+            "D3" => Some(cached_d3.clone()),
+            _ => None,
+        });
+
+        let uids: Vec<_> = (0..glib_sys::g_slist_length(list))
+            .map(|n| nth_info(list, n).0)
+            .collect();
+        assert_eq!(uids, ["D2", "D3", "D4"]);
+        assert!(marshal::drop_cached(ptr::null_mut(), |_| None).is_null());
+
+        glib_sys::g_slist_free_full(list, Some(e_cal_meta_backend_info_free));
+    }
+}
+
 /// Verify that selectable_color returns None on NULL pointer without crashing.
 #[test]
 fn selectable_color_returns_none_for_null_source() {
