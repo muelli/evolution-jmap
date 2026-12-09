@@ -163,3 +163,60 @@ library's `Default` impls for both types are defined as exactly those same
 calls (`AtomicBool::default` returns `Self::new(false)`, `AtomicI64::default`
 returns `Self::new(0)`). The two expressions construct the identical value,
 so no test can tell them apart.
+
+## Run on the code changed after `bcdbea17` (2026-12-09)
+
+`cargo mutants -p jmap-backend-core --in-diff` on the source changes after
+`bcdbea17`: 160 mutants. The first run missed 25. New tests catch 16 of them.
+These 9 stay, and they are equivalent or out of reach:
+
+`FieldsInMessage::on_event` (`src/logging.rs`) survives with
+`fields.others.is_empty() || fields.others.len() >= MAX_FIELDS` changed to
+`&&`. An event with a message and no other field then goes through the
+rewrite. The rewrite copies the message text and adds no field, so journald
+gets the same fields. The second condition is never true: a `tracing` macro
+takes at most 32 fields, and the message is one of them. Only a message field
+that is declared `Empty` gives a different result, an empty message. No code
+in this repository declares a message that way.
+
+`own_path` (`src/module_file.rs`) survives with
+`found == 0 || info.dli_fname.is_null()` changed to `&&`. When `dladdr` fails,
+`info` keeps its zero value, so `dli_fname` is NULL and both forms return
+`None`. A `dladdr` that succeeds always sets `dli_fname`, so no test can reach
+the other case.
+
+`signal` (`src/stall.rs`) survives with `SIGRTMIN() + 5` changed to
+`SIGRTMIN() - 5`, which is `SIGIO`. A test process does not use `SIGIO`, so
+the watchdog works the same. The number must only be free in Evolution. A test
+that names the number would only copy the constant.
+
+`run_watcher` (`src/stall.rs`) survives with five changes to its timing checks.
+None changes what a user or a test sees:
+
+- `limit + interval` changed to `limit - interval`: the watcher asks for a
+  sample one interval earlier. A stall over the limit gets its stack in both
+  forms. A pause just under the limit then gets a sample that the beat drops.
+  A test for that depends on thread timing within one interval.
+- `count + 1` in `shared.sampled.load(..) == count + 1` changed to
+  `count - 1` or `count * 1`: this check stops a second sample request in one
+  stall. The `SAMPLE` handshake also stops it: the watcher can
+  only move `SAMPLE` from `IDLE` to `REQUESTED`, and `SAMPLE` stays `TAKEN`
+  until the next beat takes the frames. So the second request fails at the
+  compare-exchange.
+- In the wait for the handler, `&&` changed to `||`: the watcher then waits
+  the full `SAMPLE_WAIT` after each sample. A handler that never runs would
+  hold the watcher. The handler runs at once in each test, and a thread that
+  blocks the signal does not occur here.
+- In the same wait, `<` changed to `<=`: the difference is one instant at the
+  deadline.
+
+`<impl SettingValue for String>::new_cell` (`src/setting_extension.rs`)
+survives replaced with `Mutex::new("xyzzy".into())`. EDS overwrites the value
+when it makes the extension: for each setting with no key in the `.source`
+file, it sets the default of the pspec, NULL (EDS `e-source.c`,
+`source_load_from_key_file`). A NULL string reads as an empty string, so
+`a_new_extension_holds_the_default` passes with either value.
+
+`PushRefresh::spawn_pump` (`src/push.rs`) with `while !cancel.is_cancelled()`
+changed to `while cancel.is_cancelled()` is a `TIMEOUT`, not a miss: 14 tests
+fail, and one waits for a refresh that never comes.
