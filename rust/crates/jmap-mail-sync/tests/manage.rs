@@ -106,6 +106,10 @@ fn the_answer_is_the_folder_as_camel_asks_for_it() {
         fixture.folder("Projects").map(|folder| folder.id),
         Some(created.id)
     );
+    assert_eq!(
+        created.account_id, None,
+        "a folder created in the sync's own account carries no account_id"
+    );
 }
 
 /// The result shows the folder as it *is*: a new mailbox has no contents yet.
@@ -224,6 +228,12 @@ fn create_folder_as_writes_into_the_named_account_not_the_syncs_own() {
         .sync()
         .create_folder_as(&shared, None, "Projects")
         .expect("the create writes into the named account");
+
+    assert_eq!(
+        created.account_id,
+        Some(shared.clone()),
+        "a later lookup by this mailbox's id needs the owning account"
+    );
 
     let state = fixture.server.state();
     let state = state.lock().unwrap();

@@ -7,7 +7,8 @@
 use std::thread;
 use std::time::Duration;
 
-use jmap_mail_sync::{Filing, OtherAccount, SyncError};
+use jmap_client::{Client, Credentials};
+use jmap_mail_sync::{Filing, MailSync, OtherAccount, SyncError};
 use jmap_mock::{EmailSeed, HoldPoint, MockServer, MockServerBuilder};
 use jmap_proto::Id;
 use jmap_proto::mail::{keyword, role};
@@ -319,5 +320,65 @@ fn a_message_destroyed_between_the_copy_and_its_own_removal_still_succeeds() {
             .map(|(mailboxes, _)| mailboxes),
         Some(vec![accounts.shared_archive.clone()]),
         "the copy still landed in the shared Archive"
+    );
+}
+
+/// `copy_email_as` treats only a `Method` or `Set` answer to `Email/copy` as
+/// a refusal that falls back to the next path. Any other failure, such as a
+/// transport timeout, must fail the move, not look like a clean refusal.
+#[test]
+fn a_transport_failure_during_email_copy_is_not_treated_as_a_refusal() {
+    let accounts = Accounts::start();
+    let hold = accounts
+        .fixture
+        .server
+        .hold_next_method_at("Email/copy", HoldPoint::BeforeResponse);
+    let client = Client::builder()
+        .read_timeout(Duration::from_millis(200))
+        .connect(accounts.fixture.server.origin(), Credentials::none())
+        .expect("the client connects");
+    let sync = MailSync::new(client, accounts.fixture.account_id.clone());
+    let filing = Filing::moved(accounts.own_inbox.clone(), accounts.shared_archive.clone())
+        .into_other_account(OtherAccount::Shared(accounts.shared.clone()));
+
+    let error = sync
+        .transfer_as(&accounts.fixture.account_id, &accounts.uid, &filing)
+        .expect_err("a held Email/copy response must time out, not look like a refusal");
+
+    match error {
+        SyncError::Client(_) => {}
+        other => panic!("expected a generic client error, not {other}"),
+    }
+    drop(hold);
+}
+
+/// After `Email/copy` succeeds, `copy_email_as` removes the original. A
+/// `notFound` there means another client removed it first, so the move
+/// still succeeds (see the race test above). Any other `Set` refusal of
+/// that removal, such as a write access refusal, must fail the move.
+#[test]
+fn a_non_not_found_refusal_of_the_original_removal_fails_the_move() {
+    let accounts = Accounts::started_with(
+        MockServer::builder().reject_email_destroy(jmap_proto::error::set::FORBIDDEN),
+    );
+
+    let filing = Filing::moved(accounts.own_inbox.clone(), accounts.shared_archive.clone())
+        .into_other_account(OtherAccount::Shared(accounts.shared.clone()));
+    let error = accounts
+        .fixture
+        .sync()
+        .transfer_as(&accounts.fixture.account_id, &accounts.uid, &filing)
+        .expect_err("a forbidden removal of the original must fail the move");
+
+    match error {
+        SyncError::Client(jmap_client::Error::Set(set_error)) => {
+            assert_eq!(set_error.error_type, jmap_proto::error::set::FORBIDDEN);
+        }
+        other => panic!("expected a forbidden Set error, not {other}"),
+    }
+    let calls = accounts.calls();
+    assert!(
+        calls.iter().any(|call| call == "Email/copy"),
+        "the copy itself must still have happened; calls: {calls:?}"
     );
 }
