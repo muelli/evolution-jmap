@@ -96,6 +96,12 @@ race:^e_server_side_source_init$
 # tests make backends on parallel threads. A factory makes its first backend
 # after its main thread has read the directory.
 race:^e_get_user_cache_dir$
+# EDS: the online flag of a backend is a plain gboolean with no lock. The
+# main thread sets it, and the refresh thread of the meta backend reads it.
+race_top:^e_backend_set_online$
+# EDS: e_cache_change_revision calls gmtime, which returns a static buffer.
+# Each cache holds only its own lock. The race is real, and only EDS can fix it.
+race:^e_cache_change_revision$
 # EDS: e_source_registry_debug_enabled (inlined into the print function)
 # reads ESR_DEBUG into a lazy static with no lock. Every thread computes the
 # same value.
