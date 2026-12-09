@@ -1329,6 +1329,7 @@ pub fn email_set(
     let request: SetRequest<Email> = parse_arguments(arguments)?;
     let snooze_extension = state.snooze_extension;
     let email_update_always_not_found = state.email_update_always_not_found;
+    let email_destroy_rejects = state.email_destroy_rejects.clone();
     let account = account_mut(state, &request.account_id)?;
     let is_owner = account_is_owner(account, caller);
     if !is_owner {
@@ -1467,6 +1468,10 @@ pub fn email_set(
 
     let mut destroy_ids: Vec<Id> = Vec::new();
     for id in request.destroy.unwrap_or_default() {
+        if let Some(error_type) = &email_destroy_rejects {
+            not_destroyed.insert(id, SetError::new(error_type.clone()));
+            continue;
+        }
         let Some(existing) = account.emails.get(&id) else {
             not_destroyed.insert(id, SetError::new(error::set::NOT_FOUND));
             continue;
