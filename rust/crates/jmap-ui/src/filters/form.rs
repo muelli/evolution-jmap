@@ -607,6 +607,101 @@ mod tests {
     }
 
     #[test]
+    fn a_load_keeps_its_folders_and_the_mailboxid_extension() {
+        let folders = vec![Folder {
+            id: "m1".to_owned(),
+            name: "Inbox/Invoices".to_owned(),
+        }];
+        let form = FiltersForm::from_loaded(Loaded {
+            capability: Some(SieveCapability::new(1024).with_sieve_extension("mailboxid")),
+            folders: folders.clone(),
+            ..loaded(Vec::new())
+        });
+
+        assert!(form.offered());
+        assert_eq!(form.folders(), folders.as_slice());
+        assert!(form.has_mailboxid());
+    }
+
+    #[test]
+    fn a_load_without_the_mailboxid_extension_files_by_name() {
+        let form = FiltersForm::from_loaded(Loaded {
+            capability: Some(SieveCapability::new(1024).with_sieve_extension("fileinto")),
+            ..loaded(Vec::new())
+        });
+
+        assert!(!form.has_mailboxid());
+    }
+
+    #[test]
+    fn the_cached_view_is_offered_and_selects_its_first_row() {
+        let cached = |name: &str| crate::filters::cache::CachedScript {
+            name: name.to_owned(),
+            text: "keep;\n".to_owned(),
+            active: false,
+        };
+
+        let form = FiltersForm::from_cached(&[cached("work"), cached("spam")]);
+        assert!(form.offered());
+        assert_eq!(form.selected(), Some(0));
+
+        let empty = FiltersForm::from_cached(&[]);
+        assert!(empty.offered());
+        assert_eq!(empty.selected(), None);
+    }
+
+    #[test]
+    fn select_of_a_row_past_the_end_selects_nothing() {
+        let mut form = form(vec![script("a", "work", false), script("b", "spam", false)]);
+        form.select(Some(1));
+        assert_eq!(form.selected(), Some(1));
+        form.select(Some(2));
+        assert_eq!(form.selected(), None);
+    }
+
+    #[test]
+    fn an_inactive_script_offers_activate_and_not_deactivate() {
+        let form = form(vec![script("a", "work", false)]);
+
+        let buttons = form.buttons();
+        assert!(buttons.activate);
+        assert!(!buttons.deactivate);
+    }
+
+    #[test]
+    fn two_added_scripts_get_two_creation_keys() {
+        let mut form = form(Vec::new());
+        form.add("work").unwrap();
+        form.add("spam").unwrap();
+
+        let keys: Vec<&str> = form
+            .entries()
+            .iter()
+            .map(|entry| entry.key.as_str())
+            .collect();
+        assert_ne!(keys[0], keys[1]);
+    }
+
+    #[test]
+    fn remove_of_the_last_row_selects_the_row_before_it() {
+        let mut form = form(vec![script("a", "work", false), script("b", "spam", false)]);
+
+        form.remove(1).unwrap();
+
+        assert_eq!(form.selected(), Some(0));
+    }
+
+    #[test]
+    fn restore_added_of_the_last_row_selects_the_row_before_it() {
+        let mut form = form(vec![script("a", "work", false)]);
+        let row = form.add("new one").unwrap();
+
+        form.restore_added(row);
+
+        assert_eq!(form.selected(), Some(0));
+    }
+
+    #[test]
     fn add_creates_a_script_and_plans_one_create() {
         let mut form = form(Vec::new());
 
