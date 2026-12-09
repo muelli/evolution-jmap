@@ -66,3 +66,24 @@ re-check then.
 `Box::new(Default::default())` only as an `Unviable` mutant:
 `JmapConfigServiceBackend` has no `Default` impl, so it does not compile.
 No action needed.
+
+## `src/registry_version.rs`
+
+`ensure_registered` replaced with `()` survives. `read` and
+`write_if_changed` call `setting_extension::ensure_registered` before they
+use the type, and EDS fills a new extension from the keyfile of its source
+when it creates it. Thus a late registration loses no value. The module
+load calls it only so that the type exists early. No test can see the
+difference.
+
+## `src/wizard_ticks.rs`
+
+`install` replaced with `()`, and `signal != 0` replaced with `==` in
+`install`, survive `cargo test`. The hook acts only in the wizard of a
+running Evolution. The GUI scenario `account-wizard-imap-smtp-lookup-too`
+tests it: with `install` as a no-op, it fails at "after the lookup: these
+rows have the wrong check state" (checked by hand on 2026-12-09).
+
+The run on 2026-12-09 covered the source changes after 2026-10-19: 115
+mutants, 95 caught, 9 unviable, 11 missed. New tests catch 8 of the 11.
+The 3 above are left.
