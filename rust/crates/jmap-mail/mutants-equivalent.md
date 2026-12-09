@@ -351,17 +351,14 @@ fixed, 11 out of scope for this build's environment.
   `AlreadyExists`) and counts the retries through `TEMPORARY_NAMES`;
   verified red against both mutants by hand before adding it.
 
-One mutant in `create_temporary` stays genuinely missed:
-
-- `crates/jmap-mail/src/cache.rs:639:27`, `replace match guard ... with
-  false`. This only changes behaviour on an actual name collision (two
-  calls landing on the same six random characters), and nothing in this
-  crate can force that: the name comes from `RandomState::new().hash_one`,
-  reseeded on every call, so a test cannot predict or pre-create the exact
-  name `create_temporary` is about to try. Forcing a collision by
-  pre-creating every possible name is not practical either (six characters
-  from a 62-character alphabet). Needs an injectable source of randomness
-  this file does not have, not a better test of the retry logic.
+Fixed this session: `crates/jmap-mail/src/cache.rs:639:27` (now in
+`create_temporary_from`), `replace match guard ... with false`. The retry loop
+moved behind an injectable `next_value: impl FnMut() -> u64`, with
+`create_temporary` passing the real `next_temporary_value`. A test now gives
+`create_temporary_from` a value whose name already exists, then a second,
+free value, and checks the call still succeeds with the second name. New test
+`create_temporary_retries_past_a_real_name_collision`; verified red against
+this exact mutant by hand before adding it.
 
 Two mutants stay genuinely missed, both in `MessageCache::store`'s non-atomic
 arm (`#[cfg(not(camel_data_cache_atomic))]`, the one this build's EDS 3.52.3
