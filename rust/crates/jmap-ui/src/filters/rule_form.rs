@@ -469,9 +469,10 @@ mod tests {
         let mut draft = RuleDraft::new();
         let index = draft.add_action(Action::MarkRead);
         assert_eq!(index, 0);
+        assert_eq!(draft.add_action(Action::Flag), 1, "the new row comes last");
 
         draft.remove_action(0).unwrap();
-        assert!(draft.actions.is_empty());
+        assert_eq!(draft.actions, vec![Action::Flag]);
     }
 
     #[test]
