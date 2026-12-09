@@ -30,8 +30,8 @@ fn a_replaced_module_file_gives_one_warning_with_the_version() {
     let new = dir.join("libjmap-test.so.dpkg-new");
     std::fs::write(&new, b"new build").unwrap();
     std::fs::rename(&new, &path).unwrap();
-    let (after, captured) = capture(|| (watch.check(), watch.check()));
-    assert_eq!(after, (Some(Change::Replaced), Some(Change::Replaced)));
+    let (after, captured) = capture(|| watch.check());
+    assert_eq!(after, Some(Change::Replaced));
 
     assert!(
         has(&captured, Level::WARN, "version", STRING),
@@ -60,6 +60,13 @@ fn a_replaced_module_file_gives_one_warning_with_the_version() {
         .iter()
         .filter(|(level, name, _)| *level == Level::WARN && name == "message")
         .count();
-    assert_eq!(messages, 1, "the second check logs again: {captured:?}");
+    assert_eq!(messages, 1, "the first check that finds the change warns once: {captured:?}");
+
+    let (again, captured) = capture(|| watch.check());
+    assert_eq!(again, Some(Change::Replaced), "the result stays");
+    assert!(
+        !captured.iter().any(|(level, _, _)| *level == Level::WARN),
+        "the second check logs again: {captured:?}"
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }
