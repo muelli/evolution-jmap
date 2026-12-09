@@ -187,7 +187,7 @@ fn run_probe(root: &Path, setup: &str, servicedir: Option<&Path>) -> String {
         fs::write(&config, bus_config(servicedir)).expect("write the private bus config");
         command.arg(format!("--config-file={}", config.display()));
     }
-    let status = command
+    command
         .arg("--")
         .arg("sh")
         .arg("-c")
@@ -212,7 +212,13 @@ fn run_probe(root: &Path, setup: &str, servicedir: Option<&Path>) -> String {
         .env("XDG_CONFIG_HOME", root.join("config"))
         .env("XDG_CACHE_HOME", root.join("cache"))
         .env("XDG_RUNTIME_DIR", runtime_directory(root))
-        .env(PROBE, "1")
+        .env(PROBE, "1");
+    // A coverage build writes its counters to this path. Without it, the probe
+    // writes them to `default_*.profraw` in the crate directory.
+    if let Some(profile) = env::var_os("LLVM_PROFILE_FILE") {
+        command.env("LLVM_PROFILE_FILE", profile);
+    }
+    let status = command
         .status()
         .expect("run the probe under dbus-run-session (is dbus-run-session installed?)");
     reap_keyring_daemons(&runtime_directory(root));
