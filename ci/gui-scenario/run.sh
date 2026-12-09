@@ -714,6 +714,9 @@ for scenario in "$@"; do
 		echo "gui-scenario: $scenario passed"
 	else
 		echo "gui-scenario: $scenario FAILED; see $ARTIFACTS/$scenario"
+		# Only the annotations of a run are public. Name the scenario there.
+		[ "${GITHUB_ACTIONS:-}" != true ] ||
+			python3 "$ROOT/ci/gui-scenario/failure_note.py" "$scenario" "$ARTIFACTS/$scenario"
 		failed+=("$scenario")
 	fi
 done
