@@ -286,3 +286,32 @@ fn a_message_over_the_accounts_upload_limit_is_not_sent() {
     assert!(fixture.outbox_is_empty(), "a refused submission went out");
     assert!(fixture.listing(&drafts).is_empty());
 }
+
+/// `find_earlier_send` is the retry guard for a send the account already
+/// made: a queued send must not go out a second time only because Camel
+/// never saw the first answer.
+#[test]
+fn find_earlier_send_finds_the_copy_a_previous_submission_sent() {
+    let fixture = Fixture::start();
+    let drafts = fixture.seed_mailbox("Drafts", Some("drafts"));
+    let sent = fixture.seed_mailbox("Sent", Some("sent"));
+    let identity = fixture.seed_identity("Alice", "alice@example.com");
+    let sync = fixture.sync();
+    let outgoing = Outgoing {
+        source: MESSAGE.to_vec(),
+        identity,
+        envelope: Some(envelope("alice@example.com", &["bob@example.com"])),
+        staging: drafts,
+        destination: Some(sent),
+    };
+
+    let uid = sync
+        .send_message(outgoing.clone())
+        .expect("the message is sent");
+
+    assert_eq!(
+        sync.find_earlier_send(&outgoing).unwrap(),
+        Some(uid),
+        "the just-submitted copy is an earlier send of the same outgoing message"
+    );
+}

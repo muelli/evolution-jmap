@@ -2312,6 +2312,81 @@ mod tests {
         );
     }
 
+    /// `find_import_as` only matches within `mailbox`: a copy of the same
+    /// size and `Message-ID` in a different mailbox is not an earlier import
+    /// of this one.
+    #[test]
+    fn find_import_as_is_scoped_to_the_given_mailbox() {
+        let server = MockServer::builder().start();
+        let account_id = server.account_id();
+        let (mailbox_a, mailbox_b) = {
+            let state = server.state();
+            let mut state = state.lock().unwrap();
+            let account = state.account_mut(&account_id).unwrap();
+            (
+                account.seed_mailbox("Inbox", None),
+                account.seed_mailbox("Archive", None),
+            )
+        };
+        let client = Client::connect(server.origin(), Credentials::none()).unwrap();
+        let sync = MailSync::new(client, account_id);
+
+        let source = b"Message-ID: <a@example.test>\r\n\r\nHi\r\n".to_vec();
+        let imported = sync
+            .import_message(&mailbox_a, source.clone(), &Keywords::default(), None)
+            .unwrap();
+
+        assert_eq!(
+            sync.find_import_as(&sync.account_id, &mailbox_b, &source, None)
+                .unwrap(),
+            None,
+            "a copy in a different mailbox is not an earlier import of this one"
+        );
+        assert_eq!(
+            sync.find_import_as(&sync.account_id, &mailbox_a, &source, None)
+                .unwrap(),
+            Some(imported),
+            "the copy in the right mailbox is still the earlier import"
+        );
+    }
+
+    /// `find_import_as`'s `receivedAt` match is the one second the import
+    /// set, not a half-open range missing that second.
+    #[test]
+    fn find_import_as_matches_received_at_within_its_own_second() {
+        let server = MockServer::builder().start();
+        let account_id = server.account_id();
+        let mailbox = {
+            let state = server.state();
+            state
+                .lock()
+                .unwrap()
+                .account_mut(&account_id)
+                .unwrap()
+                .seed_mailbox("Inbox", None)
+        };
+        let client = Client::connect(server.origin(), Credentials::none()).unwrap();
+        let sync = MailSync::new(client, account_id);
+
+        let source = b"Subject: none\r\n\r\nHi\r\n".to_vec();
+        let seconds = 1_768_000_000;
+        let imported = sync
+            .import_message(
+                &mailbox,
+                source.clone(),
+                &Keywords::default(),
+                Some(seconds),
+            )
+            .unwrap();
+
+        assert_eq!(
+            sync.find_import_as(&sync.account_id, &mailbox, &source, Some(seconds))
+                .unwrap(),
+            Some(imported),
+            "a message received at exactly the given second is the earlier import"
+        );
+    }
+
     #[test]
     fn the_message_id_comes_from_the_header_block_only() {
         let source =

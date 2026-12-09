@@ -28,3 +28,15 @@ SPDX-License-Identifier: GPL-3.0-or-later
   `days_from_civil` is only called by `epoch_seconds`, after `YEARS` has
   bounded the year to 1..=9999, and the March shift lowers it by at most one,
   to 0. So the year is never negative and that branch never runs.
+
+## `src/lib.rs`
+
+- `crates/jmap-mail-sync/src/lib.rs:1361:32`: replace `+` with `*` in
+  `MailSync::same_size_in`, `max_size(size + 1)` becoming `max_size(size * 1)`
+  (`max_size(size)`). Both callers (`find_import_as`, `find_earlier_send`)
+  only ever use this filter through `copies_of`, which keeps a candidate only
+  when `email.size == Some(size)` exactly, the same `size` this filter is
+  built from. `max_size(size)` still admits that exact size (the mock's
+  `max_size` check is `size > max_size`), so the one candidate that can ever
+  survive the local check is fetched either way; the wider bound only changes
+  how many larger candidates `copies_of` fetches and then discards itself.
