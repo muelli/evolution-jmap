@@ -420,3 +420,93 @@ fn run_watcher(shared: &Shared) {
         let _ = SAMPLE.compare_exchange(REQUESTED, IDLE, Ordering::AcqRel, Ordering::Acquire);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_frame_shows_the_object_the_offset_and_the_symbol() {
+        let frame = Frame {
+            address: 0x7f00_1234,
+            object: Some("libjmap.so".to_owned()),
+            offset: 0x1234,
+            symbol: Some("e_book_backend_open+0x10".to_owned()),
+        };
+        assert_eq!(
+            frame.to_string(),
+            "0x7f001234 libjmap.so+0x1234 (e_book_backend_open+0x10)"
+        );
+        let unknown = Frame {
+            address: 0x10,
+            object: None,
+            offset: 0x10,
+            symbol: None,
+        };
+        assert_eq!(unknown.to_string(), "0x10 ?+0x10");
+    }
+
+    #[test]
+    fn a_frame_names_the_object_file_of_its_address() {
+        let address = describe as fn(usize) -> Frame as usize;
+        let frame = describe(address);
+        let exe = std::env::current_exe().unwrap();
+        assert_eq!(
+            frame.object.as_deref(),
+            exe.file_name().and_then(|name| name.to_str())
+        );
+        assert!(frame.offset < address, "the offset is from the file base");
+    }
+
+    /// Iterates `context` on this thread for `time`.
+    fn iterate_for(context: *mut GMainContext, time: Duration) {
+        let end = Instant::now() + time;
+        while Instant::now() < end {
+            // SAFETY: this thread is the only thread that iterates `context`.
+            unsafe { glib_sys::g_main_context_iteration(context, glib_sys::GFALSE) };
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    extern "C" fn other_handler(_signal: c_int) {}
+
+    /// One test for all of these steps: the signal and [`ACTIVE`] belong to the process.
+    #[test]
+    fn the_watchdog_shares_its_signal_and_starts_again_after_stop() {
+        let limit = Duration::from_millis(200);
+        // SAFETY: a new context, owned by this test.
+        let context = unsafe { glib_sys::g_main_context_new() };
+
+        // SAFETY: plain structs on this stack.
+        let mut other: libc::sigaction = unsafe { std::mem::zeroed() };
+        other.sa_sigaction = other_handler as extern "C" fn(c_int) as libc::sighandler_t;
+        // SAFETY: as above.
+        assert_eq!(unsafe { libc::sigaction(signal(), &other, std::ptr::null_mut()) }, 0);
+        // SAFETY: this thread iterates `context`.
+        let taken = unsafe { watch(context, limit, |_| {}) };
+        assert!(taken.is_none(), "the watchdog took a signal with a handler");
+        // SAFETY: plain structs on this stack.
+        let mut kept: libc::sigaction = unsafe { std::mem::zeroed() };
+        // SAFETY: as above.
+        unsafe { libc::sigaction(signal(), std::ptr::null(), &mut kept) };
+        assert_eq!(kept.sa_sigaction, other.sa_sigaction, "the other handler stays");
+        other.sa_sigaction = libc::SIG_DFL;
+        // SAFETY: as above.
+        assert_eq!(unsafe { libc::sigaction(signal(), &other, std::ptr::null_mut()) }, 0);
+
+        for _ in 0..2 {
+            // SAFETY: this thread iterates `context` until the stop.
+            let watchdog = unsafe { watch(context, limit, |_| {}) }
+                .expect("the watchdog starts after a stop");
+            iterate_for(context, Duration::from_millis(600));
+            assert_eq!(
+                watchdog.shared.sampled.load(Ordering::Acquire),
+                0,
+                "a running loop gets no stack sample"
+            );
+            watchdog.stop();
+        }
+        // SAFETY: the watchdog removed its source; nothing else holds the context.
+        unsafe { glib_sys::g_main_context_unref(context) };
+    }
+}
