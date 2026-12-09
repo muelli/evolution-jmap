@@ -250,8 +250,10 @@ run_dconf_only (const gchar *dangling_uid)
 
 /* ----------------------------------------------------------- collection-child */
 
-/* Count the `authenticate` signal. It is the silent path: the registry found a
- * stored secret and gave it to the backend. */
+/* Count only an `authenticate` with a password: the registry found a stored
+ * secret. After the `Method=none` login, `e_collection_backend_authenticate_children`
+ * also sends one with no credentials to each child. Under load, it can arrive
+ * after the connection below. */
 static void
 authenticate_cb (ESource *source,
                  const ENamedParameters *credentials,
@@ -259,7 +261,9 @@ authenticate_cb (ESource *source,
 {
 	guint *count = user_data;
 
-	(*count)++;
+	if (credentials != NULL &&
+	    e_named_parameters_get (credentials, E_SOURCE_CREDENTIAL_PASSWORD) != NULL)
+		(*count)++;
 }
 
 /* The children of `parent_uid` in the registry. Poll, as in
