@@ -5,7 +5,7 @@
 //! Store typed objects per account and allocate ids.
 //! Track type counters and keep an append-only change log.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::mpsc::Sender;
 
 use jmap_proto::push::StateChange;
@@ -161,6 +161,12 @@ pub struct ServerState {
     pub refuse_email_copy: Option<String>,
     /// Answer every `Email/copy` item with `alreadyExists` and this `existingId`.
     pub email_copy_already_exists: Option<Id>,
+    /// One-shot HTTP status failures armed by method name.
+    pub fail_next_method_with_status: VecDeque<(String, u16)>,
+    /// One-shot `SetError` failures for `Email/set` `update` calls targeting a named id.
+    pub fail_next_email_set_update: VecDeque<(Id, String)>,
+    /// One-shot `SetError` failures for `Email/set` `destroy` calls targeting a named id.
+    pub fail_next_email_set_destroy: VecDeque<(Id, String)>,
     /// Failing advertised capability name when simulated.
     pub failing_capability: Option<String>,
     /// Active hostile scenarios for simulating adversarial server conditions.
@@ -272,6 +278,9 @@ impl ServerState {
             reject_email_import: None,
             refuse_email_copy: None,
             email_copy_already_exists: None,
+            fail_next_method_with_status: VecDeque::new(),
+            fail_next_email_set_update: VecDeque::new(),
+            fail_next_email_set_destroy: VecDeque::new(),
             failing_capability: None,
             hostile_scenarios: BTreeSet::new(),
             cached_replayed_response: None,

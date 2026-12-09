@@ -95,6 +95,39 @@ fn handle_api_body(state: &mut ServerState, body: &[u8], caller: Option<&Id>) ->
         return (400, problem);
     }
 
+    if let Some(pos) = state
+        .fail_next_method_with_status
+        .iter()
+        .position(|(method, _)| request.method_calls.iter().any(|call| call.name == *method))
+    {
+        let (method, status) = state
+            .fail_next_method_with_status
+            .remove(pos)
+            .expect("matched index exists");
+        for call in &request.method_calls {
+            state.method_calls.push(call.name.clone());
+        }
+        if status == 401 {
+            state.unauthorized_responses += 1;
+            return (
+                401,
+                serde_json::json!({
+                    "type": "urn:ietf:params:jmap:error:unauthorized",
+                    "status": 401,
+                    "detail": "authentication required",
+                }),
+            );
+        }
+        return (
+            status,
+            serde_json::json!({
+                "type": "about:blank",
+                "status": status,
+                "detail": format!("simulated HTTP {status} failure for {method}"),
+            }),
+        );
+    }
+
     let mut responses: Vec<Invocation> = Vec::new();
     // Track ids for later `/set` calls that resolve `#creationId` (RFC 8620 §5.3).
     let mut created_ids: std::collections::BTreeMap<String, jmap_proto::Id> =

@@ -184,3 +184,92 @@ fn the_knobs_refuse_the_call_or_name_an_existing_message() {
     assert_eq!(refusal.error_type, set::ALREADY_EXISTS);
     assert_eq!(refusal.extra["existingId"], "E9");
 }
+
+#[test]
+fn fail_next_method_with_status_answers_one_email_copy_with_sign_in_failure() {
+    let accounts =
+        Accounts::start(MockServer::builder().fail_next_method_with_status("Email/copy", 401));
+
+    // Other methods succeed and do not consume the Email/copy fault.
+    let fetched = accounts
+        .client
+        .email_get(
+            &accounts.own,
+            std::slice::from_ref(&accounts.uid),
+            Some(&["id"]),
+        )
+        .unwrap();
+    assert_eq!(fetched.len(), 1);
+
+    let error = accounts
+        .client
+        .email_copy(&accounts.copy_into(&accounts.shared_inbox))
+        .unwrap_err();
+    assert!(
+        matches!(
+            &error,
+            Error::Http {
+                status: 401,
+                problem: Some(problem),
+            } if problem.error_type == "urn:ietf:params:jmap:error:unauthorized"
+        ),
+        "expected HTTP 401 unauthorized, got {error:?}"
+    );
+    assert!(error.is_unauthorized());
+    assert_eq!(accounts.server.unauthorized_responses(), 1);
+    assert!(
+        accounts
+            .server
+            .method_calls()
+            .iter()
+            .any(|call| call == "Email/copy"),
+        "failed attempt is still recorded in method_calls"
+    );
+    let shared_count = {
+        let state = accounts.server.state();
+        let state = state.lock().unwrap();
+        state.account(&accounts.shared).unwrap().emails.len()
+    };
+    assert_eq!(shared_count, 0, "failed Email/copy must not create a copy");
+
+    // The knob is one-shot: the next Email/copy succeeds normally.
+    let response = accounts
+        .client
+        .email_copy(&accounts.copy_into(&accounts.shared_inbox))
+        .unwrap();
+    assert!(response.created.unwrap().contains_key("c"));
+}
+
+#[test]
+fn fail_next_method_with_status_armed_at_runtime_fails_one_email_copy_with_503() {
+    let accounts = Accounts::start(MockServer::builder());
+    accounts
+        .server
+        .fail_next_method_with_status("Email/copy", 503);
+
+    let error = accounts
+        .client
+        .email_copy(&accounts.copy_into(&accounts.shared_inbox))
+        .unwrap_err();
+    assert!(
+        matches!(
+            &error,
+            Error::Http {
+                status: 503,
+                problem: Some(problem),
+            } if problem.status == Some(503)
+        ),
+        "expected HTTP 503 failure, got {error:?}"
+    );
+    assert!(
+        !matches!(error, Error::Method(_) | Error::Set(_)),
+        "must not be a Method or Set error"
+    );
+
+    // One-shot: a second call succeeds.
+    let response = accounts
+        .client
+        .email_copy(&accounts.copy_into(&accounts.shared_inbox))
+        .unwrap();
+    assert!(response.created.unwrap().contains_key("c"));
+}
