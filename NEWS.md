@@ -11,6 +11,9 @@ SPDX-License-Identifier: GPL-3.0-or-later
   later, when the server reported the save back. A double-click on the
   event at that moment could get lost. Now the views draw a saved event
   only once.
+- After you saved a contact, the address book sent it to the open views
+  again a moment later, when the server reported the save back. Now a
+  saved contact goes to the views only once.
 - An invitation in the mail view did not find the copy that the server had
   already put in a calendar. The view then offered the default calendar,
   and Accept could put a second copy there. For an invitation in the
