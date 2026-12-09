@@ -412,8 +412,14 @@ unsafe extern "C" fn get_changes_sync(
                         if let Some(backend) = instance(meta_backend) {
                             backend.refresh_generation.fetch_add(1, Ordering::AcqRel);
                         }
-                        if !out_modified_objects.is_null() {
-                            keep_cached_versions(meta_backend, *out_modified_objects, cancellable);
+                        if !out_modified_objects.is_null() && !(*out_modified_objects).is_null() {
+                            let list = *out_modified_objects;
+                            *out_modified_objects =
+                                with_cached_extra(meta_backend, cancellable, list, |cached| {
+                                    let list = marshal::drop_cached(list, cached);
+                                    marshal::keep_versions(list, cached);
+                                    list
+                                });
                         }
                         GTRUE
                     }
@@ -1097,10 +1103,30 @@ unsafe fn keep_cached_versions(
     if list.is_null() {
         return;
     }
+    // SAFETY: Follows the safety requirements of this function.
+    unsafe {
+        with_cached_extra(backend, cancellable, (), |cached| {
+            marshal::keep_versions(list, cached);
+        });
+    }
+}
+
+/// Calls `f` with a lookup of the cached extra by UID, or returns `fallback`
+/// if the backend has no cache.
+///
+/// # Safety
+///
+/// `backend` must point to a valid instance and `cancellable` must be valid or null.
+unsafe fn with_cached_extra<R>(
+    backend: *mut EBookMetaBackend,
+    cancellable: *mut GCancellable,
+    fallback: R,
+    f: impl FnOnce(&dyn Fn(*const gchar) -> Option<String>) -> R,
+) -> R {
     // SAFETY: `backend` is a valid instance. Returned cache is a new reference or null.
     let cache = unsafe { e_book_meta_backend_ref_cache(backend) };
     if cache.is_null() {
-        return;
+        return fallback;
     }
     let cached = |uid: *const gchar| {
         let mut extra: *mut gchar = ptr::null_mut();
@@ -1117,10 +1143,10 @@ unsafe fn keep_cached_versions(
             text
         }
     };
-    // SAFETY: the caller guarantees the list shape.
-    unsafe { marshal::keep_versions(list, cached) };
+    let result = f(&cached);
     // SAFETY: Drops the referenced cache object.
     unsafe { g_object_unref(cache.cast()) };
+    result
 }
 
 /// Sets `E_CLIENT_ERROR_REPOSITORY_OFFLINE` when backend is disconnected.

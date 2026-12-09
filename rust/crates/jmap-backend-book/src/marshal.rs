@@ -9,10 +9,10 @@ use std::ptr;
 
 use eds_sys::compat::e_vcard_to_string_vcard_30;
 use eds_sys::{
-    E_CONTACT_UID, EBookMetaBackendInfo, EContact, EVCard, e_book_meta_backend_info_new,
-    e_contact_get_const, e_contact_new_from_vcard,
+    E_CONTACT_UID, EBookMetaBackendInfo, EContact, EVCard, e_book_meta_backend_info_free,
+    e_book_meta_backend_info_new, e_contact_get_const, e_contact_new_from_vcard,
 };
-use glib_sys::{GSList, g_free, g_slist_prepend, gchar};
+use glib_sys::{GSList, g_free, g_slist_delete_link, g_slist_prepend, gchar};
 use gobject_sys::g_object_unref;
 use jmap_backend_core::marshal::{dup_string, read_string};
 
@@ -81,6 +81,40 @@ pub unsafe fn keep_versions(list: *mut GSList, cached: impl Fn(*const gchar) -> 
             link = (*link).next;
         }
     }
+}
+
+/// Removes the nodes of `list` that the cache holds in the same server version.
+///
+/// The changes after an own save report the saved object again. EDS loads each node
+/// again and notifies each open view, so leave these nodes out. `cached` gives
+/// the cached extra for a UID. Returns the new head of the list.
+///
+/// # Safety
+///
+/// `list` must be null or a valid `GSList` of `EBookMetaBackendInfo` that [`info_list`] made.
+pub unsafe fn drop_cached(
+    list: *mut GSList,
+    cached: impl Fn(*const gchar) -> Option<String>,
+) -> *mut GSList {
+    let mut head = list;
+    let mut link = list;
+    while !link.is_null() {
+        // SAFETY: the caller guarantees a valid list of infos with GLib-allocated strings.
+        unsafe {
+            let next = (*link).next;
+            let info = (*link).data.cast::<EBookMetaBackendInfo>();
+            if let Some(node) = info.as_ref()
+                && let Some(current) = read_string(node.extra)
+                && let Some(previous) = cached(node.uid)
+                && edit_base::versions_of(&previous).first() == Some(&current)
+            {
+                head = g_slist_delete_link(head, link);
+                e_book_meta_backend_info_free(info.cast());
+            }
+            link = next;
+        }
+    }
+    head
 }
 
 /// Wraps removed `uids` as a `GSList` of `EBookMetaBackendInfo` with only the `uid` set.

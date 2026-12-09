@@ -127,6 +127,41 @@ fn keep_versions_adds_the_cached_extra_to_each_node_that_has_one() {
     }
 }
 
+/// The infos whose server version is the newest cached one leave the list.
+#[test]
+fn drop_cached_removes_the_infos_the_cache_already_holds() {
+    const OLD: &str = "BEGIN:VCARD\r\nFN:old\r\nEND:VCARD\r\n";
+    const NEW: &str = "BEGIN:VCARD\r\nFN:new\r\nEND:VCARD\r\n";
+    let infos = [
+        info("D1", "r1", NEW),
+        info("D2", "r2", NEW),
+        info("D3", "r3", NEW),
+        info("D4", "r4", NEW),
+    ];
+    let list = marshal::info_list(&infos);
+    // D1: newest cached version. D2: the cache holds an older one. D3: the same
+    // version only as an older one. D4: not cached.
+    let cached_d2 = serde_json::json!([OLD]).to_string();
+    let cached_d3 = serde_json::json!([OLD, NEW]).to_string();
+
+    unsafe {
+        let list = marshal::drop_cached(list, |uid| match CStr::from_ptr(uid).to_str().unwrap() {
+            "D1" => Some(NEW.to_owned()),
+            "D2" => Some(cached_d2.clone()),
+            "D3" => Some(cached_d3.clone()),
+            _ => None,
+        });
+
+        let uids: Vec<_> = (0..g_slist_length(list))
+            .map(|n| nth_info(list, n).0)
+            .collect();
+        assert_eq!(uids, ["D2", "D3", "D4"]);
+        assert!(marshal::drop_cached(std::ptr::null_mut(), |_| None).is_null());
+
+        g_slist_free_full(list, Some(e_book_meta_backend_info_free));
+    }
+}
+
 /// EDS reads "no objects" as a NULL list, not as an empty allocation.
 #[test]
 fn an_empty_info_list_is_null() {
