@@ -7,6 +7,12 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 ## 0.8.2 (unreleased)
 
+- Files that you attached to a calendar event in Evolution were silently
+  dropped on save, and binary attachments on incoming invitations were lost.
+  Now the calendar backend uploads attached files as JMAP blobs, keeps them
+  across edits, removes them when you delete them, fails clearly if a file
+  exceeds the server upload limit, and downloads blob attachments from the
+  server so Evolution shows them.
 - After you saved an event, the calendar views drew it again a moment
   later, when the server reported the save back. A double-click on the
   event at that moment could get lost. Now the views draw a saved event

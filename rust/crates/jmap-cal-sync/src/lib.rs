@@ -20,6 +20,7 @@
 //! `jmap-book-sync`, and has almost the same shape, so that the two crates show
 //! one design.
 
+pub mod attachments;
 pub mod color;
 pub mod error;
 pub mod freebusy;
@@ -29,8 +30,8 @@ use std::collections::BTreeMap;
 
 use jmap_client::{ChangeSet, Client, expect_updated};
 use jmap_ical::{
-    event_to_ical, ical_to_event, maps_recurrence_rule, maps_time_zone, prune_time_zones,
-    read_occurrences, unstateable_until,
+    event_to_ical_with_attachments, ical_to_event, maps_recurrence_rule, maps_time_zone,
+    prune_time_zones, read_occurrences, unstateable_until,
 };
 use jmap_object_sync::{ObjectKind, revision_of};
 use jmap_proto::calendars::{
@@ -377,7 +378,7 @@ impl CalSync {
         let events = response
             .list
             .iter()
-            .map(ComponentInfo::render)
+            .map(|event| ComponentInfo::render(&self.client, &self.account_id, event))
             .collect::<Result<Vec<_>, _>>()?;
         Ok((state, events))
     }
@@ -398,9 +399,9 @@ impl CalSync {
                 let id = self
                     .holding(uid)?
                     .ok_or_else(|| SyncError::NotFound(uid.to_owned()))?;
-                ComponentInfo::render(&self.fetch(&id)?)
+                ComponentInfo::render(&self.client, &self.account_id, &self.fetch(&id)?)
             }
-            fetched => ComponentInfo::render(&fetched?),
+            fetched => ComponentInfo::render(&self.client, &self.account_id, &fetched?),
         }
     }
 
@@ -558,15 +559,9 @@ impl CalSync {
             // the `VTIMEZONE`.
             if !maps_time_zone(&event) {
                 event.time_zone = None;
-                // The zone definition goes too: a `timeZones` entry that
-                // nothing refers to is a claim about a zone that the event is
-                // not in. Only the event's own entry goes. An occurrence that
-                // the user moved into a different zone still names that zone.
-                // If the full map went, that override would name a `TimeZoneId`
-                // that nothing defines, and a server can refuse the full save
-                // for that.
                 prune_time_zones(&mut event);
             }
+            attachments::upload_for_create(&self.client, &self.account_id, icalendar, &mut event)?;
             let account_id = self.account_id().to_string();
             let calendar_id = self.calendar_id().to_string();
             tracing::debug!(account_id, calendar_id, schedule, "creating calendar event");
@@ -601,7 +596,7 @@ impl CalSync {
             return self.load_component(&id);
         };
 
-        self.write_update(uid, base, &event, itip, schedule, true)
+        self.write_update(uid, base, &event, icalendar, itip, schedule, true)
     }
 
     /// Computes and sends the update for `uid`, guarded by `ifInState`.
@@ -617,11 +612,13 @@ impl CalSync {
     /// (`jmap-ui/src/filters/io.rs`): a conflict that was invisible at the
     /// first read is real against the fresh copy, and `on_conflict` decides
     /// it as it would have from the start.
+    #[allow(clippy::too_many_arguments)]
     fn write_update(
         &self,
         uid: &str,
         base: Option<Base<'_>>,
         event: &CalendarEvent,
+        icalendar: &str,
         itip: Itip,
         default_schedule: bool,
         retry: bool,
@@ -638,6 +635,14 @@ impl CalSync {
             .map_err(|_| SyncError::OutOfSync(uid.to_owned()))?,
             None => patch::diff(&current, event),
         };
+        attachments::patch_attachments(
+            &self.client,
+            &self.account_id,
+            &current,
+            base.map(|b| b.icalendar),
+            icalendar,
+            &mut patch,
+        )?;
         let schedule = match itip {
             Itip::Received { reply } => {
                 let own = self.own_addresses()?;
@@ -660,7 +665,7 @@ impl CalSync {
             Itip::Send | Itip::Suppress => default_schedule,
         };
         if patch.is_empty() {
-            return ComponentInfo::render(&current);
+            return ComponentInfo::render(&self.client, &self.account_id, &current);
         }
         let account_id = self.account_id().to_string();
         let calendar_id = self.calendar_id().to_string();
@@ -685,7 +690,7 @@ impl CalSync {
         match outcome {
             Ok(()) => self.load_component(uid),
             Err(error) if retry && error.is_state_mismatch() => {
-                self.write_update(uid, base, event, itip, default_schedule, false)
+                self.write_update(uid, base, event, icalendar, itip, default_schedule, false)
             }
             Err(error) => {
                 tracing::warn!(
@@ -768,7 +773,7 @@ impl CalSync {
             answers.insert(key.clone(), Value::Object(entry));
         }
         if answers.is_empty() {
-            return ComponentInfo::render(&current);
+            return ComponentInfo::render(&self.client, &self.account_id, &current);
         }
         // RFC 8620 section 5.3: the parent of a patch path must exist.
         let patch: Map<String, Value> = if current.recurrence_overrides.is_some() {
@@ -922,7 +927,7 @@ impl CalSync {
             delta,
             &self.calendar_id,
             |ids| self.client.event_get(&self.account_id, ids),
-            ComponentInfo::render,
+            |event| ComponentInfo::render(&self.client, &self.account_id, event),
         )
     }
 
@@ -976,9 +981,13 @@ fn unsendable_recurrence(rule: &RecurrenceRule, time_zone: Option<&str>) -> Unse
 
 impl ComponentInfo {
     /// Renders an event and calculates its revision from the result.
-    fn render(event: &CalendarEvent) -> Result<Self, SyncError> {
+    ///
+    /// Downloads any `blobId` links through `client` and embeds them as inline
+    /// binary `ATTACH` properties so EDS can store them locally.
+    fn render(client: &Client, account_id: &Id, event: &CalendarEvent) -> Result<Self, SyncError> {
         let uid = jmap_object_sync::id_of::<Events>(event)?.to_string();
-        let icalendar = event_to_ical(event);
+        let resolved = attachments::download_attachments(client, account_id, event)?;
+        let icalendar = event_to_ical_with_attachments(event, &resolved);
         Ok(Self {
             revision: revision_of(&icalendar),
             uid,

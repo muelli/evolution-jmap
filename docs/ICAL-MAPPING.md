@@ -89,7 +89,7 @@ bis or JMAP section.
 | `COLOR` | `color` | CSS3 names | CSS3 names | 3.3 |
 | `LOCATION` | `locations` (one entry) | yes | first named entry | 3.4 |
 | `CONFERENCE` | `virtualLocations` | every line | every entry with a URI | 3.5 |
-| `ATTACH` | `links` | URI values only | non-icon links | 3.6 |
+| `ATTACH` | `links` | URI and binary values | non-icon links and blob enclosures | 3.6 |
 | `IMAGE` | `links` with `rel: "icon"` | yes | icon links | 3.6 |
 | `CATEGORIES` | `keywords` | every line | one line | 3.7 |
 | `ORGANIZER` | owner participant, `organizerCalendarAddress` | yes | first owner | 3.8 |
@@ -267,32 +267,49 @@ RFC 8984 §4.2.7 keeps one `links` map. iCalendar splits it in two:
 | Link | Written as |
 | :--- | :--- |
 | `rel: "icon"` | `IMAGE;VALUE=URI;DISPLAY=<display>;FMTTYPE=<type>;X-JMAP-KEY=<key>:<href>` (RFC 7986 §5.10) |
+| `blobId` link | `ATTACH;ENCODING=BASE64;VALUE=BINARY;FILENAME=<title>;FMTTYPE=<type>;SIZE=<size>;X-JMAP-KEY=<key>:<base64>` (RFC 5545 §3.8.1.1; stored to local cache by EDS) |
 | anything else | `ATTACH;FMTTYPE=<type>;SIZE=<size>;X-JMAP-KEY=<key>:<href>` (RFC 5545 §3.8.1.1; `URI` is the default value type) |
 
-- `href` must be a URI. Otherwise the mapping does not write the link.
+- For `href`-only links, `href` must be a URI. Otherwise the mapping does not write the link.
+- For `blobId` links, `jmap-cal-sync` downloads each blob and embeds it as an inline binary
+  `ATTACH` with `FILENAME` (sanitized from `title`, falling back to `attachment.dat`), `FMTTYPE`,
+  `SIZE`, and `X-JMAP-KEY`. On read, `jmap-backend-cal` and `ECalMetaBackend` store inline binary
+  attachments to local cache files with `e_cal_meta_backend_store_inline_attachments_sync` so
+  Evolution displays them.
 - The mapping writes `FMTTYPE` only for a bare `type/subtype` that consists of
   RFC 6838 §4.2 restricted-name characters. It omits a type with parameters
   (`text/plain; charset=utf-8`).
 - The mapping writes `SIZE` (RFC 8607 §4.1) only for a non-negative integer.
 - `DISPLAY` values: `badge`, `graphic`, `fullsize`, `thumbnail` (RFC 7986 §6.1).
   The mapping accepts `display` as a string or as a bis set.
-- In: every `ATTACH` and `IMAGE` with a URI value. `IMAGE` gives `rel: "icon"`
-  and `display: {"<value>": true}` (bis §1.5.11 set form). The mapping reads
-  `SIZE` only on `ATTACH`. The keys are `X-JMAP-KEY` or `k1, k2, ...`.
-- The mapping drops these items on read:
-  - inline binary attachments (`VALUE=BINARY`)
-  - `file:` URIs. Evolution uses them to refer to a file that the user
-    attached from disk. A local path that is sent to the server would expose
-    the path to every client of the account. The mapping does not upload the
-    file as a blob.
-- Save (`diff_links`): the save writes only `links/<key>/href`. It writes it
-  only if the entry of the server under that key has the `href` from which the
-  mapping drew the line. The save does not write `contentType`, `size` and
-  `rel` back. A missing line is not a deletion. The save does not create
-  unknown keys.
+- In:
+  - every `ATTACH` and `IMAGE` with a non-local URI value (`IMAGE` gives `rel: "icon"`
+    and `display: {"<value>": true}`; `SIZE` is read only on `ATTACH`; keys are
+    `X-JMAP-KEY` or `k1, k2, ...`).
+  - inline binary `ATTACH` (`VALUE=BINARY;ENCODING=BASE64`), including local `file:`
+    attachments inlined by `e_cal_meta_backend_inline_local_attachments_sync` on save
+    and binary `ATTACH` lines from received invitations. `jmap-cal-sync` uploads each
+    new file as a JMAP blob and writes a `links` entry with `blobId`, `contentType`
+    (from `FMTTYPE`, filename extension, or content sniffing), `size`, `title` (from
+    `FILENAME` or `X-APPLE-FILENAME`, sanitized), and `rel: "enclosure"` (RFC 8984 §4.2.7).
+    An upload exceeding `maxSizeUpload` fails the save with an error instead of dropping
+    the attachment silently.
+- The mapping still drops un-inlined `file:` URIs (such as paths refused by EDS's local
+  inline filter) and `data:` URIs on read so local paths are never sent to the server.
+- Save:
+  - For `href`-only links (`diff_links`): writes only `links/<key>/href` when the server's
+    entry under that key has the same `href` from which the line was drawn. It does not
+    write `contentType`, `size` or `rel` back, does not delete missing `href` links, and
+    does not create unknown `href` keys.
+  - For `blobId` file attachments (`attachments::patch_attachments`): matches unchanged
+    attachments by `(X-JMAP-KEY, bytes, filename)` first and then by `(bytes, filename)`
+    (because EDS strips `X-JMAP-KEY`, `FMTTYPE`, and `SIZE` when caching and re-inlining
+    local files), uploads only new files, and patches `links/<key>: null` when the user
+    removes an attachment that was present in the edit base.
 
-Lossy: the mapping does not map `title`, `cid` and the `FILENAME` parameter
-(RFC 8607 §4.2).
+Lossy: for `href`-only links, the mapping does not map `title`, `cid`, or the `FILENAME`
+parameter (RFC 8607 §4.2). For `blobId` file attachments, `title` round-trips through
+`FILENAME` while `cid` is not mapped.
 
 ### 3.7 Keywords (`CATEGORIES`)
 
@@ -880,7 +897,7 @@ members that do not reach the component therefore stay on the server:
 | a `color` that is not a CSS3 colour name | RFC 7986 §5.9 admits only these names (section 3.3) |
 | `Location` members other than `name` | section 3.4 |
 | `VirtualLocation.description` | section 3.5 |
-| `Link.title`, `Link.cid` | section 3.6 |
+| `Link.title` (on `href`-only links), `Link.cid` | section 3.6 (`title` is carried as `FILENAME` for `blobId` file attachments) |
 | participant members other than those in section 3.8 | section 3.8 |
 | `rscale`, `skip` | Gregorian only (section 3.9) |
 | any member that the mapping does not model | `CalendarEvent.extra` is never filled from iCalendar |
@@ -891,7 +908,7 @@ The mapping drops this iCalendar data on read:
   and `LANGUAGE`
 - a `COLOR` that is not a CSS3 colour name
 - every `X-` property
-- binary and `file:` attachments
+- un-inlined `file:` and `data:` attachments (inlined binary and local Evolution file attachments are carried as JMAP blobs; section 3.6)
 - `RRULE` lines after the first
 - `EXRULE`
 - `RANGE` instances
@@ -934,7 +951,7 @@ The mapping drops this iCalendar data on read:
 | Evolution | Writes `X-EVOLUTION-ALARM-UID`, not `UID`, on new alarms | Positional alert keys (section 7.2) |
 | Evolution | Writes `CLASS` on every save | The mapping always writes `CLASS:PUBLIC` (section 3.3) |
 | Evolution | Can drop `X-JMAP-KEY` when it rewrites `LOCATION` | The mapping takes the location key from the event of the server (section 3.4) |
-| Evolution | Stores attachments as `file:` URIs | The mapping does not read them (section 3.6) |
+| Evolution | Stores attachments as `file:` URIs and strips `X-JMAP-KEY` and `FMTTYPE` on cache round-trip | Inlined via `e_cal_meta_backend_inline_local_attachments_sync` on save, uploaded as JMAP blobs, stored back with `e_cal_meta_backend_store_inline_attachments_sync` on read, and matched by bytes and filename on subsequent saves (section 3.6) |
 | Outlook / Exchange | Windows zone names in `TZID` | The mapping translates them through the `VTIMEZONE` of the document (section 4.1) |
 
 ---

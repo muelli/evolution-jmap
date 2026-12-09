@@ -46,6 +46,15 @@ pub enum SyncError {
     /// uses it for an edited copy whose base the cache no longer keeps. The
     /// value is the event id.
     OutOfSync(String),
+    /// An attached file exceeds the server's `maxSizeUpload` limit.
+    AttachmentTooLarge {
+        /// The name of the attached file.
+        filename: String,
+        /// Size of the file in octets.
+        size: u64,
+        /// The server's `maxSizeUpload` limit in octets, when advertised.
+        limit: Option<u64>,
+    },
 }
 
 /// Why the server did not send the scheduling messages of a change
@@ -189,6 +198,22 @@ impl std::fmt::Display for SyncError {
                 f,
                 "calendar event {uid} changed on the server after this copy"
             ),
+            Self::AttachmentTooLarge {
+                filename,
+                size,
+                limit: Some(limit),
+            } => write!(
+                f,
+                "attachment {filename} ({size} bytes) exceeds the server upload limit ({limit} bytes)"
+            ),
+            Self::AttachmentTooLarge {
+                filename,
+                size,
+                limit: None,
+            } => write!(
+                f,
+                "attachment {filename} ({size} bytes) exceeds the server upload limit"
+            ),
         }
     }
 }
@@ -202,7 +227,8 @@ impl std::error::Error for SyncError {
             | Self::Unsendable(_)
             | Self::Unscheduled(_)
             | Self::OwnMeeting
-            | Self::OutOfSync(_) => None,
+            | Self::OutOfSync(_)
+            | Self::AttachmentTooLarge { .. } => None,
         }
     }
 }
