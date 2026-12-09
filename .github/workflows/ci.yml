@@ -241,6 +241,8 @@ jobs:
         with:
           fetch-depth: 0
       - run: ci/install-deps.sh
+      # The EDS runtime for the jmap-functional leg of ci/coverage.sh.
+      - run: ci/install-deps-functional.sh
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: coverage
