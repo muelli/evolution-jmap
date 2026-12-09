@@ -103,6 +103,7 @@ mod tests {
 
     use gio_sys::g_cancellable_is_cancelled;
     use glib_sys::GFALSE;
+    use gobject_sys::{GWeakRef, g_object_unref, g_weak_ref_clear, g_weak_ref_get, g_weak_ref_init};
 
     use super::DeadlineCancellable;
 
@@ -138,5 +139,37 @@ mod tests {
             start.elapsed() < Duration::from_secs(5),
             "the drop waited for the timer"
         );
+    }
+
+    /// `true` when the cancellable of `deadline` is finalized after the drop of `deadline`.
+    fn freed_after_drop(deadline: DeadlineCancellable) -> bool {
+        // SAFETY: a zeroed `GWeakRef` is the documented initial state.
+        let mut weak: GWeakRef = unsafe { std::mem::zeroed() };
+        // SAFETY: a live cancellable, owned by `deadline`.
+        unsafe { g_weak_ref_init(&mut weak, deadline.as_ptr().cast()) };
+        drop(deadline);
+        // SAFETY: `weak` was initialized above. A non-NULL result is a new reference.
+        let alive = unsafe { g_weak_ref_get(&mut weak) };
+        if !alive.is_null() {
+            // SAFETY: the reference that `g_weak_ref_get` returned.
+            unsafe { g_object_unref(alive) };
+        }
+        // SAFETY: `weak` was initialized above and is cleared one time.
+        unsafe { g_weak_ref_clear(&mut weak) };
+        alive.is_null()
+    }
+
+    #[test]
+    fn a_drop_frees_the_cancellable_before_and_after_the_deadline() {
+        let early = DeadlineCancellable::new(Duration::from_secs(600));
+        assert!(freed_after_drop(early), "a drop before the deadline leaked it");
+
+        let late = DeadlineCancellable::new(Duration::from_millis(10));
+        let start = Instant::now();
+        while !late.expired() {
+            assert!(start.elapsed() < Duration::from_secs(10), "no deadline");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(freed_after_drop(late), "a drop after the deadline leaked it");
     }
 }
