@@ -1246,6 +1246,42 @@ mod tests {
         }
     }
 
+    /// Sets its flag when the drop is done. The drop is slow, as the close of a socket can be.
+    struct SlowClose(Arc<std::sync::atomic::AtomicBool>);
+
+    impl Drop for SlowClose {
+        fn drop(&mut self) {
+            std::thread::sleep(Duration::from_millis(300));
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    fn stop_returns_after_the_subscription_is_closed() {
+        let closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let subscription = SlowClose(Arc::clone(&closed));
+        let mut push = PushRefresh::spawn_pump(
+            CancelFlag::new(),
+            SharedHeaders::new(Vec::new()),
+            Box::new(|| {}),
+            false,
+            false,
+            Id::new("a1"),
+            Vec::new(),
+            move || {
+                let _owned = &subscription;
+                std::thread::sleep(Duration::from_millis(5));
+                None
+            },
+            |_types: &[String]| {},
+        );
+        push.stop();
+        assert!(
+            closed.load(Ordering::SeqCst),
+            "stop returned before the subscription was closed"
+        );
+    }
+
     #[test]
     fn stopping_waits_for_the_pump_and_does_not_block_on_a_live_connection() {
         let server = jmap_mock::MockServer::builder().start();
