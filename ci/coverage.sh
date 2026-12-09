@@ -16,7 +16,13 @@
 #   only when EDS dlopens the finished cdylib.
 # - jmap-functional: a different test harness drives it. CTest, not
 #   `cargo test`, runs it over a private D-Bus session. See
-#   docs/functional-tests.md.
+#   docs/functional-tests.md. The functional leg below runs it.
+#
+# The functional leg counts the module glue that only a real EDS daemon
+# reaches. It builds the modules with the same instrumentation as the unit
+# tests and points CTest at them. Each daemon writes its counters at exit.
+# The leg needs the EDS runtime, dbus-run-session and gnome-keyring
+# (ci/install-deps-functional.sh). Without them, the script skips the leg.
 #
 # Usage: ci/coverage.sh [output-file]
 #   With an argument, the merged text summary is also written there.
@@ -109,6 +115,47 @@ if [ "$eds_headers" -eq 1 ]; then
         llvm_cov --no-report -p jmap-ui -- --test-threads=1
 else
     echo "-- EDS dev headers not available; skipping the EDS-gated crates --" >&2
+fi
+
+if [ "$eds_headers" -eq 1 ] && have dbus-run-session && have gnome-keyring-daemon && have cmake && have ninja; then
+    echo "== jmap-functional (CTest, real EDS daemons) =="
+    functional_build="$PWD/target/coverage-functional"
+    # A subshell: the environment of show-env must not reach the report.
+    (
+        eval "$(cargo "+$toolchain" llvm-cov show-env --branch --sh)"
+        # show-env names the plain target directory. The unit test legs
+        # above use the llvm-cov one, so put the modules and the counters
+        # there too. `cargo llvm-cov report` then finds them all.
+        unset CARGO_LLVM_COV_TARGET_DIR CARGO_LLVM_COV_BUILD_DIR
+        export CARGO_TARGET_DIR="$PWD/target/llvm-cov-target"
+        export LLVM_PROFILE_FILE="$CARGO_TARGET_DIR/functional-%p-%m.profraw"
+        # CTest runs plain `cargo`, which must use the same toolchain.
+        export RUSTUP_TOOLCHAIN="$toolchain"
+
+        cargo build --locked -p jmap-backend-book-module -p jmap-backend-cal-module \
+            -p jmap-backend-collection-module -p jmap-config-module -p jmap-mail
+
+        cmake -S .. -B "$functional_build" -G Ninja -DENABLE_FUNCTIONAL_TESTS=ON
+        # Build only the C clients: the `all` target also does a release
+        # build of the whole workspace, with no instrumentation.
+        mapfile -t clients < <(ninja -C "$functional_build" -t targets all |
+            grep -o '^functional-[a-z0-9-]*-client' | sort -u)
+        ninja -C "$functional_build" "${clients[@]}"
+        # CTest gives each test the module paths under
+        # `<build>/cargo-target/release`. Point that at the instrumented
+        # debug modules.
+        rm -rf "$functional_build/cargo-target"
+        mkdir -p "$functional_build/cargo-target"
+        ln -s "$CARGO_TARGET_DIR/debug" "$functional_build/cargo-target/release"
+
+        # A failed test still gives counters. The report is the point here,
+        # and ci/functional.sh is the gate for these tests.
+        if ! ctest --test-dir "$functional_build" -L functional --output-on-failure; then
+            echo "-- some functional tests failed; their counters still count --" >&2
+        fi
+    )
+else
+    echo "-- EDS runtime, dbus-run-session or gnome-keyring not available; skipping jmap-functional --" >&2
 fi
 
 echo "== report =="
