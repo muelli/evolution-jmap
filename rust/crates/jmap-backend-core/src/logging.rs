@@ -616,6 +616,49 @@ mod tests {
         );
     }
 
+    /// Records the fields of each new span and of each later record on a span.
+    #[derive(Clone, Default)]
+    struct SpanCapture(std::sync::Arc<std::sync::Mutex<Events>>);
+
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for SpanCapture {
+        fn on_new_span(
+            &self,
+            attrs: &tracing::span::Attributes<'_>,
+            _id: &tracing::span::Id,
+            _ctx: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            let mut fields = Vec::new();
+            attrs.record(&mut CaptureVisitor(&mut fields));
+            self.0.lock().unwrap().push(fields);
+        }
+
+        fn on_record(
+            &self,
+            _id: &tracing::span::Id,
+            values: &tracing::span::Record<'_>,
+            _ctx: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            let mut fields = Vec::new();
+            values.record(&mut CaptureVisitor(&mut fields));
+            self.0.lock().unwrap().push(fields);
+        }
+    }
+
+    /// The journald layer keeps the fields of a span for the events in it.
+    #[test]
+    fn the_span_fields_reach_the_journal_layer() {
+        let capture = SpanCapture::default();
+        let subscriber = tracing_subscriber::registry().with(FieldsInMessage(capture.clone()));
+        tracing::subscriber::with_default(subscriber, || {
+            let span = tracing::info_span!("sync", account = "a1", state = tracing::field::Empty);
+            span.record("state", "s2");
+        });
+        assert_eq!(
+            capture.0.lock().unwrap().clone(),
+            vec![pairs(&[("account", "a1")]), pairs(&[("state", "s2")])]
+        );
+    }
+
     /// More than one call to `init` must be safe. The entry point of each
     /// module is in this situation: EDS can use and unuse a module, and a
     /// process can hold more than one module of this repository. Each module
