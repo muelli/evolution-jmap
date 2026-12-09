@@ -145,6 +145,9 @@ pub struct ServerState {
     /// Cyrus's pre-standardization `Calendar/set` parser (CYRUS-RFC-FINDINGS.md
     /// Finding 21), which instead expects `onDestroyRemoveEvents`.
     pub calendar_destroy_rejects_remove_contents: bool,
+    /// Answer `Mailbox/changes` for this account with a method-level error
+    /// of this type, for any `sinceState`.
+    pub refuse_mailbox_changes_for: Option<(Id, String)>,
     /// Refuse `Blob/copy` with a method-level error of this type.
     pub refuse_blob_copy: Option<String>,
     /// Answer every `Blob/copy` id in `notCopied` with a `SetError` of this type.
@@ -259,6 +262,7 @@ impl ServerState {
             disable_principal_query: false,
             email_update_always_not_found: false,
             calendar_destroy_rejects_remove_contents: false,
+            refuse_mailbox_changes_for: None,
             refuse_blob_copy: None,
             blob_copy_not_copied: None,
             reject_email_import: None,
