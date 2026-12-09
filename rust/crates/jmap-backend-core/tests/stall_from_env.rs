@@ -72,7 +72,11 @@ fn run_child() {
         "one start: {events:#?}"
     );
     let warnings = messages(Level::WARN);
-    assert_eq!(warnings.len(), 1, "one stall gives one warning: {events:#?}");
+    assert_eq!(
+        warnings.len(),
+        1,
+        "one stall gives one warning: {events:#?}"
+    );
     assert!(
         warnings[0].starts_with("main loop blocked for at least "),
         "{warnings:?}"

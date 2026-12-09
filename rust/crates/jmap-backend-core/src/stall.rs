@@ -481,7 +481,10 @@ mod tests {
         let mut other: libc::sigaction = unsafe { std::mem::zeroed() };
         other.sa_sigaction = other_handler as extern "C" fn(c_int) as libc::sighandler_t;
         // SAFETY: as above.
-        assert_eq!(unsafe { libc::sigaction(signal(), &other, std::ptr::null_mut()) }, 0);
+        assert_eq!(
+            unsafe { libc::sigaction(signal(), &other, std::ptr::null_mut()) },
+            0
+        );
         // SAFETY: this thread iterates `context`.
         let taken = unsafe { watch(context, limit, |_| {}) };
         assert!(taken.is_none(), "the watchdog took a signal with a handler");
@@ -489,15 +492,21 @@ mod tests {
         let mut kept: libc::sigaction = unsafe { std::mem::zeroed() };
         // SAFETY: as above.
         unsafe { libc::sigaction(signal(), std::ptr::null(), &mut kept) };
-        assert_eq!(kept.sa_sigaction, other.sa_sigaction, "the other handler stays");
+        assert_eq!(
+            kept.sa_sigaction, other.sa_sigaction,
+            "the other handler stays"
+        );
         other.sa_sigaction = libc::SIG_DFL;
         // SAFETY: as above.
-        assert_eq!(unsafe { libc::sigaction(signal(), &other, std::ptr::null_mut()) }, 0);
+        assert_eq!(
+            unsafe { libc::sigaction(signal(), &other, std::ptr::null_mut()) },
+            0
+        );
 
         for _ in 0..2 {
             // SAFETY: this thread iterates `context` until the stop.
-            let watchdog = unsafe { watch(context, limit, |_| {}) }
-                .expect("the watchdog starts after a stop");
+            let watchdog =
+                unsafe { watch(context, limit, |_| {}) }.expect("the watchdog starts after a stop");
             iterate_for(context, Duration::from_millis(600));
             assert_eq!(
                 watchdog.shared.sampled.load(Ordering::Acquire),

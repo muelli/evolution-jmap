@@ -60,7 +60,10 @@ fn a_replaced_module_file_gives_one_warning_with_the_version() {
         .iter()
         .filter(|(level, name, _)| *level == Level::WARN && name == "message")
         .count();
-    assert_eq!(messages, 1, "the first check that finds the change warns once: {captured:?}");
+    assert_eq!(
+        messages, 1,
+        "the first check that finds the change warns once: {captured:?}"
+    );
 
     let (again, captured) = capture(|| watch.check());
     assert_eq!(again, Some(Change::Replaced), "the result stays");
