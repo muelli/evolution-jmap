@@ -610,6 +610,23 @@ pub(crate) fn write_through_rename(path: &str, source: &[u8]) -> std::io::Result
     written
 }
 
+/// The next hash this process has not tried yet, from [`TEMPORARY_NAMES`].
+fn next_temporary_value() -> u64 {
+    RandomState::new().hash_one(TEMPORARY_NAMES.fetch_add(1, Ordering::Relaxed))
+}
+
+/// The six-character suffix, in `g_mkstemp`'s alphabet, that `value` picks.
+fn temporary_name_from(mut value: u64) -> String {
+    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+
+    let mut name = String::from(".");
+    for _ in 0..(ATOMIC_TEMP_SUFFIX_LEN - 1) {
+        name.push(char::from(ALPHABET[value as usize % ALPHABET.len()]));
+        value /= ALPHABET.len() as u64;
+    }
+    name
+}
+
 /// A new, empty file beside `path`, and its name.
 ///
 /// The name takes the same six characters of `g_mkstemp`'s alphabet, and thus
@@ -617,18 +634,19 @@ pub(crate) fn write_through_rename(path: &str, source: &[u8]) -> std::io::Result
 /// takes: `valid_key` keeps every key below that margin already. `create_new`
 /// makes the file the writer's own, so two writes at once cannot share it.
 fn create_temporary(path: &str) -> std::io::Result<(String, File)> {
-    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+    create_temporary_from(path, next_temporary_value)
+}
 
+/// [`create_temporary`], with its source of name values given by the caller.
+/// A test can force an actual name collision with a generator of its own,
+/// where production always uses [`next_temporary_value`].
+fn create_temporary_from(
+    path: &str,
+    mut next_value: impl FnMut() -> u64,
+) -> std::io::Result<(String, File)> {
     let mut last = None;
     for _ in 0..TEMPORARY_NAME_TRIES {
-        let mut value =
-            RandomState::new().hash_one(TEMPORARY_NAMES.fetch_add(1, Ordering::Relaxed));
-        let mut name = String::from(".");
-        for _ in 0..(ATOMIC_TEMP_SUFFIX_LEN - 1) {
-            name.push(char::from(ALPHABET[value as usize % ALPHABET.len()]));
-            value /= ALPHABET.len() as u64;
-        }
-        let temporary = format!("{path}{name}");
+        let temporary = format!("{path}{}", temporary_name_from(next_value()));
         match OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -941,8 +959,8 @@ pub(crate) unsafe fn describe(error: *mut GError) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        ATOMIC_TEMP_SUFFIX_LEN, Ordering, TEMPORARY_NAMES, create_temporary, file_has_len,
-        valid_key, write_through_rename,
+        ATOMIC_TEMP_SUFFIX_LEN, Ordering, TEMPORARY_NAMES, create_temporary, create_temporary_from,
+        file_has_len, temporary_name_from, valid_key, write_through_rename,
     };
 
     /// `255 - ATOMIC_TEMP_SUFFIX_LEN` is the last length a key's temporary
@@ -1103,6 +1121,28 @@ mod tests {
             Some(1),
             "the call retried an error that was not a collision"
         );
+    }
+
+    /// A real name collision retries with the next value instead of ending
+    /// the call at once. The first value's file exists before the call, so
+    /// the open of it fails with `AlreadyExists`; only the second value's
+    /// file is free.
+    #[test]
+    fn create_temporary_retries_past_a_real_name_collision() {
+        let directory = scratch_directory();
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("M1");
+        let path = path.to_str().unwrap();
+
+        std::fs::write(format!("{path}{}", temporary_name_from(1)), b"taken").unwrap();
+        let mut values = [1u64, 2u64].into_iter();
+
+        let (temporary, file) =
+            create_temporary_from(path, move || values.next().unwrap()).unwrap();
+
+        drop(file);
+        assert_eq!(temporary, format!("{path}{}", temporary_name_from(2)));
+        std::fs::remove_dir_all(&directory).unwrap();
     }
 
     fn scratch_directory() -> std::path::PathBuf {
