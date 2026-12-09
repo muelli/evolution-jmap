@@ -47,3 +47,12 @@ Equivalent.
 must get a new OAuth 2.0 access token for a source. Only a running EDS registry
 with its OAuth 2.0 service gives one, and `jmap-functional` does not load this
 crate. `tests/link.rs` kills the `true` variant. Out of scope.
+
+## `src/filters/page.rs`
+
+`<impl Drop for UiState>::drop` survives replaced with `()`. The body releases
+what the page holds outside its widget tree. `build_widgets` connects
+`on_page_destroy` right after it sets the state, and that handler releases the
+same things first. GTK 3 emits `destroy` in `gtk_widget_dispose`, before the
+finalize that frees the state. Thus `drop` finds nothing left to release.
+Equivalent.
