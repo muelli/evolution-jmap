@@ -133,6 +133,8 @@ pub struct Faults {
     pub refuse_email_copy: Option<String>,
     /// Answer every `Email/copy` item with `alreadyExists` and this `existingId`.
     pub email_copy_already_exists: Option<jmap_proto::Id>,
+    /// One-shot HTTP status failures armed by method name.
+    pub fail_next_method_with_status: Vec<(String, u16)>,
     /// Failing advertised capability name.
     pub failing_capability: Option<String>,
     /// Active hostile scenarios.
@@ -667,6 +669,23 @@ impl MockServerBuilder {
         self
     }
 
+    /// Answer the next API request calling `method` with HTTP `status` instead
+    /// of dispatching it (one-shot).
+    ///
+    /// Use `401` for a sign-in failure (`urn:ietf:params:jmap:error:unauthorized`)
+    /// or `503` for a server-unavailable failure. Later calls to `method`
+    /// dispatch normally.
+    pub fn fail_next_method_with_status(mut self, method: impl Into<String>, status: u16) -> Self {
+        assert!(
+            !(200..300).contains(&status),
+            "failure status must not be 2xx, got {status}"
+        );
+        self.faults
+            .fail_next_method_with_status
+            .push((method.into(), status));
+        self
+    }
+
     /// Enable one hostile server scenario for adversarial testing.
     pub fn hostile(mut self, scenario: crate::hostile::HostileScenario) -> Self {
         self.faults.hostile_scenarios.insert(scenario);
@@ -784,6 +803,12 @@ impl MockServerBuilder {
         state.reject_email_import = self.faults.reject_email_import.clone();
         state.refuse_email_copy = self.faults.refuse_email_copy.clone();
         state.email_copy_already_exists = self.faults.email_copy_already_exists.clone();
+        state.fail_next_method_with_status = self
+            .faults
+            .fail_next_method_with_status
+            .iter()
+            .cloned()
+            .collect();
         state.failing_capability = self.faults.failing_capability.clone();
         state.hostile_scenarios = self.faults.hostile_scenarios.clone();
         if state.has_hostile(crate::hostile::HostileScenario::CollidingAccountObjectIds) {
@@ -1297,6 +1322,67 @@ impl MockServer {
     /// the current server state and sends the HTTP response.
     pub fn hold_next_method(&self, method: impl Into<String>) -> MethodHold {
         self.hold_next_method_at(method, HoldPoint::BeforeDispatch)
+    }
+
+    /// Arm a one-shot HTTP status failure for the next API request calling `method`.
+    ///
+    /// When a request containing `method` arrives, the server records the
+    /// attempted method calls, consumes this entry, and answers with HTTP
+    /// `status` and a problem JSON body without dispatching any call in the
+    /// request. Use `401` for a sign-in failure or `503` for a transient server
+    /// failure. Later calls to `method` dispatch normally.
+    pub fn fail_next_method_with_status(&self, method: impl Into<String>, status: u16) {
+        assert!(
+            !(200..300).contains(&status),
+            "failure status must not be 2xx, got {status}"
+        );
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state
+            .fail_next_method_with_status
+            .push_back((method.into(), status));
+    }
+
+    /// Arm a one-shot `SetError` of `error_type` for the next `Email/set`
+    /// `update` targeting `id`.
+    ///
+    /// The matching `update` reports `id` in `notUpdated` without modifying
+    /// the email. Other ids, `destroy` calls, and later updates of `id` are
+    /// unaffected.
+    pub fn fail_next_email_set_update(
+        &self,
+        id: impl Into<jmap_proto::Id>,
+        error_type: impl Into<String>,
+    ) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state
+            .fail_next_email_set_update
+            .push_back((id.into(), error_type.into()));
+    }
+
+    /// Arm a one-shot `SetError` of `error_type` for the next `Email/set`
+    /// `destroy` targeting `id`.
+    ///
+    /// The matching `destroy` reports `id` in `notDestroyed` without removing
+    /// the email. Other ids, `update` calls, and later destroys of `id` are
+    /// unaffected.
+    pub fn fail_next_email_set_destroy(
+        &self,
+        id: impl Into<jmap_proto::Id>,
+        error_type: impl Into<String>,
+    ) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state
+            .fail_next_email_set_destroy
+            .push_back((id.into(), error_type.into()));
     }
 
     /// Arm a one-shot hold on the next `/jmap` request calling `method` at `point`.

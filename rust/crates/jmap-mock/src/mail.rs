@@ -1330,7 +1330,12 @@ pub fn email_set(
     let snooze_extension = state.snooze_extension;
     let email_update_always_not_found = state.email_update_always_not_found;
     let email_destroy_rejects = state.email_destroy_rejects.clone();
-    let account = account_mut(state, &request.account_id)?;
+    let fail_next_update = &mut state.fail_next_email_set_update;
+    let fail_next_destroy = &mut state.fail_next_email_set_destroy;
+    let account = state
+        .accounts
+        .get_mut(&request.account_id)
+        .ok_or_else(|| MethodError::new(error::method::ACCOUNT_NOT_FOUND))?;
     let is_owner = account_is_owner(account, caller);
     if !is_owner {
         let caller = caller.expect("is_owner is false only when caller is Some");
@@ -1415,6 +1420,14 @@ pub fn email_set(
     // Patch emails before the transaction, then apply one state bump.
     let mut to_update: Vec<(Id, Email)> = Vec::new();
     for (id, patch) in request.update.unwrap_or_default() {
+        if let Some(pos) = fail_next_update
+            .iter()
+            .position(|(target, _)| target == &id)
+        {
+            let (_, error_type) = fail_next_update.remove(pos).expect("matched index exists");
+            not_updated.insert(id, SetError::new(error_type));
+            continue;
+        }
         if email_update_always_not_found {
             not_updated.insert(id, SetError::new(error::set::NOT_FOUND));
             continue;
@@ -1470,6 +1483,14 @@ pub fn email_set(
     for id in request.destroy.unwrap_or_default() {
         if let Some(error_type) = &email_destroy_rejects {
             not_destroyed.insert(id, SetError::new(error_type.clone()));
+            continue;
+        }
+        if let Some(pos) = fail_next_destroy
+            .iter()
+            .position(|(target, _)| target == &id)
+        {
+            let (_, error_type) = fail_next_destroy.remove(pos).expect("matched index exists");
+            not_destroyed.insert(id, SetError::new(error_type));
             continue;
         }
         let Some(existing) = account.emails.get(&id) else {

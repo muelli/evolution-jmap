@@ -12,6 +12,14 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Added
+- One-shot fault knobs: `fail_next_method_with_status()` on `MockServerBuilder`
+  and `MockServer` answers one matching API call (for example `Email/copy`) with
+  a non-2xx HTTP status such as `401` or `503`, and
+  `fail_next_email_set_update()` and `fail_next_email_set_destroy()` on
+  `MockServer` answer one `Email/set` update or destroy of a named id with a
+  custom `SetError`.
+
 ## [0.8.1-rc.3] - 2026-12-05
 
 ### Added
