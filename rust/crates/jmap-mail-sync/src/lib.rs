@@ -2088,7 +2088,9 @@ const MAX_OBJECTS_PER_GET: usize = 500;
 
 #[cfg(test)]
 mod tests {
-    use super::{ListingUpdate, MailSync, SharedStates, created_folder_name, message_id_of};
+    use super::{
+        Keywords, ListingUpdate, MailSync, SharedStates, created_folder_name, message_id_of,
+    };
     use jmap_client::{Client, Credentials};
     use jmap_mock::MockServer;
     use jmap_proto::{Id, State};
@@ -2209,6 +2211,105 @@ mod tests {
                  rebuild, not report nothing new at {state}"
             ),
         }
+    }
+
+    /// A shared account's `Mailbox/changes` can fail with an error that is
+    /// neither `accountNotFound` nor a full-resync signal. One example is a
+    /// permission change that keeps the account listed but refuses the
+    /// method. [`MailSync::shared_accounts_changed`] must pass that error to
+    /// the caller. It must not treat it as a silent rebuild signal.
+    #[test]
+    fn an_unrecognized_error_for_a_shared_account_propagates_as_an_error() {
+        let server = MockServer::builder().start();
+        let account_id = server.account_id();
+        let shared = Id::new("A2");
+        {
+            let state = server.state();
+            let mut state = state.lock().unwrap();
+            state
+                .account_mut(&account_id)
+                .unwrap()
+                .seed_mailbox("Inbox", None);
+            let sharer = state.add_account(shared.clone(), "Bob");
+            sharer.is_personal = false;
+            sharer.seed_mailbox("Projects", None);
+        }
+        let client = Client::connect(server.origin(), Credentials::none()).unwrap();
+        let sync = MailSync::new(client, account_id);
+        let listing = sync.list_folders().unwrap();
+        {
+            let state = server.state();
+            state.lock().unwrap().refuse_mailbox_changes_for =
+                Some((shared, "forbidden".to_owned()));
+        }
+
+        match sync.list_folders_since(&listing.state, &listing.shared) {
+            Err(_) => {}
+            Ok(ListingUpdate::Unchanged(state)) => panic!(
+                "a shared account's unrecognized error must not report nothing \
+                 new at {state}"
+            ),
+            Ok(ListingUpdate::Rebuilt(_)) => {
+                panic!("a shared account's unrecognized error must not trigger a silent rebuild")
+            }
+        }
+    }
+
+    /// `find_import_as` finds the message an earlier `Email/import` of the
+    /// same source made. A match needs the same size and the same
+    /// `Message-ID`. A different size, or a different `Message-ID`, is not a
+    /// match. With no `Message-ID` and no `receivedAt`, it finds nothing.
+    #[test]
+    fn find_import_as_matches_only_the_same_size_and_message_id() {
+        let server = MockServer::builder().start();
+        let account_id = server.account_id();
+        let mailbox = {
+            let state = server.state();
+            state
+                .lock()
+                .unwrap()
+                .account_mut(&account_id)
+                .unwrap()
+                .seed_mailbox("Inbox", None)
+        };
+        let client = Client::connect(server.origin(), Credentials::none()).unwrap();
+        let sync = MailSync::new(client, account_id);
+
+        let source = b"Message-ID: <a@example.test>\r\n\r\nHi\r\n".to_vec();
+        let imported = sync
+            .import_message(&mailbox, source.clone(), &Keywords::default(), None)
+            .unwrap();
+
+        assert_eq!(
+            sync.find_import_as(&sync.account_id, &mailbox, &source, None)
+                .unwrap(),
+            Some(imported),
+            "a message of the same size and Message-ID is the earlier import"
+        );
+
+        let longer = b"Message-ID: <a@example.test>\r\n\r\nHi!\r\n".to_vec();
+        assert_eq!(
+            sync.find_import_as(&sync.account_id, &mailbox, &longer, None)
+                .unwrap(),
+            None,
+            "a different size is not a match even with the same Message-ID"
+        );
+
+        let other_id = b"Message-ID: <b@example.test>\r\n\r\nHi\r\n".to_vec();
+        assert_eq!(
+            sync.find_import_as(&sync.account_id, &mailbox, &other_id, None)
+                .unwrap(),
+            None,
+            "a different Message-ID is not a match even with the same size"
+        );
+
+        let no_message_id = b"Subject: none\r\n\r\nHi\r\n".to_vec();
+        assert_eq!(
+            sync.find_import_as(&sync.account_id, &mailbox, &no_message_id, None)
+                .unwrap(),
+            None,
+            "no Message-ID and no receivedAt never finds a match"
+        );
     }
 
     #[test]

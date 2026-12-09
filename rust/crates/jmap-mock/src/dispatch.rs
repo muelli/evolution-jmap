@@ -379,6 +379,12 @@ fn handle_method(
         | "ParticipantIdentity/changes"
         | "CalendarEventNotification/changes" => {
             let request: jmap_proto::methods::ChangesRequest = parse_arguments(arguments)?;
+            if name == "Mailbox/changes"
+                && let Some((refused_account, error_type)) = &state.refuse_mailbox_changes_for
+                && *refused_account == request.account_id
+            {
+                return Err(MethodError::new(error_type.clone()));
+            }
             let page_size = state.changes_page_size;
             let never_terminates = state.changes_never_terminates;
             let unrecognized_state_shape = state.stalwart_shaped_unrecognized_changes_state;
