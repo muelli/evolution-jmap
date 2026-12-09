@@ -890,7 +890,7 @@ unsafe extern "C" fn run(
 mod tests {
     use jmap_client::resolver::{NoSrvResolver, Resolver, SrvTarget};
 
-    use std::ffi::CString;
+    use std::ffi::{CStr, CString};
     use std::ptr;
     use std::time::Duration;
 
@@ -904,8 +904,9 @@ mod tests {
     use jmap_collection_sync::child_source::Connection;
 
     use super::{
-        PRIORITY, REDIRECT_URI, parse_target, prior_server, prior_server_from_main,
-        prior_server_of, probe_host, run_in_context,
+        OAUTH2_AUTH_METHOD, PASSWORD_AUTH_METHOD, PASSWORD_PRIORITY, PRIORITY, REDIRECT_URI,
+        Target, new_result, parse_target, prior_server, prior_server_from_main, prior_server_of,
+        probe_host, run_in_context,
     };
     use crate::account::{self, Account};
 
@@ -1102,6 +1103,50 @@ mod tests {
         // Lower is better, and a tie loses to candidate order (see `PRIORITY`).
         assert_eq!(PRIORITY, imap - 100);
         assert!(PRIORITY < smtp);
+    }
+
+    /// The `priority` property of a result that `new_result` builds.
+    fn priority_of_new_result(priority: i32, auth_method: &CStr) -> i32 {
+        jmap_backend_core::subclass::register_static::<crate::lookup_result::JmapLookupResult>();
+        let target = Target {
+            host: "jmap.example.com".into(),
+            port: 443,
+            secure: true,
+        };
+        let result = new_result(
+            "alice@example.com",
+            &target,
+            priority,
+            c"JMAP account".as_ptr(),
+            "JMAP account at jmap.example.com",
+            auth_method,
+        );
+        assert!(!result.is_null(), "new_result gave no result");
+        let mut value: i32 = -1;
+        // SAFETY: a live result. `priority` is a gint property, and a NULL
+        // name ends the list.
+        unsafe {
+            gobject_sys::g_object_get(
+                result.cast(),
+                c"priority".as_ptr(),
+                &raw mut value,
+                ptr::null::<std::ffi::c_char>(),
+            );
+            g_object_unref(result.cast());
+        }
+        value
+    }
+
+    #[test]
+    fn the_oauth2_result_ranks_first_and_the_password_result_before_imap() {
+        let imap = E_CONFIG_LOOKUP_RESULT_PRIORITY_IMAP as i32;
+        let oauth2 = priority_of_new_result(PRIORITY, OAUTH2_AUTH_METHOD);
+        let password = priority_of_new_result(PASSWORD_PRIORITY, PASSWORD_AUTH_METHOD);
+        // Lower is better. The assistant selects the OAuth 2.0 result by
+        // default, and the password result still wins over ISPDB.
+        assert_eq!(oauth2, PRIORITY);
+        assert!(oauth2 < password, "OAuth 2.0 {oauth2}, password {password}");
+        assert!(password < imap, "password {password}, IMAP {imap}");
     }
 
     /// A JMAP account for `alice@example.com`, as a previous lookup or the
