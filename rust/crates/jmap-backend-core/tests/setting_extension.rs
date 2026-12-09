@@ -118,12 +118,14 @@ fn a_new_extension_holds_the_default() {
     let source = OwnedSource::new("jmap-setting-default");
     setting_extension::ensure_registered::<Flag>();
     setting_extension::ensure_registered::<Stamp>();
+    setting_extension::ensure_registered::<Text>();
 
     // SAFETY: the types are registered, and the source is alive. The source owns
     // the extensions that this adds.
     unsafe {
         e_source_get_extension(source.as_ptr(), Flag::EXTENSION_NAME.as_ptr());
         e_source_get_extension(source.as_ptr(), Stamp::EXTENSION_NAME.as_ptr());
+        e_source_get_extension(source.as_ptr(), Text::EXTENSION_NAME.as_ptr());
     }
 
     // SAFETY: a live source.
@@ -134,6 +136,10 @@ fn a_new_extension_holds_the_default() {
     assert_eq!(
         unsafe { setting_extension::read::<Stamp>(source.as_ptr()) },
         Some(0)
+    );
+    assert_eq!(
+        unsafe { setting_extension::read::<Text>(source.as_ptr()) },
+        Some(String::new())
     );
 }
 
