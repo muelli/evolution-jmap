@@ -711,3 +711,105 @@ fn exists_rejects_arbitrary_short_or_non_ascii_strings_without_panic() {
     assert!(!jmap_ical::event::exists("🦀🦀🦀🦀", "120000"));
     assert!(jmap_ical::event::exists("20261121", "120000"));
 }
+
+#[test]
+fn duration_overflowing_u32_with_custom_value_param_reaches_fixed_point_stability() {
+    let ical = "BEGIN:VCALENDAR\n\
+PRODIDMyN\n\
+BEGIN:VEVENT\n\
+USCTIg\n\
+BEGIN:VALARM\n\
+ACTION:DISPLAY\n\
+TRIGGER;VALUE=vDURATION:-P99999999991D\n\
+DESCRIOTION:RETFhon starts tomow\n\
+END:VALARM\n\
+X-CALDA2\n\
+X-FTMAIL-1\n\
+END:VEVENT\n\
+END:VCALENDAR\n";
+    let event1 = ical_to_event(ical).expect("Pass 1 import succeeds");
+    let ical2 = event_to_ical(&event1);
+    let event2 = ical_to_event(&ical2).expect("Pass 2 re-import succeeds");
+    let ical3 = event_to_ical(&event2);
+    let event3 = ical_to_event(&ical3).expect("Pass 3 re-import succeeds");
+
+    assert_eq!(
+        ical2, ical3,
+        "Export_2 and Export_3 must be byte-identical fixed point"
+    );
+    assert_eq!(
+        event2, event3,
+        "Event_2 and Event_3 must be identical fixed point"
+    );
+    assert!(
+        event1.alerts.is_none(),
+        "Trigger duration above u32::MAX must be dropped rather than truncated on re-import"
+    );
+}
+
+#[test]
+fn duration_with_zero_components_alongside_nonzero_reaches_fixed_point_stability() {
+    let ical = "BEGIN:VCALENDAR\r\n\
+VERSION:2.0\r\n\
+BEGIN:VEVENT\r\n\
+UID:test-mixed-zero-dur\r\n\
+DTSTART:20261012T093000Z\r\n\
+DURATION;VALUE=X-CUSTOM:P0W1DT0H5M0S\r\n\
+BEGIN:VALARM\r\n\
+ACTION:DISPLAY\r\n\
+TRIGGER;VALUE=X-CUSTOM:-P0DT1H\r\n\
+END:VALARM\r\n\
+END:VEVENT\r\n\
+END:VCALENDAR\r\n";
+    let event1 = ical_to_event(ical).expect("Pass 1 import succeeds");
+    let ical2 = event_to_ical(&event1);
+    let event2 = ical_to_event(&ical2).expect("Pass 2 re-import succeeds");
+    let ical3 = event_to_ical(&event2);
+    let event3 = ical_to_event(&ical3).expect("Pass 3 re-import succeeds");
+
+    assert_eq!(
+        ical2, ical3,
+        "Export_2 and Export_3 must be byte-identical fixed point"
+    );
+    assert_eq!(
+        event2, event3,
+        "Event_2 and Event_3 must be identical fixed point"
+    );
+    assert_eq!(event1.duration.as_deref(), Some("P1DT5M"));
+}
+
+#[test]
+fn stated_duration_enforces_u32_bounds_and_omits_zero_components() {
+    assert_eq!(
+        jmap_ical::event::stated_duration("P4294967295D"),
+        Some("P4294967295D".to_owned())
+    );
+    assert_eq!(jmap_ical::event::stated_duration("P4294967296D"), None);
+    assert_eq!(jmap_ical::event::stated_duration("P99999999991D"), None);
+    assert_eq!(
+        jmap_ical::event::stated_duration("P00000000000000000001D"),
+        Some("P1D".to_owned())
+    );
+    assert_eq!(
+        jmap_ical::event::stated_duration("P00000000000000000000D"),
+        Some("PT0S".to_owned())
+    );
+    assert_eq!(
+        jmap_ical::event::stated_duration("P0DT1H"),
+        Some("PT1H".to_owned())
+    );
+    assert_eq!(
+        jmap_ical::event::stated_duration("P1DT0H"),
+        Some("P1D".to_owned())
+    );
+    assert_eq!(
+        jmap_ical::event::stated_duration("P0W1DT0H5M0S"),
+        Some("P1DT5M".to_owned())
+    );
+
+    let double_sign = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:double-sign\r\n\
+        DTSTART:20261012T093000Z\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\n\
+        TRIGGER;VALUE=X-CUSTOM:-+PT1H\r\nEND:VALARM\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    let ev = ical_to_event(double_sign).expect("parse succeeds");
+    assert!(ev.alerts.is_none(), "double-signed offset must be rejected");
+}

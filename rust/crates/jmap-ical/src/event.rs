@@ -1234,7 +1234,10 @@ pub fn spelled(table: &[(&str, &'static str)], value: Option<&Value>) -> Option<
 /// there for.
 fn stated_offset(value: &str) -> Option<String> {
     match value.strip_prefix('-') {
-        Some(magnitude) => stated_duration(magnitude).map(|duration| format!("-{duration}")),
+        Some(magnitude) if !magnitude.starts_with('+') => {
+            stated_duration(magnitude).map(|duration| format!("-{duration}"))
+        }
+        Some(_) => None,
         None => stated_duration(value),
     }
 }
@@ -3745,7 +3748,8 @@ pub fn read_duration(vevent: &ICalendarComponent) -> Option<String> {
 
 /// Validate and normalize an ISO 8601 duration string for JSCalendar.
 ///
-/// Discard leading plus signs, strip leading zeros, and reject negative lengths.
+/// Discard leading plus signs, strip leading zeros, omit zero components,
+/// and reject negative lengths or unit counts above `u32::MAX`.
 /// Return `None` if the input is not a valid duration.
 pub fn stated_duration(value: &str) -> Option<String> {
     let value = value.strip_prefix('+').unwrap_or(value);
@@ -3777,19 +3781,19 @@ pub fn stated_duration(value: &str) -> Option<String> {
             continue;
         };
         let num_str = &rest[..digits];
-        let normalized_num = match num_str.trim_start_matches('0') {
-            "" => "0",
-            non_zero => {
-                has_non_zero = true;
-                non_zero
+        let trimmed = num_str.trim_start_matches('0');
+        if !trimmed.is_empty() {
+            // calcard::ICalendarDuration stores each unit count as u32 and saturates on
+            // overflow, so reject values above u32::MAX here to keep roundtrips stable.
+            let _: u32 = trimmed.parse().ok()?;
+            has_non_zero = true;
+            if time_part {
+                out.push('T');
+                time_part = false;
             }
-        };
-        if time_part {
-            out.push('T');
-            time_part = false;
+            out.push_str(trimmed);
+            out.push(unit);
         }
-        out.push_str(normalized_num);
-        out.push(unit);
         rest = after;
         measured = true;
     }
