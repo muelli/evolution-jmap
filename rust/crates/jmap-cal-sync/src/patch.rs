@@ -541,7 +541,13 @@ fn diff_links(
 /// dropped: as for a conference, this side cannot patch under a key that it
 /// invented.
 fn the_servers_own_entry(held: &BTreeMap<String, Value>, key: &str, before: &Value) -> bool {
-    held.get(key).and_then(|resource| resource.get("href")) == before.get("href")
+    let Some(resource) = held.get(key) else {
+        return false;
+    };
+    if crate::attachments::has_blob_id(resource) {
+        return false;
+    }
+    resource.get("href") == before.get("href")
 }
 
 fn non_empty_map(map: Option<&BTreeMap<String, Value>>) -> Option<&BTreeMap<String, Value>> {

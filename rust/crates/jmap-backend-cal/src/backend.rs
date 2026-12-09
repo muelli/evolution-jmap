@@ -16,24 +16,27 @@ use eds_sys::{
     E_CLIENT_ERROR_REPOSITORY_OFFLINE, E_SOURCE_EXTENSION_AUTHENTICATION, EBackend, ECalBackend,
     ECalBackendSync, ECalComponent, ECalMetaBackend, ECalMetaBackendClass, ECalObjModType,
     ECalOperationFlags, EConflictResolution, EDataCal, ENamedParameters, ESourceAuthentication,
-    ESourceAuthenticationResult, GTlsCertificateFlags, I_CAL_METHOD_REQUEST,
+    ESourceAuthenticationResult, GTlsCertificateFlags, I_CAL_ATTACH_PROPERTY, I_CAL_METHOD_REQUEST,
     I_CAL_VCALENDAR_COMPONENT, I_CAL_VEVENT_COMPONENT, ICalComponent, e_backend_get_source,
     e_cache_lock, e_cache_unlock, e_cal_backend_get_registry, e_cal_backend_set_writable,
     e_cal_backend_sync_modify_objects, e_cal_backend_user_declined, e_cal_cache_get_component,
     e_cal_cache_get_component_extra, e_cal_cache_get_components_by_uid_as_string,
-    e_cal_client_error_create, e_cal_component_get_as_string, e_cal_component_get_uid,
+    e_cal_client_error_create, e_cal_component_clone, e_cal_component_get_as_string,
+    e_cal_component_get_icalcomponent, e_cal_component_get_uid, e_cal_component_has_attachments,
     e_cal_meta_backend_ensure_connected_sync, e_cal_meta_backend_get_type,
-    e_cal_meta_backend_info_free, e_cal_meta_backend_process_changes_sync,
-    e_cal_meta_backend_ref_cache, e_cal_meta_backend_schedule_refresh,
+    e_cal_meta_backend_info_free, e_cal_meta_backend_inline_local_attachments_sync,
+    e_cal_meta_backend_process_changes_sync, e_cal_meta_backend_ref_cache,
+    e_cal_meta_backend_schedule_refresh, e_cal_meta_backend_store_inline_attachments_sync,
     e_cal_util_set_alarm_acknowledged, e_client_error_create, e_source_authentication_dup_user,
     e_source_authentication_get_type, e_util_free_nullable_object_slist,
-    i_cal_component_get_first_component, i_cal_component_get_method, i_cal_component_get_uid,
+    i_cal_component_get_first_component, i_cal_component_get_first_property,
+    i_cal_component_get_method, i_cal_component_get_next_component, i_cal_component_get_uid,
     i_cal_component_isa, i_cal_component_new_from_string, time_t,
 };
 use gio_sys::GCancellable;
 use glib_sys::{
     GError, GFALSE, GSList, GTRUE, GType, g_clear_error, g_free, g_slist_free_full,
-    g_slist_prepend, gboolean, gchar, guint16,
+    g_slist_prepend, g_slist_reverse, gboolean, gchar, guint16,
 };
 use gobject_sys::{GObject, g_object_unref, g_signal_connect_data};
 use jmap_backend_core::callback::gcallback;
@@ -507,7 +510,63 @@ unsafe extern "C" fn load_component_sync(
             meta_backend,
             cancellable,
             error,
-            |sync, error| ops::load_component(sync, uid, extra, out_component, out_extra, error),
+            |sync, error| {
+                let loaded = ops::load_component(sync, uid, extra, out_component, out_extra, error);
+                if loaded == GFALSE || out_component.is_null() || (*out_component).is_null() {
+                    return loaded;
+                }
+                let component = *out_component;
+                let stored = if i_cal_component_isa(component) == I_CAL_VCALENDAR_COMPONENT {
+                    let mut ok = true;
+                    let mut child =
+                        i_cal_component_get_first_component(component, I_CAL_VEVENT_COMPONENT);
+                    while !child.is_null() {
+                        let attach =
+                            i_cal_component_get_first_property(child, I_CAL_ATTACH_PROPERTY);
+                        if !attach.is_null() {
+                            g_object_unref(attach.cast());
+                            if ok
+                                && e_cal_meta_backend_store_inline_attachments_sync(
+                                    meta_backend,
+                                    child,
+                                    cancellable,
+                                    error,
+                                ) == GFALSE
+                            {
+                                ok = false;
+                            }
+                        }
+                        g_object_unref(child.cast());
+                        child =
+                            i_cal_component_get_next_component(component, I_CAL_VEVENT_COMPONENT);
+                    }
+                    ok
+                } else {
+                    let attach =
+                        i_cal_component_get_first_property(component, I_CAL_ATTACH_PROPERTY);
+                    if attach.is_null() {
+                        true
+                    } else {
+                        g_object_unref(attach.cast());
+                        e_cal_meta_backend_store_inline_attachments_sync(
+                            meta_backend,
+                            component,
+                            cancellable,
+                            error,
+                        ) != GFALSE
+                    }
+                };
+                if !stored {
+                    g_object_unref(component.cast());
+                    *out_component = ptr::null_mut();
+                    if !out_extra.is_null() && !(*out_extra).is_null() {
+                        g_free((*out_extra).cast());
+                        *out_extra = ptr::null_mut();
+                    }
+                    return GFALSE;
+                }
+                GTRUE
+            },
         )
     }
 }
@@ -534,19 +593,73 @@ unsafe extern "C" fn save_component_sync(
             cancellable,
             error,
             |sync, error| {
+                // Inline any local `file:` attachments on a cloned list so direct
+                // callers and ECalMetaBackend both hand inline binary ATTACH lines
+                // to the sync layer without mutating the caller's list.
+                let mut has_attachments = false;
+                let mut node = instances;
+                while !node.is_null() {
+                    let comp = (*node).data.cast::<ECalComponent>();
+                    if !comp.is_null() && e_cal_component_has_attachments(comp) != GFALSE {
+                        has_attachments = true;
+                        break;
+                    }
+                    node = (*node).next;
+                }
+                let mut cloned: *mut GSList = ptr::null_mut();
+                let effective_instances = if has_attachments {
+                    let mut ok = true;
+                    let mut node = instances;
+                    while !node.is_null() {
+                        let comp = (*node).data.cast::<ECalComponent>();
+                        if !comp.is_null() {
+                            let copy = e_cal_component_clone(comp);
+                            if !copy.is_null() {
+                                if ok && e_cal_component_has_attachments(copy) != GFALSE {
+                                    let ical = e_cal_component_get_icalcomponent(copy);
+                                    if !ical.is_null()
+                                        && e_cal_meta_backend_inline_local_attachments_sync(
+                                            meta_backend,
+                                            ical,
+                                            cancellable,
+                                            error,
+                                        ) == GFALSE
+                                    {
+                                        ok = false;
+                                    }
+                                }
+                                cloned = g_slist_prepend(cloned, copy.cast());
+                            }
+                        }
+                        node = (*node).next;
+                    }
+                    cloned = g_slist_reverse(cloned);
+                    if !ok {
+                        e_util_free_nullable_object_slist(cloned);
+                        return GFALSE;
+                    }
+                    cloned.cast_const()
+                } else {
+                    instances
+                };
+
                 // ECalBackend implements ETimezoneCache, resolving timezones for appointments.
-                ops::save_component(
+                let saved = ops::save_component(
                     sync,
                     overwrite_existing,
                     conflict_resolution,
-                    instances,
+                    effective_instances,
                     extra,
                     meta_backend.cast(),
                     scheduling::itip(opflags),
                     out_new_uid,
                     out_new_extra,
                     error,
-                )
+                );
+                if !cloned.is_null() {
+                    e_util_free_nullable_object_slist(cloned);
+                }
+                saved
             },
         )
     }

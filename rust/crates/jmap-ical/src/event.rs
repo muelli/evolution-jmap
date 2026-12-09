@@ -29,7 +29,7 @@ use crate::error::ICalError;
 const X_JMAP_UID: &str = "X-JMAP-UID";
 
 /// Parameter carrying map keys to preserve patch-in-place semantics across conversions.
-const X_JMAP_KEY: &str = "X-JMAP-KEY";
+pub(crate) const X_JMAP_KEY: &str = "X-JMAP-KEY";
 
 /// Default location key when `X-JMAP-KEY` is omitted.
 const INVENTED_KEY: &str = "l1";
@@ -1638,7 +1638,16 @@ pub fn writable(rule: &RecurrenceRule) -> bool {
 
 /// Renders a [`CalendarEvent`] as an iCalendar `VCALENDAR` string.
 pub fn event_to_ical(event: &CalendarEvent) -> String {
-    event_calendar(event, None).to_ics()
+    event_calendar_with_attachments(event, None, &[]).to_ics()
+}
+
+/// Renders an event as iCalendar, embedding downloaded JMAP blob links as
+/// inline binary `ATTACH` properties on the master `VEVENT`.
+pub fn event_to_ical_with_attachments(
+    event: &CalendarEvent,
+    attachments: &[crate::attachments::ResolvedAttachment],
+) -> String {
+    event_calendar_with_attachments(event, None, attachments).to_ics()
 }
 
 /// Renders an iTIP scheduling message payload (RFC 5546 3.2).
@@ -1650,6 +1659,14 @@ pub fn scheduling_ical(event: &CalendarEvent, method: &str, recurrence_id: Optio
 }
 
 pub fn event_calendar(event: &CalendarEvent, method: Option<&str>) -> Component {
+    event_calendar_with_attachments(event, method, &[])
+}
+
+fn event_calendar_with_attachments(
+    event: &CalendarEvent,
+    method: Option<&str>,
+    attachments: &[crate::attachments::ResolvedAttachment],
+) -> Component {
     let start = event.start.as_deref().and_then(to_ical_date_time);
     // Whether this event goes out as a date rather than a date-time, which is
     // the whole of `showWithoutTime` on this side. Decided once for the whole
@@ -1660,7 +1677,7 @@ pub fn event_calendar(event: &CalendarEvent, method: Option<&str>) -> Component 
         .is_some_and(|start| shows_without_time(event, start));
     let zone = event.time_zone.as_deref();
 
-    let mut vevent = vevent_of(event, as_a_date, zone, None);
+    let mut vevent = vevent_of_with_attachments(event, as_a_date, zone, None, attachments);
 
     for rule in event.recurrence_rule.iter() {
         if let Some(entry) = rule_to_rrule(rule, Ends::In(Zoned::named(zone)), as_a_date)
@@ -1937,6 +1954,16 @@ fn vevent_of(
     series_zone: Option<&str>,
     recurrence_id: Option<&str>,
 ) -> Component {
+    vevent_of_with_attachments(event, as_a_date, series_zone, recurrence_id, &[])
+}
+
+fn vevent_of_with_attachments(
+    event: &CalendarEvent,
+    as_a_date: bool,
+    series_zone: Option<&str>,
+    recurrence_id: Option<&str>,
+    attachments: &[crate::attachments::ResolvedAttachment],
+) -> Component {
     let mut vevent = Component::new("VEVENT");
 
     // EDS keys its cache on the iCalendar UID and passes it back to
@@ -2040,9 +2067,17 @@ fn vevent_of(
         vevent = vevent.with(line);
     }
 
-    // Emit ATTACH and IMAGE lines for external links.
-    for line in drawn_links(event) {
-        vevent = vevent.with(line);
+    // Emit ATTACH and IMAGE lines for external links not already emitted as binary blobs.
+    for (key, link) in event.links.iter().flatten() {
+        if attachments.iter().any(|att| att.key == *key) {
+            continue;
+        }
+        if let Some(line) = drawn_link(key, link) {
+            vevent = vevent.with(line);
+        }
+    }
+    for attachment in attachments {
+        vevent = vevent.with(crate::attachments::drawn_inline_attachment(attachment));
     }
 
     // Emit CATEGORIES tag list.
@@ -3466,6 +3501,9 @@ pub fn read_links(vevent: &ICalendarComponent) -> Option<BTreeMap<String, Value>
     let mut links = BTreeMap::new();
     let mut invented = 0;
     for (line, key) in lines.iter().zip(&keys) {
+        if entry_param(line, "VALUE").is_some_and(|value| value.eq_ignore_ascii_case("BINARY")) {
+            continue;
+        }
         let href = entry_raw_value(line);
         if !names_a_uri(&href) || fetched_locally(&href) || is_data_uri(&href) {
             continue;

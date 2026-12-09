@@ -544,6 +544,31 @@ pub fn to_gerror(failure: &SyncError) -> *mut GError {
             // SAFETY: code is valid enum value and message is copied.
             unsafe { e_client_error_create(E_CLIENT_ERROR_PERMISSION_DENIED, message.as_ptr()) }
         }
+        SyncError::AttachmentTooLarge {
+            filename,
+            size,
+            limit,
+        } => invalid_arg_gerror(&attachment_too_large(filename, *size, *limit)),
+    }
+}
+
+/// Translates user-facing message when an attachment exceeds `maxSizeUpload`.
+fn attachment_too_large(filename: &str, size: u64, limit: Option<u64>) -> String {
+    let size_text = size.to_string();
+    match limit {
+        Some(limit) => {
+            let limit_text = limit.to_string();
+            translate_with(
+                // TRANSLATORS: shown when a file attached to a calendar event exceeds the server upload limit. %1$s is the filename, %2$s is the file size in bytes, and %3$s is the server limit in bytes.
+                c"The attachment \"%1$s\" (%2$s bytes) exceeds the server upload limit (%3$s bytes), so the event was not saved.",
+                &[filename, size_text.as_str(), limit_text.as_str()],
+            )
+        }
+        None => translate_with(
+            // TRANSLATORS: shown when a file attached to a calendar event exceeds the server upload limit. %1$s is the filename and %2$s is the file size in bytes.
+            c"The attachment \"%1$s\" (%2$s bytes) exceeds the server upload limit, so the event was not saved.",
+            &[filename, size_text.as_str()],
+        ),
     }
 }
 
