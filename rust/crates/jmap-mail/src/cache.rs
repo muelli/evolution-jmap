@@ -1052,6 +1052,52 @@ mod tests {
         std::fs::remove_dir_all(&directory).unwrap();
     }
 
+    /// The six random characters are not all one repeat of the first. Each
+    /// comes from its own digit of the hash, not a division by the wrong
+    /// amount that leaves every later digit equal to the first.
+    #[test]
+    fn a_temporary_name_does_not_repeat_one_character() {
+        let directory = scratch_directory();
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("M1");
+        let path = path.to_str().unwrap();
+
+        let (temporary, file) = create_temporary(path).unwrap();
+        drop(file);
+
+        let suffix = &temporary[path.len() + 1..];
+        let first = suffix.chars().next().unwrap();
+        assert!(
+            suffix.chars().any(|c| c != first),
+            "every character of {suffix:?} is the same"
+        );
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    /// An error that is not a name collision ends the call at once; the
+    /// retry loop is only for `ErrorKind::AlreadyExists`. A missing
+    /// directory gives such an error without depending on a name clash.
+    #[test]
+    fn create_temporary_returns_at_once_on_an_error_that_is_not_a_collision() {
+        let path = std::env::temp_dir().join(format!(
+            "jmap-mail-cache-missing-directory-{}",
+            std::process::id()
+        ));
+        let path = path.join("M1");
+        let path = path.to_str().unwrap();
+
+        let before = TEMPORARY_NAMES.load(Ordering::Relaxed);
+        let result = create_temporary(path);
+        let after = TEMPORARY_NAMES.load(Ordering::Relaxed);
+
+        assert!(result.is_err(), "a missing directory did not fail the open");
+        assert_eq!(
+            after - before,
+            1,
+            "the call retried an error that was not a collision"
+        );
+    }
+
     fn scratch_directory() -> std::path::PathBuf {
         std::env::temp_dir().join(format!(
             "jmap-mail-cache-unit-{}-{}",

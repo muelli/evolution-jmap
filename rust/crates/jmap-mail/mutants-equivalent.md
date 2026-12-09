@@ -334,6 +334,34 @@ fixed, 11 out of scope for this build's environment.
   `a_uid_with_underscore_or_dash_is_a_key` in `tests/cache.rs` stores and
   reads back uids using each; verified red against this exact mutant by hand
   before adding it.
+- `crates/jmap-mail/src/cache.rs:629:19` (`create_temporary`), `replace /=
+  with %=`. Fixed this session: no prior test checked that the six random
+  characters of a temporary name differ from one another. Under the
+  mutant, dividing by the alphabet length became a second modulo, so every
+  character after the first repeated the first. New test
+  `a_temporary_name_does_not_repeat_one_character` in `src/cache.rs`'s own
+  `tests` module checks this; verified red against this exact mutant by
+  hand before adding it.
+- `crates/jmap-mail/src/cache.rs:639:27` and `:639:40` (`create_temporary`),
+  `replace match guard ... with true` and `replace == with !=`. Fixed this
+  session: no prior test checked that an error other than a name collision
+  ends the call at once, instead of retrying it as if it were one. New test
+  `create_temporary_returns_at_once_on_an_error_that_is_not_a_collision`
+  gives the call a missing directory (a `NotFound`, not an
+  `AlreadyExists`) and counts the retries through `TEMPORARY_NAMES`;
+  verified red against both mutants by hand before adding it.
+
+One mutant in `create_temporary` stays genuinely missed:
+
+- `crates/jmap-mail/src/cache.rs:639:27`, `replace match guard ... with
+  false`. This only changes behaviour on an actual name collision (two
+  calls landing on the same six random characters), and nothing in this
+  crate can force that: the name comes from `RandomState::new().hash_one`,
+  reseeded on every call, so a test cannot predict or pre-create the exact
+  name `create_temporary` is about to try. Forcing a collision by
+  pre-creating every possible name is not practical either (six characters
+  from a 62-character alphabet). Needs an injectable source of randomness
+  this file does not have, not a better test of the retry logic.
 
 Two mutants stay genuinely missed, both in `MessageCache::store`'s non-atomic
 arm (`#[cfg(not(camel_data_cache_atomic))]`, the one this build's EDS 3.52.3
