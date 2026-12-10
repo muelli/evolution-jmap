@@ -378,7 +378,8 @@ fn start_for_chooses_websocket_when_advertised_with_supports_push() {
     );
 
     let deadline = Instant::now() + Duration::from_secs(5);
-    while REFRESHES.load(Ordering::SeqCst) == 0 {
+    // The first connect gives one refresh, and the StateChange gives one more.
+    while REFRESHES.load(Ordering::SeqCst) < 2 {
         assert!(
             Instant::now() < deadline,
             "websocket StateChange never triggered start_for refresh"
@@ -414,6 +415,8 @@ fn start_for_chooses_websocket_when_advertised_with_supports_push() {
     }
     .expect("start_for_with must start over WebSocket");
     assert!(push_with.is_websocket());
+    rx.recv_timeout(Duration::from_secs(5))
+        .expect("the first connect of start_for_with refreshes one time");
     let matched = rx
         .recv_timeout(Duration::from_secs(5))
         .expect("start_for_with must deliver matched types from WebSocket StateChange");
