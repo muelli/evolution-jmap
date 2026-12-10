@@ -389,6 +389,31 @@ mod tests {
     }
 
     #[test]
+    fn load_and_grant_are_offered_from_calendars_alone() {
+        let server = MockServer::builder()
+            .without_capability(jmap_proto::session::CAPABILITY_CONTACTS)
+            .without_capability(jmap_proto::session::CAPABILITY_MAIL)
+            .start();
+        // `AccountFeatures` needs mail, so take them from a full server with the same account.
+        let full = MockServer::builder().start();
+        let features = link_to(&full).features;
+        assert_eq!(features.account_id, server.account_id());
+        let client = Client::connect(server.origin(), Credentials::none()).unwrap();
+        let link = AccountLink::without_refresh(client, features);
+
+        assert!(load(&link).unwrap().offered, "load");
+        let granted = grant(
+            &link,
+            &Id::new("P-bob"),
+            CalendarDelegationLevel::Author,
+            AddressBookDelegationLevel::None,
+            MailDelegationLevel::None,
+        )
+        .unwrap();
+        assert!(granted.offered, "grant");
+    }
+
+    #[test]
     fn revoke_clears_both_levels_and_the_delegate_drops_from_the_list() {
         let bob = Id::new("P-bob");
         let server = MockServer::builder().start();
