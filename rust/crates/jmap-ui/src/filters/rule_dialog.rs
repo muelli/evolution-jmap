@@ -1968,4 +1968,63 @@ mod tests {
     fn the_combine_combo_lists_all_before_any() {
         assert_eq!(COMBINE_CHOICES, [Combine::All, Combine::Any]);
     }
+
+    /// Edit opens the dialog with the rule as it stands: each combo shows
+    /// the draft's choice, so OK with no change gives the same rule back.
+    /// Needs a display; skips without one.
+    #[test]
+    fn an_unchanged_dialog_gives_back_the_draft_it_opened_with() {
+        crate::gtk_test_main::run(|| {
+            // SAFETY: no arguments. GTK stays on this thread for the whole test.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            let folders = [
+                Folder {
+                    id: "m1".to_owned(),
+                    name: "Inbox".to_owned(),
+                },
+                Folder {
+                    id: "m2".to_owned(),
+                    name: "Lists".to_owned(),
+                },
+            ];
+            let mut draft = RuleDraft::new();
+            draft.name = "Lists".to_owned();
+            draft.combine = Combine::Any;
+            draft.add_condition(Condition {
+                field: Field::Header("List-Id".to_owned()),
+                op: Op::Matches,
+                value: "*gnome*".to_owned(),
+            });
+            draft.add_condition(Condition {
+                field: Field::Size,
+                op: Op::Under,
+                value: "100".to_owned(),
+            });
+            draft.add_action(Action::MoveTo(folders[1].clone()));
+            draft.add_action(Action::Flag);
+            draft.stop = true;
+            // SAFETY: a plain toplevel window stands in for the live page;
+            // `build_rule_dialog` only passes it to `gtk_widget_get_toplevel`
+            // via `parent_on`. Both widgets are destroyed before returning.
+            unsafe {
+                let window = gtk_window_new(0);
+                let dialog = build_rule_dialog(
+                    window.cast(),
+                    c"Test",
+                    &draft,
+                    &folders,
+                    &extensions(&["fileinto", "imap4flags"]),
+                );
+
+                let read = read_draft(state(dialog.cast()).unwrap());
+
+                gtk_widget_destroy(dialog);
+                gtk_widget_destroy(window);
+                assert_eq!(read, Ok(draft));
+            }
+        });
+    }
 }
