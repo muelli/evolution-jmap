@@ -553,6 +553,25 @@ fn a_change_in_an_entry_asks_the_page_again_and_updates_the_status() {
 }
 
 #[test]
+fn the_offline_option_of_an_existing_mail_account_shows_on_the_page() {
+    let _gtk = GTK.lock().unwrap_or_else(|e| e.into_inner());
+    if !gtk() {
+        return;
+    }
+    let page = Page::new();
+    let source = Source::mail_account(true);
+    page.set_source(&source);
+    assert!(!stay_synchronized(page.collection()));
+
+    let _widgets = page.insert_widgets();
+
+    assert!(
+        stay_synchronized(page.collection()),
+        "the offline option of the account was not offered"
+    );
+}
+
+#[test]
 fn auto_configure_takes_a_jmap_result_of_the_lookup() {
     let _gtk = GTK.lock().unwrap_or_else(|e| e.into_inner());
     if !gtk() {
@@ -598,4 +617,31 @@ fn auto_configure_takes_a_jmap_result_of_the_lookup() {
     );
     // SAFETY: the test owns the lookup.
     unsafe { g_object_unref(lookup.cast()) };
+}
+
+#[test]
+fn a_new_account_opens_the_page_with_empty_entries_and_a_reason() {
+    let _gtk = GTK.lock().unwrap_or_else(|e| e.into_inner());
+    if !gtk() {
+        return;
+    }
+    let page = Page::new();
+
+    // A critical from GTK aborts the test here.
+    let widgets = page.insert_widgets();
+
+    assert_eq!(Widgets::text(widgets.server()), "");
+    assert_eq!(Widgets::text(widgets.user()), "");
+    let reason = widgets.status_text();
+    assert!(
+        reason
+            .as_deref()
+            .is_some_and(|r| r.contains("email address")),
+        "no reason for an account with no address: {reason:?}"
+    );
+    assert_eq!(
+        page.account().connection.host,
+        "",
+        "the page changed the account"
+    );
 }
