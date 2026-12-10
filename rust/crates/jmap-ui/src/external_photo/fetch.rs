@@ -151,6 +151,20 @@ mod tests {
         assert!(error.contains("404"), "unexpected error: {error}");
     }
 
+    /// A photo of exactly the limit, 512 KiB, is accepted.
+    #[test]
+    fn a_photo_of_exactly_the_limit_is_accepted() {
+        let limit = 512 * 1024;
+        let mut response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: {limit}\r\n\r\n"
+        )
+        .into_bytes();
+        response.extend(std::iter::repeat_n(b'A', limit));
+        let url = serve_once(Box::leak(response.into_boxed_slice()));
+        let photo = fetch_external_photo(&url).expect("a photo of the limit is a photo");
+        assert_eq!(photo.bytes.len(), limit);
+    }
+
     #[test]
     fn an_oversized_body_is_rejected() {
         let mut response =

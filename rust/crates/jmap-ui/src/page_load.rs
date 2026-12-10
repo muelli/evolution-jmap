@@ -479,6 +479,24 @@ mod tests {
     use super::*;
     use crate::link::ShellOffline;
 
+    /// The page keeps its account source for each later load. Each call
+    /// gives a new reference to the same source and keeps the source.
+    #[test]
+    fn the_kept_source_comes_back_for_each_load() {
+        let mut wait = LoadWait::default();
+        assert!(wait.source().is_none(), "a new page has no source");
+        // SAFETY: no file and no main context. The source owns no other object.
+        let raw =
+            unsafe { eds_sys::e_source_new(ptr::null_mut(), ptr::null_mut(), ptr::null_mut()) };
+        assert!(!raw.is_null(), "no test source");
+        // SAFETY: a live source, and this call's only reference to it.
+        wait.set_source(unsafe { SendSource::adopt(raw) });
+        for load in 1..=2 {
+            let source = wait.source().expect("the page keeps its source");
+            assert_eq!(source.as_ptr(), raw, "load {load} got another source");
+        }
+    }
+
     fn settled(outcome: LoadOutcome<u8>, shell_offline: bool) -> Settled<u8> {
         let _shell = ShellOffline::set(shell_offline);
         // SAFETY: a test has no shell; the answer comes from `ShellOffline`.
