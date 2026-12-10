@@ -7,6 +7,10 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 ## 0.8.2 (unreleased)
 
+- When you redirected a message and chose *Send Later*, the scheduled send
+  used the original sender and recipients of the message, not your address
+  and the addresses you typed. Now a scheduled redirect goes to the
+  recipients of the redirect only, as *Send* does.
 - The position of an event (`GEO`) was lost when you imported an `.ics` file
   or received an invitation. Now it is sent to the server as the coordinates
   of the event's place, and coordinates from the server show in Evolution.
