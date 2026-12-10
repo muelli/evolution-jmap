@@ -382,3 +382,84 @@ fn a_non_not_found_refusal_of_the_original_removal_fails_the_move() {
         "the copy itself must still have happened; calls: {calls:?}"
     );
 }
+
+/// A sign-in failure of `Email/copy` is not an answer about the copy path.
+/// The move fails with that error and does not try `Blob/copy`.
+#[test]
+fn a_sign_in_failure_of_email_copy_fails_the_move() {
+    let accounts = Accounts::start();
+    accounts
+        .fixture
+        .server
+        .fail_next_method_with_status("Email/copy", 401);
+
+    let filing = Filing::moved(accounts.own_inbox.clone(), accounts.shared_archive.clone())
+        .into_other_account(OtherAccount::Shared(accounts.shared.clone()));
+    let error = accounts
+        .fixture
+        .sync()
+        .transfer_as(&accounts.fixture.account_id, &accounts.uid, &filing)
+        .expect_err("a refused sign-in must fail the move");
+
+    match error {
+        SyncError::Client(error) => assert!(error.is_unauthorized(), "{error}"),
+        other => panic!("expected the sign-in failure, not {other}"),
+    }
+    let calls = accounts.calls();
+    assert!(
+        !calls.iter().any(|call| call == "Blob/copy"),
+        "a sign-in failure must not start the next path; calls: {calls:?}"
+    );
+    assert!(accounts.own_has(&accounts.uid), "the original stays");
+}
+
+/// An original in two mailboxes is taken out of the source by `Email/set`
+/// update, not destroyed. A refusal of that update other than `notFound`
+/// fails the move, so the user does not see a move that did not happen.
+#[test]
+fn a_refused_update_of_an_original_in_two_mailboxes_fails_the_move() {
+    let accounts = Accounts::start();
+    let own_archive = accounts.fixture.seed_mailbox("Archive", None);
+    accounts.fixture.edit(|account| {
+        account
+            .emails
+            .get_mut(&accounts.uid)
+            .expect("the seeded message")
+            .mailbox_ids = Some(
+            [
+                (accounts.own_inbox.clone(), true),
+                (own_archive.clone(), true),
+            ]
+            .into_iter()
+            .collect(),
+        );
+    });
+    accounts
+        .fixture
+        .server
+        .fail_next_email_set_update(accounts.uid.clone(), jmap_proto::error::set::FORBIDDEN);
+
+    let filing = Filing::moved(accounts.own_inbox.clone(), accounts.shared_archive.clone())
+        .into_other_account(OtherAccount::Shared(accounts.shared.clone()));
+    let error = accounts
+        .fixture
+        .sync()
+        .transfer_as(&accounts.fixture.account_id, &accounts.uid, &filing)
+        .expect_err("a forbidden update of the original must fail the move");
+
+    match error {
+        SyncError::Client(jmap_client::Error::Set(set_error)) => {
+            assert_eq!(set_error.error_type, jmap_proto::error::set::FORBIDDEN);
+        }
+        other => panic!("expected a forbidden Set error, not {other}"),
+    }
+    let calls = accounts.calls();
+    assert!(
+        calls.iter().any(|call| call == "Email/copy"),
+        "the copy itself happened; calls: {calls:?}"
+    );
+    assert!(
+        accounts.own_has(&accounts.uid),
+        "the original is still in its source mailbox"
+    );
+}
