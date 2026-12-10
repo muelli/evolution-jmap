@@ -627,3 +627,173 @@ fn a_second_transfer_of_a_row_that_waits_is_refused_while_offline() {
         "the row of a copied message must stay"
     );
 }
+
+/// The server refuses the message in the other account, for example for its
+/// quota. The move stops: the message stays in the own Inbox, on the server
+/// and in the list, and the user sees the reason of the server.
+#[test]
+fn a_move_into_a_shared_mailbox_that_the_server_refuses_keeps_the_message() {
+    let fixture = Fixture::start_with(MockServer::builder().reject_email_import("overQuota"));
+
+    let moved = fixture.transfer(
+        fixture.own_inbox,
+        fixture.shared_archive,
+        &fixture.own_uid,
+        true,
+    );
+
+    assert!(!moved.ok, "a refused move worked");
+    assert!(
+        moved.message().contains("overQuota"),
+        "the error must give the reason of the server: {}",
+        moved.message()
+    );
+    assert!(
+        fixture.has_message(&fixture.own_account, &fixture.own_uid),
+        "a refused move must keep the original"
+    );
+    assert!(
+        fixture
+            .in_mailbox(&fixture.shared_account, &fixture.shared_archive_id)
+            .is_empty(),
+        "nothing may land in the mailbox of Bob"
+    );
+    assert_eq!(
+        listed(fixture.own_inbox),
+        vec![fixture.own_uid.to_string()],
+        "the row must stay in the Inbox"
+    );
+}
+
+/// A copy into a shared mailbox waits on the row while the store has no
+/// connection. When the user files the same row again after the reconnect,
+/// the copy that waits goes first, then the new filing.
+#[test]
+fn a_held_copy_into_a_shared_mailbox_goes_first_when_the_row_is_filed_again() {
+    let fixture = Fixture::start();
+    assert!(fixture.account.jmap().drop_connection());
+    fixture
+        .transfer_straight(
+            fixture.own_inbox,
+            fixture.shared_archive,
+            &fixture.own_uid,
+            false,
+        )
+        .expect_ok();
+    fixture.reconnect();
+
+    fixture
+        .transfer(
+            fixture.own_inbox,
+            fixture.own_archive,
+            &fixture.own_uid,
+            true,
+        )
+        .expect_ok();
+
+    assert_eq!(
+        fixture.in_mailbox(&fixture.shared_account, &fixture.shared_archive_id),
+        vec![(print(&fixture.own_raw), vec!["$seen".to_owned()])],
+        "the copy that waited must land in the mailbox of Bob"
+    );
+    assert_eq!(
+        fixture.in_mailbox(&fixture.own_account, &fixture.own_archive_id),
+        vec![(print(&fixture.own_raw), vec!["$seen".to_owned()])],
+        "the new move must land in the own Archive"
+    );
+    assert!(
+        listed(fixture.own_inbox).is_empty(),
+        "the row of the moved message must leave the Inbox"
+    );
+}
+
+/// The copy that waits on the row is refused after the reconnect. A new
+/// filing of the row then fails with that reason, and does not go to the
+/// server: the user sees why, and the message stays where it is.
+#[test]
+fn a_refused_held_copy_stops_the_next_filing_of_the_row() {
+    let fixture = Fixture::start_with(MockServer::builder().reject_email_import("overQuota"));
+    assert!(fixture.account.jmap().drop_connection());
+    fixture
+        .transfer_straight(
+            fixture.own_inbox,
+            fixture.shared_archive,
+            &fixture.own_uid,
+            false,
+        )
+        .expect_ok();
+    fixture.reconnect();
+
+    let moved = fixture.transfer(
+        fixture.own_inbox,
+        fixture.own_archive,
+        &fixture.own_uid,
+        true,
+    );
+
+    assert!(!moved.ok, "a filing behind a refused copy worked");
+    assert!(
+        moved.message().contains("overQuota"),
+        "the error must give the reason of the server: {}",
+        moved.message()
+    );
+    assert!(
+        fixture
+            .in_mailbox(&fixture.own_account, &fixture.own_archive_id)
+            .is_empty(),
+        "the new move must not reach the server"
+    );
+    assert_eq!(
+        listed(fixture.own_inbox),
+        vec![fixture.own_uid.to_string()],
+        "the row must stay in the Inbox"
+    );
+}
+
+/// A queued move puts a row in the destination folder before the server
+/// has the message there. While the store has no connection, a move of that
+/// row into a shared mailbox is refused: the message is not in that mailbox
+/// on the server yet.
+#[test]
+fn an_offline_move_of_the_row_a_queued_move_placed_into_a_shared_mailbox_is_refused() {
+    let fixture = Fixture::start();
+    assert!(fixture.account.jmap().drop_connection());
+    fixture
+        .transfer_straight(
+            fixture.own_inbox,
+            fixture.own_archive,
+            &fixture.own_uid,
+            true,
+        )
+        .expect_ok();
+    assert_eq!(
+        listed(fixture.own_archive),
+        vec![fixture.own_uid.to_string()],
+        "the queued move must show the row in the Archive"
+    );
+
+    let onward = fixture.transfer_straight(
+        fixture.own_archive,
+        fixture.shared_archive,
+        &fixture.own_uid,
+        true,
+    );
+
+    assert!(
+        !onward.ok,
+        "a move of a row the server has not filed worked"
+    );
+    fixture.reconnect();
+    assert!(synchronize(fixture.own_archive), "the replay failed");
+    assert_eq!(
+        fixture.in_mailbox(&fixture.own_account, &fixture.own_archive_id),
+        vec![(print(&fixture.own_raw), vec!["$seen".to_owned()])],
+        "the first move must still land in the own Archive"
+    );
+    assert!(
+        fixture
+            .in_mailbox(&fixture.shared_account, &fixture.shared_archive_id)
+            .is_empty(),
+        "the refused move must not reach the mailbox of Bob"
+    );
+}
