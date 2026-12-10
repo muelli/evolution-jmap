@@ -647,6 +647,52 @@ pub fn drawn_place(event: &CalendarEvent) -> Option<(&String, &str)> {
         .find_map(|(key, location)| Some((key, place_name(location)?)))
 }
 
+/// The place whose coordinates a component writes on its `GEO` line: the key
+/// of the entry, then latitude and longitude as the `geo:` URI spells them.
+///
+/// The first entry with readable coordinates wins, as `GEO` can occur only
+/// once (RFC 5545 3.6.1). Altitude and URI parameters have no `GEO` form.
+pub fn drawn_geo(event: &CalendarEvent) -> Option<(&String, &str, &str)> {
+    event
+        .locations
+        .iter()
+        .flatten()
+        .find_map(|(key, location)| {
+            let (latitude, longitude) = geo_uri_position(location.get("coordinates")?.as_str()?)?;
+            Some((key, latitude, longitude))
+        })
+}
+
+/// Latitude and longitude of a `geo:` URI (RFC 5870), or `None` when the text
+/// is not one or a value is out of range.
+pub fn geo_uri_position(uri: &str) -> Option<(&str, &str)> {
+    let scheme = uri.get(..4)?;
+    if !scheme.eq_ignore_ascii_case("geo:") {
+        return None;
+    }
+    let position = uri[4..].split(';').next()?;
+    let mut parts = position.split(',');
+    let (latitude, longitude) = (parts.next()?, parts.next()?);
+    let third = parts.next();
+    if parts.next().is_some() || third.is_some_and(|altitude| altitude.parse::<f64>().is_err()) {
+        return None;
+    }
+    valid_position(latitude, longitude).then_some((latitude, longitude))
+}
+
+/// Whether two texts are a decimal latitude and longitude in range.
+fn valid_position(latitude: &str, longitude: &str) -> bool {
+    let number = |text: &str| {
+        text.parse::<f64>()
+            .ok()
+            .filter(|n| n.is_finite() && !text.contains(['e', 'E', 'n', 'N', 'i', 'I']))
+    };
+    matches!(
+        (number(latitude), number(longitude)),
+        (Some(lat), Some(lon)) if (-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lon)
+    )
+}
+
 /// The `name` of one Location, or `None` if absent, empty, or non-text.
 pub fn place_name(location: &Value) -> Option<&str> {
     location
@@ -2062,6 +2108,16 @@ fn vevent_of_with_attachments(
         vevent = vevent.with(make_entry("LOCATION", name).with_named_param(X_JMAP_KEY, key));
     }
 
+    // Emit GEO for the first place whose coordinates are a `geo:` URI
+    // (RFC 5545 3.8.1.6, RFC 8984 4.2.5).
+    if let Some((key, latitude, longitude)) = drawn_geo(event) {
+        let entry = ICalendarEntry::new(ICalendarProperty::Geo)
+            .with_value(ICalendarValue::Text(latitude.to_owned()))
+            .with_value(ICalendarValue::Text(longitude.to_owned()))
+            .with_named_param(X_JMAP_KEY, key);
+        vevent = vevent.with(entry);
+    }
+
     // Emit CONFERENCE lines for virtual locations.
     for line in drawn_conferences(event) {
         vevent = vevent.with(line);
@@ -3420,15 +3476,51 @@ pub fn read_participants(vevent: &ICalendarComponent) -> Option<BTreeMap<String,
 /// Use `X_JMAP_KEY` when valid; otherwise use `INVENTED_KEY`.
 /// Return `None` when the component defines no location.
 pub fn read_locations(vevent: &ICalendarComponent) -> Option<BTreeMap<String, Value>> {
-    let property = component_entry(vevent, "LOCATION")?;
-    let name = entry_text(property);
-    if name.is_empty() {
-        return None;
+    let key_of = |entry: &ICalendarEntry| {
+        entry_param(entry, X_JMAP_KEY)
+            .filter(|key| names_map_entry(key))
+            .unwrap_or_else(|| INVENTED_KEY.to_owned())
+    };
+    let mut places = BTreeMap::new();
+    if let Some(property) = component_entry(vevent, "LOCATION") {
+        let name = entry_text(property);
+        if !name.is_empty() {
+            places.insert(key_of(property), json!({"@type": "Location", "name": name}));
+        }
     }
-    let key = entry_param(property, X_JMAP_KEY)
-        .filter(|key| names_map_entry(key))
-        .unwrap_or_else(|| INVENTED_KEY.to_owned());
-    Some([(key, json!({"@type": "Location", "name": name}))].into())
+    if let Some((property, coordinates)) =
+        component_entry(vevent, "GEO").and_then(|property| Some((property, read_geo(property)?)))
+    {
+        // A GEO without its own key belongs to the place of the LOCATION line.
+        let key = match entry_param(property, X_JMAP_KEY).filter(|key| names_map_entry(key)) {
+            Some(key) => key,
+            None => places
+                .keys()
+                .next()
+                .cloned()
+                .unwrap_or_else(|| INVENTED_KEY.to_owned()),
+        };
+        let place = places
+            .entry(key)
+            .or_insert_with(|| json!({"@type": "Location"}));
+        place["coordinates"] = Value::String(coordinates);
+    }
+    (!places.is_empty()).then_some(places)
+}
+
+/// The `geo:` URI (RFC 5870) of a `GEO` line, or `None` when its values are
+/// not a latitude and longitude in range.
+fn read_geo(property: &ICalendarEntry) -> Option<String> {
+    let [latitude, longitude] = property.values.as_slice() else {
+        return None;
+    };
+    let text = |value: &ICalendarValue| match value {
+        ICalendarValue::Float(number) => Some(number.to_string()),
+        ICalendarValue::Text(text) => Some(text.trim().to_owned()),
+        _ => None,
+    };
+    let (latitude, longitude) = (text(latitude)?, text(longitude)?);
+    valid_position(&latitude, &longitude).then(|| format!("geo:{latitude},{longitude}"))
 }
 
 /// Parse `CONFERENCE` properties into a virtual locations map (RFC 7986 §5.11).

@@ -17327,11 +17327,9 @@ fn differential_oracle_geo_and_locations_coordinates_vs_single_string_name_and_k
     // RFC 5545 section 3.8.1.6 defines GEO (latitude and longitude).
     // Stalwart v1.0.0 converts GEO into Location.coordinates (RFC 5870 geo: URI)
     // and synthesizes map keys from UUID5 or JSID parameters.
-    // In contrast, jmap-ical maps incoming LOCATION text to locations with
-    // a stable positional key ("1" or X-JMAP-KEY) and drops GEO on import.
-    // Rationale: Evolution Data Server models appointment location as a single
-    // string (e_cal_component_get_location). jmap-cal-sync patches
-    // locations/<key>/name in place, so stable keys avoid churn.
+    // jmap-ical also converts GEO into the coordinates of the LOCATION entry,
+    // but keeps its stable positional key ("l1" or X-JMAP-KEY), because
+    // jmap-cal-sync patches locations/<key>/name in place.
     let ics = "BEGIN:VCALENDAR\r\n\
 VERSION:2.0\r\n\
 PRODID:-//Example Exporter//EN\r\n\
@@ -17347,7 +17345,6 @@ END:VCALENDAR\r\n";
 
     let event = ical_to_event(ics).expect("parse ics");
 
-    // Location name is parsed into locations with positional key "l1"
     let locs = event.locations.as_ref().expect("locations must be present");
     assert_eq!(locs.len(), 1);
     let loc = locs.get("l1").expect("key l1");
@@ -17357,22 +17354,21 @@ END:VCALENDAR\r\n";
         Some("Conference Room B")
     );
     assert_eq!(
-        loc.get("coordinates"),
-        None,
-        "coordinates must not be populated in single-string model"
+        loc.get("coordinates").and_then(|v| v.as_str()),
+        Some("geo:37.386013,-122.082932")
     );
-
-    // GEO is dropped on import without polluting extra
     assert!(!event.extra.contains_key("geo"));
     assert!(!event.extra.contains_key("GEO"));
 
-    // Outbound emission writes LOCATION with X-JMAP-KEY:l1, omits GEO
     let out = event_to_ical(&event);
     assert_eq!(
         line(&out, "LOCATION;"),
         "LOCATION;X-JMAP-KEY=l1:Conference Room B"
     );
-    assert!(without(&out, "GEO"));
+    assert_eq!(
+        line(&out, "GEO;"),
+        "GEO;X-JMAP-KEY=l1:37.386013;-122.082932"
+    );
 }
 
 #[test]
