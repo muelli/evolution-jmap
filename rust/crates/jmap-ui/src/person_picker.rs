@@ -449,9 +449,18 @@ mod tests {
         GTK_MESSAGE_ERROR, GTK_MESSAGE_INFO, GTK_MESSAGE_WARNING, gtk_info_bar_get_message_type,
         gtk_label_get_text,
     };
-    use glib_sys::gboolean;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use std::ffi::c_void;
+
+    use evo_sys::GtkTreeSelection;
+    use glib_sys::{
+        G_SOURCE_CONTINUE, G_SOURCE_REMOVE, GList, g_idle_add, g_list_free, g_source_remove,
+        gboolean,
+    };
     use jmap_client::{Client, Credentials};
     use jmap_mock::MockServer;
+    use jmap_proto::principals::Principal;
 
     use super::*;
     use crate::session_cache::AccountFeatures;
@@ -460,6 +469,13 @@ mod tests {
         fn gtk_init_check(argc: *mut c_int, argv: *mut *mut *mut c_char) -> gboolean;
         fn gtk_widget_get_sensitive(widget: *mut GtkWidget) -> gboolean;
         fn gtk_widget_get_visible(widget: *mut GtkWidget) -> gboolean;
+        fn gtk_button_new() -> *mut GtkWidget;
+        fn gtk_button_clicked(button: *mut GtkWidget);
+        fn gtk_dialog_response(dialog: *mut GtkWidget, response: c_int);
+        fn gtk_window_list_toplevels() -> *mut GList;
+        fn gtk_tree_path_new_first() -> *mut c_void;
+        fn gtk_tree_path_free(path: *mut c_void);
+        fn gtk_tree_selection_select_path(selection: *mut GtkTreeSelection, path: *mut c_void);
     }
 
     // Not wrapped in `N_`: these are test fixtures, not real UI text, and
@@ -591,6 +607,85 @@ mod tests {
                 );
                 gtk_widget_destroy(picker);
                 gtk_widget_destroy(parent);
+            }
+        });
+    }
+
+    /// The idle callback of the Find test answered the picker.
+    static ANSWERED: AtomicBool = AtomicBool::new(false);
+
+    /// Waits for the running picker, gives it one match, selects that match
+    /// and clicks Select.
+    unsafe extern "C" fn select_the_only_match(_data: gpointer) -> gboolean {
+        // SAFETY: the list and its windows are live on this thread. The list
+        // is freed below; GTK owns the windows. The picker runs, thus it is live.
+        unsafe {
+            let list = gtk_window_list_toplevels();
+            let mut picker = ptr::null_mut::<GtkWidget>();
+            let mut node = list;
+            while !node.is_null() {
+                let window = (*node).data.cast::<GtkWidget>();
+                if PICKER_STATE.get(window.cast()).is_some() {
+                    picker = window;
+                }
+                node = (*node).next;
+            }
+            g_list_free(list);
+            if picker.is_null() {
+                return G_SOURCE_CONTINUE;
+            }
+            let mut bob = Principal::default();
+            bob.id = Some(Id::new("P-bob"));
+            bob.name = "Bob".to_owned();
+            apply_outcome(picker.cast(), Ok(PrincipalSearch::Found(vec![bob])));
+            let view = PICKER_STATE
+                .get(picker.cast())
+                .map(|cell| cell.borrow().view)
+                .expect("a picker from `build`");
+            let path = gtk_tree_path_new_first();
+            gtk_tree_selection_select_path(gtk_tree_view_get_selection(view.cast()), path);
+            gtk_tree_path_free(path);
+            ANSWERED.store(true, Ordering::SeqCst);
+            gtk_dialog_response(picker, GTK_RESPONSE_OK);
+        }
+        G_SOURCE_REMOVE
+    }
+
+    /// A click on Find opens the picker. The person that the user selects
+    /// there goes into the entry of the dialog as a principal id.
+    #[test]
+    fn find_writes_the_selected_person_into_the_entry() {
+        crate::gtk_test_main::run(|| {
+            // SAFETY: a fresh dialog with its children, on the GTK thread; the
+            // dialog is destroyed below.
+            unsafe {
+                if gtk_init_check(ptr::null_mut(), ptr::null_mut()) == GFALSE {
+                    eprintln!("skipped: no display for GTK");
+                    return;
+                }
+                let server = MockServer::builder().start();
+                let client = Client::connect(server.origin(), Credentials::none()).unwrap();
+                let features = AccountFeatures::from_session(&client.session()).unwrap();
+                let link = Arc::new(AccountLink::without_refresh(client, features));
+                let dialog = gtk_dialog_new();
+                let find = gtk_button_new();
+                let entry = gtk_entry_new();
+                let area = gtk_dialog_get_content_area(dialog.cast());
+                gtk_container_add(area.cast(), find);
+                gtk_container_add(area.cast(), entry);
+                connect_find(dialog, find, entry, link, &TEST_TEXTS);
+                ANSWERED.store(false, Ordering::SeqCst);
+                let source = g_idle_add(Some(select_the_only_match), ptr::null_mut());
+                gtk_button_clicked(find);
+                let filled =
+                    crate::gtk_test_main::pump_until(|| !widget::get_text(entry.cast()).is_empty());
+                if !ANSWERED.load(Ordering::SeqCst) {
+                    g_source_remove(source);
+                }
+                let text = widget::get_text(entry.cast());
+                gtk_widget_destroy(dialog);
+                assert!(filled, "the entry stayed empty after the choice");
+                assert_eq!(text, "P-bob");
             }
         });
     }

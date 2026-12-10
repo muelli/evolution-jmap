@@ -421,3 +421,44 @@ unsafe fn show(view: *mut EShellView, notice: &Notice) -> Option<WeakBackend> {
         Some(weak)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use jmap_tracing_capture::capture;
+    use tracing::Level;
+
+    use super::*;
+
+    fn notice_with(secondary: &str) -> Notice {
+        Notice {
+            primary: "The JMAP services run a different version.".to_owned(),
+            secondary: secondary.to_owned(),
+        }
+    }
+
+    /// The number of warnings that `log_once` writes for each notice in turn.
+    fn warnings_for(notices: &[Notice]) -> Vec<usize> {
+        notices
+            .iter()
+            .map(|notice| {
+                let ((), captured) = capture(|| log_once(notice));
+                captured
+                    .iter()
+                    .filter(|(level, _, _)| *level == Level::WARN)
+                    .count()
+            })
+            .collect()
+    }
+
+    /// Each view checks the versions, but the log gets each text one time.
+    /// A changed text goes to the log again.
+    #[test]
+    fn the_log_gets_each_version_text_one_time() {
+        let first = notice_with("Mail runs 0.8.1.\nEvolution runs 0.8.2.");
+        let second = notice_with("Mail runs 0.8.2.\nEvolution runs 0.8.3.");
+        assert_eq!(
+            warnings_for(&[first.clone(), first.clone(), second, first]),
+            [1, 0, 1, 1]
+        );
+    }
+}
