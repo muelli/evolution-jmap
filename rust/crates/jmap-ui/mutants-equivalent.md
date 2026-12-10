@@ -18,8 +18,16 @@ runs EDS without Evolution. Thus no test here can see the leak. Out of scope.
 
 `dispatch_activation` survives replaced with `()`. The function only gives the
 choice of `chosen` to `activate` or `activate_custom`. Both need a live
-composer, and no test in this crate makes a widget. Tests of `chosen` cover the
-decision. Out of scope.
+composer, and a composer needs the Evolution shell. Tests of `chosen` cover the
+decision. The GUI scenario `send-later` fails under the mutant: the click
+schedules nothing, and the To field does not lock. Out of scope for the crate
+tests.
+
+`<impl Drop for Busy>::drop` survives replaced with `()`. Under the mutant, the
+composer activity stays alive, and the composer stays locked. `Busy::start`
+needs a live composer, as above. The GUI scenario `send-later` fails under the
+mutant: "the To field stays locked after the refusal". Out of scope for the
+crate tests.
 
 The `#[cfg(evolution_eui_manager)]` variant of `ui_definition` survives replaced
 with `Default::default()` on a 3.52 build, because that build does not compile
@@ -33,11 +41,22 @@ dialog and runs it until the user closes it. No test in this crate makes a
 widget, and a modal dialog blocks a test. Tests of `snooze_all` cover the
 error that goes into the dialog. Out of scope.
 
+`SendStore::as_ptr` survives replaced with `Default::default()` (a null
+store). Under the mutant, the refresh of the open folders and of the folder
+list after a snooze does nothing. Only a reader with a live JMAP `CamelStore`
+reaches it. The GUI scenario `snooze` fails under the mutant: "the Snoozed
+folder in the folder tree" times out. Out of scope for the crate tests.
+
+`<impl Drop for SendStore>::drop` survives replaced with `()`. The body
+releases the store reference that `jmap_store_of` gave. Under the mutant, each
+snooze leaks one reference to a store that the session keeps alive anyway. No
+test can see this leak, except LeakSanitizer in a full Evolution. Out of scope.
+
 ## `src/send_later/schedule.rs`
 
-In `resolve`, the filter `*seconds > 0` survives replaced with `>=`. The two
-helpers `next_at_hour` and `next_workday` return only a target that is strictly
-later than `now` in whole Unix seconds. Thus `hold` is always 1 or more, and
+In `resolve`, the filter `*seconds > 0` survives replaced with `>=`. The three
+helpers `next_at_hour`, `next_workday` and `next_monday` return only a target
+that is strictly later than `now` in whole Unix seconds. Thus `hold` is always 1 or more, and
 the filter never sees 0. The filter is a guard against a defective clock.
 Equivalent.
 
