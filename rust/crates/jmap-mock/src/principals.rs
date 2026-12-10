@@ -253,6 +253,13 @@ pub fn principal_query(
         return Err(MethodError::new("forbidden")
             .with_description("The administrator has disabled directory queries."));
     }
+    // A server without RFC 9670 does not know the method.
+    if state
+        .omitted_capabilities
+        .contains(jmap_proto::session::CAPABILITY_PRINCIPALS)
+    {
+        return Err(MethodError::new("unknownMethod"));
+    }
     let request: QueryRequest<PrincipalQueryFilter> = parse_arguments(arguments)?;
     let account = account_mut(state, &request.account_id)?;
 
