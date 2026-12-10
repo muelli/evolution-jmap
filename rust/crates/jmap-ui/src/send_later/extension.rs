@@ -36,8 +36,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use eds_sys::{
     CamelAddress, CamelInternetAddress, CamelMedium, CamelMimeMessage,
     E_SOURCE_EXTENSION_MAIL_SUBMISSION, E_SOURCE_EXTENSION_MAIL_TRANSPORT, EExtension, ESource,
-    ESourceBackend, ESourceMailSubmission, ESourceRegistry, camel_address_length,
-    camel_internet_address_get, camel_medium_dup_headers, camel_medium_remove_header,
+    ESourceBackend, ESourceMailSubmission, ESourceRegistry, camel_address_decode,
+    camel_address_length, camel_internet_address_get, camel_internet_address_new,
+    camel_medium_dup_headers, camel_medium_get_header, camel_medium_remove_header,
     camel_mime_message_get_from, camel_mime_message_get_recipients, camel_name_value_array_free,
     camel_name_value_array_get, camel_name_value_array_get_length, e_extension_get_extensible,
     e_source_backend_dup_backend_name, e_source_dup_parent,
@@ -1177,8 +1178,9 @@ unsafe fn strip_evolution_headers(message: *mut CamelMimeMessage) {
 }
 
 /// The SMTP envelope from the headers of the message: From is `mailFrom`,
-/// and each To/Cc/Bcc entry is a recipient. The usual transport sends to the
-/// same set.
+/// and each To/Cc/Bcc entry is a recipient. A redirect has a Resent-From
+/// header: then Resent-From and the Resent-To/Cc/Bcc entries apply. The usual
+/// transport of Evolution sends to the same set.
 ///
 /// # Safety
 ///
@@ -1187,11 +1189,21 @@ unsafe fn envelope_of(message: *mut CamelMimeMessage) -> Result<Envelope, &'stat
     // SAFETY: the message is live. The address objects and their strings
     // belong to the message, and the code reads them before its release.
     unsafe {
-        let from = camel_mime_message_get_from(message);
-        let mail_from = first_address(from).ok_or(NO_FROM)?;
+        let resent_from = camel_medium_get_header(message.cast(), c"Resent-From".as_ptr());
+        let (mail_from, kinds) = if resent_from.is_null() {
+            let from = first_address(camel_mime_message_get_from(message));
+            (from, [c"To", c"Cc", c"Bcc"])
+        } else {
+            let list = camel_internet_address_new();
+            camel_address_decode(list.cast(), resent_from);
+            let from = first_address(list);
+            g_object_unref(list.cast());
+            (from, [c"Resent-To", c"Resent-Cc", c"Resent-Bcc"])
+        };
+        let mail_from = mail_from.ok_or(NO_FROM)?;
 
         let mut recipients = Vec::new();
-        for kind in [c"To", c"Cc", c"Bcc"] {
+        for kind in kinds {
             let list = camel_mime_message_get_recipients(message, kind.as_ptr());
             if list.is_null() {
                 continue;
@@ -1405,6 +1417,168 @@ mod tests {
             state.begin().is_some(),
             "the retry after a refusal was refused"
         );
+    }
+
+    /// The scheduled send takes the envelope and the uploaded headers from
+    /// the message that the composer builds.
+    mod message {
+        use eds_sys::{
+            camel_data_wrapper_construct_from_stream_sync, camel_mime_message_new,
+            camel_stream_mem_new_with_buffer,
+        };
+
+        use super::*;
+
+        /// A `CamelMimeMessage` parsed from `raw`. The caller releases it.
+        fn parse(raw: &str) -> *mut CamelMimeMessage {
+            // SAFETY: the stream copies the bytes. The code releases the
+            // stream after the parse and gives the message to the caller.
+            unsafe {
+                let message = camel_mime_message_new();
+                let stream = camel_stream_mem_new_with_buffer(raw.as_ptr().cast(), raw.len());
+                let parsed = camel_data_wrapper_construct_from_stream_sync(
+                    message.cast(),
+                    stream,
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                );
+                g_object_unref(stream.cast());
+                assert_ne!(parsed, GFALSE, "the test message does not parse");
+                message
+            }
+        }
+
+        /// The envelope of `raw` as text: `MAIL FROM`, then each `RCPT TO`.
+        fn envelope(raw: &str) -> Result<(String, Vec<String>), &'static CStr> {
+            let message = parse(raw);
+            // SAFETY: `parse` gives a live message; the code releases it.
+            let envelope = unsafe {
+                let envelope = envelope_of(message);
+                g_object_unref(message.cast());
+                envelope
+            };
+            envelope.map(|envelope| {
+                let recipients = envelope.rcpt_to.into_iter().map(|to| to.email);
+                (envelope.mail_from.email, recipients.collect())
+            })
+        }
+
+        #[test]
+        fn each_to_cc_and_bcc_address_is_a_recipient() {
+            let envelope = envelope(
+                "From: Alice <alice@example.com>\r\n\
+                 To: Bob <bob@example.com>, carol@example.com\r\n\
+                 Cc: dave@example.org\r\n\
+                 Bcc: Erin <erin@example.net>\r\n\
+                 Subject: Later\r\n\r\nBody\r\n",
+            );
+            assert_eq!(
+                envelope,
+                Ok((
+                    "alice@example.com".to_owned(),
+                    vec![
+                        "bob@example.com".to_owned(),
+                        "carol@example.com".to_owned(),
+                        "dave@example.org".to_owned(),
+                        "erin@example.net".to_owned(),
+                    ],
+                ))
+            );
+        }
+
+        #[test]
+        fn a_message_with_no_from_is_refused() {
+            let envelope = envelope("To: bob@example.com\r\nSubject: Later\r\n\r\nBody\r\n");
+            assert_eq!(envelope, Err(NO_FROM));
+        }
+
+        #[test]
+        fn a_message_with_only_a_from_is_refused() {
+            let envelope = envelope("From: alice@example.com\r\nSubject: Later\r\n\r\nBody\r\n");
+            assert_eq!(envelope, Err(NO_RECIPIENTS));
+        }
+
+        #[test]
+        fn a_redirected_message_goes_to_its_resent_recipients_only() {
+            // The composer of a redirect keeps the original From, To and Cc,
+            // and adds the Resent-* headers. Evolution sends to the Resent-*
+            // recipients, from the Resent-From address.
+            let envelope = envelope(
+                "From: Olga <olga@example.org>\r\n\
+                 To: alice@example.com\r\n\
+                 Cc: oscar@example.org\r\n\
+                 Subject: Original\r\n\
+                 Resent-From: Alice <alice@example.com>\r\n\
+                 Resent-To: Bob <bob@example.com>\r\n\
+                 Resent-Cc: carol@example.com\r\n\
+                 Resent-Bcc: erin@example.net\r\n\r\nBody\r\n",
+            );
+            assert_eq!(
+                envelope,
+                Ok((
+                    "alice@example.com".to_owned(),
+                    vec![
+                        "bob@example.com".to_owned(),
+                        "carol@example.com".to_owned(),
+                        "erin@example.net".to_owned(),
+                    ],
+                ))
+            );
+        }
+
+        #[test]
+        fn a_redirect_with_no_resent_recipients_is_refused() {
+            let envelope = envelope(
+                "From: olga@example.org\r\n\
+                 To: alice@example.com\r\n\
+                 Resent-From: alice@example.com\r\n\
+                 Subject: Original\r\n\r\nBody\r\n",
+            );
+            assert_eq!(envelope, Err(NO_RECIPIENTS));
+        }
+
+        #[test]
+        fn the_bookkeeping_headers_of_evolution_are_not_uploaded() {
+            let message = parse(
+                "From: alice@example.com\r\n\
+                 To: bob@example.com\r\n\
+                 Bcc: erin@example.net\r\n\
+                 X-Evolution-Identity: 1a2b3c\r\n\
+                 X-Evolution-Fcc: folder://local/Sent\r\n\
+                 x-evolution-transport: 4d5e6f\r\n\
+                 X-Mailer: Evolution 3.56.2\r\n\
+                 Subject: Later\r\n\r\nBody\r\n",
+            );
+            // SAFETY: `parse` gives a live message; the code releases it after
+            // it reads the written bytes.
+            let written = unsafe {
+                strip_evolution_headers(message);
+                let medium = message.cast::<CamelMedium>();
+                assert!(
+                    camel_medium_get_header(medium, c"X-Evolution-Identity".as_ptr()).is_null()
+                );
+                let written = write_message(message).ok().expect("the message is written");
+                g_object_unref(message.cast());
+                written
+            };
+            let text = String::from_utf8(written).unwrap();
+            let lower = text.to_ascii_lowercase();
+            for gone in [
+                "x-evolution-identity",
+                "x-evolution-fcc",
+                "x-evolution-transport",
+            ] {
+                assert!(!lower.contains(gone), "{gone} is in {text}");
+            }
+            for kept in [
+                "Bcc: erin@example.net",
+                "X-Mailer: Evolution",
+                "Subject: Later",
+                "Body",
+            ] {
+                assert!(text.contains(kept), "{kept} is not in {text}");
+            }
+        }
     }
 
     mod modal {
