@@ -7,6 +7,9 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 ## 0.8.2 (unreleased)
 
+- The position of an event (`GEO`) was lost when you imported an `.ics` file
+  or received an invitation. Now it is sent to the server as the coordinates
+  of the event's place, and coordinates from the server show in Evolution.
 - Files that you attached to a calendar event in Evolution were silently
   dropped on save, and binary attachments on incoming invitations were lost.
   Now the calendar backend uploads attached files as JMAP blobs, keeps them

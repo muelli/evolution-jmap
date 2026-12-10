@@ -229,11 +229,18 @@ RFC 5545 §3.6.1 allows one `LOCATION` for each `VEVENT`. JSCalendar has a map.
   only `name` and `@type`. Otherwise it removes only the name. A first location
   writes the whole property (RFC 8620 §5.3 requires the parent path to exist).
 
-Lossy: the mapping does not draw `coordinates`, `description`,
-`locationTypes`, `relativeTo`, `timeZone` and every location after the first.
-They stay on the server, because the save patches only the name. The mapping
-does not read `GEO`. It does not use `mainLocationId` to choose the drawn
-entry.
+- `GEO` (RFC 5545 §3.8.1.6) and `coordinates` (RFC 8984 §4.2.5, a `geo:`
+  URI, RFC 5870): out, the first entry whose `coordinates` is a `geo:` URI in
+  range gives `GEO;X-JMAP-KEY=<key>:<lat>;<lon>`. Altitude and URI parameters
+  have no `GEO` form and are left out. In, a `GEO` in range becomes the
+  `coordinates` of the entry its `X-JMAP-KEY` names, else of the `LOCATION`
+  entry, else of a new entry with only `coordinates`.
+
+Lossy: the mapping does not draw `description`, `locationTypes`,
+`relativeTo`, `timeZone` and every location after the first. They stay on
+the server, because the save patches only the name. A save also does not
+send an edit of `GEO` on an event that already has a place. The mapping does
+not use `mainLocationId` to choose the drawn entry.
 
 ### 3.5 Virtual locations (`CONFERENCE`)
 
@@ -895,7 +902,7 @@ members that do not reach the component therefore stay on the server:
 | `useDefaultAlerts` | no iCalendar form (section 7.4) |
 | `locale`, `localizations`, `endTimeZone`, `mainLocationId` | no counterpart in the `VEVENT` that Evolution edits |
 | a `color` that is not a CSS3 colour name | RFC 7986 §5.9 admits only these names (section 3.3) |
-| `Location` members other than `name` | section 3.4 |
+| `Location` members other than `name` and `coordinates` | section 3.4 |
 | `VirtualLocation.description` | section 3.5 |
 | `Link.title` (on `href`-only links), `Link.cid` | section 3.6 (`title` is carried as `FILENAME` for `blobId` file attachments) |
 | participant members other than those in section 3.8 | section 3.8 |
@@ -904,7 +911,7 @@ members that do not reach the component therefore stay on the server:
 
 The mapping drops this iCalendar data on read:
 
-- `GEO`, `URL`, `RELATED-TO`, `RESOURCES`, `CONTACT`, `COMMENT`, `ALTREP`
+- `URL`, `RELATED-TO`, `RESOURCES`, `CONTACT`, `COMMENT`, `ALTREP`
   and `LANGUAGE`
 - a `COLOR` that is not a CSS3 colour name
 - every `X-` property
