@@ -60,6 +60,7 @@ import struct
 import threading
 
 import pyatspi
+import xtest
 
 from first_run import answer_question
 from scenario import (
@@ -254,7 +255,7 @@ def _set_checked(table, prefix, enabled):
     extents = text.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
     y = extents.y + extents.height // 2
     for offset in range(6, 60, 4):
-        pyatspi.Registry.generateMouseEvent(extents.x - offset, y, "b1c")
+        xtest.click(extents.x - offset, y)
         try:
             wait_for(lambda: _is_checked(table, prefix) == enabled, f"{prefix!r} set", timeout=1)
         except ScenarioFailure:

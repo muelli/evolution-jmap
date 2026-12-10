@@ -20,6 +20,8 @@ import time
 import urllib.parse
 import urllib.request
 
+import xtest
+
 ARTIFACTS = os.environ.get("GUI_SCENARIO_ARTIFACTS", ".")
 JMAP_URL = os.environ.get("GUI_SCENARIO_JMAP_URL", "http://127.0.0.1:8090")
 MOCK_PORT = os.environ.get("GUI_SCENARIO_MOCK_PORT", "8090")
@@ -1105,7 +1107,7 @@ def click_at(node):
     extents = node.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
     x = extents.x + extents.width // 2
     y = extents.y + extents.height // 2
-    pyatspi.Registry.generateMouseEvent(x, y, "b1c")
+    xtest.click(x, y)
 
 
 def _toplevel(node):
@@ -1141,11 +1143,15 @@ def _settled_extents(node, timeout=DEFAULT_TIMEOUT):
 
 
 def double_click(node):
-    """Double-click the centre of `node` with the synthetic mouse."""
+    """Double-click the centre of `node` with the synthetic mouse.
+
+    Use xtest.py, not at-spi2-registryd: under load the X server can lose the
+    second click of a registryd double-click.
+    """
     extents = _settled_extents(node)
     x = extents.x + extents.width // 2
     y = extents.y + extents.height // 2
-    pyatspi.Registry.generateMouseEvent(x, y, "b1d")
+    xtest.click(x, y, count=2)
 
 
 def right_click(node):
@@ -1153,7 +1159,7 @@ def right_click(node):
     extents = node.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
     x = extents.x + extents.width // 2
     y = extents.y + extents.height // 2
-    pyatspi.Registry.generateMouseEvent(x, y, "b3c")
+    xtest.click(x, y, button=3)
 
 
 def text_of(node):

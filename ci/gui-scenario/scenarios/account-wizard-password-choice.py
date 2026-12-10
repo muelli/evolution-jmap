@@ -31,6 +31,7 @@ import re
 import time
 
 import pyatspi
+import xtest
 
 from scenario import (
     JMAP_URL,
@@ -158,7 +159,7 @@ def _set_result(table, prefix, enabled):
     extents = text.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
     y = extents.y + extents.height // 2
     for offset in range(6, 60, 4):
-        pyatspi.Registry.generateMouseEvent(extents.x - offset, y, "b1c")
+        xtest.click(extents.x - offset, y)
         try:
             wait_for(lambda: _is_checked(table, prefix) == enabled, f"{prefix!r} set", timeout=1)
         except ScenarioFailure:
