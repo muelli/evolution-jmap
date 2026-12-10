@@ -609,6 +609,42 @@ fn synchronising_without_expunge_leaves_the_deleted_rows_alone() {
 }
 
 #[test]
+fn a_refused_removal_fails_a_synchronisation_with_expunge() {
+    // Evolution closes the folder and reads the result. A success would tell
+    // it that the deleted message is gone, but the server still has it.
+    let fixture = Fixture::start();
+    fixture.mark_deleted(fixture.uid());
+    fixture.break_message(fixture.uid());
+
+    let answered = fixture.synchronize(true);
+
+    assert!(!answered.ok, "a refused removal was reported as done");
+    assert!(!answered.error.is_null(), "a failure with no error set");
+    assert!(fixture.holds(fixture.uid()));
+    assert_eq!(fixture.rows(), 2, "the marked row stays for the next try");
+}
+
+#[test]
+fn a_refused_move_into_the_trash_fails_a_synchronisation() {
+    // The same for the move into the trash of a plain synchronisation.
+    let fixture = Fixture::with_trash();
+    fixture.mark_deleted(fixture.uid());
+    fixture.break_message(fixture.uid());
+
+    let answered = fixture.synchronize(false);
+
+    assert!(!answered.ok, "a refused move was reported as done");
+    assert!(!answered.error.is_null(), "a failure with no error set");
+    assert!(
+        !fixture
+            .mailboxes_on_server(fixture.uid())
+            .contains_key(fixture.trash_id()),
+        "the server moved the message after all"
+    );
+    assert_eq!(fixture.rows(), 2, "the marked row stays for the next try");
+}
+
+#[test]
 fn expunging_a_folder_of_a_store_that_is_not_connected_succeeds_locally() {
     // ROADMAP item 176(b): an offline Expunge or Empty Trash must not fail
     // outright, the same as a keyword change left for a later synchronise.
