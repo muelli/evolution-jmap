@@ -933,6 +933,38 @@ fn a_move_settles_a_flag_the_user_had_not_saved_yet() {
     );
 }
 
+/// A move first saves the flag change that the user has not saved yet. When
+/// the server refuses that save for a reason other than a lost connection,
+/// the move stops there: the message stays in its folder, on the server and
+/// in the list, and the user sees the reason of the server.
+#[test]
+fn a_move_whose_unsaved_flag_the_server_refuses_stays_in_its_folder() {
+    let fixture = Fixture::start();
+    fixture.mark_read();
+    fixture
+        .server
+        .fail_next_email_set_update(fixture.uid().clone(), "forbidden");
+
+    let moved = fixture.transfer(&[fixture.uid()], true);
+
+    assert!(!moved.ok, "a move with a refused flag save went on");
+    assert!(
+        moved.message().contains("forbidden"),
+        "the error must give the reason of the server: {}",
+        moved.message()
+    );
+    assert_eq!(
+        fixture.mailboxes_on_server(fixture.uid()),
+        BTreeMap::from([(fixture.inbox_id.clone(), true)]),
+        "the message must not move"
+    );
+    assert_eq!(
+        listed(fixture.inbox),
+        vec![fixture.uid().to_string()],
+        "the row must stay in the folder it came from"
+    );
+}
+
 /// A move into the folder the message is already in cannot be written down:
 /// the same `mailboxIds` member would have to be both set and cleared. So
 /// nothing is sent, and the row is not removed as though the message had
@@ -1480,6 +1512,59 @@ fn a_queued_filing_of_an_unsent_append_adds_no_destination_row() {
         listed(fixture.archive).is_empty(),
         "a message with no id on the server must not get a destination row"
     );
+}
+
+/// A row that waits for its own upload has no id on the server, so it has
+/// nothing to send into a different account. While the store has no
+/// connection, a move of that row into a shared mailbox is refused. After
+/// the reconnect, the upload still lands in the folder of the user.
+#[test]
+fn an_offline_move_of_an_unsent_append_into_a_shared_mailbox_is_refused() {
+    let fixture = Fixture::start();
+    {
+        let state = fixture.server.state();
+        let mut state = state.lock().unwrap();
+        let sharer = state.add_account(Id::new("agent-shared-owner"), "Bob");
+        sharer.is_personal = false;
+        sharer.seed_mailbox("Archive", None);
+    }
+    fixture.reconnect();
+    fixture.list_folders();
+    let shared = open(&fixture.account, "Shared/Bob/Archive");
+    assert!(fixture.account.jmap().drop_connection());
+    let appended = fixture.append_offline(fixture.inbox);
+
+    let moved = fixture.transfer_straight(fixture.inbox, shared, &[&appended], true);
+
+    assert!(
+        !moved.ok,
+        "a move of a message with no id on the server worked"
+    );
+    drop(moved);
+    fixture.reconnect();
+    fixture.synchronize(fixture.inbox).expect_ok();
+    let in_inbox = {
+        let state = fixture.server.state();
+        let state = state.lock().unwrap();
+        state
+            .account(&fixture.server.account_id())
+            .unwrap()
+            .emails
+            .iter()
+            .filter(|(_, email)| {
+                email
+                    .mailbox_ids
+                    .as_ref()
+                    .is_some_and(|ids| ids.contains_key(&fixture.inbox_id))
+            })
+            .count()
+    };
+    assert_eq!(
+        in_inbox, 2,
+        "the upload must land in the Inbox beside the seeded message"
+    );
+    // SAFETY: the reference that `open` gave this test.
+    unsafe { g_object_unref(shared.cast()) };
 }
 
 /// ROADMAP item 181(a): a refusal that no retry can fix must roll the
