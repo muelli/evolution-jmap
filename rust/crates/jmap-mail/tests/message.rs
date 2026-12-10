@@ -242,6 +242,37 @@ impl Drop for Cached {
     }
 }
 
+/// Through `get_filename`, the vfunc behind "View Source" and "Save Message
+/// As". It is reached by the pointer in the class, as `Cached` reaches its
+/// own vfunc. The result is the path, or the message of the error.
+fn filename_of(folder: *mut CamelFolder, uid: &CStr) -> Result<String, String> {
+    let mut error: *mut GError = ptr::null_mut();
+    // SAFETY: referencing the class runs the class_init that installs the
+    // vfunc. `folder` is an instance of that class, `uid` is alive across the
+    // call, and `error` is writable and NULL. The path and the error are owned
+    // here and freed below.
+    unsafe {
+        let class = g_type_class_ref(folder_type()).cast::<CamelFolderClass>();
+        let vfunc = (*class)
+            .get_filename
+            .expect("the folder gives no file of a message");
+        let path = vfunc(folder, uid.as_ptr(), &mut error);
+        g_type_class_unref(class.cast());
+        let result = match (borrowed(path), error.is_null()) {
+            (Some(path), true) => Ok(path),
+            (None, false) => Err(CStr::from_ptr((*error).message)
+                .to_string_lossy()
+                .into_owned()),
+            (path, _) => panic!("get_filename gave the path {path:?} and an error together"),
+        };
+        g_free(path.cast());
+        if !error.is_null() {
+            glib_sys::g_error_free(error);
+        }
+        result
+    }
+}
+
 /// Before any open, there is nothing to answer with, and nowhere to report
 /// that, since the slot has no `GError` out-parameter at all. NULL is the
 /// whole of the miss.
@@ -511,6 +542,56 @@ fn a_cached_message_shorter_than_its_row_is_fetched_again() {
     unsafe { g_object_unref(folder.cast()) };
 }
 
+/// "View Source" opens the path that `get_filename` gives and shows the bytes
+/// in it. After an open, these are the bytes of the message the server holds.
+#[test]
+fn view_source_reads_the_cached_copy_of_an_opened_message() {
+    let (_server, _account, folder) = with_one_message();
+    let uid = the_one_uid(folder);
+    Opened::of(folder, &uid).expect_message();
+
+    let path = filename_of(folder, &uid).expect("an opened message has a file");
+
+    let source = String::from_utf8(std::fs::read(&path).expect("the file of an opened message"))
+        .expect("a UTF-8 message");
+    assert!(
+        source.contains(SUBJECT) && source.contains("And the second one."),
+        "the file of the message is not the message: {source:?}"
+    );
+
+    // SAFETY: the one reference this test took.
+    unsafe { g_object_unref(folder.cast()) };
+}
+
+/// "View Source" shows the file with no check of its own. A copy cut short by
+/// a crash is thus refused against the size of the row, so the user does not
+/// see a message with no end.
+#[test]
+fn view_source_refuses_a_cached_copy_shorter_than_its_row() {
+    let (_server, account, folder) = with_one_message();
+    let uid = the_one_uid(folder);
+    let key = uid.to_str().expect("a UTF-8 uid");
+    Opened::of(folder, &uid).expect_message();
+    let cache = MessageCache::open(&account.cache_dir()).expect("the account's cache directory");
+    let whole = cache
+        .load(key, None)
+        .expect("the opened message was cached");
+    assert!(
+        cache.store(key, &whole[..whole.len() - 24], None),
+        "the truncated entry was not written"
+    );
+
+    let refused = filename_of(folder, &uid);
+
+    assert_eq!(
+        refused,
+        Err("this message has no local file".to_owned()),
+        "a cached copy shorter than its row was given to View Source"
+    );
+    // SAFETY: the one reference this test took.
+    unsafe { g_object_unref(folder.cast()) };
+}
+
 /// The other domain. The message is fetched over the store's connection, so
 /// a store with no connection cannot answer. `NOT_CONNECTED` is what makes
 /// Camel connect and ask again, rather than show the account as broken.
@@ -738,6 +819,11 @@ fn a_shared_mailbox_with_no_cache_key_opens_live_but_never_caches() {
     );
 
     drop(reopened);
+    assert_eq!(
+        filename_of(folder, &uid),
+        Err("this message has no local file".to_owned()),
+        "a folder with no cache gave View Source a file"
+    );
     // SAFETY: the one reference this test took.
     unsafe { g_object_unref(folder.cast()) };
 }

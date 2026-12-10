@@ -959,8 +959,8 @@ pub(crate) unsafe fn describe(error: *mut GError) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        ATOMIC_TEMP_SUFFIX_LEN, Ordering, TEMPORARY_NAMES, create_temporary, create_temporary_from,
-        file_has_len, temporary_name_from, valid_key, write_through_rename,
+        ATOMIC_TEMP_SUFFIX_LEN, Ordering, TEMPORARY_NAME_TRIES, TEMPORARY_NAMES, create_temporary,
+        create_temporary_from, file_has_len, temporary_name_from, valid_key, write_through_rename,
     };
 
     /// `255 - ATOMIC_TEMP_SUFFIX_LEN` is the last length a key's temporary
@@ -1052,6 +1052,52 @@ mod tests {
         assert!(refused.is_err(), "a write into a file succeeded");
         assert!(!path.exists());
         std::fs::remove_file(blocker).unwrap();
+    }
+
+    /// A write that fails after the temporary file exists removes that file.
+    /// Here a directory is at the path, so the rename fails, as a full disk
+    /// fails the write. A temporary file left behind is disk that nothing
+    /// reads.
+    #[test]
+    fn a_write_through_rename_that_fails_at_the_rename_leaves_no_temporary_file() {
+        let directory = scratch_directory();
+        let path = directory.join("M1");
+        std::fs::create_dir_all(path.join("in-the-way")).unwrap();
+
+        let refused = write_through_rename(path.to_str().unwrap(), b"a message");
+
+        assert!(refused.is_err(), "a rename onto a directory succeeded");
+        let left: Vec<_> = std::fs::read_dir(&directory)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        assert_eq!(left, vec![path], "a temporary file stayed: {left:?}");
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    /// A name that is taken at each try ends the call with `AlreadyExists`
+    /// after `TEMPORARY_NAME_TRIES` tries. It does not loop for ever.
+    #[test]
+    fn create_temporary_stops_after_its_tries_when_each_name_is_taken() {
+        let directory = scratch_directory();
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("M1");
+        let path = path.to_str().unwrap();
+        std::fs::write(format!("{path}{}", temporary_name_from(1)), b"taken").unwrap();
+        let mut tries = 0;
+
+        let refused = create_temporary_from(path, || {
+            tries += 1;
+            assert!(tries <= TEMPORARY_NAME_TRIES, "the call did not stop");
+            1
+        });
+
+        assert_eq!(
+            refused.map(|(name, _)| name).unwrap_err().kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(tries, TEMPORARY_NAME_TRIES);
+        std::fs::remove_dir_all(&directory).unwrap();
     }
 
     /// The temporary name takes exactly the margin that `valid_key` keeps
