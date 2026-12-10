@@ -72,7 +72,8 @@
 # 0.8.0), and the scenarios read its path in GUI_SCENARIO_OLD_DEB. Before each
 # scenario, the container removes that package and installs this build again.
 # EVOLUTION_JMAP_STALL_MS goes to Evolution and to the D-Bus services. It turns
-# on the main-loop stall watchdog. GUI_SCENARIO_LOG_LEVEL sets
+# on the main-loop stall watchdog. GITHUB_ACTIONS goes to the container: there, a
+# failed scenario gets its name in a run annotation. GUI_SCENARIO_LOG_LEVEL sets
 # EVOLUTION_JMAP_LOG (default: trace).
 #
 # Each scenario writes to $GUI_SCENARIO_ARTIFACTS/<scenario>/ (default
@@ -342,6 +343,7 @@ if [ "$host" -eq 0 ]; then
 		-e GUI_SCENARIO_FREEZE_SECONDS \
 		-e GUI_SCENARIO_LOG_LEVEL \
 		-e EVOLUTION_JMAP_STALL_MS \
+		-e GITHUB_ACTIONS \
 		"${live_env_args[@]}" \
 		"$IMAGE" \
 		bash -c '
