@@ -323,6 +323,54 @@ mod tests {
         assert_eq!(settings.load_remembered_script(), None);
     }
 
+    /// Creates a user Sieve script `name` on the account and returns its id.
+    fn create_script(server: &MockServer, link: &AccountLink, name: &str) -> Id {
+        let blob = {
+            let state = server.state();
+            let mut state = state.lock().unwrap();
+            let account = state.account_mut(&server.account_id()).unwrap();
+            account.add_blob("application/sieve", b"keep;\n".to_vec())
+        };
+        link.call(|client| {
+            let script = SieveScript::new(name, blob.clone());
+            client.sieve_script_create(&link.features.account_id, &script)
+        })
+        .unwrap()
+        .id
+        .expect("id")
+    }
+
+    #[test]
+    fn turning_vacation_on_remembers_the_active_script_and_not_an_inactive_one() {
+        let server = MockServer::builder().sieve_vacation_script().start();
+        let link = link_to(&server);
+        create_script(&server, &link, "draft");
+        let active = create_script(&server, &link, "my-rules");
+        link.call(|client| client.sieve_script_activate(&link.features.account_id, &active))
+            .unwrap();
+        let settings = super::settings::InMemorySettings::default();
+
+        super::save_with_settings(&link, json!({"isEnabled": true}), None, &settings).unwrap();
+
+        let remembered = settings.load_remembered_script().expect("remembered");
+        assert_eq!(remembered.id, active.to_string());
+        assert_eq!(remembered.name, "my-rules");
+    }
+
+    #[test]
+    fn a_save_that_does_not_turn_vacation_on_remembers_no_script() {
+        let server = MockServer::builder().sieve_vacation_script().start();
+        let link = link_to(&server);
+        let active = create_script(&server, &link, "my-rules");
+        link.call(|client| client.sieve_script_activate(&link.features.account_id, &active))
+            .unwrap();
+        let settings = super::settings::InMemorySettings::default();
+
+        super::save_with_settings(&link, json!({"subject": "Away"}), None, &settings).unwrap();
+
+        assert_eq!(settings.load_remembered_script(), None);
+    }
+
     #[test]
     fn turning_vacation_off_shows_notice_if_remembered_script_is_deleted() {
         let server = MockServer::builder().sieve_vacation_script().start();

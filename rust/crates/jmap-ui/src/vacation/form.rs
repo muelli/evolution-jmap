@@ -232,6 +232,8 @@ mod tests {
             "2026-00-10",
             "2026-04-00",
             "2025-02-29",
+            "2100-02-29",
+            "1900-02-29",
         ] {
             let form = VacationForm {
                 to_date: bad.to_owned(),
@@ -243,7 +245,7 @@ mod tests {
 
     #[test]
     fn the_leap_day_of_a_leap_year_is_a_date() {
-        for good in ["2028-02-29", "2000-02-29", "2026-12-31"] {
+        for good in ["2028-02-29", "2000-02-29", "2026-12-31", "2026-02-28"] {
             let form = VacationForm {
                 from_date: good.to_owned(),
                 ..VacationForm::default()

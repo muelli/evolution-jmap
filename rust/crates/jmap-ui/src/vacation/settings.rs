@@ -318,7 +318,8 @@ mod tests {
     use glib_sys::{GFALSE, g_main_context_iteration};
     use jmap_backend_core::source::OwnedSource;
 
-    use super::{RememberedScript, SourceSettings, VacationSettings};
+    use super::{RememberedScript, SourceSettings, VacationSettings, write_to_registry};
+    use crate::link::SendSource;
 
     /// The extension keeps the values that it gets, and it frees them with the
     /// source. Run under LeakSanitizer (`ci/leak-check.sh`) to see a leak.
@@ -358,5 +359,35 @@ mod tests {
 
         settings.store_remembered_script(None);
         assert_eq!(settings.load_remembered_script(), None);
+    }
+
+    /// The page writes the source to the registry only after a store.
+    #[test]
+    fn stored_is_set_by_a_store_only() {
+        let source = OwnedSource::new("jmap-vacation-settings-stored");
+        // SAFETY: `source` owns a live ESource until the end of this test.
+        let settings = unsafe { SourceSettings::new(source.as_ptr()) };
+        assert!(!settings.stored());
+        assert_eq!(settings.load_remembered_script(), None);
+        assert!(!settings.stored(), "a load is not a store");
+
+        settings.store_remembered_script(None);
+        assert!(settings.stored());
+        drop(source);
+        // SAFETY: this test thread is the only user of the default context.
+        while unsafe { g_main_context_iteration(std::ptr::null_mut(), GFALSE) } != GFALSE {}
+    }
+
+    /// A source that no registry knows cannot be written.
+    #[test]
+    fn a_write_of_a_source_without_a_registry_reports_the_error() {
+        let source = OwnedSource::new("jmap-vacation-settings-write");
+        // SAFETY: `source` is live, and the new reference goes to the wrapper.
+        let send =
+            unsafe { SendSource::adopt(gobject_sys::g_object_ref(source.as_ptr().cast()).cast()) };
+
+        let error = write_to_registry(&send).unwrap_err();
+
+        assert!(!error.is_empty(), "the error names the cause");
     }
 }
