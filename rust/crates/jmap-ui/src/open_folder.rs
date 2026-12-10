@@ -13,9 +13,9 @@
 //! rename moves that folder, an idle callback selects the new path.
 
 use std::cell::RefCell;
-use std::ffi::{CStr, CString, c_char};
+use std::ffi::{CStr, CString, c_char, c_ulong};
 use std::ptr;
-use std::sync::Once;
+use std::sync::OnceLock;
 
 use eds_sys::{
     CamelFolderInfo, CamelStore, EExtension, camel_service_get_provider, camel_store_get_type,
@@ -29,8 +29,8 @@ use evo_sys::{
 use glib_sys::{GFALSE, GTRUE, GType, g_idle_add_full, gboolean, gpointer};
 use gobject_sys::{
     G_TYPE_OBJECT, GObject, GSignalInvocationHint, GValue, g_object_get_property, g_object_unref,
-    g_signal_add_emission_hook, g_signal_lookup, g_value_dup_object, g_value_get_boxed,
-    g_value_get_object, g_value_get_string, g_value_init, g_value_unset,
+    g_signal_add_emission_hook, g_signal_lookup, g_type_class_ref, g_value_dup_object,
+    g_value_get_boxed, g_value_get_object, g_value_get_string, g_value_init, g_value_unset,
 };
 use jmap_backend_core::BACKEND_NAME;
 use jmap_backend_core::extension::{Extension, ExtensionObject};
@@ -85,25 +85,25 @@ unsafe fn constructed(extension: *mut EExtension) {
     install();
 }
 
-/// Adds the emission hook once.
-fn install() {
-    static INSTALL: Once = Once::new();
-    INSTALL.call_once(|| {
+/// Adds the emission hook once. Returns the id of the hook, or 0 if the
+/// store has no `folder-renamed` signal.
+fn install() -> c_ulong {
+    static HOOK: OnceLock<c_ulong> = OnceLock::new();
+    *HOOK.get_or_init(|| {
         // SAFETY: the store type initialises itself, and the name is a
-        // NUL-terminated string.
+        // NUL-terminated string. The class reference is never released, as
+        // for each static type.
         unsafe {
+            // The class adds its signals when GLib makes the class. Before the
+            // first store, the lookup finds no signal without this reference.
+            g_type_class_ref(camel_store_get_type());
             let signal = g_signal_lookup(c"folder-renamed".as_ptr(), camel_store_get_type());
-            if signal != 0 {
-                g_signal_add_emission_hook(
-                    signal,
-                    0,
-                    Some(on_folder_renamed),
-                    ptr::null_mut(),
-                    None,
-                );
+            if signal == 0 {
+                return 0;
             }
+            g_signal_add_emission_hook(signal, 0, Some(on_folder_renamed), ptr::null_mut(), None)
         }
-    });
+    })
 }
 
 /// Returns TRUE if `store` belongs to this provider.
@@ -268,7 +268,16 @@ unsafe extern "C" fn drop_select(data: gpointer) {
 
 #[cfg(test)]
 mod tests {
-    use super::renamed_path;
+    use super::{install, renamed_path};
+
+    /// Each mail view calls `install`. The hook goes on the
+    /// `folder-renamed` signal of the store, and only one time.
+    #[test]
+    fn the_rename_hook_is_added_one_time() {
+        let hook = install();
+        assert_ne!(hook, 0, "no hook on CamelStore::folder-renamed");
+        assert_eq!(install(), hook, "a second view added a second hook");
+    }
 
     #[test]
     fn the_renamed_open_folder_gets_its_new_path() {
