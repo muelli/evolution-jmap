@@ -75,3 +75,10 @@ In `load_remembered_script`, the match guard `!id.is_empty() &&
 replaced with `||`. `set_property` stores an empty string as `None`, and the
 key file of a source goes through `set_property` too. Thus the fields never
 hold an empty string, and the guard never decides. Equivalent.
+
+## `src/filters/external_editor.rs`
+
+In `write_temp_file`, the match guard `e.kind() == io::ErrorKind::AlreadyExists`
+survives replaced with `false`. Only a name collision reaches the guard with
+that error. A name holds the process id, the time in nanoseconds and the
+attempt number, and a test cannot set the clock. Out of reach for a test.
