@@ -17,10 +17,12 @@ mod common;
 use std::ffi::CString;
 use std::ptr;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use common::Account;
 use eds_sys::{
-    CAMEL_STORE_FOLDER_NONE, CamelFolder, camel_folder_refresh_info_sync,
+    CAMEL_STORE_FOLDER_NONE, CamelFolder, CamelStore, camel_folder_refresh_info_sync,
     camel_service_ref_session, camel_store_get_folder_sync,
 };
 use glib_sys::{
@@ -64,6 +66,29 @@ fn open(account: &Account, path: &str) -> *mut CamelFolder {
             "the folder would not open"
         );
         folder
+    }
+}
+
+/// Tells if the session of `store` is gone within 10 seconds.
+///
+/// The first push connect starts a pass on a detached worker, and `stop_push`
+/// does not join it. That pass holds the session until it ends, so the
+/// session can outlive the account for a short time.
+fn session_goes(store: *mut CamelStore) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        // SAFETY: a live store, held by the caller. A NULL return means the
+        // session is gone; a session that remains is released at once.
+        let session = unsafe { camel_service_ref_session(store.cast()) };
+        if session.is_null() {
+            return true;
+        }
+        // SAFETY: the reference that `camel_service_ref_session` gave.
+        unsafe { g_object_unref(session.cast()) };
+        if Instant::now() >= deadline {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(10));
     }
 }
 
@@ -121,9 +146,10 @@ fn a_pass_after_the_session_is_gone_reports_no_change() {
     // SAFETY: a live store; the reference is released at the end.
     unsafe { g_object_ref(store.cast()) };
     drop(account);
-    // SAFETY: a live store. A NULL return means the session is gone.
-    let session = unsafe { camel_service_ref_session(store.cast()) };
-    assert!(session.is_null(), "the session must be gone for this test");
+    assert!(
+        session_goes(store),
+        "the session must be gone for this test"
+    );
 
     // SAFETY: a live store, held by this test for the call.
     unsafe {
