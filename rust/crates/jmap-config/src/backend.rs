@@ -141,12 +141,13 @@ impl JmapConfigServiceBackend {
     /// An instance outside the GObject type system: zeroed parent bytes, as
     /// `instance_init` leaves them, but with no GObject.
     ///
-    /// As in [`jmap-backend-collection`][detached], a real instance is not
-    /// possible here. The `constructed` of Evolution extends an
-    /// `EMailConfigServicePage`, which is a `GtkWidget` and needs a display.
-    /// This VM has no display. Do not use the result for anything: the parent
-    /// bytes are a valid bit pattern but not a GObject. Thus, to give it to an
-    /// Evolution function is undefined behaviour.
+    /// As in [`jmap-backend-collection`][detached], a real instance needs a
+    /// display: the `constructed` of Evolution extends an
+    /// `EMailConfigServicePage`, which is a `GtkWidget`.
+    /// `tests/service_page.rs` makes one when a display is there. Do not use
+    /// the result for anything: the parent bytes are a valid bit pattern but
+    /// not a GObject. Thus, to give it to an Evolution function is undefined
+    /// behaviour.
     ///
     /// It is sound for only one vfunc of this class: `new_collection`, whose
     /// answer depends on no input. `tests/backend.rs` uses it for that vfunc.
@@ -313,10 +314,11 @@ unsafe extern "C" fn new_collection(backend: *mut EMailConfigServiceBackend) -> 
 /// Tells if an [`ENTRY_ROWS`] row is bound directly or through a transform.
 ///
 /// [`Text`](RowKind::Text) is for `host` and `user`: the `text` of the entry
-/// and the `ESourceAuthentication` property are both strings, thus
-/// [`e_binding_bind_property`] binds them with no transform function.
-/// `port` is different: a `GtkEntry` has no integer property for a `guint16`.
-/// Thus it uses [`e_binding_bind_property_full`] with
+/// and the `ESourceAuthentication` property are both strings. The property can
+/// be NULL, but the entry refuses a NULL text with a critical. Thus
+/// [`string_to_text`] shows NULL as an empty entry. The other direction needs
+/// no transform function. `port` is different: a `GtkEntry` has no integer
+/// property for a `guint16`. Thus it uses [`e_binding_bind_property_full`] with
 /// [`port_to_text`]/[`text_to_port`].
 enum RowKind {
     Text,
@@ -436,18 +438,11 @@ const STATUS_COLLECTION_KEY: &CStr = c"jmap-config-status-collection";
 /// `page` is the correct owner: it lives longer than each `notify` that this
 /// class connects, for the reason above.
 ///
-/// ## Not tested here, as the rest of this vfunc
+/// ## Tests
 ///
-/// GTK 3 does not construct a widget without a display connection, and this
-/// machine has none (see the module docs of [`evo_sys`]). The `tests/gtk.rs`
-/// and `tests/page.rs` of `evo-sys` already check each call below against the
-/// linked library and its types. No test here can run this function and
-/// examine the result. A real Evolution session must confirm that the page
-/// shows three entries, an authentication combo and a check button with the
-/// values from `setup_defaults`, and that a change to each toggles *Next*. The
-/// Xvfb tier of M9 starts Evolution, but with a pre-built `.source` file and
-/// not through this page. Thus only a human who uses the account assistant
-/// tests it. Two operator rounds in real Evolution confirmed this behaviour.
+/// GTK 3 needs a display for a widget. `tests/service_page.rs` runs this
+/// vfunc on a real page when a display is there (for example broadway), and
+/// skips otherwise. The account assistant itself is tested by a human.
 ///
 /// ## Failure
 ///
@@ -556,12 +551,16 @@ unsafe fn insert_entries(
             // binding is `(transfer none)`, owned by the two objects that it
             // connects, and it lives longer than this call.
             RowKind::Text => unsafe {
-                e_binding_bind_property(
+                e_binding_bind_property_full(
                     authentication,
                     property.as_ptr(),
                     entry.cast(),
                     c"text".as_ptr(),
                     G_BINDING_BIDIRECTIONAL | G_BINDING_SYNC_CREATE,
+                    Some(string_to_text),
+                    None,
+                    ptr::null_mut(),
+                    None,
                 );
             },
             // SAFETY: as for the text row. The target property is `guint16`,
@@ -809,6 +808,33 @@ unsafe fn set_status_text(label: *mut GtkWidget, collection: *mut ESource) {
         gtk_label_set_text(label.cast(), text.as_ptr());
         gtk_widget_set_visible(label, if visible { GTRUE } else { GFALSE });
     }
+}
+
+/// The transform function from a string property of `ESourceAuthentication`
+/// to the `text` of a `GtkEntry`. NULL (an unset `host` or `user`, as in a new
+/// account) shows as an empty entry.
+///
+/// A panic becomes `FALSE`: the binding does not change the text of the entry.
+///
+/// # Safety
+///
+/// The arguments are those of `GBindingTransformFunc`: `from_value` and
+/// `to_value` both hold strings.
+unsafe extern "C" fn string_to_text(
+    binding: *mut GBinding,
+    from_value: *const GValue,
+    to_value: *mut GValue,
+    user_data: gpointer,
+) -> gboolean {
+    let _ = (binding, user_data);
+    guard("string_to_text", GFALSE, || {
+        // SAFETY: GLib gives a string value; the result is borrowed from it.
+        let text = unsafe { g_value_get_string(from_value) };
+        let text = if text.is_null() { c"".as_ptr() } else { text };
+        // SAFETY: a string value; GLib copies the text.
+        unsafe { g_value_set_string(to_value, text) };
+        GTRUE
+    })
 }
 
 /// The `GBindingTransformFunc` of the `port` row from the
