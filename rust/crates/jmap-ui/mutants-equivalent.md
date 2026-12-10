@@ -62,3 +62,16 @@ Equivalent.
 In `word_under_cursor`, `start > 0` survives replaced with `start >= 0`. At
 `start == 0`, the slice `text[..0]` is empty, and an empty text never ends
 with `:`. Thus the two conditions give the same result. Equivalent.
+
+## `src/vacation/settings.rs`
+
+In `write_to_registry`, `delete !` in `if !error.is_null()` survives. The
+message is read before this check, so the result stays the same. The mutant
+only leaks the `GError` of a failed write. Only LeakSanitizer
+(`ci/leak-check.sh`) can see the leak. Out of scope for a unit test.
+
+In `load_remembered_script`, the match guard `!id.is_empty() &&
+!name.is_empty()` survives replaced with `true`, and its `&&` survives
+replaced with `||`. `set_property` stores an empty string as `None`, and the
+key file of a source goes through `set_property` too. Thus the fields never
+hold an empty string, and the guard never decides. Equivalent.
