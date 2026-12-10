@@ -1056,4 +1056,33 @@ mod tests {
         assert!(!form.dirty());
         assert!(form.plan().unwrap().is_none());
     }
+
+    #[test]
+    fn a_script_of_exactly_the_servers_size_limit_is_written() {
+        // `loaded` offers a limit of 1024 bytes.
+        let mut form = form(vec![script("a", "work", false)]);
+
+        form.set_text(0, &"#".repeat(1024)).unwrap();
+        assert_eq!(form.plan().unwrap().unwrap().writes.len(), 1);
+    }
+
+    #[test]
+    fn an_edit_with_no_active_script_changes_no_activation() {
+        let mut form = form(vec![script("a", "work", false)]);
+
+        form.set_text(0, "discard;\n").unwrap();
+
+        let plan = form.plan().unwrap().unwrap();
+        assert!(matches!(plan.activation, ActivationChange::Keep));
+    }
+
+    #[test]
+    fn an_edit_of_the_active_script_does_not_activate_it_again() {
+        let mut form = form(vec![script("a", "work", true)]);
+
+        form.set_text(0, "discard;\n").unwrap();
+
+        let plan = form.plan().unwrap().unwrap();
+        assert!(matches!(plan.activation, ActivationChange::Keep));
+    }
 }
