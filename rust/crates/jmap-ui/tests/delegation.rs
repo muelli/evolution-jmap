@@ -395,3 +395,29 @@ fn committing_a_mail_level_grants_it_on_the_inbox_subtree_only() {
         other => panic!("expected forbidden after revoke, got {other:?}"),
     }
 }
+
+#[test]
+fn search_principals_falls_back_to_manual_entry_when_the_server_has_no_principal_query() {
+    let server = MockServer::builder()
+        .without_capability(jmap_proto::session::CAPABILITY_PRINCIPALS)
+        .start();
+    let account_id = server.account_id();
+    let alice = Client::connect(server.origin(), Credentials::none()).unwrap();
+
+    let found = search_principals(&alice, &account_id, "bob").unwrap();
+    assert_eq!(found, PrincipalSearch::QueryRefused);
+}
+
+#[test]
+fn search_principals_reports_a_server_failure_as_an_error() {
+    let server = MockServer::builder()
+        .failing_capability("Principal/")
+        .start();
+    let account_id = server.account_id();
+    let alice = Client::connect(server.origin(), Credentials::none()).unwrap();
+
+    match search_principals(&alice, &account_id, "bob") {
+        Err(Error::Method(method_error)) => assert_eq!(method_error.error_type, "serverFail"),
+        other => panic!("expected serverFail, got {other:?}"),
+    }
+}
