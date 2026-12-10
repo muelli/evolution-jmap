@@ -965,6 +965,37 @@ fn a_move_whose_unsaved_flag_the_server_refuses_stays_in_its_folder() {
     );
 }
 
+/// A caller can pass no list for the uids of the transferred messages. The
+/// move still lands, and the provider writes no uid anywhere.
+#[test]
+fn a_move_with_no_list_for_the_new_uids_still_lands() {
+    let fixture = Fixture::start();
+    let list = StringArray::of(&[fixture.uid()]);
+    let mut error: *mut GError = ptr::null_mut();
+
+    // SAFETY: two live folders of one store, an array of NUL-terminated uids
+    // alive across the call, no list for the new uids, and an error
+    // out-parameter that is writable and currently NULL.
+    let ok = unsafe {
+        camel_folder_transfer_messages_to_sync(
+            fixture.inbox,
+            list.as_ptr(),
+            fixture.archive,
+            GTRUE,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            &mut error,
+        )
+    };
+
+    Transferred::new(ok, ptr::null_mut(), error).expect_ok();
+    assert_eq!(
+        fixture.mailboxes_on_server(fixture.uid()),
+        BTreeMap::from([(fixture.archive_id.clone(), true)])
+    );
+    assert!(listed(fixture.inbox).is_empty());
+}
+
 /// A move into the folder the message is already in cannot be written down:
 /// the same `mailboxIds` member would have to be both set and cleared. So
 /// nothing is sent, and the row is not removed as though the message had
