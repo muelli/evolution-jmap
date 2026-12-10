@@ -373,19 +373,29 @@ mod tests {
     }
 
     #[test]
-    fn load_is_offered_from_mail_alone_with_neither_calendars_nor_contacts() {
+    fn load_and_grant_are_offered_from_mail_alone_with_neither_calendars_nor_contacts() {
         let server = MockServer::builder()
             .without_capability(jmap_proto::session::CAPABILITY_CALENDARS)
             .without_capability(jmap_proto::session::CAPABILITY_CONTACTS)
             .start();
+        let link = link_to(&server);
 
-        let loaded = load(&link_to(&server)).unwrap();
+        let loaded = load(&link).unwrap();
 
         assert!(
             loaded.offered,
             "mail delegation alone still offers the page"
         );
         assert_eq!(loaded.delegates, vec![]);
+        let granted = grant(
+            &link,
+            &Id::new("P-bob"),
+            CalendarDelegationLevel::None,
+            AddressBookDelegationLevel::None,
+            MailDelegationLevel::Author,
+        )
+        .unwrap();
+        assert!(granted.offered, "grant");
     }
 
     #[test]
