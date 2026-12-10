@@ -510,4 +510,79 @@ mod tests {
         std::fs::remove_file(&a).unwrap();
         std::fs::remove_file(&b).unwrap();
     }
+
+    /// Runs `test` again in a child process of this test binary with `envs`
+    /// set, for a check that needs its own GSettings environment. GLib reads
+    /// that environment once per process.
+    fn run_in_child(test: &str, envs: &[(&str, &Path)]) {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test, "--nocapture", "--test-threads=1"])
+            .env(CHILD_MARKER, "1")
+            .envs(envs.iter().copied())
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "child run of {test} failed: {stdout}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    const CHILD_MARKER: &str = "JMAP_UI_EXTERNAL_EDITOR_CHILD";
+
+    #[test]
+    fn the_users_gsettings_command_is_read() {
+        let test = "filters::external_editor::tests::the_users_gsettings_command_is_read";
+        if std::env::var_os(CHILD_MARKER).is_some() {
+            assert_eq!(gsettings_command().as_deref(), Some("vim -f"));
+            return;
+        }
+        let dir =
+            std::env::temp_dir().join(format!("jmap-ui-external-editor-{}", std::process::id()));
+        let schemas = dir.join("schemas");
+        let settings = dir.join("config/glib-2.0/settings");
+        std::fs::create_dir_all(&schemas).unwrap();
+        std::fs::create_dir_all(&settings).unwrap();
+        std::fs::write(
+            schemas.join("org.gnome.evolution.plugin.external-editor.gschema.xml"),
+            r#"<schemalist>
+  <schema id="org.gnome.evolution.plugin.external-editor" path="/org/gnome/evolution/plugin/external-editor/">
+    <key name="command" type="s"><default>'gedit'</default></key>
+  </schema>
+</schemalist>
+"#,
+        )
+        .unwrap();
+        let status = std::process::Command::new("glib-compile-schemas")
+            .arg(&schemas)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        std::fs::write(
+            settings.join("keyfile"),
+            "[org/gnome/evolution/plugin/external-editor]\ncommand='vim -f'\n",
+        )
+        .unwrap();
+
+        run_in_child(
+            test,
+            &[
+                ("GSETTINGS_SCHEMA_DIR", &schemas),
+                ("GSETTINGS_BACKEND", Path::new("keyfile")),
+                ("XDG_CONFIG_HOME", &dir.join("config")),
+            ],
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_temp_file_in_a_missing_dir_fails_with_the_real_error() {
+        let dir =
+            std::env::temp_dir().join(format!("jmap-ui-no-such-dir-{}/inner", std::process::id()));
+
+        let error = write_temp_file(&dir, "keep;\n").unwrap_err();
+
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+    }
 }
