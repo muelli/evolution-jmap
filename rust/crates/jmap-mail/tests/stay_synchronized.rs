@@ -19,17 +19,19 @@ mod common;
 
 use std::ffi::{CStr, CString};
 use std::ptr;
+use std::sync::{Mutex, PoisonError};
 
 use common::Account;
 use common::sync_against;
 use eds_sys::compat::{folder_dup_uids, folder_free_uids, folder_write_state};
 use eds_sys::{
-    CAMEL_STORE_FOLDER_NONE, CAMEL_THREE_STATE_ON, CamelFolder, CamelOfflineFolder,
-    CamelOfflineSettings, CamelOfflineStore, CamelService, camel_folder_get_full_name,
-    camel_folder_get_message_cached, camel_offline_folder_get_offline_sync,
-    camel_offline_folder_set_offline_sync, camel_offline_settings_set_stay_synchronized,
-    camel_offline_store_dup_downsync_folders, camel_offline_store_prepare_for_offline_sync,
-    camel_service_ref_settings, camel_store_get_folder_sync,
+    CAMEL_STORE_FOLDER_NONE, CAMEL_THREE_STATE_OFF, CAMEL_THREE_STATE_ON, CamelFolder,
+    CamelOfflineFolder, CamelOfflineSettings, CamelOfflineStore, CamelService,
+    camel_folder_get_full_name, camel_folder_get_message_cached,
+    camel_offline_folder_get_offline_sync, camel_offline_folder_set_offline_sync,
+    camel_offline_settings_set_stay_synchronized, camel_offline_store_dup_downsync_folders,
+    camel_offline_store_prepare_for_offline_sync, camel_service_ref_settings,
+    camel_store_get_folder_sync,
 };
 use glib_sys::{
     GError, GPtrArray, GTRUE, g_main_context_acquire, g_main_context_default,
@@ -222,13 +224,7 @@ fn on_the_main_thread_the_store_gives_only_the_open_folders() {
     stay_synchronized(&account, true);
     let inbox = open(&account, "Inbox");
 
-    // SAFETY: the default context exists for the life of the process. This
-    // thread releases it before the end of the test.
-    let acquired = unsafe { g_main_context_acquire(g_main_context_default()) };
-    assert_eq!(acquired, GTRUE, "another thread owns the main context");
-    let folders = downsync_folders(&account);
-    // SAFETY: this thread acquired the context above.
-    unsafe { g_main_context_release(g_main_context_default()) };
+    let folders = on_the_main_thread(|| downsync_folders(&account));
 
     assert_eq!(folders, ["Inbox"]);
     // SAFETY: the one reference that `open` returned.
@@ -316,13 +312,7 @@ fn on_the_main_thread_a_closed_folder_with_its_own_option_is_given_with_no_reque
     let restarted = restart_after_archive_option(&server);
     let calls_before = server.method_calls().len();
 
-    // SAFETY: the default context exists for the life of the process. This
-    // thread releases it before the end of the test.
-    let acquired = unsafe { g_main_context_acquire(g_main_context_default()) };
-    assert_eq!(acquired, GTRUE, "another thread owns the main context");
-    let folders = downsync_folders(&restarted);
-    // SAFETY: this thread acquired the context above.
-    unsafe { g_main_context_release(g_main_context_default()) };
+    let folders = on_the_main_thread(|| downsync_folders(&restarted));
 
     assert_eq!(folders, ["Archive"]);
     assert_eq!(
@@ -330,4 +320,89 @@ fn on_the_main_thread_a_closed_folder_with_its_own_option_is_given_with_no_reque
         [] as [String; 0],
         "the main thread sent a request to the server"
     );
+}
+
+/// The folder properties dialog of Evolution sets "Copy folder content
+/// locally for offline operation" to off. With the account option on, the
+/// offline sync leaves out that folder and still gives the others.
+#[test]
+fn with_the_account_option_on_a_folder_with_its_own_option_off_is_left_out() {
+    let (_server, account) = account_with_two_folders();
+    stay_synchronized(&account, true);
+    let archive = open(&account, "Archive");
+    // SAFETY: a live folder of ours, which is a `CamelOfflineFolder`.
+    unsafe {
+        camel_offline_folder_set_offline_sync(
+            archive.cast::<CamelOfflineFolder>(),
+            CAMEL_THREE_STATE_OFF,
+        );
+        assert!(
+            folder_write_state(archive),
+            "the folder did not save its state"
+        );
+        g_object_unref(archive.cast());
+    }
+
+    assert_eq!(downsync_folders(&account), ["Inbox"]);
+}
+
+/// With the account option on, a folder that does not open is left out, and
+/// the folders after it still come. Here the connection dropped before
+/// Evolution went offline: the store lists the folders from its disk cache,
+/// and the Archive, which this store never opened, cannot open. The Archive
+/// comes before the Inbox in the listing.
+#[test]
+fn a_folder_that_does_not_open_does_not_stop_the_offline_sync_of_the_others() {
+    let (_server, account) = account_with_two_folders();
+    stay_synchronized(&account, true);
+    let inbox = open(&account, "Inbox");
+    assert!(
+        account.jmap().drop_connection(),
+        "the store had no connection"
+    );
+
+    assert_eq!(downsync_folders(&account), ["Inbox"]);
+
+    // SAFETY: the one reference that `open` returned.
+    unsafe { g_object_unref(inbox.cast()) };
+}
+
+/// A new connection drops the folder listing of the old one. On the main
+/// thread, the store then has no listing to look in, and it does not ask the
+/// server for a new one. It gives the open folders only.
+#[test]
+fn on_the_main_thread_a_store_with_no_folder_listing_sends_no_request() {
+    let server = server_with_two_folders();
+    let restarted = restart_after_archive_option(&server);
+    restarted.connect(sync_against(&server));
+    assert!(
+        restarted.jmap().held_folders().is_none(),
+        "the new connection kept the old listing"
+    );
+    let calls_before = server.method_calls().len();
+
+    let folders = on_the_main_thread(|| downsync_folders(&restarted));
+
+    assert_eq!(folders, [] as [String; 0]);
+    assert_eq!(
+        server.method_calls()[calls_before..],
+        [] as [String; 0],
+        "the main thread sent a request to the server"
+    );
+}
+
+/// Runs `body` with the default main context owned by this thread, as on the
+/// main thread of Evolution. The tests run in parallel, so one test at a time
+/// owns the context.
+fn on_the_main_thread<R>(body: impl FnOnce() -> R) -> R {
+    static MAIN: Mutex<()> = Mutex::new(());
+    let _main = MAIN.lock().unwrap_or_else(PoisonError::into_inner);
+    // SAFETY: the default context exists for the life of the process. This
+    // thread releases it before the return.
+    let acquired = unsafe { g_main_context_acquire(g_main_context_default()) };
+    assert_eq!(acquired, GTRUE, "another thread owns the main context");
+    let result = body();
+    // SAFETY: this thread acquired the context above.
+    unsafe { g_main_context_release(g_main_context_default()) };
+    result
 }
