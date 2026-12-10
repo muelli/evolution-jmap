@@ -21,6 +21,8 @@ import threading
 import time
 import zlib
 
+import xtest
+
 from scenario import (
     Jmap,
     ScenarioFailure,
@@ -161,9 +163,7 @@ def show_account_book():
 def click(node):
     """Click the centre of `node` with the synthetic mouse."""
     extents = node.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
-    pyatspi.Registry.generateMouseEvent(
-        extents.x + extents.width // 2, extents.y + extents.height // 2, "b1c"
-    )
+    xtest.click(extents.x + extents.width // 2, extents.y + extents.height // 2)
 
 
 def check_cache(full_name, expect):
