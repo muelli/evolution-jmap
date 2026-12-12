@@ -56,7 +56,7 @@ fn session_origin(ws_url: String) -> String {
     origin
 }
 
-/// A WebSocket endpoint that accepts the upgrade, then reads 4 KiB each 10 ms.
+/// A WebSocket endpoint that accepts the upgrade, then reads 1 KiB each 10 ms.
 fn slow_reader_server(stop: &Arc<AtomicBool>) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     let port = listener.local_addr().unwrap().port();
@@ -65,7 +65,7 @@ fn slow_reader_server(stop: &Arc<AtomicBool>) -> String {
         if let Ok((stream, _)) = listener.accept() {
             let mut raw = stream.try_clone().unwrap();
             let _ws = accept_jmap(stream);
-            let mut buf = [0u8; 4096];
+            let mut buf = [0u8; 1024];
             while !stop.load(Ordering::Relaxed) {
                 if matches!(raw.read(&mut buf), Ok(0) | Err(_)) {
                     break;
@@ -89,11 +89,12 @@ fn accept_jmap(stream: TcpStream) -> tungstenite::WebSocket<TcpStream> {
     .expect("server handshake")
 }
 
-/// A request of 8 MiB: the slow reader takes about 20 s to read it.
-/// The bounds of the tests leave room to encode it in a debug build under load.
+/// A request of 4 MiB: larger than the loopback socket buffers, and the slow
+/// reader takes about 40 s to read it. Keeping it at 4 MiB rather than 8 MiB
+/// avoids exceeding the test time bound while encoding under ThreadSanitizer.
 fn big_request() -> WebSocketRequest {
     WebSocketRequest::new(["urn:ietf:params:jmap:core"])
-        .call("Core/echo", &json!({"pad": "x".repeat(8 << 20)}), "c1")
+        .call("Core/echo", &json!({"pad": "x".repeat(4 << 20)}), "c1")
         .unwrap()
 }
 

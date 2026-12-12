@@ -970,6 +970,14 @@ fn immediate_server_ping_bundled_with_upgrade_gets_pong() {
 
 #[test]
 fn cancel_while_request_write_is_blocked_returns_cancelled() {
+    // Build the 8 MiB request before starting the server so constructing it
+    // under sanitizers does not eat into the server's peek timeout. 8 MiB is
+    // well above loopback TCP send+receive buffers so the write blocks when
+    // the peer stops reading.
+    let big_req = WebSocketRequest::new(["urn:ietf:params:jmap:core"])
+        .call("Core/echo", &json!({"pad": "x".repeat(8 << 20)}), "c1")
+        .unwrap();
+
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
     let port = listener.local_addr().unwrap().port();
     let (writing_tx, writing_rx) = mpsc::channel::<()>();
@@ -980,12 +988,12 @@ fn cancel_while_request_write_is_blocked_returns_cancelled() {
         let _ws = accept_jmap(stream);
         // Wait until the client has actually started writing frame bytes into the TCP buffer,
         // without draining them so the client's write blocks in CountingWsStream::bounded.
-        let _ = raw.set_read_timeout(Some(Duration::from_secs(5)));
+        let _ = raw.set_read_timeout(Some(Duration::from_secs(10)));
         let mut byte = [0u8; 1];
         if raw.peek(&mut byte).is_ok() {
             let _ = writing_tx.send(());
         }
-        let _ = done_rx.recv_timeout(Duration::from_secs(5));
+        let _ = done_rx.recv_timeout(Duration::from_secs(10));
     });
 
     let session = start_session_server(format!("ws://127.0.0.1:{port}/ws"), 50_000_000);
@@ -999,27 +1007,23 @@ fn cancel_while_request_write_is_blocked_returns_cancelled() {
     )
     .expect("connect ws");
 
-    // Large enough (16 MiB) to fill the loopback socket send and receive buffers so the write blocks.
-    let big_req = WebSocketRequest::new(["urn:ietf:params:jmap:core"])
-        .call("Core/echo", &json!({"pad": "x".repeat(16 << 20)}), "c1")
-        .unwrap();
-
     let cancel = CancelFlag::new();
     let canceller = cancel.clone();
+    let (cancelled_tx, cancelled_rx) = mpsc::channel::<Instant>();
     let cancel_thread = common::BoundedThread::spawn("ws-cancel-trigger", move || {
         writing_rx
-            .recv_timeout(Duration::from_secs(5))
+            .recv_timeout(Duration::from_secs(10))
             .expect("client started writing");
         thread::sleep(Duration::from_millis(30));
+        let _ = cancelled_tx.send(Instant::now());
         canceller.cancel();
     });
 
-    let start = Instant::now();
     let result = {
         let _scope = CancelScope::install(&cancel);
         conn.send_request(big_req)
     };
-    let elapsed = start.elapsed();
+    let finished_at = Instant::now();
     let _ = done_tx.send(());
 
     cancel_thread.finish_within(Duration::from_secs(5));
@@ -1030,8 +1034,12 @@ fn cancel_while_request_write_is_blocked_returns_cancelled() {
         matches!(result, Err(Error::Cancelled)),
         "cancel during blocked write must return Error::Cancelled, got {result:?}"
     );
+    let cancelled_at = cancelled_rx
+        .recv_timeout(Duration::from_secs(1))
+        .expect("cancel thread recorded cancel timestamp");
+    let after_cancel = finished_at.saturating_duration_since(cancelled_at);
     assert!(
-        elapsed < Duration::from_secs(5),
-        "cancel must end the blocked write promptly, took {elapsed:?}"
+        after_cancel < Duration::from_secs(2),
+        "cancel must end the blocked write promptly, took {after_cancel:?} after cancel"
     );
 }
