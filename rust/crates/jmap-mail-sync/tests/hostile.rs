@@ -118,7 +118,7 @@ fn a_year_no_calendar_can_hold_is_not_a_date_rather_than_an_overflow() {
         "9223372036854775807",
     ] {
         let stamp = format!("{year}-01-01T00:00:00Z");
-        let summary = MessageSummary::from_email(&email(&stamp, &stamp)).expect("a row");
+        let summary = MessageSummary::from_email(email(&stamp, &stamp)).expect("a row");
         assert_eq!(summary.received_at, None, "receivedAt {stamp}");
         assert_eq!(summary.sent_at, None, "sentAt {stamp}");
     }
@@ -129,7 +129,7 @@ fn a_year_no_calendar_can_hold_is_not_a_date_rather_than_an_overflow() {
 #[test]
 fn a_year_before_any_calendar_is_not_a_date_either() {
     let stamp = "-9223372036854775808-01-01T00:00:00Z";
-    let summary = MessageSummary::from_email(&email(stamp, stamp)).expect("a row");
+    let summary = MessageSummary::from_email(email(stamp, stamp)).expect("a row");
     assert_eq!(summary.received_at, None);
     assert_eq!(summary.sent_at, None);
 }
@@ -139,14 +139,13 @@ fn a_year_before_any_calendar_is_not_a_date_either() {
 #[test]
 fn the_dates_a_real_server_sends_are_still_read() {
     let summary =
-        MessageSummary::from_email(&email("2026-01-15T09:30:00Z", "2026-01-15T10:30:00+01:00"))
+        MessageSummary::from_email(email("2026-01-15T09:30:00Z", "2026-01-15T10:30:00+01:00"))
             .expect("a row");
     assert_eq!(summary.received_at, Some(1_768_469_400));
     assert_eq!(summary.sent_at, Some(1_768_469_400));
 
-    let summary =
-        MessageSummary::from_email(&email("0001-01-01T00:00:00Z", "9999-12-31T23:59:59Z"))
-            .expect("a row");
+    let summary = MessageSummary::from_email(email("0001-01-01T00:00:00Z", "9999-12-31T23:59:59Z"))
+        .expect("a row");
     assert_eq!(summary.received_at, Some(-62_135_596_800));
     assert_eq!(summary.sent_at, Some(253_402_300_799));
 }

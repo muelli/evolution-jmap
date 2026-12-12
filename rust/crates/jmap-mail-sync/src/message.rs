@@ -187,39 +187,50 @@ impl MessageSummary {
     /// The summary row for one `Email/get` result.
     ///
     /// Fails only on an `Email` without an id. Other missing properties give
-    /// empty fields.
-    pub fn from_email(email: &Email) -> Result<Self, SyncError> {
-        let uid = email
-            .id
-            .clone()
-            .ok_or_else(|| SyncError::protocol("Email/get returned a message without an id"))?;
-        let (flags, tags) = read_keywords(email);
+    /// empty fields. The summary takes the strings of `email` and does not
+    /// copy them: a listing of a large mailbox makes one summary per message.
+    pub fn from_email(email: Email) -> Result<Self, SyncError> {
+        let (flags, tags) = read_keywords(&email);
+        let Email {
+            id,
+            blob_id,
+            thread_id,
+            size,
+            received_at,
+            sent_at,
+            subject,
+            from,
+            to,
+            cc,
+            message_id,
+            in_reply_to,
+            references,
+            preview,
+            ..
+        } = email;
+        let uid =
+            id.ok_or_else(|| SyncError::protocol("Email/get returned a message without an id"))?;
 
         Ok(Self {
             uid,
-            blob_id: email.blob_id.clone(),
-            thread_id: email.thread_id.clone(),
+            blob_id,
+            thread_id,
             flags,
             tags,
-            size: u32::try_from(email.size.unwrap_or(0)).unwrap_or(u32::MAX),
-            received_at: email
-                .received_at
+            size: u32::try_from(size.unwrap_or(0)).unwrap_or(u32::MAX),
+            received_at: received_at
                 .as_ref()
                 .and_then(|received_at| epoch_seconds(received_at.as_str())),
-            sent_at: email.sent_at.as_deref().and_then(epoch_seconds),
-            subject: email.subject.clone(),
-            from: email.from.clone().unwrap_or_default(),
-            to: email.to.clone().unwrap_or_default(),
-            cc: email.cc.clone().unwrap_or_default(),
+            sent_at: sent_at.as_deref().and_then(epoch_seconds),
+            subject,
+            from: from.unwrap_or_default(),
+            to: to.unwrap_or_default(),
+            cc: cc.unwrap_or_default(),
             // A `Message-ID` header has one id. JMAP gives a list for a
             // message with more ids. Clients thread on the first id.
-            message_id: email
-                .message_id
-                .as_ref()
-                .and_then(|ids| ids.first())
-                .cloned(),
-            references: references(email),
-            preview: email.preview.clone(),
+            message_id: message_id.and_then(|ids| ids.into_iter().next()),
+            references: ancestors(references, in_reply_to),
+            preview,
         })
     }
 }
@@ -263,12 +274,12 @@ fn read_keywords(email: &Email) -> (MessageFlags, Vec<String>) {
 /// Some mailers send `In-Reply-To` but not `References`. Without the
 /// `In-Reply-To` parent, such a reply starts a new thread. The function
 /// appends the parent only if the chain does not already contain it.
-fn references(email: &Email) -> Vec<String> {
-    let mut references = email.references.clone().unwrap_or_default();
-    if let Some(parent) = email.in_reply_to.as_ref().and_then(|ids| ids.first())
-        && !references.contains(parent)
+fn ancestors(references: Option<Vec<String>>, in_reply_to: Option<Vec<String>>) -> Vec<String> {
+    let mut references = references.unwrap_or_default();
+    if let Some(parent) = in_reply_to.and_then(|ids| ids.into_iter().next())
+        && !references.contains(&parent)
     {
-        references.push(parent.clone());
+        references.push(parent);
     }
     references
 }

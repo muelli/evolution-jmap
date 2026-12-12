@@ -32,7 +32,7 @@ pub mod send;
 pub mod shared;
 pub mod transport;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Mutex, PoisonError};
 
 use jmap_client::Client;
@@ -398,21 +398,27 @@ impl MailSync {
         let state = self.client.email_state(account)?;
         let ids = self.message_ids(account, mailbox)?;
 
-        // `/get` can answer in any order (RFC 8620 §5.1). The code below puts
-        // the rows back in the query order.
-        let mut by_uid: BTreeMap<Id, MessageSummary> = BTreeMap::new();
-        for email in self.fetch(account, &ids, SUMMARY_PROPERTIES)? {
-            let summary = MessageSummary::from_email(&email)?;
-            by_uid.insert(summary.uid.clone(), summary);
+        // `/get` can answer in any order (RFC 8620 §5.1). Each row goes into
+        // the slot of the first position of its id in the query. A message that
+        // two pages return gets one slot, and an id that `/get` does not
+        // return leaves its slot empty: the message was deleted between the
+        // two calls, which is not a failure.
+        let mut position: HashMap<&Id, usize> = HashMap::with_capacity(ids.len());
+        for (index, id) in ids.iter().enumerate() {
+            position.entry(id).or_insert(index);
         }
-
-        // If the `/get` does not return an id from the query, the message was
-        // deleted between the two calls. This is not a failure, and it gets no
-        // row. `remove` also lists only once a message that two pages return.
-        Ok((
-            state,
-            ids.iter().filter_map(|id| by_uid.remove(id)).collect(),
-        ))
+        let mut slots: Vec<Option<MessageSummary>> = Vec::new();
+        slots.resize_with(ids.len(), || None);
+        // Each chunk becomes summaries before the next chunk arrives. Thus
+        // only one chunk of `Email` objects is in memory at a time.
+        self.fetch_each(account, &ids, SUMMARY_PROPERTIES, |email| {
+            let summary = MessageSummary::from_email(email)?;
+            if let Some(&index) = position.get(&summary.uid) {
+                slots[index] = Some(summary);
+            }
+            Ok(())
+        })?;
+        Ok((state, slots.into_iter().flatten().collect()))
     }
 
     /// The current contents of one mailbox, compared with the contents at
@@ -497,7 +503,7 @@ impl MailSync {
 
         let mut absent = changes.destroyed;
         let mut present = Vec::new();
-        for email in self.fetch(account, &touched, &filing_properties())? {
+        self.fetch_each(account, &touched, &filing_properties(), |email| {
             // RFC 8621 §4.1.1 sets each `mailboxIds` value to `true`. A `false`
             // entry for this mailbox is a protocol violation. Refuse it, as
             // `message_mailboxes` does; do not read it as absence.
@@ -519,14 +525,15 @@ impl MailSync {
                 Some(true) => true,
                 None => false,
             };
-            let summary = MessageSummary::from_email(&email)?;
+            let summary = MessageSummary::from_email(email)?;
             match filed {
                 true => present.push(summary),
                 false => {
                     absent.insert(summary.uid);
                 }
             }
-        }
+            Ok(())
+        })?;
 
         // If the `/get` does not return an id from the delta, the message was
         // destroyed between the two calls. A listing drops the id. Here, report
@@ -561,23 +568,25 @@ impl MailSync {
         Ok(MessageUpdate::Relisted { state, messages })
     }
 
-    /// The `Email` objects for `ids`, in the server order, under `account`.
-    /// This function uses as many `Email/get` calls as the account limit
-    /// makes necessary.
+    /// Gives `each` the `Email` objects for `ids`, in the server order, under
+    /// `account`. This function uses as many `Email/get` calls as the account
+    /// limit makes necessary, and drops each chunk before it gets the next.
     ///
     /// An empty list causes no calls. A delta with only destroyed messages
     /// gives an empty list.
-    fn fetch(
+    fn fetch_each(
         &self,
         account: &Id,
         ids: &[Id],
         properties: &[&str],
-    ) -> Result<Vec<Email>, SyncError> {
-        let mut emails = Vec::with_capacity(ids.len());
+        mut each: impl FnMut(Email) -> Result<(), SyncError>,
+    ) -> Result<(), SyncError> {
         for chunk in ids.chunks(self.objects_in_get()) {
-            emails.extend(self.client.email_get(account, chunk, Some(properties))?);
+            for email in self.client.email_get(account, chunk, Some(properties))? {
+                each(email)?;
+            }
         }
-        Ok(emails)
+        Ok(())
     }
 
     /// The RFC 5322 bytes of one message. `get_message_sync` parses them into

@@ -38,7 +38,7 @@ fn what_camel_keeps_about_a_message_comes_off_the_email() {
         email
     };
 
-    let summary = MessageSummary::from_email(&email).expect("a summary");
+    let summary = MessageSummary::from_email(email.clone()).expect("a summary");
 
     assert_eq!(summary.uid, Id::new("M42"), "the JMAP id is the Camel uid");
     assert_eq!(summary.blob_id, Some(Id::new("B42")));
@@ -58,7 +58,7 @@ fn what_camel_keeps_about_a_message_comes_off_the_email() {
 
 #[test]
 fn a_message_the_server_says_nothing_about_is_still_a_row() {
-    let summary = MessageSummary::from_email(&bare_email()).expect("a summary");
+    let summary = MessageSummary::from_email(bare_email()).expect("a summary");
 
     assert_eq!(summary.uid, Id::new("M1"));
     assert_eq!(summary.blob_id, None);
@@ -85,7 +85,7 @@ fn an_email_without_an_id_is_a_protocol_error() {
         email
     };
 
-    let error = MessageSummary::from_email(&email).expect_err("no id, no uid");
+    let error = MessageSummary::from_email(email).expect_err("no id, no uid");
 
     assert!(
         error.to_string().contains("without an id"),
@@ -112,7 +112,7 @@ fn the_keywords_camel_has_a_flag_for_become_flags() {
         email
     };
 
-    let summary = MessageSummary::from_email(&email).expect("a summary");
+    let summary = MessageSummary::from_email(email).expect("a summary");
 
     assert_eq!(
         summary.flags,
@@ -149,7 +149,7 @@ fn a_keyword_camel_has_no_flag_for_becomes_a_tag() {
         email
     };
 
-    let summary = MessageSummary::from_email(&email).expect("a summary");
+    let summary = MessageSummary::from_email(email).expect("a summary");
 
     assert!(summary.flags.seen);
     // Unchanged, with the `$`: a flag change sends back the keyword that the
@@ -174,7 +174,7 @@ fn a_keyword_set_to_false_is_not_set_at_all() {
         email
     };
 
-    let summary = MessageSummary::from_email(&email).expect("a summary");
+    let summary = MessageSummary::from_email(email).expect("a summary");
 
     assert!(!summary.flags.seen, "false is not a set keyword");
     assert!(summary.tags.is_empty());
@@ -188,7 +188,7 @@ fn a_keyword_is_matched_whatever_case_it_arrives_in() {
         email
     };
 
-    let summary = MessageSummary::from_email(&email).expect("a summary");
+    let summary = MessageSummary::from_email(email).expect("a summary");
 
     assert!(summary.flags.seen, "keywords are case-insensitive");
     assert!(summary.tags.is_empty());
@@ -202,7 +202,7 @@ fn an_attachment_is_a_flag_camel_reads_but_no_keyword_carries() {
         email
     };
 
-    let summary = MessageSummary::from_email(&email).expect("a summary");
+    let summary = MessageSummary::from_email(email).expect("a summary");
 
     assert!(summary.flags.attachments);
     assert!(summary.tags.is_empty(), "hasAttachment is not a keyword");
@@ -218,7 +218,7 @@ fn the_threading_headers_come_over_as_the_server_wrote_them() {
         email
     };
 
-    let summary = MessageSummary::from_email(&email).expect("a summary");
+    let summary = MessageSummary::from_email(email).expect("a summary");
 
     assert_eq!(summary.message_id.as_deref(), Some("c@example.com"));
     // In-Reply-To adds nothing here, because it is the last References entry.
@@ -237,7 +237,7 @@ fn a_reply_whose_parent_is_only_in_in_reply_to_still_has_a_parent() {
         email
     };
 
-    let summary = MessageSummary::from_email(&email).expect("a summary");
+    let summary = MessageSummary::from_email(email).expect("a summary");
 
     assert_eq!(
         summary.references,
@@ -257,7 +257,7 @@ fn a_message_id_header_with_several_ids_keeps_the_first() {
         email
     };
 
-    let summary = MessageSummary::from_email(&email).expect("a summary");
+    let summary = MessageSummary::from_email(email).expect("a summary");
 
     assert_eq!(summary.message_id.as_deref(), Some("first@example.com"));
 }
@@ -270,7 +270,7 @@ fn an_empty_message_id_header_is_no_message_id() {
         email
     };
 
-    let summary = MessageSummary::from_email(&email).expect("a summary");
+    let summary = MessageSummary::from_email(email).expect("a summary");
 
     assert_eq!(summary.message_id, None);
 }
@@ -283,7 +283,7 @@ fn a_size_beyond_camels_counter_saturates_rather_than_wraps() {
         email
     };
 
-    let summary = MessageSummary::from_email(&email).expect("a summary");
+    let summary = MessageSummary::from_email(email).expect("a summary");
 
     assert_eq!(
         summary.size,
@@ -300,7 +300,7 @@ fn a_date_before_the_epoch_is_a_negative_time() {
         email
     };
 
-    let summary = MessageSummary::from_email(&email).expect("a summary");
+    let summary = MessageSummary::from_email(email).expect("a summary");
 
     assert_eq!(summary.received_at, Some(-14_182_940));
 }
@@ -313,7 +313,7 @@ fn a_fractional_second_is_dropped_rather_than_rejected() {
         email
     };
 
-    let summary = MessageSummary::from_email(&email).expect("a summary");
+    let summary = MessageSummary::from_email(email).expect("a summary");
 
     assert_eq!(summary.received_at, Some(1_768_469_400));
 }
@@ -336,7 +336,7 @@ fn a_date_the_client_cannot_read_leaves_the_message_dateless() {
             email
         };
 
-        let summary = MessageSummary::from_email(&email)
+        let summary = MessageSummary::from_email(email)
             .expect("a message with a broken date is still a message");
 
         assert_eq!(
@@ -360,7 +360,7 @@ fn multiple_references_and_in_reply_to_deduplicate_and_preserve_ancestry_order()
         email
     };
     let summary_matched =
-        MessageSummary::from_email(&email_matched).expect("a summary with matched in-reply-to");
+        MessageSummary::from_email(email_matched).expect("a summary with matched in-reply-to");
     assert_eq!(
         summary_matched.references,
         vec![
@@ -377,7 +377,7 @@ fn multiple_references_and_in_reply_to_deduplicate_and_preserve_ancestry_order()
         email
     };
     let summary_diff =
-        MessageSummary::from_email(&email_diff).expect("a summary with distinct in-reply-to");
+        MessageSummary::from_email(email_diff).expect("a summary with distinct in-reply-to");
     assert_eq!(
         summary_diff.references,
         vec![
@@ -407,7 +407,7 @@ fn summary_maps_combined_flags_and_custom_tags_faithfully() {
         email
     };
 
-    let summary = MessageSummary::from_email(&email).expect("a summary with mixed flags");
+    let summary = MessageSummary::from_email(email).expect("a summary with mixed flags");
     assert!(summary.flags.seen);
     assert!(summary.flags.flagged);
     assert!(summary.flags.answered);
@@ -440,7 +440,7 @@ fn summary_with_attachments_and_forwarded_flag_retains_all_attributes() {
         email
     };
 
-    let summary = MessageSummary::from_email(&email).expect("summary with attachment");
+    let summary = MessageSummary::from_email(email).expect("summary with attachment");
     assert_eq!(summary.uid, Id::new("M-ATTACH-99"));
     assert_eq!(summary.size, 1048576);
     assert_eq!(
@@ -480,7 +480,7 @@ fn summary_extracts_structured_addresses_and_message_id_cleanly() {
         email
     };
 
-    let summary = MessageSummary::from_email(&email).expect("summary from email with addresses");
+    let summary = MessageSummary::from_email(email).expect("summary from email with addresses");
     assert_eq!(
         summary.message_id.as_deref(),
         Some("<alpha-beta-123@example.com>")
@@ -519,7 +519,7 @@ fn summary_handles_unicode_preview_and_subject_with_accents_and_emojis() {
         email
     };
 
-    let summary = MessageSummary::from_email(&email).expect("summary with unicode fields");
+    let summary = MessageSummary::from_email(email).expect("summary with unicode fields");
     assert_eq!(
         summary.subject.as_deref(),
         Some("JMAP Überprüfung 🚀 — 会議の招待")
@@ -551,7 +551,7 @@ fn summary_maps_various_user_tags_and_retains_case_sensitivities() {
         email
     };
 
-    let summary = MessageSummary::from_email(&email).expect("summary with multiple tags");
+    let summary = MessageSummary::from_email(email).expect("summary with multiple tags");
     assert!(summary.flags.seen);
     assert!(!summary.flags.flagged);
     assert!(summary.flags.draft);
@@ -576,7 +576,7 @@ fn summary_handles_html_entity_sequences_in_subject_and_preview() {
         email
     };
 
-    let summary = MessageSummary::from_email(&email).expect("summary with html entities");
+    let summary = MessageSummary::from_email(email).expect("summary with html entities");
     assert_eq!(
         summary.subject.as_deref(),
         Some("Invoice &amp; Statement #1234 &lt;Q1&gt;")
@@ -627,7 +627,7 @@ fn summary_preserves_multiple_recipient_groups_and_custom_references() {
         email
     };
 
-    let summary = MessageSummary::from_email(&email).expect("summary with multiple recipients");
+    let summary = MessageSummary::from_email(email).expect("summary with multiple recipients");
     assert_eq!(summary.from.len(), 2);
     assert_eq!(summary.to.len(), 2);
     assert_eq!(summary.cc.len(), 2);
@@ -659,7 +659,7 @@ fn summary_handles_modified_utf7_tag_and_subject_strings() {
         email
     };
 
-    let summary = MessageSummary::from_email(&email).expect("summary with modified utf-7 patterns");
+    let summary = MessageSummary::from_email(email).expect("summary with modified utf-7 patterns");
     assert_eq!(
         summary.subject.as_deref(),
         Some("Ordner Entw&APw-rfe und Gel&APY-schte Elemente")
@@ -697,7 +697,7 @@ fn summary_handles_mixed_case_standard_keywords_alongside_custom_tags() {
         email
     };
 
-    let summary = MessageSummary::from_email(&email).expect("summary with mixed-case keywords");
+    let summary = MessageSummary::from_email(email).expect("summary with mixed-case keywords");
     assert!(summary.flags.seen);
     assert!(summary.flags.flagged);
     assert!(summary.flags.answered);
@@ -720,7 +720,7 @@ fn summary_normalizes_and_preserves_subject_with_nested_reply_prefixes() {
         email
     };
 
-    let summary = MessageSummary::from_email(&email).expect("summary with nested prefixes");
+    let summary = MessageSummary::from_email(email).expect("summary with nested prefixes");
     assert_eq!(
         summary.subject.as_deref(),
         Some("Re: Re[2]: Fwd: [Engineering] Q3 Roadmap Planning")
@@ -746,8 +746,8 @@ fn summary_date_ordering_and_comparison_properties() {
         email
     };
 
-    let s1 = MessageSummary::from_email(&email_earlier).expect("earlier summary");
-    let s2 = MessageSummary::from_email(&email_later).expect("later summary");
+    let s1 = MessageSummary::from_email(email_earlier).expect("earlier summary");
+    let s2 = MessageSummary::from_email(email_later).expect("later summary");
 
     assert!(s1.received_at.unwrap() < s2.received_at.unwrap());
     assert!(s1.sent_at.unwrap() < s2.sent_at.unwrap());
@@ -770,7 +770,7 @@ fn junk_and_not_junk_keywords_are_independently_tracked() {
         email.keywords = Some([(keyword::JUNK.to_owned(), true)].into_iter().collect());
         email
     };
-    let junk_summary = MessageSummary::from_email(&junk_email).expect("junk summary");
+    let junk_summary = MessageSummary::from_email(junk_email).expect("junk summary");
     assert!(
         junk_summary.flags.junk,
         "$junk keyword must set the junk flag"
@@ -787,7 +787,7 @@ fn junk_and_not_junk_keywords_are_independently_tracked() {
         email.keywords = Some([(keyword::NOT_JUNK.to_owned(), true)].into_iter().collect());
         email
     };
-    let not_junk_summary = MessageSummary::from_email(&not_junk_email).expect("not-junk summary");
+    let not_junk_summary = MessageSummary::from_email(not_junk_email).expect("not-junk summary");
     assert!(
         !not_junk_summary.flags.junk,
         "$notjunk alone must not set the junk flag"
@@ -811,7 +811,7 @@ fn junk_and_not_junk_keywords_are_independently_tracked() {
         );
         email
     };
-    let both_summary = MessageSummary::from_email(&both_email).expect("both-flags summary");
+    let both_summary = MessageSummary::from_email(both_email).expect("both-flags summary");
     assert!(both_summary.flags.junk, "both: junk flag must be set");
     assert!(
         both_summary.flags.not_junk,
@@ -835,7 +835,7 @@ fn subject_and_preview_provide_indexable_text() {
         email
     };
 
-    let summary = MessageSummary::from_email(&email).expect("indexable summary");
+    let summary = MessageSummary::from_email(email).expect("indexable summary");
 
     let subject = summary.subject.as_deref().expect("subject must be present");
     let preview = summary.preview.as_deref().expect("preview must be present");
@@ -860,7 +860,7 @@ fn subject_and_preview_provide_indexable_text() {
 
     // Without a subject or preview, the fields are `None`. The indexer must not
     // get an empty string as a document key.
-    let bare = MessageSummary::from_email(&bare_email()).expect("bare summary");
+    let bare = MessageSummary::from_email(bare_email()).expect("bare summary");
     assert!(bare.subject.is_none());
     assert!(bare.preview.is_none());
 }
