@@ -170,6 +170,7 @@ pub struct MockServerBuilder {
     sieve_vacation_script: bool,
     sieve_validate_long_error: bool,
     tasks_enabled: bool,
+    event_source_advertised: bool,
     websocket_enabled: bool,
     websocket_supports_push: bool,
     refuse_websocket_upgrade: bool,
@@ -214,6 +215,12 @@ impl MockServerBuilder {
     /// Enable `TaskList/*` and `Task/*` methods and advertise task capabilities.
     pub fn tasks(mut self) -> Self {
         self.tasks_enabled = true;
+        self
+    }
+
+    /// Send an empty `eventSourceUrl` in the session, so that a client has no push.
+    pub fn without_event_source(mut self) -> Self {
+        self.event_source_advertised = false;
         self
     }
 
@@ -787,6 +794,7 @@ impl MockServerBuilder {
         state.sieve_vacation_script = self.sieve_vacation_script;
         state.sieve_validate_long_error = self.sieve_validate_long_error;
         state.tasks_enabled = self.tasks_enabled;
+        state.event_source_advertised = self.event_source_advertised;
         state.websocket_enabled = self.websocket_enabled;
         state.websocket_supports_push = self.websocket_supports_push;
         state.refuse_websocket_upgrade = self.refuse_websocket_upgrade;
@@ -970,6 +978,7 @@ impl MockServer {
             sieve_vacation_script: false,
             sieve_validate_long_error: false,
             tasks_enabled: false,
+            event_source_advertised: true,
             websocket_enabled: false,
             websocket_supports_push: true,
             refuse_websocket_upgrade: false,
@@ -2162,7 +2171,9 @@ fn session_document(state: &ServerState, origin: &str, authorized: bool) -> Sess
                 format!("{advertised}/jmap"),
                 format!("{advertised}/download/{{accountId}}/{{blobId}}/{{name}}"),
                 format!("{advertised}/upload/{{accountId}}"),
-                Some(format!("{advertised}/eventsource")),
+                state
+                    .event_source_advertised
+                    .then(|| format!("{advertised}/eventsource")),
             )
         };
 

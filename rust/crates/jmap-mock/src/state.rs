@@ -177,6 +177,8 @@ pub struct ServerState {
     pub hostile_state_calls: usize,
     /// Connected `/eventsource` subscribers for state-change delivery.
     pub event_source: EventSourceHub,
+    /// Name `/eventsource` as `eventSourceUrl` in the session when true.
+    pub event_source_advertised: bool,
     /// Advertise and serve `/jmap/ws` (RFC 8887) when true.
     pub websocket_enabled: bool,
     /// Value of `supportsPush` in the advertised `urn:ietf:params:jmap:websocket` capability.
@@ -286,6 +288,7 @@ impl ServerState {
             cached_replayed_response: None,
             hostile_state_calls: 0,
             event_source: EventSourceHub::new(),
+            event_source_advertised: true,
             websocket_enabled: false,
             websocket_supports_push: true,
             refuse_websocket_upgrade: false,

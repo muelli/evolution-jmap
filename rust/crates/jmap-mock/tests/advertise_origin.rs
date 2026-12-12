@@ -74,3 +74,16 @@ fn without_advertise_origin_the_mock_uses_its_own_origin() {
     let session: serde_json::Value = serde_json::from_str(&body).expect("a session JSON body");
     assert_eq!(session["apiUrl"], format!("{}/jmap", server.origin()));
 }
+
+#[test]
+fn without_event_source_the_session_has_no_push_url() {
+    let server = MockServer::builder().without_event_source().start();
+
+    let (status, _, body) = get(&server, "/.well-known/jmap");
+
+    assert!(status.contains("200"), "{status}");
+    let session: serde_json::Value = serde_json::from_str(&body).expect("a session JSON body");
+    assert_eq!(session["apiUrl"], format!("{}/jmap", server.origin()));
+    // RFC 8620 section 2 makes the property required, so it is empty.
+    assert_eq!(session["eventSourceUrl"], "", "{session}");
+}
