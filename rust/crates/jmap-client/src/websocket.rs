@@ -2714,26 +2714,19 @@ mod tests {
 
     #[test]
     fn check_keepalive_handles_contended_lock_closed_after_lock_and_ping_write_failure() {
+        // Build the socket pair without spawning a WebSocketConnection reader
+        // thread so no background thread can contend on `ws` during `try_lock`.
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
         let addr = listener.local_addr().unwrap();
-        let (done_tx, done_rx) = mpsc::channel::<()>();
-        let server = thread::spawn(move || {
-            let (stream, _) = listener.accept().expect("accept");
-            let _ws = accept_jmap_ws(stream);
-            let _ = done_rx.recv_timeout(Duration::from_secs(3));
-        });
-
-        let conn = connect_plain_test_ws(
-            addr,
-            WebSocketTimeouts {
-                connect: Duration::from_secs(2),
-                request: Duration::from_secs(2),
-            },
-            WebSocketKeepalive {
-                ping_interval: Duration::ZERO,
-                ping_timeout: Duration::from_secs(1),
-            },
-        );
+        let client_tcp = TcpStream::connect(addr).expect("connect loopback");
+        let (_server_tcp, _) = listener.accept().expect("accept loopback");
+        let raw_socket = client_tcp.try_clone().expect("clone loopback socket");
+        let ws = Mutex::new(tungstenite::WebSocket::from_raw_socket(
+            CountingWsStream::new(WsStream::Plain(client_tcp)),
+            tungstenite::protocol::Role::Client,
+            None,
+        ));
+        let closed = AtomicBool::new(false);
 
         let ka = WebSocketKeepalive {
             ping_interval: Duration::from_millis(10),
@@ -2745,11 +2738,11 @@ mod tests {
 
         // 1. Contended r_ws lock: try_lock returns WouldBlock -> returns true without blocking.
         {
-            let _held = conn.ws.lock().unwrap();
+            let _held = ws.lock().unwrap();
             let alive = check_keepalive(
-                &conn.ws,
-                &conn.raw_socket,
-                &conn.closed,
+                &ws,
+                &raw_socket,
+                &closed,
                 ka,
                 Duration::from_secs(1),
                 past,
@@ -2758,14 +2751,17 @@ mod tests {
             );
             assert!(alive, "contended lock must defer ping rather than closing");
             assert!(ping_sent_at.is_none());
+            assert!(!closed.load(Ordering::Acquire));
         }
 
         // 2. Write-shutdown socket makes Ping send fail -> sets r_closed and returns false.
-        let _ = conn.raw_socket.shutdown(std::net::Shutdown::Write);
+        raw_socket
+            .shutdown(std::net::Shutdown::Write)
+            .expect("shutdown write");
         let alive = check_keepalive(
-            &conn.ws,
-            &conn.raw_socket,
-            &conn.closed,
+            &ws,
+            &raw_socket,
+            &closed,
             ka,
             Duration::from_secs(1),
             past,
@@ -2773,11 +2769,7 @@ mod tests {
             &mut ping_seq,
         );
         assert!(!alive, "failed keepalive ping must mark connection dead");
-        assert!(conn.is_closed());
-
-        let _ = done_tx.send(());
-        drop(conn);
-        server.join().unwrap();
+        assert!(closed.load(Ordering::Acquire));
     }
 
     #[test]
