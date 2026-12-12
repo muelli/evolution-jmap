@@ -87,7 +87,7 @@ def wait_for(probe, what, timeout=DEFAULT_TIMEOUT):
         except Exception as error:  # noqa: BLE001
             last_error = error
         if time.monotonic() >= deadline:
-            detail = f" (last error: {last_error})" if last_error else ""
+            detail = f" (last error: {last_error!r})" if last_error else ""
             raise ScenarioFailure(f"timed out after {timeout}s: {what}{detail}")
         time.sleep(POLL_SECONDS)
 
@@ -1123,15 +1123,25 @@ def _settled_extents(node, timeout=DEFAULT_TIMEOUT):
     Return the extents. Evolution drops a synthetic click that comes just after
     a window maps or unmaps, or while a view draws a new item: the window is
     not active yet, and the click has no effect.
+    If the view replaces `node`, use the showing node with the same role and
+    name in the same window.
     """
     window_node = _toplevel(node)
+    role, name = _role(node), _name(node)
+    current = [node]
     last = []
 
     def probe():
         if not window_node.getState().contains(pyatspi.STATE_ACTIVE):
             last.clear()
             return None
-        box = node.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
+        try:
+            box = current[0].queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
+        except Exception:
+            # A view that rebuilds its items drops the node: find its replacement.
+            last.clear()
+            current[0] = find(window_node, role, name, showing=True)
+            raise
         place = (box.x, box.y, box.width, box.height)
         last.append(place)
         del last[:-3]

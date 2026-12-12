@@ -121,5 +121,60 @@ class ScenarioHelperTest(unittest.TestCase):
         )
 
 
+class FakeNode:
+    """An AT-SPI node: a role, a name, children and, unless dead, extents."""
+
+    def __init__(self, role, name="", children=(), extents=None, active=False):
+        self.role = role
+        self.name = name
+        self.children = list(children)
+        self.parent = None
+        self.extents = extents
+        self.active = active
+        for child in self.children:
+            child.parent = self
+
+    def getRoleName(self):
+        return self.role
+
+    @property
+    def childCount(self):
+        return len(self.children)
+
+    def getChildAtIndex(self, i):
+        return self.children[i]
+
+    def getState(self):
+        return SimpleNamespace(contains=lambda state: state == "active" and self.active or state == "showing")
+
+    def queryComponent(self):
+        if self.extents is None:
+            # pyatspi raises a bare NotImplementedError for a node that is gone.
+            raise NotImplementedError
+        return SimpleNamespace(getExtents=lambda coords: self.extents)
+
+
+class SettledExtentsTest(unittest.TestCase):
+    def setUp(self):
+        atspi = SimpleNamespace(DESKTOP_COORDS=0, STATE_ACTIVE="active", STATE_SHOWING="showing")
+        patcher = mock.patch.object(scenario, "pyatspi", atspi)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        patcher = mock.patch.object(scenario, "POLL_SECONDS", 0)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_a_node_that_a_view_rebuilt_is_found_again_by_role_and_name(self):
+        box = SimpleNamespace(x=10, y=20, width=30, height=40)
+        stale = FakeNode("table cell", "Calendar Event: Summary is X")
+        fresh = FakeNode("table cell", "Calendar Event: Summary is X", extents=box)
+        other = FakeNode("table cell", "Calendar Event: Summary is Y", extents=box)
+        view = FakeNode("table", children=[other, fresh])
+        window = FakeNode("frame", "Calendar", children=[view], active=True)
+        FakeNode("application", children=[window])
+        stale.parent = view  # The view dropped it, but its parent link stays.
+        self.assertIs(scenario._settled_extents(stale, timeout=2), box)
+
+
 if __name__ == "__main__":
     unittest.main()
