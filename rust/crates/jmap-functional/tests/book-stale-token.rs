@@ -61,8 +61,11 @@ fn run(root: &str, refresh_serves_fresh_token: bool) -> Run {
     let server = {
         let issued_token = Arc::clone(&issued_token);
         let token_requests = Arc::clone(&token_requests);
+        // No push: a push refresh can come after the rotation and make its own
+        // refresh, and the counts are for the create.
         jmap_mock::MockServer::builder()
             .bearer_token(STALE_TOKEN)
+            .without_event_source()
             .oauth_token(move |fields| {
                 token_requests
                     .lock()
@@ -184,7 +187,23 @@ fn rotate(
         *issued_token.lock().expect("issued token") = FRESH_TOKEN.to_owned();
     }
 
+    // A push that arrives after the rotation, as on a loaded CI runner. Its
+    // refresh is a separate operation with its own refresh, which the counts
+    // must not include. The session in `run` has no push URL, so no client
+    // receives it.
+    server.push_state_change(&late_push(&server.account_id()));
+
     std::fs::write(go_path, "go").expect("write the harness's go file");
+}
+
+/// A `StateChange` for the cards of `account_id`, with a state that the
+/// backend does not know. A backend that receives it schedules a refresh.
+fn late_push(account_id: &jmap_proto::Id) -> jmap_proto::push::StateChange {
+    serde_json::from_value(json!({
+        "@type": "StateChange",
+        "changed": { account_id.as_str(): { "ContactCard": "late-push-state" } },
+    }))
+    .expect("a valid StateChange")
 }
 
 /// See `assert_preconditions` in `cal-stale-token.rs`.
