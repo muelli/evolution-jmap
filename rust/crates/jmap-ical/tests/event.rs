@@ -8261,16 +8261,16 @@ fn an_icon_with_no_way_of_displaying_it_carries_no_display() {
 }
 
 #[test]
-fn a_link_that_is_not_an_icon_is_an_attachment_however_it_asks_to_be_displayed() {
+fn a_link_that_is_not_an_icon_is_never_an_image_however_it_asks_to_be_displayed() {
     // RFC 8984 §1.4.11 lets `display` be set only when `rel` is "icon", so a
     // link that says otherwise is one whose author contradicted themselves.
-    // `rel` decides, because it is the property that says what the resource *is*
-    //, and an ATTACH has nowhere to put a DISPLAY anyway (RFC 7986 §6.1 admits
+    // `rel` decides, because it is the property that says what the resource *is*,
+    // and neither ATTACH nor URL has a DISPLAY parameter (RFC 7986 §6.1 admits
     // the parameter on IMAGE alone).
     for rel in [
         json!(null),
         json!("enclosure"),
-        json!("describedby"),
+        json!("alternate"),
         json!(7),
     ] {
         let ics = event_to_ical(&points_at(json!({
@@ -8287,6 +8287,20 @@ fn a_link_that_is_not_an_icon_is_an_attachment_however_it_asks_to_be_displayed()
         );
         assert!(without(&ics, "IMAGE"), "{rel}: {ics}");
     }
+
+    let ics = event_to_ical(&points_at(json!({
+        "l1": fetched_from("https://files.example.com/party.png", json!({
+            "rel": "describedby",
+            "display": "badge",
+        })),
+    })));
+    assert_eq!(
+        line(&ics, "URL;"),
+        "URL;X-JMAP-KEY=l1:https://files.example.com/party.png",
+        "{ics}"
+    );
+    assert!(without(&ics, "IMAGE"), "{ics}");
+    assert!(without(&ics, "DISPLAY"), "{ics}");
 }
 
 #[test]
@@ -17280,9 +17294,9 @@ fn differential_oracle_envelope_properties_and_url_boundary() {
     // Stalwart may map PRODID to prodId. jmap-ical drops PRODID on import and
     // emits its own canonical PRODID on export, ensuring foreign generator
     // tokens do not pollute stored event state.
-    // 2. URL (RFC 5545 section 3.8.4.6) is dropped on import rather than mapped to links,
-    // avoiding collisions with virtualLocations (CONFERENCE) and keeping links
-    // isolated to ATTACH and IMAGE.
+    // 2. URL (RFC 5545 section 3.8.4.6) maps to a links entry with
+    // rel: "describedby" (draft-ietf-calext-jscalendar-icalendar sections
+    // 2.3.43 and 3.4) and goes back out as URL with X-JMAP-KEY.
     let ics = "BEGIN:VCALENDAR\r\n\
 VERSION:2.0\r\n\
 PRODID:-//Foreign Vendor//Calendar 1.0//EN\r\n\
@@ -17307,18 +17321,29 @@ END:VCALENDAR\r\n";
     assert!(!event.extra.contains_key("calscale"));
     assert!(!event.extra.contains_key("CALSCALE"));
 
-    // URL is dropped without polluting extra or links
-    assert_eq!(event.links, None, "URL must not be imported into links");
+    // URL is mapped into links with rel: "describedby" without polluting extra
+    assert_eq!(
+        event.links.as_ref().and_then(|links| links.get("k1")),
+        Some(&json!({
+            "@type": "Link",
+            "href": "https://example.com/meeting-details",
+            "rel": "describedby",
+        })),
+        "URL must map to a describedby link"
+    );
     assert!(!event.extra.contains_key("url"));
     assert!(!event.extra.contains_key("URL"));
 
-    // Outbound emission: emits canonical PRODID and VERSION, drops foreign CALSCALE/METHOD/URL
+    // Outbound emission: emits canonical PRODID, VERSION and URL; drops foreign CALSCALE/METHOD
     let out = event_to_ical(&event);
     assert!(out.contains("VERSION:2.0"));
     assert!(!out.contains("Foreign Vendor"));
     assert!(without(&out, "CALSCALE"));
     assert!(without(&out, "METHOD"));
-    assert!(without(&out, "URL"));
+    assert_eq!(
+        line(&out, "URL;"),
+        "URL;X-JMAP-KEY=k1:https://example.com/meeting-details"
+    );
 }
 
 #[test]

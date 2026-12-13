@@ -1683,6 +1683,30 @@ fn libical_keeps_the_guest_list_it_was_handed() {
     }
 }
 
+/// Verify that libical preserves `URL` with its `X-JMAP-KEY` parameter and URI characters.
+#[test]
+fn libical_keeps_url_with_its_jmap_key() {
+    assert_eq!(
+        reparsed("URL", "DESCRIPTION:the quarter"),
+        Vec::<String>::new(),
+        "libical invented a URL"
+    );
+    let line = "URL;X-JMAP-KEY=web1:https://example.com/events/2026;room=a,b?view=full&x=1#top";
+    assert_eq!(reparsed("URL", line), vec![line.to_owned()]);
+    let object = reparsed_object(line);
+    let read_back = jmap_ical::ical_to_event(&object).expect("parse");
+    let links = read_back.links.expect("URL should read back as a link");
+    assert_eq!(
+        links["web1"],
+        serde_json::json!({
+            "@type": "Link",
+            "href": "https://example.com/events/2026;room=a,b?view=full&x=1#top",
+            "rel": "describedby",
+        }),
+        "{object}"
+    );
+}
+
 /// Return unfolded `LOCATION` lines after libical round-trip parsing.
 fn reparsed_lines(lines: &str) -> Vec<String> {
     reparsed("LOCATION", lines)

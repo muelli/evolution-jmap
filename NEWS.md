@@ -7,6 +7,10 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 ## 0.8.2 (unreleased)
 
+- The web address of an event (`URL`) was lost when you imported an `.ics` file
+  or received an invitation. Now it is sent to the server as a link on the event
+  (`rel: "describedby"`), and a link of that kind from the server shows as the
+  event's URL in Evolution.
 - The first open of a large mail folder used more memory than needed, and
   Evolution kept much of it after the open. The folder list now converts each
   batch of messages from the server before it fetches the next one. For an

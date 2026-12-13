@@ -486,6 +486,10 @@ pub const CONFERENCE_FEATURES: [(&str, &str); 7] = [
 /// §5.10) instead of `ATTACH`.
 pub const ICON_REL: &str = "icon";
 
+/// The `rel` (RFC 8288) that makes a link the event's web address (`URL`,
+/// RFC 5545 §3.8.4.6; draft-ietf-calext-jscalendar-icalendar §2.3.43 and §3.4).
+pub const DESCRIBEDBY_REL: &str = "describedby";
+
 /// What a picture of the event is for: RFC 8984 §1.4.11's `display` and RFC 7986
 /// §6.1's `DISPLAY` parameter, which name the same four intentions in the same
 /// words and differ only in case: another crossing where nothing is lost.
@@ -1032,22 +1036,30 @@ pub fn joining_features(location: &Value) -> Vec<&'static str> {
 /// them on: one per entry the document can carry, in the map's own order so
 /// that a document is stable across renderings.
 ///
-/// Two properties, because RFC 8984 §4.2.7 keeps in one map what iCalendar
-/// splits in two: a document attached to the event is RFC 5545 §3.8.1.1's
-/// `ATTACH`, and a *picture of* the event is RFC 7986 §5.10's `IMAGE`.
-/// [`ICON_REL`] is what tells them apart, since it is the relation RFC 8984
-/// §1.4.11 attaches `display` to. Both admit being stated more than once, so :
-/// as with `CONFERENCE`, and unlike `LOCATION`: nothing is left out.
+/// Three properties, because RFC 8984 §4.2.7 keeps in one map what iCalendar
+/// splits in three: a document attached to the event is RFC 5545 §3.8.1.1's
+/// `ATTACH`, a *picture of* the event is RFC 7986 §5.10's `IMAGE`
+/// ([`ICON_REL`]), and the event's web address is RFC 5545 §3.8.4.6's `URL`
+/// ([`DESCRIBEDBY_REL`], draft-ietf-calext-jscalendar-icalendar §3.4). RFC 5545
+/// §3.6.1 allows at most one `URL` per `VEVENT`, so a second `describedby` link
+/// falls back to `ATTACH`.
 pub fn drawn_links(event: &CalendarEvent) -> Vec<ICalendarEntry> {
+    let mut emitted_url = false;
     event
         .links
         .iter()
         .flatten()
-        .filter_map(|(key, link)| drawn_link(key, link))
+        .filter_map(|(key, link)| {
+            let line = drawn_link_with_url(key, link, !emitted_url)?;
+            if line.name.as_str().eq_ignore_ascii_case("URL") {
+                emitted_url = true;
+            }
+            Some(line)
+        })
         .collect()
 }
 
-/// One `ATTACH` or `IMAGE`, or `None` for a link no line can name.
+/// One `ATTACH`, `IMAGE` or `URL`, or `None` for a link no line can name.
 ///
 /// The `href` is the whole of the line, so a value that is not a URI leaves
 /// nothing to write: RFC 8984 §1.4.11 makes it the one mandatory member of a
@@ -1065,12 +1077,16 @@ pub fn drawn_links(event: &CalendarEvent) -> Vec<ICalendarEntry> {
 /// A `file:` link is dropped, as `read_links` drops it. Evolution and EDS read
 /// that path on the local machine when they load or save the component.
 pub fn drawn_link(key: &str, link: &Value) -> Option<ICalendarEntry> {
+    drawn_link_with_url(key, link, true)
+}
+
+fn drawn_link_with_url(key: &str, link: &Value, allow_url: bool) -> Option<ICalendarEntry> {
     let href = link
         .get("href")?
         .as_str()
         .filter(|href| names_a_uri(href) && !fetched_locally(href) && !is_data_uri(href))?;
-    let media_type = media_type(link);
-    if link.get("rel").and_then(Value::as_str) == Some(ICON_REL) {
+    let rel = link.get("rel").and_then(Value::as_str);
+    if rel == Some(ICON_REL) {
         // `VALUE=URI` because RFC 7986 §5.10's `image` grammar makes it REQUIRED
         // on the URI alternative: the same demand §5.11 makes of a
         // `CONFERENCE`, and the reason both write a parameter that says only
@@ -1079,9 +1095,15 @@ pub fn drawn_link(key: &str, link: &Value) -> Option<ICalendarEntry> {
             make_uri_entry("IMAGE", href)
                 .with_named_param("VALUE", "URI")
                 .with_named_params("DISPLAY", spelled(&LINK_DISPLAYS, link.get("display")))
-                .with_named_params("FMTTYPE", media_type)
+                .with_named_params("FMTTYPE", media_type(link))
                 .with_named_param(X_JMAP_KEY, key),
         );
+    }
+    if allow_url && rel == Some(DESCRIBEDBY_REL) {
+        // RFC 5545 §3.8.4.6 defines no FMTTYPE, SIZE or DISPLAY parameters on
+        // `URL`, and draft-ietf-calext-jscalendar-icalendar §3.4 chooses `URL`
+        // only when no `URL` is set in the component yet.
+        return Some(make_uri_entry("URL", href).with_named_param(X_JMAP_KEY, key));
     }
     // No `VALUE`: RFC 5545 §3.8.1.1 already makes `URI` the default value type
     // of an `ATTACH`, and nothing in its grammar demands the parameter be
@@ -1090,7 +1112,7 @@ pub fn drawn_link(key: &str, link: &Value) -> Option<ICalendarEntry> {
     // its `rel`.
     Some(
         make_uri_entry("ATTACH", href)
-            .with_named_params("FMTTYPE", media_type)
+            .with_named_params("FMTTYPE", media_type(link))
             .with_named_params("SIZE", stated_size(link))
             .with_named_param(X_JMAP_KEY, key),
     )
@@ -2123,12 +2145,16 @@ fn vevent_of_with_attachments(
         vevent = vevent.with(line);
     }
 
-    // Emit ATTACH and IMAGE lines for external links not already emitted as binary blobs.
+    // Emit ATTACH, IMAGE and URL lines for external links not already emitted as binary blobs.
+    let mut emitted_url = false;
     for (key, link) in event.links.iter().flatten() {
         if attachments.iter().any(|att| att.key == *key) {
             continue;
         }
-        if let Some(line) = drawn_link(key, link) {
+        if let Some(line) = drawn_link_with_url(key, link, !emitted_url) {
+            if line.name.as_str().eq_ignore_ascii_case("URL") {
+                emitted_url = true;
+            }
             vevent = vevent.with(line);
         }
     }
@@ -3572,7 +3598,7 @@ pub fn read_virtual_locations(vevent: &ICalendarComponent) -> Option<BTreeMap<St
     (!places.is_empty()).then_some(places)
 }
 
-/// Parse `ATTACH` and `IMAGE` properties into a links map (RFC 8984 §4.2.7).
+/// Parse `ATTACH`, `IMAGE` and `URL` properties into a links map (RFC 8984 §4.2.7).
 ///
 /// Preserve original `X_JMAP_KEY` values or generate new identifiers.
 /// Ignore invalid URIs, inline binary payloads, and local `file:` schemes.
@@ -3582,7 +3608,9 @@ pub fn read_links(vevent: &ICalendarComponent) -> Option<BTreeMap<String, Value>
         .iter()
         .filter(|entry| {
             let name = entry.name.as_str();
-            name.eq_ignore_ascii_case("ATTACH") || name.eq_ignore_ascii_case("IMAGE")
+            name.eq_ignore_ascii_case("ATTACH")
+                || name.eq_ignore_ascii_case("IMAGE")
+                || name.eq_ignore_ascii_case("URL")
         })
         .collect();
     let keys: Vec<Option<String>> = lines
@@ -3611,7 +3639,10 @@ pub fn read_links(vevent: &ICalendarComponent) -> Option<BTreeMap<String, Value>
             },
         };
         let mut link = json!({"@type": "Link", "href": href});
-        if line.name.as_str().eq_ignore_ascii_case("IMAGE") {
+        if line.name.as_str().eq_ignore_ascii_case("URL") {
+            // Map URL to rel: "describedby" (draft-ietf-calext-jscalendar-icalendar §2.3.43).
+            link["rel"] = Value::String(DESCRIBEDBY_REL.to_owned());
+        } else if line.name.as_str().eq_ignore_ascii_case("IMAGE") {
             // Identify IMAGE properties with the icon relation.
             link["rel"] = Value::String(ICON_REL.to_owned());
             if let Some(display) = entry_param(line, "DISPLAY").and_then(|display| {
@@ -3621,14 +3652,18 @@ pub fn read_links(vevent: &ICalendarComponent) -> Option<BTreeMap<String, Value>
             }) {
                 link["display"] = json!({display.0: true});
             }
-        } else if let Some(size) =
-            entry_param(line, "SIZE").and_then(|size| size.parse::<u64>().ok())
-        {
-            // Parse SIZE parameter on ATTACH properties (RFC 8607 §4.1).
-            link["size"] = Value::from(size);
-        }
-        if let Some(media_type) = entry_param(line, "FMTTYPE").filter(|name| !name.is_empty()) {
-            link["contentType"] = Value::String(media_type);
+            if let Some(media_type) = entry_param(line, "FMTTYPE").filter(|name| !name.is_empty()) {
+                link["contentType"] = Value::String(media_type);
+            }
+        } else {
+            if let Some(size) = entry_param(line, "SIZE").and_then(|size| size.parse::<u64>().ok())
+            {
+                // Parse SIZE parameter on ATTACH properties (RFC 8607 §4.1).
+                link["size"] = Value::from(size);
+            }
+            if let Some(media_type) = entry_param(line, "FMTTYPE").filter(|name| !name.is_empty()) {
+                link["contentType"] = Value::String(media_type);
+            }
         }
         links.insert(key, link);
     }

@@ -49,8 +49,8 @@ bis or JMAP section.
    `maps_locations`, `maps_virtual_locations`, `maps_keyword`, `maps_alerts`,
    `maps_recurrence_rule`, `maps_recurrence_override`,
    `sends_recurrence_override` and `maps_time_zone`.
-4. **Map keys travel with the line.** `LOCATION`, `CONFERENCE`, `ATTACH` and
-   `IMAGE` carry `X-JMAP-KEY=<key>`. A `VALARM` carries the key as its RFC 9074
+4. **Map keys travel with the line.** `LOCATION`, `GEO`, `CONFERENCE`, `ATTACH`,
+   `IMAGE` and `URL` carry `X-JMAP-KEY=<key>`. A `VALARM` carries the key as its RFC 9074
    §4 `UID`. A key that is not an RFC 8984 §1.4.1 `Id` (1 to 255 octets of
    `A-Za-z0-9_-`) is read as absent. A line with no usable key gets an
    invented key:
@@ -89,8 +89,9 @@ bis or JMAP section.
 | `COLOR` | `color` | CSS3 names | CSS3 names | 3.3 |
 | `LOCATION` | `locations` (one entry) | yes | first named entry | 3.4 |
 | `CONFERENCE` | `virtualLocations` | every line | every entry with a URI | 3.5 |
-| `ATTACH` | `links` | URI and binary values | non-icon links and blob enclosures | 3.6 |
+| `ATTACH` | `links` | URI and binary values | other non-icon links and blob enclosures | 3.6 |
 | `IMAGE` | `links` with `rel: "icon"` | yes | icon links | 3.6 |
+| `URL` | `links` with `rel: "describedby"` | yes | first `describedby` link | 3.6 |
 | `CATEGORIES` | `keywords` | every line | one line | 3.7 |
 | `ORGANIZER` | owner participant, `organizerCalendarAddress` | yes | first owner | 3.8 |
 | `ATTENDEE` | `participants` | yes | yes | 3.8 |
@@ -267,16 +268,21 @@ not use `mainLocationId` to choose the drawn entry.
 
 Lossy: the mapping does not draw `description`. It stays on the server.
 
-### 3.6 Links (`ATTACH`, `IMAGE`)
+### 3.6 Links (`ATTACH`, `IMAGE`, `URL`)
 
-RFC 8984 §4.2.7 keeps one `links` map. iCalendar splits it in two:
+RFC 8984 §4.2.7 keeps one `links` map. iCalendar splits it in three:
 
 | Link | Written as |
 | :--- | :--- |
 | `rel: "icon"` | `IMAGE;VALUE=URI;DISPLAY=<display>;FMTTYPE=<type>;X-JMAP-KEY=<key>:<href>` (RFC 7986 §5.10) |
+| `rel: "describedby"` (first `href` entry) | `URL;X-JMAP-KEY=<key>:<href>` (RFC 5545 §3.8.4.6; draft-ietf-calext-jscalendar-icalendar §2.3.43, §3.4) |
 | `blobId` link | `ATTACH;ENCODING=BASE64;VALUE=BINARY;FILENAME=<title>;FMTTYPE=<type>;SIZE=<size>;X-JMAP-KEY=<key>:<base64>` (RFC 5545 §3.8.1.1; stored to local cache by EDS) |
 | anything else | `ATTACH;FMTTYPE=<type>;SIZE=<size>;X-JMAP-KEY=<key>:<href>` (RFC 5545 §3.8.1.1; `URI` is the default value type) |
 
+- RFC 5545 §3.6.1 allows at most one `URL` per `VEVENT`. If an event holds more than
+  one `rel: "describedby"` link, only the first valid `href` entry in key order is
+  written as `URL`; any later one falls back to `ATTACH`. `URL` carries no `FMTTYPE`,
+  `SIZE` or `DISPLAY` parameters.
 - For `href`-only links, `href` must be a URI. Otherwise the mapping does not write the link.
 - For `blobId` links, `jmap-cal-sync` downloads each blob and embeds it as an inline binary
   `ATTACH` with `FILENAME` (sanitized from `title`, falling back to `attachment.dat`), `FMTTYPE`,
@@ -290,9 +296,10 @@ RFC 8984 §4.2.7 keeps one `links` map. iCalendar splits it in two:
 - `DISPLAY` values: `badge`, `graphic`, `fullsize`, `thumbnail` (RFC 7986 §6.1).
   The mapping accepts `display` as a string or as a bis set.
 - In:
-  - every `ATTACH` and `IMAGE` with a non-local URI value (`IMAGE` gives `rel: "icon"`
-    and `display: {"<value>": true}`; `SIZE` is read only on `ATTACH`; keys are
-    `X-JMAP-KEY` or `k1, k2, ...`).
+  - every `ATTACH`, `IMAGE` and `URL` with a non-local URI value (`IMAGE` gives
+    `rel: "icon"` and `display: {"<value>": true}`; `URL` gives `rel: "describedby"`
+    and ignores `FMTTYPE`, `SIZE` and `DISPLAY`; `SIZE` is read only on `ATTACH`;
+    keys are `X-JMAP-KEY` or `k1, k2, ...`).
   - inline binary `ATTACH` (`VALUE=BINARY;ENCODING=BASE64`), including local `file:`
     attachments inlined by `e_cal_meta_backend_inline_local_attachments_sync` on save
     and binary `ATTACH` lines from received invitations. `jmap-cal-sync` uploads each
@@ -911,7 +918,7 @@ members that do not reach the component therefore stay on the server:
 
 The mapping drops this iCalendar data on read:
 
-- `URL`, `RELATED-TO`, `RESOURCES`, `CONTACT`, `COMMENT`, `ALTREP`
+- `RELATED-TO`, `RESOURCES`, `CONTACT`, `COMMENT`, `ALTREP`
   and `LANGUAGE`
 - a `COLOR` that is not a CSS3 colour name
 - every `X-` property
