@@ -851,3 +851,29 @@ fn a_file_with_no_valid_media_type_gets_one_from_its_name_or_its_bytes() {
         "application/octet-stream"
     );
 }
+
+#[test]
+fn a_file_that_another_client_removed_stays_removed_beside_a_file_of_its_name() {
+    let fixture = Fixture::start();
+    let (id, base) = seed_with_files(
+        &fixture,
+        "Minutes",
+        &[
+            ("a1", b"draft one", "notes.txt"),
+            ("a2", b"draft two", "notes.txt"),
+        ],
+    );
+    let blobs_before = fixture
+        .server
+        .with_account(fixture.account_id.clone(), |a| a.blobs.len());
+
+    fixture.patch(&id, json!({ "links/a1": null }));
+
+    save_title_edit(&fixture, &id, &base, "Minutes", "Minutes v2");
+
+    assert_eq!(link_keys(&fixture, &id), ["a2"]);
+    let blobs_after = fixture
+        .server
+        .with_account(fixture.account_id.clone(), |a| a.blobs.len());
+    assert_eq!(blobs_after, blobs_before, "no new upload");
+}

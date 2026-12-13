@@ -16,3 +16,17 @@ SPDX-License-Identifier: GPL-3.0-or-later
   the baseline never holds an empty string or an empty object here, and the
   guards never match. `diff_mapped` computes the baseline itself for `diff`
   and for the base of an edit, so a caller cannot give it a different one.
+
+## `src/attachments.rs`
+
+These mutants are not equivalent. No test catches them because the mock
+server has no way to answer an upload with these errors.
+
+- `:323:9`: delete the match arm `Http { status: 413, .. }` in
+  `map_upload_error`. The mock refuses an upload over its limit with HTTP 400
+  and a `limit` problem, never with HTTP 413.
+- `:331:14` and `:332:13`: replace the match guard of the HTTP 400 arm with
+  `true`, or its `&&` with `||`. The mock gives HTTP 400 for an upload only
+  with the `maxSizeUpload` problem, so the guard is always true in a test.
+  A mock option that refuses an upload with another status or problem
+  closes these three.
