@@ -40,7 +40,7 @@ use eds_sys::{
     camel_service_ref_session, camel_service_ref_settings, camel_session_set_online,
     camel_transport_get_type,
 };
-use glib_sys::{G_PRIORITY_DEFAULT, GError, GFALSE, GTRUE};
+use glib_sys::{G_PRIORITY_DEFAULT, GError, GFALSE, GTRUE, GType};
 use gobject_sys::{
     G_TYPE_INVALID, GObject, g_object_unref, g_type_class_ref, g_type_class_unref,
     g_type_from_name, g_type_is_a,
@@ -49,7 +49,7 @@ use jmap_backend_core::source::ConnectTarget;
 use jmap_backend_core::subclass::ObjectSubclass;
 use jmap_client::Credentials;
 use jmap_mail::server::ServerConfig;
-use jmap_mail::service::authenticate;
+use jmap_mail::service::{Connected, authenticate};
 use jmap_mail::settings::settings_type;
 use jmap_mail::store::JmapStore;
 use jmap_mail::transport::{JmapTransport, transport_type};
@@ -444,4 +444,35 @@ fn a_connect_that_a_disconnect_replaced_installs_nothing() {
         !transport.jmap().is_connected(),
         "the transport keeps the connection of a replaced connect"
     );
+}
+
+/// `holds_connection` is the generic `connect_sync` vfunc's only way to ask
+/// the transport if it already has a connection, so it can skip a second
+/// authenticate. A transport that always answers false there would
+/// reconnect, and drop, a working connection on every `connect_sync`.
+#[test]
+fn holds_connection_reports_the_transports_own_connection_state() {
+    let server = seeded();
+    let transport = JmapTransport::detached();
+
+    assert!(!transport.holds_connection());
+
+    authenticate(&*transport, &config(&server), Credentials::none()).expect("authenticated");
+    assert!(transport.holds_connection());
+
+    assert!(transport.drop_connection());
+    assert!(!transport.holds_connection());
+}
+
+/// `class_init_types` must name the settings class, not an empty or
+/// default-constructed list. `register` calls it outside any GLib lock to
+/// force the settings type to register there; the module docs explain why
+/// `class_init` itself cannot register it first without a lock inversion.
+#[test]
+fn class_init_types_declares_the_settings_type_it_configures_through() {
+    let wanted = settings_type();
+    assert_ne!(wanted, 0, "the settings type did not register");
+
+    let declared: Vec<GType> = JmapTransport::class_init_types();
+    assert_eq!(declared, vec![wanted]);
 }
