@@ -9,6 +9,11 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 `0.8.2-rc1` (2026-12-13) is the first release candidate for 0.8.2.
 
+- Clearing the last Spouse, Manager, or Assistant field of a contact in
+  Evolution removed every related person on the server, also the ones that
+  Evolution cannot show (an entry keyed by a contact `uid`, or a relation value
+  other than `true`). Now the save removes only the relations that the vCard
+  showed.
 - Contact phone numbers saved in Evolution's TTY, Car, ISDN, Callback, Company,
   Radio, Telex, or Assistant Phone slots lost their phone type on round-trip
   and came back as plain Other Phone, and vCard 4.0 `text`, `textphone`, and

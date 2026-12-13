@@ -231,23 +231,26 @@ fn diff_related_to(
         return;
     }
 
-    // The edit removed every mapped relation, and the server holds only mapped
-    // relations: remove the whole property.
+    // The edit removed every mapped relation, and the vCard showed every
+    // relation on the server: remove the whole property.
     let any_wanted = edited.iter().any(|(key, rel)| {
         MAPPED_RELATIONS
             .iter()
             .any(|&(_, predicate)| predicate(key, rel))
     });
-    let all_current_only_mapped = current.values().all(|relation| {
+    let all_current_shown = current.iter().all(|(key, relation)| {
         relation.extra.keys().all(|member| member == "@type")
-            && relation
-                .relation
-                .iter()
-                .flatten()
-                .all(|(kind, _)| MAPPED_RELATIONS.iter().any(|&(mapped, _)| mapped == kind))
+            && relation.relation.as_ref().is_some_and(|kinds| {
+                !kinds.is_empty()
+                    && kinds.keys().all(|kind| {
+                        MAPPED_RELATIONS
+                            .iter()
+                            .any(|&(mapped, predicate)| mapped == kind && predicate(key, relation))
+                    })
+            })
     });
 
-    if !any_wanted && all_current_only_mapped {
+    if !any_wanted && all_current_shown {
         patch.insert("relatedTo".to_owned(), Value::Null);
         return;
     }

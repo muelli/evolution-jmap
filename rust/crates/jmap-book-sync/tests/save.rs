@@ -3263,6 +3263,67 @@ fn clearing_the_spouse_field_keeps_a_relation_the_line_never_showed() {
 }
 
 #[test]
+fn clearing_the_spouse_field_keeps_a_spouse_the_vcard_could_not_show() {
+    let fixture = Fixture::start();
+    let id = fixture.seed(&fixture.ours, "Vera Oldenburg", "vera@example.com");
+    // RFC 9553 §2.1.8 keys an entry by the `uid` of the related Card. A URN or a
+    // name with an edge space gets no line, so the empty field does not remove it.
+    fixture.patch(
+        &id,
+        json!({"relatedTo": {
+            "Jean Paul Oldenburg": {"relation": {"spouse": true}},
+            "urn:uuid:e1f0a1c2-0f6b-4d2e-9c3a-2b1f9d0e7c44": {"relation": {"spouse": true}},
+            " Nils Oldenburg": {"relation": {"manager": true}},
+        }}),
+    );
+    let sync = fixture.sync();
+
+    let vcard = sync.load_contact(id.as_str()).unwrap().vcard;
+    assert_eq!(vcard.matches("X-EVOLUTION-SPOUSE").count(), 1, "{vcard}");
+    assert!(!vcard.contains("X-EVOLUTION-MANAGER"), "{vcard}");
+    let edited = as_evolution_retypes_the_spouse(&vcard, "");
+    sync.save_contact(&edited, Some(id.as_str())).unwrap();
+
+    let related = fixture.card(&id).related_to.expect("relatedTo");
+    assert_eq!(
+        related.keys().collect::<Vec<_>>(),
+        vec![
+            " Nils Oldenburg",
+            "urn:uuid:e1f0a1c2-0f6b-4d2e-9c3a-2b1f9d0e7c44"
+        ],
+        "{related:?}"
+    );
+}
+
+#[test]
+fn clearing_the_spouse_field_keeps_a_relation_type_with_a_value_other_than_true() {
+    let fixture = Fixture::start();
+    let id = fixture.seed(&fixture.ours, "Vera Oldenburg", "vera@example.com");
+    // RFC 9553 §1.4.3 allows only `true` in a set. No line shows another value,
+    // so the save must keep the entry as the server has it.
+    fixture.patch(
+        &id,
+        json!({"relatedTo": {
+            "Jean Paul Oldenburg": {"relation": {"spouse": true}},
+            "Nils Oldenburg": {"relation": {"assistant": false}},
+        }}),
+    );
+    let sync = fixture.sync();
+
+    let vcard = sync.load_contact(id.as_str()).unwrap().vcard;
+    assert!(!vcard.contains("X-EVOLUTION-ASSISTANT"), "{vcard}");
+    let edited = as_evolution_retypes_the_spouse(&vcard, "");
+    sync.save_contact(&edited, Some(id.as_str())).unwrap();
+
+    let related = fixture.card(&id).related_to.expect("relatedTo");
+    assert_eq!(related.keys().collect::<Vec<_>>(), vec!["Nils Oldenburg"]);
+    assert_eq!(
+        related["Nils Oldenburg"].relation,
+        Some([("assistant".to_owned(), json!(false))].into())
+    );
+}
+
+#[test]
 fn a_spouse_the_card_already_relates_to_gains_the_marriage() {
     let fixture = Fixture::start();
     let id = fixture.seed(&fixture.ours, "Vera Oldenburg", "vera@example.com");
