@@ -444,3 +444,123 @@ fn concurrent_server_attachment_is_kept_when_local_edit_touches_title() {
     assert_eq!(links["other1"]["title"], "remote.txt");
     let _ = BTreeMap::<String, ()>::new();
 }
+
+/// Seeds an event with one file attachment under link key `a1` and loads it.
+fn seed_with_attachment(fixture: &Fixture, title: &str, data: &[u8]) -> (Id, String) {
+    let id = fixture.seed(&fixture.ours, title, "2026-12-10T10:00:00");
+    let blob_id = fixture
+        .server
+        .with_account_mut(fixture.account_id.clone(), |a| {
+            a.add_blob("text/plain", data.to_vec())
+        });
+    fixture.patch(
+        &id,
+        json!({
+            "links": {
+                "a1": {
+                    "@type": "Link",
+                    "blobId": blob_id.as_str(),
+                    "contentType": "text/plain",
+                    "size": data.len(),
+                    "title": "notes.txt",
+                    "rel": "enclosure"
+                }
+            }
+        }),
+    );
+    let base = fixture
+        .sync()
+        .load_component(id.as_str())
+        .unwrap()
+        .icalendar;
+    (id, base)
+}
+
+/// Saves `base` with a new summary only, as an edit of the title in Evolution.
+fn save_title_edit(fixture: &Fixture, id: &Id, base: &str, from: &str, to: &str) {
+    let edited = base.replace(&format!("SUMMARY:{from}"), &format!("SUMMARY:{to}"));
+    assert_ne!(edited, base, "the summary must change");
+    fixture
+        .sync()
+        .save_component_since(
+            Some(Base {
+                icalendar: base,
+                on_conflict: OnConflict::KeepLocal,
+            }),
+            &edited,
+            Some(id.as_str()),
+            Itip::Send,
+        )
+        .expect("title edit succeeds");
+}
+
+#[test]
+fn a_file_that_another_client_replaced_is_kept_when_the_title_is_edited() {
+    let fixture = Fixture::start();
+    let (id, base) = seed_with_attachment(&fixture, "Minutes", b"draft one");
+
+    // Another client puts new content under the same link key.
+    let new_blob = fixture
+        .server
+        .with_account_mut(fixture.account_id.clone(), |a| {
+            a.add_blob("text/plain", b"draft two".to_vec())
+        });
+    fixture.patch(
+        &id,
+        json!({ "links/a1/blobId": new_blob.as_str(), "links/a1/size": 9 }),
+    );
+
+    save_title_edit(&fixture, &id, &base, "Minutes", "Minutes v2");
+
+    let stored = fixture.event(&id);
+    assert_eq!(stored.title.as_deref(), Some("Minutes v2"));
+    let links = stored
+        .links
+        .as_ref()
+        .expect("the attachment of the other client is kept");
+    assert_eq!(links.len(), 1, "links: {links:?}");
+    assert_eq!(links["a1"]["blobId"], new_blob.as_str());
+}
+
+#[test]
+fn a_file_that_another_client_renamed_is_kept_when_the_title_is_edited() {
+    let fixture = Fixture::start();
+    let (id, base) = seed_with_attachment(&fixture, "Minutes", b"draft one");
+
+    fixture.patch(&id, json!({ "links/a1/title": "final.txt" }));
+
+    save_title_edit(&fixture, &id, &base, "Minutes", "Minutes v2");
+
+    let stored = fixture.event(&id);
+    let links = stored
+        .links
+        .as_ref()
+        .expect("the renamed attachment is kept");
+    assert_eq!(links.len(), 1, "links: {links:?}");
+    assert_eq!(links["a1"]["title"], "final.txt");
+}
+
+#[test]
+fn a_file_the_user_removed_is_removed_on_the_server() {
+    let fixture = Fixture::start();
+    let (id, base) = seed_with_attachment(&fixture, "Minutes", b"draft one");
+
+    let edited = ical_without_attach(id.as_str(), "Minutes");
+    fixture
+        .sync()
+        .save_component_since(
+            Some(Base {
+                icalendar: &base,
+                on_conflict: OnConflict::KeepLocal,
+            }),
+            &edited,
+            Some(id.as_str()),
+            Itip::Send,
+        )
+        .expect("remove succeeds");
+
+    assert!(
+        fixture.event(&id).links.unwrap_or_default().is_empty(),
+        "the removed attachment must go"
+    );
+}

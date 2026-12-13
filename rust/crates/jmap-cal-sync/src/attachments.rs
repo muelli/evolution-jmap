@@ -187,7 +187,8 @@ pub fn patch_attachments(
         }
     }
 
-    // Removals: unmatched server blobs that were present in base (or when no base).
+    // Removals: unmatched server blobs that base holds unchanged (or when no base).
+    // A blob that another client replaced or renamed after base stays.
     let mut to_remove: Vec<String> = Vec::new();
     for (si, sb) in server_blobs.iter().enumerate() {
         if matched_server[si] {
@@ -195,10 +196,9 @@ pub fn patch_attachments(
         }
         let existed_in_base = match &base_inline {
             None => true,
-            Some(base_list) => base_list.iter().any(|b| {
-                b.key.as_deref() == Some(sb.key.as_str())
-                    || (b.data == sb.data && b.effective_filename() == sb.filename)
-            }),
+            Some(base_list) => base_list
+                .iter()
+                .any(|b| b.data == sb.data && b.effective_filename() == sb.filename),
         };
         if existed_in_base {
             to_remove.push(sb.key.clone());
