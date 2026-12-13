@@ -2453,3 +2453,194 @@ fn creating_zoned_series_with_utc_exdate_rdate_and_recurrence_id_stores_series_l
     );
     assert_eq!(overrides.len(), 3, "{overrides:?}");
 }
+
+/// An event whose server timestamps carry RFC 8984 fractional seconds renders
+/// its `DTSTART`, `CREATED`, `DTSTAMP`, `LAST-MODIFIED`, `VALARM` trigger and
+/// `ACKNOWLEDGED`, and `RRULE` `UNTIL` when loaded through EDS, preserves the
+/// server's fractional values on an unrelated edit, and lets reminder edits
+/// save through `diff_alerts`.
+#[test]
+fn event_with_fractional_timestamps_loads_preserves_on_unrelated_edit_and_saves_alert_edit() {
+    use jmap_proto::calendars::{CalendarEvent, RecurrenceRule};
+
+    let fixture = Fixture::start();
+    let sync = fixture.sync();
+
+    let mut seed = CalendarEvent::simple(
+        fixture.ours.clone(),
+        "Fractional Release Review",
+        "2026-06-01T09:00:00.500",
+        "PT1H",
+    );
+    seed.time_zone = Some("Europe/Berlin".to_owned());
+    seed.created = Some("2026-05-01T08:00:00.123Z".to_owned());
+    seed.updated = Some("2026-05-02T10:15:30.456Z".to_owned());
+    let mut rule = RecurrenceRule::default();
+    rule.frequency = "weekly".to_owned();
+    rule.until = Some("2026-06-29T09:00:00.000".to_owned());
+    seed.recurrence_rule = Some(rule);
+    seed.alerts = Some(
+        [(
+            "a1".to_owned(),
+            json!({
+                "@type": "Alert",
+                "action": "display",
+                "trigger": {"@type": "AbsoluteTrigger", "when": "2026-06-01T06:45:00.000Z"},
+                "acknowledged": "2026-06-01T06:46:00.789Z",
+            }),
+        )]
+        .into(),
+    );
+
+    let id = fixture
+        .client()
+        .event_create(&fixture.account_id, &seed)
+        .unwrap()
+        .id
+        .expect("server assigned id");
+
+    // 1. Load through EDS and confirm every timestamp-bearing property rendered.
+    let extra = loaded_extra(&sync, &id);
+    let loaded = master(&extra);
+    assert!(
+        loaded.contains("DTSTART;TZID=Europe/Berlin:20260601T090000"),
+        "DTSTART missing from loaded component:\n{loaded}"
+    );
+    assert!(
+        loaded.contains("CREATED:20260501T080000Z"),
+        "CREATED missing:\n{loaded}"
+    );
+    assert!(
+        loaded.contains("DTSTAMP:20260502T101530Z"),
+        "DTSTAMP missing:\n{loaded}"
+    );
+    assert!(
+        loaded.contains("LAST-MODIFIED:20260502T101530Z"),
+        "LAST-MODIFIED missing:\n{loaded}"
+    );
+    assert!(
+        loaded.contains("TRIGGER;VALUE=DATE-TIME:20260601T064500Z"),
+        "VALARM absolute trigger missing:\n{loaded}"
+    );
+    assert!(
+        loaded.contains("ACKNOWLEDGED:20260601T064600Z"),
+        "VALARM ACKNOWLEDGED missing:\n{loaded}"
+    );
+    assert!(
+        loaded.contains("RRULE:FREQ=WEEKLY;UNTIL=20260629T090000"),
+        "RRULE UNTIL missing:\n{loaded}"
+    );
+
+    // 2. An unrelated title edit must preserve the server's fractional timestamps.
+    let renamed = loaded.replace(
+        "SUMMARY:Fractional Release Review",
+        "SUMMARY:Fractional Release Review (Confirmed)",
+    );
+    let components = [instance(&renamed)];
+    let list = instance_list(&components);
+    let extra_c = CString::new(extra).unwrap();
+    let mut new_uid: *mut gchar = ptr::null_mut();
+    let mut new_extra: *mut gchar = ptr::null_mut();
+    let mut error: *mut GError = ptr::null_mut();
+    let extra_after_rename = unsafe {
+        let ok = ops::save_component(
+            &sync,
+            GTRUE,
+            E_CONFLICT_RESOLUTION_KEEP_LOCAL,
+            list,
+            extra_c.as_ptr(),
+            ptr::null_mut(),
+            Itip::Suppress,
+            &mut new_uid,
+            &mut new_extra,
+            &mut error,
+        );
+        assert_eq!(ok, GTRUE);
+        assert!(error.is_null());
+        assert_eq!(take_string(&mut new_uid), id.to_string());
+        let saved_extra = take_string(&mut new_extra);
+        drop_instances(list, &components);
+        saved_extra
+    };
+
+    let after_rename = fixture
+        .client()
+        .event_get(&fixture.account_id, std::slice::from_ref(&id))
+        .unwrap()
+        .list
+        .into_iter()
+        .next()
+        .expect("event exists after rename");
+    assert_eq!(
+        after_rename.title.as_deref(),
+        Some("Fractional Release Review (Confirmed)")
+    );
+    assert_eq!(
+        after_rename.start.as_deref(),
+        Some("2026-06-01T09:00:00.500"),
+        "unrelated edit must preserve fractional start"
+    );
+    assert_eq!(
+        after_rename
+            .recurrence_rule
+            .as_ref()
+            .and_then(|r| r.until.as_deref()),
+        Some("2026-06-29T09:00:00.000"),
+        "unrelated edit must preserve fractional until"
+    );
+    assert_eq!(
+        after_rename.alerts, seed.alerts,
+        "unrelated edit must preserve fractional alert timestamps"
+    );
+
+    // 3. Editing the alert dismissal must save rather than being blocked by maps_alerts.
+    let redismissed = renamed.replace(
+        "ACKNOWLEDGED:20260601T064600Z",
+        "ACKNOWLEDGED:20260601T064700Z",
+    );
+    assert!(redismissed.contains("ACKNOWLEDGED:20260601T064700Z"));
+    let components = [instance(&redismissed)];
+    let list = instance_list(&components);
+    let extra_c = CString::new(extra_after_rename).unwrap();
+    let mut new_uid: *mut gchar = ptr::null_mut();
+    let mut new_extra: *mut gchar = ptr::null_mut();
+    let mut error: *mut GError = ptr::null_mut();
+    unsafe {
+        let ok = ops::save_component(
+            &sync,
+            GTRUE,
+            E_CONFLICT_RESOLUTION_KEEP_LOCAL,
+            list,
+            extra_c.as_ptr(),
+            ptr::null_mut(),
+            Itip::Suppress,
+            &mut new_uid,
+            &mut new_extra,
+            &mut error,
+        );
+        assert_eq!(ok, GTRUE);
+        assert!(error.is_null());
+        assert_eq!(take_string(&mut new_uid), id.to_string());
+        let _ = take_string(&mut new_extra);
+        drop_instances(list, &components);
+    }
+
+    let after_ack = fixture
+        .client()
+        .event_get(&fixture.account_id, std::slice::from_ref(&id))
+        .unwrap()
+        .list
+        .into_iter()
+        .next()
+        .expect("event exists after ack edit");
+    assert_eq!(
+        after_ack
+            .alerts
+            .as_ref()
+            .and_then(|m| m.get("a1"))
+            .and_then(|a| a.get("acknowledged")),
+        Some(&json!("2026-06-01T06:47:00Z")),
+        "alert dismissal update must reach the server: {:?}",
+        after_ack.alerts
+    );
+}

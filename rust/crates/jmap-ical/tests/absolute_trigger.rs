@@ -132,7 +132,8 @@ fn a_date_time_trigger_that_names_no_instant_is_not_read() {
 fn an_absolute_reminder_that_is_no_utc_instant_is_flagged_rather_than_drawn() {
     for when in [
         json!("2026-01-15T12:45:00"),
-        json!("2026-01-15T12:45:00.5Z"),
+        json!("2026-01-15T12:45:00.Z"),
+        json!("2026-01-15T12:45:00.5aZ"),
         json!("2026-13-15T12:45:00Z"),
         json!(""),
         json!(1_768_481_100),

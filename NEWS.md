@@ -7,6 +7,12 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 ## 0.8.2 (unreleased)
 
+- Calendar events from a server or another client whose timestamps included
+  fractional seconds (such as `start`, `created`, `updated`, `RRULE` `until`,
+  or reminder triggers and dismissals) lost their start time, recurrence rule,
+  or reminders in Evolution, and reminder edits were blocked. Now the calendar
+  mapping truncates valid fractional seconds to whole seconds for display while
+  preserving the server's timestamps on unrelated edits.
 - Importing a recurring event or invitation whose skipped dates (`EXDATE`),
   extra dates (`RDATE`), or modified occurrences (`RECURRENCE-ID`) were written
   in UTC or a different time zone from the series stored those overrides under

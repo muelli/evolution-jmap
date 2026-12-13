@@ -155,16 +155,27 @@ same function. All of them therefore agree.
 | Other `timeZone` | `DTSTART;TZID=<timeZone>:20260115T130000` |
 | No `timeZone` | `DTSTART:20260115T130000` (floating) |
 
+**Fractional seconds.** RFC 8984 §1.4.4 and §1.4.5 allow fractional seconds
+(`.1*DIGIT`) on `LocalDateTime` and `UTCDateTime`, whereas RFC 5545 §3.3.5
+`DATE-TIME` has whole-second resolution. `to_ical_date_time` and
+`to_utc_date_time` truncate valid fractional seconds to whole seconds (while
+still rejecting empty or non-digit fractions), so `DTSTART`, `CREATED`,
+`DTSTAMP`, `LAST-MODIFIED`, `RRULE` `UNTIL`, `VTIMEZONE` `DTSTART`, `VALARM`
+triggers and `ACKNOWLEDGED`, and recurrence overrides all render instead of
+being dropped. Because `PatchObject` diffs against the rendered baseline, an
+unrelated edit preserves the server's original fractional timestamps.
+
 **All-day.** The mapping writes `showWithoutTime: true` as a DATE only if
 RFC 5545 can hold it (`shows_without_time`). These conditions must be true:
 
 - There is no `timeZone`.
-- The start is at midnight.
+- The start is at midnight (an all-zero fraction such as `.000` counts as
+  midnight; a non-zero fraction such as `.500` does not).
 - The duration is whole days (or there is no duration).
-- An `UNTIL` is at midnight.
+- An `UNTIL` is at midnight (with no non-zero fraction).
 - The written rule has no `BYHOUR`, `BYMINUTE` or `BYSECOND`.
-- Every override is at midnight with whole-day lengths and has no zone of its
-  own.
+- Every override is at midnight (with no non-zero fraction) with whole-day
+  lengths and has no zone of its own.
 
 If one condition is false, the mapping writes the event as a timed event. The
 diff baseline loses the flag in the same way. A save therefore does not clear
@@ -211,7 +222,10 @@ Tests: `an_events_length_may_arrive_as_a_dtend_instead_of_a_duration`,
 `utc_is_spelled_with_a_trailing_z_and_no_tzid`,
 `differential_oracle_dst_transition_spanning_event_duration_and_roundtrip_stability`,
 `jmap-ical/tests/duration_dst.rs`,
+`jmap-ical/tests/fractional_seconds.rs`,
 `unrelated_edit_that_rewrites_duration_as_dtend_across_dst_preserves_server_duration`
+and
+`event_with_fractional_timestamps_loads_preserves_on_unrelated_edit_and_saves_alert_edit`
 (`jmap-backend-cal/tests/ops.rs`).
 
 ### 3.3 Closed vocabularies
@@ -743,8 +757,9 @@ has no text. The mapping therefore uses the event title.
 - `trigger` is an `OffsetTrigger` or an `AbsoluteTrigger`. An `OffsetTrigger`
   has no members except `@type`, `offset` and `relativeTo`. `offset` is a
   signed duration. `relativeTo` is absent, `start` or `end`. An
-  `AbsoluteTrigger` has no members except `@type` and `when`. `when` is a UTC
-  date-time with whole seconds and an upper case `Z`.
+  `AbsoluteTrigger` has no members except `@type` and `when`. `when` is an RFC
+  8984 UTC date-time with an upper case `Z` (valid fractional seconds are
+  truncated to whole seconds on output).
 
 `maps_alerts` is true if every alert is drawable and `useDefaultAlerts` is not
 `true` (as a field or in `extra`). If `useDefaultAlerts` is `true`, the mapping
@@ -765,8 +780,10 @@ The offset keeps its sign and drops a leading `+`. The mapping writes zero as
 
 `ACKNOWLEDGED` (RFC 9074 §6.1) maps to `acknowledged` (RFC 8984 §4.5.2) in both
 directions. Both properties tell that the user dismissed the reminder at that
-instant. The value is a UTC date-time. The mapping writes it back with an upper
-case `Z`, so a save does not patch the value to itself. EDS writes this property
+instant. The value is an RFC 8984 UTC date-time with an upper case `Z`; valid
+fractional seconds are truncated to whole seconds when written to iCalendar. The
+mapping writes it back with an upper case `Z`, so a save does not patch the
+value to itself. EDS writes this property
 when the user dismisses a reminder (`e_cal_util_set_alarm_acknowledged`). A
 series thus keeps its reminders for the later occurrences.
 
@@ -864,6 +881,10 @@ occurrence as its key. iCalendar uses three forms:
   MUST reject a PatchObject in its entirety if any of its patches are invalid".
 - `virtualLocations` and `links` are not restatable. The instance inherits the
   values of the series.
+- Override keys with non-zero fractional seconds are still drawn on export so
+  Evolution displays them, but `maps_recurrence_override` and
+  `sends_recurrence_override` refuse them so whole-map replacement does not
+  rewrite them into whole-second keys that detach from the recurrence set.
 - The mapping decides `showWithoutTime` once for the whole document.
 
 ### 8.2 Writing

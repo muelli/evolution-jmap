@@ -772,9 +772,9 @@ pub fn drawn_alert(key: &str, alert: &Value, summary: Option<&str>) -> Option<Co
     }) {
         return None;
     }
-    // RFC 9074 §6.1 states a dismissal in UTC only, which is RFC 8984 §1.4.4's
-    // UTCDateTime with no fraction. The `Z` has to be the upper case one the
-    // reader writes back, or every save would patch the value to itself.
+    // RFC 9074 §6.1 states a dismissal in UTC only, with whole-second
+    // resolution. RFC 8984 §1.4.4 requires uppercase `Z` and permits fractional
+    // seconds, which `to_utc_date_time` truncates to whole seconds.
     let acknowledged = match alert.get("acknowledged") {
         None => None,
         Some(value) => Some(
@@ -857,7 +857,8 @@ pub fn drawn_trigger(trigger: &Value) -> Option<(String, Vec<&'static str>)> {
 }
 
 /// The value of a `TRIGGER;VALUE=DATE-TIME` that states an RFC 8984 §4.5.2
-/// AbsoluteTrigger, or `None` when `when` is not a whole-second UTC date-time.
+/// AbsoluteTrigger, or `None` when `when` is not an RFC 8984 UTC date-time.
+/// Valid fractional seconds are truncated to RFC 5545 whole-second resolution.
 pub fn drawn_absolute_trigger(trigger: &Value) -> Option<String> {
     let trigger = trigger.as_object()?;
     if !trigger
@@ -1602,7 +1603,10 @@ pub fn override_maps_by(
     let Some(fields) = patch.as_object() else {
         return false;
     };
-    if to_ical_date_time(id).is_none() {
+    // Non-zero fractional override keys are still drawn on export so Evolution
+    // displays them, but whole-map replacement must not rewrite them into
+    // whole-second keys that no longer match the server's recurrence set.
+    if to_ical_date_time(id).is_none() || has_nonzero_fraction(id) {
         return false;
     }
     if excluded(patch) {
@@ -4386,6 +4390,7 @@ pub fn shows_without_time(event: &CalendarEvent, start: &str) -> bool {
     event.show_without_time == Some(true)
         && event.time_zone.is_none()
         && at_midnight(start)
+        && !event.start.as_deref().is_some_and(has_nonzero_fraction)
         && event
             .duration
             .as_deref()
@@ -4398,8 +4403,10 @@ pub fn shows_without_time(event: &CalendarEvent, start: &str) -> bool {
             .all(|rule| {
                 rule.until
                     .as_deref()
-                    .and_then(to_ical_date_time)
-                    .is_none_or(|until| at_midnight(&until))
+                    .and_then(|until| to_ical_date_time(until).map(|stamp| (until, stamp)))
+                    .is_none_or(|(until, stamp)| {
+                        at_midnight(&stamp) && !has_nonzero_fraction(until)
+                    })
                     // Rules with times cannot pair with DATE start values (RFC 5545 §3.3.10).
                     && !names_a_time_of_day(rule)
             })
@@ -4421,7 +4428,7 @@ pub fn instance_shows_without_time(event: &CalendarEvent, id: &str, patch: &Valu
     let Some(rendered) = to_ical_date_time(id) else {
         return true;
     };
-    if !at_midnight(&rendered) {
+    if !at_midnight(&rendered) || has_nonzero_fraction(id) {
         return false;
     }
     let Some(instance) = modified_instance(event, id, patch) else {
@@ -4431,8 +4438,8 @@ pub fn instance_shows_without_time(event: &CalendarEvent, id: &str, patch: &Valu
         && instance
             .start
             .as_deref()
-            .and_then(to_ical_date_time)
-            .is_none_or(|start| at_midnight(&start))
+            .and_then(|start| to_ical_date_time(start).map(|stamp| (start, stamp)))
+            .is_none_or(|(start, stamp)| at_midnight(&stamp) && !has_nonzero_fraction(start))
         && instance
             .duration
             .as_deref()
@@ -4458,6 +4465,8 @@ pub fn is_utc(zone: &str) -> bool {
 }
 
 /// Convert an ISO UTC timestamp to iCalendar format (`20260115T130000Z`).
+///
+/// Valid RFC 8984 fractional seconds (`.1*DIGIT`) are truncated to whole seconds.
 pub fn to_utc_date_time(value: &str) -> Option<String> {
     let local = value.strip_suffix(['Z', 'z'])?;
     to_ical_date_time(local).map(|stamp| format!("{stamp}Z"))
@@ -4472,9 +4481,29 @@ pub fn from_utc_date_time(value: &str) -> Option<String> {
     to_local_date_time(local).map(|stamp| format!("{stamp}Z"))
 }
 
+/// Return true if a JSCalendar timestamp carries any non-zero fractional digit.
+fn has_nonzero_fraction(value: &str) -> bool {
+    let value = value.strip_suffix(['Z', 'z']).unwrap_or(value);
+    value
+        .split_once('.')
+        .is_some_and(|(_, fraction)| fraction.bytes().any(|b| b != b'0'))
+}
+
 /// Convert an ISO local timestamp to iCalendar format (`20260115T130000`).
+///
+/// Valid RFC 8984 fractional seconds (`.1*DIGIT`) are truncated to match
+/// RFC 5545 Section 3.3.5 whole-second `DATE-TIME` resolution.
 pub fn to_ical_date_time(local: &str) -> Option<String> {
     let (date, time) = local.split_once('T')?;
+    let time = match time.split_once('.') {
+        Some((whole, fraction)) => {
+            if fraction.is_empty() || !fraction.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            whole
+        }
+        None => time,
+    };
     let date: String = strip(date, '-', 8)?;
     let time: String = strip(time, ':', 6)?;
     exists(&date, &time).then(|| format!("{date}T{time}"))

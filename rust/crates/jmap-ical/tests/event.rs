@@ -1165,8 +1165,9 @@ fn a_timestamp_that_is_not_an_instant_in_utc_is_left_off_rather_than_mangled() {
         "2026-01-15T17:45:01+01:00",
         // A month that does not exist.
         "2026-13-15T17:45:01Z",
-        // A fraction of a second, which neither format's DATE-TIME carries.
-        "2026-01-15T17:45:01.5Z",
+        // A malformed fraction with no digits or non-digit characters.
+        "2026-01-15T17:45:01.Z",
+        "2026-01-15T17:45:01.5aZ",
         "yesterday",
         "",
     ] {
@@ -1919,11 +1920,12 @@ fn a_dismissed_reminder_says_when_it_was_dismissed() {
 #[test]
 fn a_dismissal_with_no_instant_to_name_is_not_drawn() {
     // RFC 9074 §6.1 writes the property in UTC only, so a local time or a
-    // fraction of a second has no ACKNOWLEDGED to be. Left off, it would be
+    // malformed fraction has no ACKNOWLEDGED to be. Left off, it would be
     // deleted by the next save and the reminder would fire again.
     for acknowledged in [
         json!("2026-01-15T12:46:00"),
-        json!("2026-01-15T12:46:00.5Z"),
+        json!("2026-01-15T12:46:00.Z"),
+        json!("2026-01-15T12:46:00.5aZ"),
         json!("yesterday"),
         json!(""),
         Value::Null,
@@ -24235,7 +24237,7 @@ fn differential_oracle_utc_datetime_formatting_and_idempotent_timestamps() {
         "DTSTAMP without Z suffix omitted: {ics_no_z}"
     );
 
-    // 4. Sub-second fractional timestamps rejected and omitted
+    // 4. Valid RFC 8984 fractional seconds truncate to whole seconds.
     let ev_frac = {
         let mut event_out = CalendarEvent::default();
         event_out.created = Some("2026-09-05T10:00:00.123Z".to_owned());
@@ -24245,12 +24247,12 @@ fn differential_oracle_utc_datetime_formatting_and_idempotent_timestamps() {
     };
     let ics_frac = event_to_ical(&ev_frac);
     assert!(
-        !ics_frac.contains("CREATED:"),
-        "CREATED with fractional seconds omitted: {ics_frac}"
+        ics_frac.contains("CREATED:20260905T100000Z\r\n"),
+        "CREATED with fractional seconds truncated: {ics_frac}"
     );
     assert!(
-        !ics_frac.contains("DTSTAMP:"),
-        "DTSTAMP with fractional seconds omitted: {ics_frac}"
+        ics_frac.contains("DTSTAMP:20260905T123000Z\r\n"),
+        "DTSTAMP with fractional seconds truncated: {ics_frac}"
     );
 }
 
@@ -30472,8 +30474,13 @@ fn differential_oracle_strip_and_date_time_syntax_validation() {
     );
     assert_eq!(
         jmap_ical::event::to_ical_date_time("2026-09-05T14:30:45.123"),
+        Some("20260905T143045".to_string()),
+        "valid RFC 8984 fractional seconds truncate to whole seconds"
+    );
+    assert_eq!(
+        jmap_ical::event::to_ical_date_time("2026-09-05T14:30:45."),
         None,
-        "sub-second fractions are strictly rejected by strip"
+        "empty sub-second fraction is rejected"
     );
     assert_eq!(
         jmap_ical::event::to_ical_date_time("2026-09-05T14:30:45+02:00"),
@@ -37959,11 +37966,16 @@ fn differential_oracle_utc_datetime_normalization_subsecond_and_leap_second_gati
         "Local date-time without Z cannot be converted to UTC"
     );
 
-    // 2. Sub-second fraction rejection
+    // 2. Sub-second fraction truncation and malformed fraction rejection
     assert_eq!(
         jmap_ical::event::to_utc_date_time("2026-07-01T15:30:00.500Z"),
+        Some("20260701T153000Z".to_owned()),
+        "Valid RFC 8984 sub-second fractions must truncate to whole seconds"
+    );
+    assert_eq!(
+        jmap_ical::event::to_utc_date_time("2026-07-01T15:30:00.Z"),
         None,
-        "Sub-second fractions must be rejected"
+        "Malformed empty sub-second fractions must be rejected"
     );
 
     // 3. to_ical_date_time proleptic conversion
@@ -44755,7 +44767,7 @@ fn differential_oracle_timestamps_created_updated_dtstamp_and_lifecycle_ownershi
     assert!(!out_no_z.contains("CREATED:"));
     assert!(!out_no_z.contains("LAST-MODIFIED:"));
 
-    // 4. Timestamps with fractional seconds are omitted from serialization
+    // 4. Timestamps with valid fractional seconds truncate to whole seconds
     let ev_frac = {
         let mut event_out = CalendarEvent::default();
         event_out.id = Some("ts-test-4".into());
@@ -44765,8 +44777,8 @@ fn differential_oracle_timestamps_created_updated_dtstamp_and_lifecycle_ownershi
         event_out
     };
     let out_frac = event_to_ical(&ev_frac);
-    assert!(!out_frac.contains("CREATED:"));
-    assert!(!out_frac.contains("LAST-MODIFIED:"));
+    assert!(out_frac.contains("CREATED:20260801T090000Z\r\n"));
+    assert!(out_frac.contains("LAST-MODIFIED:20260824T120000Z\r\n"));
 }
 
 #[test]

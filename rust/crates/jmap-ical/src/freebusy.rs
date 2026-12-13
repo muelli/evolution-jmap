@@ -55,16 +55,7 @@ pub fn busy_periods_to_vfreebusy(
 
 /// Converts a JMAP `UtcDate` to an RFC 5545 UTC `DATE-TIME`, removing fractional seconds.
 pub fn instant(value: &UtcDate) -> Option<String> {
-    let value = value.as_str();
-    let Some((seconds, fraction)) = value.split_once('.') else {
-        return to_utc_date_time(value);
-    };
-    // The fraction runs from the period to the trailing zone designator Z.
-    let (digits, zone) = fraction.split_at_checked(fraction.len().checked_sub(1)?)?;
-    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    to_utc_date_time(&format!("{seconds}{zone}"))
+    to_utc_date_time(value.as_str())
 }
 
 /// Formats the address as a `mailto:` URI.
