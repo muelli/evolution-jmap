@@ -1224,14 +1224,29 @@ fn date_sent(message: &MessageSummary) -> i64 {
 ///
 /// `info` must be a live message info.
 pub unsafe fn update_message_info(info: *mut CamelMessageInfo, message: &MessageSummary) -> bool {
-    let listed = Keywords::new(&message.flags, &message.tags);
+    // SAFETY: the contract above.
+    unsafe { update_listed_columns(info, &message.flags, &message.tags) }
+}
+
+/// [`update_message_info`] with only the two inputs that it reads: the flags
+/// and the labels of the listing.
+///
+/// # Safety
+///
+/// `info` must be a live message info.
+pub(crate) unsafe fn update_listed_columns(
+    info: *mut CamelMessageInfo,
+    listed_flags: &MessageFlags,
+    listed_tags: &[String],
+) -> bool {
+    let listed = Keywords::new(listed_flags, listed_tags);
 
     // SAFETY: the caller guarantees the info. The mask keeps the setter away
     // from the bits that this provider does not control. `set_user_flags`
     // gives its flag set to Camel with its ownership.
     unsafe {
         let (mut flags, tags) = listed.patched(&outstanding_change(info)).split();
-        flags.attachments = message.flags.attachments;
+        flags.attachments = listed_flags.attachments;
 
         let (word, labels) = without_queueing(info, || {
             let word = camel_message_info_set_flags(info, FLAGS_FROM_JMAP, flags_word(&flags));

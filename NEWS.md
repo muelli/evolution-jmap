@@ -51,7 +51,9 @@ SPDX-License-Identifier: GPL-3.0-or-later
   Evolution kept much of it after the open. The folder list now converts each
   batch of messages from the server before it fetches the next one. For an
   inbox of 20,000 messages, the peak memory of the open is about 16 MB lower,
-  and about 12 MB less stays in use after it.
+  and about 12 MB less stays in use after it. The folder now also makes the
+  row of each message when its batch arrives. This keeps about 10 MB less in
+  use after the open of the same inbox.
 - When you redirected a message and chose *Send Later*, the scheduled send
   used the original sender and recipients of the message, not your address
   and the addresses you typed. Now a scheduled redirect goes to the

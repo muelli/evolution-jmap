@@ -395,6 +395,21 @@ impl MailSync {
         account: &Id,
         mailbox: &Id,
     ) -> Result<(State, Vec<MessageSummary>), SyncError> {
+        self.messages_into(account, mailbox, |summary| summary)
+    }
+
+    /// [`Self::messages_as`], with each summary given to `convert` as its
+    /// `Email/get` chunk arrives.
+    ///
+    /// The result holds what `convert` returns, in the order of the query. A
+    /// caller that makes its long-lived rows in `convert` frees each summary
+    /// at once. Thus no summary of the full mailbox lives beside the rows.
+    pub fn messages_into<T>(
+        &self,
+        account: &Id,
+        mailbox: &Id,
+        mut convert: impl FnMut(MessageSummary) -> T,
+    ) -> Result<(State, Vec<T>), SyncError> {
         let state = self.client.email_state(account)?;
         let ids = self.message_ids(account, mailbox)?;
 
@@ -407,14 +422,14 @@ impl MailSync {
         for (index, id) in ids.iter().enumerate() {
             position.entry(id).or_insert(index);
         }
-        let mut slots: Vec<Option<MessageSummary>> = Vec::new();
+        let mut slots: Vec<Option<T>> = Vec::new();
         slots.resize_with(ids.len(), || None);
         // Each chunk becomes summaries before the next chunk arrives. Thus
         // only one chunk of `Email` objects is in memory at a time.
         self.fetch_each(account, &ids, SUMMARY_PROPERTIES, |email| {
             let summary = MessageSummary::from_email(email)?;
             if let Some(&index) = position.get(&summary.uid) {
-                slots[index] = Some(summary);
+                slots[index] = Some(convert(summary));
             }
             Ok(())
         })?;

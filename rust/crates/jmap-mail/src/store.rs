@@ -1006,9 +1006,22 @@ impl JmapStore {
         mailbox: &Id,
         owner: Option<&Id>,
     ) -> Result<(State, Vec<MessageSummary>), StoreError> {
+        self.messages_into(mailbox, owner, |summary| summary)
+    }
+
+    /// [`Self::messages`], with each summary given to `convert` as it
+    /// arrives. See `MailSync::messages_into`.
+    pub fn messages_into<T>(
+        &self,
+        mailbox: &Id,
+        owner: Option<&Id>,
+        mut convert: impl FnMut(MessageSummary) -> T,
+    ) -> Result<(State, Vec<T>), StoreError> {
         let (sync, account) = self.connection_for(owner)?;
         tracing::debug!(mailbox_id = mailbox.as_str(), "listing messages in mailbox");
-        match self.retried(&sync, || sync.messages_as(&account, mailbox)) {
+        match self.retried(&sync, || {
+            sync.messages_into(&account, mailbox, &mut convert)
+        }) {
             Ok((state, list)) => {
                 tracing::debug!(
                     mailbox_id = mailbox.as_str(),

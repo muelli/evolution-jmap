@@ -109,12 +109,12 @@ use std::sync::Mutex;
 
 use eds_sys::compat::{CamelSummaryFolderRecord, summary_dup_uids, summary_free_uids};
 use eds_sys::{
-    CamelFolder, CamelFolderSummary, CamelFolderSummaryClass, camel_folder_summary_add,
-    camel_folder_summary_check_uid, camel_folder_summary_count, camel_folder_summary_get,
-    camel_folder_summary_get_type, camel_folder_summary_load, camel_folder_summary_lock,
-    camel_folder_summary_remove_uid, camel_folder_summary_touch, camel_folder_summary_unlock,
-    camel_folder_take_folder_summary, camel_util_bdata_get_number, camel_util_bdata_get_string,
-    camel_util_bdata_put_number, camel_util_bdata_put_string,
+    CamelFolder, CamelFolderSummary, CamelFolderSummaryClass, CamelMessageInfo,
+    camel_folder_summary_add, camel_folder_summary_check_uid, camel_folder_summary_count,
+    camel_folder_summary_get, camel_folder_summary_get_type, camel_folder_summary_load,
+    camel_folder_summary_lock, camel_folder_summary_remove_uid, camel_folder_summary_touch,
+    camel_folder_summary_unlock, camel_folder_take_folder_summary, camel_util_bdata_get_number,
+    camel_util_bdata_get_string, camel_util_bdata_put_number, camel_util_bdata_put_string,
 };
 use glib_sys::{
     GError, GFALSE, GTRUE, GType, g_free, g_string_free, g_string_new, gboolean, gchar,
@@ -125,14 +125,14 @@ use jmap_backend_core::marshal::checked_borrow;
 use jmap_backend_core::owned::Owned;
 use jmap_backend_core::subclass::{self, ObjectSubclass, register_static};
 use jmap_backend_core::trampoline::{guard, log_critical};
-use jmap_mail_sync::MessageSummary;
+use jmap_mail_sync::{MessageFlags, MessageSummary};
 use jmap_proto::{Id, State};
 
 use crate::changes::Changes;
 use crate::folder_info::{c_string, sanitized};
 use crate::message_info::{
     clear_pending_write, message_info_type, new_message_info, pending_append, pending_filing,
-    update_message_info,
+    update_listed_columns, update_message_info,
 };
 
 /// The format number of the stored header. Increase it when the meaning of the
@@ -715,13 +715,64 @@ pub unsafe fn apply_listing(
     summary: *mut CamelFolderSummary,
     messages: &[MessageSummary],
 ) -> Changes {
+    // SAFETY: the summary is live by this function's contract.
+    unsafe {
+        let rows = messages
+            .iter()
+            .map(|message| listed_row(summary, message))
+            .collect();
+        apply_listed_rows(summary, rows)
+    }
+}
+
+/// One message of a listing, with its new row made before the summary lock.
+///
+/// A listing of a large mailbox makes one of these per message as each
+/// `Email/get` chunk arrives, and frees the [`MessageSummary`] at once. If all
+/// summaries stayed until the rows existed, their free would leave holes in
+/// the heap between the rows. The process cannot give that memory back.
+pub struct ListedRow {
+    uid: Id,
+    flags: MessageFlags,
+    tags: Vec<String>,
+    /// The row for a message that the summary does not have. A message that
+    /// has a row needs only the flags and the labels above.
+    row: Option<Owned<CamelMessageInfo>>,
+}
+
+/// The [`ListedRow`] of `message`, for [`apply_listed_rows`].
+///
+/// The function does not add the row to the summary and does not take the
+/// summary lock. Camel lets the setters of a row run before the row is in the
+/// summary.
+///
+/// # Safety
+///
+/// `summary` must point at a live `CamelFolderSummary`.
+pub unsafe fn listed_row(summary: *mut CamelFolderSummary, message: &MessageSummary) -> ListedRow {
+    ListedRow {
+        uid: message.uid.clone(),
+        flags: message.flags,
+        tags: message.tags.clone(),
+        // SAFETY: the summary is live by this function's contract.
+        row: unsafe { Owned::from_raw(new_message_info(summary, message)) },
+    }
+}
+
+/// [`apply_listing`] with rows made by [`listed_row`].
+///
+/// # Safety
+///
+/// `summary` must point at a live `CamelFolderSummary`, the one that `rows`
+/// were made for.
+pub unsafe fn apply_listed_rows(summary: *mut CamelFolderSummary, rows: Vec<ListedRow>) -> Changes {
     // The stored row is keyed on the sanitized uid (`c_string`), so the
     // membership test below must compare against that same form: a raw id
     // the sanitizer rewrites would otherwise never match its own row, and
     // every listing would look like a removal and a fresh arrival of it.
-    let listed: BTreeSet<String> = messages
+    let listed: BTreeSet<String> = rows
         .iter()
-        .map(|message| sanitized(message.uid.as_str()).into_owned())
+        .map(|row| sanitized(row.uid.as_str()).into_owned())
         .collect();
     let mut changes = Changes::new();
 
@@ -730,8 +781,8 @@ pub unsafe fn apply_listing(
     unsafe {
         camel_folder_summary_lock(summary);
         remove_absent(summary, &listed, &mut changes);
-        for message in messages {
-            apply_message(summary, message, &mut changes);
+        for row in rows {
+            apply_listed_row(summary, row, &mut changes);
         }
         camel_folder_summary_unlock(summary);
     }
@@ -880,6 +931,39 @@ unsafe fn remove_absent(
             }
         }
         summary_free_uids(existing);
+    }
+}
+
+/// [`apply_message`] for a [`ListedRow`]: it adds the row made before the
+/// lock, or updates the row that is already there.
+///
+/// # Safety
+///
+/// `summary` must be live and locked.
+unsafe fn apply_listed_row(
+    summary: *mut CamelFolderSummary,
+    listed: ListedRow,
+    changes: &mut Changes,
+) {
+    let uid = c_string(listed.uid.as_str());
+
+    // SAFETY: as in `apply_message`. The made row is a new row that no
+    // summary holds yet.
+    unsafe {
+        if camel_folder_summary_check_uid(summary, uid.as_ptr()) != GFALSE
+            && let Some(info) = Owned::from_raw(camel_folder_summary_get(summary, uid.as_ptr()))
+        {
+            if update_listed_columns(info.as_ptr(), &listed.flags, &listed.tags) {
+                changes.change(listed.uid.as_str());
+            }
+            return;
+        }
+        let Some(info) = listed.row else {
+            return;
+        };
+        camel_folder_summary_add(summary, info.as_ptr(), GTRUE);
+        clear_pending_write(info.as_ptr());
+        changes.add(listed.uid.as_str());
     }
 }
 
