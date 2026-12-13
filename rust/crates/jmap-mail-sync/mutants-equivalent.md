@@ -40,3 +40,10 @@ SPDX-License-Identifier: GPL-3.0-or-later
   `max_size` check is `size > max_size`), so the one candidate that can ever
   survive the local check is fetched either way; the wider bound only changes
   how many larger candidates `copies_of` fetches and then discards itself.
+
+- Hand mutation, `crates/jmap-mail-sync/src/lib.rs:416`: in
+  `MailSync::messages_as`, give a row to an `Email` whose id the query did
+  not list. Such an `Email` never reaches the callback: `jmap-client`
+  `keep_requested` drops each object of an `Email/get` answer whose id the
+  request did not name (its test
+  `keep_requested_drops_unrequested_ids_and_keeps_one_object_without_an_id`).

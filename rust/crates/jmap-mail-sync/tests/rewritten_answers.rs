@@ -268,3 +268,56 @@ fn an_advertised_get_limit_of_zero_falls_back_rather_than_fetching_nothing() {
     expected.sort();
     assert_eq!(uids, expected);
 }
+
+/// An `Email` with no id cannot be a row. The listing fails, as a delta does;
+/// it does not drop the message and show a complete folder.
+#[test]
+fn an_email_with_no_id_fails_the_listing() {
+    let fixture = Fixture::start();
+    let inbox = fixture.edit(|account| account.seed_mailbox("Inbox", Some(role::INBOX)));
+    fixture.seed(&inbox, "First");
+    fixture.seed(&inbox, "Second");
+
+    let result = fixture
+        .sync_rewriting("Email/get", |invocation| {
+            let list = invocation[1]["list"].as_array_mut().expect("a list");
+            if let Some(first) = list.first_mut() {
+                first.as_object_mut().expect("an object").remove("id");
+            }
+        })
+        .messages(&inbox);
+
+    assert!(
+        matches!(
+            result,
+            Err(SyncError::Client(jmap_client::Error::Protocol(_)))
+        ),
+        "an Email with no id must fail the listing, got {result:?}"
+    );
+}
+
+/// A message can move between two pages of the query, so the query can list
+/// it twice. It gets one row, at its first position.
+#[test]
+fn a_message_that_the_query_lists_twice_keeps_its_first_position() {
+    let fixture = Fixture::start();
+    let inbox = fixture.edit(|account| account.seed_mailbox("Inbox", Some(role::INBOX)));
+    fixture.seed(&inbox, "First");
+    fixture.seed(&inbox, "Second");
+    let (_, plain) = fixture.sync().messages(&inbox).unwrap();
+    let order: Vec<Id> = plain.into_iter().map(|message| message.uid).collect();
+    assert_eq!(order.len(), 2);
+
+    let (_, messages) = fixture
+        .sync_rewriting("Email/query", |invocation| {
+            let arguments = &mut invocation[1];
+            let ids = arguments["ids"].as_array().expect("ids").clone();
+            arguments["ids"] = json!([ids[1], ids[0], ids[1]]);
+            arguments["total"] = json!(3);
+        })
+        .messages(&inbox)
+        .unwrap();
+
+    let uids: Vec<Id> = messages.into_iter().map(|message| message.uid).collect();
+    assert_eq!(uids, vec![order[1].clone(), order[0].clone()]);
+}
