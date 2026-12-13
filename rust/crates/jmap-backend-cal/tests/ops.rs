@@ -2369,3 +2369,87 @@ fn unrelated_edit_that_rewrites_duration_as_dtend_across_dst_preserves_server_du
         );
     }
 }
+
+/// Creating a recurring zoned series whose `EXDATE`, `RDATE`, and detached
+/// `RECURRENCE-ID` are written in UTC (`Z`) stores every override under the
+/// series's local date-time on the server, using the `VTIMEZONE` embedded by
+/// libical when marshalling the save.
+#[test]
+fn creating_zoned_series_with_utc_exdate_rdate_and_recurrence_id_stores_series_local_keys() {
+    let fixture = Fixture::start();
+    let sync = fixture.sync();
+
+    let series_ics = "BEGIN:VEVENT\r\n\
+        UID:utc-overrides-series@localhost\r\n\
+        SUMMARY:Weekly Berlin Sync\r\n\
+        DTSTART;TZID=Europe/Berlin:20260115T100000\r\n\
+        DURATION:PT1H\r\n\
+        RRULE:FREQ=WEEKLY;COUNT=5\r\n\
+        EXDATE:20260122T090000Z\r\n\
+        RDATE:20260125T090000Z\r\n\
+        END:VEVENT\r\n";
+    let detached_ics = "BEGIN:VEVENT\r\n\
+        UID:utc-overrides-series@localhost\r\n\
+        RECURRENCE-ID:20260129T090000Z\r\n\
+        SUMMARY:Weekly Berlin Sync (Guest Speaker)\r\n\
+        DTSTART;TZID=Europe/Berlin:20260129T100000\r\n\
+        DURATION:PT1H\r\n\
+        END:VEVENT\r\n";
+
+    let components = [instance(series_ics), instance(detached_ics)];
+    let list = instance_list(&components);
+    let mut new_uid: *mut gchar = ptr::null_mut();
+    let mut new_extra: *mut gchar = ptr::null_mut();
+    let mut error: *mut GError = ptr::null_mut();
+
+    let server_id = unsafe {
+        let ok = ops::save_component(
+            &sync,
+            GFALSE,
+            E_CONFLICT_RESOLUTION_KEEP_LOCAL,
+            list,
+            ptr::null(),
+            ptr::null_mut(),
+            Itip::Suppress,
+            &mut new_uid,
+            &mut new_extra,
+            &mut error,
+        );
+        assert_eq!(ok, GTRUE);
+        assert!(error.is_null());
+        let id = take_string(&mut new_uid);
+        let _ = take_string(&mut new_extra);
+        drop_instances(list, &components);
+        id
+    };
+
+    let stored = fixture
+        .client()
+        .event_get(&fixture.account_id, &[Id::from(server_id)])
+        .unwrap()
+        .list
+        .into_iter()
+        .next()
+        .expect("series exists on server");
+
+    assert_eq!(stored.time_zone.as_deref(), Some("Europe/Berlin"));
+    let overrides = stored
+        .recurrence_overrides
+        .expect("server stored recurrenceOverrides");
+    assert_eq!(
+        overrides.get("2026-01-22T10:00:00"),
+        Some(&serde_json::json!({"excluded": true})),
+        "UTC EXDATE must convert to Berlin local key: {overrides:?}"
+    );
+    assert_eq!(
+        overrides.get("2026-01-25T10:00:00"),
+        Some(&serde_json::json!({})),
+        "UTC RDATE must convert to Berlin local key: {overrides:?}"
+    );
+    assert_eq!(
+        overrides.get("2026-01-29T10:00:00"),
+        Some(&serde_json::json!({"title": "Weekly Berlin Sync (Guest Speaker)"})),
+        "UTC RECURRENCE-ID must convert to Berlin local key without spurious start: {overrides:?}"
+    );
+    assert_eq!(overrides.len(), 3, "{overrides:?}");
+}

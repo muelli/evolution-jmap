@@ -7,6 +7,12 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 ## 0.8.2 (unreleased)
 
+- Importing a recurring event or invitation whose skipped dates (`EXDATE`),
+  extra dates (`RDATE`), or modified occurrences (`RECURRENCE-ID`) were written
+  in UTC or a different time zone from the series stored those overrides under
+  the wrong local time, so excluded occurrences still appeared and edited
+  occurrences failed to match. Now the calendar mapping converts those
+  timestamps into the series time zone using the document's `VTIMEZONE` rules.
 - Saving an event that crosses a daylight-saving time change could shorten or
   lengthen it by an hour on the server, even when you only edited the title or
   notes, and importing an `.ics` file whose start and end used different time

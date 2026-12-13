@@ -891,6 +891,14 @@ occurrence as its key. iCalendar uses three forms:
 - The mapping reads `RDATE` first, then `EXDATE`, then detached `VEVENT`s. For
   the same instant, a later source wins. `EXDATE` therefore beats `RDATE`, and
   a detached instance beats both.
+- When a timed `RDATE`, `EXDATE`, or `RECURRENCE-ID` carries UTC (`Z`) or a
+  `TZID` different from the series's `timeZone`, the mapping converts it
+  through UTC into the series's `timeZone` using `Etc/UTC` and the document's
+  `VTIMEZONE` observances (RFC 8984 §4.3.5). Date-only values (`VALUE=DATE`),
+  floating times, values already in the series's zone, and zones with no
+  resolvable `VTIMEZONE` keep their own local digits. `read_occurrences_in`
+  applies the same conversion to detached-only iTIP documents when the caller
+  supplies the series's `timeZone`.
 - The mapping skips a detached `VEVENT` with a `RANGE` parameter
   (`THISANDFUTURE`, RFC 5545 §3.2.13). One override entry cannot express "this
   and all later occurrences".
@@ -931,7 +939,8 @@ Tests: `an_instance_edited_on_its_own_is_a_vevent_of_its_own`,
 `an_override_the_mapping_cannot_draw_is_still_placed_at_the_parents_title`,
 `deleting_one_occurrence_reaches_the_server_as_an_excluded_override`,
 `moving_one_occurrence_to_another_room_reaches_the_server`
-(`jmap-cal-sync/tests/save.rs`), `jmap-ical/tests/override_places.rs`.
+(`jmap-cal-sync/tests/save.rs`), `jmap-ical/tests/override_places.rs`,
+`jmap-ical/tests/override_zones.rs`.
 
 ---
 

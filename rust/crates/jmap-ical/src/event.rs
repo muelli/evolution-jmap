@@ -2848,6 +2848,19 @@ pub fn ical_to_event(text: &str) -> Result<CalendarEvent, ICalError> {
 /// empty list, because [`ical_to_event`] reads its occurrences. An occurrence
 /// with a `RANGE` is skipped, as in [`ical_to_event`].
 pub fn read_occurrences(text: &str) -> Result<Vec<(String, CalendarEvent)>, ICalError> {
+    read_occurrences_in(text, None)
+}
+
+/// Like [`read_occurrences`], converting each `RECURRENCE-ID` into
+/// `series_time_zone` when the document's `VTIMEZONE` definitions (or UTC)
+/// resolve the source and target offsets.
+///
+/// When `series_time_zone` is `None` or an offset cannot be resolved from the
+/// document, each `RECURRENCE-ID` keeps its own local digits.
+pub fn read_occurrences_in(
+    text: &str,
+    series_time_zone: Option<&str>,
+) -> Result<Vec<(String, CalendarEvent)>, ICalError> {
     let calendar = parse_ical(text)?;
     let components = &calendar.components;
     let vevents: Vec<&ICalendarComponent> = components
@@ -2861,6 +2874,7 @@ pub fn read_occurrences(text: &str) -> Result<Vec<(String, CalendarEvent)>, ICal
         return Ok(Vec::new());
     }
     let zones = stated_zones(components);
+    let series_zone = series_time_zone.and_then(|tz| find_zone(tz, &zones));
     Ok(vevents
         .iter()
         .filter_map(|vevent| {
@@ -2868,7 +2882,14 @@ pub fn read_occurrences(text: &str) -> Result<Vec<(String, CalendarEvent)>, ICal
             if entry_param(property, "RANGE").is_some() {
                 return None;
             }
-            let key = to_local_date_time(&entry_raw_value(property))?;
+            let tzid = entry_param(property, "TZID");
+            let key = to_series_local_date_time(
+                &entry_raw_value(property),
+                tzid.as_deref(),
+                series_time_zone,
+                series_zone,
+                &zones,
+            )?;
             Some((key, read_vevent(vevent, &zones, components)))
         })
         .collect())
@@ -3887,6 +3908,68 @@ fn read_start(
     (Some(start), zone, None)
 }
 
+/// Convert an iCalendar `DATE-TIME` or `DATE` value into a local date-time in
+/// `series_time_zone` (RFC 8984 Section 4.3.5 `recurrenceOverrides` key).
+///
+/// Date-only values, floating times, and values already in `series_time_zone`
+/// keep their local digits. When a UTC (`Z`) or zoned value names a different
+/// time zone from the series and both zones resolve to UTC offsets (via `Z`,
+/// `Etc/UTC`, or `VTIMEZONE` observances), the instant converts through UTC
+/// into the series's time zone. If the series is floating or either zone has
+/// no resolvable offset, fall back to the value's own local digits.
+fn to_series_local_date_time(
+    value: &str,
+    prop_tzid: Option<&str>,
+    series_time_zone: Option<&str>,
+    series_zone: Option<&Zone>,
+    zones: &Zones,
+) -> Option<String> {
+    let local = to_local_date_time(value)?;
+    // Date-only values carry no time zone (RFC 5545 Section 3.2.19).
+    if !value.contains(['T', 't']) {
+        return Some(local);
+    }
+    let Some(series_tz) = series_time_zone.filter(|tz| !tz.is_empty()) else {
+        return Some(local);
+    };
+    let series_is_utc = is_utc(series_tz);
+
+    let utc = if value.ends_with(['Z', 'z']) {
+        if series_is_utc {
+            return Some(local);
+        }
+        local.clone()
+    } else {
+        let Some(tzid) = prop_tzid.filter(|id| !id.is_empty()) else {
+            // Floating value: no UTC instant to convert.
+            return Some(local);
+        };
+        let prop_canonical = zone_of(tzid, zones);
+        let prop_is_utc = is_utc(tzid) || is_utc(&prop_canonical);
+        if prop_canonical == series_tz || (prop_is_utc && series_is_utc) {
+            return Some(local);
+        }
+        let Some(src_offset) = utc_offset_of(value, Some(tzid), zones) else {
+            return Some(local);
+        };
+        let Some(utc) = moved(&local, -src_offset) else {
+            return Some(local);
+        };
+        utc
+    };
+
+    if series_is_utc {
+        return Some(utc);
+    }
+    let Some(target_zone) = series_zone else {
+        return Some(local);
+    };
+    let Some(dst_offset) = crate::zone::offset_at(&target_zone.observances, &utc) else {
+        return Some(local);
+    };
+    Some(moved(&utc, dst_offset).unwrap_or(local))
+}
+
 /// The instances the document names one at a time, as `recurrenceOverrides`.
 ///
 /// Parse `RDATE`, `EXDATE`, and detached components into recurrence overrides.
@@ -3901,6 +3984,14 @@ fn read_overrides(
     zones: &Zones,
     components: &[ICalendarComponent],
 ) -> Option<BTreeMap<String, Value>> {
+    let series_tz = event.time_zone.as_deref();
+    let series_zone = series_tz.and_then(|tz| {
+        component_entry(series, "DTSTART")
+            .and_then(|property| entry_param(property, "TZID"))
+            .and_then(|tzid| find_zone(&tzid, zones))
+            .or_else(|| find_zone(tz, zones))
+    });
+
     let mut overrides: BTreeMap<String, Value> = BTreeMap::new();
     for property in component_entries(series, "RDATE") {
         let tzid = entry_param(property, "TZID");
@@ -3913,7 +4004,9 @@ fn read_overrides(
                 ),
                 None => (value.as_str(), None),
             };
-            let Some(date) = to_local_date_time(start) else {
+            let Some(date) =
+                to_series_local_date_time(start, tzid.as_deref(), series_tz, series_zone, zones)
+            else {
                 continue;
             };
             // Only record duration if it differs from the series duration.
@@ -3924,9 +4017,14 @@ fn read_overrides(
             overrides.insert(date, patch);
         }
     }
-    for value in component_entries(series, "EXDATE").flat_map(entry_texts) {
-        if let Some(date) = to_local_date_time(&value) {
-            overrides.insert(date, json!({"excluded": true}));
+    for property in component_entries(series, "EXDATE") {
+        let tzid = entry_param(property, "TZID");
+        for value in entry_texts(property) {
+            if let Some(date) =
+                to_series_local_date_time(&value, tzid.as_deref(), series_tz, series_zone, zones)
+            {
+                overrides.insert(date, json!({"excluded": true}));
+            }
         }
     }
 
@@ -3940,7 +4038,14 @@ fn read_overrides(
         if entry_param(property, "RANGE").is_some() {
             continue;
         }
-        let Some(id) = to_local_date_time(&entry_raw_value(property)) else {
+        let tzid = entry_param(property, "TZID");
+        let Some(id) = to_series_local_date_time(
+            &entry_raw_value(property),
+            tzid.as_deref(),
+            series_tz,
+            series_zone,
+            zones,
+        ) else {
             continue;
         };
         let patch = instance_patch(event, &read_vevent(vevent, zones, components), &id);
