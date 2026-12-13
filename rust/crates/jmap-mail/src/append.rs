@@ -37,8 +37,8 @@
 //! `message_info::set_pending_append` marks the row with the destination
 //! mailbox. `replay_append` is the reconnect walk that uploads a pending
 //! append, called from `synchronize.rs`'s own `synchronize_sync`.
-//! `queue_append` saves the summary at once, because Evolution does not save
-//! it after a draft save. Otherwise a crash before the next save loses the draft.
+//! `queue_append` saves the summary at once. A `CamelOfflineStore` stops the
+//! automatic save of Camel while it is offline, so a crash would lose the draft.
 //!
 //! `replay_append` gives up on a pending append that [`Error::TooLarge`]
 //! refuses: the message cannot shrink between retries, so retrying it on
