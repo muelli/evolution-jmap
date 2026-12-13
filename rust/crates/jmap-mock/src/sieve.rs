@@ -601,8 +601,8 @@ fn validate_sieve_source(source: &str, settings: &SieveSettings) -> Result<(), S
         Ok(_) => Ok(()),
         Err(err) => {
             let err_str = err.to_string();
-            // Work around upstream sieve-rs action_fileinto.rs:76 bug where
-            // fileinto :mailboxid checks Capability::Mailbox instead of Capability::MailboxId.
+            // sieve-rs 0.7.3 checks `Capability::Mailbox` for `fileinto :mailboxid`
+            // (RFC 9042 3). Stalwart's own crate has the fix; crates.io has no fixed release.
             if err_str.contains("Undeclared capability 'mailbox'")
                 && source.contains("\"mailboxid\"")
             {
