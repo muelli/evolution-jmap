@@ -447,27 +447,32 @@ fn concurrent_server_attachment_is_kept_when_local_edit_touches_title() {
 
 /// Seeds an event with one file attachment under link key `a1` and loads it.
 fn seed_with_attachment(fixture: &Fixture, title: &str, data: &[u8]) -> (Id, String) {
+    seed_with_files(fixture, title, &[("a1", data, "notes.txt")])
+}
+
+/// Seeds an event with a file attachment for each `(key, data, title)` and loads it.
+fn seed_with_files(fixture: &Fixture, title: &str, files: &[(&str, &[u8], &str)]) -> (Id, String) {
     let id = fixture.seed(&fixture.ours, title, "2026-12-10T10:00:00");
-    let blob_id = fixture
-        .server
-        .with_account_mut(fixture.account_id.clone(), |a| {
-            a.add_blob("text/plain", data.to_vec())
-        });
-    fixture.patch(
-        &id,
-        json!({
-            "links": {
-                "a1": {
-                    "@type": "Link",
-                    "blobId": blob_id.as_str(),
-                    "contentType": "text/plain",
-                    "size": data.len(),
-                    "title": "notes.txt",
-                    "rel": "enclosure"
-                }
-            }
-        }),
-    );
+    let mut links = serde_json::Map::new();
+    for (key, data, name) in files {
+        let blob_id = fixture
+            .server
+            .with_account_mut(fixture.account_id.clone(), |a| {
+                a.add_blob("text/plain", data.to_vec())
+            });
+        links.insert(
+            (*key).to_owned(),
+            json!({
+                "@type": "Link",
+                "blobId": blob_id.as_str(),
+                "contentType": "text/plain",
+                "size": data.len(),
+                "title": name,
+                "rel": "enclosure"
+            }),
+        );
+    }
+    fixture.patch(&id, json!({ "links": links }));
     let base = fixture
         .sync()
         .load_component(id.as_str())
@@ -476,10 +481,8 @@ fn seed_with_attachment(fixture: &Fixture, title: &str, data: &[u8]) -> (Id, Str
     (id, base)
 }
 
-/// Saves `base` with a new summary only, as an edit of the title in Evolution.
-fn save_title_edit(fixture: &Fixture, id: &Id, base: &str, from: &str, to: &str) {
-    let edited = base.replace(&format!("SUMMARY:{from}"), &format!("SUMMARY:{to}"));
-    assert_ne!(edited, base, "the summary must change");
+/// Saves `edited` over `base` as an edit in Evolution.
+fn save_edit(fixture: &Fixture, id: &Id, base: &str, edited: &str) {
     fixture
         .sync()
         .save_component_since(
@@ -487,11 +490,33 @@ fn save_title_edit(fixture: &Fixture, id: &Id, base: &str, from: &str, to: &str)
                 icalendar: base,
                 on_conflict: OnConflict::KeepLocal,
             }),
-            &edited,
+            edited,
             Some(id.as_str()),
             Itip::Send,
         )
-        .expect("title edit succeeds");
+        .expect("edit succeeds");
+}
+
+/// An event in Evolution with `attach_lines` as its only attachments.
+fn ical_with_attach_lines(id: &Id, summary: &str, attach_lines: &[&str]) -> String {
+    ical_with_binary_attach(id.as_str(), summary, &attach_lines.join("\r\n"))
+}
+
+/// The link keys of a stored event.
+fn link_keys(fixture: &Fixture, id: &Id) -> Vec<String> {
+    fixture
+        .event(id)
+        .links
+        .unwrap_or_default()
+        .into_keys()
+        .collect()
+}
+
+/// Saves `base` with a new summary only, as an edit of the title in Evolution.
+fn save_title_edit(fixture: &Fixture, id: &Id, base: &str, from: &str, to: &str) {
+    let edited = base.replace(&format!("SUMMARY:{from}"), &format!("SUMMARY:{to}"));
+    assert_ne!(edited, base, "the summary must change");
+    save_edit(fixture, id, base, &edited);
 }
 
 #[test]
@@ -545,22 +570,284 @@ fn a_file_the_user_removed_is_removed_on_the_server() {
     let fixture = Fixture::start();
     let (id, base) = seed_with_attachment(&fixture, "Minutes", b"draft one");
 
-    let edited = ical_without_attach(id.as_str(), "Minutes");
-    fixture
-        .sync()
-        .save_component_since(
-            Some(Base {
-                icalendar: &base,
-                on_conflict: OnConflict::KeepLocal,
-            }),
-            &edited,
-            Some(id.as_str()),
-            Itip::Send,
-        )
-        .expect("remove succeeds");
+    save_edit(
+        &fixture,
+        &id,
+        &base,
+        &ical_without_attach(id.as_str(), "Minutes"),
+    );
 
     assert!(
         fixture.event(&id).links.unwrap_or_default().is_empty(),
         "the removed attachment must go"
+    );
+}
+
+const DRAFT_ONE: &str = "ZHJhZnQgb25l";
+const DRAFT_TWO: &str = "ZHJhZnQgdHdv";
+
+#[test]
+fn the_copy_that_the_user_keeps_of_two_equal_files_keeps_its_link() {
+    let fixture = Fixture::start();
+    let (id, base) = seed_with_files(
+        &fixture,
+        "Minutes",
+        &[
+            ("a1", b"draft one", "notes.txt"),
+            ("a2", b"draft one", "notes.txt"),
+        ],
+    );
+
+    let kept =
+        format!("ATTACH;VALUE=BINARY;ENCODING=BASE64;FILENAME=notes.txt;X-JMAP-KEY=a2:{DRAFT_ONE}");
+    save_edit(
+        &fixture,
+        &id,
+        &base,
+        &ical_with_attach_lines(&id, "Minutes", &[&kept]),
+    );
+
+    assert_eq!(link_keys(&fixture, &id), ["a2"]);
+}
+
+#[test]
+fn the_user_removes_the_first_of_two_files_of_one_name_after_eds_drops_the_keys() {
+    let fixture = Fixture::start();
+    let (id, base) = seed_with_files(
+        &fixture,
+        "Minutes",
+        &[
+            ("a1", b"draft one", "notes.txt"),
+            ("a2", b"draft two", "notes.txt"),
+        ],
+    );
+
+    let kept = format!("ATTACH;VALUE=BINARY;ENCODING=BASE64;FILENAME=notes.txt:{DRAFT_TWO}");
+    save_edit(
+        &fixture,
+        &id,
+        &base,
+        &ical_with_attach_lines(&id, "Minutes", &[&kept]),
+    );
+
+    assert_eq!(link_keys(&fixture, &id), ["a2"]);
+}
+
+#[test]
+fn a_file_that_another_client_removed_is_not_uploaded_again() {
+    let fixture = Fixture::start();
+    let (id, base) = seed_with_attachment(&fixture, "Minutes", b"draft one");
+    let blobs_before = fixture
+        .server
+        .with_account(fixture.account_id.clone(), |a| a.blobs.len());
+
+    fixture.patch(&id, json!({ "links/a1": null }));
+
+    save_title_edit(&fixture, &id, &base, "Minutes", "Minutes v2");
+
+    assert!(link_keys(&fixture, &id).is_empty());
+    let blobs_after = fixture
+        .server
+        .with_account(fixture.account_id.clone(), |a| a.blobs.len());
+    assert_eq!(blobs_after, blobs_before, "no new upload");
+}
+
+#[test]
+fn a_second_copy_of_an_attached_file_is_uploaded() {
+    let fixture = Fixture::start();
+    let (id, base) = seed_with_attachment(&fixture, "Minutes", b"draft one");
+
+    let first =
+        format!("ATTACH;VALUE=BINARY;ENCODING=BASE64;FILENAME=notes.txt;X-JMAP-KEY=a1:{DRAFT_ONE}");
+    let second = format!("ATTACH;VALUE=BINARY;ENCODING=BASE64;FILENAME=notes.txt:{DRAFT_ONE}");
+    save_edit(
+        &fixture,
+        &id,
+        &base,
+        &ical_with_attach_lines(&id, "Minutes", &[&first, &second]),
+    );
+
+    assert_eq!(link_keys(&fixture, &id), ["a1", "a2"]);
+}
+
+#[test]
+fn a_new_file_keeps_its_own_link_key() {
+    let fixture = Fixture::start();
+    let line =
+        format!("ATTACH;VALUE=BINARY;ENCODING=BASE64;FILENAME=notes.txt;X-JMAP-KEY=k9:{DRAFT_ONE}");
+    let saved = fixture
+        .sync()
+        .save_component(&ical_with_binary_attach("local-k9", "Minutes", &line), None)
+        .expect("create succeeds");
+
+    assert_eq!(link_keys(&fixture, &Id::from(saved.uid.as_str())), ["k9"]);
+}
+
+#[test]
+fn a_new_file_takes_the_next_free_link_key() {
+    let fixture = Fixture::start();
+    let id = fixture.seed(&fixture.ours, "Minutes", "2026-12-10T10:00:00");
+    fixture.patch(
+        &id,
+        json!({ "links": { "a1": { "@type": "Link", "href": "https://example.com/agenda" } } }),
+    );
+    let base = fixture
+        .sync()
+        .load_component(id.as_str())
+        .unwrap()
+        .icalendar;
+
+    let href = "ATTACH;X-JMAP-KEY=a1:https://example.com/agenda";
+    let file = format!("ATTACH;VALUE=BINARY;ENCODING=BASE64;FILENAME=notes.txt:{DRAFT_ONE}");
+    save_edit(
+        &fixture,
+        &id,
+        &base,
+        &ical_with_attach_lines(&id, "Minutes", &[href, &file]),
+    );
+
+    let stored = fixture.event(&id);
+    let links = stored.links.expect("links");
+    assert_eq!(links.keys().collect::<Vec<_>>(), ["a1", "a2"]);
+    assert_eq!(links["a2"]["title"], "notes.txt");
+}
+
+/// Loads an event with one file of `size` bytes from a server with `builder`.
+fn loaded_file_size(builder: jmap_mock::MockServerBuilder, size: usize) -> Option<usize> {
+    let fixture = Fixture::start_with(builder);
+    let (id, _) = seed_with_files(
+        &fixture,
+        "Big file",
+        &[("a1", &vec![b'x'; size], "big.txt")],
+    );
+    let loaded = fixture.sync().load_component(id.as_str()).unwrap();
+    let files = read_inline_attachments(&loaded.icalendar).unwrap();
+    files.first().map(|file| file.data.len())
+}
+
+const TWO_MIB: usize = 2 * 1024 * 1024;
+
+#[test]
+fn a_file_larger_than_a_small_upload_limit_still_loads() {
+    let size = 4096;
+    assert_eq!(
+        loaded_file_size(MockServer::builder().size_upload(16), size),
+        Some(size)
+    );
+}
+
+#[test]
+fn a_two_mib_file_loads_from_a_server_with_no_upload_limit() {
+    assert_eq!(
+        loaded_file_size(MockServer::builder().no_size_upload(), TWO_MIB),
+        Some(TWO_MIB)
+    );
+}
+
+#[test]
+fn a_two_mib_file_loads_from_a_server_with_a_very_large_upload_limit() {
+    assert_eq!(
+        loaded_file_size(MockServer::builder().size_upload(1 << 30), TWO_MIB),
+        Some(TWO_MIB)
+    );
+}
+
+#[test]
+fn an_upload_that_the_server_refuses_over_its_limit_is_too_large() {
+    let fixture = Fixture::start_with(MockServer::builder().size_upload(1000));
+    let sync = fixture.sync();
+    sync.list_existing().expect("the session is fetched");
+    // The server enforces a lower limit than its session gave.
+    fixture.server.state().lock().unwrap().size_upload = Some(16);
+
+    let line =
+        format!("ATTACH;VALUE=BINARY;ENCODING=BASE64;FILENAME=notes.txt:{DRAFT_ONE}{DRAFT_TWO}");
+    let err = sync
+        .save_component(
+            &ical_with_binary_attach("local-limit", "Minutes", &line),
+            None,
+        )
+        .expect_err("the server refuses the upload");
+
+    assert!(
+        matches!(
+            &err,
+            SyncError::AttachmentTooLarge { filename, size: 18, limit: Some(1000) }
+                if filename == "notes.txt"
+        ),
+        "got: {err:?}"
+    );
+}
+
+#[test]
+fn a_file_with_no_valid_media_type_gets_one_from_its_name_or_its_bytes() {
+    use jmap_cal_sync::attachments::content_type_for;
+    use jmap_ical::InlineAttachment;
+
+    let by_name = [
+        ("a.pdf", "application/pdf"),
+        ("a.PNG", "image/png"),
+        ("a.jpg", "image/jpeg"),
+        ("a.jpeg", "image/jpeg"),
+        ("a.gif", "image/gif"),
+        ("a.webp", "image/webp"),
+        ("a.svg", "image/svg+xml"),
+        ("a.txt", "text/plain"),
+        ("a.md", "text/plain"),
+        ("a.htm", "text/html"),
+        ("a.csv", "text/csv"),
+        ("a.ics", "text/calendar"),
+        ("a.vcf", "text/vcard"),
+        ("a.json", "application/json"),
+        ("a.xml", "application/xml"),
+        ("a.zip", "application/zip"),
+        ("a.gz", "application/gzip"),
+        ("a.tar", "application/x-tar"),
+        ("a.doc", "application/msword"),
+        (
+            "a.docx",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        ),
+        ("a.xls", "application/vnd.ms-excel"),
+        (
+            "a.xlsx",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        ),
+        ("a.ppt", "application/vnd.ms-powerpoint"),
+        (
+            "a.pptx",
+            "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        ),
+        ("a.odt", "application/vnd.oasis.opendocument.text"),
+        ("a.ods", "application/vnd.oasis.opendocument.spreadsheet"),
+        ("a.odp", "application/vnd.oasis.opendocument.presentation"),
+    ];
+    let file = |name: &str, content_type: Option<&str>, data: &[u8]| InlineAttachment {
+        key: None,
+        filename: Some(name.to_owned()),
+        content_type: content_type.map(str::to_owned),
+        data: data.to_vec(),
+    };
+    for (name, expected) in by_name {
+        assert_eq!(content_type_for(&file(name, None, b"")), expected, "{name}");
+    }
+    assert_eq!(
+        content_type_for(&file("a.pdf", Some("text/plain"), b"")),
+        "text/plain"
+    );
+    let by_bytes: [(&[u8], &str); 6] = [
+        (b"%PDF-1.7", "application/pdf"),
+        (b"\x89PNG\r\n\x1a\n", "image/png"),
+        (b"\xff\xd8\xff\xe0", "image/jpeg"),
+        (b"GIF87a", "image/gif"),
+        (b"GIF89a", "image/gif"),
+        (b"PK\x03\x04", "application/zip"),
+    ];
+    for (data, expected) in by_bytes {
+        assert_eq!(content_type_for(&file("blob", None, data)), expected);
+    }
+    assert_eq!(
+        content_type_for(&file("blob", None, b"plain")),
+        "application/octet-stream"
     );
 }
