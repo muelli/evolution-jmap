@@ -12,6 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.2-rc.1] - 2026-12-13
+
 ### Added
 - `Client::event_set_with_scheduling`: chunked `CalendarEvent/set` with explicit `sendSchedulingMessages` handling and `invalidArguments` fallback when false.
 

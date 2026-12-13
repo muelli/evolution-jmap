@@ -12,6 +12,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [0.8.2-rc.1] - 2026-12-13
+
 ### Added
 - One-shot fault knobs: `fail_next_method_with_status()` on `MockServerBuilder`
   and `MockServer` answers one matching API call (for example `Email/copy`) with

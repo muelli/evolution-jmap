@@ -1,3 +1,95 @@
+evolution-jmap (0.8.2~rc1) unstable; urgency=medium
+
+  * First release candidate for 0.8.2.
+  * A recurring event or invitation that you import keeps a non-Gregorian
+    calendar scale (RSCALE) and its skip mode (SKIP). A malformed UNTIL is
+    kept as it is. A rule with an unsupported, zero or malformed COUNT or
+    INTERVAL is refused. Before, these parts were dropped, and a finite
+    series could become one with no end.
+  * A custom time zone in an imported event keeps its transitions that are
+    listed as RDATE dates, in both directions. A malformed RDATE in a time
+    zone is refused, so the server stores no partial time zone.
+  * An event from the server with fractional seconds in a time, for
+    example its start, its recurrence end or a reminder, showed without
+    its start time, recurrence or reminders, and you could not edit its
+    reminders. Now Evolution shows the time to the second and keeps the
+    server's value when you edit other fields.
+  * Skipped dates, extra dates and changed occurrences of an imported
+    recurring event that were in UTC or in a time zone other than the
+    series' zone were stored at the wrong local time. Now they are
+    converted into the time zone of the series.
+  * A save of an event that crosses a daylight saving time change could
+    make it one hour shorter or longer on the server, also when you edited
+    only the title or the notes. An imported event with its start and its
+    end in different time zones got the wrong length. Now the length comes
+    from the offsets of both time zones.
+  * The relations between events (RELATED-TO) of an imported file or an
+    invitation now go to the server, and relations from the server show in
+    Evolution.
+  * The web address of an event (URL) of an imported file or an invitation
+    now goes to the server, and the web address from the server shows in
+    Evolution.
+  * The first open of a large mail folder uses less memory. For an inbox
+    of 20,000 messages, the open uses about 16 MB less at its peak, and
+    about 12 MB less stays in use after it. The folder now also makes the
+    row of each message when its batch arrives, which keeps about 10 MB
+    less in use after the same open.
+  * A redirected message that you sent with Send Later went to the
+    original sender and recipients. Now it goes to the recipients of the
+    redirect only, as with Send.
+  * The position of an event (GEO) of an imported file or an invitation now
+    goes to the server, and the position from the server shows in
+    Evolution.
+  * Files that you attached to an event were dropped when you saved it,
+    and the attachments of incoming invitations were lost. Now the
+    calendar uploads the files to the server, keeps them when you edit the
+    event, and removes them when you delete them. A file that is too large
+    for the server gives a clear error. Attachments from the server show
+    in Evolution.
+  * After you saved an event, the calendar views drew it again a moment
+    later, and a double-click on it at that moment could get lost. Now the
+    views draw a saved event only once.
+  * After you saved a contact, the open views got it again a moment later.
+    Now they get it only once.
+  * An invitation in the mail view did not find the copy that the server
+    had already put in a calendar. Accept could then put a second copy in
+    the default calendar, and the answer to an invitation in the shared
+    Inbox of a colleague went to your own calendar. Now the view finds the
+    copy, and the answer goes to the calendar that holds it.
+  * When you deleted one occurrence of a recurring meeting that you
+    organize, the guests got no cancellation. Now the server sends each
+    guest the cancellation of that occurrence.
+  * On a Cyrus server, an answer to one occurrence of a recurring meeting
+    failed when the series had no changed occurrences yet, and the
+    organizer got no reply. Now the answer is sent in a form that each
+    server accepts.
+  * An open mail folder uses less memory. Each read message uses about
+    520 bytes less, about 11 MB for a folder of 20,000 read messages. Each
+    message uses about 180 bytes less, about 3.7 MB for a folder of 20,000
+    messages.
+  * A message that you moved to another folder while offline could stay in
+    its first folder on the server, when Evolution saved the folder or
+    closed before it sent the move. Now the move stays queued until the
+    server has it.
+  * A search for text in the message body of a JMAP folder downloaded each
+    message of the folder. Now the server does the search.
+  * A calendar colour that you changed again quickly did not go to the
+    server. Now the calendar sends the last colour that you chose.
+  * When you declined one occurrence of a recurring meeting in the mail,
+    the organizer did not get your answer. When you accepted one
+    occurrence, the answer went out for all occurrences. Now the answer is
+    for that occurrence only.
+  * The Sharing, Delegates, Vacation Responder and Server Filters pages and
+    the Find dialog show their status in a coloured bar with an icon. An
+    error that does not lock the page has a close button.
+  * A share or a delegation to an id that the server does not know now
+    names that id in the error and tells you to check it or use Find.
+  * A server restart during the first WebSocket connection of a session
+    turned off WebSocket for the rest of the session. Now the account
+    tries the connection again, as it does after a later drop.
+
+ -- Tobias Mueller <muelli@cryptobitch.de>  Sun, 13 Dec 2026 16:03:44 +0000
+
 evolution-jmap (0.8.1) unstable; urgency=medium
 
   * Release 0.8.1. Changes since 0.8.1~rc4:

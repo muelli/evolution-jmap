@@ -7,6 +7,8 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 ## 0.8.2 (unreleased)
 
+`0.8.2-rc1` (2026-12-13) is the first release candidate for 0.8.2.
+
 - Importing a recurring `.ics` event or invitation with a non-Gregorian calendar
   scale (`RSCALE`), a non-default skip mode (`SKIP`), a malformed or zero
   `COUNT`/`INTERVAL`, or a malformed `UNTIL` silently dropped those parts,
