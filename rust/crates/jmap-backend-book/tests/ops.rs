@@ -10,9 +10,10 @@ use eds_sys::{
     E_BOOK_CLIENT_ERROR_CONTACT_NOT_FOUND, E_CLIENT_ERROR_INVALID_ARG, E_CLIENT_ERROR_OUT_OF_SYNC,
     E_CLIENT_ERROR_REPOSITORY_OFFLINE, E_CONFLICT_RESOLUTION_FAIL,
     E_CONFLICT_RESOLUTION_KEEP_LOCAL, E_CONFLICT_RESOLUTION_KEEP_SERVER,
-    E_CONFLICT_RESOLUTION_USE_NEWER, E_CONFLICT_RESOLUTION_WRITE_COPY, EBookMetaBackendInfo,
-    EConflictResolution, EContact, e_book_client_error_quark, e_book_meta_backend_info_free,
-    e_client_error_quark,
+    E_CONFLICT_RESOLUTION_USE_NEWER, E_CONFLICT_RESOLUTION_WRITE_COPY, E_CONTACT_PGP_CERT,
+    E_CONTACT_X509_CERT, EBookMetaBackendInfo, EConflictResolution, EContact, EContactCert,
+    e_book_client_error_quark, e_book_meta_backend_info_free, e_client_error_quark,
+    e_contact_cert_free, e_contact_get,
 };
 use glib_sys::{
     GError, GFALSE, GSList, GTRUE, g_error_free, g_free, g_slist_free_full, g_slist_length,
@@ -1095,5 +1096,71 @@ fn ops_report_errors_when_server_connection_fails() {
         glib_sys::g_clear_error(&mut error);
 
         marshal::contact_unref(contact);
+    }
+}
+
+#[test]
+fn saving_and_loading_a_contact_round_trips_x509_and_pgp_certificates() {
+    let fixture = Fixture::start();
+    let sync = fixture.sync();
+
+    let contact = marshal::contact_from_vcard(
+        "BEGIN:VCARD\r\n\
+         VERSION:3.0\r\n\
+         FN:Alice Cert\r\n\
+         EMAIL:alice@example.com\r\n\
+         KEY;ENCODING=b;TYPE=X509:MIIBCgKCAQE=\r\n\
+         KEY;ENCODING=b;TYPE=PGP:UEdQS0VZREFUQQ==\r\n\
+         END:VCARD\r\n",
+    );
+    assert!(!contact.is_null());
+
+    let mut new_uid: *mut gchar = ptr::null_mut();
+    let mut error: *mut GError = ptr::null_mut();
+
+    unsafe {
+        let ok = ops::save_contact(
+            &sync,
+            GFALSE,
+            E_CONFLICT_RESOLUTION_KEEP_LOCAL,
+            contact,
+            ptr::null(),
+            &mut new_uid,
+            ptr::null_mut(),
+            &mut error,
+        );
+        assert_eq!(ok, GTRUE);
+        assert!(error.is_null());
+        let assigned = take_string(&mut new_uid);
+        marshal::contact_unref(contact);
+
+        // Load back from the mock server through EDS marshaling and verify both certs.
+        let uid_c = CString::new(assigned).unwrap();
+        let mut loaded: *mut EContact = ptr::null_mut();
+        let load_ok = ops::load_contact(
+            &sync,
+            uid_c.as_ptr(),
+            ptr::null(),
+            &mut loaded,
+            ptr::null_mut(),
+            &mut error,
+        );
+        assert_eq!(load_ok, GTRUE);
+        assert!(error.is_null());
+        assert!(!loaded.is_null());
+
+        let x509 = e_contact_get(loaded, E_CONTACT_X509_CERT).cast::<EContactCert>();
+        assert!(!x509.is_null(), "loaded contact missing X.509 cert");
+        let got_x509 = std::slice::from_raw_parts((*x509).data.cast::<u8>(), (*x509).length);
+        assert_eq!(got_x509, &[0x30, 0x82, 0x01, 0x0a, 0x02, 0x82, 0x01, 0x01]);
+        e_contact_cert_free(x509);
+
+        let pgp = e_contact_get(loaded, E_CONTACT_PGP_CERT).cast::<EContactCert>();
+        assert!(!pgp.is_null(), "loaded contact missing PGP cert");
+        let got_pgp = std::slice::from_raw_parts((*pgp).data.cast::<u8>(), (*pgp).length);
+        assert_eq!(got_pgp, b"PGPKEYDATA");
+        e_contact_cert_free(pgp);
+
+        marshal::contact_unref(loaded);
     }
 }

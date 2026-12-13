@@ -5,15 +5,19 @@
 //!
 //! Verifies list walking as `GSList` and freeing via EDS deallocators.
 
+use std::collections::BTreeMap;
 use std::ffi::CStr;
 
 use eds_sys::{
-    E_CONTACT_EMAIL_1, E_CONTACT_FULL_NAME, E_CONTACT_UID, EBookMetaBackendInfo,
-    e_book_meta_backend_info_free, e_contact_get_const,
+    E_CONTACT_EMAIL_1, E_CONTACT_FULL_NAME, E_CONTACT_PGP_CERT, E_CONTACT_UID, E_CONTACT_X509_CERT,
+    EBookMetaBackendInfo, EContactCert, e_book_meta_backend_info_free, e_contact_cert_free,
+    e_contact_get, e_contact_get_const,
 };
 use glib_sys::{GSList, g_slist_free_full, g_slist_length, g_slist_nth_data};
 use jmap_backend_book::marshal;
 use jmap_book_sync::{ContactInfo, edit_base};
+use jmap_proto::contacts::{ContactCard, CryptoKey};
+use jmap_vcard::{card_to_vcard, vcard_to_card};
 
 fn info(uid: &str, revision: &str, vcard: &str) -> ContactInfo {
     ContactInfo {
@@ -242,4 +246,76 @@ fn a_contact_without_a_uid_reports_none() {
 #[test]
 fn a_malformed_vcard_is_refused_rather_than_yielding_an_empty_contact() {
     assert!(marshal::contact_from_vcard("not a vcard at all").is_null());
+}
+
+/// X.509 and PGP `cryptoKeys` emitted as `KEY` lines load into EDS certificate
+/// fields without corrupting remote `VALUE=uri` keys, and round-trip back.
+#[test]
+fn eds_reads_and_preserves_x509_and_pgp_certificates() {
+    let x509_bytes: &[u8] = &[0x30, 0x82, 0x01, 0x0a, 0x02, 0x82, 0x01, 0x01];
+    let pgp_bytes: &[u8] =
+        b"-----BEGIN PGP PUBLIC KEY BLOCK-----\nABC\n-----END PGP PUBLIC KEY BLOCK-----\n";
+
+    let mut keys = BTreeMap::new();
+    let mut cert = CryptoKey::default();
+    cert.uri = "data:application/x-x509-user-cert;base64,MIIBCgKCAQE=".to_owned();
+    cert.media_type = Some("application/x-x509-user-cert".to_owned());
+    keys.insert("cert1".to_owned(), cert);
+
+    let mut pgp = CryptoKey::default();
+    pgp.uri = "data:application/pgp-keys;base64,LS0tLS1CRUdJTiBQR1AgUFVCTElDIEtFWSBCTE9DSy0tLS0tCkFCQwotLS0tLUVORCBQR1AgUFVCTElDIEtFWSBCTE9DSy0tLS0tCg==".to_owned();
+    pgp.media_type = Some("application/pgp-keys".to_owned());
+    keys.insert("pgp1".to_owned(), pgp);
+
+    let mut remote = CryptoKey::default();
+    remote.uri = "https://keys.example.com/alice.cer".to_owned();
+    remote.media_type = Some("application/pkix-cert".to_owned());
+    keys.insert("remote1".to_owned(), remote);
+
+    let mut card = ContactCard::default();
+    card.id = Some("K-CERT".into());
+    card.crypto_keys = Some(keys);
+
+    let vcard = card_to_vcard(&card);
+    let contact = marshal::contact_from_vcard(&vcard);
+    assert!(!contact.is_null());
+
+    unsafe {
+        let x509 = e_contact_get(contact, E_CONTACT_X509_CERT).cast::<EContactCert>();
+        assert!(
+            !x509.is_null(),
+            "EDS did not expose E_CONTACT_X509_CERT from:\n{vcard}"
+        );
+        let got_x509 = std::slice::from_raw_parts((*x509).data.cast::<u8>(), (*x509).length);
+        assert_eq!(got_x509, x509_bytes);
+        e_contact_cert_free(x509);
+
+        let pgp = e_contact_get(contact, E_CONTACT_PGP_CERT).cast::<EContactCert>();
+        assert!(
+            !pgp.is_null(),
+            "EDS did not expose E_CONTACT_PGP_CERT from:\n{vcard}"
+        );
+        let got_pgp = std::slice::from_raw_parts((*pgp).data.cast::<u8>(), (*pgp).length);
+        assert_eq!(got_pgp, pgp_bytes);
+        e_contact_cert_free(pgp);
+
+        let back_vcard = marshal::vcard_from_contact(contact).expect("render back");
+        let parsed = vcard_to_card(&back_vcard).expect("re-parse EDS vcard");
+        let parsed_keys = parsed.crypto_keys.expect("crypto_keys after EDS");
+        assert_eq!(parsed_keys.len(), 3);
+        assert_eq!(
+            parsed_keys["cert1"].uri,
+            "data:application/x-x509-user-cert;base64,MIIBCgKCAQE="
+        );
+        assert_eq!(
+            parsed_keys["pgp1"].media_type.as_deref(),
+            Some("application/pgp-keys")
+        );
+        assert_eq!(
+            parsed_keys["remote1"].uri,
+            "https://keys.example.com/alice.cer"
+        );
+
+        marshal::contact_unref(contact);
+    }
 }

@@ -103,7 +103,7 @@ This table shows where the code lives:
 | **`SOUND`** | `TYPE`, `ENCODING=b`, `VALUE=uri`, `MEDIATYPE` | `card.media` (`kind: "sound"`) | | `states_media` | Dropped by design from vCard 3.0. `states_media` permits only `kind: "photo"`. The reader ignores audio payloads and URIs on input. They do not corrupt photos. `PatchObject` preserves the server `sound` media entries. |
 | **`AGENT`** | `VALUE=uri`, text, nested vCard | `card.related_to` (`relation: { "agent": true }`) | | `states_spouse`, `states_manager`, `states_assistant` | Dropped by design from vCard 3.0 output. RFC 6350 deprecates and removes it. The reader ignores nested vCards, URIs and text on input. They do not corrupt the surrounding card. They do not pollute `card.extra`. `PatchObject` preserves the server `relatedTo` agent entries. |
 | **`LOGO`** | `TYPE`, `ENCODING=b`, `VALUE=uri` | `card.media` (`kind: "logo"`) | `E_CONTACT_LOGO` (no UI) | `states_media` | Dropped by design from vCard 3.0. The Evolution editor supports only the personal photo (`E_CONTACT_PHOTO`). `PatchObject` preserves the server `logo` entries. |
-| **`KEY`** | `TYPE` (`X509`, `PGP`), `ENCODING=b`, `VALUE=uri` | `card.extra["cryptoKeys"]` (RFC 9553 §2.7.1) | `E_CONTACT_X509_CERT`, `E_CONTACT_PGP_CERT` (no UI) | | Dropped by design from vCard 3.0. The Evolution editor has no contact certificate UI. `PatchObject` preserves the server `cryptoKeys` entries. |
+| **`KEY`** | `X-JMAP-KEY`, `TYPE` (`X509`, `PGP`), `ENCODING=b`, `VALUE=uri`, `MEDIATYPE`, `PREF` | `card.crypto_keys` (RFC 9553 §2.6.1) | `E_CONTACT_X509_CERT`, `E_CONTACT_PGP_CERT` (Certificates tab) | `states_crypto_key`, `same_crypto_key`, `read_crypto_key` | Inline base64 `data:` keys emit with `ENCODING=b` and `TYPE=X509` or `TYPE=PGP` (omitting `TYPE` for unknown media types). Remote URIs (`http`, `https`, `openpgp4fpr`, `ldap`, `ldaps`) emit with `VALUE=uri` and no `TYPE` so EDS does not parse URL text as certificate bytes. Entries are sorted by `(pref, key)`. Update saves keep server `cryptoKeys` untouched until `jmap-book-sync` diffs them. |
 | **`itemN.PROPERTY`** | `X-ABLabel` companion | (associated property) | (associated EDS slot) | `clean_apple_label`, `vcard_to_card` | Apple property groups (RFC 2426 §2.1.1). `calcard` parses the group prefix. The companion `X-ABLabel` maps contexts (`Work`, `Home`), features (`Mobile`, `Pager`, `Fax`) or custom labels. |
 | **`X-ABLabel`** | | `extra["label"]` or mapped context/feature | | `clean_apple_label`, `vcard_to_card` | Apple label annotation. The mapping unwraps the markers (`_$!<Label>!$_`). Standard labels map to JSContact contexts and features. The mapping preserves custom labels in `extra["label"]`. |
 | **`X-ABRELATEDNAMES`** | `X-ABLabel` | `card.related_to` (Key = Person Name) | `E_CONTACT_SPOUSE`, `_MANAGER`, `_ASSISTANT` | `clean_apple_label`, `vcard_to_card` | Apple relationship property. The group companion `X-ABLabel` selects the relation type (`spouse`, `manager`, `assistant`, custom). Output normalizes to the standard `X-EVOLUTION-*` properties. |
@@ -275,6 +275,32 @@ This is the "File under" field of Evolution. The mapping reads
 `X-EVOLUTION-FILE-AS`. The mapping keeps `sortAs` separately and does not write
 it.
 
+### 3.13 Certificates and public keys (`KEY`)
+
+- Evolution's contact editor exposes contact certificates through `KEY`
+  attributes (`E_CONTACT_X509_CERT` for `TYPE=X509` and `E_CONTACT_PGP_CERT` for
+  `TYPE=PGP`).
+- On export (`card_to_vcard`), `cryptoKeys` entries are sorted by `(pref, key)`
+  so the preferred key lands first for single-slot EDS lookups.
+- Inline base64 `data:` URIs emit `KEY;X-JMAP-KEY=<k>;TYPE=X509|PGP;ENCODING=b:<b64>`
+  for X.509 MIME types (`application/x-x509-user-cert`, `application/x-x509-ca-cert`,
+  `application/x-x509-cert`, `application/pkix-cert`) and PGP MIME types
+  (`application/pgp-keys`, `application/pgp`). Other or absent media types omit
+  `TYPE` so EDS does not misclassify the bytes.
+- Remote key URIs (`http`, `https`, `openpgp4fpr`, `ldap`, `ldaps`) emit
+  `KEY;X-JMAP-KEY=<k>;VALUE=uri:<uri>` without `TYPE=X509` or `TYPE=PGP`,
+  because EDS reads `KEY;TYPE=X509;VALUE=uri:` as raw certificate bytes of the
+  URL text. Disallowed schemes (such as `file:`, `ftp:`, `javascript:`), bare
+  non-URI text, empty payloads, and malformed `data:` URIs are skipped in both
+  directions.
+- On import (`vcard_to_card`), `read_crypto_key` accepts Evolution vCard 3.0
+  `KEY;ENCODING=b;TYPE=X509|PGP`, vCard 2.1 bare `X509`/`PGP` with
+  `ENCODING=BASE64`, vCard 4.0 `data:` URIs and `MEDIATYPE` parameters, and
+  remote key URIs. `TYPE=X509` normalizes to `application/x-x509-user-cert` and
+  `TYPE=PGP` normalizes to `application/pgp-keys`.
+- `states_crypto_key` and `same_crypto_key` share the rendered-form decision
+  point so base64 padding and X.509/PGP MIME aliases do not create false diffs.
+
 ---
 
 ## 4. Not mapped
@@ -288,7 +314,6 @@ it.
 | `REV` | `updated` belongs to the server. |
 | `SORT-STRING` | `sortAs` stays on the server. |
 | `SOUND`, `LOGO` | The mapping writes only `kind: "photo"` media. |
-| `KEY` | Evolution has no contact certificate field. `cryptoKeys` stay on the server. |
 | `AGENT` | The meaning is wider than "assistant". If the mapping wrote it as an assistant, the meaning would change. |
 | `GENDER`, `CLIENTPIDMAP`, `MEMBER`, `KIND:group`, `X-EVOLUTION-LIST` | Groups and lists are not contacts. |
 
@@ -426,7 +451,7 @@ code differs because the EDS vCard 3.0 profile requires it.
 | 2.11.9 `URL` | `TYPE` and `PREF` convert. | The reader maps `TYPE` home and work to `contexts` private and work, and the writer emits them (`a_url_type_converts_to_the_link_contexts`). Neither side maps `PREF`. Links of kind `contact` have no `URL` line and are dropped. | Partial: `TYPE` matches, `PREF` is not mapped. |
 | 2.11.10 `VERSION` | `VERSION` gives `vCardProps`. | The reader accepts versions 2.1, 3.0 and 4.0 and does not keep the value. The writer always emits `VERSION:3.0` (`emits_a_vcard_30_envelope`). | Deliberate divergence: EDS stores vCard 3.0. |
 | 2.11.11 `X-ABLabel` | Grouped `X-ABLabel` gives `label` on the JSContact object from the same property group. | Input reads grouped `X-ABLabel` values and maps known labels to EDS contexts and features. Other labels parse-safe into `extra["label"]` on mapped objects. Normalized emit writes mapped vCard 3.0 lines and emits no `X-ABLabel` (`x_ablabel_group_lines_stay_parse_safe_and_unmapped_in_eds_profile`). | Partial: grouped labels help import, but the profile does not retain `X-ABLabel` metadata on export. |
-| 2.12.1 `KEY` | `KEY` gives one `cryptoKeys[*]` object with `uri` set from the line value. `PREF` and `TYPE` convert by section 2.3. | Input accepts `KEY` lines parse-safely while mapped fields still load (`logo_and_key_vcard_lines_and_server_preservation_characterization`). The reader keeps `crypto_keys` empty, and normalized emit writes no `KEY` lines (`vcard_to_card`, `crypto_keys_and_logo_server_state_untouched_characterization`). | Deliberate divergence: this EDS profile does not map JSContact `cryptoKeys`. |
+| 2.12.1 `KEY` | `KEY` gives one `cryptoKeys[*]` object with `uri` set from the line value. `PREF` and `TYPE` convert by section 2.3. | Both directions map inline X.509/PGP keys (`ENCODING=b`, `data:` URIs) and remote key URIs (`http`, `https`, `openpgp4fpr`, `ldap`, `ldaps`) between `KEY` and `card.crypto_keys` (`card_to_vcard`, `read_crypto_key`, `states_crypto_key`, `same_crypto_key`). Import reads `MEDIATYPE`, `TYPE`, and `PREF`; export emits vCard 3.0 `TYPE=X509|PGP;ENCODING=b` or `VALUE=uri` without `MEDIATYPE` or `PREF`. | Partial: inline and remote keys map both ways, while export drops `MEDIATYPE` and `PREF` metadata in this EDS profile. |
 | 2.13.1 `CALADRURI` | `CALADRURI` gives `schedulingAddresses[*].uri`, and `PREF` converts by section 2.3. | The reader maps each `CALADRURI` line to a scheduling address and reads `PREF=1` or `TYPE=PREF` as `pref: 1` (`maps_scheduling_addresses_onto_caladruri_lines`, `scheduling_addresses_read_pref_parameters`). The writer emits `CALADRURI` with a stable key and the URI only (`scheduling_addresses_emit_the_eds_profile_without_pref_parameters`). | Partial: URI and import preference map, but export drops `PREF` in this EDS profile. |
 | 2.13.2 `CALURI` | `CALURI` gives `calendars[*]` with `kind` set to `calendar` and `uri` set from the line value. `PREF` and `TYPE` convert by section 2.3. | The reader maps `CALURI` into calendar entries, reads `PREF=1` and `TYPE=PREF` as `pref: 1`, and reads `MEDIATYPE` into `mediaType` (`maps_calendars_onto_the_caluri_and_fburl_lines`, `calendars_read_pref_and_media_type_parameters`). The writer emits `CALURI` with a stable key and URI only (`calendars_emit_the_eds_profile_without_pref_or_media_type_parameters`). | Partial: URI and inbound parameter mapping work, but export drops parameter metadata in this EDS profile. |
 | 2.13.3 `FBURL` | `FBURL` gives `calendars[*]` with `kind` set to `freeBusy` and `uri` set from the line value. `PREF` and `TYPE` convert by section 2.3. | The reader maps `FBURL` into calendar entries, reads `PREF=1` and `TYPE=PREF` as `pref: 1`, and reads `MEDIATYPE` into `mediaType` (`maps_calendars_onto_the_caluri_and_fburl_lines`, `calendars_read_pref_and_media_type_parameters`). The writer emits `FBURL` with a stable key and URI only (`calendars_emit_the_eds_profile_without_pref_or_media_type_parameters`). | Partial: URI and inbound parameter mapping work, but export drops parameter metadata in this EDS profile. |

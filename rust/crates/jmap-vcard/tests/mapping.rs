@@ -16224,10 +16224,15 @@ fn logo_and_key_vcard_lines_and_server_preservation_characterization() {
             .starts_with("data:image/JPEG;base64,")
     );
 
+    // Valid KEY lines map into `crypto_keys`; malformed or bare KEY lines are dropped.
+    let crypto_keys = card.crypto_keys.as_ref().expect("valid KEY URI mapped");
+    assert_eq!(crypto_keys.len(), 1);
+    assert_eq!(crypto_keys["k1"].uri, "https://example.com/keys/vera.asc");
+
     // Parsing does not leak unmodeled lines into `extra`.
     assert!(card.extra.is_empty());
 
-    // Emission keeps PHOTO and omits LOGO and KEY.
+    // Emission keeps PHOTO and valid KEY, and omits LOGO.
     let emitted = card_to_vcard(&card);
     assert!(
         emitted.contains("PHOTO;X-JMAP-KEY=m1;TYPE=JPEG;ENCODING=b:/9j/4AAQSkZJRg==")
@@ -16239,12 +16244,8 @@ fn logo_and_key_vcard_lines_and_server_preservation_characterization() {
         "LOGO must not be emitted: {emitted}"
     );
     assert!(
-        !emitted.contains("KEY;"),
-        "KEY; must not be emitted: {emitted}"
-    );
-    assert!(
-        !emitted.contains("KEY:"),
-        "KEY: must not be emitted: {emitted}"
+        emitted.contains("KEY;X-JMAP-KEY=k1;VALUE=uri:https://example.com/keys/vera.asc"),
+        "valid KEY URI must be emitted: {emitted}"
     );
 
     // Round-trip reaches a fixed point.

@@ -18,8 +18,8 @@ use calcard::vcard::{
 use calcard::{Entry, Parser};
 use jmap_proto::contacts::{
     Address, AddressComponent, Anniversary, Calendar, ContactCard, ContactEmail, ContactPhone,
-    Link, Media, Name, NameComponent, Nickname, Note, OnlineService, OrgUnit, Organization,
-    Relation, SchedulingAddress, Title,
+    CryptoKey, Link, Media, Name, NameComponent, Nickname, Note, OnlineService, OrgUnit,
+    Organization, Relation, SchedulingAddress, Title,
 };
 use jmap_proto::text::{
     caret_decoded, caret_encoded, fold_overlong_lines, has_uri_scheme, uri_scheme,
@@ -32,9 +32,9 @@ use crate::error::VCardError;
 const X_JMAP_UID: &str = "X-JMAP-UID";
 /// Store the JSContact map key for an `emails` or `phones` entry.
 const X_JMAP_KEY: &str = "X-JMAP-KEY";
-/// Marks a `PHOTO` line that states `ENCODING=b`, only while it is parsed.
+/// Marks a `PHOTO` or `KEY` line that states `ENCODING=b`, only while it is parsed.
 /// `calcard` drops the parameter and gives bytes that are UTF-8 as text,
-/// so the bytes `A:` would read as a URI.
+/// so the bytes `A:` or an ASCII-armored key would read as a URI.
 const X_JMAP_INLINE: &str = "X-JMAP-INLINE";
 
 /// JSContact name component kinds mapped to vCard `N` field order.
@@ -105,8 +105,20 @@ const IMAGE_PREFIX: &str = "image/";
 /// Treat this as "no media type", not `image/X-EVOLUTION-UNKNOWN`.
 const UNKNOWN_TYPE: &str = "X-EVOLUTION-UNKNOWN";
 
-/// `VALUE` token used when `PHOTO` carries a reference, not inline bytes.
+/// `VALUE` token used when `PHOTO` or `KEY` carries a reference, not inline bytes.
 const URI_VALUE: &str = "uri";
+
+/// Canonical MIME type for `KEY;TYPE=X509` (matches Evolution's certificate editor).
+const X509_MEDIA_TYPE: &str = "application/x-x509-user-cert";
+
+/// Canonical MIME type for `KEY;TYPE=PGP` (RFC 9553 §2.6.1 Figure 35).
+const PGP_MEDIA_TYPE: &str = "application/pgp-keys";
+
+/// EDS `KEY` `TYPE` token for X.509 certificates (`E_CONTACT_X509_CERT`).
+const X509_TYPE: &str = "X509";
+
+/// EDS `KEY` `TYPE` token for OpenPGP public keys (`E_CONTACT_PGP_CERT`).
+const PGP_TYPE: &str = "PGP";
 
 /// Services with dedicated EDS IM slots and matching vCard properties.
 const ONLINE_SERVICES: [(&str, &str); 10] = [
@@ -617,6 +629,108 @@ fn states_unsupported_photo_uri(uri: &str) -> bool {
 /// Whether this value looks like a URI reference with an empty scheme.
 fn states_empty_scheme_photo_uri(uri: &str) -> bool {
     uri.starts_with("://")
+}
+
+/// Whether this crypto key entry can be emitted as `KEY`.
+///
+/// The internal `crypto_key` helper shares this decision point with [`card_to_vcard`].
+pub fn states_crypto_key(key: &CryptoKey) -> bool {
+    crypto_key(key).is_some()
+}
+
+/// Render one crypto key entry as `KEY`, or return `None`.
+///
+/// Return `None` for empty URIs, unsupported schemes, non-base64 `data:` URIs,
+/// or invalid/empty base64 payloads.
+fn crypto_key(key: &CryptoKey) -> Option<CryptoKeyForm<'_>> {
+    if key.uri.is_empty() {
+        return None;
+    }
+    if strip_prefix_ci(&key.uri, DATA_SCHEME).is_some() {
+        let parsed = data_uri(&key.uri)?;
+        if !parsed.base64 {
+            return None;
+        }
+        let bytes = decoded(parsed.payload)?;
+        if bytes.is_empty() {
+            return None;
+        }
+        let stated = key
+            .media_type
+            .as_deref()
+            .or(parsed.media_type)
+            .unwrap_or_default();
+        return Some(CryptoKeyForm::Inline {
+            key_type: crypto_key_type(stated),
+            base64: BASE64.encode(bytes),
+        });
+    }
+    states_remote_crypto_key_uri(&key.uri).then_some(CryptoKeyForm::Uri(&key.uri))
+}
+
+/// Whether two crypto key entries render to the same `KEY` line.
+///
+/// Compare rendered forms so base64 padding and X.509/PGP MIME aliases do not
+/// create false edits.
+pub fn same_crypto_key(one: &CryptoKey, other: &CryptoKey) -> bool {
+    match (crypto_key(one), crypto_key(other)) {
+        (None, None) => one.extra.get("blobId") == other.extra.get("blobId"),
+        (Some(CryptoKeyForm::Uri(a)), Some(CryptoKeyForm::Uri(b))) => a == b,
+        (
+            Some(CryptoKeyForm::Inline {
+                key_type: t1,
+                base64: b1,
+            }),
+            Some(CryptoKeyForm::Inline {
+                key_type: t2,
+                base64: b2,
+            }),
+        ) => t1 == t2 && b1 == b2,
+        _ => false,
+    }
+}
+
+/// What a `KEY` line states: inline bytes with optional `X509`/`PGP` type, or a URI reference.
+enum CryptoKeyForm<'a> {
+    Inline {
+        key_type: Option<&'static str>,
+        base64: String,
+    },
+    Uri(&'a str),
+}
+
+/// Map a certificate or public-key MIME type to its EDS `KEY` `TYPE` token.
+///
+/// Unknown media types return `None` so EDS does not misclassify them as X.509 or PGP.
+fn crypto_key_type(media_type: &str) -> Option<&'static str> {
+    let name = media_type.split(';').next().unwrap_or_default().trim();
+    if name.eq_ignore_ascii_case(X509_MEDIA_TYPE)
+        || name.eq_ignore_ascii_case("application/x-x509-ca-cert")
+        || name.eq_ignore_ascii_case("application/x-x509-cert")
+        || name.eq_ignore_ascii_case("application/pkix-cert")
+    {
+        Some(X509_TYPE)
+    } else if name.eq_ignore_ascii_case(PGP_MEDIA_TYPE)
+        || name.eq_ignore_ascii_case("application/pgp")
+    {
+        Some(PGP_TYPE)
+    } else {
+        None
+    }
+}
+
+/// Whether this URI names a remote key reference that `KEY;VALUE=uri` can carry.
+fn states_remote_crypto_key_uri(uri: &str) -> bool {
+    !uri.is_empty()
+        && !edged_with_whitespace(uri)
+        && !uri.contains(['\r', '\n'])
+        && uri_scheme(uri).is_some_and(|scheme| {
+            scheme.eq_ignore_ascii_case("http")
+                || scheme.eq_ignore_ascii_case("https")
+                || scheme.eq_ignore_ascii_case("openpgp4fpr")
+                || scheme.eq_ignore_ascii_case("ldap")
+                || scheme.eq_ignore_ascii_case("ldaps")
+        })
 }
 
 /// Case-insensitive prefix strip used for URI schemes and media types.
@@ -1287,6 +1401,50 @@ pub fn card_to_vcard(card: &ContactCard) -> String {
         }
     }
 
+    // Write contact certificates and public keys on `KEY`.
+    // Sort by `(pref, key)` so the preferred certificate lands first for EDS.
+    // Remote URIs omit `TYPE=X509`/`TYPE=PGP` so EDS does not read URL text as
+    // raw certificate bytes.
+    let mut crypto_keys: Vec<_> = card.crypto_keys.iter().flatten().collect();
+    crypto_keys.sort_by_key(|(key, item)| (item.pref.unwrap_or(u32::MAX), *key));
+    for (key, item) in crypto_keys {
+        match crypto_key(item) {
+            None => continue,
+            Some(CryptoKeyForm::Inline { key_type, base64 }) => {
+                let mut params = vec![VCardParameter::new(
+                    VCardParameterName::Other(X_JMAP_KEY.to_owned()),
+                    param_value_text(key),
+                )];
+                if let Some(key_type) = key_type {
+                    params.push(VCardParameter::typ(param_value_text(key_type)));
+                }
+                params.push(VCardParameter::new(
+                    VCardParameterName::Other("ENCODING".to_owned()),
+                    param_value_text("b"),
+                ));
+                entries.push(
+                    VCardEntry::new(VCardProperty::Key)
+                        .with_params(params)
+                        .with_value(base64),
+                );
+            }
+            Some(CryptoKeyForm::Uri(uri)) => {
+                entries.push(
+                    VCardEntry::new(VCardProperty::Key)
+                        .with_param(VCardParameter::new(
+                            VCardParameterName::Other(X_JMAP_KEY.to_owned()),
+                            param_value_text(key),
+                        ))
+                        .with_param(VCardParameter::new(
+                            VCardParameterName::Value,
+                            param_value_text(URI_VALUE),
+                        ))
+                        .with_value(uri.to_owned()),
+                );
+            }
+        }
+    }
+
     // Write each service on its EDS slot line and include `TYPE`.
     for (key, service) in card.online_services.iter().flatten() {
         let Some((property, handle)) = drawn_service(service) else {
@@ -1401,7 +1559,42 @@ fn normalize_vcard_dates(vcard: &str) -> String {
         let line_trimmed_ending = line_with_ending.trim_end_matches(['\r', '\n']);
         let ending = &line_with_ending[line_trimmed_ending.len()..];
 
-        if let Some((header, value)) = split_vcard_property_line(line_trimmed_ending) {
+        // Unfold continuation lines when a `KEY` line spans multiple physical lines,
+        // or when a `PHOTO`/date property header was folded before `:`.
+        let mut owned_logical: Option<(String, &str)> = None;
+        let head_name = line_trimmed_ending
+            .split([';', ':'])
+            .next()
+            .and_then(|head| head.rsplit('.').next())
+            .map(str::trim)
+            .unwrap_or_default();
+        let needs_unfold = !line_trimmed_ending.starts_with([' ', '\t'])
+            && (head_name.eq_ignore_ascii_case("KEY")
+                || (split_vcard_property_line(line_trimmed_ending).is_none()
+                    && (head_name.eq_ignore_ascii_case("PHOTO")
+                        || is_date_property_name(head_name))));
+        if needs_unfold && remaining.starts_with([' ', '\t']) {
+            let mut buf = line_trimmed_ending.to_owned();
+            let mut last_ending = ending;
+            while remaining.starts_with([' ', '\t']) {
+                let (cont_with_ending, next_rest) = match remaining.find('\n') {
+                    Some(pos) => (&remaining[..=pos], &remaining[pos + 1..]),
+                    None => (remaining, ""),
+                };
+                remaining = next_rest;
+                let cont_trimmed = cont_with_ending.trim_end_matches(['\r', '\n']);
+                last_ending = &cont_with_ending[cont_trimmed.len()..];
+                buf.push_str(&cont_trimmed[1..]);
+            }
+            owned_logical = Some((buf, last_ending));
+        }
+
+        let (logical_line, logical_ending) = match owned_logical.as_ref() {
+            Some((buf, end)) => (buf.as_str(), *end),
+            None => (line_trimmed_ending, ending),
+        };
+
+        if let Some((header, value)) = split_vcard_property_line(logical_line) {
             let prop_name = header
                 .split(';')
                 .next()
@@ -1415,7 +1608,7 @@ fn normalize_vcard_dates(vcard: &str) -> String {
                 out.push_str(header);
                 out.push(':');
                 out.push_str(&normalized_val);
-                out.push_str(ending);
+                out.push_str(logical_ending);
                 continue;
             }
             if prop_name.eq_ignore_ascii_case("PHOTO") && states_base64_encoding(header) {
@@ -1424,11 +1617,47 @@ fn normalize_vcard_dates(vcard: &str) -> String {
                 out.push_str(X_JMAP_INLINE);
                 out.push_str("=TRUE:");
                 out.push_str(value);
-                out.push_str(ending);
+                out.push_str(logical_ending);
                 continue;
             }
+            if prop_name.eq_ignore_ascii_case("KEY") && states_base64_encoding(header) {
+                let compact: String = value.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+                let valid = !compact.is_empty() && decoded(&compact).is_some();
+                out.push_str(header);
+                out.push(';');
+                out.push_str(X_JMAP_INLINE);
+                out.push_str(if valid { "=TRUE:" } else { "=INVALID:" });
+                out.push_str(if valid { &compact } else { value });
+                out.push_str(logical_ending);
+                continue;
+            }
+            if prop_name.eq_ignore_ascii_case("KEY")
+                && strip_prefix_ci(value.trim(), DATA_SCHEME).is_some()
+            {
+                let valid = data_uri(value.trim()).is_some_and(|parsed| {
+                    if parsed.base64 {
+                        decoded(parsed.payload).is_some_and(|bytes| !bytes.is_empty())
+                    } else {
+                        !parsed.payload.is_empty()
+                    }
+                });
+                if !valid {
+                    out.push_str(header);
+                    out.push(';');
+                    out.push_str(X_JMAP_INLINE);
+                    out.push_str("=INVALID:");
+                    out.push_str(value);
+                    out.push_str(logical_ending);
+                    continue;
+                }
+            }
         }
-        out.push_str(line_with_ending);
+        if let Some((buf, end)) = owned_logical {
+            out.push_str(&buf);
+            out.push_str(end);
+        } else {
+            out.push_str(line_with_ending);
+        }
     }
     out
 }
@@ -1551,6 +1780,7 @@ pub fn vcard_to_card(vcard: &str) -> Result<ContactCard, VCardError> {
     let mut calendars = BTreeMap::new();
     let mut scheduling_addresses = BTreeMap::new();
     let mut media = BTreeMap::new();
+    let mut crypto_keys = BTreeMap::new();
     let mut online_services = BTreeMap::new();
     let mut related_to = BTreeMap::new();
 
@@ -1816,6 +2046,12 @@ pub fn vcard_to_card(vcard: &str) -> Result<ContactCard, VCardError> {
                 };
                 media.insert(entry_key(entry, "m", &media), photo);
             }
+            "KEY" => {
+                let Some(key) = read_crypto_key(entry) else {
+                    continue;
+                };
+                crypto_keys.insert(entry_key(entry, "k", &crypto_keys), key);
+            }
             // Keep each related-name line that EDS exposes, or save can drop data.
             // This path keys by line text and ignores `X-JMAP-KEY`.
             X_EVOLUTION_SPOUSE
@@ -2042,7 +2278,7 @@ pub fn vcard_to_card(vcard: &str) -> Result<ContactCard, VCardError> {
     // Keep only relations represented by mapped vCard lines on read.
     // Keep other relation kinds in extras.
     contact_card.related_to = (!related_to.is_empty()).then_some(related_to);
-    contact_card.crypto_keys = None;
+    contact_card.crypto_keys = (!crypto_keys.is_empty()).then_some(crypto_keys);
     contact_card.directories = None;
     contact_card.personal_info = None;
     contact_card.speak_to_as = None;
@@ -2423,6 +2659,143 @@ fn photo_entry(uri: String, media_type: Option<String>) -> Media {
         media.extra = BTreeMap::new();
         media
     }
+}
+
+/// Decode one `KEY` line into one [`CryptoKey`] entry.
+///
+/// Accepts inline binary certificates/keys (`ENCODING=b`/`BASE64`, vCard 4.0
+/// `data:` URIs) and remote key URI references (`http`, `https`, `openpgp4fpr`,
+/// `ldap`, `ldaps`). Bare non-URI text and disallowed URI schemes return `None`.
+fn read_crypto_key(entry: &VCardEntry) -> Option<CryptoKey> {
+    let inline_marker = entry_param(entry, X_JMAP_INLINE);
+    if inline_marker
+        .as_deref()
+        .is_some_and(|v| v.eq_ignore_ascii_case("INVALID"))
+    {
+        return None;
+    }
+    let inline = inline_marker.is_some();
+
+    let raw_text = entry_text(entry);
+    let states_value_uri =
+        entry_param(entry, "VALUE").is_some_and(|value| value.eq_ignore_ascii_case(URI_VALUE));
+    let pref = entry_has_type(entry, "PREF").then_some(1);
+
+    let media_type = entry_param(entry, "MEDIATYPE")
+        .map(|value| value.trim().to_owned())
+        .filter(|value| value.contains('/'))
+        .or_else(|| read_key_type_param(entry))
+        .or_else(|| {
+            entry.params.iter().find_map(|param| {
+                let name = param.name.as_str();
+                if name.eq_ignore_ascii_case(X509_TYPE) {
+                    Some(X509_MEDIA_TYPE.to_owned())
+                } else if name.eq_ignore_ascii_case(PGP_TYPE) {
+                    Some(PGP_MEDIA_TYPE.to_owned())
+                } else {
+                    None
+                }
+            })
+        })
+        .or_else(|| entry_binary_content_type(entry).map(str::to_owned));
+
+    if inline {
+        let bytes = entry_binary(entry).map_or_else(|| raw_text.into_bytes(), <[u8]>::to_vec);
+        if bytes.is_empty() {
+            return None;
+        }
+        let uri = format!(
+            "{DATA_SCHEME}{}{BASE64_MARKER},{}",
+            media_type.as_deref().unwrap_or_default(),
+            BASE64.encode(&bytes)
+        );
+        return Some(crypto_key_entry(uri, media_type, pref));
+    }
+
+    if strip_prefix_ci(&raw_text, DATA_SCHEME).is_some() {
+        let parsed = data_uri(&raw_text)?;
+        if !parsed.base64 {
+            return None;
+        }
+        let bytes = decoded(parsed.payload)?;
+        if bytes.is_empty() {
+            return None;
+        }
+        let media_type = media_type.or_else(|| {
+            parsed
+                .media_type
+                .map(str::trim)
+                .filter(|mt| !mt.is_empty())
+                .map(str::to_owned)
+        });
+        let uri = format!(
+            "{DATA_SCHEME}{}{BASE64_MARKER},{}",
+            media_type.as_deref().unwrap_or_default(),
+            BASE64.encode(&bytes)
+        );
+        return Some(crypto_key_entry(uri, media_type, pref));
+    }
+
+    if states_remote_crypto_key_uri(&raw_text) {
+        return Some(crypto_key_entry(raw_text, media_type, pref));
+    }
+
+    if !states_value_uri && let Some(bytes) = entry_binary(entry) {
+        if bytes.is_empty() {
+            return None;
+        }
+        let uri = format!(
+            "{DATA_SCHEME}{}{BASE64_MARKER},{}",
+            media_type.as_deref().unwrap_or_default(),
+            BASE64.encode(bytes)
+        );
+        return Some(crypto_key_entry(uri, media_type, pref));
+    }
+
+    None
+}
+
+/// Extract a media type from `TYPE` parameter tokens on `KEY`.
+///
+/// Scans all `TYPE` parameters and comma-separated tokens so `TYPE=WORK,X509`
+/// and `TYPE=WORK;TYPE=PGP` both resolve their key type.
+fn read_key_type_param(entry: &VCardEntry) -> Option<String> {
+    for param in &entry.params {
+        if !param.name.as_str().eq_ignore_ascii_case("TYPE") {
+            continue;
+        }
+        let text = param_text(&param.value);
+        for token in text.trim_matches('"').split(',') {
+            let token = token.trim().trim_matches('"');
+            if token.is_empty()
+                || token.eq_ignore_ascii_case(UNKNOWN_TYPE)
+                || matches!(
+                    token.to_ascii_uppercase().as_str(),
+                    "WORK" | "HOME" | "PREF" | "OTHER"
+                )
+            {
+                continue;
+            }
+            if token.eq_ignore_ascii_case(X509_TYPE) {
+                return Some(X509_MEDIA_TYPE.to_owned());
+            }
+            if token.eq_ignore_ascii_case(PGP_TYPE) {
+                return Some(PGP_MEDIA_TYPE.to_owned());
+            }
+            if token.contains('/') {
+                return Some(token.to_owned());
+            }
+        }
+    }
+    None
+}
+
+fn crypto_key_entry(uri: String, media_type: Option<String>, pref: Option<u32>) -> CryptoKey {
+    let mut key = CryptoKey::default();
+    key.uri = uri;
+    key.media_type = media_type;
+    key.pref = pref;
+    key
 }
 
 /// The title a `TITLE` or `ROLE` line states, or `None` when empty.
