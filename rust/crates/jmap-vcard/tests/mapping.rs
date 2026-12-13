@@ -4340,7 +4340,7 @@ fn multi_type_phone_numbers_characterization_and_roundtrip() {
         "TEL;X-JMAP-KEY=p_pref_work_fax;TYPE=PREF,WORK,VOICE,FAX:+49 30 000000\r\n",
         "TEL;X-JMAP-KEY=p_separate_params;TYPE=WORK;TYPE=VOICE;TYPE=FAX:+49 30 123456\r\n",
         "TEL;X-JMAP-KEY=p_mixed_case;type=work,voice,fax;type=pref:+49 30 234567\r\n",
-        "TEL;X-JMAP-KEY=p_unmapped_types;TYPE=ISDN,CAR,VOICE;TYPE=WORK:+49 30 345678\r\n",
+        "TEL;X-JMAP-KEY=p_unmapped_types;TYPE=MODEM,BBS,VOICE;TYPE=WORK:+49 30 345678\r\n",
         "TEL;X-JMAP-KEY=p_bare_plain:+49 30 456789\r\n",
         "END:VCARD\r\n",
     );
@@ -4521,12 +4521,22 @@ fn multi_type_phone_numbers_characterization_and_roundtrip() {
 
 #[test]
 fn maps_phone_feature_predicate_characterization() {
-    // Supported JSContact feature keys.
+    // Supported JSContact feature keys (RFC 9553 §2.3.3 and EDS vendor slots).
     assert!(maps_phone_feature("mobile"));
     assert!(maps_phone_feature("pager"));
     assert!(maps_phone_feature("fax"));
+    assert!(maps_phone_feature("textphone"));
+    assert!(maps_phone_feature("evolution-jmap.org:car"));
+    assert!(maps_phone_feature("evolution-jmap.org:isdn"));
+    assert!(maps_phone_feature("evolution-jmap.org:callback"));
+    assert!(maps_phone_feature("evolution-jmap.org:company"));
+    assert!(maps_phone_feature("evolution-jmap.org:radio"));
+    assert!(maps_phone_feature("evolution-jmap.org:telex"));
+    assert!(maps_phone_feature("evolution-jmap.org:assistant"));
     assert!(maps_phone_feature("voice"));
     assert!(maps_phone_feature("video"));
+    assert!(maps_phone_feature("text"));
+    assert!(maps_phone_feature("main-number"));
 
     // Non-feature keys and unmapped TYPE tokens.
     assert!(!maps_phone_feature("cell")); // vCard spelling, not JSContact key
@@ -4535,8 +4545,6 @@ fn maps_phone_feature_predicate_characterization() {
     assert!(!maps_phone_feature("modem"));
     assert!(!maps_phone_feature("bbs"));
     assert!(!maps_phone_feature("main"));
-    assert!(!maps_phone_feature("text"));
-    assert!(!maps_phone_feature("textphone"));
     assert!(!maps_phone_feature("work"));
     assert!(!maps_phone_feature("home"));
     assert!(!maps_phone_feature(""));

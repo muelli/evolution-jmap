@@ -9,15 +9,19 @@ use std::collections::BTreeMap;
 use std::ffi::CStr;
 
 use eds_sys::{
-    E_CONTACT_EMAIL_1, E_CONTACT_FULL_NAME, E_CONTACT_PGP_CERT, E_CONTACT_UID, E_CONTACT_X509_CERT,
-    EBookMetaBackendInfo, EContactCert, e_book_meta_backend_info_free, e_contact_cert_free,
-    e_contact_get, e_contact_get_const,
+    E_CONTACT_EMAIL_1, E_CONTACT_FULL_NAME, E_CONTACT_PGP_CERT, E_CONTACT_PHONE_ASSISTANT,
+    E_CONTACT_PHONE_CALLBACK, E_CONTACT_PHONE_CAR, E_CONTACT_PHONE_COMPANY, E_CONTACT_PHONE_ISDN,
+    E_CONTACT_PHONE_PRIMARY, E_CONTACT_PHONE_RADIO, E_CONTACT_PHONE_TELEX, E_CONTACT_PHONE_TTYTDD,
+    E_CONTACT_UID, E_CONTACT_X509_CERT, EBookMetaBackendInfo, EContactCert,
+    e_book_meta_backend_info_free, e_contact_cert_free, e_contact_get, e_contact_get_const,
+    e_contact_set,
 };
 use glib_sys::{GSList, g_slist_free_full, g_slist_length, g_slist_nth_data};
 use jmap_backend_book::marshal;
 use jmap_book_sync::{ContactInfo, edit_base};
-use jmap_proto::contacts::{ContactCard, CryptoKey};
+use jmap_proto::contacts::{ContactCard, ContactPhone, CryptoKey};
 use jmap_vcard::{card_to_vcard, vcard_to_card};
+use serde_json::json;
 
 fn info(uid: &str, revision: &str, vcard: &str) -> ContactInfo {
     ContactInfo {
@@ -315,6 +319,125 @@ fn eds_reads_and_preserves_x509_and_pgp_certificates() {
             parsed_keys["remote1"].uri,
             "https://keys.example.com/alice.cer"
         );
+
+        marshal::contact_unref(contact);
+    }
+}
+
+/// Specialized phone features load into their dedicated EDS `E_CONTACT_PHONE_*`
+/// slots and survive an EDS edit back through `vcard_to_card`.
+#[test]
+fn eds_reads_and_preserves_all_specialized_phone_slots() {
+    let entries: &[(&str, &str, &str, u32)] = &[
+        ("p_tty", "textphone", "+1-555-0201", E_CONTACT_PHONE_TTYTDD),
+        (
+            "p_car",
+            "evolution-jmap.org:car",
+            "+1-555-0202",
+            E_CONTACT_PHONE_CAR,
+        ),
+        (
+            "p_isdn",
+            "evolution-jmap.org:isdn",
+            "+1-555-0203",
+            E_CONTACT_PHONE_ISDN,
+        ),
+        (
+            "p_cb",
+            "evolution-jmap.org:callback",
+            "+1-555-0204",
+            E_CONTACT_PHONE_CALLBACK,
+        ),
+        (
+            "p_co",
+            "evolution-jmap.org:company",
+            "+1-555-0205",
+            E_CONTACT_PHONE_COMPANY,
+        ),
+        (
+            "p_rad",
+            "evolution-jmap.org:radio",
+            "+1-555-0206",
+            E_CONTACT_PHONE_RADIO,
+        ),
+        (
+            "p_tlx",
+            "evolution-jmap.org:telex",
+            "+1-555-0207",
+            E_CONTACT_PHONE_TELEX,
+        ),
+        (
+            "p_ast",
+            "evolution-jmap.org:assistant",
+            "+1-555-0208",
+            E_CONTACT_PHONE_ASSISTANT,
+        ),
+    ];
+
+    let mut phones = BTreeMap::new();
+    for &(key, feature, number, _) in entries {
+        phones.insert(
+            key.to_owned(),
+            ContactPhone::new(number).with_features(json!({ feature: true })),
+        );
+    }
+    phones.insert(
+        "p_pref".to_owned(),
+        ContactPhone::new("+1-555-0200").with_pref(1),
+    );
+
+    let mut card = ContactCard::default();
+    card.id = Some("K-PHONES".into());
+    card.phones = Some(phones);
+
+    let vcard = card_to_vcard(&card);
+    let contact = marshal::contact_from_vcard(&vcard);
+    assert!(!contact.is_null());
+
+    unsafe {
+        let primary = e_contact_get_const(contact, E_CONTACT_PHONE_PRIMARY);
+        assert!(
+            !primary.is_null(),
+            "missing E_CONTACT_PHONE_PRIMARY:\n{vcard}"
+        );
+        assert_eq!(
+            CStr::from_ptr(primary.cast()).to_str().unwrap(),
+            "+1-555-0200"
+        );
+
+        for &(key, _, number, field) in entries {
+            let value = e_contact_get_const(contact, field);
+            assert!(
+                !value.is_null(),
+                "EDS did not populate slot for {key} from:\n{vcard}"
+            );
+            assert_eq!(CStr::from_ptr(value.cast()).to_str().unwrap(), number);
+        }
+
+        // Rewrite one specialized slot through EDS so EDS emits its quoted X-EVOLUTION-* form.
+        e_contact_set(
+            contact,
+            E_CONTACT_PHONE_TTYTDD,
+            c"+1-555-9201".as_ptr().cast(),
+        );
+        let back_vcard = marshal::vcard_from_contact(contact).expect("render back");
+        let parsed = vcard_to_card(&back_vcard).expect("re-parse EDS vcard");
+        let parsed_phones = parsed.phones.expect("phones after EDS");
+
+        let tty_phone = parsed_phones
+            .values()
+            .find(|p| p.number == "+1-555-9201")
+            .expect("edited TTY number");
+        assert_eq!(tty_phone.features, Some(json!({"textphone": true})));
+
+        for &(key, feature, number, _) in &entries[1..] {
+            assert_eq!(
+                parsed_phones[key].features,
+                Some(json!({ feature: true })),
+                "lost feature for {key} after EDS round-trip:\n{back_vcard}"
+            );
+            assert_eq!(parsed_phones[key].number, number);
+        }
 
         marshal::contact_unref(contact);
     }

@@ -9,6 +9,13 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 `0.8.2-rc1` (2026-12-13) is the first release candidate for 0.8.2.
 
+- Contact phone numbers saved in Evolution's TTY, Car, ISDN, Callback, Company,
+  Radio, Telex, or Assistant Phone slots lost their phone type on round-trip
+  and came back as plain Other Phone, and vCard 4.0 `text`, `textphone`, and
+  `main-number` (or `PRIMARY`) phone types were dropped on import. Now the
+  contact mapping carries all eight RFC 9553 phone features (mapping `textphone`
+  to Evolution's TTY slot) and Evolution's seven specialized phone slots across
+  display, create, import, and edit saves.
 - Contact X.509 certificates and OpenPGP public keys (`KEY`) were dropped when
   creating a contact with certificates or importing a `.vcf` file, and
   `cryptoKeys` stored on the server did not appear in Evolution's Certificates

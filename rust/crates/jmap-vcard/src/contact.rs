@@ -49,23 +49,67 @@ const NAME_COMPONENTS: [(&str, usize); 5] = [
 /// JSContact `contexts` keys and emitted vCard `TYPE` tokens.
 const CONTEXTS: [(&str, &str); 2] = [("work", "WORK"), ("private", "HOME")];
 
+/// Vendor phone feature for Evolution's Car Phone (`TYPE=CAR`) slot.
+pub const VENDOR_PHONE_CAR: &str = "evolution-jmap.org:car";
+/// Vendor phone feature for Evolution's ISDN (`TYPE=ISDN`) slot.
+pub const VENDOR_PHONE_ISDN: &str = "evolution-jmap.org:isdn";
+/// Vendor phone feature for Evolution's Callback Phone (`TYPE=X-EVOLUTION-CALLBACK`) slot.
+pub const VENDOR_PHONE_CALLBACK: &str = "evolution-jmap.org:callback";
+/// Vendor phone feature for Evolution's Company Phone (`TYPE=X-EVOLUTION-COMPANY`) slot.
+pub const VENDOR_PHONE_COMPANY: &str = "evolution-jmap.org:company";
+/// Vendor phone feature for Evolution's Radio (`TYPE=X-EVOLUTION-RADIO`) slot.
+pub const VENDOR_PHONE_RADIO: &str = "evolution-jmap.org:radio";
+/// Vendor phone feature for Evolution's Telex (`TYPE=X-EVOLUTION-TELEX`) slot.
+pub const VENDOR_PHONE_TELEX: &str = "evolution-jmap.org:telex";
+/// Vendor phone feature for Evolution's Assistant Phone (`TYPE=X-EVOLUTION-ASSISTANT`) slot.
+pub const VENDOR_PHONE_ASSISTANT: &str = "evolution-jmap.org:assistant";
+
 /// JSContact phone `features` and vCard `TYPE` tokens, most specific first.
-const PHONE_FEATURES: [(&str, &str); 5] = [
+///
+/// Specialized EDS slots precede `voice` so Evolution displays them in their
+/// dedicated fields. Standard RFC 9553 features without a dedicated EDS slot
+/// (`video`, `text`, `main-number`) follow `voice` so combined numbers keep
+/// their Business/Home/Other Phone slot while `states_phone_feature` preserves
+/// the unstated feature on save.
+const PHONE_FEATURES: [(&str, &str); 15] = [
     ("mobile", "CELL"),
     ("pager", "PAGER"),
     ("fax", "FAX"),
+    ("textphone", "X-EVOLUTION-TTYTDD"),
+    (VENDOR_PHONE_CAR, "CAR"),
+    (VENDOR_PHONE_ISDN, "ISDN"),
+    (VENDOR_PHONE_CALLBACK, "X-EVOLUTION-CALLBACK"),
+    (VENDOR_PHONE_COMPANY, "X-EVOLUTION-COMPANY"),
+    (VENDOR_PHONE_RADIO, "X-EVOLUTION-RADIO"),
+    (VENDOR_PHONE_TELEX, "X-EVOLUTION-TELEX"),
+    (VENDOR_PHONE_ASSISTANT, "X-EVOLUTION-ASSISTANT"),
     ("voice", "VOICE"),
     ("video", "VIDEO"),
+    ("text", "TEXT"),
+    ("main-number", "MAIN-NUMBER"),
 ];
 
 /// Accepted inbound `TYPE` spellings for each JSContact phone feature.
-/// Include common aliases such as `MOBILE` for `CELL`.
-const PHONE_FEATURE_TYPES: [(&str, &[&str]); 5] = [
+/// Include common aliases and vCard 4.0 / EDS tokens.
+const PHONE_FEATURE_TYPES: [(&str, &[&str]); 15] = [
     ("mobile", &["CELL", "MOBILE"]),
     ("pager", &["PAGER"]),
     ("fax", &["FAX"]),
+    ("textphone", &["X-EVOLUTION-TTYTDD", "TTYTDD", "TEXTPHONE"]),
+    (VENDOR_PHONE_CAR, &["CAR"]),
+    (VENDOR_PHONE_ISDN, &["ISDN"]),
+    (VENDOR_PHONE_CALLBACK, &["X-EVOLUTION-CALLBACK", "CALLBACK"]),
+    (VENDOR_PHONE_COMPANY, &["X-EVOLUTION-COMPANY", "COMPANY"]),
+    (VENDOR_PHONE_RADIO, &["X-EVOLUTION-RADIO", "RADIO"]),
+    (VENDOR_PHONE_TELEX, &["X-EVOLUTION-TELEX", "TELEX"]),
+    (
+        VENDOR_PHONE_ASSISTANT,
+        &["X-EVOLUTION-ASSISTANT", "ASSISTANT"],
+    ),
     ("voice", &["VOICE"]),
     ("video", &["VIDEO"]),
+    ("text", &["TEXT"]),
+    ("main-number", &["MAIN-NUMBER", "PRIMARY"]),
 ];
 
 /// JSContact address component kinds mapped to vCard `ADR` field positions.

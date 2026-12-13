@@ -11,9 +11,11 @@ use eds_sys::{
     E_CLIENT_ERROR_REPOSITORY_OFFLINE, E_CONFLICT_RESOLUTION_FAIL,
     E_CONFLICT_RESOLUTION_KEEP_LOCAL, E_CONFLICT_RESOLUTION_KEEP_SERVER,
     E_CONFLICT_RESOLUTION_USE_NEWER, E_CONFLICT_RESOLUTION_WRITE_COPY, E_CONTACT_PGP_CERT,
-    E_CONTACT_X509_CERT, EBookMetaBackendInfo, EConflictResolution, EContact, EContactCert,
-    e_book_client_error_quark, e_book_meta_backend_info_free, e_client_error_quark,
-    e_contact_cert_free, e_contact_get,
+    E_CONTACT_PHONE_ASSISTANT, E_CONTACT_PHONE_CALLBACK, E_CONTACT_PHONE_CAR,
+    E_CONTACT_PHONE_COMPANY, E_CONTACT_PHONE_ISDN, E_CONTACT_PHONE_RADIO, E_CONTACT_PHONE_TELEX,
+    E_CONTACT_PHONE_TTYTDD, E_CONTACT_X509_CERT, EBookMetaBackendInfo, EConflictResolution,
+    EContact, EContactCert, e_book_client_error_quark, e_book_meta_backend_info_free,
+    e_client_error_quark, e_contact_cert_free, e_contact_get, e_contact_get_const, e_contact_set,
 };
 use glib_sys::{
     GError, GFALSE, GSList, GTRUE, g_error_free, g_free, g_slist_free_full, g_slist_length,
@@ -1162,5 +1164,198 @@ fn saving_and_loading_a_contact_round_trips_x509_and_pgp_certificates() {
         e_contact_cert_free(pgp);
 
         marshal::contact_unref(loaded);
+    }
+}
+
+#[test]
+fn saving_updating_and_loading_a_contact_preserves_specialized_phone_slots() {
+    let fixture = Fixture::start();
+    let sync = fixture.sync();
+
+    let contact = marshal::contact_from_vcard(
+        "BEGIN:VCARD\r\n\
+         VERSION:3.0\r\n\
+         FN:Alice Phones\r\n\
+         EMAIL:alice@example.com\r\n\
+         TEL;TYPE=WORK,VOICE,TEXT:+49 30 9999\r\n\
+         TEL;TYPE=MAIN-NUMBER:+49 30 8888\r\n\
+         END:VCARD\r\n",
+    );
+    assert!(!contact.is_null());
+
+    let eds_slots: &[(u32, &str, &str)] = &[
+        (E_CONTACT_PHONE_TTYTDD, "+49 30 2001", "textphone"),
+        (E_CONTACT_PHONE_CAR, "+49 30 2002", "evolution-jmap.org:car"),
+        (
+            E_CONTACT_PHONE_ISDN,
+            "+49 30 2003",
+            "evolution-jmap.org:isdn",
+        ),
+        (
+            E_CONTACT_PHONE_CALLBACK,
+            "+49 30 2004",
+            "evolution-jmap.org:callback",
+        ),
+        (
+            E_CONTACT_PHONE_COMPANY,
+            "+49 30 2005",
+            "evolution-jmap.org:company",
+        ),
+        (
+            E_CONTACT_PHONE_RADIO,
+            "+49 30 2006",
+            "evolution-jmap.org:radio",
+        ),
+        (
+            E_CONTACT_PHONE_TELEX,
+            "+49 30 2007",
+            "evolution-jmap.org:telex",
+        ),
+        (
+            E_CONTACT_PHONE_ASSISTANT,
+            "+49 30 2008",
+            "evolution-jmap.org:assistant",
+        ),
+    ];
+
+    let mut new_uid: *mut gchar = ptr::null_mut();
+    let mut new_extra: *mut gchar = ptr::null_mut();
+    let mut error: *mut GError = ptr::null_mut();
+
+    unsafe {
+        for &(field, number, _) in eds_slots {
+            let num_c = CString::new(number).unwrap();
+            e_contact_set(contact, field, num_c.as_ptr().cast());
+        }
+
+        let ok = ops::save_contact(
+            &sync,
+            GFALSE,
+            E_CONFLICT_RESOLUTION_KEEP_LOCAL,
+            contact,
+            ptr::null(),
+            &mut new_uid,
+            &mut new_extra,
+            &mut error,
+        );
+        assert_eq!(ok, GTRUE);
+        assert!(error.is_null());
+        let assigned = take_string(&mut new_uid);
+        let extra = take_string(&mut new_extra);
+        marshal::contact_unref(contact);
+
+        // Verify stored features on jmap-mock before reload.
+        let stored = fixture
+            .client()
+            .contact_get(&fixture.account_id, &[Id::new(assigned.clone())])
+            .expect("contacts_get")
+            .list
+            .into_iter()
+            .next()
+            .expect("stored card");
+        let stored_phones = stored.phones.as_ref().expect("stored phones");
+        for &(_, number, expected_feature) in eds_slots {
+            let found = stored_phones
+                .values()
+                .find(|p| p.number == number)
+                .unwrap_or_else(|| panic!("missing phone {number} in {stored_phones:?}"));
+            assert_eq!(
+                found.features,
+                Some(json!({ expected_feature: true })),
+                "wrong feature stored for {number}"
+            );
+        }
+        let voice_text = stored_phones
+            .values()
+            .find(|p| p.number == "+49 30 9999")
+            .expect("voice+text phone");
+        assert_eq!(
+            voice_text.features,
+            Some(json!({"voice": true, "text": true}))
+        );
+        let main_num = stored_phones
+            .values()
+            .find(|p| p.number == "+49 30 8888")
+            .expect("main-number phone");
+        assert_eq!(main_num.features, Some(json!({"main-number": true})));
+
+        // Load back through EDS marshaling and verify every EDS slot is populated.
+        let uid_c = CString::new(assigned.clone()).unwrap();
+        let mut loaded: *mut EContact = ptr::null_mut();
+        let mut loaded_extra: *mut gchar = ptr::null_mut();
+        let load_ok = ops::load_contact(
+            &sync,
+            uid_c.as_ptr(),
+            ptr::null(),
+            &mut loaded,
+            &mut loaded_extra,
+            &mut error,
+        );
+        assert_eq!(load_ok, GTRUE);
+        assert!(error.is_null());
+        assert!(!loaded.is_null());
+        let loaded_extra_str = take_string(&mut loaded_extra);
+        let base_extra = if loaded_extra_str.is_empty() {
+            extra
+        } else {
+            loaded_extra_str
+        };
+
+        for &(field, number, _) in eds_slots {
+            let val = e_contact_get_const(loaded, field);
+            assert!(!val.is_null(), "loaded contact missing slot {field}");
+            assert_eq!(CStr::from_ptr(val.cast()).to_str().unwrap(), number);
+        }
+
+        // Update the Car Phone number through EDS and save back; verify the edit lands
+        // and the unstated `text` feature on the VOICE+TEXT number survives.
+        e_contact_set(loaded, E_CONTACT_PHONE_CAR, c"+49 30 7777".as_ptr().cast());
+        let base_c = CString::new(base_extra).unwrap();
+        let update_ok = ops::save_contact(
+            &sync,
+            GTRUE,
+            E_CONFLICT_RESOLUTION_KEEP_LOCAL,
+            loaded,
+            base_c.as_ptr(),
+            &mut new_uid,
+            &mut new_extra,
+            &mut error,
+        );
+        assert_eq!(update_ok, GTRUE);
+        assert!(error.is_null());
+        let _ = take_string(&mut new_uid);
+        let _ = take_string(&mut new_extra);
+        marshal::contact_unref(loaded);
+
+        let updated = fixture
+            .client()
+            .contact_get(&fixture.account_id, &[Id::new(assigned)])
+            .expect("contacts_get")
+            .list
+            .into_iter()
+            .next()
+            .expect("updated card");
+        let updated_phones = updated.phones.as_ref().expect("updated phones");
+        let updated_car = updated_phones
+            .values()
+            .find(|p| p.number == "+49 30 7777")
+            .expect("updated car phone");
+        assert_eq!(
+            updated_car.features,
+            Some(json!({"evolution-jmap.org:car": true}))
+        );
+        let kept_voice_text = updated_phones
+            .values()
+            .find(|p| p.number == "+49 30 9999")
+            .expect("kept voice+text phone");
+        assert_eq!(
+            kept_voice_text.features,
+            Some(json!({"voice": true, "text": true}))
+        );
+        let kept_main = updated_phones
+            .values()
+            .find(|p| p.number == "+49 30 8888")
+            .expect("kept main-number phone");
+        assert_eq!(kept_main.features, Some(json!({"main-number": true})));
     }
 }
