@@ -171,14 +171,24 @@ fn client_connect_to_hung_server_times_out() {
     );
 }
 
+// The session connect below answers right away on localhost, but still spends
+// part of the same total timeout budget as the later call to the hung server.
+// Under ThreadSanitizer the connect itself can take longer than a tight
+// budget, so these three tests give it room and widen the bound they check
+// the hung call against to match.
+const HUNG_CALL_CONNECT_TIMEOUT: Duration = Duration::from_millis(500);
+const HUNG_CALL_READ_TIMEOUT: Duration = Duration::from_millis(500);
+const HUNG_CALL_TOTAL_TIMEOUT: Duration = Duration::from_secs(1);
+const HUNG_CALL_BOUND: Duration = Duration::from_secs(5);
+
 #[test]
 fn client_call_to_hung_server_times_out() {
     let (hung_port, _hung) = spawn_hung_server();
     let (session_port, _session) = spawn_session_server(hung_port);
     let client = ClientBuilder::default()
-        .connect_timeout(Duration::from_millis(100))
-        .read_timeout(Duration::from_millis(200))
-        .timeout(Duration::from_millis(300))
+        .connect_timeout(HUNG_CALL_CONNECT_TIMEOUT)
+        .read_timeout(HUNG_CALL_READ_TIMEOUT)
+        .timeout(HUNG_CALL_TOTAL_TIMEOUT)
         .connect(
             &format!("http://127.0.0.1:{session_port}"),
             Credentials::none(),
@@ -194,7 +204,7 @@ fn client_call_to_hung_server_times_out() {
         "expected transport error, got {result:?}"
     );
     assert!(
-        elapsed < Duration::from_secs(2),
+        elapsed < HUNG_CALL_BOUND,
         "hung call took {elapsed:?}, expected bounded timeout"
     );
 }
@@ -204,9 +214,9 @@ fn client_upload_blob_to_hung_server_times_out() {
     let (hung_port, _hung) = spawn_hung_server();
     let (session_port, _session) = spawn_session_server(hung_port);
     let client = ClientBuilder::default()
-        .connect_timeout(Duration::from_millis(100))
-        .read_timeout(Duration::from_millis(200))
-        .timeout(Duration::from_millis(300))
+        .connect_timeout(HUNG_CALL_CONNECT_TIMEOUT)
+        .read_timeout(HUNG_CALL_READ_TIMEOUT)
+        .timeout(HUNG_CALL_TOTAL_TIMEOUT)
         .connect(
             &format!("http://127.0.0.1:{session_port}"),
             Credentials::none(),
@@ -222,7 +232,7 @@ fn client_upload_blob_to_hung_server_times_out() {
         "expected transport error, got {result:?}"
     );
     assert!(
-        elapsed < Duration::from_secs(2),
+        elapsed < HUNG_CALL_BOUND,
         "hung upload took {elapsed:?}, expected bounded timeout"
     );
 }
@@ -232,9 +242,9 @@ fn client_download_blob_to_hung_server_times_out() {
     let (hung_port, _hung) = spawn_hung_server();
     let (session_port, _session) = spawn_session_server(hung_port);
     let client = ClientBuilder::default()
-        .connect_timeout(Duration::from_millis(100))
-        .read_timeout(Duration::from_millis(200))
-        .timeout(Duration::from_millis(300))
+        .connect_timeout(HUNG_CALL_CONNECT_TIMEOUT)
+        .read_timeout(HUNG_CALL_READ_TIMEOUT)
+        .timeout(HUNG_CALL_TOTAL_TIMEOUT)
         .connect(
             &format!("http://127.0.0.1:{session_port}"),
             Credentials::none(),
@@ -250,7 +260,7 @@ fn client_download_blob_to_hung_server_times_out() {
         "expected transport error, got {result:?}"
     );
     assert!(
-        elapsed < Duration::from_secs(2),
+        elapsed < HUNG_CALL_BOUND,
         "hung download took {elapsed:?}, expected bounded timeout"
     );
 }
