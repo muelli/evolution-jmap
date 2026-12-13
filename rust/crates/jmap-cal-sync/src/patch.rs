@@ -83,7 +83,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use jmap_ical::event::{OWNER_ROLE, PARTICIPANT_ROLES, calendar_address};
+use jmap_ical::event::{OWNER_ROLE, PARTICIPANT_ROLES, calendar_address, known_privacy};
 use jmap_ical::{
     event_to_ical, ical_to_event, maps_alerts, maps_keyword, maps_locations, maps_recurrence_rule,
     maps_time_zone, maps_virtual_locations, sends_recurrence_override, time_zone_definition,
@@ -144,12 +144,6 @@ pub(crate) fn diff_mapped(current: &CalendarEvent, edited: &CalendarEvent) -> Ma
             &baseline.free_busy_status,
             &edited.free_busy_status,
         ),
-        // Evolution's editor writes `CLASS` on each save (Options ▸ Classification).
-        // Thus the first save of an event without `privacy` patches it to `public`.
-        // This write is redundant but correct (RFC 8984 §4.4.3: `public` and no
-        // value are the same state). It occurs one time, because after it the
-        // baseline also shows `CLASS`.
-        ("privacy", &baseline.privacy, &edited.privacy),
         // Both sides drop a colour that is no CSS3 name, so a save keeps a hex colour.
         ("color", &baseline.color, &edited.color),
     ] {
@@ -159,6 +153,8 @@ pub(crate) fn diff_mapped(current: &CalendarEvent, edited: &CalendarEvent) -> Ma
             set(&mut patch, property, now_norm);
         }
     }
+
+    diff_privacy(&mut patch, current, &baseline, edited);
 
     // `priority` is an integer, but otherwise like `status`. Both sides drop a
     // value outside the range of RFC 8984 §4.4.1 and RFC 5545 §3.8.1.9, so a save
@@ -193,6 +189,43 @@ pub(crate) fn diff_mapped(current: &CalendarEvent, edited: &CalendarEvent) -> Ma
     diff_overrides(&mut patch, current, &baseline, edited);
     diff_participants(&mut patch, current, &baseline, edited);
     patch
+}
+
+/// Patches `privacy` (RFC 8984 §4.4.3, the iCalendar `CLASS`).
+///
+/// Evolution's editor writes `CLASS` on each save (Options ▸ Classification).
+/// Thus the first save of an event without `privacy` patches it to `public`.
+/// This write is redundant but correct: `public` and no value are the same state.
+/// It occurs one time, because after it the baseline also shows `CLASS`.
+///
+/// The vocabulary is open. The component cannot show a server value outside the
+/// three that `CLASS` can spell, and Evolution then shows public. So for such a
+/// value, `public` and no `CLASS` mean "unchanged". Only another classification
+/// replaces the server value.
+fn diff_privacy(
+    patch: &mut Map<String, Value>,
+    current: &CalendarEvent,
+    baseline: &CalendarEvent,
+    edited: &CalendarEvent,
+) {
+    let now = edited.privacy.as_deref().filter(|s| !s.is_empty());
+    if hides_privacy(current) {
+        if let Some(chosen) = now.filter(|privacy| !privacy.eq_ignore_ascii_case("public")) {
+            set(patch, "privacy", Some(chosen));
+        }
+        return;
+    }
+    if baseline.privacy.as_deref().filter(|s| !s.is_empty()) != now {
+        set(patch, "privacy", now);
+    }
+}
+
+/// Whether the server's `privacy` is a value that no `CLASS` can show.
+fn hides_privacy(current: &CalendarEvent) -> bool {
+    current
+        .privacy
+        .as_deref()
+        .is_some_and(|privacy| !privacy.is_empty() && !known_privacy(privacy))
 }
 
 /// Adds the definitions that the custom identifiers in `patch` need.
@@ -738,19 +771,53 @@ fn diff_overrides(
     }) {
         return;
     }
+    let edited_overrides = overrides_to_send(current, edited);
     if non_empty_map(baseline.recurrence_overrides.as_ref())
-        == non_empty_map(edited.recurrence_overrides.as_ref())
+        == non_empty_map(edited_overrides.as_ref())
     {
         return;
     }
     patch.insert(
         "recurrenceOverrides".to_owned(),
-        match non_empty_map(edited.recurrence_overrides.as_ref()) {
+        match non_empty_map(edited_overrides.as_ref()) {
             // Serialising a map of JSON objects cannot fail.
             Some(overrides) => serde_json::to_value(overrides).unwrap_or(Value::Null),
             None => Value::Null,
         },
     );
+}
+
+/// The overrides of the save, without the `CLASS:PUBLIC` that the editor writes
+/// on an occurrence of a series whose `privacy` no `CLASS` can show.
+///
+/// The series component has no `CLASS` line then, so each detached occurrence
+/// seems to change the privacy to public. A server override that states a
+/// privacy for the occurrence keeps the value of the save.
+fn overrides_to_send(
+    current: &CalendarEvent,
+    edited: &CalendarEvent,
+) -> Option<BTreeMap<String, Value>> {
+    let mut overrides = edited.recurrence_overrides.clone()?;
+    if !hides_privacy(current) {
+        return Some(overrides);
+    }
+    let server = current.recurrence_overrides.as_ref();
+    for (id, instance) in &mut overrides {
+        let stated = server
+            .and_then(|server| server.get(id))
+            .is_some_and(|instance| instance.get("privacy").is_some());
+        let Some(fields) = instance.as_object_mut() else {
+            continue;
+        };
+        let public = fields
+            .get("privacy")
+            .and_then(Value::as_str)
+            .is_some_and(|privacy| privacy.eq_ignore_ascii_case("public"));
+        if public && !stated {
+            fields.remove("privacy");
+        }
+    }
+    Some(overrides)
 }
 
 /// Patches the guest list one guest and one member at a time, and also the

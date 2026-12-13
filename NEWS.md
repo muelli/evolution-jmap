@@ -14,6 +14,10 @@ SPDX-License-Identifier: GPL-3.0-or-later
   `cryptoKeys` stored on the server did not appear in Evolution's Certificates
   tab. Now the contact mapping carries inline X.509 and PGP keys and remote key
   URIs between `KEY` and JSContact `cryptoKeys` on display, create, and import.
+- A save in Evolution of an event with a vendor `privacy` value (one that
+  iCalendar `CLASS` cannot show) replaced that value with `public` on the
+  server, because Evolution writes `CLASS:PUBLIC` on each save. Now the save
+  keeps the server value unless you choose Private or Confidential.
 - Importing a recurring `.ics` event or invitation with a non-Gregorian calendar
   scale (`RSCALE`), a non-default skip mode (`SKIP`), a malformed or zero
   `COUNT`/`INTERVAL`, or a malformed `UNTIL` silently dropped those parts,

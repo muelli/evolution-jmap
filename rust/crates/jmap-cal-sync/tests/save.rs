@@ -4420,6 +4420,107 @@ fn a_privacy_the_component_could_not_show_is_not_cleared_by_a_save() {
 }
 
 #[test]
+fn the_editors_public_class_line_does_not_overwrite_a_privacy_it_could_not_show() {
+    // Evolution's editor writes CLASS on each save, and its menu shows public for an
+    // event with no CLASS. So a save of an event with an unknown `privacy` brings
+    // CLASS:PUBLIC back, although the user did not choose it.
+    let fixture = Fixture::start();
+    let (id, icalendar) = classified(&fixture, json!("x-eyes-only"));
+    assert!(!icalendar.contains("CLASS"), "{icalendar}");
+
+    let edited = icalendar.replace("SUMMARY:Standup", "SUMMARY:Standup (short)\r\nCLASS:PUBLIC");
+    fixture
+        .sync()
+        .save_component(&edited, Some(id.as_str()))
+        .unwrap();
+
+    let stored = fixture.event(&id);
+    assert_eq!(stored.privacy.as_deref(), Some("x-eyes-only"));
+    assert_eq!(stored.title.as_deref(), Some("Standup (short)"));
+}
+
+#[test]
+fn choosing_private_for_an_event_with_an_unknown_privacy_sends_it() {
+    let fixture = Fixture::start();
+    let (id, icalendar) = classified(&fixture, json!("x-eyes-only"));
+
+    let edited = icalendar.replace("SUMMARY:Standup", "SUMMARY:Standup\r\nCLASS:PRIVATE");
+    fixture
+        .sync()
+        .save_component(&edited, Some(id.as_str()))
+        .unwrap();
+
+    assert_eq!(fixture.event(&id).privacy.as_deref(), Some("private"));
+}
+
+#[test]
+fn the_editors_public_class_line_on_one_occurrence_keeps_the_series_privacy() {
+    let fixture = Fixture::start();
+    let id = fixture.seed(&fixture.ours, "Standup", "2026-01-15T09:00:00");
+    fixture.patch(
+        &id,
+        json!({"recurrenceRule": {"frequency": "weekly"}, "privacy": "x-eyes-only"}),
+    );
+    let sync = fixture.sync();
+    let icalendar = sync.load_component(id.as_str()).unwrap().icalendar;
+    assert!(!icalendar.contains("CLASS"), "{icalendar}");
+
+    let instance = format!(
+        "BEGIN:VEVENT\r\nUID:{id}\r\nRECURRENCE-ID:20260122T090000Z\r\n\
+         DTSTART:20260122T090000Z\r\nSUMMARY:Standup (moved)\r\nDURATION:PT1H\r\n\
+         STATUS:CONFIRMED\r\nCLASS:PUBLIC\r\nEND:VEVENT\r\n"
+    );
+    let edited = icalendar.replace("END:VCALENDAR", &format!("{instance}END:VCALENDAR"));
+    sync.save_component(&edited, Some(id.as_str())).unwrap();
+
+    let stored = fixture.event(&id);
+    assert_eq!(stored.privacy.as_deref(), Some("x-eyes-only"));
+    assert_eq!(
+        stored.recurrence_overrides,
+        Some(
+            [(
+                "2026-01-22T09:00:00".to_owned(),
+                json!({"title": "Standup (moved)"})
+            )]
+            .into()
+        )
+    );
+}
+
+#[test]
+fn making_a_private_occurrence_public_sends_it_under_an_unknown_series_privacy() {
+    let fixture = Fixture::start();
+    let id = fixture.seed(&fixture.ours, "Standup", "2026-01-15T09:00:00");
+    fixture.patch(
+        &id,
+        json!({
+            "recurrenceRule": {"frequency": "weekly"},
+            "privacy": "x-eyes-only",
+            "recurrenceOverrides": {"2026-01-22T09:00:00": {"privacy": "private"}},
+        }),
+    );
+    let sync = fixture.sync();
+    let icalendar = sync.load_component(id.as_str()).unwrap().icalendar;
+    assert!(icalendar.contains("CLASS:PRIVATE"), "{icalendar}");
+
+    let edited = icalendar.replace("CLASS:PRIVATE", "CLASS:PUBLIC");
+    sync.save_component(&edited, Some(id.as_str())).unwrap();
+
+    let stored = fixture.event(&id);
+    assert_eq!(stored.privacy.as_deref(), Some("x-eyes-only"));
+    assert_eq!(
+        stored.recurrence_overrides,
+        Some(
+            [(
+                "2026-01-22T09:00:00".to_owned(),
+                json!({"privacy": "public"})
+            )]
+            .into()
+        )
+    );
+}
+
+#[test]
 fn hiding_one_occurrence_reaches_the_server_as_an_override() {
     // One occurrence of a series marked private. EDS keeps the master and adds a VEVENT
     // with its RECURRENCE-ID, and only its classification differs.

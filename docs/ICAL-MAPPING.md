@@ -245,6 +245,11 @@ Evolution writes `CLASS` on every save. The first save of an event that has no
 `privacy` therefore sends `privacy: "public"` once. That value is the default.
 The write changes nothing.
 
+A server `privacy` outside the three values (for example a vendor value) has no
+`CLASS` line, and Evolution shows it as public. A save keeps that value when the
+component states `CLASS:PUBLIC` or no `CLASS`, on the series and on each
+occurrence. Only `PRIVATE` or `CONFIDENTIAL` replaces it.
+
 ### 3.4 Locations (`LOCATION`)
 
 RFC 5545 §3.6.1 allows one `LOCATION` for each `VEVENT`. JSCalendar has a map.
