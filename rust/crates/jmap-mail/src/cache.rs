@@ -959,9 +959,17 @@ pub(crate) unsafe fn describe(error: *mut GError) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        ATOMIC_TEMP_SUFFIX_LEN, Ordering, TEMPORARY_NAME_TRIES, TEMPORARY_NAMES, create_temporary,
-        create_temporary_from, file_has_len, temporary_name_from, valid_key, write_through_rename,
+        ATOMIC_TEMP_SUFFIX_LEN, Ordering, TEMPORARY_NAME_TRIES, TEMPORARY_NAMES, UNUSED_FOR,
+        create_temporary, create_temporary_from, file_has_len, temporary_name_from, valid_key,
+        write_through_rename,
     };
+
+    /// `UNUSED_FOR` is the eviction bound the module docs promise: thirty days,
+    /// not some other count of seconds from the same multiplication.
+    #[test]
+    fn unused_for_is_thirty_days_in_seconds() {
+        assert_eq!(UNUSED_FOR.as_secs(), 2_592_000);
+    }
 
     /// `255 - ATOMIC_TEMP_SUFFIX_LEN` is the last length a key's temporary
     /// file still fits in a 255-byte file name on EDS 3.62+.
