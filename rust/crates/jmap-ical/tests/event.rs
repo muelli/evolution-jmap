@@ -17455,14 +17455,13 @@ END:VCALENDAR\r\n";
 }
 
 #[test]
-fn differential_oracle_related_to_dropped_on_import_to_isolate_relation_graphs() {
+fn differential_oracle_related_to_maps_to_jscalendar_related_to() {
     // Compared with Stalwart's own CalendarEvent/parse:
-    // RFC 5545 section 3.8.4.5 defines RELATED-TO. Stalwart v1.0.0 maps RELATED-TO
-    // to JSCalendar relatedTo.
-    // In contrast, jmap-ical drops RELATED-TO on import without polluting extra.
-    // Rationale: Evolution's appointment editor does not manage appointment relation
-    // graphs. Dropping unmodeled relations protects server-side relation structures
-    // from uncoordinated whole-property replacement.
+    // RFC 5545 section 3.8.4.5 defines RELATED-TO. Both Stalwart and jmap-ical
+    // map RELATED-TO to JSCalendar relatedTo (RFC 8984 §4.1.3;
+    // draft-ietf-calext-jscalendar-icalendar §2.3.32) and emit it back as
+    // RELATED-TO on export. Edits in jmap-cal-sync do not patch relatedTo, so
+    // server-side relation graphs stay intact across edits.
     let ics = "BEGIN:VCALENDAR\r\n\
 VERSION:2.0\r\n\
 PRODID:-//Example Exporter//EN\r\n\
@@ -17477,11 +17476,22 @@ END:VCALENDAR\r\n";
 
     let event = ical_to_event(ics).expect("parse ics");
 
-    assert!(!event.extra.contains_key("relatedTo"));
+    assert_eq!(
+        event.extra.get("relatedTo"),
+        Some(&json!({
+            "parent-event-uid-999": {
+                "@type": "Relation",
+                "relation": {"parent": true},
+            }
+        }))
+    );
     assert!(!event.extra.contains_key("RELATED-TO"));
 
     let out = event_to_ical(&event);
-    assert!(without(&out, "RELATED-TO"));
+    assert_eq!(
+        line(&out, "RELATED-TO;"),
+        "RELATED-TO;RELTYPE=PARENT:parent-event-uid-999"
+    );
 }
 
 #[test]

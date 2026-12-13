@@ -1707,6 +1707,33 @@ fn libical_keeps_url_with_its_jmap_key() {
     );
 }
 
+/// Verify that libical preserves `RELATED-TO` lines with and without `RELTYPE`.
+#[test]
+fn libical_keeps_related_to_with_reltype() {
+    assert_eq!(
+        reparsed("RELATED-TO", "DESCRIPTION:the quarter"),
+        Vec::<String>::new(),
+        "libical invented a RELATED-TO"
+    );
+    let lines = "RELATED-TO:bare-uid\r\n\
+                 RELATED-TO;RELTYPE=PARENT:parent-uid\r\n\
+                 RELATED-TO;RELTYPE=CHILD:shared-uid\r\n\
+                 RELATED-TO;RELTYPE=NEXT:shared-uid\r\n\
+                 RELATED-TO;RELTYPE=SIBLING:sibling-uid";
+    let object = reparsed_object(lines);
+    let read_back = jmap_ical::ical_to_event(&object).expect("parse");
+    assert_eq!(
+        read_back.extra.get("relatedTo"),
+        Some(&serde_json::json!({
+            "bare-uid": {"@type": "Relation"},
+            "parent-uid": {"@type": "Relation", "relation": {"parent": true}},
+            "shared-uid": {"@type": "Relation", "relation": {"child": true, "next": true}},
+            "sibling-uid": {"@type": "Relation", "relation": {"sibling": true}},
+        })),
+        "{object}"
+    );
+}
+
 /// Return unfolded `LOCATION` lines after libical round-trip parsing.
 fn reparsed_lines(lines: &str) -> Vec<String> {
     reparsed("LOCATION", lines)

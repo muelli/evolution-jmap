@@ -1157,6 +1157,63 @@ pub fn stated_size(link: &Value) -> Option<String> {
     Some(link.get("size")?.as_u64()?.to_string())
 }
 
+/// Whether a relation type is an RFC 5545 §3.2.15 `RELTYPE` token
+/// (`iana-token` or `x-name`: one or more ASCII alphanumerics or `-`).
+fn is_reltype_token(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+/// Whether a related UID string can be carried on a `RELATED-TO` line without
+/// injecting control characters.
+fn is_related_uid(uid: &str) -> bool {
+    !uid.is_empty() && !uid.chars().any(char::is_control)
+}
+
+/// Event relationships as `RELATED-TO` lines (RFC 5545 §3.8.4.5, RFC 8984 §4.1.3,
+/// draft-ietf-calext-jscalendar-icalendar §2.3.32).
+///
+/// RFC 5545 §3.8.4.5 allows at most one `RELTYPE` parameter per `RELATED-TO`
+/// line, so an entry with multiple `true` relation types emits one line per
+/// type in sorted order. An entry with no `relation` map or an empty one emits
+/// a bare `RELATED-TO:<uid>`.
+pub fn drawn_related_to(event: &CalendarEvent) -> Vec<ICalendarEntry> {
+    let Some(related) = event.extra.get("relatedTo").and_then(Value::as_object) else {
+        return Vec::new();
+    };
+    let mut lines = Vec::new();
+    for (uid, entry) in related {
+        if !is_related_uid(uid) {
+            continue;
+        }
+        let Some(entry_obj) = entry.as_object() else {
+            continue;
+        };
+        match entry_obj.get("relation") {
+            None => {
+                lines.push(make_entry("RELATED-TO", uid));
+            }
+            Some(Value::Object(map)) if map.is_empty() => {
+                lines.push(make_entry("RELATED-TO", uid));
+            }
+            Some(Value::Object(map)) => {
+                let types: BTreeSet<String> = map
+                    .iter()
+                    .filter(|(rel, flag)| *flag == &Value::Bool(true) && is_reltype_token(rel))
+                    .map(|(rel, _)| rel.to_ascii_uppercase())
+                    .collect();
+                for rel in types {
+                    lines.push(make_entry("RELATED-TO", uid).with_named_param("RELTYPE", &rel));
+                }
+            }
+            Some(_) => {}
+        }
+    }
+    lines
+}
+
 /// The address to reach one participant at, or `None` for one no `ATTENDEE`
 /// line can name.
 ///
@@ -2160,6 +2217,11 @@ fn vevent_of_with_attachments(
     }
     for attachment in attachments {
         vevent = vevent.with(crate::attachments::drawn_inline_attachment(attachment));
+    }
+
+    // Emit RELATED-TO lines for event relationships (RFC 5545 §3.8.4.5, RFC 8984 §4.1.3).
+    for line in drawn_related_to(event) {
+        vevent = vevent.with(line);
     }
 
     // Emit CATEGORIES tag list.
@@ -3377,6 +3439,9 @@ fn read_vevent(
     // [`ical_to_event`] populates time zones once the event zone is known.
     event.time_zones = None;
     event.extra = Default::default();
+    if let Some(related_to) = read_related_to(vevent) {
+        event.extra.insert("relatedTo".to_owned(), related_to);
+    }
     event
 }
 
@@ -3668,6 +3733,58 @@ pub fn read_links(vevent: &ICalendarComponent) -> Option<BTreeMap<String, Value>
         links.insert(key, link);
     }
     (!links.is_empty()).then_some(links)
+}
+
+/// Parse `RELATED-TO` properties into a JSCalendar `relatedTo` map
+/// (RFC 5545 §3.8.4.5, RFC 8984 §1.4.10 and §4.1.3,
+/// draft-ietf-calext-jscalendar-icalendar §2.3.32).
+///
+/// Multiple `RELATED-TO` lines for the same UID merge their `RELTYPE` values
+/// into one `Relation` object. A line with no `RELTYPE` parameter omits the
+/// `relation` member. A line whose explicit `RELTYPE` parameters are all
+/// invalid is dropped instead of being read as an implicit parent relation.
+pub fn read_related_to(vevent: &ICalendarComponent) -> Option<Value> {
+    let mut related: Map<String, Value> = Map::new();
+    for line in component_entries(vevent, "RELATED-TO") {
+        // RFC 5545 §3.8.4.5 allows TEXT; RFC 9253 §9.1 also allows UID and URI.
+        if let Some(kind) = entry_param(line, "VALUE")
+            && !kind.eq_ignore_ascii_case("TEXT")
+            && !kind.eq_ignore_ascii_case("UID")
+            && !kind.eq_ignore_ascii_case("URI")
+        {
+            continue;
+        }
+        let uid = entry_text(line);
+        if !is_related_uid(&uid) {
+            continue;
+        }
+        let raw_reltypes = entry_param_values(line, "RELTYPE");
+        let valid_reltypes: BTreeSet<String> = raw_reltypes
+            .iter()
+            .filter(|rel| is_reltype_token(rel))
+            .map(|rel| rel.to_ascii_lowercase())
+            .collect();
+        if !raw_reltypes.is_empty() && valid_reltypes.is_empty() {
+            continue;
+        }
+        let entry = related
+            .entry(uid)
+            .or_insert_with(|| json!({ "@type": "Relation" }));
+        if !valid_reltypes.is_empty() {
+            let entry_obj = entry
+                .as_object_mut()
+                .expect("relatedTo entry is always created as an object");
+            let relation = entry_obj
+                .entry("relation")
+                .or_insert_with(|| Value::Object(Map::new()))
+                .as_object_mut()
+                .expect("relation is always created as an object");
+            for rel in valid_reltypes {
+                relation.insert(rel, Value::Bool(true));
+            }
+        }
+    }
+    (!related.is_empty()).then_some(Value::Object(related))
 }
 
 /// Return true if the URI uses the `file:` scheme (RFC 8089, RFC 3986 §3.1).

@@ -7,6 +7,10 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 ## 0.8.2 (unreleased)
 
+- Relationships between events (`RELATED-TO`) were lost when you imported an
+  `.ics` file or received an invitation. Now they are sent to the server as
+  `relatedTo` on the event, and `relatedTo` entries from the server are kept on
+  the calendar component in Evolution.
 - The web address of an event (`URL`) was lost when you imported an `.ics` file
   or received an invitation. Now it is sent to the server as a link on the event
   (`rel: "describedby"`), and a link of that kind from the server shows as the

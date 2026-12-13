@@ -92,6 +92,7 @@ bis or JMAP section.
 | `ATTACH` | `links` | URI and binary values | other non-icon links and blob enclosures | 3.6 |
 | `IMAGE` | `links` with `rel: "icon"` | yes | icon links | 3.6 |
 | `URL` | `links` with `rel: "describedby"` | yes | first `describedby` link | 3.6 |
+| `RELATED-TO` | `relatedTo` | every line | every entry | 3.11 |
 | `CATEGORIES` | `keywords` | every line | one line | 3.7 |
 | `ORGANIZER` | owner participant, `organizerCalendarAddress` | yes | first owner | 3.8 |
 | `ATTENDEE` | `participants` | yes | yes | 3.8 |
@@ -492,6 +493,41 @@ expects:
 - There is no `UID` or `DTSTAMP`, as in `ecmb_get_free_busy_sync`.
 
 Tests: `jmap-ical/tests/freebusy.rs`.
+
+### 3.11 Relations (`RELATED-TO`)
+
+RFC 5545 §3.8.4.5 `RELATED-TO` maps to and from JSCalendar `relatedTo`
+(RFC 8984 §1.4.10 and §4.1.3; draft-ietf-calext-jscalendar-icalendar §2.3.32),
+carried in `CalendarEvent.extra["relatedTo"]` so it serializes as top-level
+`relatedTo` on the wire:
+
+- Out (`drawn_related_to`):
+  - One `RELATED-TO;RELTYPE=<TYPE>:<uid>` line per `true` relation type in
+    sorted order, uppercase. RFC 5545 §3.8.4.5 allows at most one `RELTYPE`
+    parameter per line, so multiple relation types for one UID emit multiple
+    lines.
+  - When `relation` is absent or empty (`{}`), the mapping emits a bare
+    `RELATED-TO:<uid>`.
+  - Only `RELTYPE` tokens matching RFC 5545 §3.2.15 (`iana-token` or `x-name`:
+    ASCII alphanumerics and `-`) are written. Entries with empty UIDs, control
+    characters, non-object values, or a non-empty `relation` with no writable
+    `true` tokens are omitted so libical never rejects the component.
+- In (`read_related_to`):
+  - Every `RELATED-TO` line directly on the `VEVENT` (not inside `VALARM`) with
+    default `VALUE=TEXT`, `VALUE=UID` or `VALUE=URI` (RFC 9253 §9.1), a
+    non-empty UID and no control characters.
+  - Valid `RELTYPE` parameter values are lowercased and merged per UID into
+    `{"@type": "Relation", "relation": {...}}`.
+  - A line with no `RELTYPE` parameter omits `relation`
+    (draft-ietf-calext-jscalendar-icalendar §2.3.32). A line whose explicit
+    `RELTYPE` parameters are all invalid is dropped rather than read as an
+    implicit parent relation.
+- Save: the create path (`.ics` imports and invitations) sends `relatedTo` to
+  the server. Updates do not patch `relatedTo`, so server-side relation graphs
+  stay intact across edits in Evolution.
+
+Tests: `jmap-ical/tests/related_to.rs`, `libical_keeps_related_to_with_reltype`
+in `jmap-backend-cal/tests/marshal.rs`.
 
 ---
 
@@ -914,11 +950,11 @@ members that do not reach the component therefore stay on the server:
 | `Link.title` (on `href`-only links), `Link.cid` | section 3.6 (`title` is carried as `FILENAME` for `blobId` file attachments) |
 | participant members other than those in section 3.8 | section 3.8 |
 | `rscale`, `skip` | Gregorian only (section 3.9) |
-| any member that the mapping does not model | `CalendarEvent.extra` is never filled from iCalendar |
+| any other member that the mapping does not model | `CalendarEvent.extra` carries only `relatedTo` from iCalendar (section 3.11) |
 
 The mapping drops this iCalendar data on read:
 
-- `RELATED-TO`, `RESOURCES`, `CONTACT`, `COMMENT`, `ALTREP`
+- `RESOURCES`, `CONTACT`, `COMMENT`, `ALTREP`
   and `LANGUAGE`
 - a `COLOR` that is not a CSS3 colour name
 - every `X-` property
