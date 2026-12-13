@@ -16,6 +16,9 @@ SPDX-License-Identifier: GPL-3.0-or-later
   partial dates into JSContact `PartialDate` entries and imports `DEATHDATE`
   as `kind: "death"`, while keeping them hidden from EDS 3.56 so unrelated
   edits preserve them on the server without date clamping.
+- An event with two owners (RFC 8984 allows more than one) shows the second
+  owner in Evolution as a plain attendee. A role change of that attendee in
+  Evolution removed the owner role on the server. Now the save keeps it.
 - Clearing the last Spouse, Manager, or Assistant field of a contact in
   Evolution removed every related person on the server, also the ones that
   Evolution cannot show (an entry keyed by a contact `uid`, or a relation value

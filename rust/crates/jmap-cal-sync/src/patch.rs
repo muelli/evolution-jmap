@@ -847,6 +847,8 @@ fn overrides_to_send(
 /// When the roles change, the patch writes them whole. It keeps each server role
 /// that no `ROLE` parameter can state, as [`diff_keywords`] keeps a tag that the
 /// `CATEGORIES` line cannot carry.
+/// It also keeps the `owner` role of a second owner, which the component shows
+/// only as an `ATTENDEE` line.
 ///
 /// The function ignores an address that the server has under more than one key:
 /// the component merged them, so no single entry is the one that the user edited.
@@ -941,7 +943,7 @@ fn diff_participant(
             .and_then(Value::as_object)
             .into_iter()
             .flatten()
-            .filter(|(role, _)| !spells(role))
+            .filter(|(role, _)| !spells(role) || hidden_owner(role, &roles_before))
             .map(|(role, set)| (role.clone(), set.clone()))
             .collect();
         roles.extend(
@@ -1013,6 +1015,13 @@ fn roles_of(participant: &Value) -> BTreeSet<String> {
         roles.remove("attendee");
     }
     roles
+}
+
+/// Returns true for the `owner` role of a guest that the component showed with no
+/// `ORGANIZER` line. Only the first owner gets that line, so a second owner looks
+/// like a plain guest.
+fn hidden_owner(role: &str, shown: &BTreeSet<String>) -> bool {
+    role == OWNER_ROLE && !shown.contains(OWNER_ROLE)
 }
 
 /// Returns true if the component can state the role: the role of the `ORGANIZER`

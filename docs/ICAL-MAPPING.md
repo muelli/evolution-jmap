@@ -452,6 +452,8 @@ are both in `MAPPED_PROPERTIES`.
   only `name` and `sentBy`, which the `ORGANIZER` line shows.
 - The save compares roles as servers normalise them (section 10). It writes
   changed roles whole. It keeps the roles that no `ROLE` can spell.
+  It also keeps the `owner` role of a second owner. Only the first owner gets
+  the `ORGANIZER` line, so a second owner shows as a plain `ATTENDEE`.
 - An added guest gets a `pN` key that the server does not use. The save removes
   a removed guest by key. The save leaves alone an address that the server
   files under several keys.

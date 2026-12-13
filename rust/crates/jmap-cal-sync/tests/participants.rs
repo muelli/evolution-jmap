@@ -214,6 +214,71 @@ fn a_chair_made_a_plain_guest_loses_the_chair_role_and_keeps_the_rest() {
     );
 }
 
+/// RFC 8984 §4.4.6 allows more than one owner. The component shows only the
+/// first owner as the organizer, so a second owner that attends is an `ATTENDEE`
+/// line with no trace of the role. A role edit on that line must not remove it.
+#[test]
+fn a_co_owner_made_optional_keeps_the_owner_role_that_the_line_cannot_show() {
+    let current = meeting(json!({
+        "a": {
+            "@type": "Participant",
+            "calendarAddress": "mailto:olga@example.com",
+            "roles": {"owner": true},
+        },
+        "c": {
+            "@type": "Participant",
+            "calendarAddress": "mailto:carl@example.com",
+            "roles": {"owner": true, "attendee": true},
+        },
+    }));
+    let shown = drawn(&current);
+    assert!(shown.contains("ORGANIZER:mailto:olga"), "{shown}");
+    let icalendar = shown.replace(
+        "ATTENDEE;ROLE=REQ-PARTICIPANT:mailto:carl",
+        "ATTENDEE;ROLE=OPT-PARTICIPANT:mailto:carl",
+    );
+    assert!(icalendar.contains("OPT-PARTICIPANT"), "{shown}");
+
+    let patch = diff(&current, &saved(&icalendar));
+
+    assert_eq!(
+        patch,
+        patch_of(&[(
+            "participants/c/roles",
+            json!({"owner": true, "attendee": true, "optional": true})
+        )])
+    );
+}
+
+/// The organizer that the user replaces in Evolution loses the `owner` role, as
+/// before: the `ORGANIZER` line showed that role.
+#[test]
+fn an_organizer_made_a_plain_guest_loses_the_owner_role() {
+    let current = meeting(json!({
+        "a": {
+            "@type": "Participant",
+            "calendarAddress": "mailto:olga@example.com",
+            "roles": {"owner": true, "attendee": true, "contact": true},
+        },
+        "c": {
+            "@type": "Participant",
+            "calendarAddress": "mailto:carl@example.com",
+            "roles": {"attendee": true},
+        },
+    }));
+    let shown = drawn(&current);
+    let icalendar = shown.replace("ORGANIZER:mailto:olga", "ORGANIZER:mailto:carl");
+    assert!(icalendar.contains("ORGANIZER:mailto:carl"), "{shown}");
+
+    let patch = diff(&current, &saved(&icalendar));
+
+    assert_eq!(
+        patch.get("participants/a/roles"),
+        Some(&json!({"attendee": true, "contact": true})),
+        "{patch:?}"
+    );
+}
+
 #[test]
 fn a_guest_added_in_evolution_is_filed_under_a_key_the_server_does_not_use() {
     // The server keys here are the same keys that this crate invents when it
