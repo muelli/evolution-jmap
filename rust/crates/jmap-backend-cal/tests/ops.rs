@@ -2644,3 +2644,209 @@ fn event_with_fractional_timestamps_loads_preserves_on_unrelated_edit_and_saves_
         after_ack.alerts
     );
 }
+
+/// Creating an event in a custom `/...` `VTIMEZONE` whose observances use
+/// `RDATE` transitions stores `recurrenceOverrides` on the server, loads the
+/// `RDATE` lines back through EDS, and keeps the server's `timeZones` on an
+/// unrelated edit.
+#[test]
+fn custom_vtimezone_with_rdate_transitions_roundtrips_through_mock_server() {
+    use eds_sys::{
+        e_cal_cache_new, e_timezone_cache_add_timezone, i_cal_component_get_timezone,
+        i_cal_component_new_from_string,
+    };
+
+    let fixture = Fixture::start();
+    let sync = fixture.sync();
+
+    let tzid = "/example.com/Historic-RDate";
+    let vtz_doc = format!(
+        "BEGIN:VCALENDAR\r\n\
+         VERSION:2.0\r\n\
+         PRODID:-//Test//EN\r\n\
+         BEGIN:VTIMEZONE\r\n\
+         TZID:{tzid}\r\n\
+         BEGIN:STANDARD\r\n\
+         DTSTART:20241027T030000\r\n\
+         TZOFFSETFROM:+0200\r\n\
+         TZOFFSETTO:+0100\r\n\
+         RDATE:20251026T030000\r\n\
+         RDATE:20261025T030000\r\n\
+         TZNAME:HST\r\n\
+         END:STANDARD\r\n\
+         BEGIN:DAYLIGHT\r\n\
+         DTSTART:20250330T020000\r\n\
+         TZOFFSETFROM:+0100\r\n\
+         TZOFFSETTO:+0200\r\n\
+         RDATE:20260329T020000\r\n\
+         TZNAME:HDT\r\n\
+         END:DAYLIGHT\r\n\
+         END:VTIMEZONE\r\n\
+         END:VCALENDAR\r\n"
+    );
+    let event_ics = format!(
+        "BEGIN:VEVENT\r\n\
+         UID:custom-rdate-tz@localhost\r\n\
+         SUMMARY:Historic Zone Meeting\r\n\
+         DTSTART;TZID={tzid}:20260615T100000\r\n\
+         DURATION:PT1H\r\n\
+         END:VEVENT\r\n"
+    );
+
+    // Build an ETimezoneCache containing the custom RDATE VTIMEZONE.
+    let cache_path = std::env::temp_dir().join(format!(
+        "jmap-cal-ops-rdate-zones-{}.db",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&cache_path);
+    let cache_c = CString::new(cache_path.to_str().expect("utf8 path")).unwrap();
+    let vtz_c = CString::new(vtz_doc).unwrap();
+    let tzid_c = CString::new(tzid).unwrap();
+
+    let (server_id, created_extra) = unsafe {
+        let mut cache_err: *mut GError = ptr::null_mut();
+        let cache = e_cal_cache_new(cache_c.as_ptr(), ptr::null_mut(), &mut cache_err);
+        assert!(!cache.is_null(), "e_cal_cache_new failed");
+        let parsed_vtz = i_cal_component_new_from_string(vtz_c.as_ptr());
+        assert!(!parsed_vtz.is_null());
+        let zone = i_cal_component_get_timezone(parsed_vtz, tzid_c.as_ptr());
+        assert!(!zone.is_null());
+        e_timezone_cache_add_timezone(cache.cast(), zone);
+        g_object_unref(zone.cast());
+        g_object_unref(parsed_vtz.cast());
+        let _ = std::fs::remove_file(&cache_path);
+
+        let components = [instance(&event_ics)];
+        let list = instance_list(&components);
+        let mut new_uid: *mut gchar = ptr::null_mut();
+        let mut new_extra: *mut gchar = ptr::null_mut();
+        let mut error: *mut GError = ptr::null_mut();
+
+        let ok = ops::save_component(
+            &sync,
+            GFALSE,
+            E_CONFLICT_RESOLUTION_KEEP_LOCAL,
+            list,
+            ptr::null(),
+            cache.cast(),
+            Itip::Suppress,
+            &mut new_uid,
+            &mut new_extra,
+            &mut error,
+        );
+        assert_eq!(ok, GTRUE);
+        assert!(error.is_null());
+        let id = take_string(&mut new_uid);
+        let extra = take_string(&mut new_extra);
+        drop_instances(list, &components);
+        g_object_unref(cache.cast());
+        (id, extra)
+    };
+
+    // 1. Server must store both standard and daylight recurrenceOverrides.
+    let stored = fixture
+        .client()
+        .event_get(&fixture.account_id, &[Id::from(server_id.clone())])
+        .unwrap()
+        .list
+        .into_iter()
+        .next()
+        .expect("event stored on server");
+    assert_eq!(stored.time_zone.as_deref(), Some(tzid));
+    let tz_json = serde_json::to_value(&stored.time_zones).expect("timeZones json");
+    assert_eq!(
+        tz_json[tzid]["standard"][0]["recurrenceOverrides"],
+        json!({
+            "2025-10-26T03:00:00": {},
+            "2026-10-25T03:00:00": {},
+        }),
+        "server must store STANDARD recurrenceOverrides: {tz_json}"
+    );
+    assert_eq!(
+        tz_json[tzid]["daylight"][0]["recurrenceOverrides"],
+        json!({
+            "2026-03-29T02:00:00": {},
+        }),
+        "server must store DAYLIGHT recurrenceOverrides: {tz_json}"
+    );
+
+    // 2. Loading back through EDS must include all RDATE lines in VTIMEZONE.
+    let loaded = unsafe {
+        let uid_c = CString::new(server_id.as_str()).unwrap();
+        let mut out_comp: *mut ICalComponent = ptr::null_mut();
+        let mut out_extra: *mut gchar = ptr::null_mut();
+        let mut error: *mut GError = ptr::null_mut();
+        let ok = ops::load_component(
+            &sync,
+            uid_c.as_ptr(),
+            ptr::null(),
+            &mut out_comp,
+            &mut out_extra,
+            &mut error,
+        );
+        assert_eq!(ok, GTRUE);
+        assert!(error.is_null());
+        assert!(!out_comp.is_null());
+        let text = marshal::ical_from_component(out_comp).expect("rendered");
+        g_object_unref(out_comp.cast());
+        let _ = take_string(&mut out_extra);
+        text
+    };
+    for expected in [
+        "RDATE:20251026T030000",
+        "RDATE:20261025T030000",
+        "RDATE:20260329T020000",
+    ] {
+        assert!(
+            loaded.contains(expected),
+            "loaded VTIMEZONE missing {expected}: {loaded}"
+        );
+    }
+
+    // 3. An unrelated rename preserves the server's timeZones intact.
+    let renamed = event_ics
+        .replace("custom-rdate-tz@localhost", &server_id)
+        .replace("Historic Zone Meeting", "Historic Zone Meeting (Updated)");
+    let components = [instance(&renamed)];
+    let list = instance_list(&components);
+    let extra_c = CString::new(created_extra).unwrap();
+    let mut new_uid: *mut gchar = ptr::null_mut();
+    let mut new_extra: *mut gchar = ptr::null_mut();
+    let mut error: *mut GError = ptr::null_mut();
+    unsafe {
+        let ok = ops::save_component(
+            &sync,
+            GTRUE,
+            E_CONFLICT_RESOLUTION_KEEP_LOCAL,
+            list,
+            extra_c.as_ptr(),
+            ptr::null_mut(),
+            Itip::Suppress,
+            &mut new_uid,
+            &mut new_extra,
+            &mut error,
+        );
+        assert_eq!(ok, GTRUE);
+        assert!(error.is_null());
+        let _ = take_string(&mut new_uid);
+        let _ = take_string(&mut new_extra);
+        drop_instances(list, &components);
+    }
+
+    let after_rename = fixture
+        .client()
+        .event_get(&fixture.account_id, &[Id::from(server_id)])
+        .unwrap()
+        .list
+        .into_iter()
+        .next()
+        .expect("event exists after rename");
+    assert_eq!(
+        after_rename.title.as_deref(),
+        Some("Historic Zone Meeting (Updated)")
+    );
+    assert_eq!(
+        after_rename.time_zones, stored.time_zones,
+        "unrelated edit must preserve server timeZones with recurrenceOverrides"
+    );
+}

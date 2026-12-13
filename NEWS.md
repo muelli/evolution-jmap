@@ -7,6 +7,13 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 ## 0.8.2 (unreleased)
 
+- Importing an `.ics` file or invitation with a custom `VTIMEZONE` whose
+  daylight-saving or standard-time transitions were listed as `RDATE` dates
+  silently dropped those transitions on the server, and `recurrenceOverrides`
+  on a server's custom `TimeZoneRule` were omitted when rendering `VTIMEZONE`
+  for Evolution. Now the calendar mapping preserves observance `RDATE`
+  transitions both ways through `TimeZoneRule.recurrenceOverrides` (and refuses
+  malformed `RDATE` definitions instead of storing a partial time zone).
 - Calendar events from a server or another client whose timestamps included
   fractional seconds (such as `start`, `created`, `updated`, `RRULE` `until`,
   or reminder triggers and dismissals) lost their start time, recurrence rule,

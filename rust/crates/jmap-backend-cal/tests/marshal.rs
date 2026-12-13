@@ -1979,3 +1979,87 @@ fn selectable_color_returns_none_for_null_source() {
     let color = unsafe { marshal::selectable_color(ptr::null_mut()) };
     assert_eq!(color, None);
 }
+
+/// Custom `VTIMEZONE` observances with `RDATE` transitions must survive both
+/// outbound libical resolution (`info_list`) and inbound cache marshalling
+/// (`icalendar_from_instances`).
+#[test]
+fn custom_vtimezone_rdate_transitions_survive_libical_roundtrip() {
+    let tzid = "/example.com/Historic-RDate";
+    let vtz_object = format!(
+        "BEGIN:VCALENDAR\r\n\
+         VERSION:2.0\r\n\
+         PRODID:-//Test//EN\r\n\
+         BEGIN:VTIMEZONE\r\n\
+         TZID:{tzid}\r\n\
+         BEGIN:STANDARD\r\n\
+         DTSTART:20241027T030000\r\n\
+         TZOFFSETFROM:+0200\r\n\
+         TZOFFSETTO:+0100\r\n\
+         RDATE:20251026T030000\r\n\
+         RDATE:20261025T030000\r\n\
+         TZNAME:HST\r\n\
+         END:STANDARD\r\n\
+         BEGIN:DAYLIGHT\r\n\
+         DTSTART:20250330T020000\r\n\
+         TZOFFSETFROM:+0100\r\n\
+         TZOFFSETTO:+0200\r\n\
+         RDATE:20260329T020000\r\n\
+         TZNAME:HDT\r\n\
+         END:DAYLIGHT\r\n\
+         END:VTIMEZONE\r\n\
+         END:VCALENDAR\r\n"
+    );
+
+    // 1. Inbound: EDS cache carries the custom RDATE VTIMEZONE -> JSCalendar keeps recurrenceOverrides.
+    let component = instance(&zoned(tzid));
+    let list = instance_list(&[component]);
+    let zones = zone_cache(&[(&vtz_object, tzid)]);
+
+    let parsed_event = unsafe {
+        let saved = marshal::icalendar_from_instances(list, zones).expect("a master");
+        let event = jmap_ical::ical_to_event(&saved.icalendar).expect("parse saved event");
+        glib_sys::g_slist_free(list);
+        g_object_unref(component.cast());
+        g_object_unref(zones.cast());
+        event
+    };
+
+    let tz_json = serde_json::to_value(&parsed_event.time_zones).expect("timeZones json");
+    assert_eq!(
+        tz_json[tzid]["standard"][0]["recurrenceOverrides"],
+        serde_json::json!({
+            "2025-10-26T03:00:00": {},
+            "2026-10-25T03:00:00": {},
+        }),
+        "libical inbound marshal must preserve STANDARD RDATE transitions: {tz_json}"
+    );
+    assert_eq!(
+        tz_json[tzid]["daylight"][0]["recurrenceOverrides"],
+        serde_json::json!({
+            "2026-03-29T02:00:00": {},
+        }),
+        "libical inbound marshal must preserve DAYLIGHT RDATE transitions: {tz_json}"
+    );
+
+    // 2. Outbound: JSCalendar event with recurrenceOverrides -> info_list -> libical resolves RDATEs.
+    let text = jmap_ical::event_to_ical(&parsed_event);
+    let infos = [info("K1", "r1", &text)];
+    let out_list = marshal::info_list(&infos);
+    unsafe {
+        let object = nth_info(out_list, 0).2.expect("an object");
+        let zone = resolved_definition(&object, tzid)
+            .unwrap_or_else(|| panic!("libical resolved no zone at all: {object}"));
+        for expected in [
+            "RDATE:20251026T030000",
+            "RDATE:20261025T030000",
+            "RDATE:20260329T020000",
+        ] {
+            assert!(
+                zone.lines().any(|line| line.trim_end() == expected),
+                "libical resolved VTIMEZONE missing {expected}: {zone}"
+            );
+        }
+        glib_sys::g_slist_free_full(out_list, Some(e_cal_meta_backend_info_free));
+    }
+}

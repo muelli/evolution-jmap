@@ -629,6 +629,7 @@ identifier with a solidus prefix. The second form is legal only beside a
 | `DTSTART` (local, against `TZOFFSETFROM`) | `start` |
 | `TZOFFSETFROM`, `TZOFFSETTO` | `offsetFrom`, `offsetTo` (colons accepted on read; `-0000` refused; seconds written only when not zero) |
 | `RRULE` | `recurrenceRules` array (on write, `recurrenceRule` as object or array is also accepted) |
+| `RDATE` | `recurrenceOverrides` map (`LocalDateTime` -> `{}`; UTC `Z` values convert via `TZOFFSETFROM` on read; written as one local `RDATE` line per transition in chronological order) |
 | `TZNAME` | `names` set |
 
 A definition is all or nothing. The mapping drops the whole definition in
@@ -637,11 +638,12 @@ these cases:
 - a required property is missing
 - an offset is unreadable
 - the writer cannot express a rule in full
+- an observance `RDATE` is empty, date-only, a period, carries a `TZID`, or is invalid
+- an observance `recurrenceOverrides` value is not a map of valid `LocalDateTime` keys to empty `{}` patches
 - there is no observance at all
 
 Half a zone gives a wrong time. This is worse than a floating time. Not
-written: `aliases`, `url`, `validUntil`, rule `comments`, observance
-`recurrenceOverrides`.
+written: `aliases`, `url`, `validUntil`, rule `comments`.
 
 ### 4.3 Saving a zone
 

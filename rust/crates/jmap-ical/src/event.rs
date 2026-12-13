@@ -2011,6 +2011,26 @@ pub fn observance(name: &str, rule: &Value) -> Option<Component> {
         observance = observance.with(entry);
     }
 
+    // Formats explicit transition dates (RFC 8984 Section 4.7.2 recurrenceOverrides)
+    // as local RDATE lines relative to TZOFFSETFROM (RFC 5545 Section 3.6.5).
+    if let Some(overrides_val) = rule.get("recurrenceOverrides")
+        && !overrides_val.is_null()
+    {
+        let overrides = overrides_val.as_object()?;
+        let mut rdates = BTreeSet::new();
+        for (key, patch) in overrides {
+            // RFC 8984 Section 4.7.2 requires every TimeZoneRule override patch
+            // to be the empty JSON object `{}`.
+            if !patch.as_object().is_some_and(Map::is_empty) {
+                return None;
+            }
+            rdates.insert(to_ical_date_time(key)?);
+        }
+        for stamp in rdates {
+            observance = observance.with(make_entry("RDATE", &stamp));
+        }
+    }
+
     // What a reader shows for the offset: `CET`, `CEST`. RFC 8984 §4.7.2 keys
     // the names by locale-independent name; RFC 5545 §3.8.3.2 admits several
     // `TZNAME`s and distinguishes them by `LANGUAGE`, which the JSCalendar side
@@ -3280,10 +3300,9 @@ pub fn prune_time_zones(event: &mut CalendarEvent) {
 /// one this mapping cannot read: the inverse of [`vtimezone_of`].
 ///
 /// Only the members [`vtimezone_of`] draws are read, because those are the ones
-/// the document can hold: `aliases`, `url`, `validUntil` and an observance's
-/// `recurrenceOverrides` have no iCalendar spelling this crate writes, so a
-/// value invented for them here would be this side making a claim about the zone
-/// rather than reporting one.
+/// the document can hold: `aliases`, `url`, `validUntil`, and `comments` have
+/// no iCalendar spelling this crate writes, so a value invented for them here
+/// would be this side making a claim about the zone rather than reporting one.
 pub fn read_definition(
     vtimezone: &ICalendarComponent,
     components: &[ICalendarComponent],
@@ -3356,6 +3375,36 @@ pub fn read_observance(component: &ICalendarComponent) -> Option<Value> {
         .collect::<Option<Vec<Value>>>()?;
     if !rules.is_empty() {
         rule.insert("recurrenceRules".to_owned(), Value::Array(rules));
+    }
+
+    // Explicit transition dates (RFC 5545 Section 3.6.5 RDATE -> RFC 8984
+    // Section 4.7.2 TimeZoneRule.recurrenceOverrides).
+    let mut overrides = Map::new();
+    for property in component_entries(component, "RDATE") {
+        // RFC 5545 Section 3.6.5 requires VTIMEZONE RDATE values to be local
+        // date-times relative to TZOFFSETFROM (not DATE-only, PERIOD, or TZID).
+        if entry_param(property, "TZID").is_some()
+            || entry_param(property, "VALUE").is_some_and(|v| !v.eq_ignore_ascii_case("DATE-TIME"))
+            || property.values.is_empty()
+        {
+            return None;
+        }
+        for value in &property.values {
+            let raw = value_text_str(value)?;
+            if raw.contains('/') || !raw.contains('T') {
+                return None;
+            }
+            let local = to_local_date_time(&raw)?;
+            let key = if raw.ends_with(['Z', 'z']) {
+                at_offset(&local, &offset_from)?
+            } else {
+                local
+            };
+            overrides.insert(key, Value::Object(Map::new()));
+        }
+    }
+    if !overrides.is_empty() {
+        rule.insert("recurrenceOverrides".to_owned(), Value::Object(overrides));
     }
 
     // What a reader shows for the offset: `CET`, `CEST`. RFC 8984 §4.7.2 keys

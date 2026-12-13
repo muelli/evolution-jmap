@@ -12,8 +12,8 @@
 use calcard::icalendar::ICalendarComponent;
 
 use crate::event::{
-    WEEKDAYS, component_entries, component_text, days_from_civil, days_in_month, entry_raw_value,
-    entry_texts, offset_seconds, to_local_date_time,
+    WEEKDAYS, component_entries, component_text, days_from_civil, days_in_month, entry_param,
+    entry_raw_value, offset_seconds, to_local_date_time, value_text_str,
 };
 
 /// Time and offset for a timezone transition: `(timestamp, offset)`.
@@ -52,13 +52,27 @@ pub(crate) fn offset_at(observances: &[&ICalendarComponent], utc: &str) -> Optio
 fn onsets(observance: &ICalendarComponent, from: i64, year: i64) -> Option<Vec<i64>> {
     let start = to_local_date_time(&component_text(observance, "DTSTART")?)?;
     let mut onsets = vec![seconds_at(&start)? - from];
-    for date in component_entries(observance, "RDATE").flat_map(entry_texts) {
-        // RFC 5545 Section 3.8.5.2 permits period formats for RDATE.
-        // Transitions have zero duration, so period formats are refused.
-        if date.contains('/') {
+    for property in component_entries(observance, "RDATE") {
+        if entry_param(property, "TZID").is_some()
+            || entry_param(property, "VALUE").is_some_and(|v| !v.eq_ignore_ascii_case("DATE-TIME"))
+            || property.values.is_empty()
+        {
             return None;
         }
-        onsets.push(seconds_at(&to_local_date_time(&date)?)? - from);
+        for value in &property.values {
+            let date = value_text_str(value)?;
+            // RFC 5545 Section 3.8.5.2 permits period formats for RDATE.
+            // Transitions have zero duration, so period formats are refused.
+            if date.contains('/') || !date.contains('T') {
+                return None;
+            }
+            let local = to_local_date_time(&date)?;
+            let onset = match date.ends_with(['Z', 'z']) {
+                true => seconds_at(&local)?,
+                false => seconds_at(&local)? - from,
+            };
+            onsets.push(onset);
+        }
     }
     for rule in component_entries(observance, "RRULE") {
         onsets.extend(rule_onsets(&entry_raw_value(rule), &start, from, year)?);
