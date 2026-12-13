@@ -49050,17 +49050,17 @@ fn differential_oracle_custom_vtimezone_definition_and_roundtrip_stability() {
 #[test]
 fn differential_oracle_dst_transition_spanning_event_duration_and_roundtrip_stability() {
     // DST-transition-spanning timed event duration calculation:
-    // Nominal wall-clock difference (PT3H) vs timeline elapsed UTC difference (PT4H):
-    // RFC 5545 Section 3.8.2.4 / Section 3.8.2.2 vs RFC 8984 Section 4.2.2.
+    // Elapsed UTC difference (PT4H) from the document's VTIMEZONE observances
+    // (RFC 5545 Sections 3.6.5 and 3.8.2.2; RFC 8984 Section 1.4.6).
 
     let fixture = include_str!("fixtures/dst_transition_spanning_export.ics");
 
-    // 1. Inbound parsing computes nominal wall-clock duration between DTSTART and DTEND
+    // 1. Inbound parsing computes exact elapsed duration across the DST fall-back
     let parsed = ical_to_event(fixture).expect("parses DST transition spanning fixture");
     assert_eq!(parsed.start.as_deref(), Some("2026-10-25T01:00:00"));
     assert_eq!(parsed.time_zone.as_deref(), Some("Europe/Berlin"));
-    // jmap-ical computes 04:00 minus 01:00 on the wall clock (3 hours), producing PT3H
-    assert_eq!(parsed.duration.as_deref(), Some("PT3H"));
+    // 01:00 CEST (+02:00) to 04:00 CET (+01:00) is 4 elapsed hours (PT4H).
+    assert_eq!(parsed.duration.as_deref(), Some("PT4H"));
     assert_eq!(
         parsed.title.as_deref(),
         Some("Overnight Database Migration Spanning DST Fall Back")
@@ -49068,13 +49068,13 @@ fn differential_oracle_dst_transition_spanning_event_duration_and_roundtrip_stab
     assert_eq!(parsed.status.as_deref(), Some("confirmed"));
     assert_eq!(parsed.free_busy_status.as_deref(), Some("busy"));
 
-    // 2. Outbound serialization emits DURATION:PT3H and preserves DTSTART with TZID
+    // 2. Outbound serialization emits DURATION:PT4H and preserves DTSTART with TZID
     let out = event_to_ical(&parsed);
     assert!(
         out.contains("DTSTART;TZID=Europe/Berlin:20261025T010000\r\n"),
         "emits DTSTART with timezone"
     );
-    assert!(out.contains("DURATION:PT3H\r\n"), "emits DURATION:PT3H");
+    assert!(out.contains("DURATION:PT4H\r\n"), "emits DURATION:PT4H");
 
     // 3. Lossless round-trip: parsing serialized output recovers identical start, duration, and status
     let roundtrip = ical_to_event(&out).expect("parses serialized DST output");

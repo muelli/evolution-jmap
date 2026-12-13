@@ -2286,3 +2286,86 @@ fn ops_report_errors_when_server_connection_fails() {
         drop_instances(list, &[comp]);
     }
 }
+
+#[test]
+fn unrelated_edit_that_rewrites_duration_as_dtend_across_dst_preserves_server_duration() {
+    use jmap_proto::calendars::CalendarEvent;
+
+    let fixture = Fixture::start();
+    let sync = fixture.sync();
+
+    for (title, new_title, start, duration, dtend) in [
+        (
+            "Autumn Maintenance",
+            "Autumn Maintenance (approved)",
+            "2026-10-25T01:00:00",
+            "PT4H",
+            "DTEND;TZID=Europe/Berlin:20261025T040000",
+        ),
+        (
+            "Spring Maintenance",
+            "Spring Maintenance (approved)",
+            "2026-03-29T01:00:00",
+            "PT2H",
+            "DTEND;TZID=Europe/Berlin:20260329T040000",
+        ),
+    ] {
+        let mut seed = CalendarEvent::simple(fixture.ours.clone(), title, start, duration);
+        seed.time_zone = Some("Europe/Berlin".to_owned());
+        let id = fixture
+            .client()
+            .event_create(&fixture.account_id, &seed)
+            .unwrap()
+            .id
+            .expect("server assigned id");
+
+        let extra = loaded_extra(&sync, &id);
+        let edited = master(&extra)
+            .replace(&format!("SUMMARY:{title}"), &format!("SUMMARY:{new_title}"))
+            .replace(&format!("DURATION:{duration}"), dtend);
+        assert!(edited.contains(dtend), "{edited}");
+        assert!(!edited.contains("DURATION:"), "{edited}");
+
+        let components = [instance(&edited)];
+        let list = instance_list(&components);
+        let extra_c = CString::new(extra).unwrap();
+        let mut new_uid: *mut gchar = ptr::null_mut();
+        let mut new_extra: *mut gchar = ptr::null_mut();
+        let mut error: *mut GError = ptr::null_mut();
+
+        unsafe {
+            let ok = ops::save_component(
+                &sync,
+                GTRUE,
+                E_CONFLICT_RESOLUTION_KEEP_LOCAL,
+                list,
+                extra_c.as_ptr(),
+                ptr::null_mut(),
+                Itip::Suppress,
+                &mut new_uid,
+                &mut new_extra,
+                &mut error,
+            );
+            assert_eq!(ok, GTRUE);
+            assert!(error.is_null());
+            assert_eq!(take_string(&mut new_uid), id.to_string());
+            let _ = take_string(&mut new_extra);
+            drop_instances(list, &components);
+        }
+
+        let after = fixture
+            .client()
+            .event_get(&fixture.account_id, std::slice::from_ref(&id))
+            .unwrap()
+            .list
+            .into_iter()
+            .next()
+            .expect("event exists after save");
+        assert_eq!(after.title.as_deref(), Some(new_title));
+        assert_eq!(
+            after.duration.as_deref(),
+            Some(duration),
+            "unrelated edit must preserve DST-spanning duration {duration}"
+        );
+    }
+}

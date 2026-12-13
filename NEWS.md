@@ -7,6 +7,11 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 ## 0.8.2 (unreleased)
 
+- Saving an event that crosses a daylight-saving time change could shorten or
+  lengthen it by an hour on the server, even when you only edited the title or
+  notes, and importing an `.ics` file whose start and end used different time
+  zones computed the wrong length. Now the calendar mapping computes the exact
+  elapsed duration from the start and end time zone offsets.
 - Relationships between events (`RELATED-TO`) were lost when you imported an
   `.ics` file or received an invitation. Now they are sent to the server as
   `relatedTo` on the event, and `relatedTo` entries from the server are kept on

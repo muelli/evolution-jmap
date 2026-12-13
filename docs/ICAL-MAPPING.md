@@ -179,23 +179,40 @@ the flag on the server.
   most once, in that order, in either case. The function drops a leading `+`
   and leading zeros. It writes any length with only zeros as `PT0S`. It refuses
   a negative length (RFC 8984 §1.4.6 has none).
-- The mapping takes `DTEND - DTSTART` on the wall clock. Whole days become
-  `nD`. The rest becomes `TnHnMnS`. A difference of zero or less gives no
-  duration.
+- For timed `DTSTART` and `DTEND` (and `RDATE;VALUE=PERIOD` with two
+  date-times), the mapping resolves each endpoint's UTC offset from `Z`,
+  `Etc/UTC`, or the document's `VTIMEZONE` observances (following RFC 5545
+  §3.3.5 for repeated and skipped local times) and subtracts the two UTC
+  instants. When the two offsets differ (across a daylight-saving transition or
+  across different time zones), the mapping writes an exact `PT...` duration
+  with hours, minutes and seconds only, because RFC 8984 §1.4.6 treats `D` as
+  nominal calendar days rather than 24 exact hours. When both offsets are equal
+  (or for `VALUE=DATE`, floating times, or a `TZID` with no `VTIMEZONE` in the
+  document), whole days become `nD` and the rest becomes `TnHnMnS`. A
+  difference of zero or less gives no duration.
 
-Known loss: RFC 8984 §1.4.6 treats hours, minutes and seconds as exact time.
-The wall-clock difference is therefore one hour wrong for an event that spans a
-daylight-saving change. Example: `01:00` to `04:00` on 25 October 2026 in
-`Europe/Berlin` is read as `PT3H`. The real length is 4 hours. A `DTEND` in a
-different zone than `DTSTART` is wrong by the offset between the two zones.
-Evolution writes both ends in one zone. The test
-`differential_oracle_dst_transition_spanning_event_duration_and_roundtrip_stability`
-pins this (fixture `dst_transition_spanning_export.ics`).
+Example: `01:00` to `04:00` on 25 October 2026 in `Europe/Berlin` (with its
+`VTIMEZONE`) is read as `PT4H` (`dst_transition_spanning_export.ics`). A
+multiday timed event from `2026-10-24T10:00` to `2026-10-26T10:00` in
+`Europe/Berlin` is read as `PT49H`, not `P2DT1H`. A `DTEND` in a different zone
+than `DTSTART` produces the exact elapsed duration when both zones have
+`VTIMEZONE` definitions (or UTC). Evolution's calendar backend embeds
+`VTIMEZONE` definitions for all referenced zones before parsing, so an
+unrelated edit that rewrites `DURATION` as `DTEND` keeps the server's exact
+duration.
+
+Remaining limitation: if a standalone `.ics` file names a non-UTC `TZID` with
+no matching `VTIMEZONE` component, the mapping has no external timezone
+database and falls back to wall-clock subtraction.
 
 Tests: `an_events_length_may_arrive_as_a_dtend_instead_of_a_duration`,
 `a_duration_wins_over_a_dtend_that_contradicts_it`,
 `an_all_day_event_the_date_form_cannot_hold_stays_a_date_time`,
-`utc_is_spelled_with_a_trailing_z_and_no_tzid`.
+`utc_is_spelled_with_a_trailing_z_and_no_tzid`,
+`differential_oracle_dst_transition_spanning_event_duration_and_roundtrip_stability`,
+`jmap-ical/tests/duration_dst.rs`,
+`unrelated_edit_that_rewrites_duration_as_dtend_across_dst_preserves_server_duration`
+(`jmap-backend-cal/tests/ops.rs`).
 
 ### 3.3 Closed vocabularies
 

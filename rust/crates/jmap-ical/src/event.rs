@@ -1495,22 +1495,28 @@ fn absolute_instant(
         return from_utc_date_time(&value);
     };
     let zones = stated_zones(components);
-    let zone = zones.get(&normalize_keyword(&tzid))?;
+    let zone = find_zone(&tzid, &zones)?;
     let local =
         to_local_date_time(&value).filter(|_| value.len() == 15 && !value.ends_with(['Z', 'z']))?;
-    // RFC 5545 §3.3.5: a repeated time is its first occurrence, a missing time
-    // uses the offset before the gap. So the offset before the time wins.
+    let offset = local_offset_in_zone(&zone.observances, &local)?;
+    let utc = moved(&local, -offset)?;
+    Some(format!("{utc}Z"))
+}
+
+/// Returns the UTC offset in seconds in force at `local` in `observances`.
+///
+/// Follows RFC 5545 Section 3.3.5: a repeated local time resolves to its first
+/// occurrence, and a nonexistent local time in a spring-forward gap uses the
+/// offset in force before the gap.
+fn local_offset_in_zone(observances: &[&ICalendarComponent], local: &str) -> Option<i64> {
     let offset_near =
-        |days: i64| crate::zone::offset_at(&zone.observances, &moved(&local, days * 86_400)?);
+        |days: i64| crate::zone::offset_at(observances, &moved(local, days * 86_400)?);
     let (before, after) = (offset_near(-1)?, offset_near(1)?);
     let holds = |offset: i64| {
-        let utc = moved(&local, -offset)?;
-        (crate::zone::offset_at(&zone.observances, &utc)? == offset).then_some(utc)
+        let utc = moved(local, -offset)?;
+        (crate::zone::offset_at(observances, &utc)? == offset).then_some(offset)
     };
-    let utc = holds(before)
-        .or_else(|| holds(after))
-        .or_else(|| moved(&local, -before))?;
-    Some(format!("{utc}Z"))
+    holds(before).or_else(|| holds(after)).or(Some(before))
 }
 
 /// Returns whether a recurrence rule can be losslessly mapped to iCalendar.
@@ -3361,6 +3367,18 @@ fn zone_of(tzid: &str, zones: &Zones) -> String {
     tzid
 }
 
+/// Look up a `VTIMEZONE` definition by raw `TZID` or its canonical IANA name.
+fn find_zone<'a>(tzid: &str, zones: &'a Zones<'a>) -> Option<&'a Zone<'a>> {
+    let normalized = normalize_keyword(tzid);
+    zones.get(&normalized).or_else(|| {
+        let canonical = zone_of(&normalized, zones);
+        zones.values().find(|zone| {
+            zone.name.as_deref() == Some(normalized.as_str())
+                || zone.name.as_deref() == Some(canonical.as_str())
+        })
+    })
+}
+
 /// Convert one `VEVENT` into a JSCalendar event without named instances.
 fn read_vevent(
     vevent: &ICalendarComponent,
@@ -3376,16 +3394,7 @@ fn read_vevent(
         .then(|| {
             component_entry(vevent, "DTSTART")
                 .and_then(|property| entry_param(property, "TZID"))
-                .and_then(|tzid| {
-                    zones.get(&tzid).or_else(|| {
-                        zones.values().find(|zone| {
-                            zone.name.as_deref() == Some(&tzid)
-                                || time_zone
-                                    .as_deref()
-                                    .is_some_and(|name| zone.name.as_deref() == Some(name))
-                        })
-                    })
-                })
+                .and_then(|tzid| find_zone(&tzid, zones))
         })
         .flatten();
     let ends = Ends::In(Zoned {
@@ -3412,7 +3421,7 @@ fn read_vevent(
     event.description = text("DESCRIPTION");
     event.start = start;
     event.time_zone = time_zone;
-    event.duration = read_duration(vevent);
+    event.duration = read_duration_in(vevent, zones);
     event.show_without_time = show_without_time;
     event.status = component_text(vevent, "STATUS").and_then(|status| {
         STATUSES
@@ -3893,28 +3902,29 @@ fn read_overrides(
     components: &[ICalendarComponent],
 ) -> Option<BTreeMap<String, Value>> {
     let mut overrides: BTreeMap<String, Value> = BTreeMap::new();
-    let values = |name: &str| -> Vec<String> {
-        component_entries(series, name)
-            .flat_map(entry_texts)
-            .collect()
-    };
-    for value in values("RDATE") {
-        // Periods contain a slash separator.
-        let (start, length) = match value.split_once('/') {
-            Some((start, end)) => (start, Some(period_length(start, end))),
-            None => (value.as_str(), None),
-        };
-        let Some(date) = to_local_date_time(start) else {
-            continue;
-        };
-        // Only record duration if it differs from the series duration.
-        let patch = match length.filter(|length| *length != event.duration) {
-            Some(length) => json!({ "duration": length }),
-            None => Value::Object(Default::default()),
-        };
-        overrides.insert(date, patch);
+    for property in component_entries(series, "RDATE") {
+        let tzid = entry_param(property, "TZID");
+        for value in entry_texts(property) {
+            // Periods contain a slash separator.
+            let (start, length) = match value.split_once('/') {
+                Some((start, end)) => (
+                    start,
+                    Some(period_length_in(start, end, tzid.as_deref(), zones)),
+                ),
+                None => (value.as_str(), None),
+            };
+            let Some(date) = to_local_date_time(start) else {
+                continue;
+            };
+            // Only record duration if it differs from the series duration.
+            let patch = match length.filter(|length| *length != event.duration) {
+                Some(length) => json!({ "duration": length }),
+                None => Value::Object(Default::default()),
+            };
+            overrides.insert(date, patch);
+        }
     }
-    for value in values("EXDATE") {
+    for value in component_entries(series, "EXDATE").flat_map(entry_texts) {
         if let Some(date) = to_local_date_time(&value) {
             overrides.insert(date, json!({"excluded": true}));
         }
@@ -4015,17 +4025,99 @@ pub fn instance_patch(series: &CalendarEvent, instance: &CalendarEvent, id: &str
 /// Read event duration as a JSCalendar Duration string.
 ///
 /// Return explicit `DURATION` if present.
-/// Otherwise compute difference between `DTEND` and `DTSTART` on wall-clock time.
+/// Otherwise compute the difference between `DTEND` and `DTSTART` on wall-clock
+/// time (without document `VTIMEZONE` definitions).
 pub fn read_duration(vevent: &ICalendarComponent) -> Option<String> {
+    read_duration_in(vevent, &Zones::new())
+}
+
+/// Read event duration using `VTIMEZONE` definitions from `zones` when
+/// computing `DTEND - DTSTART`.
+fn read_duration_in(vevent: &ICalendarComponent, zones: &Zones) -> Option<String> {
     if let Some(duration) = component_entry(vevent, "DURATION")
         .map(entry_raw_value)
         .and_then(|value| stated_duration(&value))
     {
         return Some(duration);
     }
-    let start = instant(&entry_raw_value(component_entry(vevent, "DTSTART")?))?;
-    let end = instant(&entry_raw_value(component_entry(vevent, "DTEND")?))?;
-    to_duration(end - start)
+    let start_entry = component_entry(vevent, "DTSTART")?;
+    let end_entry = component_entry(vevent, "DTEND")?;
+    span_duration(
+        &entry_raw_value(start_entry),
+        entry_param(start_entry, "TZID").as_deref(),
+        &entry_raw_value(end_entry),
+        entry_param(end_entry, "TZID").as_deref(),
+        zones,
+    )
+}
+
+/// Return the UTC offset in seconds for an iCalendar `DATE-TIME` value,
+/// or `None` for date-only values, floating times, or unresolved `TZID`s.
+fn utc_offset_of(value: &str, tzid: Option<&str>, zones: &Zones) -> Option<i64> {
+    // Date-only values carry no time zone (RFC 5545 Section 3.2.19).
+    if !value.contains(['T', 't']) {
+        return None;
+    }
+    if value.ends_with(['Z', 'z']) {
+        return Some(0);
+    }
+    let tzid = tzid.filter(|id| !id.is_empty())?;
+    if is_utc(tzid) || is_utc(&zone_of(tzid, zones)) {
+        return Some(0);
+    }
+    let zone = find_zone(tzid, zones)?;
+    let local = to_local_date_time(value)?;
+    local_offset_in_zone(&zone.observances, &local)
+}
+
+/// Compute the JSCalendar duration from `start_val` to `end_val`.
+///
+/// When both endpoints resolve to UTC offsets, subtract their UTC instants.
+/// When the two offsets differ (across a DST transition or across zones), emit
+/// an exact `PT...` duration without nominal `D` days (RFC 8984 Section 1.4.6).
+/// Otherwise fall back to wall-clock subtraction.
+fn span_duration(
+    start_val: &str,
+    start_tzid: Option<&str>,
+    end_val: &str,
+    end_tzid: Option<&str>,
+    zones: &Zones,
+) -> Option<String> {
+    let start = instant(start_val)?;
+    let end = instant(end_val)?;
+    if let (Some(start_offset), Some(end_offset)) = (
+        utc_offset_of(start_val, start_tzid, zones),
+        utc_offset_of(end_val, end_tzid, zones),
+    ) {
+        let start_utc = start.checked_sub(start_offset)?;
+        let end_utc = end.checked_sub(end_offset)?;
+        let elapsed = end_utc.checked_sub(start_utc)?;
+        return if start_offset == end_offset {
+            to_duration(elapsed)
+        } else {
+            to_exact_duration(elapsed)
+        };
+    }
+    to_duration(end.checked_sub(start)?)
+}
+
+/// Format a positive exact elapsed duration using only `H`, `M`, and `S` units.
+fn to_exact_duration(seconds: i64) -> Option<String> {
+    if seconds <= 0 {
+        return None;
+    }
+    let hours = seconds / 3_600;
+    let minutes = seconds / 60 % 60;
+    let secs = seconds % 60;
+    // Match `stated_duration`'s u32 unit limit so the emitted value round-trips.
+    let _ = u32::try_from(hours).ok()?;
+    let mut duration = String::from("PT");
+    for (amount, unit) in [(hours, 'H'), (minutes, 'M'), (secs, 'S')] {
+        if amount > 0 {
+            duration.push_str(&format!("{amount}{unit}"));
+        }
+    }
+    Some(duration)
 }
 
 /// Validate and normalize an ISO 8601 duration string for JSCalendar.
@@ -4109,10 +4201,14 @@ pub fn stated_duration(value: &str) -> Option<String> {
 /// reads as the same zero length the `None` answer leaves behind; the two
 /// spellings differ on paper and not in the calendar.
 pub fn period_length(start: &str, end: &str) -> Option<String> {
+    period_length_in(start, end, None, &Zones::new())
+}
+
+fn period_length_in(start: &str, end: &str, tzid: Option<&str>, zones: &Zones) -> Option<String> {
     if end.starts_with(['P', 'p']) {
         return stated_duration(end);
     }
-    to_duration(instant(end)? - instant(start)?)
+    span_duration(start, tzid, end, tzid, zones)
 }
 
 /// A `DTSTART`/`DTEND` value as seconds from 1970-01-01T00:00:00 on its own
