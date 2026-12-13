@@ -366,7 +366,7 @@ PIDS=()
 # daemon needs it: see reap_keyring.
 KEYRING_RUNTIME=""
 cleanup() {
-	local pid
+	local pid killer
 	for pid in "${PIDS[@]}"; do
 		# gdb is a tracked PID with Evolution as its own child,
 		# not a grandchild of this script; killing gdb alone would leave it
@@ -376,6 +376,24 @@ cleanup() {
 		pkill -CONT -P "$pid" 2>/dev/null
 		kill "$pid" 2>/dev/null
 	done
+	# gdb 17 can wait forever on an Evolution that starts a thread while it
+	# exits, and SIGTERM does not stop that wait. After the grace time, send
+	# SIGKILL to each tracked process that still runs, and to its children.
+	if [ "${#PIDS[@]}" -gt 0 ]; then
+		(
+			sleep "${GUI_SCENARIO_CLEANUP_GRACE:-30}" || exit 0
+			for pid in "${PIDS[@]}"; do
+				kill -0 "$pid" 2>/dev/null || continue
+				echo "gui-scenario: process $pid still runs after cleanup; sending SIGKILL" >&2
+				pkill -KILL -P "$pid" 2>/dev/null
+				kill -KILL "$pid" 2>/dev/null
+			done
+		) &
+		killer=$!
+		wait "${PIDS[@]}" 2>/dev/null
+		pkill -P "$killer" 2>/dev/null
+		kill "$killer" 2>/dev/null
+	fi
 	wait 2>/dev/null
 	PIDS=()
 	reap_keyring
