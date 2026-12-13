@@ -1072,6 +1072,19 @@ impl JmapStore {
         since: &State,
         held: usize,
     ) -> Result<MessageUpdate, StoreError> {
+        self.messages_since_into(mailbox, owner, since, held, |summary| summary)
+    }
+
+    /// [`Self::messages_since`], with each summary of a relist given to
+    /// `convert` as it arrives. See `MailSync::messages_since_into`.
+    pub fn messages_since_into<T>(
+        &self,
+        mailbox: &Id,
+        owner: Option<&Id>,
+        since: &State,
+        held: usize,
+        mut convert: impl FnMut(MessageSummary) -> T,
+    ) -> Result<MessageUpdate<T>, StoreError> {
         let (sync, account) = self.connection_for(owner)?;
         tracing::debug!(
             mailbox_id = mailbox.as_str(),
@@ -1080,7 +1093,7 @@ impl JmapStore {
             "fetching message changes"
         );
         match self.retried(&sync, || {
-            sync.messages_since_as(&account, mailbox, since, held)
+            sync.messages_since_into(&account, mailbox, since, held, &mut convert)
         }) {
             Ok(update) => {
                 tracing::debug!(

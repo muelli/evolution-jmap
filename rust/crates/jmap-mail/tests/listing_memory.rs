@@ -15,16 +15,19 @@ mod common;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::ffi::CString;
 use std::ptr;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicIsize, Ordering};
 
 use common::{Account, sync_against};
 use eds_sys::{
-    CAMEL_STORE_FOLDER_NONE, camel_folder_get_message_count, camel_folder_refresh_info_sync,
-    camel_store_get_folder_sync,
+    CAMEL_STORE_FOLDER_NONE, CamelFolder, camel_folder_get_folder_summary,
+    camel_folder_get_message_count, camel_folder_refresh_info_sync, camel_store_get_folder_sync,
 };
 use glib_sys::{GError, GFALSE};
 use gobject_sys::g_object_unref;
+use jmap_mail::summary::set_summary_state;
 use jmap_mock::{EmailSeed, MockServer};
+use jmap_proto::State;
 use jmap_proto::mail::{keyword, role};
 
 /// The system allocator, with a count of the live blocks of the process and
@@ -65,12 +68,12 @@ fn peak() -> isize {
     PEAK.load(Ordering::Relaxed)
 }
 
-/// The first refresh makes the row of each message when its `Email/get`
-/// arrives. Before, it kept a summary of each message until the last chunk
-/// arrived, made all rows, and then freed the summaries between the rows.
-#[test]
-fn a_first_refresh_holds_no_summary_of_each_message_beside_the_rows() {
-    const COUNT: isize = 1000;
+/// The count is for the whole process. Hold this lock for the full test, so
+/// that the tests do not count the blocks of each other.
+static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
+/// A mock server with `count` read messages in its Inbox, 5 to a get.
+fn server_with_inbox_of(count: isize) -> MockServer {
     let server = MockServer::builder().objects_in_get(5).start();
     let account_id = server.account_id();
     {
@@ -78,7 +81,7 @@ fn a_first_refresh_holds_no_summary_of_each_message_beside_the_rows() {
         let mut state = state.lock().unwrap();
         let account = state.account_mut(&account_id).unwrap();
         let inbox = account.seed_mailbox("Inbox", Some(role::INBOX));
-        for index in 0..COUNT {
+        for index in 0..count {
             account.seed_email(
                 EmailSeed::new(
                     inbox.clone(),
@@ -91,12 +94,11 @@ fn a_first_refresh_holds_no_summary_of_each_message_beside_the_rows() {
             );
         }
     }
-    let account = Account::open();
-    // A push refresh on another thread would list the folder first.
-    let hold = server.hold_event_source();
-    account.connect(sync_against(&server));
-    reset_peak();
-    let before = blocks();
+    server
+}
+
+/// The Inbox of `account`, not refreshed yet.
+fn open_inbox(account: &Account) -> *mut CamelFolder {
     let path = CString::new("Inbox").unwrap();
     let mut error: *mut GError = ptr::null_mut();
     // SAFETY: a live store, a NUL-terminated path that outlives the call, and
@@ -114,14 +116,42 @@ fn a_first_refresh_holds_no_summary_of_each_message_beside_the_rows() {
         !folder.is_null() && error.is_null(),
         "the Inbox did not open"
     );
+    folder
+}
 
+/// Refreshes `folder`, and returns the blocks that the refresh kept and the
+/// blocks that it held at its peak on top of these.
+fn refresh_blocks(folder: *mut CamelFolder) -> (isize, isize) {
+    reset_peak();
+    let before = blocks();
+    let mut error: *mut GError = ptr::null_mut();
     // SAFETY: a live folder, and an out-parameter that is writable and NULL.
     let ok = unsafe { camel_folder_refresh_info_sync(folder, ptr::null_mut(), &mut error) };
     let kept = blocks() - before;
     let extra = peak() - before - kept;
+    assert!(ok != GFALSE && error.is_null(), "the refresh failed");
+    (kept, extra)
+}
+
+/// The first refresh makes the row of each message when its `Email/get`
+/// arrives. Before, it kept a summary of each message until the last chunk
+/// arrived, made all rows, and then freed the summaries between the rows.
+#[test]
+fn a_first_refresh_holds_no_summary_of_each_message_beside_the_rows() {
+    let _serial = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    const COUNT: isize = 1000;
+    let server = server_with_inbox_of(COUNT);
+    let account = Account::open();
+    // A push refresh on another thread would list the folder first.
+    let hold = server.hold_event_source();
+    account.connect(sync_against(&server));
+    let folder = open_inbox(&account);
+
+    let (kept, extra) = refresh_blocks(folder);
     hold.release();
 
-    assert!(ok != GFALSE && error.is_null(), "the refresh failed");
     // SAFETY: `folder` is live.
     assert_eq!(
         unsafe { camel_folder_get_message_count(folder) },
@@ -133,6 +163,53 @@ fn a_first_refresh_holds_no_summary_of_each_message_beside_the_rows() {
     assert!(
         extra < 4 * COUNT,
         "a first refresh of {COUNT} messages, 5 to a get, held {extra} blocks more than \
+         it kept at its peak ({kept} blocks kept)"
+    );
+
+    // SAFETY: the one reference that `get_folder_sync` gave this test.
+    unsafe { g_object_unref(folder.cast()) };
+}
+
+/// A relist gets the full mailbox again, for example when the server cannot
+/// calculate the changes from the state of the folder. It makes the rows per
+/// `Email/get` chunk too, and makes no new row for a message that the folder
+/// already has.
+#[test]
+fn a_relist_holds_no_summary_of_each_message_beside_the_rows() {
+    let _serial = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    const COUNT: isize = 1000;
+    let server = server_with_inbox_of(COUNT);
+    let account = Account::open();
+    let hold = server.hold_event_source();
+    account.connect(sync_against(&server));
+    let folder = open_inbox(&account);
+    refresh_blocks(folder);
+    // SAFETY: `folder` is live and has a summary of this provider.
+    unsafe {
+        set_summary_state(
+            camel_folder_get_folder_summary(folder),
+            State::new("a state from some other server"),
+        );
+    }
+
+    let (kept, extra) = refresh_blocks(folder);
+    let calls = server.method_calls();
+    hold.release();
+
+    assert!(
+        calls.iter().filter(|call| *call == "Email/query").count() >= 2,
+        "the refresh did not list the mailbox again: {calls:?}"
+    );
+    // SAFETY: `folder` is live.
+    assert_eq!(
+        unsafe { camel_folder_get_message_count(folder) },
+        COUNT as i32
+    );
+    assert!(
+        extra < 4 * COUNT,
+        "a relist of {COUNT} messages, 5 to a get, held {extra} blocks more than \
          it kept at its peak ({kept} blocks kept)"
     );
 

@@ -55,7 +55,8 @@ SPDX-License-Identifier: GPL-3.0-or-later
   inbox of 20,000 messages, the peak memory of the open is about 16 MB lower,
   and about 12 MB less stays in use after it. The folder now also makes the
   row of each message when its batch arrives. This keeps about 10 MB less in
-  use after the open of the same inbox.
+  use after the open of the same inbox. A full reload of a folder, for
+  example after many changes on the server, now uses the same method.
 - When you redirected a message and chose *Send Later*, the scheduled send
   used the original sender and recipients of the message, not your address
   and the addresses you typed. Now a scheduled redirect goes to the

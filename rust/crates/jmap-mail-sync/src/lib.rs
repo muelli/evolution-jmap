@@ -126,8 +126,11 @@ pub enum ListingUpdate {
 /// caller has these rows. On the wire, a message that moved into this mailbox
 /// and a message with changed flags are the same delta. The existing row tells
 /// which of the two it is.
+///
+/// `T` is the type of each message of a relist. It is a [`MessageSummary`],
+/// unless the caller gives a conversion (see [`MailSync::messages_since_into`]).
 #[derive(Debug, Clone, PartialEq)]
-pub enum MessageUpdate {
+pub enum MessageUpdate<T = MessageSummary> {
     /// No mail in the account changed. Use the state for the next request.
     /// This state can be later than the state in the request.
     Unchanged(State),
@@ -141,10 +144,7 @@ pub enum MessageUpdate {
         absent: Vec<Id>,
     },
     /// The full mailbox listing, and the state of that listing.
-    Relisted {
-        state: State,
-        messages: Vec<MessageSummary>,
-    },
+    Relisted { state: State, messages: Vec<T> },
 }
 
 /// Synchronises one JMAP mail account.
@@ -488,12 +488,28 @@ impl MailSync {
         since: &State,
         held: usize,
     ) -> Result<MessageUpdate, SyncError> {
+        self.messages_since_into(account, mailbox, since, held, |summary| summary)
+    }
+
+    /// [`Self::messages_since_as`], with each summary of a relist given to
+    /// `convert` as its `Email/get` chunk arrives, as
+    /// [`Self::messages_into`] does. A delta does not use `convert`.
+    pub fn messages_since_into<T>(
+        &self,
+        account: &Id,
+        mailbox: &Id,
+        since: &State,
+        held: usize,
+        convert: impl FnMut(MessageSummary) -> T,
+    ) -> Result<MessageUpdate<T>, SyncError> {
         let changes = match self.client.all_changes(account, "Email", since) {
             Ok(changes) if changes.is_empty() => {
                 return Ok(MessageUpdate::Unchanged(changes.new_state));
             }
             Ok(changes) => changes,
-            Err(error) if error.needs_full_resync() => return self.relist_as(account, mailbox),
+            Err(error) if error.needs_full_resync() => {
+                return self.relist_into(account, mailbox, convert);
+            }
             Err(error) => return Err(error.into()),
         };
 
@@ -513,7 +529,7 @@ impl MailSync {
         // `destroyed` does not count, because this function does not fetch
         // those ids.
         if touched.len() > catch_up_limit(held, self.objects_in_get()) {
-            return self.relist_as(account, mailbox);
+            return self.relist_into(account, mailbox, convert);
         }
 
         let mut absent = changes.destroyed;
@@ -578,8 +594,13 @@ impl MailSync {
 
     /// The full mailbox listing, with its own state and not the state of the
     /// delta. [`MailSync::list_folders_since`] does the same for the folder tree.
-    fn relist_as(&self, account: &Id, mailbox: &Id) -> Result<MessageUpdate, SyncError> {
-        let (state, messages) = self.messages_as(account, mailbox)?;
+    fn relist_into<T>(
+        &self,
+        account: &Id,
+        mailbox: &Id,
+        convert: impl FnMut(MessageSummary) -> T,
+    ) -> Result<MessageUpdate<T>, SyncError> {
+        let (state, messages) = self.messages_into(account, mailbox, convert)?;
         Ok(MessageUpdate::Relisted { state, messages })
     }
 

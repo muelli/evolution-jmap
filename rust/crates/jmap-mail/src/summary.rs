@@ -744,18 +744,30 @@ pub struct ListedRow {
 ///
 /// The function does not add the row to the summary and does not take the
 /// summary lock. Camel lets the setters of a row run before the row is in the
-/// summary.
+/// summary. It makes no row for a message that the summary has a row for: a
+/// relist updates the flags and the labels of that row.
 ///
 /// # Safety
 ///
 /// `summary` must point at a live `CamelFolderSummary`.
 pub unsafe fn listed_row(summary: *mut CamelFolderSummary, message: &MessageSummary) -> ListedRow {
+    let key = c_string(message.uid.as_str());
+    // SAFETY: the summary is live by this function's contract, and the uid
+    // outlives each call. Each call takes the summary lock itself. `Owned`
+    // releases the reference of `summary_get`.
+    let row = unsafe {
+        let has_row = camel_folder_summary_check_uid(summary, key.as_ptr()) != GFALSE
+            && Owned::from_raw(camel_folder_summary_get(summary, key.as_ptr())).is_some();
+        match has_row {
+            true => None,
+            false => Owned::from_raw(new_message_info(summary, message)),
+        }
+    };
     ListedRow {
         uid: message.uid.clone(),
         flags: message.flags,
         tags: message.tags.clone(),
-        // SAFETY: the summary is live by this function's contract.
-        row: unsafe { Owned::from_raw(new_message_info(summary, message)) },
+        row,
     }
 }
 

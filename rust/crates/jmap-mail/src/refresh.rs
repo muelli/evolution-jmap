@@ -90,23 +90,16 @@ use jmap_backend_core::cancel::observe;
 use jmap_backend_core::error::fail_bool;
 use jmap_backend_core::marshal::read_string;
 use jmap_backend_core::trampoline::guard_bool;
-use jmap_mail_sync::MessageUpdate;
-use jmap_proto::{Id, State};
+use jmap_mail_sync::{MessageSummary, MessageUpdate};
+use jmap_proto::Id;
 
 use crate::changes::Changes;
 use crate::connect::StoreError;
 use crate::folder::{JmapFolder, parent_store};
 use crate::summary::{
-    ListedRow, adopt_origin, apply_delta, apply_listed_rows, apply_listing, clear_summary_state,
-    listed_row, set_summary_state, summary_rows, summary_state,
+    adopt_origin, apply_delta, apply_listed_rows, clear_summary_state, listed_row,
+    set_summary_state, summary_rows, summary_state,
 };
-
-/// The answer of the server to a refresh: an update of the rows, or the rows
-/// of a first listing.
-enum Listing {
-    Update(MessageUpdate),
-    Rows(State, Vec<ListedRow>),
-}
 
 /// Installs the folder's own vfuncs on a class whose first member is a
 /// `CamelFolderClass`.
@@ -193,51 +186,48 @@ pub(crate) unsafe extern "C" fn refresh_info_sync(
             // because the folder is the only side that has the count without
             // asking for it.
             //
-            // A first listing makes each row as its `Email/get` chunk arrives
-            // (see `ListedRow`), and adds the rows under one lock at the end.
+            // A listing makes each row as its `Email/get` chunk arrives (see
+            // `ListedRow`), and adds the rows under one lock at the end.
+            let row_of = |message: MessageSummary| listed_row(summary, &message);
             let update = match summary_state(summary) {
-                Some(since) => store
-                    .messages_since(mailbox, owner, &since, summary_rows(summary))
-                    .map(Listing::Update),
+                Some(since) => {
+                    store.messages_since_into(mailbox, owner, &since, summary_rows(summary), row_of)
+                }
                 None => store
-                    .messages_into(mailbox, owner, |message| listed_row(summary, &message))
-                    .map(|(state, rows)| Listing::Rows(state, rows)),
+                    .messages_into(mailbox, owner, row_of)
+                    .map(|(state, messages)| MessageUpdate::Relisted { state, messages }),
             };
             let update = match update {
                 Ok(update) => update,
                 Err(failure) => return fail_bool(error, &failure, StoreError::to_gerror),
             };
 
-            let rewrites_rows = !matches!(update, Listing::Update(MessageUpdate::Unchanged(_)));
+            let rewrites_rows = !matches!(update, MessageUpdate::Unchanged(_));
             let (state, changes) = match update {
                 // Nearly every poll, and the whole point of asking: the folder
                 // is already right, one round trip said so, and the only thing
                 // to record is that it is right as of a newer state.
-                Listing::Update(MessageUpdate::Unchanged(state)) => (state, Changes::new()),
+                MessageUpdate::Unchanged(state) => (state, Changes::new()),
                 // A delta says what this mailbox holds for the messages that
                 // moved and what it no longer holds; every row neither list
                 // names is left exactly where it is. Handing this to
                 // `apply_listing` would empty the folder — see
                 // [`crate::summary`].
-                Listing::Update(MessageUpdate::Changed {
+                MessageUpdate::Changed {
                     state,
                     present,
                     absent,
-                }) => {
+                } => {
                     forget_saved_state(summary);
                     (state, apply_delta(summary, &present, &absent))
                 }
-                // And the whole mailbox, when the server would not calculate a
-                // delta from the state this folder had. Reconciled rather than
-                // applied: a listing is the mailbox, so a row it does not name
-                // is a message that has left.
-                Listing::Update(MessageUpdate::Relisted { state, messages }) => {
+                // And the whole mailbox: a first listing, or a server that
+                // would not calculate a delta from the state of this folder.
+                // Reconciled rather than applied: a listing is the mailbox, so
+                // a row it does not name is a message that has left.
+                MessageUpdate::Relisted { state, messages } => {
                     forget_saved_state(summary);
-                    (state, apply_listing(summary, &messages))
-                }
-                Listing::Rows(state, rows) => {
-                    forget_saved_state(summary);
-                    (state, apply_listed_rows(summary, rows))
+                    (state, apply_listed_rows(summary, messages))
                 }
             };
             // Recorded after the rows and not before them, because what the
