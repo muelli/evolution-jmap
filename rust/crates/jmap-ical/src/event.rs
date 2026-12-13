@@ -1522,12 +1522,17 @@ fn local_offset_in_zone(observances: &[&ICalendarComponent], local: &str) -> Opt
 
 /// Returns whether a recurrence rule can be losslessly mapped to iCalendar.
 ///
-/// Returns `false` if `rscale`, `skip`, or `extra` fields are populated,
-/// or if any recurrence sub-part cannot be represented in an RFC 5545 `RRULE`.
+/// Returns `false` if `extra` is populated, `rscale` is set to anything other
+/// than canonical `"gregorian"`, `skip` is set to anything other than canonical
+/// `"omit"`, `interval` or `count` is zero, or any recurrence sub-part cannot
+/// be represented in an RFC 5545 `RRULE`.
 pub fn maps_recurrence_rule(rule: &RecurrenceRule) -> bool {
     rule.extra.is_empty()
-        && rule.rscale.is_none()
-        && rule.skip.is_none()
+        && rule
+            .rscale
+            .as_deref()
+            .is_none_or(|scale| scale == "gregorian")
+        && rule.skip.as_deref().is_none_or(|skip| skip == "omit")
         && writable(rule)
         && rule
             .by_day
@@ -1762,9 +1767,12 @@ pub fn excluded(patch: &Value) -> bool {
     patch.get("excluded") == Some(&Value::Bool(true))
 }
 
-/// Returns whether an `RRULE` has a non-empty frequency and valid `until` DATE-TIME.
+/// Returns whether an `RRULE` has a non-empty frequency, positive `interval`
+/// and `count` (when set), and a valid `until` DATE-TIME (when set).
 pub fn writable(rule: &RecurrenceRule) -> bool {
     !rule.frequency.is_empty()
+        && rule.interval.is_none_or(|interval| interval >= 1)
+        && rule.count.is_none_or(|count| count >= 1)
         && rule
             .until
             .as_deref()
@@ -2605,7 +2613,7 @@ pub fn parse_ical(text: &str) -> Result<ICalendar, ICalError> {
     check_structure(text)?;
 
     let mut parser = Parser::new(text);
-    let calendar = match parser.entry() {
+    let mut calendar = match parser.entry() {
         Entry::ICalendar(calendar) => calendar,
         _ => return Err(ICalError::NotACalendar),
     };
@@ -2625,8 +2633,83 @@ pub fn parse_ical(text: &str) -> Result<ICalendar, ICalError> {
         return Err(ICalError::NotACalendar);
     }
     check_depth(components)?;
+    restore_raw_rrules(text, &mut calendar);
 
     Ok(calendar)
+}
+
+/// Replace `calcard`'s parsed `RRULE` entries with their raw unfolded text so
+/// non-strict coercions (dropping `COUNT=0`/`INTERVAL=0`, taking `abs()` of
+/// negative counts or intervals, wrapping `u16` intervals, or injecting
+/// `RSCALE=GREGORIAN` on bare `SKIP`) do not hide invalid or unmodeled parts.
+fn restore_raw_rrules(text: &str, calendar: &mut ICalendar) {
+    let mut raw_by_component: Vec<Vec<String>> = Vec::new();
+    let mut stack: Vec<usize> = Vec::new();
+    let mut current: Option<usize> = None;
+    for line in unfold(text.strip_prefix('\u{feff}').unwrap_or(text)) {
+        let Some((header, value)) = split_unquoted_colon(&line) else {
+            continue;
+        };
+        let name = header.split(';').next().unwrap_or("");
+        if name.eq_ignore_ascii_case("BEGIN") {
+            if value.trim().is_empty() {
+                continue;
+            }
+            if let Some(parent) = current {
+                stack.push(parent);
+            }
+            let idx = raw_by_component.len();
+            raw_by_component.push(Vec::new());
+            current = Some(idx);
+        } else if name.eq_ignore_ascii_case("END") {
+            if value.trim().is_empty() {
+                continue;
+            }
+            current = stack.pop();
+        } else if name.eq_ignore_ascii_case("RRULE")
+            && let Some(idx) = current
+        {
+            raw_by_component[idx].push(value.to_owned());
+        }
+    }
+    if raw_by_component.len() != calendar.components.len() {
+        return;
+    }
+    for (component, raws) in calendar.components.iter_mut().zip(raw_by_component) {
+        if raws.is_empty() {
+            continue;
+        }
+        let rrule_count = component
+            .entries
+            .iter()
+            .filter(|entry| entry.name == ICalendarProperty::Rrule)
+            .count();
+        if rrule_count != raws.len() {
+            continue;
+        }
+        let mut raw_iter = raws.into_iter();
+        for entry in &mut component.entries {
+            if entry.name == ICalendarProperty::Rrule
+                && let Some(raw) = raw_iter.next()
+                && entry_param(entry, "ENCODING").is_none()
+            {
+                entry.values = vec![ICalendarValue::Text(raw)];
+            }
+        }
+    }
+}
+
+/// Split an iCalendar content line at the first `:` outside double quotes.
+fn split_unquoted_colon(line: &str) -> Option<(&str, &str)> {
+    let mut in_quotes = false;
+    for (idx, byte) in line.bytes().enumerate() {
+        match byte {
+            b'"' => in_quotes = !in_quotes,
+            b':' if !in_quotes => return Some((&line[..idx], &line[idx + 1..])),
+            _ => {}
+        }
+    }
+    None
 }
 
 pub fn check_structure(text: &str) -> Result<(), ICalError> {
@@ -5070,10 +5153,8 @@ pub fn rrule_to_rule(value: &str, ends: Ends) -> Option<RecurrenceRule> {
         };
         match key.to_ascii_uppercase().as_str() {
             "FREQ" => rule.frequency = value.to_ascii_lowercase(),
-            "INTERVAL" => rule.interval = value.parse().ok(),
-            "COUNT" => rule.count = value.parse().ok(),
-            // Drop subsequent rule parts if UNTIL lacks a valid date-time structure.
-            "UNTIL" if date_time_digits(value).is_none() => break,
+            "INTERVAL" => rule.interval = Some(to_positive_u32(value)),
+            "COUNT" => rule.count = Some(to_positive_u32(value)),
             "UNTIL" => rule.until = Some(read_until(value, ends)),
             "BYDAY" => rule.by_day = Some(value.split(',').map(to_nday).collect()),
             "BYMONTHDAY" => {
@@ -5087,8 +5168,9 @@ pub fn rrule_to_rule(value: &str, ends: Ends) -> Option<RecurrenceRule> {
             "BYWEEKNO" => {
                 rule.by_week_no = Some(value.split(',').map(to_month_day).collect());
             }
-            // Keep BYMONTH tokens verbatim.
-            "BYMONTH" => rule.by_month = Some(value.split(',').map(str::to_owned).collect()),
+            // Canonicalize valid leading-zero month numbers (`03` -> `3`) and
+            // keep leap months or invalid tokens verbatim so `month_token` rejects them.
+            "BYMONTH" => rule.by_month = Some(value.split(',').map(to_month).collect()),
             // Parse time-of-day parts with sentinel values. See [`to_time_of_day`].
             "BYSECOND" => rule.by_second = Some(value.split(',').map(to_time_of_day).collect()),
             "BYMINUTE" => rule.by_minute = Some(value.split(',').map(to_time_of_day).collect()),
@@ -5099,6 +5181,9 @@ pub fn rrule_to_rule(value: &str, ends: Ends) -> Option<RecurrenceRule> {
             }
             // Normalize WKST weekday token to lowercase (RFC 8984 §4.3.3).
             "WKST" => rule.first_day_of_week = Some(value.to_ascii_lowercase()),
+            // Normalize RSCALE and SKIP tokens to lowercase (RFC 7529, RFC 8984 §4.3.3).
+            "RSCALE" => rule.rscale = Some(value.to_ascii_lowercase()),
+            "SKIP" => rule.skip = Some(value.to_ascii_lowercase()),
             _ => {}
         }
     }
@@ -5144,4 +5229,30 @@ pub fn to_month_day(token: &str) -> i32 {
 /// Returns `u32::MAX` for invalid tokens to distinguish them from valid zero values.
 pub fn to_time_of_day(token: &str) -> u32 {
     token.parse().unwrap_or(u32::MAX)
+}
+
+/// Parse an `INTERVAL` or `COUNT` token into a positive integer.
+///
+/// Returns `0` for empty, non-digit, zero, or overflowing tokens so
+/// [`writable`] and [`maps_recurrence_rule`] refuse the rule rather than
+/// turning a bounded or malformed rule into an unbounded or default one.
+fn to_positive_u32(token: &str) -> u32 {
+    if !token.is_empty() && token.bytes().all(|byte| byte.is_ascii_digit()) {
+        token.parse().unwrap_or(0)
+    } else {
+        0
+    }
+}
+
+/// Canonicalize a valid RFC 5545 `monthnum` (`1*2DIGIT` in `1..=12`), stripping
+/// a single leading zero such as `03` -> `3`. Leap months (`5L`) and invalid
+/// tokens stay verbatim so [`month_token`] refuses them.
+fn to_month(token: &str) -> String {
+    if (1..=2).contains(&token.len())
+        && token.bytes().all(|byte| byte.is_ascii_digit())
+        && let Ok(month @ 1..=12) = token.parse::<u32>()
+    {
+        return month.to_string();
+    }
+    token.to_owned()
 }

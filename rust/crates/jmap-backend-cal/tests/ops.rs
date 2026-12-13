@@ -2850,3 +2850,84 @@ fn custom_vtimezone_with_rdate_transitions_roundtrips_through_mock_server() {
         "unrelated edit must preserve server timeZones with recurrenceOverrides"
     );
 }
+
+/// Creating an event whose `RRULE` uses non-Gregorian `RSCALE`, non-omit
+/// `SKIP`, malformed or zero `COUNT`/`INTERVAL`, or malformed `UNTIL` must be
+/// refused before reaching the mock server, while explicit default
+/// `RSCALE=GREGORIAN;SKIP=OMIT` creates cleanly.
+#[test]
+fn non_gregorian_or_malformed_rrule_create_is_refused_against_mock_server() {
+    let fixture = Fixture::start();
+    let sync = fixture.sync();
+
+    for bad_rrule in [
+        "FREQ=YEARLY;RSCALE=CHINESE;BYMONTH=1;BYMONTHDAY=1",
+        "FREQ=MONTHLY;RSCALE=GREGORIAN;SKIP=BACKWARD;BYMONTHDAY=31",
+        "FREQ=DAILY;COUNT=abc",
+        "FREQ=DAILY;COUNT=0",
+        "FREQ=DAILY;INTERVAL=0",
+        "FREQ=DAILY;UNTIL=whenever;BYMONTH=4",
+    ] {
+        let ics = format!(
+            "BEGIN:VCALENDAR\r\n\
+             VERSION:2.0\r\n\
+             PRODID:-//Test//EN\r\n\
+             BEGIN:VEVENT\r\n\
+             UID:bad-rrule@localhost\r\n\
+             DTSTART:20260601T090000\r\n\
+             DURATION:PT1H\r\n\
+             SUMMARY:Bad Recurrence\r\n\
+             RRULE:{bad_rrule}\r\n\
+             END:VEVENT\r\n\
+             END:VCALENDAR\r\n"
+        );
+        let err = sync
+            .save_component(&ics, None)
+            .expect_err(&format!("create with {bad_rrule} must be refused"));
+        assert!(
+            matches!(err, jmap_cal_sync::SyncError::Unsendable(_)),
+            "expected Unsendable for {bad_rrule}, got {err:?}"
+        );
+    }
+
+    let queried = fixture
+        .client()
+        .event_query(
+            &fixture.account_id,
+            jmap_proto::calendars::CalendarEventQueryFilter::in_calendar(fixture.ours.clone()),
+        )
+        .unwrap();
+    assert!(
+        queried.ids.is_empty(),
+        "no refused recurrence may be created on the server: {:?}",
+        queried.ids
+    );
+
+    let default_rrule_ics = "BEGIN:VCALENDAR\r\n\
+         VERSION:2.0\r\n\
+         PRODID:-//Test//EN\r\n\
+         BEGIN:VEVENT\r\n\
+         UID:default-rscale@localhost\r\n\
+         DTSTART:20260601T090000\r\n\
+         DURATION:PT1H\r\n\
+         SUMMARY:Gregorian Explicit Default\r\n\
+         RRULE:FREQ=YEARLY;RSCALE=GREGORIAN;SKIP=OMIT;BYMONTH=1\r\n\
+         END:VEVENT\r\n\
+         END:VCALENDAR\r\n";
+    let saved = sync
+        .save_component(default_rrule_ics, None)
+        .expect("explicit default RSCALE=GREGORIAN;SKIP=OMIT must create");
+    let stored = fixture
+        .client()
+        .event_get(&fixture.account_id, &[Id::from(saved.uid)])
+        .unwrap()
+        .list
+        .into_iter()
+        .next()
+        .expect("event stored");
+    let rule = stored.recurrence_rule.expect("rule stored");
+    assert_eq!(rule.frequency, "yearly");
+    assert_eq!(rule.rscale.as_deref(), Some("gregorian"));
+    assert_eq!(rule.skip.as_deref(), Some("omit"));
+    assert_eq!(rule.by_month.as_deref(), Some(&["1".to_owned()][..]));
+}

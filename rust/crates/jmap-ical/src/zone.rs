@@ -91,7 +91,7 @@ fn rule_onsets(rule: &str, start: &str, from: i64, year: i64) -> Option<Vec<i64>
     let (mut count, mut until, mut until_year) = (None, None, None);
     let (mut by_month, mut by_month_day, mut by_day): (_, Option<&str>, _) = (None, None, None);
     let (mut by_hour, mut by_minute, mut by_second) = (None, None, None);
-    for part in rule.split(';') {
+    for part in rule.split(';').filter(|part| !part.is_empty()) {
         let (key, value) = part.split_once('=')?;
         match key.to_ascii_uppercase().as_str() {
             "FREQ" => frequency = Some(value),
@@ -119,7 +119,10 @@ fn rule_onsets(rule: &str, start: &str, from: i64, year: i64) -> Option<Vec<i64>
             _ => return None,
         }
     }
-    if !frequency?.eq_ignore_ascii_case("YEARLY") || interval != 1 {
+    if !frequency?.eq_ignore_ascii_case("YEARLY")
+        || interval != 1
+        || count.is_some_and(|count| count < 1)
+    {
         return None;
     }
 

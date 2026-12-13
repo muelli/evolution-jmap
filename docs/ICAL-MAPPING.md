@@ -470,9 +470,9 @@ readable `RRULE`. It drops further lines. Evolution writes one line.
 | Part | JSCalendar | Written when |
 | :--- | :--- | :--- |
 | `FREQ` | `frequency` | always; a rule with no frequency is not written |
-| `COUNT` | `count` | set |
+| `COUNT` | `count` | set and positive (`>= 1`); `0` refuses the whole rule |
 | `UNTIL` | `until` | set and writable (section 5) |
-| `INTERVAL` | `interval` | not 1 |
+| `INTERVAL` | `interval` | positive (`>= 1`) and not 1; `0` refuses the whole rule |
 | `BYSECOND` / `BYMINUTE` / `BYHOUR` | `bySecond` / `byMinute` / `byHour` | values in 0..60 / 0..59 / 0..23 |
 | `BYDAY` | `byDay` (NDay) | every token is a weekday; ordinal non-zero and only with `MONTHLY`/`YEARLY` |
 | `BYMONTHDAY` | `byMonthDay` | values in -31..-1, 1..31; not with `WEEKLY` |
@@ -481,6 +481,8 @@ readable `RRULE`. It drops further lines. Evolution writes one line.
 | `BYMONTH` | `byMonth` | `1` to `12` without leading zero; leap months (`5L`) refused |
 | `BYSETPOS` | `bySetPosition` | values in -366..-1, 1..366; only beside another written `BY` part |
 | `WKST` | `firstDayOfWeek` | lowercase two-letter day; `mo` is not written |
+| `RSCALE` | `rscale` | read lowercased; not written (defaults `"gregorian"` only) |
+| `SKIP` | `skip` | read lowercased; not written (defaults `"omit"` only) |
 
 - The mapping writes each `BY` part whole or not at all. If it drops one value
   of a part, the rule describes a different recurrence.
@@ -489,21 +491,32 @@ readable `RRULE`. It drops further lines. Evolution writes one line.
   cache of EDS therefore compares equal. The mapping omits `WKST=MO` and
   `INTERVAL=1`, because libical drops them.
   `jmap-backend-cal/tests/marshal.rs` measures this.
-- `maps_recurrence_rule` is false in these cases: the rule has `rscale`,
-  `skip`, unmodeled members or an unwritable `UNTIL`, or the rule has a `BY`
-  part that the writer would omit. The mapping still writes a rule that it
-  refuses, as far as possible.
-- In: the mapping drops unknown parts. An `RSCALE=CHINESE` that the mapping
-  copied into JSCalendar would be rejected. The mapping keeps an unreadable
-  token in a form that the writer refuses (`0` for day numbers, `u32::MAX` for
-  time parts, the whole token for `BYDAY`). The save therefore sees the rule as
-  partly shown. It does not narrow the rule. `FREQ` must be one of the seven
-  frequencies. An `UNTIL` that has no date-time shape ends the parsing of the
-  rule.
+- `maps_recurrence_rule` is false in these cases: `rscale` is set to anything
+  other than canonical `"gregorian"`, `skip` is set to anything other than
+  canonical `"omit"`, `interval` or `count` is `0`, the rule has unmodeled
+  members or an unwritable `UNTIL`, or the rule has a `BY` part that the writer
+  would omit. The mapping still writes a writable rule that it refuses (such as
+  one with non-Gregorian `rscale` or non-omit `skip`), as far as possible; rules
+  with `interval: 0`, `count: 0`, or an unwritable `UNTIL` are not written at
+  all.
+- In: `parse_ical` preserves the raw unfolded `RRULE` value so parser coercions
+  do not drop `COUNT=0` or `INTERVAL=0` or negate negative numbers. The mapping
+  reads `RSCALE` and `SKIP` (lowercased) into `rscale` and `skip` so non-default
+  values are preserved on read and refused by `maps_recurrence_rule` rather than
+  silently becoming Gregorian. Unknown parts are dropped. The mapping keeps an
+  unreadable token in a form that the writer refuses (`0` for `COUNT`,
+  `INTERVAL`, and day numbers, `u32::MAX` for time parts, the raw string for
+  `UNTIL`, and the whole token for `BYDAY`). The save therefore sees the rule as
+  partly shown and does not narrow it or turn a bounded series into an infinite
+  one. `FREQ` must be one of the seven frequencies. A malformed `UNTIL` is kept
+  verbatim and does not stop later parts from being parsed.
 - Save: an edit replaces `recurrenceRule` whole. It leaves the rule alone if
   the rule of the server or the edited rule fails `maps_recurrence_rule`. A
   create with such a rule fails with `SyncError::Unsendable`. Filing one
-  occurrence where the user asked for a series would be worse.
+  occurrence or a corrupted Gregorian series where the user asked for a
+  different rule would be worse.
+
+Tests: `jmap-ical/tests/rrule_fidelity.rs`, `jmap-backend-cal/tests/ops.rs`.
 
 ### 3.10 Free/busy (`VFREEBUSY`)
 

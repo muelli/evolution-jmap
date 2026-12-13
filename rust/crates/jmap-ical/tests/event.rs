@@ -6464,22 +6464,10 @@ fn a_rules_unreadable_until_is_kept_rather_than_read_as_no_end_at_all() {
     }
 }
 
-/// The limit of the two tests above, measured rather than assumed: an `UNTIL`
-/// the *parser* refuses never reaches this mapping at all, so there is nothing
-/// here to notice it by.
-///
-/// A value with digits in the wrong places is read and handed on: that is the
-/// hostile `.ics` the tests above drive, and the one libical itself would pass :
-/// but a value that is no date-time in any shape takes the rest of the rule with
-/// it: what arrives is the frequency alone, and this crate cannot tell that from
-/// a rule written that way. On an event that is a recurrence shown as unbounded;
-/// on a `VTIMEZONE` observance it is a zone that keeps moving, which
-/// `an_observance_whose_until_cannot_be_read_costs_the_whole_zone` closes only
-/// for the values that get through. Closing it too means a reader that reports
-/// what it discarded: a narrowing below this crate, not a decision of its own.
-///
-/// Here as a canary: a parser that starts passing the value through turns this
-/// red, and whoever sees that should widen the refusal to cover it.
+/// A malformed `UNTIL` that has no date-time shape at all is kept verbatim
+/// rather than silently dropped, and trailing `RRULE` parts continue to parse.
+/// `maps_recurrence_rule` refuses the rule so a create or save cannot turn a
+/// bounded series into an unbounded one.
 #[test]
 fn an_until_no_parser_can_read_never_reaches_this_mapping() {
     let ics = concat!(
@@ -6496,9 +6484,10 @@ fn an_until_no_parser_can_read_never_reaches_this_mapping() {
         .recurrence_rule
         .expect("a rule came back");
 
-    assert_eq!(rules.until, None, "no end survived the parser");
-    assert_eq!(rules.by_month, None, "nor the part written beside it");
+    assert_eq!(rules.until.as_deref(), Some("whenever"));
+    assert_eq!(rules.by_month.as_deref(), Some(&["4".to_owned()][..]));
     assert_eq!(rules.frequency, "daily");
+    assert!(!maps_recurrence_rule(&rules));
 }
 
 /// A zone the document *names* is left to the reader on the way back in, as it
@@ -14994,7 +14983,8 @@ fn timezone_rule_observance_until_and_transition_offset_arithmetic() {
 #[test]
 fn recurrence_until_parser_refusal_and_unstateable_canary_matrix() {
     // Tests parser refusal boundaries and unstateable UNTIL handling:
-    // 1. Non-digit unparseable UNTIL (e.g. UNTIL=whenever) drops the token
+    // 1. Non-digit unparseable UNTIL (e.g. UNTIL=whenever) is preserved verbatim
+    //    without dropping trailing parts, and refused by maps_recurrence_rule.
     let ics_hostile = concat!(
         "BEGIN:VCALENDAR\r\n",
         "BEGIN:VEVENT\r\n",
@@ -15007,9 +14997,12 @@ fn recurrence_until_parser_refusal_and_unstateable_canary_matrix() {
     let parsed = ical_to_event(ics_hostile).expect("parse hostile rrule");
     let rule = parsed.recurrence_rule.expect("recurrence rule present");
     assert_eq!(
-        rule.until, None,
-        "unparseable UNTIL token dropped by parser/rrule_to_rule"
+        rule.until.as_deref(),
+        Some("whenever"),
+        "unparseable UNTIL token preserved verbatim for refusal"
     );
+    assert_eq!(rule.by_month.as_deref(), Some(&["4".to_owned()][..]));
+    assert!(!maps_recurrence_rule(&rule));
 
     // 2. Unstateable local date-times on export (e.g. month 13, day 30 of Feb)
     for invalid_until in ["2026-13-31T09:00:00", "whenever", "2026-02-30T09:00:00"] {
@@ -19995,11 +19988,12 @@ fn differential_oracle_rrule_rscale_calendar_scale_and_skip_isolation() {
     // RFC 8984 section 4.3.1 models rscale: String (default: "gregorian") and skip: String (default: "omit").
     // Stalwart v1.0.0 parses or drops RSCALE/SKIP depending on calendar engine support.
     // In jmap-ical:
-    // 1. Inbound rrule_to_rule drops unmodeled RSCALE and SKIP parts without polluting event.extra.
+    // 1. Inbound rrule_to_rule reads RSCALE and SKIP into RecurrenceRule.rscale and .skip
+    //    (lowercased) without polluting event.extra.
     // 2. Outbound event_to_ical does not emit RSCALE or SKIP.
-    // 3. maps_recurrence_rule strictly requires rule.rscale.is_none() && rule.skip.is_none(),
-    //    refusing any non-Gregorian recurrence rule to prevent EDS libical from failing or calculating
-    //    corrupted occurrences.
+    // 3. maps_recurrence_rule accepts only absent or canonical default ("gregorian" / "omit"),
+    //    refusing non-Gregorian recurrence rules and non-omit skip modes so EDS/libical
+    //    cannot corrupt them on create or save.
     let rscale_ics = "BEGIN:VCALENDAR\r\n\
 VERSION:2.0\r\n\
 PRODID:-//Example Exporter//EN\r\n\
@@ -20014,31 +20008,31 @@ END:VCALENDAR\r\n";
 
     let ev = ical_to_event(rscale_ics).expect("parse rscale rrule");
     let rule = ev.recurrence_rule.as_ref().expect("rule present");
-    assert_eq!(rule.rscale, None);
-    assert_eq!(rule.skip, None);
+    assert_eq!(rule.rscale.as_deref(), Some("islamic"));
+    assert_eq!(rule.skip.as_deref(), Some("forward"));
     assert!(
         rule.extra.is_empty(),
-        "RSCALE and SKIP must not pollute event.extra"
+        "RSCALE and SKIP must not pollute rule.extra"
     );
     assert!(
         ev.extra.is_empty(),
-        "event.extra must remain empty after dropping RSCALE and SKIP"
+        "event.extra must remain empty after reading RSCALE and SKIP"
     );
-    assert!(maps_recurrence_rule(rule));
+    assert!(!maps_recurrence_rule(rule));
 
-    // If a rule explicitly sets rscale or skip, maps_recurrence_rule refuses it
-    let mut non_gregorian_rule = rule.clone();
+    // If a rule explicitly sets non-default rscale or skip, maps_recurrence_rule refuses it
+    let mut non_gregorian_rule = RecurrenceRule::new("yearly");
     non_gregorian_rule.rscale = Some("islamic".to_string());
     assert!(
         !maps_recurrence_rule(&non_gregorian_rule),
-        "recurrence rule with rscale must be refused by maps_recurrence_rule"
+        "recurrence rule with non-Gregorian rscale must be refused by maps_recurrence_rule"
     );
 
-    let mut skip_rule = rule.clone();
+    let mut skip_rule = RecurrenceRule::new("yearly");
     skip_rule.skip = Some("forward".to_string());
     assert!(
         !maps_recurrence_rule(&skip_rule),
-        "recurrence rule with skip must be refused by maps_recurrence_rule"
+        "recurrence rule with non-omit skip must be refused by maps_recurrence_rule"
     );
 }
 
@@ -20315,7 +20309,7 @@ END:VCALENDAR\r\n";
     assert!(!unb_out.contains("COUNT="));
     assert!(!unb_out.contains("UNTIL="));
 
-    // Malformed non-numeric count is ignored on parse
+    // Malformed non-numeric count becomes sentinel 0 and is refused rather than becoming infinite
     let malformed_count_ics = "BEGIN:VCALENDAR\r\n\
 VERSION:2.0\r\n\
 PRODID:-//Example Exporter//EN\r\n\
@@ -20330,7 +20324,8 @@ END:VCALENDAR\r\n";
 
     let mal_ev = ical_to_event(malformed_count_ics).expect("parse malformed count");
     let mal_rule = mal_ev.recurrence_rule.as_ref().expect("rule present");
-    assert_eq!(mal_rule.count, None);
+    assert_eq!(mal_rule.count, Some(0));
+    assert!(!maps_recurrence_rule(mal_rule));
 }
 
 #[test]
@@ -24119,7 +24114,7 @@ fn differential_oracle_rrule_malformed_until_break_and_unstateable_date() {
     // 2. Date-shaped invalid instant (e.g. UNTIL=20261301T000000Z, month 13) is kept verbatim.
     //    maps_recurrence_rule flags it as unstateable, preventing corruption on save.
 
-    // 1. Syntactically malformed UNTIL: parsing halts, subsequent BYDAY dropped
+    // 1. Syntactically malformed UNTIL: kept verbatim, trailing BYDAY still parsed, rule refused
     let malformed_until_ics = "BEGIN:VCALENDAR\r\n\
 VERSION:2.0\r\n\
 PRODID:test\r\n\
@@ -24133,11 +24128,17 @@ END:VCALENDAR\r\n";
     let ev = ical_to_event(malformed_until_ics).expect("parse malformed until");
     let rule = ev.recurrence_rule.expect("rule present");
     assert_eq!(rule.frequency, "daily");
-    assert_eq!(rule.until, None, "unparseable UNTIL dropped");
     assert_eq!(
-        rule.by_day, None,
-        "parts after malformed UNTIL are not parsed (break)"
+        rule.until.as_deref(),
+        Some("notadate"),
+        "unparseable UNTIL kept verbatim"
     );
+    assert_eq!(
+        rule.by_day.as_deref(),
+        Some(&[NDay::new("mo"), NDay::new("tu")][..]),
+        "parts after malformed UNTIL continue to parse"
+    );
+    assert!(!maps_recurrence_rule(&rule));
 
     // 2. Structurally valid date-time shape with non-existent calendar date
     let bad_date_until_ics = "BEGIN:VCALENDAR\r\n\
@@ -29983,9 +29984,10 @@ fn differential_oracle_rrule_to_rule_inbound_parsing_and_sentinel_handling() {
     // Inbound Recurrence Rule Parsing, Token Sentinels (0 vs u32::MAX),
     // and Malformed UNTIL Truncation Canary.
 
-    // 1. Malformed UNTIL truncation canary:
+    // 1. Malformed UNTIL preservation:
     // When UNTIL has no date-time shape at all (e.g. UNTIL=whenever),
-    // rrule_to_rule immediately breaks, dropping trailing rule parts.
+    // rrule_to_rule keeps it verbatim and continues parsing trailing parts,
+    // while maps_recurrence_rule refuses the rule.
     let ics_canary = concat!(
         "BEGIN:VCALENDAR\r\n",
         "VERSION:2.0\r\n",
@@ -30000,15 +30002,22 @@ fn differential_oracle_rrule_to_rule_inbound_parsing_and_sentinel_handling() {
     let ev_canary = ical_to_event(ics_canary).expect("parse event with canary until");
     let rule_canary = ev_canary.recurrence_rule.expect("rule present");
     assert_eq!(rule_canary.frequency, "daily");
-    assert_eq!(rule_canary.until, None, "unshaped UNTIL drops until");
     assert_eq!(
-        rule_canary.interval, None,
-        "unshaped UNTIL canary breaks parsing so trailing INTERVAL is dropped"
+        rule_canary.until.as_deref(),
+        Some("whenever"),
+        "unshaped UNTIL kept verbatim"
     );
     assert_eq!(
-        rule_canary.count, None,
-        "unshaped UNTIL canary breaks parsing so trailing COUNT is dropped"
+        rule_canary.interval,
+        Some(5),
+        "trailing INTERVAL still parsed after unshaped UNTIL"
     );
+    assert_eq!(
+        rule_canary.count,
+        Some(10),
+        "trailing COUNT still parsed after unshaped UNTIL"
+    );
+    assert!(!maps_recurrence_rule(&rule_canary));
 
     // 2. Signed ordinals on BYDAY (+2MO, -1FR) and explicit plus stripping
     let ics_byday = concat!(
@@ -32335,7 +32344,7 @@ END:VCALENDAR\r\n";
     let until_rule = ev_until.recurrence_rule.expect("until rule present");
     assert_eq!(until_rule.until.as_deref(), Some("2026-12-31T23:59:59"));
 
-    // 3. Malformed UNTIL truncation (parts following broken UNTIL are dropped)
+    // 3. Malformed UNTIL preservation (kept verbatim, trailing parts preserved, rule refused)
     let ics_malformed_until = "BEGIN:VCALENDAR\r\n\
 VERSION:2.0\r\n\
 PRODID:-//Test//EN\r\n\
@@ -32347,14 +32356,17 @@ END:VEVENT\r\n\
 END:VCALENDAR\r\n";
     let ev_malformed = ical_to_event(ics_malformed_until).expect("parse malformed until event");
     let malformed_rule = ev_malformed.recurrence_rule.expect("rule present");
-    assert!(
-        malformed_rule.until.is_none(),
-        "malformed UNTIL is discarded"
+    assert_eq!(
+        malformed_rule.until.as_deref(),
+        Some("NOT-A-DATE"),
+        "malformed UNTIL is preserved verbatim"
     );
-    assert!(
-        malformed_rule.by_month.is_none(),
-        "parts after malformed UNTIL are truncated"
+    assert_eq!(
+        malformed_rule.by_month.as_deref(),
+        Some(&["8".to_owned()][..]),
+        "parts after malformed UNTIL are preserved"
     );
+    assert!(!maps_recurrence_rule(&malformed_rule));
 
     // 4. Sentinel preservation for unparseable subcomponents
     let ics_sentinel = "BEGIN:VCALENDAR\r\n\
@@ -35484,13 +35496,17 @@ fn differential_oracle_inbound_rrule_parsing_and_until_offset_resolution() {
     // 3. Missing FREQ returns None
     assert!(jmap_ical::event::rrule_to_rule("INTERVAL=2;COUNT=5", ends_utc).is_none());
 
-    // 4. UNTIL with missing date-time digits terminates loop (break) and drops trailing parts
+    // 4. UNTIL with missing date-time digits is preserved verbatim and trailing parts still parse
     let rule_malformed_until =
         jmap_ical::event::rrule_to_rule("FREQ=DAILY;UNTIL=whenever;BYDAY=MO", ends_utc)
-            .expect("parse before break");
+            .expect("parse rule with malformed until");
     assert_eq!(rule_malformed_until.frequency, "daily");
-    assert_eq!(rule_malformed_until.until, None);
-    assert_eq!(rule_malformed_until.by_day, None);
+    assert_eq!(rule_malformed_until.until.as_deref(), Some("whenever"));
+    assert_eq!(
+        rule_malformed_until.by_day.as_deref(),
+        Some(&[NDay::new("mo")][..])
+    );
+    assert!(!maps_recurrence_rule(&rule_malformed_until));
 
     // 5. UNTIL with valid date-time digits but invalid calendar date is preserved for gating
     let rule_bad_date =
@@ -38772,14 +38788,18 @@ fn differential_oracle_rrule_to_rule_ast_tokenization_and_sentinels() {
     assert_eq!(rule.count, Some(5));
     assert_eq!(rule.first_day_of_week.as_deref(), Some("su"));
 
-    // 2. Truncation on malformed UNTIL syntax (missing date-time digits)
+    // 2. Malformed UNTIL syntax preserved verbatim while trailing parts still parse
     let malformed_until = "FREQ=WEEKLY;UNTIL=GARBAGE;BYDAY=MO";
     let rule_truncated =
         jmap_ical::event::rrule_to_rule(malformed_until, jmap_ical::event::Ends::At("+0000"))
-            .expect("truncated rule");
+            .expect("parsed rule");
     assert_eq!(rule_truncated.frequency, "weekly");
-    assert_eq!(rule_truncated.until, None);
-    assert_eq!(rule_truncated.by_day, None);
+    assert_eq!(rule_truncated.until.as_deref(), Some("GARBAGE"));
+    assert_eq!(
+        rule_truncated.by_day.as_deref(),
+        Some(&[NDay::new("mo")][..])
+    );
+    assert!(!maps_recurrence_rule(&rule_truncated));
 
     // 3. to_nday signed ordinal decomposition and zero-ordinal rejection
     let nday_pos = jmap_ical::event::to_nday("2MO");
@@ -40925,16 +40945,17 @@ fn differential_oracle_rrule_parsing_token_decomposition_and_sentinels() {
     assert_eq!(days[1].day, "fr");
     assert_eq!(days[1].nth_of_period, Some(-1));
 
-    // 2. Truncation on malformed UNTIL (no date-time digits)
+    // 2. Malformed UNTIL preserved verbatim without dropping trailing COUNT
     let malformed_until = "FREQ=DAILY;UNTIL=MALFORMED_NO_DIGITS;COUNT=5";
-    let truncated = jmap_ical::event::rrule_to_rule(
+    let preserved = jmap_ical::event::rrule_to_rule(
         malformed_until,
         jmap_ical::event::Ends::In(jmap_ical::event::Zoned::named(None)),
     )
     .expect("parsed base");
-    assert_eq!(truncated.frequency, "daily");
-    assert!(truncated.until.is_none());
-    assert!(truncated.count.is_none()); // COUNT was after UNTIL and dropped by break
+    assert_eq!(preserved.frequency, "daily");
+    assert_eq!(preserved.until.as_deref(), Some("MALFORMED_NO_DIGITS"));
+    assert_eq!(preserved.count, Some(5));
+    assert!(!maps_recurrence_rule(&preserved));
 
     // 3. Leading plus sign in to_nday
     let plus_day = jmap_ical::event::to_nday("+3TU");

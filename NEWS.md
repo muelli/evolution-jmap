@@ -7,6 +7,14 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 ## 0.8.2 (unreleased)
 
+- Importing a recurring `.ics` event or invitation with a non-Gregorian calendar
+  scale (`RSCALE`), a non-default skip mode (`SKIP`), a malformed or zero
+  `COUNT`/`INTERVAL`, or a malformed `UNTIL` silently dropped those parts,
+  turning non-Gregorian series into Gregorian ones and finite series into
+  unbounded ones. Now the calendar mapping preserves `RSCALE` and `SKIP`, keeps
+  malformed `UNTIL` values verbatim without dropping trailing rule parts, and
+  refuses unsupported or non-positive recurrence rules cleanly instead of
+  storing a corrupted series.
 - Importing an `.ics` file or invitation with a custom `VTIMEZONE` whose
   daylight-saving or standard-time transitions were listed as `RDATE` dates
   silently dropped those transitions on the server, and `recurrenceOverrides`
