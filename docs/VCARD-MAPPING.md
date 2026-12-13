@@ -69,13 +69,14 @@ This table shows where the code lives:
 | **`X-EVOLUTION-VIDEO-URL`** | `X-JMAP-KEY` | `card.links` (`Link.uri`, `kind: "video"`) | `E_CONTACT_VIDEO_URL` | `states_link`, `maps_link_kind` | EDS video stream URL field. Maps to `links` with `kind: "video"`. |
 | **`CALURI`** | `X-JMAP-KEY` | `card.calendars` (`Calendar.uri`, `kind: "calendar"`) | `E_CONTACT_CALENDAR_URI` | `states_calendar`, `calendar_property`, `calendar_kind` | vCard 4.0 property. The mapping emits it on vCard 3.0 for compatibility with EDS 3.52. `ICSCALENDAR` is excluded. |
 | **`FBURL`** | `X-JMAP-KEY` | `card.calendars` (`Calendar.uri`, `kind: "freeBusy"`) | `E_CONTACT_FREEBUSY_URL` | `states_calendar`, `calendar_property`, `calendar_kind` | vCard 4.0 property. The mapping emits it on vCard 3.0 for compatibility with EDS 3.52. |
-| **`ANNIVERSARY`** | `X-JMAP-KEY`, `VALUE=date` | `card.anniversaries` (`kind: "wedding"`, `date`) | `E_CONTACT_ANNIVERSARY` | `read_anniversary`, `Day` | Standard anniversary property of vCard 4.0 (RFC 6350 §6.4.3). Maps to `kind: "wedding"`. Output emits both `X-EVOLUTION-ANNIVERSARY` (EDS 3.52) and `ANNIVERSARY` (EDS 3.60 and later). |
+| **`ANNIVERSARY`** | `X-JMAP-KEY`, `VALUE=date` | `card.anniversaries` (`kind: "wedding"`, `date`) | `E_CONTACT_ANNIVERSARY` | `read_anniversary`, `read_entry_partial_date`, `PartialDate`, `Day` | Standard anniversary property of vCard 4.0 (RFC 6350 §6.2.6). Maps to `kind: "wedding"`. Input parses full and partial dates (`--MM-DD`, `--MMDD`, `YYYY-MM`, `YYYY`, `--MM`, `---DD`, `X-APPLE-OMIT-YEAR`) and rejects `VALUE=text`. Output emits both `X-EVOLUTION-ANNIVERSARY` (EDS 3.52) and `ANNIVERSARY` (EDS 3.60 and later) for complete dates with year 1000 or later. |
+| **`DEATHDATE`** | `X-JMAP-KEY`, `VALUE=date` | `card.anniversaries` (`kind: "death"`, `date`) | (EDS 3.60+ only) | `read_anniversary`, `read_entry_partial_date`, `PartialDate` | Standard death date property (RFC 6474 §2.3, RFC 9555 §2.5.1). Input imports full and partial dates as `kind: "death"` and rejects `VALUE=text`. Output omits `death` for EDS 3.56 compatibility while `PatchObject` preserves server entries. |
 | **`RELATED`** | `TYPE` (`spouse`, `partner`, `manager`, `assistant`, custom) | `card.related_to` (Key = Person Name, `relation: { "<type>": true }`) | `E_CONTACT_SPOUSE`, `_MANAGER`, `_ASSISTANT` | `names_a_person`, `vcard_to_card` | Standard relationship property of vCard 4.0 (RFC 6350 §6.6.6). `TYPE=spouse` or `partner` maps to `spouse`. `TYPE=manager` maps to `manager`. `TYPE=assistant` maps to `assistant`. A custom relation maps if `names_a_person` holds. Output normalizes to the standard `X-EVOLUTION-*` properties. |
 | **`IMPP`** | `TYPE` (`WORK`, `HOME`), `PREF`, `X-JMAP-KEY` | `card.online_services` (`service`, `user`, `contexts`, `pref`) | `E_CONTACT_IM_<SERVICE>_HOME_1..3`, `_WORK_1..3` | `SERVICE_SCHEMES`, `plain_handle`, `vcard_to_card` | Standard instant messaging property of vCard 4.0 (RFC 4770 / RFC 6350 §6.4.3). The mapping maps the URI schemes (`xmpp:`, `skype:`, `matrix:`, `aim:`, `icq:`, `msn:`, `yahoo:`, `groupwise:`, `gg:`, `gtalk:`) to the matching service handle. It rejects action and query URIs. Output normalizes to the slotted `X-` properties (`X-JABBER`, `X-SKYPE`, `X-MATRIX`, and so on). |
 | **`PHOTO`** | `TYPE`, `MEDIATYPE`, `ENCODING=b`, `VALUE=uri`, `X-JMAP-KEY` | `card.media` (`Media.uri`, `media_type`, `kind: "photo"`) | `E_CONTACT_PHOTO` | `photo`, `read_photo`, `states_media`, `same_photo`, `image_subtype` | The mapping maps only `kind: "photo"`. Input accepts RFC 2397 `data:` URIs (directly, without double base64 encoding), direct HTTP/HTTPS URIs without `VALUE=uri`, and `MEDIATYPE` parameters (RFC 6350 §5.7). Output uses the canonical vCard 3.0 base64 with `ENCODING=b`. EDS drops `X-JMAP-KEY` when the user edits the photo. `same_photo` pairs the photos again. |
 | **`CATEGORIES`** | | `card.keywords` (`Set<String>`) | `E_CONTACT_CATEGORY_LIST` | `drawn_tags`, `read_keywords`, `states_keyword` | The mapping emits one sorted line. The values are comma-separated on the wire. Trimming protection: the mapping omits tags with leading or trailing whitespace or carriage returns. This prevents corruption in EDS. |
-| **`BDAY`** | `X-JMAP-KEY` | `card.anniversaries` (`kind: "birth"`, `date`) | `E_CONTACT_BIRTH_DATE` | `read_anniversary`, `states_anniversary`, `anniversary_date`, `states_a_point_in_time`, `Day` | One calendar day, formatted `YYYY-MM-DD`. The mapping omits truncated or bare years (`1984`) and years below 1000. This prevents the corruption that EDS causes when it clamps a date (`1000..=9999`). The mapping converts a `Timestamp` to its UTC day. |
-| **`X-EVOLUTION-ANNIVERSARY`** | `X-JMAP-KEY` | `card.anniversaries` (`kind: "wedding"`, `date`) | `E_CONTACT_ANNIVERSARY` | `read_anniversary`, `states_anniversary`, `anniversary_date` | Wedding anniversary field of EDS 3.52. The date validation and the clamping rule for years of 1000 and later are the same as for `BDAY`. Output emits both `X-EVOLUTION-ANNIVERSARY` and `ANNIVERSARY` for compatibility with both versions. The mapping drops `kind: "death"`. |
+| **`BDAY`** | `X-JMAP-KEY`, `X-APPLE-OMIT-YEAR` | `card.anniversaries` (`kind: "birth"`, `date`) | `E_CONTACT_BIRTH_DATE` | `read_anniversary`, `read_entry_partial_date`, `states_anniversary`, `anniversary_date`, `states_a_point_in_time`, `PartialDate`, `Day` | Input parses complete days and RFC 6350/9555 partial dates (`--MM-DD`, `--MMDD`, `YYYY-MM`, `YYYY`, `--MM`, `---DD`, `X-APPLE-OMIT-YEAR`) into `PartialDate` and rejects `VALUE=text`. Output formats complete days (`YYYY-MM-DD`) and omits partial dates and years below 1000 so EDS 3.56 cannot clamp them (`1000..=9999`). Output converts a `Timestamp` to its UTC day. |
+| **`X-EVOLUTION-ANNIVERSARY`** | `X-JMAP-KEY` | `card.anniversaries` (`kind: "wedding"`, `date`) | `E_CONTACT_ANNIVERSARY` | `read_anniversary`, `read_entry_partial_date`, `states_anniversary`, `anniversary_date` | Wedding anniversary field of EDS 3.52. Input parses full and partial dates; output writes complete dates with year 1000 or later on both `X-EVOLUTION-ANNIVERSARY` and `ANNIVERSARY` for compatibility with both EDS versions. |
 | **`X-EVOLUTION-SPOUSE`** | | `card.related_to` (Key = Person Name, `relation: { "spouse": true }`) | `E_CONTACT_SPOUSE` | `states_spouse`, `states_nothing_but_the_marriage`, `names_a_person` | The key in the JSContact `related_to` is the name of the spouse (RFC 9555 §2.9.5). No `X-JMAP-KEY` is necessary. The mapping drops keys that are not a person (for example URIs). |
 | **`X-EVOLUTION-MANAGER`** | | `card.related_to` (Key = Person Name, `relation: { "manager": true }`) | `E_CONTACT_MANAGER` | `states_manager`, `names_a_person` | The key in the JSContact `related_to` is the name of the manager (RFC 9553 §2.1.8). No `X-JMAP-KEY` is necessary. The mapping drops keys that are not a person (for example URIs). |
 | **`X-EVOLUTION-ASSISTANT`** | | `card.related_to` (Key = Person Name, `relation: { "assistant": true }`) | `E_CONTACT_ASSISTANT` | `states_assistant`, `names_a_person` | The key in the JSContact `related_to` is the name of the assistant (RFC 9553 §2.1.8). No `X-JMAP-KEY` is necessary. The mapping drops keys that are not a person (for example URIs). |
@@ -107,7 +108,7 @@ This table shows where the code lives:
 | **`itemN.PROPERTY`** | `X-ABLabel` companion | (associated property) | (associated EDS slot) | `clean_apple_label`, `vcard_to_card` | Apple property groups (RFC 2426 §2.1.1). `calcard` parses the group prefix. The companion `X-ABLabel` maps contexts (`Work`, `Home`), features (`Mobile`, `Pager`, `Fax`) or custom labels. |
 | **`X-ABLabel`** | | `extra["label"]` or mapped context/feature | | `clean_apple_label`, `vcard_to_card` | Apple label annotation. The mapping unwraps the markers (`_$!<Label>!$_`). Standard labels map to JSContact contexts and features. The mapping preserves custom labels in `extra["label"]`. |
 | **`X-ABRELATEDNAMES`** | `X-ABLabel` | `card.related_to` (Key = Person Name) | `E_CONTACT_SPOUSE`, `_MANAGER`, `_ASSISTANT` | `clean_apple_label`, `vcard_to_card` | Apple relationship property. The group companion `X-ABLabel` selects the relation type (`spouse`, `manager`, `assistant`, custom). Output normalizes to the standard `X-EVOLUTION-*` properties. |
-| **`X-ABDATE`** | `X-ABLabel` | `card.anniversaries` (`kind`, `date`) | `E_CONTACT_ANNIVERSARY` | `clean_apple_label`, `read_day` | Apple date property. The group companion `X-ABLabel` selects the anniversary kind (`wedding`, `birth`, custom). Output normalizes to `X-EVOLUTION-ANNIVERSARY` / `BDAY`. |
+| **`X-ABDATE`** | `X-ABLabel`, `X-APPLE-OMIT-YEAR` | `card.anniversaries` (`kind`, `date`) | `E_CONTACT_ANNIVERSARY` | `clean_apple_label`, `read_entry_partial_date` | Apple date property. The group companion `X-ABLabel` selects the anniversary kind (`wedding`, `birth`, `death`, custom). Input parses full and partial dates (including `X-APPLE-OMIT-YEAR`). Output normalizes complete `birth` and `wedding` dates to `BDAY` / `X-EVOLUTION-ANNIVERSARY`. |
 
 ---
 
@@ -188,27 +189,31 @@ This table shows where the code lives:
 - The mapping does not fill `Title.organizationId`. vCard does not say to which
   organization a title belongs.
 
-### 3.6 Dates (`BDAY`, `ANNIVERSARY`, `X-EVOLUTION-ANNIVERSARY`)
+### 3.6 Dates (`BDAY`, `ANNIVERSARY`, `X-EVOLUTION-ANNIVERSARY`, `DEATHDATE`)
 
 - `BDAY` is `kind: "birth"`. `ANNIVERSARY` and `X-EVOLUTION-ANNIVERSARY` are
-  `kind: "wedding"`.
+  `kind: "wedding"`. `DEATHDATE` (RFC 6474 §2.3) is `kind: "death"`.
 - EDS 3.52 reads the wedding date only from `X-EVOLUTION-ANNIVERSARY`. EDS 3.60
   reads it only from `ANNIVERSARY` (see `docs/eds-version-matrix.md`, (B)). The
   output writes both lines with the same key. The input merges them into one
   entry.
+- Input parses full dates and RFC 6350/9555 partial dates (`--MM-DD`, `--MMDD`,
+  `YYYY-MM`, `YYYY`, `--MM`, `---DD`, and Apple `X-APPLE-OMIT-YEAR`) into
+  JSContact `PartialDate` objects (`RFC 9553 §1.5.2`). It rejects `VALUE=text`
+  free-text dates and invalid or ambiguous shapes (such as 6-digit `YYYYMM`).
 - `libebook-contacts` clamps a date to the years 1000 to 9999. A date that it
   cannot parse (a bare year, `1984-05`, `--05-20`) becomes year 0. An edit in
   Evolution would then save `1000-01-01`. `anniversary_date` therefore writes
   only complete dates with a year of 1000 or later. `states_anniversary` is
-  false for other dates and for other kinds (`death`, custom). The save then
-  leaves them alone on the server.
+  false for partial dates, ancient years, and other kinds (`death`, custom).
+  The save then leaves them alone on the server.
 - The mapping writes a `Timestamp` as its UTC day. `states_a_point_in_time`
   tells the save path to replace the whole value if the user edits the day.
 - `normalize_vcard_dates` rewrites input dates in extended form (`1985-04-12`)
-  to basic form (`19850412`) before `calcard` parses them. `calcard` reads the
-  extended form of a date-only value only to the month. The function does not
-  change partial dates, text values and other properties. The output uses the
-  extended form.
+  to basic form (`19850412`) before `calcard` parses them, preserves truncated
+  partial dates (`--MM-DD`, `--MMDD`, `--MM`, `---DD`) and offset timestamps
+  across `calcard` parsing, and marks invalid non-`VALUE=text` date values so
+  `calcard` cannot guess a date from them. The output uses the extended form.
 
 ### 3.7 Instant messaging (`X-AIM`, `X-JABBER`, ..., `IMPP`)
 
@@ -429,8 +434,8 @@ code differs because the EDS vCard 3.0 profile requires it.
 | 2.5.5 `N` | Extended parts: `surname2`, `generation`, `JSCOMPS`, `SORT-AS`. | The mapping ignores them. `sortAs` stays in memory and is not written. | Deliberate divergence: vCard 3.0 has no such slots. |
 | 2.5.6 `NICKNAME` | `NICKNAME` gives `nicknames[*].name`. | Each line becomes one keyed nickname. Commas stay in the text (`maps_nicknames_onto_nickname_lines`, `a_nickname_that_reads_as_a_list_is_still_one_nickname`). | Match |
 | 2.5.6 `NICKNAME` | `TYPE` and `PREF` convert to `contexts` and `pref`. | Input converts both. Output writes neither (`nickname_type_and_pref_parameters_parse_and_normalize_to_eds_profile`). | Deliberate divergence: RFC 2426 `NICKNAME` has no `TYPE` or `PREF`. |
-| 2.5.1 `BDAY`, `ANNIVERSARY` | They give `anniversaries` of kind `birth` and `wedding`. | The writer emits `BDAY`, and both `X-EVOLUTION-ANNIVERSARY` and `ANNIVERSARY` for a wedding. The reader accepts all three and Apple date aliases. Only full days cross. | Partial: day values only. |
-| 2.5.1 `BIRTHPLACE`, `DEATHDATE`, `DEATHPLACE` | They give anniversary objects of kind `death` and place data. | The reader ignores them. The writer drops other kinds. | Deliberate divergence: EDS has no such fields. |
+| 2.5.1 `BDAY`, `ANNIVERSARY` | They give `anniversaries` of kind `birth` and `wedding`. | The writer emits `BDAY`, and both `X-EVOLUTION-ANNIVERSARY` and `ANNIVERSARY` for a wedding (complete dates with year 1000 or later). The reader accepts all three and Apple date aliases, parsing both complete dates and partial dates (`--MM-DD`, `--MMDD`, `YYYY-MM`, `YYYY`, `--MM`, `---DD`, `X-APPLE-OMIT-YEAR`) while rejecting `VALUE=text`. | Partial: import reads partial dates; export writes complete days only for EDS 3.56. |
+| 2.5.1 `BIRTHPLACE`, `DEATHDATE`, `DEATHPLACE` | They give anniversary objects of kind `death` and place data. | The reader imports `DEATHDATE` (complete and partial dates) as `kind: "death"` and ignores `BIRTHPLACE` and `DEATHPLACE`. The writer omits `death` for EDS 3.56 compatibility while `PatchObject` preserves server entries. | Partial: `DEATHDATE` imports into `anniversaries`; place properties and export are omitted for EDS 3.56. |
 | 2.5.7 `PHOTO` | `PHOTO` gives a media entry with `kind="photo"`, and `uri` from the line value. `PREF` and `MEDIATYPE` convert by section 2.3. | The reader maps `PHOTO` to one `Media` entry with `kind="photo"` and keeps URI or inline payload form (`read_photo`, `reads_the_inline_photo_line_eds_writes_back_as_a_data_uri`). It reads `MEDIATYPE` on URI input, then normalized emit writes EDS profile `PHOTO` lines with inline `TYPE` or `VALUE=uri` only (`photo_mediatype_parameter_on_value_uri_is_parse_only_in_this_profile`, `maps_a_photo_onto_the_line_evolution_shows_it_on`). | Partial: kind and URI mapping work, but export does not retain RFC 9555 `MEDIATYPE` or `PREF` metadata in this EDS profile. |
 | 2.6.1 `ADR` | `ADR` gives `addresses[*].components`. `LABEL` gives `Address.full`. | The writer emits one seven-slot `ADR` line and one matching `LABEL` line. The reader reads `LABEL` on the `ADR` line or as its own line. | Partial: seven slots. |
 | 2.6.1 `ADR` | Parameters and extended parts: `PREF`, `TYPE`, RFC 9554 components, `JSCOMPS`, `CC`, `GEO`, `TZ`. | The writer maps `work` and `private` to `TYPE=WORK` and `TYPE=HOME`, and writes preference as `TYPE=PREF`. The mapping ignores the rest. | Deliberate divergence: vCard 3.0 has no such slots. |

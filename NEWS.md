@@ -9,6 +9,13 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 `0.8.2-rc1` (2026-12-13) is the first release candidate for 0.8.2.
 
+- Importing a `.vcf` file with partial birthdays or anniversaries (such as
+  yearless `--05-20`, `--0520`, or Apple `X-APPLE-OMIT-YEAR` birthdays,
+  year-month `1984-05`, or bare year `1984`) or a vCard 4.0 `DEATHDATE`
+  silently dropped those dates. Now the contact mapping imports RFC 6350/9555
+  partial dates into JSContact `PartialDate` entries and imports `DEATHDATE`
+  as `kind: "death"`, while keeping them hidden from EDS 3.56 so unrelated
+  edits preserve them on the server without date clamping.
 - Clearing the last Spouse, Manager, or Assistant field of a contact in
   Evolution removed every related person on the server, also the ones that
   Evolution cannot show (an entry keyed by a contact `uid`, or a relation value

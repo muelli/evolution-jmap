@@ -37,6 +37,12 @@ const X_JMAP_KEY: &str = "X-JMAP-KEY";
 /// so the bytes `A:` or an ASCII-armored key would read as a URI.
 const X_JMAP_INLINE: &str = "X-JMAP-INLINE";
 
+/// Preserves a truncated vCard 4.0 partial date (`--MM-DD`, `--MMDD`, `--MM`,
+/// `---DD`) across `calcard` parsing. `calcard`'s legacy vCard 3.0 date parser
+/// misreads leading hyphens as field separators, and its vCard 4.0 parser stops
+/// at the inner hyphen of `--MM-DD`.
+const X_JMAP_DATE: &str = "X-JMAP-DATE";
+
 /// JSContact name component kinds mapped to vCard `N` field order.
 const NAME_COMPONENTS: [(&str, usize); 5] = [
     ("title", 3),
@@ -1054,14 +1060,182 @@ impl Day {
     }
 
     /// The day as the `PartialDate` a save writes when the user retyped one.
+    #[cfg(test)]
+    #[allow(dead_code)]
     fn json(&self) -> Value {
-        json!({
-            "@type": "PartialDate",
-            "year": self.year,
-            "month": self.month,
-            "day": self.day,
-        })
+        PartialDate {
+            year: Some(self.year),
+            month: Some(self.month),
+            day: Some(self.day),
+        }
+        .json()
     }
+}
+
+/// A JSContact `PartialDate` (RFC 9553 §1.5.2) with optional year, month, and day.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PartialDate {
+    year: Option<u32>,
+    month: Option<u32>,
+    day: Option<u32>,
+}
+
+impl PartialDate {
+    /// Whether the present fields are in range and obey RFC 9553 §1.5.2:
+    /// at least one component is set, and `year` + `day` requires `month`.
+    fn is_valid(&self) -> bool {
+        if self.year.is_none() && self.month.is_none() && self.day.is_none() {
+            return false;
+        }
+        if self.year.is_some() && self.month.is_none() && self.day.is_some() {
+            return false;
+        }
+        self.year.is_none_or(|y| (1..=9999).contains(&y))
+            && self.month.is_none_or(|m| (1..=12).contains(&m))
+            && self.day.is_none_or(|d| (1..=31).contains(&d))
+    }
+
+    /// The JSContact `PartialDate` object with only the present components.
+    fn json(&self) -> Value {
+        let mut map = Map::new();
+        map.insert("@type".to_owned(), Value::String("PartialDate".to_owned()));
+        if let Some(year) = self.year {
+            map.insert("year".to_owned(), json!(year));
+        }
+        if let Some(month) = self.month {
+            map.insert("month".to_owned(), json!(month));
+        }
+        if let Some(day) = self.day {
+            map.insert("day".to_owned(), json!(day));
+        }
+        Value::Object(map)
+    }
+
+    /// Canonical vCard spelling preserved across `calcard` parsing when needed.
+    fn canonical_date(&self) -> Option<String> {
+        match (self.year, self.month, self.day) {
+            (Some(y), Some(m), Some(d)) => Some(format!("{y:04}-{m:02}-{d:02}")),
+            (Some(y), Some(m), None) => Some(format!("{y:04}-{m:02}")),
+            (Some(y), None, None) => Some(format!("{y:04}")),
+            (None, Some(m), Some(d)) => Some(format!("--{m:02}-{d:02}")),
+            (None, Some(m), None) => Some(format!("--{m:02}")),
+            (None, None, Some(d)) => Some(format!("---{d:02}")),
+            _ => None,
+        }
+    }
+
+    /// Canonical truncated vCard 4.0 spelling for yearless partial dates.
+    fn canonical_truncated(&self) -> Option<String> {
+        match (self.year, self.month, self.day) {
+            (None, Some(m), Some(d)) => Some(format!("--{m:02}-{d:02}")),
+            (None, Some(m), None) => Some(format!("--{m:02}")),
+            (None, None, Some(d)) => Some(format!("---{d:02}")),
+            _ => None,
+        }
+    }
+}
+
+/// Parse an ASCII decimal slice of exact width into a `u32`.
+fn parse_digits(bytes: &[u8]) -> Option<u32> {
+    if bytes.is_empty() || !bytes.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    std::str::from_utf8(bytes).ok()?.parse().ok()
+}
+
+/// Parse a full or partial vCard date (RFC 6350 §4.3.1, RFC 9555 §2.5.1).
+///
+/// Accepts `YYYY-MM-DD`, `YYYYMMDD`, `YYYY-MM`, `YYYY`, `--MM-DD`, `--MMDD`,
+/// `--MM`, and `---DD`, plus trailing `T...` time text on complete-day forms.
+fn read_partial_date(text: &str) -> Option<PartialDate> {
+    let (date_part, has_time) = match text.split_once(['T', 't']) {
+        Some((date, rest)) => {
+            if rest.is_empty()
+                || (!rest.as_bytes()[0].is_ascii_digit() && rest.as_bytes()[0] != b'-')
+            {
+                return None;
+            }
+            (date, true)
+        }
+        None => (text, false),
+    };
+    let b = date_part.as_bytes();
+    let parsed = match b.len() {
+        // YYYY-MM-DD
+        10 if b[4] == b'-' && b[7] == b'-' => PartialDate {
+            year: Some(parse_digits(&b[0..4])?),
+            month: Some(parse_digits(&b[5..7])?),
+            day: Some(parse_digits(&b[8..10])?),
+        },
+        // YYYYMMDD
+        8 => PartialDate {
+            year: Some(parse_digits(&b[0..4])?),
+            month: Some(parse_digits(&b[4..6])?),
+            day: Some(parse_digits(&b[6..8])?),
+        },
+        // --MM-DD
+        7 if b[0] == b'-' && b[1] == b'-' && b[4] == b'-' => PartialDate {
+            year: None,
+            month: Some(parse_digits(&b[2..4])?),
+            day: Some(parse_digits(&b[5..7])?),
+        },
+        // YYYY-MM (reduced precision: no trailing time)
+        7 if !has_time && b[4] == b'-' => PartialDate {
+            year: Some(parse_digits(&b[0..4])?),
+            month: Some(parse_digits(&b[5..7])?),
+            day: None,
+        },
+        // --MMDD
+        6 if b[0] == b'-' && b[1] == b'-' => PartialDate {
+            year: None,
+            month: Some(parse_digits(&b[2..4])?),
+            day: Some(parse_digits(&b[4..6])?),
+        },
+        // ---DD
+        5 if b[0] == b'-' && b[1] == b'-' && b[2] == b'-' => PartialDate {
+            year: None,
+            month: None,
+            day: Some(parse_digits(&b[3..5])?),
+        },
+        // --MM (reduced precision: no trailing time)
+        4 if !has_time && b[0] == b'-' && b[1] == b'-' => PartialDate {
+            year: None,
+            month: Some(parse_digits(&b[2..4])?),
+            day: None,
+        },
+        // YYYY (reduced precision: no trailing time)
+        4 if !has_time => PartialDate {
+            year: Some(parse_digits(&b[0..4])?),
+            month: None,
+            day: None,
+        },
+        _ => return None,
+    };
+    parsed.is_valid().then_some(parsed)
+}
+
+/// Read a full or partial date from a parsed vCard date property entry.
+///
+/// Rejects `VALUE=text` (free-form text per RFC 6350 §6.2.5), honors the
+/// internal `X-JMAP-DATE` preservation marker for truncated dates, and drops
+/// the placeholder year when `X-APPLE-OMIT-YEAR` matches the parsed year.
+fn read_entry_partial_date(entry: &VCardEntry) -> Option<PartialDate> {
+    if entry_param(entry, "VALUE").is_some_and(|value| value.eq_ignore_ascii_case("text")) {
+        return None;
+    }
+    let mut date = match entry_last_param(entry, X_JMAP_DATE) {
+        Some(raw) if raw.eq_ignore_ascii_case("INVALID") => return None,
+        Some(raw) if !raw.eq_ignore_ascii_case("NONE") => read_partial_date(&raw)?,
+        _ => read_partial_date(&entry_text(entry))?,
+    };
+    if let Some(omit) =
+        entry_param(entry, "X-APPLE-OMIT-YEAR").and_then(|value| value.trim().parse::<u32>().ok())
+        && date.year == Some(omit)
+        && date.month.is_some()
+    {
+        date.year = None;
+    }
+    Some(date)
 }
 
 /// Return the day from an anniversary line, or `None`.
@@ -1648,12 +1822,60 @@ fn normalize_vcard_dates(vcard: &str) -> String {
                 .unwrap_or(header)
                 .trim();
             if is_date_property_name(prop_name) {
-                let normalized_val = normalize_date_value(prop_name, value);
-                out.push_str(header);
-                out.push(':');
-                out.push_str(&normalized_val);
-                out.push_str(logical_ending);
-                continue;
+                if states_value_text(header) {
+                    out.push_str(header);
+                    out.push(':');
+                    out.push_str(value);
+                    out.push_str(logical_ending);
+                    continue;
+                }
+                match read_partial_date(value) {
+                    Some(parsed) => {
+                        let preserve = parsed.canonical_truncated().or_else(|| {
+                            // `calcard`'s vCard 3.0 legacy parser saturates compact
+                            // `YYYYMMDDTHHMMSS±HHMM` timestamps into `year = 65535`,
+                            // while its vCard 4.0 parser drops the day on extended
+                            // `YYYY-MM-DDTHH:MM:SS±HH:MM`. Preserve the parsed date.
+                            value
+                                .split_once(['T', 't'])
+                                .is_some_and(|(_, time)| time.contains(['+', '-']))
+                                .then(|| parsed.canonical_date())
+                                .flatten()
+                        });
+                        if let Some(canonical) = preserve {
+                            out.push_str(header);
+                            out.push(';');
+                            out.push_str(X_JMAP_DATE);
+                            out.push('=');
+                            out.push_str(&canonical);
+                            out.push(':');
+                            out.push_str(value);
+                            out.push_str(logical_ending);
+                            continue;
+                        }
+                        let normalized_val = normalize_date_value(value);
+                        out.push_str(header);
+                        if has_param_name(header, X_JMAP_DATE) {
+                            out.push(';');
+                            out.push_str(X_JMAP_DATE);
+                            out.push_str("=NONE");
+                        }
+                        out.push(':');
+                        out.push_str(&normalized_val);
+                        out.push_str(logical_ending);
+                        continue;
+                    }
+                    None if !has_param_name(header, "ENCODING") => {
+                        out.push_str(header);
+                        out.push(';');
+                        out.push_str(X_JMAP_DATE);
+                        out.push_str("=INVALID:");
+                        out.push_str(value);
+                        out.push_str(logical_ending);
+                        continue;
+                    }
+                    None => {}
+                }
             }
             if prop_name.eq_ignore_ascii_case("PHOTO") && states_base64_encoding(header) {
                 out.push_str(header);
@@ -1717,9 +1939,31 @@ fn states_base64_encoding(header: &str) -> bool {
     })
 }
 
+/// Whether a property header states `VALUE=text`.
+fn states_value_text(header: &str) -> bool {
+    header.split(';').skip(1).any(|param| {
+        param.split_once('=').is_some_and(|(name, value)| {
+            name.trim().eq_ignore_ascii_case("VALUE")
+                && value.trim().trim_matches('"').eq_ignore_ascii_case("text")
+        })
+    })
+}
+
+/// Whether a property header contains a parameter with the given name.
+fn has_param_name(header: &str, wanted: &str) -> bool {
+    header.split(';').skip(1).any(|param| {
+        param
+            .split_once('=')
+            .map_or(param, |(name, _)| name)
+            .trim()
+            .eq_ignore_ascii_case(wanted)
+    })
+}
+
 fn is_date_property_name(name: &str) -> bool {
     name.eq_ignore_ascii_case("BDAY")
         || name.eq_ignore_ascii_case("ANNIVERSARY")
+        || name.eq_ignore_ascii_case("DEATHDATE")
         || name.eq_ignore_ascii_case(X_EVOLUTION_ANNIVERSARY)
         || name.eq_ignore_ascii_case("X-ABDATE")
         || name.eq_ignore_ascii_case("X-AB-DATE")
@@ -1739,7 +1983,7 @@ fn split_vcard_property_line(line: &str) -> Option<(&str, &str)> {
     None
 }
 
-fn normalize_date_value(prop_name: &str, val: &str) -> String {
+fn normalize_date_value(val: &str) -> String {
     let bytes = val.as_bytes();
     if bytes.len() == 10
         && bytes[0..4].iter().all(u8::is_ascii_digit)
@@ -1753,29 +1997,23 @@ fn normalize_date_value(prop_name: &str, val: &str) -> String {
         let month = &val[5..7];
         let day = &val[8..10];
         format!("{year}{month}{day}")
-    } else if prop_name.eq_ignore_ascii_case("ANNIVERSARY")
-        && bytes.len() >= 10
+    } else if bytes.len() > 10
         && bytes[0..4].iter().all(u8::is_ascii_digit)
         && bytes[4] == b'-'
         && bytes[5..7].iter().all(u8::is_ascii_digit)
         && bytes[7] == b'-'
         && bytes[8..10].iter().all(u8::is_ascii_digit)
+        && matches!(bytes[10], b'T' | b't')
     {
-        // Convert vCard 4.0 `ANNIVERSARY` timestamps to basic format.
+        // Convert extended `YYYY-MM-DDT...` timestamps to basic format.
         let year = &val[0..4];
         let month = &val[5..7];
         let day = &val[8..10];
-        let mut out = format!("{year}{month}{day}");
-        let rest = &val[10..];
-        if let Some(time_part) = rest.strip_prefix(['T', 't']) {
-            out.push('T');
-            for ch in time_part.chars() {
-                if ch != ':' {
-                    out.push(ch);
-                }
+        let mut out = format!("{year}{month}{day}T");
+        for ch in val[11..].chars() {
+            if ch != ':' {
+                out.push(ch);
             }
-        } else {
-            out.push_str(rest);
         }
         out
     } else {
@@ -2167,10 +2405,14 @@ pub fn vcard_to_card(vcard: &str) -> Result<ContactCard, VCardError> {
                     entry_rel.relation = Some([(relation_type, Value::Bool(true))].into());
                 }
             }
-            "BDAY" | "ANNIVERSARY" | X_EVOLUTION_ANNIVERSARY | "X-ABDATE" | "X-AB-DATE" => {
+            "BDAY"
+            | "ANNIVERSARY"
+            | "DEATHDATE"
+            | X_EVOLUTION_ANNIVERSARY
+            | "X-ABDATE"
+            | "X-AB-DATE" => {
                 if name_upper == "X-ABDATE" || name_upper == "X-AB-DATE" {
-                    let date_text = entry_text(entry);
-                    if let Some(day) = read_day(&date_text)
+                    if let Some(date) = read_entry_partial_date(entry)
                         && let Some(group) = entry.group.as_deref()
                         && let Some(raw_label) = group_labels.get(group)
                     {
@@ -2184,7 +2426,7 @@ pub fn vcard_to_card(vcard: &str) -> Result<ContactCard, VCardError> {
                         let anniversary = {
                             let mut v = Anniversary::default();
                             v.kind = kind;
-                            v.date = Some(day.json());
+                            v.date = Some(date.json());
                             v
                         };
                         let key = entry_param(entry, X_JMAP_KEY).filter(|k| !k.is_empty());
@@ -2863,10 +3105,11 @@ fn read_title(entry: &VCardEntry) -> Option<Title> {
     Some(title)
 }
 
-/// The anniversary a calendar-property line states, or `None` when no day parses.
+/// The anniversary a calendar-property line states, or `None` when no valid
+/// full or partial date parses.
 ///
-/// Kind follows the line name directly: `BDAY` means `birth`; `ANNIVERSARY`
-/// and `X-EVOLUTION-ANNIVERSARY` mean `wedding`.
+/// Kind follows the line name directly: `BDAY` means `birth`, `ANNIVERSARY`
+/// and `X-EVOLUTION-ANNIVERSARY` mean `wedding`, and `DEATHDATE` means `death`.
 fn read_anniversary(entry: &VCardEntry) -> Option<Anniversary> {
     let kind = if entry.name.as_str().eq_ignore_ascii_case("BDAY") {
         "birth"
@@ -2877,12 +3120,14 @@ fn read_anniversary(entry: &VCardEntry) -> Option<Anniversary> {
             .eq_ignore_ascii_case(X_EVOLUTION_ANNIVERSARY)
     {
         "wedding"
+    } else if entry.name.as_str().eq_ignore_ascii_case("DEATHDATE") {
+        "death"
     } else {
         return None;
     };
     let mut v = Anniversary::default();
     v.kind = kind.to_owned();
-    v.date = Some(read_day(&entry_text(entry))?.json());
+    v.date = Some(read_entry_partial_date(entry)?.json());
     Some(v)
 }
 
@@ -3274,9 +3519,12 @@ fn value_text(value: &VCardValue) -> Option<String> {
         VCardValue::Component(items) => Some(items.join(",")),
         VCardValue::PartialDateTime(date) => {
             let day = date.day.or_else(|| {
-                // calcard can parse the second `-` into `tz_hour`.
-                // Use it as fallback day only in the valid day range.
-                date.tz_hour.filter(|d| (1..=31).contains(d))
+                // calcard can parse the second `-` into `tz_hour` on date-only values.
+                // Use it as fallback day only when no time component is present.
+                (date.hour.is_none() && date.minute.is_none() && date.second.is_none())
+                    .then_some(date.tz_hour)
+                    .flatten()
+                    .filter(|d| (1..=31).contains(d))
             });
             if let (Some(y), Some(m), Some(d)) = (date.year, date.month, day) {
                 Some(format!("{y:04}-{m:02}-{d:02}"))
@@ -3328,6 +3576,14 @@ fn entry_param(entry: &VCardEntry, name: &str) -> Option<String> {
         .params
         .iter()
         .find(|param| param.name.as_str().eq_ignore_ascii_case(name))
+        .map(|param| param_text(&param.value))
+}
+
+fn entry_last_param(entry: &VCardEntry, name: &str) -> Option<String> {
+    entry
+        .params
+        .iter()
+        .rfind(|param| param.name.as_str().eq_ignore_ascii_case(name))
         .map(|param| param_text(&param.value))
 }
 

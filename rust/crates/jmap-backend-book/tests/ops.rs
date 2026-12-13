@@ -10,12 +10,13 @@ use eds_sys::{
     E_BOOK_CLIENT_ERROR_CONTACT_NOT_FOUND, E_CLIENT_ERROR_INVALID_ARG, E_CLIENT_ERROR_OUT_OF_SYNC,
     E_CLIENT_ERROR_REPOSITORY_OFFLINE, E_CONFLICT_RESOLUTION_FAIL,
     E_CONFLICT_RESOLUTION_KEEP_LOCAL, E_CONFLICT_RESOLUTION_KEEP_SERVER,
-    E_CONFLICT_RESOLUTION_USE_NEWER, E_CONFLICT_RESOLUTION_WRITE_COPY, E_CONTACT_PGP_CERT,
-    E_CONTACT_PHONE_ASSISTANT, E_CONTACT_PHONE_CALLBACK, E_CONTACT_PHONE_CAR,
-    E_CONTACT_PHONE_COMPANY, E_CONTACT_PHONE_ISDN, E_CONTACT_PHONE_RADIO, E_CONTACT_PHONE_TELEX,
-    E_CONTACT_PHONE_TTYTDD, E_CONTACT_X509_CERT, EBookMetaBackendInfo, EConflictResolution,
-    EContact, EContactCert, e_book_client_error_quark, e_book_meta_backend_info_free,
-    e_client_error_quark, e_contact_cert_free, e_contact_get, e_contact_get_const, e_contact_set,
+    E_CONFLICT_RESOLUTION_USE_NEWER, E_CONFLICT_RESOLUTION_WRITE_COPY, E_CONTACT_ANNIVERSARY,
+    E_CONTACT_BIRTH_DATE, E_CONTACT_NOTE, E_CONTACT_PGP_CERT, E_CONTACT_PHONE_ASSISTANT,
+    E_CONTACT_PHONE_CALLBACK, E_CONTACT_PHONE_CAR, E_CONTACT_PHONE_COMPANY, E_CONTACT_PHONE_ISDN,
+    E_CONTACT_PHONE_RADIO, E_CONTACT_PHONE_TELEX, E_CONTACT_PHONE_TTYTDD, E_CONTACT_X509_CERT,
+    EBookMetaBackendInfo, EConflictResolution, EContact, EContactCert, e_book_client_error_quark,
+    e_book_meta_backend_info_free, e_client_error_quark, e_contact_cert_free, e_contact_get,
+    e_contact_get_const, e_contact_set,
 };
 use glib_sys::{
     GError, GFALSE, GSList, GTRUE, g_error_free, g_free, g_slist_free_full, g_slist_length,
@@ -1357,5 +1358,148 @@ fn saving_updating_and_loading_a_contact_preserves_specialized_phone_slots() {
             .find(|p| p.number == "+49 30 8888")
             .expect("kept main-number phone");
         assert_eq!(kept_main.features, Some(json!({"main-number": true})));
+    }
+}
+
+#[test]
+fn partial_dates_and_deathdate_import_and_survive_unrelated_edits() {
+    let fixture = Fixture::start();
+    let sync = fixture.sync();
+
+    let vcard = concat!(
+        "BEGIN:VCARD\r\n",
+        "VERSION:3.0\r\n",
+        "FN:Ada Lovelace\r\n",
+        "BDAY:--12-10\r\n",
+        "ANNIVERSARY:1835-07\r\n",
+        "DEATHDATE:1852-11-27\r\n",
+        "NOTE:Original note\r\n",
+        "END:VCARD\r\n",
+    );
+    let contact = marshal::contact_from_vcard(vcard);
+    assert!(!contact.is_null());
+
+    let mut new_uid: *mut gchar = ptr::null_mut();
+    let mut new_extra: *mut gchar = ptr::null_mut();
+    let mut error: *mut GError = ptr::null_mut();
+
+    unsafe {
+        let ok = ops::save_contact(
+            &sync,
+            GFALSE,
+            E_CONFLICT_RESOLUTION_KEEP_LOCAL,
+            contact,
+            ptr::null(),
+            &mut new_uid,
+            &mut new_extra,
+            &mut error,
+        );
+        assert_eq!(ok, GTRUE);
+        assert!(error.is_null());
+        let assigned = take_string(&mut new_uid);
+        let extra = take_string(&mut new_extra);
+        marshal::contact_unref(contact);
+
+        // Verify all three imported anniversaries land on jmap-mock.
+        let stored = fixture
+            .client()
+            .contact_get(&fixture.account_id, &[Id::new(assigned.clone())])
+            .expect("contact_get")
+            .list
+            .into_iter()
+            .next()
+            .expect("stored card");
+        let stored_anniv = stored.anniversaries.as_ref().expect("stored anniversaries");
+        assert_eq!(stored_anniv.len(), 3, "got {stored_anniv:?}");
+        assert!(
+            stored_anniv.values().any(|a| a.kind == "birth"
+                && a.date == Some(json!({"@type": "PartialDate", "month": 12, "day": 10}))),
+            "missing yearless birth in {stored_anniv:?}"
+        );
+        assert!(
+            stored_anniv.values().any(|a| a.kind == "wedding"
+                && a.date == Some(json!({"@type": "PartialDate", "year": 1835, "month": 7}))),
+            "missing year-month wedding in {stored_anniv:?}"
+        );
+        assert!(
+            stored_anniv.values().any(|a| a.kind == "death"
+                && a.date
+                    == Some(json!({"@type": "PartialDate", "year": 1852, "month": 11, "day": 27}))),
+            "missing deathdate in {stored_anniv:?}"
+        );
+
+        // Reload through EDS: partial dates and death must stay hidden so EDS 3.56 does not clamp them.
+        let uid_c = CString::new(assigned.clone()).unwrap();
+        let mut loaded: *mut EContact = ptr::null_mut();
+        let mut loaded_extra: *mut gchar = ptr::null_mut();
+        let load_ok = ops::load_contact(
+            &sync,
+            uid_c.as_ptr(),
+            ptr::null(),
+            &mut loaded,
+            &mut loaded_extra,
+            &mut error,
+        );
+        assert_eq!(load_ok, GTRUE);
+        assert!(error.is_null());
+        assert!(!loaded.is_null());
+        let loaded_extra_str = take_string(&mut loaded_extra);
+        let base_extra = if loaded_extra_str.is_empty() {
+            extra
+        } else {
+            loaded_extra_str
+        };
+
+        let bday_ptr = e_contact_get(loaded, E_CONTACT_BIRTH_DATE);
+        assert!(
+            bday_ptr.is_null(),
+            "yearless birthday must stay hidden from EDS 3.56"
+        );
+        let anniv_ptr = e_contact_get(loaded, E_CONTACT_ANNIVERSARY);
+        assert!(
+            anniv_ptr.is_null(),
+            "year-month anniversary must stay hidden from EDS 3.56"
+        );
+
+        // Make an unrelated edit in Evolution and save back; server anniversaries must survive intact.
+        e_contact_set(loaded, E_CONTACT_NOTE, c"Updated note".as_ptr().cast());
+        let base_c = CString::new(base_extra).unwrap();
+        let update_ok = ops::save_contact(
+            &sync,
+            GTRUE,
+            E_CONFLICT_RESOLUTION_KEEP_LOCAL,
+            loaded,
+            base_c.as_ptr(),
+            &mut new_uid,
+            &mut new_extra,
+            &mut error,
+        );
+        assert_eq!(update_ok, GTRUE);
+        assert!(error.is_null());
+        let _ = take_string(&mut new_uid);
+        let _ = take_string(&mut new_extra);
+        marshal::contact_unref(loaded);
+
+        let updated = fixture
+            .client()
+            .contact_get(&fixture.account_id, &[Id::new(assigned)])
+            .expect("contact_get after update")
+            .list
+            .into_iter()
+            .next()
+            .expect("updated card");
+        assert_eq!(
+            updated
+                .notes
+                .as_ref()
+                .and_then(|n| n.values().next())
+                .map(|n| n.note.as_str()),
+            Some("Updated note")
+        );
+        let updated_anniv = updated
+            .anniversaries
+            .as_ref()
+            .expect("anniversaries preserved");
+        assert_eq!(updated_anniv, stored_anniv);
     }
 }

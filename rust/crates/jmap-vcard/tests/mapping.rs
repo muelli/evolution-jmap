@@ -1704,14 +1704,29 @@ fn a_date_line_that_states_no_day_is_skipped_in_both_directions() {
     let card = one_anniversary("birth", json!({}));
     assert!(!card_to_vcard(&card).contains("\r\nBDAY"));
 
-    // Empty text, free text, and impossible dates state no valid day.
-    for value in ["", "sometime in March", "1964-13-45", "1964-03"] {
+    // Empty text, free text, and invalid dates state no valid PartialDate.
+    for value in ["", "sometime in March", "1964-13-45", "196403"] {
         let back = vcard_to_card(&format!(
             "BEGIN:VCARD\r\nVERSION:3.0\r\nBDAY:{value}\r\nEND:VCARD\r\n"
         ))
         .expect("parse");
         assert_eq!(back.anniversaries, None, "BDAY:{value}");
     }
+
+    // Year-month partial date imports as PartialDate but emits no BDAY line for EDS 3.56.
+    let partial = vcard_to_card("BEGIN:VCARD\r\nVERSION:3.0\r\nBDAY:1964-03\r\nEND:VCARD\r\n")
+        .expect("parse partial");
+    let entry = partial
+        .anniversaries
+        .as_ref()
+        .and_then(|m| m.values().next())
+        .expect("partial birth");
+    assert_eq!(entry.kind, "birth");
+    assert_eq!(
+        entry.date,
+        Some(json!({"@type": "PartialDate", "year": 1964, "month": 3}))
+    );
+    assert!(!card_to_vcard(&partial).contains("\r\nBDAY"));
 }
 
 #[test]
@@ -4668,22 +4683,60 @@ fn bare_year_dates_characterization_and_eds_clamping_roundtrip() {
         );
     }
 
-    for vcard_input in [
-        "BEGIN:VCARD\r\nVERSION:3.0\r\nBDAY:1984\r\nEND:VCARD\r\n",
-        "BEGIN:VCARD\r\nVERSION:3.0\r\nBDAY:1984-06\r\nEND:VCARD\r\n",
-        "BEGIN:VCARD\r\nVERSION:3.0\r\nBDAY:--06-21\r\nEND:VCARD\r\n",
-        "BEGIN:VCARD\r\nVERSION:3.0\r\nBDAY;VALUE=date:1984\r\nEND:VCARD\r\n",
-        "BEGIN:VCARD\r\nVERSION:3.0\r\nBDAY;VALUE=text:1984\r\nEND:VCARD\r\n",
-        "BEGIN:VCARD\r\nVERSION:3.0\r\nX-EVOLUTION-ANNIVERSARY:1996\r\nEND:VCARD\r\n",
-        "BEGIN:VCARD\r\nVERSION:3.0\r\nX-EVOLUTION-ANNIVERSARY:1996-08\r\nEND:VCARD\r\n",
-        "BEGIN:VCARD\r\nVERSION:3.0\r\nX-EVOLUTION-ANNIVERSARY:--08-03\r\nEND:VCARD\r\n",
+    // Inbound partial dates import as PartialDate entries while remaining
+    // unstated on export so EDS 3.56 does not clamp them.
+    for (vcard_input, expected_kind, expected_date) in [
+        (
+            "BEGIN:VCARD\r\nVERSION:3.0\r\nBDAY:1984\r\nEND:VCARD\r\n",
+            "birth",
+            json!({"@type": "PartialDate", "year": 1984}),
+        ),
+        (
+            "BEGIN:VCARD\r\nVERSION:3.0\r\nBDAY:1984-06\r\nEND:VCARD\r\n",
+            "birth",
+            json!({"@type": "PartialDate", "year": 1984, "month": 6}),
+        ),
+        (
+            "BEGIN:VCARD\r\nVERSION:3.0\r\nBDAY:--06-21\r\nEND:VCARD\r\n",
+            "birth",
+            json!({"@type": "PartialDate", "month": 6, "day": 21}),
+        ),
+        (
+            "BEGIN:VCARD\r\nVERSION:3.0\r\nBDAY;VALUE=date:1984\r\nEND:VCARD\r\n",
+            "birth",
+            json!({"@type": "PartialDate", "year": 1984}),
+        ),
+        (
+            "BEGIN:VCARD\r\nVERSION:3.0\r\nX-EVOLUTION-ANNIVERSARY:1996\r\nEND:VCARD\r\n",
+            "wedding",
+            json!({"@type": "PartialDate", "year": 1996}),
+        ),
+        (
+            "BEGIN:VCARD\r\nVERSION:3.0\r\nX-EVOLUTION-ANNIVERSARY:1996-08\r\nEND:VCARD\r\n",
+            "wedding",
+            json!({"@type": "PartialDate", "year": 1996, "month": 8}),
+        ),
+        (
+            "BEGIN:VCARD\r\nVERSION:3.0\r\nX-EVOLUTION-ANNIVERSARY:--08-03\r\nEND:VCARD\r\n",
+            "wedding",
+            json!({"@type": "PartialDate", "month": 8, "day": 3}),
+        ),
     ] {
         let card = vcard_to_card(vcard_input).expect("parse");
-        assert_eq!(
-            card.anniversaries, None,
-            "inbound bare date should not parse into card: {vcard_input}"
-        );
+        let entry = card
+            .anniversaries
+            .as_ref()
+            .and_then(|m| m.values().next())
+            .unwrap_or_else(|| panic!("expected partial date for {vcard_input}"));
+        assert_eq!(entry.kind, expected_kind, "{vcard_input}");
+        assert_eq!(entry.date, Some(expected_date), "{vcard_input}");
+        assert!(!states_anniversary(entry), "{vcard_input}");
     }
+    // VALUE=text stays unparsed free text.
+    let text_bday =
+        vcard_to_card("BEGIN:VCARD\r\nVERSION:3.0\r\nBDAY;VALUE=text:1984\r\nEND:VCARD\r\n")
+            .expect("parse text bday");
+    assert_eq!(text_bday.anniversaries, None);
 
     let mixed_card = {
         let mut card = ContactCard::default();
@@ -21658,25 +21711,59 @@ fn birthday_anniversary_deathday_inbound_tolerance_and_isolation() {
         Some(json!({"@type": "PartialDate", "year": 1996, "month": 8, "day": 3}))
     );
 
-    // 8. Bare-year `BDAY` is ignored.
+    // 8. Bare-year `BDAY` imports as year-only PartialDate.
     let vcard8 = "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Heidi\r\nBDAY:1984\r\nEND:VCARD\r\n";
     let card8 = vcard_to_card(vcard8).expect("parse vcard8");
-    assert_eq!(card8.anniversaries, None);
+    let anniv8 = card8
+        .anniversaries
+        .as_ref()
+        .and_then(|m| m.values().next())
+        .expect("anniv8");
+    assert_eq!(anniv8.kind, "birth");
+    assert_eq!(
+        anniv8.date,
+        Some(json!({"@type": "PartialDate", "year": 1984}))
+    );
 
-    // 9. Year-month `BDAY` is ignored.
+    // 9. Year-month `BDAY` imports as year-month PartialDate.
     let vcard9 = "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Ivan\r\nBDAY:1984-05\r\nEND:VCARD\r\n";
     let card9 = vcard_to_card(vcard9).expect("parse vcard9");
-    assert_eq!(card9.anniversaries, None);
+    let anniv9 = card9
+        .anniversaries
+        .as_ref()
+        .and_then(|m| m.values().next())
+        .expect("anniv9");
+    assert_eq!(anniv9.kind, "birth");
+    assert_eq!(
+        anniv9.date,
+        Some(json!({"@type": "PartialDate", "year": 1984, "month": 5}))
+    );
 
-    // 10. Year-less `BDAY` is ignored.
+    // 10. Year-less `BDAY` imports as month-day PartialDate.
     let vcard10 = "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Judy\r\nBDAY:--05-20\r\nEND:VCARD\r\n";
     let card10 = vcard_to_card(vcard10).expect("parse vcard10");
-    assert_eq!(card10.anniversaries, None);
+    let anniv10 = card10
+        .anniversaries
+        .as_ref()
+        .and_then(|m| m.values().next())
+        .expect("anniv10");
+    assert_eq!(anniv10.kind, "birth");
+    assert_eq!(
+        anniv10.date,
+        Some(json!({"@type": "PartialDate", "month": 5, "day": 20}))
+    );
 
-    // 11. `DEATHDATE` variants are unmodeled and ignored.
+    // 11. Standard `DEATHDATE` imports as kind `death`; vendor variants stay ignored.
     let vcard11 = "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Karl\r\nDEATHDATE:2020-01-15\r\nX-DEATHDATE:2020-01-15\r\nX-EVOLUTION-DEATH-DATE:2020-01-15\r\nEND:VCARD\r\n";
     let card11 = vcard_to_card(vcard11).expect("parse vcard11");
-    assert_eq!(card11.anniversaries, None);
+    let anniversaries11 = card11.anniversaries.expect("anniversaries11");
+    assert_eq!(anniversaries11.len(), 1);
+    let anniv11 = anniversaries11.values().next().unwrap();
+    assert_eq!(anniv11.kind, "death");
+    assert_eq!(
+        anniv11.date,
+        Some(json!({"@type": "PartialDate", "year": 2020, "month": 1, "day": 15}))
+    );
 }
 
 #[test]
