@@ -123,10 +123,10 @@ whose behaviour a sibling `tests/*_stale_token.rs` or `tests/send_retry.rs`
 file also drives, so the mutants run is not scoped to the one file that
 shares its name.
 
-Seven mutants stay genuinely out of scope, all for one reason this crate
-already states twice: the OAuth 2.0 refresh and the `Connected` short-circuit
-only do anything once Camel has a real `CamelService`/`CamelSession`, which
-this crate's test doubles never build.
+Four mutants stay genuinely out of scope, all for one reason this crate
+already states twice: the OAuth 2.0 refresh only does anything once Camel has
+a real `CamelService`/`CamelSession`, which this crate's test doubles never
+build.
 
 - `crates/jmap-mail/src/transport.rs:268:9` (`service`), `replace ... with
   None` and `replace ... with Some(Default::default())`. Every test that
@@ -161,25 +161,23 @@ this crate's test doubles never build.
   neither this crate nor `jmap-functional` builds for the transport's send
   path today (`jmap-functional`'s own stale-token coverage,
   `mail-stale-token.rs`, is the store's fetch path, not a send).
-- `crates/jmap-mail/src/transport.rs:381:9` (`<impl Connected for
-  JmapTransport>::release_connection`), `replace ... with ()`. Only called
-  from `jmap_mail::service::disconnect_sync`, Camel's own `disconnect_sync`
-  vfunc body; every test for this file calls the inherent
-  `JmapTransport::drop_connection` directly rather than dispatching that
-  vfunc, because dispatching it for real needs the same `CamelSession` this
-  file's other entries do not have. `tests/service.rs`'s own module doc
-  states the identical limitation for the store's side of the same vfunc
-  pair: "what is testable without a `CamelSession`" stops at `authenticate`
-  and `report_authentication`, not `connect_sync`/`disconnect_sync`
-  themselves.
-- `crates/jmap-mail/src/transport.rs:385:9` (`<impl Connected for
-  JmapTransport>::holds_connection`), `replace ... with true` and `replace
-  ... with false`. Same as `release_connection`: only read from
-  `jmap_mail::service::connect_sync`'s own vfunc body (the short-circuit that
-  skips reconnecting an already-live service), which no test here dispatches
-  for the same `CamelSession` reason.
 
-None of the seven need a `mutants.out`/disk note beyond this file; re-check
+`release_connection` and `holds_connection` (`transport.rs:381:9`,
+`:385:9`) were listed here as out of scope for the same reason:
+dispatching `disconnect_sync`/`connect_sync` for real needs a live
+`CamelSession`, which no test built. That reasoning held for
+`release_connection` only until `tests/transport.rs` grew
+`connecting_and_disconnecting_through_camel_reaches_the_transports_own_connection`
+and `a_connect_during_a_disconnect_keeps_the_connection_that_camel_reports`,
+which open a real `Transport` against the mock server and dispatch
+`camel_service_connect_sync`/`disconnect_sync` through Camel's own vtable;
+both now catch every `release_connection` mutant. `holds_connection` never
+needed that: the `Connected` trait method is callable in Rust directly, with
+no vfunc dispatch and no `CamelSession`, so
+`holds_connection_reports_the_transports_own_connection_state` catches both
+its mutants without one.
+
+None of the four need a `mutants.out`/disk note beyond this file; re-check
 once `jmap-functional` grows a real-`EMailSession` proof for the transport's
 send-retry path (there is one for the store's fetch path,
 `mail-stale-token.rs`, and none yet for a send), the same way the
