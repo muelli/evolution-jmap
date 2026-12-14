@@ -78,7 +78,7 @@ bis or JMAP section.
 | `UID` | `id` (or `uid`) | `id` | `id`, else `uid` | 3.1 |
 | `X-JMAP-UID` | `uid` | yes | when `uid` is set | 3.1 |
 | `SUMMARY` | `title` | yes, empty is absent | when not empty | |
-| `DESCRIPTION` | `description` | yes, empty is absent | when not empty | |
+| `DESCRIPTION`, `STYLED-DESCRIPTION`, `X-ALT-DESC` | `description`, `descriptionContentType` | yes, styled text beats plain; empty is absent | `DESCRIPTION` when not empty, plus `X-ALT-DESC` for non-plain `text/*` | 3.12 |
 | `DTSTART` | `start`, `timeZone`, `showWithoutTime` | yes | yes | 3.2 |
 | `DURATION` | `duration` | preferred | always used for the length | 3.2 |
 | `DTEND` | `duration` | when no valid `DURATION` | never | 3.2 |
@@ -586,6 +586,48 @@ carried in `CalendarEvent.extra["relatedTo"]` so it serializes as top-level
 Tests: `jmap-ical/tests/related_to.rs`, `libical_keeps_related_to_with_reltype`
 in `jmap-backend-cal/tests/marshal.rs`.
 
+### 3.12 Styled descriptions (`STYLED-DESCRIPTION` and `X-ALT-DESC`)
+
+RFC 8984 §4.2.2 stores rich event bodies in `description` alongside a `text/*`
+media type in `descriptionContentType` (default `"text/plain"`), carried in
+`CalendarEvent.extra["descriptionContentType"]` so it serializes at the top
+level on the wire:
+
+- In (`read_description`):
+  - Precedence: (1) non-derived RFC 9073 §6.5 `STYLED-DESCRIPTION` with
+    explicit `VALUE=TEXT` and a valid non-`text/plain` `text/*` `FMTTYPE`;
+    (2) `X-ALT-DESC` (Evolution and Outlook) with default/absent or `TEXT`
+    `VALUE` and a valid non-`text/plain` `text/*` `FMTTYPE`; (3) standard
+    `DESCRIPTION` as plain text (no `descriptionContentType`); (4) plain or
+    derived `STYLED-DESCRIPTION` (`VALUE=TEXT`) or `text/plain` `X-ALT-DESC`
+    only when `DESCRIPTION` is absent.
+  - Per RFC 9073 §6.5, `STYLED-DESCRIPTION` defaults to `VALUE=URI`, so lines
+    without `VALUE=TEXT` (including `VALUE=URI` and `VALUE=BINARY`) are not
+    read as inline descriptions.
+  - Non-`text/*` `FMTTYPE` values (such as `application/pdf` or `image/png`)
+    and empty bodies are ignored without dropping `DESCRIPTION`. Valid
+    `text/*` media types are lowercased, and `"text/plain"` omits
+    `descriptionContentType`.
+- Out (`vevent_of_with_attachments` and `description_content_type`):
+  - When `description` is non-empty, the mapping always writes `DESCRIPTION`.
+  - When `descriptionContentType` is a valid non-`text/plain` `text/*` media
+    type (accepting optional RFC 8984 §4.2.2 parameters as long as any
+    `charset` parameter is `utf-8` and no control characters appear), the
+    mapping also writes `X-ALT-DESC;FMTTYPE=<type/subtype>:<description>` so
+    Evolution renders HTML in its preview pane and removes `X-ALT-DESC` if the
+    user edits the description in plain-text mode.
+  - `STYLED-DESCRIPTION` is never written on output, because libical 3.0 turns
+    it into `X-LIC-ERROR` and Evolution does not clear `STYLED-DESCRIPTION`
+    when editing `DESCRIPTION`.
+  - Plain text (`text/plain` or absent), invalid media types, non-UTF-8
+    charsets, and empty descriptions emit no `X-ALT-DESC`.
+- Save: the create path (`.ics` imports, invitations, and Evolution Markdown
+  descriptions) sends both `description` and `descriptionContentType` to the
+  server. `description_content_type` normalizes the media type for sync
+  comparison.
+
+Tests: `jmap-ical/tests/styled_description.rs`, `jmap-backend-cal/tests/ops.rs`.
+
 ---
 
 ## 4. Time zones
@@ -1045,14 +1087,14 @@ members that do not reach the component therefore stay on the server:
 | `Link.title` (on `href`-only links), `Link.cid` | section 3.6 (`title` is carried as `FILENAME` for `blobId` file attachments) |
 | participant members other than those in section 3.8 | section 3.8 |
 | `rscale`, `skip` | Gregorian only (section 3.9) |
-| any other member that the mapping does not model | `CalendarEvent.extra` carries only `relatedTo` from iCalendar (section 3.11) |
+| any other member that the mapping does not model | `CalendarEvent.extra` carries only `relatedTo` (section 3.11) and `descriptionContentType` (section 3.12) from iCalendar |
 
 The mapping drops this iCalendar data on read:
 
 - `RESOURCES`, `CONTACT`, `COMMENT`, `ALTREP`
   and `LANGUAGE`
 - a `COLOR` that is not a CSS3 colour name
-- every `X-` property
+- every `X-` property except `X-JMAP-UID`, `X-JMAP-KEY`, `X-LIC-LOCATION`, `X-APPLE-FILENAME`, and `X-ALT-DESC`
 - un-inlined `file:` and `data:` attachments (inlined binary and local Evolution file attachments are carried as JMAP blobs; section 3.6)
 - `RRULE` lines after the first
 - `EXRULE`

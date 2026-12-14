@@ -1198,6 +1198,144 @@ pub fn restricted_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || RESTRICTED_NAME_CHARS.contains(&c))
 }
 
+/// Validates an RFC 8984 §4.2.2 `text/*` media type and returns its lowercased
+/// bare `text/<subtype>` form.
+///
+/// When `allow_params` is false (iCalendar `FMTTYPE`, RFC 5545 §3.2.8), media
+/// type parameters are refused. When `allow_params` is true (JSCalendar
+/// `descriptionContentType`, RFC 8984 §4.2.2), parameters are accepted as long
+/// as they contain no control characters and any `charset` parameter is `utf-8`.
+fn parse_text_media_type(raw: &str, allow_params: bool) -> Option<String> {
+    if raw.chars().any(char::is_control) {
+        return None;
+    }
+    let (base, params) = match raw.split_once(';') {
+        Some((base, params)) if allow_params => (base.trim(), Some(params)),
+        Some(_) => return None,
+        None => (raw.trim(), None),
+    };
+    let (kind, subtype) = base.split_once('/')?;
+    if !kind.eq_ignore_ascii_case("text") || !restricted_name(subtype) {
+        return None;
+    }
+    if let Some(params) = params {
+        for param in params.split(';') {
+            let param = param.trim();
+            if param.is_empty() {
+                continue;
+            }
+            let (name, value) = param.split_once('=')?;
+            let name = name.trim();
+            let value = value.trim();
+            if !restricted_name(name) || value.is_empty() {
+                return None;
+            }
+            if name.eq_ignore_ascii_case("charset") {
+                let unquoted = value
+                    .strip_prefix('"')
+                    .and_then(|rest| rest.strip_suffix('"'))
+                    .unwrap_or(value);
+                if !unquoted.eq_ignore_ascii_case("utf-8") {
+                    return None;
+                }
+            }
+        }
+    }
+    Some(format!("text/{}", subtype.to_ascii_lowercase()))
+}
+
+/// Returns the normalized non-plain `text/*` media type of `event`'s
+/// `descriptionContentType` (RFC 8984 §4.2.2), or `None` when omitted,
+/// `"text/plain"`, or invalid.
+///
+/// Sync code can compare this against `event.extra.get("descriptionContentType")`
+/// to clear stale `"text/html"` when a user edits a description as plain text
+/// while keeping server metadata intact when the description did not change.
+pub fn description_content_type(event: &CalendarEvent) -> Option<String> {
+    let raw = event.extra.get("descriptionContentType")?.as_str()?;
+    parse_text_media_type(raw, true).filter(|ct| ct != "text/plain")
+}
+
+/// Reads an event description and optional non-plain `descriptionContentType`
+/// from RFC 9073 `STYLED-DESCRIPTION`, Outlook/Evolution `X-ALT-DESC`, and
+/// standard `DESCRIPTION`.
+fn read_description(vevent: &ICalendarComponent) -> (Option<String>, Option<String>) {
+    let styled_entry = |entry: &ICalendarEntry| -> Option<(String, Option<String>, bool)> {
+        // RFC 9073 §6.5 default value type for STYLED-DESCRIPTION is URI;
+        // only inline VALUE=TEXT carries a description string.
+        if !entry_param(entry, "VALUE").is_some_and(|v| v.eq_ignore_ascii_case("TEXT")) {
+            return None;
+        }
+        let non_plain_ct = match entry_param(entry, "FMTTYPE") {
+            Some(raw) => {
+                let ct = parse_text_media_type(&raw, false)?;
+                (ct != "text/plain").then_some(ct)
+            }
+            None => None,
+        };
+        let is_derived =
+            entry_param(entry, "DERIVED").is_some_and(|v| v.eq_ignore_ascii_case("TRUE"));
+        let text = entry_text(entry);
+        (!text.is_empty()).then_some((text, non_plain_ct, is_derived))
+    };
+
+    let alt_entry = |entry: &ICalendarEntry| -> Option<(String, Option<String>)> {
+        if let Some(value_kind) = entry_param(entry, "VALUE")
+            && !value_kind.eq_ignore_ascii_case("TEXT")
+        {
+            return None;
+        }
+        let ct = parse_text_media_type(&entry_param(entry, "FMTTYPE")?, false)?;
+        let non_plain_ct = (ct != "text/plain").then_some(ct);
+        let text = entry_text(entry);
+        (!text.is_empty()).then_some((text, non_plain_ct))
+    };
+
+    // 1. Authoritative (non-derived) RFC 9073 STYLED-DESCRIPTION with non-plain text/* FMTTYPE.
+    if let Some((text, ct, _)) = component_entries(vevent, "STYLED-DESCRIPTION")
+        .filter_map(styled_entry)
+        .find(|(_, ct, derived)| ct.is_some() && !derived)
+    {
+        return (Some(text), ct);
+    }
+
+    // 2. Outlook / Evolution X-ALT-DESC with non-plain text/* FMTTYPE.
+    if let Some((text, ct)) = component_entries(vevent, "X-ALT-DESC")
+        .filter_map(alt_entry)
+        .find(|(_, ct)| ct.is_some())
+    {
+        return (Some(text), ct);
+    }
+
+    // 3. Standard plain-text DESCRIPTION.
+    if let Some(plain) = component_text(vevent, "DESCRIPTION").filter(|v| !v.is_empty()) {
+        return (Some(plain), None);
+    }
+
+    // 4. Fall back to plain or derived STYLED-DESCRIPTION / text/plain X-ALT-DESC
+    // when no DESCRIPTION is present.
+    if let Some((text, ct, _)) = component_entries(vevent, "STYLED-DESCRIPTION")
+        .filter_map(styled_entry)
+        .find(|(_, _, derived)| !derived)
+    {
+        return (Some(text), ct);
+    }
+    if let Some((text, ct, _)) = component_entries(vevent, "STYLED-DESCRIPTION")
+        .filter_map(styled_entry)
+        .next()
+    {
+        return (Some(text), ct);
+    }
+    if let Some((text, ct)) = component_entries(vevent, "X-ALT-DESC")
+        .filter_map(alt_entry)
+        .next()
+    {
+        return (Some(text), ct);
+    }
+
+    (None, None)
+}
+
 /// The size of a linked resource in octets, as RFC 8607 §4.1's `SIZE` states it,
 /// or `None` when the server named none this mapping can write.
 ///
@@ -2236,12 +2374,19 @@ fn vevent_of_with_attachments(
         }
     }
 
-    for (name, value) in [
-        ("SUMMARY", &event.title),
-        ("DESCRIPTION", &event.description),
-    ] {
-        if let Some(value) = value.as_deref().filter(|value| !value.is_empty()) {
-            vevent = vevent.with(make_entry(name, value));
+    if let Some(title) = event.title.as_deref().filter(|value| !value.is_empty()) {
+        vevent = vevent.with(make_entry("SUMMARY", title));
+    }
+    if let Some(description) = event
+        .description
+        .as_deref()
+        .filter(|value| !value.is_empty())
+    {
+        vevent = vevent.with(make_entry("DESCRIPTION", description));
+        if let Some(content_type) = description_content_type(event) {
+            vevent = vevent.with(
+                make_entry("X-ALT-DESC", description).with_named_param("FMTTYPE", &content_type),
+            );
         }
     }
 
@@ -3646,7 +3791,8 @@ fn read_vevent(
     event.created = None;
     event.updated = None;
     event.title = text("SUMMARY");
-    event.description = text("DESCRIPTION");
+    let (description, desc_content_type) = read_description(vevent);
+    event.description = description;
     event.start = start;
     event.time_zone = time_zone;
     event.duration = read_duration_in(vevent, zones);
@@ -3676,6 +3822,12 @@ fn read_vevent(
     // [`ical_to_event`] populates time zones once the event zone is known.
     event.time_zones = None;
     event.extra = Default::default();
+    if let Some(content_type) = desc_content_type {
+        event.extra.insert(
+            "descriptionContentType".to_owned(),
+            Value::String(content_type),
+        );
+    }
     if let Some(related_to) = read_related_to(vevent) {
         event.extra.insert("relatedTo".to_owned(), related_to);
     }

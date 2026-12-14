@@ -3040,3 +3040,179 @@ fn multi_location_event_renders_main_location_id_and_preserves_it_on_edit() {
         "unrelated edit must preserve server mainLocationId"
     );
 }
+
+#[test]
+fn styled_html_description_round_trips_through_mock_and_survives_unrelated_rename() {
+    let fixture = Fixture::start();
+    let sync = fixture.sync();
+
+    let html = "<p>Agenda: <b>schema</b> and <i>cache</i>.</p>";
+    let imported = "BEGIN:VEVENT\r\n\
+UID:local-html-import\r\n\
+DTSTART:20260915T100000Z\r\n\
+DURATION:PT30M\r\n\
+SUMMARY:Architecture Sync\r\n\
+DESCRIPTION:Agenda: schema and cache.\r\n\
+X-ALT-DESC;FMTTYPE=text/html:<p>Agenda: <b>schema</b> and <i>cache</i>.</p>\r\n\
+END:VEVENT\r\n";
+
+    let components = [instance(imported)];
+    let list = instance_list(&components);
+    let mut new_uid: *mut gchar = ptr::null_mut();
+    let mut new_extra: *mut gchar = ptr::null_mut();
+    let mut error: *mut GError = ptr::null_mut();
+    let id = unsafe {
+        let ok = ops::save_component(
+            &sync,
+            GFALSE,
+            E_CONFLICT_RESOLUTION_FAIL,
+            list,
+            ptr::null(),
+            ptr::null_mut(),
+            Itip::Suppress,
+            &mut new_uid,
+            &mut new_extra,
+            &mut error,
+        );
+        assert_eq!(ok, GTRUE);
+        assert!(error.is_null());
+        let id = Id::from(take_string(&mut new_uid));
+        let _ = take_string(&mut new_extra);
+        drop_instances(list, &components);
+        id
+    };
+
+    let created = fixture
+        .client()
+        .event_get(&fixture.account_id, std::slice::from_ref(&id))
+        .unwrap()
+        .list
+        .into_iter()
+        .next()
+        .expect("created event exists on mock server");
+    assert_eq!(created.description.as_deref(), Some(html));
+    assert_eq!(
+        created.extra.get("descriptionContentType"),
+        Some(&json!("text/html"))
+    );
+
+    let extra = loaded_extra(&sync, &id);
+    let loaded = master(&extra);
+    assert!(
+        loaded.contains(
+            "X-ALT-DESC;FMTTYPE=text/html:<p>Agenda: <b>schema</b> and <i>cache</i>.</p>"
+        ),
+        "expected X-ALT-DESC on loaded component:\n{loaded}"
+    );
+
+    // Rename only the title while also simulating Evolution stripping X-ALT-DESC
+    // on save: server description and descriptionContentType must remain intact.
+    let renamed: String = loaded
+        .lines()
+        .filter(|line| !line.starts_with("X-ALT-DESC"))
+        .map(|line| {
+            if line == "SUMMARY:Architecture Sync" {
+                "SUMMARY:Architecture Sync (Updated)"
+            } else {
+                line
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\r\n");
+    let components = [instance(&renamed)];
+    let list = instance_list(&components);
+    let extra_c = CString::new(extra).unwrap();
+    let mut new_uid: *mut gchar = ptr::null_mut();
+    let mut new_extra: *mut gchar = ptr::null_mut();
+    let mut error: *mut GError = ptr::null_mut();
+    unsafe {
+        let ok = ops::save_component(
+            &sync,
+            GTRUE,
+            E_CONFLICT_RESOLUTION_KEEP_LOCAL,
+            list,
+            extra_c.as_ptr(),
+            ptr::null_mut(),
+            Itip::Suppress,
+            &mut new_uid,
+            &mut new_extra,
+            &mut error,
+        );
+        assert_eq!(ok, GTRUE);
+        assert!(error.is_null());
+        let _ = take_string(&mut new_uid);
+        let _ = take_string(&mut new_extra);
+        drop_instances(list, &components);
+    }
+
+    let after_rename = fixture
+        .client()
+        .event_get(&fixture.account_id, std::slice::from_ref(&id))
+        .unwrap()
+        .list
+        .into_iter()
+        .next()
+        .expect("event exists after rename");
+    assert_eq!(
+        after_rename.title.as_deref(),
+        Some("Architecture Sync (Updated)")
+    );
+    assert_eq!(after_rename.description.as_deref(), Some(html));
+    assert_eq!(
+        after_rename.extra.get("descriptionContentType"),
+        Some(&json!("text/html"))
+    );
+}
+
+#[test]
+fn rfc_9073_styled_description_imports_into_mock_server() {
+    let fixture = Fixture::start();
+    let sync = fixture.sync();
+
+    let html = "<p>Release <b>checklist</b></p>";
+    let imported = "BEGIN:VCALENDAR\r\n\
+VERSION:2.0\r\n\
+PRODID:-//Test//EN\r\n\
+BEGIN:VEVENT\r\n\
+UID:local-styled-import\r\n\
+DTSTART:20260916T140000Z\r\n\
+DURATION:PT1H\r\n\
+SUMMARY:Release Review\r\n\
+DESCRIPTION:Release checklist\r\n\
+STYLED-DESCRIPTION;VALUE=TEXT;FMTTYPE=text/html:<p>Release <b>checklist</b></p>\r\n\
+END:VEVENT\r\n\
+END:VCALENDAR\r\n";
+
+    // libical 3.0 turns STYLED-DESCRIPTION into X-LIC-ERROR when parsing raw
+    // components, so exercise CalSync's direct iCalendar import path and verify
+    // that loading back produces X-ALT-DESC that libical and Evolution accept.
+    let saved = sync
+        .save_component_with(imported, None, Itip::Suppress)
+        .expect("import event with RFC 9073 STYLED-DESCRIPTION");
+    let id = Id::from(saved.uid);
+
+    let created = fixture
+        .client()
+        .event_get(&fixture.account_id, std::slice::from_ref(&id))
+        .unwrap()
+        .list
+        .into_iter()
+        .next()
+        .expect("created event exists on mock server");
+    assert_eq!(created.description.as_deref(), Some(html));
+    assert_eq!(
+        created.extra.get("descriptionContentType"),
+        Some(&json!("text/html"))
+    );
+
+    let extra = loaded_extra(&sync, &id);
+    let loaded = master(&extra);
+    assert!(
+        loaded.contains("X-ALT-DESC;FMTTYPE=text/html:<p>Release <b>checklist</b></p>"),
+        "loaded component must carry X-ALT-DESC for Evolution:\n{loaded}"
+    );
+    assert!(
+        !loaded.contains("X-LIC-ERROR"),
+        "libical rejected:\n{loaded}"
+    );
+}

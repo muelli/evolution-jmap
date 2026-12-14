@@ -9,6 +9,13 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 `0.8.2-rc1` (2026-12-13) is the first release candidate for 0.8.2.
 
+- Importing `.ics` files or invitations with HTML or styled descriptions in
+  `X-ALT-DESC` (Evolution and Outlook) or RFC 9073 `STYLED-DESCRIPTION`
+  (`VALUE=TEXT`) dropped the rich body and its `descriptionContentType`. Now
+  the calendar mapping reads both into `description` and
+  `descriptionContentType` on import and create, and writes `X-ALT-DESC`
+  alongside `DESCRIPTION` for non-plain `text/*` event descriptions so
+  Evolution renders HTML event previews.
 - Importing a calendar file lost the text of each reminder: the reminder
   showed the event title instead. A reminder with a text that came from
   another CalDAV client was not shown in Evolution at all. Now the text

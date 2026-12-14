@@ -19115,15 +19115,16 @@ END:VCALENDAR\r\n";
 }
 
 #[test]
-fn differential_oracle_rich_html_descriptions_x_alt_desc_and_styled_dropped() {
+fn differential_oracle_rich_html_descriptions_x_alt_desc_and_styled_mapped() {
     // Compared with Stalwart's own CalendarEvent/parse:
-    // Common calendaring software (Outlook, Apple, Google, Thunderbird) exports HTML descriptions
-    // using X-ALT-DESC (with FMTTYPE=text/html) or RFC 9073 STYLED-DESCRIPTION.
-    // Stalwart v1.0.0 may convert HTML descriptions, expose them, or populate descriptionContentType.
-    // In contrast, jmap-ical's read_vevent:
-    // 1. Reads standard DESCRIPTION strictly into event.description as plain text.
-    // 2. Drops X-ALT-DESC and STYLED-DESCRIPTION on import without polluting event.extra.
-    // 3. Outbound export emits standard DESCRIPTION and never synthesizes vendor or styled description lines.
+    // Common calendaring software (Outlook, Apple, Google, Thunderbird, Evolution)
+    // exports HTML descriptions using X-ALT-DESC (with FMTTYPE=text/html) or
+    // RFC 9073 STYLED-DESCRIPTION (VALUE=TEXT;FMTTYPE=text/html).
+    // jmap-ical's read_vevent:
+    // 1. Prefers authoritative RFC 9073 STYLED-DESCRIPTION (VALUE=TEXT) over
+    //    X-ALT-DESC and plain DESCRIPTION, populating descriptionContentType.
+    // 2. Outbound export emits DESCRIPTION and X-ALT-DESC;FMTTYPE=text/html for
+    //    Evolution preview and never synthesizes STYLED-DESCRIPTION.
     let ics = "BEGIN:VCALENDAR\r\n\
 VERSION:2.0\r\n\
 PRODID:-//Example Exporter//EN\r\n\
@@ -19141,16 +19142,23 @@ END:VCALENDAR\r\n";
     assert_eq!(ev.title.as_deref(), Some("Engineering Sync"));
     assert_eq!(
         ev.description.as_deref(),
-        Some("Discussion of database schema migration and cache invalidation.")
+        Some("<p>Rich styled description</p>")
     );
-    assert!(ev.extra.is_empty());
+    assert_eq!(
+        ev.extra.get("descriptionContentType"),
+        Some(&json!("text/html"))
+    );
+    assert_eq!(ev.extra.len(), 1);
 
     let out = event_to_ical(&ev);
     assert_eq!(
         line(&out, "DESCRIPTION:"),
-        "DESCRIPTION:Discussion of database schema migration and cache invalidation."
+        "DESCRIPTION:<p>Rich styled description</p>"
     );
-    assert!(without(&out, "X-ALT-DESC"));
+    assert_eq!(
+        line(&out, "X-ALT-DESC;"),
+        "X-ALT-DESC;FMTTYPE=text/html:<p>Rich styled description</p>"
+    );
     assert!(without(&out, "STYLED-DESCRIPTION"));
 }
 
