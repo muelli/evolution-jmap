@@ -9,6 +9,15 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 `0.8.2-rc1` (2026-12-13) is the first release candidate for 0.8.2.
 
+- Importing vCard 4.0 `.vcf` files dropped `KIND:group` contact groups and
+  their `MEMBER` entries, dropped `IMPP` handles for unslotted services (such
+  as Telegram, Signal, or Mastodon) along with `SERVICE-TYPE` and `USERNAME`
+  parameters, collapsed numeric `PREF=1..100` ranks to `1`, and ignored `PREF`
+  on `URL`. Now the contact mapping imports vCard 4.0 groups and members,
+  preserves unslotted `IMPP` services and their `SERVICE-TYPE` and `USERNAME`
+  metadata, preserves numeric `PREF=1..100` ranks across properties including
+  `URL`, and orders exported links by preference rank so the preferred address
+  and home page land first in Evolution.
 - Importing a `.vcf` file with partial birthdays or anniversaries (such as
   yearless `--05-20`, `--0520`, or Apple `X-APPLE-OMIT-YEAR` birthdays,
   year-month `1984-05`, or bare year `1984`) or a vCard 4.0 `DEATHDATE`

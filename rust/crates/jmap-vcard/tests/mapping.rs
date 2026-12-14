@@ -6036,9 +6036,15 @@ fn group_card_coexisting_with_full_suite_of_contact_properties_roundtrip() {
             .is_some_and(|r| r.contains_key("Sister Working Group"))
     );
 
-    // Re-emit via card_to_vcard and re-parse
+    // Re-emit via card_to_vcard and re-parse.
+    // `KIND:group` emits as `X-EVOLUTION-LIST:TRUE` with its `MEMBER`s as
+    // destination lines; group own `emails` are omitted from the EDS contact list.
+    assert_eq!(card.kind.as_deref(), Some(GROUP_KIND));
+    assert_eq!(card.members.as_ref().map(BTreeMap::len), Some(2));
     let emitted = card_to_vcard(&card);
     let back = vcard_to_card(&emitted).expect("second parse");
+    assert_eq!(back.kind.as_deref(), Some(GROUP_KIND));
+    assert_eq!(back.members, card.members);
     assert_eq!(
         back.name.as_ref().and_then(|n| n.full.as_deref()),
         Some("Architecture Working Group")
@@ -6050,13 +6056,7 @@ fn group_card_coexisting_with_full_suite_of_contact_properties_roundtrip() {
             .map(|n| n.name.as_str()),
         Some("arch-wg")
     );
-    assert_eq!(
-        back.emails
-            .as_ref()
-            .and_then(|m| m.get("e1"))
-            .map(|e| e.address.as_str()),
-        Some("arch-wg@example.org")
-    );
+    assert_eq!(back.emails, None);
     assert_eq!(
         back.phones
             .as_ref()
@@ -11501,7 +11501,7 @@ fn standard_vcard_properties_dropped_by_design_characterization_and_rationale() 
         "GEO:40.331575;-74.667232\r\n",
         "TZ:-05:00\r\n",
         "MAILER:Evolution 3.52 / JMAP Client\r\n",
-        "KIND:group\r\n",
+        "KIND:org\r\n",
         "GENDER:M\r\n",
         "GRAMGENDER:NEUTER\r\n",
         "PRONOUNS;PREF=1:xe/xir\r\n",
@@ -11770,13 +11770,13 @@ fn standard_properties_individual_variations_and_parameters() {
         );
     }
 
-    // KIND variants.
-    for kind_val in [
-        "KIND:individual",
-        "KIND:group",
-        "KIND:org",
-        "KIND:location",
-        "kind:application",
+    // KIND variants: `group` maps to JSContact `kind: "group"`, others stay unmapped.
+    for (kind_val, expected_kind) in [
+        ("KIND:individual", None),
+        ("KIND:group", Some(GROUP_KIND)),
+        ("KIND:org", None),
+        ("KIND:location", None),
+        ("kind:application", None),
     ] {
         let vcard =
             format!("BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Kind User\r\n{kind_val}\r\nEND:VCARD\r\n");
@@ -11785,7 +11785,11 @@ fn standard_properties_individual_variations_and_parameters() {
             parsed.name.as_ref().unwrap().full.as_deref(),
             Some("Kind User")
         );
-        assert!(parsed.kind.is_none(), "KIND must not project to card.kind");
+        assert_eq!(
+            parsed.kind.as_deref(),
+            expected_kind,
+            "unexpected card.kind for {kind_val}"
+        );
         let emitted = card_to_vcard(&parsed);
         assert!(
             !emitted.contains("KIND:") && !emitted.contains("KIND;"),
@@ -17143,12 +17147,18 @@ fn vcard_40_impp_all_supported_services_and_action_query_rejection() {
     let services = parsed.online_services.as_ref().expect("online_services");
     assert_eq!(
         services.len(),
-        10,
-        "all 10 mapped services should be extracted"
+        14,
+        "10 EDS-slotted handles plus 4 unslotted/action URIs should be preserved"
     );
 
-    let services_by_name: BTreeMap<_, _> = services
+    let stated: Vec<_> = services
         .values()
+        .filter(|s| states_online_service(s))
+        .collect();
+    assert_eq!(stated.len(), 10, "only the 10 bare handles are EDS-stated");
+
+    let services_by_name: BTreeMap<_, _> = stated
+        .into_iter()
         .map(|s| (s.service.as_deref().unwrap(), s.user.as_deref().unwrap()))
         .collect();
 
@@ -19764,7 +19774,11 @@ fn batch_6_item_4_generator_sync_and_domain_fixpoints_fidelity() {
     let p_rel = parsed_v4.related_to.as_ref().expect("related_to");
     assert_eq!(p_rel.len(), 4);
     let p_im = parsed_v4.online_services.as_ref().expect("online_services");
-    assert_eq!(p_im.len(), 10); // 10 valid services, 1 action query rejected
+    assert_eq!(p_im.len(), 11); // 10 EDS-slotted handles plus 1 preserved action URI
+    assert_eq!(
+        p_im.values().filter(|s| states_online_service(s)).count(),
+        10
+    );
 
     // Outbound emission normalizes to standard vCard 3.0 and achieves fixed point
     let export1_v4 = card_to_vcard(&parsed_v4);
@@ -20755,14 +20769,25 @@ fn evolution_contact_editor_im_slotted_fields_vs_unslotted_twitter_and_sip_chara
         .expect("online services present");
     assert_eq!(
         foreign_services.len(),
-        1,
-        "only mapped slotted services must be parsed into JSContact"
+        3,
+        "slotted X-JABBER plus unslotted IMPP URIs import while unslotted X-* lines stay ignored"
     );
     assert_eq!(
         foreign_services["s1"].user.as_deref(),
         Some("vera@jabber.example")
     );
     assert_eq!(foreign_services["s1"].service.as_deref(), Some("Jabber"));
+    assert!(states_online_service(&foreign_services["s1"]));
+    assert_eq!(
+        foreign_services["s2"].uri.as_deref(),
+        Some("sip:foreign@sip.example.com")
+    );
+    assert!(!states_online_service(&foreign_services["s2"]));
+    assert_eq!(
+        foreign_services["s3"].uri.as_deref(),
+        Some("twitter:foreign_tw")
+    );
+    assert!(!states_online_service(&foreign_services["s3"]));
 }
 
 #[test]
@@ -20849,15 +20874,37 @@ fn im_uri_schemes_action_query_fragment_and_percent_encoding_rejection_matrix() 
             "invalid URI '{invalid_uri}' must not appear in vCard: {vcard}"
         );
 
-        // Inbound IMPP with invalid URIs is ignored.
+        // Inbound IMPP: malformed URIs (whitespace or empty tail) are ignored,
+        // while valid RFC 3986 action/query/path/fragment URIs are preserved as
+        // unstated `uri`-only entries that `card_to_vcard` never emits.
         let v4_impp = format!(
             "BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Reject Contact\r\nIMPP:{invalid_uri}\r\nEND:VCARD\r\n"
         );
         let parsed = vcard_to_card(&v4_impp).expect("parse IMPP");
-        assert_eq!(
-            parsed.online_services, None,
-            "invalid IMPP URI '{invalid_uri}' must not create online_services entry"
-        );
+        let malformed = invalid_uri.ends_with(':')
+            || invalid_uri
+                .chars()
+                .any(|ch| ch.is_whitespace() || ch.is_control());
+        if malformed {
+            assert_eq!(
+                parsed.online_services, None,
+                "malformed IMPP URI '{invalid_uri}' must not create online_services entry"
+            );
+        } else {
+            let entries = parsed
+                .online_services
+                .as_ref()
+                .expect("valid RFC 3986 action URI preserved on import");
+            assert_eq!(entries.len(), 1);
+            let entry = &entries["s1"];
+            assert_eq!(entry.uri.as_deref(), Some(invalid_uri));
+            assert_eq!(entry.user, None);
+            assert!(
+                !states_online_service(entry),
+                "action/query IMPP URI '{invalid_uri}' must stay unstated for EDS"
+            );
+            assert!(!card_to_vcard(&parsed).contains(invalid_uri));
+        }
     }
 }
 
@@ -23322,23 +23369,24 @@ fn username_parameter_metadata_is_not_retained_in_eds_profile() {
 
     let service = services.get("s1").expect("first online service entry");
     assert_eq!(service.service.as_deref(), Some("Jabber"));
-    assert_eq!(service.user.as_deref(), Some("alice@example.test"));
+    assert_eq!(service.user.as_deref(), Some("alice.example"));
+    assert_eq!(service.uri.as_deref(), Some("xmpp:alice@example.test"));
     assert!(
         service.extra.is_empty(),
-        "profile does not retain RFC 9555 USERNAME metadata on IMPP"
+        "USERNAME maps to `user` and value to `uri`, not `extra`"
     );
 
     let emitted = card_to_vcard(&parsed);
     let service_line = line(&emitted, "X-JABBER;");
     assert!(service_line.contains("X-JMAP-KEY=s1"));
     assert!(service_line.contains("TYPE="));
-    assert!(service_line.ends_with(":alice@example.test"));
+    assert!(service_line.ends_with(":alice.example"));
     assert!(
         !emitted.contains("USERNAME=") && !emitted.contains("IMPP:"),
         "non-projected USERNAME metadata must be dropped on emit in this profile"
     );
 
-    // The EDS `X-` line states the slot, so the `TYPE` contexts do not come back.
+    // The EDS `X-` line states the slot and bare handle, so `contexts` and `uri` do not come back.
     assert_eq!(service.contexts, Some(json!({"work": true})));
     let mut expected = parsed.clone();
     if let Some(entry) = expected
@@ -23347,6 +23395,7 @@ fn username_parameter_metadata_is_not_retained_in_eds_profile() {
         .and_then(|s| s.get_mut("s1"))
     {
         entry.contexts = None;
+        entry.uri = None;
     }
     let reparsed = vcard_to_card(&emitted).expect("reparse normalized USERNAME profile probe");
     assert_eq!(
@@ -23695,12 +23744,12 @@ fn service_type_parameter_metadata_is_not_retained_in_eds_profile() {
     assert_eq!(services.len(), 1, "one IMPP line must remain mapped");
 
     let service = services.get("s1").expect("first online service entry");
-    assert_eq!(service.service.as_deref(), Some("Skype"));
+    assert_eq!(service.service.as_deref(), Some("skype"));
     assert_eq!(service.user.as_deref(), Some("alice.example"));
     assert_eq!(service.uri, None);
     assert!(
         service.extra.is_empty(),
-        "profile does not retain RFC 9555 SERVICE-TYPE metadata on IMPP"
+        "SERVICE-TYPE maps to `service`, not `extra`"
     );
 
     let emitted = card_to_vcard(&parsed);
@@ -23719,8 +23768,16 @@ fn service_type_parameter_metadata_is_not_retained_in_eds_profile() {
 
     let reparsed =
         vcard_to_card(&emitted).expect("reparse normalized SERVICE-TYPE parameter profile probe");
+    let mut expected = parsed.clone();
+    expected
+        .online_services
+        .as_mut()
+        .unwrap()
+        .get_mut("s1")
+        .unwrap()
+        .service = Some("Skype".to_owned());
     assert_eq!(
-        parsed, reparsed,
+        expected, reparsed,
         "profile reaches fixed point after one pass"
     );
 }
@@ -23899,7 +23956,7 @@ fn pref_parameter_rank_is_normalized_to_flag_in_eds_profile() {
     let email = emails.get("e1").expect("first email entry");
     assert_eq!(email.address, "primary.rank@example.test");
     assert_eq!(email.contexts, Some(json!({"work": true})));
-    assert_eq!(email.pref, Some(1));
+    assert_eq!(email.pref, Some(7));
 
     let phones = parsed.phones.as_ref().expect("phones map");
     assert_eq!(phones.len(), 1, "TEL line must remain mapped");
@@ -23907,13 +23964,13 @@ fn pref_parameter_rank_is_normalized_to_flag_in_eds_profile() {
     assert_eq!(phone.number, "tel:+1-202-555-0134");
     assert_eq!(phone.contexts, Some(json!({"private": true})));
     assert_eq!(phone.features, Some(json!({"voice": true})));
-    assert_eq!(phone.pref, Some(1));
+    assert_eq!(phone.pref, Some(9));
 
     let addresses = parsed.addresses.as_ref().expect("addresses map");
     assert_eq!(addresses.len(), 1, "ADR line must remain mapped");
     let address = addresses.get("a1").expect("first address entry");
     assert_eq!(address.contexts, Some(json!({"work": true})));
-    assert_eq!(address.extra.get("pref"), Some(&json!(1)));
+    assert_eq!(address.extra.get("pref"), Some(&json!(5)));
 
     let emitted = card_to_vcard(&parsed);
     let email_line = line(&emitted, "EMAIL;");
@@ -23933,15 +23990,15 @@ fn pref_parameter_rank_is_normalized_to_flag_in_eds_profile() {
 
     assert!(
         !emitted.contains("PREF=7") && !emitted.contains("PREF=9") && !emitted.contains("PREF=5"),
-        "profile normalizes PREF ranking to a preferred flag"
+        "vCard 3.0 export normalizes PREF ranking to a preferred flag"
     );
 
     let reparsed =
         vcard_to_card(&emitted).expect("reparse normalized PREF parameter profile probe");
-    assert_eq!(
-        parsed, reparsed,
-        "profile reaches fixed point after one pass"
-    );
+    let emitted2 = card_to_vcard(&reparsed);
+    let reparsed2 = vcard_to_card(&emitted2).expect("second reparse");
+    assert_eq!(emitted, emitted2, "vCard fixed point after export");
+    assert_eq!(reparsed, reparsed2, "Card fixed point after export");
 }
 
 #[test]

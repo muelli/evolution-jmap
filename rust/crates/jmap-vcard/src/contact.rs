@@ -1514,7 +1514,9 @@ pub fn card_to_vcard(card: &ContactCard) -> String {
         );
     }
 
-    for (key, link) in card.links.iter().flatten() {
+    let mut links: Vec<_> = card.links.iter().flatten().collect();
+    links.sort_by_key(|(key, link)| (link.pref.unwrap_or(u32::MAX), *key));
+    for (key, link) in links {
         if !states_link(link) {
             continue;
         }
@@ -2041,10 +2043,16 @@ pub fn vcard_to_card(vcard: &str) -> Result<ContactCard, VCardError> {
             .filter(|value| !value.is_empty())
     };
 
-    let is_group = card.entries.iter().any(|entry| {
+    let is_eds_list = card.entries.iter().any(|entry| {
         entry.name.as_str().eq_ignore_ascii_case(X_EVOLUTION_LIST)
             && entry_text(entry).trim().eq_ignore_ascii_case("TRUE")
     });
+    let is_vcard4_group = card
+        .entries
+        .iter()
+        .find(|entry| entry.name.as_str().eq_ignore_ascii_case("KIND"))
+        .is_some_and(|entry| entry_text(entry).trim().eq_ignore_ascii_case(GROUP_KIND));
+    let is_group = is_eds_list || is_vcard4_group;
 
     let name = read_name(&card.entries);
     let mut nicknames = BTreeMap::new();
@@ -2086,13 +2094,19 @@ pub fn vcard_to_card(vcard: &str) -> Result<ContactCard, VCardError> {
                 // Unescaped commas stay in one nickname instead of splitting it.
                 let mut nickname = Nickname::new(entry_text_list(entry));
                 nickname.contexts = read_flags(&CONTEXTS, entry);
-                nickname.pref = entry_has_type(entry, "PREF").then_some(1);
+                nickname.pref = read_pref(entry);
                 if !states_nickname(&nickname) {
                     continue;
                 }
                 nicknames.insert(entry_key(entry, "k", &nicknames), nickname);
             }
-            "EMAIL" if is_group => {
+            "MEMBER" if is_group => {
+                let member = entry_text(entry);
+                if states_member(&member, true) {
+                    members.insert(member, true);
+                }
+            }
+            "EMAIL" if is_eds_list => {
                 read_group_email_entry(entry, &mut members, &mut member_details, &mut bare_members);
             }
             "EMAIL" => {
@@ -2125,7 +2139,7 @@ pub fn vcard_to_card(vcard: &str) -> Result<ContactCard, VCardError> {
                 }
                 let mut email = ContactEmail::new(address);
                 email.contexts = contexts;
-                email.pref = entry_has_type(entry, "PREF").then_some(1);
+                email.pref = read_pref(entry);
                 email.extra = extra;
                 emails.insert(entry_key(entry, "e", &emails), email);
             }
@@ -2213,7 +2227,7 @@ pub fn vcard_to_card(vcard: &str) -> Result<ContactCard, VCardError> {
                 let mut phone = ContactPhone::new(number);
                 phone.contexts = contexts;
                 phone.features = features;
-                phone.pref = entry_has_type(entry, "PREF").then_some(1);
+                phone.pref = read_pref(entry);
                 phone.extra = extra;
                 phones.insert(entry_key(entry, "p", &phones), phone);
             }
@@ -2289,6 +2303,7 @@ pub fn vcard_to_card(vcard: &str) -> Result<ContactCard, VCardError> {
                     v.uri = entry_text(entry);
                     v.kind = kind;
                     v.contexts = contexts;
+                    v.pref = read_pref(entry);
                     v.extra = extra;
                     v
                 };
@@ -2309,7 +2324,7 @@ pub fn vcard_to_card(vcard: &str) -> Result<ContactCard, VCardError> {
                 calendar.media_type = entry_param(entry, "MEDIATYPE")
                     .map(|value| value.trim().to_owned())
                     .filter(|value| !value.is_empty());
-                calendar.pref = entry_has_type(entry, "PREF").then_some(1);
+                calendar.pref = read_pref(entry);
                 calendar.extra = BTreeMap::new();
                 calendars.insert(entry_key(entry, "c", &calendars), calendar);
             }
@@ -2319,7 +2334,7 @@ pub fn vcard_to_card(vcard: &str) -> Result<ContactCard, VCardError> {
                     continue;
                 }
                 let mut address = SchedulingAddress::new(uri);
-                address.pref = entry_has_type(entry, "PREF").then_some(1);
+                address.pref = read_pref(entry);
                 scheduling_addresses.insert(entry_key(entry, "s", &scheduling_addresses), address);
             }
             "PHOTO" => {
@@ -2467,28 +2482,10 @@ pub fn vcard_to_card(vcard: &str) -> Result<ContactCard, VCardError> {
                 }
             }
             "IMPP" => {
-                let uri = entry_text(entry);
-                if let Some((scheme, handle)) = uri.split_once(':') {
-                    let wanted_scheme = scheme.to_ascii_lowercase();
-                    let matched_service = if wanted_scheme == "xmpp" {
-                        Some("Jabber")
-                    } else {
-                        SERVICE_SCHEMES
-                            .iter()
-                            .find(|(_, s)| s.eq_ignore_ascii_case(&wanted_scheme))
-                            .map(|(service, _)| *service)
-                    };
-                    if let Some(service) = matched_service
-                        && plain_handle(handle)
-                    {
-                        let mut entry_obj = OnlineService::new()
-                            .with_service(service.to_owned())
-                            .with_user(handle.to_owned());
-                        entry_obj.contexts = read_flags(&CONTEXTS, entry);
-                        entry_obj.pref = entry_has_type(entry, "PREF").then_some(1);
-                        online_services.insert(entry_key(entry, "s", &online_services), entry_obj);
-                    }
-                }
+                let Some(entry_obj) = read_impp(entry) else {
+                    continue;
+                };
+                online_services.insert(entry_key(entry, "s", &online_services), entry_obj);
             }
             // EDS stores IM handles on these `X-` lines.
             // Skip services this mapping does not state.
@@ -2527,10 +2524,12 @@ pub fn vcard_to_card(vcard: &str) -> Result<ContactCard, VCardError> {
             address
         });
         address.full = Some(full);
-        if entry_has_type(entry, "PREF") && !address.extra.contains_key("pref") {
+        if let Some(pref) = read_pref(entry)
+            && !address.extra.contains_key("pref")
+        {
             address
                 .extra
-                .insert("pref".to_owned(), serde_json::Value::from(1));
+                .insert("pref".to_owned(), serde_json::Value::from(pref));
         }
     }
 
@@ -2857,9 +2856,11 @@ fn read_photo(entry: &VCardEntry) -> Option<Media> {
     // Inline bytes are never a URI, whatever they look like.
     let inline = entry_param(entry, X_JMAP_INLINE).is_some();
 
+    let pref = read_pref(entry);
+
     if states_value_uri && !inline {
         if states_remote_photo_uri(&raw_text) {
-            return (!raw_text.is_empty()).then(|| photo_entry(raw_text, media_type));
+            return (!raw_text.is_empty()).then(|| photo_entry(raw_text, media_type, pref));
         }
         if !raw_text.is_empty() {
             return None;
@@ -2867,7 +2868,7 @@ fn read_photo(entry: &VCardEntry) -> Option<Media> {
     }
 
     if !inline && states_remote_photo_uri(&raw_text) {
-        return (!raw_text.is_empty()).then(|| photo_entry(raw_text, media_type));
+        return (!raw_text.is_empty()).then(|| photo_entry(raw_text, media_type, pref));
     }
 
     if !inline && states_unsupported_photo_uri(&raw_text) {
@@ -2912,7 +2913,7 @@ fn read_photo(entry: &VCardEntry) -> Option<Media> {
         media_type.as_deref().unwrap_or_default(),
         BASE64.encode(&bytes)
     );
-    Some(photo_entry(uri, media_type))
+    Some(photo_entry(uri, media_type, pref))
 }
 
 fn is_known_image_subtype(subtype: &str) -> bool {
@@ -2936,15 +2937,71 @@ fn is_known_image_subtype(subtype: &str) -> bool {
 
 /// A media entry for a contact picture.
 /// `PHOTO` states this kind, so this reader accepts only this kind.
-fn photo_entry(uri: String, media_type: Option<String>) -> Media {
+fn photo_entry(uri: String, media_type: Option<String>, pref: Option<u32>) -> Media {
     {
         let mut media = Media::default();
         media.kind = Some(PHOTO_KIND.to_owned());
         media.uri = Some(uri);
         media.media_type = media_type;
+        media.pref = pref;
         media.extra = BTreeMap::new();
         media
     }
+}
+
+/// Parse a vCard 4.0 `IMPP` line into a JSContact [`OnlineService`] entry
+/// (RFC 9553 §2.3.2; RFC 9555 §2.3.20, §2.3.24, §2.7.2).
+///
+/// Preserves `SERVICE-TYPE` (or Apple `X-SERVICE-TYPE`), `USERNAME`,
+/// `TYPE` contexts, numeric `PREF`, and unknown or action/query URIs.
+/// Bare handles on EDS-slotted schemes without `USERNAME` continue to store
+/// `user` without `uri` so Evolution round-trips stay minimal.
+fn read_impp(entry: &VCardEntry) -> Option<OnlineService> {
+    let raw_uri = entry_text(entry);
+    let (scheme, rest) = raw_uri.split_once(':')?;
+    if !has_uri_scheme(&raw_uri)
+        || rest.is_empty()
+        || raw_uri
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control())
+    {
+        return None;
+    }
+
+    let service_param = entry_param(entry, "SERVICE-TYPE")
+        .or_else(|| entry_param(entry, "X-SERVICE-TYPE"))
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty());
+    let username_param = entry_param(entry, "USERNAME").filter(|value| !value.is_empty());
+
+    let scheme_service = if scheme.eq_ignore_ascii_case("xmpp") {
+        Some("Jabber")
+    } else {
+        SERVICE_SCHEMES
+            .iter()
+            .find(|(_, candidate)| candidate.eq_ignore_ascii_case(scheme))
+            .map(|(service, _)| *service)
+    };
+
+    let service = service_param.or_else(|| scheme_service.map(str::to_owned));
+    let (user, uri) = if let Some(username) = username_param {
+        (Some(username), Some(raw_uri))
+    } else if let Some(service_name) = service.as_deref()
+        && service_property(service_name).is_some()
+        && let Some(handle) = handle_in_uri(service_name, &raw_uri)
+    {
+        (Some(handle.to_owned()), None)
+    } else {
+        (None, Some(raw_uri))
+    };
+
+    let mut entry_obj = OnlineService::new();
+    entry_obj.service = service;
+    entry_obj.user = user;
+    entry_obj.uri = uri;
+    entry_obj.contexts = read_flags(&CONTEXTS, entry);
+    entry_obj.pref = read_pref(entry);
+    Some(entry_obj)
 }
 
 /// Decode one `KEY` line into one [`CryptoKey`] entry.
@@ -2965,7 +3022,7 @@ fn read_crypto_key(entry: &VCardEntry) -> Option<CryptoKey> {
     let raw_text = entry_text(entry);
     let states_value_uri =
         entry_param(entry, "VALUE").is_some_and(|value| value.eq_ignore_ascii_case(URI_VALUE));
-    let pref = entry_has_type(entry, "PREF").then_some(1);
+    let pref = read_pref(entry);
 
     let media_type = entry_param(entry, "MEDIATYPE")
         .map(|value| value.trim().to_owned())
@@ -3257,8 +3314,8 @@ fn read_address(entry: &VCardEntry, group_label: Option<&str>) -> Option<Address
         return None;
     }
     let mut extra = BTreeMap::new();
-    if entry_has_type(entry, "PREF") {
-        extra.insert("pref".to_owned(), serde_json::Value::from(1));
+    if let Some(pref) = read_pref(entry) {
+        extra.insert("pref".to_owned(), serde_json::Value::from(pref));
     }
     let mut contexts = read_flags(&CONTEXTS, entry);
     if let Some(raw_label) = group_label {
@@ -3585,6 +3642,53 @@ fn entry_last_param(entry: &VCardEntry, name: &str) -> Option<String> {
         .iter()
         .rfind(|param| param.name.as_str().eq_ignore_ascii_case(name))
         .map(|param| param_text(&param.value))
+}
+
+/// Parse an RFC 6350 §5.3 / RFC 9553 §1.5.3 preference rank (`1..=100`).
+///
+/// Prefers an explicit numeric `PREF=<1..=100>` parameter over boolean vCard
+/// 2.1/3.0 forms (bare `PREF` or `TYPE=PREF`), which map to rank `1`.
+/// Out-of-range or non-numeric `PREF` values are ignored.
+fn read_pref(entry: &VCardEntry) -> Option<u32> {
+    let mut bare_pref = false;
+    for param in &entry.params {
+        if !param.name.as_str().eq_ignore_ascii_case("PREF") {
+            continue;
+        }
+        match &param.value {
+            VCardParameterValue::Integer(rank) => {
+                if (1..=100).contains(rank) {
+                    return Some(*rank);
+                }
+            }
+            VCardParameterValue::Text(text) => {
+                let decoded = caret_decoded(text);
+                let trimmed = decoded.trim().trim_matches('"').trim();
+                if trimmed.is_empty() {
+                    bare_pref = true;
+                } else if let Ok(rank) = trimmed.parse::<u32>()
+                    && (1..=100).contains(&rank)
+                {
+                    return Some(rank);
+                }
+            }
+            VCardParameterValue::Null => {
+                bare_pref = true;
+            }
+            _ => {}
+        }
+    }
+    (bare_pref || entry_has_type_token(entry, "PREF")).then_some(1)
+}
+
+fn entry_has_type_token(entry: &VCardEntry, value: &str) -> bool {
+    entry.params.iter().any(|param| {
+        param.name.as_str().eq_ignore_ascii_case("TYPE")
+            && param_text(&param.value)
+                .trim_matches('"')
+                .split(',')
+                .any(|token| token.trim().eq_ignore_ascii_case(value))
+    })
 }
 
 fn entry_has_type(entry: &VCardEntry, value: &str) -> bool {

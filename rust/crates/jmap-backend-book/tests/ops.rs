@@ -11,7 +11,8 @@ use eds_sys::{
     E_CLIENT_ERROR_REPOSITORY_OFFLINE, E_CONFLICT_RESOLUTION_FAIL,
     E_CONFLICT_RESOLUTION_KEEP_LOCAL, E_CONFLICT_RESOLUTION_KEEP_SERVER,
     E_CONFLICT_RESOLUTION_USE_NEWER, E_CONFLICT_RESOLUTION_WRITE_COPY, E_CONTACT_ANNIVERSARY,
-    E_CONTACT_BIRTH_DATE, E_CONTACT_NOTE, E_CONTACT_PGP_CERT, E_CONTACT_PHONE_ASSISTANT,
+    E_CONTACT_BIRTH_DATE, E_CONTACT_EMAIL_1, E_CONTACT_EMAIL_2, E_CONTACT_HOMEPAGE_URL,
+    E_CONTACT_IS_LIST, E_CONTACT_NOTE, E_CONTACT_PGP_CERT, E_CONTACT_PHONE_ASSISTANT,
     E_CONTACT_PHONE_CALLBACK, E_CONTACT_PHONE_CAR, E_CONTACT_PHONE_COMPANY, E_CONTACT_PHONE_ISDN,
     E_CONTACT_PHONE_RADIO, E_CONTACT_PHONE_TELEX, E_CONTACT_PHONE_TTYTDD, E_CONTACT_X509_CERT,
     EBookMetaBackendInfo, EConflictResolution, EContact, EContactCert, e_book_client_error_quark,
@@ -1501,5 +1502,307 @@ fn partial_dates_and_deathdate_import_and_survive_unrelated_edits() {
             .as_ref()
             .expect("anniversaries preserved");
         assert_eq!(updated_anniv, stored_anniv);
+    }
+}
+
+#[test]
+fn vcard4_group_kind_and_members_import_and_reload_as_contact_list() {
+    let fixture = Fixture::start();
+    let sync = fixture.sync();
+
+    // Seed a member contact on the mock so BookSync::resolve_member_uids can
+    // map the member reference onto its server JSContact uid.
+    let member_vcard = concat!(
+        "BEGIN:VCARD\r\n",
+        "VERSION:3.0\r\n",
+        "UID:urn:uuid:550e8400-e29b-41d4-a716-446655440000\r\n",
+        "FN:Alice Member\r\n",
+        "EMAIL:alice@example.com\r\n",
+        "END:VCARD\r\n",
+    );
+    let member_contact = marshal::contact_from_vcard(member_vcard);
+    assert!(!member_contact.is_null());
+
+    let mut new_uid: *mut gchar = ptr::null_mut();
+    let mut new_extra: *mut gchar = ptr::null_mut();
+    let mut error: *mut GError = ptr::null_mut();
+
+    unsafe {
+        let member_ok = ops::save_contact(
+            &sync,
+            GFALSE,
+            E_CONFLICT_RESOLUTION_KEEP_LOCAL,
+            member_contact,
+            ptr::null(),
+            &mut new_uid,
+            &mut new_extra,
+            &mut error,
+        );
+        assert_eq!(member_ok, GTRUE);
+        assert!(error.is_null());
+        let member_id = take_string(&mut new_uid);
+        let _ = take_string(&mut new_extra);
+        marshal::contact_unref(member_contact);
+
+        let vcard = format!(
+            concat!(
+                "BEGIN:VCARD\r\n",
+                "VERSION:4.0\r\n",
+                "FN:Engineering Group\r\n",
+                "KIND:group\r\n",
+                "MEMBER:{member_id}\r\n",
+                "NOTE:Initial group\r\n",
+                "END:VCARD\r\n",
+            ),
+            member_id = member_id
+        );
+        let contact = marshal::contact_from_vcard(&vcard);
+        assert!(!contact.is_null());
+
+        let ok = ops::save_contact(
+            &sync,
+            GFALSE,
+            E_CONFLICT_RESOLUTION_KEEP_LOCAL,
+            contact,
+            ptr::null(),
+            &mut new_uid,
+            &mut new_extra,
+            &mut error,
+        );
+        assert_eq!(ok, GTRUE);
+        assert!(error.is_null());
+        let assigned = take_string(&mut new_uid);
+        let extra = take_string(&mut new_extra);
+        marshal::contact_unref(contact);
+
+        let stored = fixture
+            .client()
+            .contact_get(&fixture.account_id, &[Id::new(assigned.clone())])
+            .expect("contact_get")
+            .list
+            .into_iter()
+            .next()
+            .expect("stored group card");
+        assert_eq!(stored.kind.as_deref(), Some("group"));
+        let members = stored.members.as_ref().expect("stored members");
+        assert_eq!(
+            members.get("urn:uuid:550e8400-e29b-41d4-a716-446655440000"),
+            Some(&true)
+        );
+
+        let uid_c = CString::new(assigned.clone()).unwrap();
+        let mut loaded: *mut EContact = ptr::null_mut();
+        let mut loaded_extra: *mut gchar = ptr::null_mut();
+        let load_ok = ops::load_contact(
+            &sync,
+            uid_c.as_ptr(),
+            ptr::null(),
+            &mut loaded,
+            &mut loaded_extra,
+            &mut error,
+        );
+        assert_eq!(load_ok, GTRUE);
+        assert!(error.is_null());
+        assert!(!loaded.is_null());
+        let loaded_extra_str = take_string(&mut loaded_extra);
+        let base_extra = if loaded_extra_str.is_empty() {
+            extra
+        } else {
+            loaded_extra_str
+        };
+
+        let is_list = e_contact_get(loaded, E_CONTACT_IS_LIST) as usize;
+        assert_ne!(is_list, 0, "reloaded group must set E_CONTACT_IS_LIST");
+
+        e_contact_set(
+            loaded,
+            E_CONTACT_NOTE,
+            c"Updated group note".as_ptr().cast(),
+        );
+        let base_c = CString::new(base_extra).unwrap();
+        let update_ok = ops::save_contact(
+            &sync,
+            GTRUE,
+            E_CONFLICT_RESOLUTION_KEEP_LOCAL,
+            loaded,
+            base_c.as_ptr(),
+            &mut new_uid,
+            &mut new_extra,
+            &mut error,
+        );
+        assert_eq!(update_ok, GTRUE);
+        assert!(error.is_null());
+        let _ = take_string(&mut new_uid);
+        let _ = take_string(&mut new_extra);
+        marshal::contact_unref(loaded);
+
+        let updated = fixture
+            .client()
+            .contact_get(&fixture.account_id, &[Id::new(assigned)])
+            .expect("contact_get after update")
+            .list
+            .into_iter()
+            .next()
+            .expect("updated group card");
+        assert_eq!(updated.kind.as_deref(), Some("group"));
+        assert_eq!(updated.members, stored.members);
+    }
+}
+
+#[test]
+fn vcard4_impp_and_numeric_pref_import_and_survive_unrelated_edits() {
+    let fixture = Fixture::start();
+    let sync = fixture.sync();
+
+    let vcard = concat!(
+        "BEGIN:VCARD\r\n",
+        "VERSION:4.0\r\n",
+        "FN:Grace Hopper\r\n",
+        "EMAIL;PREF=2;TYPE=work:second@example.com\r\n",
+        "EMAIL;PREF=1;TYPE=home:first@example.com\r\n",
+        "URL;PREF=3;TYPE=work:https://work.example/\r\n",
+        "URL;PREF=1:https://primary.example/\r\n",
+        "IMPP;SERVICE-TYPE=Telegram;USERNAME=grace_tg;PREF=2:https://t.me/grace_tg\r\n",
+        "IMPP;TYPE=work;USERNAME=grace.x:xmpp:grace@example.org\r\n",
+        "NOTE:Original note\r\n",
+        "END:VCARD\r\n",
+    );
+    let contact = marshal::contact_from_vcard(vcard);
+    assert!(!contact.is_null());
+
+    let mut new_uid: *mut gchar = ptr::null_mut();
+    let mut new_extra: *mut gchar = ptr::null_mut();
+    let mut error: *mut GError = ptr::null_mut();
+
+    unsafe {
+        let ok = ops::save_contact(
+            &sync,
+            GFALSE,
+            E_CONFLICT_RESOLUTION_KEEP_LOCAL,
+            contact,
+            ptr::null(),
+            &mut new_uid,
+            &mut new_extra,
+            &mut error,
+        );
+        assert_eq!(ok, GTRUE);
+        assert!(error.is_null());
+        let assigned = take_string(&mut new_uid);
+        let extra = take_string(&mut new_extra);
+        marshal::contact_unref(contact);
+
+        let stored = fixture
+            .client()
+            .contact_get(&fixture.account_id, &[Id::new(assigned.clone())])
+            .expect("contact_get")
+            .list
+            .into_iter()
+            .next()
+            .expect("stored card");
+
+        let stored_emails = stored.emails.as_ref().expect("stored emails");
+        let first_email = stored_emails
+            .values()
+            .find(|e| e.address == "first@example.com")
+            .expect("first email");
+        let second_email = stored_emails
+            .values()
+            .find(|e| e.address == "second@example.com")
+            .expect("second email");
+        assert_eq!(first_email.pref, Some(1));
+        assert_eq!(second_email.pref, Some(2));
+
+        let stored_links = stored.links.as_ref().expect("stored links");
+        let primary_link = stored_links
+            .values()
+            .find(|l| l.uri == "https://primary.example/")
+            .expect("primary link");
+        let work_link = stored_links
+            .values()
+            .find(|l| l.uri == "https://work.example/")
+            .expect("work link");
+        assert_eq!(primary_link.pref, Some(1));
+        assert_eq!(work_link.pref, Some(3));
+
+        let stored_services = stored.online_services.as_ref().expect("stored services");
+        let telegram = stored_services
+            .values()
+            .find(|s| s.service.as_deref() == Some("Telegram"))
+            .expect("Telegram service");
+        assert_eq!(telegram.user.as_deref(), Some("grace_tg"));
+        assert_eq!(telegram.uri.as_deref(), Some("https://t.me/grace_tg"));
+        assert_eq!(telegram.pref, Some(2));
+        let jabber = stored_services
+            .values()
+            .find(|s| s.service.as_deref() == Some("Jabber"))
+            .expect("Jabber service");
+        assert_eq!(jabber.user.as_deref(), Some("grace.x"));
+        assert_eq!(jabber.uri.as_deref(), Some("xmpp:grace@example.org"));
+
+        // Reload into EDS: lowest pref rank must land in EMAIL_1 and HOMEPAGE_URL.
+        let uid_c = CString::new(assigned.clone()).unwrap();
+        let mut loaded: *mut EContact = ptr::null_mut();
+        let mut loaded_extra: *mut gchar = ptr::null_mut();
+        let load_ok = ops::load_contact(
+            &sync,
+            uid_c.as_ptr(),
+            ptr::null(),
+            &mut loaded,
+            &mut loaded_extra,
+            &mut error,
+        );
+        assert_eq!(load_ok, GTRUE);
+        assert!(error.is_null());
+        assert!(!loaded.is_null());
+        let loaded_extra_str = take_string(&mut loaded_extra);
+        let base_extra = if loaded_extra_str.is_empty() {
+            extra
+        } else {
+            loaded_extra_str
+        };
+
+        let email1 = CStr::from_ptr(e_contact_get_const(loaded, E_CONTACT_EMAIL_1).cast())
+            .to_str()
+            .unwrap();
+        let email2 = CStr::from_ptr(e_contact_get_const(loaded, E_CONTACT_EMAIL_2).cast())
+            .to_str()
+            .unwrap();
+        let homepage = CStr::from_ptr(e_contact_get_const(loaded, E_CONTACT_HOMEPAGE_URL).cast())
+            .to_str()
+            .unwrap();
+        assert_eq!(email1, "first@example.com");
+        assert_eq!(email2, "second@example.com");
+        assert_eq!(homepage, "https://primary.example/");
+
+        // Unrelated edit must preserve numeric pref ranks, Telegram, and Jabber URI on server.
+        e_contact_set(loaded, E_CONTACT_NOTE, c"Edited note".as_ptr().cast());
+        let base_c = CString::new(base_extra).unwrap();
+        let update_ok = ops::save_contact(
+            &sync,
+            GTRUE,
+            E_CONFLICT_RESOLUTION_KEEP_LOCAL,
+            loaded,
+            base_c.as_ptr(),
+            &mut new_uid,
+            &mut new_extra,
+            &mut error,
+        );
+        assert_eq!(update_ok, GTRUE);
+        assert!(error.is_null());
+        let _ = take_string(&mut new_uid);
+        let _ = take_string(&mut new_extra);
+        marshal::contact_unref(loaded);
+
+        let updated = fixture
+            .client()
+            .contact_get(&fixture.account_id, &[Id::new(assigned)])
+            .expect("contact_get after update")
+            .list
+            .into_iter()
+            .next()
+            .expect("updated card");
+        assert_eq!(updated.emails, stored.emails);
+        assert_eq!(updated.links, stored.links);
+        assert_eq!(updated.online_services, stored.online_services);
     }
 }
