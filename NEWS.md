@@ -9,6 +9,9 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 `0.8.2-rc1` (2026-12-13) is the first release candidate for 0.8.2.
 
+- A save of a contact list in Evolution could delete the email addresses of
+  the group itself on the server. Evolution shows only the members of a list,
+  so now the save keeps the group addresses.
 - Importing vCard 4.0 `.vcf` files dropped `CC`, `GEO`, and `TZ` parameters on
   `ADR` lines. Now the contact mapping imports valid ISO 3166-1 alpha-2 `CC`
   codes into `countryCode`, RFC 5870 `geo:` URIs into `coordinates`, and IANA

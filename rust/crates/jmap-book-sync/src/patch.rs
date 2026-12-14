@@ -97,8 +97,8 @@ use jmap_vcard::{
     maps_phone_feature, online_service_handle, online_service_uri, restore_address_components,
     restore_name_components, same_photo, same_service, states_a_point_in_time, states_address,
     states_address_component, states_anniversary, states_assistant, states_calendar,
-    states_context, states_email, states_keyword, states_link, states_manager, states_media,
-    states_member, states_name, states_name_component, states_nickname, states_note,
+    states_context, states_email, states_group_kind, states_keyword, states_link, states_manager,
+    states_media, states_member, states_name, states_name_component, states_nickname, states_note,
     states_online_service, states_org_unit, states_organization, states_phone,
     states_phone_feature, states_spouse, states_title, title_kind,
 };
@@ -123,7 +123,11 @@ pub fn diff(current: &ContactCard, edited: &ContactCard) -> Map<String, Value> {
         current.nicknames.as_ref(),
         edited.nicknames.as_ref(),
     );
-    diff_emails(&mut patch, current.emails.as_ref(), edited.emails.as_ref());
+    // The vCard of a group shows its `EMAIL` lines as members, not as the
+    // group addresses (RFC 9553 §2.3.1), so the edit cannot change them.
+    if !states_group_kind(current.kind.as_deref()) && !states_group_kind(edited.kind.as_deref()) {
+        diff_emails(&mut patch, current.emails.as_ref(), edited.emails.as_ref());
+    }
     diff_phones(&mut patch, current.phones.as_ref(), edited.phones.as_ref());
     diff_organizations(
         &mut patch,

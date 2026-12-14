@@ -259,3 +259,43 @@ fn a_contact_list_keeps_its_members_when_the_server_never_assigns_a_uid() {
          assigned its uid: {stored:?}"
     );
 }
+
+/// RFC 9553 §2.3.1 lets a group card have its own `emails`. The vCard of a
+/// contact list has no line for them: each `EMAIL` line is a member. Thus a
+/// save with no base copy must keep the group addresses of the server.
+#[test]
+fn renaming_a_contact_list_keeps_the_group_email_that_the_vcard_cannot_show() {
+    let fixture = Fixture::start();
+    let sync = fixture.sync();
+    let member = fixture
+        .seed(&fixture.ours, "Vera Oldenburg", "vera@example.com")
+        .to_string();
+    let created = sync
+        .save_contact(&group_vcard("Book Club", &[&member]), None)
+        .unwrap();
+    let id = Id::from(created.uid.as_str());
+    fixture.patch(
+        &id,
+        json!({"emails": {"g1": {"@type": "EmailAddress", "address": "club@example.com"}}}),
+    );
+
+    let renamed = sync
+        .save_contact(
+            &group_vcard("Reading Circle", &[&member]),
+            Some(created.uid.as_str()),
+        )
+        .unwrap();
+
+    let stored = fixture.card(&Id::from(renamed.uid.as_str()));
+    assert_eq!(
+        stored.name.as_ref().unwrap().full.as_deref(),
+        Some("Reading Circle")
+    );
+    let addresses: Vec<&str> = stored
+        .emails
+        .iter()
+        .flatten()
+        .map(|(_, email)| email.address.as_str())
+        .collect();
+    assert_eq!(addresses, ["club@example.com"], "the group email stays");
+}
