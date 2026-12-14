@@ -17,6 +17,10 @@ SPDX-License-Identifier: GPL-3.0-or-later
   detached `VEVENT`s with their overridden `ATTENDEE`, `ORGANIZER`, `LOCATION`,
   and `GEO` lines while keeping whole-map save guards intact so unrelated
   series edits preserve the server's `recurrenceOverrides`.
+- An imported event lost its `SEQUENCE`, and its `CREATED` time became the
+  time of the import. Now a new event sends both to the server, and the
+  calendar shows the `SEQUENCE` that the server keeps. An edit still does not
+  send them, because the server owns them after the create.
 - Importing `.ics` files or invitations with HTML or styled descriptions in
   `X-ALT-DESC` (Evolution and Outlook) or RFC 9073 `STYLED-DESCRIPTION`
   (`VALUE=TEXT`) dropped the rich body and its `descriptionContentType`. Now

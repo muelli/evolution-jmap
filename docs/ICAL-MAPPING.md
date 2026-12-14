@@ -102,7 +102,8 @@ bis or JMAP section.
 | `VEVENT` with `RECURRENCE-ID` | `recurrenceOverrides` patch | yes | yes | 8 |
 | `VALARM` | `alerts` | `ACTION:DISPLAY` only | display alerts only | 7 |
 | `VTIMEZONE` | `timeZones` | custom zones only | custom zones only | 4 |
-| `CREATED` | `created` | no | yes | 9.1 |
+| `CREATED` | `created` | only on create, UTC only | yes | 9.1 |
+| `SEQUENCE` | `sequence` | only on create | yes | 9.1 |
 | `DTSTAMP`, `LAST-MODIFIED` | `updated` | no | yes | 9.1 |
 | `VERSION`, `PRODID` | | ignored | `VERSION:2.0`, own `PRODID` | 9.1 |
 | `METHOD` | | ignored | only from `scheduling_ical` | 9.1 |
@@ -1073,13 +1074,13 @@ Tests: `an_instance_edited_on_its_own_is_a_vevent_of_its_own`,
 | Data | Rule | Why |
 | :--- | :--- | :--- |
 | `id` | `UID` both ways (section 3.1) | EDS keys on it |
-| `created` | written as `CREATED`, never read | server-owned |
+| `created` | written as `CREATED`; read only on a create | the import keeps its own value; after the create, the server owns it |
 | `updated` | written as `DTSTAMP` and `LAST-MODIFIED`, never read | server-owned; libical stamps `DTSTAMP` with the local clock, which a save must not send. RFC 5545 §3.8.7.2 makes `DTSTAMP` equal to `LAST-MODIFIED` when there is no `METHOD`. |
 | no `updated` | no `DTSTAMP` line | an invented "now" would make every rendering different |
 | `version` | `"2.0"` set on the top-level event by `ical_to_event`, never on override instances | bis §3.1.2 requires it on a top-level object and forbids it on embedded objects |
 | `@type` | `"Event"` set on read | |
 | `PRODID`, `VERSION`, `CALSCALE`, `METHOD` | ignored on read; written as `VERSION:2.0` and `PRODID:-//evolution-jmap//JMAP calendar backend//EN`; `METHOD` only by `scheduling_ical` | envelope of the document, not event data |
-| `SEQUENCE` | not mapped | server-owned |
+| `sequence` | written as `SEQUENCE`, also on each occurrence; read only on a create | the import keeps its own value; after the create, the server owns it and increments it on an edit |
 
 ### 9.2 Not carried
 

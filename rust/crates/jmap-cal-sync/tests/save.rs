@@ -303,8 +303,8 @@ fn editing_an_event_leaves_unmapped_properties_alone() {
     let stored = fixture.event(&id);
     assert_eq!(stored.title.as_deref(), Some("Standup (short)"));
     assert_eq!(
-        stored.extra.get("sequence"),
-        Some(&json!(3)),
+        stored.sequence,
+        Some(3),
         "an unmapped property was overwritten"
     );
     assert_eq!(
@@ -3770,6 +3770,44 @@ fn an_imported_reminder_keeps_its_text_through_create_and_edit() {
 }
 
 #[test]
+fn an_imported_event_keeps_its_created_time_and_sequence() {
+    // The create sent neither, so the server stamped the import time and
+    // sequence 0 on every imported event.
+    let fixture = Fixture::start();
+    let icalendar = NEW_EVENT.replace(
+        "END:VEVENT",
+        "CREATED:20190304T050607Z\r\nSEQUENCE:7\r\nEND:VEVENT",
+    );
+
+    let saved = fixture.sync().save_component(&icalendar, None).unwrap();
+    let id = jmap_proto::Id::from(saved.uid.as_str());
+    let stored = fixture.event(&id);
+    assert_eq!(stored.created.as_deref(), Some("2019-03-04T05:06:07Z"));
+    assert_eq!(stored.sequence, Some(7));
+    assert!(
+        saved.icalendar.contains("\r\nSEQUENCE:7\r\n")
+            && saved.icalendar.contains("\r\nCREATED:20190304T050607Z\r\n"),
+        "{}",
+        saved.icalendar
+    );
+
+    // The server owns both values after the create: an edit does not send them.
+    let edited = saved
+        .icalendar
+        .replace("SUMMARY:Planning", "SUMMARY:Planning (long)")
+        .replace("SEQUENCE:7", "SEQUENCE:9")
+        .replace("CREATED:20190304T050607Z", "CREATED:20200101T000000Z");
+    fixture
+        .sync()
+        .save_component(&edited, Some(id.as_str()))
+        .unwrap();
+    let stored = fixture.event(&id);
+    assert_eq!(stored.title.as_deref(), Some("Planning (long)"));
+    assert_eq!(stored.created.as_deref(), Some("2019-03-04T05:06:07Z"));
+    assert_eq!(stored.sequence, Some(7));
+}
+
+#[test]
 fn a_reminder_text_from_the_server_is_shown_and_kept_when_the_reminder_moves() {
     // Stalwart stores the text of a VALARM that arrives over CalDAV in the iCalendar
     // member. Such a reminder was not shown at all, and could not be edited.
@@ -6077,7 +6115,7 @@ fn no_op_save_mints_no_patch_across_all_calendar_surfaces_matrix() {
     assert!(stored.participants.is_some() || stored.extra.contains_key("participants"));
     assert_eq!(stored.color.as_deref(), Some("#336699"));
     assert_eq!(stored.locale.as_deref(), Some("en-US"));
-    assert_eq!(stored.extra.get("sequence"), Some(&json!(4)));
+    assert_eq!(stored.sequence, Some(4));
     assert_eq!(
         stored.extra.get("customEventBag"),
         Some(&json!("custom-event-data"))

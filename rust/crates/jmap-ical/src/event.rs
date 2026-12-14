@@ -2373,6 +2373,9 @@ fn vevent_of_with_attachments(
             vevent = vevent.with(make_entry(name, &stamp));
         }
     }
+    if let Some(sequence) = event.sequence {
+        vevent = vevent.with(make_entry("SEQUENCE", &sequence.to_string()));
+    }
 
     if let Some(title) = event.title.as_deref().filter(|value| !value.is_empty()) {
         vevent = vevent.with(make_entry("SUMMARY", title));
@@ -2529,6 +2532,7 @@ fn modified_instance(event: &CalendarEvent, id: &str, patch: &Value) -> Option<C
     // Server-managed timestamps are inherited from the series.
     instance.created = event.created.clone();
     instance.updated = event.updated.clone();
+    instance.sequence = event.sequence;
     instance.title = event.title.clone();
     instance.description = event.description.clone();
     instance.start = Some(id.to_owned());
@@ -3214,6 +3218,39 @@ pub fn ical_to_event(text: &str) -> Result<CalendarEvent, ICalError> {
     // Read time zones referenced by the series and any recurrence overrides.
     event.time_zones = read_time_zones(components, &event);
     Ok(event)
+}
+
+/// The store-owned stamps of an imported event (RFC 5545 §3.8.7.1 and §3.8.7.4).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ImportedStamps {
+    /// `CREATED` as an RFC 8984 UTCDateTime.
+    pub created: Option<String>,
+    /// `SEQUENCE`.
+    pub sequence: Option<u32>,
+}
+
+/// Reads the `CREATED` and `SEQUENCE` of the series in `text`.
+///
+/// [`ical_to_event`] does not read them, because the server owns them after
+/// the create. Use this only for a create, so that an import keeps its values.
+pub fn imported_stamps(text: &str) -> Result<ImportedStamps, ICalError> {
+    let calendar = parse_ical(text)?;
+    let vevents: Vec<&ICalendarComponent> = calendar
+        .components
+        .iter()
+        .filter(|child| child.component_type.as_str().eq_ignore_ascii_case("VEVENT"))
+        .collect();
+    let series = *vevents
+        .iter()
+        .find(|vevent| component_entry(vevent, RECURRENCE_ID).is_none())
+        .or_else(|| vevents.first())
+        .ok_or(ICalError::NoEvent)?;
+    // RFC 5545 §3.8.7.1 requires CREATED in UTC.
+    let created = component_entry(series, "CREATED")
+        .filter(|entry| entry_param(entry, "TZID").is_none())
+        .and_then(|entry| from_utc_date_time(&entry_raw_value(entry)));
+    let sequence = component_text(series, "SEQUENCE").and_then(|value| value.trim().parse().ok());
+    Ok(ImportedStamps { created, sequence })
 }
 
 /// Reads a document that holds only occurrences of a series, such as an iTIP

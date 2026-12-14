@@ -30,8 +30,8 @@ use std::collections::BTreeMap;
 
 use jmap_client::{ChangeSet, Client, expect_updated};
 use jmap_ical::{
-    event_to_ical_with_attachments, ical_to_event, maps_recurrence_rule, maps_time_zone,
-    prune_time_zones, read_occurrences, unstateable_until,
+    event_to_ical_with_attachments, ical_to_event, imported_stamps, maps_recurrence_rule,
+    maps_time_zone, prune_time_zones, read_occurrences, unstateable_until,
 };
 use jmap_object_sync::{ObjectKind, revision_of};
 use jmap_proto::calendars::{
@@ -505,6 +505,11 @@ impl CalSync {
             let local = event.id.take();
             event.uid = event.uid.take().or_else(|| local.map(|id| id.to_string()));
             event.calendar_ids = Some(BTreeMap::from([(self.calendar_id.clone(), true)]));
+            // An import keeps its own creation time and revision. After the
+            // create, the server owns both, so an edit does not send them.
+            let stamps = imported_stamps(icalendar)?;
+            event.created = stamps.created;
+            event.sequence = stamps.sequence;
             // A recurrence that this mapping cannot state is the only thing
             // that a create refuses fully and does not file without.
             //

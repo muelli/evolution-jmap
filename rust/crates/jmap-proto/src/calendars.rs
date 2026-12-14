@@ -360,6 +360,10 @@ pub struct CalendarEvent {
     /// Server-set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated: Option<String>,
+    /// The revision of the event for scheduling (RFC 8984 §4.1.7 `sequence`).
+    /// The server increments it on an edit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sequence: Option<u32>,
     /// The event's title.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
