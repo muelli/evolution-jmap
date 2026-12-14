@@ -27,8 +27,10 @@ lines of a client that gives up WebSocket for the rest of its session. The
 counts do not fail the scenario.
 
 The scenario fails when Evolution ends before the quit, when a stall in
-jmap code is longer than GUI_SCENARIO_SOAK_STALL_FAIL_MS, or when a cached
-folder does not match the server. A long stall in other code (GTK, an image
+jmap code is longer than GUI_SCENARIO_SOAK_STALL_FAIL_MS, when a cached
+folder does not match the server, or when 10 reader actions in a row fail.
+One failed reader action, for example an AT-SPI timeout while Evolution is
+busy, is a reader error in the summary and does not fail the scenario. A long stall in other code (GTK, an image
 loader) does not fail the scenario; the summary lists the longest stalls
 with their stacks. A growth of RSS or of the descriptor count does not
 fail the scenario. The summary gives the first, last and largest values.
@@ -64,6 +66,7 @@ import time
 import urllib.parse
 
 import pyatspi
+from gi.repository import GLib
 
 from scenario import (
     ARTIFACTS,
@@ -82,6 +85,7 @@ from scenario import (
     wait_for,
     write_standalone_mail_account,
 )
+from soak_reader import Reader
 from soak_stalls import planned, stalls, stop_windows
 
 ACCOUNT = "JMAP soak"
@@ -377,36 +381,22 @@ def open_folder(name, tries=3):
             say(f"the folder tree lost {name!r}; select it again")
 
 
-class Reader:
-    """Read mail as a user does: open a folder, move the cursor in the list.
+def read_once(rng, folders):
+    """Read mail as a user does: open a folder, move the cursor in the list."""
+    open_folder(rng.choice(folders))
+    table = message_list()
+    table.queryComponent().grabFocus()
+    for _ in range(rng.randint(1, 5)):
+        key = rng.choice(("Down", "Up", "Home", "End"))
+        pyatspi.Registry.generateKeyboardEvent(KEYSYMS[key], None, pyatspi.KEY_SYM)
+        time.sleep(0.3)
 
-    A failed action goes to the error count and the run continues.
-    """
 
-    def __init__(self, rng, folders):
-        self.rng = rng
-        self.folders = folders
-        self.actions = 0
-        self.errors = []
-
-    def step(self):
-        try:
-            self._step()
-        except ScenarioFailure as failure:
-            self.errors.append(str(failure))
-            if len(self.errors) <= 3:
-                screenshot(f"reader-error-{len(self.errors)}")
-            say(f"reader: {failure}")
-
-    def _step(self):
-        open_folder(self.rng.choice(self.folders))
-        table = message_list()
-        table.queryComponent().grabFocus()
-        for _ in range(self.rng.randint(1, 5)):
-            key = self.rng.choice(("Down", "Up", "Home", "End"))
-            pyatspi.Registry.generateKeyboardEvent(KEYSYMS[key], None, pyatspi.KEY_SYM)
-            time.sleep(0.3)
-        self.actions += 1
+def reader_error(count, text):
+    """Record a failed reader action; the first three get a screenshot."""
+    if count <= 3:
+        screenshot(f"reader-error-{count}")
+    say(f"reader: {text}")
 
 
 def wait_quiet(tail, quiet=10.0, timeout=300):
@@ -485,7 +475,9 @@ def run():
     if watched is None:
         raise ScenarioFailure("no Evolution process of this session")
     faults = Faults(parse_faults(FAULTS))
-    reader = Reader(rng, [names[role] for role in ROLES if role in names])
+    folders = [names[role] for role in ROLES if role in names]
+    # An AT-SPI call to a busy Evolution can fail with a GLib.GError timeout.
+    reader = Reader(lambda: read_once(rng, folders), (ScenarioFailure, GLib.GError), reader_error, ScenarioFailure)
 
     columns = ["elapsed_s", "pid", "process", "rss_kib", "fds", "stalls", "max_stall_ms", "reader_actions"]
     all_stalls = []
