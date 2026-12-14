@@ -19,6 +19,10 @@ SPDX-License-Identifier: GPL-3.0-or-later
   lost relations such as children and parents. EDS renames `RELATED` to
   `X-EVOLUTION-RELATED`, and the contact mapping did not read that name. Now
   every relation reaches the server.
+- With EDS 3.60, a vCard 4.0 contact group imported into a JMAP address book
+  reached the server with no members. EDS renames `MEMBER` to
+  `X-EVOLUTION-MEMBER`, and a member named by a `urn:uuid:` URI was dropped
+  on the save. Now every member reaches the server and stays through edits.
 - A save of a contact list in Evolution could delete the email addresses of
   the group itself on the server. Evolution shows only the members of a list,
   so now the save keeps the group addresses.

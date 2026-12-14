@@ -199,6 +199,7 @@ pub fn contact_card_set(state: &mut ServerState, arguments: Value) -> Result<Val
     let request: SetRequest<ContactCard> = parse_arguments(arguments)?;
     let contact_photo_data_uri_as_blob_id = state.contact_photo_data_uri_as_blob_id;
     let contact_create_omits_uid = state.contact_create_omits_uid;
+    let contact_members_any_uid = state.contact_members_any_uid;
     let max_contact_size = state.max_contact_size;
     let account = account_mut(state, &request.account_id)?;
     let known_uids = known_contact_uids(account);
@@ -262,9 +263,9 @@ pub fn contact_card_set(state: &mut ServerState, arguments: Value) -> Result<Val
                 if card.uid.is_none() && !contact_create_omits_uid {
                     card.uid = Some(format!("urn:example:card:{}", id.as_str()));
                 }
-                validate_members_keys_are_known_uids(card, &known_uids)
+                validate_members_keys(card, &known_uids, contact_members_any_uid)
             },
-            |_, _, patched| validate_members_keys_are_known_uids(patched, &known_uids),
+            |_, _, patched| validate_members_keys(patched, &known_uids, contact_members_any_uid),
             |_, _| Ok(()),
         )?;
 
@@ -297,9 +298,10 @@ fn known_contact_uids(account: &AccountState) -> BTreeSet<String> {
         .collect()
 }
 
-fn validate_members_keys_are_known_uids(
+fn validate_members_keys(
     card: &ContactCard,
     known_uids: &BTreeSet<String>,
+    any_uid: bool,
 ) -> Result<(), SetError> {
     for (uid, is_member) in card.members.iter().flatten() {
         if !*is_member {
@@ -310,7 +312,7 @@ fn validate_members_keys_are_known_uids(
                 .with_description("members keys must be non-empty card uid strings"));
         }
         let is_self_uid = card.uid.as_deref().is_some_and(|self_uid| self_uid == uid);
-        if !is_self_uid && !known_uids.contains(uid) {
+        if !any_uid && !is_self_uid && !known_uids.contains(uid) {
             return Err(SetError::new(error::set::INVALID_PROPERTIES)
                 .with_description(format!("members key {uid} does not match any card uid")));
         }

@@ -229,6 +229,9 @@ const X_EVOLUTION_ASSISTANT: &str = "X-EVOLUTION-ASSISTANT";
 /// EDS 3.60 name of a vCard 4.0 `RELATED` line in vCard 3.0 text.
 const X_EVOLUTION_RELATED: &str = "X-EVOLUTION-RELATED";
 
+/// EDS 3.60 name of a vCard 4.0 `MEMBER` line in vCard 3.0 text.
+const X_EVOLUTION_MEMBER: &str = "X-EVOLUTION-MEMBER";
+
 /// RFC 9553 §2.1.8 relation types this mapping writes on EDS relation lines.
 const SPOUSE_RELATION: &str = "spouse";
 const MANAGER_RELATION: &str = "manager";
@@ -2249,7 +2252,7 @@ pub fn vcard_to_card(vcard: &str) -> Result<ContactCard, VCardError> {
                 }
                 nicknames.insert(entry_key(entry, "k", &nicknames), nickname);
             }
-            "MEMBER" if is_group => {
+            "MEMBER" | X_EVOLUTION_MEMBER if is_group => {
                 let member = entry_text(entry);
                 if states_member(&member, true) {
                     members.insert(member, true);

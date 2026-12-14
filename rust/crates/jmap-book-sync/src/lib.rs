@@ -29,7 +29,8 @@ use jmap_proto::contacts::{ContactCard, ContactCardQueryFilter, Name, name_compo
 use jmap_proto::methods::SetRequest;
 use jmap_proto::{Id, State};
 use jmap_vcard::{
-    VENDOR_MEMBER_DETAILS, card_to_vcard, states_file_as, states_group_kind, vcard_to_card,
+    VENDOR_MEMBER_DETAILS, card_to_vcard, states_file_as, states_group_kind, states_member,
+    vcard_to_card,
 };
 use serde_json::{Map, Value};
 
@@ -241,7 +242,11 @@ impl BookSync {
                 )
                 .map_err(|_| SyncError::OutOfSync(uid.to_owned()))?
             }
-            None => patch::diff(&resolved, card),
+            None => {
+                let mut card = card.clone();
+                keep_unshown_members(&self.client, &self.account_id, &current, &mut card)?;
+                patch::diff(&resolved, &card)
+            }
         };
         Ok((patch, state, current))
     }
@@ -539,9 +544,9 @@ fn resolve_inline_photos(
 /// writes the id there, not the `uid`. This looks each member's id up by its
 /// `uid` so the rendered vCard can point EDS at the right cached contact.
 ///
-/// A member whose `uid` the server holds no card for (it was renamed away, or
-/// it was deleted) is dropped: there is no id to give EDS for it. A later sync
-/// edit then saves a card with that member already gone.
+/// A member whose `uid` the server holds no card for (it was renamed away, it
+/// was deleted, or it was never a card) is dropped: there is no id to give EDS
+/// for it. A later save keeps it on the server (see [`keep_unshown_members`]).
 ///
 /// A cancelled lookup is an error, so that a stopped sync does not drop a member.
 fn resolve_member_ids(
@@ -603,12 +608,16 @@ fn rekey_member_details(card: &mut ContactCard, map: &BTreeMap<String, String>) 
 /// the other direction of [`resolve_member_ids`].
 ///
 /// `card` comes straight from [`vcard_to_card`], so its `members` are keyed by
-/// the JMAP id that `X-EVOLUTION-DEST-CONTACT-UID` names. `ContactCard/set`
-/// refuses a `members` key that is not a card's `uid`, so this looks each
-/// member's `uid` up by its id before the save sends the card or a patch.
+/// the JMAP id that `X-EVOLUTION-DEST-CONTACT-UID` names. RFC 9553 keys
+/// `members` by the `uid` of each member card, so this looks each member's
+/// `uid` up by its id before the save sends the card or a patch.
 ///
 /// A member id the server no longer holds, or whose card has no `uid` at all,
 /// is dropped: there is no `uid` to send for it either way.
+///
+/// A key that cannot be a JMAP id (RFC 8620 section 1.2) is a `uid` already,
+/// for example the `urn:uuid:` URI of an imported vCard 4.0 `MEMBER` line.
+/// It stays as it is.
 fn resolve_member_uids(client: &Client, account_id: &Id, card: &mut ContactCard) {
     if !states_group_kind(card.kind.as_deref()) {
         return;
@@ -616,13 +625,25 @@ fn resolve_member_uids(client: &Client, account_id: &Id, card: &mut ContactCard)
     let Some(members) = card.members.take() else {
         return;
     };
-    let ids: Vec<Id> = members.keys().map(|id| Id::from(id.as_str())).collect();
-    let found = client
-        .contact_get(account_id, &ids)
-        .map(|response| response.list)
-        .unwrap_or_default();
     let mut resolved = BTreeMap::new();
     let mut id_to_uid = BTreeMap::new();
+    let mut ids = Vec::new();
+    for (key, active) in &members {
+        if is_jmap_id(key) {
+            ids.push(Id::from(key.as_str()));
+        } else {
+            id_to_uid.insert(key.clone(), key.clone());
+            resolved.insert(key.clone(), *active);
+        }
+    }
+    let found = if ids.is_empty() {
+        Vec::new()
+    } else {
+        client
+            .contact_get(account_id, &ids)
+            .map(|response| response.list)
+            .unwrap_or_default()
+    };
     for stored in found {
         let Some(id) = stored.id.as_ref() else {
             continue;
@@ -638,6 +659,48 @@ fn resolve_member_uids(client: &Client, account_id: &Id, card: &mut ContactCard)
     }
     card.members = (!resolved.is_empty()).then_some(resolved);
     rekey_member_details(card, &id_to_uid);
+}
+
+/// Add to `card` each member of `current` that names no card on the server.
+///
+/// [`resolve_member_ids`] drops such a member, so the vCard that EDS saves
+/// cannot hold it. A save with no base copy then keeps it on the server.
+/// A failed lookup also keeps the member. A cancelled lookup is an error.
+fn keep_unshown_members(
+    client: &Client,
+    account_id: &Id,
+    current: &ContactCard,
+    card: &mut ContactCard,
+) -> Result<(), SyncError> {
+    if !states_group_kind(card.kind.as_deref()) {
+        return Ok(());
+    }
+    for (uid, &active) in current.members.iter().flatten() {
+        if !states_member(uid, active) || card.members.as_ref().is_some_and(|m| m.contains_key(uid))
+        {
+            continue;
+        }
+        let filter = jmap_proto::contacts::ContactCardQueryFilter::default().uid(uid.clone());
+        let shown = match client.contact_query_every_id(account_id, filter) {
+            Ok(ids) => !ids.is_empty(),
+            Err(jmap_client::Error::Cancelled) => return Err(jmap_client::Error::Cancelled.into()),
+            Err(_) => false,
+        };
+        if !shown {
+            card.members
+                .get_or_insert_with(BTreeMap::new)
+                .insert(uid.clone(), true);
+        }
+    }
+    Ok(())
+}
+
+/// Whether `key` has the syntax of a JMAP id (RFC 8620 section 1.2).
+fn is_jmap_id(key: &str) -> bool {
+    (1..=255).contains(&key.len())
+        && key
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
 }
 
 /// What to report for a save of `card` that the server refused with `error`.

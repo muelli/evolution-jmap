@@ -299,3 +299,81 @@ fn renaming_a_contact_list_keeps_the_group_email_that_the_vcard_cannot_show() {
         .collect();
     assert_eq!(addresses, ["club@example.com"], "the group email stays");
 }
+
+/// The vCard 3.0 text that EDS 3.60 gives a backend for a vCard 4.0 card with
+/// `UID` `uid`. The converter keeps `UID`.
+fn imported_contact(uid: &str, name: &str) -> String {
+    format!("BEGIN:VCARD\r\nVERSION:3.0\r\nUID:{uid}\r\nFN:{name}\r\nEND:VCARD\r\n")
+}
+
+/// RFC 6350 §6.6.5 names a group member by a URI, often the `UID` of the
+/// member card. EDS 3.60 renames `KIND` and `MEMBER` in the 3.0 text it gives
+/// a backend, and adds `X-EVOLUTION-LIST:TRUE`.
+const IMPORTED_GROUP: &str = "BEGIN:VCARD\r\n\
+VERSION:3.0\r\n\
+UID:urn:uuid:9d3c1f52-7a40-4b0e-9a8e-2f6b1c0d4e00\r\n\
+FN:Book Club\r\n\
+X-EVOLUTION-KIND:group\r\n\
+X-EVOLUTION-LIST:TRUE\r\n\
+X-EVOLUTION-MEMBER:urn:uuid:9d3c1f52-7a40-4b0e-9a8e-2f6b1c0d4e01\r\n\
+X-EVOLUTION-MEMBER:urn:uuid:9d3c1f52-7a40-4b0e-9a8e-2f6b1c0d4e02\r\n\
+END:VCARD\r\n";
+
+/// An imported vCard 4.0 group reaches the server with its members, and an
+/// edit with no base copy keeps them.
+#[test]
+fn an_imported_vcard4_group_keeps_its_members_through_create_and_edit() {
+    let fixture = Fixture::start();
+    let sync = fixture.sync();
+    let uid_one = "urn:uuid:9d3c1f52-7a40-4b0e-9a8e-2f6b1c0d4e01";
+    let uid_two = "urn:uuid:9d3c1f52-7a40-4b0e-9a8e-2f6b1c0d4e02";
+    let one = sync
+        .save_contact(&imported_contact(uid_one, "Vera Oldenburg"), None)
+        .unwrap();
+    let two = sync
+        .save_contact(&imported_contact(uid_two, "Alex Bauer"), None)
+        .unwrap();
+    let all: BTreeSet<String> = [uid_one.to_owned(), uid_two.to_owned()].into();
+
+    let created = sync.save_contact(IMPORTED_GROUP, None).unwrap();
+    let stored = fixture.card(&Id::from(created.uid.as_str()));
+    assert_eq!(stored.kind.as_deref(), Some(GROUP_KIND));
+    assert_eq!(member_keys(&stored), all, "after create");
+
+    // EDS gets the members back by the id of each member card.
+    let loaded = vcard_to_card(&created.vcard).unwrap();
+    assert_eq!(member_keys(&loaded), [one.uid, two.uid].into());
+
+    let renamed = created.vcard.replace("Book Club", "Reading Circle");
+    sync.save_contact(&renamed, Some(created.uid.as_str()))
+        .unwrap();
+    let stored = fixture.card(&Id::from(created.uid.as_str()));
+    assert_eq!(member_keys(&stored), all, "after an edit with no base");
+}
+
+/// RFC 9553 §2.1.6 does not require a card for each member, and Stalwart
+/// stores such a member. EDS cannot show it, so a save with no base copy must
+/// keep it.
+#[test]
+fn an_edit_with_no_base_keeps_a_member_that_names_no_card() {
+    let fixture = Fixture::start_with(jmap_mock::MockServer::builder().contact_members_any_uid());
+    let sync = fixture.sync();
+    let uid_one = "urn:uuid:9d3c1f52-7a40-4b0e-9a8e-2f6b1c0d4e01";
+    sync.save_contact(&imported_contact(uid_one, "Vera Oldenburg"), None)
+        .unwrap();
+    let group = IMPORTED_GROUP.replace(
+        "X-EVOLUTION-MEMBER:urn:uuid:9d3c1f52-7a40-4b0e-9a8e-2f6b1c0d4e02",
+        "X-EVOLUTION-MEMBER:mailto:club@example.com",
+    );
+    let all: BTreeSet<String> = [uid_one.to_owned(), "mailto:club@example.com".to_owned()].into();
+
+    let created = sync.save_contact(&group, None).unwrap();
+    let stored = fixture.card(&Id::from(created.uid.as_str()));
+    assert_eq!(member_keys(&stored), all, "after create");
+
+    let renamed = created.vcard.replace("Book Club", "Reading Circle");
+    sync.save_contact(&renamed, Some(created.uid.as_str()))
+        .unwrap();
+    let stored = fixture.card(&Id::from(created.uid.as_str()));
+    assert_eq!(member_keys(&stored), all, "after an edit with no base");
+}

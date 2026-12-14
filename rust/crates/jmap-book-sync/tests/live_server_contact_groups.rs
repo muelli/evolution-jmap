@@ -22,7 +22,10 @@
 //!
 //! A test skips (it does not fail) when `JMAP_LIVE_SERVER_WRITE_USER` is unset.
 
+use std::collections::BTreeSet;
+
 use jmap_book_sync::BookSync;
+use jmap_proto::Id;
 use jmap_proto::contacts::{ContactCard, Name};
 use jmap_proto::session::CAPABILITY_CONTACTS;
 use jmap_test_support::{connect_for_write, unique_suffix};
@@ -190,5 +193,89 @@ fn a_contact_list_round_trips_through_the_real_server() {
     sync.remove_contact(&member_one.uid)
         .expect("ContactCard/set destroy (first member) failed against the real server");
     sync.remove_contact(&member_two.uid)
+        .expect("ContactCard/set destroy (second member) failed against the real server");
+}
+
+/// Imports a vCard 4.0 group as EDS 3.60 gives it to a backend: `KIND` and
+/// `MEMBER` renamed to `X-EVOLUTION-KIND` and `X-EVOLUTION-MEMBER`. Two
+/// members are cards in the book. The third names no card, which RFC 9553
+/// allows. Confirms that every member reaches the real server and stays
+/// through a rename with no base copy.
+#[test]
+#[ignore = "needs a real JMAP server; see docs/manual-test-live-server.md"]
+fn an_imported_vcard4_group_keeps_its_members_on_the_real_server() {
+    let Some(client) = connect_for_write() else {
+        eprintln!("JMAP_LIVE_SERVER_WRITE_USER/_PASSWORD not set; skipping the write-path test");
+        return;
+    };
+    let verify = connect_for_write().expect("just checked JMAP_LIVE_SERVER_WRITE_USER is set");
+    let account_id = client
+        .primary_account(CAPABILITY_CONTACTS)
+        .expect("the write-test account needs the contacts capability");
+    let address_book_id = client
+        .address_books(&account_id)
+        .unwrap()
+        .into_iter()
+        .next()
+        .expect("the write-test account needs a default address book")
+        .id
+        .expect("the server named the address book");
+    let sync = BookSync::new(client, account_id.clone(), address_book_id);
+
+    let suffix = format!("{:012x}", unique_suffix() & 0xffff_ffff_ffff);
+    let uid = |n: u8| format!("urn:uuid:9d3c1f52-7a40-4b0e-9a8e-{n:02x}{}", &suffix[2..]);
+    let member = |n: u8, name: &str| {
+        let vcard = format!(
+            "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:{}\r\nFN:{name} {suffix}\r\nEND:VCARD\r\n",
+            uid(n)
+        );
+        sync.save_contact(&vcard, None)
+            .expect("ContactCard/set create (member) failed against the real server")
+    };
+    let one = member(1, "agent-member-one");
+    let two = member(2, "agent-member-two");
+    let group = format!(
+        "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:{}\r\nFN:agent-imported-group {suffix}\r\n\
+         X-EVOLUTION-KIND:group\r\nX-EVOLUTION-LIST:TRUE\r\n\
+         X-EVOLUTION-MEMBER:{}\r\nX-EVOLUTION-MEMBER:{}\r\nX-EVOLUTION-MEMBER:{}\r\n\
+         END:VCARD\r\n",
+        uid(0),
+        uid(1),
+        uid(2),
+        uid(3)
+    );
+    let all: BTreeSet<String> = [uid(1), uid(2), uid(3)].into();
+    let stored_members = |id: &str| -> BTreeSet<String> {
+        let fetched = verify
+            .contact_get(&account_id, &[Id::from(id)])
+            .expect("ContactCard/get failed against the real server");
+        fetched.list[0]
+            .members
+            .iter()
+            .flatten()
+            .map(|(k, _)| k.clone())
+            .collect()
+    };
+    let created = sync
+        .save_contact(&group, None)
+        .expect("ContactCard/set create (group) failed against the real server");
+    assert_eq!(stored_members(&created.uid), all, "after create");
+
+    let renamed = created
+        .vcard
+        .replace("agent-imported-group", "agent-renamed-group");
+    sync.save_contact(&renamed, Some(&created.uid))
+        .expect("ContactCard/set update (group) failed against the real server");
+    assert_eq!(
+        stored_members(&created.uid),
+        all,
+        "after a rename with no base"
+    );
+
+    sync.remove_contact(&created.uid)
+        .expect("ContactCard/set destroy (group) failed against the real server");
+    sync.remove_contact(&one.uid)
+        .expect("ContactCard/set destroy (first member) failed against the real server");
+    sync.remove_contact(&two.uid)
         .expect("ContactCard/set destroy (second member) failed against the real server");
 }
