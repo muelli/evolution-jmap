@@ -20,7 +20,7 @@ use jmap_proto::methods::{
 use jmap_proto::session::{CAPABILITY_CALENDARS, CAPABILITY_CORE};
 use jmap_proto::{Id, State};
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::client::Client;
 use crate::contacts::demote_multi_element_parsed_blobs;
@@ -129,8 +129,10 @@ impl Client {
     /// Executes at least one call when `ids` is empty.
     ///
     /// Stalwart leaves the `iCalendar` member of each alert (the text of a
-    /// reminder) out when `properties` is null. Thus a second get names `alerts`
-    /// for the events that have alerts, and its alerts replace the first ones.
+    /// reminder) out when `properties` is null. It also leaves out the override
+    /// keys below such a member, such as `alerts/k1/iCalendar`. Thus a second
+    /// get names `alerts` and `recurrenceOverrides` for the events that have
+    /// either, and its values replace the first ones if only the texts differ.
     pub fn event_get(
         &self,
         account_id: &Id,
@@ -144,14 +146,14 @@ impl Client {
             None,
             |event: &CalendarEvent| event.id.as_ref(),
         )?;
+        let has_entries =
+            |map: Option<&BTreeMap<String, Value>>| map.is_some_and(|map| !map.is_empty());
         let alerted: Vec<Id> = response
             .list
             .iter()
             .filter(|event| {
-                event
-                    .alerts
-                    .as_ref()
-                    .is_some_and(|alerts| !alerts.is_empty())
+                has_entries(event.alerts.as_ref())
+                    || has_entries(event.recurrence_overrides.as_ref())
             })
             .filter_map(|event| event.id.clone())
             .collect();
@@ -163,14 +165,21 @@ impl Client {
             "CalendarEvent/get",
             account_id,
             &alerted,
-            Some(&["id", "alerts"]),
+            Some(&["id", "alerts", "recurrenceOverrides"]),
             |event: &CalendarEvent| event.id.as_ref(),
         )?;
         for named in named.list {
-            if let Some(event) = response.list.iter_mut().find(|event| event.id == named.id)
-                && same_alerts_but_text(event.alerts.as_ref(), named.alerts.as_ref())
-            {
+            let Some(event) = response.list.iter_mut().find(|event| event.id == named.id) else {
+                continue;
+            };
+            if same_alerts_but_text(event.alerts.as_ref(), named.alerts.as_ref()) {
                 event.alerts = named.alerts;
+            }
+            if same_overrides_but_text(
+                event.recurrence_overrides.as_ref(),
+                named.recurrence_overrides.as_ref(),
+            ) {
+                event.recurrence_overrides = named.recurrence_overrides;
             }
         }
         Ok(response)
@@ -617,5 +626,96 @@ fn same_alerts_but_text(
     match (first, named) {
         (Some(first), Some(named)) => without_text(first) == without_text(named),
         _ => false,
+    }
+}
+
+/// Whether `named` holds the recurrence overrides of `first` and differs from
+/// it only in the texts of reminders: override keys below an alert's
+/// `iCalendar` member, and the `iCalendar` member of an alert that an override
+/// states whole.
+fn same_overrides_but_text(
+    first: Option<&BTreeMap<String, Value>>,
+    named: Option<&BTreeMap<String, Value>>,
+) -> bool {
+    let without_text = |overrides: &BTreeMap<String, Value>| -> BTreeMap<String, Value> {
+        overrides
+            .iter()
+            .map(|(id, patch)| {
+                let mut patch = patch.clone();
+                if let Some(patch) = patch.as_object_mut() {
+                    remove_alert_texts(patch);
+                }
+                (id.clone(), patch)
+            })
+            .collect()
+    };
+    match (first, named) {
+        (Some(first), Some(named)) => without_text(first) == without_text(named),
+        _ => false,
+    }
+}
+
+/// Removes the reminder texts from one override patch (RFC 8984 §4.3.5).
+fn remove_alert_texts(patch: &mut Map<String, Value>) {
+    patch.retain(|key, _| {
+        let mut tokens = key.split('/');
+        !(tokens.next() == Some("alerts") && tokens.nth(1) == Some("iCalendar"))
+    });
+    for (key, value) in patch.iter_mut() {
+        let alerts: Vec<&mut Value> = match key.split('/').collect::<Vec<_>>().as_slice() {
+            ["alerts"] => value
+                .as_object_mut()
+                .map(|alerts| alerts.values_mut().collect())
+                .unwrap_or_default(),
+            ["alerts", _] => vec![value],
+            _ => continue,
+        };
+        for alert in alerts.into_iter().filter_map(Value::as_object_mut) {
+            alert.remove("iCalendar");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn overrides(patch: Value) -> BTreeMap<String, Value> {
+        [("2026-01-22T09:00:00".to_owned(), patch)].into()
+    }
+
+    #[test]
+    fn overrides_that_differ_only_in_a_reminder_text_are_the_same() {
+        let first = overrides(json!({"start": "2026-01-22T10:00:00"}));
+        let named = overrides(json!({
+            "start": "2026-01-22T10:00:00",
+            "alerts/k1/iCalendar": {"name": "valarm", "properties": []},
+        }));
+        assert!(same_overrides_but_text(Some(&first), Some(&named)));
+
+        let first = overrides(json!({"alerts": {"k1": {"action": "display"}}}));
+        let named = overrides(json!({"alerts": {"k1": {"action": "display", "iCalendar": {}}}}));
+        assert!(same_overrides_but_text(Some(&first), Some(&named)));
+
+        let first = overrides(json!({"alerts/k1": {"action": "display"}}));
+        let named = overrides(json!({"alerts/k1": {"action": "display", "iCalendar": {}}}));
+        assert!(same_overrides_but_text(Some(&first), Some(&named)));
+    }
+
+    #[test]
+    fn overrides_that_differ_in_more_than_a_reminder_text_are_not_the_same() {
+        // A change between the two gets keeps the first overrides.
+        let first = overrides(json!({"start": "2026-01-22T10:00:00"}));
+        let named = overrides(json!({
+            "start": "2026-01-22T11:00:00",
+            "alerts/k1/iCalendar": {"name": "valarm", "properties": []},
+        }));
+        assert!(!same_overrides_but_text(Some(&first), Some(&named)));
+        let named = overrides(json!({"title": "Moved", "start": "2026-01-22T10:00:00"}));
+        assert!(!same_overrides_but_text(Some(&first), Some(&named)));
+        let named = overrides(json!({"start": "2026-01-22T10:00:00", "alerts/k1/action": "email"}));
+        assert!(!same_overrides_but_text(Some(&first), Some(&named)));
+        assert!(!same_overrides_but_text(Some(&first), None));
     }
 }

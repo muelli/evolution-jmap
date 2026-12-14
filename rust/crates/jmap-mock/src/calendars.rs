@@ -152,6 +152,13 @@ pub fn calendar_event_get(
                 alert.remove("iCalendar");
             }
         }
+        for patch in list
+            .iter_mut()
+            .flat_map(|event| event.recurrence_overrides.iter_mut().flatten())
+            .filter_map(|(_, patch)| patch.as_object_mut())
+        {
+            hide_override_alert_ical(patch);
+        }
     }
 
     to_result(
@@ -1334,4 +1341,26 @@ fn set_default(account: &mut AccountState, target: &Id) {
             }
         }
     });
+}
+
+/// Leaves the reminder texts out of one override patch, as Stalwart does for a
+/// get with `properties` null: a key below an alert's `iCalendar` member, and
+/// the member of each alert the patch states whole.
+fn hide_override_alert_ical(patch: &mut serde_json::Map<String, Value>) {
+    patch.retain(|key, _| {
+        !(key.starts_with("alerts/") && key.split('/').nth(2) == Some("iCalendar"))
+    });
+    for (key, value) in patch.iter_mut() {
+        let alerts: Vec<&mut Value> = match key.split('/').collect::<Vec<_>>().as_slice() {
+            ["alerts"] => value
+                .as_object_mut()
+                .map(|alerts| alerts.values_mut().collect())
+                .unwrap_or_default(),
+            ["alerts", _] => vec![value],
+            _ => continue,
+        };
+        for alert in alerts.into_iter().filter_map(Value::as_object_mut) {
+            alert.remove("iCalendar");
+        }
+    }
 }

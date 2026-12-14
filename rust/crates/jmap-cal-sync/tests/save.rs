@@ -6418,3 +6418,50 @@ fn a_link_served_as_a_local_file_is_neither_shown_nor_sent_back() {
         "the save changed or wrote back a local-file link"
     );
 }
+
+#[test]
+fn the_reminder_text_of_a_moved_instance_is_kept() {
+    // Stalwart states the text of an instance reminder as an override key below
+    // the series reminder, and leaves that key out of a CalendarEvent/get that
+    // names no properties. The instance then showed the series text.
+    let fixture =
+        Fixture::start_with(jmap_mock::MockServer::builder().alert_ical_only_when_named());
+    let id = fixture.seed(&fixture.ours, "Choir", "2026-01-15T09:00:00");
+    fixture.patch(
+        &id,
+        json!({
+            "recurrenceRule": {"@type": "RecurrenceRule", "frequency": "weekly", "count": 4},
+            "alerts": {"k1": bring_the_cake()},
+            "recurrenceOverrides": {
+                "2026-01-22T09:00:00": {
+                    "start": "2026-01-22T10:00:00",
+                    "alerts/k1/iCalendar": {
+                        "name": "valarm",
+                        "properties": [["description", {}, "unknown", "Bring a chair"]],
+                    },
+                },
+            },
+        }),
+    );
+    let instance_text = "\r\nDESCRIPTION:Bring a chair\r\n";
+    let icalendar = fixture
+        .sync()
+        .load_component(id.as_str())
+        .unwrap()
+        .icalendar;
+    assert!(icalendar.contains(instance_text), "{icalendar}");
+
+    let edited = icalendar.replace("SUMMARY:Choir", "SUMMARY:Choir practice");
+    fixture
+        .sync()
+        .save_component(&edited, Some(id.as_str()))
+        .unwrap();
+
+    let reloaded = fixture
+        .sync()
+        .load_component(id.as_str())
+        .unwrap()
+        .icalendar;
+    assert!(reloaded.contains("SUMMARY:Choir practice"), "{reloaded}");
+    assert!(reloaded.contains(instance_text), "{reloaded}");
+}

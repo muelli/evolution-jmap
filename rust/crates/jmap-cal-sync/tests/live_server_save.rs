@@ -1529,6 +1529,100 @@ fn an_imported_reminder_keeps_its_text_on_the_real_server() {
         .expect("CalendarEvent/set destroy failed against the real server");
 }
 
+/// The reminder text of a moved instance reaches the server and comes back,
+/// also after an edit. Stalwart can state it as a patch below the series
+/// reminder. `the_reminder_text_of_a_moved_instance_is_kept` in `tests/save.rs`
+/// proves the same against `jmap-mockd`.
+#[test]
+#[ignore = "needs a real JMAP server; see docs/manual-test-live-server.md"]
+fn the_reminder_text_of_a_moved_instance_is_kept_on_the_real_server() {
+    let Some(client) = connect_for_write() else {
+        eprintln!("JMAP_LIVE_SERVER_WRITE_USER/_PASSWORD not set; skipping the write-path test");
+        return;
+    };
+    let account_id = client
+        .primary_account(CAPABILITY_CALENDARS)
+        .expect("the write-test account needs the calendars capability");
+    let calendar_id = client
+        .calendars(&account_id)
+        .unwrap()
+        .into_iter()
+        .next()
+        .expect("the write-test account needs a default calendar")
+        .id
+        .expect("the server named the calendar");
+
+    let sync = CalSync::new(client, account_id, calendar_id);
+
+    let local_uid = format!("agent-calsync-instance-alarm-{}@localhost", unique_suffix());
+    let summary = format!("agent-calsync-instance-alarm-{}", unique_suffix());
+    let icalendar = format!(
+        "BEGIN:VCALENDAR\r\n\
+         VERSION:2.0\r\n\
+         BEGIN:VEVENT\r\n\
+         UID:{local_uid}\r\n\
+         SUMMARY:{summary}\r\n\
+         DTSTART;TZID=Europe/Berlin:20260922T130000\r\n\
+         DURATION:PT1H\r\n\
+         RRULE:FREQ=WEEKLY;COUNT=4\r\n\
+         BEGIN:VALARM\r\n\
+         UID:k1\r\n\
+         ACTION:DISPLAY\r\n\
+         DESCRIPTION:Bring the music\r\n\
+         TRIGGER:-PT15M\r\n\
+         END:VALARM\r\n\
+         END:VEVENT\r\n\
+         BEGIN:VEVENT\r\n\
+         UID:{local_uid}\r\n\
+         RECURRENCE-ID;TZID=Europe/Berlin:20260929T130000\r\n\
+         SUMMARY:{summary}\r\n\
+         DTSTART;TZID=Europe/Berlin:20260929T140000\r\n\
+         DURATION:PT1H\r\n\
+         BEGIN:VALARM\r\n\
+         UID:k1\r\n\
+         ACTION:DISPLAY\r\n\
+         DESCRIPTION:Bring a chair\r\n\
+         TRIGGER:-PT15M\r\n\
+         END:VALARM\r\n\
+         END:VEVENT\r\n\
+         END:VCALENDAR\r\n"
+    );
+    let saved = sync
+        .save_component(&icalendar, None)
+        .expect("CalendarEvent/set create failed against the real server");
+    let text = "\r\nDESCRIPTION:Bring a chair\r\n";
+    assert!(saved.icalendar.contains(text), "{}", saved.icalendar);
+    let reloaded = sync
+        .load_component(&saved.uid)
+        .expect("loading the created event failed");
+    assert!(
+        reloaded.icalendar.contains(text),
+        "the instance reminder text should come back: {}",
+        reloaded.icalendar
+    );
+
+    let new_summary = format!("{summary}-renamed");
+    let edited = reloaded.icalendar.replace(&summary, &new_summary);
+    sync.save_component(&edited, Some(&saved.uid))
+        .expect("CalendarEvent/set update failed against the real server");
+    let reloaded = sync
+        .load_component(&saved.uid)
+        .expect("loading the edited event failed");
+    assert!(
+        reloaded.icalendar.contains(&new_summary),
+        "{}",
+        reloaded.icalendar
+    );
+    assert!(
+        reloaded.icalendar.contains(text),
+        "the instance reminder text should survive the edit: {}",
+        reloaded.icalendar
+    );
+
+    sync.remove_component(&saved.uid)
+        .expect("CalendarEvent/set destroy failed against the real server");
+}
+
 #[test]
 fn an_imported_google_meet_link_comes_back_from_the_real_server() {
     let Some(client) = connect_for_write() else {

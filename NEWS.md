@@ -9,6 +9,9 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 `0.8.2-rc1` (2026-12-13) is the first release candidate for 0.8.2.
 
+- A reminder of one moved or changed occurrence of a repeating event lost its
+  own text: it showed the text of the series reminder. Now the text reaches the
+  server and comes back.
 - Importing `.ics` files or invitations dropped attendee delegation and group
   membership (`DELEGATED-FROM`, `DELEGATED-TO`, `MEMBER`), `FILENAME` on URI
   `ATTACH` links, lowercase `z` UTC `DTSTART` markers, and multi-valued

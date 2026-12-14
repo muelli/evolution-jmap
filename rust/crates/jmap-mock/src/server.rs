@@ -367,7 +367,8 @@ impl MockServerBuilder {
 
     /// Leave the `iCalendar` member of each alert out of a `CalendarEvent/get`
     /// with `properties` null, as Stalwart does. A get that names `alerts`
-    /// returns the member.
+    /// returns the member. The same applies to the reminders of each
+    /// recurrence override, which a get that names `recurrenceOverrides` returns.
     pub fn alert_ical_only_when_named(mut self) -> Self {
         self.faults.alert_ical_only_when_named = true;
         self

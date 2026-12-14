@@ -158,3 +158,116 @@ fn a_reminder_text_with_parameters_is_not_drawn() {
 
     assert!(!maps_alerts(&event));
 }
+
+/// A weekly series with one reminder, and a moved second instance with
+/// `instance_alarm` as its own `VALARM` lines.
+fn series_with_instance_alarm(instance_alarm: &str) -> String {
+    format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n\
+         BEGIN:VEVENT\r\nUID:alarm-series\r\nDTSTART:20260115T120000Z\r\n\
+         DURATION:PT1H\r\nSUMMARY:Choir\r\nRRULE:FREQ=WEEKLY;COUNT=4\r\n\
+         BEGIN:VALARM\r\nUID:k1\r\nACTION:DISPLAY\r\nTRIGGER:-PT15M\r\n\
+         DESCRIPTION:Bring the music\r\nEND:VALARM\r\nEND:VEVENT\r\n\
+         BEGIN:VEVENT\r\nUID:alarm-series\r\nRECURRENCE-ID:20260122T120000Z\r\n\
+         DTSTART:20260122T130000Z\r\nDURATION:PT1H\r\nSUMMARY:Choir\r\n\
+         BEGIN:VALARM\r\nUID:k1\r\nACTION:DISPLAY\r\nTRIGGER:-PT15M\r\n\
+         {instance_alarm}END:VALARM\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+}
+
+/// The `DESCRIPTION` lines of the `VALARM` in the component with `RECURRENCE-ID`.
+fn instance_alarm_texts(ics: &str) -> Vec<String> {
+    let unfolded = ics.replace("\r\n ", "");
+    let instance = unfolded
+        .split("BEGIN:VEVENT")
+        .find(|vevent| vevent.contains("RECURRENCE-ID"))
+        .unwrap_or_else(|| panic!("no instance in {ics}"));
+    let alarm = instance
+        .split("BEGIN:VALARM")
+        .nth(1)
+        .unwrap_or_else(|| panic!("no reminder on the instance in {ics}"));
+    alarm
+        .lines()
+        .filter(|line| line.starts_with("DESCRIPTION"))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn the_reminder_text_of_a_moved_instance_is_kept_in_its_override() {
+    let event = ical_to_event(&series_with_instance_alarm(
+        "DESCRIPTION:Bring the music and a chair\r\n",
+    ))
+    .unwrap();
+
+    let overrides = event.recurrence_overrides.as_ref().expect("an override");
+    let patch = overrides.values().next().unwrap();
+    let alerts = override_alerts(&event, patch);
+    assert_eq!(
+        alerts["k1"]["iCalendar"]["properties"],
+        json!([["description", {}, "text", "Bring the music and a chair"]]),
+        "{patch}"
+    );
+}
+
+#[test]
+fn the_reminder_text_of_a_moved_instance_survives_a_round_trip() {
+    let event = ical_to_event(&series_with_instance_alarm(
+        "DESCRIPTION:Bring the music and a chair\r\n",
+    ))
+    .unwrap();
+
+    let ics = event_to_ical(&event);
+
+    assert_eq!(
+        instance_alarm_texts(&ics),
+        ["DESCRIPTION:Bring the music and a chair"],
+        "{ics}"
+    );
+}
+
+#[test]
+fn a_reminder_text_the_server_patches_into_an_instance_is_drawn() {
+    // Stalwart states the text of an instance reminder as a patch below the
+    // series reminder, not as a whole `alerts` map.
+    let mut event = titled_event(stalwart_alert(json!([[
+        "description",
+        {},
+        "unknown",
+        "Bring the cake"
+    ]])));
+    event.recurrence_rule = Some(
+        serde_json::from_value(
+            json!({"@type": "RecurrenceRule", "frequency": "weekly", "count": 4}),
+        )
+        .unwrap(),
+    );
+    event.recurrence_overrides = Some(
+        [(
+            "2026-01-22T13:00:00".to_owned(),
+            json!({
+                "start": "2026-01-22T14:00:00",
+                "alerts/k1/iCalendar": {
+                    "name": "valarm",
+                    "properties": [["description", {}, "unknown", "Bring the candles"]],
+                },
+            }),
+        )]
+        .into(),
+    );
+
+    let ics = event_to_ical(&event);
+
+    assert_eq!(
+        instance_alarm_texts(&ics),
+        ["DESCRIPTION:Bring the candles"],
+        "{ics}"
+    );
+}
+
+/// The reminders of the instance an override `patch` describes.
+fn override_alerts(event: &CalendarEvent, patch: &Value) -> Value {
+    jmap_ical::event::override_fields(event, patch)
+        .and_then(|mut fields| fields.remove("alerts"))
+        .unwrap_or_else(|| serde_json::to_value(&event.alerts).unwrap())
+}

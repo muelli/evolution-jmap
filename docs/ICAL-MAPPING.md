@@ -913,8 +913,12 @@ JSCalendar to iCalendar draft does for a property that RFC 8984 does not have:
 Stalwart stores the text of a `VALARM` that arrives over CalDAV in the same
 member. Stalwart returns the member only to a `CalendarEvent/get` that names
 `alerts`, so the client gets the alerts of an event a second time by name.
-The text of a reminder of one occurrence (in `recurrenceOverrides`) is not read. The mapping does not read a text that is the event title, or a text
-next to `X-EVOLUTION-NEEDS-DESCRIPTION`: Evolution writes the title as the text
+A reminder of one occurrence keeps its text in the same member. Stalwart
+writes it as an override key below the series reminder, for example
+`alerts/k1/iCalendar`, and returns that key only to a get that names
+`recurrenceOverrides`. The second get therefore also names
+`recurrenceOverrides`. The mapping does not read a text that is the event
+title, or a text next to `X-EVOLUTION-NEEDS-DESCRIPTION`: Evolution writes the title as the text
 of a reminder with no message of its own, and EDS changes that text with the
 title. On a save with a base, an edited text that is the title before the edit
 is also not a text of its own.
