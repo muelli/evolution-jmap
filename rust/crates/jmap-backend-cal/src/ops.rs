@@ -549,6 +549,30 @@ pub fn to_gerror(failure: &SyncError) -> *mut GError {
             size,
             limit,
         } => invalid_arg_gerror(&attachment_too_large(filename, *size, *limit)),
+        SyncError::TooManyParticipants { count, limit } => {
+            invalid_arg_gerror(&too_many_participants(*count, *limit))
+        }
+    }
+}
+
+/// Translates user-facing message when an event has more participants than
+/// the server's `maxParticipantsPerEvent` limit allows.
+fn too_many_participants(count: u64, limit: Option<u64>) -> String {
+    let count_text = count.to_string();
+    match limit {
+        Some(limit) => {
+            let limit_text = limit.to_string();
+            translate_with(
+                // TRANSLATORS: shown when a calendar event has more participants than the server allows. %1$s is the participant count, %2$s is the server's limit.
+                c"This event has %1$s participants. The server allows at most %2$s, so the event was not saved. Ask the server administrator to raise the limit.",
+                &[count_text.as_str(), limit_text.as_str()],
+            )
+        }
+        None => translate_with(
+            // TRANSLATORS: shown when a calendar event has more participants than the server allows. %1$s is the participant count.
+            c"This event has %1$s participants, more than the server allows, so the event was not saved. Ask the server administrator to raise the limit.",
+            &[count_text.as_str()],
+        ),
     }
 }
 

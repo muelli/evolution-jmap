@@ -279,6 +279,23 @@ fn validate_calendar_event_properties(event: &CalendarEvent) -> Result<(), SetEr
     Ok(())
 }
 
+/// Refuses `event` when `participants` has more entries than `limit`
+/// (draft-ietf-jmap-calendars section 5.9 `maxParticipantsPerEvent`).
+fn validate_participant_limit(event: &CalendarEvent, limit: Option<u64>) -> Result<(), SetError> {
+    let Some(limit) = limit else {
+        return Ok(());
+    };
+    let count = event.participants.iter().flatten().count() as u64;
+    if count > limit {
+        return Err(SetError::new(error::set::INVALID_PROPERTIES)
+            .with_description(format!(
+                "participants has {count} entries, more than the maxParticipantsPerEvent limit of {limit}"
+            ))
+            .with_properties(["participants"]));
+    }
+    Ok(())
+}
+
 fn start_has_midnight_time(start: &str) -> bool {
     if let Some((_date, time)) = start.split_once('T') {
         if time == "00:00:00" {
@@ -364,6 +381,7 @@ pub fn calendar_event_set(
     }
     let send_scheduling_messages = request.send_scheduling_messages.unwrap_or(false);
     let patch_needs_parents = state.calendar_event_patch_needs_parents;
+    let max_participants = state.calendar_max_participants_per_event;
     let mut request = request.set;
     let account = account_mut(state, &request.account_id)?;
 
@@ -554,6 +572,7 @@ pub fn calendar_event_set(
             }
             version_is_2_0(event)?;
             validate_calendar_event_properties(event)?;
+            validate_participant_limit(event, max_participants)?;
             if let Some(uid) = event.uid.as_ref().filter(|uid| taken.contains(*uid)) {
                 return Err(SetError::new(error::set::INVALID_PROPERTIES)
                     .with_description(format!("An event with UID {uid} already exists."))
@@ -571,6 +590,7 @@ pub fn calendar_event_set(
         },
         |_id, _before, patched| {
             version_is_2_0(patched)?;
+            validate_participant_limit(patched, max_participants)?;
             schedulable(patched, &own_addresses, send_scheduling_messages)
         },
         |_id, existing| schedulable(existing, &own_addresses, send_scheduling_messages),

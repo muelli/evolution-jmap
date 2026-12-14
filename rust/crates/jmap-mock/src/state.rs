@@ -112,6 +112,9 @@ pub struct ServerState {
     /// Whether `CalendarEvent/set` refuses a patch whose parent path does not exist.
     /// Cyrus does this; RFC 8620 section 5.3 requires it.
     pub calendar_event_patch_needs_parents: bool,
+    /// Optional `maxParticipantsPerEvent` (draft-ietf-jmap-calendars section 5.9).
+    /// `None` means no limit, and the capability stays unadvertised.
+    pub calendar_max_participants_per_event: Option<u64>,
     /// Whether collection create omits echoed `name` and keeps the server value.
     pub terse_collection_create: bool,
     /// Whether collection create omits `id` to model an RFC-violating server.
@@ -259,6 +262,7 @@ impl ServerState {
             terse_calendar_event_create: false,
             without_scheduling: false,
             calendar_event_patch_needs_parents: false,
+            calendar_max_participants_per_event: None,
             terse_collection_create: false,
             id_omitting_collection_create: false,
             reject_collection_create: false,

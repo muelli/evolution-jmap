@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use jmap_proto::blob::BlobCapability;
+use jmap_proto::calendars::CalendarsCapability;
 use jmap_proto::session::{
     Account, CAPABILITY_BLOB, CAPABILITY_CALENDARS, CAPABILITY_CONTACTS, CAPABILITY_CORE,
     CAPABILITY_CYRUS_MAIL, CAPABILITY_MAIL, CAPABILITY_PRINCIPALS, CAPABILITY_PRINCIPALS_OWNER,
@@ -2010,6 +2011,12 @@ fn capability_value(capability: &str, state: &ServerState) -> Value {
                 .with_max_task_lists_per_get(state.objects_in_get()),
         )
         .expect("TasksCapability serializes")
+    } else if capability == CAPABILITY_CALENDARS {
+        let mut capability = CalendarsCapability::new();
+        if let Some(limit) = state.calendar_max_participants_per_event {
+            capability = capability.with_max_participants_per_event(limit);
+        }
+        serde_json::to_value(capability).expect("CalendarsCapability serializes")
     } else {
         json!({})
     }

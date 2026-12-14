@@ -251,6 +251,12 @@ SPDX-License-Identifier: GPL-3.0-or-later
   and `SEQUENCE`, so the server stamped the import time as the event's
   creation and started its revision count over at 0. Now a create sends the
   values the document states.
+- Saving or importing a meeting with more guests than the server allows
+  (`maxParticipantsPerEvent`) failed with the server's raw error, so a large
+  invitation could not be saved, and a title change to an existing oversized
+  meeting failed the same way. Now Evolution shows an error that states how
+  many guests the event has, the server's limit, and that the server
+  administrator can raise it.
 
 ## 0.8.1 (2026-12-05)
 

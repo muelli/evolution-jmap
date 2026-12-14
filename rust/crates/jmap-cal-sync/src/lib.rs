@@ -158,11 +158,23 @@ pub fn is_import(icalendar: &str) -> bool {
 }
 
 /// Returns `error` from a create, edit or delete as an [`Unscheduled`] refusal
-/// when the call asked the server to schedule. Other errors stay as they are.
+/// when the call asked the server to schedule, or as
+/// [`SyncError::TooManyParticipants`] when the server refused `participants`
+/// over its `maxParticipantsPerEvent` capability. Other errors stay as they are.
 ///
 /// `event` is the event that was sent, if there is one. It gives the guests
-/// that the server cannot reach.
-fn refused(error: jmap_client::Error, schedule: bool, event: Option<&CalendarEvent>) -> SyncError {
+/// that the server cannot reach, and the participant count for the limit error.
+/// `max_participants` is this account's `maxParticipantsPerEvent` capability
+/// (see [`CalSync::max_participants_per_event`]), named in the limit error.
+fn refused(
+    error: jmap_client::Error,
+    schedule: bool,
+    event: Option<&CalendarEvent>,
+    max_participants: Option<u64>,
+) -> SyncError {
+    if let Some(too_many) = too_many_participants(&error, event, max_participants) {
+        return too_many;
+    }
     if !schedule {
         return error.into();
     }
@@ -181,6 +193,38 @@ fn refused(error: jmap_client::Error, schedule: bool, event: Option<&CalendarEve
         }
         _ => error.into(),
     }
+}
+
+/// Whether `error` is the server's `invalidProperties` refusal of
+/// `participants` (draft-ietf-jmap-calendars section 5.9), as a
+/// [`SyncError::TooManyParticipants`] naming the count and `max_participants`
+/// instead of the raw server error.
+fn too_many_participants(
+    error: &jmap_client::Error,
+    event: Option<&CalendarEvent>,
+    max_participants: Option<u64>,
+) -> Option<SyncError> {
+    let jmap_client::Error::Set(set) = error else {
+        return None;
+    };
+    if set.error_type != jmap_proto::error::set::INVALID_PROPERTIES {
+        return None;
+    }
+    if !set
+        .properties
+        .iter()
+        .flatten()
+        .any(|property| property == "participants")
+    {
+        return None;
+    }
+    let count = event
+        .and_then(|event| event.participants.as_ref())
+        .map(|participants| participants.len() as u64)?;
+    Some(SyncError::TooManyParticipants {
+        count,
+        limit: max_participants,
+    })
 }
 
 /// The calendar addresses of the participants and the organizer of `event` that
@@ -352,6 +396,15 @@ impl CalSync {
 
     pub fn calendar_id(&self) -> &Id {
         &self.calendar_id
+    }
+
+    /// The server's `maxParticipantsPerEvent` capability, if advertised
+    /// (draft-ietf-jmap-calendars section 5.9).
+    fn max_participants_per_event(&self) -> Option<u64> {
+        self.client
+            .session()
+            .calendars_capability()
+            .and_then(|capability| capability.max_participants_per_event)
     }
 
     /// Returns every event in this calendar and the state of that list
@@ -586,7 +639,12 @@ impl CalSync {
                             %error,
                             "calendar event create failed"
                         );
-                        return Err(refused(error, schedule, Some(&event)));
+                        return Err(refused(
+                            error,
+                            schedule,
+                            Some(&event),
+                            self.max_participants_per_event(),
+                        ));
                     }
                 };
             // RFC 8620 §5.3 requires the server to report only the properties
@@ -709,7 +767,12 @@ impl CalSync {
                     %error,
                     "calendar event update failed"
                 );
-                Err(refused(error, schedule, Some(event)))
+                Err(refused(
+                    error,
+                    schedule,
+                    Some(event),
+                    self.max_participants_per_event(),
+                ))
             }
         }
     }
@@ -814,7 +877,7 @@ impl CalSync {
             Err(error) if retry && error.is_state_mismatch() => {
                 self.write_answers(id, occurrences, reply, false)
             }
-            Err(error) => Err(refused(error, schedule, None)),
+            Err(error) => Err(refused(error, schedule, None, None)),
         }
     }
 
@@ -888,7 +951,7 @@ impl CalSync {
                 %error,
                 "calendar event destroy failed"
             );
-            return Err(refused(error, schedule, None));
+            return Err(refused(error, schedule, None, None));
         }
         Ok(())
     }
@@ -1086,7 +1149,7 @@ mod tests {
     #[test]
     fn a_set_error_other_than_no_supported_schedule_methods_stays_a_client_error() {
         let error = jmap_client::Error::Set(SetError::new("forbidden"));
-        let result = refused(error, true, None);
+        let result = refused(error, true, None, None);
         assert!(
             matches!(result, SyncError::Client(_)),
             "only noSupportedScheduleMethods is a scheduling refusal: {result:?}"
@@ -1096,10 +1159,48 @@ mod tests {
     #[test]
     fn a_method_error_other_than_invalid_arguments_stays_a_client_error() {
         let error = jmap_client::Error::Method(MethodError::new("forbidden"));
-        let result = refused(error, true, None);
+        let result = refused(error, true, None, None);
         assert!(
             matches!(result, SyncError::Client(_)),
             "only invalidArguments reads as sendSchedulingMessages not implemented: {result:?}"
+        );
+    }
+
+    #[test]
+    fn an_invalid_properties_refusal_of_participants_names_the_count_and_the_limit() {
+        let mut event = CalendarEvent::default();
+        event.participants = Some(BTreeMap::from([
+            ("p1".to_owned(), serde_json::json!({})),
+            ("p2".to_owned(), serde_json::json!({})),
+            ("p3".to_owned(), serde_json::json!({})),
+        ]));
+        let error = jmap_client::Error::Set(
+            SetError::new(jmap_proto::error::set::INVALID_PROPERTIES)
+                .with_properties(["participants"]),
+        );
+        let result = refused(error, false, Some(&event), Some(2));
+        assert!(
+            matches!(
+                result,
+                SyncError::TooManyParticipants {
+                    count: 3,
+                    limit: Some(2)
+                }
+            ),
+            "expected a participant limit refusal: {result:?}"
+        );
+    }
+
+    #[test]
+    fn an_invalid_properties_refusal_of_a_different_property_stays_a_client_error() {
+        let event = CalendarEvent::default();
+        let error = jmap_client::Error::Set(
+            SetError::new(jmap_proto::error::set::INVALID_PROPERTIES).with_properties(["title"]),
+        );
+        let result = refused(error, false, Some(&event), Some(2));
+        assert!(
+            matches!(result, SyncError::Client(_)),
+            "only a participants refusal is a participant limit error: {result:?}"
         );
     }
 }

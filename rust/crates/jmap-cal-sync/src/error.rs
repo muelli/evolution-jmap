@@ -55,6 +55,15 @@ pub enum SyncError {
         /// The server's `maxSizeUpload` limit in octets, when advertised.
         limit: Option<u64>,
     },
+    /// An event's `participants` has more entries than the server's
+    /// `maxParticipantsPerEvent` capability allows (draft-ietf-jmap-calendars
+    /// section 5.9).
+    TooManyParticipants {
+        /// How many participants the event names.
+        count: u64,
+        /// The server's `maxParticipantsPerEvent` limit, when advertised.
+        limit: Option<u64>,
+    },
 }
 
 /// Why the server did not send the scheduling messages of a change
@@ -214,6 +223,17 @@ impl std::fmt::Display for SyncError {
                 f,
                 "attachment {filename} ({size} bytes) exceeds the server upload limit"
             ),
+            Self::TooManyParticipants {
+                count,
+                limit: Some(limit),
+            } => write!(
+                f,
+                "{count} participants exceed the server's maxParticipantsPerEvent limit of {limit}"
+            ),
+            Self::TooManyParticipants { count, limit: None } => write!(
+                f,
+                "{count} participants exceed the server's maxParticipantsPerEvent limit"
+            ),
         }
     }
 }
@@ -228,7 +248,8 @@ impl std::error::Error for SyncError {
             | Self::Unscheduled(_)
             | Self::OwnMeeting
             | Self::OutOfSync(_)
-            | Self::AttachmentTooLarge { .. } => None,
+            | Self::AttachmentTooLarge { .. }
+            | Self::TooManyParticipants { .. } => None,
         }
     }
 }
@@ -341,6 +362,22 @@ mod tests {
         assert_eq!(
             SyncError::Unscheduled(super::Unscheduled::NotImplemented).to_string(),
             "the server does not implement sendSchedulingMessages"
+        );
+        assert_eq!(
+            SyncError::TooManyParticipants {
+                count: 25,
+                limit: Some(20),
+            }
+            .to_string(),
+            "25 participants exceed the server's maxParticipantsPerEvent limit of 20"
+        );
+        assert_eq!(
+            SyncError::TooManyParticipants {
+                count: 25,
+                limit: None,
+            }
+            .to_string(),
+            "25 participants exceed the server's maxParticipantsPerEvent limit"
         );
     }
 
