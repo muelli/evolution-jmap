@@ -13971,7 +13971,7 @@ fn real_exporter_corpus_alarm_shapes_roundtrip_characterization() {
     assert_eq!(gcal_export1.matches("BEGIN:VALARM\r\n").count(), 3);
     assert!(gcal_export1.contains("UID:a1\r\n"));
     assert!(gcal_export1.contains("UID:a2\r\n"));
-    assert!(gcal_export1.contains("DESCRIPTION:Q3 Product Architecture Sync\r\n"));
+    assert!(gcal_export1.contains("DESCRIPTION:Event reminder\r\n"));
     assert!(!gcal_export1.contains("ACTION:EMAIL"));
     assert!(gcal_export1.contains("TRIGGER;VALUE=DATE-TIME:20260915T094500Z"));
     let gcal_event2 = ical_to_event(&gcal_export1).expect("reparse google export1");
@@ -14004,7 +14004,7 @@ fn real_exporter_corpus_alarm_shapes_roundtrip_characterization() {
     let unfolded_outlook = outlook_export1.replace("\r\n ", "").replace("\r\n\t", "");
     assert!(unfolded_outlook.contains(&format!("UID:{outlook_uid}\r\n")));
     assert!(outlook_export1.contains("UID:a1\r\n"));
-    assert!(outlook_export1.contains("DESCRIPTION:Executive Leadership & Financial Review\r\n"));
+    assert!(outlook_export1.contains("DESCRIPTION:REMINDER\r\n"));
     assert!(!outlook_export1.contains("X-WR-ALARMUID"));
     assert!(!outlook_export1.contains("ACTION:EMAIL"));
     let outlook_event2 = ical_to_event(&outlook_export1).expect("reparse outlook export1");
@@ -14040,7 +14040,7 @@ fn real_exporter_corpus_alarm_shapes_roundtrip_characterization() {
     assert!(apple_export1.contains("UID:E451D045-FA1B-475D-85B6-06F6F505A321\r\n"));
     assert!(apple_export1.contains("UID:F82C4A10-91DE-4A99-8D77-38C1B79E1A55\r\n"));
     assert!(apple_export1.contains("UID:apple-alarm-offset-15m\r\n"));
-    assert!(apple_export1.contains("DESCRIPTION:Design Systems Workshop\r\n"));
+    assert!(apple_export1.contains("DESCRIPTION:Reminder\r\n"));
     assert!(apple_export1.contains("ACKNOWLEDGED:20260824T120000Z\r\n"));
     assert!(!apple_export1.contains("X-WR-ALARMUID"));
     assert!(!apple_export1.contains("ACTION:AUDIO"));
@@ -19310,10 +19310,10 @@ fn differential_oracle_valarm_description_summary_and_title_synthesis_boundary()
     // Compared with Stalwart's own CalendarEvent/parse:
     // RFC 5545 section 3.8.6.1 requires ACTION:DISPLAY VALARMs to include a DESCRIPTION property.
     // RFC 8984 section 4.5.2 defines Alert as an abstract notification trigger without description or summary.
-    // Stalwart v1.0.0 parses VALARM and drops custom reminder descriptions.
-    // In contrast, jmap-ical's read_alert drops custom reminder description strings on inbound parse,
-    // keeping Alert models clean and preventing redundant storage. On outbound export, drawn_alert
-    // synthesizes DESCRIPTION from event.title to strictly satisfy RFC 5545 wire requirements.
+    // jmap-ical's read_alert keeps a custom reminder description in the Alert's iCalendar
+    // member, as Stalwart does for a VALARM it receives over CalDAV. It drops the SUMMARY of
+    // a DISPLAY alarm, which RFC 5545 does not define. On outbound export, drawn_alert writes
+    // DESCRIPTION from that text, else from event.title.
     let valarm_custom_desc_ics = "BEGIN:VCALENDAR\r\n\
 VERSION:2.0\r\n\
 PRODID:-//Example Exporter//EN\r\n\
@@ -19344,9 +19344,15 @@ END:VCALENDAR\r\n";
     let alerts = ev.alerts.as_ref().expect("alerts must be present");
     let alert = &alerts["alarm-desc-001"];
     assert_eq!(alert.get("action").and_then(Value::as_str), Some("display"));
-    assert!(
-        alert.get("description").is_none(),
-        "Alert must not store custom reminder description"
+    assert_eq!(
+        alert["iCalendar"]["properties"],
+        json!([[
+            "description",
+            {},
+            "text",
+            "Custom popup text: Bring printouts of ledger!"
+        ]]),
+        "Alert keeps the custom reminder description"
     );
     assert!(
         alert.get("summary").is_none(),
@@ -19354,16 +19360,19 @@ END:VCALENDAR\r\n";
     );
     assert!(ev.extra.is_empty(), "event extra must remain clean");
 
-    // Outbound export synthesizes VALARM DESCRIPTION from event.title
+    // Outbound export writes VALARM DESCRIPTION from the kept text
     let out = event_to_ical(&ev);
     assert!(out.contains("BEGIN:VALARM"));
-    assert!(out.contains("DESCRIPTION:Quarterly Budget Review"));
-    assert!(without(&out, "Bring printouts of ledger"));
+    assert!(out.contains("DESCRIPTION:Custom popup text: Bring printouts of ledger!"));
     assert!(without(&out, "Reminder popup header"));
 
-    // When event has no title, drawn_alert omits DESCRIPTION rather than inventing text
+    // When event has no title and the reminder no text, drawn_alert omits DESCRIPTION
+    // rather than inventing text
     let mut untitled_event = ev.clone();
     untitled_event.title = None;
+    for alert in untitled_event.alerts.iter_mut().flatten() {
+        alert.1.as_object_mut().unwrap().remove("iCalendar");
+    }
     let untitled_out = event_to_ical(&untitled_event);
     assert!(untitled_out.contains("BEGIN:VALARM"));
     assert!(without(
@@ -46308,8 +46317,8 @@ fn differential_oracle_alert_description_stripping_and_wire_synthesis() {
     // RFC 5545 Section 3.6.6 VALARM and Section 3.8.1.5 DESCRIPTION vs
     // RFC 8984 Section 4.5 Alert.
 
-    // 1. Inbound parsing drops VALARM DESCRIPTION text because JSCalendar Alert
-    // (RFC 8984 Section 4.5) has no description property (it displays the event title).
+    // 1. Inbound parsing keeps a VALARM DESCRIPTION that is not the title in the
+    // Alert's iCalendar member, because RFC 8984 Section 4.5 gives an Alert no text.
     let tb_ics = include_str!("fixtures/thunderbird_calendar_export.ics");
     let ev_tb = ical_to_event(tb_ics).expect("parses thunderbird calendar");
     let alerts = ev_tb.alerts.as_ref().expect("alerts present");
@@ -46318,15 +46327,24 @@ fn differential_oracle_alert_description_stripping_and_wire_synthesis() {
     assert_eq!(alert.get("@type").and_then(Value::as_str), Some("Alert"));
     assert_eq!(alert.get("action").and_then(Value::as_str), Some("display"));
     assert!(alert.get("description").is_none());
+    assert_eq!(
+        alert["iCalendar"]["properties"],
+        json!([[
+            "description",
+            {},
+            "text",
+            "Reminder: Thunderbird Release & Quality Sync"
+        ]])
+    );
     assert!(ev_tb.extra.is_empty());
 
-    // 2. Outbound serialization synthesizes the mandatory RFC 5545 Section 3.6.6
-    // DESCRIPTION property from the event title.
+    // 2. Outbound serialization writes the mandatory RFC 5545 Section 3.6.6
+    // DESCRIPTION property from that text.
     let out_tb = event_to_ical(&ev_tb);
     assert!(out_tb.contains("BEGIN:VALARM\r\n"));
     assert!(out_tb.contains("ACTION:DISPLAY\r\n"));
     assert!(out_tb.contains("TRIGGER:-PT15M\r\n"));
-    assert!(out_tb.contains("DESCRIPTION:Thunderbird Release & Quality Sync\r\n"));
+    assert!(out_tb.contains("DESCRIPTION:Reminder: Thunderbird Release & Quality Sync\r\n"));
     assert!(out_tb.contains("UID:a1\r\n"));
     assert!(out_tb.contains("END:VALARM\r\n"));
 }

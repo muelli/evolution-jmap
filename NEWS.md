@@ -9,6 +9,11 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 `0.8.2-rc1` (2026-12-13) is the first release candidate for 0.8.2.
 
+- Importing a calendar file lost the text of each reminder: the reminder
+  showed the event title instead. A reminder with a text that came from
+  another CalDAV client was not shown in Evolution at all. Now the text
+  reaches the server and comes back, and such reminders show and can be
+  edited.
 - Importing vCard 4.0 `.vcf` files dropped `RELATED` entries keyed by a URI
   (such as `urn:uuid:...` or `mailto:...`) and lost extra relation types when
   a `RELATED` line carried multiple `TYPE` values. Now the contact mapping

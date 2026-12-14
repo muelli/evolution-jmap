@@ -770,17 +770,24 @@ BEGIN:VALARM
 UID:<key>
 ACTION:DISPLAY
 TRIGGER[;RELATED=END]:<offset>      (or TRIGGER;VALUE=DATE-TIME:<UTC date-time>)
-DESCRIPTION:<event title>      (only when the title is not empty)
+DESCRIPTION:<reminder text or event title>      (only when not empty)
 END:VALARM
 ```
 
 RFC 5545 §3.6.6 requires a `DESCRIPTION` on a display alarm. A JSCalendar Alert
-has no text. The mapping therefore uses the event title.
+has no text. The mapping writes the reminder text from the Alert's `iCalendar`
+member (see 7.2). Without one, it writes the event title.
 
 `drawn_alert` writes an alert only if all of these conditions are true:
 
 - The key is an `Id`.
-- The object has no members except `@type`, `trigger` and `action`.
+- The object has no members except `@type`, `trigger`, `action`,
+  `acknowledged` and `iCalendar`.
+- `iCalendar` is absent, or it holds one reminder text and nothing more:
+  `{"@type": "ICalComponent", "name": "valarm", "properties": [["description", {}, "text", <text>]]}`.
+  `@type` and `name` can be absent. The value type can also be `unknown`,
+  which Stalwart writes. A text with parameters, an empty text, or any other
+  property in the member makes the alert not drawable.
 - `@type` is absent or `Alert`. `action` is absent or `display`.
 - `trigger` is an `OffsetTrigger` or an `AbsoluteTrigger`. An `OffsetTrigger`
   has no members except `@type`, `offset` and `relativeTo`. `offset` is a
@@ -825,8 +832,18 @@ The mapping drops these items on read:
 - an `ACKNOWLEDGED` with a `TZID`, or one that does not name an instant
   (RFC 9074 §6.1 does not allow it; the reminder then fires again, which is a
   smaller loss than to lose the reminder)
-- the own `DESCRIPTION` and `SUMMARY` of the alarm
+- the `SUMMARY` of a display alarm (RFC 5545 does not define it)
 - vendor properties
+
+The `DESCRIPTION` of the alarm goes to the Alert's `iCalendar` member, as the
+JSCalendar to iCalendar draft does for a property that RFC 8984 does not have:
+`{"@type": "ICalComponent", "name": "valarm", "properties": [["description", {}, "text", <text>]]}`.
+Stalwart stores the text of a `VALARM` that arrives over CalDAV in the same
+member. The mapping does not read a text that is the event title, or a text
+next to `X-EVOLUTION-NEEDS-DESCRIPTION`: Evolution writes the title as the text
+of a reminder with no message of its own, and EDS changes that text with the
+title. On a save with a base, an edited text that is the title before the edit
+is also not a text of its own.
 
 Keys: the `UID` of the alarm if it is an `Id`. Otherwise `a1, a2, ...` in
 document order, which skip the keys that are already taken. Evolution writes

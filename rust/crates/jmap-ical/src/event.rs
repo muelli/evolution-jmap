@@ -758,11 +758,11 @@ pub fn uses_default_alerts(event: &CalendarEvent) -> bool {
 /// [`drawn_alarms`] agree through, so an alert cannot be called covered and then
 /// left off.
 ///
-/// `summary` is the event's own title, which is the only text a DISPLAY alarm has
-/// to show: RFC 5545 §3.6.6 requires a `DESCRIPTION` on one and RFC 8984 gives an
-/// Alert no message of its own. An event with no title writes no `DESCRIPTION`
-/// either (there is nothing to put there, and the reminder still fires) so the
-/// text puts no condition on whether the alert is covered, and [`maps_alerts`]
+/// RFC 5545 §3.6.6 requires a `DESCRIPTION` on a DISPLAY alarm, and RFC 8984 gives
+/// an Alert no text. The text is the one in the Alert's `iCalendar` member (see
+/// [`alert_text`]), else `summary`, the event's own title. An event with no title
+/// and no reminder text writes no `DESCRIPTION`: the reminder still fires. So the
+/// title puts no condition on whether the alert is covered, and [`maps_alerts`]
 /// asks without it.
 pub fn drawn_alert(key: &str, alert: &Value, summary: Option<&str>) -> Option<Component> {
     let alert = alert.as_object()?;
@@ -775,11 +775,15 @@ pub fn drawn_alert(key: &str, alert: &Value, summary: Option<&str>) -> Option<Co
     if !alert.keys().all(|member| {
         matches!(
             member.as_str(),
-            "@type" | "trigger" | "action" | "acknowledged"
+            "@type" | "trigger" | "action" | "acknowledged" | "iCalendar"
         )
     }) {
         return None;
     }
+    let text = match alert.get("iCalendar") {
+        None => None,
+        Some(member) => Some(alert_text(member)?),
+    };
     // RFC 9074 §6.1 states a dismissal in UTC only, with whole-second
     // resolution. RFC 8984 §1.4.4 requires uppercase `Z` and permits fractional
     // seconds, which `to_utc_date_time` truncates to whole seconds.
@@ -825,11 +829,49 @@ pub fn drawn_alert(key: &str, alert: &Value, summary: Option<&str>) -> Option<Co
     if let Some(acknowledged) = acknowledged {
         valarm = valarm.with(make_entry("ACKNOWLEDGED", &acknowledged));
     }
-    if let Some(summary) = summary.filter(|summary| !summary.is_empty()) {
-        valarm = valarm.with(make_entry("DESCRIPTION", summary));
+    if let Some(text) = text.or(summary.filter(|summary| !summary.is_empty())) {
+        valarm = valarm.with(make_entry("DESCRIPTION", text));
     }
     Some(valarm)
 }
+
+/// The reminder text in the `iCalendar` member of an Alert, or `None` when the
+/// member holds anything but one plain `DESCRIPTION`.
+///
+/// The JSCalendar to iCalendar draft keeps the `VALARM` lines that RFC 8984 has
+/// no property for in this member, as jCal (RFC 7265 §3.4). Stalwart states the
+/// value type as `unknown`, so both types are read. A member with more is refused:
+/// the save replaces `alerts` whole, and would remove what the `VALARM` omits.
+pub fn alert_text(member: &Value) -> Option<&str> {
+    let member = member.as_object()?;
+    if !member
+        .keys()
+        .all(|key| matches!(key.as_str(), "@type" | "name" | "properties"))
+        || !is_type(member.get("@type"), ICAL_COMPONENT)
+        || !member.get("name").is_none_or(|name| {
+            name.as_str()
+                .is_some_and(|name| name.eq_ignore_ascii_case("valarm"))
+        })
+    {
+        return None;
+    }
+    let [property] = member.get("properties")?.as_array()?.as_slice() else {
+        return None;
+    };
+    let [name, params, kind, value] = property.as_array()?.as_slice() else {
+        return None;
+    };
+    let stated = name.as_str()?.eq_ignore_ascii_case("description")
+        && params.as_object()?.is_empty()
+        && matches!(kind.as_str()?, "text" | "unknown");
+    stated
+        .then(|| value.as_str())
+        .flatten()
+        .filter(|text| !text.is_empty())
+}
+
+/// The `@type` of the draft's object for iCalendar lines with no JSCalendar property.
+const ICAL_COMPONENT: &str = "ICalComponent";
 
 /// When one alert fires, as the value of a `TRIGGER` and the `RELATED` parameter
 /// it needs: none for the start, which both formats default to.
@@ -1399,6 +1441,7 @@ fn stated_offset(value: &str) -> Option<String> {
 pub fn read_alerts(
     vevent: &ICalendarComponent,
     components: &[ICalendarComponent],
+    title: Option<&str>,
 ) -> Option<BTreeMap<String, Value>> {
     let mut alerts: BTreeMap<String, Value> = BTreeMap::new();
     let mut nameless: Vec<Value> = Vec::new();
@@ -1408,7 +1451,7 @@ pub fn read_alerts(
         .filter_map(|id| components.get(*id as usize))
         .filter(|child| child.component_type.as_str().eq_ignore_ascii_case("VALARM"))
     {
-        let Some(alert) = read_alert(valarm, components) else {
+        let Some(alert) = read_alert(valarm, components, title) else {
             continue;
         };
         match component_text(valarm, "UID").filter(|uid| names_map_entry(uid)) {
@@ -1443,7 +1486,16 @@ pub fn read_alerts(
 /// off: both directions have to agree about which, or a save would read its own
 /// rendering as an edit. What decides is [`drawn_alert`], which reads back exactly
 /// this shape.
-pub fn read_alert(valarm: &ICalendarComponent, components: &[ICalendarComponent]) -> Option<Value> {
+///
+/// A `DESCRIPTION` goes in the `iCalendar` member only when it is not `title`.
+/// Evolution writes the title as the text of a reminder with no message of its
+/// own (with `X-EVOLUTION-NEEDS-DESCRIPTION` on an untitled event), and EDS
+/// updates that text when the title changes.
+pub fn read_alert(
+    valarm: &ICalendarComponent,
+    components: &[ICalendarComponent],
+    title: Option<&str>,
+) -> Option<Value> {
     let (jscalendar, ical) = DISPLAY_ALERT;
     if !component_text(valarm, "ACTION")?.eq_ignore_ascii_case(ical) {
         return None;
@@ -1462,6 +1514,16 @@ pub fn read_alert(valarm: &ICalendarComponent, components: &[ICalendarComponent]
         .and_then(|entry| from_utc_date_time(&entry_raw_value(entry)))
     {
         alert["acknowledged"] = json!(acknowledged);
+    }
+    if let Some(text) = component_text(valarm, "DESCRIPTION")
+        .filter(|text| !text.is_empty() && Some(text.as_str()) != title)
+        .filter(|_| component_entry(valarm, "X-EVOLUTION-NEEDS-DESCRIPTION").is_none())
+    {
+        alert["iCalendar"] = json!({
+            "@type": ICAL_COMPONENT,
+            "name": "valarm",
+            "properties": [["description", {}, "text", text]],
+        });
     }
     Some(alert)
 }
@@ -3603,7 +3665,7 @@ fn read_vevent(
     // Preserve original keys for patch stability. See [`read_virtual_locations`].
     event.virtual_locations = read_virtual_locations(vevent);
     event.keywords = read_keywords(vevent);
-    event.alerts = read_alerts(vevent, components);
+    event.alerts = read_alerts(vevent, components, event.title.as_deref());
     // Preserve participants across synchronization. See [`read_participants`].
     event.participants = read_participants(vevent);
     event.organizer_calendar_address = read_organizer(vevent);

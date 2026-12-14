@@ -83,7 +83,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use jmap_ical::event::{OWNER_ROLE, PARTICIPANT_ROLES, calendar_address, known_privacy};
+use jmap_ical::event::{
+    OWNER_ROLE, PARTICIPANT_ROLES, alert_text, calendar_address, known_privacy,
+};
 use jmap_ical::{
     event_to_ical, ical_to_event, maps_alerts, maps_keyword, maps_locations, maps_recurrence_rule,
     maps_time_zone, maps_virtual_locations, sends_recurrence_override, time_zone_definition,
@@ -687,18 +689,41 @@ fn diff_alerts(
     if !maps_alerts(current) {
         return;
     }
-    if non_empty_map(baseline.alerts.as_ref()) == non_empty_map(edited.alerts.as_ref()) {
+    let edited_alerts = without_old_title(edited.alerts.as_ref(), baseline.title.as_deref());
+    if non_empty_map(baseline.alerts.as_ref()) == non_empty_map(edited_alerts.as_ref()) {
         return;
     }
     patch.insert(
         "alerts".to_owned(),
-        match non_empty_map(edited.alerts.as_ref()) {
+        match non_empty_map(edited_alerts.as_ref()) {
             // Serialising a map from this crate's reader cannot fail: each alert
-            // holds two objects of strings.
+            // holds objects of strings.
             Some(alerts) => serde_json::to_value(alerts).unwrap_or(Value::Null),
             None => Value::Null,
         },
     );
+}
+
+/// The edited reminders without a reminder text that is the title before the edit.
+///
+/// The `VALARM` shows the title when the reminder has no text of its own. EDS
+/// changes that text with the title, but a program that only changes `SUMMARY`
+/// leaves the old title there, and the reader takes it as a text of its own.
+fn without_old_title(
+    alerts: Option<&BTreeMap<String, Value>>,
+    old_title: Option<&str>,
+) -> Option<BTreeMap<String, Value>> {
+    let mut alerts = alerts?.clone();
+    for alert in alerts.values_mut() {
+        let stale = alert
+            .get("iCalendar")
+            .and_then(alert_text)
+            .is_some_and(|text| Some(text) == old_title);
+        if let (true, Some(alert)) = (stale, alert.as_object_mut()) {
+            alert.remove("iCalendar");
+        }
+    }
+    Some(alerts)
 }
 
 /// Replaces the recurrence whole or not at all. The function does not touch it

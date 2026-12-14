@@ -3716,6 +3716,114 @@ fn a_reminder_that_did_not_change_is_not_sent_at_all() {
     );
 }
 
+/// A `VALARM` with a text of its own, as a calendar file from another program states it.
+const CAKE_VALARM: &str = "BEGIN:VALARM\r\n\
+UID:k1\r\n\
+ACTION:DISPLAY\r\n\
+DESCRIPTION:Bring the cake\r\n\
+TRIGGER:-PT15M\r\n\
+END:VALARM\r\n";
+
+/// A reminder with the text "Bring the cake", in the shape that Stalwart stores it.
+fn bring_the_cake() -> serde_json::Value {
+    let mut alert = quarter_of_an_hour_before();
+    alert["iCalendar"] = json!({
+        "@type": "ICalComponent",
+        "name": "valarm",
+        "properties": [["description", {}, "text", "Bring the cake"]],
+    });
+    alert
+}
+
+#[test]
+fn an_imported_reminder_keeps_its_text_through_create_and_edit() {
+    // RFC 8984 gives an Alert no text. Without the iCalendar member, the text of the
+    // reminder was lost on import, and the reminder showed the title instead.
+    let fixture = Fixture::start();
+    let icalendar = NEW_EVENT.replace("END:VEVENT", &format!("{CAKE_VALARM}END:VEVENT"));
+
+    let saved = fixture.sync().save_component(&icalendar, None).unwrap();
+    let id = jmap_proto::Id::from(saved.uid.as_str());
+    assert_eq!(
+        fixture.event(&id).alerts,
+        Some([("k1".to_owned(), bring_the_cake())].into())
+    );
+    assert!(
+        saved
+            .icalendar
+            .contains("\r\nDESCRIPTION:Bring the cake\r\n"),
+        "{}",
+        saved.icalendar
+    );
+
+    let edited = saved
+        .icalendar
+        .replace("SUMMARY:Planning", "SUMMARY:Planning (long)");
+    fixture
+        .sync()
+        .save_component(&edited, Some(id.as_str()))
+        .unwrap();
+    assert_eq!(
+        fixture.event(&id).alerts,
+        Some([("k1".to_owned(), bring_the_cake())].into())
+    );
+}
+
+#[test]
+fn a_reminder_text_from_the_server_is_shown_and_kept_when_the_reminder_moves() {
+    // Stalwart stores the text of a VALARM that arrives over CalDAV in the iCalendar
+    // member. Such a reminder was not shown at all, and could not be edited.
+    let fixture = Fixture::start();
+    let mut from_caldav = bring_the_cake();
+    from_caldav["iCalendar"] = json!({
+        "name": "valarm",
+        "properties": [["description", {}, "unknown", "Bring the cake"]],
+    });
+    let (id, icalendar) = reminded(&fixture, json!({"k1": from_caldav}));
+    assert!(
+        icalendar.contains("\r\nDESCRIPTION:Bring the cake\r\n"),
+        "{icalendar}"
+    );
+
+    let edited = icalendar.replace("TRIGGER:-PT15M", "TRIGGER:-PT1H");
+    fixture
+        .sync()
+        .save_component(&edited, Some(id.as_str()))
+        .unwrap();
+
+    let mut moved = bring_the_cake();
+    moved["trigger"]["offset"] = json!("-PT1H");
+    assert_eq!(
+        fixture.event(&id).alerts,
+        Some([("k1".to_owned(), moved)].into())
+    );
+}
+
+#[test]
+fn a_rename_does_not_turn_the_old_title_into_a_reminder_text() {
+    // The reminder shows the title. A program that renames the event and leaves the
+    // VALARM as it is must not store the old title as the text of the reminder.
+    let fixture = Fixture::start();
+    let (id, icalendar) = reminded(&fixture, json!({"k1": quarter_of_an_hour_before()}));
+    assert!(
+        icalendar.contains("\r\nDESCRIPTION:Standup\r\n"),
+        "{icalendar}"
+    );
+
+    let edited = icalendar.replacen("SUMMARY:Standup", "SUMMARY:Daily", 1);
+    fixture
+        .sync()
+        .save_component(&edited, Some(id.as_str()))
+        .unwrap();
+
+    let stored = fixture.event(&id);
+    assert_eq!(stored.title.as_deref(), Some("Daily"));
+    assert_eq!(
+        stored.alerts,
+        Some([("k1".to_owned(), quarter_of_an_hour_before())].into())
+    );
+}
+
 #[test]
 fn clearing_the_reminder_removes_the_property() {
     // A PatchObject removes a property to mean "the default", and RFC 8984 §4.5.2's
