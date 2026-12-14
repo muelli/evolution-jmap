@@ -3299,7 +3299,106 @@ fn address_pref(address: &Address) -> Option<u32> {
     })
 }
 
-/// The address an `ADR` line states, or `None` when every field is empty.
+/// Parse an RFC 8605 §3.1 / RFC 9553 §2.5.1 two-letter ISO 3166-1 alpha-2
+/// country code from an `ADR` `CC` parameter, normalized to uppercase.
+fn read_country_code(entry: &VCardEntry) -> Option<String> {
+    let raw = entry_param(entry, "CC")?;
+    let trimmed = raw.trim();
+    if trimmed.len() == 2 && trimmed.bytes().all(|b| b.is_ascii_alphabetic()) {
+        Some(trimmed.to_ascii_uppercase())
+    } else {
+        None
+    }
+}
+
+/// Whether `text` matches an RFC 5870 §3.3 decimal number (`[ "-" ] 1*DIGIT [ "." 1*DIGIT ]`).
+fn is_geo_number(text: &str) -> bool {
+    let digits = text.strip_prefix('-').unwrap_or(text);
+    if digits.is_empty() {
+        return false;
+    }
+    let mut parts = digits.split('.');
+    let integer = parts.next().unwrap_or("");
+    let fraction = parts.next();
+    if parts.next().is_some() || integer.is_empty() || !integer.bytes().all(|b| b.is_ascii_digit())
+    {
+        return false;
+    }
+    fraction.is_none_or(|f| !f.is_empty() && f.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Parse an RFC 6350 §5.10 / RFC 5870 `geo:` URI from an `ADR` `GEO`
+/// parameter into `Address.coordinates`, normalizing the scheme to `geo:`.
+fn read_coordinates(entry: &VCardEntry) -> Option<String> {
+    let raw = entry_param(entry, "GEO")?;
+    let trimmed = raw.trim();
+    if trimmed
+        .bytes()
+        .any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
+    {
+        return None;
+    }
+    if !trimmed.get(..4)?.eq_ignore_ascii_case("geo:") {
+        return None;
+    }
+    let body = &trimmed[4..];
+    let mut segments = body.split(';');
+    let position = segments.next()?;
+    let mut coords = position.split(',');
+    let (lat_str, lon_str) = (coords.next()?, coords.next()?);
+    let alt_str = coords.next();
+    if coords.next().is_some() || !is_geo_number(lat_str) || !is_geo_number(lon_str) {
+        return None;
+    }
+    let lat: f64 = lat_str.parse().ok()?;
+    let lon: f64 = lon_str.parse().ok()?;
+    if !(-90.0..=90.0).contains(&lat) || !(-180.0..=180.0).contains(&lon) {
+        return None;
+    }
+    if let Some(alt_str) = alt_str
+        && (!is_geo_number(alt_str) || !alt_str.parse::<f64>().is_ok_and(f64::is_finite))
+    {
+        return None;
+    }
+    for param in segments {
+        if param.is_empty() {
+            return None;
+        }
+        let (name, value) = match param.split_once('=') {
+            Some((name, value)) => (name, Some(value)),
+            None => (param, None),
+        };
+        if name.is_empty()
+            || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            || value.is_some_and(str::is_empty)
+        {
+            return None;
+        }
+    }
+    Some(format!("geo:{body}"))
+}
+
+/// Parse an RFC 6350 §5.11 / RFC 9553 §2.5.1 IANA Time Zone Database name
+/// from an `ADR` `TZ` parameter into `Address.time_zone`.
+///
+/// Rejects UTC offsets, URIs, and display names that are not IANA zone names.
+fn read_time_zone(entry: &VCardEntry) -> Option<String> {
+    let raw = entry_param(entry, "TZ")?;
+    let trimmed = raw.trim();
+    if trimmed.len() < 2 {
+        return None;
+    }
+    let valid = trimmed.split('/').all(|segment| {
+        let mut bytes = segment.bytes();
+        bytes
+            .next()
+            .is_some_and(|first| first.is_ascii_alphabetic())
+            && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'+'))
+    });
+    valid.then(|| trimmed.to_owned())
+}
+
+/// The address an `ADR` line states, or `None` when every field and parameter is empty.
 fn read_address(entry: &VCardEntry, group_label: Option<&str>) -> Option<Address> {
     let fields = entry_components(entry);
     let mut components = Vec::new();
@@ -3310,7 +3409,15 @@ fn read_address(entry: &VCardEntry, group_label: Option<&str>) -> Option<Address
         components.push(AddressComponent::new(kind, value));
     }
     let full = entry_param(entry, "LABEL").filter(|label| !label.is_empty());
-    if components.is_empty() && full.is_none() {
+    let country_code = read_country_code(entry);
+    let coordinates = read_coordinates(entry);
+    let time_zone = read_time_zone(entry);
+    if components.is_empty()
+        && full.is_none()
+        && country_code.is_none()
+        && coordinates.is_none()
+        && time_zone.is_none()
+    {
         return None;
     }
     let mut extra = BTreeMap::new();
@@ -3341,6 +3448,9 @@ fn read_address(entry: &VCardEntry, group_label: Option<&str>) -> Option<Address
     address.components = (!components.is_empty()).then_some(components);
     address.contexts = contexts;
     address.full = full;
+    address.country_code = country_code;
+    address.coordinates = coordinates;
+    address.time_zone = time_zone;
     address.extra = extra;
     Some(address)
 }

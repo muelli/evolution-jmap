@@ -1806,3 +1806,123 @@ fn vcard4_impp_and_numeric_pref_import_and_survive_unrelated_edits() {
         assert_eq!(updated.online_services, stored.online_services);
     }
 }
+
+#[test]
+fn vcard4_adr_cc_geo_tz_import_and_survive_edits() {
+    let fixture = Fixture::start();
+    let sync = fixture.sync();
+
+    let vcard = concat!(
+        "BEGIN:VCARD\r\n",
+        "VERSION:4.0\r\n",
+        "FN:Emmy Noether\r\n",
+        "ADR;TYPE=work;CC=de;GEO=\"geo:51.5339,9.9355;u=20\";TZ=\"Europe/Berlin\":;;Bunsenstrasse 3;Goettingen;;37073;Germany\r\n",
+        "NOTE:Original note\r\n",
+        "END:VCARD\r\n",
+    );
+    let contact = marshal::contact_from_vcard(vcard);
+    assert!(!contact.is_null());
+
+    let mut new_uid: *mut gchar = ptr::null_mut();
+    let mut new_extra: *mut gchar = ptr::null_mut();
+    let mut error: *mut GError = ptr::null_mut();
+
+    unsafe {
+        let ok = ops::save_contact(
+            &sync,
+            GFALSE,
+            E_CONFLICT_RESOLUTION_KEEP_LOCAL,
+            contact,
+            ptr::null(),
+            &mut new_uid,
+            &mut new_extra,
+            &mut error,
+        );
+        assert_eq!(ok, GTRUE);
+        assert!(error.is_null());
+        let assigned = take_string(&mut new_uid);
+        let extra = take_string(&mut new_extra);
+        marshal::contact_unref(contact);
+
+        let stored = fixture
+            .client()
+            .contact_get(&fixture.account_id, &[Id::new(assigned.clone())])
+            .expect("contact_get")
+            .list
+            .into_iter()
+            .next()
+            .expect("stored card");
+
+        let stored_addr = stored
+            .addresses
+            .as_ref()
+            .and_then(|addrs| addrs.values().next())
+            .expect("stored address");
+        assert_eq!(stored_addr.country_code.as_deref(), Some("DE"));
+        assert_eq!(
+            stored_addr.coordinates.as_deref(),
+            Some("geo:51.5339,9.9355;u=20")
+        );
+        assert_eq!(stored_addr.time_zone.as_deref(), Some("Europe/Berlin"));
+
+        // Reload into EDS and apply an unrelated note edit.
+        let uid_c = CString::new(assigned.clone()).unwrap();
+        let mut loaded: *mut EContact = ptr::null_mut();
+        let mut loaded_extra: *mut gchar = ptr::null_mut();
+        let load_ok = ops::load_contact(
+            &sync,
+            uid_c.as_ptr(),
+            ptr::null(),
+            &mut loaded,
+            &mut loaded_extra,
+            &mut error,
+        );
+        assert_eq!(load_ok, GTRUE);
+        assert!(error.is_null());
+        assert!(!loaded.is_null());
+        let loaded_extra_str = take_string(&mut loaded_extra);
+        let base_extra = if loaded_extra_str.is_empty() {
+            extra
+        } else {
+            loaded_extra_str
+        };
+
+        e_contact_set(loaded, E_CONTACT_NOTE, c"Updated note".as_ptr().cast());
+        let base_c = CString::new(base_extra).unwrap();
+        let update_ok = ops::save_contact(
+            &sync,
+            GTRUE,
+            E_CONFLICT_RESOLUTION_KEEP_LOCAL,
+            loaded,
+            base_c.as_ptr(),
+            &mut new_uid,
+            &mut new_extra,
+            &mut error,
+        );
+        assert_eq!(update_ok, GTRUE);
+        assert!(error.is_null());
+        let _ = take_string(&mut new_uid);
+        let _ = take_string(&mut new_extra);
+        marshal::contact_unref(loaded);
+
+        let updated = fixture
+            .client()
+            .contact_get(&fixture.account_id, &[Id::new(assigned)])
+            .expect("contact_get after update")
+            .list
+            .into_iter()
+            .next()
+            .expect("updated card");
+        let updated_addr = updated
+            .addresses
+            .as_ref()
+            .and_then(|addrs| addrs.values().next())
+            .expect("updated address");
+        assert_eq!(updated_addr.country_code.as_deref(), Some("DE"));
+        assert_eq!(
+            updated_addr.coordinates.as_deref(),
+            Some("geo:51.5339,9.9355;u=20")
+        );
+        assert_eq!(updated_addr.time_zone.as_deref(), Some("Europe/Berlin"));
+    }
+}

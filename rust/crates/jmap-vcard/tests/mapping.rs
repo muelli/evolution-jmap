@@ -23252,10 +23252,10 @@ fn cc_parameter_metadata_is_not_retained_in_eds_profile() {
     assert_eq!(addresses.len(), 1, "one ADR line must remain mapped");
 
     let address = addresses.get("a1").expect("first address entry");
-    assert_eq!(address.country_code.as_deref(), None);
+    assert_eq!(address.country_code.as_deref(), Some("DE"));
     assert!(
         address.extra.is_empty(),
-        "profile does not retain RFC 9555 CC metadata on ADR"
+        "CC maps to country_code, not extra"
     );
 
     let emitted = card_to_vcard(&parsed);
@@ -23265,12 +23265,16 @@ fn cc_parameter_metadata_is_not_retained_in_eds_profile() {
     assert!(adr_line.ends_with(":;;Unter den Linden 1;Berlin;;10117;Germany"));
     assert!(
         !emitted.contains("CC="),
-        "non-projected CC parameter metadata must be dropped on emit in this profile"
+        "vCard 3.0 export omits CC parameter metadata in this EDS profile"
     );
 
+    let mut expected = parsed.clone();
+    if let Some(entry) = expected.addresses.as_mut().and_then(|a| a.get_mut("a1")) {
+        entry.country_code = None;
+    }
     let reparsed = vcard_to_card(&emitted).expect("reparse normalized CC profile probe");
     assert_eq!(
-        parsed, reparsed,
+        expected, reparsed,
         "profile reaches fixed point after one pass"
     );
 }
@@ -23418,11 +23422,8 @@ fn tz_parameter_metadata_is_not_retained_in_eds_profile() {
     assert_eq!(addresses.len(), 1, "one ADR line must remain mapped");
 
     let address = addresses.get("a1").expect("first address entry");
-    assert_eq!(address.time_zone.as_deref(), None);
-    assert!(
-        address.extra.is_empty(),
-        "profile does not retain RFC 9555 TZ metadata on ADR"
-    );
+    assert_eq!(address.time_zone.as_deref(), Some("Europe/Zurich"));
+    assert!(address.extra.is_empty(), "TZ maps to time_zone, not extra");
 
     let emitted = card_to_vcard(&parsed);
     let adr_line = line(&emitted, "ADR;");
@@ -23431,12 +23432,16 @@ fn tz_parameter_metadata_is_not_retained_in_eds_profile() {
     assert!(adr_line.ends_with(":;;Bahnhofstrasse 1;Zurich;;8001;Switzerland"));
     assert!(
         !emitted.contains("TZ="),
-        "non-projected TZ parameter metadata must be dropped on emit in this profile"
+        "vCard 3.0 export omits TZ parameter metadata in this EDS profile"
     );
 
+    let mut expected = parsed.clone();
+    if let Some(entry) = expected.addresses.as_mut().and_then(|a| a.get_mut("a1")) {
+        entry.time_zone = None;
+    }
     let reparsed = vcard_to_card(&emitted).expect("reparse normalized TZ parameter profile probe");
     assert_eq!(
-        parsed, reparsed,
+        expected, reparsed,
         "profile reaches fixed point after one pass"
     );
 }
@@ -23455,10 +23460,10 @@ fn geo_parameter_metadata_is_not_retained_in_eds_profile() {
     assert_eq!(addresses.len(), 1, "one ADR line must remain mapped");
 
     let address = addresses.get("a1").expect("first address entry");
-    assert_eq!(address.coordinates, None);
+    assert_eq!(address.coordinates.as_deref(), Some("geo:47.3769,8.5417"));
     assert!(
         address.extra.is_empty(),
-        "profile does not retain RFC 9555 GEO metadata on ADR"
+        "GEO maps to coordinates, not extra"
     );
 
     let emitted = card_to_vcard(&parsed);
@@ -23468,12 +23473,16 @@ fn geo_parameter_metadata_is_not_retained_in_eds_profile() {
     assert!(adr_line.ends_with(":;;Bahnhofstrasse 1;Zurich;;8001;Switzerland"));
     assert!(
         !emitted.contains("GEO="),
-        "non-projected GEO parameter metadata must be dropped on emit in this profile"
+        "vCard 3.0 export omits GEO parameter metadata in this EDS profile"
     );
 
+    let mut expected = parsed.clone();
+    if let Some(entry) = expected.addresses.as_mut().and_then(|a| a.get_mut("a1")) {
+        entry.coordinates = None;
+    }
     let reparsed = vcard_to_card(&emitted).expect("reparse normalized GEO parameter profile probe");
     assert_eq!(
-        parsed, reparsed,
+        expected, reparsed,
         "profile reaches fixed point after one pass"
     );
 }

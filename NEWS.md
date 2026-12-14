@@ -9,6 +9,11 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 `0.8.2-rc1` (2026-12-13) is the first release candidate for 0.8.2.
 
+- Importing vCard 4.0 `.vcf` files dropped `CC`, `GEO`, and `TZ` parameters on
+  `ADR` lines. Now the contact mapping imports valid ISO 3166-1 alpha-2 `CC`
+  codes into `countryCode`, RFC 5870 `geo:` URIs into `coordinates`, and IANA
+  time zone names into `timeZone`, while keeping vCard 3.0 output clean for
+  Evolution and preserving those fields on the server across edits.
 - An edit of an event in Evolution could delete a file attachment on the
   server. This happened to a second copy of a file that another client
   attached, and to a file that Evolution could not download when it loaded the
