@@ -358,7 +358,11 @@ RFC 8984 §4.2.7 keeps one `links` map. iCalendar splits it in three:
     attachments by `(X-JMAP-KEY, bytes, filename)` first and then by `(bytes, filename)`
     (because EDS strips `X-JMAP-KEY`, `FMTTYPE`, and `SIZE` when caching and re-inlining
     local files), uploads only new files, and patches `links/<key>: null` when the user
-    removes an attachment that was present in the edit base.
+    removes an attachment that was present in the edit base. Each file in the edit base
+    removes at most one server file, so a second copy that another client added stays.
+    An edit with no base removes no server file, because a failed download can leave a
+    file out of the copy in Evolution. A received change with no base removes the
+    files that it does not hold.
 
 Lossy: for `href`-only links, the mapping does not map `title`, `cid`, or the `FILENAME`
 parameter (RFC 8607 §4.2). For `blobId` file attachments, `title` round-trips through

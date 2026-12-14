@@ -641,6 +641,7 @@ impl CalSync {
             &current,
             base.map(|b| b.icalendar),
             icalendar,
+            matches!(itip, Itip::Received { .. }),
             &mut patch,
         )?;
         let schedule = match itip {

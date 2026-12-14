@@ -877,3 +877,101 @@ fn a_file_that_another_client_removed_stays_removed_beside_a_file_of_its_name() 
         .with_account(fixture.account_id.clone(), |a| a.blobs.len());
     assert_eq!(blobs_after, blobs_before, "no new upload");
 }
+
+#[test]
+fn a_second_copy_of_a_file_that_another_client_added_is_kept_when_the_title_is_edited() {
+    let fixture = Fixture::start();
+    let (id, base) = seed_with_attachment(&fixture, "Minutes", b"draft one");
+
+    // Another client attaches the same file again under its own link key.
+    let copy = fixture
+        .server
+        .with_account_mut(fixture.account_id.clone(), |a| {
+            a.add_blob("text/plain", b"draft one".to_vec())
+        });
+    fixture.patch(
+        &id,
+        json!({ "links/b1": {
+            "@type": "Link",
+            "blobId": copy.as_str(),
+            "contentType": "text/plain",
+            "size": 9,
+            "title": "notes.txt",
+            "rel": "enclosure"
+        } }),
+    );
+
+    save_title_edit(&fixture, &id, &base, "Minutes", "Minutes v2");
+
+    assert_eq!(link_keys(&fixture, &id), ["a1", "b1"]);
+}
+
+#[test]
+fn the_user_removes_a_file_that_another_client_attached_a_second_time() {
+    let fixture = Fixture::start();
+    let (id, base) = seed_with_attachment(&fixture, "Minutes", b"draft one");
+    let copy = fixture
+        .server
+        .with_account_mut(fixture.account_id.clone(), |a| {
+            a.add_blob("text/plain", b"draft one".to_vec())
+        });
+    fixture.patch(
+        &id,
+        json!({ "links/b1": {
+            "@type": "Link",
+            "blobId": copy.as_str(),
+            "contentType": "text/plain",
+            "size": 9,
+            "title": "notes.txt",
+            "rel": "enclosure"
+        } }),
+    );
+
+    save_edit(
+        &fixture,
+        &id,
+        &base,
+        &ical_without_attach(id.as_str(), "Minutes"),
+    );
+
+    // The user removed the one copy they saw; the copy of the other client stays.
+    assert_eq!(link_keys(&fixture, &id).len(), 1);
+}
+
+#[test]
+fn an_edit_with_no_base_keeps_a_file_that_its_copy_does_not_hold() {
+    let fixture = Fixture::start();
+    let (id, _) = seed_with_attachment(&fixture, "Minutes", b"draft one");
+
+    // A copy with no base and no file: the download of the file failed when
+    // Evolution loaded the event, so the user never saw it.
+    fixture
+        .sync()
+        .save_component_with(
+            &ical_without_attach(id.as_str(), "Minutes v2"),
+            Some(id.as_str()),
+            Itip::Send,
+        )
+        .expect("edit succeeds");
+
+    assert_eq!(fixture.event(&id).title.as_deref(), Some("Minutes v2"));
+    assert_eq!(link_keys(&fixture, &id), ["a1"]);
+}
+
+#[test]
+fn a_received_update_without_a_file_removes_it() {
+    let fixture = Fixture::start();
+    let (id, _) = seed_with_attachment(&fixture, "Minutes", b"draft one");
+
+    // The organizer removed the file and sent the update.
+    fixture
+        .sync()
+        .save_component_with(
+            &ical_without_attach(id.as_str(), "Minutes"),
+            Some(id.as_str()),
+            Itip::Received { reply: false },
+        )
+        .expect("update succeeds");
+
+    assert!(link_keys(&fixture, &id).is_empty());
+}

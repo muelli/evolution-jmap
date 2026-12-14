@@ -133,12 +133,17 @@ pub fn upload_for_create(
 /// Matches unchanged attachments by `(key, data, filename)` first, then by
 /// `(data, filename)` because EDS strips `X-JMAP-KEY` and `FMTTYPE` when
 /// converting inline attachments to local cache files and back.
+///
+/// With no base, a server file that `edited_icalendar` does not hold goes only
+/// when `received` is true. A received copy is the whole event of the
+/// organizer. A copy of the user can lack a file because its download failed.
 pub fn patch_attachments(
     client: &Client,
     account_id: &Id,
     current: &CalendarEvent,
     base_icalendar: Option<&str>,
     edited_icalendar: &str,
+    received: bool,
     patch: &mut Map<String, Value>,
 ) -> Result<(), SyncError> {
     let edited_inline = read_inline_attachments(edited_icalendar)?;
@@ -187,39 +192,40 @@ pub fn patch_attachments(
         }
     }
 
-    // Removals: unmatched server blobs that base holds unchanged (or when no base).
-    // A blob that another client replaced or renamed after base stays.
+    // Each base file pairs with at most one server file. The matched pairs
+    // take their base file first.
+    let mut consumed_base = vec![false; base_inline.as_ref().map_or(0, Vec::len)];
+    let mut take_base = |data: &[u8], name: &str| -> bool {
+        let Some(base_list) = &base_inline else {
+            return false;
+        };
+        let found = base_list.iter().enumerate().position(|(bi, b)| {
+            !consumed_base[bi] && b.data == data && b.effective_filename() == name
+        });
+        if let Some(bi) = found {
+            consumed_base[bi] = true;
+        }
+        found.is_some()
+    };
+    for (ei, att) in edited_inline.iter().enumerate() {
+        if matched_edited[ei] {
+            take_base(&att.data, &att.effective_filename());
+        }
+    }
+
+    // Removals: unmatched server files that a base file of their own shows the
+    // user. A file that another client added, replaced or renamed after base stays.
     let mut to_remove: Vec<String> = Vec::new();
     for (si, sb) in server_blobs.iter().enumerate() {
         if matched_server[si] {
             continue;
         }
-        let existed_in_base = match &base_inline {
-            None => true,
-            Some(base_list) => base_list
-                .iter()
-                .any(|b| b.data == sb.data && b.effective_filename() == sb.filename),
+        let shown = match &base_inline {
+            None => received,
+            Some(_) => take_base(&sb.data, &sb.filename),
         };
-        if existed_in_base {
+        if shown {
             to_remove.push(sb.key.clone());
-        }
-    }
-
-    // Additions: unmatched edited attachments not already in base (which another
-    // client removed on the server after base).
-    let mut consumed_base = vec![false; base_inline.as_ref().map_or(0, Vec::len)];
-    // Mark base entries that correspond to still-present matched server attachments.
-    if let Some(base_list) = &base_inline {
-        for (ei, att) in edited_inline.iter().enumerate() {
-            if !matched_edited[ei] {
-                continue;
-            }
-            let att_name = att.effective_filename();
-            if let Some((bi, _)) = base_list.iter().enumerate().find(|(bi, b)| {
-                !consumed_base[*bi] && b.data == att.data && b.effective_filename() == att_name
-            }) {
-                consumed_base[bi] = true;
-            }
         }
     }
 
@@ -228,21 +234,8 @@ pub fn patch_attachments(
         if matched_edited[ei] {
             continue;
         }
-        let was_in_base = match &base_inline {
-            None => false,
-            Some(base_list) => {
-                let att_name = att.effective_filename();
-                if let Some((bi, _)) = base_list.iter().enumerate().find(|(bi, b)| {
-                    !consumed_base[*bi] && b.data == att.data && b.effective_filename() == att_name
-                }) {
-                    consumed_base[bi] = true;
-                    true
-                } else {
-                    false
-                }
-            }
-        };
-        if !was_in_base {
+        // A file in base that the server no longer holds: another client removed it.
+        if !take_base(&att.data, &att.effective_filename()) {
             to_add.push(att);
         }
     }

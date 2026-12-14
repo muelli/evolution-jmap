@@ -9,6 +9,10 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 `0.8.2-rc1` (2026-12-13) is the first release candidate for 0.8.2.
 
+- An edit of an event in Evolution could delete a file attachment on the
+  server. This happened to a second copy of a file that another client
+  attached, and to a file that Evolution could not download when it loaded the
+  event. Now the save removes only the files that the user saw and removed.
 - Events with multiple locations and a `mainLocationId` ignored
   `mainLocationId` and showed the alphabetically first location and `GEO`
   coordinates in Evolution. Now the calendar mapping prefers the
