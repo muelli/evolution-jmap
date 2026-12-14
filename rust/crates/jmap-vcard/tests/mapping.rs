@@ -12654,7 +12654,7 @@ fn gramgender_and_pronouns_lines_stay_parse_safe_and_unmapped_in_eds_profile() {
 }
 
 #[test]
-fn x_ablabel_group_lines_stay_parse_safe_and_unmapped_in_eds_profile() {
+fn x_ablabel_group_lines_stay_parse_safe_and_return_on_export() {
     let vcard = concat!(
         "BEGIN:VCARD\r\n",
         "VERSION:3.0\r\n",
@@ -12683,16 +12683,14 @@ fn x_ablabel_group_lines_stay_parse_safe_and_unmapped_in_eds_profile() {
 
     let emitted = card_to_vcard(&parsed);
     assert!(
-        emitted.contains("TEL;X-JMAP-KEY=p1:+1-555-0199"),
-        "Mapped TEL payload must survive"
+        emitted.contains(
+            "item1.EMAIL;X-JMAP-KEY=e1:team@example.com\r\nitem1.X-ABLabel:Project Alias\r\n"
+        ),
+        "Mapped EMAIL payload and its label must survive:\n{emitted}"
     );
     assert!(
-        emitted.contains("EMAIL;X-JMAP-KEY=e1:team@example.com"),
-        "Mapped EMAIL payload must survive"
-    );
-    assert!(
-        !emitted.contains("X-ABLabel:") && !emitted.contains("X-ABLABEL:"),
-        "X-ABLabel annotations must not be emitted"
+        emitted.contains("item2.TEL;X-JMAP-KEY=p1:+1-555-0199\r\nitem2.X-ABLabel:Direct Line\r\n"),
+        "Mapped TEL payload and its label must survive:\n{emitted}"
     );
 
     let reparsed = vcard_to_card(&emitted).expect("reparse emitted card");
@@ -12708,8 +12706,8 @@ fn x_ablabel_group_lines_stay_parse_safe_and_unmapped_in_eds_profile() {
         .expect("reparsed phone entry");
     assert_eq!(
         reparsed_phone.label(),
-        None,
-        "label metadata from grouped X-ABLabel does not survive vCard 3.0 profile export"
+        Some("Direct Line"),
+        "the label from a grouped X-ABLabel survives an export"
     );
     let reparsed_email = reparsed
         .emails
@@ -12720,8 +12718,8 @@ fn x_ablabel_group_lines_stay_parse_safe_and_unmapped_in_eds_profile() {
         .expect("reparsed email entry");
     assert_eq!(
         reparsed_email.label(),
-        None,
-        "email label metadata from grouped X-ABLabel does not survive vCard 3.0 profile export"
+        Some("Project Alias"),
+        "the email label from a grouped X-ABLabel survives an export"
     );
 }
 

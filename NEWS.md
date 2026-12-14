@@ -16,6 +16,10 @@ SPDX-License-Identifier: GPL-3.0-or-later
   `descriptionContentType` on import and create, and writes `X-ALT-DESC`
   alongside `DESCRIPTION` for non-plain `text/*` event descriptions so
   Evolution renders HTML event previews.
+- A custom label on an address, an email address, a phone number, a link, a
+  calendar, an online service or a date (an Apple `X-ABLabel`) reached the
+  server but was not written back to Evolution. An export or a new cache lost
+  it. Now each label comes back as an Apple `itemN.X-ABLabel` group.
 - Importing a calendar file lost the text of each reminder: the reminder
   showed the event title instead. A reminder with a text that came from
   another CalDAV client was not shown in Evolution at all. Now the text

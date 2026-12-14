@@ -277,6 +277,12 @@ pub const VENDOR_MEMBER_DETAILS: &str = "evolution-jmap.org:memberDetails";
 /// hold. RFC 9553 §2.8.1 allows only `birth`, `death`, or `wedding`.
 pub const VENDOR_ANNIVERSARY_LABEL: &str = "evolution-jmap.org:label";
 
+/// Apple's property for the label of the other lines in its group.
+const X_AB_LABEL: &str = "X-ABLabel";
+
+/// Apple's property for a date that its group's `X-ABLabel` names.
+const X_AB_DATE: &str = "X-ABDATE";
+
 /// Whether `kind` states a JSContact group card (`kind: "group"`).
 pub fn states_group_kind(kind: Option<&str>) -> bool {
     kind == Some(GROUP_KIND)
@@ -1366,9 +1372,74 @@ fn clean_apple_label(raw: &str) -> &str {
     }
 }
 
+/// Apple labels that the reader maps to a type, a feature or a kind.
+/// An `X-ABLabel` with one of these texts does not read back as a label.
+const TYPED_APPLE_LABELS: [&str; 22] = [
+    "anniversary",
+    "birth",
+    "birthday",
+    "blog",
+    "cell",
+    "death",
+    "fax",
+    "home",
+    "home fax",
+    "home page",
+    "homefax",
+    "homepage",
+    "iphone",
+    "main",
+    "mobile",
+    "other",
+    "pager",
+    "school",
+    "wedding",
+    "work",
+    "work fax",
+    "workfax",
+];
+
+/// Whether `label` reads back unchanged from an Apple `X-ABLabel` line.
+fn writes_as_apple_label(label: &str) -> bool {
+    !label.is_empty()
+        && clean_apple_label(label) == label
+        && !TYPED_APPLE_LABELS
+            .iter()
+            .any(|typed| label.eq_ignore_ascii_case(typed))
+}
+
+/// The text `label` member of an entry that keeps it among its unnamed members.
+fn extra_label(extra: &BTreeMap<String, Value>) -> Option<&str> {
+    extra.get("label").and_then(Value::as_str)
+}
+
+/// Record `label` for the last entry in `entries` if it can read back.
+fn note_label(labels: &mut Vec<(usize, String)>, entries: &[VCardEntry], label: Option<&str>) {
+    if let Some(label) = label.filter(|label| writes_as_apple_label(label)) {
+        labels.push((entries.len() - 1, label.to_owned()));
+    }
+}
+
+/// Put each labelled entry in its own `itemN` group with an `X-ABLabel` line.
+/// RFC 9553 `label` has no vCard 3.0 property. Apple and DAVx5 use this group form.
+fn group_labelled_entries(entries: &mut Vec<VCardEntry>, labels: Vec<(usize, String)>) {
+    // Insert from the end, so that the recorded indexes stay valid.
+    for (number, (index, label)) in labels.into_iter().enumerate().rev() {
+        let group = format!("item{}", number + 1);
+        entries[index].group = Some(group.clone());
+        entries.insert(
+            index + 1,
+            VCardEntry::new(VCardProperty::Other(X_AB_LABEL.to_owned()))
+                .with_group(Some(group))
+                .with_value(label),
+        );
+    }
+}
+
 /// Render one contact card as vCard 3.0 text for `e_contact_new_from_vcard()`.
 pub fn card_to_vcard(card: &ContactCard) -> String {
     let mut entries = Vec::new();
+    let mut labels = Vec::new();
 
     // EDS caches contacts by vCard `UID` and returns it on load and remove.
     // Write server id to `UID`. Keep JSContact `uid` on `X-JMAP-UID`.
@@ -1479,6 +1550,7 @@ pub fn card_to_vcard(card: &ContactCard) -> String {
                     .with_params(params)
                     .with_value(email.address.clone()),
             );
+            note_label(&mut labels, &entries, email.label());
         }
     }
 
@@ -1506,6 +1578,7 @@ pub fn card_to_vcard(card: &ContactCard) -> String {
                 .with_params(params)
                 .with_value(phone.number.clone()),
         );
+        note_label(&mut labels, &entries, phone.label());
     }
 
     let mut addresses: Vec<_> = card.addresses.iter().flatten().collect();
@@ -1529,6 +1602,7 @@ pub fn card_to_vcard(card: &ContactCard) -> String {
                     .with_params(params)
                     .with_values(fields.into_iter().map(VCardValue::Text).collect()),
             );
+            note_label(&mut labels, &entries, extra_label(&address.extra));
         }
         // Write the same address for envelopes on RFC 2426 §3.2.2 `LABEL`.
         // Place `LABEL` after its `ADR` line.
@@ -1624,6 +1698,11 @@ pub fn card_to_vcard(card: &ContactCard) -> String {
                 .with_params(params)
                 .with_value(link.uri.clone()),
         );
+        note_label(
+            &mut labels,
+            &entries,
+            link.label.as_deref().or_else(|| extra_label(&link.extra)),
+        );
     }
 
     // Emit supported calendar kinds on their EDS-backed vCard lines.
@@ -1647,6 +1726,7 @@ pub fn card_to_vcard(card: &ContactCard) -> String {
                 ))
                 .with_value(calendar.uri.clone()),
         );
+        note_label(&mut labels, &entries, calendar.label.as_deref());
     }
 
     // Emit scheduling addresses on `CALADRURI` lines with stable keys.
@@ -1662,6 +1742,7 @@ pub fn card_to_vcard(card: &ContactCard) -> String {
                 ))
                 .with_value(address.uri.clone()),
         );
+        note_label(&mut labels, &entries, address.label.as_deref());
     }
 
     // Write contact photos on `PHOTO`.
@@ -1765,13 +1846,33 @@ pub fn card_to_vcard(card: &ContactCard) -> String {
                 .with_param(VCardParameter::typ(param_value_text(service_slot(service))))
                 .with_value(handle.to_owned()),
         );
+        note_label(&mut labels, &entries, service.label.as_deref());
     }
 
     for (key, anniversary) in card.anniversaries.iter().flatten() {
         let Some(date) = anniversary_date(anniversary) else {
             continue;
         };
-        if anniversary.kind == "birth" {
+        let apple_label = anniversary
+            .extra
+            .get(VENDOR_ANNIVERSARY_LABEL)
+            .and_then(Value::as_str)
+            .filter(|label| writes_as_apple_label(label));
+        if anniversary.kind == "wedding"
+            && let Some(label) = apple_label
+        {
+            // A named date is not the wedding date that Evolution shows.
+            // Give it back in the Apple form that it came in.
+            entries.push(
+                VCardEntry::new(VCardProperty::Other(X_AB_DATE.to_owned()))
+                    .with_param(VCardParameter::new(
+                        VCardParameterName::Other(X_JMAP_KEY.to_owned()),
+                        param_value_text(key),
+                    ))
+                    .with_value(date),
+            );
+            note_label(&mut labels, &entries, Some(label));
+        } else if anniversary.kind == "birth" {
             entries.push(
                 VCardEntry::new(VCardProperty::Bday)
                     .with_param(VCardParameter::new(
@@ -1837,6 +1938,7 @@ pub fn card_to_vcard(card: &ContactCard) -> String {
         );
     }
 
+    group_labelled_entries(&mut entries, labels);
     let mut out = String::from("BEGIN:VCARD\r\nVERSION:3.0\r\n");
     for entry in &entries {
         entry
