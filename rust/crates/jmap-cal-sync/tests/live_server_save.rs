@@ -1448,3 +1448,83 @@ fn editing_a_meetings_guests_reaches_the_real_server() {
     sync.remove_component(&saved.uid)
         .expect("CalendarEvent/set destroy failed against the real server");
 }
+
+/// Imports a `VEVENT` whose reminder has a text of its own, then edits the
+/// title and moves the reminder. The text must come back from the real server
+/// after each step: it rides in the Alert's `iCalendar` member, which Stalwart
+/// keeps. `an_imported_reminder_keeps_its_text_through_create_and_edit` in
+/// `tests/save.rs` proves the same against `jmap-mockd`.
+#[test]
+#[ignore = "needs a real JMAP server; see docs/manual-test-live-server.md"]
+fn an_imported_reminder_keeps_its_text_on_the_real_server() {
+    let Some(client) = connect_for_write() else {
+        eprintln!("JMAP_LIVE_SERVER_WRITE_USER/_PASSWORD not set; skipping the write-path test");
+        return;
+    };
+    let account_id = client
+        .primary_account(CAPABILITY_CALENDARS)
+        .expect("the write-test account needs the calendars capability");
+    let calendar_id = client
+        .calendars(&account_id)
+        .unwrap()
+        .into_iter()
+        .next()
+        .expect("the write-test account needs a default calendar")
+        .id
+        .expect("the server named the calendar");
+
+    let sync = CalSync::new(client, account_id, calendar_id);
+
+    let local_uid = format!("agent-calsync-alarm-text-{}@localhost", unique_suffix());
+    let summary = format!("agent-calsync-alarm-text-{}", unique_suffix());
+    let icalendar = format!(
+        "BEGIN:VCALENDAR\r\n\
+         VERSION:2.0\r\n\
+         BEGIN:VEVENT\r\n\
+         UID:{local_uid}\r\n\
+         SUMMARY:{summary}\r\n\
+         DTSTART;TZID=Europe/Berlin:20260922T130000\r\n\
+         DURATION:PT1H\r\n\
+         BEGIN:VALARM\r\n\
+         ACTION:DISPLAY\r\n\
+         DESCRIPTION:Bring the cake\r\n\
+         TRIGGER:-PT15M\r\n\
+         END:VALARM\r\n\
+         END:VEVENT\r\n\
+         END:VCALENDAR\r\n"
+    );
+    let saved = sync
+        .save_component(&icalendar, None)
+        .expect("CalendarEvent/set create failed against the real server");
+    let text = "\r\nDESCRIPTION:Bring the cake\r\n";
+    assert!(saved.icalendar.contains(text), "{}", saved.icalendar);
+
+    let new_summary = format!("{summary}-renamed");
+    let edited = saved
+        .icalendar
+        .replacen(&summary, &new_summary, 1)
+        .replace("TRIGGER:-PT15M", "TRIGGER:-PT1H");
+    sync.save_component(&edited, Some(&saved.uid))
+        .expect("CalendarEvent/set update failed against the real server");
+    let reloaded = sync
+        .load_component(&saved.uid)
+        .expect("loading the edited event failed");
+    assert!(
+        reloaded.icalendar.contains(&new_summary),
+        "{}",
+        reloaded.icalendar
+    );
+    assert!(
+        reloaded.icalendar.contains("\r\nTRIGGER:-PT1H\r\n"),
+        "the moved reminder should reach the server: {}",
+        reloaded.icalendar
+    );
+    assert!(
+        reloaded.icalendar.contains(text),
+        "the reminder text should survive the edit: {}",
+        reloaded.icalendar
+    );
+
+    sync.remove_component(&saved.uid)
+        .expect("CalendarEvent/set destroy failed against the real server");
+}

@@ -84,6 +84,9 @@ pub struct Faults {
     pub contact_members_any_uid: bool,
     /// Rewrite `CalendarEvent/get` link `href` values to a local `file:` URI.
     pub calendar_event_link_uses_file_uri: bool,
+    /// Leave the `iCalendar` member of each alert out of a `CalendarEvent/get`
+    /// that names no properties.
+    pub alert_ical_only_when_named: bool,
     /// Keep paginated `Email/query` responses non-terminating.
     pub query_never_terminates: bool,
     /// Omit `limit` from capped query pages.
@@ -358,6 +361,14 @@ impl MockServerBuilder {
     /// does. RFC 9553 section 2.1.6 does not require a card for each member.
     pub fn contact_members_any_uid(mut self) -> Self {
         self.faults.contact_members_any_uid = true;
+        self
+    }
+
+    /// Leave the `iCalendar` member of each alert out of a `CalendarEvent/get`
+    /// with `properties` null, as Stalwart does. A get that names `alerts`
+    /// returns the member.
+    pub fn alert_ical_only_when_named(mut self) -> Self {
+        self.faults.alert_ical_only_when_named = true;
         self
     }
 
@@ -771,6 +782,7 @@ impl MockServerBuilder {
         state.contact_create_omits_uid = self.faults.contact_create_omits_uid;
         state.contact_members_any_uid = self.faults.contact_members_any_uid;
         state.calendar_event_link_uses_file_uri = self.faults.calendar_event_link_uses_file_uri;
+        state.alert_ical_only_when_named = self.faults.alert_ical_only_when_named;
         state.query_page_size = self.query_page_size;
         state.query_never_terminates = self.faults.query_never_terminates;
         state.query_hides_limit = self.faults.query_hides_limit;

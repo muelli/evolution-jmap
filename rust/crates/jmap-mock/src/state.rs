@@ -61,6 +61,9 @@ pub struct ServerState {
     pub contact_members_any_uid: bool,
     /// Whether `CalendarEvent/get` rewrites link `href` values to a local `file:` URI.
     pub calendar_event_link_uses_file_uri: bool,
+    /// Whether `CalendarEvent/get` with `properties` null leaves out the
+    /// `iCalendar` member of each alert, as Stalwart does.
+    pub alert_ical_only_when_named: bool,
     /// Optional max ids per `Email/query` page. `None` returns all ids.
     pub query_page_size: Option<u64>,
     /// Whether `Email/query` keeps returning capped non-empty pages forever.
@@ -234,6 +237,7 @@ impl ServerState {
             contact_create_omits_uid: false,
             contact_members_any_uid: false,
             calendar_event_link_uses_file_uri: false,
+            alert_ical_only_when_named: false,
             query_page_size: None,
             query_never_terminates: false,
             query_hides_limit: false,

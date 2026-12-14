@@ -3,6 +3,7 @@
 
 //! Calendar operations (draft-ietf-jmap-calendars).
 
+use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
 
 use jmap_proto::calendars::{
@@ -126,19 +127,53 @@ impl Client {
     ///
     /// Splits requests into chunks when IDs exceed `maxSizeRequest` or `maxObjectsInGet`.
     /// Executes at least one call when `ids` is empty.
+    ///
+    /// Stalwart leaves the `iCalendar` member of each alert (the text of a
+    /// reminder) out when `properties` is null. Thus a second get names `alerts`
+    /// for the events that have alerts, and its alerts replace the first ones.
     pub fn event_get(
         &self,
         account_id: &Id,
         ids: &[Id],
     ) -> Result<GetResponse<CalendarEvent>, Error> {
-        self.get_chunked(
+        let mut response = self.get_chunked(
             &[CAPABILITY_CORE, CAPABILITY_CALENDARS],
             "CalendarEvent/get",
             account_id,
             ids,
             None,
             |event: &CalendarEvent| event.id.as_ref(),
-        )
+        )?;
+        let alerted: Vec<Id> = response
+            .list
+            .iter()
+            .filter(|event| {
+                event
+                    .alerts
+                    .as_ref()
+                    .is_some_and(|alerts| !alerts.is_empty())
+            })
+            .filter_map(|event| event.id.clone())
+            .collect();
+        if alerted.is_empty() {
+            return Ok(response);
+        }
+        let named: GetResponse<CalendarEvent> = self.get_chunked(
+            &[CAPABILITY_CORE, CAPABILITY_CALENDARS],
+            "CalendarEvent/get",
+            account_id,
+            &alerted,
+            Some(&["id", "alerts"]),
+            |event: &CalendarEvent| event.id.as_ref(),
+        )?;
+        for named in named.list {
+            if let Some(event) = response.list.iter_mut().find(|event| event.id == named.id)
+                && same_alerts_but_text(event.alerts.as_ref(), named.alerts.as_ref())
+            {
+                event.alerts = named.alerts;
+            }
+        }
+        Ok(response)
     }
 
     /// Fetch all calendar events in the account (`CalendarEvent/get` with `ids: null`, RFC 8620 §5.1, RFC 8984).
@@ -558,4 +593,29 @@ impl Client {
 struct ParticipantIdentityGetResponse {
     #[serde(default)]
     list: Vec<ParticipantIdentity>,
+}
+
+/// Whether `named` holds the alerts of `first` and differs from it only in
+/// `iCalendar` members. A change between the two gets keeps the first alerts,
+/// which match the rest of the event and the state of the response.
+fn same_alerts_but_text(
+    first: Option<&BTreeMap<String, Value>>,
+    named: Option<&BTreeMap<String, Value>>,
+) -> bool {
+    let without_text = |alerts: &BTreeMap<String, Value>| -> BTreeMap<String, Value> {
+        alerts
+            .iter()
+            .map(|(key, alert)| {
+                let mut alert = alert.clone();
+                if let Some(alert) = alert.as_object_mut() {
+                    alert.remove("iCalendar");
+                }
+                (key.clone(), alert)
+            })
+            .collect()
+    };
+    match (first, named) {
+        (Some(first), Some(named)) => without_text(first) == without_text(named),
+        _ => false,
+    }
 }

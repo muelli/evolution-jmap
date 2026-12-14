@@ -839,7 +839,9 @@ The `DESCRIPTION` of the alarm goes to the Alert's `iCalendar` member, as the
 JSCalendar to iCalendar draft does for a property that RFC 8984 does not have:
 `{"@type": "ICalComponent", "name": "valarm", "properties": [["description", {}, "text", <text>]]}`.
 Stalwart stores the text of a `VALARM` that arrives over CalDAV in the same
-member. The mapping does not read a text that is the event title, or a text
+member. Stalwart returns the member only to a `CalendarEvent/get` that names
+`alerts`, so the client gets the alerts of an event a second time by name.
+The text of a reminder of one occurrence (in `recurrenceOverrides`) is not read. The mapping does not read a text that is the event title, or a text
 next to `X-EVOLUTION-NEEDS-DESCRIPTION`: Evolution writes the title as the text
 of a reminder with no message of its own, and EDS changes that text with the
 title. On a save with a base, an edited text that is the title before the edit

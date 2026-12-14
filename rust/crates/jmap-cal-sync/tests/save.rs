@@ -3800,6 +3800,32 @@ fn a_reminder_text_from_the_server_is_shown_and_kept_when_the_reminder_moves() {
 }
 
 #[test]
+fn a_reminder_text_that_the_server_sends_only_on_request_is_shown() {
+    // Stalwart leaves the iCalendar member of an alert out of a CalendarEvent/get
+    // that names no properties. The text then did not reach Evolution.
+    let fixture =
+        Fixture::start_with(jmap_mock::MockServer::builder().alert_ical_only_when_named());
+    let (id, icalendar) = reminded(&fixture, json!({"k1": bring_the_cake()}));
+    assert!(
+        icalendar.contains("\r\nDESCRIPTION:Bring the cake\r\n"),
+        "{icalendar}"
+    );
+
+    let edited = icalendar.replace("TRIGGER:-PT15M", "TRIGGER:-PT1H");
+    fixture
+        .sync()
+        .save_component(&edited, Some(id.as_str()))
+        .unwrap();
+
+    let mut moved = bring_the_cake();
+    moved["trigger"]["offset"] = json!("-PT1H");
+    assert_eq!(
+        fixture.event(&id).alerts,
+        Some([("k1".to_owned(), moved)].into())
+    );
+}
+
+#[test]
 fn a_rename_does_not_turn_the_old_title_into_a_reminder_text() {
     // The reminder shows the title. A program that renames the event and leaves the
     // VALARM as it is must not store the old title as the text of the reminder.
