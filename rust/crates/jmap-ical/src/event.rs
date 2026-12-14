@@ -3216,6 +3216,36 @@ pub fn ical_to_event(text: &str) -> Result<CalendarEvent, ICalError> {
     Ok(event)
 }
 
+/// Reads the series component's own `CREATED` and `SEQUENCE` (RFC 5545
+/// §3.8.7.1, §3.8.7.4).
+///
+/// `read_vevent` always reads these as `None`: once the server holds the
+/// event, they are its own record and a later save must not send them back.
+/// A create has no server copy yet, so the values the document states (what
+/// the user typed, or what another client last set) are the only values
+/// there are. The caller reads them here and applies them to the event it
+/// sends, only on create.
+pub fn creation_metadata(text: &str) -> Result<(Option<String>, Option<u32>), ICalError> {
+    let calendar = parse_ical(text)?;
+    let components = &calendar.components;
+    let vevents: Vec<&ICalendarComponent> = components
+        .iter()
+        .filter(|child| child.component_type.as_str().eq_ignore_ascii_case("VEVENT"))
+        .collect();
+    let series = *vevents
+        .iter()
+        .find(|vevent| component_entry(vevent, RECURRENCE_ID).is_none())
+        .or_else(|| vevents.first())
+        .ok_or(ICalError::NoEvent)?;
+    let created = component_text(series, "CREATED")
+        .filter(|value| !value.is_empty())
+        .and_then(|value| from_utc_date_time(&value));
+    let sequence = component_text(series, "SEQUENCE")
+        .filter(|value| !value.is_empty())
+        .and_then(|value| value.parse::<u32>().ok());
+    Ok((created, sequence))
+}
+
 /// Reads a document that holds only occurrences of a series, such as an iTIP
 /// REQUEST about one occurrence (RFC 5546 2.1.4).
 ///

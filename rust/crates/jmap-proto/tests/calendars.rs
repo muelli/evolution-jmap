@@ -84,8 +84,7 @@ fn calendar_event_roundtrip() {
             "roles": {"attendee": true},
         }))
     );
-    // An unmodeled JSCalendar property (sequence) survives.
-    assert!(event.extra.contains_key("sequence"));
+    assert_eq!(event.sequence, Some(0));
 }
 
 #[test]
@@ -385,7 +384,7 @@ fn calendar_and_event_advanced_properties_cover_draft_spec() {
             .and_then(|v| v.as_bool())),
         Some(true)
     );
-    assert_eq!(event.extra.get("sequence"), Some(&serde_json::json!(3)));
+    assert_eq!(event.sequence, Some(3));
     assert_eq!(
         event
             .locale

@@ -30,8 +30,8 @@ use std::collections::BTreeMap;
 
 use jmap_client::{ChangeSet, Client, expect_updated};
 use jmap_ical::{
-    event_to_ical_with_attachments, ical_to_event, maps_recurrence_rule, maps_time_zone,
-    prune_time_zones, read_occurrences, unstateable_until,
+    creation_metadata, event_to_ical_with_attachments, ical_to_event, maps_recurrence_rule,
+    maps_time_zone, prune_time_zones, read_occurrences, unstateable_until,
 };
 use jmap_object_sync::{ObjectKind, revision_of};
 use jmap_proto::calendars::{
@@ -560,6 +560,14 @@ impl CalSync {
             if !maps_time_zone(&event) {
                 event.time_zone = None;
                 prune_time_zones(&mut event);
+            }
+            // The document may bring a `CREATED` and a `SEQUENCE` from a user
+            // import or another client; there is no server copy yet to defer
+            // to, so this create sends them instead of letting the server
+            // start the event's history over.
+            if let Ok((created, sequence)) = creation_metadata(icalendar) {
+                event.created = created;
+                event.sequence = sequence;
             }
             attachments::upload_for_create(&self.client, &self.account_id, icalendar, &mut event)?;
             let account_id = self.account_id().to_string();

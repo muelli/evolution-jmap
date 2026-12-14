@@ -219,11 +219,40 @@ fn a_save_leaves_the_servers_own_timestamps_alone() {
 }
 
 #[test]
+fn a_new_events_created_and_sequence_reach_the_server() {
+    // A create has no server copy to defer to, unlike the edit above: the
+    // document's own CREATED and SEQUENCE are the only values there are (an
+    // import, or a backup restore, brings them from wherever the event came
+    // from). Dropping them would make the server stamp the import time
+    // instead, losing the event's real history.
+    let fixture = Fixture::start();
+    let imported = "BEGIN:VCALENDAR\r\n\
+VERSION:2.0\r\n\
+BEGIN:VEVENT\r\n\
+UID:planning@elsewhere\r\n\
+SUMMARY:Planning\r\n\
+DTSTART:20260115T130000Z\r\n\
+DURATION:PT1H\r\n\
+CREATED:20251220T081500Z\r\n\
+SEQUENCE:3\r\n\
+END:VEVENT\r\n\
+END:VCALENDAR\r\n";
+    let sync = fixture.sync();
+
+    let saved = sync.save_component(imported, None).unwrap();
+
+    let stored = fixture.event(&saved.uid.as_str().into());
+    assert_eq!(stored.created.as_deref(), Some("2025-12-20T08:15:00Z"));
+    assert_eq!(stored.sequence, Some(3));
+}
+
+#[test]
 fn editing_an_event_leaves_unmapped_properties_alone() {
     let fixture = Fixture::start();
     let id = fixture.seed(&fixture.ours, "Standup", "2026-01-15T09:00:00");
-    // `sequence` is a property that no component from this mapping can carry. (Earlier
-    // examples were `locations`, `keywords`, `freeBusyStatus`, `priority` and
+    // `sequence` is a property that no edit's component can state (a create reads it
+    // once, from the imported document; see `a_new_events_created_and_sequence_reach_the_server`).
+    // (Earlier examples were `locations`, `keywords`, `freeBusyStatus`, `priority` and
     // `useDefaultAlerts`; all are now mapped.)
     //
     // The guest list is drawn (the ATTENDEE below) and patched one member at a time. A
@@ -303,8 +332,8 @@ fn editing_an_event_leaves_unmapped_properties_alone() {
     let stored = fixture.event(&id);
     assert_eq!(stored.title.as_deref(), Some("Standup (short)"));
     assert_eq!(
-        stored.extra.get("sequence"),
-        Some(&json!(3)),
+        stored.sequence,
+        Some(3),
         "an unmapped property was overwritten"
     );
     assert_eq!(
@@ -6077,7 +6106,7 @@ fn no_op_save_mints_no_patch_across_all_calendar_surfaces_matrix() {
     assert!(stored.participants.is_some() || stored.extra.contains_key("participants"));
     assert_eq!(stored.color.as_deref(), Some("#336699"));
     assert_eq!(stored.locale.as_deref(), Some("en-US"));
-    assert_eq!(stored.extra.get("sequence"), Some(&json!(4)));
+    assert_eq!(stored.sequence, Some(4));
     assert_eq!(
         stored.extra.get("customEventBag"),
         Some(&json!("custom-event-data"))

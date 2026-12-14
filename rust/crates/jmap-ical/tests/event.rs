@@ -10,11 +10,12 @@
 use std::collections::BTreeMap;
 
 use jmap_ical::{
-    ICalError, MAX_DEPTH, OVERRIDE_PROPERTIES, busy_periods_to_vfreebusy, defines_time_zone,
-    event_to_ical, free_busy_type, ical_to_event, maps_alerts, maps_keyword, maps_locations,
-    maps_recurrence_override, maps_recurrence_rule, maps_time_zone, maps_virtual_locations,
-    names_time_zone, prune_time_zones, resolve_canonical_time_zone, sends_recurrence_override,
-    time_zone_definition, unique_tzid_to_iana, unstateable_until, windows_time_zone_to_iana,
+    ICalError, MAX_DEPTH, OVERRIDE_PROPERTIES, busy_periods_to_vfreebusy, creation_metadata,
+    defines_time_zone, event_to_ical, free_busy_type, ical_to_event, maps_alerts, maps_keyword,
+    maps_locations, maps_recurrence_override, maps_recurrence_rule, maps_time_zone,
+    maps_virtual_locations, names_time_zone, prune_time_zones, resolve_canonical_time_zone,
+    sends_recurrence_override, time_zone_definition, unique_tzid_to_iana, unstateable_until,
+    windows_time_zone_to_iana,
 };
 use jmap_proto::calendars::{CalendarEvent, NDay, RecurrenceRule};
 use jmap_proto::principals::BusyPeriod;
@@ -1222,6 +1223,47 @@ fn the_timestamps_are_written_and_never_read_back() {
 
     assert_eq!(event.created, None);
     assert_eq!(event.updated, None);
+}
+
+#[test]
+fn creation_metadata_reads_the_created_and_sequence_an_import_brings() {
+    // A create has no server copy to defer to, unlike an ordinary read
+    // ([`the_timestamps_are_written_and_never_read_back`] above): the
+    // document's own CREATED and SEQUENCE (RFC 5545 §3.8.7.1, §3.8.7.4) are
+    // the only values there are, so the create path reads them here instead.
+    let ics = concat!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:E9\r\n",
+        "DTSTART:20260115T130000Z\r\nCREATED:20251220T081500Z\r\nSEQUENCE:3\r\n",
+        "END:VEVENT\r\nEND:VCALENDAR\r\n"
+    );
+    let (created, sequence) = creation_metadata(ics).expect("parse");
+    assert_eq!(created.as_deref(), Some("2025-12-20T08:15:00Z"));
+    assert_eq!(sequence, Some(3));
+}
+
+#[test]
+fn creation_metadata_of_a_document_that_states_neither_is_none() {
+    let ics = concat!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:E9\r\n",
+        "DTSTART:20260115T130000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    );
+    let (created, sequence) = creation_metadata(ics).expect("parse");
+    assert_eq!(created, None);
+    assert_eq!(sequence, None);
+}
+
+#[test]
+fn a_sequence_the_event_holds_is_never_written_to_the_component() {
+    // Unlike `created` and `updated`, which are stable once the server sets them,
+    // `sequence` (RFC 5545 §3.8.7.4) changes on every edit, including one nobody
+    // here made. Writing it would make EDS see the component change, and
+    // redownload the event, whenever anybody else touched it: the same
+    // unnecessary work `creation_metadata`'s doc comment avoids for a save.
+    let mut event = fixture_event();
+    event.sequence = Some(5);
+    let ics = event_to_ical(&event);
+
+    assert!(without(&ics, "SEQUENCE"), "{ics}");
 }
 
 /// An event happening at one place, keyed the way a server keys it.

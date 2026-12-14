@@ -360,6 +360,14 @@ pub struct CalendarEvent {
     /// Server-set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated: Option<String>,
+    /// Revision counter the server increments on a significant change (RFC
+    /// 8984, the `sequence` member; RFC 5545 §3.8.7.4 `SEQUENCE`).
+    /// Server-set; a create sends the value the imported document states,
+    /// instead of leaving it to default to 0. Never written to a component
+    /// (`jmap_ical::event_to_ical`): it changes on an edit nobody here made,
+    /// and writing it would make EDS redownload the event for that alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sequence: Option<u32>,
     /// The event's title.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,

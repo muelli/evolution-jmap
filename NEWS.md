@@ -242,6 +242,10 @@ SPDX-License-Identifier: GPL-3.0-or-later
   name. Now the contact mapping carries custom labels on every property that
   has one, and keeps a date's custom label as extra data alongside a valid
   kind instead of replacing it.
+- Importing an `.ics` file or invitation dropped the event's own `CREATED`
+  and `SEQUENCE`, so the server stamped the import time as the event's
+  creation and started its revision count over at 0. Now a create sends the
+  values the document states.
 
 ## 0.8.1 (2026-12-05)
 

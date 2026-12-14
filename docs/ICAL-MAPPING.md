@@ -1073,13 +1073,13 @@ Tests: `an_instance_edited_on_its_own_is_a_vevent_of_its_own`,
 | Data | Rule | Why |
 | :--- | :--- | :--- |
 | `id` | `UID` both ways (section 3.1) | EDS keys on it |
-| `created` | written as `CREATED`, never read | server-owned |
+| `created` | written as `CREATED`; read by `ical_to_event` never, by `creation_metadata` on a create only | server-owned once the server holds the event; a create has no server copy, so the document's own value (what the user typed, or another client set) is the only value there is |
 | `updated` | written as `DTSTAMP` and `LAST-MODIFIED`, never read | server-owned; libical stamps `DTSTAMP` with the local clock, which a save must not send. RFC 5545 §3.8.7.2 makes `DTSTAMP` equal to `LAST-MODIFIED` when there is no `METHOD`. |
 | no `updated` | no `DTSTAMP` line | an invented "now" would make every rendering different |
 | `version` | `"2.0"` set on the top-level event by `ical_to_event`, never on override instances | bis §3.1.2 requires it on a top-level object and forbids it on embedded objects |
 | `@type` | `"Event"` set on read | |
 | `PRODID`, `VERSION`, `CALSCALE`, `METHOD` | ignored on read; written as `VERSION:2.0` and `PRODID:-//evolution-jmap//JMAP calendar backend//EN`; `METHOD` only by `scheduling_ical` | envelope of the document, not event data |
-| `SEQUENCE` | not mapped | server-owned |
+| `SEQUENCE` | never written; read by `ical_to_event` never, by `creation_metadata` on a create only, the same as `created` above | server-owned once the server holds the event, and the server bumps it on every change (including one nobody here made), so writing it back would make EDS redownload the event for that alone |
 
 ### 9.2 Not carried
 
