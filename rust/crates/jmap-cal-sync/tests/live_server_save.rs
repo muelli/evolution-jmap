@@ -1576,3 +1576,57 @@ fn an_imported_google_meet_link_comes_back_from_the_real_server() {
     sync.remove_component(&saved.uid)
         .expect("CalendarEvent/set destroy failed against the real server");
 }
+
+/// Stalwart (1.2.1) makes the account the organizer of a new event that has
+/// guests and no organizer. An update that removes it does not stick.
+/// The plugin sends no organizer (`save.rs` proves that on the mock). If this
+/// test fails, Stalwart changed: update `docs/ICAL-MAPPING.md` section 3.8.
+#[test]
+#[ignore = "needs a live JMAP server"]
+fn the_real_server_makes_the_account_organizer_of_a_meeting_imported_with_none() {
+    let Some(client) = connect_for_write() else {
+        eprintln!("JMAP_LIVE_SERVER_WRITE_USER/_PASSWORD not set; skipping the write-path test");
+        return;
+    };
+    let account_id = client
+        .primary_account(CAPABILITY_CALENDARS)
+        .expect("the write-test account needs the calendars capability");
+    let calendar_id = client
+        .calendars(&account_id)
+        .unwrap()
+        .into_iter()
+        .next()
+        .expect("the write-test account needs a default calendar")
+        .id
+        .expect("the server named the calendar");
+
+    let sync = CalSync::new(client, account_id, calendar_id);
+
+    let local_uid = format!("agent-calsync-no-organizer-{}@elsewhere", unique_suffix());
+    let icalendar = format!(
+        "BEGIN:VCALENDAR\r\n\
+         VERSION:2.0\r\n\
+         BEGIN:VEVENT\r\n\
+         UID:{local_uid}\r\n\
+         SUMMARY:agent-calsync-no-organizer\r\n\
+         DTSTART:20260922T110000Z\r\n\
+         DURATION:PT1H\r\n\
+         ATTENDEE;CN=Bob;PARTSTAT=ACCEPTED:mailto:bob@example.org\r\n\
+         END:VEVENT\r\n\
+         END:VCALENDAR\r\n"
+    );
+    let saved = sync
+        .save_component(&icalendar, None)
+        .expect("CalendarEvent/set create failed against the real server");
+
+    let reloaded = sync
+        .load_component(&saved.uid)
+        .expect("loading the new event failed");
+    let user = std::env::var("JMAP_LIVE_SERVER_WRITE_USER").unwrap();
+    let organizer = format!("\r\nORGANIZER:mailto:{user}\r\n");
+    let unfolded = reloaded.icalendar.replace("\r\n ", "");
+    assert!(unfolded.contains(&organizer), "{}", reloaded.icalendar);
+
+    sync.remove_component(&saved.uid)
+        .expect("CalendarEvent/set destroy failed against the real server");
+}

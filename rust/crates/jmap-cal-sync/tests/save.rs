@@ -247,6 +247,40 @@ END:VCALENDAR\r\n";
 }
 
 #[test]
+fn an_imported_meeting_with_no_organizer_reaches_the_server_with_none() {
+    // Some exports list guests with no ORGANIZER. The plugin must not invent
+    // one: the account is not known to have called the meeting.
+    let fixture = Fixture::start();
+    let imported = "BEGIN:VCALENDAR\r\n\
+VERSION:2.0\r\n\
+BEGIN:VEVENT\r\n\
+UID:standup@elsewhere\r\n\
+SUMMARY:Standup\r\n\
+DTSTART:20260115T130000Z\r\n\
+DURATION:PT1H\r\n\
+ATTENDEE;CN=Bob;PARTSTAT=ACCEPTED:mailto:bob@example.org\r\n\
+END:VEVENT\r\n\
+END:VCALENDAR\r\n";
+    let sync = fixture.sync();
+
+    let saved = sync.save_component(imported, None).unwrap();
+
+    let stored = fixture.event(&saved.uid.as_str().into());
+    assert_eq!(stored.organizer_calendar_address, None);
+    let participants = stored.participants.expect("the guest is on the server");
+    assert_eq!(participants.len(), 1, "{participants:?}");
+    let guest = participants.values().next().unwrap();
+    assert_eq!(guest["calendarAddress"], "mailto:bob@example.org");
+    assert!(guest["roles"].get("owner").is_none(), "{guest}");
+    let reloaded = sync.load_component(&saved.uid).unwrap();
+    assert!(
+        !reloaded.icalendar.contains("ORGANIZER"),
+        "{}",
+        reloaded.icalendar
+    );
+}
+
+#[test]
 fn an_imported_google_meet_link_reaches_the_server_and_comes_back() {
     // Google Calendar states the Meet link on an `X-GOOGLE-CONFERENCE` line only.
     let fixture = Fixture::start();

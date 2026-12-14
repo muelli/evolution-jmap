@@ -442,6 +442,10 @@ with a "mailto" URI value". Stalwart 1.2.3 copies a stored `sentBy` into the
   participant (draft §2.3.27, §3.6). The event-level `sentBy` (bis §3.4.5) is
   not mapped. An `ATTENDEE` with the same address (compared
   case-insensitively) merges into that participant.
+- An event with no `ORGANIZER` gets no owner and no `organizerCalendarAddress`.
+  Stalwart 1.2.1 adds the account as owner and organizer when such an event has
+  guests. The server keeps them also after an update that removes them, so the
+  next read shows the account as `ORGANIZER`.
 - Each `ATTENDEE` becomes a participant with `calendarAddress` (never the
   reserved `sendTo`), `name`, `kind`, `participationStatus`, `expectReply`,
   `sentBy`, `delegatedFrom`, `delegatedTo`, and `memberOf`.
