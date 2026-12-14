@@ -1528,3 +1528,51 @@ fn an_imported_reminder_keeps_its_text_on_the_real_server() {
     sync.remove_component(&saved.uid)
         .expect("CalendarEvent/set destroy failed against the real server");
 }
+
+#[test]
+fn an_imported_google_meet_link_comes_back_from_the_real_server() {
+    let Some(client) = connect_for_write() else {
+        eprintln!("JMAP_LIVE_SERVER_WRITE_USER/_PASSWORD not set; skipping the write-path test");
+        return;
+    };
+    let account_id = client
+        .primary_account(CAPABILITY_CALENDARS)
+        .expect("the write-test account needs the calendars capability");
+    let calendar_id = client
+        .calendars(&account_id)
+        .unwrap()
+        .into_iter()
+        .next()
+        .expect("the write-test account needs a default calendar")
+        .id
+        .expect("the server named the calendar");
+
+    let sync = CalSync::new(client, account_id, calendar_id);
+
+    let local_uid = format!("agent-calsync-meet-{}@google.com", unique_suffix());
+    let summary = format!("agent-calsync-meet-{}", unique_suffix());
+    let icalendar = format!(
+        "BEGIN:VCALENDAR\r\n\
+         VERSION:2.0\r\n\
+         BEGIN:VEVENT\r\n\
+         UID:{local_uid}\r\n\
+         SUMMARY:{summary}\r\n\
+         DTSTART:20260922T110000Z\r\n\
+         DURATION:PT1H\r\n\
+         X-GOOGLE-CONFERENCE:https://meet.google.com/abc-defg-hij\r\n\
+         END:VEVENT\r\n\
+         END:VCALENDAR\r\n"
+    );
+    let saved = sync
+        .save_component(&icalendar, None)
+        .expect("CalendarEvent/set create failed against the real server");
+    let line = "\r\nX-GOOGLE-CONFERENCE:https://meet.google.com/abc-defg-hij\r\n";
+
+    let reloaded = sync
+        .load_component(&saved.uid)
+        .expect("loading the new event failed");
+    assert!(reloaded.icalendar.contains(line), "{}", reloaded.icalendar);
+
+    sync.remove_component(&saved.uid)
+        .expect("CalendarEvent/set destroy failed against the real server");
+}

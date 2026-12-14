@@ -37,6 +37,13 @@ const INVENTED_KEY: &str = "l1";
 /// Key prefix for virtual locations without `X-JMAP-KEY`.
 const INVENTED_CONFERENCE_KEY: &str = "v";
 
+/// The line on which Google Calendar states the Google Meet link of an event.
+const GOOGLE_CONFERENCE: &str = "X-GOOGLE-CONFERENCE";
+
+/// The key of the virtual location read from an `X-GOOGLE-CONFERENCE` line.
+/// The entry under this key goes back on that line too.
+pub const GOOGLE_CONFERENCE_KEY: &str = "x-google-conference";
+
 /// Key prefix for links without `X-JMAP-KEY`.
 const INVENTED_LINK_KEY: &str = "k";
 
@@ -1029,13 +1036,21 @@ fn participant_sort_key(key: &str) -> (u8, usize, &str) {
 /// therefore shows one of (see [`drawn_place`]), RFC 7986 §5.11 states that the
 /// property "can be specified multiple times", so a map of several places needs
 /// nothing left out and nothing patched in place.
+///
+/// The entry under [`GOOGLE_CONFERENCE_KEY`] also gets an `X-GOOGLE-CONFERENCE`
+/// line, so that an export gives back the line that Google Calendar wrote.
 pub fn drawn_conferences(event: &CalendarEvent) -> Vec<ICalendarEntry> {
-    event
-        .virtual_locations
-        .iter()
-        .flatten()
-        .filter_map(|(key, location)| drawn_conference(key, location))
-        .collect()
+    let mut lines = Vec::new();
+    for (key, location) in event.virtual_locations.iter().flatten() {
+        let Some(line) = drawn_conference(key, location) else {
+            continue;
+        };
+        if key == GOOGLE_CONFERENCE_KEY {
+            lines.push(make_uri_entry(GOOGLE_CONFERENCE, &entry_raw_value(&line)));
+        }
+        lines.push(line);
+    }
+    lines
 }
 
 /// One `CONFERENCE`, or `None` for a virtual location no line can name.
@@ -4091,12 +4106,36 @@ fn read_geo(property: &ICalendarEntry) -> Option<String> {
 ///
 /// Read URI, label, and feature parameters for each conference entry.
 /// Drop invalid URIs and local `file:` schemes, returning `None` when no entries exist.
+/// An `X-GOOGLE-CONFERENCE` link is the same place as a `CONFERENCE` line with
+/// no key and the same URI; that line takes [`GOOGLE_CONFERENCE_KEY`]. With no
+/// such line, the link is a place of its own under that key.
 pub fn read_virtual_locations(vevent: &ICalendarComponent) -> Option<BTreeMap<String, Value>> {
     let lines: Vec<&ICalendarEntry> = component_entries(vevent, "CONFERENCE").collect();
-    let keys: Vec<Option<String>> = lines
+    let mut keys: Vec<Option<String>> = lines
         .iter()
         .map(|line| entry_param(line, X_JMAP_KEY).filter(|key| names_map_entry(key)))
         .collect();
+    let google = component_entry(vevent, GOOGLE_CONFERENCE)
+        .map(entry_raw_value)
+        .filter(|uri| names_a_uri(uri) && !fetched_locally(uri) && !is_data_uri(uri))
+        .filter(|_| {
+            !keys
+                .iter()
+                .any(|key| key.as_deref() == Some(GOOGLE_CONFERENCE_KEY))
+        });
+    let mut google_alone = google.clone();
+    if let Some(uri) = &google {
+        let same = lines
+            .iter()
+            .zip(&keys)
+            .position(|(line, key)| key.is_none() && entry_raw_value(line) == *uri);
+        if let Some(index) = same {
+            keys[index] = Some(GOOGLE_CONFERENCE_KEY.to_owned());
+            google_alone = None;
+        } else if lines.iter().any(|line| entry_raw_value(line) == *uri) {
+            google_alone = None;
+        }
+    }
 
     let mut places = BTreeMap::new();
     let mut invented = 0;
@@ -4132,6 +4171,12 @@ pub fn read_virtual_locations(vevent: &ICalendarComponent) -> Option<BTreeMap<St
             place["features"] = Value::Object(features);
         }
         places.insert(key, place);
+    }
+    if let Some(uri) = google_alone {
+        places.insert(
+            GOOGLE_CONFERENCE_KEY.to_owned(),
+            json!({"@type": "VirtualLocation", "uri": uri}),
+        );
     }
     (!places.is_empty()).then_some(places)
 }

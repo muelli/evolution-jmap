@@ -89,6 +89,7 @@ bis or JMAP section.
 | `COLOR` | `color` | CSS3 names | CSS3 names | 3.3 |
 | `LOCATION` | `locations` (one entry), `mainLocationId` | yes | `mainLocationId` entry, else first named entry | 3.4 |
 | `CONFERENCE` | `virtualLocations` | every line | every entry with a URI | 3.5 |
+| `X-GOOGLE-CONFERENCE` | `virtualLocations` (key `x-google-conference`) | first line with a URI | that entry | 3.5 |
 | `ATTACH` | `links` | URI and binary values | other non-icon links and blob enclosures | 3.6 |
 | `IMAGE` | `links` with `rel: "icon"` | yes | icon links | 3.6 |
 | `URL` | `links` with `rel: "describedby"` | yes | first `describedby` link | 3.6 |
@@ -293,6 +294,14 @@ not send an edit of `GEO` on an event that already has a place.
   mapping writes them in that order. It drops other values.
 - In: every `CONFERENCE` line. The mapping reads only the property name
   `CONFERENCE`. `LABEL` becomes `name`.
+- Google Calendar writes the Google Meet link on an `X-GOOGLE-CONFERENCE`
+  line. In: the first such line with a URI becomes the entry
+  `x-google-conference`. If a `CONFERENCE` line with no key has the same URI,
+  that line gets the key, and the two lines are one entry. If a `CONFERENCE`
+  line with a key has the same URI, the mapping adds no entry.
+- Out: the entry `x-google-conference` also gets an
+  `X-GOOGLE-CONFERENCE:<uri>` line. Other entries do not, also when their URI
+  is a Google Meet link.
 - `maps_virtual_locations` is true if every entry has these items:
   - a non-empty key
   - a drawable `uri`

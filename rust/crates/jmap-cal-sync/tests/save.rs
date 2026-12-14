@@ -247,6 +247,49 @@ END:VCALENDAR\r\n";
 }
 
 #[test]
+fn an_imported_google_meet_link_reaches_the_server_and_comes_back() {
+    // Google Calendar states the Meet link on an `X-GOOGLE-CONFERENCE` line only.
+    let fixture = Fixture::start();
+    let imported = "BEGIN:VCALENDAR\r\n\
+VERSION:2.0\r\n\
+BEGIN:VEVENT\r\n\
+UID:planning@google.com\r\n\
+SUMMARY:Planning\r\n\
+DTSTART:20260115T130000Z\r\n\
+DURATION:PT1H\r\n\
+X-GOOGLE-CONFERENCE:https://meet.google.com/abc-defg-hij\r\n\
+END:VEVENT\r\n\
+END:VCALENDAR\r\n";
+    let sync = fixture.sync();
+
+    let saved = sync.save_component(imported, None).unwrap();
+
+    let id = saved.uid.as_str().into();
+    let stored = fixture.event(&id);
+    let places = stored.virtual_locations.expect("the link is on the server");
+    assert_eq!(
+        places
+            .values()
+            .map(|place| &place["uri"])
+            .collect::<Vec<_>>(),
+        ["https://meet.google.com/abc-defg-hij"]
+    );
+    let icalendar = sync.load_component(saved.uid.as_str()).unwrap().icalendar;
+    assert!(
+        icalendar.contains("\r\nX-GOOGLE-CONFERENCE:https://meet.google.com/abc-defg-hij\r\n"),
+        "{icalendar}"
+    );
+
+    // A title change leaves the link as it is.
+    let edited = icalendar.replace("SUMMARY:Planning", "SUMMARY:Planning call");
+    sync.save_component(&edited, Some(saved.uid.as_str()))
+        .unwrap();
+    let after = fixture.event(&id);
+    assert_eq!(after.title.as_deref(), Some("Planning call"));
+    assert_eq!(after.virtual_locations, Some(places));
+}
+
+#[test]
 fn editing_an_event_leaves_unmapped_properties_alone() {
     let fixture = Fixture::start();
     let id = fixture.seed(&fixture.ours, "Standup", "2026-01-15T09:00:00");

@@ -9,6 +9,10 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 `0.8.2-rc1` (2026-12-13) is the first release candidate for 0.8.2.
 
+- The Google Meet link of an event from Google Calendar
+  (`X-GOOGLE-CONFERENCE`) was lost on import. Now it is a virtual location on
+  the server, and an export writes it back as `CONFERENCE` and as
+  `X-GOOGLE-CONFERENCE`.
 - A recurring event in a named time zone had its `RRULE` `UNTIL` in local
   time on export (`UNTIL=20260806T235959`). RFC 5545 requires a UTC instant
   there, and other calendar programs can end the series at the wrong time.
