@@ -147,6 +147,10 @@ pub trait EntryExt {
     where
         I: IntoIterator<Item = S>,
         S: AsRef<str>;
+    fn with_uri_params<I, S>(self, name: ICalendarParameterName, values: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>;
     fn with_sent_by(self, participant: &Value) -> Self;
 }
 
@@ -166,6 +170,20 @@ impl EntryExt for ICalendarEntry {
             self.params.push(ICalendarParameter::new(
                 param_name.clone(),
                 ICalendarParameterValue::Text(caret_encoded(val.as_ref())),
+            ));
+        }
+        self
+    }
+
+    fn with_uri_params<I, S>(mut self, name: ICalendarParameterName, values: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        for uri in values {
+            self.params.push(ICalendarParameter::new(
+                name.clone(),
+                ICalendarParameterValue::Uri(Uri::Location(uri.into())),
             ));
         }
         self
@@ -1004,10 +1022,53 @@ pub fn drawn_participants(event: &CalendarEvent) -> Vec<ICalendarEntry> {
                     ),
                 )
                 .with_named_params("RSVP", expects_reply(participant).then_some("TRUE"))
-                .with_sent_by(participant),
+                .with_sent_by(participant)
+                .with_uri_params(
+                    ICalendarParameterName::DelegatedFrom,
+                    participant_uri_set(participant, "delegatedFrom", event.participants.as_ref()),
+                )
+                .with_uri_params(
+                    ICalendarParameterName::DelegatedTo,
+                    participant_uri_set(participant, "delegatedTo", event.participants.as_ref()),
+                )
+                .with_uri_params(
+                    ICalendarParameterName::Member,
+                    participant_uri_set(participant, "memberOf", event.participants.as_ref()),
+                ),
         );
     }
     lines
+}
+
+/// Resolves a participant URI set (`delegatedFrom`, `delegatedTo`, `memberOf`)
+/// into sorted calendar address URIs for RFC 5545 `ATTENDEE` parameters.
+///
+/// Accepts both JSCalendar 2.0 direct URI keys and RFC 8984 1.0 participant-id
+/// keys resolved through `participants`.
+fn participant_uri_set(
+    participant: &Value,
+    member: &str,
+    participants: Option<&BTreeMap<String, Value>>,
+) -> BTreeSet<String> {
+    let mut uris = BTreeSet::new();
+    let Some(entries) = participant.get(member).and_then(Value::as_object) else {
+        return uris;
+    };
+    for (key, flag) in entries {
+        if flag != &Value::Bool(true) {
+            continue;
+        }
+        if names_a_uri(key) && !is_data_uri(key) && !key.contains('"') {
+            uris.insert(key.clone());
+        } else if let Some(addr) = participants
+            .and_then(|map| map.get(key))
+            .and_then(calendar_address)
+            .filter(|addr| !addr.contains('"'))
+        {
+            uris.insert(addr.to_owned());
+        }
+    }
+    uris
 }
 
 /// Sort key for participant map entries in [`drawn_participants`].
@@ -1160,7 +1221,7 @@ fn drawn_link_with_url(key: &str, link: &Value, allow_url: bool) -> Option<ICale
         return Some(
             make_uri_entry("IMAGE", href)
                 .with_named_param("VALUE", "URI")
-                .with_named_params("DISPLAY", spelled(&LINK_DISPLAYS, link.get("display")))
+                .with_named_params("DISPLAY", link_displays(link))
                 .with_named_params("FMTTYPE", media_type(link))
                 .with_named_param(X_JMAP_KEY, key),
         );
@@ -1182,6 +1243,26 @@ fn drawn_link_with_url(key: &str, link: &Value, allow_url: bool) -> Option<ICale
             .with_named_params("SIZE", stated_size(link))
             .with_named_param(X_JMAP_KEY, key),
     )
+}
+
+/// Returns every mapped `DISPLAY` token for an `IMAGE` link in [`LINK_DISPLAYS`]
+/// order, accepting both JSCalendar 2.0 sets (`{"badge": true, "graphic": true}`)
+/// and legacy RFC 8984 scalar strings (`"badge"`).
+fn link_displays(link: &Value) -> Vec<&'static str> {
+    match link.get("display") {
+        Some(Value::String(value)) => LINK_DISPLAYS
+            .iter()
+            .find(|(jscalendar, _)| value.eq_ignore_ascii_case(jscalendar))
+            .map(|(_, ical)| *ical)
+            .into_iter()
+            .collect(),
+        Some(Value::Object(set)) => LINK_DISPLAYS
+            .iter()
+            .filter(|(jscalendar, _)| set.get(*jscalendar) == Some(&Value::Bool(true)))
+            .map(|(_, ical)| *ical)
+            .collect(),
+        _ => Vec::new(),
+    }
 }
 
 /// The media type of a linked resource, or `None` when no `FMTTYPE` can carry
@@ -2004,7 +2085,7 @@ pub fn writable(rule: &RecurrenceRule) -> bool {
 
 /// Renders a [`CalendarEvent`] as an iCalendar `VCALENDAR` string.
 pub fn event_to_ical(event: &CalendarEvent) -> String {
-    event_calendar_with_attachments(event, None, &[]).to_ics()
+    event_calendar(event, None).to_ics()
 }
 
 /// Renders an event as iCalendar, embedding downloaded JMAP blob links as
@@ -2013,7 +2094,19 @@ pub fn event_to_ical_with_attachments(
     event: &CalendarEvent,
     attachments: &[crate::attachments::ResolvedAttachment],
 ) -> String {
-    event_calendar_with_attachments(event, None, attachments).to_ics()
+    let empty = BTreeMap::new();
+    event_calendar_with_attachments(event, None, attachments, &empty).to_ics()
+}
+
+/// Renders an event as iCalendar, embedding downloaded JMAP blob links on both
+/// the master `VEVENT` and any detached `RECURRENCE-ID` `VEVENT`s keyed by
+/// their `recurrenceOverrides` local date-time key.
+pub fn event_to_ical_with_all_attachments(
+    event: &CalendarEvent,
+    attachments: &[crate::attachments::ResolvedAttachment],
+    occurrence_attachments: &BTreeMap<String, Vec<crate::attachments::ResolvedAttachment>>,
+) -> String {
+    event_calendar_with_attachments(event, None, attachments, occurrence_attachments).to_ics()
 }
 
 /// Renders an iTIP scheduling message payload (RFC 5546 3.2).
@@ -2025,13 +2118,15 @@ pub fn scheduling_ical(event: &CalendarEvent, method: &str, recurrence_id: Optio
 }
 
 pub fn event_calendar(event: &CalendarEvent, method: Option<&str>) -> Component {
-    event_calendar_with_attachments(event, method, &[])
+    let empty = BTreeMap::new();
+    event_calendar_with_attachments(event, method, &[], &empty)
 }
 
 fn event_calendar_with_attachments(
     event: &CalendarEvent,
     method: Option<&str>,
     attachments: &[crate::attachments::ResolvedAttachment],
+    occurrence_attachments: &BTreeMap<String, Vec<crate::attachments::ResolvedAttachment>>,
 ) -> Component {
     let start = event.start.as_deref().and_then(to_ical_date_time);
     // Whether this event goes out as a date rather than a date-time, which is
@@ -2053,19 +2148,30 @@ fn event_calendar_with_attachments(
         }
     }
 
+    // Before the envelope, because which zones the document has to define is
+    // decided by the components in it: an occurrence that moved into one of its
+    // own names a second `TZID`. See `drawn_time_zones`.
+    let instances = modified_instances_with_attachments(event, occurrence_attachments);
+    let detached_ids: BTreeSet<&str> = instances
+        .iter()
+        .map(|(override_id, _, _)| override_id.as_str())
+        .collect();
+
     // The instances named one at a time. Both properties take a list, so each
     // kind is one content line however many instances it holds.
     for (name, is_excluded) in [("EXDATE", true), ("RDATE", false)] {
-        let dates = recurrence_dates(event, is_excluded);
+        let dates: Vec<String> = event
+            .recurrence_overrides
+            .iter()
+            .flatten()
+            .filter(|(_, patch)| excluded(patch) == is_excluded)
+            .filter(|(id, _)| !detached_ids.contains(id.as_str()))
+            .filter_map(|(id, _)| to_ical_date_time(id))
+            .collect();
         if !dates.is_empty() {
             vevent = vevent.with(dated(name, &dates, as_a_date, zone));
         }
     }
-
-    // Before the envelope, because which zones the document has to define is
-    // decided by the components in it: an occurrence that moved into one of its
-    // own names a second `TZID`. See `drawn_time_zones`.
-    let instances = modified_instances(event);
 
     let mut calendar = Component::new("VCALENDAR")
         .with(make_entry("VERSION", "2.0"))
@@ -2075,12 +2181,26 @@ fn event_calendar_with_attachments(
     }
     // Ahead of the events that refer to them, which is where a reader resolving a
     // `TZID` as it walks wants them.
-    for vtimezone in drawn_time_zones(event, &instances, as_a_date) {
+    let tz_instances: Vec<(String, CalendarEvent)> = instances
+        .iter()
+        .map(|(_, ical_id, instance)| (ical_id.clone(), instance.clone()))
+        .collect();
+    for vtimezone in drawn_time_zones(event, &tz_instances, as_a_date) {
         calendar = calendar.with_child(vtimezone);
     }
     calendar = calendar.with_child(vevent);
-    for (id, instance) in &instances {
-        calendar = calendar.with_child(vevent_of(instance, as_a_date, zone, Some(id)));
+    for (override_id, ical_id, instance) in &instances {
+        let occ_attachments = occurrence_attachments
+            .get(override_id)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        calendar = calendar.with_child(vevent_of_with_attachments(
+            instance,
+            as_a_date,
+            zone,
+            Some(ical_id),
+            occ_attachments,
+        ));
     }
     calendar
 }
@@ -2517,27 +2637,34 @@ fn vevent_of_with_attachments(
     vevent
 }
 
-/// Returns modified instances as separate VEVENTs with RECURRENCE-ID.
-fn modified_instances(event: &CalendarEvent) -> Vec<(String, CalendarEvent)> {
+/// Returns modified instances as separate VEVENTs with RECURRENCE-ID,
+/// including overrides that carry resolved per-occurrence inline attachments.
+fn modified_instances_with_attachments(
+    event: &CalendarEvent,
+    occurrence_attachments: &BTreeMap<String, Vec<crate::attachments::ResolvedAttachment>>,
+) -> Vec<(String, String, CalendarEvent)> {
     event
         .recurrence_overrides
         .iter()
         .flatten()
         .filter_map(|(id, patch)| {
-            Some((to_ical_date_time(id)?, modified_instance(event, id, patch)?))
+            if excluded(patch) {
+                return None;
+            }
+            let ical_id = to_ical_date_time(id)?;
+            let has_attachments = occurrence_attachments
+                .get(id)
+                .is_some_and(|list| !list.is_empty());
+            let instance = modified_instance(event, id, patch)
+                .or_else(|| has_attachments.then(|| inherited_instance(event, id)))?;
+            Some((id.clone(), ical_id, instance))
         })
         .collect()
 }
 
-/// Builds a detached [`CalendarEvent`] instance from an override patch.
-///
-/// Inherits unmodified baseline properties from the series.
-fn modified_instance(event: &CalendarEvent, id: &str, patch: &Value) -> Option<CalendarEvent> {
-    if excluded(patch) {
-        return None;
-    }
-    // A patch whose pointers do not resolve still draws its whole keys.
-    let fields = override_fields(event, patch).or_else(|| patch.as_object().cloned())?;
+/// Builds a detached [`CalendarEvent`] instance inheriting all baseline series
+/// properties for occurrence `id`.
+fn inherited_instance(event: &CalendarEvent, id: &str) -> CalendarEvent {
     let mut instance = CalendarEvent::default();
     instance.id = event.id.clone();
     instance.uid = event.uid.clone();
@@ -2571,6 +2698,19 @@ fn modified_instance(event: &CalendarEvent, id: &str, patch: &Value) -> Option<C
     instance.locale = event.locale.clone();
     instance.localizations = event.localizations.clone();
     instance.extra = event.extra.clone();
+    instance
+}
+
+/// Builds a detached [`CalendarEvent`] instance from an override patch.
+///
+/// Inherits unmodified baseline properties from the series.
+fn modified_instance(event: &CalendarEvent, id: &str, patch: &Value) -> Option<CalendarEvent> {
+    if excluded(patch) {
+        return None;
+    }
+    // A patch whose pointers do not resolve still draws its whole keys.
+    let fields = override_fields(event, patch).or_else(|| patch.as_object().cloned())?;
+    let mut instance = inherited_instance(event, id);
 
     let mut modified = false;
     let mut check_locations = false;
@@ -3694,6 +3834,47 @@ pub fn prune_time_zones(event: &mut CalendarEvent) {
     }
 }
 
+/// Clears unmapped `timeZone` values from `event` and its `recurrence_overrides`,
+/// then prunes any unreferenced entries from `event.time_zones`.
+///
+/// A zone is mapped when it is an IANA name ([`names_time_zone`]) or a
+/// solidus-prefixed custom identifier defined in `event.time_zones`
+/// ([`defines_time_zone`]). When an override carries an unmapped `timeZone`,
+/// it is set to `null` (floating) if the series keeps a mapped zone, or
+/// removed if the series itself is floating.
+pub fn strip_unmapped_time_zones(event: &mut CalendarEvent) {
+    if !maps_time_zone(event) {
+        event.time_zone = None;
+    }
+    let series_has_zone = event.time_zone.as_deref().is_some_and(|tz| !tz.is_empty());
+    let valid_overrides: Vec<(String, bool)> = event
+        .recurrence_overrides
+        .iter()
+        .flatten()
+        .filter_map(|(id, patch)| {
+            let tzid = patch
+                .as_object()?
+                .get("timeZone")?
+                .as_str()
+                .filter(|s| !s.is_empty())?;
+            let mapped = names_time_zone(tzid) || defines_time_zone(event, tzid);
+            (!mapped).then(|| (id.clone(), series_has_zone))
+        })
+        .collect();
+    if let Some(overrides) = event.recurrence_overrides.as_mut() {
+        for (id, set_null) in valid_overrides {
+            if let Some(map) = overrides.get_mut(&id).and_then(Value::as_object_mut) {
+                if set_null {
+                    map.insert("timeZone".to_owned(), Value::Null);
+                } else {
+                    map.remove("timeZone");
+                }
+            }
+        }
+    }
+    prune_time_zones(event);
+}
+
 /// One `VTIMEZONE` as the RFC 8984 §4.7.2 TimeZone it describes, or `None` for
 /// one this mapping cannot read: the inverse of [`vtimezone_of`].
 ///
@@ -4035,6 +4216,26 @@ pub fn read_participants(vevent: &ICalendarComponent) -> Option<BTreeMap<String,
         if let Some(sent_by) = read_sent_by(line) {
             participant.insert("sentBy".to_owned(), Value::String(sent_by));
         }
+        for (param_name, member) in [
+            ("DELEGATED-FROM", "delegatedFrom"),
+            ("DELEGATED-TO", "delegatedTo"),
+            ("MEMBER", "memberOf"),
+        ] {
+            let uris: Vec<String> = entry_param_values(line, param_name)
+                .into_iter()
+                .filter(|uri| names_a_uri(uri) && !is_data_uri(uri) && !uri.contains('"'))
+                .collect();
+            if !uris.is_empty() {
+                let set = participant
+                    .entry(member.to_owned())
+                    .or_insert_with(|| Value::Object(Map::new()))
+                    .as_object_mut()
+                    .expect("delegation and member sets are only written as objects here");
+                for uri in uris {
+                    set.insert(uri, Value::Bool(true));
+                }
+            }
+        }
     }
 
     let participants: BTreeMap<String, Value> = people
@@ -4228,12 +4429,22 @@ pub fn read_links(vevent: &ICalendarComponent) -> Option<BTreeMap<String, Value>
         } else if line.name.as_str().eq_ignore_ascii_case("IMAGE") {
             // Identify IMAGE properties with the icon relation.
             link["rel"] = Value::String(ICON_REL.to_owned());
-            if let Some(display) = entry_param(line, "DISPLAY").and_then(|display| {
-                LINK_DISPLAYS
-                    .iter()
-                    .find(|(_, ical)| ical.eq_ignore_ascii_case(&display))
-            }) {
-                link["display"] = json!({display.0: true});
+            let displays: Map<String, Value> = entry_param_values(line, "DISPLAY")
+                .into_iter()
+                .flat_map(|raw| {
+                    raw.split(',')
+                        .map(|part| part.trim().to_owned())
+                        .collect::<Vec<_>>()
+                })
+                .filter_map(|display| {
+                    LINK_DISPLAYS
+                        .iter()
+                        .find(|(_, ical)| ical.eq_ignore_ascii_case(&display))
+                        .map(|(jscalendar, _)| ((*jscalendar).to_owned(), Value::Bool(true)))
+                })
+                .collect();
+            if !displays.is_empty() {
+                link["display"] = Value::Object(displays);
             }
             if let Some(media_type) = entry_param(line, "FMTTYPE").filter(|name| !name.is_empty()) {
                 link["contentType"] = Value::String(media_type);
@@ -4246,6 +4457,13 @@ pub fn read_links(vevent: &ICalendarComponent) -> Option<BTreeMap<String, Value>
             }
             if let Some(media_type) = entry_param(line, "FMTTYPE").filter(|name| !name.is_empty()) {
                 link["contentType"] = Value::String(media_type);
+            }
+            if let Some(filename) = entry_param(line, "FILENAME")
+                .or_else(|| entry_param(line, "X-APPLE-FILENAME"))
+                .filter(|name| !name.is_empty() && !name.chars().any(char::is_control))
+            {
+                // Parse FILENAME parameter on URI ATTACH properties (RFC 8607 §4.2).
+                link["title"] = Value::String(filename);
             }
         }
         links.insert(key, link);
@@ -4387,13 +4605,45 @@ fn read_start(
     if !value.contains(['T', 't']) {
         return (Some(start), None, Some(true));
     }
-    let zone = match value.ends_with('Z') {
+    let zone = match value.ends_with(['Z', 'z']) {
         true => Some(UTC.to_owned()),
         false => entry_param(property, "TZID")
             .filter(|zone| !zone.is_empty())
             .map(|zone| zone_of(&zone, zones)),
     };
     (Some(start), zone, None)
+}
+
+/// Resolves a detached `VEVENT`'s `RECURRENCE-ID` into its `recurrenceOverrides`
+/// local date-time key in the series's time zone.
+pub(crate) fn occurrence_key_in(
+    vevent: &ICalendarComponent,
+    series: Option<&ICalendarComponent>,
+    series_time_zone: Option<&str>,
+    components: &[ICalendarComponent],
+) -> Option<String> {
+    let property = component_entry(vevent, RECURRENCE_ID)?;
+    let zones = stated_zones(components);
+    let inferred_tz = match series_time_zone.filter(|tz| !tz.is_empty()) {
+        Some(tz) => Some(tz.to_owned()),
+        None => series.and_then(|master| read_start(master, &zones).1),
+    };
+    let series_tz = inferred_tz.as_deref();
+    let series_zone = series_tz.and_then(|tz| {
+        series
+            .and_then(|master| component_entry(master, "DTSTART"))
+            .and_then(|dtstart| entry_param(dtstart, "TZID"))
+            .and_then(|tzid| find_zone(&tzid, &zones))
+            .or_else(|| find_zone(tz, &zones))
+    });
+    let tzid = entry_param(property, "TZID");
+    to_series_local_date_time(
+        &entry_raw_value(property),
+        tzid.as_deref(),
+        series_tz,
+        series_zone,
+        &zones,
+    )
 }
 
 /// Convert an iCalendar `DATE-TIME` or `DATE` value into a local date-time in
@@ -4996,7 +5246,7 @@ pub fn to_ical_date_time(local: &str) -> Option<String> {
 /// Split valid date and time digit components from a timestamp string.
 pub fn date_time_digits(value: &str) -> Option<(&str, &str)> {
     let value = value.strip_suffix(['Z', 'z']).unwrap_or(value);
-    let (date, time) = match value.split_once('T') {
+    let (date, time) = match value.split_once(['T', 't']) {
         Some((date, time)) => (date, time),
         None => (value, "000000"),
     };

@@ -13,15 +13,17 @@
 //! This module stays pure iCalendar text processing: the sync layer handles
 //! blob upload and download.
 
+use std::collections::BTreeMap;
+
 use calcard::icalendar::{
-    ICalendarEntry, ICalendarParameter, ICalendarParameterName, ICalendarParameterValue,
-    ICalendarProperty, ICalendarValue, ICalendarValueType,
+    ICalendarComponent, ICalendarEntry, ICalendarParameter, ICalendarParameterName,
+    ICalendarParameterValue, ICalendarProperty, ICalendarValue, ICalendarValueType,
 };
 
 use crate::ICalError;
 use crate::event::{
-    EntryExt, X_JMAP_KEY, component_entry, entry_param, names_map_entry, parse_ical,
-    restricted_name,
+    EntryExt, X_JMAP_KEY, component_entry, entry_param, names_map_entry, occurrence_key_in,
+    parse_ical, restricted_name,
 };
 
 /// Fallback filename matching EDS's `e_cal_meta_backend_store_inline_attachments_sync`.
@@ -112,8 +114,54 @@ pub fn read_inline_attachments(icalendar: &str) -> Result<Vec<InlineAttachment>,
         .or_else(|| vevents.first())
         .ok_or(ICalError::NoEvent)?;
 
+    Ok(extract_inline_attachments(series))
+}
+
+/// Extracts every inline binary `ATTACH` from detached `RECURRENCE-ID` `VEVENT`s
+/// in `icalendar`, keyed by each occurrence's `recurrenceOverrides` local
+/// date-time key in the series's time zone.
+///
+/// When `series_time_zone` is `None`, the series time zone is inferred from the
+/// master `VEVENT`'s `DTSTART`. Occurrences without inline binary attachments
+/// are omitted from the returned map.
+pub fn read_occurrence_inline_attachments(
+    icalendar: &str,
+    series_time_zone: Option<&str>,
+) -> Result<BTreeMap<String, Vec<InlineAttachment>>, ICalError> {
+    let calendar = parse_ical(icalendar)?;
+    let vevents: Vec<_> = calendar
+        .components
+        .iter()
+        .filter(|child| child.component_type.as_str().eq_ignore_ascii_case("VEVENT"))
+        .collect();
+    if vevents.is_empty() {
+        return Err(ICalError::NoEvent);
+    }
+    let series = vevents
+        .iter()
+        .copied()
+        .find(|vevent| component_entry(vevent, "RECURRENCE-ID").is_none());
+
+    let mut by_occurrence = BTreeMap::new();
+    for vevent in vevents {
+        if component_entry(vevent, "RECURRENCE-ID").is_none() {
+            continue;
+        }
+        let attachments = extract_inline_attachments(vevent);
+        if attachments.is_empty() {
+            continue;
+        }
+        if let Some(key) = occurrence_key_in(vevent, series, series_time_zone, &calendar.components)
+        {
+            by_occurrence.insert(key, attachments);
+        }
+    }
+    Ok(by_occurrence)
+}
+
+fn extract_inline_attachments(vevent: &ICalendarComponent) -> Vec<InlineAttachment> {
     let mut attachments = Vec::new();
-    for entry in &series.entries {
+    for entry in &vevent.entries {
         if !entry.name.as_str().eq_ignore_ascii_case("ATTACH") {
             continue;
         }
@@ -146,7 +194,7 @@ pub fn read_inline_attachments(icalendar: &str) -> Result<Vec<InlineAttachment>,
             data,
         });
     }
-    Ok(attachments)
+    attachments
 }
 
 /// Builds an inline binary `ATTACH` entry for a downloaded JMAP blob link.

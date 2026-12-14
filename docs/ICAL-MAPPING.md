@@ -139,7 +139,7 @@ Tests: `uid_is_the_jmap_id_and_the_jscalendar_uid_is_kept_aside`,
 | Value | `start` | `timeZone` | `showWithoutTime` |
 | :--- | :--- | :--- | :--- |
 | Date only (`20260115`, with or without `VALUE=DATE`) | `2026-01-15T00:00:00` | none (any `TZID` ignored, RFC 5545 §3.2.19) | `true` |
-| Date-time ending in `Z` | local digits | `Etc/UTC` | absent |
+| Date-time ending in `Z` or `z` | local digits | `Etc/UTC` | absent |
 | Date-time with `TZID` | local digits | resolved as in section 4 | absent |
 | Date-time without `TZID` | local digits | none (floating) | absent |
 
@@ -342,18 +342,23 @@ RFC 8984 §4.2.7 keeps one `links` map. iCalendar splits it in three:
   (`text/plain; charset=utf-8`).
 - The mapping writes `SIZE` (RFC 8607 §4.1) only for a non-negative integer.
 - `DISPLAY` values: `badge`, `graphic`, `fullsize`, `thumbnail` (RFC 7986 §6.1).
-  The mapping accepts `display` as a string or as a bis set.
+  The mapping accepts `display` as a string or as a bis set and writes every
+  known set member in that order (`DISPLAY=BADGE,GRAPHIC`).
 - In:
   - every `ATTACH`, `IMAGE` and `URL` with a non-local URI value (`IMAGE` gives
-    `rel: "icon"` and `display: {"<value>": true}`; `URL` gives `rel: "describedby"`
-    and ignores `FMTTYPE`, `SIZE` and `DISPLAY`; `SIZE` is read only on `ATTACH`;
-    keys are `X-JMAP-KEY` or `k1, k2, ...`).
+    `rel: "icon"` and reads every known comma-separated or repeated `DISPLAY`
+    token into `display`; `URL` gives `rel: "describedby"` and ignores
+    `FMTTYPE`, `SIZE` and `DISPLAY`; `SIZE` and `FILENAME` (or
+    `X-APPLE-FILENAME` fallback, into `Link.title`, RFC 8607 §4.2) are read
+    only on `ATTACH`; keys are `X-JMAP-KEY` or `k1, k2, ...`).
   - inline binary `ATTACH` (`VALUE=BINARY;ENCODING=BASE64`), including local `file:`
     attachments inlined by `e_cal_meta_backend_inline_local_attachments_sync` on save
     and binary `ATTACH` lines from received invitations. `jmap-cal-sync` uploads each
     new file as a JMAP blob and writes a `links` entry with `blobId`, `contentType`
     (from `FMTTYPE`, filename extension, or content sniffing), `size`, `title` (from
     `FILENAME` or `X-APPLE-FILENAME`, sanitized), and `rel: "enclosure"` (RFC 8984 §4.2.7).
+    `jmap-ical` also exports `read_occurrence_inline_attachments` and
+    `event_to_ical_with_all_attachments` for detached `RECURRENCE-ID` instances.
     An upload exceeding `maxSizeUpload` fails the save with an error instead of dropping
     the attachment silently.
 - The mapping still drops un-inlined `file:` URIs (such as paths refused by EDS's local
@@ -406,8 +411,8 @@ parameter (RFC 8607 §4.2). For `blobId` file attachments, `title` round-trips t
     line.
   - An owner with another role also gets an `ATTENDEE` line.
 - Every other participant gets
-  `ATTENDEE;CN;CUTYPE;ROLE;PARTSTAT;RSVP=TRUE;SENT-BY:<address>`. The mapping writes
-  each parameter only if it is known.
+  `ATTENDEE;CN;CUTYPE;ROLE;PARTSTAT;RSVP=TRUE;SENT-BY;DELEGATED-FROM;DELEGATED-TO;MEMBER:<address>`.
+  The mapping writes each parameter only if it is known.
 
 | JSCalendar | iCalendar |
 | :--- | :--- |
@@ -417,6 +422,7 @@ parameter (RFC 8607 §4.2). For `blobId` file attachments, `title` round-trips t
 | `expectReply: true` | `RSVP=TRUE` |
 | `name` (not empty) | `CN` |
 | `sentBy`: one email address | `SENT-BY="mailto:<address>"`, percent-encoded (RFC 6068 §2) |
+| `delegatedFrom`, `delegatedTo`, `memberOf`: URI sets (or RFC 8984 1.0 participant ids resolved via `participants`) | `DELEGATED-FROM`, `DELEGATED-TO`, `MEMBER`: quoted comma-separated URI lists on `ATTENDEE` in sorted order (RFC 5545 §3.2.4, §3.2.5, §3.2.11) |
 
 `SENT-BY` (RFC 5545 §3.2.18) names the calendar user that acts for the
 participant, for example a delegate who answers for a guest (RFC 5546 §3.2.3).
@@ -437,11 +443,13 @@ with a "mailto" URI value". Stalwart 1.2.3 copies a stored `sentBy` into the
   not mapped. An `ATTENDEE` with the same address (compared
   case-insensitively) merges into that participant.
 - Each `ATTENDEE` becomes a participant with `calendarAddress` (never the
-  reserved `sendTo`), `name`, `kind`, `participationStatus`, `expectReply` and
-  `sentBy`.
+  reserved `sendTo`), `name`, `kind`, `participationStatus`, `expectReply`,
+  `sentBy`, `delegatedFrom`, `delegatedTo`, and `memberOf`.
   The mapping sets each of them only if it is readable. Whitespace in `CN`
   is trimmed and consecutive spaces or tabs collapse to match calcard's unfolding
-  tokenizer rules.
+  tokenizer rules. Non-URI, `data:`, and quote-containing values in
+  `DELEGATED-FROM`, `DELEGATED-TO`, and `MEMBER` are dropped; duplicate
+  `ATTENDEE` lines for the same address merge their URI sets.
 - Roles:
   - `REQ-PARTICIPANT`, no `ROLE`, or an unknown `ROLE` gives
     `{"attendee": true}`.
@@ -473,14 +481,15 @@ are both in `MAPPED_PROPERTIES`.
   a removed guest by key. The save leaves alone an address that the server
   files under several keys.
 
-Not mapped: `DIR`, `DELEGATED-TO` and `DELEGATED-FROM`, `MEMBER`,
+Not mapped: `DIR`,
 `SCHEDULE-AGENT`, `SCHEDULE-STATUS` and `SCHEDULE-FORCE-SEND`, and `sendTo`
 methods that are not iMIP.
 
 Sending invitations is not part of the mapping. See `MEETING-SCHEDULING.md`.
 
 Tests: `the_guest_list_of_a_meeting_is_read_back_as_participants`,
-`each_role_reads_back_as_the_set_that_draws_it`, `jmap-ical/tests/sent_by.rs`;
+`each_role_reads_back_as_the_set_that_draws_it`, `jmap-ical/tests/sent_by.rs`,
+`jmap-ical/tests/delegation_and_import.rs`;
 `jmap-cal-sync/tests/participants.rs`.
 
 ### 3.9 Recurrence rule (`RRULE`)

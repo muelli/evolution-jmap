@@ -18963,16 +18963,14 @@ END:VCALENDAR\r\n";
 }
 
 #[test]
-fn differential_oracle_attachment_filename_parameter_dropped_for_uri_only_links() {
+fn differential_oracle_attachment_filename_parameter_mapped_for_uri_only_links() {
     // Compared with Stalwart's own CalendarEvent/parse:
-    // RFC 5545 section 3.8.4.1 defines ATTACH with URI values. Exporters append FILENAME or X-APPLE-FILENAME parameters.
+    // RFC 5545 section 3.8.1.1 defines ATTACH with URI values. Exporters append FILENAME or X-APPLE-FILENAME parameters (RFC 8607 section 4.2).
     // RFC 8984 section 1.4.11 defines Link with href, title, contentType, and size.
-    // Stalwart v1.0.0 parses FILENAME into Link.title.
-    // In contrast, jmap-ical's read_links:
-    // 1. Extracts href, contentType (from FMTTYPE), and size (from SIZE).
-    // 2. Drops FILENAME and X-APPLE-FILENAME parameters, leaving title omitted from imported links.
-    // 3. Synthesizes deterministic stable keys (k1, k2) or preserves X-JMAP-KEY.
-    // 4. Outbound export emits ATTACH with FMTTYPE, SIZE, and X-JMAP-KEY, omitting FILENAME.
+    // jmap-ical's read_links:
+    // 1. Extracts href, contentType (from FMTTYPE), size (from SIZE), and title (from FILENAME or X-APPLE-FILENAME).
+    // 2. Synthesizes deterministic stable keys (k1, k2) or preserves X-JMAP-KEY.
+    // 3. Outbound export emits ATTACH with FMTTYPE, SIZE, and X-JMAP-KEY, omitting FILENAME for arbitrary Link.title values.
     let ics = "BEGIN:VCALENDAR\r\n\
 VERSION:2.0\r\n\
 PRODID:-//Example Exporter//EN\r\n\
@@ -18999,7 +18997,10 @@ END:VCALENDAR\r\n";
         Some("application/pdf")
     );
     assert_eq!(link1.get("size").and_then(Value::as_u64), Some(1048576));
-    assert_eq!(link1.get("title"), None);
+    assert_eq!(
+        link1.get("title").and_then(Value::as_str),
+        Some("architecture-spec.pdf")
+    );
 
     let link2 = links.get("k2").expect("second attachment key k2");
     assert_eq!(
@@ -19010,7 +19011,10 @@ END:VCALENDAR\r\n";
         link2.get("contentType").and_then(Value::as_str),
         Some("image/png")
     );
-    assert_eq!(link2.get("title"), None);
+    assert_eq!(
+        link2.get("title").and_then(Value::as_str),
+        Some("network-topology.png")
+    );
     assert!(ev.extra.is_empty());
 
     let out = event_to_ical(&ev);
@@ -22075,13 +22079,11 @@ fn differential_oracle_participant_cn_name_mapping_and_empty_suppression() {
 }
 
 #[test]
-fn differential_oracle_participant_delegation_parameter_omission() {
+fn differential_oracle_participant_delegation_parameter_mapped() {
     // Compared with Stalwart's own CalendarEvent/parse:
-    // RFC 8984 section 4.4.6 defines delegatedTo and delegatedFrom maps.
-    // RFC 5545 section 3.2.4 and 3.2.5 define DELEGATED-TO and DELEGATED-FROM parameters.
-    // In jmap-ical:
-    // 1. drawn_participants omits DELEGATED-TO and DELEGATED-FROM on ATTENDEE lines.
-    // 2. Inbound ical_to_event drops participants (None) for scheduling boundary safety.
+    // RFC 8984 section 4.4.6 and jscalendarbis define delegatedTo and delegatedFrom maps.
+    // RFC 5545 sections 3.2.4 and 3.2.5 define DELEGATED-FROM and DELEGATED-TO parameters.
+    // jmap-ical maps DELEGATED-TO and DELEGATED-FROM on ATTENDEE in both directions.
     let ev = attended(json!({
         "alice": guest("mailto:alice@example.com", "Alice", json!({
             "roles": {"attendee": true},
@@ -22097,8 +22099,6 @@ fn differential_oracle_participant_delegation_parameter_omission() {
         })),
     }));
     let ics = event_to_ical(&ev);
-    assert!(!ics.contains("DELEGATED-TO"), "{ics}");
-    assert!(!ics.contains("DELEGATED-FROM"), "{ics}");
     let lines: Vec<String> = ics
         .replace("\r\n ", "")
         .split("\r\n")
@@ -22108,28 +22108,35 @@ fn differential_oracle_participant_delegation_parameter_omission() {
     assert_eq!(
         lines,
         vec![
-            "ATTENDEE;CN=Alice;ROLE=REQ-PARTICIPANT:mailto:alice@example.com".to_string(),
-            "ATTENDEE;CN=Bob;ROLE=REQ-PARTICIPANT:mailto:bob@example.com".to_string(),
+            "ATTENDEE;CN=Alice;ROLE=REQ-PARTICIPANT;DELEGATED-TO=\"mailto:bob@example.com\":mailto:alice@example.com".to_string(),
+            "ATTENDEE;CN=Bob;ROLE=REQ-PARTICIPANT;DELEGATED-FROM=\"mailto:alice@example.com\":mailto:bob@example.com".to_string(),
         ],
         "{ics}"
     );
 
-    // Inbound: every guest is read back
+    // Inbound: every guest and its delegation sets round-trip.
     let parsed = ical_to_event(&ics).expect("parse valid event with delegated attendees");
     assert_eq!(
         addresses(&parsed),
         ["mailto:alice@example.com", "mailto:bob@example.com"]
     );
+    let participants = parsed.participants.as_ref().expect("participants");
+    assert_eq!(
+        participants["p1"]["delegatedTo"],
+        json!({"mailto:bob@example.com": true})
+    );
+    assert_eq!(
+        participants["p2"]["delegatedFrom"],
+        json!({"mailto:alice@example.com": true})
+    );
 }
 
 #[test]
-fn differential_oracle_participant_member_of_group_parameter_omission() {
+fn differential_oracle_participant_member_of_group_parameter_mapped() {
     // Compared with Stalwart's own CalendarEvent/parse:
-    // RFC 8984 section 4.4.6 defines memberOf map.
+    // RFC 8984 section 4.4.6 and jscalendarbis define the memberOf map.
     // RFC 5545 section 3.2.11 defines the MEMBER parameter.
-    // In jmap-ical:
-    // 1. drawn_participants omits MEMBER parameters on ATTENDEE lines.
-    // 2. Inbound ical_to_event drops participants (None).
+    // jmap-ical maps MEMBER on ATTENDEE in both directions.
     let ev = attended(json!({
         "member": guest("mailto:developer@example.com", "Dev Team Member", json!({
             "roles": {"attendee": true},
@@ -22140,16 +22147,22 @@ fn differential_oracle_participant_member_of_group_parameter_omission() {
         })),
     }));
     let ics = event_to_ical(&ev);
-    assert!(!ics.contains("MEMBER="), "{ics}");
     assert_eq!(
         content_line(&ics, "ATTENDEE"),
-        "ATTENDEE;CN=\"Dev Team Member\";ROLE=REQ-PARTICIPANT:mailto:developer@example.com",
+        "ATTENDEE;CN=\"Dev Team Member\";ROLE=REQ-PARTICIPANT;MEMBER=\"mailto:dev-team@example.com\",\"mailto:engineering@example.com\":mailto:developer@example.com",
         "{ics}"
     );
 
-    // Inbound: the guest is read back
+    // Inbound: the guest and its memberOf set round-trip.
     let parsed = ical_to_event(&ics).expect("parse valid event with member attendee");
     assert_eq!(addresses(&parsed), ["mailto:developer@example.com"]);
+    assert_eq!(
+        parsed.participants.as_ref().expect("participants")["p1"]["memberOf"],
+        json!({
+            "mailto:dev-team@example.com": true,
+            "mailto:engineering@example.com": true,
+        })
+    );
 }
 
 #[test]

@@ -3373,3 +3373,110 @@ fn recurring_event_draws_server_keyed_participant_and_rich_location_overrides_an
         json!("mailto:alice@example.com")
     );
 }
+
+#[test]
+fn create_preserves_delegation_uri_filename_and_multi_display_through_mock() {
+    let fixture = Fixture::start();
+    let sync = fixture.sync();
+
+    let vevent = concat!(
+        "BEGIN:VEVENT\r\n",
+        "UID:local-import-1\r\n",
+        "DTSTART:20260715T140000Z\r\n",
+        "DURATION:PT1H\r\n",
+        "SUMMARY:Delegated Import\r\n",
+        "ORGANIZER;CN=Lead:mailto:lead@example.com\r\n",
+        "ATTENDEE;CN=Alice;ROLE=REQ-PARTICIPANT;PARTSTAT=DELEGATED;",
+        "DELEGATED-TO=\"mailto:bob@example.com\";",
+        "MEMBER=\"mailto:team@example.com\":mailto:alice@example.com\r\n",
+        "ATTENDEE;CN=Bob;ROLE=REQ-PARTICIPANT;PARTSTAT=ACCEPTED;",
+        "DELEGATED-FROM=\"mailto:alice@example.com\":mailto:bob@example.com\r\n",
+        "ATTACH;FMTTYPE=application/pdf;FILENAME=slides.pdf:https://files.example.com/slides.pdf\r\n",
+        "IMAGE;VALUE=URI;DISPLAY=GRAPHIC,BADGE;FMTTYPE=image/png:https://files.example.com/logo.png\r\n",
+        "END:VEVENT\r\n",
+    );
+
+    let components = [instance(vevent)];
+    let list = instance_list(&components);
+    let mut new_uid: *mut gchar = ptr::null_mut();
+    let mut new_extra: *mut gchar = ptr::null_mut();
+    let mut error: *mut GError = ptr::null_mut();
+    let id: Id = unsafe {
+        let ok = ops::save_component(
+            &sync,
+            GFALSE,
+            E_CONFLICT_RESOLUTION_KEEP_LOCAL,
+            list,
+            ptr::null(),
+            ptr::null_mut(),
+            Itip::Suppress,
+            &mut new_uid,
+            &mut new_extra,
+            &mut error,
+        );
+        assert_eq!(ok, GTRUE);
+        assert!(error.is_null());
+        let id = take_string(&mut new_uid).into();
+        let _ = take_string(&mut new_extra);
+        drop_instances(list, &components);
+        id
+    };
+
+    let stored = fixture
+        .client()
+        .event_get(&fixture.account_id, std::slice::from_ref(&id))
+        .unwrap()
+        .list
+        .into_iter()
+        .next()
+        .expect("created event");
+
+    assert_eq!(stored.start.as_deref(), Some("2026-07-15T14:00:00"));
+    assert_eq!(stored.time_zone.as_deref(), Some("Etc/UTC"));
+
+    let participants = stored.participants.as_ref().expect("participants");
+    let alice = participants
+        .values()
+        .find(|p| p["calendarAddress"] == "mailto:alice@example.com")
+        .expect("alice");
+    let bob = participants
+        .values()
+        .find(|p| p["calendarAddress"] == "mailto:bob@example.com")
+        .expect("bob");
+    assert_eq!(
+        alice["delegatedTo"],
+        json!({"mailto:bob@example.com": true})
+    );
+    assert_eq!(alice["memberOf"], json!({"mailto:team@example.com": true}));
+    assert_eq!(
+        bob["delegatedFrom"],
+        json!({"mailto:alice@example.com": true})
+    );
+
+    let links = stored.links.as_ref().expect("links");
+    let attach = links
+        .values()
+        .find(|l| l["href"] == "https://files.example.com/slides.pdf")
+        .expect("attach link");
+    assert_eq!(attach["title"], json!("slides.pdf"));
+    let image = links
+        .values()
+        .find(|l| l["href"] == "https://files.example.com/logo.png")
+        .expect("image link");
+    assert_eq!(image["display"], json!({"badge": true, "graphic": true}));
+
+    let reloaded = loaded_extra(&sync, &id).replace("\r\n ", "");
+    assert!(
+        reloaded.contains("DELEGATED-TO=\"mailto:bob@example.com\""),
+        "{reloaded}"
+    );
+    assert!(
+        reloaded.contains("DELEGATED-FROM=\"mailto:alice@example.com\""),
+        "{reloaded}"
+    );
+    assert!(
+        reloaded.contains("MEMBER=\"mailto:team@example.com\""),
+        "{reloaded}"
+    );
+    assert!(reloaded.contains("DISPLAY=BADGE,GRAPHIC"), "{reloaded}");
+}
