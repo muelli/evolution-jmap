@@ -461,9 +461,11 @@ with a "mailto" URI value". Stalwart 1.2.3 copies a stored `sentBy` into the
   stable.
 - The mapping drops a `SENT-BY` that is not a `mailto` URI with one address
   and no headers, and a `sentBy` that is not one email address.
-- The mapping drops a line whose value is not a URI. The keys are `p1, p2, ...`
-  in document order, organizer first. No `X-JMAP-KEY` is on these lines. The
-  mapping matches guests by address.
+- The mapping drops a line whose value is not a URI and not one email address.
+  An `ATTENDEE` whose value is a bare email address (no `mailto:`) reads as
+  that address with `mailto:` added; `ORGANIZER` still needs a URI. The keys
+  are `p1, p2, ...` in document order, organizer first. No `X-JMAP-KEY` is on
+  these lines. The mapping matches guests by address.
 
 **Save** (`diff_participants`): `participants` and `organizerCalendarAddress`
 are both in `MAPPED_PROPERTIES`.

@@ -1504,9 +1504,11 @@ pub fn drawn_related_to(event: &CalendarEvent) -> Vec<ICalendarEntry> {
 ///
 /// A CAL-ADDRESS is a URI (RFC 5545 §3.3.3), so a value that is not one is left
 /// off rather than written: there is nothing to invent in its place, and a line
-/// libical refuses costs every other field of the event with it. The reading
-/// side drops such a line too (see [`read_participants`]), so a guest the
-/// server filed under no URI is one neither side can name.
+/// libical refuses costs every other field of the event with it. An ORGANIZER
+/// with no URI is dropped the same way on read ([`read_organizer`]). An
+/// ATTENDEE with a bare email address reads as `mailto:` instead
+/// ([`read_participants`]), so only a guest with no address at all is one
+/// neither side can name.
 pub fn calendar_address(participant: &Value) -> Option<&str> {
     participant
         .get("calendarAddress")
@@ -4124,10 +4126,26 @@ pub fn read_organizer(vevent: &ICalendarComponent) -> Option<String> {
         .filter(|address| names_a_uri(address) && !is_data_uri(address))
 }
 
+/// The CAL-ADDRESS an `ATTENDEE` line names, or `None` for a line that names
+/// nobody.
+///
+/// RFC 5545 §3.3.3 wants a URI, but a sender that writes a plain email
+/// address still names somebody real, so the guest is read as if the line
+/// had said `mailto:` rather than dropped.
+fn attendee_address(address: &str) -> Option<String> {
+    if names_a_uri(address) && !is_data_uri(address) {
+        return Some(address.to_owned());
+    }
+    is_email_address(address)
+        .then(|| format!("mailto:{}", utf8_percent_encode(address, MAILTO_ENCODED)))
+}
+
 /// Parse component participants into a JSCalendar participant map.
 ///
-/// Case-insensitively merges duplicate addresses into single entries.
-/// Returns `None` when the component contains no valid participants.
+/// Case-insensitively merges duplicate addresses into single entries. An
+/// `ATTENDEE` with a bare email address reads as if it named a `mailto:`
+/// URI ([`attendee_address`]). Returns `None` when the component contains no
+/// valid participants.
 pub fn read_participants(vevent: &ICalendarComponent) -> Option<BTreeMap<String, Value>> {
     let mut people: Vec<(String, Map<String, Value>)> = Vec::new();
     fn entry(
@@ -4171,9 +4189,9 @@ pub fn read_participants(vevent: &ICalendarComponent) -> Option<BTreeMap<String,
     }
     for line in component_entries(vevent, "ATTENDEE") {
         let address = entry_raw_value(line);
-        if !names_a_uri(&address) || is_data_uri(&address) {
+        let Some(address) = attendee_address(&address) else {
             continue;
-        }
+        };
         let participant = entry(&mut people, address);
         named(line, participant);
         let roles = participant

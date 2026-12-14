@@ -7641,6 +7641,28 @@ fn a_guest_no_address_can_name_is_not_read() {
 }
 
 #[test]
+fn a_bare_email_address_attendee_is_read_as_mailto() {
+    // RFC 5545 §3.3.3 wants a URI, but some senders write a plain email
+    // address with no scheme. The guest is still namable, unlike
+    // a_guest_no_address_can_name_is_not_read's cases, so it reads back as
+    // if the line had said mailto:.
+    let event = ical_to_event(&meeting(
+        "ORGANIZER:mailto:alice@example.com\r\nATTENDEE;CN=\"Bob Example\":bob@example.com\r\n",
+    ))
+    .expect("parse");
+
+    assert_eq!(
+        by_address(&event)["mailto:bob@example.com"],
+        json!({
+            "@type": "Participant",
+            "calendarAddress": "mailto:bob@example.com",
+            "name": "Bob Example",
+            "roles": {"attendee": true},
+        })
+    );
+}
+
+#[test]
 fn an_event_nobody_is_invited_to_has_no_participants() {
     let event = ical_to_event(&meeting("")).expect("parse");
 

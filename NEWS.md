@@ -268,6 +268,10 @@ SPDX-License-Identifier: GPL-3.0-or-later
   meeting failed the same way. Now Evolution shows an error that states how
   many guests the event has, the server's limit, and that the server
   administrator can raise it.
+- Importing an `.ics` file or invitation dropped a guest whose `ATTENDEE`
+  line gave a plain email address with no `mailto:`. Now the calendar
+  mapping reads such a line as if it had said `mailto:`, so the guest stays
+  on the list.
 
 ## 0.8.1 (2026-12-05)
 
