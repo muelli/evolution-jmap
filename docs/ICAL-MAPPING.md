@@ -741,22 +741,28 @@ RFC 8984 §4.3.3 wants a local date-time in the zone of the event.
 | :--- | :--- |
 | All-day | `UNTIL=20261231` |
 | `timeZone` is UTC | `UNTIL=20261231T235959Z` |
-| Other zone or floating | `UNTIL=20261231T235959` (local, no `Z`) |
+| `timeZone` is an IANA zone | converted to UTC with the IANA zone data, with `Z` |
+| Floating, or a zone with no IANA name | `UNTIL=20261231T235959` (local, no `Z`) |
 | `VTIMEZONE` observance | converted to UTC with `TZOFFSETFROM`, with `Z` |
 
-The local form for zoned events deviates from RFC 5545 §3.3.10. A conversion
-needs a zone database that this crate does not carry. libical reads the local
-form in the zone of the event, and it round-trips.
+The IANA zone data comes from the zoneinfo files of the system (`jiff`). A
+local time that occurs two times (the end of daylight saving time) gives the
+later instant. A local time that does not occur (the start of daylight saving
+time) uses the offset before the change (RFC 5545 §3.3.5).
 
 **In** (`read_until`):
 
 - The mapping converts a `Z` value on a zoned rule with the own `VTIMEZONE` of
   the document (`zone::offset_at`).
+- If the document has no `VTIMEZONE` for the zone, the mapping converts the
+  value with the IANA zone data for the zone name.
 - If the zone is UTC or the event floats, the mapping uses the digits as they
   are.
-- If the document does not define the zone in a form that `zone.rs` can
-  evaluate, the mapping keeps the value with its `Z`. This value is not a
-  LocalDateTime. The following happens:
+- A local value (no `Z`) on a zoned rule stays as it is. Versions before 0.8.2
+  wrote this form.
+- If the zone has a `VTIMEZONE` that `zone.rs` cannot evaluate, or has no
+  definition and no IANA name, the mapping keeps the value with its `Z`. This
+  value is not a LocalDateTime. The following happens:
   1. `maps_recurrence_rule` refuses the rule.
   2. `unstateable_until` returns the value.
   3. A create fails with a message that names the date and the zone.

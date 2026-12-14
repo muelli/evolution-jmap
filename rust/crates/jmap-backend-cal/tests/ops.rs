@@ -2527,7 +2527,7 @@ fn event_with_fractional_timestamps_loads_preserves_on_unrelated_edit_and_saves_
         "VALARM ACKNOWLEDGED missing:\n{loaded}"
     );
     assert!(
-        loaded.contains("RRULE:FREQ=WEEKLY;UNTIL=20260629T090000"),
+        loaded.contains("RRULE:FREQ=WEEKLY;UNTIL=20260629T070000Z"),
         "RRULE UNTIL missing:\n{loaded}"
     );
 

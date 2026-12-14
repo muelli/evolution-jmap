@@ -493,6 +493,7 @@ version = "0.8.2-rc.1"
 dependencies = [
  "calcard",
  "evolution-jmap-proto",
+ "jiff",
  "percent-encoding",
  "proptest",
  "serde_json",
@@ -869,6 +870,7 @@ dependencies = [
  "jiff-core",
  "jiff-static",
  "jiff-tzdb",
+ "log",
  "portable-atomic",
  "portable-atomic-util",
  "serde_core",

@@ -9,6 +9,11 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 `0.8.2-rc1` (2026-12-13) is the first release candidate for 0.8.2.
 
+- A recurring event in a named time zone had its `RRULE` `UNTIL` in local
+  time on export (`UNTIL=20260806T235959`). RFC 5545 requires a UTC instant
+  there, and other calendar programs can end the series at the wrong time.
+  Now the calendar mapping writes the UTC instant with the IANA zone data, and
+  reads such a value back when a document has no `VTIMEZONE`.
 - Recurring events with per-occurrence participant overrides (such as
   single-occurrence RSVPs with server keys or `sendTo`), rich or multi-entry
   location overrides (such as locations carrying a `description`), or

@@ -19,6 +19,7 @@ pub mod attachments;
 pub mod error;
 pub mod event;
 pub mod freebusy;
+mod iana;
 mod zone;
 
 pub use attachments::{

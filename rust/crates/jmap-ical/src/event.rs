@@ -5120,7 +5120,11 @@ pub fn rule_to_rrule(rule: &RecurrenceRule, ends: Ends, as_a_date: bool) -> Opti
         let (stated, suffix) = match ends {
             Ends::At(offset) => (from_offset(until, offset), "Z"),
             Ends::In(zone) if zone.name.is_some_and(is_utc) => (Some(until.to_owned()), "Z"),
-            Ends::In(_) => (Some(until.to_owned()), ""),
+            Ends::In(zone) => match zone.utc_of_local(until) {
+                Some(utc) => (Some(utc), "Z"),
+                // A floating event, or a zone with no IANA name, keeps the local form.
+                None => (Some(until.to_owned()), ""),
+            },
         };
         // Drop rule if UNTIL conversion fails to prevent unbounded recurrence.
         let until = stated.as_deref().and_then(to_ical_date_time)?;
@@ -5432,8 +5436,20 @@ impl<'a> Zoned<'a> {
     }
 
     /// Return the UTC offset in seconds at the specified instant.
+    ///
+    /// A `VTIMEZONE` of the document is the only source, also when `zone.rs` refuses it.
+    /// With no definition, the IANA data for the name applies.
     fn offset_at(&self, utc: &str) -> Option<i64> {
-        crate::zone::offset_at(self.observances?, utc)
+        match self.observances {
+            Some(observances) => crate::zone::offset_at(observances, utc),
+            None => crate::iana::offset_at(self.name?, utc),
+        }
+    }
+
+    /// Return the UTC instant of a local time in the IANA zone of the name.
+    fn utc_of_local(&self, local: &str) -> Option<String> {
+        let offset = crate::iana::offset_of_local(self.name?, local)?;
+        moved(local, -offset)
     }
 }
 

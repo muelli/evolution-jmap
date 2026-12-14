@@ -1130,30 +1130,33 @@ fn a_series_end_restated_as_a_utc_instant_does_not_move_the_recurrence() {
     );
     let sync = fixture.sync();
 
-    // RFC 8984 §4.3.3's `until` is a local time in the event's zone, so the mapping draws
-    // it like DTSTART.
+    // RFC 5545 §3.3.10 requires a UTC instant when DTSTART names a zone: the same
+    // moment, two hours earlier on the clock. As a local time, it ends the series at
+    // 07:00 Zurich time, before the last occurrence starts.
     let icalendar = sync.load_component(id.as_str()).unwrap().icalendar;
     assert!(
-        icalendar.contains("UNTIL=20260901T090000\r\n")
-            || icalendar.contains("UNTIL=20260901T090000;"),
+        icalendar.contains("UNTIL=20260901T070000Z\r\n")
+            || icalendar.contains("UNTIL=20260901T070000Z;"),
         "{icalendar}"
     );
 
-    // RFC 5545 §3.3.10 requires a UTC instant there when DTSTART names a zone. A
-    // conformant editor writes that, and so does an imported event: the same moment, two
-    // hours earlier on the clock. As a local time, it ends the series at 07:00 Zurich
-    // time. That is before the last occurrence starts, so the server loses a day that the
-    // user can still see.
-    let edited = icalendar.replace("UNTIL=20260901T090000", "UNTIL=20260901T070000Z");
+    // A title edit sends the UTC instant back. The end of the series stays.
+    let edited = icalendar.replace("SUMMARY:Standup", "SUMMARY:Daily standup");
     assert_ne!(edited, icalendar);
     sync.save_component(&edited, Some(id.as_str())).unwrap();
-
     let rules = fixture.event(&id).recurrence_rule.unwrap();
     assert_eq!(
         rules.until.as_deref(),
         Some("2026-09-01T09:00:00"),
         "the end of the series moved on a save that never edited it"
     );
+
+    // An older version wrote the local form, and a cache can still hold it.
+    let local = edited.replace("UNTIL=20260901T070000Z", "UNTIL=20260901T090000");
+    assert_ne!(local, edited);
+    sync.save_component(&local, Some(id.as_str())).unwrap();
+    let rules = fixture.event(&id).recurrence_rule.unwrap();
+    assert_eq!(rules.until.as_deref(), Some("2026-09-01T09:00:00"));
 }
 
 #[test]
@@ -1180,11 +1183,9 @@ fn a_new_events_recurrence_reaches_the_server() {
 #[test]
 fn a_new_event_whose_series_end_cannot_be_stated_is_not_created_at_all() {
     // RFC 5545 §3.3.10 requires `UNTIL` as a UTC instant when `DTSTART` names a zone, and
-    // RFC 8984 §4.3.3 wants a local time. Without a `VTIMEZONE` in the document, the
-    // conversion needs a zone database, and `jmap-ical` deliberately carries none. So the
-    // value stays as stated, and `maps_recurrence_rule` reports that the rule cannot be
-    // sent. This is the most common such rule: every "repeat until <date>" that a
-    // conformant editor writes in a zoned calendar.
+    // RFC 8984 §4.3.3 wants a local time. Without a `VTIMEZONE` in the document and with
+    // a zone name that is not an IANA zone, nothing can convert it. So the value stays as
+    // stated, and `maps_recurrence_rule` reports that the rule cannot be sent.
     //
     // An edit leaves `recurrenceRule` alone, and the server's rule stays (see
     // `a_series_end_restated_as_a_utc_instant_does_not_move_the_recurrence`). A create
@@ -1193,10 +1194,12 @@ fn a_new_event_whose_series_end_cannot_be_stated_is_not_created_at_all() {
     // mapping cannot draw that, so Evolution shows one appointment while the server runs
     // a series.
     let fixture = Fixture::start();
-    let icalendar = NEW_EVENT.replace(
-        "DURATION:PT90M",
-        "DURATION:PT90M\r\nRRULE:FREQ=WEEKLY;UNTIL=20260331T120000Z",
-    );
+    let icalendar = NEW_EVENT
+        .replace("TZID=Europe/Berlin", "TZID=Office Time")
+        .replace(
+            "DURATION:PT90M",
+            "DURATION:PT90M\r\nRRULE:FREQ=WEEKLY;UNTIL=20260331T120000Z",
+        );
 
     let failure = fixture.sync().save_component(&icalendar, None).unwrap_err();
 
@@ -1214,9 +1217,9 @@ fn a_new_event_whose_series_end_cannot_be_stated_is_not_created_at_all() {
 #[test]
 fn a_series_end_that_cannot_be_stated_is_refused_by_naming_the_zone_and_the_date() {
     // The refusal above must tell the user what happened. The document's own `VTIMEZONE`
-    // now does the conversion (see below), so few cases remain. These are a zone that the
-    // entry names but does not define, or defines in a shape that `jmap-ical`'s evaluator
-    // does not guess at. A message about "an end date stated as a UTC instant" now
+    // or the IANA zone data now does the conversion, so few cases remain. These are a zone
+    // that the entry names but does not define and that has no IANA name, or a zone that
+    // the entry defines in a shape that `jmap-ical`'s evaluator does not guess at. A message about "an end date stated as a UTC instant" now
     // describes the case that works. So the refusal names the instant and the zone. These
     // two facts tell the user which appointment to change, and tell a bug reader which
     // zone definition to examine.
@@ -1225,10 +1228,12 @@ fn a_series_end_that_cannot_be_stated_is_refused_by_naming_the_zone_and_the_date
     // writes the translatable sentence from this reason. The instant is the kept value,
     // normalised from the component's `20260331T120000Z`. The user sees this form.
     let fixture = Fixture::start();
-    let icalendar = NEW_EVENT.replace(
-        "DURATION:PT90M",
-        "DURATION:PT90M\r\nRRULE:FREQ=WEEKLY;UNTIL=20260331T120000Z",
-    );
+    let icalendar = NEW_EVENT
+        .replace("TZID=Europe/Berlin", "TZID=Office Time")
+        .replace(
+            "DURATION:PT90M",
+            "DURATION:PT90M\r\nRRULE:FREQ=WEEKLY;UNTIL=20260331T120000Z",
+        );
 
     let failure = fixture.sync().save_component(&icalendar, None).unwrap_err();
 
@@ -1236,7 +1241,7 @@ fn a_series_end_that_cannot_be_stated_is_refused_by_naming_the_zone_and_the_date
         failure_reason(&failure),
         &Unsendable::RecurrenceEnd {
             until: "2026-03-31T12:00:00Z".to_owned(),
-            zone: "Europe/Berlin".to_owned(),
+            zone: "Office Time".to_owned(),
         }
     );
 }

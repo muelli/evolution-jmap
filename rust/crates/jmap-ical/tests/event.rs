@@ -2515,12 +2515,9 @@ fn a_zoned_rules_utc_until_is_not_taken_for_a_local_time() {
         .expect("parse")
         .recurrence_rule
         .expect("a rule came back");
-    assert_ne!(rules.until.as_deref(), Some("2026-09-01T07:00:00"));
-    // Converting it would need a zone database this crate deliberately does not
-    // carry, so the rule is one the save path must leave alone: the server's own
-    // `until` stays where it is rather than being moved by an edit that never
-    // touched the recurrence.
-    assert!(!maps_recurrence_rule(&rules));
+    // The document has no `VTIMEZONE`, so the IANA data for the name converts it.
+    assert_eq!(rules.until.as_deref(), Some("2026-09-01T09:00:00"));
+    assert!(maps_recurrence_rule(&rules));
 }
 
 #[test]
@@ -2659,9 +2656,8 @@ fn a_zoned_rules_utc_until_is_converted_through_the_documents_own_vtimezone() {
         }
     }
 
-    // The trip back is the local form beside the zoned `DTSTART`, which is what
-    // this crate has always written and libical reads in the event's own zone :
-    // the same instant, and one this mapping then reads back unchanged.
+    // The trip back is the UTC instant that RFC 5545 §3.3.10 requires beside a
+    // zoned `DTSTART`, and this mapping reads it back unchanged.
     let event = ical_to_event(&recurring_in(
         "Europe/Berlin",
         &berlin("Europe/Berlin"),
@@ -2670,7 +2666,7 @@ fn a_zoned_rules_utc_until_is_converted_through_the_documents_own_vtimezone() {
     .expect("parse");
     let ics = event_to_ical(&event);
     assert!(
-        ics.contains("RRULE:FREQ=WEEKLY;UNTIL=20260331T140000\r\n"),
+        ics.contains("RRULE:FREQ=WEEKLY;UNTIL=20260331T120000Z\r\n"),
         "{ics}"
     );
     assert_eq!(
@@ -2687,7 +2683,8 @@ fn a_series_end_no_zone_could_state_is_the_one_thing_a_refusal_can_quote() {
     // stayed a UTC instant because the document did not say how to move it into
     // the event's zone. So the value is handed back rather than merely denied,
     // and the save path quotes it beside the zone's name.
-    let named_and_not_defined = recurring_in("Europe/Berlin", "", "20260331T120000Z");
+    // The name is not an IANA zone, so no zone data can convert the end.
+    let named_and_not_defined = recurring_in("Office Time", "", "20260331T120000Z");
     let rules = ical_to_event(&named_and_not_defined)
         .expect("parse")
         .recurrence_rule
@@ -17106,7 +17103,7 @@ fn differential_oracle_recurrence_rule_singular_fidelity_and_jscalendar_bis_conf
     let out_ics = event_to_ical(&event);
     assert_eq!(
         content_line(&out_ics, "RRULE:"),
-        "RRULE:FREQ=WEEKLY;UNTIL=20261221T093000;INTERVAL=2;BYDAY=MO"
+        "RRULE:FREQ=WEEKLY;UNTIL=20261221T093000Z;INTERVAL=2;BYDAY=MO"
     );
 
     // 4. Fixed-point stability across repeated passes
@@ -22854,10 +22851,10 @@ fn differential_oracle_vtimezone_multi_observance_transition_resolution() {
         Some("2026-07-16T00:00:00")
     );
 
-    // Outbound serialization round trip preserves local UNTIL beside zoned DTSTART
+    // Outbound serialization writes a UTC UNTIL beside zoned DTSTART (RFC 5545 §3.3.10)
     let out_ics = event_to_ical(&ev_summer);
     assert!(out_ics.contains("DTSTART;TZID=Europe/Berlin:20260115T100000\r\n"));
-    assert!(out_ics.contains("RRULE:FREQ=WEEKLY;UNTIL=20260331T140000\r\n"));
+    assert!(out_ics.contains("RRULE:FREQ=WEEKLY;UNTIL=20260331T120000Z\r\n"));
 }
 
 #[test]
@@ -22938,8 +22935,8 @@ fn differential_oracle_zoned_until_unresolvable_z_preservation_and_refusal() {
     // RFC 5545 section 3.3.10 requires UNTIL in a zoned event to be stated in UTC ('Z').
     // RFC 8984 section 4.3.3 requires JSCalendar until to be local LocalDateTime (no 'Z').
     // In jmap-ical:
-    // 1. If DTSTART names a non-UTC time zone and the document provides no VTIMEZONE definition
-    //    (or an unresolvable definition), read_until preserves the trailing 'Z' marker.
+    // 1. If DTSTART names a non-UTC zone that is not an IANA zone and the document provides no
+    //    VTIMEZONE definition (or an unresolvable definition), read_until preserves the 'Z' marker.
     // 2. A value with trailing 'Z' is not a valid JSCalendar LocalDateTime, so maps_recurrence_rule
     //    returns false and unstateable_until returns true, preventing silent schedule corruption.
     // 3. For UTC events (DTSTART with 'Z'), local digits without 'Z' are returned directly and
@@ -22947,8 +22944,8 @@ fn differential_oracle_zoned_until_unresolvable_z_preservation_and_refusal() {
     // 4. For floating events (no TZID, no 'Z'), local digits without 'Z' are returned directly and
     //    maps_recurrence_rule succeeds.
 
-    // Zoned event without VTIMEZONE in document
-    let ics_missing_vtz = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:test\r\nBEGIN:VEVENT\r\nUID:evt-no-vtz\r\nDTSTART;TZID=Europe/Berlin:20260115T100000\r\nRRULE:FREQ=WEEKLY;UNTIL=20260331T120000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    // Zoned event without VTIMEZONE in document, in a zone with no IANA name
+    let ics_missing_vtz = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:test\r\nBEGIN:VEVENT\r\nUID:evt-no-vtz\r\nDTSTART;TZID=Office Time:20260115T100000\r\nRRULE:FREQ=WEEKLY;UNTIL=20260331T120000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
     let ev_no_vtz = ical_to_event(ics_missing_vtz).expect("parse missing vtz");
     let rule_no_vtz = ev_no_vtz.recurrence_rule.as_ref().unwrap();
     assert_eq!(rule_no_vtz.until.as_deref(), Some("2026-03-31T12:00:00Z"));
@@ -35867,10 +35864,17 @@ fn differential_oracle_read_vevent_definition_and_zoned_ends_in_resolution() {
     assert_eq!(zoned_named.name, Some("America/New_York"));
     assert!(zoned_named.observances.is_none());
 
-    // When zone is non-UTC and has no observances, read_until appends Z
+    // When an IANA zone has no observances, read_until converts with the IANA data
     let until_zoned =
         jmap_ical::event::read_until("20260910T120000Z", jmap_ical::event::Ends::In(zoned_named));
-    assert_eq!(until_zoned, "2026-09-10T12:00:00Z");
+    assert_eq!(until_zoned, "2026-09-10T08:00:00");
+
+    // When a zone with no IANA name has no observances, read_until appends Z
+    let until_unknown = jmap_ical::event::read_until(
+        "20260910T120000Z",
+        jmap_ical::event::Ends::In(jmap_ical::event::Zoned::named(Some("Office Time"))),
+    );
+    assert_eq!(until_unknown, "2026-09-10T12:00:00Z");
 
     // 2. Floating zone (None) preserves local wall-clock digits without shifting or appending Z
     let zoned_floating = jmap_ical::event::Zoned::named(None);
@@ -45682,11 +45686,10 @@ fn differential_oracle_recurrence_until_utc_to_local_projection() {
     // In America/New_York on 2026-11-20 (EST, UTC-5), 15:00:00Z is 10:00:00 local
     assert_eq!(rule.until.as_deref(), Some("2026-11-20T10:00:00"));
 
-    // 2. Outbound serialization for zoned event retains local date-time without Z
-    // (libical reads it in the event's zone, avoiding timezone database dependency)
+    // 2. Outbound serialization for zoned event writes the UTC instant (RFC 5545 §3.3.10)
     let out = event_to_ical(&ev_google);
     let rrule_line = content_line(&out, "RRULE");
-    assert!(rrule_line.contains("UNTIL=20261120T100000"));
+    assert!(rrule_line.contains("UNTIL=20261120T150000Z"));
 
     // 3. Outbound serialization for UTC event emits trailing Z
     let mut ev_utc = ev_google.clone();
