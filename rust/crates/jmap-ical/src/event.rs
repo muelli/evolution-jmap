@@ -4144,8 +4144,7 @@ fn attendee_address(address: &str) -> Option<String> {
 ///
 /// Case-insensitively merges duplicate addresses into single entries. An
 /// `ATTENDEE` with a bare email address reads as if it named a `mailto:`
-/// URI ([`attendee_address`]). Returns `None` when the component contains no
-/// valid participants.
+/// URI. Returns `None` when the component contains no valid participants.
 pub fn read_participants(vevent: &ICalendarComponent) -> Option<BTreeMap<String, Value>> {
     let mut people: Vec<(String, Map<String, Value>)> = Vec::new();
     fn entry(
