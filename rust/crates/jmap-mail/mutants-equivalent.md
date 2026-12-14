@@ -499,16 +499,15 @@ every path below is either gated on one or only reachable through one.
   (no push pass ever fires without a real `CamelSession` driving one), so a
   `Some` that can never be upgraded behaves exactly like the `None` path
   this crate's suite already covers.
-- `crates/jmap-mail/src/store.rs:384:9` (`refresh_credentials`), `replace
-  ... with false` (`replace ... with true` is caught: see `tests/push.rs`'s
+- `refresh_credentials -> bool with false` and `with true` moved off this
+  list 2026-12-14: both are now caught (`tests/push.rs`'s
   `refreshing_the_push_headers_lets_a_stalled_subscription_reconnect` and
-  `tests/stale_token.rs`). Every path this crate can drive without a real
-  `CamelService` already returns `false` for real, the same reason
-  `tests/transport.rs`'s entry gives for `JmapTransport::refresh_credentials`.
-- `crates/jmap-mail/src/store.rs:394:12`, `delete !` (inverts `if
-  !uses_oauth2 { return false }`). Unreachable under this mutant too: this
-  line only runs once `service()` returns `Some`, which (see above) no test
-  here makes happen for real.
+  `tests/stale_token.rs`), at the current line `483:9` (was `384:9`).
+- `crates/jmap-mail/src/store.rs:493:12` (line number re-checked
+  2026-12-14, was `394:12`), `delete !` (inverts `if !uses_oauth2 { return
+  false }`). Unreachable under this mutant too: this line only runs once
+  `service()` returns `Some`, which (see above) no test here makes happen
+  for real.
 - `crates/jmap-mail/src/store.rs:1354:9` (`<impl Connected for
   JmapStore>::release_connection`), `replace ... with ()`. Exactly
   `tests/transport.rs`'s `JmapTransport::release_connection` entry: only
@@ -529,6 +528,27 @@ every path below is either gated on one or only reachable through one.
   system entirely); only `jmap-functional`'s C clients against a real
   `libcameljmap.so` exercise it, and neither mutant changes what gets
   registered (`settings_type()` still runs either way).
+
+One missed, not equivalent, found 2026-12-14 and left open: in
+`JmapStore::folders`, `crates/jmap-mail/src/store.rs:627:33`, `replace match
+guard self.is_connected() with false`. Real behaviour: if the first read of
+the connection slot finds no connection, the disk-cache hydrate runs, and
+the held tree is still empty afterwards, a connect that landed in that
+window makes `folders` retry itself instead of reporting `Disconnected`.
+The mutant always reports `Disconnected` there. This path does not need a
+real `CamelService` (the disk hydrate itself is gated on one and always
+no-ops in this crate's tests, see above; `is_connected` only reads the
+connection slot `store_connection` sets directly), so a plain
+`JmapStore::detached()` store can reach it in principle. But nothing in
+this crate's test harness holds the thread open between the slot read and
+the later `is_connected` check: the window is a handful of instructions
+with no blocking call in it, so a test can only hit it by real scheduling
+luck, which makes a passing run prove nothing and a failing run flaky
+either way. Closing this needs a test-only pause point in `folders` itself
+(the kind `tests/common/race.rs`'s `Gate` already drives for a network
+delay, not a bare lock read), which is a small production-code change, not
+a test. Left for a future claim; flagging for the race audit (item 239(a)
+of the roadmap) rather than guessing at a fix here.
 
 Three timeout, not missed: `cargo-mutants` killed the run rather than
 seeing it pass, the same `TIMEOUT`-is-not-`MISSED` case
