@@ -9,6 +9,12 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 `0.8.2-rc1` (2026-12-13) is the first release candidate for 0.8.2.
 
+- Contacts with multiple scheduling addresses (`CALADRURI`) were exported in
+  key order instead of preference rank, and scheduling URIs with leading or
+  trailing whitespace or carriage returns were emitted to Evolution. Now the
+  contact mapping sorts `CALADRURI` lines by `(pref, key)` and skips
+  unroundtrippable scheduling URIs in both directions so preferred addresses
+  appear first and server entries stay intact.
 - A reminder of one moved or changed occurrence of a repeating event lost its
   own text: it showed the text of the series reminder. Now the text reaches the
   server and comes back.

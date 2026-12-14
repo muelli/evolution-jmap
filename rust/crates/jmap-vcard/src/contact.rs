@@ -488,7 +488,7 @@ pub fn states_calendar(calendar: &Calendar) -> bool {
 
 /// Whether a scheduling address has a URI a `CALADRURI` line can state.
 pub fn states_scheduling_address(address: &SchedulingAddress) -> bool {
-    !address.uri.is_empty()
+    !address.uri.is_empty() && !edged_with_whitespace(&address.uri) && !address.uri.contains('\r')
 }
 
 /// The vCard property a mapped calendar kind is stated on.
@@ -1729,8 +1729,10 @@ pub fn card_to_vcard(card: &ContactCard) -> String {
         note_label(&mut labels, &entries, calendar.label.as_deref());
     }
 
-    // Emit scheduling addresses on `CALADRURI` lines with stable keys.
-    for (key, address) in card.scheduling_addresses.iter().flatten() {
+    // Emit scheduling addresses on `CALADRURI` lines in `(pref, key)` order with stable keys.
+    let mut scheduling_addresses: Vec<_> = card.scheduling_addresses.iter().flatten().collect();
+    scheduling_addresses.sort_by_key(|(key, address)| (address.pref.unwrap_or(u32::MAX), *key));
+    for (key, address) in scheduling_addresses {
         if !states_scheduling_address(address) {
             continue;
         }
@@ -2602,8 +2604,8 @@ pub fn vcard_to_card(vcard: &str) -> Result<ContactCard, VCardError> {
                 calendars.insert(entry_key(entry, "c", &calendars), calendar);
             }
             "CALADRURI" => {
-                let uri = entry_text(entry);
-                if uri.is_empty() {
+                let mut address = SchedulingAddress::new(entry_text(entry));
+                if !states_scheduling_address(&address) {
                     continue;
                 }
                 let mut contexts = None;
@@ -2619,7 +2621,6 @@ pub fn vcard_to_card(vcard: &str) -> Result<ContactCard, VCardError> {
                         _ => label = Some(clean.to_owned()),
                     }
                 }
-                let mut address = SchedulingAddress::new(uri);
                 address.contexts = contexts;
                 address.pref = read_pref(entry);
                 address.label = label;

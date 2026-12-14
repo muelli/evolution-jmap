@@ -2076,3 +2076,112 @@ fn vcard4_related_uri_imports_and_survives_clearing_visible_relation() {
         );
     }
 }
+
+#[test]
+fn scheduling_addresses_order_by_pref_and_skip_unroundtrippable_uris() {
+    let fixture = Fixture::start();
+    let sync = fixture.sync();
+
+    let mut card = jmap_proto::contacts::ContactCard::simple(
+        fixture.ours.clone(),
+        "Ada Lovelace",
+        "ada@example.com",
+    );
+    card.scheduling_addresses = Some(
+        [
+            (
+                "s1".to_owned(),
+                jmap_proto::contacts::SchedulingAddress::new("mailto:secondary@example.com")
+                    .with_pref(2),
+            ),
+            (
+                "s2".to_owned(),
+                jmap_proto::contacts::SchedulingAddress::new("mailto:primary@example.com")
+                    .with_pref(1),
+            ),
+            (
+                "s_pad".to_owned(),
+                jmap_proto::contacts::SchedulingAddress::new(" mailto:padded@example.com"),
+            ),
+        ]
+        .into(),
+    );
+    let assigned = fixture
+        .client()
+        .contact_create(&fixture.account_id, &card)
+        .expect("contact_create")
+        .id
+        .expect("assigned id");
+
+    let uid_c = CString::new(assigned.as_str()).unwrap();
+    let mut loaded: *mut EContact = ptr::null_mut();
+    let mut loaded_extra: *mut gchar = ptr::null_mut();
+    let mut error: *mut GError = ptr::null_mut();
+
+    unsafe {
+        let load_ok = ops::load_contact(
+            &sync,
+            uid_c.as_ptr(),
+            ptr::null(),
+            &mut loaded,
+            &mut loaded_extra,
+            &mut error,
+        );
+        assert_eq!(load_ok, GTRUE);
+        assert!(error.is_null());
+        assert!(!loaded.is_null());
+        let base_extra = take_string(&mut loaded_extra);
+
+        let vcard = marshal::vcard_from_contact(loaded).expect("vcard_from_contact");
+        let unfolded = vcard.replace("\r\n ", "").replace("\r\n\t", "");
+        let caladruri: Vec<&str> = unfolded
+            .lines()
+            .filter(|line| line.starts_with("CALADRURI"))
+            .collect();
+        assert_eq!(
+            caladruri,
+            vec![
+                "CALADRURI;X-JMAP-KEY=s2:mailto:primary@example.com",
+                "CALADRURI;X-JMAP-KEY=s1:mailto:secondary@example.com",
+            ],
+            "expected CALADRURI ordered by pref and without padded URI, got:\n{unfolded}"
+        );
+
+        // Save an unrelated note edit: server schedulingAddresses including s_pad stay intact.
+        e_contact_set(loaded, E_CONTACT_NOTE, c"Edited note".as_ptr().cast());
+        let base_c = CString::new(base_extra).unwrap();
+        let mut new_uid: *mut gchar = ptr::null_mut();
+        let mut new_extra: *mut gchar = ptr::null_mut();
+        let update_ok = ops::save_contact(
+            &sync,
+            GTRUE,
+            E_CONFLICT_RESOLUTION_KEEP_LOCAL,
+            loaded,
+            base_c.as_ptr(),
+            &mut new_uid,
+            &mut new_extra,
+            &mut error,
+        );
+        assert_eq!(update_ok, GTRUE);
+        assert!(error.is_null());
+        let _ = take_string(&mut new_uid);
+        let _ = take_string(&mut new_extra);
+        marshal::contact_unref(loaded);
+
+        let updated = fixture
+            .client()
+            .contact_get(&fixture.account_id, &[assigned])
+            .expect("contact_get after update")
+            .list
+            .into_iter()
+            .next()
+            .expect("updated card");
+        let sched = updated
+            .scheduling_addresses
+            .as_ref()
+            .expect("schedulingAddresses preserved");
+        assert_eq!(sched["s1"].uri, "mailto:secondary@example.com");
+        assert_eq!(sched["s2"].uri, "mailto:primary@example.com");
+        assert_eq!(sched["s_pad"].uri, " mailto:padded@example.com");
+    }
+}
