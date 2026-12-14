@@ -12,10 +12,11 @@ use eds_sys::{
     E_CONFLICT_RESOLUTION_KEEP_LOCAL, E_CONFLICT_RESOLUTION_KEEP_SERVER,
     E_CONFLICT_RESOLUTION_USE_NEWER, E_CONFLICT_RESOLUTION_WRITE_COPY, E_CONTACT_ANNIVERSARY,
     E_CONTACT_BIRTH_DATE, E_CONTACT_EMAIL_1, E_CONTACT_EMAIL_2, E_CONTACT_HOMEPAGE_URL,
-    E_CONTACT_IS_LIST, E_CONTACT_NOTE, E_CONTACT_PGP_CERT, E_CONTACT_PHONE_ASSISTANT,
-    E_CONTACT_PHONE_CALLBACK, E_CONTACT_PHONE_CAR, E_CONTACT_PHONE_COMPANY, E_CONTACT_PHONE_ISDN,
-    E_CONTACT_PHONE_RADIO, E_CONTACT_PHONE_TELEX, E_CONTACT_PHONE_TTYTDD, E_CONTACT_X509_CERT,
-    EBookMetaBackendInfo, EConflictResolution, EContact, EContactCert, e_book_client_error_quark,
+    E_CONTACT_IS_LIST, E_CONTACT_MANAGER, E_CONTACT_NOTE, E_CONTACT_PGP_CERT,
+    E_CONTACT_PHONE_ASSISTANT, E_CONTACT_PHONE_CALLBACK, E_CONTACT_PHONE_CAR,
+    E_CONTACT_PHONE_COMPANY, E_CONTACT_PHONE_ISDN, E_CONTACT_PHONE_RADIO, E_CONTACT_PHONE_TELEX,
+    E_CONTACT_PHONE_TTYTDD, E_CONTACT_SPOUSE, E_CONTACT_X509_CERT, EBookMetaBackendInfo,
+    EConflictResolution, EContact, EContactCert, e_book_client_error_quark,
     e_book_meta_backend_info_free, e_client_error_quark, e_contact_cert_free, e_contact_get,
     e_contact_get_const, e_contact_set,
 };
@@ -1924,5 +1925,154 @@ fn vcard4_adr_cc_geo_tz_import_and_survive_edits() {
             Some("geo:51.5339,9.9355;u=20")
         );
         assert_eq!(updated_addr.time_zone.as_deref(), Some("Europe/Berlin"));
+    }
+}
+
+#[test]
+fn vcard4_related_uri_imports_and_survives_clearing_visible_relation() {
+    let fixture = Fixture::start();
+    let sync = fixture.sync();
+
+    let vcard = concat!(
+        "BEGIN:VCARD\r\n",
+        "VERSION:4.0\r\n",
+        "FN:Ada Lovelace\r\n",
+        "RELATED;TYPE=spouse:urn:uuid:f81d4fae-7dec-11d0-a765-00a0c91e6bf6\r\n",
+        "RELATED;TYPE=\"co-worker,friend\":mailto:bob@example.com\r\n",
+        "RELATED;TYPE=manager:Charles Babbage\r\n",
+        "NOTE:Original note\r\n",
+        "END:VCARD\r\n",
+    );
+    let contact = marshal::contact_from_vcard(vcard);
+    assert!(!contact.is_null());
+
+    let mut new_uid: *mut gchar = ptr::null_mut();
+    let mut new_extra: *mut gchar = ptr::null_mut();
+    let mut error: *mut GError = ptr::null_mut();
+
+    unsafe {
+        let ok = ops::save_contact(
+            &sync,
+            GFALSE,
+            E_CONFLICT_RESOLUTION_KEEP_LOCAL,
+            contact,
+            ptr::null(),
+            &mut new_uid,
+            &mut new_extra,
+            &mut error,
+        );
+        assert_eq!(ok, GTRUE);
+        assert!(error.is_null());
+        let assigned = take_string(&mut new_uid);
+        let extra = take_string(&mut new_extra);
+        marshal::contact_unref(contact);
+
+        let stored = fixture
+            .client()
+            .contact_get(&fixture.account_id, &[Id::new(assigned.clone())])
+            .expect("contact_get")
+            .list
+            .into_iter()
+            .next()
+            .expect("stored card");
+
+        let stored_rel = stored.related_to.as_ref().expect("stored relatedTo");
+        assert_eq!(
+            stored_rel["urn:uuid:f81d4fae-7dec-11d0-a765-00a0c91e6bf6"].relation,
+            Some([("spouse".to_owned(), json!(true))].into())
+        );
+        assert_eq!(
+            stored_rel["mailto:bob@example.com"].relation,
+            Some(
+                [
+                    ("co-worker".to_owned(), json!(true)),
+                    ("friend".to_owned(), json!(true)),
+                ]
+                .into()
+            )
+        );
+        assert_eq!(
+            stored_rel["Charles Babbage"].relation,
+            Some([("manager".to_owned(), json!(true))].into())
+        );
+
+        // Reload into EDS: only the plain-name manager appears, and URI keys stay hidden.
+        let uid_c = CString::new(assigned.clone()).unwrap();
+        let mut loaded: *mut EContact = ptr::null_mut();
+        let mut loaded_extra: *mut gchar = ptr::null_mut();
+        let load_ok = ops::load_contact(
+            &sync,
+            uid_c.as_ptr(),
+            ptr::null(),
+            &mut loaded,
+            &mut loaded_extra,
+            &mut error,
+        );
+        assert_eq!(load_ok, GTRUE);
+        assert!(error.is_null());
+        assert!(!loaded.is_null());
+        let loaded_extra_str = take_string(&mut loaded_extra);
+        let base_extra = if loaded_extra_str.is_empty() {
+            extra
+        } else {
+            loaded_extra_str
+        };
+
+        let spouse_ptr = e_contact_get_const(loaded, E_CONTACT_SPOUSE).cast::<std::ffi::c_char>();
+        assert!(
+            spouse_ptr.is_null() || CStr::from_ptr(spouse_ptr).to_str().unwrap().is_empty(),
+            "URI spouse must not appear in EDS Spouse field"
+        );
+        let manager_ptr = e_contact_get_const(loaded, E_CONTACT_MANAGER).cast::<std::ffi::c_char>();
+        assert!(!manager_ptr.is_null());
+        assert_eq!(
+            CStr::from_ptr(manager_ptr).to_str().unwrap(),
+            "Charles Babbage"
+        );
+
+        // Clear the sole visible relation and edit the note: hidden URI relations must survive.
+        e_contact_set(loaded, E_CONTACT_MANAGER, c"".as_ptr().cast());
+        e_contact_set(loaded, E_CONTACT_NOTE, c"Updated note".as_ptr().cast());
+        let base_c = CString::new(base_extra).unwrap();
+        let update_ok = ops::save_contact(
+            &sync,
+            GTRUE,
+            E_CONFLICT_RESOLUTION_KEEP_LOCAL,
+            loaded,
+            base_c.as_ptr(),
+            &mut new_uid,
+            &mut new_extra,
+            &mut error,
+        );
+        assert_eq!(update_ok, GTRUE);
+        assert!(error.is_null());
+        let _ = take_string(&mut new_uid);
+        let _ = take_string(&mut new_extra);
+        marshal::contact_unref(loaded);
+
+        let updated = fixture
+            .client()
+            .contact_get(&fixture.account_id, &[Id::new(assigned)])
+            .expect("contact_get after update")
+            .list
+            .into_iter()
+            .next()
+            .expect("updated card");
+        let updated_rel = updated.related_to.as_ref().expect("updated relatedTo");
+        assert!(!updated_rel.contains_key("Charles Babbage"));
+        assert_eq!(
+            updated_rel["urn:uuid:f81d4fae-7dec-11d0-a765-00a0c91e6bf6"].relation,
+            Some([("spouse".to_owned(), json!(true))].into())
+        );
+        assert_eq!(
+            updated_rel["mailto:bob@example.com"].relation,
+            Some(
+                [
+                    ("co-worker".to_owned(), json!(true)),
+                    ("friend".to_owned(), json!(true)),
+                ]
+                .into()
+            )
+        );
     }
 }

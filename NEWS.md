@@ -9,6 +9,12 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 `0.8.2-rc1` (2026-12-13) is the first release candidate for 0.8.2.
 
+- Importing vCard 4.0 `.vcf` files dropped `RELATED` entries keyed by a URI
+  (such as `urn:uuid:...` or `mailto:...`) and lost extra relation types when
+  a `RELATED` line carried multiple `TYPE` values. Now the contact mapping
+  imports valid `RELATED` URI keys and multi-valued `TYPE` parameters into
+  `relatedTo`, while keeping URI keys out of Evolution's plain-name relation
+  fields and preserving them on the server across edits.
 - A save of a contact list in Evolution could delete the email addresses of
   the group itself on the server. Evolution shows only the members of a list,
   so now the save keeps the group addresses.

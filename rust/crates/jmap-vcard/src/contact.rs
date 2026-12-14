@@ -22,7 +22,7 @@ use jmap_proto::contacts::{
     Organization, Relation, SchedulingAddress, Title,
 };
 use jmap_proto::text::{
-    caret_decoded, caret_encoded, fold_overlong_lines, has_uri_scheme, uri_scheme,
+    caret_decoded, caret_encoded, fold_overlong_lines, has_uri_scheme, split_uri, uri_scheme,
 };
 use serde_json::{Map, Value, json};
 
@@ -538,6 +538,82 @@ fn names_a_person(key: &str) -> bool {
 /// Whether `value` starts with an RFC 3986 scheme and `:`.
 fn names_a_uri(value: &str) -> bool {
     has_uri_scheme(value)
+}
+
+/// Whether `value` is a usable RFC 3986 URI key for a vCard 4.0 `RELATED` entry.
+fn names_a_related_uri(value: &str) -> bool {
+    split_uri(value).is_some_and(|(_, rest)| {
+        !rest.is_empty()
+            && !value
+                .chars()
+                .any(|ch| ch.is_whitespace() || ch.is_control())
+    })
+}
+
+/// Reads the JSContact `relatedTo` key from a vCard 4.0 `RELATED` entry.
+///
+/// Accepts RFC 3986 URIs (RFC 6350 §6.6.6 default `VALUE=uri`) and plain
+/// person names (`VALUE=text` or untyped). Rejects explicit `VALUE=uri` with
+/// a non-URI value, unsupported `VALUE` types, empty values, and malformed URIs.
+fn read_related_key(entry: &VCardEntry) -> Option<String> {
+    let key = entry_text(entry);
+    let value_type = entry_param(entry, "VALUE");
+    let accepted = match value_type.as_deref() {
+        Some(kind) if kind.eq_ignore_ascii_case("uri") => names_a_related_uri(&key),
+        Some(kind) if kind.eq_ignore_ascii_case("text") => {
+            names_a_person(&key) || names_a_related_uri(&key)
+        }
+        Some(_) => false,
+        None => names_a_person(&key) || names_a_related_uri(&key),
+    };
+    accepted.then_some(key)
+}
+
+/// Normalizes a single relation type token to its JSContact `relatedTo` key.
+fn normalize_relation_type(clean: &str) -> String {
+    match clean.to_ascii_lowercase().as_str() {
+        "spouse" | "partner" => SPOUSE_RELATION.to_owned(),
+        "manager" => MANAGER_RELATION.to_owned(),
+        "assistant" => ASSISTANT_RELATION.to_owned(),
+        other => other.to_owned(),
+    }
+}
+
+/// Reads all JSContact relation types from a vCard 4.0 `RELATED` entry.
+///
+/// Collects comma-separated and repeated `TYPE` parameters, ignores `PREF`
+/// tokens, falls back to any companion Apple `X-ABLabel`, and defaults to
+/// `"contact"` when no relation type is stated.
+fn read_related_types(entry: &VCardEntry, group_labels: &BTreeMap<&str, String>) -> Vec<String> {
+    let mut types = Vec::new();
+    for param in &entry.params {
+        if !param.name.as_str().eq_ignore_ascii_case("TYPE") {
+            continue;
+        }
+        let raw = param_text(&param.value);
+        for token in raw.trim_matches('"').split(',') {
+            let clean = clean_apple_label(token.trim().trim_matches('"'));
+            if clean.is_empty() || clean.eq_ignore_ascii_case("pref") {
+                continue;
+            }
+            let normalized = normalize_relation_type(clean);
+            if !types.contains(&normalized) {
+                types.push(normalized);
+            }
+        }
+    }
+    if !types.is_empty() {
+        return types;
+    }
+    if let Some(group) = entry.group.as_deref()
+        && let Some(raw_label) = group_labels.get(group)
+    {
+        let clean = clean_apple_label(raw_label);
+        if !clean.is_empty() {
+            return vec![normalize_relation_type(clean)];
+        }
+    }
+    vec!["contact".to_owned()]
 }
 
 /// Whether this media entry can be emitted as `PHOTO`.
@@ -1761,6 +1837,64 @@ pub fn card_to_vcard(card: &ContactCard) -> String {
     fold_overlong_lines(out)
 }
 
+/// Unpacks quoted comma-separated `TYPE="a,b"` parameters on `RELATED` lines
+/// into repeated `TYPE` parameters so `calcard` does not drop non-IANA tokens
+/// (such as `manager`, `assistant`, or custom relation labels).
+fn normalize_related_type_params(header: &str) -> Option<String> {
+    let mut changed = false;
+    let mut parts = Vec::new();
+    let mut start = 0;
+    let mut in_quotes = false;
+    for (idx, ch) in header.char_indices() {
+        match ch {
+            '"' => in_quotes = !in_quotes,
+            ';' if !in_quotes => {
+                parts.push(&header[start..idx]);
+                start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&header[start..]);
+
+    let mut out = String::with_capacity(header.len());
+    for (i, part) in parts.iter().enumerate() {
+        if i > 0 {
+            out.push(';');
+        }
+        if i > 0
+            && let Some((name, val)) = part.split_once('=')
+            && name.trim().eq_ignore_ascii_case("TYPE")
+            && val.len() >= 2
+            && val.starts_with('"')
+            && val.ends_with('"')
+            && val[1..val.len() - 1].contains(',')
+        {
+            changed = true;
+            let inner = &val[1..val.len() - 1];
+            let mut first = true;
+            for token in inner.split(',') {
+                if !first {
+                    out.push(';');
+                }
+                first = false;
+                out.push_str(name);
+                out.push('=');
+                if token.contains([';', ':']) {
+                    out.push('"');
+                    out.push_str(token);
+                    out.push('"');
+                } else {
+                    out.push_str(token);
+                }
+            }
+        } else {
+            out.push_str(part);
+        }
+    }
+    changed.then_some(out)
+}
+
 /// Normalize extended ISO 8601 values on calendar properties before `calcard`
 /// parses them.
 ///
@@ -1792,6 +1926,7 @@ fn normalize_vcard_dates(vcard: &str) -> String {
             && (head_name.eq_ignore_ascii_case("KEY")
                 || (split_vcard_property_line(line_trimmed_ending).is_none()
                     && (head_name.eq_ignore_ascii_case("PHOTO")
+                        || head_name.eq_ignore_ascii_case("RELATED")
                         || is_date_property_name(head_name))));
         if needs_unfold && remaining.starts_with([' ', '\t']) {
             let mut buf = line_trimmed_ending.to_owned();
@@ -1878,6 +2013,15 @@ fn normalize_vcard_dates(vcard: &str) -> String {
                     }
                     None => {}
                 }
+            }
+            if prop_name.eq_ignore_ascii_case("RELATED")
+                && let Some(rewritten) = normalize_related_type_params(header)
+            {
+                out.push_str(&rewritten);
+                out.push(':');
+                out.push_str(value);
+                out.push_str(logical_ending);
+                continue;
             }
             if prop_name.eq_ignore_ascii_case("PHOTO") && states_base64_encoding(header) {
                 out.push_str(header);
@@ -2349,14 +2493,28 @@ pub fn vcard_to_card(vcard: &str) -> Result<ContactCard, VCardError> {
                 };
                 crypto_keys.insert(entry_key(entry, "k", &crypto_keys), key);
             }
+            "RELATED" => {
+                let Some(key) = read_related_key(entry) else {
+                    continue;
+                };
+                let relation_types = read_related_types(entry, &group_labels);
+                let entry_rel = related_to.entry(key).or_insert_with(|| {
+                    let mut v = Relation::new();
+                    v.relation = Some(BTreeMap::new());
+                    v
+                });
+                let types = entry_rel.relation.get_or_insert_with(BTreeMap::new);
+                for relation_type in relation_types {
+                    types.insert(relation_type, Value::Bool(true));
+                }
+            }
             // Keep each related-name line that EDS exposes, or save can drop data.
             // This path keys by line text and ignores `X-JMAP-KEY`.
             X_EVOLUTION_SPOUSE
             | X_EVOLUTION_MANAGER
             | X_EVOLUTION_ASSISTANT
             | "X-ABRELATEDNAMES"
-            | "X-AB-RELATED-NAMES"
-            | "RELATED" => {
+            | "X-AB-RELATED-NAMES" => {
                 let name = entry_text(entry);
                 if !names_a_person(&name) {
                     continue;
@@ -2367,44 +2525,14 @@ pub fn vcard_to_card(vcard: &str) -> Result<ContactCard, VCardError> {
                     MANAGER_RELATION.to_owned()
                 } else if name_upper == X_EVOLUTION_ASSISTANT {
                     ASSISTANT_RELATION.to_owned()
-                } else if name_upper == "RELATED" {
-                    if entry_has_type(entry, "spouse") || entry_has_type(entry, "partner") {
-                        SPOUSE_RELATION.to_owned()
-                    } else if entry_has_type(entry, "manager") {
-                        MANAGER_RELATION.to_owned()
-                    } else if entry_has_type(entry, "assistant") {
-                        ASSISTANT_RELATION.to_owned()
-                    } else if let Some(type_param) = entry_param(entry, "TYPE") {
-                        let clean = clean_apple_label(&type_param);
-                        if clean.is_empty() {
-                            "contact".to_owned()
-                        } else {
-                            clean.to_ascii_lowercase()
-                        }
-                    } else if let Some(group) = entry.group.as_deref()
-                        && let Some(raw_label) = group_labels.get(group)
-                    {
-                        let clean = clean_apple_label(raw_label);
-                        match clean.to_ascii_lowercase().as_str() {
-                            "spouse" | "partner" => SPOUSE_RELATION.to_owned(),
-                            "manager" => MANAGER_RELATION.to_owned(),
-                            "assistant" => ASSISTANT_RELATION.to_owned(),
-                            other if !other.is_empty() => other.to_owned(),
-                            _ => "contact".to_owned(),
-                        }
-                    } else {
-                        "contact".to_owned()
-                    }
                 } else if let Some(group) = entry.group.as_deref()
                     && let Some(raw_label) = group_labels.get(group)
                 {
                     let clean = clean_apple_label(raw_label);
-                    match clean.to_ascii_lowercase().as_str() {
-                        "spouse" | "partner" => SPOUSE_RELATION.to_owned(),
-                        "manager" => MANAGER_RELATION.to_owned(),
-                        "assistant" => ASSISTANT_RELATION.to_owned(),
-                        other if !other.is_empty() => other.to_owned(),
-                        _ => "contact".to_owned(),
+                    if clean.is_empty() {
+                        "contact".to_owned()
+                    } else {
+                        normalize_relation_type(clean)
                     }
                 } else {
                     continue;
@@ -2414,11 +2542,8 @@ pub fn vcard_to_card(vcard: &str) -> Result<ContactCard, VCardError> {
                     v.relation = Some(BTreeMap::new());
                     v
                 });
-                if let Some(types) = &mut entry_rel.relation {
-                    types.insert(relation_type, Value::Bool(true));
-                } else {
-                    entry_rel.relation = Some([(relation_type, Value::Bool(true))].into());
-                }
+                let types = entry_rel.relation.get_or_insert_with(BTreeMap::new);
+                types.insert(relation_type, Value::Bool(true));
             }
             "BDAY"
             | "ANNIVERSARY"
