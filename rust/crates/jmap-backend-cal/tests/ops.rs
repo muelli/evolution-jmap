@@ -3216,3 +3216,160 @@ END:VCALENDAR\r\n";
         "libical rejected:\n{loaded}"
     );
 }
+
+#[test]
+fn recurring_event_draws_server_keyed_participant_and_rich_location_overrides_and_preserves_them_on_rename()
+ {
+    let fixture = Fixture::start();
+    let sync = fixture.sync();
+
+    let id = fixture.seed(&fixture.ours, "Weekly Sync", "2026-10-06T10:00:00");
+    let expected_overrides = json!({
+        "2026-10-20T10:00:00": {
+            "participants/alice-id/participationStatus": "declined"
+        },
+        "2026-10-27T10:00:00": {
+            "locations/room-a/name": "Room B"
+        }
+    });
+    fixture
+        .client()
+        .event_update(
+            &fixture.account_id,
+            &id,
+            json!({
+                "timeZone": "Europe/Berlin",
+                "duration": "PT1H",
+                "recurrenceRule": {
+                    "@type": "RecurrenceRule",
+                    "frequency": "weekly"
+                },
+                "locations": {
+                    "room-a": {
+                        "@type": "Location",
+                        "name": "Room A",
+                        "description": "1st floor"
+                    }
+                },
+                "participants": {
+                    "org-id": {
+                        "@type": "Participant",
+                        "name": "Organizer",
+                        "email": "org@example.com",
+                        "calendarAddress": "mailto:org@example.com",
+                        "sendTo": {"imip": "mailto:org@example.com"},
+                        "roles": {"owner": true}
+                    },
+                    "alice-id": {
+                        "@type": "Participant",
+                        "name": "Alice",
+                        "email": "alice@example.com",
+                        "calendarAddress": "mailto:alice@example.com",
+                        "sendTo": {"imip": "mailto:alice@example.com"},
+                        "roles": {"attendee": true},
+                        "participationStatus": "needs-action"
+                    }
+                },
+                "recurrenceOverrides": expected_overrides
+            }),
+        )
+        .unwrap();
+
+    let extra = loaded_extra(&sync, &id);
+    assert!(
+        !extra.contains("RDATE"),
+        "server-keyed participant and rich location overrides must load as detached VEVENTs:\n{extra}"
+    );
+
+    // Split all VEVENT blocks from the loaded VCALENDAR.
+    let mut vevents = Vec::new();
+    let mut rest = extra.as_str();
+    while let Some(start) = rest.find("BEGIN:VEVENT") {
+        let after = &rest[start..];
+        let end = after.find("END:VEVENT").expect("END:VEVENT");
+        vevents.push(format!("{}END:VEVENT\r\n", &after[..end]));
+        rest = &after[end + "END:VEVENT".len()..];
+    }
+    assert_eq!(
+        vevents.len(),
+        3,
+        "expected master plus two detached instances:\n{extra}"
+    );
+    let rsvp_vevent = vevents[1].replace("\r\n ", "");
+    assert!(
+        rsvp_vevent.contains("RECURRENCE-ID;TZID=Europe/Berlin:20261020T100000"),
+        "{rsvp_vevent}"
+    );
+    assert!(
+        rsvp_vevent.contains("PARTSTAT=DECLINED"),
+        "detached RSVP occurrence must show Alice as declined:\n{rsvp_vevent}"
+    );
+    let room_vevent = vevents[2].replace("\r\n ", "");
+    assert!(
+        room_vevent.contains("RECURRENCE-ID;TZID=Europe/Berlin:20261027T100000"),
+        "{room_vevent}"
+    );
+    assert!(
+        room_vevent.contains("LOCATION;X-JMAP-KEY=room-a:Room B"),
+        "detached room occurrence must show Room B:\n{room_vevent}"
+    );
+
+    // Rename only the master SUMMARY and save all three instances through EDS.
+    let renamed_master = vevents[0].replacen(
+        "SUMMARY:Weekly Sync\r\n",
+        "SUMMARY:Weekly Sync (Renamed)\r\n",
+        1,
+    );
+    let components = [
+        instance(&renamed_master),
+        instance(&vevents[1]),
+        instance(&vevents[2]),
+    ];
+    let list = instance_list(&components);
+    let extra_c = CString::new(extra).unwrap();
+    let mut new_uid: *mut gchar = ptr::null_mut();
+    let mut new_extra: *mut gchar = ptr::null_mut();
+    let mut error: *mut GError = ptr::null_mut();
+    unsafe {
+        let ok = ops::save_component(
+            &sync,
+            GTRUE,
+            E_CONFLICT_RESOLUTION_KEEP_LOCAL,
+            list,
+            extra_c.as_ptr(),
+            ptr::null_mut(),
+            Itip::Suppress,
+            &mut new_uid,
+            &mut new_extra,
+            &mut error,
+        );
+        assert_eq!(ok, GTRUE);
+        assert!(error.is_null());
+        let _ = take_string(&mut new_uid);
+        let _ = take_string(&mut new_extra);
+        drop_instances(list, &components);
+    }
+
+    // Server title updates while recurrenceOverrides, server participant keys, and location description stay intact.
+    let stored = fixture
+        .client()
+        .event_get(&fixture.account_id, std::slice::from_ref(&id))
+        .unwrap()
+        .list
+        .into_iter()
+        .next()
+        .expect("event exists after rename");
+    assert_eq!(stored.title.as_deref(), Some("Weekly Sync (Renamed)"));
+    assert_eq!(
+        serde_json::to_value(stored.recurrence_overrides).unwrap(),
+        expected_overrides
+    );
+    assert_eq!(
+        stored.locations.as_ref().unwrap()["room-a"]["description"],
+        json!("1st floor")
+    );
+    assert_eq!(
+        stored.participants.as_ref().unwrap()["alice-id"]["sendTo"]["imip"],
+        json!("mailto:alice@example.com")
+    );
+}

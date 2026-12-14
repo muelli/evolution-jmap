@@ -2558,18 +2558,65 @@ fn modified_instance(event: &CalendarEvent, id: &str, patch: &Value) -> Option<C
     instance.extra = event.extra.clone();
 
     let mut modified = false;
+    let mut check_locations = false;
+    let mut check_participants = false;
     for (name, value) in &fields {
-        if !draws_override_field(event, name, value) {
-            continue;
-        }
-        // Whole maps, checked above: the instance's lines state them as given.
-        if name == "locations" || name == "participants" {
-            let map = serde_json::from_value(value.clone()).ok();
-            match name.as_str() {
-                "locations" => instance.locations = map,
-                _ => instance.participants = map,
+        match name.as_str() {
+            // Draw rich, multi-entry, or server-keyed location and participant
+            // overrides for display even when `draws_override_field` refuses
+            // them for whole-map save replacement (`restated_exactly`).
+            "locations" => {
+                if value.is_null() {
+                    instance.locations = None;
+                    if !fields.contains_key("mainLocationId") {
+                        instance.main_location_id = None;
+                    }
+                    modified = true;
+                } else if let Some(entries) = value.as_object() {
+                    let map: BTreeMap<String, Value> = entries
+                        .iter()
+                        .map(|(key, entry)| (key.clone(), entry.clone()))
+                        .collect();
+                    instance.locations = (!map.is_empty()).then_some(map);
+                    if draws_override_field(event, name, value) {
+                        modified = true;
+                    } else {
+                        check_locations = true;
+                    }
+                }
+                continue;
             }
-            modified = true;
+            "mainLocationId" => {
+                if value.is_null() {
+                    instance.main_location_id = None;
+                    check_locations = true;
+                } else if let Some(main_id) = value.as_str().filter(|text| !text.is_empty()) {
+                    instance.main_location_id = Some(main_id.into());
+                    check_locations = true;
+                }
+                continue;
+            }
+            "participants" => {
+                if value.is_null() {
+                    instance.participants = None;
+                    modified = true;
+                } else if let Some(entries) = value.as_object() {
+                    let map: BTreeMap<String, Value> = entries
+                        .iter()
+                        .map(|(key, entry)| (key.clone(), entry.clone()))
+                        .collect();
+                    instance.participants = (!map.is_empty()).then_some(map);
+                    if draws_override_field(event, name, value) {
+                        modified = true;
+                    } else {
+                        check_participants = true;
+                    }
+                }
+                continue;
+            }
+            _ => {}
+        }
+        if !draws_override_field(event, name, value) {
             continue;
         }
         // The one restatable property that is not text. Checked above, so a null
@@ -2628,6 +2675,13 @@ fn modified_instance(event: &CalendarEvent, id: &str, patch: &Value) -> Option<C
             _ => continue,
         }
         modified = true;
+    }
+    if !modified && check_locations {
+        modified = (drawn_place(&instance), drawn_geo(&instance))
+            != (drawn_place(event), drawn_geo(event));
+    }
+    if !modified && check_participants {
+        modified = drawn_participants(&instance) != drawn_participants(event);
     }
     modified.then_some(instance)
 }

@@ -959,10 +959,19 @@ occurrence as its key. iCalendar uses three forms:
   §4.3.5: "individual properties of the occurrence can be modified by a patch".
   RFC 5545 §3.8.4.4: the `RECURRENCE-ID` "allows the reference to an individual
   instance within the recurrence set".
-- The mapping accepts a `locations` or `participants` value only if the lines
-  carry it whole: a read of the drawn lines gives the same map, keys included
-  (`restated_exactly`). For example, a location with a `description`, two
-  locations, or a guest with `sendTo` are refused.
+- For whole-map save safety (`maps_recurrence_override` and
+  `sends_recurrence_override`), the mapping accepts a `locations` or
+  `participants` value only if the lines carry it whole: a read of the drawn
+  lines gives the same map, keys included (`restated_exactly`). For example, a
+  location with a `description`, two locations, or a guest with `sendTo` or a
+  server key are refused on whole-map replacement so a save does not strip
+  them.
+- On export (`event_to_ical`), `modified_instance` still draws rich or
+  multi-entry `locations`, `mainLocationId` changes, and server-keyed or
+  rich `participants` (including per-occurrence RSVP pointer patches) onto the
+  detached `VEVENT` whenever the drawn `LOCATION`, `GEO`, `ORGANIZER`, or
+  `ATTENDEE` lines differ from the series. Metadata-only map overrides that
+  produce identical lines stay as `RDATE`s.
 - A patch key can be a pointer, for example `locations/l1/name` (RFC 8984
   §1.4.9). The mapping applies it to the series value first
   (`override_fields`). A pointer to a missing entry, or two keys where one is
@@ -982,8 +991,11 @@ occurrence as its key. iCalendar uses three forms:
   series.
 - An instance `VEVENT` starts as a copy of the series. It inherits everything,
   including participants, places and links. Then the mapping applies the patch
-  fields that `draws_override_field` accepts. A `locations` or `participants`
-  field replaces the whole map. `null` removes it from the instance.
+  fields that `draws_override_field` accepts, plus `locations`,
+  `mainLocationId`, and `participants` overrides (including rich entries and
+  server keys) when their drawn lines differ from the series. A `locations` or
+  `participants` field replaces the whole map; `null` or `{}` removes it from
+  the instance.
 - The mapping writes `RECURRENCE-ID` in the zone of the series. It names the
   occurrence that the rule generated. The mapping writes the instance `DTSTART`
   in the own zone of the instance.

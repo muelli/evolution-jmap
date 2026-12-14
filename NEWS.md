@@ -9,6 +9,14 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 `0.8.2-rc1` (2026-12-13) is the first release candidate for 0.8.2.
 
+- Recurring events with per-occurrence participant overrides (such as
+  single-occurrence RSVPs with server keys or `sendTo`), rich or multi-entry
+  location overrides (such as locations carrying a `description`), or
+  `mainLocationId` overrides were hidden in Evolution and shown as plain
+  `RDATE` occurrences. Now the calendar mapping renders those occurrences as
+  detached `VEVENT`s with their overridden `ATTENDEE`, `ORGANIZER`, `LOCATION`,
+  and `GEO` lines while keeping whole-map save guards intact so unrelated
+  series edits preserve the server's `recurrenceOverrides`.
 - Importing `.ics` files or invitations with HTML or styled descriptions in
   `X-ALT-DESC` (Evolution and Outlook) or RFC 9073 `STYLED-DESCRIPTION`
   (`VALUE=TEXT`) dropped the rich body and its `descriptionContentType`. Now
