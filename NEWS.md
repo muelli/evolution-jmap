@@ -9,6 +9,12 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 `0.8.2-rc1` (2026-12-13) is the first release candidate for 0.8.2.
 
+- Events with multiple locations and a `mainLocationId` ignored
+  `mainLocationId` and showed the alphabetically first location and `GEO`
+  coordinates in Evolution. Now the calendar mapping prefers the
+  `mainLocationId` entry (including on detached recurrence instances) before
+  falling back to key order, while keeping all server locations and
+  `mainLocationId` intact on unrelated edits.
 - Importing vCard 4.0 `.vcf` files dropped `KIND:group` contact groups and
   their `MEMBER` entries, dropped `IMPP` handles for unslotted services (such
   as Telegram, Signal, or Mastodon) along with `SERVICE-TYPE` and `USERNAME`

@@ -2931,3 +2931,112 @@ fn non_gregorian_or_malformed_rrule_create_is_refused_against_mock_server() {
     assert_eq!(rule.skip.as_deref(), Some("omit"));
     assert_eq!(rule.by_month.as_deref(), Some(&["1".to_owned()][..]));
 }
+
+/// A multi-location event whose `mainLocationId` names a non-first key must
+/// render that location for `LOCATION` and `GEO` when loaded from the mock
+/// server, and an unrelated title edit must keep both `locations` and
+/// `mainLocationId` intact on the server.
+#[test]
+fn multi_location_event_renders_main_location_id_and_preserves_it_on_edit() {
+    use jmap_proto::calendars::CalendarEvent;
+    use std::collections::BTreeMap;
+
+    let fixture = Fixture::start();
+    let sync = fixture.sync();
+
+    let mut seed = CalendarEvent::simple(
+        fixture.ours.clone(),
+        "Quarterly Review",
+        "2026-07-01T10:00:00",
+        "PT1H",
+    );
+    seed.time_zone = Some("Europe/Berlin".to_owned());
+    seed.locations = Some(BTreeMap::from([
+        (
+            "a-secondary".to_owned(),
+            json!({
+                "@type": "Location",
+                "name": "Overflow Room",
+                "coordinates": "geo:52.5200,13.4050"
+            }),
+        ),
+        (
+            "z-primary".to_owned(),
+            json!({
+                "@type": "Location",
+                "name": "Main Auditorium",
+                "coordinates": "geo:48.1351,11.5820"
+            }),
+        ),
+    ]));
+    seed.main_location_id = Some(Id::from("z-primary"));
+
+    let id = fixture
+        .client()
+        .event_create(&fixture.account_id, &seed)
+        .unwrap()
+        .id
+        .expect("server assigned id");
+
+    let extra = loaded_extra(&sync, &id);
+    let loaded = master(&extra);
+    assert!(
+        loaded.contains("LOCATION;X-JMAP-KEY=z-primary:Main Auditorium"),
+        "expected mainLocationId entry to be drawn as LOCATION:\n{loaded}"
+    );
+    assert!(
+        loaded.contains("GEO;X-JMAP-KEY=z-primary:48.1351;11.5820"),
+        "expected mainLocationId entry to be drawn as GEO:\n{loaded}"
+    );
+
+    let renamed = loaded.replace(
+        "SUMMARY:Quarterly Review",
+        "SUMMARY:Quarterly Review (Confirmed)",
+    );
+    let components = [instance(&renamed)];
+    let list = instance_list(&components);
+    let extra_c = CString::new(extra).unwrap();
+    let mut new_uid: *mut gchar = ptr::null_mut();
+    let mut new_extra: *mut gchar = ptr::null_mut();
+    let mut error: *mut GError = ptr::null_mut();
+    unsafe {
+        let ok = ops::save_component(
+            &sync,
+            GTRUE,
+            E_CONFLICT_RESOLUTION_KEEP_LOCAL,
+            list,
+            extra_c.as_ptr(),
+            ptr::null_mut(),
+            Itip::Suppress,
+            &mut new_uid,
+            &mut new_extra,
+            &mut error,
+        );
+        assert_eq!(ok, GTRUE);
+        assert!(error.is_null());
+        let _ = take_string(&mut new_uid);
+        let _ = take_string(&mut new_extra);
+        drop_instances(list, &components);
+    }
+
+    let after_rename = fixture
+        .client()
+        .event_get(&fixture.account_id, std::slice::from_ref(&id))
+        .unwrap()
+        .list
+        .into_iter()
+        .next()
+        .expect("event exists after rename");
+    assert_eq!(
+        after_rename.title.as_deref(),
+        Some("Quarterly Review (Confirmed)")
+    );
+    assert_eq!(
+        after_rename.locations, seed.locations,
+        "unrelated edit must preserve all server locations"
+    );
+    assert_eq!(
+        after_rename.main_location_id, seed.main_location_id,
+        "unrelated edit must preserve server mainLocationId"
+    );
+}

@@ -641,30 +641,38 @@ pub fn maps_virtual_locations(locations: &BTreeMap<String, Value>) -> bool {
     })
 }
 
+/// The entries of `event.locations`, yielding `event.main_location_id` first
+/// when it names an existing entry, followed by the map in key order.
+fn ordered_locations(event: &CalendarEvent) -> impl Iterator<Item = (&String, &Value)> {
+    let locations = event.locations.as_ref();
+    let main = locations
+        .zip(event.main_location_id.as_ref())
+        .and_then(|(map, id)| map.get_key_value(id.as_str()));
+    main.into_iter().chain(locations.into_iter().flatten())
+}
+
 /// The place a component shows: the key of the entry it comes from, and the
 /// name to write on the `LOCATION` line.
+///
+/// Prefers the entry named by `mainLocationId` (RFC 8984 4.2.5, jscalendarbis
+/// 3.2.6) when it has a non-empty `name`, falling back to the first named entry
+/// in key order.
 pub fn drawn_place(event: &CalendarEvent) -> Option<(&String, &str)> {
-    event
-        .locations
-        .iter()
-        .flatten()
-        .find_map(|(key, location)| Some((key, place_name(location)?)))
+    ordered_locations(event).find_map(|(key, location)| Some((key, place_name(location)?)))
 }
 
 /// The place whose coordinates a component writes on its `GEO` line: the key
 /// of the entry, then latitude and longitude as the `geo:` URI spells them.
 ///
-/// The first entry with readable coordinates wins, as `GEO` can occur only
-/// once (RFC 5545 3.6.1). Altitude and URI parameters have no `GEO` form.
+/// Prefers the entry named by `mainLocationId` when it has readable
+/// coordinates, falling back to the first entry in key order with readable
+/// coordinates, as `GEO` can occur only once (RFC 5545 3.6.1). Altitude and
+/// URI parameters have no `GEO` form.
 pub fn drawn_geo(event: &CalendarEvent) -> Option<(&String, &str, &str)> {
-    event
-        .locations
-        .iter()
-        .flatten()
-        .find_map(|(key, location)| {
-            let (latitude, longitude) = geo_uri_position(location.get("coordinates")?.as_str()?)?;
-            Some((key, latitude, longitude))
-        })
+    ordered_locations(event).find_map(|(key, location)| {
+        let (latitude, longitude) = geo_uri_position(location.get("coordinates")?.as_str()?)?;
+        Some((key, latitude, longitude))
+    })
 }
 
 /// Latitude and longitude of a `geo:` URI (RFC 5870), or `None` when the text
@@ -2225,7 +2233,7 @@ fn vevent_of_with_attachments(
         vevent = vevent.with(make_entry("LOCATION", name).with_named_param(X_JMAP_KEY, key));
     }
 
-    // Emit GEO for the first place whose coordinates are a `geo:` URI
+    // Emit GEO for the main or first place whose coordinates are a `geo:` URI
     // (RFC 5545 3.8.1.6, RFC 8984 4.2.5).
     if let Some((key, latitude, longitude)) = drawn_geo(event) {
         let entry = ICalendarEntry::new(ICalendarProperty::Geo)
@@ -2326,6 +2334,7 @@ fn modified_instance(event: &CalendarEvent, id: &str, patch: &Value) -> Option<C
     instance.privacy = event.privacy.clone();
     // Inherit baseline properties not modified by the override (RFC 8984 4.3.5).
     instance.locations = event.locations.clone();
+    instance.main_location_id = event.main_location_id.clone();
     // Inherit virtual locations from the series.
     instance.virtual_locations = event.virtual_locations.clone();
     // Inherit external links from the series.

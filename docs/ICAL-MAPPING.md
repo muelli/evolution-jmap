@@ -87,7 +87,7 @@ bis or JMAP section.
 | `PRIORITY` | `priority` | 0 to 9 | 0 to 9 | 3.3 |
 | `CLASS` | `privacy` | closed vocabulary | closed vocabulary | 3.3 |
 | `COLOR` | `color` | CSS3 names | CSS3 names | 3.3 |
-| `LOCATION` | `locations` (one entry) | yes | first named entry | 3.4 |
+| `LOCATION` | `locations` (one entry), `mainLocationId` | yes | `mainLocationId` entry, else first named entry | 3.4 |
 | `CONFERENCE` | `virtualLocations` | every line | every entry with a URI | 3.5 |
 | `ATTACH` | `links` | URI and binary values | other non-icon links and blob enclosures | 3.6 |
 | `IMAGE` | `links` with `rel: "icon"` | yes | icon links | 3.6 |
@@ -254,8 +254,10 @@ occurrence. Only `PRIVATE` or `CONFIDENTIAL` replaces it.
 
 RFC 5545 §3.6.1 allows one `LOCATION` for each `VEVENT`. JSCalendar has a map.
 
-- Out: the mapping writes the first entry in key order that has a non-empty
-  `name`, as `LOCATION;X-JMAP-KEY=<key>:<name>`.
+- Out: the mapping prefers the entry named by `mainLocationId` when it has a
+  non-empty `name`, else writes the first entry in key order that has a
+  non-empty `name`, as `LOCATION;X-JMAP-KEY=<key>:<name>`. Detached recurrence
+  instances inherit `mainLocationId` from the series.
 - In: one entry `{"@type": "Location", "name": ...}` under the `X-JMAP-KEY`, or
   `l1`.
 - `maps_locations` is true if the map has at most one entry. The entry must
@@ -268,17 +270,17 @@ RFC 5545 §3.6.1 allows one `LOCATION` for each `VEVENT`. JSCalendar has a map.
   writes the whole property (RFC 8620 §5.3 requires the parent path to exist).
 
 - `GEO` (RFC 5545 §3.8.1.6) and `coordinates` (RFC 8984 §4.2.5, a `geo:`
-  URI, RFC 5870): out, the first entry whose `coordinates` is a `geo:` URI in
-  range gives `GEO;X-JMAP-KEY=<key>:<lat>;<lon>`. Altitude and URI parameters
-  have no `GEO` form and are left out. In, a `GEO` in range becomes the
-  `coordinates` of the entry its `X-JMAP-KEY` names, else of the `LOCATION`
-  entry, else of a new entry with only `coordinates`.
+  URI, RFC 5870): out, the entry named by `mainLocationId` when its
+  `coordinates` is a `geo:` URI in range, else the first entry in key order
+  with readable `coordinates`, gives `GEO;X-JMAP-KEY=<key>:<lat>;<lon>`.
+  Altitude and URI parameters have no `GEO` form and are left out. In, a `GEO`
+  in range becomes the `coordinates` of the entry its `X-JMAP-KEY` names, else
+  of the `LOCATION` entry, else of a new entry with only `coordinates`.
 
 Lossy: the mapping does not draw `description`, `locationTypes`,
-`relativeTo`, `timeZone` and every location after the first. They stay on
-the server, because the save patches only the name. A save also does not
-send an edit of `GEO` on an event that already has a place. The mapping does
-not use `mainLocationId` to choose the drawn entry.
+`relativeTo`, `timeZone` and every location other than the drawn entry. They
+stay on the server, because the save patches only the name. A save also does
+not send an edit of `GEO` on an event that already has a place.
 
 ### 3.5 Virtual locations (`CONFERENCE`)
 
@@ -1012,7 +1014,8 @@ members that do not reach the component therefore stay on the server:
 | `calendarIds` | membership comes from the EDS source; set by the create path |
 | `isDraft`, `isOrigin`, `hideAttendees`, `mayInviteSelf`, `mayInviteOthers`, `scheduleSequence`, `scheduleUpdated` | server or scheduling state (JMAP Calendars §5) |
 | `useDefaultAlerts` | no iCalendar form (section 7.4) |
-| `locale`, `localizations`, `endTimeZone`, `mainLocationId` | no counterpart in the `VEVENT` that Evolution edits |
+| `locale`, `localizations`, `endTimeZone` | no counterpart in the `VEVENT` that Evolution edits |
+| `mainLocationId` | chooses the drawn `LOCATION` and `GEO` on output (section 3.4); not edited from iCalendar |
 | a `color` that is not a CSS3 colour name | RFC 7986 §5.9 admits only these names (section 3.3) |
 | `Location` members other than `name` and `coordinates` | section 3.4 |
 | `VirtualLocation.description` | section 3.5 |
