@@ -15,6 +15,10 @@ SPDX-License-Identifier: GPL-3.0-or-later
   imports valid `RELATED` URI keys and multi-valued `TYPE` parameters into
   `relatedTo`, while keeping URI keys out of Evolution's plain-name relation
   fields and preserving them on the server across edits.
+- With EDS 3.60, importing a vCard 4.0 `.vcf` file into a JMAP address book
+  lost relations such as children and parents. EDS renames `RELATED` to
+  `X-EVOLUTION-RELATED`, and the contact mapping did not read that name. Now
+  every relation reaches the server.
 - A save of a contact list in Evolution could delete the email addresses of
   the group itself on the server. Evolution shows only the members of a list,
   so now the save keeps the group addresses.

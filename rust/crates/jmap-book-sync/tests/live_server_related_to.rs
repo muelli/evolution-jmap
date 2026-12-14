@@ -145,3 +145,85 @@ fn adding_a_spouse_to_an_already_related_entity_merges_on_the_real_server() {
     sync.remove_contact(&saved.uid)
         .expect("ContactCard/set destroy failed against the real server");
 }
+
+/// EDS 3.60 gives a backend an imported vCard 4.0 `RELATED` line as
+/// `X-EVOLUTION-RELATED`. Confirms that a real server stores each relation,
+/// also the types with no IANA registration (`father`), and keeps them through
+/// an edit of an other field.
+#[test]
+#[ignore = "needs a real JMAP server; see docs/manual-test-live-server.md"]
+fn every_imported_relation_reaches_the_real_server_and_stays_through_an_edit() {
+    let Some(client) = connect_for_write() else {
+        eprintln!("JMAP_LIVE_SERVER_WRITE_USER/_PASSWORD not set; skipping the write-path test");
+        return;
+    };
+    let verify = connect_for_write().expect("just checked JMAP_LIVE_SERVER_WRITE_USER is set");
+    let account_id = client
+        .primary_account(CAPABILITY_CONTACTS)
+        .expect("the write-test account needs the contacts capability");
+    let address_book_id = client
+        .address_books(&account_id)
+        .unwrap()
+        .into_iter()
+        .next()
+        .expect("the write-test account needs a default address book")
+        .id
+        .expect("the server named the address book");
+    let sync = BookSync::new(client, account_id.clone(), address_book_id);
+
+    let name = format!("agent-booksync-imported-related-{}", unique_suffix());
+    let vcard = format!(
+        "BEGIN:VCARD\r\n\
+         VERSION:3.0\r\n\
+         UID:pas-id-not-a-server-id\r\n\
+         FN:{name}\r\n\
+         N:{name};;;;\r\n\
+         X-EVOLUTION-RELATED;TYPE=SPOUSE;VALUE=TEXT:Sam Example\r\n\
+         X-EVOLUTION-RELATED;TYPE=CHILD;VALUE=TEXT:Kim Example\r\n\
+         X-EVOLUTION-RELATED;TYPE=CHILD;VALUE=TEXT:Lee Example\r\n\
+         X-EVOLUTION-RELATED;TYPE=FATHER,PARENT;VALUE=TEXT:Max Example\r\n\
+         END:VCARD\r\n"
+    );
+    let saved = sync
+        .save_contact(&vcard, None)
+        .expect("ContactCard/set create failed against the real server");
+    let edited = saved
+        .vcard
+        .replace("END:VCARD\r\n", "TITLE:Engineer\r\nEND:VCARD\r\n");
+    sync.save_contact(&edited, Some(&saved.uid))
+        .expect("ContactCard/set update failed against the real server");
+
+    let fetched = verify
+        .contact_get(&account_id, &[Id::from(saved.uid.clone())])
+        .expect("ContactCard/get failed against the real server");
+    let relations: Vec<(String, Vec<String>)> = fetched.list[0]
+        .related_to
+        .clone()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(name, relation)| {
+            (
+                name,
+                relation.relation.unwrap_or_default().into_keys().collect(),
+            )
+        })
+        .collect();
+    let expected: Vec<(String, Vec<String>)> = [
+        ("Kim Example", &["child"][..]),
+        ("Lee Example", &["child"][..]),
+        ("Max Example", &["father", "parent"][..]),
+        ("Sam Example", &["spouse"][..]),
+    ]
+    .into_iter()
+    .map(|(name, kinds)| {
+        (
+            name.to_owned(),
+            kinds.iter().map(|k| (*k).to_owned()).collect(),
+        )
+    })
+    .collect();
+    assert_eq!(relations, expected);
+
+    sync.remove_contact(&saved.uid)
+        .expect("ContactCard/set destroy failed against the real server");
+}

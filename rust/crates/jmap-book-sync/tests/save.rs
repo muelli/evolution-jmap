@@ -5840,3 +5840,74 @@ fn a_photo_served_as_a_local_file_is_neither_shown_nor_sent_back() {
         "the save wrote the local-file URI back: {media:?}"
     );
 }
+
+/// The vCard 3.0 text that EDS 3.60 gives a backend for an imported vCard 4.0
+/// card with relations. The converter renames `RELATED` to
+/// `X-EVOLUTION-RELATED`.
+const IMPORTED_RELATIONS: &str = "BEGIN:VCARD\r\n\
+VERSION:3.0\r\n\
+UID:pas-id-68A2F1C400000001\r\n\
+FN:Pat Example\r\n\
+N:Example;Pat;;;\r\n\
+X-EVOLUTION-RELATED;TYPE=SPOUSE;VALUE=TEXT:Sam Example\r\n\
+X-EVOLUTION-RELATED;TYPE=CHILD;VALUE=TEXT:Kim Example\r\n\
+X-EVOLUTION-RELATED;TYPE=CHILD;VALUE=TEXT:Lee Example\r\n\
+X-EVOLUTION-RELATED;TYPE=FATHER,PARENT;VALUE=TEXT:Max Example\r\n\
+END:VCARD\r\n";
+
+fn stored_relations(fixture: &Fixture, uid: &str) -> Vec<(String, Vec<String>)> {
+    fixture
+        .card(&uid.into())
+        .related_to
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(name, relation)| {
+            let kinds = relation.relation.unwrap_or_default().into_keys().collect();
+            (name, kinds)
+        })
+        .collect()
+}
+
+/// Every relation of an imported card reaches the server, and an edit of the
+/// card keeps the relations that the contact editor cannot show.
+#[test]
+fn an_imported_card_keeps_every_relation_through_create_and_edit() {
+    let fixture = Fixture::start();
+    let sync = fixture.sync();
+    let all = vec![
+        ("Kim Example".to_owned(), vec!["child".to_owned()]),
+        ("Lee Example".to_owned(), vec!["child".to_owned()]),
+        (
+            "Max Example".to_owned(),
+            vec!["father".to_owned(), "parent".to_owned()],
+        ),
+        ("Sam Example".to_owned(), vec!["spouse".to_owned()]),
+    ];
+
+    let created = sync.save_contact(IMPORTED_RELATIONS, None).unwrap();
+    assert_eq!(
+        stored_relations(&fixture, &created.uid),
+        all,
+        "after create"
+    );
+
+    let edited = created
+        .vcard
+        .replace("END:VCARD\r\n", "TITLE:Engineer\r\nEND:VCARD\r\n");
+    let base = Base {
+        vcard: &created.vcard,
+        on_conflict: OnConflict::KeepLocal,
+    };
+    sync.save_contact_since(Some(base), &edited, Some(created.uid.as_str()))
+        .unwrap();
+    assert_eq!(stored_relations(&fixture, &created.uid), all, "after edit");
+
+    let renamed = created.vcard.replace("FN:Pat Example", "FN:Pat Q. Example");
+    sync.save_contact(&renamed, Some(created.uid.as_str()))
+        .unwrap();
+    assert_eq!(
+        stored_relations(&fixture, &created.uid),
+        all,
+        "after an edit with no base"
+    );
+}

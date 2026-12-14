@@ -226,6 +226,9 @@ const X_EVOLUTION_MANAGER: &str = "X-EVOLUTION-MANAGER";
 /// Vendor line for EDS `E_CONTACT_ASSISTANT`.
 const X_EVOLUTION_ASSISTANT: &str = "X-EVOLUTION-ASSISTANT";
 
+/// EDS 3.60 name of a vCard 4.0 `RELATED` line in vCard 3.0 text.
+const X_EVOLUTION_RELATED: &str = "X-EVOLUTION-RELATED";
+
 /// RFC 9553 §2.1.8 relation types this mapping writes on EDS relation lines.
 const SPOUSE_RELATION: &str = "spouse";
 const MANAGER_RELATION: &str = "manager";
@@ -1927,6 +1930,7 @@ fn normalize_vcard_dates(vcard: &str) -> String {
                 || (split_vcard_property_line(line_trimmed_ending).is_none()
                     && (head_name.eq_ignore_ascii_case("PHOTO")
                         || head_name.eq_ignore_ascii_case("RELATED")
+                        || head_name.eq_ignore_ascii_case(X_EVOLUTION_RELATED)
                         || is_date_property_name(head_name))));
         if needs_unfold && remaining.starts_with([' ', '\t']) {
             let mut buf = line_trimmed_ending.to_owned();
@@ -2014,7 +2018,8 @@ fn normalize_vcard_dates(vcard: &str) -> String {
                     None => {}
                 }
             }
-            if prop_name.eq_ignore_ascii_case("RELATED")
+            if (prop_name.eq_ignore_ascii_case("RELATED")
+                || prop_name.eq_ignore_ascii_case(X_EVOLUTION_RELATED))
                 && let Some(rewritten) = normalize_related_type_params(header)
             {
                 out.push_str(&rewritten);
@@ -2493,7 +2498,7 @@ pub fn vcard_to_card(vcard: &str) -> Result<ContactCard, VCardError> {
                 };
                 crypto_keys.insert(entry_key(entry, "k", &crypto_keys), key);
             }
-            "RELATED" => {
+            "RELATED" | X_EVOLUTION_RELATED => {
                 let Some(key) = read_related_key(entry) else {
                     continue;
                 };
