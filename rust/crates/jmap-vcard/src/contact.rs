@@ -273,6 +273,10 @@ pub const VENDOR_BARE_MEMBERS: &str = "evolution-jmap.org:bareMembers";
 /// Vendor property that stores display names and emails for contact-backed members.
 pub const VENDOR_MEMBER_DETAILS: &str = "evolution-jmap.org:memberDetails";
 
+/// Vendor property that stores an Apple `X-ABLabel` an `Anniversary.kind` cannot
+/// hold. RFC 9553 §2.8.1 allows only `birth`, `death`, or `wedding`.
+pub const VENDOR_ANNIVERSARY_LABEL: &str = "evolution-jmap.org:label";
+
 /// Whether `kind` states a JSContact group card (`kind: "group"`).
 pub fn states_group_kind(kind: Option<&str>) -> bool {
     kind == Some(GROUP_KIND)
@@ -2470,13 +2474,28 @@ pub fn vcard_to_card(vcard: &str) -> Result<ContactCard, VCardError> {
                 if uri.is_empty() {
                     continue;
                 }
+                let mut contexts = None;
+                let mut label = None;
+                if let Some(group) = entry.group.as_deref()
+                    && let Some(raw_label) = group_labels.get(group)
+                {
+                    let clean = clean_apple_label(raw_label);
+                    match clean.to_ascii_lowercase().as_str() {
+                        "work" | "school" => contexts = Some(serde_json::json!({"work": true})),
+                        "home" => contexts = Some(serde_json::json!({"private": true})),
+                        "other" | "" => {}
+                        _ => label = Some(clean.to_owned()),
+                    }
+                }
                 let mut calendar = Calendar::default();
                 calendar.kind = calendar_kind(&name_upper).map(str::to_owned);
                 calendar.uri = uri;
+                calendar.contexts = contexts;
                 calendar.media_type = entry_param(entry, "MEDIATYPE")
                     .map(|value| value.trim().to_owned())
                     .filter(|value| !value.is_empty());
                 calendar.pref = read_pref(entry);
+                calendar.label = label;
                 calendar.extra = BTreeMap::new();
                 calendars.insert(entry_key(entry, "c", &calendars), calendar);
             }
@@ -2485,8 +2504,23 @@ pub fn vcard_to_card(vcard: &str) -> Result<ContactCard, VCardError> {
                 if uri.is_empty() {
                     continue;
                 }
+                let mut contexts = None;
+                let mut label = None;
+                if let Some(group) = entry.group.as_deref()
+                    && let Some(raw_label) = group_labels.get(group)
+                {
+                    let clean = clean_apple_label(raw_label);
+                    match clean.to_ascii_lowercase().as_str() {
+                        "work" | "school" => contexts = Some(serde_json::json!({"work": true})),
+                        "home" => contexts = Some(serde_json::json!({"private": true})),
+                        "other" | "" => {}
+                        _ => label = Some(clean.to_owned()),
+                    }
+                }
                 let mut address = SchedulingAddress::new(uri);
+                address.contexts = contexts;
                 address.pref = read_pref(entry);
+                address.label = label;
                 scheduling_addresses.insert(entry_key(entry, "s", &scheduling_addresses), address);
             }
             "PHOTO" => {
@@ -2560,21 +2594,38 @@ pub fn vcard_to_card(vcard: &str) -> Result<ContactCard, VCardError> {
             | "X-ABDATE"
             | "X-AB-DATE" => {
                 if name_upper == "X-ABDATE" || name_upper == "X-AB-DATE" {
-                    if let Some(date) = read_entry_partial_date(entry)
-                        && let Some(group) = entry.group.as_deref()
-                        && let Some(raw_label) = group_labels.get(group)
-                    {
-                        let clean = clean_apple_label(raw_label);
-                        let kind = match clean.to_ascii_lowercase().as_str() {
-                            "anniversary" | "wedding" => "wedding".to_owned(),
-                            "birthday" | "birth" => "birth".to_owned(),
-                            other if !other.is_empty() => other.to_owned(),
-                            _ => "wedding".to_owned(),
+                    if let Some(date) = read_entry_partial_date(entry) {
+                        let raw_label = entry
+                            .group
+                            .as_deref()
+                            .and_then(|group| group_labels.get(group));
+                        let mut extra = BTreeMap::new();
+                        // RFC 9553 Section 2.8.1 allows only `birth`, `death`, or
+                        // `wedding` for `kind`. An Apple label that is none of
+                        // these has no home on `kind`; keep its text in a vendor
+                        // property instead of sending an invalid `kind` value
+                        // that a server refuses or strips.
+                        let kind = match raw_label.map(|raw| clean_apple_label(raw)) {
+                            Some(clean) => match clean.to_ascii_lowercase().as_str() {
+                                "anniversary" | "wedding" => "wedding".to_owned(),
+                                "birthday" | "birth" => "birth".to_owned(),
+                                "death" => "death".to_owned(),
+                                "" => "wedding".to_owned(),
+                                _ => {
+                                    extra.insert(
+                                        VENDOR_ANNIVERSARY_LABEL.to_owned(),
+                                        Value::String(clean.to_owned()),
+                                    );
+                                    "wedding".to_owned()
+                                }
+                            },
+                            None => "wedding".to_owned(),
                         };
                         let anniversary = {
                             let mut v = Anniversary::default();
                             v.kind = kind;
                             v.date = Some(date.json());
+                            v.extra = extra;
                             v
                         };
                         let key = entry_param(entry, X_JMAP_KEY).filter(|k| !k.is_empty());
@@ -2615,7 +2666,7 @@ pub fn vcard_to_card(vcard: &str) -> Result<ContactCard, VCardError> {
                 }
             }
             "IMPP" => {
-                let Some(entry_obj) = read_impp(entry) else {
+                let Some(entry_obj) = read_impp(entry, &group_labels) else {
                     continue;
                 };
                 online_services.insert(entry_key(entry, "s", &online_services), entry_obj);
@@ -2631,9 +2682,19 @@ pub fn vcard_to_card(vcard: &str) -> Result<ContactCard, VCardError> {
                 if handle.is_empty() {
                     continue;
                 }
-                let entry_obj = OnlineService::new()
+                let mut label = None;
+                if let Some(group) = entry.group.as_deref()
+                    && let Some(raw_label) = group_labels.get(group)
+                {
+                    let clean = clean_apple_label(raw_label);
+                    if !clean.is_empty() && !clean.eq_ignore_ascii_case("other") {
+                        label = Some(clean.to_owned());
+                    }
+                }
+                let mut entry_obj = OnlineService::new()
                     .with_service(service.to_owned())
                     .with_user(handle);
+                entry_obj.label = label;
                 online_services.insert(entry_key(entry, "s", &online_services), entry_obj);
             }
         }
@@ -3089,7 +3150,7 @@ fn photo_entry(uri: String, media_type: Option<String>, pref: Option<u32>) -> Me
 /// `TYPE` contexts, numeric `PREF`, and unknown or action/query URIs.
 /// Bare handles on EDS-slotted schemes without `USERNAME` continue to store
 /// `user` without `uri` so Evolution round-trips stay minimal.
-fn read_impp(entry: &VCardEntry) -> Option<OnlineService> {
+fn read_impp(entry: &VCardEntry, group_labels: &BTreeMap<&str, String>) -> Option<OnlineService> {
     let raw_uri = entry_text(entry);
     let (scheme, rest) = raw_uri.split_once(':')?;
     if !has_uri_scheme(&raw_uri)
@@ -3128,12 +3189,35 @@ fn read_impp(entry: &VCardEntry) -> Option<OnlineService> {
         (None, Some(raw_uri))
     };
 
+    let mut contexts = read_flags(&CONTEXTS, entry);
+    let mut label = None;
+    if let Some(group) = entry.group.as_deref()
+        && let Some(raw_label) = group_labels.get(group)
+    {
+        let clean = clean_apple_label(raw_label);
+        match clean.to_ascii_lowercase().as_str() {
+            "work" | "school" => {
+                if contexts.is_none() {
+                    contexts = Some(serde_json::json!({"work": true}));
+                }
+            }
+            "home" => {
+                if contexts.is_none() {
+                    contexts = Some(serde_json::json!({"private": true}));
+                }
+            }
+            "other" | "" => {}
+            _ => label = Some(clean.to_owned()),
+        }
+    }
+
     let mut entry_obj = OnlineService::new();
     entry_obj.service = service;
     entry_obj.user = user;
     entry_obj.uri = uri;
-    entry_obj.contexts = read_flags(&CONTEXTS, entry);
+    entry_obj.contexts = contexts;
     entry_obj.pref = read_pref(entry);
+    entry_obj.label = label;
     Some(entry_obj)
 }
 

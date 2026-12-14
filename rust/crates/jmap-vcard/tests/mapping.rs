@@ -15593,7 +15593,13 @@ fn apple_property_groups_custom_labels_and_extended_relations() {
         .values()
         .next()
         .unwrap();
-    assert_eq!(ann.kind, "first met");
+    // RFC 9553 Section 2.8.1 allows only `birth`, `death`, or `wedding` for
+    // `kind`; a custom label keeps its text in a vendor property instead.
+    assert_eq!(ann.kind, "wedding");
+    assert_eq!(
+        ann.extra.get("evolution-jmap.org:label"),
+        Some(&json!("First Met"))
+    );
     assert_eq!(
         ann.date.as_ref(),
         Some(&json!({"@type": "PartialDate", "year": 2015, "month": 11, "day": 28}))

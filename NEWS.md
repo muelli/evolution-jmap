@@ -211,6 +211,13 @@ SPDX-License-Identifier: GPL-3.0-or-later
   used to turn off WebSocket for the rest of that session. Now the
   account retries the WebSocket connection with backoff, the same way it
   already did after a later drop.
+- Importing a `.vcf` file with an Apple custom label (`X-ABLabel`) on a
+  calendar URL, scheduling address, or instant-messaging handle dropped the
+  label, and a custom label on a date (`X-ABDATE`) corrupted the date's kind
+  into free text that a server could refuse or strip, losing the date's
+  name. Now the contact mapping carries custom labels on every property that
+  has one, and keeps a date's custom label as extra data alongside a valid
+  kind instead of replacing it.
 
 ## 0.8.1 (2026-12-05)
 

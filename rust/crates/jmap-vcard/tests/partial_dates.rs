@@ -369,3 +369,52 @@ fn deduplicates_identical_partial_anniversaries_and_keeps_distinct_kinds() {
     assert!(kinds.contains(&"wedding"));
     assert!(kinds.contains(&"death"));
 }
+
+/// A custom Apple `X-ABDATE` label (not `birth`, `death`, or `wedding`) has no
+/// home on `Anniversary.kind` (RFC 9553 Section 2.8.1 allows only those three).
+/// Keep the label text in a vendor property instead of sending the server an
+/// invalid `kind`, which it would refuse or silently strip, losing the name.
+#[test]
+fn a_custom_x_abdate_label_keeps_its_text_off_kind() {
+    let vcard = concat!(
+        "BEGIN:VCARD\r\n",
+        "VERSION:3.0\r\n",
+        "FN:Custom Date\r\n",
+        "item1.X-ABDATE:2024-05-01\r\n",
+        "item1.X-ABLabel:First Date\r\n",
+        "END:VCARD\r\n",
+    );
+    let card = vcard_to_card(vcard).expect("parse Apple vCard");
+    let anniversaries = card.anniversaries.expect("anniversaries");
+    assert_eq!(anniversaries.len(), 1);
+    let entry = anniversaries.values().next().unwrap();
+    assert_eq!(entry.kind, "wedding", "kind must be a valid RFC 9553 token");
+    assert_eq!(
+        entry.extra.get("evolution-jmap.org:label"),
+        Some(&json!("First Date")),
+        "the label text must survive off kind"
+    );
+}
+
+/// An `X-ABDATE` with no resolvable group label still becomes an anniversary
+/// (a prior bug dropped the date whenever the label lookup failed) instead of
+/// silently losing the date along with the name.
+#[test]
+fn an_x_abdate_with_no_group_label_still_keeps_its_date() {
+    let vcard = concat!(
+        "BEGIN:VCARD\r\n",
+        "VERSION:3.0\r\n",
+        "FN:No Label\r\n",
+        "X-ABDATE:2024-05-01\r\n",
+        "END:VCARD\r\n",
+    );
+    let card = vcard_to_card(vcard).expect("parse vCard");
+    let anniversaries = card.anniversaries.expect("anniversaries");
+    assert_eq!(anniversaries.len(), 1);
+    let entry = anniversaries.values().next().unwrap();
+    assert_eq!(entry.kind, "wedding");
+    assert_eq!(
+        entry.date,
+        Some(json!({"@type": "PartialDate", "year": 2024, "month": 5, "day": 1}))
+    );
+}
