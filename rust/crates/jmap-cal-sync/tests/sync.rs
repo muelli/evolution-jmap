@@ -109,8 +109,13 @@ fn the_revision_tracks_the_mapped_content_and_nothing_else() {
     // The iCalendar mapping drops this property. EDS cannot see it change, so a
     // new download of each event would be unnecessary work. (`useDefaultAlerts` is
     // not an example: it controls if the reminders are shown.)
-    fixture.patch(&id, json!({"sequence": 3}));
+    fixture.patch(&id, json!({"mayInviteSelf": true}));
     assert_eq!(sync.load_component(id.as_str()).unwrap().revision, before);
+
+    // The sequence goes to the component as SEQUENCE.
+    fixture.patch(&id, json!({"sequence": 3}));
+    assert_ne!(sync.load_component(id.as_str()).unwrap().revision, before);
+    let before = sync.load_component(id.as_str()).unwrap().revision;
 
     fixture.patch(&id, json!({"title": "Standup (short)"}));
     assert_ne!(sync.load_component(id.as_str()).unwrap().revision, before);
