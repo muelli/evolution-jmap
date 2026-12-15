@@ -1,0 +1,295 @@
+// SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! A save with a base copy compares the entries of a keyed map one at a time.
+//!
+//! A guest, a conference or a link that only a different client changed after
+//! the base copy keeps the server's value. An edit of one entry does not
+//! revert, delete or block the other entries.
+
+mod common;
+
+use common::Fixture;
+use jmap_cal_sync::{Base, Itip, OnConflict, SyncError};
+use jmap_proto::Id;
+use serde_json::{Value, json};
+
+const ANN: &str = "mailto:ann@example.com";
+const BOB: &str = "mailto:bob@example.com";
+const CAROL: &str = "mailto:carol@example.com";
+const DAVE: &str = "mailto:dave@example.com";
+
+fn guest(address: &str) -> Value {
+    json!({
+        "@type": "Participant",
+        "calendarAddress": address,
+        "roles": {"attendee": true},
+        "participationStatus": "needs-action",
+    })
+}
+
+/// Seeds "Standup" with Ann and Bob as guests, and returns its id and the
+/// iCalendar that a load gives.
+fn meeting(fixture: &Fixture) -> (Id, String) {
+    let id = fixture.seed(&fixture.ours, "Standup", "2026-01-15T09:00:00");
+    fixture.patch(
+        &id,
+        json!({"participants": {"g1": guest(ANN), "g2": guest(BOB)}}),
+    );
+    let icalendar = fixture
+        .sync()
+        .load_component(id.as_str())
+        .unwrap()
+        .icalendar;
+    (id, icalendar)
+}
+
+fn save(
+    fixture: &Fixture,
+    id: &Id,
+    edited: &str,
+    loaded: &str,
+    on_conflict: OnConflict,
+) -> Result<jmap_cal_sync::ComponentInfo, SyncError> {
+    fixture.sync().save_component_since(
+        Some(Base {
+            icalendar: loaded,
+            on_conflict,
+        }),
+        edited,
+        Some(id.as_str()),
+        Itip::Send,
+    )
+}
+
+/// Replaces the `PARTSTAT` of the guest line of `address` (unfolded).
+fn with_status(icalendar: &str, address: &str, status: &str) -> String {
+    let unfolded = icalendar.replace("\r\n ", "");
+    unfolded
+        .split("\r\n")
+        .map(|line| {
+            if line.starts_with("ATTENDEE") && line.ends_with(&format!(":{address}")) {
+                line.replace("PARTSTAT=NEEDS-ACTION", &format!("PARTSTAT={status}"))
+            } else {
+                line.to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\r\n")
+}
+
+fn without_guest(icalendar: &str, address: &str) -> String {
+    let unfolded = icalendar.replace("\r\n ", "");
+    unfolded
+        .split("\r\n")
+        .filter(|line| !(line.starts_with("ATTENDEE") && line.ends_with(&format!(":{address}"))))
+        .collect::<Vec<_>>()
+        .join("\r\n")
+}
+
+fn with_guest(icalendar: &str, address: &str) -> String {
+    icalendar.replacen(
+        "END:VEVENT",
+        &format!("ATTENDEE;PARTSTAT=NEEDS-ACTION:{address}\r\nEND:VEVENT"),
+        1,
+    )
+}
+
+/// The stored guests by address, each with its status.
+fn statuses(fixture: &Fixture, id: &Id) -> Vec<(String, String)> {
+    let mut guests: Vec<(String, String)> = fixture
+        .event(id)
+        .participants
+        .unwrap_or_default()
+        .values()
+        .map(|participant| {
+            (
+                participant["calendarAddress"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned(),
+                participant["participationStatus"]
+                    .as_str()
+                    .unwrap_or("needs-action")
+                    .to_owned(),
+            )
+        })
+        .collect();
+    guests.sort();
+    guests
+}
+
+fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
+    list.iter()
+        .map(|(a, s)| ((*a).to_owned(), (*s).to_owned()))
+        .collect()
+}
+
+#[test]
+fn an_answer_from_a_different_client_stays_when_the_user_changes_a_different_guest() {
+    let fixture = Fixture::start();
+    let (id, loaded) = meeting(&fixture);
+    fixture.patch(
+        &id,
+        json!({"participants/g2/participationStatus": "accepted"}),
+    );
+
+    let edited = with_status(&loaded, ANN, "TENTATIVE");
+    for on_conflict in [OnConflict::KeepLocal, OnConflict::Fail] {
+        save(&fixture, &id, &edited, &loaded, on_conflict).unwrap();
+        assert_eq!(
+            statuses(&fixture, &id),
+            pairs(&[(ANN, "tentative"), (BOB, "accepted")]),
+            "{on_conflict:?}"
+        );
+    }
+}
+
+#[test]
+fn a_guest_that_a_different_client_added_stays_when_the_user_changes_a_different_guest() {
+    let fixture = Fixture::start();
+    let (id, loaded) = meeting(&fixture);
+    fixture.patch(&id, json!({"participants/g3": guest(CAROL)}));
+
+    let edited = with_status(&loaded, ANN, "TENTATIVE");
+    save(&fixture, &id, &edited, &loaded, OnConflict::Fail).unwrap();
+
+    assert_eq!(
+        statuses(&fixture, &id),
+        pairs(&[
+            (ANN, "tentative"),
+            (BOB, "needs-action"),
+            (CAROL, "needs-action")
+        ])
+    );
+}
+
+#[test]
+fn a_guest_that_a_different_client_added_stays_when_the_user_adds_a_guest() {
+    let fixture = Fixture::start();
+    let (id, loaded) = meeting(&fixture);
+    fixture.patch(&id, json!({"participants/p1": guest(CAROL)}));
+
+    let edited = with_guest(&loaded, DAVE);
+    save(&fixture, &id, &edited, &loaded, OnConflict::KeepLocal).unwrap();
+
+    assert_eq!(
+        statuses(&fixture, &id),
+        pairs(&[
+            (ANN, "needs-action"),
+            (BOB, "needs-action"),
+            (CAROL, "needs-action"),
+            (DAVE, "needs-action")
+        ])
+    );
+}
+
+#[test]
+fn a_guest_that_a_different_client_removed_stays_removed_when_the_user_changes_a_different_guest() {
+    let fixture = Fixture::start();
+    let (id, loaded) = meeting(&fixture);
+    fixture.patch(&id, json!({"participants/g2": null}));
+
+    let edited = with_status(&loaded, ANN, "TENTATIVE");
+    save(&fixture, &id, &edited, &loaded, OnConflict::Fail).unwrap();
+
+    assert_eq!(statuses(&fixture, &id), pairs(&[(ANN, "tentative")]));
+}
+
+#[test]
+fn a_removal_by_the_user_still_goes_out_next_to_an_answer_from_a_different_client() {
+    let fixture = Fixture::start();
+    let (id, loaded) = meeting(&fixture);
+    fixture.patch(
+        &id,
+        json!({"participants/g2/participationStatus": "accepted"}),
+    );
+
+    let edited = without_guest(&loaded, ANN);
+    save(&fixture, &id, &edited, &loaded, OnConflict::Fail).unwrap();
+
+    assert_eq!(statuses(&fixture, &id), pairs(&[(BOB, "accepted")]));
+}
+
+#[test]
+fn both_sides_changing_the_same_guest_is_still_a_conflict() {
+    let fixture = Fixture::start();
+    let (id, loaded) = meeting(&fixture);
+    fixture.patch(
+        &id,
+        json!({"participants/g1/participationStatus": "accepted"}),
+    );
+    let edited = with_status(&loaded, ANN, "DECLINED");
+
+    let result = save(&fixture, &id, &edited, &loaded, OnConflict::Fail);
+    assert!(matches!(result, Err(SyncError::OutOfSync(_))), "{result:?}");
+
+    save(&fixture, &id, &edited, &loaded, OnConflict::KeepServer).unwrap();
+    assert_eq!(
+        statuses(&fixture, &id),
+        pairs(&[(ANN, "accepted"), (BOB, "needs-action")])
+    );
+
+    save(&fixture, &id, &edited, &loaded, OnConflict::KeepLocal).unwrap();
+    assert_eq!(
+        statuses(&fixture, &id),
+        pairs(&[(ANN, "declined"), (BOB, "needs-action")])
+    );
+}
+
+#[test]
+fn keep_server_keeps_one_guest_and_still_sends_the_edit_of_a_different_guest() {
+    let fixture = Fixture::start();
+    let (id, loaded) = meeting(&fixture);
+    fixture.patch(
+        &id,
+        json!({"participants/g1/participationStatus": "accepted"}),
+    );
+
+    let edited = with_status(&with_status(&loaded, ANN, "DECLINED"), BOB, "TENTATIVE");
+    save(&fixture, &id, &edited, &loaded, OnConflict::KeepServer).unwrap();
+
+    assert_eq!(
+        statuses(&fixture, &id),
+        pairs(&[(ANN, "accepted"), (BOB, "tentative")])
+    );
+}
+
+/// Seeds "Standup" with two conferences, and returns its id and the iCalendar
+/// that a load gives.
+fn conferences(fixture: &Fixture) -> (Id, String) {
+    let id = fixture.seed(&fixture.ours, "Standup", "2026-01-15T09:00:00");
+    fixture.patch(
+        &id,
+        json!({"virtualLocations": {
+            "v1": {"@type": "VirtualLocation", "uri": "https://meet.example.com/one", "name": "One"},
+            "v2": {"@type": "VirtualLocation", "uri": "https://meet.example.com/two", "name": "Two"},
+        }}),
+    );
+    let icalendar = fixture
+        .sync()
+        .load_component(id.as_str())
+        .unwrap()
+        .icalendar;
+    assert!(icalendar.contains("meet.example.com/two"), "{icalendar}");
+    (id, icalendar)
+}
+
+#[test]
+fn a_conference_that_a_different_client_moved_stays_when_the_user_moves_a_different_one() {
+    let fixture = Fixture::start();
+    let (id, loaded) = conferences(&fixture);
+    fixture.patch(
+        &id,
+        json!({"virtualLocations/v2/uri": "https://meet.example.com/moved"}),
+    );
+
+    let edited = loaded
+        .replace("\r\n ", "")
+        .replace("meet.example.com/one", "meet.example.com/new");
+    save(&fixture, &id, &edited, &loaded, OnConflict::Fail).unwrap();
+
+    let stored = fixture.event(&id).virtual_locations.unwrap_or_default();
+    assert_eq!(stored["v1"]["uri"], "https://meet.example.com/new");
+    assert_eq!(stored["v2"]["uri"], "https://meet.example.com/moved");
+}

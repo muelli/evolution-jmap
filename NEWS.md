@@ -9,6 +9,12 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 `0.8.2-rc1` (2026-12-13) is the first release candidate for 0.8.2.
 
+- A save of a meeting after a different client changed it compared the
+  guest list as one value. Thus an edit of one guest reverted the answer of
+  another guest, deleted a guest that the other client added, or failed as a
+  conflict. The same applied to conferences and links. Now the save compares
+  each guest (by address), conference and link on its own, and only an edit
+  of the same entry on both sides is a conflict.
 - Calendar reminders that send an email or play a sound were lost on import
   and on save, and the event editor did not offer them. A server event with a
   display reminder and an email reminder (common from Google) also kept every

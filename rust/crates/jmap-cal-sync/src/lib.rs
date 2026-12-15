@@ -103,6 +103,12 @@ impl ObjectKind for Events {
     fn complete(patch: &mut Map<String, Value>, current: &CalendarEvent, edited: &CalendarEvent) {
         patch::diff_time_zones(patch, current, edited);
     }
+
+    /// A guest is a unit of its own, named by address, because the server sets
+    /// the keys. Each entry of the other keyed maps is a unit under its key.
+    fn unit(path: &str, value: &Value, event: &CalendarEvent) -> String {
+        patch::conflict_unit(path, value, event)
+    }
 }
 
 /// Whether one change can tell the meeting guests about the change.

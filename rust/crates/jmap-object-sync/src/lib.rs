@@ -43,10 +43,19 @@ pub trait ObjectKind {
     }
     /// Adds to `patch` what the properties in it need, for example the time zones they name.
     fn complete(_patch: &mut Map<String, Value>, _current: &Self::Object, _edited: &Self::Object) {}
-    /// [`ObjectKind::diff`] limited to the properties that differ between `base` and
-    /// `edited`, without the properties in `kept`.
+    /// The part of `object` that the patch entry `path` with `value` changes.
     ///
-    /// `base` is the copy that the user edited. A property that only a different
+    /// Two patch entries conflict when the unit of one starts with the unit of
+    /// the other (as JSON pointer segments). The default is the top-level
+    /// property. A kind can name an entry of a keyed map, so that edits of two
+    /// different entries do not conflict.
+    fn unit(path: &str, _value: &Value, _object: &Self::Object) -> String {
+        property(path).to_owned()
+    }
+    /// [`ObjectKind::diff`] limited to the units that differ between `base` and
+    /// `edited`, without the units in `kept`.
+    ///
+    /// `base` is the copy that the user edited. A unit that only a different
     /// client changed keeps the server's value.
     fn diff_since_except(
         base: &Self::Object,
@@ -54,30 +63,45 @@ pub trait ObjectKind {
         edited: &Self::Object,
         kept: &BTreeSet<String>,
     ) -> Map<String, Value> {
-        let touched = Self::diff_properties(base, edited);
+        let touched = units::<Self>(&Self::diff_properties(base, edited), base);
         let mut patch = Self::diff_properties(current, edited);
-        patch.retain(|path, _| {
-            let name = property(path);
-            !kept.contains(name) && touched.keys().any(|edit| property(edit) == name)
+        patch.retain(|path, value| {
+            let unit = Self::unit(path, value, current);
+            !kept.iter().any(|other| overlaps(other, &unit))
+                && touched.iter().any(|other| overlaps(other, &unit))
         });
         Self::complete(&mut patch, current, edited);
         patch
     }
-    /// The properties that the user and a different client both changed after
+    /// The units that the user and a different client both changed after
     /// `base`, to different values.
     fn conflicts(
         base: &Self::Object,
         current: &Self::Object,
         edited: &Self::Object,
     ) -> BTreeSet<String> {
-        let remote = Self::diff_properties(current, base);
+        let remote = units::<Self>(&Self::diff_properties(current, base), current);
         Self::diff_since_except(base, current, edited, &BTreeSet::new())
-            .keys()
-            .map(|path| property(path))
-            .filter(|name| remote.keys().any(|theirs| property(theirs) == *name))
-            .map(str::to_owned)
+            .iter()
+            .map(|(path, value)| Self::unit(path, value, current))
+            .filter(|unit| remote.iter().any(|theirs| overlaps(theirs, unit)))
             .collect()
     }
+}
+
+/// The units of the entries of `patch`, a patch against `object`.
+fn units<K: ObjectKind + ?Sized>(patch: &Map<String, Value>, object: &K::Object) -> Vec<String> {
+    patch
+        .iter()
+        .map(|(path, value)| K::unit(path, value, object))
+        .collect()
+}
+
+/// Whether one unit holds the other: they are equal, or one is a pointer prefix of the other.
+fn overlaps(a: &str, b: &str) -> bool {
+    let (short, long) = if a.len() <= b.len() { (a, b) } else { (b, a) };
+    long.strip_prefix(short)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
 /// The top-level property that a patch path names.
@@ -320,6 +344,27 @@ mod tests {
                 BTreeSet::new()
             }
         }
+    }
+
+    #[test]
+    fn a_unit_holds_the_units_below_it_by_segment() {
+        assert!(overlaps("participants", "participants"));
+        assert!(overlaps("participants", "participants/ann/roles"));
+        assert!(overlaps("participants/ann/roles", "participants"));
+        assert!(!overlaps("participants/ann", "participants/annie"));
+        assert!(!overlaps("participants/annie", "participants/ann"));
+        assert!(!overlaps("title", "titles"));
+        assert!(!overlaps("participants/ann/name", "participants/ann/roles"));
+    }
+
+    #[test]
+    fn the_default_unit_is_the_top_level_property() {
+        let object = TestObject::default();
+        assert_eq!(
+            TestKind::unit("links/k1/href", &Value::Null, &object),
+            "links"
+        );
+        assert_eq!(TestKind::unit("title", &Value::Null, &object), "title");
     }
 
     #[test]

@@ -1061,6 +1061,43 @@ fn diff_participant(
     }
 }
 
+/// Returns the part of `event` that the patch entry `path` with `value` changes,
+/// for the conflict check of a save with a base copy.
+///
+/// The key of a guest differs between the base copy and the server's event,
+/// so a guest is named by its address: `participants/<address>/<member>`. A guest
+/// with no address keeps its key. An entry of `locations`, `virtualLocations` or
+/// `links` keeps its path: the patch names it by the server's key. Every other
+/// property is one unit.
+pub(crate) fn conflict_unit(path: &str, value: &Value, event: &CalendarEvent) -> String {
+    let mut segments = path.splitn(3, '/');
+    let property = segments.next().unwrap_or(path);
+    match property {
+        "participants" => {
+            let Some(segment) = segments.next() else {
+                return path.to_owned();
+            };
+            let held = event
+                .participants
+                .iter()
+                .flatten()
+                .find(|(key, _)| escaped(key) == segment)
+                .map(|(_, participant)| participant);
+            let Some(address) = calendar_address(held.unwrap_or(value)) else {
+                return path.to_owned();
+            };
+            let mut unit = format!("participants/{}", escaped(&address.to_ascii_lowercase()));
+            if let Some(member) = segments.next() {
+                unit.push('/');
+                unit.push_str(member);
+            }
+            unit
+        }
+        "locations" | "virtualLocations" | "links" => path.to_owned(),
+        _ => property.to_owned(),
+    }
+}
+
 /// Returns the participants of an event by address, in the order of the event.
 fn by_address(event: &CalendarEvent) -> Vec<(&str, &Value)> {
     event
