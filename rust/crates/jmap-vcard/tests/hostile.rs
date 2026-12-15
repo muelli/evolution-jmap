@@ -533,3 +533,146 @@ fn adversarial_multibyte_utf8_slice_boundary_matrix() {
         assert!(card_adr.addresses.is_some());
     }
 }
+
+#[test]
+fn folded_continuation_lines_starting_with_property_names_stay_fixed_point() {
+    // Minimized regression input from fuzz_vcard_roundtrip_fixed_point:
+    // folding a long UID puts " BDAY:..." at the start of a continuation line.
+    let input = "BEGIN:VCARD\n\
+VERSIO:VDCn:uuiT222d:synt0\n\
+UID:urn:BDAY;CALS;SORT la;MaCREATED:19940930T1$3jorSERNAME=probE:Mari,Pili\u{000e}BDAY:5293-rd0ix.example\n\
+END:VB3ARD\n";
+
+    let first_card = vcard_to_card(input).expect("first parse succeeds");
+    let second_vcard = card_to_vcard(&first_card);
+    let second_card = vcard_to_card(&second_vcard).expect("second parse succeeds");
+    let third_vcard = card_to_vcard(&second_card);
+    let third_card = vcard_to_card(&third_vcard).expect("third parse succeeds");
+    let fourth_vcard = card_to_vcard(&third_card);
+    let fourth_card = vcard_to_card(&fourth_vcard).expect("fourth parse succeeds");
+
+    assert_eq!(third_vcard, fourth_vcard);
+    assert_eq!(third_card, fourth_card);
+    assert_eq!(
+        second_card.uid.as_deref(),
+        first_card.uid.as_deref(),
+        "folding must not inject preprocessor parameters into UID"
+    );
+}
+
+#[test]
+fn folded_note_continuation_lines_are_not_corrupted_by_preprocessor() {
+    let input = concat!(
+        "BEGIN:VCARD\r\n",
+        "VERSION:3.0\r\n",
+        "FN:Folded Note\r\n",
+        "NOTE:prefix \r\n",
+        " BDAY:not-a-date \r\n",
+        "\tBDAY:2024-05-20 \r\n",
+        " PHOTO;ENCODING=b:AAAA \r\n",
+        " KEY;ENCODING=b:AAAA\r\n",
+        "END:VCARD\r\n",
+    );
+
+    let card = vcard_to_card(input).expect("folded note parses");
+    let note = card
+        .notes
+        .as_ref()
+        .and_then(|notes| notes.values().next())
+        .map(|n| n.note.as_str())
+        .expect("note present");
+    assert_eq!(
+        note,
+        "prefix BDAY:not-a-date BDAY:2024-05-20 PHOTO;ENCODING=b:AAAA KEY;ENCODING=b:AAAA"
+    );
+}
+
+#[test]
+fn folded_partial_bday_value_unfolds_before_date_normalization() {
+    let input = concat!(
+        "BEGIN:VCARD\r\n",
+        "VERSION:4.0\r\n",
+        "FN:Folded Birthday\r\n",
+        "BDAY:--05\r\n",
+        " -20\r\n",
+        "END:VCARD\r\n",
+    );
+
+    let card = vcard_to_card(input).expect("folded partial BDAY parses");
+    let anniversaries = card.anniversaries.as_ref().expect("anniversaries present");
+    assert!(
+        anniversaries.values().any(|a| {
+            a.kind == "birth"
+                && a.date
+                    == Some(serde_json::json!({
+                        "@type": "PartialDate",
+                        "month": 5,
+                        "day": 20,
+                    }))
+        }),
+        "expected folded --05-20 partial birth date, got: {anniversaries:?}"
+    );
+}
+
+#[test]
+fn folded_unquoted_parameter_with_consecutive_tabs_stays_fixed_point() {
+    // Minimized regression input from fuzz_vcard_roundtrip_fixed_point:
+    // folding an unquoted parameter value mid-run of tabs made calcard drop tabs on every pass.
+    let tabs = "\t".repeat(47);
+    let input = format!(
+        "BEGIN:VCARD\r\nVERSION:3.0\rking Group\r\nKIND:group\r\nMEMBER:ur{tabs}ed\r\nEND:VCARD\r\n"
+    );
+
+    let first_card = vcard_to_card(&input).expect("first parse succeeds");
+    let second_vcard = card_to_vcard(&first_card);
+    let second_card = vcard_to_card(&second_vcard).expect("second parse succeeds");
+    let third_vcard = card_to_vcard(&second_card);
+    let third_card = vcard_to_card(&third_vcard).expect("third parse succeeds");
+    let fourth_vcard = card_to_vcard(&third_card);
+    let fourth_card = vcard_to_card(&fourth_vcard).expect("fourth parse succeeds");
+
+    assert_eq!(third_vcard, fourth_vcard);
+    assert_eq!(third_card, fourth_card);
+}
+
+#[test]
+fn folded_x_jmap_key_with_consecutive_tabs_survives_round_trip() {
+    let key = format!("k{}z", "\t".repeat(70));
+    let mut card = jmap_proto::contacts::ContactCard::default();
+    let mut email = jmap_proto::contacts::ContactEmail::default();
+    email.address = "user@example.com".to_owned();
+    card.emails = Some(std::collections::BTreeMap::from([(key.clone(), email)]));
+
+    let vcard = card_to_vcard(&card);
+    let reparsed = vcard_to_card(&vcard).expect("folded X-JMAP-KEY parses");
+    assert!(
+        reparsed
+            .emails
+            .as_ref()
+            .is_some_and(|emails| emails.contains_key(&key)),
+        "folded X-JMAP-KEY with consecutive tabs must preserve its exact key, got: {:?}",
+        reparsed.emails
+    );
+}
+
+#[test]
+fn quoted_printable_soft_wrap_keeps_leading_space_and_ignores_embedded_property_names() {
+    let input = concat!(
+        "BEGIN:VCARD\r\n",
+        "VERSION:2.1\r\n",
+        "FN:QP Contact\r\n",
+        "NOTE;ENCODING=QUOTED-PRINTABLE:Hello=\r\n",
+        " world =\r\n",
+        "BDAY:not-a-date\r\n",
+        "END:VCARD\r\n",
+    );
+
+    let card = vcard_to_card(input).expect("quoted-printable note parses");
+    let note = card
+        .notes
+        .as_ref()
+        .and_then(|notes| notes.values().next())
+        .map(|n| n.note.as_str())
+        .expect("note present");
+    assert_eq!(note, "Hello world BDAY:not-a-date");
+}

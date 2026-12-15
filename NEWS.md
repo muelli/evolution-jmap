@@ -9,6 +9,14 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 `0.8.2-rc1` (2026-12-13) is the first release candidate for 0.8.2.
 
+- Folded vCard lines could be corrupted on import or round-trip when a
+  continuation line started with a date, photo, or certificate property name,
+  when a partial date value was folded across lines, or when an unquoted
+  parameter value folded inside repeated tabs or spaces. Quoted-printable
+  vCard 2.1 notes with embedded date-like lines could also fail to decode.
+  Now the vCard importer unfolds non-quoted-printable continuation lines
+  before preprocessing and skips quoted-printable continuation bodies so
+  contact notes, dates, and parameters round-trip cleanly.
 - With Evolution Data Server 3.60, a vCard 4.0 contact (for example from an
   imported `.vcf` file, or a new contact) lost data on the way to the server:
   the country code, coordinates and time zone of an address, the service and

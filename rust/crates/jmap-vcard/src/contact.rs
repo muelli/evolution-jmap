@@ -2017,6 +2017,7 @@ fn normalize_related_type_params(header: &str) -> Option<String> {
 fn normalize_vcard_dates(vcard: &str) -> String {
     let mut out = String::with_capacity(vcard.len());
     let mut remaining = vcard;
+    let mut in_qp_continuation = false;
     while !remaining.is_empty() {
         let (line_with_ending, rest) = match remaining.find('\n') {
             Some(pos) => (&remaining[..=pos], &remaining[pos + 1..]),
@@ -2027,26 +2028,39 @@ fn normalize_vcard_dates(vcard: &str) -> String {
         let line_trimmed_ending = line_with_ending.trim_end_matches(['\r', '\n']);
         let ending = &line_with_ending[line_trimmed_ending.len()..];
 
-        // Unfold continuation lines when a `KEY` line spans multiple physical lines,
-        // or when a `PHOTO`/date property header was folded before `:`.
+        // Pass quoted-printable soft-wrapped continuation lines straight through so
+        // `calcard` decodes `=\r\n` without losing leading literal spaces or
+        // rewriting property-like text inside the encoded value.
+        if in_qp_continuation {
+            in_qp_continuation = line_trimmed_ending.ends_with('=');
+            out.push_str(line_with_ending);
+            continue;
+        }
+
+        // Orphaned continuation lines must never be rewritten as new properties.
+        if line_trimmed_ending.starts_with([' ', '\t']) {
+            out.push_str(line_with_ending);
+            continue;
+        }
+
+        // Unfold RFC 2425 / RFC 6350 folded continuation lines before property
+        // inspection and before `calcard` parses them. Unfolding here prevents
+        // continuation lines from being mistaken for properties and avoids
+        // `calcard`'s tokenizer dropping repeated spaces or tabs in unquoted
+        // parameter values after a fold. Stop unfolding once a header states
+        // `QUOTED-PRINTABLE` so `=\r\n` soft breaks keep leading literal spaces.
         let mut owned_logical: Option<(String, &str)> = None;
-        let head_name = line_trimmed_ending
-            .split([';', ':'])
-            .next()
-            .and_then(|head| head.rsplit('.').next())
-            .map(str::trim)
-            .unwrap_or_default();
-        let needs_unfold = !line_trimmed_ending.starts_with([' ', '\t'])
-            && (head_name.eq_ignore_ascii_case("KEY")
-                || (split_vcard_property_line(line_trimmed_ending).is_none()
-                    && (head_name.eq_ignore_ascii_case("PHOTO")
-                        || head_name.eq_ignore_ascii_case("RELATED")
-                        || head_name.eq_ignore_ascii_case(X_EVOLUTION_RELATED)
-                        || is_date_property_name(head_name))));
-        if needs_unfold && remaining.starts_with([' ', '\t']) {
+        let is_qp_already = split_vcard_property_line(line_trimmed_ending)
+            .is_some_and(|(header, _)| states_quoted_printable(header));
+        if !is_qp_already && remaining.starts_with([' ', '\t']) {
             let mut buf = line_trimmed_ending.to_owned();
             let mut last_ending = ending;
             while remaining.starts_with([' ', '\t']) {
+                if split_vcard_property_line(&buf)
+                    .is_some_and(|(header, _)| states_quoted_printable(header))
+                {
+                    break;
+                }
                 let (cont_with_ending, next_rest) = match remaining.find('\n') {
                     Some(pos) => (&remaining[..=pos], &remaining[pos + 1..]),
                     None => (remaining, ""),
@@ -2065,6 +2079,16 @@ fn normalize_vcard_dates(vcard: &str) -> String {
         };
 
         if let Some((header, value)) = split_vcard_property_line(logical_line) {
+            if states_quoted_printable(header) {
+                in_qp_continuation = logical_line.ends_with('=');
+                if let Some((buf, end)) = owned_logical {
+                    out.push_str(&buf);
+                    out.push_str(end);
+                } else {
+                    out.push_str(line_with_ending);
+                }
+                continue;
+            }
             let prop_name = header
                 .split(';')
                 .next()
@@ -2198,6 +2222,22 @@ fn states_base64_encoding(header: &str) -> bool {
             name.trim().eq_ignore_ascii_case("ENCODING")
                 && (value.eq_ignore_ascii_case("b") || value.eq_ignore_ascii_case("BASE64"))
         })
+    })
+}
+
+/// Whether a property header states `ENCODING=QUOTED-PRINTABLE` or bare
+/// vCard 2.1 `QUOTED-PRINTABLE`.
+fn states_quoted_printable(header: &str) -> bool {
+    header.split(';').skip(1).any(|param| {
+        let trimmed = param.trim();
+        trimmed.eq_ignore_ascii_case("QUOTED-PRINTABLE")
+            || trimmed.split_once('=').is_some_and(|(name, value)| {
+                name.trim().eq_ignore_ascii_case("ENCODING")
+                    && value
+                        .trim()
+                        .trim_matches('"')
+                        .eq_ignore_ascii_case("QUOTED-PRINTABLE")
+            })
     })
 }
 
@@ -4351,6 +4391,18 @@ mod tests {
         let normalized = normalize_vcard_dates(input);
 
         assert_eq!(normalized, "NOTE:2026-04-12\r\nBDAY:20260412\r\n");
+    }
+
+    #[test]
+    fn normalize_vcard_dates_unfolds_without_rewriting_continuation_lines() {
+        let input = "UID:long\r\n BDAY:not-a-date\r\n\tBDAY:2026-04-12\r\n PHOTO;ENCODING=b:AAAA\r\n KEY;ENCODING=b:AAAA\r\n";
+
+        let normalized = normalize_vcard_dates(input);
+
+        assert_eq!(
+            normalized,
+            "UID:longBDAY:not-a-dateBDAY:2026-04-12PHOTO;ENCODING=b:AAAAKEY;ENCODING=b:AAAA\r\n"
+        );
     }
 
     #[test]
