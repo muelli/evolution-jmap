@@ -441,3 +441,94 @@ fn a_reply_saved_through_the_backend_keeps_what_the_line_has_no_room_for() {
     assert_eq!(stored["v"], vera);
     assert_eq!(stored["o"], guests["o"]);
 }
+
+/// Returns a meeting whose organizer also attends, in the form a server that
+/// keeps both roles stores it. The component shows the organizer on an
+/// `ORGANIZER` line and on an `ATTENDEE` line.
+fn meeting_with_attending_organizer() -> CalendarEvent {
+    meeting(json!({
+        "o": {
+            "@type": "Participant",
+            "name": "Olga",
+            "calendarAddress": "mailto:olga@example.com",
+            "roles": {"owner": true, "attendee": true},
+            "kind": "individual",
+            "participationStatus": "accepted",
+            "sendTo": {"imip": "mailto:olga@example.com"},
+        },
+        "v": {
+            "@type": "Participant",
+            "name": "Vera",
+            "calendarAddress": "mailto:vera@example.com",
+            "participationStatus": "needs-action",
+        },
+    }))
+}
+
+#[test]
+fn an_attending_organizers_own_answer_is_patched_into_the_servers_entry() {
+    let current = meeting_with_attending_organizer();
+    let shown = drawn(&current);
+    let line = "ATTENDEE;CN=Olga;CUTYPE=INDIVIDUAL;ROLE=REQ-PARTICIPANT;PARTSTAT=ACCEPTED:";
+    assert!(shown.contains("ORGANIZER;CN=Olga:mailto:olga"), "{shown}");
+    assert!(shown.contains(line), "{shown}");
+    let icalendar = shown.replace(
+        line,
+        "ATTENDEE;CN=Olga;CUTYPE=INDIVIDUAL;ROLE=REQ-PARTICIPANT;PARTSTAT=TENTATIVE:",
+    );
+
+    let patch = diff(&current, &saved(&icalendar));
+
+    assert_eq!(
+        patch,
+        patch_of(&[("participants/o/participationStatus", json!("tentative"))])
+    );
+}
+
+#[test]
+fn an_attending_organizers_kind_and_reply_request_are_patched() {
+    let current = meeting_with_attending_organizer();
+    let icalendar = drawn(&current).replace(
+        "ATTENDEE;CN=Olga;CUTYPE=INDIVIDUAL;ROLE=REQ-PARTICIPANT;PARTSTAT=ACCEPTED:",
+        "ATTENDEE;CN=Olga;CUTYPE=GROUP;ROLE=REQ-PARTICIPANT;PARTSTAT=ACCEPTED;RSVP=TRUE:",
+    );
+
+    let patch = diff(&current, &saved(&icalendar));
+
+    assert_eq!(
+        patch,
+        patch_of(&[
+            ("participants/o/kind", json!("group")),
+            ("participants/o/expectReply", json!(true)),
+        ])
+    );
+}
+
+#[test]
+fn an_attending_organizer_saved_unchanged_sends_nothing() {
+    let current = meeting_with_attending_organizer();
+    let icalendar = drawn(&current).replace("SUMMARY:Planning", "SUMMARY:Planning (moved)");
+
+    let patch = diff(&current, &saved(&icalendar));
+
+    assert_eq!(patch, patch_of(&[("title", json!("Planning (moved)"))]));
+}
+
+/// An organizer that the server keeps as `owner` alone has no `ATTENDEE` line.
+/// The line that Evolution adds for itself shows nothing from the server, so a
+/// save does not write its members.
+#[test]
+fn a_guest_line_that_evolution_adds_for_a_non_attending_organizer_is_not_patched() {
+    let current = normalised_meeting();
+    let shown = drawn(&current);
+    assert!(!shown.contains("ATTENDEE;CN=Olga"), "{shown}");
+    let icalendar = shown.replace(
+        "ATTENDEE;CN=Vera;PARTSTAT=NEEDS-ACTION:",
+        "ATTENDEE;CN=Olga;ROLE=REQ-PARTICIPANT;PARTSTAT=TENTATIVE;RSVP=TRUE:mailto:olga@example.com\r\n\
+         ATTENDEE;CN=Vera;PARTSTAT=NEEDS-ACTION:",
+    );
+
+    let patch = diff(&current, &saved(&icalendar));
+
+    assert_eq!(patch, Map::new());
+}

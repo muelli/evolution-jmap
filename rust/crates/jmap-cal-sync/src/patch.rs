@@ -929,11 +929,12 @@ fn overrides_to_send(
 /// (both tested live). No roles is RFC 8984 §4.4.6's default of `attendee`, and
 /// `attendee` next to `owner` is dropped. Thus the organizer that Evolution also
 /// lists as a guest matches the server's organizer with only `owner`. Without
-/// this, each save would patch the roles back. For the same reason, the function
-/// ignores the `ATTENDEE`-only members of a participant whose roles are only
+/// this, each save would patch the roles back. The function ignores the
+/// `ATTENDEE`-only members of a participant that the server holds with only
 /// `owner`. The component shows such an organizer only as an `ORGANIZER` line, so
 /// the values that Evolution writes on the guest line that it adds do not come
-/// from the server.
+/// from the server. An organizer that the server holds with `owner` and
+/// `attendee` has a guest line, and its own answer is patched.
 ///
 /// When the roles change, the patch writes them whole. It keeps each server role
 /// that no `ROLE` parameter can state, as [`diff_keywords`] keeps a tag that the
@@ -1047,7 +1048,7 @@ fn diff_participant(
         );
         changes.insert(path("roles"), Value::Object(roles));
     }
-    let attends = roles_after.iter().any(|role| role != OWNER_ROLE);
+    let attends = on_guest_list(before) && on_guest_list(after);
     for member in [
         "name",
         "sentBy",
@@ -1143,6 +1144,19 @@ fn roles_of(participant: &Value) -> BTreeSet<String> {
         roles.remove("attendee");
     }
     roles
+}
+
+/// Returns true if the component has an `ATTENDEE` line for the participant.
+/// An organizer that also attends has one, so its own answer is a member edit.
+fn on_guest_list(participant: &Value) -> bool {
+    let mut roles = participant
+        .get("roles")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .filter(|(_, set)| *set == &Value::Bool(true))
+        .peekable();
+    roles.peek().is_none() || roles.any(|(role, _)| role != OWNER_ROLE)
 }
 
 /// Returns true for the `owner` role of a guest that the component showed with no
