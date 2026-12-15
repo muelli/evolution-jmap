@@ -70,26 +70,52 @@ def say(text):
     print(f"[{time.strftime('%H:%M:%S')}] {text}", flush=True)
 
 
-def wait_for(probe, what, timeout=DEFAULT_TIMEOUT):
+def wait_for(probe, what, timeout=DEFAULT_TIMEOUT, seen=None):
     """Call `probe` until it returns a value that is not None or False.
 
     Raise ScenarioFailure with `what` if the timeout ends first. An exception
     in `probe` counts as "not yet": AT-SPI nodes disappear while GTK rebuilds
-    a view.
+    a view. `seen` returns a text about the last probe for the failure text.
     """
     deadline = time.monotonic() + timeout
     last_error = None
+    earlier_error = None
     while True:
         try:
             value = probe()
+            if last_error is not None:
+                earlier_error, last_error = last_error, None
             if value is not None and value is not False:
                 return value
         except Exception as error:  # noqa: BLE001
             last_error = error
         if time.monotonic() >= deadline:
-            detail = f" (last error: {last_error!r})" if last_error else ""
-            raise ScenarioFailure(f"timed out after {timeout}s: {what}{detail}")
+            raise ScenarioFailure(
+                f"timed out after {timeout}s: {what}"
+                + _timeout_detail(last_error, earlier_error, seen)
+            )
         time.sleep(POLL_SECONDS)
+
+
+def _timeout_detail(last_error, earlier_error, seen):
+    """Return the text that tells what the last probe of a timed-out wait found."""
+    detail = ""
+    if last_error is not None:
+        detail += f" (last error: {last_error!r})"
+    elif earlier_error is not None:
+        detail += f" (earlier error: {earlier_error!r})"
+    if seen is not None:
+        try:
+            detail += f"; saw: {seen()}"
+        except Exception as error:  # noqa: BLE001
+            detail += f"; saw: nothing ({error!r})"
+    try:
+        answers = evolution() is not None
+    except Exception:  # noqa: BLE001
+        answers = False
+    if not answers:
+        detail += "; Evolution does not answer over AT-SPI"
+    return detail
 
 
 # Two Evolutions.

@@ -209,18 +209,26 @@ def open_first_message():
 def select_first_source(account, view, kind):
     """Select the first source below the group of `account` in the source selector of `view`."""
 
+    last = {"saw": "no probe"}
+
     def first_source():
+        last["saw"] = f"no showing window {view!r}"
         # Each row also has cells with no name, for the icons.
         frame = window(view)
         if frame is None:
             return None
         cells = [c for c in descendants(frame, "table cell") if is_showing(c) and c.name]
         names = [c.name for c in cells]
+        last["saw"] = f"cells {names!r}"
         if account in names and names.index(account) + 1 < len(cells):
             return cells[names.index(account) + 1]
         return None
 
-    cell = wait_for(first_source, f"{kind} of {account!r} in the source selector")
+    cell = wait_for(
+        first_source,
+        f"{kind} of {account!r} in the source selector",
+        seen=lambda: last["saw"],
+    )
     cell.queryComponent().grabFocus()
     say(f"selected the {kind} {cell.name!r} of {account!r}")
 

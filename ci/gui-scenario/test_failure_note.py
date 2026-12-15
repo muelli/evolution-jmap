@@ -53,6 +53,22 @@ class ReasonTest(unittest.TestCase):
         write(os.path.join(self.out, "bob", "transcript.txt"), "[1] FAIL: no invite\n")
         self.assertEqual(reason(self.out), "bob: no invite")
 
+    def test_a_crash_backtrace_in_the_evolution_log_is_named(self):
+        write(os.path.join(self.out, "transcript.txt"), "[1] FAIL: timed out after 60s: x\n")
+        write(
+            os.path.join(self.out, "evolution.log"),
+            "start\n\n===EVOLUTION-CRASH-BACKTRACE===\nThread 1 (Thread 0x1 (LWP 7)):\n",
+        )
+        self.assertEqual(
+            reason(self.out),
+            "timed out after 60s: x (Evolution crashed: backtrace in evolution.log)",
+        )
+
+    def test_a_log_with_no_backtrace_adds_nothing(self):
+        write(os.path.join(self.out, "transcript.txt"), "[1] FAIL: timed out after 60s: x\n")
+        write(os.path.join(self.out, "evolution.log"), "start\nGtk-WARNING: y\n")
+        self.assertEqual(reason(self.out), "timed out after 60s: x")
+
     def test_no_transcript_says_so(self):
         self.assertEqual(reason(self.out), "no transcript")
 

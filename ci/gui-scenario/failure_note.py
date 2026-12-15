@@ -13,6 +13,8 @@ import re
 import sys
 
 _STAMP = re.compile(r"^\[[^\]]*\] ")
+# evolution.gdb writes this line before the backtrace of a fatal signal.
+_CRASH_MARK = "===EVOLUTION-CRASH-BACKTRACE==="
 
 
 def _transcript_reason(path):
@@ -29,6 +31,14 @@ def _transcript_reason(path):
     return None
 
 
+def _crashed(path):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return any(line.startswith(_CRASH_MARK) for line in f)
+    except OSError:
+        return False
+
+
 def reason(out):
     """Return the failure text of the transcripts below `out`."""
     found = []
@@ -39,6 +49,8 @@ def reason(out):
         text = _transcript_reason(os.path.join(root, "transcript.txt"))
         if text is None:
             continue
+        if _crashed(os.path.join(root, "evolution.log")):
+            text += " (Evolution crashed: backtrace in evolution.log)"
         instance = os.path.relpath(root, out)
         found.append(text if instance == "." else f"{instance}: {text}")
     if found:
