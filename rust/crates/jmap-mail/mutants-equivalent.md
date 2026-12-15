@@ -662,3 +662,11 @@ makes no mutants for it. The mutants below were made by hand.
   header. `camel_util_bdata_get_string` returns NULL for an empty string at
   the end of the data, so the result is `None` in both forms. The filter is
   insurance for a later field after the origin.
+
+## `src/offline_sync.rs`
+
+Every function in this file is `unsafe fn` or `unsafe extern "C" fn` (the
+`CamelOfflineStore` vfunc and its helpers), so `cargo mutants` makes no
+mutants here, same as `summary.rs` above. `--file offline_sync.rs` and
+`--Zmutate-file` both report 0 mutants found (2026-12-15). `tests/stay_synchronized.rs`
+already covers the vfunc's behaviour through the public Camel surface.
