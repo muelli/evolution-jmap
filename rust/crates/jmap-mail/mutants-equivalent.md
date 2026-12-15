@@ -686,3 +686,11 @@ mutants --file append.rs` makes no mutants (0 found, 2026-12-15), same
 reason as `offline_sync.rs` above. `tests/append.rs`, `tests/
 pending_append_cache.rs` and `tests/live_server_append.rs` already cover the
 upload, offline queue and replay paths through the public Camel surface.
+
+## `src/refresh.rs`
+
+Every function in this file is `unsafe fn` (the `refresh_info_sync` vfunc
+and its install, state and name helpers), so `cargo mutants --file
+refresh.rs` makes no mutants (0 found, 2026-12-15), same reason as
+`offline_sync.rs` above. `tests/refresh.rs` already covers the listing,
+delta and recent-list paths through the public Camel surface.
