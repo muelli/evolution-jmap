@@ -434,6 +434,11 @@ actually compiles and runs):
 
 ## `src/store.rs`
 
+This file grew after the count below was written; a full run on 2026-12-15
+found 144 mutants, not 114 (120 caught, 19 unviable, 2 equivalent or out of
+scope, 3 fixed with a test; see the `may_set_keywords` entry below). The
+text that follows still describes only the first 114 and is not re-counted.
+
 114 mutants: 52 caught, 47 unviable (the usual `Default`/opaque-type
 pattern, including `MutexGuard`/`RwLockReadGuard`/`RwLockWriteGuard`'s
 missing public constructors), 2 fixed with a test, 10 out of scope, 3
@@ -499,10 +504,32 @@ every path below is either gated on one or only reachable through one.
   (no push pass ever fires without a real `CamelSession` driving one), so a
   `Some` that can never be upgraded behaves exactly like the `None` path
   this crate's suite already covers.
-- `refresh_credentials -> bool with false` and `with true` moved off this
-  list 2026-12-14: both are now caught (`tests/push.rs`'s
+- `crates/jmap-mail/src/store.rs:483:9` (`refresh_credentials`), `replace
+  ... with false`. The real function already answers `false` here, at its
+  very first line (`let Some(service) = self.service() else { return false
+  }`), for the same reason as `service` itself above: every test in this
+  crate uses a `JmapStore::detached()` instance, whose `service()` always
+  answers `None`. (2026-12-14 claimed this mutant and `with true` were
+  "both now caught" by `tests/push.rs`'s
   `refreshing_the_push_headers_lets_a_stalled_subscription_reconnect` and
-  `tests/stale_token.rs`), at the current line `483:9` (was `384:9`).
+  `tests/stale_token.rs`; neither test reaches `refresh_credentials` at
+  all, the first calls `refresh_push_headers` directly and
+  `fresh_credentials_installed_on_the_live_connection_fix_the_very_next_call`
+  installs the fresh token by hand through `inspect_connection`, bypassing
+  the function. Corrected 2026-12-15 after `cargo mutants` flagged this
+  entry as missed again and a hand check of the mutation confirmed it.)
+  `refresh_credentials -> bool with true` (same line) is not equivalent and
+  stays off this list: `tests/stale_token.rs`'s
+  `a_stale_bearer_token_is_reported_once_when_there_is_nothing_to_refresh_from`
+  catches it, because a forced `true` makes `retried` retry the stale-token
+  401 once more, and the retry (still carrying the old token) earns a
+  second 401 the test's `unauthorized_responses` count was not expecting.
+  A 2026-12-15 `cargo mutants --jobs 3` run flagged it missed; a serial
+  `--jobs 1` re-run and a hand check of the mutation both caught it, so the
+  parallel run's result was a flake, not a real gap (this crate's mock
+  server tests are known to flake under load, see `tests/push.rs`'s
+  `push_pending_vs_lost_connection` and similar notes elsewhere in this
+  repository).
 - `crates/jmap-mail/src/store.rs:493:12` (line number re-checked
   2026-12-14, was `394:12`), `delete !` (inverts `if !uses_oauth2 { return
   false }`). Unreachable under this mutant too: this line only runs once
@@ -572,6 +599,22 @@ documents. No action needed beyond this note.
   `State` answer regardless of what the server holds; a test polling for a
   message to appear (the shape `tests/message.rs`'s own live-server tests
   use) spins forever against a `State` that never changes.
+
+Two fixed with a test (2026-12-15): `crates/jmap-mail/src/store.rs:913:9`
+(`may_set_keywords`), `replace ... with None`, `with Some(true)` and `with
+Some(false)`. The sibling functions `may_add_items` and `may_set_seen` were
+already exercised through `synchronize.rs`'s myRights tests, but nothing
+called `may_set_keywords` (reached from
+`jmap_mail::synchronize::forbidden_by`, a non-`$seen` keyword change). New
+tests in `tests/synchronize.rs`:
+`a_flag_in_a_mailbox_without_may_set_keywords_stays_local_with_no_error`
+(a `$flagged` change with `maySetKeywords: false` must stay local; catches
+`None` and `Some(true)`, which both read as "allowed" and would let the
+write reach the server) and
+`a_flag_in_an_unrestricted_mailbox_reaches_the_server` (the same change
+with no rights restriction must reach the server; catches `Some(false)`,
+which the first test alone cannot since its own real answer is already
+`Some(false)`). Both red under their respective mutants, green on master.
 
 ## `src/server.rs`
 

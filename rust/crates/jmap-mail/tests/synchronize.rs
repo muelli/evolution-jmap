@@ -54,10 +54,11 @@ use std::ptr;
 
 use common::Account;
 use eds_sys::{
-    CAMEL_MESSAGE_DELETED, CAMEL_MESSAGE_SEEN, CAMEL_SERVICE_ERROR_NOT_CONNECTED,
-    CAMEL_STORE_FOLDER_NONE, CamelFolder, CamelFolderClass, CamelMessageInfo, CamelOfflineStore,
-    camel_folder_get_folder_summary, camel_folder_refresh_info_sync, camel_folder_summary_add,
-    camel_folder_summary_get, camel_folder_synchronize_sync, camel_message_info_get_flags,
+    CAMEL_MESSAGE_DELETED, CAMEL_MESSAGE_FLAGGED, CAMEL_MESSAGE_SEEN,
+    CAMEL_SERVICE_ERROR_NOT_CONNECTED, CAMEL_STORE_FOLDER_NONE, CamelFolder, CamelFolderClass,
+    CamelMessageInfo, CamelOfflineStore, camel_folder_get_folder_summary,
+    camel_folder_refresh_info_sync, camel_folder_summary_add, camel_folder_summary_get,
+    camel_folder_synchronize_sync, camel_message_info_get_flags,
     camel_message_info_get_folder_flagged, camel_message_info_set_flags,
     camel_message_info_set_uid, camel_offline_store_set_online_sync, camel_service_error_quark,
     camel_store_get_folder_sync,
@@ -401,6 +402,46 @@ fn a_seen_mark_in_a_mailbox_without_may_set_seen_stays_local_with_no_error() {
     let fixture =
         Fixture::start_with_rights(&[], Some(MailboxRights::all().with_may_set_seen(false)));
     fixture.set_flags(CAMEL_MESSAGE_SEEN, CAMEL_MESSAGE_SEEN);
+
+    fixture.synchronize().expect_ok();
+
+    assert!(
+        fixture.keywords_on_server().is_empty(),
+        "the write reached a server that myRights said would refuse it"
+    );
+    assert!(
+        !fixture.is_dirty(),
+        "a change myRights refuses stays queued forever"
+    );
+}
+
+/// A mailbox with no restriction on `myRights.maySetKeywords` sends a
+/// non-`$seen` flag change, the same as `$seen` does. Without this, a test
+/// that only checks `maySetKeywords: false` could pass for the wrong
+/// reason: a mapping that always refuses, not one that reads the right.
+#[test]
+fn a_flag_in_an_unrestricted_mailbox_reaches_the_server() {
+    let fixture = Fixture::start(&[]);
+    fixture.set_flags(CAMEL_MESSAGE_FLAGGED, CAMEL_MESSAGE_FLAGGED);
+
+    fixture.synchronize().expect_ok();
+
+    assert_eq!(
+        fixture.keywords_on_server().get("$flagged"),
+        Some(&true),
+        "the write never reached the server"
+    );
+    assert!(!fixture.is_dirty(), "a sent write stays queued");
+}
+
+/// A mailbox that may mark a message seen but not set any other keyword
+/// (`myRights.maySetKeywords: false`) keeps a non-`$seen` mark local, the
+/// same way as `maySetSeen`, and does not confuse the two rights.
+#[test]
+fn a_flag_in_a_mailbox_without_may_set_keywords_stays_local_with_no_error() {
+    let fixture =
+        Fixture::start_with_rights(&[], Some(MailboxRights::all().with_may_set_keywords(false)));
+    fixture.set_flags(CAMEL_MESSAGE_FLAGGED, CAMEL_MESSAGE_FLAGGED);
 
     fixture.synchronize().expect_ok();
 
