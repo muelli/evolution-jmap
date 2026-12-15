@@ -13,6 +13,9 @@ SPDX-License-Identifier: GPL-3.0-or-later
   RFC 5545 `x-name` syntax (such as quotes, spaces, dots, or line breaks)
   could break iCalendar round-trips or inject extra lines on export. The
   iCalendar passthrough now keeps only valid RFC 5545 `X-` property names.
+- A contact photo that the server stores as a blob with an upper-case media
+  type, for example `IMAGE/JPEG`, now shows in Evolution. Before, it stayed
+  hidden.
 - A change to the description of an event with an HTML description kept
   the HTML type on the server, so other clients showed the new plain text as
   HTML. Now the type follows the edit.

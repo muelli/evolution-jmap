@@ -54,6 +54,25 @@ fn a_blob_id_photo_is_downloaded_and_shown_inline() {
 }
 
 #[test]
+fn a_blob_id_photo_with_an_upper_case_media_type_is_shown_inline() {
+    // RFC 2045 section 5.1: type and subtype names are case-insensitive.
+    for media_type in ["IMAGE/JPEG", "Image/Png"] {
+        let fixture = Fixture::start();
+        let bytes = b"hello-upper-case-photo".to_vec();
+        let id = seed_blob_photo(&fixture, &bytes, media_type);
+
+        let info = fixture.sync().load_contact(id.as_str()).unwrap();
+
+        let expected = base64::engine::general_purpose::STANDARD.encode(&bytes);
+        assert!(
+            info.vcard.contains(&expected) && info.vcard.contains("PHOTO"),
+            "expected the {media_type} photo inline in {:?}",
+            info.vcard
+        );
+    }
+}
+
+#[test]
 fn a_non_image_blob_id_photo_stays_hidden() {
     let fixture = Fixture::start();
     let id = seed_blob_photo(&fixture, b"not-a-picture", "application/octet-stream");

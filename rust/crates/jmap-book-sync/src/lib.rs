@@ -557,7 +557,11 @@ fn resolve_inline_photos(
         let Some(media_type) = entry.media_type.clone() else {
             continue;
         };
-        if !media_type.starts_with("image/") {
+        // RFC 2045 section 5.1: type names are case-insensitive.
+        if !media_type
+            .get(..6)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("image/"))
+        {
             continue;
         }
         match client.download_blob(account_id, &blob_id, "photo", MAX_INLINE_PHOTO_BYTES) {
