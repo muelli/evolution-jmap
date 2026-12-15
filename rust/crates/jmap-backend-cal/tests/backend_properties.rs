@@ -246,8 +246,6 @@ fn capabilities_advertise_unsupported_alarms_and_this_and_prior() {
         "save-schedules",
         "itip-suppress-on-remove-supported",
         "no-alarm-repeat",
-        "no-audio-alarms",
-        "no-email-alarms",
         "no-procedure-alarms",
         "no-thisandprior",
     ] {
@@ -255,6 +253,11 @@ fn capabilities_advertise_unsupported_alarms_and_this_and_prior() {
             caps.contains(&expected),
             "expected capability {expected:?} in {caps:?}"
         );
+    }
+    // A reminder that plays a sound or sends a mail goes to the server and comes
+    // back, so the event editor offers both.
+    for offered in ["no-audio-alarms", "no-email-alarms"] {
+        assert!(!caps.contains(&offered), "{offered:?} in {caps:?}");
     }
 
     // ECalMetaBackend handles THIS_AND_FUTURE by splitting the series into two events,
@@ -520,8 +523,6 @@ fn live_server_resolves_cal_email_address_and_static_capabilities() {
         "save-schedules",
         "itip-suppress-on-remove-supported",
         "no-alarm-repeat",
-        "no-audio-alarms",
-        "no-email-alarms",
         "no-procedure-alarms",
         "no-thisandprior",
     ] {
@@ -529,6 +530,11 @@ fn live_server_resolves_cal_email_address_and_static_capabilities() {
             cap_list.contains(&expected),
             "expected capability {expected:?} in {cap_list:?}"
         );
+    }
+    // A reminder that plays a sound or sends a mail goes to the server and comes
+    // back, so the event editor offers both.
+    for offered in ["no-audio-alarms", "no-email-alarms"] {
+        assert!(!cap_list.contains(&offered), "{offered:?} in {cap_list:?}");
     }
 
     assert_eq!(

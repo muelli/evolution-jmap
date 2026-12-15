@@ -9,6 +9,12 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 `0.8.2-rc1` (2026-12-13) is the first release candidate for 0.8.2.
 
+- Calendar reminders that send an email or play a sound were lost on import
+  and on save, and the event editor did not offer them. A server event with a
+  display reminder and an email reminder (common from Google) also kept every
+  reminder change of the user from the server. Now both kinds go to the server
+  and come back, with the subject, the recipients and the sound. A reminder
+  that cannot be shown is kept on the server when another reminder changes.
 - Folded vCard lines could be corrupted on import or round-trip when a
   continuation line started with a date, photo, or certificate property name,
   when a partial date value was folded across lines, or when an unquoted

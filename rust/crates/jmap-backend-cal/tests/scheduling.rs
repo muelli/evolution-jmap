@@ -16,9 +16,9 @@ use gobject_sys::{g_type_class_ref, g_type_class_unref};
 use jmap_backend_cal::backend::{JmapCalBackend, JmapCalBackendClass, parent_class};
 use jmap_backend_cal::scheduling::{
     BACKEND_CAPABILITIES, CAL_EMAIL_ADDRESS_PROPERTY, CREATE_MESSAGES,
-    ITIP_SUPPRESS_ON_REMOVE_SUPPORTED, NO_ALARM_REPEAT, NO_AUDIO_ALARMS, NO_EMAIL_ALARMS,
-    NO_PROCEDURE_ALARMS, NO_THISANDPRIOR, SAVE_SCHEDULES, capabilities, dismissal, itip,
-    normalize_calendar_email, preferred_email_address, received,
+    ITIP_SUPPRESS_ON_REMOVE_SUPPORTED, NO_ALARM_REPEAT, NO_PROCEDURE_ALARMS, NO_THISANDPRIOR,
+    SAVE_SCHEDULES, capabilities, dismissal, itip, normalize_calendar_email,
+    preferred_email_address, received,
 };
 use jmap_backend_core::subclass::register_static;
 use jmap_cal_sync::Itip;
@@ -50,8 +50,6 @@ fn the_capability_names_are_the_ones_e_cal_util_h_defines() {
         "itip-suppress-on-remove-supported"
     );
     assert_eq!(NO_ALARM_REPEAT, "no-alarm-repeat");
-    assert_eq!(NO_AUDIO_ALARMS, "no-audio-alarms");
-    assert_eq!(NO_EMAIL_ALARMS, "no-email-alarms");
     assert_eq!(NO_PROCEDURE_ALARMS, "no-procedure-alarms");
     assert_eq!(NO_THISANDPRIOR, "no-thisandprior");
     assert_eq!(CAL_EMAIL_ADDRESS_PROPERTY, c"cal-email-address");

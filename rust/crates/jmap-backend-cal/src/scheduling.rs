@@ -23,12 +23,6 @@ pub const ITIP_SUPPRESS_ON_REMOVE_SUPPORTED: &str = "itip-suppress-on-remove-sup
 /// Static capability indicating repeating `VALARM`s (`REPEAT`/`DURATION`) are not supported.
 pub const NO_ALARM_REPEAT: &str = "no-alarm-repeat";
 
-/// Static capability indicating `ACTION:AUDIO` reminders are not supported.
-pub const NO_AUDIO_ALARMS: &str = "no-audio-alarms";
-
-/// Static capability indicating `ACTION:EMAIL` reminders are not supported.
-pub const NO_EMAIL_ALARMS: &str = "no-email-alarms";
-
 /// Static capability indicating `ACTION:PROCEDURE` reminders are not supported.
 pub const NO_PROCEDURE_ALARMS: &str = "no-procedure-alarms";
 
@@ -47,18 +41,17 @@ pub const CAL_EMAIL_ADDRESS_PROPERTY: &CStr = c"cal-email-address";
 /// Static capabilities added by the JMAP calendar backend.
 ///
 /// Server scheduling capabilities prevent Evolution from sending duplicate iTIP
-/// messages. The `no-*` capabilities hide alarm actions, alarm repeats, and
+/// messages. The `no-*` capabilities hide the program reminder, alarm repeats, and
 /// `THISANDPRIOR` edits that JSCalendar and `ECalMetaBackend` do not support,
-/// preventing silent data loss when saving. `no-thisandfuture` is intentionally
+/// preventing silent data loss when saving. Sound and mail reminders are kept,
+/// so the editor offers them. `no-thisandfuture` is intentionally
 /// omitted because `ECalMetaBackend` splits recurring series on `THIS_AND_FUTURE`.
 /// `component-color` makes the event editor show the colour of one event.
-pub const BACKEND_CAPABILITIES: [&str; 9] = [
+pub const BACKEND_CAPABILITIES: [&str; 7] = [
     CREATE_MESSAGES,
     SAVE_SCHEDULES,
     ITIP_SUPPRESS_ON_REMOVE_SUPPORTED,
     NO_ALARM_REPEAT,
-    NO_AUDIO_ALARMS,
-    NO_EMAIL_ALARMS,
     NO_PROCEDURE_ALARMS,
     NO_THISANDPRIOR,
     COMPONENT_COLOR,
