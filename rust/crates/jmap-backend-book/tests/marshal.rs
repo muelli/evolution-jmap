@@ -479,3 +479,69 @@ fn a_card_with_no_photo_or_a_cached_photo_is_left_as_it_is() {
         None
     );
 }
+
+/// A new contact of EDS 3.60 is vCard 4.0, and its text has the vCard 4.0
+/// forms of photo and IM lines. Older EDS writes vCard 3.0 forms. The mapping
+/// reads both.
+#[test]
+fn a_new_contact_reaches_the_card_on_each_eds_version() {
+    let png = b"\x89PNG\r\n\x1a\n";
+    for inline in [false, true] {
+        // SAFETY: each call gets a live contact or photo made in this block.
+        let text = unsafe {
+            let contact = eds_sys::e_contact_new();
+            e_contact_set(contact, E_CONTACT_FULL_NAME, c"Nina New".as_ptr().cast());
+            e_contact_set(
+                contact,
+                E_CONTACT_EMAIL_1,
+                c"nina@example.com".as_ptr().cast(),
+            );
+            e_contact_set(
+                contact,
+                eds_sys::E_CONTACT_IM_JABBER_HOME_1,
+                c"nina@jabber.example".as_ptr().cast(),
+            );
+            let photo = eds_sys::e_contact_photo_new();
+            if inline {
+                eds_sys::e_contact_photo_set_inlined(photo, png.as_ptr(), png.len() as _);
+                eds_sys::e_contact_photo_set_mime_type(photo, c"image/png".as_ptr());
+            } else {
+                (*photo).type_ = eds_sys::E_CONTACT_PHOTO_TYPE_URI;
+                eds_sys::e_contact_photo_set_uri(photo, c"https://example.com/nina.jpg".as_ptr());
+            }
+            e_contact_set(contact, eds_sys::E_CONTACT_PHOTO, photo.cast());
+            eds_sys::e_contact_photo_free(photo);
+            let text = marshal::vcard_from_contact(contact).expect("rendered");
+            marshal::contact_unref(contact);
+            text
+        };
+        let card = vcard_to_card(&text).expect("mapped");
+
+        let full = card.name.as_ref().and_then(|name| name.full.as_deref());
+        assert_eq!(full, Some("Nina New"), "{text}");
+        let emails = card.emails.as_ref().expect("emails");
+        assert!(
+            emails.values().any(|e| e.address == "nina@example.com"),
+            "{text}"
+        );
+        let services = card.online_services.as_ref().expect("services");
+        assert!(
+            services
+                .values()
+                .any(|s| s.service.as_deref() == Some("Jabber")
+                    && s.user.as_deref() == Some("nina@jabber.example")),
+            "{text}"
+        );
+        let photo = card
+            .media
+            .as_ref()
+            .and_then(|media| media.values().find(|m| m.kind.as_deref() == Some("photo")))
+            .and_then(|m| m.uri.clone())
+            .unwrap_or_else(|| panic!("no photo in {text}"));
+        if inline {
+            assert_eq!(photo, "data:image/png;base64,iVBORw0KGgo=", "{text}");
+        } else {
+            assert_eq!(photo, "https://example.com/nina.jpg", "{text}");
+        }
+    }
+}

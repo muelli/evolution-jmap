@@ -9,6 +9,13 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 `0.8.2-rc1` (2026-12-13) is the first release candidate for 0.8.2.
 
+- With Evolution Data Server 3.60, a vCard 4.0 contact (for example from an
+  imported `.vcf` file, or a new contact) lost data on the way to the server:
+  the country code, coordinates and time zone of an address, the service and
+  user name of an instant messaging address, and relations with more than one
+  type. The book backend now reads a vCard 4.0 contact as vCard 4.0. EDS 3.60
+  still drops the country code (`CC`) of an address when Evolution changes the
+  contact.
 - A contact whose photo or logo pointed to a local file that does not exist
   (for example from an old phone export) was not saved at all: Evolution
   showed "Error opening file". Now the contact is saved without that photo,

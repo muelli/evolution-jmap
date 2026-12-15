@@ -25,27 +25,34 @@
 
 use crate::{EContactDate, EVCard, GPtrArray, gchar};
 
-/// The vCard 3.0 text of `evc`, as a new string that the caller frees with
-/// `g_free`.
+/// The text of `evc` with all of its properties and parameters, as a new
+/// string that the caller frees with `g_free`.
 ///
-/// The mapping in `jmap-vcard` expects vCard 3.0, not the default of this EDS.
-/// On 3.60, `e_vcard_to_string` with one argument emits the version of the
-/// card. An explicit 3.0 request makes the two legs produce the same bytes.
+/// Before 3.60, the text is vCard 3.0, and each line stays as it is, also on a
+/// vCard 4.0 card. On 3.60, a request for vCard 3.0 converts a vCard 4.0 card.
+/// That conversion renames `IMPP`, `RELATED` and other properties, and it
+/// drops each parameter that vCard 3.0 does not define, for example `CC`,
+/// `GEO` and `TZ` of `ADR`. Thus on 3.60 a vCard 4.0 card stays vCard 4.0,
+/// and other cards become vCard 3.0. The mapping in `jmap-vcard` reads both.
 ///
 /// # Safety
 ///
 /// `evc` must be a valid, non-NULL pointer to a live `EVCard` (or to an object
 /// that derives from it, such as an `EContact`).
-pub unsafe fn e_vcard_to_string_vcard_30(evc: *mut EVCard) -> *mut gchar {
+pub unsafe fn e_vcard_to_string_without_loss(evc: *mut EVCard) -> *mut gchar {
     #[cfg(eds_vcard_version_enum)]
-    // SAFETY: the caller guarantees `evc`. `E_VCARD_VERSION_30` is the name
-    // that this EDS uses for vCard 3.0.
+    // SAFETY: the caller guarantees `evc`. `E_VCARD_VERSION_30` and
+    // `E_VCARD_VERSION_40` are the names that this EDS uses for the versions.
     unsafe {
-        crate::e_vcard_convert_to_string(evc, crate::E_VCARD_VERSION_30)
+        let version = match crate::e_vcard_get_version(evc) {
+            crate::E_VCARD_VERSION_40 => crate::E_VCARD_VERSION_40,
+            _ => crate::E_VCARD_VERSION_30,
+        };
+        crate::e_vcard_convert_to_string(evc, version)
     }
 
     #[cfg(not(eds_vcard_version_enum))]
-    // SAFETY: as above, with the spelling before 3.60 of the same request.
+    // SAFETY: as above, with the spelling before 3.60 of a vCard 3.0 request.
     unsafe {
         crate::e_vcard_to_string(evc, crate::EVC_FORMAT_VCARD_30)
     }
@@ -54,7 +61,7 @@ pub unsafe fn e_vcard_to_string_vcard_30(evc: *mut EVCard) -> *mut gchar {
 /// `dt` in the format of a vCard 3.0 `BDAY` or `ANNIVERSARY` line, as a new
 /// string that the caller frees with `g_free`.
 ///
-/// As for [`e_vcard_to_string_vcard_30`]: on 3.60 the call takes the version.
+/// As for [`e_vcard_to_string_without_loss`]: on 3.60 the call takes the version.
 /// A default version can make the two legs write different date formats.
 ///
 /// # Safety

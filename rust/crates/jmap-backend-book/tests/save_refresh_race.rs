@@ -10,7 +10,7 @@ use std::sync::{Arc, OnceLock, mpsc};
 use std::thread;
 use std::time::Duration;
 
-use eds_sys::compat::e_vcard_to_string_vcard_30;
+use eds_sys::compat::e_vcard_to_string_without_loss;
 use eds_sys::{
     E_CONTACT_EMAIL_1, E_CONTACT_FULL_NAME, E_CONTACT_NOTE, E_CONTACT_UID,
     E_SOURCE_EXTENSION_ADDRESS_BOOK, E_SOURCE_EXTENSION_AUTHENTICATION,
@@ -53,7 +53,7 @@ fn with_field(vcard: &str, field: eds_sys::EContactField, value: &str) -> String
     let c_value = CString::new(value).expect("value cstring");
     unsafe {
         e_contact_set(contact, field, c_value.as_ptr().cast());
-        let raw = e_vcard_to_string_vcard_30(contact.cast());
+        let raw = e_vcard_to_string_without_loss(contact.cast());
         let out = read_string(raw).expect("rendered vcard");
         g_free(raw.cast());
         g_object_unref(contact.cast());
@@ -596,7 +596,7 @@ impl ScriptedLiveBookBackend {
         }
         // SAFETY: live contact ref returned by cache, unreffed below.
         unsafe {
-            let raw_str = e_vcard_to_string_vcard_30(contact.cast());
+            let raw_str = e_vcard_to_string_without_loss(contact.cast());
             let vcard = read_string(raw_str);
             g_free(raw_str.cast());
             g_object_unref(contact.cast());

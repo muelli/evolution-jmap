@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::ptr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use eds_sys::compat::e_vcard_to_string_vcard_30;
+use eds_sys::compat::e_vcard_to_string_without_loss;
 use eds_sys::{
     E_CONTACT_EMAIL_1, E_CONTACT_NOTE, E_CONTACT_UID, E_SOURCE_EXTENSION_ADDRESS_BOOK,
     E_SOURCE_EXTENSION_AUTHENTICATION, E_SOURCE_EXTENSION_SECURITY, EBackend, EBookBackend,
@@ -221,7 +221,7 @@ impl LiveBookBackend {
         if ok == GFALSE || contact.is_null() {
             return None;
         }
-        let raw_str = unsafe { e_vcard_to_string_vcard_30(contact.cast()) };
+        let raw_str = unsafe { e_vcard_to_string_without_loss(contact.cast()) };
         let vcard = unsafe { read_string(raw_str) };
         unsafe {
             g_free(raw_str.cast());

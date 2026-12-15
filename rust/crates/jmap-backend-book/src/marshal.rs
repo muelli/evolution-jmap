@@ -9,7 +9,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::ptr;
 
-use eds_sys::compat::e_vcard_to_string_vcard_30;
+use eds_sys::compat::e_vcard_to_string_without_loss;
 use eds_sys::{
     E_CONTACT_UID, EBookMetaBackendInfo, EContact, EVCard, EVCardAttribute,
     e_book_meta_backend_info_free, e_book_meta_backend_info_new, e_contact_get_const,
@@ -154,7 +154,9 @@ fn looks_like_vcard(vcard: &str) -> bool {
         .is_some_and(|line| line.trim_end().eq_ignore_ascii_case("BEGIN:VCARD"))
 }
 
-/// Formats `contact` to a vCard 3.0 string.
+/// Formats `contact` to vCard text with no property or parameter lost.
+///
+/// A vCard 4.0 card can stay vCard 4.0: `jmap-vcard` reads both versions.
 ///
 /// # Safety
 ///
@@ -165,7 +167,7 @@ pub unsafe fn vcard_from_contact(contact: *mut EContact) -> Option<String> {
     }
     // SAFETY: EContact derives from EVCard; caller takes ownership of the returned string.
     unsafe {
-        let raw = e_vcard_to_string_vcard_30(contact.cast::<EVCard>());
+        let raw = e_vcard_to_string_without_loss(contact.cast::<EVCard>());
         if raw.is_null() {
             return None;
         }

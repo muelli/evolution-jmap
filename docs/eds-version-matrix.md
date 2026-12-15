@@ -99,10 +99,13 @@ These are the current markers:
 - **`e_vcard_to_string` lost its format argument.** On 3.60, the function
   `e_vcard_convert_to_string(EVCard *, EVCardVersion)` receives the version.
   `EVCardVersion` and `E_VCARD_VERSION_30` replace `EVCardFormat` and
-  `EVC_FORMAT_VCARD_30`. Both legs call `compat::e_vcard_to_string_vcard_30`.
-  This wrapper asks explicitly for vCard 3.0. The call with one argument
-  emits the own version of the card. The parser of `jmap-vcard` does not
-  expect that version.
+  `EVC_FORMAT_VCARD_30`. Both legs call `compat::e_vcard_to_string_without_loss`.
+  Before 3.60, this wrapper asks for vCard 3.0, and each line stays as it is.
+  On 3.60, the wrapper asks for vCard 3.0 for a card of version 3.0 or older,
+  and for vCard 4.0 for a vCard 4.0 card. A 3.0 request on 3.60 converts a
+  vCard 4.0 card: it renames `IMPP` and `RELATED`, and it drops parameters
+  such as `CC`, `GEO` and `TZ` of `ADR`. The parser of `jmap-vcard` reads
+  both versions.
 - **`e_contact_date_to_string` gained an `EVCardVersion` argument.** The
   wrapper is `compat::e_contact_date_to_string_vcard_30`.
 

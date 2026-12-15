@@ -19,7 +19,7 @@ use eds_sys::*;
 // These two are not glob-imported. The call site does not have to know which
 // spelling this EDS uses (see `eds_sys::compat`), and the explicit names keep
 // that visible here.
-use eds_sys::compat::{e_contact_date_to_string_vcard_30, e_vcard_to_string_vcard_30};
+use eds_sys::compat::{e_contact_date_to_string_vcard_30, e_vcard_to_string_without_loss};
 
 #[test]
 fn twitter_and_sip_fields_are_unslotted_attribute_lists_not_strings() {
@@ -329,7 +329,7 @@ fn contact_editor_bday_and_anniversary_bare_year_in_place_clamping_corruption() 
         assert!(!contact.is_null());
 
         // The untouched vCard string contains the raw lines
-        let untouched = e_vcard_to_string_vcard_30(contact.cast());
+        let untouched = e_vcard_to_string_without_loss(contact.cast());
         assert!(
             CStr::from_ptr(untouched)
                 .to_str()
@@ -373,7 +373,7 @@ fn contact_editor_bday_and_anniversary_bare_year_in_place_clamping_corruption() 
         e_contact_set(contact, E_CONTACT_BIRTH_DATE, bday.cast());
         e_contact_set(contact, E_CONTACT_ANNIVERSARY, anniv.cast());
 
-        let rewritten = e_vcard_to_string_vcard_30(contact.cast());
+        let rewritten = e_vcard_to_string_without_loss(contact.cast());
         let rewritten_str = CStr::from_ptr(rewritten).to_str().unwrap();
         // On both versions, the round trip invents a month and a day. In 3.52,
         // the unparsed year 0 becomes 1000. Newer EDS keeps the parsed year.
@@ -439,7 +439,7 @@ fn setting_a_birthday_before_the_year_1000_rewrites_the_bday_line() {
                 .as_ptr(),
         );
 
-        let untouched = e_vcard_to_string_vcard_30(contact.cast());
+        let untouched = e_vcard_to_string_without_loss(contact.cast());
         assert!(
             CStr::from_ptr(untouched)
                 .to_str()
@@ -455,7 +455,7 @@ fn setting_a_birthday_before_the_year_1000_rewrites_the_bday_line() {
         assert_eq!((*date).year, 800, "reading is not clamped");
         e_contact_set(contact, E_CONTACT_BIRTH_DATE, date.cast());
 
-        let rewritten = e_vcard_to_string_vcard_30(contact.cast());
+        let rewritten = e_vcard_to_string_without_loss(contact.cast());
         assert!(
             CStr::from_ptr(rewritten)
                 .to_str()
@@ -562,7 +562,7 @@ END:VCARD\r\n";
             E_CONTACT_TITLE,
             c"Principal Scientist".as_ptr().cast(),
         );
-        let updated_vcard_ptr = e_vcard_to_string_vcard_30(contact.cast());
+        let updated_vcard_ptr = e_vcard_to_string_without_loss(contact.cast());
         let updated_vcard = CStr::from_ptr(updated_vcard_ptr).to_str().unwrap();
 
         assert!(
@@ -577,7 +577,7 @@ END:VCARD\r\n";
 
         // An in-place change of ORG keeps X-JMAP-KEY and the second ORG
         e_contact_set(contact, E_CONTACT_ORG, c"Cyberdyne".as_ptr().cast());
-        let updated_org_vcard_ptr = e_vcard_to_string_vcard_30(contact.cast());
+        let updated_org_vcard_ptr = e_vcard_to_string_without_loss(contact.cast());
         let updated_org_vcard = CStr::from_ptr(updated_org_vcard_ptr).to_str().unwrap();
 
         assert!(
@@ -596,7 +596,7 @@ END:VCARD\r\n";
             E_CONTACT_ROLE,
             c"Chief Investigator".as_ptr().cast(),
         );
-        let updated_role_vcard_ptr = e_vcard_to_string_vcard_30(contact.cast());
+        let updated_role_vcard_ptr = e_vcard_to_string_without_loss(contact.cast());
         let updated_role_vcard = CStr::from_ptr(updated_role_vcard_ptr).to_str().unwrap();
 
         assert!(
@@ -655,7 +655,7 @@ END:VCARD\r\n";
 
         // An edit of the department changes only that component.
         e_contact_set(contact, E_CONTACT_ORG_UNIT, c"Acoustics".as_ptr().cast());
-        let edited_ptr = e_vcard_to_string_vcard_30(contact.cast());
+        let edited_ptr = e_vcard_to_string_without_loss(contact.cast());
         let edited = CStr::from_ptr(edited_ptr).to_str().unwrap();
         assert!(
             edited.contains("ORG;X-JMAP-KEY=o1:Acme Ltd;Acoustics;Optics;Lenses"),
@@ -666,7 +666,7 @@ END:VCARD\r\n";
         // A clear of a field empties its component in position and does not
         // remove it. Thus the components after it keep their positions.
         e_contact_set(contact, E_CONTACT_OFFICE, std::ptr::null());
-        let cleared_ptr = e_vcard_to_string_vcard_30(contact.cast());
+        let cleared_ptr = e_vcard_to_string_without_loss(contact.cast());
         let cleared = CStr::from_ptr(cleared_ptr).to_str().unwrap();
         assert!(
             cleared.contains("ORG;X-JMAP-KEY=o1:Acme Ltd;Acoustics;;Lenses"),
@@ -776,7 +776,7 @@ END:VCARD\r\n";
             c"Updated Work Label\nBerlin".as_ptr().cast(),
         );
 
-        let updated_vcard_ptr = e_vcard_to_string_vcard_30(contact.cast());
+        let updated_vcard_ptr = e_vcard_to_string_without_loss(contact.cast());
         let updated_vcard = CStr::from_ptr(updated_vcard_ptr).to_str().unwrap();
 
         // A synthetic LABEL field keeps custom parameters, and EDS writes it with a TYPE parameter
@@ -869,7 +869,7 @@ END:VCARD\r\n";
             c"alice_new@home.example".as_ptr().cast(),
         );
 
-        let updated_vcard_ptr = e_vcard_to_string_vcard_30(contact.cast());
+        let updated_vcard_ptr = e_vcard_to_string_without_loss(contact.cast());
         let updated_vcard = CStr::from_ptr(updated_vcard_ptr).to_str().unwrap();
 
         assert!(
@@ -905,7 +905,7 @@ END:VCARD\r\n";
             E_CONTACT_IM_SKYPE_WORK_1,
             c"alice_skype_new".as_ptr().cast(),
         );
-        let second_vcard_ptr = e_vcard_to_string_vcard_30(contact.cast());
+        let second_vcard_ptr = e_vcard_to_string_without_loss(contact.cast());
         let second_vcard = CStr::from_ptr(second_vcard_ptr).to_str().unwrap();
         assert!(
             second_vcard.contains("X-SKYPE;TYPE=WORK;X-JMAP-KEY=k1:alice_skype_new")
@@ -1045,7 +1045,7 @@ END:VCARD\r\n";
         e_contact_set(contact, E_CONTACT_PHOTO, new_photo.cast());
         e_contact_photo_free(new_photo);
 
-        let updated_vcard_ptr = e_vcard_to_string_vcard_30(contact.cast());
+        let updated_vcard_ptr = e_vcard_to_string_without_loss(contact.cast());
         let updated_vcard = CStr::from_ptr(updated_vcard_ptr).to_str().unwrap();
 
         // The new inlined photo replaces the first PHOTO line (EDS can write image/png as TYPE=png)
@@ -1076,7 +1076,7 @@ END:VCARD\r\n";
         // Clear E_CONTACT_PHOTO with NULL
         e_contact_set(contact, E_CONTACT_PHOTO, std::ptr::null());
 
-        let cleared_vcard_ptr = e_vcard_to_string_vcard_30(contact.cast());
+        let cleared_vcard_ptr = e_vcard_to_string_without_loss(contact.cast());
         let cleared_vcard = CStr::from_ptr(cleared_vcard_ptr).to_str().unwrap();
 
         // EDS removes the first PHOTO line and keeps the second PHOTO and the LOGO
@@ -1290,7 +1290,7 @@ END:VCARD\r\n";
         e_contact_set(contact, E_CONTACT_NICKNAME, c"Vera-Prime".as_ptr().cast());
         e_contact_set(contact, E_CONTACT_SPOUSE, c"Taylor Olden".as_ptr().cast());
 
-        let updated_vcard_ptr = e_vcard_to_string_vcard_30(contact.cast());
+        let updated_vcard_ptr = e_vcard_to_string_without_loss(contact.cast());
         let updated_vcard = CStr::from_ptr(updated_vcard_ptr).to_str().unwrap();
 
         // The first URL changes in place, the second URL stays
@@ -1344,7 +1344,7 @@ END:VCARD\r\n";
 
         // Clear NOTE with NULL
         e_contact_set(contact, E_CONTACT_NOTE, std::ptr::null());
-        let cleared_vcard_ptr = e_vcard_to_string_vcard_30(contact.cast());
+        let cleared_vcard_ptr = e_vcard_to_string_without_loss(contact.cast());
         let cleared_vcard = CStr::from_ptr(cleared_vcard_ptr).to_str().unwrap();
 
         assert!(
@@ -1605,7 +1605,7 @@ fn telephone_and_email_synthetic_slots_and_modification_behavior_in_eds() {
         );
         e_contact_set(contact, E_CONTACT_MANAGER, c"Taylor Brooks".as_ptr().cast());
 
-        let updated_vcard_ptr = e_vcard_to_string_vcard_30(contact.cast());
+        let updated_vcard_ptr = e_vcard_to_string_without_loss(contact.cast());
         let updated_vcard = CStr::from_ptr(updated_vcard_ptr).to_str().unwrap();
 
         assert!(
@@ -1635,7 +1635,7 @@ fn telephone_and_email_synthetic_slots_and_modification_behavior_in_eds() {
         e_contact_set(contact, E_CONTACT_PHONE_MOBILE, std::ptr::null());
         e_contact_set(contact, E_CONTACT_MANAGER, std::ptr::null());
 
-        let cleared_vcard_ptr = e_vcard_to_string_vcard_30(contact.cast());
+        let cleared_vcard_ptr = e_vcard_to_string_without_loss(contact.cast());
         let cleared_vcard = CStr::from_ptr(cleared_vcard_ptr).to_str().unwrap();
 
         assert!(
@@ -1919,7 +1919,7 @@ fn structured_name_geo_and_metadata_vcard_lines_and_modification_in_eds() {
         e_contact_set(contact, E_CONTACT_GEO, new_geo.cast());
         e_contact_geo_free(new_geo);
 
-        let updated_vcard_ptr = e_vcard_to_string_vcard_30(contact.cast());
+        let updated_vcard_ptr = e_vcard_to_string_without_loss(contact.cast());
         let updated_vcard = CStr::from_ptr(updated_vcard_ptr).to_str().unwrap();
 
         assert!(
@@ -1944,7 +1944,7 @@ fn structured_name_geo_and_metadata_vcard_lines_and_modification_in_eds() {
         // Clear the fields with NULL
         e_contact_set(contact, E_CONTACT_GEO, std::ptr::null());
 
-        let cleared_vcard_ptr = e_vcard_to_string_vcard_30(contact.cast());
+        let cleared_vcard_ptr = e_vcard_to_string_without_loss(contact.cast());
         let cleared_vcard = CStr::from_ptr(cleared_vcard_ptr).to_str().unwrap();
 
         assert!(
@@ -2158,7 +2158,7 @@ fn structured_address_and_office_vcard_lines_and_modification_in_eds() {
             c"Tower 1, Floor 15".as_ptr().cast(),
         );
 
-        let updated_vcard_ptr = e_vcard_to_string_vcard_30(contact.cast());
+        let updated_vcard_ptr = e_vcard_to_string_without_loss(contact.cast());
         let updated_vcard = CStr::from_ptr(updated_vcard_ptr).to_str().unwrap();
 
         assert!(
@@ -2185,7 +2185,7 @@ fn structured_address_and_office_vcard_lines_and_modification_in_eds() {
         e_contact_set(contact, E_CONTACT_ADDRESS_WORK, std::ptr::null());
         e_contact_set(contact, E_CONTACT_OFFICE, std::ptr::null());
 
-        let cleared_vcard_ptr = e_vcard_to_string_vcard_30(contact.cast());
+        let cleared_vcard_ptr = e_vcard_to_string_without_loss(contact.cast());
         let cleared_vcard = CStr::from_ptr(cleared_vcard_ptr).to_str().unwrap();
 
         assert!(
@@ -2269,7 +2269,7 @@ fn a_line_wearing_both_context_types_fills_two_slots_that_overwrite_each_other()
         e_contact_set(contact, E_CONTACT_ADDRESS_WORK, work.cast());
         e_contact_address_free(work);
 
-        let edited_ptr = e_vcard_to_string_vcard_30(contact.cast());
+        let edited_ptr = e_vcard_to_string_without_loss(contact.cast());
         let edited = CStr::from_ptr(edited_ptr).to_str().unwrap();
         assert_eq!(
             edited.matches("\r\nADR").count(),
@@ -2386,7 +2386,7 @@ fn editing_one_of_the_two_fields_a_multi_feature_line_fills_rewrites_the_other()
             E_CONTACT_PHONE_BUSINESS,
             c"+49 30 222".as_ptr().cast::<std::ffi::c_void>().cast_mut(),
         );
-        let edited_ptr = e_vcard_to_string_vcard_30(contact.cast());
+        let edited_ptr = e_vcard_to_string_without_loss(contact.cast());
         let edited = CStr::from_ptr(edited_ptr).to_str().unwrap();
         assert_eq!(
             edited.matches("\r\nTEL").count(),
@@ -2501,8 +2501,11 @@ END:VCARD\r\n";
 #[test]
 fn test_photo_handling_uri_rendering_replacement_and_clearing_in_eds() {
     unsafe {
-        // 1. A new contact with no photo
-        let contact = e_contact_new();
+        // 1. A vCard 3.0 contact with no photo. A new contact of EDS 3.60 is
+        // vCard 4.0, with other photo lines: `marshal.rs` of the book backend
+        // tests that the mapping reads both.
+        let contact =
+            e_contact_new_from_vcard(c"BEGIN:VCARD\r\nVERSION:3.0\r\nEND:VCARD\r\n".as_ptr());
         assert!(!contact.is_null());
         e_contact_set(
             contact,
@@ -2520,7 +2523,7 @@ fn test_photo_handling_uri_rendering_replacement_and_clearing_in_eds() {
         e_contact_set(contact, E_CONTACT_PHOTO, uri_photo.cast());
         e_contact_photo_free(uri_photo);
 
-        let vcard_ptr = e_vcard_to_string_vcard_30(contact.cast());
+        let vcard_ptr = e_vcard_to_string_without_loss(contact.cast());
         let vcard_str = CStr::from_ptr(vcard_ptr).to_str().unwrap();
         assert!(
             vcard_str.contains("PHOTO;VALUE=uri:https://example.com/avatar.jpg"),
@@ -2542,7 +2545,7 @@ fn test_photo_handling_uri_rendering_replacement_and_clearing_in_eds() {
         e_contact_set(contact, E_CONTACT_PHOTO, file_uri_photo.cast());
         e_contact_photo_free(file_uri_photo);
 
-        let vcard_ptr = e_vcard_to_string_vcard_30(contact.cast());
+        let vcard_ptr = e_vcard_to_string_without_loss(contact.cast());
         let vcard_str = CStr::from_ptr(vcard_ptr).to_str().unwrap();
         assert!(
             vcard_str.contains("PHOTO;VALUE=uri:file:///home/runner/.photos/vera.png"),
@@ -2567,7 +2570,7 @@ fn test_photo_handling_uri_rendering_replacement_and_clearing_in_eds() {
         e_contact_set(contact, E_CONTACT_PHOTO, inlined_photo.cast());
         e_contact_photo_free(inlined_photo);
 
-        let vcard_ptr = e_vcard_to_string_vcard_30(contact.cast());
+        let vcard_ptr = e_vcard_to_string_without_loss(contact.cast());
         let vcard_str = CStr::from_ptr(vcard_ptr).to_str().unwrap();
         assert!(
             vcard_str.contains("PHOTO;TYPE=jpeg;ENCODING=b:")
@@ -2588,7 +2591,7 @@ fn test_photo_handling_uri_rendering_replacement_and_clearing_in_eds() {
         e_contact_set(contact, E_CONTACT_PHOTO, png_photo.cast());
         e_contact_photo_free(png_photo);
 
-        let vcard_ptr = e_vcard_to_string_vcard_30(contact.cast());
+        let vcard_ptr = e_vcard_to_string_without_loss(contact.cast());
         let vcard_str = CStr::from_ptr(vcard_ptr).to_str().unwrap();
         assert!(
             vcard_str.contains("PHOTO;TYPE=png;ENCODING=b:")
@@ -2610,7 +2613,7 @@ fn test_photo_handling_uri_rendering_replacement_and_clearing_in_eds() {
         e_contact_set(contact, E_CONTACT_PHOTO, unknown_photo.cast());
         e_contact_photo_free(unknown_photo);
 
-        let vcard_ptr = e_vcard_to_string_vcard_30(contact.cast());
+        let vcard_ptr = e_vcard_to_string_without_loss(contact.cast());
         let vcard_str = CStr::from_ptr(vcard_ptr).to_str().unwrap();
         assert!(
             vcard_str.contains("PHOTO;TYPE=\"X-EVOLUTION-UNKNOWN\";ENCODING=b:")
@@ -2623,7 +2626,7 @@ fn test_photo_handling_uri_rendering_replacement_and_clearing_in_eds() {
         // 7. Clear E_CONTACT_PHOTO (the user removes the picture in the editor)
         e_contact_set(contact, E_CONTACT_PHOTO, std::ptr::null());
 
-        let vcard_ptr = e_vcard_to_string_vcard_30(contact.cast());
+        let vcard_ptr = e_vcard_to_string_without_loss(contact.cast());
         let vcard_str = CStr::from_ptr(vcard_ptr).to_str().unwrap();
         assert!(
             !vcard_str.contains("PHOTO"),
@@ -2664,7 +2667,7 @@ END:VCARD\r\n";
         e_contact_set(multi_contact, E_CONTACT_PHOTO, new_uri_obj.cast());
         e_contact_photo_free(new_uri_obj);
 
-        let vcard_ptr = e_vcard_to_string_vcard_30(multi_contact.cast());
+        let vcard_ptr = e_vcard_to_string_without_loss(multi_contact.cast());
         let vcard_str = CStr::from_ptr(vcard_ptr).to_str().unwrap();
         assert!(
             vcard_str.contains("PHOTO;VALUE=uri:https://example.com/replaced_avatar.jpg"),
@@ -2682,6 +2685,58 @@ END:VCARD\r\n";
         g_free(vcard_ptr.cast());
 
         gobject_sys::g_object_unref(multi_contact.cast());
+        gobject_sys::g_object_unref(contact.cast());
+    }
+}
+
+#[test]
+fn the_text_of_a_vcard_40_card_keeps_its_properties_and_parameters() {
+    // For a vCard 3.0 request, EDS 3.60 converts a vCard 4.0 card. That renames
+    // IMPP and RELATED and drops GEO, TZ, SERVICE-TYPE and USERNAME.
+    unsafe {
+        let contact = e_contact_new_from_vcard(
+            c"BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Emmy\r\n\
+              ADR;TYPE=work;GEO=\"geo:51.5,9.9\";TZ=Europe/Berlin:;;Bunsenstrasse 3;Goettingen;;;\r\n\
+              IMPP;SERVICE-TYPE=Telegram;USERNAME=emmy:https://t.me/emmy\r\n\
+              RELATED;TYPE=friend:mailto:bob@example.com\r\nEND:VCARD\r\n"
+                .as_ptr(),
+        );
+        assert!(!contact.is_null());
+        // An edit parses the card, so EDS writes the text again.
+        e_contact_set(contact, E_CONTACT_NOTE, c"Edited".as_ptr().cast());
+
+        let raw = e_vcard_to_string_without_loss(contact.cast());
+        let text = CStr::from_ptr(raw).to_str().unwrap().to_owned();
+        g_free(raw.cast());
+        let line = |name: &str| {
+            text.lines()
+                .find(|line| line.starts_with(name))
+                .unwrap_or_else(|| panic!("no {name} line in {text}"))
+                .to_owned()
+        };
+        let adr = line("ADR;");
+        for part in [
+            "TYPE=work",
+            "GEO=",
+            "geo:51.5",
+            "Europe/Berlin",
+            ":;;Bunsenstrasse 3;",
+        ] {
+            assert!(adr.contains(part), "{part} not in {adr}");
+        }
+        let impp = line("IMPP;");
+        for part in [
+            "SERVICE-TYPE=Telegram",
+            "USERNAME=emmy",
+            ":https://t.me/emmy",
+        ] {
+            assert!(impp.contains(part), "{part} not in {impp}");
+        }
+        assert_eq!(
+            line("RELATED;"),
+            "RELATED;TYPE=friend:mailto:bob@example.com"
+        );
+        assert!(text.contains("NOTE:Edited"), "{text}");
         gobject_sys::g_object_unref(contact.cast());
     }
 }
