@@ -673,7 +673,8 @@ reminder's text (section 7.2). A live check shows Stalwart stores and returns
 it, so the mapping keeps them in `CalendarEvent.extra["iCalendar"]` rather than
 dropping them.
 
-- In (`read_passthrough`): every top-level `COMMENT` and `X-` entry the
+- In (`read_passthrough`): every top-level `COMMENT` and valid RFC 5545 `x-name`
+  (`X-` followed by one or more ASCII letters, digits, or `-`) entry the
   mapping does not already read elsewhere (`X-JMAP-UID`, `X-JMAP-KEY`,
   `X-LIC-LOCATION`, `X-APPLE-FILENAME`, `X-ALT-DESC`, `X-GOOGLE-CONFERENCE`)
   becomes one `[name, {}, kind, value]` entry, in document order; `kind` is

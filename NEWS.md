@@ -9,6 +9,10 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 `0.8.2-rc1` (2026-12-13) is the first release candidate for 0.8.2.
 
+- Non-standard `X-` calendar property names containing characters outside
+  RFC 5545 `x-name` syntax (such as quotes, spaces, dots, or line breaks)
+  could break iCalendar round-trips or inject extra lines on export. The
+  iCalendar passthrough now keeps only valid RFC 5545 `X-` property names.
 - A change to the description of an event with an HTML description kept
   the HTML type on the server, so other clients showed the new plain text as
   HTML. Now the type follows the edit.

@@ -137,3 +137,54 @@ fn a_property_the_mapping_does_not_own_is_not_drawn() {
 
     assert!(!event_to_ical(&event).contains("20200101T000000Z"));
 }
+
+#[test]
+fn malformed_x_name_is_dropped_on_import_and_reaches_fixed_point() {
+    // Minimized fuzz_ical_roundtrip input: calcard reads a non-RFC-5545 property
+    // name containing '.' and '"' up to ':', which breaks re-parsing if echoed.
+    let raw = "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUNONE\n\
+               X-CALD.hison\":mailto:mins\":mailto:LIENT:\0\0v1\n\
+               END:VEVENT\nEND:VCALENDAR\n";
+    let event1 = ical_to_event(raw).unwrap();
+    assert_eq!(
+        event1.extra.get("iCalendar"),
+        None,
+        "non-RFC-5545 X- name must not be stored in iCalendar passthrough"
+    );
+
+    let ical2 = event_to_ical(&event1);
+    let event2 = ical_to_event(&ical2).unwrap();
+    let ical3 = event_to_ical(&event2);
+    assert_eq!(ical2, ical3);
+    assert_eq!(event2, ical_to_event(&ical3).unwrap());
+}
+
+#[test]
+fn non_rfc5545_x_names_in_json_member_are_not_drawn() {
+    // RFC 5545 §3.1 / §3.8.8.2 x-name allows only ASCII letters, digits, and '-'.
+    // Rejecting spaces, quotes, dots, newlines, and colons blocks iCalendar line
+    // injection and preserves export/import fixed point.
+    let event = titled_event(Some(json!({
+        "@type": "ICalComponent",
+        "name": "vevent",
+        "properties": [
+            ["x-bad.name", {}, "unknown", "dot"],
+            ["x-bad\"quote", {}, "unknown", "quote"],
+            ["x-bad name", {}, "unknown", "space"],
+            ["x-inject\r\nSUMMARY:Forged", {}, "unknown", "line"],
+            ["x-valid-123", {}, "unknown", "kept"],
+        ],
+    })));
+
+    let ical = event_to_ical(&event);
+    assert!(!ical.contains("X-BAD"), "{ical}");
+    assert!(!ical.contains("X-INJECT"), "{ical}");
+    assert!(
+        !ical.to_ascii_uppercase().contains("SUMMARY:FORGED"),
+        "{ical}"
+    );
+    assert!(ical.contains("X-VALID-123:kept"), "{ical}");
+
+    let again = ical_to_event(&ical).unwrap();
+    assert_eq!(ical, event_to_ical(&again));
+}

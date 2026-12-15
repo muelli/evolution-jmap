@@ -4746,12 +4746,16 @@ const MODELED_X_NAMES: &[&str] = &[
 ];
 
 /// Whether a property name is an `X-` name with no JSCalendar member of its own
-/// (RFC 5545 §3.8.8.2 `iana-token`/`x-name`), so [`read_passthrough`] and
-/// [`drawn_passthrough`] read and draw it through the Event's `iCalendar`
-/// member (draft-ietf-calext-jscalendar-icalendar §5.1).
+/// (RFC 5545 §3.1 / §3.8.8.2 `x-name`: `"X-"` followed by ASCII letters, digits,
+/// or `-`), so [`read_passthrough`] and [`drawn_passthrough`] read and draw it
+/// through the Event's `iCalendar` member (draft-ietf-calext-jscalendar-icalendar
+/// §5.1).
 fn is_passthrough_x_name(name: &str) -> bool {
     name.len() > 2
         && name.as_bytes()[..2].eq_ignore_ascii_case(b"X-")
+        && name[2..]
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
         && !MODELED_X_NAMES
             .iter()
             .any(|modeled| name.eq_ignore_ascii_case(modeled))
