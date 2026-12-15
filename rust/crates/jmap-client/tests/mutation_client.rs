@@ -644,11 +644,11 @@ fn client_takes_calls_in_one_request_limits() {
 #[test]
 fn client_unwrap_invocation_variants() {
     let ok_invocation = Invocation::from_value("Core/echo", json!({"key": "val"}), "c0");
-    let unwrapped = Client::unwrap_invocation(&ok_invocation, "Core/echo").unwrap();
+    let unwrapped = Client::unwrap_invocation(ok_invocation, "Core/echo").unwrap();
     assert_eq!(unwrapped, json!({"key": "val"}));
 
     let mismatched_invocation = Invocation::from_value("Something/other", json!({}), "c0");
-    let mismatch_res = Client::unwrap_invocation(&mismatched_invocation, "Core/echo");
+    let mismatch_res = Client::unwrap_invocation(mismatched_invocation, "Core/echo");
     match mismatch_res {
         Err(Error::Protocol(msg)) => {
             assert_eq!(msg, "expected response to Core/echo, got Something/other");
@@ -661,7 +661,7 @@ fn client_unwrap_invocation_variants() {
         json!({"type": "accountNotFound", "description": "no such account"}),
         "c0",
     );
-    let err_res = Client::unwrap_invocation(&error_invocation, "Core/echo");
+    let err_res = Client::unwrap_invocation(error_invocation, "Core/echo");
     match err_res {
         Err(Error::Method(method_err)) => {
             assert_eq!(method_err.error_type, "accountNotFound");

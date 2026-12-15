@@ -9,6 +9,10 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 `0.8.2-rc1` (2026-12-13) is the first release candidate for 0.8.2.
 
+- Each JMAP API method response was deep-copied before decoding, adding
+  temporary memory allocations and heap fragmentation when opening large
+  folders. The client now moves each matched method response directly out of
+  the parsed envelope without copying it.
 - An organizer who also attends a meeting could not change their own answer,
   type or reply request in Evolution: the save did not send the change. It
   now reaches the server.

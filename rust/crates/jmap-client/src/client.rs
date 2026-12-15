@@ -1088,10 +1088,8 @@ impl Client {
             if !created_ids.is_empty() {
                 request = request.with_created_ids(created_ids.clone());
             }
-            let response = self.api_call(&request)?;
-            let invocation = response
-                .responses_for(call_id)
-                .next()
+            let mut response = self.api_call(&request)?;
+            let invocation = Self::take_response(&mut response, call_id)
                 .ok_or_else(|| Error::Protocol(format!("no response for call id {call_id}")))?;
 
             if invocation.is_error() {
@@ -1122,7 +1120,7 @@ impl Client {
                     invocation.name
                 )));
             }
-            return Ok(invocation.arguments.clone());
+            return Ok(invocation.arguments);
         }
     }
 
@@ -1341,9 +1339,19 @@ impl Client {
         request
     }
 
+    /// Remove and return the first method response for `call_id`, preserving
+    /// the order of the remaining responses.
+    pub(crate) fn take_response(response: &mut Response, call_id: &str) -> Option<Invocation> {
+        let index = response
+            .method_responses
+            .iter()
+            .position(|invocation| invocation.call_id == call_id)?;
+        Some(response.method_responses.remove(index))
+    }
+
     /// Extract arguments from an invocation, mapping `error` responses to
     /// [`Error::Method`].
-    pub fn unwrap_invocation(invocation: &Invocation, method: &str) -> Result<Value, Error> {
+    pub fn unwrap_invocation(invocation: Invocation, method: &str) -> Result<Value, Error> {
         if invocation.is_error() {
             return Err(Error::Method(invocation.parse()?));
         }
@@ -1353,7 +1361,7 @@ impl Client {
                 invocation.name
             )));
         }
-        Ok(invocation.arguments.clone())
+        Ok(invocation.arguments)
     }
 
     /// `Core/echo` (RFC 8620 §4).

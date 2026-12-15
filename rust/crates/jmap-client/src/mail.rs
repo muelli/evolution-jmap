@@ -489,19 +489,15 @@ impl Client {
         let request = Request::new([CAPABILITY_CORE, CAPABILITY_MAIL])
             .call("Email/query", &query, &query_call_id)?
             .call("Email/get", &get, &get_call_id)?;
-        let response = self.api_call(&request)?;
+        let mut response = self.api_call(&request)?;
 
-        let invocation = response
-            .responses_for(&get_call_id)
-            .next()
+        let invocation = Self::take_response(&mut response, &get_call_id)
             .ok_or_else(|| Error::Protocol("no Email/get response".to_owned()))?;
         let arguments = Self::unwrap_invocation(invocation, "Email/get")?;
         let get_response: GetResponse<Email> = serde_json::from_value(arguments)?;
 
         // /get does not preserve request order; restore the query's.
-        let query_invocation = response
-            .responses_for(&query_call_id)
-            .next()
+        let query_invocation = Self::take_response(&mut response, &query_call_id)
             .ok_or_else(|| Error::Protocol("no Email/query response".to_owned()))?;
         let query_response: QueryResponse =
             serde_json::from_value(Self::unwrap_invocation(query_invocation, "Email/query")?)?;
@@ -718,19 +714,15 @@ impl Client {
         let request = Request::new([CAPABILITY_CORE, CAPABILITY_MAIL, CAPABILITY_SUBMISSION])
             .call("Email/set", &email_set, &email_call_id)?
             .call("EmailSubmission/set", &submission_set, &submission_call_id)?;
-        let response = self.api_call(&request)?;
+        let mut response = self.api_call(&request)?;
 
-        let email_invocation = response
-            .responses_for(&email_call_id)
-            .next()
+        let email_invocation = Self::take_response(&mut response, &email_call_id)
             .ok_or_else(|| Error::Protocol("no Email/set response".to_owned()))?;
         let email_response: SetResponse<Email> =
             serde_json::from_value(Self::unwrap_invocation(email_invocation, "Email/set")?)?;
         let created_email = expect_created(&email_response, DRAFT)?;
 
-        let submission_invocation = response
-            .responses_for(&submission_call_id)
-            .next()
+        let submission_invocation = Self::take_response(&mut response, &submission_call_id)
             .ok_or_else(|| Error::Protocol("no EmailSubmission/set response".to_owned()))?;
         let submission_arguments = backfill_submission_created(
             Self::unwrap_invocation(submission_invocation, "EmailSubmission/set")?,
