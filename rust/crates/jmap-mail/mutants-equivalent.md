@@ -677,3 +677,12 @@ Its only function, `uses_api_token`, is `unsafe fn`, so `cargo mutants --file
 api_token.rs` makes no mutants (0 found, 2026-12-15), same reason as
 `offline_sync.rs` above. `tests/api_token.rs` already covers the method
 comparison through `jmap_backend_core::api_token::method_is_api_token`.
+
+## `src/append.rs`
+
+Every function in this file is `unsafe fn` or `unsafe extern "C" fn` (the
+append vfunc and its offline-queue, replay and error helpers), so `cargo
+mutants --file append.rs` makes no mutants (0 found, 2026-12-15), same
+reason as `offline_sync.rs` above. `tests/append.rs`, `tests/
+pending_append_cache.rs` and `tests/live_server_append.rs` already cover the
+upload, offline queue and replay paths through the public Camel surface.
