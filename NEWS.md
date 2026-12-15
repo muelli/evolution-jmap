@@ -9,6 +9,9 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 `0.8.2-rc1` (2026-12-13) is the first release candidate for 0.8.2.
 
+- A change to "File under" of an existing contact did not reach the server.
+  Now it does. A File under value that Evolution makes from the name stays
+  local, and a save of a contact with no name no longer adds one.
 - Each JMAP API method response was deep-copied before decoding, adding
   temporary memory allocations and heap fragmentation when opening large
   folders. The client now moves each matched method response directly out of

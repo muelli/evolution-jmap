@@ -24,6 +24,10 @@
 //! - `pref` is a rank from 1 to 100, but vCard 3.0 has only a flag. A
 //!   preferred entry keeps its rank. The flag can add or remove a preference,
 //!   but it cannot change the rank.
+//! - The file-as (`X-EVOLUTION-FILE-AS`) is a `fileAs` member of `name` or of
+//!   the card. A card with none shows one derived from the name. The save
+//!   sends a changed value where the server keeps it, and never sends a
+//!   derived value that the user did not change (see `diff_file_as`).
 //! - `name.components` is a list with no keys, so it goes back whole and is
 //!   merged like an address's components (`merge_named`). A component that `N`
 //!   did not state stays. A component with an unchanged value keeps its
@@ -104,6 +108,8 @@ use jmap_vcard::{
 };
 use serde_json::{Map, Value, json};
 
+use crate::{derived_file_as, stated_file_as};
+
 type RelationPredicate = fn(&str, &Relation) -> bool;
 
 /// The mapped relation types that have dedicated vCard property lines in EDS.
@@ -117,7 +123,12 @@ const MAPPED_RELATIONS: &[(&str, RelationPredicate)] = &[
 /// The patch is empty when the edit changed nothing that the mapping shows.
 pub fn diff(current: &ContactCard, edited: &ContactCard) -> Map<String, Value> {
     let mut patch = Map::new();
-    diff_name(&mut patch, current.name.as_ref(), edited.name.as_ref());
+    diff_name(
+        &mut patch,
+        without_file_as(current.name.as_ref()).as_ref(),
+        without_file_as(edited.name.as_ref()).as_ref(),
+    );
+    diff_file_as(&mut patch, current, edited);
     diff_nicknames(
         &mut patch,
         current.nicknames.as_ref(),
@@ -543,6 +554,87 @@ fn diff_keywords(patch: &mut Map<String, Value>, current: &ContactCard, edited: 
             serde_json::to_value(wanted).unwrap_or(Value::Null)
         },
     );
+}
+
+/// `name` with no file-as member. [`diff_file_as`] patches that member.
+fn without_file_as(name: Option<&Name>) -> Option<Name> {
+    name.map(|name| {
+        let mut name = name.clone();
+        name.extra.retain(|k, _| k != "fileAs" && k != "file_as");
+        name
+    })
+}
+
+/// Patches the file-as (`X-EVOLUTION-FILE-AS`, the File under field).
+///
+/// The server can state it in `name` or in the card. Evolution shows that
+/// value, or one derived from the name when the card states none. A derived
+/// value that the user did not change does not go to the server. This
+/// includes a derived value that Evolution updates after a name edit.
+fn diff_file_as(patch: &mut Map<String, Value>, current: &ContactCard, edited: &ContactCard) {
+    let wanted = edited
+        .name
+        .as_ref()
+        .and_then(|name| {
+            name.extra
+                .get("fileAs")
+                .or_else(|| name.extra.get("file_as"))
+        })
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty());
+    let path = match stated_file_as(current) {
+        Some((path, stated)) => {
+            if wanted == Some(stated.as_str()) {
+                return;
+            }
+            path
+        }
+        None => {
+            let Some(wanted) = wanted else {
+                return;
+            };
+            if derived_file_as(current).as_deref() == Some(wanted)
+                || derived_file_as(edited).as_deref() == Some(wanted)
+            {
+                return;
+            }
+            "name/fileAs"
+        }
+    };
+    let value = wanted.map_or(Value::Null, |text| Value::String(text.to_owned()));
+    let Some(key) = path.strip_prefix("name/") else {
+        patch.insert(path.to_owned(), value);
+        return;
+    };
+    match patch.get_mut("name") {
+        // The name goes whole, with its file-as.
+        Some(Value::Null) => {}
+        Some(Value::Object(name)) => {
+            if value.is_null() {
+                name.remove(key);
+            } else {
+                name.insert(key.to_owned(), value);
+            }
+        }
+        Some(_) => {}
+        None => match current.name.as_ref() {
+            // A cleared file-as that was all of the name clears the name.
+            Some(name)
+                if value.is_null()
+                    && without_file_as(Some(name)).as_ref() == Some(&Name::default()) =>
+            {
+                patch.insert("name".to_owned(), Value::Null);
+            }
+            Some(_) => {
+                patch.insert(path.to_owned(), value);
+            }
+            None if !value.is_null() => {
+                patch.insert("name".to_owned(), json!({ key: value }));
+            }
+            None => {}
+        },
+    }
 }
 
 /// Whether `name` has a member that `FN` and `N` do not show, for example
@@ -1966,6 +2058,64 @@ mod tests {
         let mut patch = Map::new();
         diff_name(&mut patch, current, edited);
         Value::Object(patch)
+    }
+
+    fn card(value: Value) -> ContactCard {
+        serde_json::from_value(value).expect("a ContactCard")
+    }
+
+    fn card_patch(current: Value, edited: Value) -> Value {
+        Value::Object(diff(&card(current), &card(edited)))
+    }
+
+    #[test]
+    fn a_cleared_file_as_that_was_all_of_the_name_clears_the_name() {
+        assert_eq!(
+            card_patch(json!({"name": {"fileAs": "X"}}), json!({})),
+            json!({"name": null})
+        );
+    }
+
+    #[test]
+    fn a_cleared_file_as_next_to_a_name_clears_only_the_file_as() {
+        assert_eq!(
+            card_patch(
+                json!({"name": {"full": "Hans Oldenburg", "fileAs": "X"}}),
+                json!({"name": {"full": "Hans Oldenburg"}}),
+            ),
+            json!({"name/fileAs": null})
+        );
+    }
+
+    #[test]
+    fn a_new_name_takes_its_file_as_along() {
+        assert_eq!(
+            card_patch(
+                json!({}),
+                json!({"name": {"full": "Hans Oldenburg", "fileAs": "Hans"}}),
+            ),
+            json!({"name": {"full": "Hans Oldenburg", "fileAs": "Hans"}})
+        );
+    }
+
+    #[test]
+    fn a_file_as_of_the_card_is_patched_under_its_own_key() {
+        assert_eq!(
+            card_patch(json!({"file_as": "Y"}), json!({"name": {"fileAs": "Z"}})),
+            json!({"file_as": "Z"})
+        );
+    }
+
+    /// The list editor writes the list name as the file-as too.
+    #[test]
+    fn a_renamed_list_does_not_write_its_derived_file_as() {
+        assert_eq!(
+            card_patch(
+                json!({"kind": "group", "name": {"full": "Club"}}),
+                json!({"kind": "group", "name": {"full": "Club 2", "fileAs": "Club 2"}}),
+            ),
+            json!({"name/full": "Club 2"})
+        );
     }
 
     /// A cleared name that holds only `FN` and `N` data is removed whole.

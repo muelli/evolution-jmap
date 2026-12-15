@@ -29,8 +29,7 @@ use jmap_proto::contacts::{ContactCard, ContactCardQueryFilter, Name, name_compo
 use jmap_proto::methods::SetRequest;
 use jmap_proto::{Id, State};
 use jmap_vcard::{
-    VENDOR_MEMBER_DETAILS, card_to_vcard, states_file_as, states_group_kind, states_member,
-    vcard_to_card,
+    VENDOR_MEMBER_DETAILS, card_to_vcard, states_group_kind, states_member, vcard_to_card,
 };
 use serde_json::{Map, Value};
 
@@ -448,7 +447,7 @@ impl ContactInfo {
 /// two parts with ", ", the same shape `e-contact-editor.c` itself offers
 /// as its own top default once a name has more than one part.
 fn default_file_as(card: &ContactCard) -> ContactCard {
-    if states_file_as(card.name.as_ref()) || states_group_kind(card.kind.as_deref()) {
+    if stated_file_as(card).is_some() || states_group_kind(card.kind.as_deref()) {
         return card.clone();
     }
     let Some(derived) = card.name.as_ref().and_then(derive_file_as) else {
@@ -460,6 +459,42 @@ fn default_file_as(card: &ContactCard) -> ContactCard {
             .insert("fileAs".to_owned(), Value::String(derived));
     }
     card
+}
+
+/// The patch path and value of the file-as that the server card states, in
+/// the order that `card_to_vcard` reads them.
+pub(crate) fn stated_file_as(card: &ContactCard) -> Option<(&'static str, String)> {
+    let text = |value: Option<&Value>| {
+        value
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned)
+    };
+    let name = card.name.as_ref().map(|name| &name.extra);
+    [
+        ("name/fileAs", name.and_then(|extra| extra.get("fileAs"))),
+        ("name/file_as", name.and_then(|extra| extra.get("file_as"))),
+        ("fileAs", card.extra.get("fileAs")),
+        ("file_as", card.extra.get("file_as")),
+    ]
+    .into_iter()
+    .find_map(|(path, value)| text(value).map(|text| (path, text)))
+}
+
+/// The file-as that Evolution shows for `card` when the card states none:
+/// the one that [`default_file_as`] or `card_to_vcard` derives.
+pub(crate) fn derived_file_as(card: &ContactCard) -> Option<String> {
+    let name = card.name.as_ref()?;
+    if states_group_kind(card.kind.as_deref()) {
+        return name
+            .full
+            .as_deref()
+            .map(str::trim)
+            .filter(|full| !full.is_empty())
+            .map(str::to_owned);
+    }
+    derive_file_as(name)
 }
 
 /// "Surname, Given" from `name`'s structured components, or the same split
