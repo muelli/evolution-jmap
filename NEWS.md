@@ -9,6 +9,10 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 `0.8.2-rc1` (2026-12-13) is the first release candidate for 0.8.2.
 
+- A contact whose name the user cleared lost the name parts that Evolution
+  does not show, for example the separator between the name components. An
+  edit of a contact list lost the fields of each member entry that Evolution
+  does not show, and the entries it cannot show. Now the save keeps them.
 - An event whose only place the user removed kept its pointer to the main
   place (`mainLocationId`) on the server. A strict server refused the save,
   and other servers stored a pointer to no place. Now the save removes the

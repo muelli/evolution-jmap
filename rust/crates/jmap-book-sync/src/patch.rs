@@ -169,7 +169,7 @@ pub fn diff(current: &ContactCard, edited: &ContactCard) -> Map<String, Value> {
         current.members.as_ref(),
         edited.members.as_ref(),
     );
-    diff_member_vendor_extra(&mut patch, &current.extra, &edited.extra);
+    diff_member_vendor_extra(&mut patch, current, edited);
     patch
 }
 
@@ -374,19 +374,125 @@ fn diff_members(
 /// whole vendor property. Without this, an edit that only adds or changes
 /// one of these never reaches the server: `diff_members` patches `members`
 /// alone, and these two properties live outside it in `extra`.
+///
+/// The written value keeps each entry and field that the vCard did not show,
+/// as [`merge_named`] does for a list.
 fn diff_member_vendor_extra(
     patch: &mut Map<String, Value>,
-    current: &BTreeMap<String, Value>,
-    edited: &BTreeMap<String, Value>,
+    current: &ContactCard,
+    edited: &ContactCard,
 ) {
-    for key in [VENDOR_BARE_MEMBERS, VENDOR_MEMBER_DETAILS] {
-        let current_value = current.get(key);
-        let edited_value = edited.get(key);
-        if current_value == edited_value {
+    let wanted = [
+        (VENDOR_MEMBER_DETAILS, merge_member_details(current, edited)),
+        (
+            VENDOR_BARE_MEMBERS,
+            merge_bare_members(
+                current.extra.get(VENDOR_BARE_MEMBERS),
+                edited.extra.get(VENDOR_BARE_MEMBERS),
+            ),
+        ),
+    ];
+    for (key, wanted) in wanted {
+        if current.extra.get(key) == wanted.as_ref() {
             continue;
         }
-        patch.insert(key.to_owned(), edited_value.cloned().unwrap_or(Value::Null));
+        patch.insert(key.to_owned(), wanted.unwrap_or(Value::Null));
     }
+}
+
+/// Whether a destination line shows this `name` or `email` field.
+fn shows_destination_field(field: &str, value: &Value) -> bool {
+    matches!(field, "name" | "email")
+        && value.as_str().is_some_and(|text| states_member(text, true))
+}
+
+/// Whether the vCard shows `uid` as a member of `card`.
+fn shows_member(card: &ContactCard, uid: &str) -> bool {
+    card.members
+        .as_ref()
+        .and_then(|members| members.get(uid))
+        .is_some_and(|&active| states_member(uid, active))
+}
+
+/// Returns the member details to write: the edited ones, plus each field the
+/// vCard did not show. A member that the user removed loses its details.
+fn merge_member_details(current: &ContactCard, edited: &ContactCard) -> Option<Value> {
+    let details = |card: &ContactCard| {
+        card.extra
+            .get(VENDOR_MEMBER_DETAILS)
+            .and_then(Value::as_object)
+            .cloned()
+    };
+    let mut wanted = details(edited).unwrap_or_default();
+    for (uid, detail) in details(current).unwrap_or_default() {
+        let shown = shows_member(current, &uid);
+        if shown && !shows_member(edited, &uid) {
+            continue;
+        }
+        let Some(fields) = detail.as_object() else {
+            // The vCard cannot show a detail that is not an object.
+            wanted.entry(uid).or_insert(detail);
+            continue;
+        };
+        let hidden: Vec<_> = fields
+            .iter()
+            .filter(|(field, value)| !shown || !shows_destination_field(field, value))
+            .collect();
+        if hidden.is_empty() {
+            continue;
+        }
+        if let Some(entry) = wanted
+            .entry(uid)
+            .or_insert_with(|| Value::Object(Map::new()))
+            .as_object_mut()
+        {
+            for (field, value) in hidden {
+                entry.entry(field.clone()).or_insert_with(|| value.clone());
+            }
+        }
+    }
+    (!wanted.is_empty()).then_some(Value::Object(wanted))
+}
+
+/// Returns the bare destinations to write. A list has no keys, so the merge
+/// matches by the shown address. A destination with no shown address stays
+/// in its place, and a matched one keeps its fields that the vCard did not
+/// show.
+fn merge_bare_members(current: Option<&Value>, edited: Option<&Value>) -> Option<Value> {
+    let shown_email = |item: &Value| {
+        item.get("email")
+            .filter(|email| shows_destination_field("email", email))
+            .cloned()
+    };
+    let items =
+        |value: Option<&Value>| value.and_then(Value::as_array).cloned().unwrap_or_default();
+    let mut spare = items(edited);
+    let mut merged = Vec::new();
+    for item in items(current) {
+        let Some(email) = shown_email(&item) else {
+            merged.push(item);
+            continue;
+        };
+        let Some(index) = spare
+            .iter()
+            .position(|candidate| shown_email(candidate).as_ref() == Some(&email))
+        else {
+            continue;
+        };
+        let mut kept = spare.remove(index);
+        if let (Some(kept_fields), Some(fields)) = (kept.as_object_mut(), item.as_object()) {
+            for (field, value) in fields {
+                if !shows_destination_field(field, value) {
+                    kept_fields
+                        .entry(field.clone())
+                        .or_insert_with(|| value.clone());
+                }
+            }
+        }
+        merged.push(kept);
+    }
+    merged.extend(spare);
+    (!merged.is_empty()).then_some(Value::Array(merged))
 }
 
 /// Patches the tags. This is the only mapped property that goes back replaced
@@ -439,16 +545,24 @@ fn diff_keywords(patch: &mut Map<String, Value>, current: &ContactCard, edited: 
     );
 }
 
+/// Whether `name` has a member that `FN` and `N` do not show, for example
+/// `defaultSeparator`. A cleared name keeps such members.
 fn has_unmapped_name_metadata(name: &Name) -> bool {
-    name.is_ordered.is_some()
-        || name.sort_as.is_some()
-        || name.extra.keys().any(|k| k != "fileAs" && k != "file_as")
-        || name
-            .components
-            .as_deref()
-            .unwrap_or_default()
-            .iter()
-            .any(|c| !states_name_component(c))
+    let mut hidden = name.clone();
+    hidden.full = None;
+    hidden.components = name
+        .components
+        .as_ref()
+        .map(|components| {
+            components
+                .iter()
+                .filter(|c| !states_name_component(c))
+                .cloned()
+                .collect::<Vec<_>>()
+        })
+        .filter(|components| !components.is_empty());
+    hidden.extra.retain(|k, _| k != "fileAs" && k != "file_as");
+    hidden != Name::default()
 }
 
 fn diff_name(patch: &mut Map<String, Value>, current: Option<&Name>, edited: Option<&Name>) {
@@ -1490,6 +1604,14 @@ mod tests {
         );
     }
 
+    /// A contact list with `extra` and the shown member `a`.
+    fn group(extra: BTreeMap<String, Value>) -> ContactCard {
+        let mut card = ContactCard::default();
+        card.members = Some([("a".to_owned(), true)].into());
+        card.extra = extra;
+        card
+    }
+
     /// Adding a bare member (a destination with no address-book member) on
     /// an edit writes the whole vendor property, since it has no key to
     /// patch into entry by entry.
@@ -1503,7 +1625,7 @@ mod tests {
         .into();
 
         let mut patch = Map::new();
-        diff_member_vendor_extra(&mut patch, &current, &edited);
+        diff_member_vendor_extra(&mut patch, &group(current), &group(edited));
 
         assert_eq!(
             patch,
@@ -1530,7 +1652,7 @@ mod tests {
         .into();
 
         let mut patch = Map::new();
-        diff_member_vendor_extra(&mut patch, &current, &edited);
+        diff_member_vendor_extra(&mut patch, &group(current), &group(edited));
 
         assert_eq!(
             patch,
@@ -1553,7 +1675,7 @@ mod tests {
         let edited: BTreeMap<String, Value> = BTreeMap::new();
 
         let mut patch = Map::new();
-        diff_member_vendor_extra(&mut patch, &current, &edited);
+        diff_member_vendor_extra(&mut patch, &group(current), &group(edited));
 
         assert_eq!(
             patch,
@@ -1572,7 +1694,7 @@ mod tests {
         let edited = current.clone();
 
         let mut patch = Map::new();
-        diff_member_vendor_extra(&mut patch, &current, &edited);
+        diff_member_vendor_extra(&mut patch, &group(current), &group(edited));
 
         assert!(patch.is_empty(), "{patch:?}");
     }
