@@ -670,3 +670,10 @@ Every function in this file is `unsafe fn` or `unsafe extern "C" fn` (the
 mutants here, same as `summary.rs` above. `--file offline_sync.rs` and
 `--Zmutate-file` both report 0 mutants found (2026-12-15). `tests/stay_synchronized.rs`
 already covers the vfunc's behaviour through the public Camel surface.
+
+## `src/api_token.rs`
+
+Its only function, `uses_api_token`, is `unsafe fn`, so `cargo mutants --file
+api_token.rs` makes no mutants (0 found, 2026-12-15), same reason as
+`offline_sync.rs` above. `tests/api_token.rs` already covers the method
+comparison through `jmap_backend_core::api_token::method_is_api_token`.
