@@ -694,3 +694,13 @@ and its install, state and name helpers), so `cargo mutants --file
 refresh.rs` makes no mutants (0 found, 2026-12-15), same reason as
 `offline_sync.rs` above. `tests/refresh.rs` already covers the listing,
 delta and recent-list paths through the public Camel surface.
+
+## `src/synchronize.rs`
+
+Every function in this file is `unsafe fn` or `unsafe extern "C" fn` (the
+`synchronize_sync` vfunc, `push_row`, `queued_rows` and their helpers), so
+`cargo mutants --file synchronize.rs` makes no mutants (0 found, 2026-12-15),
+same reason as `offline_sync.rs` above. `tests/synchronize.rs`, `tests/
+synchronize_race.rs`, `tests/stay_synchronized.rs` and `tests/downsync.rs`
+already cover the keyword-diff, myRights-refusal and queued-filing paths
+through the public Camel surface.
