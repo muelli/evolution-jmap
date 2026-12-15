@@ -2614,6 +2614,11 @@ fn vevent_of_with_attachments(
         vevent = vevent.with(line);
     }
 
+    // Emit COMMENT and unmodeled X- lines kept in the iCalendar member.
+    for line in drawn_passthrough(event) {
+        vevent = vevent.with(line);
+    }
+
     // Emit CATEGORIES tag list.
     let tags = drawn_tags(event);
     if !tags.is_empty() {
@@ -4113,6 +4118,9 @@ fn read_vevent(
     if let Some(related_to) = read_related_to(vevent) {
         event.extra.insert("relatedTo".to_owned(), related_to);
     }
+    if let Some(passthrough) = read_passthrough(vevent) {
+        event.extra.insert("iCalendar".to_owned(), passthrough);
+    }
     event
 }
 
@@ -4538,6 +4546,111 @@ pub fn read_related_to(vevent: &ICalendarComponent) -> Option<Value> {
         }
     }
     (!related.is_empty()).then_some(Value::Object(related))
+}
+
+/// `X-` names this mapping already reads into a JSCalendar member of their own,
+/// so a generic sweep must skip them rather than storing them twice.
+const MODELED_X_NAMES: &[&str] = &[
+    X_JMAP_UID,
+    X_JMAP_KEY,
+    X_LIC_LOCATION,
+    "X-APPLE-FILENAME",
+    "X-ALT-DESC",
+    GOOGLE_CONFERENCE,
+];
+
+/// Whether a property name is an `X-` name with no JSCalendar member of its own
+/// (RFC 5545 §3.8.8.2 `iana-token`/`x-name`), so [`read_passthrough`] and
+/// [`drawn_passthrough`] read and draw it through the Event's `iCalendar`
+/// member (draft-ietf-calext-jscalendar-icalendar §5.1).
+fn is_passthrough_x_name(name: &str) -> bool {
+    name.len() > 2
+        && name.as_bytes()[..2].eq_ignore_ascii_case(b"X-")
+        && !MODELED_X_NAMES
+            .iter()
+            .any(|modeled| name.eq_ignore_ascii_case(modeled))
+}
+
+/// Whether a property name is one [`read_passthrough`] and [`drawn_passthrough`]
+/// carry through the Event's `iCalendar` member: `COMMENT` or an unmodeled `X-`
+/// name.
+fn is_passthrough_property_name(name: &str) -> bool {
+    name.eq_ignore_ascii_case("COMMENT") || is_passthrough_x_name(name)
+}
+
+/// Read `COMMENT` (RFC 5545 §3.8.1.4) and unmodeled `X-` properties into the
+/// Event's `iCalendar` member (draft-ietf-calext-jscalendar-icalendar §5.1,
+/// Appendix A.1.2.4), so a save elsewhere does not drop them. Every other
+/// unmapped property keeps its prior behavior (section 9.2 of the mapping
+/// document): this sweep only ever adds `comment` and `x-` entries, in document
+/// order, never the properties this mapping models itself.
+pub fn read_passthrough(vevent: &ICalendarComponent) -> Option<Value> {
+    let properties: Vec<Value> = vevent
+        .entries
+        .iter()
+        .filter_map(|entry| {
+            let name = entry.name.as_str();
+            if !is_passthrough_property_name(name) {
+                return None;
+            }
+            let kind = if name.eq_ignore_ascii_case("COMMENT") {
+                "text"
+            } else {
+                "unknown"
+            };
+            Some(json!([
+                name.to_ascii_lowercase(),
+                {},
+                kind,
+                entry_raw_value(entry)
+            ]))
+        })
+        .collect();
+    (!properties.is_empty()).then(|| {
+        json!({
+            "@type": ICAL_COMPONENT,
+            "name": "vevent",
+            "properties": properties,
+        })
+    })
+}
+
+/// Draw the `COMMENT` and `X-` properties of [`read_passthrough`] back
+/// (`event.extra["iCalendar"]`). Only a `comment` or unmodeled `x-` entry with no
+/// parameters and a `text` or `unknown` value type is drawn, so a forged or
+/// hand-edited member cannot restate a property this mapping writes itself (an
+/// entry named, say, `dtstart`).
+pub fn drawn_passthrough(event: &CalendarEvent) -> Vec<ICalendarEntry> {
+    let Some(member) = event.extra.get("iCalendar").and_then(Value::as_object) else {
+        return Vec::new();
+    };
+    if !is_type(member.get("@type"), ICAL_COMPONENT)
+        || !member.get("name").is_none_or(|name| {
+            name.as_str()
+                .is_some_and(|name| name.eq_ignore_ascii_case("vevent"))
+        })
+    {
+        return Vec::new();
+    }
+    let Some(properties) = member.get("properties").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    properties
+        .iter()
+        .filter_map(|property| {
+            let [name, params, kind, value] = property.as_array()?.as_slice() else {
+                return None;
+            };
+            let name = name.as_str()?;
+            if !is_passthrough_property_name(name)
+                || !params.as_object()?.is_empty()
+                || !matches!(kind.as_str()?, "text" | "unknown")
+            {
+                return None;
+            }
+            Some(make_entry(name, value.as_str()?))
+        })
+        .collect()
 }
 
 /// Return true if the URI uses the `file:` scheme (RFC 8089, RFC 3986 §3.1).

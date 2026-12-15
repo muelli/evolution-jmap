@@ -10586,12 +10586,13 @@ fn real_exporter_fixture_corpus_table_driven_roundtrip() {
             expected_recurrence_rules_count: 1,
             expected_recurrence_overrides_count: 0,
             expected_show_without_time: None,
+            // X-MICROSOFT-CDO-BUSYSTATUS, X-MICROSOFT-CDO-IMPORTANCE,
+            // X-MICROSOFT-DISALLOW-COUNTER and X-MS-OLK-AUTOFILLLOCATION are
+            // VEVENT properties the Event's iCalendar member now carries
+            // (item 257(g)); X-MS-OLK-FORCEINSPECTOROPEN is VCALENDAR-level and
+            // X-WR-ALARMUID is a VALARM property, so both stay dropped.
             unmapped_vendor_properties_dropped_on_export: &[
                 "X-MS-OLK-FORCEINSPECTOROPEN",
-                "X-MICROSOFT-CDO-BUSYSTATUS",
-                "X-MICROSOFT-CDO-IMPORTANCE",
-                "X-MICROSOFT-DISALLOW-COUNTER",
-                "X-MS-OLK-AUTOFILLLOCATION",
                 "X-WR-ALARMUID",
             ],
         },
@@ -10615,11 +10616,10 @@ fn real_exporter_fixture_corpus_table_driven_roundtrip() {
             expected_recurrence_rules_count: 1,
             expected_recurrence_overrides_count: 1,
             expected_show_without_time: None,
-            unmapped_vendor_properties_dropped_on_export: &[
-                "X-APPLE-STRUCTURED-LOCATION",
-                "X-APPLE-TRAVEL-ADVISORY-BEHAVIOR",
-                "X-WR-ALARMUID",
-            ],
+            // X-APPLE-STRUCTURED-LOCATION and X-APPLE-TRAVEL-ADVISORY-BEHAVIOR are
+            // VEVENT properties the Event's iCalendar member now carries
+            // (item 257(g)); X-WR-ALARMUID is a VALARM property, so it still drops.
+            unmapped_vendor_properties_dropped_on_export: &["X-WR-ALARMUID"],
         },
         RealExporterTestCase {
             name: "Nextcloud & CalDAV Export (vCalendar 2.0 with Jitsi, Badge Image & 2-Day Reminders)",
@@ -10685,11 +10685,9 @@ fn real_exporter_fixture_corpus_table_driven_roundtrip() {
             expected_recurrence_rules_count: 1,
             expected_recurrence_overrides_count: 1,
             expected_show_without_time: None,
-            unmapped_vendor_properties_dropped_on_export: &[
-                "X-MOZ-GENERATION",
-                "X-MOZ-LASTACK",
-                "X-MOZ-SNOOZE-TIME",
-            ],
+            // The X-MOZ- properties are VEVENT properties the Event's iCalendar
+            // member now carries (item 257(g)).
+            unmapped_vendor_properties_dropped_on_export: &[],
         },
         RealExporterTestCase {
             name: "Mozilla Thunderbird Multi-Component Detached Overrides Export (vCalendar 2.0 with Rescheduled and Cancelled Instances)",
@@ -10711,12 +10709,9 @@ fn real_exporter_fixture_corpus_table_driven_roundtrip() {
             expected_recurrence_rules_count: 1,
             expected_recurrence_overrides_count: 3,
             expected_show_without_time: None,
-            unmapped_vendor_properties_dropped_on_export: &[
-                "X-MOZ-GENERATION",
-                "X-MOZ-LASTACK",
-                "X-MOZ-SNOOZE-TIME",
-                "X-MOZ-SEND-INVITATIONS",
-            ],
+            // The X-MOZ- properties are VEVENT properties the Event's iCalendar
+            // member now carries (item 257(g)).
+            unmapped_vendor_properties_dropped_on_export: &[],
         },
         RealExporterTestCase {
             name: "SOGo & Radicale CalDAV Export (vCalendar 2.0 with Monthly Recurrence, Badge & Double Alarms)",
@@ -10738,10 +10733,9 @@ fn real_exporter_fixture_corpus_table_driven_roundtrip() {
             expected_recurrence_rules_count: 1,
             expected_recurrence_overrides_count: 0,
             expected_show_without_time: None,
-            unmapped_vendor_properties_dropped_on_export: &[
-                "X-SOGO-COMPONENT-CREATED",
-                "X-RADICALE-MODIFIED",
-            ],
+            // X-SOGO-COMPONENT-CREATED and X-RADICALE-MODIFIED are VEVENT
+            // properties the Event's iCalendar member now carries (item 257(g)).
+            unmapped_vendor_properties_dropped_on_export: &[],
         },
         RealExporterTestCase {
             name: "Cyrus IMAP & Fastmail CalDAV Export (vCalendar 2.0 with All-Day Multi-Day Recurrence & CalDAV Scheduling)",
@@ -10763,12 +10757,9 @@ fn real_exporter_fixture_corpus_table_driven_roundtrip() {
             expected_recurrence_rules_count: 1,
             expected_recurrence_overrides_count: 1,
             expected_show_without_time: Some(true),
-            unmapped_vendor_properties_dropped_on_export: &[
-                "X-CALDAV-ACCESS-RESTRICTION",
-                "X-CALDAV-SYNC-TOKEN",
-                "X-CALDAV-CTAG",
-                "X-FASTMAIL-CLIENT-ID",
-            ],
+            // The X-CALDAV- and X-FASTMAIL- properties are VEVENT properties the
+            // Event's iCalendar member now carries (item 257(g)).
+            unmapped_vendor_properties_dropped_on_export: &[],
         },
     ];
 
@@ -11117,8 +11108,17 @@ fn real_exporter_fixture_outlook_modern_m365_detailed_roundtrip() {
     let ics_text = read_fixture("outlook_m365_export.ics");
     let event = ical_to_event(&ics_text).expect("parse Outlook M365 fixture");
 
-    // 1. Verify Outlook CDO/OLK vendor properties do not pollute extra
-    assert!(event.extra.is_empty());
+    // 1. Outlook CDO/OLK VEVENT properties are kept in the iCalendar member
+    // (item 257(g)), not dropped.
+    assert_eq!(
+        event.extra["iCalendar"]["properties"],
+        json!([
+            ["x-microsoft-cdo-busystatus", {}, "unknown", "BUSY"],
+            ["x-microsoft-cdo-importance", {}, "unknown", "1"],
+            ["x-microsoft-disallow-counter", {}, "unknown", "FALSE"],
+            ["x-ms-olk-autofilllocation", {}, "unknown", "FALSE"],
+        ])
+    );
 
     // 2. Validate mapped details
     assert_eq!(
@@ -11181,6 +11181,10 @@ fn real_exporter_fixture_outlook_modern_m365_detailed_roundtrip() {
         !export1.contains("ACTION:EMAIL"),
         "refused EMAIL alarm must be dropped"
     );
+    assert!(
+        export1.contains("X-MICROSOFT-CDO-BUSYSTATUS:BUSY"),
+        "kept VEVENT vendor properties are drawn back"
+    );
     let event2 = ical_to_event(&export1).expect("event2");
     let export2 = event_to_ical(&event2);
     let event3 = ical_to_event(&export2).expect("event3");
@@ -11195,8 +11199,25 @@ fn real_exporter_fixture_apple_calendar_macos_detailed_roundtrip() {
     let ics_text = read_fixture("apple_calendar_export.ics");
     let event = ical_to_event(&ics_text).expect("parse Apple Calendar fixture");
 
-    // 1. Verify Apple travel/location extensions do not pollute extra
-    assert!(event.extra.is_empty());
+    // 1. Apple travel/location VEVENT properties are kept in the iCalendar
+    // member (item 257(g)), not dropped.
+    assert_eq!(
+        event.extra["iCalendar"]["properties"],
+        json!([
+            [
+                "x-apple-structured-location",
+                {},
+                "unknown",
+                "geo:48.8462,2.3449"
+            ],
+            [
+                "x-apple-travel-advisory-behavior",
+                {},
+                "unknown",
+                "AUTOMATIC"
+            ],
+        ])
+    );
 
     // 2. Validate mapped details
     assert_eq!(event.title.as_deref(), Some("Design Systems Workshop"));
@@ -11379,11 +11400,14 @@ fn real_exporter_fixture_thunderbird_calendar_detailed_roundtrip() {
     let ics_text = read_fixture("thunderbird_calendar_export.ics");
     let event = ical_to_event(&ics_text).expect("parse Thunderbird calendar fixture");
 
-    // 1. Verify clean extra map
-    assert!(
-        event.extra.is_empty(),
-        "event.extra must be empty, found: {:?}",
-        event.extra
+    // 1. The fixture's X-MOZ- properties are kept in the iCalendar member
+    assert_eq!(
+        event.extra["iCalendar"]["properties"],
+        json!([
+            ["x-moz-generation", {}, "unknown", "1"],
+            ["x-moz-lastack", {}, "unknown", "20260901T080000Z"],
+            ["x-moz-snooze-time", {}, "unknown", "20261012T091500Z"],
+        ])
     );
 
     // 2. Validate mapped details
@@ -11442,9 +11466,9 @@ fn real_exporter_fixture_thunderbird_calendar_detailed_roundtrip() {
 
     // 6. Multi-pass roundtrip fixpoint
     let export1 = event_to_ical(&event);
-    assert!(!export1.contains("X-MOZ-GENERATION"));
-    assert!(!export1.contains("X-MOZ-LASTACK"));
-    assert!(!export1.contains("X-MOZ-SNOOZE-TIME"));
+    assert!(export1.contains("X-MOZ-GENERATION:1"));
+    assert!(export1.contains("X-MOZ-LASTACK:20260901T080000Z"));
+    assert!(export1.contains("X-MOZ-SNOOZE-TIME:20261012T091500Z"));
     let event2 = ical_to_event(&export1).expect("event2");
     let export2 = event_to_ical(&event2);
     let event3 = ical_to_event(&export2).expect("event3");
@@ -11459,11 +11483,19 @@ fn real_exporter_fixture_sogo_caldav_detailed_roundtrip() {
     let ics_text = read_fixture("sogo_calendar_export.ics");
     let event = ical_to_event(&ics_text).expect("parse SOGo calendar fixture");
 
-    // 1. Verify clean extra map
-    assert!(
-        event.extra.is_empty(),
-        "event.extra must be empty, found: {:?}",
-        event.extra
+    // 1. The fixture's X-SOGO- and X-RADICALE- properties are kept in the
+    // iCalendar member (item 257(g))
+    assert_eq!(
+        event.extra["iCalendar"]["properties"],
+        json!([
+            [
+                "x-sogo-component-created",
+                {},
+                "unknown",
+                "20260901T120000Z"
+            ],
+            ["x-radicale-modified", {}, "unknown", "20260901T120000Z"],
+        ])
     );
 
     // 2. Validate mapped details
@@ -11529,8 +11561,8 @@ fn real_exporter_fixture_sogo_caldav_detailed_roundtrip() {
 
     // 7. Multi-pass roundtrip fixpoint
     let export1 = event_to_ical(&event);
-    assert!(!export1.contains("X-SOGO-COMPONENT-CREATED"));
-    assert!(!export1.contains("X-RADICALE-MODIFIED"));
+    assert!(export1.contains("X-SOGO-COMPONENT-CREATED:20260901T120000Z"));
+    assert!(export1.contains("X-RADICALE-MODIFIED:20260901T120000Z"));
     let event2 = ical_to_event(&export1).expect("event2");
     let export2 = event_to_ical(&event2);
     let event3 = ical_to_event(&export2).expect("event3");
@@ -11545,11 +11577,15 @@ fn real_exporter_fixture_thunderbird_detached_overrides_detailed_roundtrip() {
     let ics_text = read_fixture("thunderbird_detached_export.ics");
     let event = ical_to_event(&ics_text).expect("parse Thunderbird detached overrides fixture");
 
-    // 1. Verify clean extra map: unmapped Mozilla vendor properties do not leak
-    assert!(
-        event.extra.is_empty(),
-        "event.extra must be empty, found: {:?}",
-        event.extra
+    // 1. The fixture's X-MOZ- properties are kept in the iCalendar member
+    assert_eq!(
+        event.extra["iCalendar"]["properties"],
+        json!([
+            ["x-moz-generation", {}, "unknown", "3"],
+            ["x-moz-lastack", {}, "unknown", "20260901T100000Z"],
+            ["x-moz-snooze-time", {}, "unknown", "20261005T094500Z"],
+            ["x-moz-send-invitations", {}, "unknown", "TRUE"],
+        ])
     );
 
     // 2. Validate mapped series details
@@ -11623,10 +11659,10 @@ fn real_exporter_fixture_thunderbird_detached_overrides_detailed_roundtrip() {
 
     // 5. Multi-pass roundtrip fixpoint
     let export1 = event_to_ical(&event);
-    assert!(!export1.contains("X-MOZ-GENERATION"));
-    assert!(!export1.contains("X-MOZ-LASTACK"));
-    assert!(!export1.contains("X-MOZ-SNOOZE-TIME"));
-    assert!(!export1.contains("X-MOZ-SEND-INVITATIONS"));
+    assert!(export1.contains("X-MOZ-GENERATION:3"));
+    assert!(export1.contains("X-MOZ-LASTACK:20260901T100000Z"));
+    assert!(export1.contains("X-MOZ-SNOOZE-TIME:20261005T094500Z"));
+    assert!(export1.contains("X-MOZ-SEND-INVITATIONS:TRUE"));
 
     let event2 = ical_to_event(&export1).expect("event2");
     let export2 = event_to_ical(&event2);
@@ -11642,11 +11678,21 @@ fn real_exporter_fixture_cyrus_caldav_detailed_roundtrip() {
     let ics_text = read_fixture("cyrus_caldav_export.ics");
     let event = ical_to_event(&ics_text).expect("parse Cyrus CalDAV fixture");
 
-    // 1. Verify clean extra map: unmapped CalDAV and Fastmail properties do not leak
-    assert!(
-        event.extra.is_empty(),
-        "event.extra must be empty, found: {:?}",
-        event.extra
+    // 1. The fixture's X-CALDAV- and X-FASTMAIL- properties are kept in the
+    // iCalendar member (item 257(g))
+    assert_eq!(
+        event.extra["iCalendar"]["properties"],
+        json!([
+            ["x-caldav-access-restriction", {}, "unknown", "NONE"],
+            [
+                "x-caldav-sync-token",
+                {},
+                "unknown",
+                "data:,sync-token-20260901-789"
+            ],
+            ["x-caldav-ctag", {}, "unknown", "data:,ctag-42"],
+            ["x-fastmail-client-id", {}, "unknown", "web-client-v1"],
+        ])
     );
 
     // 2. Validate all-day multi-day mapped details
@@ -11715,10 +11761,10 @@ fn real_exporter_fixture_cyrus_caldav_detailed_roundtrip() {
 
     // 8. Multi-pass roundtrip fixpoint
     let export1 = event_to_ical(&event);
-    assert!(!export1.contains("X-CALDAV-ACCESS-RESTRICTION"));
-    assert!(!export1.contains("X-CALDAV-SYNC-TOKEN"));
-    assert!(!export1.contains("X-CALDAV-CTAG"));
-    assert!(!export1.contains("X-FASTMAIL-CLIENT-ID"));
+    assert!(export1.contains("X-CALDAV-ACCESS-RESTRICTION:NONE"));
+    assert!(export1.contains("X-CALDAV-SYNC-TOKEN:data:\\,sync-token-20260901-789"));
+    assert!(export1.contains("X-CALDAV-CTAG:data:\\,ctag-42"));
+    assert!(export1.contains("X-FASTMAIL-CLIENT-ID:web-client-v1"));
 
     // Ensure all-day event emits VALUE=DATE without TZID
     assert!(export1.contains("DTSTART;VALUE=DATE:20261110\r\n"));
@@ -14055,9 +14101,15 @@ fn real_exporter_corpus_alarm_shapes_roundtrip_characterization() {
     assert_eq!(outlook_alerts["a1"]["action"], "display");
     assert_eq!(outlook_alerts["a1"]["trigger"]["offset"], "-PT30M");
     assert!(maps_alerts(&outlook_event));
-    assert!(
-        outlook_event.extra.is_empty(),
-        "clean extra map on outlook fixture"
+    assert_eq!(
+        outlook_event.extra["iCalendar"]["properties"],
+        json!([
+            ["x-microsoft-cdo-busystatus", {}, "unknown", "BUSY"],
+            ["x-microsoft-cdo-importance", {}, "unknown", "1"],
+            ["x-microsoft-disallow-counter", {}, "unknown", "FALSE"],
+            ["x-ms-olk-autofilllocation", {}, "unknown", "FALSE"],
+        ]),
+        "outlook fixture keeps its vendor properties in the iCalendar member"
     );
 
     let outlook_export1 = event_to_ical(&outlook_event);
@@ -14091,9 +14143,23 @@ fn real_exporter_corpus_alarm_shapes_roundtrip_characterization() {
         "-PT15M"
     );
     assert!(maps_alerts(&apple_event));
-    assert!(
-        apple_event.extra.is_empty(),
-        "clean extra map on apple fixture"
+    assert_eq!(
+        apple_event.extra["iCalendar"]["properties"],
+        json!([
+            [
+                "x-apple-structured-location",
+                {},
+                "unknown",
+                "geo:48.8462,2.3449"
+            ],
+            [
+                "x-apple-travel-advisory-behavior",
+                {},
+                "unknown",
+                "AUTOMATIC"
+            ],
+        ]),
+        "apple fixture keeps its vendor properties in the iCalendar member"
     );
 
     let apple_export1 = event_to_ical(&apple_event);
@@ -14741,9 +14807,10 @@ fn mapping_docs_completeness_audit_virtual_locations_decision_matrix() {
 
 #[test]
 fn mapping_docs_completeness_audit_unmodeled_and_dropped_properties_matrix() {
-    // Asserts that standard unmodeled properties and vendor X-properties in incoming
-    // iCalendar documents are safely ignored on parse, do not pollute event.extra,
-    // and are cleanly excluded on outbound serialization.
+    // Asserts that standard unmodeled envelope and server-owned properties in
+    // incoming iCalendar documents are safely ignored on parse and cleanly
+    // excluded on outbound serialization, while vendor X-properties are kept in
+    // the Event's iCalendar member (item 257(g)) and drawn back on export.
 
     let raw_ics = "BEGIN:VCALENDAR\r\n\
 VERSION:2.0\r\n\
@@ -14782,22 +14849,27 @@ END:VCALENDAR\r\n";
     assert_eq!(event.time_zone.as_deref(), Some("Europe/Berlin"));
     assert_eq!(event.duration.as_deref(), Some("PT1H"));
 
-    // 2. Extra is empty (not polluted with vendor or unmodeled metadata)
-    assert!(
-        event.extra.is_empty(),
-        "event.extra should not contain unmapped fields: {:?}",
-        event.extra
+    // 2. Vendor X-properties are kept in the Event's iCalendar member
+    assert_eq!(
+        event.extra["iCalendar"]["properties"],
+        json!([
+            ["x-microsoft-cdo-busystatus", {}, "unknown", "BUSY"],
+            ["x-microsoft-cdo-importance", {}, "unknown", "1"],
+            ["x-apple-travel-duration", {}, "unknown", "PT30M"],
+            ["x-evolution-move-calendar", {}, "unknown", "TRUE"],
+        ])
     );
 
-    // 3. Outbound emission omits foreign envelope properties
+    // 3. Outbound emission omits foreign envelope and server-owned properties,
+    // but draws the vendor X- lines back
     let emitted = event_to_ical(&event);
     assert!(!emitted.contains("PRODID:-//Foreign Exporter//EN"));
     assert!(!emitted.contains("CALSCALE:GREGORIAN"));
     assert!(!emitted.contains("METHOD:REQUEST"));
     assert!(!emitted.contains("SEQUENCE:5"));
-    assert!(!emitted.contains("X-MICROSOFT-CDO-BUSYSTATUS"));
-    assert!(!emitted.contains("X-APPLE-TRAVEL-DURATION"));
-    assert!(!emitted.contains("X-EVOLUTION-MOVE-CALENDAR"));
+    assert!(emitted.contains("X-MICROSOFT-CDO-BUSYSTATUS:BUSY"));
+    assert!(emitted.contains("X-APPLE-TRAVEL-DURATION:PT30M"));
+    assert!(emitted.contains("X-EVOLUTION-MOVE-CALENDAR:TRUE"));
 }
 
 #[test]
@@ -17840,13 +17912,13 @@ END:VCALENDAR\r\n";
 fn differential_oracle_vendor_x_properties_dropped_on_import_to_avoid_extra_pollution() {
     // Compared with Stalwart's own CalendarEvent/parse:
     // Calendar exporters emit vendor X- properties (such as X-APPLE-*, X-MICROSOFT-*, X-MOZ-*).
-    // Stalwart v1.0.0 or RFC 8984 Appendix B parsers may collect unmapped properties into extra
-    // or vendor dictionaries.
-    // In contrast, jmap-ical strictly ignores vendor X- properties on inbound parse without
-    // polluting event.extra.
-    // Rationale: Evolution Data Server has no active UI editing support for vendor extensions.
-    // If event.extra were populated with arbitrary vendor keys, jmap-cal-sync would submit them
-    // as top-level JMAP properties, which standard JMAP servers reject with invalidProperties.
+    // The JSCalendar to iCalendar draft (section 5.1, Appendix A.1.2.4) gives them a home in
+    // the Event's iCalendar member, and a live check confirms Stalwart stores and returns it
+    // (item 257(g)), so jmap-ical now keeps them there rather than dropping them: the earlier
+    // concern that any vendor key in event.extra would reach the server as a rejected
+    // top-level property does not apply to this one recognized key, any more than it does to
+    // the already-established extra["relatedTo"] and extra["descriptionContentType"].
+    // X-LIC-LOCATION keeps its own special reading (a floating-zone marker) and is excluded.
     let ics = "BEGIN:VCALENDAR\r\n\
 VERSION:2.0\r\n\
 PRODID:-//Example Exporter//EN\r\n\
@@ -17868,18 +17940,26 @@ END:VCALENDAR\r\n";
     assert_eq!(event.title.as_deref(), Some("Vendor Extension Benchmark"));
     assert_eq!(event.duration.as_deref(), Some("PT1H"));
 
-    // event.extra is completely clean: no vendor X- properties leak in
-    assert!(
-        event.extra.is_empty(),
-        "expected event.extra to be empty, found: {:?}",
-        event.extra
+    // X-LIC-LOCATION keeps its own reading; the other three go in the member
+    assert_eq!(
+        event.extra["iCalendar"]["properties"],
+        json!([
+            [
+                "x-apple-travel-advisory-behavior",
+                {},
+                "unknown",
+                "AUTOMATIC"
+            ],
+            ["x-microsoft-cdo-busystatus", {}, "unknown", "BUSY"],
+            ["x-moz-generation", {}, "unknown", "2"],
+        ])
     );
 
-    // Outbound serialization emits clean iCalendar without vendor X- properties
+    // Outbound serialization draws the three vendor lines back, but not X-LIC-LOCATION
     let out = event_to_ical(&event);
-    assert!(without(&out, "X-APPLE-TRAVEL-ADVISORY-BEHAVIOR"));
-    assert!(without(&out, "X-MICROSOFT-CDO-BUSYSTATUS"));
-    assert!(without(&out, "X-MOZ-GENERATION"));
+    assert!(out.contains("X-APPLE-TRAVEL-ADVISORY-BEHAVIOR:AUTOMATIC"));
+    assert!(out.contains("X-MICROSOFT-CDO-BUSYSTATUS:BUSY"));
+    assert!(out.contains("X-MOZ-GENERATION:2"));
     assert!(without(&out, "X-LIC-LOCATION"));
 }
 
@@ -18953,8 +19033,11 @@ fn differential_oracle_comment_notes_dropped_on_import_preserving_description_id
     // Stalwart v1.0.0 may concatenate COMMENT into description or capture it in convertedProperties tracking metadata.
     // In contrast, jmap-ical:
     // 1. Maps DESCRIPTION strictly to event.description.
-    // 2. Drops COMMENT lines on import without appending them to description or polluting event.extra.
-    // 3. Outbound export emits DESCRIPTION and never synthesizes COMMENT lines, preventing text duplication across round-trips.
+    // 2. Keeps COMMENT lines in the Event's iCalendar member (item 257(g), the
+    //    draft's own mechanism for exactly this) rather than appending them to
+    //    description.
+    // 3. Outbound export emits DESCRIPTION and draws the same COMMENT lines back
+    //    from that member, never duplicating text across round-trips.
     let ics = "BEGIN:VCALENDAR\r\n\
 VERSION:2.0\r\n\
 PRODID:-//Example Exporter//EN\r\n\
@@ -18974,14 +19057,26 @@ END:VCALENDAR\r\n";
         ev.description.as_deref(),
         Some("Q3 performance review and architecture roadmap.")
     );
-    assert!(ev.extra.is_empty());
+    assert_eq!(
+        ev.extra["iCalendar"]["properties"],
+        json!([
+            [
+                "comment",
+                {},
+                "text",
+                "Please arrive 10 minutes early for badge verification."
+            ],
+            ["comment", {}, "text", "Bring your team performance sheets."],
+        ])
+    );
 
     let out = event_to_ical(&ev);
     assert_eq!(
         line(&out, "DESCRIPTION:"),
         "DESCRIPTION:Q3 performance review and architecture roadmap."
     );
-    assert!(without(&out, "COMMENT:"));
+    assert!(out.contains("COMMENT:Please arrive 10 minutes early for badge verification.\r\n"));
+    assert!(out.contains("COMMENT:Bring your team performance sheets.\r\n"));
 }
 
 #[test]
@@ -42976,8 +43071,23 @@ fn differential_oracle_icalendar_extension_filtering_and_schema_discipline() {
     );
     assert_eq!(event.start.as_deref(), Some("2026-09-01T10:00:00"));
 
-    // 2. Unmodeled vendor X-properties are dropped rather than polluting event.extra
-    assert!(event.extra.is_empty());
+    // 2. Unmodeled vendor X-properties are kept in the Event's iCalendar member
+    // (item 257(g)), not dropped: the draft gives them a home there.
+    assert_eq!(
+        event.extra["iCalendar"]["properties"],
+        json!([
+            ["x-moz-generation", {}, "unknown", "5"],
+            ["x-moz-lastack", {}, "unknown", "20260901T100000Z"],
+            ["x-moz-snooze-time", {}, "unknown", "20260901T101500Z"],
+            [
+                "x-apple-structured-location",
+                {},
+                "unknown",
+                "geo:37.7749,-122.4194"
+            ],
+            ["x-microsoft-cdo-busystatus", {}, "unknown", "OOF"],
+        ])
+    );
 }
 
 #[test]
@@ -45179,18 +45289,32 @@ fn differential_oracle_icalendar_ast_container_and_vendor_extension_isolation() 
         Some("vendor-ast-test-1")
     );
     assert_eq!(ev.title.as_deref(), Some("Vendor Extension Test"));
-    // jmap-ical does not synthesize an iCalendar extension object on import
-    assert_eq!(ev.extra.get("iCalendar"), None);
+    // jmap-ical keeps unmodeled vendor properties in the Event's iCalendar
+    // member, the ICalComponent the draft defines for exactly this (item 257(g)),
+    // and nowhere else: event.extra has no top-level vendor keys of its own.
+    assert_eq!(
+        ev.extra["iCalendar"]["properties"],
+        json!([
+            ["x-moz-generation", {}, "unknown", "3"],
+            ["x-moz-lastack", {}, "unknown", "20260901T100000Z"],
+            [
+                "x-apple-travel-advisory-behavior",
+                {},
+                "unknown",
+                "AUTOMATIC"
+            ],
+            ["x-microsoft-cdo-busystatus", {}, "unknown", "BUSY"],
+        ])
+    );
     assert!(!ev.extra.contains_key("x-moz-generation"));
     assert!(!ev.extra.contains_key("x-apple-travel-advisory-behavior"));
     assert!(!ev.extra.contains_key("x-microsoft-cdo-busystatus"));
 
-    // 2. Outbound serialization does not emit raw unvetted vendor AST lines
+    // 2. Outbound serialization draws the vendor lines back from the member
     let out = event_to_ical(&ev);
-    assert!(without(&out, "X-MOZ-GENERATION"));
-    assert!(without(&out, "X-APPLE-TRAVEL-ADVISORY-BEHAVIOR"));
-    assert!(without(&out, "X-MICROSOFT-CDO-BUSYSTATUS"));
-    assert!(without(&out, "iCalendar"));
+    assert!(out.contains("X-MOZ-GENERATION:3"));
+    assert!(out.contains("X-APPLE-TRAVEL-ADVISORY-BEHAVIOR:AUTOMATIC"));
+    assert!(out.contains("X-MICROSOFT-CDO-BUSYSTATUS:BUSY"));
 }
 
 #[test]
@@ -46011,15 +46135,36 @@ fn differential_oracle_caldav_sync_extension_properties_isolation() {
     );
 
     let ev = ical_to_event(ics).expect("parses calendar");
-    // Transient sync tokens and vendor timestamps must not leak into extra
-    assert!(ev.extra.is_empty());
+    // Unmodeled X- properties, sync tokens included, are kept in the Event's
+    // iCalendar member (item 257(g)) rather than dropped.
+    assert_eq!(
+        ev.extra["iCalendar"]["properties"],
+        json!([
+            ["x-caldav-access-restriction", {}, "unknown", "NONE"],
+            [
+                "x-caldav-sync-token",
+                {},
+                "unknown",
+                "data:,sync-token-20260901-789"
+            ],
+            ["x-caldav-ctag", {}, "unknown", "data:,ctag-42"],
+            ["x-fastmail-client-id", {}, "unknown", "web-client-v1"],
+            [
+                "x-sogo-component-created",
+                {},
+                "unknown",
+                "20260901T120000Z"
+            ],
+            ["x-radicale-modified", {}, "unknown", "20260901T120000Z"],
+        ])
+    );
 
-    // Outbound serialization emits clean standard RFC 5545 without leaking sync headers
+    // Outbound serialization draws the same lines back
     let out = event_to_ical(&ev);
-    assert!(!out.contains("X-CALDAV-"));
-    assert!(!out.contains("X-FASTMAIL-"));
-    assert!(!out.contains("X-SOGO-"));
-    assert!(!out.contains("X-RADICALE-"));
+    assert!(out.contains("X-CALDAV-ACCESS-RESTRICTION:NONE"));
+    assert!(out.contains("X-FASTMAIL-CLIENT-ID:web-client-v1"));
+    assert!(out.contains("X-SOGO-COMPONENT-CREATED:20260901T120000Z"));
+    assert!(out.contains("X-RADICALE-MODIFIED:20260901T120000Z"));
 }
 
 #[test]
@@ -46186,16 +46331,35 @@ fn differential_oracle_apple_structured_location_vendor_extension_isolation() {
         Some("Paris Design Lab, Amphithéâtre Marie Curie")
     );
 
-    // Proprietary vendor extensions do not leak into extra map
-    assert!(ev_apple.extra.is_empty());
+    // Proprietary vendor extensions are kept in the Event's iCalendar member
+    // (item 257(g)); the entry has no parameters, so X-ADDRESS and X-TITLE on
+    // the original line are not among the data the draft's mechanism carries.
+    assert_eq!(
+        ev_apple.extra["iCalendar"]["properties"],
+        json!([
+            [
+                "x-apple-structured-location",
+                {},
+                "unknown",
+                "geo:48.8462,2.3449"
+            ],
+            [
+                "x-apple-travel-advisory-behavior",
+                {},
+                "unknown",
+                "AUTOMATIC"
+            ],
+        ])
+    );
 
-    // 2. Outbound serialization renders canonical standard RFC 5545 without Apple X- parameters
+    // 2. Outbound serialization renders standard RFC 5545, drawing the Apple
+    // X- lines back without their original parameters.
     let out = event_to_ical(&ev_apple);
     assert!(
         out.contains("LOCATION;X-JMAP-KEY=l1:Paris Design Lab\\, Amphithéâtre Marie Curie\r\n")
     );
-    assert!(!out.contains("X-APPLE-STRUCTURED-LOCATION"));
-    assert!(!out.contains("X-APPLE-TRAVEL-ADVISORY-BEHAVIOR"));
+    assert!(out.contains("X-APPLE-STRUCTURED-LOCATION:geo:48.8462\\,2.3449"));
+    assert!(out.contains("X-APPLE-TRAVEL-ADVISORY-BEHAVIOR:AUTOMATIC"));
 }
 
 #[test]
@@ -46424,10 +46588,19 @@ fn differential_oracle_alert_description_stripping_and_wire_synthesis() {
             "Reminder: Thunderbird Release & Quality Sync"
         ]])
     );
-    assert!(ev_tb.extra.is_empty());
+    // The fixture's X-MOZ- lines are kept in the Event's iCalendar member
+    // (item 257(g)), the same mechanism as the alert's own member above.
+    assert_eq!(
+        ev_tb.extra["iCalendar"]["properties"],
+        json!([
+            ["x-moz-generation", {}, "unknown", "1"],
+            ["x-moz-lastack", {}, "unknown", "20260901T080000Z"],
+            ["x-moz-snooze-time", {}, "unknown", "20261012T091500Z"],
+        ])
+    );
 
     // 2. Outbound serialization writes the mandatory RFC 5545 Section 3.6.6
-    // DESCRIPTION property from that text.
+    // DESCRIPTION property from that text, and draws the X-MOZ- lines back.
     let out_tb = event_to_ical(&ev_tb);
     assert!(out_tb.contains("BEGIN:VALARM\r\n"));
     assert!(out_tb.contains("ACTION:DISPLAY\r\n"));
@@ -46435,6 +46608,9 @@ fn differential_oracle_alert_description_stripping_and_wire_synthesis() {
     assert!(out_tb.contains("DESCRIPTION:Reminder: Thunderbird Release & Quality Sync\r\n"));
     assert!(out_tb.contains("UID:a1\r\n"));
     assert!(out_tb.contains("END:VALARM\r\n"));
+    assert!(out_tb.contains("X-MOZ-GENERATION:1\r\n"));
+    assert!(out_tb.contains("X-MOZ-LASTACK:20260901T080000Z\r\n"));
+    assert!(out_tb.contains("X-MOZ-SNOOZE-TIME:20261012T091500Z\r\n"));
 }
 
 #[test]
@@ -46532,7 +46708,9 @@ fn differential_oracle_audio_alarm_rejection_and_sound_attachment_filtering() {
             "alert {key} must not retain sound attachment URI"
         );
     }
-    assert!(ev_apple.extra.is_empty(), "extra must remain clean");
+    // The fixture's two X-APPLE- properties are kept in the iCalendar member
+    // (item 257(g)); see the apple structured location test for the full value.
+    assert!(ev_apple.extra.contains_key("iCalendar"));
 
     // 2. Outbound capability gating: maps_alerts strictly refuses events with
     // action: "audio" or sound attachments.
@@ -47160,28 +47338,34 @@ fn differential_oracle_vendor_snooze_and_notification_metadata_isolation() {
     let tb_ics = include_str!("fixtures/thunderbird_calendar_export.ics");
     let ev_tb = ical_to_event(tb_ics).expect("parses thunderbird calendar");
     assert!(
-        ev_tb.extra.is_empty(),
-        "extra must be empty, vendor x-moz properties dropped"
+        ev_tb.extra.contains_key("iCalendar"),
+        "the vendor x-moz properties are kept in the iCalendar member (item 257(g))"
     );
 
     let tb_detached_ics = include_str!("fixtures/thunderbird_detached_export.ics");
     let ev_detached = ical_to_event(tb_detached_ics).expect("parses thunderbird detached export");
-    assert!(
-        ev_detached.extra.is_empty(),
-        "extra must be empty on detached export"
+    assert_eq!(
+        ev_detached.extra["iCalendar"]["properties"],
+        json!([
+            ["x-moz-generation", {}, "unknown", "3"],
+            ["x-moz-lastack", {}, "unknown", "20260901T100000Z"],
+            ["x-moz-snooze-time", {}, "unknown", "20261005T094500Z"],
+            ["x-moz-send-invitations", {}, "unknown", "TRUE"],
+        ])
     );
 
-    // 2. Outbound serialization: emitted iCalendar stream must not leak any X-MOZ properties.
+    // 2. Outbound serialization: the emitted iCalendar stream draws the X-MOZ
+    // properties back from the member.
     let out_tb = event_to_ical(&ev_tb);
     assert!(
-        !out_tb.contains("X-MOZ-"),
-        "outbound icalendar must not contain X-MOZ properties"
+        out_tb.contains("X-MOZ-GENERATION:1\r\n"),
+        "outbound icalendar draws X-MOZ properties back"
     );
 
     let out_detached = event_to_ical(&ev_detached);
     assert!(
-        !out_detached.contains("X-MOZ-"),
-        "outbound detached icalendar must not contain X-MOZ properties"
+        out_detached.contains("X-MOZ-SEND-INVITATIONS:TRUE\r\n"),
+        "outbound detached icalendar draws X-MOZ properties back"
     );
 }
 
@@ -47219,9 +47403,21 @@ fn differential_oracle_participant_extended_parameters_and_scheduling_isolation(
             "mailto:neilj@fastmail.example"
         ]
     );
-    assert!(
-        ev_cyrus.extra.is_empty(),
-        "extra does not retain scheduling parameters"
+    // The ATTENDEE parameters are not read; the fixture's own top-level X-CALDAV-
+    // and X-FASTMAIL- properties are, in the Event's iCalendar member (item 257(g)).
+    assert_eq!(
+        ev_cyrus.extra["iCalendar"]["properties"],
+        json!([
+            ["x-caldav-access-restriction", {}, "unknown", "NONE"],
+            [
+                "x-caldav-sync-token",
+                {},
+                "unknown",
+                "data:,sync-token-20260901-789"
+            ],
+            ["x-caldav-ctag", {}, "unknown", "data:,ctag-42"],
+            ["x-fastmail-client-id", {}, "unknown", "web-client-v1"],
+        ])
     );
 
     // 2. Outbound serialization: the imported guests are drawn again, without

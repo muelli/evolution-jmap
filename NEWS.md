@@ -300,6 +300,10 @@ SPDX-License-Identifier: GPL-3.0-or-later
   line gave a plain email address with no `mailto:`. Now the calendar
   mapping reads such a line as if it had said `mailto:`, so the guest stays
   on the list.
+- Importing an `.ics` file or invitation dropped `COMMENT` lines and
+  unrecognized vendor properties (such as Outlook `X-MICROSOFT-CDO-*` or
+  Apple `X-APPLE-*`). Now the calendar mapping keeps them and sends them
+  back on export, instead of losing them silently.
 
 ## 0.8.1 (2026-12-05)
 

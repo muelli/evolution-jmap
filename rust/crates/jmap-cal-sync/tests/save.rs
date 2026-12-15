@@ -3937,6 +3937,42 @@ fn a_reminder_text_that_the_server_sends_only_on_request_is_shown() {
 }
 
 #[test]
+fn a_comment_and_an_x_property_from_the_server_are_shown_in_evolution() {
+    // Item 257(g): COMMENT and an unmodeled X- property are kept in the Event's own
+    // iCalendar member, which another client (or a CalDAV import on the server) can
+    // set directly.
+    let fixture = Fixture::start();
+    let id = fixture.seed(&fixture.ours, "Quarterly Review", "2026-01-15T09:00:00");
+    fixture.patch(
+        &id,
+        json!({
+            "iCalendar": {
+                "@type": "ICalComponent",
+                "name": "vevent",
+                "properties": [
+                    ["comment", {}, "text", "Bring your badge"],
+                    ["x-microsoft-cdo-busystatus", {}, "unknown", "BUSY"],
+                ],
+            }
+        }),
+    );
+
+    let icalendar = fixture
+        .sync()
+        .load_component(id.as_str())
+        .unwrap()
+        .icalendar;
+    assert!(
+        icalendar.contains("COMMENT:Bring your badge\r\n"),
+        "{icalendar}"
+    );
+    assert!(
+        icalendar.contains("X-MICROSOFT-CDO-BUSYSTATUS:BUSY\r\n"),
+        "{icalendar}"
+    );
+}
+
+#[test]
 fn a_rename_does_not_turn_the_old_title_into_a_reminder_text() {
     // The reminder shows the title. A program that renames the event and leaves the
     // VALARM as it is must not store the old title as the text of the reminder.

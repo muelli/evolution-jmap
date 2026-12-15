@@ -652,6 +652,38 @@ level on the wire:
 
 Tests: `jmap-ical/tests/styled_description.rs`, `jmap-backend-cal/tests/ops.rs`.
 
+### 3.13 Unmodeled properties (`COMMENT` and unknown `X-`)
+
+`COMMENT` (RFC 5545 §3.8.1.4) and `X-` properties this mapping does not model
+elsewhere have no RFC 8984 member of their own. The JSCalendar to iCalendar
+draft gives the Event object an `iCalendar` member for exactly this (§5.1,
+Appendix A.1.2.4), the same mechanism the Alert's own member uses for a
+reminder's text (section 7.2). A live check shows Stalwart stores and returns
+it, so the mapping keeps them in `CalendarEvent.extra["iCalendar"]` rather than
+dropping them.
+
+- In (`read_passthrough`): every top-level `COMMENT` and `X-` entry the
+  mapping does not already read elsewhere (`X-JMAP-UID`, `X-JMAP-KEY`,
+  `X-LIC-LOCATION`, `X-APPLE-FILENAME`, `X-ALT-DESC`, `X-GOOGLE-CONFERENCE`)
+  becomes one `[name, {}, kind, value]` entry, in document order; `kind` is
+  `"text"` for `COMMENT` and `"unknown"` for an `X-` name, as jCal (RFC 7265
+  §3.4) states an extension property's type. Parameters on the original line
+  are not carried: the entry's `params` is always `{}`.
+- Out (`drawn_passthrough`): only an entry with empty `params`, a `text` or
+  `unknown` kind, and a name this sweep itself would read is drawn; any other
+  shape, including a name the mapping writes some other way (such as
+  `DTSTART`), is not, so a forged or hand-edited member cannot restate event
+  data through a back door.
+- Stalwart leaves this member out of a `CalendarEvent/get` with `properties`
+  null, the same quirk as the Alert's member (section 7.2). Unlike the
+  Alert's member, `event_get` does not ask again for it: every event could
+  carry one, so a second get would double every call, which
+  `state_on_every_call.rs` bounds. A refresh from such a server can lose a
+  comment or vendor property it already drew once; open, needs a decision.
+
+Tests: `jmap-ical/tests/passthrough_properties.rs`,
+`jmap-cal-sync/tests/save.rs`.
+
 ---
 
 ## 4. Time zones
@@ -1133,14 +1165,16 @@ members that do not reach the component therefore stay on the server:
 | `Link.title` (on `href`-only links), `Link.cid` | section 3.6 (`title` is carried as `FILENAME` for `blobId` file attachments) |
 | participant members other than those in section 3.8 | section 3.8 |
 | `rscale`, `skip` | Gregorian only (section 3.9) |
-| any other member that the mapping does not model | `CalendarEvent.extra` carries only `relatedTo` (section 3.11) and `descriptionContentType` (section 3.12) from iCalendar |
+| any other member that the mapping does not model | `CalendarEvent.extra` carries `relatedTo` (section 3.11), `descriptionContentType` (section 3.12), and `iCalendar` (section 3.13) from iCalendar |
 
 The mapping drops this iCalendar data on read:
 
-- `RESOURCES`, `CONTACT`, `COMMENT`, `ALTREP`
+- `RESOURCES`, `CONTACT`, `ALTREP`
   and `LANGUAGE`
 - a `COLOR` that is not a CSS3 colour name
-- every `X-` property except `X-JMAP-UID`, `X-JMAP-KEY`, `X-LIC-LOCATION`, `X-APPLE-FILENAME`, and `X-ALT-DESC`
+- an `X-JMAP-UID`, `X-JMAP-KEY`, `X-LIC-LOCATION`, `X-APPLE-FILENAME`, or
+  `X-ALT-DESC` line, each read some other way (section 3.13 keeps every
+  other `X-` property, and `COMMENT`, the same way)
 - un-inlined `file:` and `data:` attachments (inlined binary and local Evolution file attachments are carried as JMAP blobs; section 3.6)
 - `RRULE` lines after the first
 - `EXRULE`
