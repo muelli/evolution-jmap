@@ -253,6 +253,10 @@ fn a_successful_oauth2_refresh_retries_the_vfunc_and_updates_push_headers() {
     let (server, book) = start_server_with_contact();
     let backend = ScriptedBackend::new("fresh:oauth2", "OAuth2", &server, &book);
 
+    // Rotate the token on the server before starting the push subscription so
+    // the stale token cannot slip in with 200 OK before rotation takes effect.
+    server.set_bearer_token(FRESH_TOKEN);
+
     // Attach a push subscription carrying the stale token; refreshing credentials
     // must propagate the new Authorization header so the push reconnects.
     let push_url = expand_url(
@@ -272,9 +276,8 @@ fn a_successful_oauth2_refresh_retries_the_vfunc_and_updates_push_headers() {
         ));
     }
 
-    // Rotate the token on the server and wait until the push sees 401 so we know
-    // only a pushed header refresh can let it connect.
-    server.set_bearer_token(FRESH_TOKEN);
+    // Wait until the push sees 401 so we know only a pushed header refresh can
+    // let it connect.
     let deadline = Instant::now() + Duration::from_secs(5);
     while server.unauthorized_responses() == 0 {
         assert!(

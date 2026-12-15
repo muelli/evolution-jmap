@@ -34,7 +34,7 @@ use jmap_proto::Id;
 use jmap_proto::calendars::CalendarEvent;
 
 mod common;
-use common::live::{LiveCalBackend, TempDir, assert_no_gerror};
+use common::live::{LiveCalBackend, TempDir, assert_no_gerror, init_gio_defaults};
 
 const OLGA: &str = "mailto:olga@example.com";
 
@@ -649,6 +649,7 @@ struct LiveEdsClient {
 
 impl LiveEdsClient {
     fn new(client: Client, account_id: Id, calendar_id: Id, label: &str) -> Self {
+        init_gio_defaults();
         let db_dir = TempDir::new(&format!("{label}-db"));
         let cache_dir = TempDir::new(&format!("{label}-cache"));
         let source = jmap_backend_core::source::OwnedSource::new(label);

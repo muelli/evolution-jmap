@@ -68,6 +68,7 @@ unsafe impl Sync for LiveBookBackend {}
 
 impl LiveBookBackend {
     pub fn new(server: &MockServer, book_id: &jmap_proto::Id) -> Self {
+        init_gio_defaults();
         let dir = TempDir::new("book-live-backend");
         let port: u16 = server
             .origin()
@@ -402,4 +403,20 @@ pub fn assert_no_gerror(error: *mut GError, context: &str) {
         unsafe { g_error_free(error) };
         panic!("{context} failed: {msg}");
     }
+}
+
+/// Initializes GIO's default VFS and proxy resolver once on a single thread.
+///
+/// Concurrent first-time calls to `g_vfs_get_default` and
+/// `g_proxy_resolver_get_default` can deadlock in GLib and libproxy via a
+/// lock-order inversion between the GIO module lock and the GVfs once-init.
+pub fn init_gio_defaults() {
+    static INIT: std::sync::Once = std::sync::Once::new();
+    INIT.call_once(|| {
+        // SAFETY: GIO singletons with no preconditions; pointers are borrowed.
+        unsafe {
+            let _ = gio_sys::g_vfs_get_default();
+            let _ = gio_sys::g_proxy_resolver_get_default();
+        }
+    });
 }

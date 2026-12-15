@@ -5,26 +5,74 @@
 //! EDS's own connect check and the vfunc). A push that arrived just before
 //! must not be forgotten.
 
-use std::ffi::CStr;
+use std::ffi::{CStr, CString};
 use std::ptr;
 
-use eds_sys::ECalMetaBackendClass;
-use glib_sys::{GError, GFALSE, GSList, g_error_free, gboolean, gchar};
-use gobject_sys::GTypeInstance;
+use eds_sys::{
+    ECalMetaBackend, ECalMetaBackendClass, I_CAL_VEVENT_COMPONENT, e_cal_meta_backend_info_free,
+};
+use glib_sys::{GError, GFALSE, GSList, g_error_free, g_free, g_slist_free_full, gboolean, gchar};
+use gobject_sys::{GTypeInstance, g_object_new, g_object_unref};
 use jmap_backend_cal::backend::JmapCalBackend;
+use jmap_backend_core::source::OwnedSource;
+use jmap_backend_core::subclass::register_static;
+use jmap_cal_sync::CalSync;
+use jmap_client::{Client, Credentials};
 use jmap_proto::calendars::CalendarEvent;
 
-mod common;
-use common::live::LiveCalBackend;
-
-fn push_arrives(backend: &LiveCalBackend) {
-    // SAFETY: `raw` is a live backend, owned by `backend`.
-    unsafe { jmap_backend_cal::backend::push_arrived(backend.raw) };
+/// Offline `JmapCalBackend` GObject with no background main loop or scheduled
+/// EDS refreshes, so direct `get_changes_sync` calls cannot race with EDS's
+/// worker thread clearing `push_pending`.
+struct OfflineCalBackend {
+    raw: *mut ECalMetaBackend,
+    _source: OwnedSource,
 }
 
-fn pending(backend: &LiveCalBackend) -> bool {
-    // SAFETY: `raw` is a live `JmapCalBackend` instance.
-    unsafe { (*backend.raw.cast::<JmapCalBackend>()).push_pending() }
+impl OfflineCalBackend {
+    fn new() -> Self {
+        let source = OwnedSource::new("jmap-cal-push-pending-test");
+        let gtype = register_static::<JmapCalBackend>();
+        assert_ne!(gtype, 0, "JmapCalBackend failed to register");
+        // SAFETY: registered type with valid construct properties, unreffed in `Drop`.
+        let raw = unsafe {
+            g_object_new(
+                gtype,
+                c"source".as_ptr(),
+                source.as_ptr(),
+                c"kind".as_ptr(),
+                I_CAL_VEVENT_COMPONENT,
+                ptr::null::<std::ffi::c_void>(),
+            )
+        }
+        .cast::<ECalMetaBackend>();
+        assert!(!raw.is_null(), "g_object_new returned NULL");
+        Self {
+            raw,
+            _source: source,
+        }
+    }
+
+    fn set_push_pending(&self) {
+        // SAFETY: `raw` is a live `JmapCalBackend` instance.
+        unsafe { (*self.raw.cast::<JmapCalBackend>()).set_push_pending() };
+    }
+
+    fn push_pending(&self) -> bool {
+        // SAFETY: `raw` is a live `JmapCalBackend` instance.
+        unsafe { (*self.raw.cast::<JmapCalBackend>()).push_pending() }
+    }
+
+    fn store_connection(&self, sync: CalSync) {
+        // SAFETY: `raw` is a live `JmapCalBackend` instance.
+        unsafe { (*self.raw.cast::<JmapCalBackend>()).store_connection(sync) };
+    }
+}
+
+impl Drop for OfflineCalBackend {
+    fn drop(&mut self) {
+        // SAFETY: releases the single reference returned by `g_object_new`.
+        unsafe { g_object_unref(self.raw.cast()) };
+    }
 }
 
 fn take_gerror(error: *mut GError) -> Option<String> {
@@ -43,7 +91,11 @@ fn take_gerror(error: *mut GError) -> Option<String> {
 
 /// Calls the `get_changes_sync` vfunc directly, without EDS's own connect
 /// check: it only runs the code this crate installed in the class.
-fn call_get_changes_sync(backend: &LiveCalBackend) -> Result<(), String> {
+fn call_get_changes_sync(
+    backend: &OfflineCalBackend,
+    last_sync_tag: Option<&str>,
+) -> Result<(), String> {
+    let c_tag = last_sync_tag.map(|tag| CString::new(tag).expect("sync tag cstring"));
     let mut error: *mut GError = ptr::null_mut();
     let mut new_sync_tag: *mut gchar = ptr::null_mut();
     let mut repeat: gboolean = GFALSE;
@@ -51,15 +103,15 @@ fn call_get_changes_sync(backend: &LiveCalBackend) -> Result<(), String> {
     let mut modified: *mut GSList = ptr::null_mut();
     let mut removed: *mut GSList = ptr::null_mut();
     // SAFETY: `raw` is a live `ECalMetaBackend` with this crate's class, and
-    // every out-parameter is a local, initialized slot.
+    // every out-parameter is a local, initialized slot freed below.
     let ok = unsafe {
         let class = (*backend.raw.cast::<GTypeInstance>())
             .g_class
             .cast::<ECalMetaBackendClass>();
         let get_changes_sync = (*class).get_changes_sync.expect("get_changes_sync");
-        get_changes_sync(
+        let ok = get_changes_sync(
             backend.raw,
-            ptr::null(),
+            c_tag.as_ref().map_or(ptr::null(), |tag| tag.as_ptr()),
             GFALSE,
             &mut new_sync_tag,
             &mut repeat,
@@ -68,7 +120,12 @@ fn call_get_changes_sync(backend: &LiveCalBackend) -> Result<(), String> {
             &mut removed,
             ptr::null_mut(),
             &mut error,
-        )
+        );
+        g_free(new_sync_tag.cast());
+        g_slist_free_full(created, Some(e_cal_meta_backend_info_free));
+        g_slist_free_full(modified, Some(e_cal_meta_backend_info_free));
+        g_slist_free_full(removed, Some(e_cal_meta_backend_info_free));
+        ok
     };
     match (ok != GFALSE, take_gerror(error)) {
         (true, None) => Ok(()),
@@ -78,6 +135,30 @@ fn call_get_changes_sync(backend: &LiveCalBackend) -> Result<(), String> {
 
 #[test]
 fn a_push_pending_survives_get_changes_finding_no_connection() {
+    let backend = OfflineCalBackend::new();
+
+    backend.set_push_pending();
+    assert!(
+        backend.push_pending(),
+        "a pending push must set the pending flag"
+    );
+
+    // A sign-in elsewhere drops the session between EDS's own connect check
+    // and the vfunc call: the vfunc runs with no session.
+    let result = call_get_changes_sync(&backend, None);
+    assert!(
+        result.is_err(),
+        "get_changes_sync must fail with no session"
+    );
+
+    assert!(
+        backend.push_pending(),
+        "the pending push must survive get_changes_sync finding no connection"
+    );
+}
+
+#[test]
+fn a_connected_get_changes_clears_push_pending() {
     let server = jmap_mock::MockServer::builder().start();
     let calendar_id = server.with_account_mut(server.account_id(), |account| {
         let cal_id = account.seed_calendar("Personal", true);
@@ -89,24 +170,22 @@ fn a_push_pending_survives_get_changes_finding_no_connection() {
         account.calendar_events.seed_with_id(id.clone(), event);
         cal_id
     });
-    let backend = LiveCalBackend::new(&server, &calendar_id);
-    backend.refresh();
+    let client = Client::connect(server.origin(), Credentials::none()).expect("client connect");
+    let sync = CalSync::new(client, server.account_id(), calendar_id);
+    let (sync_tag, _) = sync.list_existing().expect("initial list_existing");
 
-    push_arrives(&backend);
-    assert!(pending(&backend), "a push must set the pending flag");
+    let backend = OfflineCalBackend::new();
+    backend.store_connection(sync);
+    backend.set_push_pending();
+    assert!(backend.push_pending());
 
-    // A sign-in elsewhere drops the session between EDS's own connect check
-    // and the vfunc call: the vfunc runs with no session.
-    // SAFETY: `raw` is a live `JmapCalBackend` instance.
-    unsafe { (*backend.raw.cast::<JmapCalBackend>()).drop_connection() };
-    let result = call_get_changes_sync(&backend);
+    let result = call_get_changes_sync(&backend, Some(sync_tag.as_str()));
     assert!(
-        result.is_err(),
-        "get_changes_sync must fail with no session"
+        result.is_ok(),
+        "get_changes_sync with a live session must succeed: {result:?}"
     );
-
     assert!(
-        pending(&backend),
-        "the pending push must survive get_changes_sync finding no connection"
+        !backend.push_pending(),
+        "get_changes_sync must clear the pending push once a live session handles it"
     );
 }

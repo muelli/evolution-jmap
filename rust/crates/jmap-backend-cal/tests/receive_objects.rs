@@ -138,6 +138,7 @@ fn receive_objects_when_offline_fails_and_saves_nothing() {
     drop(listener);
 
     let dir = TempDir::new("cal-receive-offline");
+    common::live::init_gio_defaults();
     let source = OwnedSource::new("jmap-cal-receive-offline");
     // SAFETY: live source; extensions are owned by the source.
     unsafe {

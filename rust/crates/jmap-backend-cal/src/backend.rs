@@ -123,6 +123,12 @@ impl JmapCalBackend {
         self.push_pending.load(Ordering::Acquire)
     }
 
+    /// Sets the pending-push flag without scheduling an EDS refresh (testing only).
+    #[cfg(feature = "testing")]
+    pub fn set_push_pending(&self) {
+        self.push_pending.store(true, Ordering::Release);
+    }
+
     /// Accesses the session slot if initialized.
     fn session(&self) -> Option<&RwLock<Option<CalSync>>> {
         self.state.session.get()
