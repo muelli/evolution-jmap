@@ -3337,6 +3337,58 @@ fn clearing_a_place_that_was_only_a_name_removes_it() {
 }
 
 #[test]
+fn clearing_the_main_place_also_clears_the_pointer_to_it() {
+    // RFC 8984 §4.2.5: `mainLocationId` names an entry of `locations`. A save that
+    // removes the map must not leave the pointer behind.
+    let fixture = Fixture::start();
+    let (id, _) = placed(&fixture, json!({"@type": "Location", "name": "Room 42"}));
+    fixture.patch(&id, json!({"mainLocationId": "srv1"}));
+    let sync = fixture.sync();
+    let icalendar = sync.load_component(id.as_str()).unwrap().icalendar;
+
+    let edited = icalendar.replace("LOCATION;X-JMAP-KEY=srv1:Room 42\r\n", "");
+    assert_ne!(edited, icalendar, "{icalendar}");
+    sync.save_component(&edited, Some(id.as_str())).unwrap();
+
+    let stored = fixture.event(&id);
+    assert_eq!(stored.locations, None);
+    assert_eq!(stored.main_location_id, None, "the pointer names no place");
+}
+
+#[test]
+fn clearing_the_name_of_the_main_place_keeps_the_pointer() {
+    // The entry stays with its coordinates, so the pointer still names a place.
+    let fixture = Fixture::start();
+    let (id, _) = placed(
+        &fixture,
+        json!({"@type": "Location", "name": "Room 42", "coordinates": "geo:52,13"}),
+    );
+    fixture.patch(&id, json!({"mainLocationId": "srv1"}));
+    let sync = fixture.sync();
+    let icalendar = sync.load_component(id.as_str()).unwrap().icalendar;
+
+    let edited = icalendar.replace("LOCATION;X-JMAP-KEY=srv1:Room 42\r\n", "");
+    assert_ne!(edited, icalendar, "{icalendar}");
+    sync.save_component(&edited, Some(id.as_str())).unwrap();
+
+    let stored = fixture.event(&id);
+    assert_eq!(
+        stored.locations,
+        Some(
+            [(
+                "srv1".to_owned(),
+                json!({"@type": "Location", "coordinates": "geo:52,13"})
+            )]
+            .into()
+        )
+    );
+    assert_eq!(
+        stored.main_location_id.as_ref().map(|id| id.as_str()),
+        Some("srv1")
+    );
+}
+
+#[test]
 fn clearing_a_place_that_said_more_than_its_name_keeps_the_rest() {
     let fixture = Fixture::start();
     let (id, icalendar) = placed(

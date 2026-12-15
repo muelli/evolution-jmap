@@ -9,6 +9,10 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 `0.8.2-rc1` (2026-12-13) is the first release candidate for 0.8.2.
 
+- An event whose only place the user removed kept its pointer to the main
+  place (`mainLocationId`) on the server. A strict server refused the save,
+  and other servers stored a pointer to no place. Now the save removes the
+  pointer with the place.
 - A save of a meeting after a different client changed it compared the
   guest list as one value. Thus an edit of one guest reverted the answer of
   another guest, deleted a guest that the other client added, or failed as a

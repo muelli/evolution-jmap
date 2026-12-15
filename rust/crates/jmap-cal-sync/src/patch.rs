@@ -362,15 +362,20 @@ fn diff_locations(
         // property (`maps_locations` already makes sure that no second place gets
         // lost). Otherwise remove only the name.
         (Some((key, place)), None) => {
-            let path = match place.as_object().is_some_and(|place| {
+            let only_name = place.as_object().is_some_and(|place| {
                 place
                     .keys()
                     .all(|member| member == "name" || member == "@type")
-            }) {
-                true => "locations".to_owned(),
-                false => name_of(key),
-            };
-            patch.insert(path, Value::Null);
+            });
+            if !only_name {
+                patch.insert(name_of(key), Value::Null);
+                return;
+            }
+            patch.insert("locations".to_owned(), Value::Null);
+            // RFC 8984 §4.2.5: `mainLocationId` names an entry of `locations`.
+            if current.main_location_id.is_some() {
+                patch.insert("mainLocationId".to_owned(), Value::Null);
+            }
         }
         // The event had no place. RFC 8620 §5.3 requires each path segment before
         // the last to exist, so write the full property.
