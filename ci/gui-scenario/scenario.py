@@ -1297,9 +1297,17 @@ def menu_item(path, window_prefix=None):
 
 
 def _activate_menu_item(path, window_prefix):
-    """The child process of menu_item."""
-    root = window(window_prefix) if window_prefix else evolution()
-    do_action(_menu_entry(root, path))
+    """The child process of menu_item.
+
+    A busy Evolution can miss one AT-SPI call, so find the item again until it
+    shows. Run the action once only: a repeated action can open a second window.
+    """
+
+    def entry():
+        root = window(window_prefix) if window_prefix else evolution()
+        return _menu_entry(root, path)
+
+    do_action(wait_for(entry, f"menu item {path!r} in the menu-item process"))
 
 
 def evolution_pids():

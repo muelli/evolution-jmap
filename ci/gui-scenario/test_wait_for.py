@@ -68,5 +68,43 @@ class WaitForTimeoutTextTest(unittest.TestCase):
         self.assertEqual(text, "timed out after 0.1s: the thing")
 
 
+class MenuItemChildTest(unittest.TestCase):
+    """The child process of menu_item finds the item again after a missed AT-SPI answer."""
+
+    def test_a_missed_answer_of_evolution_does_not_lose_the_activation(self):
+        root, entry, ran = object(), object(), []
+        answers = [None, root]
+
+        def evolution():
+            return answers.pop(0) if len(answers) > 1 else answers[0]
+
+        def menu_entry(node, path):
+            if node is None:
+                raise AttributeError("'NoneType' object has no attribute 'childCount'")
+            return entry if path == "View/Window/Contacts" else None
+
+        with mock.patch.multiple(
+            scenario,
+            POLL_SECONDS=0.01,
+            evolution=evolution,
+            _menu_entry=menu_entry,
+            do_action=lambda node, action_name=None: ran.append(node),
+        ):
+            scenario._activate_menu_item("View/Window/Contacts", "")
+        self.assertEqual(ran, [entry])
+
+    def test_the_action_runs_once(self):
+        root, entry, ran = object(), object(), []
+        with mock.patch.multiple(
+            scenario,
+            POLL_SECONDS=0.01,
+            evolution=lambda: root,
+            _menu_entry=lambda node, path: entry,
+            do_action=lambda node, action_name=None: ran.append(node),
+        ):
+            scenario._activate_menu_item("File/New/Contact", "")
+        self.assertEqual(ran, [entry])
+
+
 if __name__ == "__main__":
     unittest.main()
