@@ -4,15 +4,19 @@
 //! Marshaling between Rust types and `EBookMetaBackend` C representations.
 //! Allocates with GLib and transfers ownership to callers per EDS contracts.
 
-use std::ffi::{CStr, CString};
+use std::ffi::{CStr, CString, OsStr};
+use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
 use std::ptr;
 
 use eds_sys::compat::e_vcard_to_string_vcard_30;
 use eds_sys::{
-    E_CONTACT_UID, EBookMetaBackendInfo, EContact, EVCard, e_book_meta_backend_info_free,
-    e_book_meta_backend_info_new, e_contact_get_const, e_contact_new_from_vcard,
+    E_CONTACT_UID, EBookMetaBackendInfo, EContact, EVCard, EVCardAttribute,
+    e_book_meta_backend_info_free, e_book_meta_backend_info_new, e_contact_get_const,
+    e_contact_new_from_vcard, e_vcard_attribute_get_name, e_vcard_attribute_get_param,
+    e_vcard_attribute_get_value, e_vcard_get_attributes, e_vcard_remove_attribute,
 };
-use glib_sys::{GSList, g_free, g_slist_delete_link, g_slist_prepend, gchar};
+use glib_sys::{GSList, g_filename_from_uri, g_free, g_slist_delete_link, g_slist_prepend, gchar};
 use gobject_sys::g_object_unref;
 use jmap_backend_core::marshal::{dup_string, read_string};
 
@@ -203,4 +207,152 @@ pub unsafe fn contact_unref(contact: *mut EContact) {
         // SAFETY: EContact is a GObject and caller owns the reference.
         unsafe { g_object_unref(contact.cast()) }
     }
+}
+
+/// The prefix of a photo URI that the meta backend reads from the disk before a save.
+const LOCAL_PREFIX: &str = "file://";
+
+/// The vCards of one write, as a NULL-terminated array that owns the changed texts.
+pub struct VcardArray {
+    _texts: Vec<CString>,
+    pointers: Vec<*const gchar>,
+}
+
+impl VcardArray {
+    /// The NULL-terminated array for a parent vfunc. It is valid while `self` lives.
+    pub fn as_ptr(&self) -> *const *const gchar {
+        self.pointers.as_ptr()
+    }
+}
+
+/// `vcards` with [`without_unreadable_local_photos`] applied to each card, or `None`
+/// when no card changes.
+///
+/// # Safety
+///
+/// `vcards` must be NULL or a NULL-terminated array of valid strings that outlives the result.
+pub unsafe fn with_readable_local_photos(
+    vcards: *const *const gchar,
+    cache_dir: Option<&Path>,
+) -> Option<VcardArray> {
+    if vcards.is_null() {
+        return None;
+    }
+    let mut texts = Vec::new();
+    let mut pointers = Vec::new();
+    let mut cursor = vcards;
+    // SAFETY: the caller guarantees a NULL-terminated array of valid strings.
+    unsafe {
+        while !(*cursor).is_null() {
+            let original = *cursor;
+            match read_string(original)
+                .and_then(|vcard| without_unreadable_local_photos(&vcard, cache_dir))
+            {
+                Some(changed) => {
+                    let text = c_string(&changed);
+                    pointers.push(text.as_ptr());
+                    texts.push(text);
+                }
+                None => pointers.push(original),
+            }
+            cursor = cursor.add(1);
+        }
+    }
+    if texts.is_empty() {
+        return None;
+    }
+    pointers.push(ptr::null());
+    Some(VcardArray {
+        _texts: texts,
+        pointers,
+    })
+}
+
+/// `vcard` without each `PHOTO` or `LOGO` whose `file:` URI cannot be read, or `None`
+/// when the card keeps all of them.
+///
+/// The meta backend refuses the whole contact when it cannot read such a file.
+/// A file in `cache_dir` is a photo that the cache stored from the server. It stays,
+/// so that a damaged cache does not remove the photo on the server.
+pub fn without_unreadable_local_photos(vcard: &str, cache_dir: Option<&Path>) -> Option<String> {
+    if !vcard.contains(LOCAL_PREFIX) {
+        return None;
+    }
+    let contact = contact_from_vcard(vcard);
+    if contact.is_null() {
+        return None;
+    }
+    let card = contact.cast::<EVCard>();
+    let mut dropped: Vec<*mut EVCardAttribute> = Vec::new();
+    // SAFETY: `card` is a live EVCard that this function owns. The attribute list,
+    // names, and parameters belong to the card and stay valid until the removal.
+    // `e_vcard_attribute_get_value` and `g_filename_from_uri` give new strings.
+    unsafe {
+        let mut link = e_vcard_get_attributes(card);
+        while !link.is_null() {
+            let attr = (*link).data.cast::<EVCardAttribute>();
+            link = (*link).next;
+            let Some(name) = read_string(e_vcard_attribute_get_name(attr)) else {
+                continue;
+            };
+            if !name.eq_ignore_ascii_case("PHOTO") && !name.eq_ignore_ascii_case("LOGO") {
+                continue;
+            }
+            let kinds = e_vcard_attribute_get_param(attr, c"VALUE".as_ptr());
+            let is_uri = !kinds.is_null()
+                && read_string((*kinds).data.cast::<gchar>())
+                    .is_some_and(|kind| kind.eq_ignore_ascii_case("uri"));
+            if !is_uri {
+                continue;
+            }
+            let raw_url = e_vcard_attribute_get_value(attr);
+            if raw_url.is_null() {
+                continue;
+            }
+            let is_local = CStr::from_ptr(raw_url)
+                .to_bytes()
+                .starts_with(LOCAL_PREFIX.as_bytes());
+            let raw_path = if is_local {
+                g_filename_from_uri(raw_url, ptr::null_mut(), ptr::null_mut())
+            } else {
+                ptr::null_mut()
+            };
+            g_free(raw_url.cast());
+            if !is_local {
+                continue;
+            }
+            let readable = if raw_path.is_null() {
+                false
+            } else {
+                let path = Path::new(OsStr::from_bytes(CStr::from_ptr(raw_path).to_bytes()));
+                let in_cache = cache_dir.is_some_and(|dir| path.parent() == Some(dir));
+                let readable = in_cache || is_readable_file(path);
+                g_free(raw_path.cast());
+                readable
+            };
+            if !readable {
+                tracing::warn!(
+                    attribute = name.as_str(),
+                    "the local file of a contact photo cannot be read; the contact is saved without it"
+                );
+                dropped.push(attr);
+            }
+        }
+        let text = if dropped.is_empty() {
+            None
+        } else {
+            for attr in dropped {
+                e_vcard_remove_attribute(card, attr);
+            }
+            vcard_from_contact(contact)
+        };
+        contact_unref(contact);
+        text
+    }
+}
+
+fn is_readable_file(path: &Path) -> bool {
+    std::fs::File::open(path)
+        .and_then(|file| file.metadata())
+        .is_ok_and(|metadata| metadata.is_file())
 }

@@ -7,6 +7,7 @@
 
 use std::ffi::{CStr, CString};
 use std::ops::Deref;
+use std::path::Path;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock, RwLock};
@@ -53,13 +54,14 @@ use eds_sys::{
     E_CONTACT_PHONE_RADIO, E_CONTACT_PHONE_TELEX, E_CONTACT_PHONE_TTYTDD, E_CONTACT_PHOTO,
     E_CONTACT_ROLE, E_CONTACT_SPOUSE, E_CONTACT_TEL, E_CONTACT_TITLE, E_CONTACT_UID,
     E_CONTACT_VIDEO_URL, EBackend, EBookBackend, EBookBackendSync, EBookMetaBackend,
-    EBookMetaBackendClass, EConflictResolution, EContact, EContactField, ENamedParameters,
+    EBookMetaBackendClass, ECache, EConflictResolution, EContact, EContactField, ENamedParameters,
     ESourceAuthenticationResult, GTlsCertificateFlags, e_backend_get_online, e_backend_get_source,
     e_book_backend_notify_remove, e_book_backend_notify_update,
     e_book_backend_schedule_custom_operation, e_book_backend_set_writable,
     e_book_cache_get_contact_extra, e_book_cache_put_contact, e_book_cache_remove_contact,
     e_book_meta_backend_get_type, e_book_meta_backend_ref_cache, e_book_meta_backend_refresh_sync,
-    e_cache_lock, e_cache_unlock, e_client_error_create, e_contact_field_name, e_contact_get_const,
+    e_cache_get_filename, e_cache_lock, e_cache_unlock, e_client_error_create,
+    e_contact_field_name, e_contact_get_const,
 };
 use gio_sys::{GCancellable, g_cancellable_cancel, g_cancellable_is_cancelled, g_cancellable_new};
 use glib_sys::{
@@ -555,7 +557,7 @@ unsafe extern "C" fn create_contacts_sync(
             out_contacts,
             cancellable,
             error,
-            |parent| {
+            |parent, vcards| {
                 parent
                     .create_contacts_sync
                     .map(|f| f(backend, vcards, opflags, out_contacts, cancellable, error))
@@ -584,7 +586,7 @@ unsafe extern "C" fn modify_contacts_sync(
             out_contacts,
             cancellable,
             error,
-            |parent| {
+            |parent, vcards| {
                 parent
                     .modify_contacts_sync
                     .map(|f| f(backend, vcards, opflags, out_contacts, cancellable, error))
@@ -606,7 +608,7 @@ unsafe fn run_write_with_reconcile(
     out_contacts: *mut *mut GSList,
     cancellable: *mut GCancellable,
     error: *mut *mut GError,
-    chain_up: impl FnOnce(&eds_sys::EBookBackendSyncClass) -> Option<gboolean>,
+    chain_up: impl FnOnce(&eds_sys::EBookBackendSyncClass, *const *const gchar) -> Option<gboolean>,
 ) -> gboolean {
     // SAFETY: `backend` is a live `JmapBookBackend` instance; parent class is registered.
     unsafe {
@@ -617,7 +619,20 @@ unsafe fn run_write_with_reconcile(
             let Some(parent) = parent_class() else {
                 return fail_offline(error);
             };
-            let Some(ok) = chain_up(&parent.parent_class) else {
+            // The parent refuses a whole contact when it cannot read a local photo file.
+            let cache = e_book_meta_backend_ref_cache(meta_backend);
+            let cache_dir = if cache.is_null() {
+                None
+            } else {
+                let file = read_string(e_cache_get_filename(cache.cast::<ECache>()));
+                g_object_unref(cache.cast());
+                file.and_then(|file| Path::new(&file).parent().map(Path::to_path_buf))
+            };
+            let readable = marshal::with_readable_local_photos(vcards, cache_dir.as_deref());
+            let vcards = readable
+                .as_ref()
+                .map_or(vcards, marshal::VcardArray::as_ptr);
+            let Some(ok) = chain_up(&parent.parent_class, vcards) else {
                 return fail_offline(error);
             };
             if ok == GFALSE {

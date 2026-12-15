@@ -9,6 +9,10 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 `0.8.2-rc1` (2026-12-13) is the first release candidate for 0.8.2.
 
+- A contact whose photo or logo pointed to a local file that does not exist
+  (for example from an old phone export) was not saved at all: Evolution
+  showed "Error opening file". Now the contact is saved without that photo,
+  and the log has a warning.
 - Contacts with multiple scheduling addresses (`CALADRURI`) were exported in
   key order instead of preference rank, and scheduling URIs with leading or
   trailing whitespace or carriage returns were emitted to Evolution. Now the
