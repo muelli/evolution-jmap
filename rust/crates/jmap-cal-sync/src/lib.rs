@@ -710,8 +710,9 @@ impl CalSync {
         attachments::patch_attachments(
             &self.client,
             &self.account_id,
+            uid,
             &current,
-            base.map(|b| b.icalendar),
+            base,
             icalendar,
             matches!(itip, Itip::Received { .. }),
             &mut patch,

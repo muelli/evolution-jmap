@@ -20,7 +20,7 @@ use jmap_proto::calendars::CalendarEvent;
 use jmap_proto::text::escape_pointer_segment;
 use serde_json::{Map, Value, json};
 
-use crate::SyncError;
+use crate::{Base, OnConflict, SyncError};
 
 /// Link relation for file attachments (RFC 8984 section 4.2.7 / IANA Link Relations).
 pub const ENCLOSURE_REL: &str = "enclosure";
@@ -137,11 +137,17 @@ pub fn upload_for_create(
 /// With no base, a server file that `edited_icalendar` does not hold goes only
 /// when `received` is true. A received copy is the whole event of the
 /// organizer. A copy of the user can lack a file because its download failed.
+///
+/// A file that the user removed and a different client replaced or renamed
+/// after the base (the same link key) is a conflict. The `on_conflict` of the
+/// base decides it.
+#[allow(clippy::too_many_arguments)]
 pub fn patch_attachments(
     client: &Client,
     account_id: &Id,
+    uid: &str,
     current: &CalendarEvent,
-    base_icalendar: Option<&str>,
+    base: Option<Base<'_>>,
     edited_icalendar: &str,
     received: bool,
     patch: &mut Map<String, Value>,
@@ -157,7 +163,9 @@ pub fn patch_attachments(
     }
 
     let server_blobs = download_attachments(client, account_id, current)?;
-    let base_inline = base_icalendar.map(read_inline_attachments).transpose()?;
+    let base_inline = base
+        .map(|base| read_inline_attachments(base.icalendar))
+        .transpose()?;
 
     let mut matched_server = vec![false; server_blobs.len()];
     let mut matched_edited = vec![false; edited_inline.len()];
@@ -237,6 +245,36 @@ pub fn patch_attachments(
         // A file in base that the server no longer holds: another client removed it.
         if !take_base(&att.data, &att.effective_filename()) {
             to_add.push(att);
+        }
+    }
+
+    // A base file that is not in the edited copy and not unchanged on the
+    // server: the user removed it. A server file under its key that the loops
+    // above kept is a replacement or a rename by a different client.
+    let removed_keys: BTreeSet<&str> = base_inline
+        .iter()
+        .flatten()
+        .zip(&consumed_base)
+        .filter(|(_, consumed)| !**consumed)
+        .filter_map(|(file, _)| file.key.as_deref())
+        .collect();
+    let changed_elsewhere: Vec<String> = server_blobs
+        .iter()
+        .enumerate()
+        .filter(|(si, sb)| {
+            !matched_server[*si]
+                && !to_remove.contains(&sb.key)
+                && removed_keys.contains(sb.key.as_str())
+        })
+        .map(|(_, sb)| sb.key.clone())
+        .collect();
+    if !changed_elsewhere.is_empty() {
+        let on_conflict = base.map(|base| base.on_conflict).unwrap_or_default();
+        tracing::info!(uid, ?changed_elsewhere, ?on_conflict, "event file conflict");
+        match on_conflict {
+            OnConflict::KeepLocal => to_remove.extend(changed_elsewhere),
+            OnConflict::KeepServer => {}
+            OnConflict::Fail => return Err(SyncError::OutOfSync(uid.to_owned())),
         }
     }
 

@@ -14,7 +14,9 @@ SPDX-License-Identifier: GPL-3.0-or-later
   another guest, deleted a guest that the other client added, or failed as a
   conflict. The same applied to conferences and links. Now the save compares
   each guest (by address), conference and link on its own, and only an edit
-  of the same entry on both sides is a conflict.
+  of the same entry on both sides is a conflict. A file that the user removed
+  while a different client replaced or renamed it now follows the conflict
+  choice too; before, the server copy always stayed.
 - Calendar reminders that send an email or play a sound were lost on import
   and on save, and the event editor did not offer them. A server event with a
   display reminder and an email reminder (common from Google) also kept every

@@ -975,3 +975,95 @@ fn a_received_update_without_a_file_removes_it() {
 
     assert!(link_keys(&fixture, &id).is_empty());
 }
+
+/// Seeds "Minutes" with "draft one" under `a1`, lets a different client put
+/// "draft two" under the same key, and saves the user's removal of the file
+/// with a new title.
+fn remove_a_file_that_another_client_replaced(
+    on_conflict: OnConflict,
+) -> (Fixture, Id, Result<jmap_cal_sync::ComponentInfo, SyncError>) {
+    let fixture = Fixture::start();
+    let (id, base) = seed_with_attachment(&fixture, "Minutes", b"draft one");
+    let new_blob = fixture
+        .server
+        .with_account_mut(fixture.account_id.clone(), |a| {
+            a.add_blob("text/plain", b"draft two".to_vec())
+        });
+    fixture.patch(
+        &id,
+        json!({ "links/a1/blobId": new_blob.as_str(), "links/a1/size": 9 }),
+    );
+    let result = fixture.sync().save_component_since(
+        Some(Base {
+            icalendar: &base,
+            on_conflict,
+        }),
+        &ical_without_attach(id.as_str(), "Minutes v2"),
+        Some(id.as_str()),
+        Itip::Send,
+    );
+    (fixture, id, result)
+}
+
+#[test]
+fn fail_refuses_the_removal_of_a_file_that_another_client_replaced() {
+    let (fixture, id, result) = remove_a_file_that_another_client_replaced(OnConflict::Fail);
+
+    assert!(matches!(result, Err(SyncError::OutOfSync(_))), "{result:?}");
+    let stored = fixture.event(&id);
+    assert_eq!(stored.title.as_deref(), Some("Minutes"));
+    assert_eq!(link_keys(&fixture, &id), ["a1"]);
+}
+
+#[test]
+fn keep_server_keeps_a_file_that_another_client_replaced_and_sends_the_title() {
+    let (fixture, id, result) = remove_a_file_that_another_client_replaced(OnConflict::KeepServer);
+
+    result.expect("the save succeeds");
+    let stored = fixture.event(&id);
+    assert_eq!(stored.title.as_deref(), Some("Minutes v2"));
+    assert_eq!(link_keys(&fixture, &id), ["a1"]);
+}
+
+#[test]
+fn keep_local_removes_a_file_that_another_client_replaced() {
+    let (fixture, id, result) = remove_a_file_that_another_client_replaced(OnConflict::KeepLocal);
+
+    result.expect("the save succeeds");
+    let stored = fixture.event(&id);
+    assert_eq!(stored.title.as_deref(), Some("Minutes v2"));
+    assert!(link_keys(&fixture, &id).is_empty(), "{:?}", stored.links);
+}
+
+#[test]
+fn fail_accepts_the_removal_of_a_file_next_to_a_file_that_another_client_added() {
+    let fixture = Fixture::start();
+    let (id, base) = seed_with_attachment(&fixture, "Minutes", b"draft one");
+    let new_blob = fixture
+        .server
+        .with_account_mut(fixture.account_id.clone(), |a| {
+            a.add_blob("text/plain", b"agenda".to_vec())
+        });
+    fixture.patch(
+        &id,
+        json!({ "links/a2": {
+            "@type": "Link", "blobId": new_blob.as_str(), "contentType": "text/plain",
+            "size": 6, "title": "agenda.txt", "rel": "enclosure"
+        }}),
+    );
+
+    fixture
+        .sync()
+        .save_component_since(
+            Some(Base {
+                icalendar: &base,
+                on_conflict: OnConflict::Fail,
+            }),
+            &ical_without_attach(id.as_str(), "Minutes"),
+            Some(id.as_str()),
+            Itip::Send,
+        )
+        .expect("no conflict");
+
+    assert_eq!(link_keys(&fixture, &id), ["a2"]);
+}
