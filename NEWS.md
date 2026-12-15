@@ -9,6 +9,9 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 `0.8.2-rc1` (2026-12-13) is the first release candidate for 0.8.2.
 
+- A change to the description of an event with an HTML description kept
+  the HTML type on the server, so other clients showed the new plain text as
+  HTML. Now the type follows the edit.
 - A change to "Web Page" or "GEO Location" of an existing event did not
   reach the server. Now a save adds, changes and removes the web page link
   and the coordinates of the place. All other data of the link and the place

@@ -655,8 +655,13 @@ level on the wire:
   descriptions) sends both `description` and `descriptionContentType` to the
   server. `description_content_type` normalizes the media type for sync
   comparison.
+- Update (`jmap-cal-sync`): a save that changes the description also sends the
+  type that the component states, or `null` for plain text. Evolution's plain
+  text editor removes `X-ALT-DESC` on every save, so a save that does not change
+  the description keeps the server's type.
 
-Tests: `jmap-ical/tests/styled_description.rs`, `jmap-backend-cal/tests/ops.rs`.
+Tests: `jmap-ical/tests/styled_description.rs`, `jmap-backend-cal/tests/ops.rs`,
+`jmap-cal-sync/tests/description_type.rs`.
 
 ### 3.13 Unmodeled properties (`COMMENT` and unknown `X-`)
 

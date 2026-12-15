@@ -90,8 +90,9 @@ use jmap_ical::event::{
     drawn_alert, geo_uri_position, known_privacy, uses_default_alerts,
 };
 use jmap_ical::{
-    event_to_ical, ical_to_event, maps_alerts, maps_keyword, maps_locations, maps_recurrence_rule,
-    maps_time_zone, maps_virtual_locations, sends_recurrence_override, time_zone_definition,
+    description_content_type, event_to_ical, ical_to_event, maps_alerts, maps_keyword,
+    maps_locations, maps_recurrence_rule, maps_time_zone, maps_virtual_locations,
+    sends_recurrence_override, time_zone_definition,
 };
 use jmap_proto::calendars::CalendarEvent;
 use serde_json::{Map, Value};
@@ -158,6 +159,7 @@ pub(crate) fn diff_mapped(current: &CalendarEvent, edited: &CalendarEvent) -> Ma
             set(&mut patch, property, now_norm);
         }
     }
+    diff_description_type(&mut patch, &baseline, edited);
 
     diff_privacy(&mut patch, current, &baseline, edited);
 
@@ -195,6 +197,33 @@ pub(crate) fn diff_mapped(current: &CalendarEvent, edited: &CalendarEvent) -> Ma
     diff_overrides(&mut patch, current, &baseline, edited);
     diff_participants(&mut patch, current, &baseline, edited);
     patch
+}
+
+/// Patches `descriptionContentType` (RFC 8984 §4.2.2) next to a changed
+/// `description`.
+///
+/// The component states a type other than plain text only in an `X-ALT-DESC`
+/// line. Evolution's plain text editor removes that line on every save. Thus a
+/// save without the line changes the type only when it also changes the text.
+/// A changed text gets the type that the component states, or `null` for plain
+/// text. A type that has the same meaning as the server's type is not sent.
+fn diff_description_type(
+    patch: &mut Map<String, Value>,
+    baseline: &CalendarEvent,
+    edited: &CalendarEvent,
+) {
+    let Some(description) = patch.get("description") else {
+        return;
+    };
+    // A cleared text has no type, and RFC 8984 §4.2.2's default is plain text.
+    let now = if description.is_null() {
+        None
+    } else {
+        description_content_type(edited)
+    };
+    if description_content_type(baseline) != now {
+        set(patch, "descriptionContentType", now.as_deref());
+    }
 }
 
 /// Patches `privacy` (RFC 8984 §4.4.3, the iCalendar `CLASS`).
