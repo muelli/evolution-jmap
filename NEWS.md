@@ -9,6 +9,10 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 `0.8.2-rc1` (2026-12-13) is the first release candidate for 0.8.2.
 
+- A change to "Web Page" or "GEO Location" of an existing event did not
+  reach the server. Now a save adds, changes and removes the web page link
+  and the coordinates of the place. All other data of the link and the place
+  stays.
 - A change to "File under" of an existing contact did not reach the server.
   Now it does. A File under value that Evolution makes from the name stays
   local, and a save of a contact with no name no longer adds one.

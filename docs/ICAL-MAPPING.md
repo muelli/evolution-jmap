@@ -280,8 +280,10 @@ RFC 5545 §3.6.1 allows one `LOCATION` for each `VEVENT`. JSCalendar has a map.
 
 Lossy: the mapping does not draw `description`, `locationTypes`,
 `relativeTo`, `timeZone` and every location other than the drawn entry. They
-stay on the server, because the save patches only the name. A save also does
-not send an edit of `GEO` on an event that already has a place.
+stay on the server, because the save patches only the name and the
+coordinates (`locations/<key>/coordinates`). A save keeps a server altitude
+when the user does not move the pin. A `GEO` on an event with no place writes
+the whole property.
 
 ### 3.5 Virtual locations (`CONFERENCE`)
 
@@ -368,6 +370,10 @@ RFC 8984 §4.2.7 keeps one `links` map. iCalendar splits it in three:
     entry under that key has the same `href` from which the line was drawn. It does not
     write `contentType`, `size` or `rel` back, does not delete missing `href` links, and
     does not create unknown `href` keys.
+  - For the `URL` line (`diff_web_page`): Evolution has a "Web Page" field, so the save
+    finds the server's `describedby` entry by the shown address, not by the key.
+    A changed address writes `links/<key>/href`. A removed line removes that entry,
+    or `links` with its last entry. A new line adds a `describedby` link.
   - For `blobId` file attachments (`attachments::patch_attachments`): matches unchanged
     attachments by `(X-JMAP-KEY, bytes, filename)` first and then by `(bytes, filename)`
     (because EDS strips `X-JMAP-KEY`, `FMTTYPE`, and `SIZE` when caching and re-inlining

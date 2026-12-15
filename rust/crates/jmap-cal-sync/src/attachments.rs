@@ -290,6 +290,22 @@ pub fn patch_attachments(
         .flatten()
         .map(|(k, _)| k.clone())
         .collect();
+    // Also skip the keys of links that the diff adds, for example a web page.
+    used_keys.extend(
+        patch
+            .get("links")
+            .and_then(Value::as_object)
+            .into_iter()
+            .flat_map(|links| links.keys().cloned()),
+    );
+    used_keys.extend(
+        patch
+            .keys()
+            .filter_map(|path| path.strip_prefix("links/"))
+            .filter(|rest| !rest.contains('/'))
+            // RFC 6901 §4: decode `~1` before `~0`.
+            .map(|segment| segment.replace("~1", "/").replace("~0", "~")),
+    );
     let mut uploaded: Vec<(String, Value)> = Vec::with_capacity(to_add.len());
     for att in to_add {
         let link = upload_one(client, account_id, att)?;
@@ -297,6 +313,20 @@ pub fn patch_attachments(
         uploaded.push((key, link));
     }
 
+    // The diff can already write the whole property. RFC 8620 section 5.3 forbids a
+    // path next to its prefix, so add the files into that value.
+    if let Some(whole) = patch.get_mut("links") {
+        let mut links = whole.as_object().cloned().unwrap_or_default();
+        for key in to_remove {
+            links.remove(&key);
+        }
+        links.extend(uploaded);
+        *whole = match links.is_empty() {
+            true => Value::Null,
+            false => Value::Object(links),
+        };
+        return Ok(());
+    }
     // RFC 8620 section 5.3: the parent of a patch path must exist.
     if current.links.is_some() {
         for key in to_remove {

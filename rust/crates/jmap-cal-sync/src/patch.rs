@@ -22,8 +22,9 @@
 //! Ten properties need more than the baseline, because "no difference" does not
 //! answer the full question for them:
 //!
-//! - **`locations` is a map of places, and the component has one line.** The save
-//!   patches the name *into* the server's entry and does not replace the property.
+//! - **`locations` is a map of places, and the component has one place.** The
+//!   save patches the name and the coordinates *into* the server's entry and does
+//!   not replace the property.
 //!   See `diff_locations`.
 //! - **`virtualLocations` is a map of places, and the component has one line for
 //!   each.** Each line carries the key of its entry in an `X-JMAP-KEY`. The save
@@ -34,7 +35,8 @@
 //!   user's.** A line shows the address, the media type and the size. The type and
 //!   the size are the server's description, and the `cid` and the `title` have no
 //!   space on the line. Thus the save patches only `links/<key>/href`. See
-//!   `diff_links`.
+//!   `diff_links`. The `URL` line has a field in Evolution's editor, so it also
+//!   adds and removes its entry. See `diff_web_page`.
 //! - **`keywords` is a set, and a set has no keys.** The save replaces the property
 //!   whole. A tag that the `CATEGORIES` line cannot carry was not shown, so the save
 //!   copies it into the new set. This keeps the rule "the user does not delete an
@@ -84,8 +86,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use jmap_ical::event::{
-    AlarmLines, OWNER_ROLE, PARTICIPANT_ROLES, alarm_lines, calendar_address, drawn_alert,
-    known_privacy, uses_default_alerts,
+    AlarmLines, DESCRIBEDBY_REL, OWNER_ROLE, PARTICIPANT_ROLES, alarm_lines, calendar_address,
+    drawn_alert, geo_uri_position, known_privacy, uses_default_alerts,
 };
 use jmap_ical::{
     event_to_ical, ical_to_event, maps_alerts, maps_keyword, maps_locations, maps_recurrence_rule,
@@ -186,6 +188,7 @@ pub(crate) fn diff_mapped(current: &CalendarEvent, edited: &CalendarEvent) -> Ma
     diff_locations(&mut patch, current, &baseline, edited);
     diff_virtual_locations(&mut patch, current, &baseline, edited);
     diff_links(&mut patch, current, &baseline, edited);
+    diff_web_page(&mut patch, current, &baseline, edited);
     diff_keywords(&mut patch, current, &baseline, edited);
     diff_alerts(&mut patch, current, &baseline, edited);
     diff_recurrence(&mut patch, current, &baseline, edited);
@@ -326,15 +329,18 @@ fn custom_zone(value: Option<&Value>) -> Option<String> {
 /// Patches the place of the event. This is the one property that this module
 /// patches *into* and does not replace.
 ///
-/// A `LOCATION` is one line of text. A JSCalendar Location also holds
-/// coordinates, links, types and a zone, and the event holds a map of them. Thus
-/// the patch writes `locations/<key>/name` under the server's key, and all other
-/// data stays.
+/// A `LOCATION` is one line of text, and a `GEO` line holds a latitude and a
+/// longitude. A JSCalendar Location also holds links, types and a zone, and the
+/// event holds a map of them. Thus the patch writes `locations/<key>/name` and
+/// `locations/<key>/coordinates` under the server's key, and all other data stays.
 ///
 /// The key comes from the server's event, not from the component. The key goes
-/// out and comes back in `X-JMAP-KEY`, but Evolution's editor writes a new
-/// `LOCATION` and can drop unknown parameters. The diff compares only the name,
+/// out and comes back in `X-JMAP-KEY`, but Evolution's editor writes new lines
+/// and can drop unknown parameters. The diff compares only the two shown members,
 /// and the component has only one place.
+///
+/// The baseline holds the coordinates as the `GEO` line shows them. A server
+/// value with an altitude stays when the user does not move the pin.
 ///
 /// The function first asks [`maps_locations`] about the server's map, as for the
 /// recurrence properties. A second place has no line, and the user cannot edit a
@@ -350,60 +356,97 @@ fn diff_locations(
     if !maps_locations(places) {
         return;
     }
-    if drawn_name(baseline) == drawn_name(edited) {
+    let name = (drawn_name(baseline), drawn_name(edited));
+    let pin = (drawn_coordinates(baseline), drawn_coordinates(edited));
+    let moved = !same_pin(pin.0, pin.1);
+    if name.0 == name.1 && !moved {
         return;
     }
-    match (places.iter().next(), drawn_name(edited)) {
-        // Rename the server's entry in place.
-        (Some((key, _)), Some(name)) => {
-            patch.insert(name_of(key), Value::String(name.to_owned()));
-        }
-        // The user cleared the place. If the entry holds only its name, remove the
-        // property (`maps_locations` already makes sure that no second place gets
-        // lost). Otherwise remove only the name.
-        (Some((key, place)), None) => {
-            let only_name = place.as_object().is_some_and(|place| {
-                place
-                    .keys()
-                    .all(|member| member == "name" || member == "@type")
-            });
-            if !only_name {
-                patch.insert(name_of(key), Value::Null);
-                return;
-            }
-            patch.insert("locations".to_owned(), Value::Null);
-            // RFC 8984 §4.2.5: `mainLocationId` names an entry of `locations`.
-            if current.main_location_id.is_some() {
-                patch.insert("mainLocationId".to_owned(), Value::Null);
-            }
-        }
+    let Some((key, place)) = places.iter().next() else {
         // The event had no place. RFC 8620 §5.3 requires each path segment before
         // the last to exist, so write the full property.
-        (None, Some(_)) => {
+        patch.insert(
+            "locations".to_owned(),
+            // Serialising a map from this crate's reader cannot fail: it holds
+            // objects with strings only.
+            serde_json::to_value(&edited.locations).unwrap_or(Value::Null),
+        );
+        return;
+    };
+    // The user cleared the place. If the entry holds only what the lines showed,
+    // remove the property (`maps_locations` already makes sure that no second
+    // place gets lost). Coordinates that the `GEO` line did not show must stay.
+    let shown_only = place.as_object().is_some_and(|place| {
+        place.keys().all(|member| match member.as_str() {
+            "name" | "@type" => true,
+            "coordinates" => pin.0.is_some(),
+            _ => false,
+        })
+    });
+    if name.1.is_none() && pin.1.is_none() && shown_only {
+        patch.insert("locations".to_owned(), Value::Null);
+        // RFC 8984 §4.2.5: `mainLocationId` names an entry of `locations`.
+        if current.main_location_id.is_some() {
+            patch.insert("mainLocationId".to_owned(), Value::Null);
+        }
+        return;
+    }
+    for (member, now, changed) in [
+        ("name", name.1, name.0 != name.1),
+        ("coordinates", pin.1, moved),
+    ] {
+        if changed {
             patch.insert(
-                "locations".to_owned(),
-                // Serialising a map from this crate's reader cannot fail: it
-                // holds one object with two strings.
-                serde_json::to_value(&edited.locations).unwrap_or(Value::Null),
+                place_member(key, member),
+                now.map_or(Value::Null, |text| Value::String(text.to_owned())),
             );
         }
-        // Neither side names a place. The comparison above already returned.
-        (None, None) => {}
     }
 }
 
 /// Returns the name of the one place on a component, or `None` if it has none.
 fn drawn_name(event: &CalendarEvent) -> Option<&str> {
+    drawn_member(event, "name")
+}
+
+/// Returns the `geo:` URI of the one place on a component, or `None` if it has
+/// none.
+fn drawn_coordinates(event: &CalendarEvent) -> Option<&str> {
+    drawn_member(event, "coordinates")
+}
+
+/// Whether two `geo:` URIs name the same position as a `GEO` line shows it.
+///
+/// libical writes a `GEO` with six decimals, so Evolution can round a value on
+/// each save. A difference below the last printed digit is no move.
+fn same_pin(was: Option<&str>, now: Option<&str>) -> bool {
+    let position = |uri| {
+        let (latitude, longitude) = geo_uri_position(uri)?;
+        Some((
+            latitude.parse::<f64>().ok()?,
+            longitude.parse::<f64>().ok()?,
+        ))
+    };
+    match (was, now) {
+        (Some(was), Some(now)) => match (position(was), position(now)) {
+            (Some(a), Some(b)) => (a.0 - b.0).abs() <= 5e-7 && (a.1 - b.1).abs() <= 5e-7,
+            _ => was == now,
+        },
+        (was, now) => was == now,
+    }
+}
+
+fn drawn_member<'a>(event: &'a CalendarEvent, member: &str) -> Option<&'a str> {
     event
         .locations
         .iter()
         .flatten()
-        .find_map(|(_, place)| place.get("name")?.as_str().filter(|name| !name.is_empty()))
+        .find_map(|(_, place)| place.get(member)?.as_str().filter(|text| !text.is_empty()))
 }
 
-/// Returns the patch path of the name of a place.
-fn name_of(key: &str) -> String {
-    format!("locations/{}/name", escaped(key))
+/// Returns the patch path of one member of a place.
+fn place_member(key: &str, member: &str) -> String {
+    format!("locations/{}/{member}", escaped(key))
 }
 
 /// Returns a map key as a patch path segment. RFC 8620 §5.3 uses JSON pointer
@@ -550,6 +593,10 @@ fn diff_links(
     let now = edited.links.as_ref().unwrap_or(&empty);
 
     for (key, before) in was {
+        // [`diff_web_page`] owns the `URL` line.
+        if web_page_href(before).is_some() {
+            continue;
+        }
         let (Some(after), true) = (now.get(key), the_servers_own_entry(held, key, before)) else {
             continue;
         };
@@ -562,6 +609,92 @@ fn diff_links(
             patch.insert(format!("links/{}/href", escaped(key)), href.clone());
         }
     }
+}
+
+/// Patches the "Web Page" of the event: the one `URL` line (RFC 5545 §3.6.1),
+/// which `jmap_ical` reads as a link with `rel: "describedby"`.
+///
+/// Evolution's editor has a field for this line, so a missing line is a removal
+/// and a new line is an addition. This is the difference from the other links.
+/// The editor writes the line again and can drop its `X-JMAP-KEY`. Thus the
+/// server entry is the one with the shown address, not the one with the key.
+/// Only `href` goes back, and the `title` and other members stay.
+///
+/// A second `describedby` link goes out as an `ATTACH` and reads back without
+/// its `rel`, so [`diff_links`] handles it.
+fn diff_web_page(
+    patch: &mut Map<String, Value>,
+    current: &CalendarEvent,
+    baseline: &CalendarEvent,
+    edited: &CalendarEvent,
+) {
+    let was = shown_web_page(baseline);
+    let now = shown_web_page(edited);
+    if was.map(|(_, href)| href) == now.map(|(_, href)| href) {
+        return;
+    }
+    let empty = BTreeMap::new();
+    let held = current.links.as_ref().unwrap_or(&empty);
+    let source = was.and_then(|(_, shown)| {
+        held.iter()
+            .find(|(_, link)| {
+                !crate::attachments::has_blob_id(link) && web_page_href(link) == Some(shown)
+            })
+            .map(|(key, _)| key)
+    });
+    match (source, now) {
+        (Some(key), Some((_, href))) => {
+            patch.insert(
+                format!("links/{}/href", escaped(key)),
+                Value::String(href.to_owned()),
+            );
+        }
+        // Remove the full property with its last entry, as for `locations`.
+        (Some(_), None) if held.len() == 1 => {
+            patch.insert("links".to_owned(), Value::Null);
+        }
+        (Some(key), None) => {
+            patch.insert(format!("links/{}", escaped(key)), Value::Null);
+        }
+        (None, Some((key, href))) if was.is_none() => {
+            let link = serde_json::json!({"@type": "Link", "href": href, "rel": DESCRIBEDBY_REL});
+            let mut key = key.clone();
+            let mut n = 0;
+            while held.contains_key(&key) {
+                n += 1;
+                key = format!("url{n}");
+            }
+            // RFC 8620 §5.3 requires each path segment before the last to exist.
+            match current.links.is_some() {
+                true => {
+                    patch.insert(format!("links/{}", escaped(&key)), link);
+                }
+                false => {
+                    patch.insert("links".to_owned(), serde_json::json!({ key: link }));
+                }
+            }
+        }
+        // The shown line names no server entry, so no patch path is safe.
+        _ => {}
+    }
+}
+
+/// Returns the key and the address of the link that a component shows on its
+/// `URL` line.
+fn shown_web_page(event: &CalendarEvent) -> Option<(&String, &str)> {
+    event
+        .links
+        .iter()
+        .flatten()
+        .find_map(|(key, link)| Some((key, web_page_href(link)?)))
+}
+
+/// Returns the address of a `describedby` link.
+fn web_page_href(link: &Value) -> Option<&str> {
+    if link.get("rel")?.as_str()? != DESCRIBEDBY_REL {
+        return None;
+    }
+    link.get("href")?.as_str()
 }
 
 /// Returns true if the key of a shown resource is the key of the server entry
