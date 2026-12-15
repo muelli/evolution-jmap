@@ -44,6 +44,10 @@ impl TempDir {
         std::fs::create_dir_all(&dir).expect("create temp dir");
         Self(dir)
     }
+
+    pub fn path(&self) -> &std::path::Path {
+        &self.0
+    }
 }
 
 impl Drop for TempDir {
@@ -134,6 +138,11 @@ impl LiveBookBackend {
             _source: source,
             _dir: dir,
         }
+    }
+
+    /// The directory of the cache database. The cache stores its photo files here.
+    pub fn cache_dir(&self) -> &std::path::Path {
+        self._dir.path()
     }
 
     pub fn refresh(&self) {

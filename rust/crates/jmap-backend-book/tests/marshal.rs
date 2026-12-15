@@ -442,3 +442,40 @@ fn eds_reads_and_preserves_all_specialized_phone_slots() {
         marshal::contact_unref(contact);
     }
 }
+
+fn photo_card(lines: &str) -> String {
+    format!("BEGIN:VCARD\r\nVERSION:3.0\r\nUID:p1\r\nFN:Pat\r\n{lines}END:VCARD\r\n")
+}
+
+#[test]
+fn only_an_unreadable_local_photo_or_logo_is_dropped() {
+    let card = photo_card(
+        "PHOTO;VALUE=uri:file:///no/such/photo.jpg\r\n\
+         LOGO;VALUE=uri:https://example.com/logo.png\r\n\
+         URL:file:///no/such/page.html\r\n\
+         PHOTO:file:///no/such/plain.jpg\r\n",
+    );
+
+    let kept = marshal::without_unreadable_local_photos(&card, None).expect("one photo dropped");
+
+    assert!(!kept.contains("photo.jpg"), "{kept}");
+    assert!(kept.contains("https://example.com/logo.png"), "{kept}");
+    assert!(kept.contains("page.html"), "{kept}");
+    assert!(kept.contains("plain.jpg"), "{kept}");
+    assert!(kept.contains("FN:Pat"), "{kept}");
+    let directory = photo_card("PHOTO;VALUE=uri:file:///tmp\r\n");
+    assert!(marshal::without_unreadable_local_photos(&directory, None).is_some());
+}
+
+#[test]
+fn a_card_with_no_photo_or_a_cached_photo_is_left_as_it_is() {
+    assert_eq!(
+        marshal::without_unreadable_local_photos(&photo_card(""), None),
+        None
+    );
+    let cached = photo_card("PHOTO;VALUE=uri:file:///cache/dir/PHOTO-x-0.png\r\n");
+    assert_eq!(
+        marshal::without_unreadable_local_photos(&cached, Some(std::path::Path::new("/cache/dir"))),
+        None
+    );
+}
