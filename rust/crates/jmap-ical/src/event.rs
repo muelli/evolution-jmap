@@ -50,10 +50,16 @@ const INVENTED_LINK_KEY: &str = "k";
 /// Key prefix for alerts without an explicit UID.
 const INVENTED_ALERT_KEY: &str = "a";
 
-/// Supported Alert action (RFC 8984 4.5.2) and iCalendar ACTION (RFC 5545 3.8.6.1).
-///
-/// Unmapped actions (e.g. `AUDIO`, `PROCEDURE`, `email`) are ignored.
-const DISPLAY_ALERT: (&str, &str) = ("display", "DISPLAY");
+/// The kinds of reminder this mapping reads and draws: the iCalendar `ACTION`
+/// (RFC 5545 §3.8.6.1) of each. RFC 8984 §4.5.2 has `display` and `email`; a sound
+/// is a `display` Alert with an `ACTION:AUDIO` line in its `iCalendar` member, as
+/// Stalwart stores one. `PROCEDURE` and other actions are not read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AlarmAction {
+    Display,
+    Audio,
+    Email,
+}
 
 /// The `PRODID` of every calendar this crate emits.
 pub const PRODID: &str = "-//evolution-jmap//JMAP calendar backend//EN";
@@ -783,18 +789,18 @@ pub fn uses_default_alerts(event: &CalendarEvent) -> bool {
 /// [`drawn_alarms`] agree through, so an alert cannot be called covered and then
 /// left off.
 ///
-/// RFC 5545 §3.6.6 requires a `DESCRIPTION` on a DISPLAY alarm, and RFC 8984 gives
-/// an Alert no text. The text is the one in the Alert's `iCalendar` member (see
-/// [`alert_text`]), else `summary`, the event's own title. An event with no title
-/// and no reminder text writes no `DESCRIPTION`: the reminder still fires. So the
-/// title puts no condition on whether the alert is covered, and [`maps_alerts`]
-/// asks without it.
+/// RFC 5545 §3.6.6 requires a `DESCRIPTION` on a DISPLAY and an EMAIL alarm, and
+/// RFC 8984 gives an Alert no text. The text is the one in the Alert's `iCalendar`
+/// member (see [`alarm_lines`]), else `summary`, the event's own title. An event
+/// with no title and no reminder text writes no `DESCRIPTION`: the reminder still
+/// fires. So the title puts no condition on whether the alert is covered, and
+/// [`maps_alerts`] asks without it.
 pub fn drawn_alert(key: &str, alert: &Value, summary: Option<&str>) -> Option<Component> {
     let alert = alert.as_object()?;
     if !names_map_entry(key) {
         return None;
     }
-    // Every member of the object has to be one of the four drawn, because the
+    // Every member of the object has to be one of the five drawn, because the
     // property goes back replaced whole: what is not on the document is what the
     // next save removes.
     if !alert.keys().all(|member| {
@@ -805,9 +811,9 @@ pub fn drawn_alert(key: &str, alert: &Value, summary: Option<&str>) -> Option<Co
     }) {
         return None;
     }
-    let text = match alert.get("iCalendar") {
-        None => None,
-        Some(member) => Some(alert_text(member)?),
+    let lines = match alert.get("iCalendar") {
+        None => AlarmLines::default(),
+        Some(member) => alarm_lines(member)?,
     };
     // RFC 9074 §6.1 states a dismissal in UTC only, with whole-second
     // resolution. RFC 8984 §1.4.4 requires uppercase `Z` and permits fractional
@@ -824,13 +830,11 @@ pub fn drawn_alert(key: &str, alert: &Value, summary: Option<&str>) -> Option<Co
     if !is_type(alert.get("@type"), "Alert") {
         return None;
     }
-    let (jscalendar, ical) = DISPLAY_ALERT;
-    if !alert
-        .get("action")
-        .is_none_or(|action| action.as_str().is_some_and(|action| action == jscalendar))
-    {
-        return None;
-    }
+    let action = match alert.get("action") {
+        None => "display",
+        Some(action) => action.as_str()?,
+    };
+    let action = lines.action_of(action)?;
 
     let trigger = alert.get("trigger")?;
     let trigger = match drawn_trigger(trigger) {
@@ -845,7 +849,7 @@ pub fn drawn_alert(key: &str, alert: &Value, summary: Option<&str>) -> Option<Co
         // rides so that a save states the reminder the server holds under the
         // name the server gave it.
         .with(make_entry("UID", key))
-        .with(make_entry("ACTION", ical))
+        .with(make_entry("ACTION", action.ical()))
         .with(trigger);
     // When the user dismissed it: RFC 8984 §4.5.2 and RFC 9074 §6.1 both mean
     // that a reminder triggered on or before this instant is not shown again,
@@ -854,20 +858,124 @@ pub fn drawn_alert(key: &str, alert: &Value, summary: Option<&str>) -> Option<Co
     if let Some(acknowledged) = acknowledged {
         valarm = valarm.with(make_entry("ACKNOWLEDGED", &acknowledged));
     }
-    if let Some(text) = text.or(summary.filter(|summary| !summary.is_empty())) {
+    if action != AlarmAction::Audio
+        && let Some(text) = lines
+            .description
+            .or(summary.filter(|summary| !summary.is_empty()))
+    {
         valarm = valarm.with(make_entry("DESCRIPTION", text));
+    }
+    if let Some(subject) = lines.summary {
+        valarm = valarm.with(make_entry("SUMMARY", subject));
+    }
+    for (name, address) in &lines.attendees {
+        let mut line = make_uri_entry("ATTENDEE", address);
+        if let Some(name) = name {
+            line = line.with_named_param("CN", name);
+        }
+        valarm = valarm.with(line);
+    }
+    if let Some((media_type, uri)) = lines.attach {
+        let mut line = make_uri_entry("ATTACH", uri);
+        if let Some(media_type) = media_type {
+            line = line.with_named_param("FMTTYPE", media_type);
+        }
+        valarm = valarm.with(line);
     }
     Some(valarm)
 }
 
-/// The reminder text in the `iCalendar` member of an Alert, or `None` when the
-/// member holds anything but one plain `DESCRIPTION`.
-///
-/// The JSCalendar to iCalendar draft keeps the `VALARM` lines that RFC 8984 has
-/// no property for in this member, as jCal (RFC 7265 §3.4). Stalwart states the
-/// value type as `unknown`, so both types are read. A member with more is refused:
-/// the save replaces `alerts` whole, and would remove what the `VALARM` omits.
+impl AlarmAction {
+    /// The iCalendar `ACTION` value.
+    fn ical(self) -> &'static str {
+        match self {
+            Self::Display => "DISPLAY",
+            Self::Audio => "AUDIO",
+            Self::Email => "EMAIL",
+        }
+    }
+}
+
+/// The `VALARM` lines that RFC 8984 has no property for, as the `iCalendar`
+/// member of an Alert holds them (JSCalendar to iCalendar draft, jCal of RFC 7265
+/// §3.4).
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct AlarmLines<'a> {
+    /// The `DESCRIPTION`: the text of a display reminder, the body of a mail.
+    pub description: Option<&'a str>,
+    /// The `SUMMARY`: the subject of a mail.
+    pub summary: Option<&'a str>,
+    /// Each `ATTENDEE` of a mail, with its `CN`.
+    pub attendees: Vec<(Option<&'a str>, &'a str)>,
+    /// Whether an `ACTION:AUDIO` line makes the reminder a sound.
+    pub audio: bool,
+    /// The `ATTACH` of a sound, with its `FMTTYPE`.
+    pub attach: Option<(Option<&'a str>, &'a str)>,
+}
+
+impl<'a> AlarmLines<'a> {
+    /// The iCalendar action for an Alert `action` with these lines, or `None` when
+    /// a line does not fit the action. RFC 5545 §3.6.6 gives a `SUMMARY` and an
+    /// `ATTENDEE` to a mail only, an `ATTACH` here to a sound only, and no
+    /// `DESCRIPTION` to a sound.
+    fn action_of(&self, action: &str) -> Option<AlarmAction> {
+        let mail_lines = self.summary.is_some() || !self.attendees.is_empty();
+        match (action, self.audio) {
+            ("display", false) if !mail_lines && self.attach.is_none() => {
+                Some(AlarmAction::Display)
+            }
+            ("display", true) if !mail_lines && self.description.is_none() => {
+                Some(AlarmAction::Audio)
+            }
+            ("email", false) if self.attach.is_none() => Some(AlarmAction::Email),
+            _ => None,
+        }
+    }
+
+    /// The `iCalendar` member that states these lines, or `None` when there are
+    /// none. The properties are in name order, as Stalwart returns them.
+    pub fn member(&self) -> Option<Value> {
+        let mut properties = Vec::new();
+        if self.audio {
+            properties.push(json!(["action", {}, "text", "AUDIO"]));
+        }
+        if let Some((media_type, uri)) = self.attach {
+            let params = media_type.map_or_else(|| json!({}), |kind| json!({"fmttype": kind}));
+            properties.push(json!(["attach", params, "uri", uri]));
+        }
+        for (name, address) in &self.attendees {
+            let params = name.map_or_else(|| json!({}), |name| json!({"cn": name}));
+            properties.push(json!(["attendee", params, "cal-address", address]));
+        }
+        if let Some(text) = self.description {
+            properties.push(json!(["description", {}, "text", text]));
+        }
+        if let Some(subject) = self.summary {
+            properties.push(json!(["summary", {}, "text", subject]));
+        }
+        (!properties.is_empty()).then(|| {
+            json!({
+                "@type": ICAL_COMPONENT,
+                "name": "valarm",
+                "properties": properties,
+            })
+        })
+    }
+}
+
+/// The reminder text in the `iCalendar` member of an Alert: its `DESCRIPTION`, or
+/// `None` when the member has none or holds a line this mapping does not read.
 pub fn alert_text(member: &Value) -> Option<&str> {
+    alarm_lines(member)?.description
+}
+
+/// The lines in the `iCalendar` member of an Alert, or `None` when the member
+/// holds anything else.
+///
+/// Stalwart states the value types as `unknown` (and an address as
+/// `CAL-ADDRESS`), so those are read too. A member with more is refused: the save
+/// replaces `alerts` whole, and would remove what the `VALARM` omits.
+pub fn alarm_lines(member: &Value) -> Option<AlarmLines<'_>> {
     let member = member.as_object()?;
     if !member
         .keys()
@@ -880,19 +988,41 @@ pub fn alert_text(member: &Value) -> Option<&str> {
     {
         return None;
     }
-    let [property] = member.get("properties")?.as_array()?.as_slice() else {
-        return None;
-    };
-    let [name, params, kind, value] = property.as_array()?.as_slice() else {
-        return None;
-    };
-    let stated = name.as_str()?.eq_ignore_ascii_case("description")
-        && params.as_object()?.is_empty()
-        && matches!(kind.as_str()?, "text" | "unknown");
-    stated
-        .then(|| value.as_str())
-        .flatten()
-        .filter(|text| !text.is_empty())
+    let mut lines = AlarmLines::default();
+    for property in member.get("properties")?.as_array()? {
+        let [name, params, kind, value] = property.as_array()?.as_slice() else {
+            return None;
+        };
+        let (name, params, kind) = (name.as_str()?, params.as_object()?, kind.as_str()?);
+        let value = value.as_str().filter(|value| !value.is_empty())?;
+        let typed = |stated: &str| kind.eq_ignore_ascii_case(stated) || kind == "unknown";
+        // The one parameter a line may have, or `None` when it has another.
+        let only = |allowed: &str| -> Option<Option<&str>> {
+            match params.iter().next() {
+                None => Some(None),
+                Some((key, value)) if params.len() == 1 && key == allowed => {
+                    Some(Some(value.as_str()?))
+                }
+                Some(_) => None,
+            }
+        };
+        let plain_text = typed("text") && params.is_empty();
+        match name.to_ascii_lowercase().as_str() {
+            "description" if plain_text && lines.description.is_none() => {
+                lines.description = Some(value);
+            }
+            "summary" if plain_text && lines.summary.is_none() => lines.summary = Some(value),
+            "action" if plain_text && !lines.audio && value.eq_ignore_ascii_case("AUDIO") => {
+                lines.audio = true;
+            }
+            "attendee" if typed("cal-address") => lines.attendees.push((only("cn")?, value)),
+            "attach" if typed("uri") && lines.attach.is_none() => {
+                lines.attach = Some((only("fmttype")?, value));
+            }
+            _ => return None,
+        }
+    }
+    Some(lines)
 }
 
 /// The `@type` of the draft's object for iCalendar lines with no JSCalendar property.
@@ -1712,10 +1842,9 @@ pub fn read_alerts(
 }
 
 /// One `VALARM` as a JSCalendar Alert, or `None` for an alarm this mapping has
-/// nothing to read it as: a sound, a program, a mail, or a trigger that names no
-/// moment. Dropped rather than guessed at, like every other unreadable value:
-/// an alarm Evolution wrote as a sound is a reminder RFC 8984 has no `action`
-/// for, so there is nothing to send even in principle.
+/// nothing to read it as: a program, a mail with an attachment, a sound that is
+/// not a URI, or a trigger that names no moment. Dropped rather than guessed at,
+/// like every other unreadable value.
 ///
 /// The `action` and the trigger's `@type` are written out rather than left to
 /// their defaults, and the `relativeTo` of a reminder before the start is left
@@ -1723,24 +1852,26 @@ pub fn read_alerts(
 /// rendering as an edit. What decides is [`drawn_alert`], which reads back exactly
 /// this shape.
 ///
-/// A `DESCRIPTION` goes in the `iCalendar` member only when it is not `title`.
+/// The lines RFC 8984 has no property for go in the `iCalendar` member (see
+/// [`AlarmLines`]). A `DESCRIPTION` goes there only when it is not `title`.
 /// Evolution writes the title as the text of a reminder with no message of its
 /// own (with `X-EVOLUTION-NEEDS-DESCRIPTION` on an untitled event), and EDS
-/// updates that text when the title changes.
+/// updates that text when the title changes. A sound has no text (RFC 5545
+/// §3.6.6), so its `DESCRIPTION` is not read.
 pub fn read_alert(
     valarm: &ICalendarComponent,
     components: &[ICalendarComponent],
     title: Option<&str>,
 ) -> Option<Value> {
-    let (jscalendar, ical) = DISPLAY_ALERT;
-    if !component_text(valarm, "ACTION")?.eq_ignore_ascii_case(ical) {
-        return None;
-    }
+    let stated = component_text(valarm, "ACTION")?;
+    let action = [AlarmAction::Display, AlarmAction::Audio, AlarmAction::Email]
+        .into_iter()
+        .find(|action| stated.eq_ignore_ascii_case(action.ical()))?;
     let property = component_entry(valarm, "TRIGGER")?;
     let mut alert = json!({
         "@type": "Alert",
         "trigger": read_trigger(property, components)?,
-        "action": jscalendar,
+        "action": if action == AlarmAction::Email { "email" } else { "display" },
     });
     // A dismissal in a zone, or one that names no instant, is not one RFC 9074
     // §6.1 admits. The reminder is read without it: firing again is a smaller
@@ -1751,17 +1882,72 @@ pub fn read_alert(
     {
         alert["acknowledged"] = json!(acknowledged);
     }
-    if let Some(text) = component_text(valarm, "DESCRIPTION")
+    let description = component_text(valarm, "DESCRIPTION")
         .filter(|text| !text.is_empty() && Some(text.as_str()) != title)
         .filter(|_| component_entry(valarm, "X-EVOLUTION-NEEDS-DESCRIPTION").is_none())
-    {
-        alert["iCalendar"] = json!({
-            "@type": ICAL_COMPONENT,
-            "name": "valarm",
-            "properties": [["description", {}, "text", text]],
-        });
+        .filter(|_| action != AlarmAction::Audio);
+    let mut lines = AlarmLines {
+        description: description.as_deref(),
+        audio: action == AlarmAction::Audio,
+        ..AlarmLines::default()
+    };
+    let summary = component_text(valarm, "SUMMARY").filter(|text| !text.is_empty());
+    let attendees: Vec<(Option<String>, String)> = component_entries(valarm, "ATTENDEE")
+        .filter_map(|line| {
+            let address = attendee_address(&entry_raw_value(line))?;
+            Some((
+                entry_param(line, "CN").filter(|name| !name.is_empty()),
+                address,
+            ))
+        })
+        .collect();
+    let attach: Vec<&ICalendarEntry> = component_entries(valarm, "ATTACH").collect();
+    let sound = match (action, attach.as_slice()) {
+        (AlarmAction::Audio, [line]) => Some(sound_of(line)?),
+        // A mail attachment or a second sound has no place in the member.
+        (AlarmAction::Audio, [_, _, ..]) | (AlarmAction::Email, [_, ..]) => return None,
+        // RFC 5545 §3.6.6 gives a display reminder no `ATTACH`; it is not read.
+        _ => None,
+    };
+    if action == AlarmAction::Email {
+        lines.summary = summary.as_deref();
+        lines.attendees = attendees
+            .iter()
+            .map(|(name, address)| (name.as_deref(), address.as_str()))
+            .collect();
+    }
+    lines.attach = sound
+        .as_ref()
+        .map(|(media_type, uri)| (media_type.as_deref(), uri.as_str()));
+    if let Some(member) = lines.member() {
+        alert["iCalendar"] = member;
     }
     Some(alert)
+}
+
+/// The `FMTTYPE` and URI of the `ATTACH` of a sound, or `None` for inline data
+/// (RFC 5545 §3.2.7 `ENCODING`) or a line with another parameter.
+fn sound_of(line: &ICalendarEntry) -> Option<(Option<String>, String)> {
+    let uri_valued = |param: &ICalendarParameter| {
+        param.name.as_str().eq_ignore_ascii_case("VALUE")
+            && param_text(&param.value).eq_ignore_ascii_case("URI")
+    };
+    if !line
+        .params
+        .iter()
+        .all(|param| param.name.as_str().eq_ignore_ascii_case("FMTTYPE") || uri_valued(param))
+    {
+        return None;
+    }
+    // Apple names a sound of its own (`ATTACH;VALUE=URI:Basso`), not a URI, and
+    // reads it back the same way, so the value is kept as it is.
+    let uri = entry_raw_value(line);
+    (!uri.is_empty()).then(|| {
+        (
+            entry_param(line, "FMTTYPE").filter(|kind| !kind.is_empty()),
+            uri,
+        )
+    })
 }
 
 /// A `TRIGGER` as an OffsetTrigger, or as an AbsoluteTrigger when it is a

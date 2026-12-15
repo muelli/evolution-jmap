@@ -3745,13 +3745,23 @@ fn quarter_of_an_hour_before() -> serde_json::Value {
     })
 }
 
-/// A reminder that sends mail (RFC 8984 §4.5.2's `email` action). The VALARMs that this
-/// mapping draws do not state it.
+/// A reminder that sends mail (RFC 8984 §4.5.2's `email` action).
 fn by_mail() -> serde_json::Value {
     json!({
         "@type": "Alert",
         "trigger": {"@type": "OffsetTrigger", "offset": "-PT15M"},
         "action": "email",
+    })
+}
+
+/// A reminder with a line in its `iCalendar` member that the VALARMs this mapping
+/// draws do not state.
+fn by_text_message() -> serde_json::Value {
+    json!({
+        "@type": "Alert",
+        "trigger": {"@type": "OffsetTrigger", "offset": "-PT15M"},
+        "action": "display",
+        "iCalendar": {"name": "valarm", "properties": [["x-sms", {}, "text", "+4912345"]]},
     })
 }
 
@@ -4018,17 +4028,19 @@ fn clearing_the_reminder_removes_the_property() {
 }
 
 #[test]
-fn a_reminder_the_component_could_not_show_leaves_the_whole_set_alone() {
-    // The VALARM that this mapping writes cannot hold a reminder that sends mail
-    // (RFC 8984 §4.5.2's `email` action), so the alert was never drawn. To replace the
-    // set whole deletes what the user never saw.
+fn a_reminder_the_component_could_not_show_is_kept_when_another_changes() {
+    // The VALARM that this mapping writes cannot hold a line it does not know, so
+    // the alert was never drawn. To replace the set whole deletes what the user
+    // never saw, so the shown reminder is patched by its key.
     let fixture = Fixture::start();
-    let alerts = json!({"k1": quarter_of_an_hour_before(), "k2": by_mail()});
-    let (id, icalendar) = reminded(&fixture, alerts.clone());
+    let (id, icalendar) = reminded(
+        &fixture,
+        json!({"k1": quarter_of_an_hour_before(), "k2": by_text_message()}),
+    );
     assert_eq!(
         icalendar.matches("BEGIN:VALARM").count(),
         1,
-        "the reminder that sends mail was drawn\n{icalendar}"
+        "the reminder with a line of its own was drawn\n{icalendar}"
     );
 
     let edited = icalendar
@@ -4039,16 +4051,196 @@ fn a_reminder_the_component_could_not_show_leaves_the_whole_set_alone() {
         .save_component(&edited, Some(id.as_str()))
         .unwrap();
 
+    let mut moved = quarter_of_an_hour_before();
+    moved["trigger"]["offset"] = json!("-PT1H");
     let stored = fixture.event(&id);
     assert_eq!(
         stored.alerts,
-        Some(serde_json::from_value(alerts).unwrap()),
-        "a property shown in part must not be written back"
+        Some(
+            [
+                ("k1".to_owned(), moved),
+                ("k2".to_owned(), by_text_message())
+            ]
+            .into()
+        ),
+        "the shown reminder moves and the other one stays"
     );
     assert_eq!(
         stored.title.as_deref(),
         Some("Standup (short)"),
         "the edit the user made must still arrive"
+    );
+}
+
+#[test]
+fn a_reminder_removed_beside_one_the_component_could_not_show_is_removed_alone() {
+    let fixture = Fixture::start();
+    let (id, icalendar) = reminded(
+        &fixture,
+        json!({"k1": quarter_of_an_hour_before(), "k2": by_text_message()}),
+    );
+    let start = icalendar.find("BEGIN:VALARM").unwrap();
+    let end = icalendar.find("END:VALARM\r\n").unwrap() + "END:VALARM\r\n".len();
+    let edited = format!("{}{}", &icalendar[..start], &icalendar[end..]);
+
+    fixture
+        .sync()
+        .save_component(&edited, Some(id.as_str()))
+        .unwrap();
+
+    assert_eq!(
+        fixture.event(&id).alerts,
+        Some([("k2".to_owned(), by_text_message())].into())
+    );
+}
+
+#[test]
+fn a_new_reminder_does_not_take_the_key_of_one_the_component_could_not_show() {
+    // Evolution's editor writes a new reminder with no UID, so the reader gives it
+    // the first free positional key, which can be the key of a hidden reminder.
+    let fixture = Fixture::start();
+    let (id, icalendar) = reminded(&fixture, json!({"a1": by_text_message()}));
+    assert!(!icalendar.contains("BEGIN:VALARM"), "{icalendar}");
+
+    let edited = icalendar.replace(
+        "END:VEVENT",
+        "BEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:Standup\r\n\
+         TRIGGER:-PT15M\r\nEND:VALARM\r\nEND:VEVENT",
+    );
+    fixture
+        .sync()
+        .save_component(&edited, Some(id.as_str()))
+        .unwrap();
+
+    assert_eq!(
+        fixture.event(&id).alerts,
+        Some(
+            [
+                ("a1".to_owned(), by_text_message()),
+                ("a2".to_owned(), quarter_of_an_hour_before()),
+            ]
+            .into()
+        )
+    );
+}
+
+#[test]
+fn a_reminder_by_mail_beside_a_display_one_does_not_block_its_edit() {
+    // A server event with a display and a mail reminder (common from Google) used
+    // to keep every reminder edit from the server.
+    let fixture = Fixture::start();
+    let (id, icalendar) = reminded(
+        &fixture,
+        json!({"k1": quarter_of_an_hour_before(), "k2": by_mail()}),
+    );
+    assert!(icalendar.contains("ACTION:EMAIL\r\n"), "{icalendar}");
+
+    let edited = icalendar.replacen("TRIGGER:-PT15M", "TRIGGER:-PT1H", 1);
+    fixture
+        .sync()
+        .save_component(&edited, Some(id.as_str()))
+        .unwrap();
+
+    let stored = fixture.event(&id).alerts.unwrap();
+    assert_eq!(stored.len(), 2, "{stored:?}");
+    let offsets: Vec<(&str, &str)> = stored
+        .values()
+        .map(|alert| {
+            (
+                alert["action"].as_str().unwrap(),
+                alert["trigger"]["offset"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert!(offsets.contains(&("display", "-PT1H")), "{stored:?}");
+    assert!(offsets.contains(&("email", "-PT15M")), "{stored:?}");
+}
+
+/// The mail reminder of a Google export.
+const GOOGLE_MAIL_VALARM: &str = "BEGIN:VALARM\r\n\
+ACTION:EMAIL\r\n\
+DESCRIPTION:This is an event reminder\r\n\
+SUMMARY:Alarm notification\r\n\
+ATTENDEE:mailto:alice@example.com\r\n\
+TRIGGER:-P1D\r\n\
+END:VALARM\r\n";
+
+#[test]
+fn an_imported_mail_reminder_reaches_the_server_and_comes_back() {
+    let fixture = Fixture::start();
+    let icalendar = NEW_EVENT.replace("END:VEVENT", &format!("{GOOGLE_MAIL_VALARM}END:VEVENT"));
+
+    let saved = fixture.sync().save_component(&icalendar, None).unwrap();
+
+    let id = jmap_proto::Id::from(saved.uid.as_str());
+    assert_eq!(
+        fixture.event(&id).alerts,
+        Some(
+            [(
+                "a1".to_owned(),
+                json!({
+                    "@type": "Alert",
+                    "trigger": {"@type": "OffsetTrigger", "offset": "-P1D"},
+                    "action": "email",
+                    "iCalendar": {"@type": "ICalComponent", "name": "valarm", "properties": [
+                        ["attendee", {}, "cal-address", "mailto:alice@example.com"],
+                        ["description", {}, "text", "This is an event reminder"],
+                        ["summary", {}, "text", "Alarm notification"],
+                    ]},
+                })
+            )]
+            .into()
+        )
+    );
+    let loaded = fixture
+        .sync()
+        .load_component(id.as_str())
+        .unwrap()
+        .icalendar;
+    for line in [
+        "\r\nACTION:EMAIL\r\n",
+        "\r\nSUMMARY:Alarm notification\r\n",
+        "\r\nATTENDEE:mailto:alice@example.com\r\n",
+        "\r\nDESCRIPTION:This is an event reminder\r\n",
+    ] {
+        assert!(loaded.contains(line), "{line:?}\n{loaded}");
+    }
+}
+
+#[test]
+fn a_title_edit_keeps_the_subject_and_recipients_of_a_mail_reminder() {
+    // A mail reminder with no body of its own shows the title as its body. When
+    // only the title changes, the old title is no body of its own, but the
+    // subject and the recipients stay.
+    let fixture = Fixture::start();
+    let mail = json!({
+        "@type": "Alert",
+        "trigger": {"@type": "OffsetTrigger", "offset": "-PT15M"},
+        "action": "email",
+        "iCalendar": {"@type": "ICalComponent", "name": "valarm", "properties": [
+            ["attendee", {}, "cal-address", "mailto:alice@example.com"],
+            ["summary", {}, "text", "Soon"],
+        ]},
+    });
+    let (id, icalendar) = reminded(&fixture, json!({"k1": mail.clone()}));
+    assert!(
+        icalendar.contains("\r\nDESCRIPTION:Standup\r\n"),
+        "{icalendar}"
+    );
+
+    let edited = icalendar
+        .replace("SUMMARY:Standup", "SUMMARY:Retro")
+        .replace("TRIGGER:-PT15M", "TRIGGER:-PT1H");
+    fixture
+        .sync()
+        .save_component(&edited, Some(id.as_str()))
+        .unwrap();
+
+    let mut moved = mail;
+    moved["trigger"]["offset"] = json!("-PT1H");
+    assert_eq!(
+        fixture.event(&id).alerts,
+        Some([("k1".to_owned(), moved)].into())
     );
 }
 
@@ -4136,14 +4328,14 @@ fn setting_a_reminder_on_one_occurrence_reaches_the_server_as_an_override() {
 #[test]
 fn a_reminder_one_occurrence_could_not_show_leaves_the_overrides_alone() {
     // The overrides form of
-    // `a_reminder_the_component_could_not_show_leaves_the_whole_set_alone`. This
-    // instance's set has a reminder that sends mail, which no VALARM here states.
+    // `a_reminder_the_component_could_not_show_is_kept_when_another_changes`. This
+    // instance's set has a reminder with a line that no VALARM here states.
     // So only a bare RDATE can place the occurrence. The save replaces
     // `recurrenceOverrides` whole, so to send the drawing deletes that reminder and the
     // whole override.
     let fixture = Fixture::start();
     let (id, _) = reminded(&fixture, json!({"k1": quarter_of_an_hour_before()}));
-    let overrides = json!({"2026-01-22T09:00:00": {"alerts": {"k2": by_mail()}}});
+    let overrides = json!({"2026-01-22T09:00:00": {"alerts": {"k2": by_text_message()}}});
     fixture.patch(
         &id,
         json!({

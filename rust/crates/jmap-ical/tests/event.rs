@@ -2043,9 +2043,8 @@ fn a_reminder_the_component_cannot_show_is_flagged_rather_than_drawn() {
     // an alert the next save deletes. Each of these is one this mapping cannot
     // put in a VALARM it would read back the same way:
     for alert in [
-        // An action iCalendar can spell only with an ATTENDEE and a SUMMARY this
-        // mapping has nothing to fill in from.
-        json!({"@type": "Alert", "trigger": {"@type": "OffsetTrigger", "offset": "-PT15M"}, "action": "email"}),
+        // An action RFC 8984 §4.5.2 does not name, so no `ACTION` spells it.
+        json!({"@type": "Alert", "trigger": {"@type": "OffsetTrigger", "offset": "-PT15M"}, "action": "x-sms"}),
         // A trigger at a local time, which is no UTC instant RFC 8984 §4.5.2 asks for.
         json!({"@type": "Alert", "trigger": {"@type": "AbsoluteTrigger", "when": "2026-01-15T12:45:00"}}),
         // A dismissal at a local time, which RFC 9074 §6.1's ACKNOWLEDGED cannot
@@ -2101,18 +2100,19 @@ fn a_reminder_under_a_key_no_uid_can_carry_is_flagged_rather_than_drawn() {
 
 #[test]
 fn an_alarm_this_mapping_cannot_read_is_dropped_rather_than_guessed_at() {
-    // A sound, a program and a mail are all reminders Evolution's editor offers
-    // and RFC 8984 §4.5.2 has no `action` for (only `display` and `email`) so
-    // there is nothing to read them as. A floating `DATE-TIME` trigger is the
-    // third case: it names no instant.
+    // A program is a reminder RFC 8984 §4.5.2 has no `action` for, and a mail
+    // attachment or an inline sound has no place in the Alert's `iCalendar`
+    // member here, so there is nothing to read them as. A floating `DATE-TIME`
+    // trigger is the last case: it names no instant.
     let ics = concat!(
         "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n",
         "UID:E1\r\nDTSTART;TZID=Europe/Berlin:20260115T130000\r\n",
-        "BEGIN:VALARM\r\nACTION:AUDIO\r\nTRIGGER:-PT15M\r\nEND:VALARM\r\n",
+        "BEGIN:VALARM\r\nACTION:AUDIO\r\nTRIGGER:-PT15M\r\n",
+        "ATTACH;ENCODING=BASE64;VALUE=BINARY:AAAA\r\nEND:VALARM\r\n",
         "BEGIN:VALARM\r\nACTION:PROCEDURE\r\nTRIGGER:-PT15M\r\nEND:VALARM\r\n",
         "BEGIN:VALARM\r\nACTION:EMAIL\r\nTRIGGER:-PT15M\r\n",
         "SUMMARY:Soon\r\nDESCRIPTION:Soon\r\nATTENDEE:mailto:vera@example.com\r\n",
-        "END:VALARM\r\n",
+        "ATTACH:https://example.com/agenda.pdf\r\nEND:VALARM\r\n",
         "BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER;VALUE=DATE-TIME:20260115T124500\r\n",
         "DESCRIPTION:Soon\r\nEND:VALARM\r\n",
         "END:VEVENT\r\nEND:VCALENDAR\r\n",
@@ -2259,9 +2259,9 @@ fn a_reminder_one_instance_could_not_show_is_flagged_rather_than_drawn() {
         // A dismissal at a local time, which RFC 9074 §6.1's ACKNOWLEDGED cannot
         // state.
         json!({"k2": dismissed}),
-        // A reminder that sends mail, and one that fires at a local time rather than
-        // at an instant: neither of which this mapping writes.
-        json!({"k2": {"@type": "Alert", "trigger": {"@type": "OffsetTrigger", "offset": "-PT15M"}, "action": "email"}}),
+        // A reminder with an action no `ACTION` spells, and one that fires at a
+        // local time rather than at an instant: neither of which this mapping writes.
+        json!({"k2": {"@type": "Alert", "trigger": {"@type": "OffsetTrigger", "offset": "-PT15M"}, "action": "x-sms"}}),
         json!({"k2": {"@type": "Alert", "trigger": {"@type": "AbsoluteTrigger", "when": "2026-01-29T12:45:00"}}}),
         // A key no UID can carry back, so the entry would return renamed.
         json!({"": quarter_of_an_hour_before()}),
@@ -8934,7 +8934,11 @@ fn event_with_unsupported_or_custom_alarm_action_drops_or_sanitizes_safely() {
     assert_eq!(parsed.title.as_deref(), Some("Release Party"));
 
     let alerts = parsed.alerts.expect("alerts map");
-    assert_eq!(alerts.len(), 2);
+    // The procedure is dropped. The sound and the mail are read.
+    assert_eq!(alerts.len(), 4);
+    assert!(!alerts.contains_key("proc1"));
+    assert_eq!(alerts["audio1"]["action"], json!("display"));
+    assert_eq!(alerts["email1"]["action"], json!("email"));
     assert_eq!(
         alerts["abs1"]["trigger"]["when"],
         json!("2026-01-15T17:45:00Z")
@@ -10556,7 +10560,7 @@ fn real_exporter_fixture_corpus_table_driven_roundtrip() {
             expected_virtual_location_count: 1,
             expected_links_count: 1,
             expected_keywords_count: 3,
-            expected_alerts_count: 3,
+            expected_alerts_count: 4,
             expected_recurrence_rules_count: 1,
             expected_recurrence_overrides_count: 2,
             expected_show_without_time: None,
@@ -10582,7 +10586,7 @@ fn real_exporter_fixture_corpus_table_driven_roundtrip() {
             expected_virtual_location_count: 1,
             expected_links_count: 2,
             expected_keywords_count: 3,
-            expected_alerts_count: 2,
+            expected_alerts_count: 3,
             expected_recurrence_rules_count: 1,
             expected_recurrence_overrides_count: 0,
             expected_show_without_time: None,
@@ -10612,7 +10616,7 @@ fn real_exporter_fixture_corpus_table_driven_roundtrip() {
             expected_virtual_location_count: 1,
             expected_links_count: 1,
             expected_keywords_count: 3,
-            expected_alerts_count: 4,
+            expected_alerts_count: 5,
             expected_recurrence_rules_count: 1,
             expected_recurrence_overrides_count: 1,
             expected_show_without_time: None,
@@ -11077,9 +11081,13 @@ fn real_exporter_fixture_google_calendar_detailed_roundtrip() {
     );
     assert_eq!(modified["start"], json!("2026-10-20T10:30:00"));
 
-    // 5. Validate Google alarms (display alarms preserved, absolute trigger read, email refused safely)
+    // 5. Validate Google alarms (display alarms preserved, absolute trigger read, email read)
     let alerts = event.alerts.as_ref().expect("alerts");
-    assert_eq!(alerts.len(), 3, "Google fixture has 3 display alarms");
+    assert_eq!(
+        alerts.len(),
+        4,
+        "Google fixture has 3 display alarms and 1 mail alarm"
+    );
     assert_eq!(alerts["a1"]["trigger"]["offset"], json!("-P1D"));
     assert_eq!(alerts["a2"]["trigger"]["offset"], json!("-PT15M"));
     assert!(maps_alerts(&event));
@@ -11087,8 +11095,8 @@ fn real_exporter_fixture_google_calendar_detailed_roundtrip() {
     // 6. Multi-pass roundtrip fixpoint
     let export1 = event_to_ical(&event);
     assert!(
-        !export1.contains("ACTION:EMAIL"),
-        "refused EMAIL alarm must be dropped"
+        export1.contains("ACTION:EMAIL\r\n"),
+        "the EMAIL alarm must be kept"
     );
     assert!(
         export1.contains("TRIGGER;VALUE=DATE-TIME:2026"),
@@ -11163,9 +11171,14 @@ fn real_exporter_fixture_outlook_modern_m365_detailed_roundtrip() {
     assert_eq!(by_day[0].day, "su");
     assert_eq!(by_day[0].nth_of_period, Some(3));
 
-    // 5. Validate Outlook alarms (DESCRIPTION:REMINDER, X-WR-ALARMUID / UID preservation, email dropped)
+    // 5. Validate Outlook alarms (DESCRIPTION:REMINDER, X-WR-ALARMUID / UID preservation, email read)
     let alerts = event.alerts.as_ref().expect("alerts");
-    assert_eq!(alerts.len(), 2, "Outlook fixture has 2 display alarms");
+    assert_eq!(
+        alerts.len(),
+        3,
+        "Outlook fixture has 2 display alarms and 1 mail alarm"
+    );
+    assert_eq!(alerts["a2"]["action"], json!("email"));
     let outlook_uid = "040000008200E00074C5B7101A82E0080000000080E99A2D87D3D901000000000000000010000000D3C9D55A1A2E-alarm-1";
     assert_eq!(alerts[outlook_uid]["trigger"]["offset"], json!("-PT15M"));
     assert_eq!(alerts["a1"]["trigger"]["offset"], json!("-PT30M"));
@@ -11178,8 +11191,8 @@ fn real_exporter_fixture_outlook_modern_m365_detailed_roundtrip() {
         "X-WR-ALARMUID must be dropped on export"
     );
     assert!(
-        !export1.contains("ACTION:EMAIL"),
-        "refused EMAIL alarm must be dropped"
+        export1.contains("ACTION:EMAIL\r\n"),
+        "the EMAIL alarm must be kept"
     );
     assert!(
         export1.contains("X-MICROSOFT-CDO-BUSYSTATUS:BUSY"),
@@ -11247,9 +11260,13 @@ fn real_exporter_fixture_apple_calendar_macos_detailed_roundtrip() {
         .expect("recurrence_overrides");
     assert_eq!(overrides["2026-10-23T09:00:00"], json!({"excluded": true}));
 
-    // 5. Validate multiple alarms (1 day with ACKNOWLEDGED, 2 hours, 15 minutes; AUDIO and absolute trigger dropped)
+    // 5. Validate multiple alarms (1 day with ACKNOWLEDGED, 2 hours, 15 minutes, a sound, an absolute trigger)
     let alerts = event.alerts.as_ref().expect("alerts");
-    assert_eq!(alerts.len(), 4, "Apple fixture has 4 display alarms");
+    assert_eq!(
+        alerts.len(),
+        5,
+        "Apple fixture has 4 display alarms and 1 sound"
+    );
     assert_eq!(
         alerts["E451D045-FA1B-475D-85B6-06F6F505A321"]["trigger"]["offset"],
         json!("-P1D")
@@ -11275,8 +11292,8 @@ fn real_exporter_fixture_apple_calendar_macos_detailed_roundtrip() {
         "X-WR-ALARMUID must be dropped on export"
     );
     assert!(
-        !export1.contains("ACTION:AUDIO"),
-        "refused AUDIO alarm must be dropped"
+        export1.contains("ACTION:AUDIO\r\n"),
+        "the AUDIO alarm must be kept"
     );
     assert!(
         export1.contains("TRIGGER;VALUE=DATE-TIME:2026"),
@@ -12272,11 +12289,15 @@ fn alerts_audit_real_exporter_fixtures_characterization_and_multi_stage_roundtri
     assert_eq!(evo_reparsed.alerts, evo_event.alerts);
     assert_eq!(event_to_ical(&evo_reparsed), evo_out);
 
-    // 2. Apple Calendar Export: 4 VALARMs (-P1D with ACKNOWLEDGED/X-WR-ALARMUID, -PT2H, -PT15M, an absolute trigger; AUDIO dropped, ACKNOWLEDGED kept)
+    // 2. Apple Calendar Export: 5 VALARMs (-P1D with ACKNOWLEDGED/X-WR-ALARMUID, -PT2H, -PT15M, a sound, an absolute trigger; ACKNOWLEDGED kept)
     let apple_ics = include_str!("fixtures/apple_calendar_export.ics");
     let apple_event = ical_to_event(apple_ics).expect("parse apple export");
     let apple_alerts = apple_event.alerts.as_ref().expect("apple alerts");
-    assert_eq!(apple_alerts.len(), 4, "Apple export has 4 display alarms");
+    assert_eq!(
+        apple_alerts.len(),
+        5,
+        "Apple export has 4 display alarms and 1 sound"
+    );
     assert_eq!(
         apple_alerts["E451D045-FA1B-475D-85B6-06F6F505A321"]["trigger"]["offset"],
         "-P1D"
@@ -12291,31 +12312,36 @@ fn alerts_audit_real_exporter_fixtures_characterization_and_multi_stage_roundtri
     );
     assert!(maps_alerts(&apple_event));
     let apple_out = event_to_ical(&apple_event);
-    assert_eq!(apple_out.matches("BEGIN:VALARM\r\n").count(), 4);
+    assert_eq!(apple_out.matches("BEGIN:VALARM\r\n").count(), 5);
     assert!(apple_out.contains("UID:E451D045-FA1B-475D-85B6-06F6F505A321\r\n"));
     assert!(apple_out.contains("UID:F82C4A10-91DE-4A99-8D77-38C1B79E1A55\r\n"));
     assert!(apple_out.contains("UID:apple-alarm-offset-15m\r\n"));
     assert_eq!(apple_out.matches("ACKNOWLEDGED:").count(), 1);
     assert!(!apple_out.contains("X-WR-ALARMUID"));
-    assert!(!apple_out.contains("ACTION:AUDIO"));
+    assert!(apple_out.contains("ACTION:AUDIO\r\n"));
     assert!(apple_out.contains("TRIGGER;VALUE=DATE-TIME:20260925T080000Z"));
     let apple_reparsed = ical_to_event(&apple_out).expect("reparse apple export");
     assert_eq!(apple_reparsed.alerts, apple_event.alerts);
     assert_eq!(event_to_ical(&apple_reparsed), apple_out);
 
-    // 3. Google Calendar Export: 2 VALARMs (-P1D and -PT15M; EMAIL and absolute trigger dropped)
+    // 3. Google Calendar Export: 4 VALARMs (-P1D, -PT15M, a mail and an absolute trigger)
     let google_ics = include_str!("fixtures/google_calendar_export.ics");
     let google_event = ical_to_event(google_ics).expect("parse google export");
     let google_alerts = google_event.alerts.as_ref().expect("google alerts");
-    assert_eq!(google_alerts.len(), 3, "Google export has 3 display alarms");
+    assert_eq!(
+        google_alerts.len(),
+        4,
+        "Google export has 3 display alarms and 1 mail alarm"
+    );
+    assert_eq!(google_alerts["a3"]["action"], "email");
     assert_eq!(google_alerts["a1"]["trigger"]["offset"], "-P1D");
     assert_eq!(google_alerts["a2"]["trigger"]["offset"], "-PT15M");
     assert!(maps_alerts(&google_event));
     let google_out = event_to_ical(&google_event);
-    assert_eq!(google_out.matches("BEGIN:VALARM\r\n").count(), 3);
+    assert_eq!(google_out.matches("BEGIN:VALARM\r\n").count(), 4);
     assert!(google_out.contains("UID:a1\r\n"));
     assert!(google_out.contains("UID:a2\r\n"));
-    assert!(!google_out.contains("ACTION:EMAIL"));
+    assert!(google_out.contains("ACTION:EMAIL\r\n"));
     assert!(google_out.contains("TRIGGER;VALUE=DATE-TIME:20260915T094500Z"));
     let google_reparsed = ical_to_event(&google_out).expect("reparse google export");
     assert_eq!(google_reparsed.alerts, google_event.alerts);
@@ -12337,26 +12363,26 @@ fn alerts_audit_real_exporter_fixtures_characterization_and_multi_stage_roundtri
     assert_eq!(nextcloud_reparsed.alerts, nextcloud_event.alerts);
     assert_eq!(event_to_ical(&nextcloud_reparsed), nextcloud_out);
 
-    // 5. Outlook Modern M365 Export: 2 VALARMs (-PT15M with explicit UID and -PT30M nameless; DESCRIPTION:REMINDER mapped, EMAIL dropped)
+    // 5. Outlook Modern M365 Export: 3 VALARMs (-PT15M with explicit UID, -PT30M nameless, a mail; DESCRIPTION:REMINDER mapped)
     let outlook_ics = include_str!("fixtures/outlook_m365_export.ics");
     let outlook_event = ical_to_event(outlook_ics).expect("parse outlook export");
     let outlook_alerts = outlook_event.alerts.as_ref().expect("outlook alerts");
     assert_eq!(
         outlook_alerts.len(),
-        2,
-        "Outlook export has 2 display alarms"
+        3,
+        "Outlook export has 2 display alarms and 1 mail alarm"
     );
     let outlook_uid = "040000008200E00074C5B7101A82E0080000000080E99A2D87D3D901000000000000000010000000D3C9D55A1A2E-alarm-1";
     assert_eq!(outlook_alerts[outlook_uid]["trigger"]["offset"], "-PT15M");
     assert_eq!(outlook_alerts["a1"]["trigger"]["offset"], "-PT30M");
     assert!(maps_alerts(&outlook_event));
     let outlook_out = event_to_ical(&outlook_event);
-    assert_eq!(outlook_out.matches("BEGIN:VALARM\r\n").count(), 2);
+    assert_eq!(outlook_out.matches("BEGIN:VALARM\r\n").count(), 3);
     let unfolded_outlook = outlook_out.replace("\r\n ", "").replace("\r\n\t", "");
     assert!(unfolded_outlook.contains(&format!("UID:{outlook_uid}\r\n")));
     assert!(outlook_out.contains("UID:a1\r\n"));
     assert!(!outlook_out.contains("X-WR-ALARMUID"));
-    assert!(!outlook_out.contains("ACTION:EMAIL"));
+    assert!(outlook_out.contains("ACTION:EMAIL\r\n"));
     let outlook_reparsed = ical_to_event(&outlook_out).expect("reparse outlook export");
     assert_eq!(outlook_reparsed.alerts, outlook_event.alerts);
     assert_eq!(event_to_ical(&outlook_reparsed), outlook_out);
@@ -12489,17 +12515,17 @@ fn alerts_audit_trigger_offset_variations_zero_duration_and_normalization() {
 fn alerts_audit_action_types_and_trigger_types_decision_matrix() {
     // 1. Inbound ACTION matrix
     let action_matrix = [
-        ("DISPLAY", true),
-        ("display", true),
-        ("Display", true),
-        ("AUDIO", false),
-        ("audio", false),
-        ("EMAIL", false),
-        ("email", false),
-        ("PROCEDURE", false),
-        ("procedure", false),
-        ("X-CUSTOM-NOTIFICATION", false),
-        ("NONE", false),
+        ("DISPLAY", Some("display")),
+        ("display", Some("display")),
+        ("Display", Some("display")),
+        ("AUDIO", Some("display")),
+        ("audio", Some("display")),
+        ("EMAIL", Some("email")),
+        ("email", Some("email")),
+        ("PROCEDURE", None),
+        ("procedure", None),
+        ("X-CUSTOM-NOTIFICATION", None),
+        ("NONE", None),
     ];
 
     for (action, should_map) in action_matrix {
@@ -12514,9 +12540,9 @@ fn alerts_audit_action_types_and_trigger_types_decision_matrix() {
              END:VEVENT\r\nEND:VCALENDAR\r\n"
         );
         let event = ical_to_event(&ics).expect("parse action");
-        if should_map {
+        if let Some(read_as) = should_map {
             let alerts = event.alerts.as_ref().expect("expected alert");
-            assert_eq!(alerts["k1"]["action"], "display");
+            assert_eq!(alerts["k1"]["action"], read_as);
         } else {
             assert!(
                 event.alerts.is_none(),
@@ -12585,12 +12611,12 @@ fn alerts_audit_action_types_and_trigger_types_decision_matrix() {
             json!({
                 "@type": "Alert",
                 "trigger": {"@type": "OffsetTrigger", "offset": "-PT15M"},
-                "action": "email"
+                "action": "x-sms"
             }),
         )]
         .into(),
     );
-    assert!(!maps_alerts(&email_event), "email action must be refused");
+    assert!(!maps_alerts(&email_event), "x-sms action must be refused");
 
     // AbsoluteTrigger in JSCalendar
     let mut abs_event = valid_event.clone();
@@ -14063,7 +14089,12 @@ fn real_exporter_corpus_alarm_shapes_roundtrip_characterization() {
     let gcal_ics = read_fixture("google_calendar_export.ics");
     let gcal_event = ical_to_event(&gcal_ics).expect("parse google fixture");
     let gcal_alerts = gcal_event.alerts.as_ref().expect("gcal alerts");
-    assert_eq!(gcal_alerts.len(), 3, "Google fixture has 3 display alarms");
+    assert_eq!(
+        gcal_alerts.len(),
+        4,
+        "Google fixture has 3 display alarms and 1 mail alarm"
+    );
+    assert_eq!(gcal_alerts["a3"]["action"], "email");
     assert_eq!(gcal_alerts["a1"]["action"], "display");
     assert_eq!(gcal_alerts["a1"]["trigger"]["offset"], "-P1D");
     assert_eq!(gcal_alerts["a2"]["action"], "display");
@@ -14075,11 +14106,11 @@ fn real_exporter_corpus_alarm_shapes_roundtrip_characterization() {
     );
 
     let gcal_export1 = event_to_ical(&gcal_event);
-    assert_eq!(gcal_export1.matches("BEGIN:VALARM\r\n").count(), 3);
+    assert_eq!(gcal_export1.matches("BEGIN:VALARM\r\n").count(), 4);
     assert!(gcal_export1.contains("UID:a1\r\n"));
     assert!(gcal_export1.contains("UID:a2\r\n"));
     assert!(gcal_export1.contains("DESCRIPTION:Event reminder\r\n"));
-    assert!(!gcal_export1.contains("ACTION:EMAIL"));
+    assert!(gcal_export1.contains("ACTION:EMAIL\r\n"));
     assert!(gcal_export1.contains("TRIGGER;VALUE=DATE-TIME:20260915T094500Z"));
     let gcal_event2 = ical_to_event(&gcal_export1).expect("reparse google export1");
     assert_eq!(gcal_event2.alerts, gcal_event.alerts);
@@ -14092,9 +14123,10 @@ fn real_exporter_corpus_alarm_shapes_roundtrip_characterization() {
     let outlook_alerts = outlook_event.alerts.as_ref().expect("outlook alerts");
     assert_eq!(
         outlook_alerts.len(),
-        2,
-        "Outlook fixture has 2 display alarms"
+        3,
+        "Outlook fixture has 2 display alarms and 1 mail alarm"
     );
+    assert_eq!(outlook_alerts["a2"]["action"], "email");
     let outlook_uid = "040000008200E00074C5B7101A82E0080000000080E99A2D87D3D901000000000000000010000000D3C9D55A1A2E-alarm-1";
     assert_eq!(outlook_alerts[outlook_uid]["action"], "display");
     assert_eq!(outlook_alerts[outlook_uid]["trigger"]["offset"], "-PT15M");
@@ -14113,23 +14145,27 @@ fn real_exporter_corpus_alarm_shapes_roundtrip_characterization() {
     );
 
     let outlook_export1 = event_to_ical(&outlook_event);
-    assert_eq!(outlook_export1.matches("BEGIN:VALARM\r\n").count(), 2);
+    assert_eq!(outlook_export1.matches("BEGIN:VALARM\r\n").count(), 3);
     let unfolded_outlook = outlook_export1.replace("\r\n ", "").replace("\r\n\t", "");
     assert!(unfolded_outlook.contains(&format!("UID:{outlook_uid}\r\n")));
     assert!(outlook_export1.contains("UID:a1\r\n"));
     assert!(outlook_export1.contains("DESCRIPTION:REMINDER\r\n"));
     assert!(!outlook_export1.contains("X-WR-ALARMUID"));
-    assert!(!outlook_export1.contains("ACTION:EMAIL"));
+    assert!(outlook_export1.contains("ACTION:EMAIL\r\n"));
     let outlook_event2 = ical_to_event(&outlook_export1).expect("reparse outlook export1");
     assert_eq!(outlook_event2.alerts, outlook_event.alerts);
     let outlook_export2 = event_to_ical(&outlook_event2);
     assert_eq!(outlook_export1, outlook_export2);
 
-    // 3. Apple Calendar macOS Export: ACKNOWLEDGED, X-WR-ALARMUID, explicit UUID keys, refused audio/absolute
+    // 3. Apple Calendar macOS Export: ACKNOWLEDGED, X-WR-ALARMUID, explicit UUID keys, a sound, an absolute trigger
     let apple_ics = read_fixture("apple_calendar_export.ics");
     let apple_event = ical_to_event(&apple_ics).expect("parse apple fixture");
     let apple_alerts = apple_event.alerts.as_ref().expect("apple alerts");
-    assert_eq!(apple_alerts.len(), 4, "Apple fixture has 4 display alarms");
+    assert_eq!(
+        apple_alerts.len(),
+        5,
+        "Apple fixture has 4 display alarms and 1 sound"
+    );
     assert_eq!(
         apple_alerts["E451D045-FA1B-475D-85B6-06F6F505A321"]["trigger"]["offset"],
         "-P1D"
@@ -14163,14 +14199,14 @@ fn real_exporter_corpus_alarm_shapes_roundtrip_characterization() {
     );
 
     let apple_export1 = event_to_ical(&apple_event);
-    assert_eq!(apple_export1.matches("BEGIN:VALARM\r\n").count(), 4);
+    assert_eq!(apple_export1.matches("BEGIN:VALARM\r\n").count(), 5);
     assert!(apple_export1.contains("UID:E451D045-FA1B-475D-85B6-06F6F505A321\r\n"));
     assert!(apple_export1.contains("UID:F82C4A10-91DE-4A99-8D77-38C1B79E1A55\r\n"));
     assert!(apple_export1.contains("UID:apple-alarm-offset-15m\r\n"));
     assert!(apple_export1.contains("DESCRIPTION:Reminder\r\n"));
     assert!(apple_export1.contains("ACKNOWLEDGED:20260824T120000Z\r\n"));
     assert!(!apple_export1.contains("X-WR-ALARMUID"));
-    assert!(!apple_export1.contains("ACTION:AUDIO"));
+    assert!(apple_export1.contains("ACTION:AUDIO\r\n"));
     assert!(apple_export1.contains("TRIGGER;VALUE=DATE-TIME:20260925T080000Z"));
     let apple_event2 = ical_to_event(&apple_export1).expect("reparse apple export1");
     assert_eq!(apple_event2.alerts, apple_event.alerts);
@@ -14217,7 +14253,8 @@ fn real_exporter_corpus_alarm_shapes_roundtrip_characterization() {
 
 #[test]
 fn refused_alarm_shapes_safe_isolation_and_whole_property_replacement() {
-    // 1. Document containing ONLY refused alarms (EMAIL, AUDIO, PROCEDURE, absolute triggers)
+    // 1. Document containing ONLY refused alarms (EMAIL with an attachment, AUDIO
+    // with inline data, PROCEDURE, absolute triggers)
     let ics_only_refused = "\
 BEGIN:VCALENDAR\r\n\
 VERSION:2.0\r\n\
@@ -14231,11 +14268,12 @@ ACTION:EMAIL\r\n\
 SUMMARY:Strategy Reminder\r\n\
 DESCRIPTION:Do not forget the offsite\r\n\
 ATTENDEE:mailto:lead@example.com\r\n\
+ATTACH:https://example.com/agenda.pdf\r\n\
 TRIGGER:-P1D\r\n\
 END:VALARM\r\n\
 BEGIN:VALARM\r\n\
 ACTION:AUDIO\r\n\
-ATTACH;VALUE=URI:Chime\r\n\
+ATTACH;ENCODING=BASE64;VALUE=BINARY:AAAA\r\n\
 TRIGGER:-PT15M\r\n\
 END:VALARM\r\n\
 BEGIN:VALARM\r\n\
@@ -14297,10 +14335,11 @@ END:VALARM\r\n\
 BEGIN:VALARM\r\n\
 ACTION:EMAIL\r\n\
 ATTENDEE:mailto:user@example.com\r\n\
+ATTACH:https://example.com/agenda.pdf\r\n\
 TRIGGER:-P2D\r\n\
 END:VALARM\r\n\
 BEGIN:VALARM\r\n\
-ACTION:AUDIO\r\n\
+ACTION:PROCEDURE\r\n\
 TRIGGER:-PT10M\r\n\
 END:VALARM\r\n\
 END:VEVENT\r\n\
@@ -14316,7 +14355,7 @@ END:VCALENDAR\r\n";
     assert_eq!(mixed_export.matches("BEGIN:VALARM\r\n").count(), 1);
     assert!(mixed_export.contains("TRIGGER:-PT20M\r\n"));
     assert!(!mixed_export.contains("ACTION:EMAIL"));
-    assert!(!mixed_export.contains("ACTION:AUDIO"));
+    assert!(!mixed_export.contains("ACTION:PROCEDURE"));
 }
 
 #[test]
@@ -14347,8 +14386,8 @@ fn maps_alerts_refusal_boundary_matrix_for_unsupported_shapes() {
     )]));
     assert!(maps_alerts(&valid_event));
 
-    // 2. Unmapped action type ("email", "audio", "procedure") -> refused
-    for bad_action in ["email", "audio", "procedure", "sound", "custom"] {
+    // 2. Unmapped action type ("audio", "procedure") -> refused
+    for bad_action in ["audio", "procedure", "sound", "custom"] {
         let mut bad_event = base_event.clone();
         bad_event.alerts = Some(BTreeMap::from([(
             "a1".to_owned(),
@@ -16873,10 +16912,13 @@ fn valarm_multiple_alarms_complex_streams_and_id_collision_fidelity() {
     );
     let parsed_mixed = ical_to_event(mixed_stream_ics).expect("parse mixed stream");
     let mixed_alerts = parsed_mixed.alerts.expect("alerts present");
-    assert_eq!(mixed_alerts.len(), 3);
+    assert_eq!(mixed_alerts.len(), 5);
     assert!(mixed_alerts.contains_key("abs1"));
     assert!(mixed_alerts.contains_key("disp1"));
     assert!(mixed_alerts.contains_key("disp2"));
+    assert!(mixed_alerts.contains_key("aud1"));
+    assert_eq!(mixed_alerts["mail1"]["action"], "email");
+    assert!(!mixed_alerts.contains_key("proc1"));
     assert_eq!(mixed_alerts["disp1"]["trigger"]["offset"], "-PT15M");
     assert_eq!(mixed_alerts["disp2"]["trigger"]["offset"], "-PT5M");
 
@@ -16888,7 +16930,7 @@ fn valarm_multiple_alarms_complex_streams_and_id_collision_fidelity() {
             "k_email",
             json!({
                 "@type": "Alert",
-                "action": "email",
+                "action": "x-sms",
                 "trigger": {"@type": "OffsetTrigger", "offset": "-PT1H"},
             }),
         ),
@@ -16969,7 +17011,7 @@ fn valarm_multiple_alarms_complex_streams_and_id_collision_fidelity() {
             "ok": quarter_of_an_hour_before(),
             "bad": {
                 "@type": "Alert",
-                "action": "email",
+                "action": "x-sms",
                 "trigger": {"@type": "OffsetTrigger", "offset": "-PT15M"},
             }
         }
@@ -17033,7 +17075,7 @@ fn valarm_acknowledged_format_variations_and_mapping_boundaries_matrix() {
         );
     }
 
-    // ACKNOWLEDGED on unsupported ACTION:AUDIO is cleanly dropped along with the audio alarm.
+    // ACKNOWLEDGED on ACTION:AUDIO is read like on a display alarm.
     let audio_ack_ics = concat!(
         "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n",
         "BEGIN:VEVENT\r\nUID:audio-ack\r\nDTSTART:20260115T100000Z\r\n",
@@ -17042,11 +17084,20 @@ fn valarm_acknowledged_format_variations_and_mapping_boundaries_matrix() {
         "ACKNOWLEDGED:20260824T120000Z\r\nATTACH;VALUE=URI:Basso\r\nEND:VALARM\r\n",
         "END:VEVENT\r\nEND:VCALENDAR\r\n"
     );
+    let audio_alerts = ical_to_event(audio_ack_ics)
+        .expect("parse audio ack")
+        .alerts
+        .expect("the sound is read");
     assert_eq!(
-        ical_to_event(audio_ack_ics)
-            .expect("parse audio ack")
-            .alerts,
-        None
+        audio_alerts["a_audio"]["acknowledged"],
+        "2026-08-24T12:00:00Z"
+    );
+    assert_eq!(
+        audio_alerts["a_audio"]["iCalendar"]["properties"],
+        json!([
+            ["action", {}, "text", "AUDIO"],
+            ["attach", {}, "uri", "Basso"]
+        ])
     );
 
     // 2. Outbound export and mapping boundaries:
@@ -17653,11 +17704,12 @@ fn differential_oracle_valarm_non_display_actions_dropped_on_import_and_refused_
     // RFC 5545 section 3.6.6 defines ACTION:DISPLAY, ACTION:EMAIL, ACTION:AUDIO,
     // and ACTION:PROCEDURE. Stalwart v1.0.0 maps ACTION:EMAIL to action: "email"
     // (RFC 8984 section 4.5.2).
-    // In contrast, jmap-ical only imports ACTION:DISPLAY into event.alerts,
-    // dropping EMAIL, AUDIO, and PROCEDURE on import without polluting extra.
-    // Outbound safety: maps_alerts returns false if any alert has an action
-    // other than "display" (such as "email"), protecting server-side email alarms
-    // from being deleted during whole-property replacement.
+    // jmap-ical does the same. It reads ACTION:AUDIO as a "display" Alert with
+    // the ACTION:AUDIO line in its iCalendar member, as Stalwart stores it. It drops
+    // PROCEDURE on import without polluting extra.
+    // Outbound safety: maps_alerts returns false if any alert has an action no
+    // ACTION spells, protecting such server-side alarms from being deleted during
+    // whole-property replacement.
     let ics = "BEGIN:VCALENDAR\r\n\
 VERSION:2.0\r\n\
 PRODID:-//Example Exporter//EN\r\n\
@@ -17697,32 +17749,35 @@ END:VCALENDAR\r\n";
 
     let event = ical_to_event(ics).expect("parse ics");
 
-    // Only DISPLAY alarm is imported
+    // DISPLAY, EMAIL and AUDIO alarms are imported
     let alerts = event.alerts.as_ref().expect("alerts present");
-    assert_eq!(alerts.len(), 1);
+    assert_eq!(alerts.len(), 3);
     assert!(alerts.contains_key("alarm-display-1"));
+    assert_eq!(alerts["alarm-email-1"]["action"], "email");
+    assert_eq!(alerts["alarm-audio-1"]["action"], "display");
+    assert!(!alerts.contains_key("alarm-procedure-1"));
     let display_alert = alerts.get("alarm-display-1").unwrap();
     assert_eq!(
         display_alert.get("action").and_then(Value::as_str),
         Some("display")
     );
 
-    // Non-display alarms are dropped without polluting extra
+    // No alarm pollutes extra
     assert!(!event.extra.contains_key("alarm-email-1"));
     assert!(!event.extra.contains_key("alarm-audio-1"));
     assert!(!event.extra.contains_key("alarm-procedure-1"));
 
-    // Event with only display alerts passes maps_alerts
+    // Event with only drawable alerts passes maps_alerts
     assert!(maps_alerts(&event));
 
-    // Event carrying an email alert in server state is refused by maps_alerts
+    // Event carrying an x-sms alert in server state is refused by maps_alerts
     let mut server_event = event.clone();
     let mut server_alerts = alerts.clone();
     server_alerts.insert(
-        "alarm-email-1".to_owned(),
+        "alarm-sms-1".to_owned(),
         json!({
             "@type": "Alert",
-            "action": "email",
+            "action": "x-sms",
             "trigger": {
                 "@type": "OffsetTrigger",
                 "offset": "-P1D"
@@ -17732,14 +17787,14 @@ END:VCALENDAR\r\n";
     server_event.alerts = Some(server_alerts);
     assert!(
         !maps_alerts(&server_event),
-        "maps_alerts must refuse email action alerts to protect server state"
+        "maps_alerts must refuse x-sms action alerts to protect server state"
     );
 
-    // Outbound emission writes only the display alarm
+    // Outbound emission writes the display, mail and sound alarms
     let out = event_to_ical(&event);
     assert!(out.contains("ACTION:DISPLAY"));
-    assert!(without(&out, "ACTION:EMAIL"));
-    assert!(without(&out, "ACTION:AUDIO"));
+    assert!(out.contains("ACTION:EMAIL\r\n"));
+    assert!(out.contains("ACTION:AUDIO\r\n"));
     assert!(without(&out, "ACTION:PROCEDURE"));
 }
 
@@ -21720,7 +21775,7 @@ END:VCALENDAR\r\n";
         &json!({"alerts": {}})
     ));
 
-    // Refusal: local-time absolute trigger or email action
+    // Refusal: local-time absolute trigger or an action no ACTION spells
     assert!(!maps_recurrence_override(
         &ev,
         "2026-09-08T14:00:00",
@@ -21742,7 +21797,7 @@ END:VCALENDAR\r\n";
                 "alert-email": {
                     "@type": "Alert",
                     "trigger": {"@type": "OffsetTrigger", "offset": "-PT15M"},
-                    "action": "email"
+                    "action": "x-sms"
                 }
             }
         })
@@ -27093,7 +27148,7 @@ fn differential_oracle_drawn_alert_display_summary_injection_and_default_alerts_
                 "alert_email".to_owned(),
                 json!({
                     "@type": "Alert",
-                    "action": "email",
+                    "action": "x-sms",
                     "trigger": {
                         "@type": "OffsetTrigger",
                         "offset": "-PT10M"
@@ -27132,7 +27187,7 @@ fn differential_oracle_drawn_alert_display_summary_injection_and_default_alerts_
     // Non-display and local-time absolute triggers are suppressed
     assert!(
         !unfolded.contains("UID:alert_email"),
-        "email alert is omitted"
+        "x-sms alert is omitted"
     );
     assert!(
         !unfolded.contains("UID:alert_absolute"),
@@ -28061,18 +28116,26 @@ END:VCALENDAR\r\n";
         Some(&Value::String("end".to_owned()))
     );
 
-    // Second nameless alarm gets synthesized positional key "a2"
-    let alert3 = alerts.get("a2").expect("second nameless alert assigned a2");
+    // The sound and the mail take the next positional keys "a2" and "a3"
+    assert_eq!(alerts["a2"]["action"], "display");
+    assert_eq!(
+        alerts["a2"]["iCalendar"]["properties"],
+        json!([["action", {}, "text", "AUDIO"]])
+    );
+    assert_eq!(alerts["a3"]["action"], "email");
+
+    // The last nameless alarm gets synthesized positional key "a4"
+    let alert3 = alerts.get("a4").expect("last nameless alert assigned a4");
     let trigger3 = alert3.get("trigger").expect("trigger present");
     assert_eq!(
         trigger3.get("offset"),
         Some(&Value::String("-PT1H".to_owned()))
     );
 
-    // Exactly 3 display alerts present (AUDIO and EMAIL alarms dropped)
-    assert_eq!(alerts.len(), 3, "non-display alarms filtered out");
+    // Exactly 5 alerts present: 3 display, 1 sound and 1 mail
+    assert_eq!(alerts.len(), 5, "display, sound and mail alarms read");
 
-    // Event with only audio alarm results in None (empty map suppressed)
+    // Event with only a procedure alarm results in None (empty map suppressed)
     let ics_audio_only = "\
 BEGIN:VCALENDAR\r\n\
 VERSION:2.0\r\n\
@@ -28082,7 +28145,7 @@ UID:audio-only-154\r\n\
 DTSTART:20260601T100000Z\r\n\
 SUMMARY:Audio Only\r\n\
 BEGIN:VALARM\r\n\
-ACTION:AUDIO\r\n\
+ACTION:PROCEDURE\r\n\
 TRIGGER:-PT5M\r\n\
 END:VALARM\r\n\
 END:VEVENT\r\n\
@@ -31502,9 +31565,9 @@ fn differential_oracle_alert_masking_and_trigger_serialization() {
     // Unrecognized alarm action fails maps_alerts
     let mut unmodeled_alerts = BTreeMap::new();
     unmodeled_alerts.insert(
-        "alarm-email".to_string(),
+        "alarm-sms".to_string(),
         json!({
-            "action": "email",
+            "action": "x-sms",
             "trigger": { "offset": "-PT10M" }
         }),
     );
@@ -32374,7 +32437,7 @@ END:VCALENDAR\r\n";
 #[test]
 fn differential_oracle_valarm_display_gating_offset_and_uid_allocation() {
     // Compared with Stalwart's own CalendarEvent/parse:
-    // read_alerts, read_alert, stated_offset, INVENTED_ALERT_KEY, and DISPLAY_ALERT:
+    // read_alerts, read_alert, stated_offset, INVENTED_ALERT_KEY, and AlarmAction:
     // Inbound VALARM Alert Ingestion: Display Action Gating, Offset Trigger Extraction with Default Canonical relativeTo,
     // RFC 9074 UID Mapping, and Non-Colliding Fallback Key Generation.
 
@@ -32397,14 +32460,14 @@ DESCRIPTION:Reminder End\r\n\
 TRIGGER;RELATED=END:+PT10M\r\n\
 END:VALARM\r\n\
 BEGIN:VALARM\r\n\
-ACTION:AUDIO\r\n\
+ACTION:PROCEDURE\r\n\
 TRIGGER:-PT5M\r\n\
 END:VALARM\r\n\
 END:VEVENT\r\n\
 END:VCALENDAR\r\n";
     let ev_valarm = ical_to_event(ics_valarm).expect("parse valarm event");
     let alerts = ev_valarm.alerts.expect("alerts present");
-    assert_eq!(alerts.len(), 2, "ACTION:AUDIO is filtered out");
+    assert_eq!(alerts.len(), 2, "ACTION:PROCEDURE is filtered out");
 
     // Preserved UID and start offset trigger
     let start_alert = alerts
@@ -35043,7 +35106,7 @@ fn differential_oracle_alerts_gating_action_vocabulary_and_uid_ingestion() {
     // Invalid action refused:
     let invalid_alert = json!({
         "@type": "Alert",
-        "action": "email",
+        "action": "x-sms",
         "trigger": trigger_start
     });
     assert!(jmap_ical::event::drawn_alert("k1", &invalid_alert, Some("Test")).is_none());
@@ -38657,10 +38720,10 @@ fn differential_oracle_drawn_alerts_default_suppression_and_valarm() {
         "drawn_alarms must suppress all VALARM components when useDefaultAlerts is true"
     );
 
-    // 4. Non-display action refusal
+    // 4. Refusal of an action that no ACTION spells
     let email_alert = json!({
         "@type": "Alert",
-        "action": "email",
+        "action": "x-sms",
         "trigger": {
             "@type": "OffsetTrigger",
             "offset": "-PT15M"
@@ -38668,7 +38731,7 @@ fn differential_oracle_drawn_alerts_default_suppression_and_valarm() {
     });
     assert!(
         jmap_ical::event::drawn_alert("a_email", &email_alert, None).is_none(),
-        "Non-display action email must be refused"
+        "Action x-sms must be refused"
     );
 
     // 5. Local-time absolute trigger refusal
@@ -39707,7 +39770,7 @@ fn differential_oracle_inbound_alert_valarm_display_and_offset_triggers() {
         "TRIGGER;RELATED=END:PT10M\r\n",
         "END:VALARM\r\n",
         "BEGIN:VALARM\r\n",
-        "ACTION:AUDIO\r\n",
+        "ACTION:PROCEDURE\r\n",
         "TRIGGER:-PT5M\r\n",
         "END:VALARM\r\n",
         "BEGIN:VALARM\r\n",
@@ -39721,7 +39784,7 @@ fn differential_oracle_inbound_alert_valarm_display_and_offset_triggers() {
     let event = ical_to_event(ics).expect("parse ics with valarms");
     let alerts = event.alerts.expect("alerts map present");
     // custom_alert_1 from explicit UID, a1 synthesized for second display alarm.
-    // Audio alarm and invalid related alarm are omitted.
+    // Procedure alarm and invalid related alarm are omitted.
     assert_eq!(alerts.len(), 2);
     assert!(alerts.contains_key("custom_alert_1"));
     assert!(alerts.contains_key("a1"));
@@ -41016,10 +41079,10 @@ fn differential_oracle_drawn_alerts_default_masking_and_valarm_synthesis() {
     let ics_masked = jmap_ical::event_to_ical(&event);
     assert!(!ics_masked.contains("BEGIN:VALARM"));
 
-    // Unsupported action (e.g. email) or a local-time absolute trigger fails drawn_alert
+    // Unsupported action (e.g. x-sms) or a local-time absolute trigger fails drawn_alert
     let invalid_action = serde_json::json!({
         "@type": "Alert",
-        "action": "email",
+        "action": "x-sms",
         "trigger": {"@type": "OffsetTrigger", "offset": "-PT15M"}
     });
     assert!(jmap_ical::event::drawn_alert("a3", &invalid_action, None).is_none());
@@ -43686,10 +43749,14 @@ fn differential_oracle_alarms_uid_key_preservation_action_scope_and_triggers() {
     let alert2 = &alerts["a1"];
     assert_eq!(alert2["trigger"]["offset"], "-PT30M");
 
-    // 3. ACTION:AUDIO dropped (not in display reminder scope)
+    // 3. ACTION:AUDIO read as a display Alert with the sound in its iCalendar member
     // 4. TRIGGER;VALUE=DATE-TIME read as an AbsoluteTrigger
-    assert_eq!(alerts.len(), 3);
-    assert_eq!(alerts["a2"]["trigger"]["when"], "2026-09-25T09:00:00Z");
+    assert_eq!(alerts.len(), 4);
+    assert_eq!(
+        alerts["a2"]["iCalendar"]["properties"][0],
+        json!(["action", {}, "text", "AUDIO"])
+    );
+    assert_eq!(alerts["a3"]["trigger"]["when"], "2026-09-25T09:00:00Z");
 
     // 5. Outbound serialization writes UID on VALARM and respects useDefaultAlerts
     let mut ev_out = ev.clone();
@@ -44886,7 +44953,7 @@ fn differential_oracle_alerts_valarm_display_action_acknowledged_and_override_re
     // The acknowledged instant is read and drawn back, so the event passes maps_alerts
     assert!(maps_alerts(&ev));
 
-    // 2. Non-display actions (ACTION:AUDIO, ACTION:EMAIL) are filtered out
+    // 2. Actions RFC 8984 has no `action` for (ACTION:PROCEDURE) are filtered out
     let ics_audio = concat!(
         "BEGIN:VCALENDAR\r\n",
         "VERSION:2.0\r\n",
@@ -44895,7 +44962,7 @@ fn differential_oracle_alerts_valarm_display_action_acknowledged_and_override_re
         "UID:alarm-test-2\r\n",
         "DTSTART:20261015T100000Z\r\n",
         "BEGIN:VALARM\r\n",
-        "ACTION:AUDIO\r\n",
+        "ACTION:PROCEDURE\r\n",
         "TRIGGER:-PT5M\r\n",
         "END:VALARM\r\n",
         "END:VEVENT\r\n",
@@ -45324,8 +45391,8 @@ fn differential_oracle_alerts_action_gating_audio_email_and_absolute_trigger() {
     // Section 3.8.6.3 TRIGGER (VALUE=DATE-TIME) vs RFC 8984 Section 4.5 Alert,
     // Section 4.5.2 OffsetTrigger, Section 4.5.3 AbsoluteTrigger.
 
-    // 1. Inbound parsing safely drops ACTION:AUDIO, ACTION:EMAIL, and AbsoluteTrigger (VALUE=DATE-TIME),
-    // while preserving ACTION:DISPLAY with relative OffsetTrigger.
+    // 1. Inbound parsing reads ACTION:DISPLAY, ACTION:AUDIO, ACTION:EMAIL and the
+    // AbsoluteTrigger (VALUE=DATE-TIME).
     let ics = concat!(
         "BEGIN:VCALENDAR\r\n",
         "VERSION:2.0\r\n",
@@ -45362,23 +45429,33 @@ fn differential_oracle_alerts_action_gating_audio_email_and_absolute_trigger() {
     );
     let ev = ical_to_event(ics).expect("parses calendar");
     let alerts = ev.alerts.as_ref().expect("alerts present");
-    // Only the two DISPLAY alarms are ingested
-    assert_eq!(alerts.len(), 2);
+    // The two DISPLAY alarms, the sound and the mail are read
+    assert_eq!(alerts.len(), 4);
+    assert_eq!(
+        alerts
+            .values()
+            .filter(|alert| alert["action"] == "email")
+            .count(),
+        1
+    );
     let alert = alerts
         .values()
-        .find(|alert| alert["trigger"]["@type"] == "OffsetTrigger")
+        .find(|alert| {
+            alert["trigger"]["@type"] == "OffsetTrigger"
+                && alert["iCalendar"]["properties"][0][0] == "description"
+        })
         .expect("offset alert");
     assert_eq!(alert["action"], "display");
     assert_eq!(alert["trigger"]["@type"], "OffsetTrigger");
     assert_eq!(alert["trigger"]["offset"], "-PT15M");
 
-    // 2. Outbound serialization renders only conforming DISPLAY VALARM
+    // 2. Outbound serialization renders every VALARM it read
     let out = event_to_ical(&ev);
     assert!(out.contains("BEGIN:VALARM"));
     assert!(out.contains("ACTION:DISPLAY"));
     assert!(out.contains("TRIGGER:-PT15M"));
-    assert!(without(&out, "ACTION:AUDIO"));
-    assert!(without(&out, "ACTION:EMAIL"));
+    assert!(out.contains("ACTION:AUDIO\r\n"));
+    assert!(out.contains("ACTION:EMAIL\r\n"));
     assert!(out.contains("TRIGGER;VALUE=DATE-TIME:20261015T094500Z"));
 }
 
@@ -46619,27 +46696,31 @@ fn differential_oracle_email_alarm_rejection_and_action_scope_isolation() {
     // parameters (ATTENDEE), and desktop client action scope isolation:
     // RFC 5545 Section 3.6.6 VALARM (Email Alarm) vs RFC 8984 Section 4.5 Alert (action).
 
-    // 1. Inbound parsing drops ACTION:EMAIL alarms because desktop clients lack
-    // autonomous background mail transmission agents (MTAs) to dispatch email
-    // reminders independently of server scheduling infrastructure.
+    // 1. Inbound parsing reads an ACTION:EMAIL alarm as an `email` Alert (RFC 8984
+    // Section 4.5.2). Its ATTENDEE, DESCRIPTION and SUMMARY go in the Alert's
+    // iCalendar member, not in other members of the Alert.
     let google_ics = include_str!("fixtures/google_calendar_export.ics");
     let ev_google = ical_to_event(google_ics).expect("parses google calendar");
     let alerts = ev_google.alerts.as_ref().expect("alerts present");
     // google_calendar_export.ics contains 4 VALARMs:
     // 1. ACTION:DISPLAY, TRIGGER:-P1D -> parsed as a1
     // 2. ACTION:DISPLAY, TRIGGER:-PT15M -> parsed as a2
-    // 3. ACTION:EMAIL, TRIGGER:-P1D -> dropped
-    // 4. ACTION:DISPLAY, TRIGGER;VALUE=DATE-TIME:... -> parsed as a3
-    assert_eq!(alerts.len(), 3);
-    assert!(alerts.contains_key("a1"));
-    assert!(alerts.contains_key("a2"));
-    assert!(alerts.contains_key("a3"));
-    for (key, alert) in alerts {
+    // 3. ACTION:EMAIL, TRIGGER:-P1D -> parsed as a3
+    // 4. ACTION:DISPLAY, TRIGGER;VALUE=DATE-TIME:... -> parsed as a4
+    assert_eq!(alerts.len(), 4);
+    for key in ["a1", "a2", "a4"] {
         assert_eq!(
-            alert.get("action").and_then(Value::as_str),
+            alerts[key].get("action").and_then(Value::as_str),
             Some("display"),
             "alert {key} must have action: display"
         );
+    }
+    assert_eq!(alerts["a3"]["action"], "email");
+    assert_eq!(
+        alerts["a3"]["iCalendar"]["properties"][0],
+        json!(["attendee", {}, "cal-address", "mailto:jane.doe@example.com"])
+    );
+    for (key, alert) in alerts {
         assert!(
             alert.get("attendee").is_none(),
             "alert {key} must not retain email attendee parameter"
@@ -46647,17 +46728,17 @@ fn differential_oracle_email_alarm_rejection_and_action_scope_isolation() {
     }
     assert!(
         !ev_google.extra.contains_key("valarm"),
-        "extra must not store unmodeled email alarm properties"
+        "extra must not store email alarm properties"
     );
 
-    // 2. Outbound capability gating: maps_alerts strictly refuses events with
-    // action: "email", guaranteeing whole-property replacement safety.
+    // 2. Outbound capability gating: maps_alerts refuses an action that no
+    // ACTION spells, which keeps whole-property replacement safe.
     let mut email_alerts = BTreeMap::new();
     email_alerts.insert(
         "m1".to_owned(),
         json!({
             "@type": "Alert",
-            "action": "email",
+            "action": "x-sms",
             "trigger": {
                 "@type": "OffsetTrigger",
                 "offset": "-P1D"
@@ -46674,7 +46755,7 @@ fn differential_oracle_email_alarm_rejection_and_action_scope_isolation() {
     };
     assert!(
         !maps_alerts(&ev_email),
-        "maps_alerts must refuse email action alerts"
+        "maps_alerts must refuse x-sms action alerts"
     );
 }
 
@@ -46684,9 +46765,9 @@ fn differential_oracle_audio_alarm_rejection_and_sound_attachment_filtering() {
     // and legacy audible alarm filtering: RFC 5545 Section 3.6.6 VALARM (Audio Alarm)
     // vs RFC 8984 Section 4.5 Alert.
 
-    // 1. Inbound parsing safely discards ACTION:AUDIO alarms and sound attachments
-    // (such as "Basso" in apple_calendar_export.ics) because RFC 8984 Section 4.5
-    // only specifies visual display and email actions.
+    // 1. Inbound parsing reads an ACTION:AUDIO alarm as a `display` Alert. RFC 8984
+    // Section 4.5 has no sound action, so the ACTION:AUDIO line and its sound
+    // (such as "Basso" in apple_calendar_export.ics) go in the iCalendar member.
     let apple_ics = include_str!("fixtures/apple_calendar_export.ics");
     let ev_apple = ical_to_event(apple_ics).expect("parses apple calendar");
     let alerts = ev_apple.alerts.as_ref().expect("alerts present");
@@ -46694,9 +46775,16 @@ fn differential_oracle_audio_alarm_rejection_and_sound_attachment_filtering() {
     // 1. DISPLAY -P1D (E451D045-FA1B-475D-85B6-06F6F505A321)
     // 2. DISPLAY -PT2H (F82C4A10-91DE-4A99-8D77-38C1B79E1A55)
     // 3. DISPLAY -PT15M (apple-alarm-offset-15m)
-    // 4. AUDIO -PT15M ATTACH:Basso -> dropped
+    // 4. AUDIO -PT15M ATTACH:Basso -> read as a1
     // 5. DISPLAY absolute trigger -> read as an AbsoluteTrigger
-    assert_eq!(alerts.len(), 4);
+    assert_eq!(alerts.len(), 5);
+    assert_eq!(
+        alerts["a1"]["iCalendar"]["properties"],
+        json!([
+            ["action", {}, "text", "AUDIO"],
+            ["attach", {}, "uri", "Basso"]
+        ])
+    );
     for (key, alert) in alerts {
         assert_eq!(
             alert.get("action").and_then(Value::as_str),
@@ -46712,8 +46800,8 @@ fn differential_oracle_audio_alarm_rejection_and_sound_attachment_filtering() {
     // (item 257(g)); see the apple structured location test for the full value.
     assert!(ev_apple.extra.contains_key("iCalendar"));
 
-    // 2. Outbound capability gating: maps_alerts strictly refuses events with
-    // action: "audio" or sound attachments.
+    // 2. Outbound capability gating: maps_alerts refuses an `audio` action, which
+    // RFC 8984 does not name. A sound is a `display` Alert with an iCalendar member.
     let mut audio_alerts = BTreeMap::new();
     audio_alerts.insert(
         "s1".to_owned(),
@@ -47175,7 +47263,7 @@ fn differential_oracle_recurrence_overrides_alerts_nullification_and_roster_clea
     let google_ics = include_str!("fixtures/google_calendar_export.ics");
     let ev_google = ical_to_event(google_ics).expect("parses google calendar");
     assert!(ev_google.alerts.is_some(), "master series has alarms");
-    assert_eq!(ev_google.alerts.as_ref().unwrap().len(), 3);
+    assert_eq!(ev_google.alerts.as_ref().unwrap().len(), 4);
 
     let g_patch = ev_google
         .recurrence_overrides

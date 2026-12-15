@@ -1529,6 +1529,107 @@ fn an_imported_reminder_keeps_its_text_on_the_real_server() {
         .expect("CalendarEvent/set destroy failed against the real server");
 }
 
+/// A mail reminder and a sound reminder reach the server and come back, also
+/// after an edit of the display reminder beside them. `tests/save.rs`
+/// (`an_imported_mail_reminder_reaches_the_server_and_comes_back`) proves the
+/// same against `jmap-mockd`.
+#[test]
+#[ignore = "needs a real JMAP server; see docs/manual-test-live-server.md"]
+fn imported_mail_and_sound_reminders_come_back_from_the_real_server() {
+    let Some(client) = connect_for_write() else {
+        eprintln!("JMAP_LIVE_SERVER_WRITE_USER/_PASSWORD not set; skipping the write-path test");
+        return;
+    };
+    let account_id = client
+        .primary_account(CAPABILITY_CALENDARS)
+        .expect("the write-test account needs the calendars capability");
+    let calendar_id = client
+        .calendars(&account_id)
+        .unwrap()
+        .into_iter()
+        .next()
+        .expect("the write-test account needs a default calendar")
+        .id
+        .expect("the server named the calendar");
+
+    let sync = CalSync::new(client, account_id, calendar_id);
+
+    let local_uid = format!("agent-calsync-alarm-actions-{}@localhost", unique_suffix());
+    let summary = format!("agent-calsync-alarm-actions-{}", unique_suffix());
+    let icalendar = format!(
+        "BEGIN:VCALENDAR\r\n\
+         VERSION:2.0\r\n\
+         BEGIN:VEVENT\r\n\
+         UID:{local_uid}\r\n\
+         SUMMARY:{summary}\r\n\
+         DTSTART;TZID=Europe/Berlin:20260922T130000\r\n\
+         DURATION:PT1H\r\n\
+         BEGIN:VALARM\r\n\
+         ACTION:DISPLAY\r\n\
+         TRIGGER:-PT15M\r\n\
+         END:VALARM\r\n\
+         BEGIN:VALARM\r\n\
+         ACTION:EMAIL\r\n\
+         DESCRIPTION:This is an event reminder\r\n\
+         SUMMARY:Alarm notification\r\n\
+         ATTENDEE;CN=Bob Example:mailto:bob@example.com\r\n\
+         TRIGGER:-P1D\r\n\
+         END:VALARM\r\n\
+         BEGIN:VALARM\r\n\
+         ACTION:AUDIO\r\n\
+         ATTACH;FMTTYPE=audio/basic:file:///usr/share/sounds/ding.wav\r\n\
+         TRIGGER:-PT5M\r\n\
+         END:VALARM\r\n\
+         END:VEVENT\r\n\
+         END:VCALENDAR\r\n"
+    );
+    let lines = [
+        "\r\nACTION:EMAIL\r\n",
+        "\r\nDESCRIPTION:This is an event reminder\r\n",
+        "\r\nSUMMARY:Alarm notification\r\n",
+        "\r\nATTENDEE;CN=\"Bob Example\":mailto:bob@example.com\r\n",
+        "\r\nTRIGGER:-P1D\r\n",
+        "\r\nACTION:AUDIO\r\n",
+        "\r\nATTACH;FMTTYPE=audio/basic:file:///usr/share/sounds/ding.wav\r\n",
+        "\r\nTRIGGER:-PT5M\r\n",
+    ];
+    let saved = sync
+        .save_component(&icalendar, None)
+        .expect("CalendarEvent/set create failed against the real server");
+    let loaded = sync
+        .load_component(&saved.uid)
+        .expect("loading the new event failed");
+    for line in lines {
+        assert!(
+            loaded.icalendar.contains(line),
+            "{line:?}\n{}",
+            loaded.icalendar
+        );
+    }
+
+    let edited = loaded.icalendar.replace("TRIGGER:-PT15M", "TRIGGER:-PT1H");
+    sync.save_component(&edited, Some(&saved.uid))
+        .expect("CalendarEvent/set update failed against the real server");
+    let reloaded = sync
+        .load_component(&saved.uid)
+        .expect("loading the edited event failed");
+    assert!(
+        reloaded.icalendar.contains("\r\nTRIGGER:-PT1H\r\n"),
+        "the moved reminder should reach the server: {}",
+        reloaded.icalendar
+    );
+    for line in lines {
+        assert!(
+            reloaded.icalendar.contains(line),
+            "{line:?} should survive the edit\n{}",
+            reloaded.icalendar
+        );
+    }
+
+    sync.remove_component(&saved.uid)
+        .expect("CalendarEvent/set destroy failed against the real server");
+}
+
 /// The reminder text of a moved instance reaches the server and comes back,
 /// also after an edit. Stalwart can state it as a patch below the series
 /// reminder. `the_reminder_text_of_a_moved_instance_is_kept` in `tests/save.rs`

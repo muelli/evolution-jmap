@@ -1230,10 +1230,10 @@ proptest! {
 
         if let Ok(parsed1) = ical_to_event(&raw_ics) {
             let ical1 = event_to_ical(&parsed1);
-            // Unsupported alarm types are dropped cleanly; an unmodeled X- property
-            // is drawn back from the Event's iCalendar member (item 257(g)).
-            prop_assert!(!ical1.contains("ACTION:EMAIL"));
-            prop_assert!(!ical1.contains("ACTION:AUDIO"));
+            // Mail and sound reminders are kept; an unmodeled X- property is drawn
+            // back from the Event's iCalendar member.
+            prop_assert!(ical1.contains("ACTION:EMAIL\r\n"));
+            prop_assert!(ical1.contains("ACTION:AUDIO\r\n"));
             prop_assert!(ical1.contains("X-VENDOR-CUSTOM-STATUS:ACTIVE"));
 
             let parsed2 = ical_to_event(&ical1).expect("unmodeled ical1 parse");

@@ -21,10 +21,6 @@ use serde_json::Value;
 enum Known {
     /// We read `ATTACH;SIZE` into `Link.size`; `ical-rs` keeps it in `iCalendar`.
     LinkSize,
-    /// We drop a `VALARM` with `ACTION:EMAIL`.
-    EmailAlarm,
-    /// We drop a `VALARM` with `ACTION:AUDIO`; `ical-rs` reads a display alert.
-    AudioAlarm,
     /// `OPT-PARTICIPANT`: we read `attendee` and `optional`, `ical-rs` `optional`.
     OptionalRole,
     /// We keep a custom `VTIMEZONE` in `timeZones`; JSCalendar 2.0 has none.
@@ -42,18 +38,6 @@ fn kind_of(found: &Difference, text: &str) -> Option<Known> {
     let (ours, theirs) = (found.ours.as_ref(), found.theirs.as_ref());
     match member.as_str() {
         "links" if without(ours, "size") == theirs.cloned() => Some(Known::LinkSize),
-        "alerts" => {
-            let extra = extra_entries(ours, theirs)?;
-            if extra.iter().all(|alert| alert["action"] == "email") {
-                Some(Known::EmailAlarm)
-            } else if text.contains("ACTION:AUDIO")
-                && extra.iter().all(|alert| alert.get("action").is_none())
-            {
-                Some(Known::AudioAlarm)
-            } else {
-                None
-            }
-        }
         "participants" if attendee_with_optional_dropped(ours) == theirs.cloned() => {
             Some(Known::OptionalRole)
         }
@@ -85,17 +69,6 @@ fn without(list: Option<&Value>, name: &str) -> Option<Value> {
         }
     }
     Some(list)
-}
-
-/// The entries of `theirs` left after taking out each of `ours` once, if all
-/// of `ours` are in it.
-fn extra_entries(ours: Option<&Value>, theirs: Option<&Value>) -> Option<Vec<Value>> {
-    let mut extra = theirs?.as_array()?.clone();
-    for entry in ours?.as_array()? {
-        let at = extra.iter().position(|their| their == entry)?;
-        extra.remove(at);
-    }
-    Some(extra)
 }
 
 /// The participant list with `attendee` taken out of every role set that
@@ -163,8 +136,6 @@ fn every_fixture_differs_from_ical_rs_only_in_recorded_ways() {
     }
     let expected = BTreeSet::from([
         Known::LinkSize,
-        Known::EmailAlarm,
-        Known::AudioAlarm,
         Known::OptionalRole,
         Known::CustomTimeZones,
         Known::InstanceOmitted,

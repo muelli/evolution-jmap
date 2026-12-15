@@ -101,7 +101,7 @@ bis or JMAP section.
 | `EXDATE` | `recurrenceOverrides` `{"excluded": true}` | yes | yes | 8 |
 | `RDATE` | `recurrenceOverrides` `{}` or `{"duration": ...}` | yes | yes | 8 |
 | `VEVENT` with `RECURRENCE-ID` | `recurrenceOverrides` patch | yes | yes | 8 |
-| `VALARM` | `alerts` | `ACTION:DISPLAY` only | display alerts only | 7 |
+| `VALARM` | `alerts` | `ACTION:DISPLAY`, `AUDIO` and `EMAIL` | display, sound and mail alerts | 7 |
 | `VTIMEZONE` | `timeZones` | custom zones only | custom zones only | 4 |
 | `CREATED` | `created` | no | yes | 9.1 |
 | `DTSTAMP`, `LAST-MODIFIED` | `updated` | no | yes | 9.1 |
@@ -872,27 +872,41 @@ Each drawable alert becomes this text, in key order:
 ```
 BEGIN:VALARM
 UID:<key>
-ACTION:DISPLAY
+ACTION:DISPLAY                      (or AUDIO, or EMAIL)
 TRIGGER[;RELATED=END]:<offset>      (or TRIGGER;VALUE=DATE-TIME:<UTC date-time>)
-DESCRIPTION:<reminder text or event title>      (only when not empty)
+DESCRIPTION:<reminder text or event title>      (not for AUDIO; only when not empty)
+SUMMARY:<subject>                   (EMAIL only, when the member has one)
+ATTENDEE[;CN=<name>]:<address>      (EMAIL only, one for each recipient)
+ATTACH[;FMTTYPE=<type>]:<sound>     (AUDIO only, when the member has one)
 END:VALARM
 ```
 
-RFC 5545 §3.6.6 requires a `DESCRIPTION` on a display alarm. A JSCalendar Alert
-has no text. The mapping writes the reminder text from the Alert's `iCalendar`
-member (see 7.2). Without one, it writes the event title.
+RFC 5545 §3.6.6 requires a `DESCRIPTION` on a display and a mail alarm. A
+JSCalendar Alert has no text. The mapping writes the reminder text from the
+Alert's `iCalendar` member (see 7.2). Without one, it writes the event title.
+
+The action comes from the Alert `action` (RFC 8984 §4.5.2): `display` or absent
+writes `DISPLAY`, `email` writes `EMAIL`. RFC 8984 has no sound action: a
+`display` Alert with an `["action", {}, "text", "AUDIO"]` line in its member
+writes `AUDIO`. Stalwart stores a sound alarm from CalDAV in the same way.
 
 `drawn_alert` writes an alert only if all of these conditions are true:
 
 - The key is an `Id`.
 - The object has no members except `@type`, `trigger`, `action`,
   `acknowledged` and `iCalendar`.
-- `iCalendar` is absent, or it holds one reminder text and nothing more:
-  `{"@type": "ICalComponent", "name": "valarm", "properties": [["description", {}, "text", <text>]]}`.
-  `@type` and `name` can be absent. The value type can also be `unknown`,
-  which Stalwart writes. A text with parameters, an empty text, or any other
-  property in the member makes the alert not drawable.
-- `@type` is absent or `Alert`. `action` is absent or `display`.
+- `iCalendar` is absent, or it holds only these lines, in jCal form:
+  `{"@type": "ICalComponent", "name": "valarm", "properties": [...]}`.
+  - at most one `description` and one `summary` (`text`, no parameters)
+  - at most one `action` line with the value `AUDIO` (`text`, no parameters)
+  - any number of `attendee` lines (`cal-address`, only the parameter `cn`)
+  - at most one `attach` line (`uri`, only the parameter `fmttype`)
+  `@type` and `name` can be absent. The value type can also be `unknown` (and
+  upper case), which Stalwart writes. An empty value or any other line makes the
+  alert not drawable.
+- `@type` is absent or `Alert`. `action` is absent, `display` or `email`.
+- The lines fit the action (RFC 5545 §3.6.6): `summary` and `attendee` only on
+  `email`; `attach` only on a sound; no `description` on a sound.
 - `trigger` is an `OffsetTrigger` or an `AbsoluteTrigger`. An `OffsetTrigger`
   has no members except `@type`, `offset` and `relativeTo`. `offset` is a
   signed duration. `relativeTo` is absent, `start` or `end`. An
@@ -906,8 +920,10 @@ writes no `VALARM`.
 
 ### 7.2 Reading
 
-The mapping reads only `ACTION:DISPLAY` with a duration `TRIGGER` and a
-`RELATED` that is absent, `START` or `END`, or with a `TRIGGER;VALUE=DATE-TIME`.
+The mapping reads `ACTION:DISPLAY`, `ACTION:AUDIO` and `ACTION:EMAIL` with a
+duration `TRIGGER` and a `RELATED` that is absent, `START` or `END`, or with a
+`TRIGGER;VALUE=DATE-TIME`. `EMAIL` reads as `"action": "email"`; `DISPLAY` and
+`AUDIO` read as `"action": "display"`.
 A date-time in UTC becomes
 `{"@type": "Alert", "trigger": {"@type": "AbsoluteTrigger", "when": ...}, "action": "display"}`.
 A date-time with a `TZID` that the document defines is converted to UTC. A time that occurs twice is read as its first occurrence. A time that does not occur is read with the offset before the gap (RFC 5545 §3.3.5). An
@@ -928,7 +944,12 @@ series thus keeps its reminders for the later occurrences.
 
 The mapping drops these items on read:
 
-- `ACTION:AUDIO`, `EMAIL` and `PROCEDURE`
+- `ACTION:PROCEDURE` and other actions
+- an `EMAIL` alarm with an `ATTACH`, and an `AUDIO` alarm with more than one
+  `ATTACH` or with inline data (`ENCODING`)
+- the `DESCRIPTION` of an `AUDIO` alarm, and the `ATTACH` of a display alarm
+- the parameters of a mail recipient except `CN` (Evolution writes the
+  parameters of a meeting guest: `CUTYPE`, `ROLE`, `PARTSTAT`, `RSVP`)
 - `TRIGGER;VALUE=DATE-TIME` that names no instant: a floating time, or a
   `TZID` that the document does not define
 - `REPEAT` and the `DURATION` of the alarm (the mapping keeps only the first
@@ -936,12 +957,18 @@ The mapping drops these items on read:
 - an `ACKNOWLEDGED` with a `TZID`, or one that does not name an instant
   (RFC 9074 §6.1 does not allow it; the reminder then fires again, which is a
   smaller loss than to lose the reminder)
-- the `SUMMARY` of a display alarm (RFC 5545 does not define it)
+- the `SUMMARY` and `ATTENDEE` of a display or sound alarm (RFC 5545 does
+  not define them there)
 - vendor properties
 
 The `DESCRIPTION` of the alarm goes to the Alert's `iCalendar` member, as the
 JSCalendar to iCalendar draft does for a property that RFC 8984 does not have:
 `{"@type": "ICalComponent", "name": "valarm", "properties": [["description", {}, "text", <text>]]}`.
+The `SUMMARY` and each `ATTENDEE` of a mail alarm (as `cal-address`, with
+`{"cn": <name>}` when it has a name) go there too, and so do the `AUDIO`
+action and the `ATTACH` of a sound (as `uri`, with `{"fmttype": <type>}`). The
+lines are in name order, as Stalwart returns them. Apple names a sound of its
+own (`ATTACH;VALUE=URI:Basso`); the mapping keeps that value as it is.
 Stalwart stores the text of a `VALARM` that arrives over CalDAV in the same
 member. Stalwart returns the member only to a `CalendarEvent/get` that names
 `alerts`, so the client gets the alerts of an event a second time by name.
@@ -964,17 +991,23 @@ into one entry.
 
 ### 7.3 Saving
 
-The save replaces `alerts` whole. It does this only if `maps_alerts` is true for
-the event of the server. Without this rule, the save would delete an alert that
-the line cannot show (mail, sound, an absolute trigger that is no UTC instant, an `acknowledged` that is
-not a UTC date-time, any extra member). The mapping draws `@type`, `trigger`,
-`action` and `acknowledged`.
+The save replaces `alerts` whole if `maps_alerts` is true for the event of the
+server. Otherwise some alerts were not drawn (an absolute trigger that is no
+UTC instant, an `acknowledged` that is not a UTC date-time, a line in the
+`iCalendar` member that 7.1 does not list, any extra member). Then the save
+patches each drawn alert that changed by its key (`alerts/<key>`, RFC 8620
+§5.3), and never touches an alert that was not drawn. A new reminder that
+takes the key of an alert that was not drawn gets the next free key `a<n>`.
+The mapping draws `@type`, `trigger`, `action`, `acknowledged` and
+`iCalendar`.
+
+A reminder text that is the title before the edit is not a text of its own
+(see 7.2). The save removes only that `description` line: the subject and the
+recipients of a mail stay.
 
 Why the mapping does not do more:
 
-- An `EMAIL` alarm needs `ATTENDEE` and `SUMMARY` (RFC 5545 §3.6.6). An Alert
-  does not carry them.
-- A sound or a program has no RFC 8984 action.
+- A program has no RFC 8984 action.
 - An offset that the mapping guesses from an absolute trigger would move when
   the event moves. The mapping keeps an absolute trigger as an absolute trigger.
 
@@ -988,7 +1021,7 @@ happen:
 - `maps_alerts` is false.
 - The save refuses an override that restates `alerts`.
 
-Tests: `a_reminder_is_a_valarm_of_its_own`,
+Tests: `a_reminder_is_a_valarm_of_its_own`, `tests/alarm_actions.rs`,
 `a_reminder_the_component_cannot_show_is_flagged_rather_than_drawn`,
 `an_alarm_this_mapping_cannot_read_is_dropped_rather_than_guessed_at`,
 `an_alarm_that_names_itself_no_id_gets_a_key_of_its_own`,

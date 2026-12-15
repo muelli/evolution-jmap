@@ -97,13 +97,12 @@
 //! `current`. The edited side needs no gate, because `read_alert` only makes
 //! shapes that `drawn_alert` accepts. With these shapes, every alert maps, so
 //! the patch is a literal round trip with `edited.alerts`.
-//! `alerts_left_alone_when_current_holds_one_maps_alerts_refuses` adds an
-//! `email` alert to `current`. `drawn_alert` maps it in neither
-//! direction, so `maps_alerts(current)` is false. Then `diff_alerts` leaves the
-//! whole property alone and does not carry the one entry forward. A property
-//! that is replaced whole has no key to leave unnamed. The test checks that the
-//! patch has no `alerts` member, and that the applied `alerts` is equal to the
-//! `alerts` of `current`.
+//! `hidden_alert_kept_when_the_others_change` adds an alert with an unknown
+//! `iCalendar` line to `current`. `drawn_alert` maps it in neither direction,
+//! so `maps_alerts(current)` is false. Then `diff_alerts` patches the shown
+//! alerts by key. The test checks that the patch has no whole `alerts` member
+//! and never names the hidden key, and that the applied `alerts` is the edited
+//! alerts plus the hidden one.
 //!
 //! `start` (plain compare against the baseline): a calendar-valid date, a time
 //! of day with seconds from 0 to 59, and a constant `timeZone`. A leap second
@@ -567,13 +566,14 @@ fn arb_related() -> impl Strategy<Value = Option<&'static str>> {
     prop::option::of(Just("end"))
 }
 
-/// An Alert shape that `drawn_alert` maps in neither direction: one with the
-/// `email` action. `drawn_alert` maps only `display`.
+/// An Alert shape that `drawn_alert` maps in neither direction: one with an
+/// `iCalendar` line that no `VALARM` here states.
 fn unmappable_alert_value() -> Value {
     json!({
         "@type": "Alert",
         "trigger": {"@type": "OffsetTrigger", "offset": "-PT15M"},
-        "action": "email",
+        "action": "display",
+        "iCalendar": {"name": "valarm", "properties": [["x-sms", {}, "text", "+4912345"]]},
     })
 }
 
@@ -1301,11 +1301,13 @@ proptest! {
     }
 
     #[test]
-    fn alerts_left_alone_when_current_holds_one_maps_alerts_refuses(
+    fn hidden_alert_kept_when_the_others_change(
         mut alerts in arb_alerts(),
         new in arb_alerts(),
     ) {
         alerts.insert("unmappable".to_owned(), unmappable_alert_value());
+        let mut wanted = new.clone();
+        wanted.insert("unmappable".to_owned(), unmappable_alert_value());
         let mut current = base();
         current.alerts = Some(alerts);
         let mut new_event = base();
@@ -1314,12 +1316,13 @@ proptest! {
 
         let patch = diff(&current, &edited);
         prop_assert!(!patch.contains_key("alerts"), "patch was: {:?}", patch);
+        prop_assert!(!patch.contains_key("alerts/unmappable"), "patch was: {:?}", patch);
 
         let mut value = serde_json::to_value(&current).expect("CalendarEvent always serializes");
         apply_patch(&mut value, &patch);
         let applied: CalendarEvent =
             serde_json::from_value(value).expect("a patched CalendarEvent always parses");
-        prop_assert_eq!(applied.alerts, current.alerts);
+        prop_assert_eq!(applied.alerts, Some(wanted));
     }
 
     #[test]

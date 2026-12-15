@@ -84,7 +84,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use jmap_ical::event::{
-    OWNER_ROLE, PARTICIPANT_ROLES, alert_text, calendar_address, known_privacy,
+    AlarmLines, OWNER_ROLE, PARTICIPANT_ROLES, alarm_lines, calendar_address, drawn_alert,
+    known_privacy, uses_default_alerts,
 };
 use jmap_ical::{
     event_to_ical, ical_to_event, maps_alerts, maps_keyword, maps_locations, maps_recurrence_rule,
@@ -660,20 +661,23 @@ fn diff_keywords(
     );
 }
 
-/// Replaces the reminders of the event whole, like [`diff_keywords`] and unlike
+/// Replaces the reminders of the event whole, like [`diff_keywords`], when the
+/// document showed all of them; else patches each shown reminder by its key, like
 /// [`diff_locations`].
 ///
 /// A `VALARM` states all the content of an RFC 8984 Alert that this mapping
-/// carries (its action and its trigger). Thus no entry has data to keep and no key
-/// to patch into. To clear the reminders, the patch sends `"alerts": null`, which
-/// is RFC 8984 §4.5.2's default of no reminders.
+/// carries (its action, its trigger and the lines of its `iCalendar` member). Thus
+/// no entry has data to keep. To clear the reminders, the patch sends
+/// `"alerts": null`, which is RFC 8984 §4.5.2's default of no reminders.
 ///
 /// The function asks [`maps_alerts`] about the server's event, not only about its
-/// map. Some alerts were not shown (one at an absolute time, one that sends mail,
-/// one acknowledged at no UTC time), and a replacement would delete them. When
-/// `useDefaultAlerts` is true, clients ignore the property, so nothing is worth
-/// writing. The *edited* side needs no check: each of its alerts comes from a
-/// `VALARM` that this crate writes again, key included.
+/// map. Some alerts were not shown (one with a member this mapping does not draw,
+/// one acknowledged at no UTC time), and a replacement would delete them. Then
+/// each shown reminder that changed is sent as `alerts/<key>`, and a reminder that
+/// was not shown is never touched. When `useDefaultAlerts` is true, clients ignore
+/// the property, so nothing is worth writing. The *edited* side needs no check:
+/// each of its alerts comes from a `VALARM` that this crate writes again, key
+/// included.
 ///
 /// This applies to the series only. An instance that the user edits alone states
 /// its own `VALARM`s, and the override from [`diff_overrides`] carries them. The
@@ -686,22 +690,68 @@ fn diff_alerts(
     baseline: &CalendarEvent,
     edited: &CalendarEvent,
 ) {
-    if !maps_alerts(current) {
+    if uses_default_alerts(current) {
         return;
     }
     let edited_alerts = without_old_title(edited.alerts.as_ref(), baseline.title.as_deref());
     if non_empty_map(baseline.alerts.as_ref()) == non_empty_map(edited_alerts.as_ref()) {
         return;
     }
-    patch.insert(
-        "alerts".to_owned(),
-        match non_empty_map(edited_alerts.as_ref()) {
-            // Serialising a map from this crate's reader cannot fail: each alert
-            // holds objects of strings.
-            Some(alerts) => serde_json::to_value(alerts).unwrap_or(Value::Null),
-            None => Value::Null,
-        },
-    );
+    if maps_alerts(current) {
+        patch.insert(
+            "alerts".to_owned(),
+            match non_empty_map(edited_alerts.as_ref()) {
+                // Serialising a map from this crate's reader cannot fail: each
+                // alert holds objects of strings.
+                Some(alerts) => serde_json::to_value(alerts).unwrap_or(Value::Null),
+                None => Value::Null,
+            },
+        );
+        return;
+    }
+    // A reminder that was not shown is on the server, so `alerts` is not null and
+    // a patch by key (RFC 8620 §5.3) can reach into it.
+    let Some(server) = current.alerts.as_ref() else {
+        return;
+    };
+    let hidden = |key: &str| {
+        server
+            .get(key)
+            .is_some_and(|alert| drawn_alert(key, alert, None).is_none())
+    };
+    let shown = baseline.alerts.clone().unwrap_or_default();
+    let mut wanted = edited_alerts.unwrap_or_default();
+    // A new reminder under the key of a hidden one gets a free key of its own.
+    let taken: BTreeSet<String> = server
+        .keys()
+        .chain(shown.keys())
+        .chain(wanted.keys())
+        .cloned()
+        .collect();
+    let mut free = (1..)
+        .map(|n| format!("a{n}"))
+        .filter(|key| !taken.contains(key));
+    for key in wanted.keys().cloned().collect::<Vec<_>>() {
+        if hidden(&key)
+            && !shown.contains_key(&key)
+            && let (Some(alert), Some(new_key)) = (wanted.remove(&key), free.next())
+        {
+            wanted.insert(new_key, alert);
+        }
+    }
+    let keys: BTreeSet<&String> = shown.keys().chain(wanted.keys()).collect();
+    for key in keys.into_iter().filter(|key| !hidden(key)) {
+        match (shown.get(key), wanted.get(key)) {
+            (was, now) if was == now => {}
+            (_, Some(alert)) => {
+                patch.insert(format!("alerts/{key}"), alert.clone());
+            }
+            (Some(_), None) => {
+                patch.insert(format!("alerts/{key}"), Value::Null);
+            }
+            (None, None) => {}
+        }
+    }
 }
 
 /// The edited reminders without a reminder text that is the title before the edit.
@@ -709,19 +759,30 @@ fn diff_alerts(
 /// The `VALARM` shows the title when the reminder has no text of its own. EDS
 /// changes that text with the title, but a program that only changes `SUMMARY`
 /// leaves the old title there, and the reader takes it as a text of its own.
+/// Only the text goes: the subject and the recipients of a mail stay.
 fn without_old_title(
     alerts: Option<&BTreeMap<String, Value>>,
     old_title: Option<&str>,
 ) -> Option<BTreeMap<String, Value>> {
     let mut alerts = alerts?.clone();
     for alert in alerts.values_mut() {
-        let stale = alert
-            .get("iCalendar")
-            .and_then(alert_text)
-            .is_some_and(|text| Some(text) == old_title);
-        if let (true, Some(alert)) = (stale, alert.as_object_mut()) {
-            alert.remove("iCalendar");
-        }
+        let rest = match alert.get("iCalendar").and_then(alarm_lines) {
+            Some(lines) if lines.description.is_some() && lines.description == old_title => {
+                AlarmLines {
+                    description: None,
+                    ..lines
+                }
+                .member()
+            }
+            _ => continue,
+        };
+        let Some(alert) = alert.as_object_mut() else {
+            continue;
+        };
+        match rest {
+            Some(member) => alert.insert("iCalendar".to_owned(), member),
+            None => alert.remove("iCalendar"),
+        };
     }
     Some(alerts)
 }
