@@ -41,9 +41,30 @@ Three mutants, all `Unviable` (none compile), no action needed:
 - `<impl ObjectSubclass for JmapConfigLookup>::interfaces`'s body replaced
   with `vec![Default::default()]`: `InterfaceDecl` has no `Default` impl.
 
+`new_result`'s `target.port != 0` (line 650) replaced with `==` survives
+`cargo test` (2026-12-16). The branch decides whether the built
+`EConfigLookupResult` queues an `Authentication` "port" property at all; a
+test can only observe this by letting the result's `configure_source` vfunc
+write it onto a real `ESource`, the same vfunc `tests/backend.rs`'s
+`class_init_displaces_the_inherited_auto_configure` says "needs a real
+`EConfigLookup` and a collection source bound to a page, so only a
+functional test can do it". `jmap-functional`'s
+`a_real_config_lookup_discovers_and_configures_an_oauth2_jmap_account`
+reaches `configure_source` and does check the written port, but only
+through the `servers` override, which always names the mock's own
+ephemeral, non-zero port (`target.port != 0`, the `true` arm). The `false`
+arm (`target.port == 0`, no explicit port) is the bare email-domain
+fallback's own shape: it needs that fallback to reach a real server on the
+*default* HTTPS port 443, which neither this crate's unit tests nor the
+mock-backed functional test can set up (binding 443 needs a privileged
+process, and the fallback's whole point is skipping the `servers`
+override). Out of scope for this mutation-testing session; re-check if the
+functional harness ever gains a way to bind a mock on 443 or to fake the
+domain-fallback path end to end.
+
 ## `src/oauth2.rs`
 
-`crates/jmap-config/src/oauth2.rs:450:5` (`ensure_registered`'s
+`crates/jmap-config/src/oauth2.rs:427:5` (`ensure_registered`'s
 `#[cfg(eds_oauth2_dynamic)]` arm): the body survives replaced with `()`,
 reported MISSED rather than Unviable. Spurious for the same reason as
 `jmap-mail/src/sasl.rs`'s `sasl_type`/`auth_type` entries: `eds_oauth2_dynamic`
