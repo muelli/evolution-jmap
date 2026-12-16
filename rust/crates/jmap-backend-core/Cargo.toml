@@ -28,7 +28,7 @@ testing = []
 eds-sys = { workspace = true }
 evolution-jmap-client = { workspace = true, features = ["websocket"] }
 evolution-jmap-object-sync = { workspace = true }
-evolution-jmap-proto = { workspace = true }
+jmap-proto = { workspace = true }
 glib-sys = { workspace = true }
 gobject-sys = { workspace = true }
 gio-sys = { workspace = true }
@@ -40,7 +40,7 @@ tracing-journald = { workspace = true }
 [dev-dependencies]
 # The tests for `push`'s pump use a real EventSource connection, which needs
 # a real server. The mock needs no EDS headers of its own.
-evolution-jmap-mock = { workspace = true }
+jmap-mock = { workspace = true }
 evolution-jmap-tracing-capture = { workspace = true }
 serde_json = { workspace = true }
 base64 = { workspace = true }

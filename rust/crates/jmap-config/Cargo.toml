@@ -84,5 +84,5 @@ jmap-backend-collection = { workspace = true }
 jmap-mail = { workspace = true }
 # The tests of `oauth2_setup` run discovery and registration against a served
 # deployment, not against a transport mocked by hand.
-evolution-jmap-mock = { workspace = true }
+jmap-mock = { workspace = true }
 evolution-jmap-tracing-capture = { workspace = true }

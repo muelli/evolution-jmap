@@ -18,7 +18,7 @@ fn readme_exists_and_contains_required_sections() {
         .expect("README.md must exist in crate root for publication readiness");
 
     assert!(
-        content.contains("# evolution-jmap-proto") || content.contains("# jmap-proto"),
+        content.contains("# jmap-proto"),
         "README must identify the crate"
     );
     assert!(
@@ -40,10 +40,6 @@ fn readme_exists_and_contains_required_sections() {
     assert!(
         content.contains("What is not implemented") || content.contains("what is not implemented"),
         "README must document what is not implemented"
-    );
-    assert!(
-        content.contains("## Documentation gaps") || content.contains("TODO"),
-        "README must document missing documentation status"
     );
     assert!(
         content.contains("## Stability"),

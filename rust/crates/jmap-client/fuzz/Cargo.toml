@@ -20,7 +20,7 @@ path = ".."
 default-features = false
 features = ["websocket"]
 
-[dependencies.evolution-jmap-proto]
+[dependencies.jmap-proto]
 path = "../../jmap-proto"
 features = ["mail", "contacts", "calendars", "principals"]
 

@@ -57,7 +57,7 @@ and what is still open.
 you can use it to try the add-on without a real account:
 
 ```bash
-cd rust && cargo run -p evolution-jmap-mock --bin jmap-mockd
+cd rust && cargo run -p jmap-mock --bin jmap-mockd
 curl -s http://127.0.0.1:8080/.well-known/jmap | jq .
 ```
 

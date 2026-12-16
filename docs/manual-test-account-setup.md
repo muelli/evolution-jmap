@@ -36,7 +36,7 @@ offered. If you edit a field, *Next* becomes sensitive or insensitive at once.
 ## 1. Start the mock server
 
 ```console
-$ cargo run --manifest-path rust/Cargo.toml -p evolution-jmap-mock --bin jmap-mockd -- --oauth2
+$ cargo run --manifest-path rust/Cargo.toml -p jmap-mock --bin jmap-mockd -- --oauth2
 jmap-mockd listening on http://127.0.0.1:8080
 ```
 

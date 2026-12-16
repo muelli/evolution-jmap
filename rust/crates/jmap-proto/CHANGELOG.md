@@ -5,15 +5,21 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 # Changelog
 
-All notable changes to the `evolution-jmap-proto` crate will be documented in this file.
+All notable changes to the `jmap-proto` crate will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-16
+
 ### Changed
+- First release on crates.io. From this release on, the crate gets its version
+  numbers independently of the evolution-jmap plugin.
+- The crate is now called `jmap-proto`. It was `evolution-jmap-proto`.
 - The license is now AGPL-3.0-or-later. It was GPL-3.0-or-later.
+- The package contains the license text.
 
 ## [0.8.1] - 2026-12-05
 

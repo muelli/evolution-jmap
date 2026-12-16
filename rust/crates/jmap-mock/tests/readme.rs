@@ -17,7 +17,7 @@ fn readme_exists_and_covers_release_topics() {
         .expect("README.md must exist in crate root for publication readiness");
 
     assert!(
-        content.contains("# evolution-jmap-mock"),
+        content.contains("# jmap-mock"),
         "README must identify the crate"
     );
     assert!(

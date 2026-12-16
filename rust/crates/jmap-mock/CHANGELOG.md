@@ -5,7 +5,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 # Changelog
 
-All notable changes to the `evolution-jmap-mock` crate are documented in this file.
+All notable changes to the `jmap-mock` crate are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
@@ -13,6 +13,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ## [Unreleased]
 
 ### Changed
+- The crate is now called `jmap-mock`. It was `evolution-jmap-mock`.
 - The license is now AGPL-3.0-or-later. It was GPL-3.0-or-later.
 - The crate no longer depends on `evolution-jmap-ical` and `evolution-jmap-vcard`,
   and the `parse` feature is removed. `vcard_parser()`, `ical_parser()` and

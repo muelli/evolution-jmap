@@ -2,11 +2,11 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
 [package]
-name = "evolution-jmap-mock"
+name = "jmap-mock"
 description = "Stateful in-memory mock JMAP server for testing"
-repository = "https://gitlab.gnome.org/GNOME/evolution-jmap"
+repository = "https://github.com/muelli/evolution-jmap"
 readme = "README.md"
-documentation = "https://docs.rs/evolution-jmap-mock"
+documentation = "https://docs.rs/jmap-mock"
 keywords = ["jmap", "mock", "test", "email", "calendar"]
 categories = ["development-tools::testing", "email", "network-programming"]
 version.workspace = true
@@ -49,7 +49,7 @@ default = ["sieve-parse"]
 sieve-parse = ["dep:sieve"]
 
 [dependencies]
-evolution-jmap-proto = { path = "../jmap-proto", version = "0.8.2-rc.1" }
+jmap-proto = { path = "../jmap-proto", version = "0.9" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tiny_http = { workspace = true }

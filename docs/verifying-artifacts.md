@@ -97,7 +97,7 @@ git checkout <tag>
 export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
 cd rust
 export RUSTFLAGS="--remap-path-prefix=$PWD=/build --remap-path-prefix=$HOME/.cargo=/cargo"
-cargo build --release --locked -p evolution-jmap-mock
+cargo build --release --locked -p jmap-mock
 sha256sum target/release/jmap-mockd   # compare against SHA256SUMS
 ```
 

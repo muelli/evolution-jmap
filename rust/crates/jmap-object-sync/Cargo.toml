@@ -18,6 +18,6 @@ name = "jmap_object_sync"
 
 [dependencies]
 evolution-jmap-client = { workspace = true }
-evolution-jmap-proto = { workspace = true }
+jmap-proto = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }

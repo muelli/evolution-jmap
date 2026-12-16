@@ -1,0 +1,104 @@
+# SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Push a tag like jmap-proto-v0.9.0 to publish that crate to
+# crates.io. Run it by hand (workflow_dispatch) to verify a crate without
+# publishing it. Plugin releases use v* tags and release.yml instead.
+name: crates-publish
+
+on:
+  push:
+    tags: ["jmap-proto-v*"]
+  workflow_dispatch:
+    inputs:
+      crate:
+        description: "Package to verify, for example jmap-proto"
+        required: true
+
+permissions: {}
+
+concurrency:
+  group: crates-publish-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  # Only these packages can be published from this workflow.
+  PUBLISHABLE: "jmap-proto"
+
+jobs:
+  verify:
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    outputs:
+      crate: ${{ steps.which.outputs.crate }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: which
+        name: Crate and version from the tag
+        env:
+          INPUT_CRATE: ${{ inputs.crate }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            crate="${GITHUB_REF_NAME%-v*}"
+            version="${GITHUB_REF_NAME##*-v}"
+          else
+            crate="$INPUT_CRATE"
+            version=""
+          fi
+          case " $PUBLISHABLE " in
+            *" $crate "*) ;;
+            *) echo "$crate is not in PUBLISHABLE: $PUBLISHABLE"; exit 1 ;;
+          esac
+          echo "crate=$crate" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - run: rustup toolchain install
+        working-directory: rust
+      - name: Tag matches Cargo.toml
+        if: github.event_name == 'push'
+        working-directory: rust
+        env:
+          CRATE: ${{ steps.which.outputs.crate }}
+          VERSION: ${{ steps.which.outputs.version }}
+        run: |
+          actual=$(cargo metadata --no-deps --format-version 1 \
+            | jq -r --arg c "$CRATE" '.packages[] | select(.name == $c) | .version')
+          [ "$actual" = "$VERSION" ] || { echo "tag says $VERSION, Cargo.toml says $actual"; exit 1; }
+      - name: Package, then build and test the package outside the workspace
+        working-directory: rust
+        env:
+          CRATE: ${{ steps.which.outputs.crate }}
+        run: |
+          cargo package -p "$CRATE" --locked
+          mkdir -p "$RUNNER_TEMP/unpacked"
+          tar -xzf target/package/"$CRATE"-*.crate -C "$RUNNER_TEMP/unpacked"
+          cd "$RUNNER_TEMP"/unpacked/"$CRATE"-*
+          cargo test --locked
+
+  # Uses a short-lived token from GitHub's OIDC login (trusted publishing), so
+  # no long-lived secret is stored. On crates.io, each crate names this
+  # repository, this workflow and the crates-io environment as its publisher.
+  publish:
+    if: github.event_name == 'push'
+    needs: verify
+    runs-on: ubuntu-26.04
+    environment: crates-io
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+        working-directory: rust
+      - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+        id: auth
+      - run: cargo publish -p "$CRATE" --locked
+        working-directory: rust
+        env:
+          CRATE: ${{ needs.verify.outputs.crate }}
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}

@@ -1,0 +1,47 @@
+# SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Fail when a change breaks the public API of a crate that is on crates.io,
+# unless the version in its Cargo.toml was bumped to allow the break.
+name: semver
+
+on:
+  push:
+    branches: [master]
+    paths: ["rust/crates/jmap-proto/**", "rust/Cargo.toml"]
+  pull_request:
+    paths: ["rust/crates/jmap-proto/**", "rust/Cargo.toml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: semver-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-26.04
+    strategy:
+      fail-fast: false
+      matrix:
+        crate: [jmap-proto]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: published
+        name: Is there a release to compare with
+        env:
+          CRATE: ${{ matrix.crate }}
+        run: |
+          status=$(curl -s -o /dev/null -w '%{http_code}' \
+            -A 'evolution-jmap-ci (https://github.com/muelli/evolution-jmap)' \
+            "https://crates.io/api/v1/crates/$CRATE")
+          echo "on-crates-io=$([ "$status" = 200 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+      - if: steps.published.outputs.on-crates-io == 'true'
+        uses: obi1kenobi/cargo-semver-checks-action@ca1782ea2c032f531b2c3fc696c447fa4962536d # v2.10
+        with:
+          manifest-path: rust/Cargo.toml
+          package: ${{ matrix.crate }}

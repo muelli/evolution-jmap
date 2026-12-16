@@ -3,9 +3,9 @@ SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
 SPDX-License-Identifier: AGPL-3.0-or-later
 -->
 
-# evolution-jmap-mock
+# jmap-mock
 
-`evolution-jmap-mock` provides an in-memory JMAP test server and the `jmap-mockd`
+`jmap-mock` provides an in-memory JMAP test server and the `jmap-mockd`
 binary for integration tests.
 
 ## What It Is
@@ -108,7 +108,7 @@ fn main() {
 Run it with:
 
 ```sh
-cargo run -p evolution-jmap-mock --example client_smoke
+cargo run -p jmap-mock --example client_smoke
 ```
 
 ## Publication gate
