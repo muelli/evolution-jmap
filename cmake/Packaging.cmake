@@ -175,6 +175,7 @@ set(EXPECTED_PACKAGE_FILES
 	${EDS_REGISTRY_MODULE_DIR}/module-jmap-backend.so
 	${EVOLUTION_MODULE_DIR}/module-jmap-configuration.so
 	${CMAKE_INSTALL_PREFIX}/share/gtksourceview-4/language-specs/sieve.lang
+	${CMAKE_INSTALL_PREFIX}/share/metainfo/org.gnome.Evolution.Extension.evolution-jmap.metainfo.xml
 	/usr/share/doc/${PACKAGE_NAME}/changelog.gz
 	/usr/share/doc/${PACKAGE_NAME}/copyright
 	/usr/share/doc/${PACKAGE_NAME}/third-party-notices
@@ -186,6 +187,17 @@ set(EXPECTED_PACKAGE_FILES
 list(APPEND EXPECTED_PACKAGE_FILES ${INSTALLED_CATALOGUES})
 
 string(REPLACE ";" "|" _expected_package_files "${EXPECTED_PACKAGE_FILES}")
+
+# Checks the AppStream metadata against the spec, the same check Flathub and
+# a distribution's QA run before they list the add-on.
+find_program(APPSTREAMCLI_EXECUTABLE appstreamcli)
+if(APPSTREAMCLI_EXECUTABLE)
+	add_test(
+		NAME appstream-metainfo
+		COMMAND ${APPSTREAMCLI_EXECUTABLE} validate --strict --no-net
+			"${CMAKE_SOURCE_DIR}/data/org.gnome.Evolution.Extension.evolution-jmap.metainfo.xml"
+	)
+endif()
 
 add_test(
 	NAME package-deb

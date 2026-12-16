@@ -149,7 +149,7 @@ fn an_edited_scheduling_address_keeps_its_members() {
         &fixture,
         &id,
         |line| {
-            Some(if line.starts_with("CALADRURI") {
+            Some(if line.starts_with("X-EVOLUTION-CALADRURI") {
                 line.replace("mailto:alex@example.com", "mailto:alex@work.example")
             } else {
                 line.to_owned()
@@ -228,7 +228,7 @@ fn a_removed_scheduling_address_is_sent() {
     let vcard = edited_vcard(
         &fixture,
         &id,
-        |line| (!line.starts_with("CALADRURI")).then(|| line.to_owned()),
+        |line| (!line.starts_with("X-EVOLUTION-CALADRURI")).then(|| line.to_owned()),
         &[],
     );
 

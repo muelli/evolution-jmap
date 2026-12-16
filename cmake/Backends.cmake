@@ -138,3 +138,11 @@ install(FILES ${CMAKE_SOURCE_DIR}/rust/crates/jmap-ui/sieve.lang
 	DESTINATION ${CMAKE_INSTALL_PREFIX}/share/gtksourceview-4/language-specs
 	COMPONENT config-module
 )
+
+# AppStream metadata, so GNOME Software, KDE Discover and Flathub can list the
+# add-on. The id matches the Flatpak extension ref (packaging/flatpak), so
+# both describe the same component.
+install(FILES ${CMAKE_SOURCE_DIR}/data/org.gnome.Evolution.Extension.evolution-jmap.metainfo.xml
+	DESTINATION ${CMAKE_INSTALL_PREFIX}/share/metainfo
+	COMPONENT config-module
+)
