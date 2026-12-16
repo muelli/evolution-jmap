@@ -13,6 +13,9 @@ SPDX-License-Identifier: GPL-3.0-or-later
   RFC 5545 `x-name` syntax (such as quotes, spaces, dots, or line breaks)
   could break iCalendar round-trips or inject extra lines on export. The
   iCalendar passthrough now keeps only valid RFC 5545 `X-` property names.
+- A certificate or PGP key that the user added to or removed from an
+  existing contact on the Certificates tab did not reach the server. Now it
+  does. The other keys of the contact keep their order and their data.
 - A contact photo that the server stores as a blob with an upper-case media
   type, for example `IMAGE/JPEG`, now shows in Evolution. Before, it stayed
   hidden.

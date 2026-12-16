@@ -30,7 +30,7 @@ This table shows where the code lives:
 1. **Edits are patches, not replacements.** `jmap-vcard` maps only what the
    contact editor of Evolution shows. It does not write other JSContact data to
    the vCard. Examples of such data are `preferredLanguages`, `localizations`,
-   `cryptoKeys`, `pronouns` and unmapped relations. `jmap-book-sync` saves with
+   `pronouns` and unmapped relations. `jmap-book-sync` saves with
    a PatchObject that names only mapped paths that the user edited. The other
    data therefore stays on the server.
 2. **Predicates guard properties that the mapping shows only in part.** A
@@ -107,7 +107,7 @@ This table shows where the code lives:
 | **`SOUND`** | `TYPE`, `ENCODING=b`, `VALUE=uri`, `MEDIATYPE` | `card.media` (`kind: "sound"`) | | `states_media` | Dropped by design from vCard 3.0. `states_media` permits only `kind: "photo"`. The reader ignores audio payloads and URIs on input. They do not corrupt photos. `PatchObject` preserves the server `sound` media entries. |
 | **`AGENT`** | `VALUE=uri`, text, nested vCard | `card.related_to` (`relation: { "agent": true }`) | | `states_spouse`, `states_manager`, `states_assistant` | Dropped by design from vCard 3.0 output. RFC 6350 deprecates and removes it. The reader ignores nested vCards, URIs and text on input. They do not corrupt the surrounding card. They do not pollute `card.extra`. `PatchObject` preserves the server `relatedTo` agent entries. |
 | **`LOGO`** | `TYPE`, `ENCODING=b`, `VALUE=uri` | `card.media` (`kind: "logo"`) | `E_CONTACT_LOGO` (no UI) | `states_media` | Dropped by design from vCard 3.0. The Evolution editor supports only the personal photo (`E_CONTACT_PHOTO`). `PatchObject` preserves the server `logo` entries. |
-| **`KEY`** | `X-JMAP-KEY`, `TYPE` (`X509`, `PGP`), `ENCODING=b`, `VALUE=uri`, `MEDIATYPE`, `PREF` | `card.crypto_keys` (RFC 9553 §2.6.1) | `E_CONTACT_X509_CERT`, `E_CONTACT_PGP_CERT` (Certificates tab) | `states_crypto_key`, `same_crypto_key`, `read_crypto_key` | Inline base64 `data:` keys emit with `ENCODING=b` and `TYPE=X509` or `TYPE=PGP` (omitting `TYPE` for unknown media types). Remote URIs (`http`, `https`, `openpgp4fpr`, `ldap`, `ldaps`) emit with `VALUE=uri` and no `TYPE` so EDS does not parse URL text as certificate bytes. Entries are sorted by `(pref, key)`. Update saves keep server `cryptoKeys` untouched until `jmap-book-sync` diffs them. |
+| **`KEY`** | `X-JMAP-KEY`, `TYPE` (`X509`, `PGP`), `ENCODING=b`, `VALUE=uri`, `MEDIATYPE`, `PREF` | `card.crypto_keys` (RFC 9553 §2.6.1) | `E_CONTACT_X509_CERT`, `E_CONTACT_PGP_CERT` (Certificates tab) | `states_crypto_key`, `same_crypto_key`, `read_crypto_key` | Inline base64 `data:` keys emit with `ENCODING=b` and `TYPE=X509` or `TYPE=PGP` (omitting `TYPE` for unknown media types). Remote URIs (`http`, `https`, `openpgp4fpr`, `ldap`, `ldaps`) emit with `VALUE=uri` and no `TYPE` so EDS does not parse URL text as certificate bytes. Entries are sorted by `(pref, key)`. A save adds and removes entries. It pairs the entries by the line, because the contact editor writes each `X509` and `PGP` line again with no `X-JMAP-KEY` and no `PREF`. A paired entry keeps its key, `pref` and other members. |
 | **`itemN.PROPERTY`** | `X-ABLabel` companion | (associated property) | (associated EDS slot) | `clean_apple_label`, `vcard_to_card`, `group_labelled_entries` | Apple property groups (RFC 2426 §2.1.1). `calcard` parses the group prefix. The companion `X-ABLabel` maps contexts (`Work`, `Home`), features (`Mobile`, `Pager`, `Fax`) or custom labels. Output puts each entry with a custom label in its own `itemN` group with an `X-ABLabel` line. |
 | **`X-ABLabel`** | | `label` (or `extra["label"]`), mapped context/feature, or `extra["evolution-jmap.org:label"]` on `anniversaries` | | `clean_apple_label`, `vcard_to_card` | Apple label annotation. The mapping unwraps the markers (`_$!<Label>!$_`). Standard labels map to JSContact contexts and features. The mapping preserves custom labels on every RFC 9553 Resource type (`card.emails`, `phones`, `addresses`, `links`, `calendars`, `scheduling_addresses`, `online_services`): `label` where the type has one, `extra["label"]` otherwise. `card.anniversaries` has no `label`; a custom `X-ABDATE` label keeps its text in `extra["evolution-jmap.org:label"]` instead of corrupting `kind`. Output writes each custom label back as a grouped `X-ABLabel` (`card_to_vcard`, `writes_as_apple_label`). A label that the input maps to a context, a feature or a kind (for example `Work`) is not written: it would read back as that type. |
 | **`X-ABRELATEDNAMES`** | `X-ABLabel` | `card.related_to` (Key = Person Name) | `E_CONTACT_SPOUSE`, `_MANAGER`, `_ASSISTANT` | `clean_apple_label`, `vcard_to_card` | Apple relationship property. The group companion `X-ABLabel` selects the relation type (`spouse`, `manager`, `assistant`, custom). Output normalizes to the standard `X-EVOLUTION-*` properties. |
@@ -344,6 +344,12 @@ it.
   `TYPE=PGP` normalizes to `application/pgp-keys`.
 - `states_crypto_key` and `same_crypto_key` share the rendered-form decision
   point so base64 padding and X.509/PGP MIME aliases do not create false diffs.
+- On save, `jmap-book-sync` (`diff_crypto_keys`) pairs each `KEY` line with a
+  server entry that renders to the same line, and not by key. The Evolution
+  contact editor writes each `X509` and `PGP` line again on every save, with
+  no `X-JMAP-KEY` and no `PREF`. A line with no pair is an addition, a server
+  entry with no line is a removal, and a replaced certificate is both. A key
+  that the vCard cannot show (for example a `blobId` key) stays.
 
 ---
 

@@ -6,9 +6,9 @@
 //! The save patches the card and does not replace it, because a vCard is a
 //! lossy view of a JSContact card. The mapping keeps UID, FN, N, NICKNAME,
 //! EMAIL, TEL, ADR, LABEL, ORG, TITLE, ROLE, NOTE, URL, CALURI, FBURL, PHOTO,
-//! CATEGORIES, the instant-messaging `X-` lines, the spouse line and the two
-//! date lines. It drops all other properties (for example preferred languages,
-//! speak-to-as and crypto keys). A whole-card replace would delete them.
+//! KEY, CATEGORIES, the instant-messaging `X-` lines, the spouse line and the
+//! two date lines. It drops all other properties (for example preferred
+//! languages and speak-to-as). A whole-card replace would delete them.
 //!
 //! The mapped properties are also lossy:
 //!
@@ -53,6 +53,9 @@
 //! - `media` entries have no surviving key. The save compares what the `PHOTO`
 //!   line states, not the members. The user can edit only the first picture
 //!   (see `diff_media`).
+//! - `cryptoKeys` entries have no surviving key either. The contact editor
+//!   writes each certificate line again on every save. The save pairs the
+//!   entries by what the `KEY` line states (see `diff_crypto_keys`).
 //! - `anniversaries` entries have no surviving key: EDS rebuilds a birthday
 //!   line from a structured field and drops `X-JMAP-KEY`. The save finds the
 //!   entry by the date kind and patches the date member by member. This keeps
@@ -94,17 +97,19 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use jmap_proto::contacts::{
     Address, AddressComponent, Anniversary, Calendar, ContactCard, ContactEmail, ContactPhone,
-    Link, Media, Name, Nickname, Note, OnlineService, OrgUnit, Organization, Relation, Title,
+    CryptoKey, Link, Media, Name, Nickname, Note, OnlineService, OrgUnit, Organization, Relation,
+    Title,
 };
 use jmap_vcard::{
     VENDOR_BARE_MEMBERS, VENDOR_MEMBER_DETAILS, address_label, anniversary_date, maps_context,
     maps_phone_feature, online_service_handle, online_service_uri, restore_address_components,
-    restore_name_components, same_photo, same_service, states_a_point_in_time, states_address,
-    states_address_component, states_anniversary, states_assistant, states_calendar,
-    states_context, states_email, states_group_kind, states_keyword, states_link, states_manager,
-    states_media, states_member, states_name, states_name_component, states_nickname, states_note,
-    states_online_service, states_org_unit, states_organization, states_phone,
-    states_phone_feature, states_spouse, states_title, title_kind,
+    restore_name_components, same_crypto_key, same_photo, same_service, states_a_point_in_time,
+    states_address, states_address_component, states_anniversary, states_assistant,
+    states_calendar, states_context, states_crypto_key, states_email, states_group_kind,
+    states_keyword, states_link, states_manager, states_media, states_member, states_name,
+    states_name_component, states_nickname, states_note, states_online_service, states_org_unit,
+    states_organization, states_phone, states_phone_feature, states_spouse, states_title,
+    title_kind,
 };
 use serde_json::{Map, Value, json};
 
@@ -164,6 +169,11 @@ pub fn diff(current: &ContactCard, edited: &ContactCard) -> Map<String, Value> {
         edited.calendars.as_ref(),
     );
     diff_media(&mut patch, current.media.as_ref(), edited.media.as_ref());
+    diff_crypto_keys(
+        &mut patch,
+        current.crypto_keys.as_ref(),
+        edited.crypto_keys.as_ref(),
+    );
     diff_online_services(
         &mut patch,
         current.online_services.as_ref(),
@@ -1083,6 +1093,71 @@ fn diff_media(
             }
         },
     );
+}
+
+/// Patches the certificates and public keys (RFC 9553 §2.6.1).
+///
+/// The Certificates tab of the Evolution contact editor removes each `KEY`
+/// line with `TYPE=X509` or `TYPE=PGP` on every save. Then it writes the list
+/// again with no `X-JMAP-KEY` and no `PREF` (`extract_certs` in
+/// `e-contact-editor.c`). Thus [`rekey_crypto_keys`] pairs the entries by the
+/// line. A paired entry is unchanged, so the save keeps its `pref` and the
+/// members the line cannot show. An entry with no pair is an addition or a
+/// removal. The editor can also replace the bytes of a certificate, but that
+/// edit has no key either, so it is a removal and an addition.
+fn diff_crypto_keys(
+    patch: &mut Map<String, Value>,
+    current: Option<&BTreeMap<String, CryptoKey>>,
+    edited: Option<&BTreeMap<String, CryptoKey>>,
+) {
+    let edited = rekey_crypto_keys(current, edited);
+    // A paired entry states the same line, so it has nothing to patch.
+    diff_entries(
+        patch,
+        "cryptoKeys",
+        current,
+        edited.as_ref(),
+        states_crypto_key,
+        |_, _, _, _| {},
+    );
+}
+
+/// Gives each edited crypto key the key of a server entry with the same line,
+/// and gives an addition a key that no server entry has.
+///
+/// The reader names a keyless line `k1`, `k2` and so on. Such a key can name a
+/// different server entry, so a key alone does not pair two entries.
+fn rekey_crypto_keys(
+    current: Option<&BTreeMap<String, CryptoKey>>,
+    edited: Option<&BTreeMap<String, CryptoKey>>,
+) -> Option<BTreeMap<String, CryptoKey>> {
+    let edited = edited?;
+    let empty = BTreeMap::new();
+    let current = current.unwrap_or(&empty);
+    let mut unclaimed: Vec<(&String, &CryptoKey)> = current
+        .iter()
+        .filter(|(_, entry)| states_crypto_key(entry))
+        .collect();
+    let mut taken: BTreeSet<String> = current.keys().cloned().collect();
+    let mut rekeyed = BTreeMap::new();
+    let mut added = Vec::new();
+    for (key, entry) in edited {
+        match unclaimed
+            .iter()
+            .position(|(_, old)| same_crypto_key(old, entry))
+        {
+            Some(index) => {
+                rekeyed.insert(unclaimed.remove(index).0.clone(), entry.clone());
+            }
+            None => added.push((key, entry)),
+        }
+    }
+    for (key, entry) in added {
+        let key = free_key(key, &taken);
+        taken.insert(key.clone());
+        rekeyed.insert(key, entry.clone());
+    }
+    Some(rekeyed)
 }
 
 /// Whether two media entries render to the same `PHOTO` line, ignoring `blobId`.
