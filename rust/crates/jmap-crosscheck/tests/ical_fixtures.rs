@@ -30,6 +30,9 @@ enum Known {
     InstanceOmitted,
     /// A UTC `UNTIL` on a zone the document does not define: we keep the `Z`.
     UndefinedZoneUntil,
+    /// `DTSTART` and `DTEND` across a UTC offset change: we give the elapsed
+    /// time (RFC 5545 3.3.6), `ical-rs` the difference of the local times.
+    ExactDuration,
 }
 
 /// The kind of difference `found` is, for the case iCalendar `text`.
@@ -56,8 +59,79 @@ fn kind_of(found: &Difference, text: &str) -> Option<Known> {
         {
             Some(Known::UndefinedZoneUntil)
         }
+        "duration" if differs_by_an_offset_change(ours, theirs, text) => Some(Known::ExactDuration),
         _ => None,
     }
+}
+
+/// True if durations `ours` and `theirs` differ by exactly the size of one
+/// `TZOFFSETFROM` to `TZOFFSETTO` change in iCalendar `text`.
+fn differs_by_an_offset_change(ours: Option<&Value>, theirs: Option<&Value>, text: &str) -> bool {
+    let seconds = |value: Option<&Value>| value.and_then(Value::as_str).and_then(duration_seconds);
+    let (Some(ours), Some(theirs)) = (seconds(ours), seconds(theirs)) else {
+        return false;
+    };
+    let gap = (ours - theirs).abs();
+    gap != 0 && offset_changes(text).contains(&gap)
+}
+
+/// The size in seconds of each offset change in the `VTIMEZONE`s of `text`.
+fn offset_changes(text: &str) -> BTreeSet<i64> {
+    let mut changes = BTreeSet::new();
+    let mut from = None;
+    for line in text.lines() {
+        if let Some(value) = line.strip_prefix("TZOFFSETFROM:") {
+            from = offset_seconds(value);
+        } else if let Some(value) = line.strip_prefix("TZOFFSETTO:")
+            && let (Some(from), Some(to)) = (from, offset_seconds(value))
+        {
+            changes.insert((to - from).abs());
+        }
+    }
+    changes
+}
+
+/// The seconds of a UTC offset such as `+0200` or `-033000`.
+fn offset_seconds(value: &str) -> Option<i64> {
+    let value = value.trim();
+    let (sign, digits) = match value.as_bytes().first()? {
+        b'+' => (1, &value[1..]),
+        b'-' => (-1, &value[1..]),
+        _ => return None,
+    };
+    let part = |range: std::ops::Range<usize>| {
+        digits.get(range).map_or(Some(0), |p| p.parse::<i64>().ok())
+    };
+    if digits.len() != 4 && digits.len() != 6 {
+        return None;
+    }
+    Some(sign * (part(0..2)? * 3600 + part(2..4)? * 60 + part(4..6)?))
+}
+
+/// The seconds of a duration such as `PT4H` or `P1DT30M`, a day as 24 hours.
+fn duration_seconds(value: &str) -> Option<i64> {
+    let mut total = 0;
+    let mut number = String::new();
+    let mut in_time = false;
+    for c in value.strip_prefix('P')?.chars() {
+        match c {
+            '0'..='9' => number.push(c),
+            'T' if number.is_empty() => in_time = true,
+            unit => {
+                let n: i64 = number.parse().ok()?;
+                number.clear();
+                total += n * match (in_time, unit) {
+                    (false, 'W') => 7 * 86_400,
+                    (false, 'D') => 86_400,
+                    (true, 'H') => 3600,
+                    (true, 'M') => 60,
+                    (true, 'S') => 1,
+                    _ => return None,
+                };
+            }
+        }
+    }
+    number.is_empty().then_some(total)
 }
 
 /// Each entry of a list with member `name` removed.
@@ -139,11 +213,36 @@ fn every_fixture_differs_from_ical_rs_only_in_recorded_ways() {
         Known::OptionalRole,
         Known::CustomTimeZones,
         Known::InstanceOmitted,
+        Known::ExactDuration,
     ]);
     assert_eq!(
         seen, expected,
         "the fixtures no longer show each recorded difference"
     );
+}
+
+#[test]
+fn only_a_duration_gap_of_one_offset_change_is_recorded() {
+    let (_, text) = ical::fixtures()
+        .into_iter()
+        .find(|(name, _)| name == "dst_transition_spanning_export.ics")
+        .expect("the DST fixture exists");
+    let duration = |ours: &str, theirs: &str| Difference {
+        path: "duration".to_owned(),
+        ours: Some(Value::from(ours)),
+        theirs: Some(Value::from(theirs)),
+    };
+    assert_eq!(
+        kind_of(&duration("PT4H", "PT3H"), &text),
+        Some(Known::ExactDuration)
+    );
+    assert_eq!(
+        kind_of(&duration("PT23H", "P1D"), &text),
+        Some(Known::ExactDuration)
+    );
+    assert_eq!(kind_of(&duration("PT5H", "PT3H"), &text), None);
+    assert_eq!(kind_of(&duration("PT4H", "PT3H30M"), &text), None);
+    assert_eq!(kind_of(&duration("PT4H", "PT3H"), "BEGIN:VEVENT"), None);
 }
 
 #[test]
