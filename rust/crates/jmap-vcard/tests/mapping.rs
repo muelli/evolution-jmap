@@ -2278,14 +2278,14 @@ fn calendars_emit_the_eds_profile_without_pref_or_media_type_parameters() {
 
 #[test]
 fn maps_scheduling_addresses_onto_caladruri_lines() {
-    // `CALADRURI` carries scheduling addresses with `X-JMAP-KEY` identity.
-    let vcard = card_to_vcard(&one_scheduling_address(
+    // `X-EVOLUTION-CALADRURI` carries scheduling addresses with `X-JMAP-KEY` identity.
+    let vcard = unfolded(&card_to_vcard(&one_scheduling_address(
         "s1",
         "mailto:vera-calendar@example.com",
-    ));
+    )));
     assert_eq!(
-        line(&vcard, "CALADRURI"),
-        "CALADRURI;X-JMAP-KEY=s1:mailto:vera-calendar@example.com"
+        line(&vcard, "X-EVOLUTION-CALADRURI"),
+        "X-EVOLUTION-CALADRURI;X-JMAP-KEY=s1;VALUE=URI:mailto:vera-calendar@example.com"
     );
 
     let card = vcard_to_card(&vcard).expect("parse");
@@ -2298,7 +2298,7 @@ fn maps_scheduling_addresses_onto_caladruri_lines() {
 fn a_scheduling_address_that_points_nowhere_is_skipped_in_both_directions() {
     // Empty scheduling URIs are treated as absent entries.
     let vcard = card_to_vcard(&one_scheduling_address("s1", ""));
-    assert!(!vcard.contains("\r\nCALADRURI"), "{vcard}");
+    assert!(!vcard.contains("CALADRURI"), "{vcard}");
 
     // Empty `CALADRURI` lines from imports are dropped.
     let card = vcard_to_card(concat!(
@@ -2355,8 +2355,8 @@ fn scheduling_addresses_emit_the_eds_profile_without_pref_parameters() {
 
     let vcard = unfolded(&card_to_vcard(&card));
     assert_eq!(
-        line(&vcard, "CALADRURI"),
-        "CALADRURI;X-JMAP-KEY=s1:mailto:vera-calendar@example.com"
+        line(&vcard, "X-EVOLUTION-CALADRURI"),
+        "X-EVOLUTION-CALADRURI;X-JMAP-KEY=s1;VALUE=URI:mailto:vera-calendar@example.com"
     );
 }
 

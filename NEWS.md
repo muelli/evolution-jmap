@@ -28,6 +28,9 @@ SPDX-License-Identifier: GPL-3.0-or-later
   type of a web address, and an added, changed or removed scheduling address
   (`CALADRURI`). Now it sends them. A type or member that vCard cannot show
   stays on the server.
+- With Evolution Data Server 3.60, an edit of a contact removed its
+  scheduling addresses from the server. Now they stay. The local copy keeps
+  them on an `X-EVOLUTION-CALADRURI` line, the name that EDS uses in vCard 3.0.
 - A certificate or PGP key that the user added to or removed from an
   existing contact on the Certificates tab did not reach the server. Now it
   does. The other keys of the contact keep their order and their data.

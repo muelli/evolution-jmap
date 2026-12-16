@@ -237,6 +237,10 @@ const X_EVOLUTION_RELATED: &str = "X-EVOLUTION-RELATED";
 /// EDS 3.60 name of a vCard 4.0 `MEMBER` line in vCard 3.0 text.
 const X_EVOLUTION_MEMBER: &str = "X-EVOLUTION-MEMBER";
 
+/// EDS name of a vCard 4.0 `CALADRURI` line in vCard 3.0 text.
+/// The vCard 3.0 writer of EDS 3.60 drops a plain `CALADRURI` line.
+const X_EVOLUTION_CALADRURI: &str = "X-EVOLUTION-CALADRURI";
+
 /// RFC 9553 §2.1.8 relation types this mapping writes on EDS relation lines.
 const SPOUSE_RELATION: &str = "spouse";
 const MANAGER_RELATION: &str = "manager";
@@ -1754,7 +1758,7 @@ pub fn card_to_vcard(card: &ContactCard) -> String {
         note_label(&mut labels, &entries, calendar.label.as_deref());
     }
 
-    // Emit scheduling addresses on `CALADRURI` lines in `(pref, key)` order with stable keys.
+    // Emit scheduling addresses on `X-EVOLUTION-CALADRURI` lines in `(pref, key)` order with stable keys.
     let mut scheduling_addresses: Vec<_> = card.scheduling_addresses.iter().flatten().collect();
     scheduling_addresses.sort_by_key(|(key, address)| (address.pref.unwrap_or(u32::MAX), *key));
     for (key, address) in scheduling_addresses {
@@ -1762,10 +1766,15 @@ pub fn card_to_vcard(card: &ContactCard) -> String {
             continue;
         }
         entries.push(
-            VCardEntry::new(VCardProperty::Caladruri)
+            VCardEntry::new(VCardProperty::Other(X_EVOLUTION_CALADRURI.to_owned()))
                 .with_param(VCardParameter::new(
                     VCardParameterName::Other(X_JMAP_KEY.to_owned()),
                     param_value_text(key),
+                ))
+                // An `X-` line is text by default. `VALUE=uri` keeps `;` and `,` unescaped.
+                .with_param(VCardParameter::new(
+                    VCardParameterName::Value,
+                    VCardParameterValue::ValueType(VCardValueType::Uri),
                 ))
                 .with_value(address.uri.clone()),
         );
@@ -2668,7 +2677,7 @@ pub fn vcard_to_card(vcard: &str) -> Result<ContactCard, VCardError> {
                 calendar.extra = BTreeMap::new();
                 calendars.insert(entry_key(entry, "c", &calendars), calendar);
             }
-            "CALADRURI" => {
+            "CALADRURI" | X_EVOLUTION_CALADRURI => {
                 let mut address = SchedulingAddress::new(entry_text(entry));
                 if !states_scheduling_address(&address) {
                     continue;
