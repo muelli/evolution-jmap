@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! A refresh's response can arrive late, after a local edit made by the
 //! connection in the meantime. `JmapStore::folders` must not let the late

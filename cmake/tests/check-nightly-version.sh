@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # A nightly .deb must sort above the last release and below the next one.
 # This test builds the nightly versions for several last tags and compares

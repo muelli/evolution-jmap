@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Changes a host name into a stored [`crate::oauth2::Config`]: RFC 8414
 //! discovery and RFC 7591 dynamic client registration. This is the network

@@ -1,5 +1,5 @@
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Scenario: pick a password account in the wizard of a server with OAuth 2.0.
 
 When a server publishes OAuth 2.0 metadata, the JMAP lookup worker adds two

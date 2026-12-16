@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // Tests for the fan-out: the changes that one authenticated login makes to the
 // children of a collection. The tests use real `ESource`s and a real `jmap-mockd`.

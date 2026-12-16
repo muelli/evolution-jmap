@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! A save keeps the parts of a name and of a contact list that the vCard
 //! cannot show. The user did not see them, so their absence is not an edit.

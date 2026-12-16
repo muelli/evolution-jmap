@@ -1,5 +1,5 @@
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # Staged-install check for a cdylib installed by add_cargo_cdylib().
 # Run with `cmake -P`; the caller sets:

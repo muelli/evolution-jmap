@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // The fd count of `/proc/self/fd` is for the whole process. Thus this test has
 // its own binary: a lookup in a parallel test would change the count.

@@ -1,5 +1,5 @@
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """An edit in Evolution and an edit on the server of different fields.
 
 The scenarios edit-conflict-event and edit-conflict-contact call run_scenario.

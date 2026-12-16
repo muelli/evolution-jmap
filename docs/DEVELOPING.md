@@ -1,6 +1,6 @@
 <!--
 SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-SPDX-License-Identifier: GPL-3.0-or-later
+SPDX-License-Identifier: AGPL-3.0-or-later
 -->
 
 # Developing evolution-jmap
@@ -115,7 +115,8 @@ versions are supported.
   a merge.
 - Each release has `SHA256SUMS` and Sigstore provenance in the public Rekor
   log. See [verifying-artifacts.md](verifying-artifacts.md).
-- `cargo deny` accepts only dependencies with a GPL-3.0-compatible license.
+- `cargo deny` accepts only dependencies with a license that is compatible
+  with AGPL-3.0-or-later.
   [REUSE](https://reuse.software/) records the license of each file.
 - [SECURITY-AUDITS.md](SECURITY-AUDITS.md) lists the security audits and their
   fixes.

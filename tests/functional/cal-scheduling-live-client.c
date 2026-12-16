@@ -1,5 +1,5 @@
 /* SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
- * SPDX-License-Identifier: GPL-3.0-or-later
+ * SPDX-License-Identifier: AGPL-3.0-or-later
  *
  * The organizer side of a meeting against a real server with two accounts.
  * It makes the calls of the Evolution comp editor through a real

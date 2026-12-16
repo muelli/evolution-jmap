@@ -1,5 +1,5 @@
 /* SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
- * SPDX-License-Identifier: GPL-3.0-or-later
+ * SPDX-License-Identifier: AGPL-3.0-or-later
  *
  * Loads module-jmap-configuration.so itself, because no daemon loads it
  * (see the doc comment of jmap_config::module). Then it makes a real

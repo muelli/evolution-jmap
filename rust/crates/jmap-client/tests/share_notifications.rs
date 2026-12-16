@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! `ShareNotification/get` delivery (RFC 9670 §4): verify delivery of
 //! remaining slice. A `shareWith` grant, widen, narrow, or revoke on

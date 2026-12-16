@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Helpers for the live-server tests of this crate. The module docs of
 //! `live_server_discover_and_register.rs` tell why a real issuer needs an

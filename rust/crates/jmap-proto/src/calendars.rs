@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! JMAP Calendars types (draft-ietf-jmap-calendars-33). A `CalendarEvent` is a
 //! jscalendarbis (`draft-ietf-calext-jscalendarbis`, the JSCalendar 2.0 base

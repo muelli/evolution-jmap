@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // Tests the manual recipe and its hand-written `.source` keyfiles. A recipe is
 // prose, so nothing else fails when a group name or the backend name in it is

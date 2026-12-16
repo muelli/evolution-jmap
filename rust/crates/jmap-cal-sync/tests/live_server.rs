@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Tests `CalSync::free_busy` end to end against a real JMAP server.
 //! `ECalBackendSync::get_free_busy_sync` calls this sync-layer function.

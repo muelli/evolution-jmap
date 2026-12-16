@@ -1,5 +1,5 @@
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Scenario: a composer's draft save while offline survives File/Quit and a
 restart that starts offline too (ROADMAP item 181, the "draft save, quit
 and restart offline" row).

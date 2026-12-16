@@ -1,6 +1,6 @@
 <!--
 SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-SPDX-License-Identifier: GPL-3.0-or-later
+SPDX-License-Identifier: AGPL-3.0-or-later
 -->
 
 # Changelog
@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - First release on crates.io. From this release on, the crate gets its version
   numbers independently of the evolution-jmap plugin.
+- The license is now AGPL-3.0-or-later. It was GPL-3.0-or-later.
 - The package contains the license text.
 
 ## [0.8.1] - 2026-12-05

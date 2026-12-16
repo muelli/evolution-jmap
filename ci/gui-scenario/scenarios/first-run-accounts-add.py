@@ -1,5 +1,5 @@
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Scenario: a first run with Edit > Accounts > Add > Mail Account, defaults accepted.
 
 The profile is empty. Edit > Accounts opens the window "Evolution Accounts".

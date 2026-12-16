@@ -1,5 +1,5 @@
 /* SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
- * SPDX-License-Identifier: GPL-3.0-or-later
+ * SPDX-License-Identifier: AGPL-3.0-or-later
  *
  * Tests who tells the guests of a meeting, with a libecal client and a real
  * `evolution-calendar-factory`. The Evolution `itip-utils.c` writes no

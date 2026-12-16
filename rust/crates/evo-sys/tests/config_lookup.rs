@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // `EConfigLookupWorker` is the interface the real-server-readiness item
 // (M7) will implement. M7 registers an `EExtension` against Evolution's

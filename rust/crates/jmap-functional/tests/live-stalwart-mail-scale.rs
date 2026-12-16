@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! The mail version of `live-stalwart-book-scale.rs` and
 //! `live-stalwart-calendar-scale.rs`. It measures the first open of a large

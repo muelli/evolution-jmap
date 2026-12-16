@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 // Sets RPATH for Evolution private library directories so cdylib resolves dependencies when dlopened.
 // `evo-sys` is in dependencies solely to receive `DEP_EVOLUTION_SHELL_LIBDIRS`.
 

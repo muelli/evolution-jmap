@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Calendar: an offline edit that a real `evolution-calendar-factory` replays
 //! keeps the edit of a different client. `book-offline-edit.rs` does the same

@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Verification of EventSource reconnection, Last-Event-ID resume (RFC 8620 §7.3),
 //! and gap notification when reconnecting.

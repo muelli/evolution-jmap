@@ -1,5 +1,5 @@
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # Nightly run of the two jobs that ci.yml runs only on dispatch or on a
 # labelled pull request: the functional tests against real EDS daemons

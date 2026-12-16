@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! `transfer_race.rs`'s transfer-vs-in-flight-listing race, proven against a
 //! real JMAP server rather than `jmap-mock`.

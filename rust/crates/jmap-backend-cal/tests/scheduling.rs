@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Who tells the guests, from the backend's side (`docs/MEETING-SCHEDULING.md`
 //! section 4): the capabilities that tell Evolution not to mail the guests

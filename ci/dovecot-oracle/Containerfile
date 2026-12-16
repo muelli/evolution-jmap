@@ -1,5 +1,5 @@
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # A stock Dovecot IMAP server, for ci/gui-scenario's planned JMAP-vs-IMAP
 # comparison. No TLS, PLAIN auth, Maildir storage: a throwaway test

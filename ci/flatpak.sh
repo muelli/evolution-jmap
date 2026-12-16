@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # This script builds the Flatpak extension org.gnome.Evolution.Extension.evolution-jmap.
 # It builds the extension from source against Flathub's org.gnome.Evolution.
@@ -70,6 +70,13 @@ build() {
 	# The app's /app directory holds the EDS and Evolution headers and
 	# pkg-config files the build needs.
 	flatpak install --user --noninteractive --or-update flathub "app/${app_id}/$(uname -m)/stable"
+
+	# The extension must build with the SDK of the Evolution it loads into.
+	local app_sdk manifest_sdk
+	app_sdk=$(flatpak info --user -m "${app_id}" | sed -n 's|^sdk=\([^/]*\)/[^/]*/\(.*\)$|\1//\2|p')
+	manifest_sdk=$(sed -n 's/^sdk: *//p' "${repo_root}/${manifest_rel}")
+	[[ "${app_sdk}" == "${manifest_sdk}" ]] ||
+		fail "the manifest builds with ${manifest_sdk}, but ${app_id} uses ${app_sdk}"
 
 	# This step stages a clean copy of the tree.
 	# The manifest's dir source copies this entire staged copy into the

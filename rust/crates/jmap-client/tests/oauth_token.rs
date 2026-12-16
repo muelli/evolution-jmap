@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Redeeming an authorization code (RFC 6749 §4.1.3, with RFC 7636 PKCE) and
 //! a refresh token (RFC 6749 §6) against the mock's token endpoint.

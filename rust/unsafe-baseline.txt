@@ -1,5 +1,5 @@
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # Baseline for ci/checks.sh's unsafe-count meter. One line per crate under
 # crates/*/src, counting grep -Eo 'unsafe (fn|impl|\{|extern)' sites. A

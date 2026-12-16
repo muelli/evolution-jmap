@@ -89,4 +89,4 @@ other servers.
 
 ## License
 
-GPL-3.0-or-later. See [REUSE.toml](REUSE.toml) and [LICENSES/](LICENSES/).
+AGPL-3.0-or-later. See [REUSE.toml](REUSE.toml) and [LICENSES/](LICENSES/).

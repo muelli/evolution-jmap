@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // Live verification for JMAP Blob Management (RFC 9404) against a real JMAP
 // server (such as Stalwart): confirms capability advertisement, round-trips a

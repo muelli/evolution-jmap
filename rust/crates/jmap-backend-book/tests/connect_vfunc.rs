@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Functional tests for `EBookMetaBackend::connect_sync` through the GObject
 //! vfunc surface: success, read-only rights, authentication errors, missing
@@ -8,7 +8,6 @@
 //! `jmap-backend-cal` has the same cases in `tests/connect_vfunc.rs`.
 
 use std::ffi::CString;
-use std::net::TcpListener;
 use std::ptr;
 
 use eds_sys::{
@@ -216,11 +215,12 @@ impl Drop for RealBookBackend {
     }
 }
 
-/// Allocates a loopback port that refuses connections once the listener drops.
-fn closed_loopback_port() -> u16 {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
-    listener.local_addr().expect("local addr").port()
-}
+/// A loopback port that refuses connections.
+///
+/// Port 1 is outside the ephemeral range, so no mock server of a test that
+/// runs at the same time can take it. A port from a dropped listener on port
+/// 0 is free again, and a mock server got it once: the connect then succeeded.
+const CLOSED_LOOPBACK_PORT: u16 = 1;
 
 /// Asserts that `error` matches `(domain, code)` and frees it.
 ///
@@ -357,7 +357,7 @@ fn connect_sync_for_a_missing_collection_reports_error_and_stays_disconnected() 
 
 #[test]
 fn connect_sync_when_server_is_unreachable_reports_host_not_found_and_stays_disconnected() {
-    let port = closed_loopback_port();
+    let port = CLOSED_LOOPBACK_PORT;
     let backend = RealBookBackend::new("127.0.0.1", port, None, None);
 
     let (ok, auth_result, error) = backend.connect(None, ptr::null_mut());

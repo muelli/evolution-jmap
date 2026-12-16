@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! End to end: a meeting that a real `evolution-calendar-factory` organizes
 //! on a real server gets to a guest on that server exactly one time. The

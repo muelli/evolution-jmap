@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Custom `VTIMEZONE` observance `RDATE` transitions mapped to and from
 //! RFC 8984 Section 4.7.2 `TimeZoneRule.recurrenceOverrides`.

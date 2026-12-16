@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! `MailSync::folder_tree_with_shared` against a mock server, item 163's
 //! next slice after the pure merge in `tests/shared_tree.rs`.

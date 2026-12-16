@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Tests `CalSync` reads and writes of the event content of a *shared* calendar.
 //! A different real account owns the calendar and gives access through an ACL grant.

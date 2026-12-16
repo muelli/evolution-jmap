@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // bindgen formats its output with rustfmt only when rustfmt is installed.
 // Without rustfmt, the tokens have a space between them. The marker test of

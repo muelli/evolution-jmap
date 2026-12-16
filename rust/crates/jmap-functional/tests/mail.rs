@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Mail: Camel finds `libcameljmap.so` through the `.urls` file next to it,
 //! opens a store from a `.source` keyfile, and gets the folder tree and the

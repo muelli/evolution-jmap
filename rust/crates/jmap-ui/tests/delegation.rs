@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! `apply_calendar_delegation`/`apply_address_book_delegation` against the
 //! mock server (ROADMAP item 164): a level grants the mapped rights, and

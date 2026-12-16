@@ -1,5 +1,5 @@
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Scenario: a queued move, copy or delete shows at once, offline (ROADMAP
 item 181(a), 182(b)'s "offline-queue-visible" row).
 

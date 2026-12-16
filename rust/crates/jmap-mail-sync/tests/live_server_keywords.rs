@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Tests `MailSync::set_keywords` against a real JMAP server. When a folder
 //! synchronizes, `synchronize_sync` in `jmap-mail` sends the flag changes of

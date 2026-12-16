@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Tests for `ECalBackendClass::impl_get_backend_property` on a real
 //! `ECalMetaBackend`: static capabilities and `cal-email-address`.

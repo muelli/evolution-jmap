@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! `VacationResponse` (RFC 8621 §8): capability detection, the singleton
 //! `get`/`set`, and the two refusals RFC 8621 requires (no create, no

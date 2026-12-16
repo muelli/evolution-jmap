@@ -1,5 +1,5 @@
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Scenario: the vCard-photo comparison leg of item 175, a plain IMAP account.
 
 `mail-vcard-photo-fetch.py` confirms that Evolution never auto-fetches an

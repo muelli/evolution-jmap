@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # Headless soak test for the JMAP address book and calendar EDS backends.
 #
@@ -111,7 +111,7 @@ export MAX_FD_NET_GROWTH="${MAX_FD_NET_GROWTH:-20}"
 
 exec python3 - <<'PYEOF'
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 
 import base64
 import datetime
@@ -720,7 +720,7 @@ def summarize_series(samples, kind, warmup_sec):
 
 SESSION_DRIVER_CODE = r'''
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 
 import gc
 import hashlib

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # Two independent generated outputs, selected by argv:
 #
@@ -41,23 +41,33 @@ SHIPPED_CRATES = frozenset(
 )
 
 UPSTREAM_CONTACT = "Tobias Mueller <muelli@cryptobitch.de>"
-DEFAULT_LICENSE = "GPL-3.0-or-later"
+DEFAULT_LICENSE = "AGPL-3.0-or-later"
 DEFAULT_COPYRIGHT = "2026 Tobias Mueller <muelli@cryptobitch.de>"
 
+
+def dep5_body(path):
+    # Debian has no copy of the AGPL in /usr/share/common-licenses, so the
+    # License paragraph holds the full text.
+    lines = path.read_text(encoding="utf-8").rstrip("\n").splitlines()
+    return "\n".join(f" {line.rstrip()}" if line.strip() else " ." for line in lines)
+
+
 LICENSE_TEXT = {
-    "GPL-3.0-or-later": """\
+    "AGPL-3.0-or-later": """\
  This program is free software: you can redistribute it and/or modify
- it under the terms of the GNU General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
+ it under the terms of the GNU Affero General Public License as
+ published by the Free Software Foundation, either version 3 of the
+ License, or (at your option) any later version.
  .
  This program is distributed in the hope that it will be useful,
  but WITHOUT ANY WARRANTY; without even the implied warranty of
  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
- GNU General Public License for more details.
+ GNU Affero General Public License for more details.
  .
- On Debian systems, the complete text of the GNU General Public
- License version 3 can be found in "/usr/share/common-licenses/GPL-3".""",
+ The full text of the license follows.
+ .
+"""
+    + dep5_body(REPO_ROOT / "LICENSES" / "AGPL-3.0-or-later.txt"),
 }
 
 

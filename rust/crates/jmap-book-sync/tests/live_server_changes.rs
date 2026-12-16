@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Tests `BookSync::get_changes` against a real JMAP server. This is the
 //! state-token delta path of the `get_changes_sync` vfunc, which EDS uses for

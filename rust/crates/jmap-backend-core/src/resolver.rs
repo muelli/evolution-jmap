@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! A real `_jmap._tcp` SRV lookup for the [`Resolver`] seam. `jmap-client`
 //! intentionally leaves this seam empty.

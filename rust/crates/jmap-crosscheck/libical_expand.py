@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Expands each case `examples/ical_dump.rs` wrote with libical, the library
 EDS expands recurrences with, and compares the instants with ical-rs's.
 

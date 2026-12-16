@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! `EmailSeed::raw_source` lets a test hand the mock a verbatim
 //! `message/rfc822` blob, for a MIME shape `rfc5322` cannot build itself

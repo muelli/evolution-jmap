@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! A real Evolution showed bob's shared folders in its folder tree, with the
 //! right `account_id`, but no children under "Shared/bob@...". `folders.rs`'s

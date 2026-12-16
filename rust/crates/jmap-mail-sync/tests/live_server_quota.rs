@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Tests `MailSync::quotas` against a real JMAP server. This is the one
 //! `Quota/get` call that `get_quota_info_sync` in `jmap-mail` reads.

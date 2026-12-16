@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Tests for folder-list refresh races and disconnect non-blocking invariants:
 //! - Row A2-3: two concurrent refreshes where the older answer arrives last must

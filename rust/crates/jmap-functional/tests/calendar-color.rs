@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Calendar colour write path: a real, running `evolution-calendar-factory`
 //! reacts to a local colour edit and sends it to the mock JMAP server. The

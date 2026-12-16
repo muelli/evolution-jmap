@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! An Apple `X-ABLabel` reaches `label` on every RFC 9553 Resource type that
 //! has one: `Calendar` (`CALURI`/`FBURL`), `SchedulingAddress` (`CALADRURI`),

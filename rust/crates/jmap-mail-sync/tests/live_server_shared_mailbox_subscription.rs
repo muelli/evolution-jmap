@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! `isSubscribed` on a shared mailbox is the grantee's own flag, not the
 //! owner's. This test checks that a grantee's `Mailbox/set` of its own

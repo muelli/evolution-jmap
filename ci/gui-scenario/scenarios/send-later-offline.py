@@ -1,5 +1,5 @@
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Scenario: a composer's File > Send Later submenu while offline (ROADMAP
 item 176(a), the "Send Later/Outbox offline" row of the offline matrix).
 

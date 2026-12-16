@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Managed RFC 8887 WebSocket transport sharing one socket for JMAP API
 //! requests and push notifications, with transparent HTTP and EventSource

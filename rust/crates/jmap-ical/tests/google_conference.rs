@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! The Google Meet link of an event that Google Calendar exports. Google states
 //! it on an `X-GOOGLE-CONFERENCE` line, not on an RFC 7986 `CONFERENCE` line.

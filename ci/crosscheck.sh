@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # Cross-check of our JSContact/JSCalendar mapping against vcard-rs and
 # ical-rs (crate jmap-crosscheck), plus the recurrence expansion of every

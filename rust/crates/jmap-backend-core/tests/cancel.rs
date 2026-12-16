@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // Each EDS vfunc receives a GCancellable, but the JMAP client only knows its
 // own CancelFlag. The bridge sends a Stop from the user to an HTTP request

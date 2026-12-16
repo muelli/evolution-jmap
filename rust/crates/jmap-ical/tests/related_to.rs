@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Event relationships: RFC 5545 Section 3.8.4.5 `RELATED-TO` and JSCalendar
 //! `relatedTo` (RFC 8984 Sections 1.4.10 and 4.1.3;

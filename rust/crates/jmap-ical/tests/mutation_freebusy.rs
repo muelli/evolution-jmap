@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 use jmap_ical::error::ICalError;
 use jmap_ical::freebusy::{busy_periods_to_vfreebusy, free_busy_type, instant, mailto};

@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! The two `ESourceConfigBackend` subclasses that add JMAP to Evolution's *New
 //! Address Book* and *New Calendar* dialogs.

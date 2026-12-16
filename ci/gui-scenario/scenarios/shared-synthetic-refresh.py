@@ -1,5 +1,5 @@
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Scenario: selecting and refreshing the synthetic "Shared" folders
 (ROADMAP item 179(b), 182(b)'s "shared-synthetic-refresh" row).
 

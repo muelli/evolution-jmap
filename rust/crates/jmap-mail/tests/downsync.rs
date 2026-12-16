@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! `get_uncached_uids`: the vfunc "Download messages for offline use" and the
 //! per-folder "Copy folder content locally" need to do incremental work.

@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! `JmapSharingPage`: the Sharing page of the account editor for per-collection
 //! JMAP mail folder, address book and calendar sharing (RFC 9670).

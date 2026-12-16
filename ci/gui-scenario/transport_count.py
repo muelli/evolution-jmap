@@ -1,5 +1,5 @@
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Count the JMAP requests per transport in the bytes that a relay forwards.
 
 live_proxy.py gives each connection the bytes of both directions. This

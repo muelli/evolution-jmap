@@ -1,5 +1,5 @@
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Scenario: the mail matrix of the two-server lab, sent by two Evolutions.
 
 Alice (GUI_SCENARIO_JMAP_URL) and bob (GUI_SCENARIO_JMAP_URL_2) are on two

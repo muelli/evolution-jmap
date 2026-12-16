@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! A custom `label` goes back to the vCard as an Apple `X-ABLabel` group.
 //! Without it, an export or a read from an empty cache loses the label.

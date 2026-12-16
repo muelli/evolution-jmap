@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Config lookup: a real `EConfigLookup` runs `JmapConfigLookup` against the
 //! OAuth 2.0 discovery endpoints of the mock (RFC 8414/7591).
