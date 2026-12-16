@@ -38,7 +38,9 @@ fn received_components_never_make_the_server_invite_anyone_in_the_users_name() {
     let client = required_path("JMAP_FUNCTIONAL_CAL_RECEIVED_CLIENT");
     let module = required_path("JMAP_FUNCTIONAL_CAL_MODULE");
 
-    let server = MockServer::builder().start();
+    let server = MockServer::builder()
+        .itip_writer(jmap_ical::scheduling_ical)
+        .start();
     let account_id: Id = server.account_id();
     {
         let state = server.state();

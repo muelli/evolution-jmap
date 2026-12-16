@@ -109,7 +109,10 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
-        let server = MockServer::builder().bearer_token("alice-token").start();
+        let server = MockServer::builder()
+            .itip_writer(jmap_ical::scheduling_ical)
+            .bearer_token("alice-token")
+            .start();
         let account_id = server.account_id();
         let calendar_id = {
             let state = server.state();
@@ -1048,7 +1051,10 @@ mod payload {
 /// argument the same create goes through and nobody is told.
 #[test]
 fn a_server_without_scheduling_refuses_the_argument_it_does_not_know() {
-    let server = MockServer::builder().without_scheduling().start();
+    let server = MockServer::builder()
+        .itip_writer(jmap_ical::scheduling_ical)
+        .without_scheduling()
+        .start();
     let account_id = server.account_id();
     let calendar_id = {
         let state = server.state();

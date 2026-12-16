@@ -96,7 +96,7 @@ fn run(name: &str, summary: &str, shape: Shape, refuse_scheduling: bool, rid: Op
     let client = required_path("JMAP_FUNCTIONAL_CAL_DISCARD_ALARM_CLIENT");
     let module = required_path("JMAP_FUNCTIONAL_CAL_MODULE");
 
-    let mut builder = MockServer::builder();
+    let mut builder = MockServer::builder().itip_writer(jmap_ical::scheduling_ical);
     if refuse_scheduling {
         builder = builder.without_scheduling();
     }

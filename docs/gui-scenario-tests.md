@@ -156,7 +156,7 @@ variables:
 | `GUI_SCENARIO_COLLEAGUE_USER` | Optional: a second account on the server of the first instance |
 | `GUI_SCENARIO_COLLEAGUE_PASSWORD` | The password of that account |
 | `GUI_SCENARIO_MAIL_IMAP_URL_2` | Optional: `imap://host:port`. The second instance uses stock IMAP and SMTP for mail, not JMAP |
-| `GUI_SCENARIO_MAIL_SMTP_URL_2` | With the IMAP setting: `smtp://host:port`, with no authentication |
+| `GUI_SCENARIO_MAIL_SMTP_URL_2` | With the IMAP setting: `smtp://host:port`, with no authentication. With a user, `smtp://user@host:port`, SMTP signs in with `PLAIN` and the password of the instance. Write `@` in the user as `%40` |
 | `GUI_SCENARIO_CALDAV_URL_2` | Optional, with the IMAP setting: the `http://` URL of a calendar collection. The second instance uses a stock CalDAV calendar, not JMAP |
 
 The checks of a scenario still read the server of each instance over JMAP.

@@ -19,9 +19,7 @@ use percent_encoding::percent_decode_str;
 use serde_json::Value;
 
 use crate::collection::{collection_get, collection_set};
-#[cfg(feature = "parse")]
-use crate::dispatch::project_properties;
-use crate::dispatch::{account_mut, parse_arguments, to_result};
+use crate::dispatch::{account_mut, parse_arguments, project_properties, to_result};
 use crate::setops::simple_set_with_validation;
 use crate::state::{AccountState, ServerState};
 
@@ -462,7 +460,6 @@ fn parse_data_uri(uri: &str) -> Option<(String, Vec<u8>)> {
     Some((media_type, bytes))
 }
 
-#[cfg(feature = "parse")]
 fn apply_group_data_from_vcard(card: &mut ContactCard, text: &str) {
     let mut parsed_kind = None;
     let mut parsed_members = std::collections::BTreeMap::new();
@@ -503,7 +500,6 @@ fn apply_group_data_from_vcard(card: &mut ContactCard, text: &str) {
     }
 }
 
-#[cfg(feature = "parse")]
 fn member_uid_from_member_property(value: &str) -> Option<String> {
     let value = value.trim();
     if value.is_empty() {
@@ -516,7 +512,6 @@ fn member_uid_from_member_property(value: &str) -> Option<String> {
         .then(|| value.to_owned())
 }
 
-#[cfg(feature = "parse")]
 fn unfold_vcard_lines(text: &str) -> Vec<String> {
     let mut unfolded: Vec<String> = Vec::new();
 
@@ -591,49 +586,42 @@ pub fn contact_card_query(state: &mut ServerState, arguments: Value) -> Result<V
 /// `ContactCard/parse` (RFC 9610 §3.4): parse vCard blobs to projected
 /// `ContactCard` responses without storing them.
 pub fn contact_card_parse(state: &mut ServerState, arguments: Value) -> Result<Value, MethodError> {
-    #[cfg(not(feature = "parse"))]
-    {
-        let _ = state;
-        let _ = arguments;
-        Err(MethodError::new(error::method::UNKNOWN_METHOD))
-    }
+    let Some(vcard_to_card) = state.mappers.vcard.clone() else {
+        return Err(MethodError::new(error::method::UNKNOWN_METHOD));
+    };
+    let request: jmap_proto::contacts::ContactCardParseRequest = parse_arguments(arguments)?;
+    let account = account_mut(state, &request.account_id)?;
 
-    #[cfg(feature = "parse")]
-    {
-        let request: jmap_proto::contacts::ContactCardParseRequest = parse_arguments(arguments)?;
-        let account = account_mut(state, &request.account_id)?;
-
-        let mut parsed = serde_json::Map::new();
-        let mut not_found = Vec::new();
-        let mut not_parsable = Vec::new();
-        for id in &request.blob_ids {
-            let Some(blob) = account.blobs.get(id) else {
-                not_found.push(id.clone());
-                continue;
-            };
-            let Ok(text) = std::str::from_utf8(&blob.data) else {
-                not_parsable.push(id.clone());
-                continue;
-            };
-            match jmap_vcard::vcard_to_card(text) {
-                Ok(mut card) => {
-                    apply_group_data_from_vcard(&mut card, text);
-                    parsed.insert(
-                        id.to_string(),
-                        project_properties(&card, request.properties.as_deref())?,
-                    );
-                }
-                Err(_) => not_parsable.push(id.clone()),
+    let mut parsed = serde_json::Map::new();
+    let mut not_found = Vec::new();
+    let mut not_parsable = Vec::new();
+    for id in &request.blob_ids {
+        let Some(blob) = account.blobs.get(id) else {
+            not_found.push(id.clone());
+            continue;
+        };
+        let Ok(text) = std::str::from_utf8(&blob.data) else {
+            not_parsable.push(id.clone());
+            continue;
+        };
+        match vcard_to_card(text) {
+            Some(mut card) => {
+                apply_group_data_from_vcard(&mut card, text);
+                parsed.insert(
+                    id.to_string(),
+                    project_properties(&card, request.properties.as_deref())?,
+                );
             }
+            None => not_parsable.push(id.clone()),
         }
-
-        to_result(&serde_json::json!({
-            "accountId": request.account_id,
-            "parsed": (!parsed.is_empty()).then_some(Value::Object(parsed)),
-            "notParsable": (!not_parsable.is_empty()).then_some(not_parsable),
-            "notFound": (!not_found.is_empty()).then_some(not_found),
-        }))
     }
+
+    to_result(&serde_json::json!({
+        "accountId": request.account_id,
+        "parsed": (!parsed.is_empty()).then_some(Value::Object(parsed)),
+        "notParsable": (!not_parsable.is_empty()).then_some(not_parsable),
+        "notFound": (!not_found.is_empty()).then_some(not_found),
+    }))
 }
 
 fn card_matches(card: &ContactCard, filter: &ContactCardQueryFilter) -> bool {

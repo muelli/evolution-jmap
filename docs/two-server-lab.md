@@ -14,6 +14,15 @@ leave the lab.
 - A Linux host with Docker, `iptables` and `python3`.
 - Root access on that host.
 
+With `LAB_ENGINE=podman`, the lab runs in rootless podman. Then you do not
+need root access, Docker or `iptables`. The internal network of the lab has
+no route out, and `test` makes sure of this. Do not use `sudo` in this mode:
+
+```
+LAB_ENGINE=podman ci/two-server-lab.sh up
+LAB_ENGINE=podman ci/two-server-lab.sh test
+```
+
 ## Commands
 
 Run the script on the Docker host:
@@ -175,6 +184,18 @@ invite cases in the two Evolutions and keep the byte compare and the server
 checks.
 See "Two Evolutions at the same time" in `docs/gui-scenario-tests.md`.
 
+To run the mail matrix with `alice` on JMAP and `bob` on stock IMAP and SMTP
+of server `b`, add these settings. SMTP signs in as `bob` on port 587:
+
+```console
+$ GUI_SCENARIO_MAIL_IMAP_URL_2=imap://127.0.0.1:18514 \
+  GUI_SCENARIO_MAIL_SMTP_URL_2=smtp://bob%40b.test@127.0.0.1:18587 \
+  ci/gui-scenario/run.sh --live two-server-mail-matrix
+```
+
+The scenario gives the Sent and Drafts folders of the server to the IMAP
+account. Stalwart names its Sent folder "Sent Items".
+
 ## Network
 
 The servers and the DNS stub are on an internal Docker network
@@ -194,13 +215,19 @@ gives the client ports on the host:
 
 The DNS stub is on port 18453 (TCP and UDP).
 
+IMAP on port 143 and submission on port 587 have no TLS. There, a client
+signs in with a plain text password, as Evolution does with "No
+encryption". Submission asks for `PLAIN` or `LOGIN` authentication. The
+`up` command sets this on each server.
+
 The servers give `https://mail.a.test/...` and `https://mail.b.test/...` in
 the JMAP session. A client outside the lab must use the host ports above.
 
 ## Passwords
 
 The script makes a random password for each account. It writes them to
-`/var/lib/two-server-lab/passwords` (root only). Each line is
+`/var/lib/two-server-lab/passwords` (root only), or to
+`~/.local/state/two-server-lab/passwords` with `LAB_ENGINE=podman`. Each line is
 `name=password`. The admin accounts are `admin-a` and `admin-b`. Their user
 name is `admin`.
 
@@ -210,8 +237,9 @@ Environment variables change the defaults:
 
 | Variable | Default |
 |---|---|
-| `LAB_STATE` | `/var/lib/two-server-lab` |
-| `LAB_STALWART_IMAGE` | `stalwartlabs/stalwart:v1.2.3` |
+| `LAB_ENGINE` | `docker` (`podman` for a lab with no root) |
+| `LAB_STATE` | `/var/lib/two-server-lab` (`$XDG_STATE_HOME/two-server-lab` with podman) |
+| `LAB_STALWART_IMAGE` | `docker.io/stalwartlabs/stalwart:v1.2.3` |
 | `LAB_SUBNET` | `172.30.53` |
 | `LAB_A_PORT_BASE`, `LAB_B_PORT_BASE` | `18400`, `18500` |
 | `LAB_DNS_PORT` | `18453` |

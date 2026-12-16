@@ -5,6 +5,7 @@
 import os
 import sys
 import time
+import urllib.parse
 
 from scenario import (
     CALDAV_URL,
@@ -63,8 +64,11 @@ def setup(identity_name=None, aliases=()):
     if not LIVE_USER:
         raise ScenarioFailure("this scenario needs --live and two servers")
     if MAIL_IMAP_URL:
+        # Cyrus names the Sent folder "Sent", Stalwart "Sent Items".
+        names = {mailbox.get("role"): name for name, mailbox in server().mailboxes().items()}
         write_imap_smtp_account(ACCOUNT, (identity_name or INSTANCE.capitalize(), LIVE_USER),
-                                LIVE_USER, MAIL_IMAP_URL, MAIL_SMTP_URL)
+                                LIVE_USER, MAIL_IMAP_URL, MAIL_SMTP_URL,
+                                sent=names.get("sent", "Sent"), drafts=names.get("drafts", "Drafts"))
         if CALDAV_URL:
             write_caldav_calendar(CALDAV_CALENDAR, LIVE_USER, CALDAV_URL, LIVE_USER)
         say(f"setup: {INSTANCE} is {LIVE_USER} on IMAP and SMTP"
@@ -79,6 +83,22 @@ def setup(identity_name=None, aliases=()):
         book=True,
     )
     say(f"setup: {INSTANCE} is {LIVE_USER}")
+
+
+# The stock SMTP transport signs in (GUI_SCENARIO_MAIL_SMTP_URL with a user).
+SMTP_SIGNS_IN = bool(MAIL_SMTP_URL and urllib.parse.urlsplit(MAIL_SMTP_URL).username)
+
+
+def composer_closed(title):
+    """Return True once the composer `title` is gone.
+
+    With SMTP that signs in, Evolution asks for the password of the first send
+    while the composer is still open; answer it. The dialog stores the password.
+    """
+    if SMTP_SIGNS_IN and authentication_request() is not None:
+        authenticate(LIVE_PASSWORD, remember=True)
+        say("gave the SMTP password")
+    return window(title) is None
 
 
 def server():

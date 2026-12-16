@@ -34,7 +34,9 @@ fn upload(client: &Client, account_id: &jmap_proto::Id, text: &str) -> jmap_prot
 
 #[test]
 fn parses_a_vevent_blob_into_a_calendar_event() {
-    let server = jmap_mock::MockServer::builder().start();
+    let server = jmap_mock::MockServer::builder()
+        .ical_parser(|text| jmap_ical::ical_to_event(text).ok())
+        .start();
     let account_id = server.account_id();
     let client = Client::connect(server.origin(), Credentials::none()).unwrap();
 
@@ -56,7 +58,9 @@ fn parses_a_vevent_blob_into_a_calendar_event() {
 
 #[test]
 fn a_missing_blob_id_is_reported_in_not_found() {
-    let server = jmap_mock::MockServer::builder().start();
+    let server = jmap_mock::MockServer::builder()
+        .ical_parser(|text| jmap_ical::ical_to_event(text).ok())
+        .start();
     let account_id = server.account_id();
     let client = Client::connect(server.origin(), Credentials::none()).unwrap();
 
@@ -74,7 +78,9 @@ fn a_missing_blob_id_is_reported_in_not_found() {
 
 #[test]
 fn unparsable_content_is_reported_in_not_parsable() {
-    let server = jmap_mock::MockServer::builder().start();
+    let server = jmap_mock::MockServer::builder()
+        .ical_parser(|text| jmap_ical::ical_to_event(text).ok())
+        .start();
     let account_id = server.account_id();
     let client = Client::connect(server.origin(), Credentials::none()).unwrap();
 
@@ -93,7 +99,9 @@ fn unparsable_content_is_reported_in_not_parsable() {
 
 #[test]
 fn properties_filters_the_parsed_event() {
-    let server = jmap_mock::MockServer::builder().start();
+    let server = jmap_mock::MockServer::builder()
+        .ical_parser(|text| jmap_ical::ical_to_event(text).ok())
+        .start();
     let account_id = server.account_id();
     let client = Client::connect(server.origin(), Credentials::none()).unwrap();
 
@@ -116,7 +124,9 @@ fn properties_filters_the_parsed_event() {
 
 #[test]
 fn two_ids_report_independently() {
-    let server = jmap_mock::MockServer::builder().start();
+    let server = jmap_mock::MockServer::builder()
+        .ical_parser(|text| jmap_ical::ical_to_event(text).ok())
+        .start();
     let account_id = server.account_id();
     let client = Client::connect(server.origin(), Credentials::none()).unwrap();
 

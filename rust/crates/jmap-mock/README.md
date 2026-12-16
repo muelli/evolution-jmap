@@ -119,10 +119,27 @@ Run the package readiness gate from the workspace root:
 ./rust/crates/jmap-mock/ci/package-check.sh
 ```
 
-## Feature Flags
+## vCard, iCalendar and iTIP converters
 
-- `parse` (off by default): enables `ContactCard/parse` and `CalendarEvent/parse` via
-  `evolution-jmap-vcard` and `evolution-jmap-ical`.
+The mock does not convert vCard or iCalendar text itself. Give it converters on the
+builder:
+
+- `vcard_parser()`: converts the blobs of `ContactCard/parse`.
+- `ical_parser()`: converts the blobs of `CalendarEvent/parse`.
+- `itip_writer()`: writes the iTIP text of each scheduling message that
+  `CalendarEvent/set` records.
+
+Without a parser, the parse method answers `unknownMethod`. Without a writer,
+`CalendarEvent/set` records no scheduling message.
+
+```rust
+use jmap_mock::MockServer;
+use jmap_proto::contacts::ContactCard;
+
+let server = MockServer::builder()
+    .vcard_parser(|text| text.starts_with("BEGIN:VCARD").then(ContactCard::default))
+    .start();
+```
 
 ## Minimum Supported Rust Version
 

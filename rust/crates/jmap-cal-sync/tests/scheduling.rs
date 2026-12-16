@@ -25,7 +25,11 @@ struct Fixture {
 
 impl Fixture {
     fn start() -> Self {
-        Self::on(MockServer::builder().start())
+        Self::on(
+            MockServer::builder()
+                .itip_writer(jmap_ical::scheduling_ical)
+                .start(),
+        )
     }
 
     /// Returns an account that is Olga. A meeting that she organises comes from
@@ -210,7 +214,12 @@ fn deleting_one_occurrence_of_a_meeting_the_user_organises_cancels_it_also_with_
 /// The server refuses `sendSchedulingMessages`, so the edit fails if it asks the server to send.
 #[test]
 fn a_guest_who_deletes_one_occurrence_with_the_flag_sends_no_answer() {
-    let fixture = Fixture::on(MockServer::builder().without_scheduling().start());
+    let fixture = Fixture::on(
+        MockServer::builder()
+            .itip_writer(jmap_ical::scheduling_ical)
+            .without_scheduling()
+            .start(),
+    );
     let sync = fixture.sync(true);
     let invitation = |excluded: &[&str]| {
         daily(&meeting(&[]), excluded).replace(
@@ -344,7 +353,12 @@ fn a_refused_delete_is_a_scheduling_refusal_too() {
 /// set the switch to off.
 #[test]
 fn a_server_that_does_not_schedule_fails_each_change_while_the_switch_is_on() {
-    let fixture = Fixture::on(MockServer::builder().without_scheduling().start());
+    let fixture = Fixture::on(
+        MockServer::builder()
+            .itip_writer(jmap_ical::scheduling_ical)
+            .without_scheduling()
+            .start(),
+    );
     let failure = fixture
         .sync(true)
         .save_component(&meeting(&[VERA]), None)
@@ -382,7 +396,12 @@ fn a_server_that_does_not_schedule_fails_each_change_while_the_switch_is_on() {
 /// guests still sync as data, and Evolution sends mail to them.
 #[test]
 fn a_server_that_does_not_schedule_is_fine_with_the_switch_off() {
-    let fixture = Fixture::on(MockServer::builder().without_scheduling().start());
+    let fixture = Fixture::on(
+        MockServer::builder()
+            .itip_writer(jmap_ical::scheduling_ical)
+            .without_scheduling()
+            .start(),
+    );
     let sync = fixture.sync(false);
     let stored = sync.save_component(&meeting(&[VERA]), None).unwrap();
     assert!(stored.icalendar.contains(VERA), "{}", stored.icalendar);

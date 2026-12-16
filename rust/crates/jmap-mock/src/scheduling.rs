@@ -8,15 +8,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use jmap_proto::Id;
-#[cfg(feature = "parse")]
 use jmap_proto::calendars::participant_role;
 use jmap_proto::calendars::{
     CalendarEvent, PER_USER_PROPERTIES, participant_participation_status, scheduling_method,
 };
-#[cfg(feature = "parse")]
-use serde_json::json;
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
+use crate::mappers::ItipWriter;
 use crate::patch::apply_patch;
 use crate::state::{AccountState, RecordedSchedulingMessage};
 
@@ -61,16 +59,28 @@ pub(crate) fn recipients_are_reachable(event: &CalendarEvent, own: &BTreeSet<Str
 }
 
 /// Record scheduling messages for one applied `/set` request.
-pub(crate) fn record_scheduling_messages(account: &mut AccountState, changes: &[EventChange]) {
+/// Without an iTIP writer, record nothing.
+pub(crate) fn record_scheduling_messages(
+    account: &mut AccountState,
+    changes: &[EventChange],
+    writer: Option<&ItipWriter>,
+) {
+    let Some(writer) = writer else {
+        return;
+    };
     let own = own_addresses(account);
     let mut messages = Vec::new();
     for change in changes {
-        messages.extend(messages_for(change, &own));
+        messages.extend(messages_for(change, &own, writer));
     }
     account.scheduling_outbox.extend(messages);
 }
 
-fn messages_for(change: &EventChange, own: &BTreeSet<String>) -> Vec<RecordedSchedulingMessage> {
+fn messages_for(
+    change: &EventChange,
+    own: &BTreeSet<String>,
+    writer: &ItipWriter,
+) -> Vec<RecordedSchedulingMessage> {
     // A draft event does not emit scheduling messages (§5.1).
     let subject = change.after.as_ref().or(change.before.as_ref());
     let Some(subject) = subject else {
@@ -81,9 +91,9 @@ fn messages_for(change: &EventChange, own: &BTreeSet<String>) -> Vec<RecordedSch
     }
 
     if is_origin(subject, own) {
-        origin_messages(change, subject, own)
+        origin_messages(change, subject, own, writer)
     } else {
-        reply_messages(change, subject, own)
+        reply_messages(change, subject, own, writer)
     }
 }
 
@@ -100,11 +110,12 @@ fn origin_messages(
     change: &EventChange,
     subject: &CalendarEvent,
     own: &BTreeSet<String>,
+    writer: &ItipWriter,
 ) -> Vec<RecordedSchedulingMessage> {
     let sender = subject.organizer_calendar_address.clone();
     let mut messages = Vec::new();
     let mut send = |method: &str, recipient: &str, recurrence_id: Scope| {
-        if let Some(ical) = build_ical(subject, method, &recurrence_id, recipient) {
+        if let Some(ical) = build_ical(writer, subject, method, &recurrence_id, recipient) {
             messages.push(RecordedSchedulingMessage {
                 method: method.to_owned(),
                 event_id: change.id.clone(),
@@ -211,6 +222,7 @@ fn reply_messages(
     change: &EventChange,
     subject: &CalendarEvent,
     own: &BTreeSet<String>,
+    writer: &ItipWriter,
 ) -> Vec<RecordedSchedulingMessage> {
     let Some(organizer) = subject.organizer_calendar_address.clone() else {
         // Without an organizer, this event belongs to the origin account.
@@ -242,7 +254,8 @@ fn reply_messages(
         if answer.is_none_or(|status| status == participant_participation_status::NEEDS_ACTION) {
             continue;
         }
-        if let Some(ical) = build_ical(subject, scheduling_method::REPLY, &None, &organizer) {
+        if let Some(ical) = build_ical(writer, subject, scheduling_method::REPLY, &None, &organizer)
+        {
             messages.push(RecordedSchedulingMessage {
                 method: scheduling_method::REPLY.to_owned(),
                 event_id: change.id.clone(),
@@ -280,7 +293,13 @@ fn reply_messages(
                 continue;
             }
             let scope = Some(recurrence_id.clone());
-            if let Some(ical) = build_ical(subject, scheduling_method::REPLY, &scope, &organizer) {
+            if let Some(ical) = build_ical(
+                writer,
+                subject,
+                scheduling_method::REPLY,
+                &scope,
+                &organizer,
+            ) {
                 messages.push(RecordedSchedulingMessage {
                     method: scheduling_method::REPLY.to_owned(),
                     event_id: change.id.clone(),
@@ -374,8 +393,8 @@ fn participants_at(event: &CalendarEvent, recurrence_id: &str) -> Map<String, Va
 }
 
 /// Build the iCalendar payload for one scheduling message.
-#[cfg(feature = "parse")]
 fn build_ical(
+    writer: &ItipWriter,
     event: &CalendarEvent,
     method: &str,
     recurrence_id: &Scope,
@@ -385,37 +404,17 @@ fn build_ical(
         None => {
             let event = occurrences_excluded_for(event, recipient);
             let event = attendees_shown_to(&event, recipient);
-            Some(jmap_ical::scheduling_ical(&event, method, None))
+            Some(writer(&event, method, None))
         }
         Some(recurrence_id) => {
             let instance = instance_event(event, recurrence_id);
             let instance = attendees_shown_to(&instance, recipient);
-            Some(jmap_ical::scheduling_ical(
-                &instance,
-                method,
-                Some(recurrence_id),
-            ))
+            Some(writer(&instance, method, Some(recurrence_id)))
         }
     }
 }
 
-/// Skip iTIP output when parse support is disabled.
-#[cfg(not(feature = "parse"))]
-fn build_ical(
-    event: &CalendarEvent,
-    method: &str,
-    recurrence_id: &Scope,
-    recipient: &str,
-) -> Option<String> {
-    let _ = event;
-    let _ = method;
-    let _ = recurrence_id;
-    let _ = recipient;
-    None
-}
-
 /// Rewrite overrides so instances without the recipient become `excluded`.
-#[cfg(feature = "parse")]
 fn occurrences_excluded_for(event: &CalendarEvent, recipient: &str) -> CalendarEvent {
     let recipient = normalize_uri(recipient);
     let in_series = participants(event).values().any(|participant| {
@@ -446,7 +445,6 @@ fn occurrences_excluded_for(event: &CalendarEvent, recipient: &str) -> CalendarE
 }
 
 /// Apply `hideAttendees` visibility rules for one recipient.
-#[cfg(feature = "parse")]
 fn attendees_shown_to(event: &CalendarEvent, recipient: &str) -> CalendarEvent {
     if event.hide_attendees != Some(true) {
         return event.clone();
@@ -469,7 +467,6 @@ fn attendees_shown_to(event: &CalendarEvent, recipient: &str) -> CalendarEvent {
 }
 
 /// Return whether `participant.roles[role]` is `true`.
-#[cfg(feature = "parse")]
 fn holds_role(participant: &Value, role: &str) -> bool {
     participant
         .get("roles")
@@ -478,7 +475,6 @@ fn holds_role(participant: &Value, role: &str) -> bool {
 }
 
 /// Build one occurrence event by patching series data with its override.
-#[cfg(feature = "parse")]
 fn instance_event(event: &CalendarEvent, recurrence_id: &str) -> CalendarEvent {
     let mut value = serde_json::to_value(event).unwrap_or(Value::Null);
     if let Value::Object(map) = &mut value {
@@ -668,15 +664,12 @@ fn is_unreserved(byte: u8) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{CalendarEvent, Map, instance_participants, normalize_uri, pinned_status};
-    #[cfg(not(feature = "parse"))]
     use super::{EventChange, record_scheduling_messages};
-    #[cfg(not(feature = "parse"))]
     use crate::state::AccountState;
     use serde_json::json;
 
-    #[cfg(not(feature = "parse"))]
     #[test]
-    fn scheduling_messages_are_skipped_when_parse_feature_is_disabled() {
+    fn scheduling_messages_are_skipped_without_an_itip_writer() {
         let mut account = AccountState::new("test");
         let event = {
             let mut event = CalendarEvent::default();
@@ -695,7 +688,7 @@ mod tests {
             after: Some(event),
         };
 
-        record_scheduling_messages(&mut account, &[change]);
+        record_scheduling_messages(&mut account, &[change], None);
         assert!(account.scheduling_outbox.is_empty());
     }
 
