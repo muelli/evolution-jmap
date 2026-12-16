@@ -1,18 +1,18 @@
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 #
-# Push a tag like evolution-jmap-proto-v0.9.0 to publish that crate to
+# Push a tag like jmap-proto-v0.9.0 to publish that crate to
 # crates.io. Run it by hand (workflow_dispatch) to verify a crate without
 # publishing it. Plugin releases use v* tags and release.yml instead.
 name: crates-publish
 
 on:
   push:
-    tags: ["evolution-jmap-proto-v*"]
+    tags: ["jmap-proto-v*"]
   workflow_dispatch:
     inputs:
       crate:
-        description: "Package to verify, for example evolution-jmap-proto"
+        description: "Package to verify, for example jmap-proto"
         required: true
 
 permissions: {}
@@ -24,7 +24,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   # Only these packages can be published from this workflow.
-  PUBLISHABLE: "evolution-jmap-proto"
+  PUBLISHABLE: "jmap-proto"
 
 jobs:
   verify:
