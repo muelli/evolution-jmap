@@ -5,14 +5,16 @@
 name = "evolution-jmap-proto"
 description = "JMAP protocol types: RFC 8620 core, RFC 8621 mail, RFC 9610 contacts, JMAP Calendars draft, RFC 9670 principals"
 repository = "https://github.com/muelli/evolution-jmap"
+documentation = "https://docs.rs/evolution-jmap-proto"
 readme = "README.md"
 keywords = ["jmap", "email", "calendar", "contacts", "protocol"]
 categories = ["email", "network-programming", "data-structures"]
-version.workspace = true
+# Published on crates.io, so versioned on its own, not with the plugin.
+version = "0.9.0"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-publish = false
+exclude = ["mutants-equivalent.md"]
 
 [lints]
 workspace = true

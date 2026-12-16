@@ -93,7 +93,11 @@ enabled.
 ## Stability
 
 Types tied to a published RFC follow normal semantic versioning: a breaking
-change to their wire shape is a major version bump.
+change to their wire shape is a major version bump. Before 1.0, Cargo treats
+the minor version as the major one, so a breaking change goes from 0.9 to 0.10.
+
+This crate gets its version numbers independently of the evolution-jmap
+plugin.
 
 Types tied to an active IETF draft instead of a published RFC do not get that
 guarantee, even after this crate reaches 1.0: the `filenode` and `metadata`
@@ -110,7 +114,7 @@ This crate requires **Rust 1.97** or newer and uses the Rust 2024 edition.
 ## License
 
 This project is licensed under the **GNU General Public License v3.0 or later**
-(`GPL-3.0-or-later`). See the repository root for full license details.
+(`GPL-3.0-or-later`). The full text is in the `LICENSE` file.
 
 ## Scope statement
 
@@ -125,22 +129,20 @@ to published standards while being tolerant of real-world server implementations
   (such as nullable state fields or omitted optional values) are accepted on input.
 - **Standard output**: Serialization emits standard RFC conformant property names
   and structures.
+- **Partial JSContact model**: `ContactCard` models the JSContact (RFC 9553)
+  properties that a mail client uses. Other properties are kept in `extra` and
+  survive a round trip, but they have no typed fields.
 
 ### What is not implemented
 
 - **Network I/O**: This crate contains no HTTP client, connection pooling, or
-  socket handling. For a blocking HTTP client using these types, see
-  `evolution-jmap-client`.
+  socket handling.
 - **Server dispatch and storage**: No server-side business logic or storage
-  layer is provided. For an in-memory mock server for testing, see
-  `evolution-jmap-mock`.
-- **Legacy format conversion**: Direct translation between iCalendar (RFC 5545)
-  and JSCalendar (RFC 8984), or vCard (RFC 6350) and JSContact (RFC 9553), is
-  handled in `evolution-jmap-ical` and `evolution-jmap-vcard`.
+  layer is provided.
+- **Legacy format conversion**: This crate does not translate between
+  iCalendar (RFC 5545) and JSCalendar (RFC 8984), or between vCard (RFC 6350)
+  and JSContact (RFC 9553).
 
-## Documentation gaps (TODO)
-
-Module-level documentation covers protocol relationships and RFC citations.
-Granular field-level doc comments across all generated data models are being
-documented iteratively. Gaps are catalogued in the workspace documentation
-audit and refined module by module.
+The [evolution-jmap repository](https://github.com/muelli/evolution-jmap)
+contains a client, a mock server and these format conversions. They use this
+crate.

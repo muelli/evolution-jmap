@@ -42,10 +42,6 @@ fn readme_exists_and_contains_required_sections() {
         "README must document what is not implemented"
     );
     assert!(
-        content.contains("## Documentation gaps") || content.contains("TODO"),
-        "README must document missing documentation status"
-    );
-    assert!(
         content.contains("## Stability"),
         "README must state the semver policy for draft-backed types"
     );

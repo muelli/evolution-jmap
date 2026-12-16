@@ -12,6 +12,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-16
+
+### Changed
+- First release on crates.io. From this release on, the crate gets its version
+  numbers independently of the evolution-jmap plugin.
+- The package contains the license text.
+
 ## [0.8.1] - 2026-12-05
 
 ### Changed
