@@ -4,7 +4,7 @@
 [package]
 name = "evolution-jmap-mock"
 description = "Stateful in-memory mock JMAP server for testing"
-repository = "https://gitlab.gnome.org/GNOME/evolution-jmap"
+repository = "https://github.com/muelli/evolution-jmap"
 readme = "README.md"
 documentation = "https://docs.rs/evolution-jmap-mock"
 keywords = ["jmap", "mock", "test", "email", "calendar"]
