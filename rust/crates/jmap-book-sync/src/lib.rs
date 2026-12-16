@@ -154,6 +154,7 @@ impl BookSync {
     /// The `UID` becomes the `uid` unless EDS made it locally (see `is_eds_local_uid`).
     /// Otherwise this is an edit: a PatchObject that names only the properties
     /// the vCard mapping covers (see [`patch`]).
+    /// A server that refuses a vendor property gets the set again without it.
     pub fn save_contact(
         &self,
         vcard: &str,
@@ -184,16 +185,26 @@ impl BookSync {
             let account_id = self.account_id().to_string();
             let address_book_id = self.address_book_id().to_string();
             tracing::debug!(account_id, address_book_id, "creating contact card");
-            let stored = match self.client.contact_create(&self.account_id, &card) {
-                Ok(stored) => stored,
-                Err(error) => {
-                    tracing::warn!(
-                        account_id,
-                        address_book_id,
-                        %error,
-                        "contact card create failed"
-                    );
-                    return Err(refused(&card, error));
+            let stored = loop {
+                match self.client.contact_create(&self.account_id, &card) {
+                    Ok(stored) => break stored,
+                    Err(error) if drop_refused_vendor_extras(&mut card, &error) => {
+                        tracing::info!(
+                            account_id,
+                            address_book_id,
+                            %error,
+                            "creating contact card again without the refused vendor property"
+                        );
+                    }
+                    Err(error) => {
+                        tracing::warn!(
+                            account_id,
+                            address_book_id,
+                            %error,
+                            "contact card create failed"
+                        );
+                        return Err(refused(&card, error));
+                    }
                 }
             };
             // RFC 8620 §5.3 requires only the properties the server set, so
@@ -277,13 +288,30 @@ impl BookSync {
         let account_id = self.account_id().to_string();
         let address_book_id = self.address_book_id().to_string();
         tracing::debug!(account_id, address_book_id, uid, "updating contact card");
-        let request = SetRequest::<ContactCard>::new(self.account_id.clone())
-            .update(Id::from(uid), Value::Object(patch))
-            .if_in_state(state);
-        let outcome = self
-            .client
-            .contact_set(&request)
-            .and_then(|response| expect_updated(&response, &Id::from(uid)));
+        let outcome = loop {
+            let request = SetRequest::<ContactCard>::new(self.account_id.clone())
+                .update(Id::from(uid), Value::Object(patch.clone()))
+                .if_in_state(state.clone());
+            let outcome = self
+                .client
+                .contact_set(&request)
+                .and_then(|response| expect_updated(&response, &Id::from(uid)));
+            match outcome {
+                Err(error) if drop_refused_vendor_properties(&mut patch, &error) => {
+                    tracing::info!(
+                        account_id,
+                        address_book_id,
+                        uid,
+                        %error,
+                        "updating contact card again without the refused vendor property"
+                    );
+                    if patch.is_empty() {
+                        break Ok(());
+                    }
+                }
+                outcome => break outcome,
+            }
+        };
         match outcome {
             Ok(()) => self.load_contact(uid),
             Err(error) if retry && error.is_state_mismatch() => {
@@ -742,6 +770,42 @@ fn is_jmap_id(key: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
 }
 
+/// Removes from `object` each vendor property (RFC 9553 §3.3) that `error` refuses.
+///
+/// Stalwart 1.2.1 refuses each `evolution-jmap.org:` property with
+/// `invalidProperties`, and names one property per refusal. Then the save sends
+/// the set again without it. The result is `false`, and `object` stays the same,
+/// for any other refusal, or for a refusal of a property that `object` does not hold.
+fn drop_refused_vendor_properties(
+    object: &mut Map<String, Value>,
+    error: &jmap_client::Error,
+) -> bool {
+    use jmap_proto::error::set;
+    let jmap_client::Error::Set(error) = error else {
+        return false;
+    };
+    let named = match error.properties.as_deref() {
+        Some(named) if error.error_type == set::INVALID_PROPERTIES && !named.is_empty() => named,
+        _ => return false,
+    };
+    let property = |path: &str| path.split('/').next().unwrap_or_default().to_owned();
+    if !named.iter().all(|path| property(path).contains(':')) {
+        return false;
+    }
+    let refused: Vec<String> = named.iter().map(|path| property(path)).collect();
+    let before = object.len();
+    object.retain(|path, _| !refused.contains(&property(path)));
+    object.len() < before
+}
+
+/// [`drop_refused_vendor_properties`] for the properties of a card to create.
+fn drop_refused_vendor_extras(card: &mut ContactCard, error: &jmap_client::Error) -> bool {
+    let mut extra: Map<String, Value> = std::mem::take(&mut card.extra).into_iter().collect();
+    let dropped = drop_refused_vendor_properties(&mut extra, error);
+    card.extra = extra.into_iter().collect();
+    dropped
+}
+
 /// What to report for a save of `card` that the server refused with `error`.
 ///
 /// A size refusal becomes [`SyncError::PhotoTooLarge`] when the inline photos
@@ -882,6 +946,73 @@ mod tests {
     use jmap_proto::contacts::{Media, NameComponent};
     use jmap_proto::error::{RequestError, SetError, set};
     use serde_json::json;
+
+    fn refusal_of(properties: &[&str]) -> jmap_client::Error {
+        let mut error = SetError::new(set::INVALID_PROPERTIES);
+        error.properties = Some(properties.iter().map(|p| (*p).to_owned()).collect());
+        jmap_client::Error::Set(error)
+    }
+
+    fn object(keys: &[&str]) -> Map<String, Value> {
+        keys.iter()
+            .map(|key| ((*key).to_owned(), Value::Bool(true)))
+            .collect()
+    }
+
+    #[test]
+    fn a_refused_vendor_property_is_dropped_with_its_paths() {
+        let mut patch = object(&["ex.org:a", "ex.org:a/k1", "ex.org:b", "name/full"]);
+        assert!(drop_refused_vendor_properties(
+            &mut patch,
+            &refusal_of(&["ex.org:a"])
+        ));
+        assert_eq!(patch, object(&["ex.org:b", "name/full"]));
+        assert!(drop_refused_vendor_properties(
+            &mut patch,
+            &refusal_of(&["ex.org:b/k2"])
+        ));
+        assert_eq!(patch, object(&["name/full"]));
+    }
+
+    #[test]
+    fn a_refusal_that_names_a_standard_property_drops_nothing() {
+        let mut patch = object(&["ex.org:a", "name/full"]);
+        for named in [&["name/full"][..], &["ex.org:a", "name"][..], &[][..]] {
+            assert!(!drop_refused_vendor_properties(
+                &mut patch,
+                &refusal_of(named)
+            ));
+        }
+        let mut no_list = SetError::new(set::INVALID_PROPERTIES);
+        no_list.properties = None;
+        assert!(!drop_refused_vendor_properties(
+            &mut patch,
+            &jmap_client::Error::Set(no_list)
+        ));
+        assert_eq!(patch, object(&["ex.org:a", "name/full"]));
+    }
+
+    #[test]
+    fn a_refused_vendor_property_that_the_set_does_not_hold_ends_the_retries() {
+        let mut patch = object(&["ex.org:a"]);
+        assert!(!drop_refused_vendor_properties(
+            &mut patch,
+            &refusal_of(&["ex.org:b"])
+        ));
+        assert_eq!(patch, object(&["ex.org:a"]));
+    }
+
+    #[test]
+    fn a_vendor_property_in_another_refusal_type_drops_nothing() {
+        let mut patch = object(&["ex.org:a"]);
+        let mut error = SetError::new(set::FORBIDDEN);
+        error.properties = Some(vec!["ex.org:a".to_owned()]);
+        assert!(!drop_refused_vendor_properties(
+            &mut patch,
+            &jmap_client::Error::Set(error)
+        ));
+        assert_eq!(patch, object(&["ex.org:a"]));
+    }
 
     #[test]
     fn real_stalwarts_contact_size_refusal_is_one_for_size() {

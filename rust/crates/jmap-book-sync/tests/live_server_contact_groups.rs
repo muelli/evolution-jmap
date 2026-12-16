@@ -279,3 +279,75 @@ fn an_imported_vcard4_group_keeps_its_members_on_the_real_server() {
     sync.remove_contact(&two.uid)
         .expect("ContactCard/set destroy (second member) failed against the real server");
 }
+
+/// Creates and edits a contact list as the contact list editor saves it: the
+/// "Hide addresses" line, a member with its display name, and an address with
+/// no contact. Stalwart 1.2.1 refuses the vendor properties that hold these
+/// lines, and the save must still store the list and its contact member.
+#[test]
+#[ignore = "needs a real JMAP server; see docs/manual-test-live-server.md"]
+fn a_list_from_the_list_editor_saves_on_the_real_server() {
+    let Some(client) = connect_for_write() else {
+        eprintln!("JMAP_LIVE_SERVER_WRITE_USER/_PASSWORD not set; skipping the write-path test");
+        return;
+    };
+    let account_id = client
+        .primary_account(CAPABILITY_CONTACTS)
+        .expect("the write-test account needs the contacts capability");
+    let address_book_id = client
+        .address_books(&account_id)
+        .unwrap()
+        .into_iter()
+        .next()
+        .expect("the write-test account needs a default address book")
+        .id
+        .expect("the server named the address book");
+    let sync = BookSync::new(client, account_id, address_book_id);
+
+    let suffix = format!("{:x}", unique_suffix() & 0xffff_ffff);
+    let member_name = format!("agent-le-member-{suffix}");
+    let member = sync
+        .save_contact(
+            &format!(
+                "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:{member_name}\r\n\
+                 EMAIL:member-{suffix}@example.com\r\nEND:VCARD\r\n"
+            ),
+            None,
+        )
+        .expect("creating the member failed against the real server");
+    let list_vcard = |name: &str| {
+        format!(
+            "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:{name}\r\nX-EVOLUTION-LIST:TRUE\r\n\
+             X-EVOLUTION-LIST-SHOW-ADDRESSES:TRUE\r\n\
+             EMAIL;X-EVOLUTION-DEST-CONTACT-UID={uid};X-EVOLUTION-DEST-NAME=\"Member\":\
+             Member <member-{suffix}@example.com>\r\n\
+             EMAIL;X-EVOLUTION-DEST-NAME=\"Outside Reader\";X-EVOLUTION-DEST-EMAIL=\
+             outsider@example.com:Outside Reader <outsider@example.com>\r\nEND:VCARD\r\n",
+            uid = member.uid,
+        )
+    };
+
+    let list_name = format!("agent-le-list-{suffix}");
+    let created = sync
+        .save_contact(&list_vcard(&list_name), None)
+        .expect("the list editor's create failed against the real server");
+    let renamed_name = format!("agent-le-renamed-{suffix}");
+    let renamed = sync
+        .save_contact(&list_vcard(&renamed_name), Some(&created.uid))
+        .expect("the list editor's rename failed against the real server");
+
+    let loaded = sync.load_contact(&renamed.uid).unwrap();
+    assert!(
+        loaded.vcard.contains(&format!("FN:{renamed_name}"))
+            && loaded
+                .vcard
+                .contains(&format!("X-EVOLUTION-DEST-CONTACT-UID={}", member.uid)),
+        "the rename and the contact member reach the server: {}",
+        loaded.vcard
+    );
+
+    sync.remove_contact(&renamed.uid)
+        .expect("ContactCard/set destroy (list) failed against the real server");
+    sync.remove_contact(&member.uid)
+        .expect("ContactCard/set destroy (member) failed against the real server");
+}

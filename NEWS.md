@@ -9,6 +9,11 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 `0.8.2-rc1` (2026-12-13) is the first release candidate for 0.8.2.
 
+- Each save of a contact list failed on a server that refuses the vendor
+  properties of this backend, for example Stalwart 1.2.1. Now the save is
+  sent again without them. The list and its contact members reach the
+  server. Such a server does not store the "Hide addresses" box or a member
+  with no contact.
 - Non-standard `X-` calendar property names containing characters outside
   RFC 5545 `x-name` syntax (such as quotes, spaces, dots, or line breaks)
   could break iCalendar round-trips or inject extra lines on export. The
