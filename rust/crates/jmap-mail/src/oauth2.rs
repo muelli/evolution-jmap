@@ -66,8 +66,10 @@ pub unsafe fn uses_oauth2(settings: *mut CamelSettings) -> bool {
 ///
 /// The refresh occurs in this call, as in
 /// [`e_source_get_oauth2_access_token_sync`]. Thus a returned token is valid
-/// now. A failure (no consent yet, or a failed exchange) is
-/// [`StoreError::OAuth2`].
+/// now. A failure (no consent yet, a failed exchange, or no answer in
+/// [`token_fetch_longest`]) is [`StoreError::OAuth2`].
+///
+/// [`token_fetch_longest`]: jmap_backend_core::oauth2::token_fetch_longest
 ///
 /// [`e_source_get_oauth2_access_token_sync`]: eds_sys::e_source_get_oauth2_access_token_sync
 ///
@@ -81,13 +83,31 @@ pub unsafe fn access_token(
     service: *mut CamelService,
     cancellable: *mut GCancellable,
 ) -> Result<String, StoreError> {
+    let total = jmap_backend_core::oauth2::token_fetch_longest();
+    // SAFETY: the contract of this function.
+    unsafe { access_token_within(session, service, cancellable, total) }
+}
+
+/// [`access_token`] with the longest time of the fetch as a parameter.
+///
+/// # Safety
+///
+/// As [`access_token`].
+unsafe fn access_token_within(
+    session: *mut CamelSession,
+    service: *mut CamelService,
+    cancellable: *mut GCancellable,
+    total: Duration,
+) -> Result<String, StoreError> {
+    // SAFETY: NULL or a valid cancellable by this function's contract.
+    let deadline = unsafe { DeadlineCancellable::following(cancellable, total) };
     let mut token = std::ptr::null_mut();
     let mut expires_in = 0;
     let mut error: *mut GError = std::ptr::null_mut();
 
-    // SAFETY: the contract of this function gives a valid session, a valid
-    // service and a NULL-or-valid cancellable. The three out-parameters are
-    // writable. This call owns the returned token and the GError (GLib
+    // SAFETY: the contract of this function gives a valid session and a valid
+    // service. `deadline` keeps its cancellable alive. The three out-parameters
+    // are writable. This call owns the returned token and the GError (GLib
     // allocations).
     let ok = unsafe {
         camel_session_get_oauth2_access_token_sync(
@@ -95,7 +115,7 @@ pub unsafe fn access_token(
             service,
             &mut token,
             &mut expires_in,
-            cancellable,
+            deadline.as_ptr(),
             &mut error,
         )
     };
@@ -111,6 +131,13 @@ pub unsafe fn access_token(
             }
             message
         };
+        if deadline.expired() {
+            tracing::warn!(?total, "the sign-in service did not answer in time");
+            return Err(StoreError::OAuth2(translate(
+                // TRANSLATORS: the OAuth 2.0 service of the account gave no access token before the time limit.
+                c"the sign-in service did not answer in time",
+            )));
+        }
         return Err(StoreError::OAuth2(message.unwrap_or_else(|| {
             // TRANSLATORS: shown when the mail account gets no OAuth 2.0
             // token and the system gives no reason.
@@ -180,13 +207,8 @@ pub unsafe fn access_token_with_deadline(
     service: *mut CamelService,
 ) -> Result<String, StoreError> {
     let total = Duration::from_millis(TOKEN_FETCH_TOTAL_MS.load(Ordering::SeqCst));
-    let deadline = DeadlineCancellable::new(total);
-    // SAFETY: the contract of this function, and a cancellable that `deadline` keeps alive.
-    let result = unsafe { access_token(session, service, deadline.as_ptr()) };
-    if deadline.expired() {
-        tracing::warn!(?total, "the sign-in service did not answer in time");
-    }
-    result
+    // SAFETY: the contract of this function. No cancellable, so the deadline alone ends the fetch.
+    unsafe { access_token_within(session, service, std::ptr::null_mut(), total) }
 }
 
 /// The deadline of [`access_token_with_deadline`], in milliseconds.

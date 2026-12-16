@@ -744,6 +744,32 @@ fn service_gone_error(message: Option<String>) -> ConnectError {
 /// answers in less than a few seconds.
 pub const TOKEN_FETCH_TOTAL: std::time::Duration = std::time::Duration::from_secs(60);
 
+/// The longest time for one token fetch, also when the caller has a cancellable.
+///
+/// The time is long so that a wait for the keyring unlock at login can complete.
+pub const TOKEN_FETCH_LONGEST: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+/// The limit of [`token_fetch_longest`], in milliseconds.
+static TOKEN_FETCH_LONGEST_MS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(TOKEN_FETCH_LONGEST.as_millis() as u64);
+
+/// The longest time for one token fetch in this process: [`TOKEN_FETCH_LONGEST`]
+/// unless a test changed it.
+pub fn token_fetch_longest() -> std::time::Duration {
+    std::time::Duration::from_millis(
+        TOKEN_FETCH_LONGEST_MS.load(std::sync::atomic::Ordering::SeqCst),
+    )
+}
+
+/// Sets [`token_fetch_longest`] for this process.
+#[cfg(feature = "testing")]
+pub fn set_token_fetch_longest(total: std::time::Duration) {
+    TOKEN_FETCH_LONGEST_MS.store(
+        total.as_millis() as u64,
+        std::sync::atomic::Ordering::SeqCst,
+    );
+}
+
 /// The OAuth 2.0 access token for this account's requests, from the
 /// `EOAuth2Service` that claims `source`.
 ///
@@ -757,7 +783,8 @@ pub const TOKEN_FETCH_TOTAL: std::time::Duration = std::time::Duration::from_sec
 /// failure below that decision is [`ConnectError::SecretStore`]: a store
 /// failure per `is_secret_store_failure` below, a locked keyring, or no
 /// secret service. A dead D-Bus peer per `is_service_gone` is
-/// [`ConnectError::ServiceGone`].
+/// [`ConnectError::ServiceGone`]. A fetch that passes [`token_fetch_longest`]
+/// is [`ConnectError::SecretStore`] too.
 ///
 /// # Safety
 ///
@@ -785,14 +812,19 @@ pub unsafe fn access_token(
     let mut token = ptr::null_mut();
     let mut expires_in = 0;
     let mut error: *mut GError = ptr::null_mut();
+    // SAFETY: NULL or a valid cancellable by this function's contract.
+    let deadline = unsafe {
+        crate::deadline::DeadlineCancellable::following(cancellable, token_fetch_longest())
+    };
 
-    // SAFETY: a valid source and cancellable by this function's contract, and
-    // three writable out-parameters. The token comes back as a GLib
-    // allocation that this call owns. The same applies to the GError.
+    // SAFETY: a valid source by this function's contract, a cancellable that
+    // `deadline` keeps alive, and three writable out-parameters. The token
+    // comes back as a GLib allocation that this call owns. The same applies
+    // to the GError.
     let ok = unsafe {
         e_source_get_oauth2_access_token_sync(
             holder,
-            cancellable,
+            deadline.as_ptr(),
             &mut token,
             &mut expires_in,
             &mut error,
@@ -840,6 +872,18 @@ pub unsafe fn access_token(
             }
             (r, dq, dn, c, msg, sf, snf, sg)
         };
+
+        if deadline.expired() {
+            tracing::warn!(
+                ?account_id,
+                total = ?token_fetch_longest(),
+                "the sign-in service did not answer in time"
+            );
+            return Err(ConnectError::SecretStore(translate(
+                // TRANSLATORS: the OAuth 2.0 service of the account gave no access token before the time limit.
+                c"the sign-in service did not answer in time",
+            )));
+        }
 
         let escalates_to_consent = reason.escalates_to_consent();
         let reason_str = reason.as_str();

@@ -8,6 +8,7 @@
 use std::ffi::{CStr, CString, c_char, c_int};
 use std::ptr;
 use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 use eds_sys::{
     E_SOURCE_AUTHENTICATION_ERROR, E_SOURCE_AUTHENTICATION_REQUIRED, ESource, ESourceClass,
@@ -15,7 +16,8 @@ use eds_sys::{
 };
 use gio_sys::{
     G_DBUS_ERROR_SERVICE_UNKNOWN, G_DBUS_ERROR_TIMEOUT, G_IO_ERROR_CONNECTION_REFUSED,
-    GCancellable, g_dbus_error_quark, g_initable_new, g_io_error_quark,
+    G_IO_ERROR_TIMED_OUT, GCancellable, g_cancellable_cancel, g_cancellable_new,
+    g_cancellable_set_error_if_cancelled, g_dbus_error_quark, g_initable_new, g_io_error_quark,
 };
 use glib_sys::{GError, GFALSE, GTRUE, gboolean, gpointer};
 use gobject_sys::{GObject, g_object_unref, g_type_register_static_simple};
@@ -31,6 +33,7 @@ fn answer(
     uid: &str,
     token: *mut *mut c_char,
     expires_in: *mut c_int,
+    cancellable: *mut GCancellable,
     error: *mut *mut GError,
 ) -> gboolean {
     let fail = |domain, code, message: &CStr| {
@@ -58,20 +61,48 @@ fn answer(
         "dbus-timeout" => fail(dbus, G_DBUS_ERROR_TIMEOUT, c"Timeout was reached"),
         "dead-peer" => fail(dbus, G_DBUS_ERROR_SERVICE_UNKNOWN, DEAD_PEER),
         "rejected" => fail(io, G_IO_ERROR_CONNECTION_REFUSED, c"invalid_grant"),
+        // A token endpoint that sends a byte now and then: only a cancel ends the fetch early.
+        "slow" => {
+            let start = Instant::now();
+            while start.elapsed() < SLOW_FETCH {
+                // SAFETY: NULL or the live cancellable of the caller, and the
+                // caller's error out-parameter.
+                if !cancellable.is_null()
+                    && unsafe { g_cancellable_set_error_if_cancelled(cancellable, error) } != GFALSE
+                {
+                    return GFALSE;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            fail(
+                io,
+                G_IO_ERROR_TIMED_OUT,
+                c"the slow token fetch ended by itself",
+            )
+        }
         other => panic!("no scripted answer for {other}"),
     }
 }
 
+/// The time that the "slow" token fetch takes when nothing cancels it.
+const SLOW_FETCH: Duration = Duration::from_secs(8);
+
 unsafe extern "C" fn scripted_token(
     source: *mut ESource,
-    _cancellable: *mut GCancellable,
+    cancellable: *mut GCancellable,
     token: *mut *mut c_char,
     expires_in: *mut c_int,
     error: *mut *mut GError,
 ) -> gboolean {
     // SAFETY: EDS calls the vfunc with a live source, whose uid it owns.
     let uid = unsafe { CStr::from_ptr(e_source_get_uid(source)) };
-    answer(&uid.to_string_lossy(), token, expires_in, error)
+    answer(
+        &uid.to_string_lossy(),
+        token,
+        expires_in,
+        cancellable,
+        error,
+    )
 }
 
 unsafe extern "C" fn class_init(class: gpointer, _data: gpointer) {
@@ -131,6 +162,21 @@ impl ScriptedSource {
     fn token(&self) -> Result<String, ConnectError> {
         // SAFETY: a live source and a NULL cancellable.
         unsafe { access_token(self.0, ptr::null_mut()) }
+    }
+
+    /// [`Self::token`] with a cancellable of the caller, cancelled first if `cancelled`.
+    fn token_with_cancellable(&self, cancelled: bool) -> Result<String, ConnectError> {
+        // SAFETY: a constructor with no arguments. This function releases the result.
+        let cancellable = unsafe { g_cancellable_new() };
+        if cancelled {
+            // SAFETY: a live cancellable from the line above.
+            unsafe { g_cancellable_cancel(cancellable) };
+        }
+        // SAFETY: a live source and a live cancellable.
+        let result = unsafe { access_token(self.0, cancellable) };
+        // SAFETY: the reference from `g_cancellable_new`, released one time.
+        unsafe { g_object_unref(cancellable.cast::<GObject>()) };
+        result
     }
 }
 
@@ -213,4 +259,46 @@ fn a_rejected_refresh_asks_for_consent_with_the_reason_from_eds() {
         "{error:?}"
     );
     assert_eq!(error.auth_result(), E_SOURCE_AUTHENTICATION_REQUIRED);
+}
+
+/// A caller with a cancellable that it never cancels still gets an answer: the
+/// fetch ends at its longest time, with an error that never asks for consent.
+#[test]
+fn a_fetch_with_a_cancellable_that_gets_no_answer_ends_at_the_longest_time() {
+    jmap_backend_core::oauth2::set_token_fetch_longest(Duration::from_millis(300));
+    let source = ScriptedSource::new("slow:a");
+
+    let start = Instant::now();
+    let error = source.token_with_cancellable(false).expect_err("no token");
+    let took = start.elapsed();
+
+    assert!(
+        took < SLOW_FETCH / 2,
+        "the token fetch did not stop at its longest time: it took {took:?}"
+    );
+    assert!(
+        matches!(&error, ConnectError::SecretStore(message)
+            if message == "the sign-in service did not answer in time"),
+        "{error:?}"
+    );
+    assert_eq!(error.auth_result(), E_SOURCE_AUTHENTICATION_ERROR);
+}
+
+/// The caller's own cancel still ends the fetch, and it is not a time-out.
+#[test]
+fn a_cancel_of_the_caller_ends_the_fetch_and_is_not_a_time_out() {
+    let source = ScriptedSource::new("slow:a");
+
+    let start = Instant::now();
+    let error = source.token_with_cancellable(true).expect_err("no token");
+    let took = start.elapsed();
+
+    assert!(
+        took < SLOW_FETCH / 2,
+        "the cancel did not stop the fetch: it took {took:?}"
+    );
+    assert!(
+        !matches!(&error, ConnectError::SecretStore(message) if message.contains("in time")),
+        "{error:?}"
+    );
 }

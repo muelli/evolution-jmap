@@ -6,8 +6,9 @@
 //! Some EDS and Camel calls have no total timeout of their own. The OAuth 2.0
 //! token fetch is one: its HTTP session has only an inactivity timeout, so a
 //! server that sends a few bytes at a time holds the call with no end. A
-//! caller with no cancellable of its own gives such a call a
-//! [`DeadlineCancellable`], and the call ends at the deadline.
+//! caller gives such a call a [`DeadlineCancellable`], and the call ends at
+//! the deadline. [`DeadlineCancellable::following`] also ends it at a cancel
+//! of the caller's own cancellable.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,7 +16,11 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use gio_sys::{GCancellable, g_cancellable_cancel, g_cancellable_new};
+use gio_sys::{
+    GCancellable, g_cancellable_cancel, g_cancellable_connect, g_cancellable_disconnect,
+    g_cancellable_new,
+};
+use glib_sys::gpointer;
 use gobject_sys::{g_object_ref, g_object_unref};
 
 /// The timer thread's own reference to the cancellable.
@@ -31,9 +36,23 @@ impl Drop for TimerRef {
     }
 }
 
+/// The `cancelled` handler on the parent: it cancels the child in `data`.
+unsafe extern "C" fn cancel_child(_parent: *mut GCancellable, data: gpointer) {
+    // SAFETY: `data` is the child reference that `following` gave to the handler.
+    unsafe { g_cancellable_cancel(data.cast()) };
+}
+
+/// Releases the child reference of the `cancelled` handler.
+unsafe extern "C" fn release_child(data: gpointer) {
+    // SAFETY: the child reference that `following` gave to the handler, released one time.
+    unsafe { g_object_unref(data.cast()) };
+}
+
 /// A new `GCancellable` with a timer that cancels it. The drop stops the timer.
 pub struct DeadlineCancellable {
     cancellable: *mut GCancellable,
+    /// The caller's cancellable (one reference) and the handler that follows it.
+    parent: Option<(*mut GCancellable, std::ffi::c_ulong)>,
     expired: Arc<AtomicBool>,
     /// The drop of the sender wakes the timer thread before the deadline.
     stop: Option<mpsc::Sender<()>>,
@@ -69,10 +88,43 @@ impl DeadlineCancellable {
             .ok();
         Self {
             cancellable,
+            parent: None,
             expired,
             stop: Some(stop),
             timer,
         }
+    }
+
+    /// A cancellable that cancels itself `total` from now, or when `parent` is cancelled.
+    ///
+    /// A NULL `parent` gives the same result as [`Self::new`].
+    ///
+    /// # Safety
+    ///
+    /// `parent` must be NULL or a valid `GCancellable`.
+    pub unsafe fn following(parent: *mut GCancellable, total: Duration) -> Self {
+        let mut deadline = Self::new(total);
+        if parent.is_null() {
+            return deadline;
+        }
+        // SAFETY: a valid parent by this function's contract, and a live child.
+        // The handler owns the second child reference until `release_child`.
+        // GLib calls the handler at once when the parent is already cancelled.
+        let handler = unsafe {
+            let handler = g_cancellable_connect(
+                parent,
+                Some(std::mem::transmute::<
+                    unsafe extern "C" fn(*mut GCancellable, gpointer),
+                    unsafe extern "C" fn(),
+                >(cancel_child)),
+                g_object_ref(deadline.cancellable.cast()).cast(),
+                Some(release_child),
+            );
+            g_object_ref(parent.cast());
+            handler
+        };
+        deadline.parent = Some((parent, handler));
+        deadline
     }
 
     /// The cancellable. It stays alive while `self` is alive.
@@ -88,6 +140,14 @@ impl DeadlineCancellable {
 
 impl Drop for DeadlineCancellable {
     fn drop(&mut self) {
+        if let Some((parent, handler)) = self.parent.take() {
+            // SAFETY: the parent reference that `following` took, released one
+            // time. The disconnect waits for a handler that runs on another thread.
+            unsafe {
+                g_cancellable_disconnect(parent, handler);
+                g_object_unref(parent.cast());
+            }
+        }
         drop(self.stop.take());
         if let Some(timer) = self.timer.take() {
             let _ = timer.join();
@@ -179,5 +239,107 @@ mod tests {
             freed_after_drop(late),
             "a drop after the deadline leaked it"
         );
+    }
+
+    /// A new `GCancellable` that the test owns, released on drop.
+    struct Parent(*mut gio_sys::GCancellable);
+
+    impl Parent {
+        fn new() -> Self {
+            // SAFETY: a constructor with no arguments. `Parent` owns the result.
+            Self(unsafe { gio_sys::g_cancellable_new() })
+        }
+
+        fn cancel(&self) {
+            // SAFETY: a live cancellable, owned by `self`.
+            unsafe { gio_sys::g_cancellable_cancel(self.0) };
+        }
+    }
+
+    impl Drop for Parent {
+        fn drop(&mut self) {
+            // SAFETY: the reference from `g_cancellable_new`, released one time.
+            unsafe { g_object_unref(self.0.cast()) };
+        }
+    }
+
+    // SAFETY: `GCancellable` is thread-safe, and the test keeps the owner alive.
+    unsafe impl Send for Parent {}
+    // SAFETY: as above.
+    unsafe impl Sync for Parent {}
+
+    #[test]
+    fn a_cancel_of_the_parent_cancels_the_deadline_before_its_time() {
+        let parent = Parent::new();
+        // SAFETY: a live parent.
+        let deadline =
+            unsafe { DeadlineCancellable::following(parent.0, Duration::from_secs(600)) };
+        assert!(!is_cancelled(&deadline));
+
+        std::thread::scope(|scope| {
+            scope.spawn(|| parent.cancel());
+        });
+        assert!(
+            is_cancelled(&deadline),
+            "the parent's cancel did not reach the deadline"
+        );
+        assert!(
+            !deadline.expired(),
+            "a cancel of the parent is not the deadline"
+        );
+    }
+
+    #[test]
+    fn a_parent_that_is_already_cancelled_cancels_the_deadline_at_once() {
+        let parent = Parent::new();
+        parent.cancel();
+        // SAFETY: a live parent.
+        let deadline =
+            unsafe { DeadlineCancellable::following(parent.0, Duration::from_secs(600)) };
+        assert!(is_cancelled(&deadline));
+        assert!(
+            freed_after_drop(deadline),
+            "the handler kept the cancellable"
+        );
+    }
+
+    #[test]
+    fn the_deadline_with_a_parent_fires_at_its_time_and_leaves_the_parent() {
+        let parent = Parent::new();
+        // SAFETY: a live parent.
+        let deadline =
+            unsafe { DeadlineCancellable::following(parent.0, Duration::from_millis(50)) };
+        let start = Instant::now();
+        while !deadline.expired() {
+            assert!(start.elapsed() < Duration::from_secs(10), "no deadline");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(is_cancelled(&deadline));
+        // SAFETY: a live cancellable, owned by `parent`.
+        assert_eq!(unsafe { g_cancellable_is_cancelled(parent.0) }, GFALSE);
+    }
+
+    #[test]
+    fn a_drop_disconnects_from_the_parent_and_frees_the_cancellable() {
+        let parent = Parent::new();
+        // SAFETY: a live parent.
+        let deadline =
+            unsafe { DeadlineCancellable::following(parent.0, Duration::from_secs(600)) };
+        assert!(
+            freed_after_drop(deadline),
+            "the handler on the parent kept the cancellable"
+        );
+        // A handler that stayed connected would cancel a freed cancellable here.
+        parent.cancel();
+    }
+
+    #[test]
+    fn a_null_parent_gives_a_plain_deadline() {
+        // SAFETY: NULL is allowed.
+        let deadline = unsafe {
+            DeadlineCancellable::following(std::ptr::null_mut(), Duration::from_secs(600))
+        };
+        assert!(!is_cancelled(&deadline));
+        assert!(freed_after_drop(deadline));
     }
 }

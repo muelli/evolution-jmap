@@ -10,12 +10,16 @@ use std::path::PathBuf;
 use std::ptr;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use eds_sys::{
     CAMEL_AUTHENTICATION_ERROR, CamelService, CamelSession, CamelSessionClass,
     camel_service_get_uid, camel_session_get_type,
 };
-use gio_sys::{G_IO_ERROR_CONNECTION_REFUSED, GCancellable, g_initable_new, g_io_error_quark};
+use gio_sys::{
+    G_IO_ERROR_CONNECTION_REFUSED, G_IO_ERROR_TIMED_OUT, GCancellable, g_cancellable_cancel,
+    g_cancellable_new, g_cancellable_set_error_if_cancelled, g_initable_new, g_io_error_quark,
+};
 use glib_sys::{GError, GFALSE, GTRUE, gboolean, gchar, gpointer};
 use gobject_sys::{GObject, g_object_new, g_object_unref, g_type_register_static_simple};
 use jmap_mail::connect::StoreError;
@@ -28,6 +32,7 @@ fn answer(
     uid: &str,
     token: *mut *mut c_char,
     expires_in: *mut c_int,
+    cancellable: *mut GCancellable,
     error: *mut *mut GError,
 ) -> gboolean {
     let succeed = |value: &CStr| {
@@ -57,21 +62,55 @@ fn answer(
             }
             GFALSE
         }
+        // A token endpoint that sends a byte now and then: only a cancel ends the fetch early.
+        "slow" => {
+            let start = Instant::now();
+            while start.elapsed() < SLOW_FETCH {
+                // SAFETY: NULL or the live cancellable of the caller, and the
+                // caller's error out-parameter.
+                if !cancellable.is_null()
+                    && unsafe { g_cancellable_set_error_if_cancelled(cancellable, error) } != GFALSE
+                {
+                    return GFALSE;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            // SAFETY: `error` is the caller's out-parameter, and the call
+            // copies the message.
+            unsafe {
+                glib_sys::g_set_error_literal(
+                    error,
+                    g_io_error_quark(),
+                    G_IO_ERROR_TIMED_OUT,
+                    c"the slow token fetch ended by itself".as_ptr(),
+                );
+            }
+            GFALSE
+        }
         other => panic!("no scripted answer for {other}"),
     }
 }
+
+/// The time that the "slow" token fetch takes when nothing cancels it.
+const SLOW_FETCH: Duration = Duration::from_secs(8);
 
 unsafe extern "C" fn scripted_token(
     _session: *mut CamelSession,
     service: *mut CamelService,
     token: *mut *mut c_char,
     expires_in: *mut c_int,
-    _cancellable: *mut GCancellable,
+    cancellable: *mut GCancellable,
     error: *mut *mut GError,
 ) -> gboolean {
     // SAFETY: the test passes a live service, whose uid it owns.
     let uid = unsafe { CStr::from_ptr(camel_service_get_uid(service)) };
-    answer(&uid.to_string_lossy(), token, expires_in, error)
+    answer(
+        &uid.to_string_lossy(),
+        token,
+        expires_in,
+        cancellable,
+        error,
+    )
 }
 
 unsafe extern "C" fn class_init(class: gpointer, _data: gpointer) {
@@ -172,6 +211,27 @@ impl ScriptedAccount {
             )
         }
     }
+
+    /// [`Self::token`] with a cancellable of the caller, cancelled first if `cancelled`.
+    fn token_with_cancellable(&self, cancelled: bool) -> Result<String, StoreError> {
+        // SAFETY: a constructor with no arguments. This function releases the result.
+        let cancellable = unsafe { g_cancellable_new() };
+        if cancelled {
+            // SAFETY: a live cancellable from the line above.
+            unsafe { g_cancellable_cancel(cancellable) };
+        }
+        // SAFETY: a live session, a live store on it, and a live cancellable.
+        let result = unsafe {
+            access_token(
+                self.session.cast(),
+                self.store.cast::<CamelService>(),
+                cancellable,
+            )
+        };
+        // SAFETY: the reference from `g_cancellable_new`, released one time.
+        unsafe { g_object_unref(cancellable.cast()) };
+        result
+    }
 }
 
 impl Drop for ScriptedAccount {
@@ -232,4 +292,45 @@ fn a_rejected_refresh_keeps_the_reason_from_the_session() {
         "{error:?}"
     );
     assert_eq!(error.authentication_result(), CAMEL_AUTHENTICATION_ERROR);
+}
+
+/// A caller with a cancellable that it never cancels still gets an answer: the
+/// fetch ends at its longest time.
+#[test]
+fn a_fetch_with_a_cancellable_that_gets_no_answer_ends_at_the_longest_time() {
+    jmap_backend_core::oauth2::set_token_fetch_longest(Duration::from_millis(300));
+    let account = ScriptedAccount::new("slow:a");
+
+    let start = Instant::now();
+    let error = account.token_with_cancellable(false).expect_err("no token");
+    let took = start.elapsed();
+
+    assert!(
+        took < SLOW_FETCH / 2,
+        "the token fetch did not stop at its longest time: it took {took:?}"
+    );
+    assert!(
+        matches!(&error, StoreError::OAuth2(message)
+            if message == "the sign-in service did not answer in time"),
+        "{error:?}"
+    );
+}
+
+/// The caller's own cancel still ends the fetch, and it is not a time-out.
+#[test]
+fn a_cancel_of_the_caller_ends_the_fetch_and_is_not_a_time_out() {
+    let account = ScriptedAccount::new("slow:b");
+
+    let start = Instant::now();
+    let error = account.token_with_cancellable(true).expect_err("no token");
+    let took = start.elapsed();
+
+    assert!(
+        took < SLOW_FETCH / 2,
+        "the cancel did not stop the fetch: it took {took:?}"
+    );
+    assert!(
+        !matches!(&error, StoreError::OAuth2(message) if message.contains("in time")),
+        "{error:?}"
+    );
 }

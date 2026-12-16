@@ -11,6 +11,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 - The license is now AGPL-3.0-or-later. Releases up to and including
   0.8.2-rc1 stay under GPL-3.0-or-later.
+- An OAuth 2.0 sign-in service that sent a byte now and then could hold a
+  connect of an account with no end. Now the token fetch stops after 10
+  minutes, and the account shows "the sign-in service did not answer in
+  time".
 - A SIP address and a Twitter handle of a contact did not show in Evolution,
   and Evolution did not send them to the server. Now they show in the "SIP
   Address" section and in the instant messaging list, and an edit reaches
