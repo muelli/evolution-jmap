@@ -12,6 +12,15 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-16
+
+### Changed
+- First release on crates.io. From this release on, the crate gets its version
+  numbers independently of the evolution-jmap plugin.
+- The package contains the license text.
+- `examples/client_smoke.rs` sends a plain HTTP request and checks the mock state
+  with `MockServer::with_account`. It no longer uses `evolution-jmap-client`.
+
 ## [0.8.2-rc.2] - 2026-12-16
 
 ### Changed

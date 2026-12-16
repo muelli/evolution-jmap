@@ -9,12 +9,15 @@ readme = "README.md"
 documentation = "https://docs.rs/jmap-mock"
 keywords = ["jmap", "mock", "test", "email", "calendar"]
 categories = ["development-tools::testing", "email", "network-programming"]
-version.workspace = true
+# Published on crates.io, so versioned on its own, not with the plugin.
+version = "0.9.0"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-publish = false
 exclude = [
+    "mutants-equivalent.md",
+    "ci/",
+    "tests/package_contents.rs",
     "tests/readme.rs",
     "tests/jscalendar_rfc8984_conformance.rs",
     "tests/contact_query_sorting.rs",

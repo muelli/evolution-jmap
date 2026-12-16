@@ -78,45 +78,31 @@ proc.wait()
 
 ## Example: test a client against the mock server
 
-`examples/client_smoke.rs` shows a minimal client smoke test:
+`examples/client_smoke.rs` sends a request to the mock and checks the server
+state. Replace the plain HTTP request with the JMAP client that you test:
 
 ```rust
-use jmap_client::{Client, Credentials};
 use jmap_mock::MockServer;
-use jmap_proto::mail::Mailbox;
-use jmap_proto::session::CAPABILITY_MAIL;
 
-fn main() {
-    let server = MockServer::builder().start();
-    let client = Client::connect(server.origin(), Credentials::none()).expect("connect");
-    let account_id = client.primary_account(CAPABILITY_MAIL).expect("mail account");
+let server = MockServer::builder().start();
+let account_id = server.account_id();
 
-    client
-        .mailbox_create(&account_id, &Mailbox::new("Client example mailbox"))
-        .expect("create mailbox");
+// Point the client under test at `server.origin()`, then let it create
+// a mailbox called "Client example mailbox".
 
-    let mailboxes = client.mailbox_get(&account_id).expect("mailbox get");
-    assert!(
-        mailboxes
-            .list
-            .iter()
-            .any(|mailbox| mailbox.name == "Client example mailbox")
-    );
-}
+let created = server.with_account(account_id, |account| {
+    account
+        .mailboxes
+        .iter()
+        .any(|(_, mailbox)| mailbox.name == "Client example mailbox")
+});
+assert!(created);
 ```
 
 Run it with:
 
 ```sh
 cargo run -p jmap-mock --example client_smoke
-```
-
-## Publication gate
-
-Run the package readiness gate from the workspace root:
-
-```sh
-./rust/crates/jmap-mock/ci/package-check.sh
 ```
 
 ## vCard, iCalendar and iTIP converters
