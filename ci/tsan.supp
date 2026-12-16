@@ -99,6 +99,11 @@ race:^e_get_user_cache_dir$
 # EDS: the online flag of a backend is a plain gboolean with no lock. The
 # main thread sets it, and the refresh thread of the meta backend reads it.
 race_top:^e_backend_set_online$
+# EDS: the connection status of a source is a plain enum with no lock. The
+# refresh thread of the meta backend sets it, and e_backend_set_online on
+# another thread reads it. This project never reads or sets it.
+race_top:^e_source_get_connection_status$
+race_top:^e_source_set_connection_status$
 # EDS: e_cache_change_revision calls gmtime, which returns a static buffer.
 # Each cache holds only its own lock. The race is real, and only EDS can fix it.
 race:^e_cache_change_revision$
