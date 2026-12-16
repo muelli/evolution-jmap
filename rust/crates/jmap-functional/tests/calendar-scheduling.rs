@@ -62,7 +62,9 @@ fn run(name: &str, extra: &str) -> Run {
     let client = required_path("JMAP_FUNCTIONAL_CAL_SCHEDULING_CLIENT");
     let module = required_path("JMAP_FUNCTIONAL_CAL_MODULE");
 
-    let server = MockServer::builder().start();
+    let server = MockServer::builder()
+        .itip_writer(jmap_ical::scheduling_ical)
+        .start();
     let account_id: Id = server.account_id();
     {
         let state = server.state();

@@ -28,7 +28,9 @@ struct Fixture {
 impl Fixture {
     /// Returns an account that is Olga.
     fn start() -> Self {
-        let server = MockServer::builder().start();
+        let server = MockServer::builder()
+            .itip_writer(jmap_ical::scheduling_ical)
+            .start();
         let account_id = server.account_id();
         let calendar_id = {
             let state = server.state();

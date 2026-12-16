@@ -98,7 +98,6 @@ fn create_card(server: &MockServer, card: Value) -> String {
         .to_owned()
 }
 
-#[cfg(feature = "parse")]
 fn upload_blob(server: &MockServer, content_type: &str, body: &[u8]) -> String {
     let path = format!("/upload/{ACCOUNT_ID}");
     let (status, _, body) = request(server, "POST", &path, Some(content_type), body);
@@ -339,10 +338,11 @@ fn contact_card_query_filters_by_uid() {
     );
 }
 
-#[cfg(feature = "parse")]
 #[test]
 fn contact_card_parse_projects_group_kind_and_members() {
-    let server = MockServer::builder().start();
+    let server = MockServer::builder()
+        .vcard_parser(|_| Some(jmap_proto::contacts::ContactCard::default()))
+        .start();
     let blob_id = upload_blob(
         &server,
         "text/vcard",

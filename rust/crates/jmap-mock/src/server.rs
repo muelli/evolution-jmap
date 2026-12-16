@@ -185,6 +185,7 @@ pub struct MockServerBuilder {
     websocket_idle_limit: Option<Duration>,
     scale_seed: Option<crate::scale::ScaleSeedOptions>,
     faults: Faults,
+    mappers: crate::mappers::Mappers,
 }
 
 impl MockServerBuilder {
@@ -497,6 +498,39 @@ impl MockServerBuilder {
     }
 
     /// Replace grouped fault toggles.
+    /// Parse `ContactCard/parse` blobs with `parser`.
+    /// Without a parser, the method answers `unknownMethod`.
+    pub fn vcard_parser(
+        mut self,
+        parser: impl Fn(&str) -> Option<jmap_proto::contacts::ContactCard> + Send + Sync + 'static,
+    ) -> Self {
+        self.mappers.vcard = Some(Arc::new(parser));
+        self
+    }
+
+    /// Parse `CalendarEvent/parse` blobs with `parser`.
+    /// Without a parser, the method answers `unknownMethod`.
+    pub fn ical_parser(
+        mut self,
+        parser: impl Fn(&str) -> Option<jmap_proto::calendars::CalendarEvent> + Send + Sync + 'static,
+    ) -> Self {
+        self.mappers.ical = Some(Arc::new(parser));
+        self
+    }
+
+    /// Write the iTIP text of each scheduling message with `writer`.
+    /// Without a writer, `CalendarEvent/set` records no scheduling message.
+    pub fn itip_writer(
+        mut self,
+        writer: impl Fn(&jmap_proto::calendars::CalendarEvent, &str, Option<&str>) -> String
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self {
+        self.mappers.itip = Some(Arc::new(writer));
+        self
+    }
+
     pub fn faults(mut self, faults: Faults) -> Self {
         self.faults = faults;
         self
@@ -798,6 +832,7 @@ impl MockServerBuilder {
         state.shared_account_name_copies_user = self.faults.shared_account_name_copies_user;
         state.download_via_redirect_to = self.download_via_redirect_to.clone();
         state.reject_download_accept_json = self.faults.reject_download_accept_json;
+        state.mappers = self.mappers.clone();
         state.terse_submission_create = self.faults.terse_submission_create;
         state.terse_contact_create = self.faults.terse_contact_create;
         state.max_contact_size = self.max_contact_size;
@@ -1011,6 +1046,7 @@ impl MockServer {
             websocket_idle_limit: None,
             scale_seed: None,
             faults: Faults::default(),
+            mappers: crate::mappers::Mappers::default(),
         }
     }
 

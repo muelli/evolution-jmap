@@ -205,6 +205,8 @@ pub struct ServerState {
     pub websocket_idle_limit: Option<std::time::Duration>,
     /// Active `/jmap/ws` connections and push replay history.
     pub websocket: crate::websocket::WebSocketHub,
+    /// vCard, iCalendar and iTIP converters from the builder.
+    pub(crate) mappers: crate::mappers::Mappers,
 }
 
 impl ServerState {
@@ -309,6 +311,7 @@ impl ServerState {
             websocket_request_delay: std::time::Duration::ZERO,
             websocket_idle_limit: None,
             websocket: crate::websocket::WebSocketHub::default(),
+            mappers: crate::mappers::Mappers::default(),
         }
     }
 

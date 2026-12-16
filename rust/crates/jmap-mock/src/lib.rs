@@ -19,6 +19,7 @@ mod eventsource;
 mod hold;
 pub mod hostile;
 mod mail;
+mod mappers;
 mod message;
 mod patch;
 mod principals;
@@ -38,6 +39,7 @@ mod wire_tests;
 pub use hold::{EventSourceHold, HoldPoint, MethodHold};
 pub use hostile::HostileScenario;
 pub use mail::EmailSeed;
+pub use mappers::{IcalParser, ItipWriter, VcardParser};
 pub use scale::{ScaleSeedOptions, seed_scale_account};
 pub use server::{
     DEFAULT_ACCOUNT_ID, DEFAULT_ACCOUNT_NAME, DEFAULT_CALLS_IN_REQUEST, DEFAULT_OBJECTS_IN_GET,

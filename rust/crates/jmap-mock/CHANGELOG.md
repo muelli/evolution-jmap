@@ -12,6 +12,14 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Changed
+- The crate no longer depends on `evolution-jmap-ical` and `evolution-jmap-vcard`,
+  and the `parse` feature is removed. `vcard_parser()`, `ical_parser()` and
+  `itip_writer()` on `MockServerBuilder` give the mock the converters for
+  `ContactCard/parse`, `CalendarEvent/parse` and the iTIP text of scheduling
+  messages. Without a converter, a parse method answers `unknownMethod` and
+  `CalendarEvent/set` records no scheduling message.
+
 ## [0.8.2-rc.1] - 2026-12-13
 
 ### Added

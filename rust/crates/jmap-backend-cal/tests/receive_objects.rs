@@ -39,7 +39,9 @@ const VERA: &str = "mailto:vera@example.com";
 const STRANGER: &str = "mailto:stranger@example.net";
 
 fn server_with_calendar() -> (MockServer, Id) {
-    let server = MockServer::builder().start();
+    let server = MockServer::builder()
+        .itip_writer(jmap_ical::scheduling_ical)
+        .start();
     let calendar = server.with_account_mut(server.account_id(), |account| {
         account.seed_participant_identity("Olga", OLGA, true);
         account.seed_calendar("Work", true)

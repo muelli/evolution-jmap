@@ -1114,10 +1114,10 @@ mod tests {
         assert_eq!(response["methodResponses"][0][2], json!("c1"));
     }
 
-    #[cfg(feature = "parse")]
     #[test]
     fn calendar_event_parse_dispatches_through_calendar_event_parse_handler() {
         let mut state = ServerState::new();
+        state.mappers.ical = Some(std::sync::Arc::new(|_| None));
         state.add_account("A1", "test");
 
         let request = Request::new([
@@ -1212,10 +1212,10 @@ mod tests {
         assert_eq!(response["methodResponses"][0][2], json!("c1"));
     }
 
-    #[cfg(feature = "parse")]
     #[test]
     fn contact_card_parse_dispatches_through_contact_card_parse_handler() {
         let mut state = ServerState::new();
+        state.mappers.vcard = Some(std::sync::Arc::new(|_| None));
         state.add_account("A1", "test");
 
         let request = Request::new(["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:contacts"])
@@ -1236,9 +1236,8 @@ mod tests {
         assert_eq!(response["methodResponses"][0][2], json!("c1"));
     }
 
-    #[cfg(not(feature = "parse"))]
     #[test]
-    fn calendar_event_parse_returns_unknown_method_when_parse_feature_is_disabled() {
+    fn calendar_event_parse_returns_unknown_method_without_an_ical_parser() {
         let mut state = ServerState::new();
         state.add_account("A1", "test");
 
@@ -1264,9 +1263,8 @@ mod tests {
         assert_eq!(response["methodResponses"][0][2], json!("c1"));
     }
 
-    #[cfg(not(feature = "parse"))]
     #[test]
-    fn contact_card_parse_returns_unknown_method_when_parse_feature_is_disabled() {
+    fn contact_card_parse_returns_unknown_method_without_a_vcard_parser() {
         let mut state = ServerState::new();
         state.add_account("A1", "test");
 

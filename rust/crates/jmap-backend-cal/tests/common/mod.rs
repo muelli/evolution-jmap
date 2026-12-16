@@ -63,7 +63,7 @@ pub struct Fixture {
 
 impl Fixture {
     pub fn start() -> Self {
-        Self::start_with(MockServer::builder())
+        Self::start_with(MockServer::builder().itip_writer(jmap_ical::scheduling_ical))
     }
 
     /// As [`Fixture::start`], on a server that `builder` configures.

@@ -30,7 +30,9 @@ fn upload(client: &Client, account_id: &jmap_proto::Id, text: &str) -> jmap_prot
 
 #[test]
 fn parses_a_vcard_blob_into_a_contact_card() {
-    let server = jmap_mock::MockServer::builder().start();
+    let server = jmap_mock::MockServer::builder()
+        .vcard_parser(|text| jmap_vcard::vcard_to_card(text).ok())
+        .start();
     let account_id = server.account_id();
     let client = Client::connect(server.origin(), Credentials::none()).unwrap();
 
@@ -62,7 +64,9 @@ fn parses_a_vcard_blob_into_a_contact_card() {
 
 #[test]
 fn a_missing_blob_id_is_reported_in_not_found() {
-    let server = jmap_mock::MockServer::builder().start();
+    let server = jmap_mock::MockServer::builder()
+        .vcard_parser(|text| jmap_vcard::vcard_to_card(text).ok())
+        .start();
     let account_id = server.account_id();
     let client = Client::connect(server.origin(), Credentials::none()).unwrap();
 
@@ -77,7 +81,9 @@ fn a_missing_blob_id_is_reported_in_not_found() {
 
 #[test]
 fn unparsable_content_is_reported_in_not_parsable() {
-    let server = jmap_mock::MockServer::builder().start();
+    let server = jmap_mock::MockServer::builder()
+        .vcard_parser(|text| jmap_vcard::vcard_to_card(text).ok())
+        .start();
     let account_id = server.account_id();
     let client = Client::connect(server.origin(), Credentials::none()).unwrap();
 
@@ -93,7 +99,9 @@ fn unparsable_content_is_reported_in_not_parsable() {
 
 #[test]
 fn properties_filters_the_parsed_card() {
-    let server = jmap_mock::MockServer::builder().start();
+    let server = jmap_mock::MockServer::builder()
+        .vcard_parser(|text| jmap_vcard::vcard_to_card(text).ok())
+        .start();
     let account_id = server.account_id();
     let client = Client::connect(server.origin(), Credentials::none()).unwrap();
 
@@ -116,7 +124,9 @@ fn properties_filters_the_parsed_card() {
 
 #[test]
 fn two_ids_report_independently() {
-    let server = jmap_mock::MockServer::builder().start();
+    let server = jmap_mock::MockServer::builder()
+        .vcard_parser(|text| jmap_vcard::vcard_to_card(text).ok())
+        .start();
     let account_id = server.account_id();
     let client = Client::connect(server.origin(), Credentials::none()).unwrap();
 
@@ -136,7 +146,9 @@ fn two_ids_report_independently() {
 
 #[test]
 fn parsed_contact_card_can_be_created_in_address_book() {
-    let server = jmap_mock::MockServer::builder().start();
+    let server = jmap_mock::MockServer::builder()
+        .vcard_parser(|text| jmap_vcard::vcard_to_card(text).ok())
+        .start();
     let account_id = server.account_id();
     let client = Client::connect(server.origin(), Credentials::none()).unwrap();
 

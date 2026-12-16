@@ -519,9 +519,7 @@ version = "0.8.2-rc.1"
 dependencies = [
  "base64 0.22.1",
  "evolution-jmap-client",
- "evolution-jmap-ical",
  "evolution-jmap-proto",
- "evolution-jmap-vcard",
  "libc",
  "percent-encoding",
  "proptest",
@@ -1059,6 +1057,7 @@ version = "0.8.2-rc.1"
 dependencies = [
  "base64 0.22.1",
  "evolution-jmap-client",
+ "evolution-jmap-ical",
  "evolution-jmap-mock",
  "evolution-jmap-proto",
  "evolution-jmap-test-support",

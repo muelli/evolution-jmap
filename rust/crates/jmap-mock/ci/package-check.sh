@@ -68,9 +68,6 @@ cargo build --manifest-path "${extracted_manifest}" "${patch_args[@]}"
 echo "== Testing unpacked tarball (default features) =="
 cargo test --manifest-path "${extracted_manifest}" "${patch_args[@]}"
 
-echo "== Testing unpacked tarball (parse feature) =="
-cargo test --manifest-path "${extracted_manifest}" --features parse "${patch_args[@]}"
-
 echo "== Rustdoc with warnings denied =="
 RUSTDOCFLAGS="-D warnings" cargo doc --manifest-path "${extracted_manifest}" --no-deps --all-features "${patch_args[@]}"
 

@@ -19,9 +19,7 @@ use jmap_proto::state::UtcDate;
 use serde_json::Value;
 
 use crate::collection::{SharedCollection, collection_get, collection_set};
-#[cfg(feature = "parse")]
-use crate::dispatch::project_properties;
-use crate::dispatch::{account_mut, parse_arguments, to_result};
+use crate::dispatch::{account_mut, parse_arguments, project_properties, to_result};
 use crate::patch::missing_parent;
 use crate::scheduling::EventChange;
 use crate::setops::{
@@ -389,6 +387,7 @@ pub fn calendar_event_set(
     let send_scheduling_messages = request.send_scheduling_messages.unwrap_or(false);
     let patch_needs_parents = state.calendar_event_patch_needs_parents;
     let max_participants = state.calendar_max_participants_per_event;
+    let itip_writer = state.mappers.itip.clone();
     let mut request = request.set;
     let account = account_mut(state, &request.account_id)?;
 
@@ -693,7 +692,7 @@ pub fn calendar_event_set(
                 });
             }
         }
-        crate::scheduling::record_scheduling_messages(account, &changes);
+        crate::scheduling::record_scheduling_messages(account, &changes, itip_writer.as_deref());
     }
 
     if !forbidden_created.is_empty() {
@@ -736,48 +735,41 @@ pub fn calendar_event_parse(
     state: &mut ServerState,
     arguments: Value,
 ) -> Result<Value, MethodError> {
-    #[cfg(not(feature = "parse"))]
-    {
-        let _ = state;
-        let _ = arguments;
-        Err(MethodError::new(error::method::UNKNOWN_METHOD))
-    }
+    let Some(ical_to_event) = state.mappers.ical.clone() else {
+        return Err(MethodError::new(error::method::UNKNOWN_METHOD));
+    };
+    let request: jmap_proto::calendars::CalendarEventParseRequest = parse_arguments(arguments)?;
+    let account = account_mut(state, &request.account_id)?;
 
-    #[cfg(feature = "parse")]
-    {
-        let request: jmap_proto::calendars::CalendarEventParseRequest = parse_arguments(arguments)?;
-        let account = account_mut(state, &request.account_id)?;
-
-        let mut parsed = serde_json::Map::new();
-        let mut not_found = Vec::new();
-        let mut not_parsable = Vec::new();
-        for id in &request.blob_ids {
-            let Some(blob) = account.blobs.get(id) else {
-                not_found.push(id.clone());
-                continue;
-            };
-            let Ok(text) = std::str::from_utf8(&blob.data) else {
-                not_parsable.push(id.clone());
-                continue;
-            };
-            match jmap_ical::ical_to_event(text) {
-                Ok(event) => {
-                    parsed.insert(
-                        id.to_string(),
-                        project_properties(&event, request.properties.as_deref())?,
-                    );
-                }
-                Err(_) => not_parsable.push(id.clone()),
+    let mut parsed = serde_json::Map::new();
+    let mut not_found = Vec::new();
+    let mut not_parsable = Vec::new();
+    for id in &request.blob_ids {
+        let Some(blob) = account.blobs.get(id) else {
+            not_found.push(id.clone());
+            continue;
+        };
+        let Ok(text) = std::str::from_utf8(&blob.data) else {
+            not_parsable.push(id.clone());
+            continue;
+        };
+        match ical_to_event(text) {
+            Some(event) => {
+                parsed.insert(
+                    id.to_string(),
+                    project_properties(&event, request.properties.as_deref())?,
+                );
             }
+            None => not_parsable.push(id.clone()),
         }
-
-        to_result(&serde_json::json!({
-            "accountId": request.account_id,
-            "parsed": (!parsed.is_empty()).then_some(Value::Object(parsed)),
-            "notParsable": (!not_parsable.is_empty()).then_some(not_parsable),
-            "notFound": (!not_found.is_empty()).then_some(not_found),
-        }))
     }
+
+    to_result(&serde_json::json!({
+        "accountId": request.account_id,
+        "parsed": (!parsed.is_empty()).then_some(Value::Object(parsed)),
+        "notParsable": (!not_parsable.is_empty()).then_some(not_parsable),
+        "notFound": (!not_found.is_empty()).then_some(not_found),
+    }))
 }
 
 pub fn calendar_event_query(

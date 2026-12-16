@@ -32,13 +32,10 @@ required-features = ["sieve-parse"]
 
 [features]
 default = ["sieve-parse"]
-parse = ["dep:evolution-jmap-ical", "dep:evolution-jmap-vcard"]
 sieve-parse = ["dep:sieve"]
 
 [dependencies]
 evolution-jmap-proto = { path = "../jmap-proto", version = "0.8.2-rc.1" }
-evolution-jmap-ical = { path = "../jmap-ical", version = "0.8.2-rc.1", optional = true }
-evolution-jmap-vcard = { path = "../jmap-vcard", version = "0.8.2-rc.1", optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tiny_http = { workspace = true }

@@ -48,7 +48,9 @@ fn reminder() -> Value {
 }
 
 fn server_with_calendar() -> (MockServer, Id) {
-    let server = MockServer::builder().start();
+    let server = MockServer::builder()
+        .itip_writer(jmap_ical::scheduling_ical)
+        .start();
     let calendar = server.with_account_mut(server.account_id(), |account| {
         account.seed_participant_identity("Olga", ORGANIZER, true);
         account.seed_calendar("Personal", true)
@@ -161,7 +163,10 @@ fn server_event_alerts(server: &MockServer, event_id: &Id) -> BTreeMap<String, V
 fn dismissing_a_one_off_reminder_acknowledges_the_alert_and_sends_no_scheduling_mail() {
     // `without_scheduling()` makes the mock reject any `CalendarEvent/set` that carries
     // `sendSchedulingMessages: true`, proving `discard_alarm_sync` suppresses scheduling.
-    let server = MockServer::builder().without_scheduling().start();
+    let server = MockServer::builder()
+        .itip_writer(jmap_ical::scheduling_ical)
+        .without_scheduling()
+        .start();
     let calendar = server.with_account_mut(server.account_id(), |account| {
         account.seed_participant_identity("Olga", ORGANIZER, true);
         account.seed_calendar("Personal", true)
