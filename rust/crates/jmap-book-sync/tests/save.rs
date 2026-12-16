@@ -3668,17 +3668,17 @@ fn a_card_with_spouse_manager_and_assistant_can_edit_each_independently() {
 }
 
 #[test]
-fn unmapped_or_unslotted_services_are_preserved_across_saves() {
+fn unmapped_services_are_preserved_across_saves() {
     let fixture = Fixture::start();
     let id = fixture.seed(&fixture.ours, "Vera Oldenburg", "vera@example.com");
-    // A mapped service (Jabber) and two services without an EDS field (Twitter, SIP).
+    // A mapped service (Jabber) and two services without an EDS field.
     fixture.patch(
         &id,
         json!({
             "onlineServices": {
                 "s1": {"service": "Jabber", "user": "vera@jabber.example"},
-                "s_tw": {"service": "Twitter", "user": "vera_tw"},
-                "s_sip": {"service": "SIP", "uri": "sip:vera@example.com"},
+                "s_md": {"service": "Mastodon", "user": "vera_tw"},
+                "s_sig": {"service": "Signal", "uri": "signal:vera@signal.example"},
             },
         }),
     );
@@ -3690,17 +3690,17 @@ fn unmapped_or_unslotted_services_are_preserved_across_saves() {
         "{vcard}"
     );
     assert!(!vcard.contains("vera_tw"), "{vcard}");
-    assert!(!vcard.contains("sip:vera@example.com"), "{vcard}");
+    assert!(!vcard.contains("vera@signal.example"), "{vcard}");
 
     let edited = vcard.replace("vera@jabber.example", "vera@xmpp.example");
     sync.save_contact(&edited, Some(id.as_str())).unwrap();
 
     let services = fixture.card(&id).online_services.expect("onlineServices");
     assert_eq!(services["s1"].user.as_deref(), Some("vera@xmpp.example"));
-    assert_eq!(services["s_tw"].user.as_deref(), Some("vera_tw"));
+    assert_eq!(services["s_md"].user.as_deref(), Some("vera_tw"));
     assert_eq!(
-        services["s_sip"].uri.as_deref(),
-        Some("sip:vera@example.com")
+        services["s_sig"].uri.as_deref(),
+        Some("signal:vera@signal.example")
     );
 }
 

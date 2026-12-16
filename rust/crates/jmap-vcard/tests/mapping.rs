@@ -3098,10 +3098,10 @@ fn every_service_eds_has_a_field_for_gets_its_own_line() {
 
 #[test]
 fn a_service_eds_has_no_field_for_gets_no_line() {
-    // Skip services without an editable EDS slot.
+    // Skip services without an EDS field.
     // Skip missing service names because no property line can be selected.
     // Hidden lines make save logic treat unknown data as visible.
-    for service in [Some("Signal"), Some("Twitter"), Some("SIP"), Some(""), None] {
+    for service in [Some("Signal"), Some("Mastodon"), Some(""), None] {
         let vcard = card_to_vcard(&on_service(service, Some("handle")));
         assert!(
             !vcard.contains("handle"),
@@ -3111,17 +3111,12 @@ fn a_service_eds_has_no_field_for_gets_no_line() {
 }
 
 #[test]
-fn unmapped_or_unslotted_im_and_sip_lines_in_vcard_are_ignored_by_reader() {
-    // libebook-contacts 3.52 stores X-TWITTER and X-SIP as unslotted attributes.
-    // No _HOME_1..3 or _WORK_1..3 slot exists for these lines.
-    // Ignore X-TWITTER, X-SIP, and unknown X-SIGNAL lines.
-    // This avoids unmapped `online_services` entries in reader output.
+fn an_unmapped_im_line_in_vcard_is_ignored_by_reader() {
+    // EDS has no field for X-SIGNAL, so the reader makes no entry for it.
     let vcard = "BEGIN:VCARD\r\n\
                  VERSION:3.0\r\n\
                  FN:Vera\r\n\
                  N:;Vera;;;\r\n\
-                 X-SIP:sip:vera@example.com\r\n\
-                 X-TWITTER:vera\r\n\
                  X-SIGNAL:vera\r\n\
                  END:VCARD\r\n";
     let card = vcard_to_card(vcard).expect("parse");
@@ -3129,7 +3124,7 @@ fn unmapped_or_unslotted_im_and_sip_lines_in_vcard_are_ignored_by_reader() {
 }
 
 #[test]
-fn mapped_service_is_retained_while_unmapped_sip_and_twitter_are_ignored() {
+fn slotted_sip_and_twitter_lines_read_side_by_side() {
     let vcard = "BEGIN:VCARD\r\n\
                  VERSION:3.0\r\n\
                  FN:Vera\r\n\
@@ -3140,9 +3135,17 @@ fn mapped_service_is_retained_while_unmapped_sip_and_twitter_are_ignored() {
                  END:VCARD\r\n";
     let card = vcard_to_card(vcard).expect("parse");
     let services = card.online_services.expect("online services");
-    assert_eq!(services.len(), 1);
+    assert_eq!(services.len(), 3);
     assert_eq!(services["s1"].user.as_deref(), Some("vera@jabber.example"));
     assert_eq!(services["s1"].service.as_deref(), Some("Jabber"));
+    let sip = services
+        .values()
+        .find(|entry| entry.service.as_deref() == Some("SIP"));
+    assert_eq!(sip.unwrap().uri.as_deref(), Some("sip:vera@example.com"));
+    let twitter = services
+        .values()
+        .find(|entry| entry.service.as_deref() == Some("Twitter"));
+    assert_eq!(twitter.unwrap().user.as_deref(), Some("vera"));
 }
 
 fn at_uri(service: Option<&str>, uri: &str) -> ContactCard {
@@ -7666,9 +7669,6 @@ fn unmapped_eds_specific_x_properties_characterization_and_rationale() {
         "UID:eds-custom-001\r\n",
         "FN:EDS Custom Contact\r\n",
         "EMAIL;TYPE=WORK:eds.user@example.com\r\n",
-        // EDS uses unslotted online service lines.
-        "X-TWITTER:@eds_user\r\n",
-        "X-SIP:sip:eds.user@sip.example.com\r\n",
         // Vendor manager and assistant fields without X-EVOLUTION-
         "X-MANAGER:Boss Vendor\r\n",
         "X-ASSISTANT:Assistant Vendor\r\n",
@@ -7714,8 +7714,6 @@ fn unmapped_eds_specific_x_properties_characterization_and_rationale() {
     // Outbound emission contains standard modeled properties and mapped X-EVOLUTION-FILE-AS
     let emitted = card_to_vcard(&card);
     assert!(emitted.contains("X-EVOLUTION-FILE-AS:Custom\\, Contact"));
-    assert!(!emitted.contains("X-TWITTER"));
-    assert!(!emitted.contains("X-SIP"));
     assert!(!emitted.contains("X-MANAGER"));
     assert!(!emitted.contains("X-ASSISTANT"));
     assert!(!emitted.contains("X-BLOG-URL"));
@@ -16153,8 +16151,8 @@ fn im_scheme_action_query_and_invalid_handle_rejection() {
 }
 
 #[test]
-fn twitter_sip_and_unslotted_social_services_characterization_and_rationale() {
-    // 1. Contact on server with slotted and unslotted/unmodeled onlineServices
+fn twitter_sip_and_unmodeled_social_services_characterization_and_rationale() {
+    // 1. Contact on server with mapped and unmodeled onlineServices
     let mut card = ContactCard::default();
     let mut services = BTreeMap::new();
     services.insert("s_jabber".to_owned(), {
@@ -16204,20 +16202,26 @@ fn twitter_sip_and_unslotted_social_services_characterization_and_rationale() {
     });
     card.online_services = Some(services);
 
-    // 2. Outbound vCard contains ONLY mapped slotted services (Jabber)
+    // 2. Outbound vCard contains ONLY services with an EDS field
     let vcard = card_to_vcard(&card);
     assert!(
         vcard.contains("X-JABBER;X-JMAP-KEY=s_jabber;TYPE=HOME:vera@jabber.example\r\n"),
         "{vcard}"
     );
-    assert!(!vcard.contains("X-TWITTER"), "{vcard}");
-    assert!(!vcard.contains("X-SIP"), "{vcard}");
+    assert!(
+        vcard.contains("X-TWITTER;X-JMAP-KEY=s_twitter;TYPE=HOME:@vera_tw\r\n"),
+        "{vcard}"
+    );
+    assert!(
+        vcard.contains("X-SIP;X-JMAP-KEY=s_sip;TYPE=HOME:vera@example.com\r\n"),
+        "{vcard}"
+    );
     assert!(!vcard.contains("X-TELEGRAM"), "{vcard}");
     assert!(!vcard.contains("X-DISCORD"), "{vcard}");
     assert!(!vcard.contains("X-SIGNAL"), "{vcard}");
     assert!(!vcard.contains("X-MASTODON"), "{vcard}");
 
-    // 3. Inbound vCard with unslotted lines parses safely without corrupting mapped services
+    // 3. Inbound vCard with unmodeled lines parses safely without corrupting mapped services
     let vcard_with_unslotted = concat!(
         "BEGIN:VCARD\r\nVERSION:3.0\r\n",
         "FN:Test User\r\n",
@@ -16230,7 +16234,7 @@ fn twitter_sip_and_unslotted_social_services_characterization_and_rationale() {
     );
     let parsed = vcard_to_card(vcard_with_unslotted).expect("parse vcard");
     let parsed_services = parsed.online_services.as_ref().expect("online_services");
-    assert_eq!(parsed_services.len(), 1);
+    assert_eq!(parsed_services.len(), 3);
     assert_eq!(
         parsed_services["s1"].user.as_deref(),
         Some("vera@jabber.example")
@@ -20653,10 +20657,8 @@ fn im_uri_schemes_all_10_services_and_18_aliases_roundtrip_matrix() {
 }
 
 #[test]
-fn evolution_contact_editor_im_slotted_fields_vs_unslotted_twitter_and_sip_characterization() {
-    // Cover slotted IM fields against unslotted and unmodeled service inputs.
-
-    // Mix slotted services with unslotted and unmodeled ones.
+fn evolution_contact_editor_im_fields_vs_unmodeled_services_characterization() {
+    // Cover the EDS IM, SIP and Twitter fields against unmodeled service inputs.
     let mut services = BTreeMap::new();
     services.insert("s_jabber".to_owned(), {
         let mut v = OnlineService::default();
@@ -20710,7 +20712,7 @@ fn evolution_contact_editor_im_slotted_fields_vs_unslotted_twitter_and_sip_chara
         card
     };
 
-    // Outbound serialization keeps only slotted services.
+    // Outbound serialization keeps only services with an EDS field.
     let vcard = card_to_vcard(&card);
     assert!(
         vcard.contains("X-JABBER;X-JMAP-KEY=s_jabber;TYPE=HOME:vera@jabber.example\r\n"),
@@ -20725,27 +20727,28 @@ fn evolution_contact_editor_im_slotted_fields_vs_unslotted_twitter_and_sip_chara
         "{vcard}"
     );
 
-    // Unslotted and unmodeled services are omitted from wire output.
-    assert!(!vcard.contains("X-TWITTER"), "{vcard}");
-    assert!(!vcard.contains("X-SIP"), "{vcard}");
+    assert!(
+        vcard.contains("X-TWITTER;X-JMAP-KEY=s_twitter;TYPE=HOME:@vera_tw\r\n"),
+        "{vcard}"
+    );
+    assert!(
+        vcard.contains("X-SIP;X-JMAP-KEY=s_sip;TYPE=HOME:vera@example.com\r\n"),
+        "{vcard}"
+    );
+
+    // Unmodeled services are omitted from wire output.
     assert!(!vcard.contains("X-DISCORD"), "{vcard}");
     assert!(!vcard.contains("X-SIGNAL"), "{vcard}");
-    assert!(!vcard.contains("twitter"), "{vcard}");
+    assert!(!vcard.contains("twitter.com"), "{vcard}");
     assert!(!vcard.contains("sip:"), "{vcard}");
 
-    // Sync safety rejects unslotted and unmodeled services.
+    // Sync safety rejects unmodeled services.
     let s_map = card.online_services.as_ref().unwrap();
     assert!(states_online_service(&s_map["s_jabber"]));
     assert!(states_online_service(&s_map["s_skype"]));
     assert!(states_online_service(&s_map["s_matrix"]));
-    assert!(
-        !states_online_service(&s_map["s_twitter"]),
-        "Twitter is unslotted and must not be stated"
-    );
-    assert!(
-        !states_online_service(&s_map["s_sip"]),
-        "SIP is unslotted and must not be stated"
-    );
+    assert!(states_online_service(&s_map["s_twitter"]));
+    assert!(states_online_service(&s_map["s_sip"]));
     assert!(
         !states_online_service(&s_map["s_discord"]),
         "Discord is unmodeled and must not be stated"
@@ -20755,7 +20758,7 @@ fn evolution_contact_editor_im_slotted_fields_vs_unslotted_twitter_and_sip_chara
         "Signal is unmodeled and must not be stated"
     );
 
-    // Inbound foreign lines parse safely without synthetic unslotted entries.
+    // Inbound foreign lines parse safely. Unmodeled `X-` lines stay ignored.
     let foreign_vcard = concat!(
         "BEGIN:VCARD\r\nVERSION:3.0\r\n",
         "FN:Foreign Contact\r\n",
@@ -20771,27 +20774,28 @@ fn evolution_contact_editor_im_slotted_fields_vs_unslotted_twitter_and_sip_chara
     let foreign_services = parsed_foreign
         .online_services
         .expect("online services present");
+    let stated: Vec<_> = foreign_services
+        .values()
+        .map(|entry| {
+            (
+                entry.service.as_deref(),
+                entry.user.as_deref(),
+                entry.uri.as_deref(),
+                states_online_service(entry),
+            )
+        })
+        .collect();
     assert_eq!(
-        foreign_services.len(),
-        3,
-        "slotted X-JABBER plus unslotted IMPP URIs import while unslotted X-* lines stay ignored"
+        stated,
+        vec![
+            (Some("Jabber"), Some("vera@jabber.example"), None, true),
+            (Some("Twitter"), Some("@foreign_tw"), None, true),
+            (Some("SIP"), None, Some("sip:foreign@sip.example.com"), true),
+            (Some("SIP"), None, Some("sip:foreign@sip.example.com"), true),
+            (None, None, Some("twitter:foreign_tw"), false),
+        ],
+        "X-DISCORD is ignored; an IMPP URI with no known scheme names no service"
     );
-    assert_eq!(
-        foreign_services["s1"].user.as_deref(),
-        Some("vera@jabber.example")
-    );
-    assert_eq!(foreign_services["s1"].service.as_deref(), Some("Jabber"));
-    assert!(states_online_service(&foreign_services["s1"]));
-    assert_eq!(
-        foreign_services["s2"].uri.as_deref(),
-        Some("sip:foreign@sip.example.com")
-    );
-    assert!(!states_online_service(&foreign_services["s2"]));
-    assert_eq!(
-        foreign_services["s3"].uri.as_deref(),
-        Some("twitter:foreign_tw")
-    );
-    assert!(!states_online_service(&foreign_services["s3"]));
 }
 
 #[test]
@@ -21059,8 +21063,9 @@ fn online_services_case_punctuation_normalization_and_user_vs_uri_precedence() {
         ("Skype", "alice?call", None),
         ("Jabber", "alice/muc", None),
         ("AIM", "alice%20name", None),
-        ("Twitter", "alice", None), // Unmapped service
-        ("SIP", "alice", None),     // Unmapped service
+        ("SIP", "alice@example.com", Some("sip:alice@example.com")),
+        ("Twitter", "alice", None), // No URI scheme
+        ("Signal", "alice", None),  // Unmapped service
     ];
 
     for &(service, handle, expected_uri) in uri_matrix {

@@ -9,6 +9,10 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 `0.8.2-rc1` (2026-12-13) is the first release candidate for 0.8.2.
 
+- A SIP address and a Twitter handle of a contact did not show in Evolution,
+  and Evolution did not send them to the server. Now they show in the "SIP
+  Address" section and in the instant messaging list, and an edit reaches
+  the server. A SIP address goes to the server as a `sip:` URI.
 - A change of the "Hide addresses" box of an existing contact list did not
   reach the server. Now it does.
 - Each save of a contact list failed on a server that refuses the vendor

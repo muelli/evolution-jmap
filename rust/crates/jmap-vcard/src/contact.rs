@@ -170,8 +170,9 @@ const X509_TYPE: &str = "X509";
 /// EDS `KEY` `TYPE` token for OpenPGP public keys (`E_CONTACT_PGP_CERT`).
 const PGP_TYPE: &str = "PGP";
 
-/// Services with dedicated EDS IM slots and matching vCard properties.
-const ONLINE_SERVICES: [(&str, &str); 10] = [
+/// Services with an EDS field and their vCard properties.
+/// SIP and Twitter are EDS lists with no `HOME` or `WORK` slots.
+const ONLINE_SERVICES: [(&str, &str); 12] = [
     ("AIM", "X-AIM"),
     ("Gadu-Gadu", "X-GADUGADU"),
     ("Google Talk", "X-GOOGLE-TALK"),
@@ -180,13 +181,15 @@ const ONLINE_SERVICES: [(&str, &str); 10] = [
     ("Jabber", "X-JABBER"),
     ("MSN", "X-MSN"),
     ("Matrix", "X-MATRIX"),
+    ("SIP", "X-SIP"),
     ("Skype", "X-SKYPE"),
+    ("Twitter", "X-TWITTER"),
     ("Yahoo", "X-YAHOO"),
 ];
 
 /// URI schemes accepted as bare handles for each online service.
 /// `plain_handle` enforces URI tail constraints.
-const SERVICE_SCHEMES: [(&str, &str); 18] = [
+const SERVICE_SCHEMES: [(&str, &str); 20] = [
     ("AIM", "aim"),
     ("AIM", "aol"),
     ("Gadu-Gadu", "gg"),
@@ -202,6 +205,8 @@ const SERVICE_SCHEMES: [(&str, &str); 18] = [
     ("MSN", "msn"),
     ("MSN", "msnim"),
     ("Matrix", "matrix"),
+    ("SIP", "sip"),
+    ("SIP", "sips"),
     ("Skype", "skype"),
     ("Yahoo", "yahoo"),
     ("Yahoo", "ymsgr"),
@@ -957,6 +962,26 @@ fn service_property(service: &str) -> Option<&'static str> {
         .iter()
         .find(|(name, _)| normalised_service(name) == wanted)
         .map(|(_, property)| *property)
+}
+
+/// Whether the service stores a handle as a URI, not as `user`.
+/// A SIP address is a URI (RFC 3261 §19.1).
+fn keeps_uri(service: &str) -> bool {
+    same_service(Some(service), Some("SIP"))
+}
+
+/// Return `(user, uri)` for a handle read from the vCard line of a service.
+fn read_handle(service: &str, handle: String) -> (Option<String>, Option<String>) {
+    if !keeps_uri(service) {
+        return (Some(handle), None);
+    }
+    if handle_in_uri(service, &handle).is_some() {
+        return (None, Some(handle));
+    }
+    match online_service_uri(service, &handle) {
+        Some(uri) => (None, Some(uri)),
+        None => (Some(handle), None),
+    }
 }
 
 /// The service name for a mapped IM property, using [`ONLINE_SERVICES`] spelling.
@@ -2834,9 +2859,10 @@ pub fn vcard_to_card(vcard: &str) -> Result<ContactCard, VCardError> {
                         label = Some(clean.to_owned());
                     }
                 }
-                let mut entry_obj = OnlineService::new()
-                    .with_service(service.to_owned())
-                    .with_user(handle);
+                let (user, uri) = read_handle(service, handle);
+                let mut entry_obj = OnlineService::new().with_service(service.to_owned());
+                entry_obj.user = user;
+                entry_obj.uri = uri;
                 entry_obj.label = label;
                 online_services.insert(entry_key(entry, "s", &online_services), entry_obj);
             }
@@ -3325,6 +3351,7 @@ fn read_impp(entry: &VCardEntry, group_labels: &BTreeMap<&str, String>) -> Optio
         (Some(username), Some(raw_uri))
     } else if let Some(service_name) = service.as_deref()
         && service_property(service_name).is_some()
+        && !keeps_uri(service_name)
         && let Some(handle) = handle_in_uri(service_name, &raw_uri)
     {
         (Some(handle.to_owned()), None)

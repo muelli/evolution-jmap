@@ -227,7 +227,7 @@ This table shows where the code lives:
 
 ### 3.7 Instant messaging (`X-AIM`, `X-JABBER`, ..., `IMPP`)
 
-- Ten services have EDS fields: AIM, Gadu-Gadu, Google Talk, GroupWise, ICQ,
+- Ten IM services have slotted EDS fields: AIM, Gadu-Gadu, Google Talk, GroupWise, ICQ,
   Jabber, MSN, Matrix, Skype, Yahoo. Each service has six fields
   (`E_CONTACT_IM_<SERVICE>_HOME_1..3` and `_WORK_1..3`). `service_slot` chooses
   `HOME` or `WORK` from the context of the entry.
@@ -247,9 +247,16 @@ This table shows where the code lives:
   while `states_online_service` leaves unslotted and action-URI entries
   untouched on the server. The `TYPE` of an `X-` line is the slot, so the
   reader does not read contexts from it.
-- `X-TWITTER` and `X-SIP` are lists in EDS without slots. Other services
-  (Telegram, Signal, Mastodon, ...) have no EDS field. The mapping does not
-  write them. They stay on the server.
+- `X-SIP` (the "SIP Address" section) and `X-TWITTER` are lists in EDS
+  without slots. They map to the services `SIP` and `Twitter`. A SIP address
+  is a `sip:` URI in `uri`: the reader adds the `sip:` scheme if the line has
+  none, and the `X-SIP` line shows the address without its scheme (Evolution
+  adds it again for a link). An `IMPP` line with a `sip:` or `sips:` URI also
+  keeps its `uri`. A Twitter handle is `user`; an entry with only a profile
+  page URI gets no line. The reader does not read contexts from the `TYPE` of
+  these lines.
+- Other services (Telegram, Signal, Mastodon, ...) have no EDS field. The
+  mapping does not write them. They stay on the server.
 
 ### 3.8 Categories (`CATEGORIES`)
 
