@@ -2696,6 +2696,10 @@ fn vevent_of_with_attachments(
             vevent = vevent.with(make_entry(name, &stamp));
         }
     }
+    // RFC 5545 §3.8.7.4: with no `SEQUENCE`, a reader assumes revision 0.
+    if let Some(sequence) = event.sequence {
+        vevent = vevent.with(make_entry("SEQUENCE", &sequence.to_string()));
+    }
 
     if let Some(title) = event.title.as_deref().filter(|value| !value.is_empty()) {
         vevent = vevent.with(make_entry("SUMMARY", title));
@@ -2864,6 +2868,7 @@ fn inherited_instance(event: &CalendarEvent, id: &str) -> CalendarEvent {
     // Server-managed timestamps are inherited from the series.
     instance.created = event.created.clone();
     instance.updated = event.updated.clone();
+    instance.sequence = event.sequence;
     instance.title = event.title.clone();
     instance.description = event.description.clone();
     instance.start = Some(id.to_owned());

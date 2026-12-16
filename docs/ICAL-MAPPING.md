@@ -1190,7 +1190,7 @@ Tests: `an_instance_edited_on_its_own_is_a_vevent_of_its_own`,
 | `version` | `"2.0"` set on the top-level event by `ical_to_event`, never on override instances | bis §3.1.2 requires it on a top-level object and forbids it on embedded objects |
 | `@type` | `"Event"` set on read | |
 | `PRODID`, `VERSION`, `CALSCALE`, `METHOD` | ignored on read; written as `VERSION:2.0` and `PRODID:-//evolution-jmap//JMAP calendar backend//EN`; `METHOD` only by `scheduling_ical` | envelope of the document, not event data |
-| `SEQUENCE` | never written; read by `ical_to_event` never, by `creation_metadata` on a create only, the same as `created` above | server-owned once the server holds the event, and the server bumps it on every change (including one nobody here made), so writing it back would make EDS redownload the event for that alone |
+| `SEQUENCE` | written from `sequence`, also on each override; read by `ical_to_event` never, by `creation_metadata` on a create only, the same as `created` above | server-owned once the server holds the event. An export with no `SEQUENCE` reads as revision 0 (RFC 5545 §3.8.7.4). A server change of `sequence` alone makes EDS download the event again. |
 
 ### 9.2 Not carried
 

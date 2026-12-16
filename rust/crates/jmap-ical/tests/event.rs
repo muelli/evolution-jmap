@@ -1253,17 +1253,42 @@ fn creation_metadata_of_a_document_that_states_neither_is_none() {
 }
 
 #[test]
-fn a_sequence_the_event_holds_is_never_written_to_the_component() {
-    // Unlike `created` and `updated`, which are stable once the server sets them,
-    // `sequence` (RFC 5545 §3.8.7.4) changes on every edit, including one nobody
-    // here made. Writing it would make EDS see the component change, and
-    // redownload the event, whenever anybody else touched it: the same
-    // unnecessary work `creation_metadata`'s doc comment avoids for a save.
+fn the_sequence_of_the_event_is_written_as_sequence() {
+    // RFC 5545 §3.8.7.4: an export without `SEQUENCE` reads as revision 0, so the
+    // server's `sequence` (RFC 8984 §4.1.7) goes to the component.
     let mut event = fixture_event();
     event.sequence = Some(5);
     let ics = event_to_ical(&event);
 
+    assert_eq!(line(&ics, "SEQUENCE"), "SEQUENCE:5", "{ics}");
+}
+
+#[test]
+fn an_event_with_no_sequence_writes_no_sequence() {
+    let mut event = fixture_event();
+    event.sequence = None;
+    let ics = event_to_ical(&event);
+
     assert!(without(&ics, "SEQUENCE"), "{ics}");
+}
+
+#[test]
+fn an_override_writes_the_sequence_of_the_series() {
+    // An override has no sequence of its own in the mapping, so each
+    // `RECURRENCE-ID` component carries the revision of the series.
+    let mut event = fixture_event();
+    event.sequence = Some(2);
+    event.start = Some("2026-01-05T09:00:00".into());
+    event.time_zone = Some("Europe/Berlin".into());
+    event.recurrence_rule = Some(RecurrenceRule::new("daily").with_count(3));
+    event.recurrence_overrides = Some(BTreeMap::from([(
+        "2026-01-06T09:00:00".to_owned(),
+        json!({"title": "Moved"}),
+    )]));
+    let ics = event_to_ical(&event);
+
+    assert_eq!(line(vevent(&ics, 0), "SEQUENCE"), "SEQUENCE:2", "{ics}");
+    assert_eq!(line(vevent(&ics, 1), "SEQUENCE"), "SEQUENCE:2", "{ics}");
 }
 
 /// An event happening at one place, keyed the way a server keys it.
