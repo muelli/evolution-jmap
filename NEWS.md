@@ -8,6 +8,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 ## 0.8.2 (unreleased)
 
 `0.8.2-rc1` (2026-12-13) is the first release candidate for 0.8.2.
+`0.8.2-rc2` (2026-12-16) is the second.
 
 - The license is now AGPL-3.0-or-later. Releases up to and including
   0.8.2-rc1 stay under GPL-3.0-or-later.

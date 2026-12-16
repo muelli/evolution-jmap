@@ -40,6 +40,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   </developer>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="0.8.2-rc2" date="2026-12-16" type="development" />
     <release version="0.6.6" date="2026-11-05" />
   </releases>
 </component>

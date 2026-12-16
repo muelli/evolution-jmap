@@ -345,7 +345,7 @@ dependencies = [
 
 [[package]]
 name = "eds-sys"
-version = "0.8.2-rc.1"
+version = "0.8.2-rc.2"
 dependencies = [
  "bindgen",
  "gio-sys",
@@ -392,7 +392,7 @@ dependencies = [
 
 [[package]]
 name = "evo-sys"
-version = "0.8.2-rc.1"
+version = "0.8.2-rc.2"
 dependencies = [
  "bindgen",
  "eds-sys",
@@ -403,7 +403,7 @@ dependencies = [
 
 [[package]]
 name = "evolution-jmap-book-sync"
-version = "0.8.2-rc.1"
+version = "0.8.2-rc.2"
 dependencies = [
  "base64 0.22.1",
  "evolution-jmap-client",
@@ -422,7 +422,7 @@ dependencies = [
 
 [[package]]
 name = "evolution-jmap-cal-sync"
-version = "0.8.2-rc.1"
+version = "0.8.2-rc.2"
 dependencies = [
  "evolution-jmap-client",
  "evolution-jmap-ical",
@@ -438,7 +438,7 @@ dependencies = [
 
 [[package]]
 name = "evolution-jmap-client"
-version = "0.8.2-rc.1"
+version = "0.8.2-rc.2"
 dependencies = [
  "base64 0.22.1",
  "evolution-jmap-ical",
@@ -462,7 +462,7 @@ dependencies = [
 
 [[package]]
 name = "evolution-jmap-collection-sync"
-version = "0.8.2-rc.1"
+version = "0.8.2-rc.2"
 dependencies = [
  "evolution-jmap-client",
  "evolution-jmap-test-support",
@@ -475,7 +475,7 @@ dependencies = [
 
 [[package]]
 name = "evolution-jmap-crosscheck"
-version = "0.8.2-rc.1"
+version = "0.8.2-rc.2"
 dependencies = [
  "evolution-jmap-ical",
  "evolution-jmap-vcard",
@@ -489,7 +489,7 @@ dependencies = [
 
 [[package]]
 name = "evolution-jmap-ical"
-version = "0.8.2-rc.1"
+version = "0.8.2-rc.2"
 dependencies = [
  "calcard",
  "jiff",
@@ -501,7 +501,7 @@ dependencies = [
 
 [[package]]
 name = "evolution-jmap-mail-sync"
-version = "0.8.2-rc.1"
+version = "0.8.2-rc.2"
 dependencies = [
  "evolution-jmap-client",
  "evolution-jmap-test-support",
@@ -515,7 +515,7 @@ dependencies = [
 
 [[package]]
 name = "evolution-jmap-object-sync"
-version = "0.8.2-rc.1"
+version = "0.8.2-rc.2"
 dependencies = [
  "evolution-jmap-client",
  "jmap-proto",
@@ -525,11 +525,11 @@ dependencies = [
 
 [[package]]
 name = "evolution-jmap-po-compile"
-version = "0.8.2-rc.1"
+version = "0.8.2-rc.2"
 
 [[package]]
 name = "evolution-jmap-test-support"
-version = "0.8.2-rc.1"
+version = "0.8.2-rc.2"
 dependencies = [
  "evolution-jmap-client",
  "jmap-mock",
@@ -537,14 +537,14 @@ dependencies = [
 
 [[package]]
 name = "evolution-jmap-tracing-capture"
-version = "0.8.2-rc.1"
+version = "0.8.2-rc.2"
 dependencies = [
  "tracing",
 ]
 
 [[package]]
 name = "evolution-jmap-vcard"
-version = "0.8.2-rc.1"
+version = "0.8.2-rc.2"
 dependencies = [
  "base64 0.22.1",
  "calcard",
@@ -876,7 +876,7 @@ checksum = "12e71a1b68a875a44a33bb7a1dd84392cb77145a3367a552a3cfe6a4f5cf3afc"
 
 [[package]]
 name = "jmap-backend-book"
-version = "0.8.2-rc.1"
+version = "0.8.2-rc.2"
 dependencies = [
  "eds-sys",
  "evolution-jmap-book-sync",
@@ -897,7 +897,7 @@ dependencies = [
 
 [[package]]
 name = "jmap-backend-book-module"
-version = "0.8.2-rc.1"
+version = "0.8.2-rc.2"
 dependencies = [
  "evo-sys",
  "gobject-sys",
@@ -906,7 +906,7 @@ dependencies = [
 
 [[package]]
 name = "jmap-backend-cal"
-version = "0.8.2-rc.1"
+version = "0.8.2-rc.2"
 dependencies = [
  "eds-sys",
  "evolution-jmap-cal-sync",
@@ -928,7 +928,7 @@ dependencies = [
 
 [[package]]
 name = "jmap-backend-cal-module"
-version = "0.8.2-rc.1"
+version = "0.8.2-rc.2"
 dependencies = [
  "evo-sys",
  "gobject-sys",
@@ -937,7 +937,7 @@ dependencies = [
 
 [[package]]
 name = "jmap-backend-collection"
-version = "0.8.2-rc.1"
+version = "0.8.2-rc.2"
 dependencies = [
  "eds-sys",
  "evolution-jmap-client",
@@ -959,7 +959,7 @@ dependencies = [
 
 [[package]]
 name = "jmap-backend-collection-module"
-version = "0.8.2-rc.1"
+version = "0.8.2-rc.2"
 dependencies = [
  "evo-sys",
  "gobject-sys",
@@ -968,7 +968,7 @@ dependencies = [
 
 [[package]]
 name = "jmap-backend-core"
-version = "0.8.2-rc.1"
+version = "0.8.2-rc.2"
 dependencies = [
  "base64 0.22.1",
  "eds-sys",
@@ -991,7 +991,7 @@ dependencies = [
 
 [[package]]
 name = "jmap-config"
-version = "0.8.2-rc.1"
+version = "0.8.2-rc.2"
 dependencies = [
  "base64 0.22.1",
  "eds-sys",
@@ -1016,7 +1016,7 @@ dependencies = [
 
 [[package]]
 name = "jmap-config-module"
-version = "0.8.2-rc.1"
+version = "0.8.2-rc.2"
 dependencies = [
  "evo-sys",
  "gobject-sys",
@@ -1026,7 +1026,7 @@ dependencies = [
 
 [[package]]
 name = "jmap-functional"
-version = "0.8.2-rc.1"
+version = "0.8.2-rc.2"
 dependencies = [
  "base64 0.22.1",
  "evolution-jmap-client",
@@ -1040,7 +1040,7 @@ dependencies = [
 
 [[package]]
 name = "jmap-mail"
-version = "0.8.2-rc.1"
+version = "0.8.2-rc.2"
 dependencies = [
  "eds-sys",
  "evolution-jmap-client",
@@ -1061,7 +1061,7 @@ dependencies = [
 
 [[package]]
 name = "jmap-mock"
-version = "0.8.2-rc.1"
+version = "0.8.2-rc.2"
 dependencies = [
  "base64 0.22.1",
  "evolution-jmap-client",
@@ -1088,7 +1088,7 @@ dependencies = [
 
 [[package]]
 name = "jmap-ui"
-version = "0.8.2-rc.1"
+version = "0.8.2-rc.2"
 dependencies = [
  "base64 0.22.1",
  "eds-sys",

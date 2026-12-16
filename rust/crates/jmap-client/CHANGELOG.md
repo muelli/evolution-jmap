@@ -12,6 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.2-rc.2] - 2026-12-16
+
 ### Changed
 - The license is now AGPL-3.0-or-later. It was GPL-3.0-or-later.
 

@@ -1,3 +1,268 @@
+evolution-jmap (0.8.2~rc2) unstable; urgency=medium
+
+  * Second release candidate for 0.8.2.
+  * The license is now AGPL-3.0-or-later. Releases up to and including
+    0.8.2-rc1 stay under GPL-3.0-or-later.
+  * An OAuth 2.0 sign-in service that sent a byte now and then could hold a
+    connect of an account with no end. Now the token fetch stops after 10
+    minutes, and the account shows "the sign-in service did not answer in
+    time".
+  * A SIP address and a Twitter handle of a contact did not show in
+    Evolution, and Evolution did not send them to the server. Now they show
+    in the "SIP Address" section and in the instant messaging list, and an
+    edit reaches the server. A SIP address goes to the server as a `sip:`
+    URI.
+  * A change of the "Hide addresses" box of an existing contact list did not
+    reach the server. Now it does.
+  * Each save of a contact list failed on a server that refuses the vendor
+    properties of this backend, for example Stalwart 1.2.1. Now the save is
+    sent again without them. The list and its contact members reach the
+    server. Such a server does not store the "Hide addresses" box or a
+    member with no contact.
+  * Non-standard `X-` calendar property names containing characters outside
+    RFC 5545 `x-name` syntax (such as quotes, spaces, dots, or line breaks)
+    could break iCalendar round-trips or inject extra lines on export. The
+    iCalendar passthrough now keeps only valid RFC 5545 `X-` property names.
+  * A save of an existing contact did not send two edits: the home or work
+    type of a web address, and an added, changed or removed scheduling
+    address (`CALADRURI`). Now it sends them. A type or member that vCard
+    cannot show stays on the server.
+  * With Evolution Data Server 3.60, an edit of a contact removed its
+    scheduling addresses from the server. Now they stay. The local copy
+    keeps them on an `X-EVOLUTION-CALADRURI` line, the name that EDS uses in
+    vCard 3.0.
+  * A certificate or PGP key that the user added to or removed from an
+    existing contact on the Certificates tab did not reach the server. Now
+    it does. The other keys of the contact keep their order and their data.
+  * A contact photo that the server stores as a blob with an upper-case
+    media type, for example `IMAGE/JPEG`, now shows in Evolution. Before, it
+    stayed hidden.
+  * A change to the description of an event with an HTML description kept
+    the HTML type on the server, so other clients showed the new plain text
+    as HTML. Now the type follows the edit.
+  * A change to "Web Page" or "GEO Location" of an existing event did not
+    reach the server. Now a save adds, changes and removes the web page link
+    and the coordinates of the place. All other data of the link and the
+    place stays.
+  * A change to "File under" of an existing contact did not reach the
+    server. Now it does. A File under value that Evolution makes from the
+    name stays local, and a save of a contact with no name no longer adds
+    one.
+  * Each JMAP API method response was deep-copied before decoding, adding
+    temporary memory allocations and heap fragmentation when opening large
+    folders. The client now moves each matched method response directly out
+    of the parsed envelope without copying it.
+  * An organizer who also attends a meeting could not change their own
+    answer, type or reply request in Evolution: the save did not send the
+    change. It now reaches the server.
+  * A contact whose name the user cleared lost the name parts that Evolution
+    does not show, for example the separator between the name components. An
+    edit of a contact list lost the fields of each member entry that
+    Evolution does not show, and the entries it cannot show. Now the save
+    keeps them.
+  * An event whose only place the user removed kept its pointer to the main
+    place (`mainLocationId`) on the server. A strict server refused the
+    save, and other servers stored a pointer to no place. Now the save
+    removes the pointer with the place.
+  * A save of a meeting after a different client changed it compared the
+    guest list as one value. Thus an edit of one guest reverted the answer
+    of another guest, deleted a guest that the other client added, or failed
+    as a conflict. The same applied to conferences and links. Now the save
+    compares each guest (by address), conference and link on its own, and
+    only an edit of the same entry on both sides is a conflict. A file that
+    the user removed while a different client replaced or renamed it now
+    follows the conflict choice too; before, the server copy always stayed.
+  * Calendar reminders that send an email or play a sound were lost on
+    import and on save, and the event editor did not offer them. A server
+    event with a display reminder and an email reminder (common from Google)
+    also kept every reminder change of the user from the server. Now both
+    kinds go to the server and come back, with the subject, the recipients
+    and the sound. A reminder that cannot be shown is kept on the server
+    when another reminder changes.
+  * Folded vCard lines could be corrupted on import or round-trip when a
+    continuation line started with a date, photo, or certificate property
+    name, when a partial date value was folded across lines, or when an
+    unquoted parameter value folded inside repeated tabs or spaces.
+    Quoted-printable vCard 2.1 notes with embedded date-like lines could
+    also fail to decode. Now the vCard importer unfolds non-quoted-printable
+    continuation lines before preprocessing and skips quoted-printable
+    continuation bodies so contact notes, dates, and parameters round-trip
+    cleanly.
+  * With Evolution Data Server 3.60, a vCard 4.0 contact (for example from
+    an imported `.vcf` file, or a new contact) lost data on the way to the
+    server: the country code, coordinates and time zone of an address, the
+    service and user name of an instant messaging address, and relations
+    with more than one type. The book backend now reads a vCard 4.0 contact
+    as vCard 4.0. EDS 3.60 still drops the country code (`CC`) of an address
+    when Evolution changes the contact.
+  * A contact whose photo or logo pointed to a local file that does not
+    exist (for example from an old phone export) was not saved at all:
+    Evolution showed "Error opening file". Now the contact is saved without
+    that photo, and the log has a warning.
+  * Contacts with multiple scheduling addresses (`CALADRURI`) were exported
+    in key order instead of preference rank, and scheduling URIs with
+    leading or trailing whitespace or carriage returns were emitted to
+    Evolution. Now the contact mapping sorts `CALADRURI` lines by `(pref,
+    key)` and skips unroundtrippable scheduling URIs in both directions so
+    preferred addresses appear first and server entries stay intact.
+  * A reminder of one moved or changed occurrence of a repeating event lost
+    its own text: it showed the text of the series reminder. Now the text
+    reaches the server and comes back.
+  * Importing `.ics` files or invitations dropped attendee delegation and
+    group membership (`DELEGATED-FROM`, `DELEGATED-TO`, `MEMBER`),
+    `FILENAME` on URI `ATTACH` links, lowercase `z` UTC `DTSTART` markers,
+    and multi-valued `DISPLAY` parameters on `IMAGE` links. Now the calendar
+    mapping preserves attendee delegation and group membership in both
+    directions, imports URI `ATTACH` `FILENAME` into `Link.title`, reads
+    lowercase `z` on `DTSTART` as `Etc/UTC`, and round-trips multi-valued
+    `IMAGE` `DISPLAY` sets.
+  * The Google Meet link of an event from Google Calendar
+    (`X-GOOGLE-CONFERENCE`) was lost on import. Now it is a virtual location
+    on the server, and an export writes it back as `CONFERENCE` and as
+    `X-GOOGLE-CONFERENCE`.
+  * A recurring event in a named time zone had its `RRULE` `UNTIL` in local
+    time on export (`UNTIL=20260806T235959`). RFC 5545 requires a UTC
+    instant there, and other calendar programs can end the series at the
+    wrong time. Now the calendar mapping writes the UTC instant with the
+    IANA zone data, and reads such a value back when a document has no
+    `VTIMEZONE`.
+  * Recurring events with per-occurrence participant overrides (such as
+    single-occurrence RSVPs with server keys or `sendTo`), rich or
+    multi-entry location overrides (such as locations carrying a
+    `description`), or `mainLocationId` overrides were hidden in Evolution
+    and shown as plain `RDATE` occurrences. Now the calendar mapping renders
+    those occurrences as detached `VEVENT`s with their overridden
+    `ATTENDEE`, `ORGANIZER`, `LOCATION`, and `GEO` lines while keeping
+    whole-map save guards intact so unrelated series edits preserve the
+    server's `recurrenceOverrides`.
+  * Importing `.ics` files or invitations with HTML or styled descriptions
+    in `X-ALT-DESC` (Evolution and Outlook) or RFC 9073 `STYLED-DESCRIPTION`
+    (`VALUE=TEXT`) dropped the rich body and its `descriptionContentType`.
+    Now the calendar mapping reads both into `description` and
+    `descriptionContentType` on import and create, and writes `X-ALT-DESC`
+    alongside `DESCRIPTION` for non-plain `text/*` event descriptions so
+    Evolution renders HTML event previews.
+  * A custom label on an address, an email address, a phone number, a link,
+    a calendar, an online service or a date (an Apple `X-ABLabel`) reached
+    the server but was not written back to Evolution. An export or a new
+    cache lost it. Now each label comes back as an Apple `itemN.X-ABLabel`
+    group.
+  * Importing a calendar file lost the text of each reminder: the reminder
+    showed the event title instead. A reminder with a text that came from
+    another CalDAV client was not shown in Evolution at all. Now the text
+    reaches the server and comes back, and such reminders show and can be
+    edited.
+  * Importing vCard 4.0 `.vcf` files dropped `RELATED` entries keyed by a
+    URI (such as `urn:uuid:...` or `mailto:...`) and lost extra relation
+    types when a `RELATED` line carried multiple `TYPE` values. Now the
+    contact mapping imports valid `RELATED` URI keys and multi-valued `TYPE`
+    parameters into `relatedTo`, while keeping URI keys out of Evolution's
+    plain-name relation fields and preserving them on the server across
+    edits.
+  * With EDS 3.60, importing a vCard 4.0 `.vcf` file into a JMAP address
+    book lost relations such as children and parents. EDS renames `RELATED`
+    to `X-EVOLUTION-RELATED`, and the contact mapping did not read that
+    name. Now every relation reaches the server.
+  * With EDS 3.60, a vCard 4.0 contact group imported into a JMAP address
+    book reached the server with no members. EDS renames `MEMBER` to
+    `X-EVOLUTION-MEMBER`, and a member named by a `urn:uuid:` URI was
+    dropped on the save. Now every member reaches the server and stays
+    through edits.
+  * A save of a contact list in Evolution could delete the email addresses
+    of the group itself on the server. Evolution shows only the members of a
+    list, so now the save keeps the group addresses.
+  * Importing vCard 4.0 `.vcf` files dropped `CC`, `GEO`, and `TZ`
+    parameters on `ADR` lines. Now the contact mapping imports valid ISO
+    3166-1 alpha-2 `CC` codes into `countryCode`, RFC 5870 `geo:` URIs into
+    `coordinates`, and IANA time zone names into `timeZone`, while keeping
+    vCard 3.0 output clean for Evolution and preserving those fields on the
+    server across edits.
+  * An edit of an event in Evolution could delete a file attachment on the
+    server. This happened to a second copy of a file that another client
+    attached, and to a file that Evolution could not download when it loaded
+    the event. Now the save removes only the files that the user saw and
+    removed.
+  * Events with multiple locations and a `mainLocationId` ignored
+    `mainLocationId` and showed the alphabetically first location and `GEO`
+    coordinates in Evolution. Now the calendar mapping prefers the
+    `mainLocationId` entry (including on detached recurrence instances)
+    before falling back to key order, while keeping all server locations and
+    `mainLocationId` intact on unrelated edits.
+  * Importing vCard 4.0 `.vcf` files dropped `KIND:group` contact groups and
+    their `MEMBER` entries, dropped `IMPP` handles for unslotted services
+    (such as Telegram, Signal, or Mastodon) along with `SERVICE-TYPE` and
+    `USERNAME` parameters, collapsed numeric `PREF=1..100` ranks to `1`, and
+    ignored `PREF` on `URL`. Now the contact mapping imports vCard 4.0
+    groups and members, preserves unslotted `IMPP` services and their
+    `SERVICE-TYPE` and `USERNAME` metadata, preserves numeric `PREF=1..100`
+    ranks across properties including `URL`, and orders exported links by
+    preference rank so the preferred address and home page land first in
+    Evolution.
+  * Importing a `.vcf` file with partial birthdays or anniversaries (such as
+    yearless `--05-20`, `--0520`, or Apple `X-APPLE-OMIT-YEAR` birthdays,
+    year-month `1984-05`, or bare year `1984`) or a vCard 4.0 `DEATHDATE`
+    silently dropped those dates. Now the contact mapping imports RFC
+    6350/9555 partial dates into JSContact `PartialDate` entries and imports
+    `DEATHDATE` as `kind: "death"`, while keeping them hidden from EDS 3.56
+    so unrelated edits preserve them on the server without date clamping.
+  * An event with two owners (RFC 8984 allows more than one) shows the
+    second owner in Evolution as a plain attendee. A role change of that
+    attendee in Evolution removed the owner role on the server. Now the save
+    keeps it.
+  * Clearing the last Spouse, Manager, or Assistant field of a contact in
+    Evolution removed every related person on the server, also the ones that
+    Evolution cannot show (an entry keyed by a contact `uid`, or a relation
+    value other than `true`). Now the save removes only the relations that
+    the vCard showed.
+  * Contact phone numbers saved in Evolution's TTY, Car, ISDN, Callback,
+    Company, Radio, Telex, or Assistant Phone slots lost their phone type on
+    round-trip and came back as plain Other Phone, and vCard 4.0 `text`,
+    `textphone`, and `main-number` (or `PRIMARY`) phone types were dropped
+    on import. Now the contact mapping carries all eight RFC 9553 phone
+    features (mapping `textphone` to Evolution's TTY slot) and Evolution's
+    seven specialized phone slots across display, create, import, and edit
+    saves.
+  * Contact X.509 certificates and OpenPGP public keys (`KEY`) were dropped
+    when creating a contact with certificates or importing a `.vcf` file,
+    and `cryptoKeys` stored on the server did not appear in Evolution's
+    Certificates tab. Now the contact mapping carries inline X.509 and PGP
+    keys and remote key URIs between `KEY` and JSContact `cryptoKeys` on
+    display, create, and import.
+  * A save in Evolution of an event with a vendor `privacy` value (one that
+    iCalendar `CLASS` cannot show) replaced that value with `public` on the
+    server, because Evolution writes `CLASS:PUBLIC` on each save. Now the
+    save keeps the server value unless you choose Private or Confidential.
+  * Importing a `.vcf` file with an Apple custom label (`X-ABLabel`) on a
+    calendar URL, scheduling address, or instant-messaging handle dropped
+    the label, and a custom label on a date (`X-ABDATE`) corrupted the
+    date's kind into free text that a server could refuse or strip, losing
+    the date's name. Now the contact mapping carries custom labels on every
+    property that has one, and keeps a date's custom label as extra data
+    alongside a valid kind instead of replacing it.
+  * Importing an `.ics` file or invitation dropped the event's own `CREATED`
+    and `SEQUENCE`, so the server stamped the import time as the event's
+    creation and started its revision count over at 0. Now a create sends
+    the values the document states.
+  * Saving or importing a meeting with more guests than the server allows
+    (`maxParticipantsPerEvent`) failed with the server's raw error, so a
+    large invitation could not be saved, and a title change to an existing
+    oversized meeting failed the same way. Now Evolution shows an error that
+    states how many guests the event has, the server's limit, and that the
+    server administrator can raise it.
+  * Importing an `.ics` file or invitation dropped a guest whose `ATTENDEE`
+    line gave a plain email address with no `mailto:`. Now the calendar
+    mapping reads such a line as if it had said `mailto:`, so the guest
+    stays on the list.
+  * Importing an `.ics` file or invitation dropped `COMMENT` lines and
+    unrecognized vendor properties (such as Outlook `X-MICROSOFT-CDO-*` or
+    Apple `X-APPLE-*`). Now the calendar mapping keeps them and sends them
+    back on export, instead of losing them silently.
+  * The add-on had no AppStream metadata, so software centers such as GNOME
+    Software and KDE Discover could not list it. Now the `.deb` and the
+    `.rpm` each ship one.
+
+ -- Tobias Mueller <muelli@cryptobitch.de>  Wed, 16 Dec 2026 20:31:08 +0000
+
 evolution-jmap (0.8.2~rc1) unstable; urgency=medium
 
   * First release candidate for 0.8.2.

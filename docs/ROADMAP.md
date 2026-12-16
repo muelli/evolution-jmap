@@ -8,7 +8,7 @@ mock server in the repository (`jmap-mockd`).
 ## Where it stands
 
 v0.8.1 was released on 2026-12-05. v0.8.2-rc1, the first release candidate
-for 0.8.2, was released on 2026-12-13. Mail, contacts, calendars and the
+for 0.8.2, was released on 2026-12-13, and v0.8.2-rc2 on 2026-12-16. Mail, contacts, calendars and the
 collection account work end to end in Evolution against real JMAP servers.
 This includes OAuth 2.0 sign-in, JMAP Push and server-side free/busy in the
 meeting scheduler. It also includes the creation and deletion of calendars and
