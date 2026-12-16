@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! The position of an event: RFC 5545 Section 3.8.1.6's `GEO` and RFC 8984
 //! Section 4.2.5's `Location.coordinates` (a `geo:` URI, RFC 5870), in both

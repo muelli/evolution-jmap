@@ -1,5 +1,5 @@
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Scenario: the Vacation Responder, Server Filters and Delegates pages of
 the account editor while offline (ROADMAP item 176(a), the "Server
 Filters/Vacation offline" row of the offline matrix, and item 174's

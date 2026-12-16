@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // Tests `oauth2_service::Service` through the `e_oauth2_service_*` wrappers of
 // EDS. `eds-sys/tests/oauth2.rs` uses the same style to prove the raw ABI. Here

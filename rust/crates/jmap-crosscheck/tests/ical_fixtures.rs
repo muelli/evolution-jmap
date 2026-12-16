@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Cross-checks our iCalendar mapping against `ical-rs`, over every
 //! `jmap-ical` fixture, the mock's seed data and generated events.

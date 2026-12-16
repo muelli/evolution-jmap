@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Shared machinery for the JMAP backends that plug into Evolution Data
 //! Server: the address book (M3), the calendar (M4) and the Camel provider

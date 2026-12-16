@@ -1,5 +1,5 @@
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Scenario: another client renames and deletes folders while a folder is open.
 
 A plain JMAP `Mailbox/set` call does what the web interface of a server does.

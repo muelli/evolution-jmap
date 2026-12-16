@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Functional tests for `EBookMetaBackend::connect_sync` through the GObject
 //! vfunc surface: success, read-only rights, authentication errors, missing

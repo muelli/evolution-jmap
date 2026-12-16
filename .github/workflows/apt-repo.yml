@@ -1,5 +1,5 @@
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # Publish the signed APT repository on GitHub Pages. The site is rebuilt from
 # every .deb of every GitHub release (ci/apt-repo.sh), so this run keeps no

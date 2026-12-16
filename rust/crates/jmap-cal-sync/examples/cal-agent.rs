@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Drives one calendar account through `CalSync`, the path the Evolution
 //! calendar backend takes, for `ci/two-server-lab.sh invite-matrix`.

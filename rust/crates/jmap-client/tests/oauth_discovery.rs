@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Finding a JMAP deployment's OAuth 2.0 endpoints (RFC 8414) and, where it
 //! offers one, registering with it (RFC 7591), against the mock.

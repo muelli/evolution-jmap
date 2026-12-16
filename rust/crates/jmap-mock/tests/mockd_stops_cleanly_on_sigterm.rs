@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! `ci/coverage.sh` runs the daemon as a child process (`common::Mockd`); a
 //! coverage build only writes that child's profile on a normal process

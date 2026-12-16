@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Mutation test coverage for jmap-client modules:
 //! - blob.rs (RFC 9404 Blob/get, Blob/upload, Blob/lookup, and RFC 8620 Blob/copy)

@@ -1,6 +1,6 @@
 #!/bin/bash
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # This script launches Evolution under Xvfb with a JMAP mail account and
 # jmap-mockd. It asserts through AT-SPI (ci/gui-smoke-assert.py) that the

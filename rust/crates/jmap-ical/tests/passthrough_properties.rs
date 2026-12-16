@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! `COMMENT` (RFC 5545 §3.8.1.4) and unknown `X-` properties have no RFC 8984
 //! member of their own. The JSCalendar to iCalendar draft gives the Event

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # The mail and invite matrix with mixed protocols: bob uses IMAP, SMTP
 # submission, CalDAV and CardDAV on server b, as a client without JMAP does;

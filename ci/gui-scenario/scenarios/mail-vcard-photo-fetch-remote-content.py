@@ -1,5 +1,5 @@
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Scenario: the sender-URL vCard photo with "Load remote content" already on.
 
 `mail-vcard-photo-fetch.py` checks the default `image-loading-policy`

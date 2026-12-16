@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Tests for ci/consumer-check.sh script existence, permissions, and tool validations.
 
@@ -155,7 +155,7 @@ fn consumer_check_script_exists_and_is_executable() {
         content.contains("set -euo pipefail"),
         "ci/consumer-check.sh must use strict bash error handling (set -euo pipefail)"
     );
-    let spdx_needle = concat!("SPDX-License-", "Identifier: GPL-3.0-or-later");
+    let spdx_needle = concat!("SPDX-License-", "Identifier: AGPL-3.0-or-later");
     assert!(
         content.contains(spdx_needle),
         "ci/consumer-check.sh must include SPDX license header"

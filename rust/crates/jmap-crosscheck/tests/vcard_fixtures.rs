@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Feeds every checked-in vCard fixture through our mapping and through
 //! `vcard-rs`, the independent oracle. Item 211(b): the harness, not the

@@ -1,5 +1,5 @@
 /* SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
- * SPDX-License-Identifier: GPL-3.0-or-later
+ * SPDX-License-Identifier: AGPL-3.0-or-later
  *
  * The second client half of the calendar functional test. A usual libecal
  * consumer opens a calendar and reads an event that the *server* already has.

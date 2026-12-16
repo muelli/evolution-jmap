@@ -1,5 +1,5 @@
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Scenario: the wizard keeps JMAP mail when IMAP and SMTP lookups also match.
 
 A server such as Stalwart also serves CalDAV, IMAP and SMTP. Then the other

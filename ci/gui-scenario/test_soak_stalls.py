@@ -1,5 +1,5 @@
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Tests of soak_stalls.py: the stall reports of the watchdog and the planned stops.
 
 Run: python3 -m unittest discover -s ci/gui-scenario -p 'test_*.py'

@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // The calendar vfuncs do not use strings as the address book vfuncs do.
 // `load_component_sync` returns an `ICalComponent *`, and `save_component_sync`

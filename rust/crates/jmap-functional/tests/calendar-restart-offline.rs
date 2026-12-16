@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! ROADMAP item 176(a): the calendar equivalent of `book-restart-offline.rs`.
 //! `jmap-backend-cal` is a plain `ECalMetaBackend` subclass, and EDS's own

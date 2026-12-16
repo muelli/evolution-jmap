@@ -1,5 +1,5 @@
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # Every source holding a string a user of this project reads, for the
 # `evolution-jmap` gettext domain. `xgettext` reads this list and nothing else,

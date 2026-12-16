@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Tests `MailSync::create_folder` and `MailSync::delete_folder` against a
 //! real JMAP server. `create_folder_sync` and `delete_folder_sync` call these

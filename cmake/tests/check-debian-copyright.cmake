@@ -1,5 +1,5 @@
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # Track C2: tools/generate-debian-copyright.py generates two files.
 # It makes the own-source stanzas of docs/packaging/copyright from REUSE.toml.

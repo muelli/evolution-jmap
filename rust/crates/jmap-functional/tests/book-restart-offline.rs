@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! ROADMAP item 176(a): an address book re-walk of the offline matrix.
 //! `jmap-mail` needed its own on-disk folder-tree cache (176(b),

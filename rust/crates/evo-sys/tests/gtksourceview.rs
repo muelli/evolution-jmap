@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // The GtkSourceView surface item 171a's text mode needs, checked the same
 // way tests/gtk.rs checks the plain GTK one: the entry points resolve, and

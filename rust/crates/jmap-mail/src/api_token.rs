@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Whether a mail account authenticates with a manually pasted API token —
 //! the Camel-side sibling of [`jmap_backend_core::api_token`], read off the

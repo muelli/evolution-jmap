@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Examines the same 429/duplicate-commit RFC-SUSPECT as
 //! `live_server_429_commit_repro.rs`, but under a concurrent load shape that no

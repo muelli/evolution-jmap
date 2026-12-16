@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! `/get` and `/set` for the shareable collections `AddressBook` (RFC 9610 §2)
 //! and `Calendar` (draft-ietf-jmap-calendars §4).

@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Every text relation of a vCard reaches `relatedTo` (RFC 9553 §2.1.8,
 //! RFC 9555 §2.9.5).

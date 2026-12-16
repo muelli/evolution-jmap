@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! A card with custom labels opens and closes in Evolution with no write.
 //! The labels cross as Apple `X-ABLabel` groups and read back unchanged.

@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Implement `Blob/get`, `Blob/upload`, and `Blob/lookup` from RFC 9404.
 //! Implement `Blob/copy` from RFC 8620 section 5.7.

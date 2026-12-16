@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Tests for ci/cyrus-oracle.sh existence, digest pinning, environment export, and tool checks.
 
@@ -146,7 +146,7 @@ fn cyrus_oracle_script_exists_and_pins_image_by_digest() {
         content.starts_with("#!/usr/bin/env bash"),
         "ci/cyrus-oracle.sh must start with #!/usr/bin/env bash"
     );
-    let spdx_needle = concat!("SPDX-License-", "Identifier: GPL-3.0-or-later");
+    let spdx_needle = concat!("SPDX-License-", "Identifier: AGPL-3.0-or-later");
     assert!(
         content.contains(spdx_needle),
         "ci/cyrus-oracle.sh must include SPDX license header"

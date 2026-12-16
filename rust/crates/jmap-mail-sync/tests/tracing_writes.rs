@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! The `MailSync` writes trace `account_id` and the folder or message name or
 //! id. The writes are `create_folder`, `delete_folder`, `set_subscribed`,

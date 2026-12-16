@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! `EmailSubmission/query` (RFC 8621 §7.3) and `EmailSubmission/changes`
 //! (RFC 8620 §5.2): the two ways to discover submissions after the fact,

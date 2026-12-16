@@ -1,5 +1,5 @@
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Scenario: a server-side keyword change reflected in the message list
 through live push, with no action in Evolution (ROADMAP item 177(a), the
 reverse direction `mail-flags.py` leaves open).

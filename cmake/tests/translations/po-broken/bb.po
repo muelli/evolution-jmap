@@ -1,5 +1,5 @@
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # A catalogue po-compile refuses: `msgctxt` is one of the constructs it stops
 # on rather than dropping. The build must go red on it. A compile step whose

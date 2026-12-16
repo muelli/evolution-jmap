@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! `CalendarEvent/get` naming more ids than `maxObjectsInGet` (RFC 8620 §2)
 //! must split across requests, mirroring `Client::contact_get`'s own

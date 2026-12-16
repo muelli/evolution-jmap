@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // Tests what `oauth2::access_token` makes of each answer that the session can
 // give for a token fetch. A plain `CamelSession` has no token vfunc. Thus a

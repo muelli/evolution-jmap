@@ -1,5 +1,5 @@
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """The steps of the mail assistant in a first run, for each path that opens it.
 
 The scenarios first-run-mail-account and first-run-accounts-add open the

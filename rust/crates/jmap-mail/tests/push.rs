@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! The store's half of JMAP Push: the subscription slot a live stream lives
 //! in, and the two operations done to it from outside `jmap_mail::push` itself.

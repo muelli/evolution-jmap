@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Functional tests for `ECalBackendSync::receive_objects_sync` on a real
 //! `ECalMetaBackend` with a SQLite `ECalCache` and mock JMAP server.

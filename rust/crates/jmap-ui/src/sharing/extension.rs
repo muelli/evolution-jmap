@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! `JmapSharingExtension`: the `EExtension` on `EMailConfigNotebook` that adds
 //! the Sharing page to the account editor, for JMAP accounts only.

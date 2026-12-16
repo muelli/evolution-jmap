@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! A reminder at a fixed instant: RFC 8984 Section 4.5.2's `AbsoluteTrigger`
 //! and RFC 5545 Section 3.8.6.3's `TRIGGER;VALUE=DATE-TIME`, in both directions.

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """M9 Tier 2's assertion: drive a running Evolution through AT-SPI and check
 that the JMAP account this run configured appears in the mail folder tree
 with a non-empty inbox.

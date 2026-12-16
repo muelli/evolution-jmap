@@ -1,6 +1,6 @@
 # German translation for evolution-jmap.
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # Terminology choices aligned with Evolution and evolution-data-server:
 # - account: Konto (e.g. JMAP-Konto)

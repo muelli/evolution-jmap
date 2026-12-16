@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Whether an account opts in to the rebase of the
 //! `apiUrl`/`downloadUrl`/`uploadUrl`/`eventSourceUrl` of the session onto

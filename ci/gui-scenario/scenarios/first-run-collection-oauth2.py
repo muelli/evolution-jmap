@@ -1,5 +1,5 @@
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Scenario: a first run with File > New > Collection Account and OAuth 2.0.
 
 The profile is empty. The server publishes OAuth 2.0 metadata and also

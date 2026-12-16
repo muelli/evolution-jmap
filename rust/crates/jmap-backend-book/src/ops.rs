@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Implementation bodies for `EBookMetaBackend` vfuncs operating over [`BookSync`].
 //! Out-parameters are written and transferred to EDS on success; errors are set on failure.

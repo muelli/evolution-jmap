@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! `get_inbox_folder_sync`, `get_trash_folder_sync`, and `get_junk_folder_sync`
 //! against a real JMAP server. These are the vfuncs behind

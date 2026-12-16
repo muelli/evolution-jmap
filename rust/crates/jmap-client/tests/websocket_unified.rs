@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Integration tests for unified RFC 8887 WebSocket request and push transport
 //! with HTTP and EventSource fallback, exponential backoff reconnection,

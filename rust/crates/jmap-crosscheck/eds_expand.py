@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Expands each case `examples/ical_dump.rs` wrote with EDS
 (`e_cal_recur_generate_instances_sync`), and compares the instants with
 ical-rs's.

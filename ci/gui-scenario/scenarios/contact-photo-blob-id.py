@@ -1,5 +1,5 @@
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Scenario: a contact photo the server states as a blobId (RFC 9610 section 2).
 
 The mock turns a `data:` photo into a `blobId` on every ContactCard/set and

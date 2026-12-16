@@ -1,5 +1,5 @@
 /* SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
- * SPDX-License-Identifier: GPL-3.0-or-later
+ * SPDX-License-Identifier: AGPL-3.0-or-later
  *
  * The client half of a reproduction: two JMAP accounts with the same
  * `[Authentication] User` use the same OAuth2 secret-store slot. EDS makes

@@ -1,5 +1,5 @@
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """A small HTTP proxy that resets one connection to simulate a transport
 failure (ROADMAP item 182(b), "offline-replay-transport-error").
 

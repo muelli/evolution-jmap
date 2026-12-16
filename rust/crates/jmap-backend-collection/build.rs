@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Re-emits the `eds-sys` feature cfgs that the targets of this crate need.
 //! The module comment of `jmap-mail/build.rs` tells why the detection is in

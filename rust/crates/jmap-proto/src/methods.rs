@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! The standard `/get`, `/set`, `/query`, and `/changes` method argument and
 //! response shapes shared by every JMAP data type (RFC 8620 §5).

@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! `mainLocationId` selection when drawing `LOCATION` and `GEO` for multi-location
 //! events (RFC 8984 Section 4.2.5 and jscalendarbis Section 3.2.6).

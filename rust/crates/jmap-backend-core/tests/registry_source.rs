@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // The recipe tests of four crates load the documented `.source` files with
 // `RegistrySource`. A wrong uid, a leak or an early release breaks them all.

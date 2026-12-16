@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // Generates the EDS bindings at build time. The struct layouts differ between
 // EDS releases, and a stale committed binding is a silently wrong ABI, not a

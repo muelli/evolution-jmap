@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Conversion of `EXDATE`, `RDATE`, and `RECURRENCE-ID` timestamps into the
 //! series's `timeZone` when they carry UTC `Z` or a different `TZID`

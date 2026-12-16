@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Examines the 429/duplicate-commit RFC-SUSPECT under sustained, sequential
 //! bulk-import load. This load shape first showed the problem (the

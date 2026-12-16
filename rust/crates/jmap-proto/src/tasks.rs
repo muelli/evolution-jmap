@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! JMAP for Tasks (draft-ietf-jmap-tasks) and JSCalendar Task (RFC 8984 §2.2 / §5.2):
 //! `Task`, `TaskList`, `TaskListRights`, `TasksCapability`, `TaskQueryFilter`,

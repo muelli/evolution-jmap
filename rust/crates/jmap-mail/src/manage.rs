@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! `create_folder_sync`, `delete_folder_sync` and `rename_folder_sync`: the
 //! three `CamelStore` vfuncs that add, delete, and move or rename a folder of

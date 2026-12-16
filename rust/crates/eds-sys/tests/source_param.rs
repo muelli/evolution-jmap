@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // `E_SOURCE_PARAM_SETTING` is a `#define` that bindgen does not supply, so
 // `eds-sys` writes it by hand. This test compares it with the flags that EDS

@@ -1,5 +1,5 @@
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Scenario: a vCard attached to a mail with LOGO but no PHOTO.
 
 Reading `eab-contact-formatter.c` (3.52.3) shows both `render_title_block`

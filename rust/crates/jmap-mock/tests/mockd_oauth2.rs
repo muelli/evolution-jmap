@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Verify `--oauth2` discovery and registration on standalone `jmap-mockd`.
 //! Use raw `TcpStream` I/O for CLI-only behavior without extra HTTP dependencies.

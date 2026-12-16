@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! `JmapSendLaterExtension`: the `EExtension` on `EMsgComposer`. It adds the
 //! *File ▸ Send Later* submenu and gates it on the From account. It sends a

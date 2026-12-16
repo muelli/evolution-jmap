@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # This script builds the Flatpak extension org.gnome.Evolution.Extension.evolution-jmap.
 # It builds the extension from source against Flathub's org.gnome.Evolution.

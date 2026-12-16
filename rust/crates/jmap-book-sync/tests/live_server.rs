@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Tests `BookSync::save_contact` and `remove_contact` against a real JMAP
 //! server. `EBookMetaBackendSync::save_contact_sync` and `remove_contact_sync`

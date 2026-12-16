@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! RFC 9610 contact types. A `ContactCard` is a JSContact Card (RFC 9553)
 //! carrying the JMAP-side `id` and `addressBookIds` properties.

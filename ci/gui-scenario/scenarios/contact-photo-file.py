@@ -1,5 +1,5 @@
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Scenario: a contact whose photo the server gives as a local file: URI.
 
 The mock gives each photo as a file: URI (--contact-photo-uses-file-uri).

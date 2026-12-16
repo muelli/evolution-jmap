@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! A full OAuth 2.0 sign-in through the OAuth 2.0 service of this crate
 //! against a real Stalwart, not `jmap-mockd`.
