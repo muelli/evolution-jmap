@@ -1,5 +1,5 @@
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Scenario: a contact list (JSContact group card) in the address book of Evolution.
 
 The server has two member contacts and a list naming them by uid, the shape

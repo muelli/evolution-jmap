@@ -1,5 +1,5 @@
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Scenario: a reminder at a specific time stays on the event.
 
 Another client (Apple or Google Calendar, or an import) puts a reminder at a

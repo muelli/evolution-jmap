@@ -1,13 +1,13 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
 SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-SPDX-License-Identifier: GPL-3.0-or-later
+SPDX-License-Identifier: AGPL-3.0-or-later
 -->
 <component type="addon">
   <id>org.gnome.Evolution.Extension.evolution-jmap</id>
   <extends>org.gnome.Evolution</extends>
   <metadata_license>CC0-1.0</metadata_license>
-  <project_license>GPL-3.0-or-later</project_license>
+  <project_license>AGPL-3.0-or-later</project_license>
   <name>JMAP support</name>
   <summary>Use a JMAP account for mail, contacts and calendars</summary>
   <description>

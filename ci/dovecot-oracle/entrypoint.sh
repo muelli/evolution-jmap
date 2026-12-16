@@ -1,6 +1,6 @@
 #!/bin/bash
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # Entrypoint for the Dovecot oracle image (see ../dovecot-oracle.sh). Creates
 # one throwaway IMAP account and runs Dovecot in the foreground on port 143.

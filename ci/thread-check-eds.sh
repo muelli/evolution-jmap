@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # This script runs the test suites of the FFI crates under ThreadSanitizer,
 # in the image of ci/Containerfile.tsan. In that image GLib, Camel and EDS are

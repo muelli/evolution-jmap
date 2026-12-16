@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // Live probe of the exact code path Evolution's mail provider uses to fetch a
 // message body: `Client::connect` (honouring `JMAP_LIVE_SERVER_REBASE_URLS`,

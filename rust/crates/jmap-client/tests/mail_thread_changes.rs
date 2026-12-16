@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! `Thread/changes` (RFC 8620 §5.2, RFC 8621 §3): this mock never merges
 //! replies into an existing thread, so a Thread's whole lifecycle mirrors its

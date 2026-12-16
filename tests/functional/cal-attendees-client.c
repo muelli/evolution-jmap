@@ -1,5 +1,5 @@
 /* SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
- * SPDX-License-Identifier: GPL-3.0-or-later
+ * SPDX-License-Identifier: AGPL-3.0-or-later
  *
  * Tests against a real server that a meeting created through `ECalClient`
  * keeps its attendees when EDS reads it back.

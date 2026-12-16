@@ -1,6 +1,6 @@
 <!--
 SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-SPDX-License-Identifier: GPL-3.0-or-later
+SPDX-License-Identifier: AGPL-3.0-or-later
 -->
 
 # Fuzzing
@@ -116,7 +116,7 @@ for f in fuzz/corpus/$T/*; do
     case $f in *.license) continue ;; esac
     [ -e "$f.license" ] || printf '%s\n' \
         'SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>' \
-        'SPDX-License-Identifier: GPL-3.0-or-later' > "$f.license"
+        'SPDX-License-Identifier: AGPL-3.0-or-later' > "$f.license"
 done
 ```
 <!-- REUSE-IgnoreEnd -->

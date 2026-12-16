@@ -1,5 +1,5 @@
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Synthetic mouse clicks through XTest, with no delay between the events.
 
 at-spi2-registryd sends a double-click as four XTest requests with delays of

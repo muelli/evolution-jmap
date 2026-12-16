@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Verify `GET /eventsource` behavior (RFC 8620 §7.1 and §7.3).
 //! Use a raw stream. This crate has no SSE client dependency.

@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // Tests the `[JMAP OAuth2]` extension on real `ESource`s. The tests use the
 // `apply`/`read` door of this crate, and the raw GObject property API, which is

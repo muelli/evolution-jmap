@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Writes a child source: the settings from `jmap-collection-sync`, onto the
 //! `ESource` that `e_collection_backend_new_child` returns.

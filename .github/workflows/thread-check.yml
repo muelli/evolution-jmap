@@ -1,5 +1,5 @@
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # Weekly run of the tests under ThreadSanitizer. The thread-check job runs
 # the pure-Rust crates with ci/thread-check.sh. The thread-check-eds job runs

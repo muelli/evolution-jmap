@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // `CamelJmapSettings` stores a JMAP account's server settings on the Camel
 // side: host, port, user name, and whether the connection must be encrypted.

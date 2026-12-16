@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Print the failed tests of a `cargo test` or `ctest` log as GitHub error annotations.
 
 A job log needs a sign-in, but the annotations of a job are public. With this

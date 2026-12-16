@@ -1,5 +1,5 @@
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # ci/gui-scenario/run.sh runs Evolution with this gdb command file. A fatal
 # signal writes a backtrace of each thread to evolution.log.

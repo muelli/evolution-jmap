@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! `ContactCard/parse` (RFC 9610 section 3.4) against the mock server: an
 //! uploaded vCard blob turns into a `ContactCard`, without being filed into

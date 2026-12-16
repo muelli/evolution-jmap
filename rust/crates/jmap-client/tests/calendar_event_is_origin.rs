@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! `isOrigin` on `CalendarEvent/get` (draft-ietf-jmap-calendars-28 section
 //! 5.6): a server-set property telling the client whether this account is

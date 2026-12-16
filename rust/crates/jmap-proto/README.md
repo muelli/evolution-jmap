@@ -1,6 +1,6 @@
 <!--
 SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-SPDX-License-Identifier: GPL-3.0-or-later
+SPDX-License-Identifier: AGPL-3.0-or-later
 -->
 
 # evolution-jmap-proto
@@ -109,8 +109,9 @@ This crate requires **Rust 1.97** or newer and uses the Rust 2024 edition.
 
 ## License
 
-This project is licensed under the **GNU General Public License v3.0 or later**
-(`GPL-3.0-or-later`). See the repository root for full license details.
+This project is licensed under the **GNU Affero General Public License v3.0 or
+later** (`AGPL-3.0-or-later`). See the repository root for full license
+details.
 
 ## Scope statement
 

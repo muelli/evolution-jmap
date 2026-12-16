@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # This script runs GUI scenarios: the real Evolution under Xvfb against
 # jmap-mockd, driven through AT-SPI. A scenario asserts on the server state

@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Targeted mutation test coverage for jmap-client modules:
 //! - changes.rs (RFC 8620 Section 5.2 /changes, capability mappings, pagination, loop protection)

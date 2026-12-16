@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // Live probe of `Principal/getAvailability` (draft-ietf-jmap-calendars section 2.2) against a real server.
 // Verifies whether the deployment implements the method and matches expected field names.

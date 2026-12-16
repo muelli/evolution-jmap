@@ -1,5 +1,5 @@
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Scenario: Snooze in the preview pane of a detached message window.
 
 `snooze/action.rs` merges the Snooze submenu into `/mail-message-popup`, the

@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // Live differential verification for JSCalendar fidelity against a real
 // JMAP server (such as Stalwart): uploads each fixture .ics file, calls

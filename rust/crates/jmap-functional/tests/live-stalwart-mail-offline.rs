@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! ROADMAP item 181's live verification: does a move queued while offline
 //! (181(a)) survive a restart and land on a real JMAP server, not only on

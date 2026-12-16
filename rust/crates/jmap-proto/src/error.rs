@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Error objects: request-level (RFC 8620 §3.6.1, RFC 7807 problem details),
 //! method-level (§3.6.2), and set-level (§5.3).

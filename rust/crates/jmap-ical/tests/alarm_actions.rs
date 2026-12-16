@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Reminders that send a mail or play a sound (RFC 5545 §3.6.6 `ACTION:EMAIL` and
 //! `ACTION:AUDIO`). RFC 8984 §4.5.2 has the `email` action. The JSCalendar to

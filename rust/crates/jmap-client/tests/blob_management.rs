@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! JMAP Blob Management (RFC 9404) against the real mock server:
 //! `Blob/upload`, `Blob/get`, and `Blob/lookup`. `jmap-client/tests/

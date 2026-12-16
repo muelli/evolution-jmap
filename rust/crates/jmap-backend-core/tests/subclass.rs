@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // M2 acceptance: a subclass declared in Rust registers with the GObject type
 // system of the *system* GLib, and you can instantiate it. All of M3/M4 needs

@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! ROADMAP item 176(b): restart survival for a queued offline append
 //! (`notes/OFFLINE-JOURNAL-DESIGN-2026-11-05.md` section 4's last open row).

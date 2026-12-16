@@ -1,5 +1,5 @@
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # Release: build artifacts reproducibly (no caches), publish SHA256SUMS,
 # and attach Sigstore build provenance (recorded in the public Rekor

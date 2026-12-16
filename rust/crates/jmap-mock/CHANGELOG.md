@@ -1,6 +1,6 @@
 <!--
 SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-SPDX-License-Identifier: GPL-3.0-or-later
+SPDX-License-Identifier: AGPL-3.0-or-later
 -->
 
 # Changelog
@@ -13,6 +13,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ## [Unreleased]
 
 ### Changed
+- The license is now AGPL-3.0-or-later. It was GPL-3.0-or-later.
 - The crate no longer depends on `evolution-jmap-ical` and `evolution-jmap-vcard`,
   and the `parse` feature is removed. `vcard_parser()`, `ical_parser()` and
   `itip_writer()` on `MockServerBuilder` give the mock the converters for

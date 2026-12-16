@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // Tests what `access_token` makes of each answer that EDS can give for a token
 // fetch. An `ESource` subclass overrides the token vfunc, so each test chooses

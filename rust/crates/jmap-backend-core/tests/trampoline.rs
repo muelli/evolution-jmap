@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // A Rust panic that unwinds into C is undefined behaviour. C calls every EDS
 // vfunc that this crate overrides. These tests make sure that the guards change

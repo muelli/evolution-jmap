@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Functional tests for `JmapBookBackend`'s OAuth 2.0 `refresh_credentials` path
 //! through a real `EBookMetaBackend` backed by a scripted `ESource` subclass.

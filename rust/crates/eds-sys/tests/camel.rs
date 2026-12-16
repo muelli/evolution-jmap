@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // `CamelProvider` is the first struct that the mail provider gives to C by value.
 // Most types that this crate crosses are GObjects, and `tests/layout.rs` checks

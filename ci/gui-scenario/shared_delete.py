@@ -1,5 +1,5 @@
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """The delete of a shared calendar or address book, with its undo window.
 
 The scenarios shared-calendar-delete and shared-book-delete call run_scenario.

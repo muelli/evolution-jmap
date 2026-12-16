@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! A server whose `CalendarEvent` state moves on every request. A sync and a
 //! save each end after a fixed number of requests, and a save writes nothing.

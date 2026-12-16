@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! RFC 8984 §4.2.2's `descriptionContentType` follows a description edit.
 //! Evolution's plain text editor removes each `X-ALT-DESC` on every save, so a

@@ -1,6 +1,6 @@
 <!--
 SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-SPDX-License-Identifier: GPL-3.0-or-later
+SPDX-License-Identifier: AGPL-3.0-or-later
 -->
 
 # NEWS
@@ -9,6 +9,8 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 `0.8.2-rc1` (2026-12-13) is the first release candidate for 0.8.2.
 
+- The license is now AGPL-3.0-or-later. Releases up to and including
+  0.8.2-rc1 stay under GPL-3.0-or-later.
 - A SIP address and a Twitter handle of a contact did not show in Evolution,
   and Evolution did not send them to the server. Now they show in the "SIP
   Address" section and in the instant messaging list, and an edit reaches

@@ -1,5 +1,5 @@
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Helpers of the showcase scenarios: demo data, recording and clean screenshots.
 
 ci/showcase/run.sh copies this file next to scenario.py, so a scenario does

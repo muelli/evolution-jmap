@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! `maxCallsInRequest` (RFC 8620 §2): the two places this client chains two
 //! method calls into one request, against a server that takes only one call at

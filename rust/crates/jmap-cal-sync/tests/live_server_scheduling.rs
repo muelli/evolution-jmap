@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Tests the scheduling switch of `CalSync` against a real JMAP server. With
 //! the switch on, the server delivers a meeting saved through the sync layer to

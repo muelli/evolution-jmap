@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! `get_free_busy_sync` through a real, running `evolution-calendar-factory`.
 //! The in-process tests in `jmap-backend-cal/tests/{backend,ops}.rs` do not

@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Property tests for the plain scalar properties of `patch::diff` (RFC 8620
 //! §5.3): `title`, `description`, `duration`, `status`, `freeBusyStatus`,

@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! `Email/parse` (RFC 8621 section 4.8) against the mock server: an RFC 5322
 //! blob turns into an `Email`, without being imported into the mailbox.

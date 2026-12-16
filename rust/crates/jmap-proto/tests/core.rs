@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Round-trip tests for RFC 8620 core types against RFC fixture JSON.
 //! Comparison uses serde_json::Value to detect dropped or renamed fields.

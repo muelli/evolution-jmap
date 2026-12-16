@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! `CalendarEvent/set` with `sendSchedulingMessages`
 //! (draft-ietf-jmap-calendars-28 section 5.9.2): which iTIP method goes to

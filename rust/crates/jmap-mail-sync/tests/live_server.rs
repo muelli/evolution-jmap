@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Tests `MailSync::import_message` and `MailSync::expunge_message` against a
 //! real JMAP server. `append_message_sync` and `expunge_sync` call these

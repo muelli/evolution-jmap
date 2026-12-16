@@ -1,5 +1,5 @@
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Tests of the environment that run.sh gives to its container.
 
 Run: python3 -m unittest discover -s ci/gui-scenario -p 'test_*.py'

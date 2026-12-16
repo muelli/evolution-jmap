@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! A save of an existing contact sends three edits that the vCard can state:
 //! the `TYPE` of a `URL` line (RFC 9553 §2.6.3 `links` `contexts`), the

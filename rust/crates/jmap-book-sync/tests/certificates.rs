@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! A save sends the certificates that the user adds or removes on the
 //! Certificates tab of an existing contact (RFC 9553 §2.6.1 `cryptoKeys`).

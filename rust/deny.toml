@@ -1,8 +1,9 @@
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 #
-# cargo-deny configuration: every dependency license must be GPLv3-compatible.
-# GPL-2.0-only, AGPL, and anything proprietary fail the gate by omission.
+# cargo-deny configuration: every dependency license must be compatible with
+# AGPL-3.0-or-later. GPL-2.0-only and anything proprietary fail the gate by
+# omission.
 
 [graph]
 all-features = true
@@ -20,8 +21,9 @@ allow = [
     "CC0-1.0",
     "MPL-2.0",
     "GPL-3.0-or-later",
+    "AGPL-3.0-or-later",
     # webpki-roots ships the Mozilla CA bundle under this permissive data
-    # license; GPLv3-compatible.
+    # license; AGPLv3-compatible.
     "CDLA-Permissive-2.0",
 ]
 confidence-threshold = 0.8

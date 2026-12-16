@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! End-to-end tests of the scheduled-send conversation against the mock. The
 //! message goes to Drafts, the server holds it with `HOLDFOR`, and

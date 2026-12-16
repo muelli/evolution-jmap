@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! JMAP Principals & Sharing (RFC 9670): the `Principal` object and its
 //! `/get`/`/query` methods, providing the floor for scheduling

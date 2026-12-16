@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Confirms, against a real JMAP server, a point that `jmap_mail::push`'s own
 //! module doc only assumed: which `StateChange` types actually fire for a new

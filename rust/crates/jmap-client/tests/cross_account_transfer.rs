@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Cross-account email copy and move via `Blob/copy` (RFC 8620 Section 6.3)
 //! and `Email/import` (RFC 8621 Section 4.8), including fallback, failure

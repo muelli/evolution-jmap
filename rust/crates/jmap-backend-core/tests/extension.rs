@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // `ExtensionObject` against a probe extensible type: the class names the
 // extensible, `e_extensible_load_extensions` runs the hook once per object,

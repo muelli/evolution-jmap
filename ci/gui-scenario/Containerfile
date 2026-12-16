@@ -1,5 +1,5 @@
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # This image runs the GUI scenarios (ci/gui-scenario/run.sh). It holds the
 # Evolution of an Ubuntu release, Xvfb, openbox, AT-SPI and the tools for

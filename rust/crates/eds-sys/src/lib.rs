@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Raw, unsafe FFI bindings to the Evolution Data Server backend libraries
 //! (`libebackend-1.2`, `libedata-book-1.2`, `libedata-cal-2.0`) and to Camel

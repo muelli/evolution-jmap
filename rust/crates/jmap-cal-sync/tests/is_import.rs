@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Tests [`jmap_cal_sync::is_import`], which tells a plain import or backup
 //! restore from a real invitation, reply or cancellation by the top-level

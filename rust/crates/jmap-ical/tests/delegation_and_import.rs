@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Round-trip tests for attendee delegation (`DELEGATED-FROM`, `DELEGATED-TO`,
 //! `MEMBER`), `FILENAME` on URI `ATTACH`, lowercase `z` on `DTSTART`, and

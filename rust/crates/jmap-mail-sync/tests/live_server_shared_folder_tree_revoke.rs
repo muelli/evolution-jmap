@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Live-server check for ROADMAP item 214: a revoked shared mailbox must
 //! drop out of `folder_tree_with_shared`'s merge instead of failing the

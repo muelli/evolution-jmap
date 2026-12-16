@@ -1,5 +1,5 @@
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # GitLab CI: a thin wrapper around the same ci/ scripts GitHub runs, so
 # the two platforms share one definition of the build and cannot drift.
