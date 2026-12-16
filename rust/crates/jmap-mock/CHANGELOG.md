@@ -19,6 +19,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   `ContactCard/parse`, `CalendarEvent/parse` and the iTIP text of scheduling
   messages. Without a converter, a parse method answers `unknownMethod` and
   `CalendarEvent/set` records no scheduling message.
+- The `evolution-jmap-client` dev-dependency has no `version`, so `cargo
+  package` drops it; crates.io needs every dependency published, and this one
+  is not. The tests that use it are excluded from the published package.
 
 ## [0.8.2-rc.1] - 2026-12-13
 
