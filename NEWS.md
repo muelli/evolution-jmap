@@ -13,6 +13,10 @@ SPDX-License-Identifier: GPL-3.0-or-later
   RFC 5545 `x-name` syntax (such as quotes, spaces, dots, or line breaks)
   could break iCalendar round-trips or inject extra lines on export. The
   iCalendar passthrough now keeps only valid RFC 5545 `X-` property names.
+- A save of an existing contact did not send two edits: the home or work
+  type of a web address, and an added, changed or removed scheduling address
+  (`CALADRURI`). Now it sends them. A type or member that vCard cannot show
+  stays on the server.
 - A certificate or PGP key that the user added to or removed from an
   existing contact on the Certificates tab did not reach the server. Now it
   does. The other keys of the contact keep their order and their data.

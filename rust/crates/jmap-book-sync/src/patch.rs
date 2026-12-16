@@ -5,8 +5,8 @@
 //!
 //! The save patches the card and does not replace it, because a vCard is a
 //! lossy view of a JSContact card. The mapping keeps UID, FN, N, NICKNAME,
-//! EMAIL, TEL, ADR, LABEL, ORG, TITLE, ROLE, NOTE, URL, CALURI, FBURL, PHOTO,
-//! KEY, CATEGORIES, the instant-messaging `X-` lines, the spouse line and the
+//! EMAIL, TEL, ADR, LABEL, ORG, TITLE, ROLE, NOTE, URL, CALURI, FBURL,
+//! CALADRURI, PHOTO, KEY, CATEGORIES, the instant-messaging `X-` lines, the spouse line and the
 //! two date lines. It drops all other properties (for example preferred
 //! languages and speak-to-as). A whole-card replace would delete them.
 //!
@@ -45,10 +45,10 @@
 //! - `nicknames` entries have a `contexts` and a `pref` that `NICKNAME` cannot
 //!   carry, so the save patches only the name. The key survives Evolution: EDS
 //!   rewrites the line value in place and keeps the parameters.
-//! - `links` entries are patched by their URI only, for the same reason. The
-//!   key survives Evolution in the same way.
-//! - `calendars` entries are patched by their URI only, and the key survives
-//!   Evolution. The line name states the `kind`, but the user cannot edit it:
+//! - `links` entries are patched by their URI and their `contexts`, which the
+//!   line states in its `TYPE`. The key survives Evolution in the same way.
+//! - `calendars` and `schedulingAddresses` entries are patched by their URI
+//!   only, and the key survives Evolution. The line name states the `kind`, but the user cannot edit it:
 //!   a move to the other field arrives as a deletion and an addition.
 //! - `media` entries have no surviving key. The save compares what the `PHOTO`
 //!   line states, not the members. The user can edit only the first picture
@@ -98,7 +98,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use jmap_proto::contacts::{
     Address, AddressComponent, Anniversary, Calendar, ContactCard, ContactEmail, ContactPhone,
     CryptoKey, Link, Media, Name, Nickname, Note, OnlineService, OrgUnit, Organization, Relation,
-    Title,
+    SchedulingAddress, Title,
 };
 use jmap_vcard::{
     VENDOR_BARE_MEMBERS, VENDOR_MEMBER_DETAILS, address_label, anniversary_date, maps_context,
@@ -108,8 +108,8 @@ use jmap_vcard::{
     states_calendar, states_context, states_crypto_key, states_email, states_group_kind,
     states_keyword, states_link, states_manager, states_media, states_member, states_name,
     states_name_component, states_nickname, states_note, states_online_service, states_org_unit,
-    states_organization, states_phone, states_phone_feature, states_spouse, states_title,
-    title_kind,
+    states_organization, states_phone, states_phone_feature, states_scheduling_address,
+    states_spouse, states_title, title_kind,
 };
 use serde_json::{Map, Value, json};
 
@@ -167,6 +167,11 @@ pub fn diff(current: &ContactCard, edited: &ContactCard) -> Map<String, Value> {
         &mut patch,
         current.calendars.as_ref(),
         edited.calendars.as_ref(),
+    );
+    diff_scheduling_addresses(
+        &mut patch,
+        current.scheduling_addresses.as_ref(),
+        edited.scheduling_addresses.as_ref(),
     );
     diff_media(&mut patch, current.media.as_ref(), edited.media.as_ref());
     diff_crypto_keys(
@@ -992,6 +997,39 @@ fn diff_links(
             }
             if old.kind != new.kind {
                 patch.insert(format!("{path}/kind"), value_or_null(new.kind.as_ref()));
+            }
+            diff_flags(
+                patch,
+                path,
+                "contexts",
+                &old.contexts,
+                &new.contexts,
+                maps_context,
+                maps_context,
+            );
+        },
+    );
+}
+
+/// Patches the scheduling addresses (`CALADRURI`) by their URI.
+///
+/// The line states no other member, so an edit keeps the `pref`, `contexts`
+/// and `label` of the server's entry. EDS has no field for the line and keeps
+/// it with its `X-JMAP-KEY` when the contact editor saves.
+fn diff_scheduling_addresses(
+    patch: &mut Map<String, Value>,
+    current: Option<&BTreeMap<String, SchedulingAddress>>,
+    edited: Option<&BTreeMap<String, SchedulingAddress>>,
+) {
+    diff_entries(
+        patch,
+        "schedulingAddresses",
+        current,
+        edited,
+        states_scheduling_address,
+        |patch, path, old, new| {
+            if old.uri != new.uri {
+                patch.insert(format!("{path}/uri"), Value::String(new.uri.clone()));
             }
         },
     );

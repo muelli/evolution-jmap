@@ -275,6 +275,10 @@ This table shows where the code lives:
   skips empty, whitespace-edged, and carriage-return URIs in both directions, and
   output sorts entries by `(pref, key)` so the preferred scheduling address lands
   first.
+- A save of an existing contact sends a changed `TYPE` on a link line as the
+  `contexts` change. A context that vCard cannot state stays. A save sends
+  an added, changed or removed `CALADRURI` line too. A changed line keeps the
+  `pref`, `contexts` and `label` of the server's entry.
 
 ### 3.10 Photo (`PHOTO`)
 
