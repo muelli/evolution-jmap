@@ -101,15 +101,15 @@ use jmap_proto::contacts::{
     SchedulingAddress, Title,
 };
 use jmap_vcard::{
-    VENDOR_BARE_MEMBERS, VENDOR_MEMBER_DETAILS, address_label, anniversary_date, maps_context,
-    maps_phone_feature, online_service_handle, online_service_uri, restore_address_components,
-    restore_name_components, same_crypto_key, same_photo, same_service, states_a_point_in_time,
-    states_address, states_address_component, states_anniversary, states_assistant,
-    states_calendar, states_context, states_crypto_key, states_email, states_group_kind,
-    states_keyword, states_link, states_manager, states_media, states_member, states_name,
-    states_name_component, states_nickname, states_note, states_online_service, states_org_unit,
-    states_organization, states_phone, states_phone_feature, states_scheduling_address,
-    states_spouse, states_title, title_kind,
+    VENDOR_BARE_MEMBERS, VENDOR_LIST_SHOW_ADDRESSES, VENDOR_MEMBER_DETAILS, address_label,
+    anniversary_date, maps_context, maps_phone_feature, online_service_handle, online_service_uri,
+    restore_address_components, restore_name_components, same_crypto_key, same_photo, same_service,
+    states_a_point_in_time, states_address, states_address_component, states_anniversary,
+    states_assistant, states_calendar, states_context, states_crypto_key, states_email,
+    states_group_kind, states_keyword, states_link, states_manager, states_media, states_member,
+    states_name, states_name_component, states_nickname, states_note, states_online_service,
+    states_org_unit, states_organization, states_phone, states_phone_feature,
+    states_scheduling_address, states_spouse, states_title, title_kind,
 };
 use serde_json::{Map, Value, json};
 
@@ -196,6 +196,7 @@ pub fn diff(current: &ContactCard, edited: &ContactCard) -> Map<String, Value> {
         edited.members.as_ref(),
     );
     diff_member_vendor_extra(&mut patch, current, edited);
+    diff_list_show_addresses(&mut patch, current, edited);
     patch
 }
 
@@ -1033,6 +1034,35 @@ fn diff_scheduling_addresses(
             }
         },
     );
+}
+
+/// Patches the "Hide addresses" box of a contact list
+/// (`X-EVOLUTION-LIST-SHOW-ADDRESSES`).
+///
+/// The contact list editor writes the line on each save. EDS reads a list
+/// with no line as `FALSE`, so an absent flag and `false` are the same value.
+/// Thus a first save with the default box writes nothing. A server value
+/// that is not a boolean shows as `FALSE` too.
+fn diff_list_show_addresses(
+    patch: &mut Map<String, Value>,
+    current: &ContactCard,
+    edited: &ContactCard,
+) {
+    if !states_group_kind(current.kind.as_deref()) || !states_group_kind(edited.kind.as_deref()) {
+        return;
+    }
+    let shows = |card: &ContactCard| {
+        card.extra
+            .get(VENDOR_LIST_SHOW_ADDRESSES)
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    };
+    if shows(current) != shows(edited) {
+        patch.insert(
+            VENDOR_LIST_SHOW_ADDRESSES.to_owned(),
+            Value::Bool(shows(edited)),
+        );
+    }
 }
 
 /// Patches the calendaring resources, which cross on two lines (`CALURI` and

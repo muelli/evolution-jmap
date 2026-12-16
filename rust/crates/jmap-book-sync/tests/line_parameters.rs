@@ -1,18 +1,24 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A save of an existing contact sends two edits that the vCard can state:
-//! the `TYPE` of a `URL` line (RFC 9553 §2.6.3 `links` `contexts`) and the
-//! `CALADRURI` lines (RFC 9553 §2.4.2 `schedulingAddresses`).
+//! A save of an existing contact sends three edits that the vCard can state:
+//! the `TYPE` of a `URL` line (RFC 9553 §2.6.3 `links` `contexts`), the
+//! `CALADRURI` lines (RFC 9553 §2.4.2 `schedulingAddresses`), and the "Hide
+//! addresses" box of a contact list (`X-EVOLUTION-LIST-SHOW-ADDRESSES`).
 //!
 //! EDS keeps the parameters of a `URL` line and every `CALADRURI` line when
-//! the contact editor saves.
+//! the contact editor saves. The contact list editor writes the list line on
+//! each save, `TRUE` or `FALSE`. A list with no such line reads as `FALSE`.
 
 mod common;
 
 use common::Fixture;
 use jmap_proto::Id;
+use jmap_proto::contacts::{ContactCard, Name};
+use jmap_vcard::{GROUP_KIND, VENDOR_LIST_SHOW_ADDRESSES, card_to_vcard};
 use serde_json::{Value, json};
+
+const SHOW_LINE: &str = "X-EVOLUTION-LIST-SHOW-ADDRESSES";
 
 /// The vCard that EDS holds for the card, with `edit` applied to each line.
 /// `edit` returns `None` to remove a line. `added` comes before `END:VCARD`.
@@ -229,4 +235,76 @@ fn a_removed_scheduling_address_is_sent() {
     save(&fixture, &id, &vcard);
 
     assert_eq!(stored(&fixture, &id, "schedulingAddresses"), Value::Null);
+}
+
+/// A contact list, created through the code under test, with `show` as the
+/// stored flag (`None` for no flag).
+fn contact_list(fixture: &Fixture, show: Option<bool>) -> Id {
+    let mut card = ContactCard::new()
+        .with_kind(GROUP_KIND)
+        .with_name(Name::new("Book Club"));
+    if let Some(show) = show {
+        card.extra
+            .insert(VENDOR_LIST_SHOW_ADDRESSES.to_owned(), Value::Bool(show));
+    }
+    let created = fixture
+        .sync()
+        .save_contact(&card_to_vcard(&card), None)
+        .unwrap();
+    let id = Id::from(created.uid.as_str());
+    assert_eq!(
+        stored(fixture, &id, VENDOR_LIST_SHOW_ADDRESSES),
+        show.map_or(Value::Null, Value::Bool),
+    );
+    id
+}
+
+/// The vCard the contact list editor saves: one list line with `flag`.
+fn list_editor_save(fixture: &Fixture, id: &Id, flag: &str) -> String {
+    let line = format!("{SHOW_LINE}:{flag}");
+    edited_vcard(
+        fixture,
+        id,
+        |line| (!line.starts_with(SHOW_LINE)).then(|| line.to_owned()),
+        &[&line],
+    )
+}
+
+#[test]
+fn a_list_that_shows_its_addresses_is_sent() {
+    let fixture = Fixture::start();
+    let id = contact_list(&fixture, None);
+
+    save(&fixture, &id, &list_editor_save(&fixture, &id, "TRUE"));
+
+    assert_eq!(
+        stored(&fixture, &id, VENDOR_LIST_SHOW_ADDRESSES),
+        json!(true)
+    );
+}
+
+#[test]
+fn a_list_that_hides_its_addresses_again_is_sent() {
+    let fixture = Fixture::start();
+    let id = contact_list(&fixture, Some(true));
+
+    save(&fixture, &id, &list_editor_save(&fixture, &id, "FALSE"));
+
+    assert_eq!(
+        stored(&fixture, &id, VENDOR_LIST_SHOW_ADDRESSES),
+        json!(false)
+    );
+}
+
+#[test]
+fn a_list_saved_with_the_default_flag_writes_no_flag() {
+    let fixture = Fixture::start();
+    let id = contact_list(&fixture, None);
+
+    save(&fixture, &id, &list_editor_save(&fixture, &id, "FALSE"));
+
+    assert_eq!(
+        stored(&fixture, &id, VENDOR_LIST_SHOW_ADDRESSES),
+        Value::Null
+    );
 }
