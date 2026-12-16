@@ -61,7 +61,84 @@ class ReasonTest(unittest.TestCase):
         )
         self.assertEqual(
             reason(self.out),
-            "timed out after 60s: x (Evolution crashed: backtrace in evolution.log)",
+            "timed out after 60s: x (Evolution crashed; backtrace in evolution.log)",
+        )
+
+    def test_a_crash_names_the_signal_and_the_top_frames(self):
+        write(os.path.join(self.out, "transcript.txt"), "[1] FAIL: timed out after 60s: x\n")
+        write(
+            os.path.join(self.out, "evolution.log"),
+            "[New Thread 0x7571827fc6c0 (LWP 2506)]\n"
+            '\nThread 1 "evolution" received signal SIGSEGV, Segmentation fault.\n'
+            "0x00007f00aa001a83 in ?? () from /usr/lib/evolution/libevolution-util.so.0\n"
+            "\n===EVOLUTION-CRASH-THREAD===\n"
+            "#0  0x00007f00aa001a83 in ?? () from /usr/lib/evolution/libevolution-util.so.0\n"
+            "#1  0x00007f00aa0021c4 in ?? () from /usr/lib/evolution/libevolution-util.so.0\n"
+            "#2  0x00007f00bb00f00d in g_closure_invoke () from /lib/libgobject-2.0.so.0\n"
+            "#3  g_main_loop_run (loop=0x5) at ../glib/gmain.c:4590\n"
+            "(More stack frames follow...)\n"
+            "\n===EVOLUTION-CRASH-BACKTRACE===\n"
+            "Thread 2 (Thread 0x2 (LWP 8)):\n"
+            "#0  0x00007f00cc000001 in poll () from /lib/libc.so.6\n",
+        )
+        self.assertEqual(
+            reason(self.out),
+            "timed out after 60s: x (Evolution crashed: SIGSEGV in "
+            "0x00007f00aa001a83 (libevolution-util.so.0) < "
+            "0x00007f00aa0021c4 (libevolution-util.so.0) < "
+            "g_closure_invoke (libgobject-2.0.so.0) < g_main_loop_run; "
+            "backtrace in evolution.log)",
+        )
+
+    def test_a_crash_names_the_last_glib_critical_before_the_signal(self):
+        write(os.path.join(self.out, "transcript.txt"), "[1] FAIL: x\n")
+        write(
+            os.path.join(self.out, "evolution.log"),
+            "(org.gnome.Evolution:73): Gtk-WARNING **: 03:52:10.001: not this one\n"
+            "(org.gnome.Evolution:73): evolution-util-CRITICAL **: 03:52:12.851: "
+            "tree_selection_model_select_single_row: assertion 'path != NULL' failed\n"
+            '\nThread 1 "evolution" received signal SIGTRAP, Trace/breakpoint trap.\n'
+            "0x00007571cb30b669 in ?? () from /usr/lib/x86_64-linux-gnu/libglib-2.0.so.0\n"
+            "\n===EVOLUTION-CRASH-THREAD===\n"
+            "#0  0x00007571cb30b669 in ?? () from /usr/lib/x86_64-linux-gnu/libglib-2.0.so.0\n"
+            "\n===EVOLUTION-CRASH-BACKTRACE===\n",
+        )
+        self.assertEqual(
+            reason(self.out),
+            "x (Evolution crashed: SIGTRAP in 0x00007571cb30b669 (libglib-2.0.so.0); "
+            "last GLib critical: tree_selection_model_select_single_row: "
+            "assertion 'path != NULL' failed; backtrace in evolution.log)",
+        )
+
+    def test_a_crash_without_the_thread_mark_names_the_stop_frame(self):
+        write(os.path.join(self.out, "transcript.txt"), "[1] FAIL: x\n")
+        write(
+            os.path.join(self.out, "evolution.log"),
+            '\nThread 1 "evolution" received signal SIGABRT, Aborted.\n'
+            "0x00007f0000000002 in __pthread_kill_implementation () from /lib/libc.so.6\n"
+            "\n===EVOLUTION-CRASH-BACKTRACE===\n"
+            "#0  0x00007f00cc000001 in poll () from /lib/libc.so.6\n",
+        )
+        self.assertEqual(
+            reason(self.out),
+            "x (Evolution crashed: SIGABRT in __pthread_kill_implementation (libc.so.6); "
+            "backtrace in evolution.log)",
+        )
+
+    def test_a_crash_names_at_most_six_frames(self):
+        frames = "".join(f"#{i}  0x0000000000000{i:03x} in f{i} () from /l.so\n" for i in range(9))
+        write(os.path.join(self.out, "transcript.txt"), "[1] FAIL: x\n")
+        write(
+            os.path.join(self.out, "evolution.log"),
+            'Thread 1 "evolution" received signal SIGSEGV, Segmentation fault.\n'
+            "0x0000000000000000 in f0 () from /l.so\n"
+            "===EVOLUTION-CRASH-THREAD===\n" + frames + "===EVOLUTION-CRASH-BACKTRACE===\n",
+        )
+        self.assertEqual(
+            reason(self.out),
+            "x (Evolution crashed: SIGSEGV in "
+            + " < ".join(f"f{i} (l.so)" for i in range(6))
+            + "; backtrace in evolution.log)",
         )
 
     def test_a_log_with_no_backtrace_adds_nothing(self):

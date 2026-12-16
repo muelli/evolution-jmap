@@ -15,6 +15,13 @@ import sys
 _STAMP = re.compile(r"^\[[^\]]*\] ")
 # evolution.gdb writes this line before the backtrace of a fatal signal.
 _CRASH_MARK = "===EVOLUTION-CRASH-BACKTRACE==="
+# evolution.gdb writes this line before the top frames of the signalled thread.
+_THREAD_MARK = "===EVOLUTION-CRASH-THREAD==="
+_SIGNAL = re.compile(r" received signal (SIG\w+)")
+_GLIB_MESSAGE = re.compile(r"\S+-(?:CRITICAL|ERROR) \*\*: (?:[0-9:.]+: )?(.*)")
+# A gdb frame: "#0  0x7f.. in name (args) from /lib/x.so" or "at file.c:12".
+_FRAME = re.compile(r"^(?:#\d+\s+)?(?:(0x[0-9a-f]+) in )?(\S+) \(.*?\)(?: from (\S+))?")
+_MAX_FRAMES = 6
 
 
 def _transcript_reason(path):
@@ -31,12 +38,64 @@ def _transcript_reason(path):
     return None
 
 
-def _crashed(path):
+def _frame(line):
+    """Return a short name of one gdb frame line, or None."""
+    m = _FRAME.match(line)
+    if m is None:
+        return None
+    address, name, library = m.groups()
+    if name == "??":
+        # The address lets objdump of the library find the function.
+        name = address or name
+    if library:
+        name += f" ({os.path.basename(library)})"
+    return name
+
+
+def _crash(path):
+    """Return a summary of the crash in an evolution.log, or None."""
     try:
         with open(path, encoding="utf-8", errors="replace") as f:
-            return any(line.startswith(_CRASH_MARK) for line in f)
+            lines = [line.rstrip("\r\n") for line in f]
     except OSError:
-        return False
+        return None
+    try:
+        end = lines.index(_CRASH_MARK)
+    except ValueError:
+        return None
+    signal = None
+    stop = end
+    for i, line in enumerate(lines[:end]):
+        m = _SIGNAL.search(line)
+        if m:
+            signal, stop = m.group(1), i
+    # Keep the last GLib critical or error message before the signal.
+    message = None
+    for line in lines[:stop]:
+        m = _GLIB_MESSAGE.search(line)
+        if m:
+            message = m.group(1)
+    frames = []
+    if _THREAD_MARK in lines[stop:end]:
+        start = lines.index(_THREAD_MARK, stop) + 1
+        for line in lines[start:end]:
+            if line.startswith("#"):
+                frame = _frame(line)
+                if frame:
+                    frames.append(frame)
+    elif stop + 1 < end:
+        # An older evolution.gdb wrote only the frame where the thread stopped.
+        frame = _frame(lines[stop + 1])
+        if frame:
+            frames.append(frame)
+    text = "Evolution crashed"
+    if signal:
+        text += f": {signal}"
+    if frames:
+        text += " in " + " < ".join(frames[:_MAX_FRAMES])
+    if message:
+        text += f"; last GLib critical: {message}"
+    return text + "; backtrace in evolution.log"
 
 
 def reason(out):
@@ -49,8 +108,9 @@ def reason(out):
         text = _transcript_reason(os.path.join(root, "transcript.txt"))
         if text is None:
             continue
-        if _crashed(os.path.join(root, "evolution.log")):
-            text += " (Evolution crashed: backtrace in evolution.log)"
+        crash = _crash(os.path.join(root, "evolution.log"))
+        if crash:
+            text += f" ({crash})"
         instance = os.path.relpath(root, out)
         found.append(text if instance == "." else f"{instance}: {text}")
     if found:
