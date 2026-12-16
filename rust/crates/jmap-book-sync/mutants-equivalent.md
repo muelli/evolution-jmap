@@ -32,10 +32,36 @@ SPDX-License-Identifier: GPL-3.0-or-later
   returns `None` for an empty `media_type`. So both branches end at the same
   `None`.
 
+## `src/patch.rs` (re-run after mapping-fidelity growth)
+
+- `crates/jmap-book-sync/src/patch.rs:144:52`: replace `&&` with `||` in
+  `diff`'s group-email guard,
+  `!states_group_kind(current.kind) && !states_group_kind(edited.kind)`.
+  A save never changes a card's `kind`: the Contact Editor and the Contact
+  List Editor are separate dialogs bound to separate EDS contact types, and
+  a round trip always sends back the `kind` the card already had. So
+  `current.kind` and `edited.kind` always agree on "is a group" whenever
+  this line runs, and `&&`/`||` of two equal-valued negated terms agree on
+  every reachable input.
+- `crates/jmap-book-sync/src/patch.rs:1051:52`: replace `||` with `&&` in
+  `diff_list_show_addresses`'s list guard,
+  `!states_group_kind(current.kind) || !states_group_kind(edited.kind)`. Same
+  reasoning as the `diff` entry above: `current.kind` and `edited.kind`
+  always agree, so the two negated terms always agree too.
+- `crates/jmap-book-sync/src/patch.rs:648:21`: replace match guard
+  `!value.is_null()` with `true` in `diff_file_as`. This guard's arm
+  (`current.name` is `None`) is reachable only through the earlier
+  `None => { let Some(wanted) = wanted else { return; }; ... }` branch of
+  `stated_file_as(current)`, which already returns early unless `wanted` is
+  `Some`. `value` is built from that same outer `wanted`
+  (`wanted.map_or(Value::Null, ...)`), so it is never `Value::Null` on any
+  path that reaches this arm: the guard is always true already. Replacing it
+  with the literal `true` changes nothing reachable.
+
 ## Timeouts, not missed mutants
 
-Two mutants timed out instead of being caught or missed; neither is a
-surviving mutant, so neither needs a new test.
+Three mutants timed out instead of being caught or missed; none is a
+surviving mutant, so none needs a new test.
 
 - `crates/jmap-book-sync/src/lib.rs:239:9`: replace the whole body of
   `patch_for` with `Ok(Default::default())`. This skips the network fetch
@@ -44,7 +70,7 @@ surviving mutant, so neither needs a new test.
   mutant never makes; it hits its own, longer, internal wait instead of
   failing fast, and the mutant run's 36 s budget expires first. The mutant is
   still caught in effect, only more slowly than a plain assertion failure.
-- `crates/jmap-book-sync/src/patch.rs:1267:27`: delete `!` in `free_key`'s
+- `crates/jmap-book-sync/src/patch.rs:1623:27`: delete `!` in `free_key`'s
   `.find(|candidate| !taken.contains(candidate))`. `(2..)` is an unbounded
   range; deleting the `!` makes `find` search forever for a candidate that
   the finite `taken` set does contain, once none of `taken`'s entries happen
@@ -53,3 +79,8 @@ surviving mutant, so neither needs a new test.
   `free_key` tests (`free_key_keeps_the_wanted_key_when_nothing_holds_it`,
   `free_key_counts_up_past_every_variant_already_taken`) already prove the
   real function terminates and picks the right key.
+- `crates/jmap-book-sync/src/patch.rs:1202:5`: replace the whole body of
+  `rekey_crypto_keys` with a one-entry constant map. The same shape as the
+  `patch_for` entry above: some existing certificate test waits for a
+  reconciliation this mutant never produces, and hits its own longer
+  internal wait before cargo-mutants' 79 s budget expires.

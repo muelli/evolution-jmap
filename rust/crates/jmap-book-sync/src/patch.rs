@@ -2220,6 +2220,17 @@ mod tests {
     }
 
     #[test]
+    fn without_file_as_drops_both_spellings_but_keeps_other_extras() {
+        let stripped = without_file_as(Some(&name(
+            json!({"fileAs": "A", "file_as": "B", "somethingElse": "C"}),
+        )))
+        .expect("a name");
+        assert_eq!(stripped.extra.get("somethingElse"), Some(&json!("C")));
+        assert!(!stripped.extra.contains_key("fileAs"));
+        assert!(!stripped.extra.contains_key("file_as"));
+    }
+
+    #[test]
     fn a_cleared_file_as_next_to_a_name_clears_only_the_file_as() {
         assert_eq!(
             card_patch(
@@ -2246,6 +2257,16 @@ mod tests {
         assert_eq!(
             card_patch(json!({"file_as": "Y"}), json!({"name": {"fileAs": "Z"}})),
             json!({"file_as": "Z"})
+        );
+    }
+
+    /// A file-as set alone, with no other name member, on a contact that
+    /// states no name at all, still reaches the server.
+    #[test]
+    fn a_file_as_set_alone_on_a_nameless_contact_creates_the_name() {
+        assert_eq!(
+            card_patch(json!({}), json!({"name": {"fileAs": "Hans"}})),
+            json!({"name": {"fileAs": "Hans"}})
         );
     }
 
