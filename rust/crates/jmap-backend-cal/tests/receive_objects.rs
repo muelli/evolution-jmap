@@ -10,7 +10,6 @@
 //! suppression.
 
 use std::ffi::CString;
-use std::net::TcpListener;
 use std::ptr;
 
 use eds_sys::{
@@ -135,9 +134,9 @@ fn request_invitation(uid: &str) -> String {
 
 #[test]
 fn receive_objects_when_offline_fails_and_saves_nothing() {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
-    let closed_port = listener.local_addr().unwrap().port();
-    drop(listener);
+    // Port 1 is outside the ephemeral range, so no mock server of a test
+    // that runs at the same time can take it.
+    let closed_port: u16 = 1;
 
     let dir = TempDir::new("cal-receive-offline");
     common::live::init_gio_defaults();

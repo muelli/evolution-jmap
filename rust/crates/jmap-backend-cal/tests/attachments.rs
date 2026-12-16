@@ -7,7 +7,6 @@
 //! inline/store helper invocation.
 
 use std::ffi::{CStr, CString};
-use std::net::TcpListener;
 use std::path::PathBuf;
 use std::ptr;
 
@@ -378,10 +377,9 @@ fn offline_queued_save_uploads_attachment_when_reconnected() {
 
     // Point the source at a closed port, go offline, and disconnect so EDS
     // cannot auto-reconnect during the offline create.
-    let closed_port = {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
-        listener.local_addr().unwrap().port()
-    };
+    // Port 1 is outside the ephemeral range, so no mock server of a test
+    // that runs at the same time can take it.
+    let closed_port: u16 = 1;
     let real_port: u16 = h
         .server
         .origin()
