@@ -146,14 +146,14 @@ load in the sandbox.
 
 `packaging/flatpak/org.gnome.Evolution.Extension.evolution-jmap.from-source.yml`
 builds the extension `org.gnome.Evolution.Extension.evolution-jmap` (branch
-`stable`) from this source tree. It uses the `rust-stable` and `llvm21` SDK
+`stable`) from this source tree. It uses the `rust-stable` and `llvm23` SDK
 extensions. It builds with cargo offline.
 
 1. Install the application, the SDK and the SDK extensions:
 
    ```bash
-   flatpak install --user flathub org.gnome.Evolution org.gnome.Sdk//50 \
-     org.freedesktop.Sdk.Extension.rust-stable org.freedesktop.Sdk.Extension.llvm21
+   flatpak install --user flathub org.gnome.Evolution org.gnome.Sdk//51 \
+     org.freedesktop.Sdk.Extension.rust-stable org.freedesktop.Sdk.Extension.llvm23
    ```
 
 2. Vendor the Rust crates. The manifest requires `packaging/flatpak/vendor`.
