@@ -24,18 +24,31 @@
 # and "admin-b" are the admin accounts (user name "admin").
 #
 # Run as root on a Docker host. Needs docker, iptables and python3.
+#
+# LAB_ENGINE=podman runs the lab in rootless podman instead, with no root and
+# no iptables: the internal network has no route out, which `test` checks.
+# The state directory is then $XDG_STATE_HOME/two-server-lab.
 
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 LAB_PY="$ROOT/ci/two-server-lab/lab.py"
 
+ENGINE="${LAB_ENGINE:-docker}"
+case "$ENGINE" in
+docker | podman) ;;
+*) echo "two-server-lab: LAB_ENGINE must be docker or podman, not '$ENGINE'" >&2; exit 1 ;;
+esac
 P="${LAB_PREFIX:-twolab}"
-STALWART_IMAGE="${LAB_STALWART_IMAGE:-stalwartlabs/stalwart:v1.2.3}"
-DNS_IMAGE="${LAB_DNS_IMAGE:-coredns/coredns:1.12.1}"
-EDGE_IMAGE="${LAB_EDGE_IMAGE:-nginx:1.27.5-alpine}"
-PROBE_IMAGE="${LAB_PROBE_IMAGE:-busybox:1.37.0}"
-export LAB_STATE="${LAB_STATE:-/var/lib/two-server-lab}"
+STALWART_IMAGE="${LAB_STALWART_IMAGE:-docker.io/stalwartlabs/stalwart:v1.2.3}"
+DNS_IMAGE="${LAB_DNS_IMAGE:-docker.io/coredns/coredns:1.12.1}"
+EDGE_IMAGE="${LAB_EDGE_IMAGE:-docker.io/library/nginx:1.27.5-alpine}"
+PROBE_IMAGE="${LAB_PROBE_IMAGE:-docker.io/library/busybox:1.37.0}"
+if [ "$ENGINE" = podman ]; then
+	export LAB_STATE="${LAB_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/two-server-lab}"
+else
+	export LAB_STATE="${LAB_STATE:-/var/lib/two-server-lab}"
+fi
 LAB_BIND="${LAB_BIND:-}"
 export LAB_CLIENT_HOST="${LAB_BIND:-127.0.0.1}"
 SUBNET="${LAB_SUBNET:-172.30.53}"
@@ -51,11 +64,16 @@ export LAB_A_HTTP=$((BASE[a] + 80)) LAB_B_HTTP=$((BASE[b] + 80))
 export LAB_A_PORT_BASE="${BASE[a]}" LAB_B_PORT_BASE="${BASE[b]}"
 declare -A USERS=([a]="alice dave" [b]="bob carol")
 NET="$P-net"
+# The podman DNS on a network drops MX answers; the lab has its own DNS stub.
+DNS_OFF=""
+[ "$ENGINE" = podman ] && DNS_OFF=--disable-dns
 EDGE_NET="$P-edge"
 
 log() { printf 'two-server-lab: %s\n' "$*"; }
 die() { log "$*" >&2; exit 1; }
 lab_py() { python3 "$LAB_PY" "$@"; }
+docker() { command "$ENGINE" "$@"; }
+need_root() { [ "$ENGINE" = podman ] || [ "$(id -u)" = 0 ] || die "run as root, or set LAB_ENGINE=podman"; }
 running() { [ "$(docker inspect -f '{{.State.Running}}' "$1" 2>/dev/null)" = true ]; }
 
 write_zones() {
@@ -153,7 +171,11 @@ block_rule() {
 start_server() {
 	local s="$1"
 	mkdir -p "$LAB_STATE/$s/etc" "$LAB_STATE/$s/data"
-	chown -R 2000:2000 "$LAB_STATE/$s"
+	if [ "$ENGINE" = podman ]; then
+		podman unshare chown -R 2000:2000 "$LAB_STATE/$s"
+	else
+		chown -R 2000:2000 "$LAB_STATE/$s"
+	fi
 	docker run -d --name "$P-$s" --hostname "mail.$s.test" \
 		--network "$NET" --ip "${IP[$s]}" --dns "$IP_DNS" \
 		--env-file "$LAB_STATE/$s.env" \
@@ -162,7 +184,7 @@ start_server() {
 }
 
 cmd_up() {
-	[ "$(id -u)" = 0 ] || die "run as root"
+	need_root
 	mkdir -p "$LAB_STATE"
 	chmod 700 "$LAB_STATE"
 	local s fresh=""
@@ -170,10 +192,11 @@ cmd_up() {
 	write_zones
 	write_edge_conf
 	docker network inspect "$NET" >/dev/null 2>&1 ||
-		docker network create --internal --subnet "$SUBNET.0/24" "$NET" >/dev/null
+		docker network create --internal ${DNS_OFF:+"$DNS_OFF"} --subnet "$SUBNET.0/24" "$NET" >/dev/null
 	docker network inspect "$EDGE_NET" >/dev/null 2>&1 ||
 		docker network create "$EDGE_NET" >/dev/null
-	block_rule -C 2>/dev/null || block_rule -I
+	# Rootless podman adds no rule: its internal network has no route out.
+	[ "$ENGINE" = podman ] || block_rule -C 2>/dev/null || block_rule -I
 	if ! running "$P-dns"; then
 		docker rm -f "$P-dns" >/dev/null 2>&1 || true
 		docker run -d --name "$P-dns" --network "$NET" --ip "$IP_DNS" \
@@ -219,11 +242,11 @@ cmd_up() {
 }
 
 cmd_down() {
-	[ "$(id -u)" = 0 ] || die "run as root"
+	need_root
 	local c
 	for c in edge a b dns; do docker rm -f "$P-$c" >/dev/null 2>&1 || true; done
 	docker network rm "$NET" "$EDGE_NET" >/dev/null 2>&1 || true
-	while block_rule -C 2>/dev/null; do block_rule -D; done
+	[ "$ENGINE" = podman ] || while block_rule -C 2>/dev/null; do block_rule -D; done
 	log "down"
 }
 
@@ -252,7 +275,7 @@ cmd_status() {
 probe() { docker run --rm --network "$NET" --dns "$IP_DNS" "$PROBE_IMAGE" "$@"; }
 
 cmd_test() {
-	[ "$(id -u)" = 0 ] || die "run as root"
+	need_root
 	local fail=0 s host port out
 	log "test: DNS stub"
 	for q in "MX a.test" "MX b.test" "SRV _jmap._tcp.b.test" "SRV _submission._tcp.a.test" \
@@ -322,7 +345,7 @@ cmd_test() {
 }
 
 cmd_matrix() {
-	[ "$(id -u)" = 0 ] || die "run as root"
+	need_root
 	local s
 	for s in a b; do running "$P-$s" || die "the lab is not up"; done
 	local -A max=([a]=104857600 [b]="$LAB_B_MAX_SIZE")

@@ -14,6 +14,15 @@ leave the lab.
 - A Linux host with Docker, `iptables` and `python3`.
 - Root access on that host.
 
+With `LAB_ENGINE=podman`, the lab runs in rootless podman. Then you do not
+need root access, Docker or `iptables`. The internal network of the lab has
+no route out, and `test` makes sure of this. Do not use `sudo` in this mode:
+
+```
+LAB_ENGINE=podman ci/two-server-lab.sh up
+LAB_ENGINE=podman ci/two-server-lab.sh test
+```
+
 ## Commands
 
 Run the script on the Docker host:
@@ -200,7 +209,8 @@ the JMAP session. A client outside the lab must use the host ports above.
 ## Passwords
 
 The script makes a random password for each account. It writes them to
-`/var/lib/two-server-lab/passwords` (root only). Each line is
+`/var/lib/two-server-lab/passwords` (root only), or to
+`~/.local/state/two-server-lab/passwords` with `LAB_ENGINE=podman`. Each line is
 `name=password`. The admin accounts are `admin-a` and `admin-b`. Their user
 name is `admin`.
 
@@ -210,8 +220,9 @@ Environment variables change the defaults:
 
 | Variable | Default |
 |---|---|
-| `LAB_STATE` | `/var/lib/two-server-lab` |
-| `LAB_STALWART_IMAGE` | `stalwartlabs/stalwart:v1.2.3` |
+| `LAB_ENGINE` | `docker` (`podman` for a lab with no root) |
+| `LAB_STATE` | `/var/lib/two-server-lab` (`$XDG_STATE_HOME/two-server-lab` with podman) |
+| `LAB_STALWART_IMAGE` | `docker.io/stalwartlabs/stalwart:v1.2.3` |
 | `LAB_SUBNET` | `172.30.53` |
 | `LAB_A_PORT_BASE`, `LAB_B_PORT_BASE` | `18400`, `18500` |
 | `LAB_DNS_PORT` | `18453` |
