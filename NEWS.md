@@ -371,6 +371,9 @@ SPDX-License-Identifier: GPL-3.0-or-later
   unrecognized vendor properties (such as Outlook `X-MICROSOFT-CDO-*` or
   Apple `X-APPLE-*`). Now the calendar mapping keeps them and sends them
   back on export, instead of losing them silently.
+- The add-on had no AppStream metadata, so software centers such as GNOME
+  Software and KDE Discover could not list it. Now the `.deb` and the
+  `.rpm` each ship one.
 
 ## 0.8.1 (2026-12-05)
 
