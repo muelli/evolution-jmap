@@ -30,6 +30,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   type of a web address, and an added, changed or removed scheduling address
   (`CALADRURI`). Now it sends them. A type or member that vCard cannot show
   stays on the server.
+- With Evolution Data Server 3.60, an edit of a contact removed its
+  scheduling addresses from the server. Now they stay. The local copy keeps
+  them on an `X-EVOLUTION-CALADRURI` line, the name that EDS uses in vCard 3.0.
 - A certificate or PGP key that the user added to or removed from an
   existing contact on the Certificates tab did not reach the server. Now it
   does. The other keys of the contact keep their order and their data.
@@ -370,6 +373,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   unrecognized vendor properties (such as Outlook `X-MICROSOFT-CDO-*` or
   Apple `X-APPLE-*`). Now the calendar mapping keeps them and sends them
   back on export, instead of losing them silently.
+- The add-on had no AppStream metadata, so software centers such as GNOME
+  Software and KDE Discover could not list it. Now the `.deb` and the
+  `.rpm` each ship one.
 
 ## 0.8.1 (2026-12-05)
 

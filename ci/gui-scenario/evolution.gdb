@@ -27,6 +27,9 @@ if inferior.pid != 0:
         gdb.execute("detach")
         os.waitpid(pid, 0)
     else:
+        # failure_note.py names the top frames of the thread that got the signal.
+        gdb.write("\n===EVOLUTION-CRASH-THREAD===\n")
+        gdb.execute("bt 8")
         gdb.write("\n===EVOLUTION-CRASH-BACKTRACE===\n")
         gdb.execute("thread apply all bt full")
 end

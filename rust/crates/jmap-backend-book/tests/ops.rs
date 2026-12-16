@@ -2136,15 +2136,15 @@ fn scheduling_addresses_order_by_pref_and_skip_unroundtrippable_uris() {
         let unfolded = vcard.replace("\r\n ", "").replace("\r\n\t", "");
         let caladruri: Vec<&str> = unfolded
             .lines()
-            .filter(|line| line.starts_with("CALADRURI"))
+            .filter(|line| line.starts_with("X-EVOLUTION-CALADRURI"))
             .collect();
         assert_eq!(
             caladruri,
             vec![
-                "CALADRURI;X-JMAP-KEY=s2:mailto:primary@example.com",
-                "CALADRURI;X-JMAP-KEY=s1:mailto:secondary@example.com",
+                "X-EVOLUTION-CALADRURI;X-JMAP-KEY=s2;VALUE=URI:mailto:primary@example.com",
+                "X-EVOLUTION-CALADRURI;X-JMAP-KEY=s1;VALUE=URI:mailto:secondary@example.com",
             ],
-            "expected CALADRURI ordered by pref and without padded URI, got:\n{unfolded}"
+            "expected X-EVOLUTION-CALADRURI ordered by pref and without padded URI, got:\n{unfolded}"
         );
 
         // Save an unrelated note edit: server schedulingAddresses including s_pad stay intact.

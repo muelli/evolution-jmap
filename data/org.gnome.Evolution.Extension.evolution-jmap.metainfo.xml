@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
+SPDX-License-Identifier: GPL-3.0-or-later
+-->
+<component type="addon">
+  <id>org.gnome.Evolution.Extension.evolution-jmap</id>
+  <extends>org.gnome.Evolution</extends>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>JMAP support</name>
+  <summary>Use a JMAP account for mail, contacts and calendars</summary>
+  <description>
+    <p>
+      JMAP is a protocol for mail, contacts and calendars. Servers such as
+      Fastmail and Stalwart offer it. With this add-on, one JMAP account in
+      Evolution gives you your mail, your address books and your calendars.
+    </p>
+    <p>Features:</p>
+    <ul>
+      <li>Mail, contacts and calendars from one account, set up in one step</li>
+      <li>New mail at once, with no wait for the next check</li>
+      <li>Sign-in through your browser, with no app password, for servers
+        that support it</li>
+      <li>Work offline, with changes sent when you are online again</li>
+      <li>Out of office replies set up in the account settings</li>
+      <li>Server-side Sieve filter editing, with syntax highlighting and
+        completion</li>
+      <li>Send a message later, at a time you choose</li>
+      <li>Shared mailboxes and delegates from other accounts on the server</li>
+      <li>Stars, labels and categories that stay in step with other mail
+        clients</li>
+    </ul>
+  </description>
+  <url type="homepage">https://github.com/muelli/evolution-jmap</url>
+  <url type="bugtracker">https://github.com/muelli/evolution-jmap/issues</url>
+  <url type="vcs-browser">https://github.com/muelli/evolution-jmap</url>
+  <developer id="io.github.muelli">
+    <name>Tobias Mueller</name>
+  </developer>
+  <content_rating type="oars-1.1" />
+  <releases>
+    <release version="0.6.6" date="2026-11-05" />
+  </releases>
+</component>
