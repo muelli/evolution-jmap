@@ -68,6 +68,7 @@ from two_server import (
     RETURN_KEY,
     TRANSFER_SECONDS,
     answer_passwords,
+    composer_closed,
     compare,
     copies,
     name,
@@ -170,7 +171,7 @@ def focus_body(title):
 
 def send(title):
     menu_item("File/Send", title)
-    wait_for(lambda: window(title) is None, "the composer closes", timeout=TRANSFER_SECONDS)
+    wait_for(lambda: composer_closed(title), "the composer closes", timeout=TRANSFER_SECONDS)
     say(f"sent {title!r}")
 
 

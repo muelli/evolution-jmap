@@ -184,6 +184,18 @@ invite cases in the two Evolutions and keep the byte compare and the server
 checks.
 See "Two Evolutions at the same time" in `docs/gui-scenario-tests.md`.
 
+To run the mail matrix with `alice` on JMAP and `bob` on stock IMAP and SMTP
+of server `b`, add these settings. SMTP signs in as `bob` on port 587:
+
+```console
+$ GUI_SCENARIO_MAIL_IMAP_URL_2=imap://127.0.0.1:18514 \
+  GUI_SCENARIO_MAIL_SMTP_URL_2=smtp://bob%40b.test@127.0.0.1:18587 \
+  ci/gui-scenario/run.sh --live two-server-mail-matrix
+```
+
+The scenario gives the Sent and Drafts folders of the server to the IMAP
+account. Stalwart names its Sent folder "Sent Items".
+
 ## Network
 
 The servers and the DNS stub are on an internal Docker network
@@ -202,6 +214,11 @@ gives the client ports on the host:
 | Autoconfig (HTTP, port 80) | 18408 | 18508 |
 
 The DNS stub is on port 18453 (TCP and UDP).
+
+IMAP on port 143 and submission on port 587 have no TLS. There, a client
+signs in with a plain text password, as Evolution does with "No
+encryption". Submission asks for `PLAIN` or `LOGIN` authentication. The
+`up` command sets this on each server.
 
 The servers give `https://mail.a.test/...` and `https://mail.b.test/...` in
 the JMAP session. A client outside the lab must use the host ports above.

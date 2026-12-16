@@ -331,12 +331,15 @@ Address={address}
     return name
 
 
-def write_imap_smtp_account(name, identity, user, imap_url, smtp_url, key="imap-smtp"):
+def write_imap_smtp_account(name, identity, user, imap_url, smtp_url, key="imap-smtp",
+                            sent="Sent", drafts="Drafts"):
     """Write a stock IMAP account with an SMTP transport, as the account assistant makes it.
 
     `imap_url` and `smtp_url` give the servers (imap://host:port, smtp://host:port).
-    IMAP logs in as `user`; SMTP has no authentication. Sent and Drafts are the
-    folders of the account. Return the display name.
+    IMAP logs in as `user`. SMTP has no authentication, or signs in with PLAIN
+    as the user of the URL (smtp://bob%40b.test@host:port). `sent` and `drafts`
+    name the Sent and Drafts folders of the account on the server. Return the
+    display name.
     """
     imap = urllib.parse.urlsplit(imap_url)
     smtp = urllib.parse.urlsplit(smtp_url)
@@ -374,11 +377,11 @@ Address={address}
 
 [Mail Submission]
 TransportUid={key}-transport
-SentFolder=folder://{key}-mail/Sent
+SentFolder=folder://{key}-mail/{urllib.parse.quote(sent)}
 UseSentFolder=true
 
 [Mail Composition]
-DraftsFolder=folder://{key}-mail/Drafts
+DraftsFolder=folder://{key}-mail/{urllib.parse.quote(drafts)}
 """,
     )
     write_source(
@@ -393,7 +396,8 @@ BackendName=smtp
 [Authentication]
 Host={smtp.hostname}
 Port={smtp.port}
-User=
+User={urllib.parse.unquote(smtp.username or '')}
+Method={'PLAIN' if smtp.username else 'none'}
 
 [Security]
 Method=none

@@ -286,6 +286,35 @@ def cmd_matrix_config(server, max_size):
     print("changed" if changed else "unchanged")
 
 
+def cmd_plain_clients(server):
+    """Lets a mail client with no TLS sign in, as Evolution with "No encryption":
+    IMAP on port 143 and SMTP submission with AUTH on port 587. The lab has
+    self-signed certificates and no route out. Prints "changed" when a restart
+    must apply it."""
+    changed = False
+    have = {port for listener in admin(server, "x:NetworkListener/get", {"ids": None})["list"]
+            for port in listener["bind"]}
+    for name, port, protocol in (("imap", 143, "imap"), ("submission", 587, "smtp")):
+        if f"[::]:{port}" not in have:
+            check_set(admin(server, "x:NetworkListener/set", {"create": {"l": {
+                "name": name, "bind": {f"[::]:{port}": True},
+                "protocol": protocol, "useTls": False}}}), f"port {port} listener")
+            changed = True
+    if not admin(server, "x:Imap/get", {"ids": ["singleton"]})["list"][0]["allowPlainTextAuth"]:
+        check_set(admin(server, "x:Imap/set", {"update": {"singleton": {"allowPlainTextAuth": True}}}),
+                  "IMAP plain text login")
+        changed = True
+    mechs = admin(server, "x:MtaStageAuth/get", {"ids": ["singleton"]})["list"][0]["saslMechanisms"]
+    rule = {"if": "local_port == 587", "then": "[plain, login]"}
+    if rule not in mechs["match"].values():
+        match = dict(mechs["match"])
+        match[str(len(match))] = rule
+        check_set(admin(server, "x:MtaStageAuth/set", {"update": {"singleton": {
+            "saslMechanisms": {"match": match, "else": mechs["else"]}}}}), "SMTP AUTH on port 587")
+        changed = True
+    print("changed" if changed else "unchanged")
+
+
 def cmd_cyrus_acl(port, *addresses):
     """The Cyrus test image sets the owner ACL on the top folder of a user in
     a virtual domain only, so the owner cannot write to Drafts or Sent. Its
@@ -340,6 +369,8 @@ def main():
         cmd_outbound()
     elif cmd == "matrix-config":
         cmd_matrix_config(*args)
+    elif cmd == "plain-clients":
+        cmd_plain_clients(*args)
     elif cmd == "cyrus-acl":
         cmd_cyrus_acl(*args)
     elif cmd == "cyrus-imip-sieve":

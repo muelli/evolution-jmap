@@ -236,7 +236,13 @@ cmd_up() {
 			docker restart "$P-$s" >/dev/null
 		done
 	fi
-	for s in a b; do lab_py wait "$s"; done
+	for s in a b; do
+		lab_py wait "$s"
+		if [ "$(lab_py plain-clients "$s")" = changed ]; then
+			docker restart "$P-$s" >/dev/null
+			lab_py wait "$s"
+		fi
+	done
 	log "up: Stalwart $(docker exec "$P-a" stalwart --version 2>/dev/null || echo "($STALWART_IMAGE)")"
 	cmd_status
 }
