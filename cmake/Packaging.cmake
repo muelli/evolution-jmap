@@ -257,6 +257,16 @@ if(BASH_EXECUTABLE)
 	)
 endif()
 
+# A release tag with no matching AppStream <release> entry must fail before
+# it builds anything (release.yml runs ci/check-release-metainfo.sh for this).
+find_program(PYTHON3_EXECUTABLE python3)
+if(BASH_EXECUTABLE AND PYTHON3_EXECUTABLE)
+	add_test(
+		NAME release-metainfo-entry
+		COMMAND ${BASH_EXECUTABLE} "${CMAKE_SOURCE_DIR}/cmake/tests/check-release-metainfo.sh"
+	)
+endif()
+
 # Track C1: CI keeps the .deb lintian-clean. lintian is optional: not all build
 # machines have it (`ci/install-deps.sh` installs it for CI). Thus the test is
 # registered only when `find_program` finds lintian, while the package tests

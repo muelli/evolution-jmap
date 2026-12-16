@@ -49,6 +49,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # A tag with no matching AppStream <release> entry ships with no
+      # changelog in GNOME Software, KDE Discover and Flathub. Fail the tag
+      # push before it builds anything.
+      - name: Check the AppStream release entry
+        run: ci/check-release-metainfo.sh "${GITHUB_REF_NAME}"
+
       # The checkout is owned by a different uid than the container user;
       # without this, git inside CMake refuses to report the commit timestamp
       # that seeds SOURCE_DATE_EPOCH — and the package would be dated from the
