@@ -184,7 +184,7 @@ to published standards while being tolerant of real-world server implementations
 - **Asynchronous I/O**: This crate is deliberately synchronous and blocking. For an
   asynchronous, Tokio-based JMAP client, see Stalwart's `jmap-client`.
 - **Server dispatch and storage**: No server-side storage or request execution engine
-  is provided. For testing against an in-memory mock server, see `evolution-jmap-mock`.
+  is provided. For testing against an in-memory mock server, see `jmap-mock`.
 - **Format conversion**: Semantic translation between legacy calendar/contact formats
   (iCalendar RFC 5545, vCard RFC 6350) and JSCalendar/JSContact is implemented in
   `evolution-jmap-ical` and `evolution-jmap-vcard`.

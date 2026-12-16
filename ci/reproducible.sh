@@ -30,7 +30,7 @@ for d in a b; do
         # This remap stops the differing paths from appearing in the
         # output binary.
         export RUSTFLAGS="--remap-path-prefix=$PWD=/build --remap-path-prefix=$CARGO_HOME=/cargo"
-        cargo build --release --locked -p evolution-jmap-mock
+        cargo build --release --locked -p jmap-mock
     )
 done
 

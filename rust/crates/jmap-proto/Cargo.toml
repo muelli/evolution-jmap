@@ -2,10 +2,10 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
 [package]
-name = "evolution-jmap-proto"
+name = "jmap-proto"
 description = "JMAP protocol types: RFC 8620 core, RFC 8621 mail, RFC 9610 contacts, JMAP Calendars draft, RFC 9670 principals"
 repository = "https://github.com/muelli/evolution-jmap"
-documentation = "https://docs.rs/evolution-jmap-proto"
+documentation = "https://docs.rs/jmap-proto"
 readme = "README.md"
 keywords = ["jmap", "email", "calendar", "contacts", "protocol"]
 categories = ["email", "network-programming", "data-structures"]

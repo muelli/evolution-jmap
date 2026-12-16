@@ -17,7 +17,7 @@ serde_json = "1"
 [dependencies.evolution-jmap-vcard]
 path = ".."
 
-[dependencies.evolution-jmap-proto]
+[dependencies.jmap-proto]
 path = "../../jmap-proto"
 
 [workspace]

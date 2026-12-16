@@ -3,7 +3,7 @@ SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
 SPDX-License-Identifier: AGPL-3.0-or-later
 -->
 
-# evolution-jmap-proto
+# jmap-proto
 
 Pure data types and serde serialization and deserialization for the JMAP
 (JSON Meta Application Protocol) wire format.

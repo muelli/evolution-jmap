@@ -17,7 +17,7 @@ serde_json = "1.0"
 [dependencies.evolution-jmap-ical]
 path = ".."
 
-[dependencies.evolution-jmap-proto]
+[dependencies.jmap-proto]
 path = "../../jmap-proto"
 features = ["calendars", "principals"]
 

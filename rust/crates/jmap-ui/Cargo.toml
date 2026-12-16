@@ -35,7 +35,7 @@ evolution-jmap-client = { workspace = true }
 evolution-jmap-collection-sync = { workspace = true }
 # The identity that covers a sender address, as Send selects it.
 evolution-jmap-mail-sync = { workspace = true }
-evolution-jmap-proto = { workspace = true }
+jmap-proto = { workspace = true }
 # A fresh, unguessable class for the external-photo placeholder's button on
 # each render, so a vCard field cannot forge one in advance.
 getrandom = { workspace = true }
@@ -64,5 +64,5 @@ tracing = { workspace = true }
 jmap-backend-core = { workspace = true, features = ["testing"] }
 # `tests/send_later.rs` tests the full scheduled-send exchange against the
 # stateful mock, including the HOLDFOR gate.
-evolution-jmap-mock = { workspace = true }
+jmap-mock = { workspace = true }
 evolution-jmap-tracing-capture = { workspace = true }

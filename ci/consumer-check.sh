@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # Standalone consumer check.
-# The script packages the evolution-jmap-proto and evolution-jmap-client crates.
+# The script packages the jmap-proto and evolution-jmap-client crates.
 # It extracts the packages into an isolated scratch directory outside the workspace.
 # It builds an external consumer binary that depends on the extracted packages.
 # It runs standard JMAP operations against a local jmap-mockd daemon.
@@ -41,17 +41,17 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-echo "== Packaging evolution-jmap-proto =="
+echo "== Packaging jmap-proto =="
 cargo package --manifest-path "${workspace_dir}/crates/jmap-proto/Cargo.toml" --allow-dirty --no-verify
 
 echo "== Packaging evolution-jmap-client =="
 cargo package --manifest-path "${workspace_dir}/crates/jmap-client/Cargo.toml" --allow-dirty --no-verify \
-    --config "patch.crates-io.evolution-jmap-proto.path=\"${workspace_dir}/crates/jmap-proto\""
+    --config "patch.crates-io.jmap-proto.path=\"${workspace_dir}/crates/jmap-proto\""
 
 target_dir="${CARGO_TARGET_DIR:-${workspace_dir}/target}"
 package_dir="${target_dir}/package"
 
-proto_crate="$(find "${package_dir}" -maxdepth 1 -name "evolution-jmap-proto-*.crate" | sort -V | tail -n 1)"
+proto_crate="$(find "${package_dir}" -maxdepth 1 -name "jmap-proto-*.crate" | sort -V | tail -n 1)"
 client_crate="$(find "${package_dir}" -maxdepth 1 -name "evolution-jmap-client-*.crate" | sort -V | tail -n 1)"
 
 if [ -z "${proto_crate}" ] || [ ! -f "${proto_crate}" ]; then
@@ -69,11 +69,11 @@ mkdir -p "${extracted_dir}"
 tar -xzf "${proto_crate}" -C "${extracted_dir}"
 tar -xzf "${client_crate}" -C "${extracted_dir}"
 
-extracted_proto="$(find "${extracted_dir}" -mindepth 1 -maxdepth 1 -type d -name "evolution-jmap-proto-*" | head -n 1)"
+extracted_proto="$(find "${extracted_dir}" -mindepth 1 -maxdepth 1 -type d -name "jmap-proto-*" | head -n 1)"
 extracted_client="$(find "${extracted_dir}" -mindepth 1 -maxdepth 1 -type d -name "evolution-jmap-client-*" | head -n 1)"
 
 if [ -z "${extracted_proto}" ] || [ ! -d "${extracted_proto}" ]; then
-    echo "ci/consumer-check.sh: failed to extract evolution-jmap-proto" >&2
+    echo "ci/consumer-check.sh: failed to extract jmap-proto" >&2
     exit 1
 fi
 if [ -z "${extracted_client}" ] || [ ! -d "${extracted_client}" ]; then
@@ -93,10 +93,10 @@ edition = "2024"
 
 [dependencies]
 evolution-jmap-client = { path = "${extracted_client}" }
-evolution-jmap-proto = { path = "${extracted_proto}" }
+jmap-proto = { path = "${extracted_proto}" }
 
 [patch.crates-io]
-evolution-jmap-proto = { path = "${extracted_proto}" }
+jmap-proto = { path = "${extracted_proto}" }
 EOF
 
 cat << 'EOF' > "${consumer_dir}/src/main.rs"

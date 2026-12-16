@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
-# Publication gate for evolution-jmap-mock.
+# Publication gate for jmap-mock.
 #
 # This script verifies three things:
 # 1. The crate packages successfully with `cargo package`.
@@ -31,18 +31,18 @@ if [ -z "${CARGO_PROFILE_TEST_STRIP:-}" ]; then
 fi
 
 patch_args=(
-    --config "patch.crates-io.evolution-jmap-proto.path=\"${workspace_dir}/crates/jmap-proto\""
+    --config "patch.crates-io.jmap-proto.path=\"${workspace_dir}/crates/jmap-proto\""
     --config "patch.crates-io.evolution-jmap-client.path=\"${workspace_dir}/crates/jmap-client\""
     --config "patch.crates-io.evolution-jmap-vcard.path=\"${workspace_dir}/crates/jmap-vcard\""
     --config "patch.crates-io.evolution-jmap-ical.path=\"${workspace_dir}/crates/jmap-ical\""
 )
 
-echo "== Packaging evolution-jmap-mock =="
+echo "== Packaging jmap-mock =="
 cargo package --manifest-path "${crate_manifest}" --allow-dirty --no-verify "${patch_args[@]}"
 
 target_dir="${CARGO_TARGET_DIR:-${workspace_dir}/target}"
 package_dir="${target_dir}/package"
-crate_tarball="$(find "${package_dir}" -maxdepth 1 -name 'evolution-jmap-mock-*.crate' | sort -V | tail -n 1)"
+crate_tarball="$(find "${package_dir}" -maxdepth 1 -name 'jmap-mock-*.crate' | sort -V | tail -n 1)"
 
 if [ -z "${crate_tarball}" ] || [ ! -f "${crate_tarball}" ]; then
     echo "jmap-mock/ci/package-check.sh: package tarball not found in ${package_dir}" >&2
@@ -53,7 +53,7 @@ tmp_dir="$(mktemp -d -t jmap-mock-package-check.XXXXXX)"
 trap 'rm -rf "${tmp_dir}"' EXIT INT TERM
 
 tar -xzf "${crate_tarball}" -C "${tmp_dir}"
-extracted_root="$(find "${tmp_dir}" -mindepth 1 -maxdepth 1 -type d -name 'evolution-jmap-mock-*' | head -n 1)"
+extracted_root="$(find "${tmp_dir}" -mindepth 1 -maxdepth 1 -type d -name 'jmap-mock-*' | head -n 1)"
 
 if [ -z "${extracted_root}" ] || [ ! -d "${extracted_root}" ]; then
     echo "jmap-mock/ci/package-check.sh: failed to extract package tarball" >&2

@@ -54,8 +54,8 @@ jmap-config = { workspace = true }
 # Self dev-dependency. It enables `testing` (and thus `detached()`) for the
 # tests of this crate only. Refer to the `[features]` comment above.
 jmap-backend-collection = { path = ".", features = ["testing"] }
-evolution-jmap-mock = { workspace = true }
-evolution-jmap-proto = { workspace = true }
+jmap-mock = { workspace = true }
+jmap-proto = { workspace = true }
 serde_json = { workspace = true }
 evolution-jmap-tracing-capture = { workspace = true }
 evolution-jmap-test-support = { workspace = true }

@@ -35,7 +35,7 @@ eds-sys = { workspace = true }
 jmap-backend-core = { workspace = true }
 evolution-jmap-mail-sync = { workspace = true }
 evolution-jmap-client = { workspace = true }
-evolution-jmap-proto = { workspace = true }
+jmap-proto = { workspace = true }
 getrandom = { workspace = true }
 gio-sys = { workspace = true }
 glib-sys = { workspace = true }
@@ -47,7 +47,7 @@ tracing = { workspace = true }
 # crate's own test builds only — see the `[features]` comment above.
 jmap-mail = { path = ".", features = ["testing"] }
 # The connect tests need a server to open an account against.
-evolution-jmap-mock = { workspace = true }
+jmap-mock = { workspace = true }
 evolution-jmap-tracing-capture = { workspace = true }
 # The disconnect-window test builds its own session document for a fake
 # Transport, rather than a real MockServer.
