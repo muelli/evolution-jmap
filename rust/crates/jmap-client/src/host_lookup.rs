@@ -69,6 +69,7 @@ fn resolve_with(
     is_cancelled: &dyn Fn() -> bool,
 ) -> Result<Vec<SocketAddr>, LookupError> {
     if let Ok(addr) = dial.parse::<SocketAddr>() {
+        tracing::trace!(dial = %dial, addrs = %addr, "resolved host");
         return Ok(vec![addr]);
     }
     let timed_out = || LookupError::Failed(format!("timed out resolving {dial}"));
@@ -110,7 +111,10 @@ fn resolve_with(
             return Err(timed_out());
         }
         match rx.recv_timeout(remaining.min(POLL)) {
-            Ok(Ok(addrs)) => return Ok(addrs),
+            Ok(Ok(addrs)) => {
+                tracing::trace!(dial = %dial, addrs = ?addrs, "resolved host");
+                return Ok(addrs);
+            }
             Ok(Err(e)) => {
                 return Err(LookupError::Failed(format!(
                     "failed to resolve {dial}: {e}"

@@ -400,6 +400,7 @@ impl ClientBuilder {
             Some((host, port)) => format!("https://{host}:{port}"),
             None => format!("https://{domain}"),
         };
+        tracing::trace!(domain = %domain, srv = ?srv, origin = %origin, "JMAP SRV lookup");
         self.connect(&origin, credentials)
     }
 }
