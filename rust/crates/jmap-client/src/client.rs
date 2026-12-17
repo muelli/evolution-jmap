@@ -27,6 +27,17 @@ use crate::transport::{
     CancelFlag, HttpMethod, HttpRequest, HttpResponse, Transport, TransportError,
 };
 
+/// A copy of `session` fit for a trace log: every endpoint URL redacted
+/// (RFC 8620 §2), every other field unchanged.
+fn redact_session_for_trace(session: &Session) -> Session {
+    let mut copy = session.clone();
+    copy.api_url = crate::url::redact_url(&copy.api_url);
+    copy.download_url = crate::url::redact_url(&copy.download_url);
+    copy.upload_url = crate::url::redact_url(&copy.upload_url);
+    copy.event_source_url = crate::url::redact_url(&copy.event_source_url);
+    copy
+}
+
 struct MethodList<'a>(&'a [Invocation]);
 
 impl std::fmt::Display for MethodList<'_> {
@@ -536,6 +547,10 @@ impl Client {
                 )));
             }
         }
+        tracing::trace!(
+            session = %serde_json::to_string(&redact_session_for_trace(&session)).unwrap_or_default(),
+            "JMAP session document"
+        );
         if let Ok(mut last_state) = self.last_session_state.lock() {
             *last_state = Some(session.state.clone());
         }
@@ -1720,6 +1735,30 @@ mod tests {
     fn timeout_replaces_the_default() {
         let builder = ClientBuilder::default().timeout(Duration::from_secs(5));
         assert_eq!(builder.timeout, Duration::from_secs(5));
+    }
+
+    /// The session trace copy redacts only the four endpoint URLs.
+    #[test]
+    fn redact_session_for_trace_hides_only_the_urls() {
+        let session = Session::new(
+            "agent-session-user",
+            "https://user:s3cret-pw@host/api?token=abc123",
+            "https://host/download",
+            "https://host/upload",
+            State::from("state-1"),
+        )
+        .with_event_source_url("https://host/events?token=abc123");
+
+        let redacted = redact_session_for_trace(&session);
+
+        assert_eq!(redacted.username, session.username);
+        assert_eq!(redacted.state, session.state);
+        assert_eq!(redacted.api_url, "https://host/api?…");
+        assert_eq!(redacted.download_url, session.download_url);
+        assert_eq!(redacted.event_source_url, "https://host/events?…");
+        assert!(!redacted.api_url.contains("s3cret-pw"));
+        assert!(!redacted.api_url.contains("abc123"));
+        assert!(!redacted.event_source_url.contains("abc123"));
     }
 
     /// Collects emitted tracing events for test assertions.
