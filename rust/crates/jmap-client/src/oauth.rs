@@ -178,7 +178,9 @@ pub fn discover(
         });
     }
 
-    AuthorizationServer::parse(&issuer, &response.body)
+    let server = AuthorizationServer::parse(&issuer, &response.body)?;
+    tracing::trace!(metadata = ?server, "OAuth authorization server metadata");
+    Ok(server)
 }
 
 /// Grant types requested during dynamic client registration.
@@ -292,6 +294,10 @@ pub fn register_client(
         return Err(Error::Cancelled);
     }
 
+    tracing::trace!(
+        client_name = request.client_name,
+        "OAuth client registration request"
+    );
     let body = serde_json::to_vec(&RegistrationBody {
         client_name: request.client_name,
         redirect_uris: request.redirect_uris,
@@ -331,7 +337,9 @@ pub fn register_client(
         });
     }
 
-    ClientRegistration::parse(&response.body)
+    let registration = ClientRegistration::parse(&response.body)?;
+    tracing::trace!(registration = ?registration, "OAuth client registration result");
+    Ok(registration)
 }
 
 /// Proof Key for Code Exchange verifier (RFC 7636).
@@ -448,7 +456,13 @@ pub fn exchange_code(
         ("client_id", client_id),
         ("code_verifier", verifier.secret()),
     ]);
-    token_request(transport, token_endpoint, body, cancel)
+    token_request(
+        transport,
+        token_endpoint,
+        "authorization_code",
+        body,
+        cancel,
+    )
 }
 
 /// Redeem a refresh token for a new access token (RFC 6749 Section 6).
@@ -464,7 +478,7 @@ pub fn refresh_access_token(
         ("refresh_token", refresh_token),
         ("client_id", client_id),
     ]);
-    token_request(transport, token_endpoint, body, cancel)
+    token_request(transport, token_endpoint, "refresh_token", body, cancel)
 }
 
 /// Send a token request and parse the response (RFC 6749 Section 5).
@@ -473,12 +487,15 @@ pub fn refresh_access_token(
 fn token_request(
     transport: &dyn Transport,
     token_endpoint: &str,
+    grant_type: &str,
     body: String,
     cancel: Option<&CancelFlag>,
 ) -> Result<TokenResponse, Error> {
     if cancel.is_some_and(CancelFlag::is_cancelled) {
         return Err(Error::Cancelled);
     }
+
+    tracing::trace!(grant_type, "OAuth token request");
 
     let headers = [
         ("Accept".to_owned(), "application/json".to_owned()),
@@ -503,7 +520,11 @@ fn token_request(
             TransportError::ResponseTooLarge { limit } => Error::ResponseTooLarge { limit },
         })?;
 
-    parse_token_response(response.status, &response.body)
+    let result = parse_token_response(response.status, &response.body);
+    if let Ok(token) = &result {
+        tracing::trace!(token = ?token, "OAuth token response");
+    }
+    result
 }
 
 /// Parse token endpoint response bodies (RFC 6749 Section 5.1 and 5.2).
