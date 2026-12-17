@@ -953,7 +953,17 @@ impl Client {
             }
             Err(err) => return Err(err),
         };
-        Ok(serde_json::from_slice(&response.body)?)
+        let status = response.status;
+        let uploaded: UploadResponse = serde_json::from_slice(&response.body)?;
+        tracing::trace!(
+            account_id = account_id.as_str(),
+            content_type,
+            size,
+            status,
+            blob_id = uploaded.blob_id.as_str(),
+            "blob upload completed"
+        );
+        Ok(uploaded)
     }
 
     /// Upload a binary blob via the session's `uploadUrl` template (RFC 8620
@@ -1006,6 +1016,13 @@ impl Client {
                 rebase_note: self.rebase_note().map(str::to_owned),
             });
         }
+        tracing::trace!(
+            account_id = account_id.as_str(),
+            blob_id = blob_id.as_str(),
+            size = response.body.len(),
+            status = response.status,
+            "blob download completed"
+        );
         Ok(response.body)
     }
 }
