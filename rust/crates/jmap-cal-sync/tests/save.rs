@@ -5271,6 +5271,92 @@ fn editing_priority_preserves_unmodeled_participants_and_geo_coordinates() {
 }
 
 #[test]
+fn a_delegated_save_states_who_actually_answered_for_the_guest() {
+    // Item 261(a): bob holds carol's calendar by delegation. When his save changes
+    // carol's own participationStatus, the patch names him as sentBy, so the
+    // organizer can tell that bob, not carol, answered (RFC 5545 3.2.18).
+    let fixture = Fixture::start();
+    {
+        let state = fixture.server.state();
+        let mut state = state.lock().unwrap();
+        state
+            .account_mut(&fixture.account_id)
+            .unwrap()
+            .seed_participant_identity("Bob", "mailto:bob@example.org", true);
+    }
+    let id = fixture.seed(&fixture.ours, "Offsite", "2026-01-15T09:00:00");
+    fixture.patch(
+        &id,
+        json!({
+            "participants": {
+                "carol": {
+                    "@type": "Participant",
+                    "name": "Carol Example",
+                    "sendTo": {"imip": "mailto:carol@example.org"},
+                    "roles": {"attendee": true},
+                    "participationStatus": "needs-action"
+                }
+            }
+        }),
+    );
+
+    let sync = fixture.sync();
+    let loaded = sync.load_component(id.as_str()).unwrap().icalendar;
+    let edited = loaded.replace("PARTSTAT=NEEDS-ACTION", "PARTSTAT=ACCEPTED");
+    assert_ne!(
+        loaded, edited,
+        "the fixture carries the status this test edits"
+    );
+
+    sync.save_component(&edited, Some(id.as_str())).unwrap();
+
+    let stored = fixture.event(&id);
+    let carol = &stored.participants.expect("participants")["carol"];
+    assert_eq!(carol["participationStatus"], json!("accepted"));
+    assert_eq!(carol["sentBy"], json!("bob@example.org"));
+}
+
+#[test]
+fn a_save_of_the_accounts_own_status_states_no_sent_by() {
+    // The common case: the account answers for itself, so no delegate acted.
+    let fixture = Fixture::start();
+    {
+        let state = fixture.server.state();
+        let mut state = state.lock().unwrap();
+        state
+            .account_mut(&fixture.account_id)
+            .unwrap()
+            .seed_participant_identity("Carol", "mailto:carol@example.org", true);
+    }
+    let id = fixture.seed(&fixture.ours, "Offsite", "2026-01-15T09:00:00");
+    fixture.patch(
+        &id,
+        json!({
+            "participants": {
+                "carol": {
+                    "@type": "Participant",
+                    "name": "Carol Example",
+                    "sendTo": {"imip": "mailto:carol@example.org"},
+                    "roles": {"attendee": true},
+                    "participationStatus": "needs-action"
+                }
+            }
+        }),
+    );
+
+    let sync = fixture.sync();
+    let loaded = sync.load_component(id.as_str()).unwrap().icalendar;
+    let edited = loaded.replace("PARTSTAT=NEEDS-ACTION", "PARTSTAT=ACCEPTED");
+
+    sync.save_component(&edited, Some(id.as_str())).unwrap();
+
+    let stored = fixture.event(&id);
+    let carol = &stored.participants.expect("participants")["carol"];
+    assert_eq!(carol["participationStatus"], json!("accepted"));
+    assert_eq!(carol.get("sentBy"), None, "{carol:?}");
+}
+
+#[test]
 fn editing_unrelated_field_preserves_participants_priority_and_geo_locations() {
     let fixture = Fixture::start();
     let id = fixture.seed(&fixture.ours, "Sprint Planning", "2026-01-15T13:00:00");

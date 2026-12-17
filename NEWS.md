@@ -15,6 +15,11 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - On Stalwart, a comment or a vendor `X-` line of an event went away from
   Evolution after a save or a refresh, but stayed on the server. Now
   Evolution keeps showing it while the event on the server does not change.
+- A save in a shared or delegated calendar that changed a guest's RSVP (a
+  guest who is not one of the account's own addresses) did not say who
+  actually answered. Now it states the account's own address as the guest's
+  "sent by", so the organizer can tell a delegate's answer from the guest's
+  own.
 - An event that Evolution exported or forwarded had no `SEQUENCE`, so
   another calendar read it as revision 0. Now the event has the revision
   that the server holds.

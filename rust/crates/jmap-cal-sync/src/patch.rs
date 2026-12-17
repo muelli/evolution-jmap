@@ -1229,6 +1229,55 @@ fn diff_participant(
     }
 }
 
+/// Whether `patch` changes a guest's `participationStatus`.
+pub(crate) fn changes_a_participation_status(patch: &Map<String, Value>) -> bool {
+    patch
+        .keys()
+        .any(|path| path.ends_with("/participationStatus"))
+}
+
+/// States who actually answered for a guest, when this save changes a guest's
+/// `participationStatus` and the guest's address is not one of `own` (a save on a
+/// shared or delegated account, item 261(a)). `acting` is the address of the
+/// identity that made the save; the patch names it as the guest's `sentBy`
+/// (RFC 8984 §4.4.5), unless the save already states one. Evolution gives
+/// delegated answers no `SENT-BY` of their own, so the organizer could not
+/// otherwise tell the guest's own answer from one a delegate gave (RFC 5545
+/// §3.2.18).
+pub(crate) fn mark_delegated_answers(
+    patch: &mut Map<String, Value>,
+    current: &CalendarEvent,
+    own: &[String],
+    acting: &str,
+) {
+    let held = current.participants.as_ref();
+    let keys: Vec<String> = patch
+        .keys()
+        .filter_map(|path| {
+            let (key, member) = path.strip_prefix("participants/")?.rsplit_once('/')?;
+            (member == "participationStatus").then(|| key.to_owned())
+        })
+        .collect();
+    for escaped_key in keys {
+        let sent_by_path = format!("participants/{escaped_key}/sentBy");
+        if patch.contains_key(&sent_by_path) {
+            continue;
+        }
+        let address = held
+            .into_iter()
+            .flatten()
+            .find(|(key, _)| escaped(key) == escaped_key)
+            .and_then(|(_, participant)| calendar_address(participant));
+        let Some(address) = address else {
+            continue;
+        };
+        if own.iter().any(|mine| mine.eq_ignore_ascii_case(address)) {
+            continue;
+        }
+        patch.insert(sent_by_path, Value::String(acting.to_owned()));
+    }
+}
+
 /// Returns the part of `event` that the patch entry `path` with `value` changes,
 /// for the conflict check of a save with a base copy.
 ///

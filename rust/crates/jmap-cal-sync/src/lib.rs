@@ -35,8 +35,8 @@ use jmap_ical::{
 };
 use jmap_object_sync::{ObjectKind, revision_of};
 use jmap_proto::calendars::{
-    CalendarEvent, CalendarEventQueryFilter, CalendarEventSetRequest, RecurrenceRule,
-    calendar_event_set_error,
+    CalendarEvent, CalendarEventQueryFilter, CalendarEventSetRequest, ParticipantIdentity,
+    RecurrenceRule, calendar_event_set_error,
 };
 use jmap_proto::methods::SetRequest;
 use jmap_proto::{Id, State};
@@ -285,6 +285,16 @@ fn organised_here(event: &CalendarEvent, own: &[String]) -> bool {
             .as_deref()
             .is_none_or(|organizer| own.contains(&organizer.to_ascii_lowercase()))
     })
+}
+
+/// Strips a leading `mailto:` scheme (case-insensitive), for a value that a
+/// JSCalendar member such as `sentBy` holds as a bare address (RFC 8984 §4.4.5).
+fn without_mailto(address: &str) -> &str {
+    if address.len() >= 7 && address[..7].eq_ignore_ascii_case("mailto:") {
+        &address[7..]
+    } else {
+        address
+    }
 }
 
 /// Whether a received `event` is an answer to an organizer that is not this account.
@@ -765,6 +775,12 @@ impl CalSync {
             matches!(itip, Itip::Received { .. }),
             &mut patch,
         )?;
+        if patch::changes_a_participation_status(&patch) {
+            let (own, acting) = self.own_identities()?;
+            if let Some(acting) = acting {
+                patch::mark_delegated_answers(&mut patch, &current, &own, &acting);
+            }
+        }
         let schedule = match itip {
             Itip::Received { reply } => {
                 let own = self.own_addresses()?;
@@ -938,15 +954,43 @@ impl CalSync {
 
     /// The calendar addresses of this account's participant identities, in lower case.
     fn own_addresses(&self) -> Result<Vec<String>, SyncError> {
+        Ok(self.own_identities()?.0)
+    }
+
+    /// This account's own calendar addresses, and the address of the identity
+    /// to state as `sentBy` when a save on this account answers for a guest
+    /// whose address is not among them: the default identity's, or the first
+    /// identity's if none is default.
+    fn own_identities(&self) -> Result<(Vec<String>, Option<String>), SyncError> {
         let identities = self.client.participant_identities(&self.account_id)?;
-        Ok(identities
+        let own = identities
             .iter()
             .flat_map(|identity| {
                 let send_to = identity.send_to.iter().flat_map(|map| map.values());
                 identity.calendar_address.iter().chain(send_to)
             })
             .map(|address| address.to_ascii_lowercase())
-            .collect())
+            .collect();
+        let address_of = |identity: &ParticipantIdentity| {
+            identity
+                .calendar_address
+                .as_deref()
+                .or_else(|| {
+                    identity
+                        .send_to
+                        .as_ref()?
+                        .values()
+                        .next()
+                        .map(String::as_str)
+                })
+                .map(|address| without_mailto(address).to_owned())
+        };
+        let acting = identities
+            .iter()
+            .find(|identity| identity.is_default == Some(true))
+            .and_then(address_of)
+            .or_else(|| identities.iter().find_map(address_of));
+        Ok((own, acting))
     }
 
     /// The JMAP id of the event in this calendar whose JSCalendar `uid` is
