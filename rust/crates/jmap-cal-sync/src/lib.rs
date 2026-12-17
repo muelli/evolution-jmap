@@ -480,6 +480,7 @@ impl CalSync {
         uid: &str,
         earlier: Option<&str>,
     ) -> Result<ComponentInfo, SyncError> {
+        tracing::trace!(uid, "load_component_sync");
         let event = match self.fetch(uid) {
             Err(SyncError::NotFound(_)) => {
                 let id = self
@@ -576,6 +577,7 @@ impl CalSync {
         existing_uid: Option<&str>,
         itip: Itip,
     ) -> Result<ComponentInfo, SyncError> {
+        tracing::trace!(existing_uid, icalendar, "iCalendar text from EDS");
         // An answer about occurrences of a series that this calendar holds, as
         // EDS creates it for an accepted occurrence: only the user's status changes.
         if let (true, None, Itip::Received { reply }) = (base.is_none(), existing_uid, itip) {
@@ -587,6 +589,7 @@ impl CalSync {
         }
         let schedule = self.schedules(itip);
         let mut event = ical_to_event(icalendar)?;
+        tracing::trace!(event = ?event, "iCalendar text parsed as a CalendarEvent");
         // A create of a meeting that this calendar already holds: the
         // invitation that a guest accepts from their mail. Evolution sends it
         // with the meeting `UID`, which its cache (keyed by JMAP id) does not
@@ -1200,6 +1203,7 @@ impl ComponentInfo {
         let resolved = attachments::download_attachments(client, account_id, event)?;
         let render = |event: &CalendarEvent| {
             let icalendar = event_to_ical_with_attachments(event, &resolved);
+            tracing::trace!(uid = uid.as_str(), icalendar = %icalendar, "iCalendar text for EDS");
             Self {
                 revision: revision_of(&icalendar),
                 uid: uid.clone(),
