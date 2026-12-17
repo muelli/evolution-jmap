@@ -98,15 +98,14 @@ impl std::error::Error for CreateFailure {}
 /// the server did not set. A name that the server accepted without change is
 /// such a property, so a real server can omit `name`.
 ///
-/// The create asks for `isSubscribed: true`. Both specifications let the server
-/// decide the subscription state of a new collection. A real server (Stalwart,
-/// confirmed) sets it to *unsubscribed* and does not omit the property. The
-/// discovery filter in [`crate::resources`] intentionally drops
-/// `isSubscribed == Some(false)`, as for a collection that the user removed.
-/// With that default, "New Address Book"/"New Calendar" creates a collection
-/// that disappears from the sidebar until a different client subscribes it. A
-/// user who asks to create a collection wants to see it, so the create requests
-/// the subscription.
+/// The create asks for `isSubscribed: true`. RFC 9610 §2 says that a new
+/// address book of the user SHOULD be subscribed, but Stalwart (1.3.0) sets it
+/// to *unsubscribed* and does not omit the property. The discovery filter in
+/// [`crate::resources`] intentionally drops `isSubscribed == Some(false)`, as
+/// for a collection that the user removed. With that default, "New Address
+/// Book" creates a book that disappears from the sidebar until a different
+/// client subscribes it. A user who asks to create a collection wants to see
+/// it, so the create requests the subscription.
 pub fn create_collection(client: &Client, requested: &Requested) -> Result<Child, CreateFailure> {
     let layout = CollectionLayout::from_session(&client.session());
     let kind = requested.kind;

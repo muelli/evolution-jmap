@@ -10,7 +10,7 @@
 
 use jmap_client::{Client, Credentials, Error};
 use jmap_collection_sync::{
-    Child, ChildKind, CreateFailure, Fanout, Parts, Requested, create_collection,
+    Child, ChildKind, CreateFailure, Fanout, Parts, Requested, create_collection, parse_resource_id,
 };
 use jmap_mock::{DEFAULT_ACCOUNT_ID, MockServer};
 use jmap_proto::Id;
@@ -192,7 +192,7 @@ fn a_login_whose_server_serves_no_calendars_refuses_the_create() {
     );
 }
 
-/// Stalwart sets `isSubscribed: false` on new collections, and discovery drops them.
+/// Stalwart sets `isSubscribed: false` on new address books, and discovery drops them.
 ///
 /// `create_collection` must request `isSubscribed: true`. The mock copies Stalwart.
 #[test]
@@ -212,6 +212,29 @@ fn a_created_collection_is_discoverable_even_when_the_server_defaults_new_collec
             child,
             "a freshly created {kind:?} must be discoverable immediately, \
              not only once some other client subscribes it"
+        );
+
+        let state = server.state();
+        let mut state = state.lock().expect("the mock server thread is alive");
+        let account = state
+            .account_mut(&Id::new(DEFAULT_ACCOUNT_ID))
+            .expect("the default account");
+        let (_, resource_id) =
+            parse_resource_id(&child.resource_id).expect("a created child has a resource id");
+        let subscribed = match kind {
+            ChildKind::AddressBook => account
+                .address_books
+                .get(&resource_id)
+                .and_then(|book| book.is_subscribed),
+            ChildKind::Calendar => account
+                .calendars
+                .get(&resource_id)
+                .and_then(|calendar| calendar.is_subscribed),
+        };
+        assert_eq!(
+            subscribed,
+            Some(true),
+            "the {kind:?} on the server is subscribed"
         );
     }
 }
