@@ -9,13 +9,21 @@
 # function still shows. Never suppress a frame of this project.
 
 # GLib: G_DEFINE_QUARK reads its static quark with no lock. Every thread
-# computes the same value.
+# computes the same value. GLib 2.91.0 makes the access atomic (GLib merge
+# request 5461). A library keeps the race until it is built with that header.
 race_top:_error_quark$
 # The same race in a quark that the compiler inlined into these functions:
 # CAMEL_STORE_ERROR, G_KEY_FILE_ERROR and E_CLIENT_ERROR.
 race_top:^camel_store_get_folder_sync$
 race_top:^g_key_file_get_value$
 race_top:^e_client_error_create$
+# E_CACHE_ERROR: clang inlines e_cache_error_quark (e-cache.c:83) into these
+# functions. Two caches that raise their first error at the same time race.
+race_top:^e_cache_get_object_internal$
+race_top:^e_cache_get_offline_state$
+race_top:^e_cache_initialize_sync$
+race_top:^e_cache_set_offline_state$
+race_top:^e_cache_sqlite_exec_internal$
 
 # GLib: g_once_impl writes the status with a plain store, and the g_once
 # macro reads it atomically. The mutex in g_once_impl orders the real work.
