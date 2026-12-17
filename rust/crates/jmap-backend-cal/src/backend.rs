@@ -54,7 +54,7 @@ use jmap_backend_core::retry::retry_on_authentication_failure;
 use jmap_backend_core::source::{backend_source, destination_address};
 use jmap_backend_core::subclass::{self, ObjectSubclass};
 use jmap_backend_core::trampoline::{guard, guard_bool, guard_value};
-use jmap_cal_sync::{CalSync, ComponentInfo, Itip, SyncError};
+use jmap_cal_sync::{CalSync, ComponentInfo, Itip, SyncError, edit_base};
 use jmap_client::Credentials;
 
 use crate::connect::{self, ACCEPTED_AUTH_RESULT, write_auth_result};
@@ -397,8 +397,13 @@ unsafe extern "C" fn list_existing_sync(
             cancellable,
             error,
             |sync, error| {
-                let listed =
-                    ops::list_existing(sync, out_new_sync_tag, out_existing_objects, error);
+                let list = |earlier: &dyn Fn(&str) -> Option<String>| {
+                    ops::list_existing(sync, earlier, out_new_sync_tag, out_existing_objects, error)
+                };
+                let listed = with_cached_extra(meta_backend, cancellable, None, |cached| {
+                    Some(list(&|uid| latest_version(cached, uid)))
+                })
+                .unwrap_or_else(|| list(&|_| None));
                 if listed != GFALSE {
                     if let Some(backend) = instance(meta_backend) {
                         backend.refresh_generation.fetch_add(1, Ordering::AcqRel);
@@ -442,17 +447,25 @@ unsafe extern "C" fn get_changes_sync(
                 if let Some(backend) = instance(meta_backend) {
                     backend.push_pending.store(false, Ordering::Release);
                 }
-                match ops::get_changes(
-                    sync,
-                    last_sync_tag,
-                    is_repeat,
-                    out_new_sync_tag,
-                    out_repeat,
-                    out_created_objects,
-                    out_modified_objects,
-                    out_removed_objects,
-                    error,
-                ) {
+                let changes = |earlier: &dyn Fn(&str) -> Option<String>| {
+                    ops::get_changes(
+                        sync,
+                        earlier,
+                        last_sync_tag,
+                        is_repeat,
+                        out_new_sync_tag,
+                        out_repeat,
+                        out_created_objects,
+                        out_modified_objects,
+                        out_removed_objects,
+                        error,
+                    )
+                };
+                let outcome = with_cached_extra(meta_backend, cancellable, None, |cached| {
+                    Some(changes(&|uid| latest_version(cached, uid)))
+                })
+                .unwrap_or_else(|| changes(&|_| None));
+                match outcome {
                     Outcome::Reported => {
                         if let Some(backend) = instance(meta_backend) {
                             backend.refresh_generation.fetch_add(1, Ordering::AcqRel);
@@ -1347,6 +1360,13 @@ unsafe fn keep_cached_versions(
             marshal::keep_versions(list, cached);
         });
     }
+}
+
+/// The newest server version that the cached extra of `uid` keeps.
+fn latest_version(cached: &dyn Fn(*const gchar) -> Option<String>, uid: &str) -> Option<String> {
+    let uid = CString::new(uid).ok()?;
+    let extra = cached(uid.as_ptr())?;
+    edit_base::versions_of(&extra).into_iter().next()
 }
 
 /// Calls `f` with a lookup of the cached extra by UID, or returns `fallback`

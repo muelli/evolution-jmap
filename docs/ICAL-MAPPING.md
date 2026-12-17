@@ -687,14 +687,22 @@ dropping them.
   `DTSTART`), is not, so a forged or hand-edited member cannot restate event
   data through a back door.
 - Stalwart leaves this member out of a `CalendarEvent/get` with `properties`
-  null, the same quirk as the Alert's member (section 7.2). Unlike the
-  Alert's member, `event_get` does not ask again for it: every event could
-  carry one, so a second get would double every call, which
-  `state_on_every_call.rs` bounds. A refresh from such a server can lose a
-  comment or vendor property it already drew once; open, needs a decision.
+  null, the same quirk as the Alert's member (section 7.2). `event_get` does
+  not ask again for it: every event can have one, so a second get doubles
+  each call, and `state_on_every_call.rs` sets a limit on calls. Thus an
+  event that comes without the member keeps the lines that EDS shows:
+  - After a create, the component shows the lines of the created event.
+  - After an edit, the component shows the lines of the base of the edit.
+    An edit does not patch the member, so the server keeps those lines.
+    An edit with no base shows no lines.
+  - A refresh, a full listing and a load keep the lines of the cached
+    component if the server copy with those lines gives the same component.
+    If the server copy changed, the lines can have changed with it. The
+    component then shows only what the server sent.
 
 Tests: `jmap-ical/tests/passthrough_properties.rs`,
-`jmap-cal-sync/tests/save.rs`.
+`jmap-cal-sync/tests/save.rs`, `jmap-cal-sync/tests/kept_icalendar_lines.rs`,
+`jmap-backend-cal/tests/kept_icalendar_lines.rs`.
 
 ---
 

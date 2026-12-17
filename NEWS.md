@@ -12,6 +12,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 - The license is now AGPL-3.0-or-later. Releases up to and including
   0.8.2-rc1 stay under GPL-3.0-or-later.
+- On Stalwart, a comment or a vendor `X-` line of an event went away from
+  Evolution after a save or a refresh, but stayed on the server. Now
+  Evolution keeps showing it while the event on the server does not change.
 - An event that Evolution exported or forwarded had no `SEQUENCE`, so
   another calendar read it as revision 0. Now the event has the revision
   that the server holds.

@@ -428,6 +428,14 @@ impl CalSync {
     /// Reading the state first costs one more round trip, but the only risk
     /// of an earlier state is a repeated, harmless lookup on the next delta.
     pub fn list_existing(&self) -> Result<(State, Vec<ComponentInfo>), SyncError> {
+        self.list_existing_with_earlier(&|_| None)
+    }
+
+    /// [`CalSync::list_existing`], with `earlier`, the component that EDS shows now for an id.
+    pub fn list_existing_with_earlier(
+        &self,
+        earlier: &dyn Fn(&str) -> Option<String>,
+    ) -> Result<(State, Vec<ComponentInfo>), SyncError> {
         let state = self.client.calendar_event_state(&self.account_id)?;
         let ids = self.client.event_query_every_id(
             &self.account_id,
@@ -437,7 +445,7 @@ impl CalSync {
         let events = response
             .list
             .iter()
-            .map(|event| ComponentInfo::render(&self.client, &self.account_id, event))
+            .map(|event| self.render_since(event, earlier))
             .collect::<Result<Vec<_>, _>>()?;
         Ok((state, events))
     }
@@ -453,15 +461,51 @@ impl CalSync {
     /// invitation mail by the iCalendar `UID` of the mail. The answer names the
     /// event by its id, and EDS keeps it under that id.
     pub fn load_component(&self, uid: &str) -> Result<ComponentInfo, SyncError> {
-        match self.fetch(uid) {
+        self.load_component_with_earlier(uid, None)
+    }
+
+    /// [`CalSync::load_component`], with `earlier`, the component that EDS shows now.
+    pub fn load_component_with_earlier(
+        &self,
+        uid: &str,
+        earlier: Option<&str>,
+    ) -> Result<ComponentInfo, SyncError> {
+        let event = match self.fetch(uid) {
             Err(SyncError::NotFound(_)) => {
                 let id = self
                     .holding(uid)?
                     .ok_or_else(|| SyncError::NotFound(uid.to_owned()))?;
-                ComponentInfo::render(&self.client, &self.account_id, &self.fetch(&id)?)
+                self.fetch(&id)?
             }
-            fetched => ComponentInfo::render(&self.client, &self.account_id, &fetched?),
-        }
+            fetched => fetched?,
+        };
+        ComponentInfo::render_keeping(
+            &self.client,
+            &self.account_id,
+            &event,
+            Kept::Earlier(earlier),
+        )
+    }
+
+    /// Loads the event that a save just wrote, with the `iCalendar` member from `kept`.
+    fn load_saved(&self, uid: &str, kept: Kept<'_>) -> Result<ComponentInfo, SyncError> {
+        let event = self.fetch(uid)?;
+        ComponentInfo::render_keeping(&self.client, &self.account_id, &event, kept)
+    }
+
+    /// Renders `event`, with the lines of the component that `earlier` gives for its id.
+    fn render_since(
+        &self,
+        event: &CalendarEvent,
+        earlier: &dyn Fn(&str) -> Option<String>,
+    ) -> Result<ComponentInfo, SyncError> {
+        let earlier = event.id.as_ref().and_then(|id| earlier(id.as_str()));
+        ComponentInfo::render_keeping(
+            &self.client,
+            &self.account_id,
+            event,
+            Kept::Earlier(earlier.as_deref()),
+        )
     }
 
     /// Stores an iCalendar object (`save_component_sync`).
@@ -665,7 +709,7 @@ impl CalSync {
                     SyncError::protocol("CalendarEvent/set created an event without an id")
                 })?
                 .to_string();
-            return self.load_component(&id);
+            return self.load_saved(&id, Kept::Held(&event));
         };
 
         self.write_update(uid, base, &event, icalendar, itip, schedule, true)
@@ -696,6 +740,10 @@ impl CalSync {
         retry: bool,
     ) -> Result<ComponentInfo, SyncError> {
         let (current, state) = self.fetch_with_state(uid)?;
+        // A patch never names the `iCalendar` member, so the server keeps the
+        // lines of the base. With no base, the lines on the server are unknown.
+        let kept_from = base.and_then(|base| ical_to_event(base.icalendar).ok());
+        let kept = kept_from.as_ref().map_or(Kept::Earlier(None), Kept::Held);
         let mut patch = match base {
             Some(base) => jmap_object_sync::patch_since::<Events>(
                 ical_to_event(base.icalendar),
@@ -739,7 +787,7 @@ impl CalSync {
             Itip::Send | Itip::Suppress => default_schedule,
         };
         if patch.is_empty() {
-            return ComponentInfo::render(&self.client, &self.account_id, &current);
+            return ComponentInfo::render_keeping(&self.client, &self.account_id, &current, kept);
         }
         let account_id = self.account_id().to_string();
         let calendar_id = self.calendar_id().to_string();
@@ -762,7 +810,7 @@ impl CalSync {
             .event_set(&request)
             .and_then(|response| expect_updated(&response, &Id::from(uid)));
         match outcome {
-            Ok(()) => self.load_component(uid),
+            Ok(()) => self.load_saved(uid, kept),
             Err(error) if retry && error.is_state_mismatch() => {
                 self.write_update(uid, base, event, icalendar, itip, default_schedule, false)
             }
@@ -990,23 +1038,37 @@ impl CalSync {
     /// Refreshes the session first if a prior call already marked it stale
     /// (RFC 8620 §2.0, ROADMAP item 166 row C1-26).
     pub fn get_changes(&self, since: &State) -> Result<Changes, SyncError> {
+        self.get_changes_with_earlier(since, &|_| None)
+    }
+
+    /// [`CalSync::get_changes`], with `earlier`, the component that EDS shows now for an id.
+    pub fn get_changes_with_earlier(
+        &self,
+        since: &State,
+        earlier: &dyn Fn(&str) -> Option<String>,
+    ) -> Result<Changes, SyncError> {
         if self.client.is_session_stale() {
             self.client.refresh_session()?;
         }
         self.classify(
             self.client
                 .all_changes(&self.account_id, "CalendarEvent", since)?,
+            earlier,
         )
     }
 
     /// Converts a raw `/changes` delta into the two lists that the meta backend
     /// uses (see [`jmap_object_sync::classify`]).
-    fn classify(&self, delta: ChangeSet) -> Result<Changes, SyncError> {
+    fn classify(
+        &self,
+        delta: ChangeSet,
+        earlier: &dyn Fn(&str) -> Option<String>,
+    ) -> Result<Changes, SyncError> {
         jmap_object_sync::classify::<Events, _, _>(
             delta,
             &self.calendar_id,
             |ids| self.client.event_get(&self.account_id, ids),
-            |event| ComponentInfo::render(&self.client, &self.account_id, event),
+            |event| self.render_since(event, earlier),
         )
     }
 
@@ -1058,22 +1120,74 @@ fn unsendable_recurrence(rule: &RecurrenceRule, time_zone: Option<&str>) -> Unse
     }
 }
 
+/// The source of the event `iCalendar` member when a get leaves it out.
+///
+/// Stalwart sends the member (the `COMMENT` and vendor `X-` lines) only to a
+/// `CalendarEvent/get` that names it. A get on each refresh doubles the
+/// requests, so the lines that EDS shows stay while nothing tells that they changed.
+#[derive(Clone, Copy)]
+enum Kept<'a> {
+    /// An event whose member the server holds: the event that a create sent,
+    /// or the base of an update.
+    Held(&'a CalendarEvent),
+    /// The component that EDS shows now. Its lines stay only if the server
+    /// copy draws the same component with them.
+    Earlier(Option<&'a str>),
+}
+
 impl ComponentInfo {
     /// Renders an event and calculates its revision from the result.
     ///
     /// Downloads any `blobId` links through `client` and embeds them as inline
     /// binary `ATTACH` properties so EDS can store them locally.
     fn render(client: &Client, account_id: &Id, event: &CalendarEvent) -> Result<Self, SyncError> {
+        Self::render_keeping(client, account_id, event, Kept::Earlier(None))
+    }
+
+    /// [`ComponentInfo::render`], with the `iCalendar` member from `kept` when
+    /// `event` has none.
+    fn render_keeping(
+        client: &Client,
+        account_id: &Id,
+        event: &CalendarEvent,
+        kept: Kept<'_>,
+    ) -> Result<Self, SyncError> {
         let uid = jmap_object_sync::id_of::<Events>(event)?.to_string();
         let resolved = attachments::download_attachments(client, account_id, event)?;
-        let icalendar = event_to_ical_with_attachments(event, &resolved);
-        Ok(Self {
-            revision: revision_of(&icalendar),
-            uid,
-            icalendar,
-        })
+        let render = |event: &CalendarEvent| {
+            let icalendar = event_to_ical_with_attachments(event, &resolved);
+            Self {
+                revision: revision_of(&icalendar),
+                uid: uid.clone(),
+                icalendar,
+            }
+        };
+        if event.extra.contains_key(ICALENDAR_MEMBER) {
+            return Ok(render(event));
+        }
+        let member = match kept {
+            Kept::Held(sent) => sent.extra.get(ICALENDAR_MEMBER).cloned(),
+            Kept::Earlier(earlier) => earlier
+                .and_then(|earlier| ical_to_event(earlier).ok())
+                .and_then(|mut earlier| earlier.extra.remove(ICALENDAR_MEMBER)),
+        };
+        let Some(member) = member else {
+            return Ok(render(event));
+        };
+        let mut with_member = event.clone();
+        with_member
+            .extra
+            .insert(ICALENDAR_MEMBER.to_owned(), member);
+        let info = render(&with_member);
+        match kept {
+            Kept::Earlier(Some(earlier)) if info.icalendar != earlier => Ok(render(event)),
+            _ => Ok(info),
+        }
     }
 }
+
+/// The event member that holds the iCalendar lines with no JSCalendar property.
+const ICALENDAR_MEMBER: &str = "iCalendar";
 
 #[cfg(test)]
 mod tests {

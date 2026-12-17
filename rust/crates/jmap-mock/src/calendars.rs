@@ -81,6 +81,7 @@ pub fn calendar_event_get(
 
     let calendar_event_link_uses_file_uri = state.calendar_event_link_uses_file_uri;
     let hide_alert_ical = state.alert_ical_only_when_named && request.properties.is_none();
+    let hide_event_ical = state.event_ical_only_when_named && request.properties.is_none();
     let account = account_mut(state, &request.account_id)?;
     let is_owner =
         caller.is_none_or(|caller| account.current_user_principal_id.as_ref() == Some(caller));
@@ -156,6 +157,11 @@ pub fn calendar_event_get(
             .filter_map(|(_, patch)| patch.as_object_mut())
         {
             hide_override_alert_ical(patch);
+        }
+    }
+    if hide_event_ical {
+        for event in &mut list {
+            event.extra.remove("iCalendar");
         }
     }
 

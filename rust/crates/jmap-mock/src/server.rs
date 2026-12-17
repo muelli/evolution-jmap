@@ -88,6 +88,9 @@ pub struct Faults {
     /// Leave the `iCalendar` member of each alert out of a `CalendarEvent/get`
     /// that names no properties.
     pub alert_ical_only_when_named: bool,
+    /// Leave the `iCalendar` member of each event out of a `CalendarEvent/get`
+    /// that names no properties.
+    pub event_ical_only_when_named: bool,
     /// Keep paginated `Email/query` responses non-terminating.
     pub query_never_terminates: bool,
     /// Omit `limit` from capped query pages.
@@ -372,6 +375,14 @@ impl MockServerBuilder {
     /// recurrence override, which a get that names `recurrenceOverrides` returns.
     pub fn alert_ical_only_when_named(mut self) -> Self {
         self.faults.alert_ical_only_when_named = true;
+        self
+    }
+
+    /// Leave the `iCalendar` member of each event (its `COMMENT` and vendor
+    /// `X-` lines) out of a `CalendarEvent/get` with `properties` null, as
+    /// Stalwart does. A get that names `iCalendar` returns the member.
+    pub fn event_ical_only_when_named(mut self) -> Self {
+        self.faults.event_ical_only_when_named = true;
         self
     }
 
@@ -819,6 +830,7 @@ impl MockServerBuilder {
         state.contact_members_any_uid = self.faults.contact_members_any_uid;
         state.calendar_event_link_uses_file_uri = self.faults.calendar_event_link_uses_file_uri;
         state.alert_ical_only_when_named = self.faults.alert_ical_only_when_named;
+        state.event_ical_only_when_named = self.faults.event_ical_only_when_named;
         state.query_page_size = self.query_page_size;
         state.query_never_terminates = self.faults.query_never_terminates;
         state.query_hides_limit = self.faults.query_hides_limit;

@@ -148,7 +148,13 @@ fn list_existing_hands_back_one_node_per_event_in_this_calendar() {
     let mut error: *mut GError = ptr::null_mut();
 
     unsafe {
-        let ok = ops::list_existing(&fixture.sync(), &mut tag, &mut objects, &mut error);
+        let ok = ops::list_existing(
+            &fixture.sync(),
+            &|_| None,
+            &mut tag,
+            &mut objects,
+            &mut error,
+        );
 
         assert_eq!(ok, GTRUE);
         assert!(error.is_null(), "a successful call must not set an error");
@@ -178,7 +184,13 @@ fn an_empty_calendar_lists_as_a_null_list_with_a_sync_tag() {
 
     unsafe {
         assert_eq!(
-            ops::list_existing(&fixture.sync(), &mut tag, &mut objects, &mut error),
+            ops::list_existing(
+                &fixture.sync(),
+                &|_| None,
+                &mut tag,
+                &mut objects,
+                &mut error
+            ),
             GTRUE
         );
         assert!(objects.is_null());
@@ -196,6 +208,7 @@ fn out_parameters_the_caller_did_not_ask_for_are_skipped() {
     unsafe {
         let ok = ops::list_existing(
             &fixture.sync(),
+            &|_| None,
             ptr::null_mut(),
             ptr::null_mut(),
             &mut error,
@@ -214,7 +227,13 @@ fn list_existing_populates_requested_out_parameters_when_others_are_null() {
     let mut tag: *mut gchar = ptr::null_mut();
 
     unsafe {
-        let ok = ops::list_existing(&fixture.sync(), &mut tag, ptr::null_mut(), &mut error);
+        let ok = ops::list_existing(
+            &fixture.sync(),
+            &|_| None,
+            &mut tag,
+            ptr::null_mut(),
+            &mut error,
+        );
         assert_eq!(ok, GTRUE);
         assert!(error.is_null());
         assert!(!take_string(&mut tag).is_empty());
@@ -222,7 +241,13 @@ fn list_existing_populates_requested_out_parameters_when_others_are_null() {
 
     let mut objects: *mut GSList = ptr::null_mut();
     unsafe {
-        let ok = ops::list_existing(&fixture.sync(), ptr::null_mut(), &mut objects, &mut error);
+        let ok = ops::list_existing(
+            &fixture.sync(),
+            &|_| None,
+            ptr::null_mut(),
+            &mut objects,
+            &mut error,
+        );
         assert_eq!(ok, GTRUE);
         assert!(error.is_null());
         assert_eq!(g_slist_length(objects), 1);
@@ -660,6 +685,7 @@ fn get_changes_reports_changed_events_and_the_ones_that_are_gone() {
     unsafe {
         let outcome = ops::get_changes(
             &sync,
+            &|_| None,
             tag.as_ptr(),
             GFALSE,
             &mut outs.tag,
@@ -703,6 +729,7 @@ fn a_repeat_call_answers_from_the_tag_just_like_the_first_one() {
         unsafe {
             let outcome = ops::get_changes(
                 &sync,
+                &|_| None,
                 tag.as_ptr(),
                 is_repeat,
                 &mut outs.tag,
@@ -737,6 +764,7 @@ fn get_changes_without_a_sync_tag_asks_for_a_full_listing_without_asking_the_ser
         unsafe {
             let outcome = ops::get_changes(
                 &sync,
+                &|_| None,
                 tag,
                 GFALSE,
                 &mut outs.tag,
@@ -771,6 +799,7 @@ fn a_state_the_server_cannot_diff_from_falls_back_to_a_full_listing() {
     unsafe {
         let outcome = ops::get_changes(
             &fixture.sync(),
+            &|_| None,
             tag.as_ptr(),
             GFALSE,
             &mut outs.tag,
@@ -803,6 +832,7 @@ fn get_changes_skips_unrequested_out_parameters_and_populates_requested_ones() {
     unsafe {
         let outcome = ops::get_changes(
             &sync,
+            &|_| None,
             tag.as_ptr(),
             GFALSE,
             ptr::null_mut(),
@@ -822,6 +852,7 @@ fn get_changes_skips_unrequested_out_parameters_and_populates_requested_ones() {
     unsafe {
         let outcome = ops::get_changes(
             &sync,
+            &|_| None,
             tag.as_ptr(),
             GFALSE,
             &mut new_tag,
@@ -842,6 +873,7 @@ fn get_changes_skips_unrequested_out_parameters_and_populates_requested_ones() {
     unsafe {
         let outcome = ops::get_changes(
             &sync,
+            &|_| None,
             tag.as_ptr(),
             GFALSE,
             ptr::null_mut(),
@@ -863,6 +895,7 @@ fn get_changes_skips_unrequested_out_parameters_and_populates_requested_ones() {
     unsafe {
         let outcome = ops::get_changes(
             &sync,
+            &|_| None,
             tag.as_ptr(),
             GFALSE,
             ptr::null_mut(),
@@ -977,7 +1010,7 @@ fn every_listed_node_carries_its_icalendar_as_the_extra() {
     let mut existing: *mut GSList = ptr::null_mut();
     let mut error: *mut GError = ptr::null_mut();
     unsafe {
-        let ok = ops::list_existing(&sync, &mut sync_tag, &mut existing, &mut error);
+        let ok = ops::list_existing(&sync, &|_| None, &mut sync_tag, &mut existing, &mut error);
         assert_eq!(ok, GTRUE);
         let node = g_slist_nth_data(existing, 0).cast::<ECalMetaBackendInfo>();
         assert!(!(*node).extra.is_null(), "the node has no extra");
@@ -2214,7 +2247,7 @@ fn ops_report_errors_when_server_connection_fails() {
         let mut objects: *mut GSList = ptr::null_mut();
         let mut tag: *mut gchar = ptr::null_mut();
         assert_eq!(
-            ops::list_existing(&sync, &mut tag, &mut objects, &mut error),
+            ops::list_existing(&sync, &|_| None, &mut tag, &mut objects, &mut error),
             GFALSE
         );
         assert!(!error.is_null());
@@ -2225,6 +2258,7 @@ fn ops_report_errors_when_server_connection_fails() {
         let mut outs = ChangeOuts::default();
         let outcome = ops::get_changes(
             &sync,
+            &|_| None,
             tag_c.as_ptr(),
             GFALSE,
             &mut outs.tag,

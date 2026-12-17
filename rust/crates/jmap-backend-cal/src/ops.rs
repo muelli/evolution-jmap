@@ -34,11 +34,15 @@ pub enum Outcome {
 
 /// Lists all existing components in the calendar for `list_existing_sync`.
 ///
+/// `earlier` gives the cached component of an id. Its lines from the event
+/// `iCalendar` member stay while the server copy is unchanged.
+///
 /// # Safety
 ///
 /// Out-parameters and `error` must be valid pointers per EDS vfunc contracts.
 pub unsafe fn list_existing(
     sync: &CalSync,
+    earlier: &dyn Fn(&str) -> Option<String>,
     out_new_sync_tag: *mut *mut gchar,
     out_existing_objects: *mut *mut GSList,
     error: *mut *mut GError,
@@ -50,7 +54,7 @@ pub unsafe fn list_existing(
         calendar_id,
         "listing existing calendar components"
     );
-    let (state, components) = match sync.list_existing() {
+    let (state, components) = match sync.list_existing_with_earlier(earlier) {
         Ok(listed) => listed,
         Err(failure) => {
             tracing::debug!(
@@ -92,7 +96,7 @@ pub unsafe fn list_existing(
 /// Computes component changes since `last_sync_tag` for `get_changes_sync`.
 ///
 /// Returns [`Outcome::ListInstead`] if `last_sync_tag` is absent or the server
-/// returns `cannotCalculateChanges` (RFC 8620 §5.2).
+/// returns `cannotCalculateChanges` (RFC 8620 §5.2). `earlier` is as in [`list_existing`].
 ///
 /// # Safety
 ///
@@ -100,6 +104,7 @@ pub unsafe fn list_existing(
 #[allow(clippy::too_many_arguments)] // C vfunc signature requires all parameters.
 pub unsafe fn get_changes(
     sync: &CalSync,
+    earlier: &dyn Fn(&str) -> Option<String>,
     last_sync_tag: *const gchar,
     _is_repeat: gboolean,
     out_new_sync_tag: *mut *mut gchar,
@@ -128,7 +133,7 @@ pub unsafe fn get_changes(
         "getting calendar changes"
     );
 
-    let changes = match sync.get_changes(&State::from(tag)) {
+    let changes = match sync.get_changes_with_earlier(&State::from(tag), earlier) {
         Ok(changes) => changes,
         Err(failure) if failure.is_cannot_calculate_changes() => {
             tracing::debug!(
@@ -205,8 +210,9 @@ pub unsafe fn load_component(
 ) -> gboolean {
     let account_id = sync.account_id().as_str();
     let calendar_id = sync.calendar_id().as_str();
-    // SAFETY: Caller guarantees valid string or null.
-    let Some(uid) = (unsafe { read_string(uid) }) else {
+    // SAFETY: Caller guarantees valid strings or null.
+    let (uid, previous) = unsafe { (read_string(uid), read_string(extra)) };
+    let Some(uid) = uid else {
         tracing::debug!(
             account_id,
             calendar_id,
@@ -223,7 +229,11 @@ pub unsafe fn load_component(
         "loading component"
     );
 
-    let info = match sync.load_component(&uid) {
+    // The cached component keeps its lines from the `iCalendar` member while the server copy is unchanged.
+    let earlier = previous
+        .as_deref()
+        .and_then(|previous| edit_base::versions_of(previous).into_iter().next());
+    let info = match sync.load_component_with_earlier(&uid, earlier.as_deref()) {
         Ok(info) => info,
         Err(failure) => {
             tracing::debug!(
@@ -271,7 +281,6 @@ pub unsafe fn load_component(
             *out_component = component;
         }
         // EDS stores the extra with the component and gives it back as the base of an edit.
-        let previous = read_string(extra);
         set_out_string(
             out_extra,
             &edit_base::extra(&info.icalendar, previous.as_deref()),

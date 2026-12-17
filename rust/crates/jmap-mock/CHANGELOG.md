@@ -12,6 +12,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Added
+- `MockServerBuilder::event_ical_only_when_named` leaves the `iCalendar` member
+  of each event out of a `CalendarEvent/get` that names no properties, as
+  Stalwart does.
+
 ## [0.9.0] - 2026-12-16
 
 ### Changed

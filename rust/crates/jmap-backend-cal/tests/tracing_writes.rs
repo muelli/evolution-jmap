@@ -132,7 +132,9 @@ fn list_existing_traces_structured_fields() {
     let mut error: *mut GError = ptr::null_mut();
 
     let (_, captured) = capture(|| {
-        let result = unsafe { ops::list_existing(&sync, &mut sync_tag, &mut objects, &mut error) };
+        let result = unsafe {
+            ops::list_existing(&sync, &|_| None, &mut sync_tag, &mut objects, &mut error)
+        };
         assert_eq!(result, GTRUE);
     });
 
@@ -181,7 +183,7 @@ fn get_changes_traces_structured_fields() {
     let mut objects: *mut GSList = ptr::null_mut();
     let mut error: *mut GError = ptr::null_mut();
     capture(|| unsafe {
-        ops::list_existing(&sync, &mut sync_tag, &mut objects, &mut error);
+        ops::list_existing(&sync, &|_| None, &mut sync_tag, &mut objects, &mut error);
         if !objects.is_null() {
             g_slist_free_full(objects, Some(e_cal_meta_backend_info_free));
         }
@@ -198,6 +200,7 @@ fn get_changes_traces_structured_fields() {
         let outcome = unsafe {
             ops::get_changes(
                 &sync,
+                &|_| None,
                 sync_tag,
                 GFALSE,
                 &mut new_sync_tag,
