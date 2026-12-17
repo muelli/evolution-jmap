@@ -124,10 +124,13 @@ jmap-ui = { path = "crates/jmap-ui" }
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
 
-# Reproducibility: deterministic codegen, no incremental state, no debug paths.
+# Reproducibility: deterministic codegen, no incremental state. cmake/Rust.cmake
+# sets RUSTFLAGS with --remap-path-prefix so debug info names no local path;
+# cargo's own `trim-paths` profile key needs a newer toolchain than CI pins.
 [profile.release]
 codegen-units = 1
-strip = "debuginfo"
+debug = "line-tables-only"
+strip = "none"
 incremental = false
 
 # Test binaries statically link the full EDS/GTK FFI surface per crate, so

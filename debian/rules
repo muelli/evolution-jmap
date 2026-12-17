@@ -17,7 +17,7 @@ BUILDDIR := obj-debian
 
 override_dh_auto_configure:
 	cmake -S . -B $(BUILDDIR) -G Ninja \
-		-DCMAKE_BUILD_TYPE=Release \
+		-DCMAKE_BUILD_TYPE=RelWithDebInfo \
 		-DCMAKE_INSTALL_PREFIX=/usr
 
 override_dh_auto_build:

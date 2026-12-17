@@ -37,7 +37,7 @@ if ! command -v rpmlint >/dev/null 2>&1; then
 fi
 
 
-cmake -S "${repo_root}" -B "${build_dir}" -G Ninja
+cmake -S "${repo_root}" -B "${build_dir}" -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
 cmake --build "${build_dir}"
 
 cpack --config "${build_dir}/CPackConfig.cmake" -G RPM --verbose -B "${build_dir}"

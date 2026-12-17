@@ -220,4 +220,13 @@ function(add_cargo_cdylib _lib_name)
 			"-DPACKAGE_VERSION=${PACKAGE_DEB_VERSION}"
 			-P "${CMAKE_SOURCE_DIR}/cmake/tests/check-installed-module.cmake"
 	)
+
+	# Checks the cargo build output itself, before the install(CODE) step
+	# above strips it for the package.
+	add_test(
+		NAME release-debug-info-${_arg_COMPONENT}
+		COMMAND ${CMAKE_COMMAND}
+			"-DMODULE=${CARGO_TARGET_DIR}/release/lib${_lib_name}.so"
+			-P "${CMAKE_SOURCE_DIR}/cmake/tests/check-release-debug-info.cmake"
+	)
 endfunction()
