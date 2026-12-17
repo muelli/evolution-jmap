@@ -442,6 +442,7 @@ version = "0.8.2-rc.2"
 dependencies = [
  "base64 0.22.1",
  "evolution-jmap-ical",
+ "evolution-jmap-tracing-capture",
  "evolution-jmap-vcard",
  "flate2",
  "getrandom 0.3.4",

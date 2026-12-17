@@ -836,7 +836,7 @@ fn fuzz_websocket_frames_smoke() {
         let _ = format!("{act_lossy:?}");
 
         match &act_lossy {
-            InboundFrameAction::Response { id, response } => {
+            InboundFrameAction::Response { id, response, .. } => {
                 let _ = id.as_deref();
                 let _ = response.id.as_deref();
                 let _ = response.session_state.as_ref();

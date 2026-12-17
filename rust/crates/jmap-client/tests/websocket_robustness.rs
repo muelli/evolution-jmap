@@ -185,7 +185,7 @@ fn parse_inbound_frame_responses_errors_and_state_changes() {
     }"#;
     let action = parse_inbound_text(resp_text);
     match action {
-        InboundFrameAction::Response { id, response } => {
+        InboundFrameAction::Response { id, response, .. } => {
             assert_eq!(id.as_deref(), Some("req-1"));
             assert_eq!(
                 response.session_state.as_ref().map(|s| s.as_str()),

@@ -176,6 +176,8 @@ pub enum InboundFrameAction {
         id: Option<String>,
         /// The deserialized WebSocket response.
         response: WebSocketResponse,
+        /// The raw frame text, for a trace log on the thread awaiting it.
+        raw: String,
     },
     /// A correlated RequestError frame for a request.
     RequestError {
@@ -236,6 +238,7 @@ pub fn parse_inbound_text(text: &str) -> InboundFrameAction {
                 InboundFrameAction::Response {
                     id: req_id,
                     response: resp,
+                    raw: text.to_owned(),
                 }
             } else {
                 InboundFrameAction::Ignored
@@ -286,7 +289,7 @@ type PendingMap = HashMap<String, Option<SyncSender<PendingResponse>>>;
 const MAX_ABANDONED: usize = 64;
 
 enum PendingResponse {
-    Success(WebSocketResponse),
+    Success(WebSocketResponse, String),
     RequestError(WebSocketRequestError),
     Error(Error),
 }
@@ -871,13 +874,13 @@ impl WebSocketConnection {
 
                 for msg in drained {
                     match parse_inbound_message(&msg) {
-                        InboundFrameAction::Response { id, response } => {
+                        InboundFrameAction::Response { id, response, raw } => {
                             last_inbound = Instant::now();
                             ping_sent_at = None;
                             if let Some(id) = id
                                 && let Some(Some(sender)) = r_pending.lock().unwrap().remove(&id)
                             {
-                                let _ = sender.send(PendingResponse::Success(response));
+                                let _ = sender.send(PendingResponse::Success(response, raw));
                             }
                         }
                         InboundFrameAction::RequestError { id, error } => {
@@ -1059,6 +1062,7 @@ impl WebSocketConnection {
                 return Err(SendRequestError::Other(Error::Json(err)));
             }
         };
+        tracing::trace!(frame = %json, "JMAP WebSocket request frame");
         let size_limit = self.max_size_request.load(Ordering::Acquire);
         if size_limit > 0 && json.len() as u64 > size_limit {
             self.pending.lock().unwrap().remove(&id);
@@ -1133,7 +1137,10 @@ impl WebSocketConnection {
                         return Err(SendRequestError::Other(Error::Cancelled));
                     }
                     match outcome {
-                        PendingResponse::Success(resp) => return Ok(resp),
+                        PendingResponse::Success(resp, raw) => {
+                            tracing::trace!(frame = %raw, "JMAP WebSocket response frame");
+                            return Ok(resp);
+                        }
                         PendingResponse::RequestError(err) => {
                             let mut prob = jmap_proto::error::RequestError::new(err.error_type);
                             if let Some(status) = err.status {

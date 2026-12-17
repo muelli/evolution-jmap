@@ -342,7 +342,7 @@ fn inbound_message_parsing_mutants_verification() {
     // Response with id in extra/requestId
     let resp_extra = r#"{"@type":"Response","methodResponses":[],"requestId":"extra-id-123"}"#;
     match parse_inbound_text(resp_extra) {
-        InboundFrameAction::Response { id, response } => {
+        InboundFrameAction::Response { id, response, .. } => {
             assert_eq!(id.as_deref(), Some("extra-id-123"));
             assert_eq!(response.id.as_deref(), Some("extra-id-123"));
         }
@@ -352,7 +352,7 @@ fn inbound_message_parsing_mutants_verification() {
     // Response with explicit id
     let resp_explicit = r#"{"@type":"Response","methodResponses":[],"id":"explicit-456"}"#;
     match parse_inbound_text(resp_explicit) {
-        InboundFrameAction::Response { id, response } => {
+        InboundFrameAction::Response { id, response, .. } => {
             assert_eq!(id.as_deref(), Some("explicit-456"));
             assert_eq!(response.id.as_deref(), Some("explicit-456"));
         }
