@@ -44,6 +44,13 @@ race_top:^closure_invoke_notifiers$
 # does not change after the type is registered.
 race_top:^type_data_make_W$
 
+# GLib: g_type_register_static zeroes a new type node and its data. A
+# get_type function gives the GType to other threads with g_once_init_leave,
+# and they load it with an inline atomic read. ThreadSanitizer does not see
+# that read in a library that is not instrumented (libical-glib), so the
+# lock-free read of the node in g_type_class_get looks unordered.
+race:^g_type_register_static$
+
 # GLib: g_object_base_class_init sets a bit in the flags of the parent class
 # under the type lock. g_object_new_internal reads other bits of the same word
 # with no lock. Those bits do not change after the parent class is made.
