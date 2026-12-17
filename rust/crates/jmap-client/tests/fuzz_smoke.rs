@@ -857,6 +857,7 @@ fn fuzz_websocket_frames_smoke() {
             InboundFrameAction::StateChange {
                 state_change,
                 push_state,
+                ..
             } => {
                 let _ = push_state.as_deref();
                 let _ = state_change.changed.len();

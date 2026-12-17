@@ -397,6 +397,7 @@ fn inbound_message_parsing_mutants_verification() {
         InboundFrameAction::StateChange {
             state_change,
             push_state,
+            ..
         } => {
             assert_eq!(push_state.as_deref(), Some("tok-abc"));
             assert!(

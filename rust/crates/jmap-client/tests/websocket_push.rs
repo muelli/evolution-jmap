@@ -330,7 +330,7 @@ fn websocket_push_reports_its_first_connect_after_the_push_enable() {
     let second = sub
         .recv_item_timeout(Duration::from_secs(3))
         .expect("second item arrives");
-    assert!(matches!(second, WebSocketPushItem::State(_)));
+    assert!(matches!(second, WebSocketPushItem::State { .. }));
     assert_eq!(sub.reconnect_count(), 0);
 
     sub.stop();
@@ -408,7 +408,7 @@ fn websocket_push_resumes_with_push_state_on_reconnect() {
         .recv_item_timeout(Duration::from_secs(3))
         .expect("first item arrives");
     match first {
-        WebSocketPushItem::State(change) => {
+        WebSocketPushItem::State { change, .. } => {
             let acc = change.changed.get(&jmap_proto::Id::new("acc-1")).unwrap();
             assert_eq!(acc.get("Mailbox"), Some(&State::from("state-1")));
         }
@@ -436,7 +436,7 @@ fn websocket_push_resumes_with_push_state_on_reconnect() {
         .recv_item_timeout(Duration::from_secs(3))
         .expect("post-reconnect change arrives");
     match third {
-        WebSocketPushItem::State(change) => {
+        WebSocketPushItem::State { change, .. } => {
             let acc = change.changed.get(&jmap_proto::Id::new("acc-1")).unwrap();
             assert_eq!(acc.get("Mailbox"), Some(&State::from("state-2")));
         }

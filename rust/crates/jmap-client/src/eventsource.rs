@@ -831,6 +831,9 @@ fn stream_events(
             if let Some(maybe_id) = frame_id.take() {
                 *last_id_slot.lock().expect("last id lock poisoned") = maybe_id;
             }
+            if !event.is_empty() || !data.is_empty() {
+                tracing::trace!(event = %event, data = %data, "eventsource frame");
+            }
             if event == "state"
                 && let Ok(change) = serde_json::from_str::<StateChange>(&data)
                 && sender.send(EventSourceItem::State(change)).is_err()
@@ -990,6 +993,7 @@ mod tests {
     use std::time::Duration;
 
     use jmap_proto::{Id, State};
+    use tracing::Level;
 
     use super::*;
 
@@ -1472,6 +1476,32 @@ mod tests {
         assert!(
             receiver.try_recv().is_err(),
             "the ping must not be forwarded"
+        );
+    }
+
+    #[test]
+    fn stream_events_traces_the_raw_event_and_data_of_every_frame() {
+        let raw = b"event: ping\ndata: {\"interval\":60}\n\nevent: state\ndata: {\"@type\":\"StateChange\",\"changed\":{\"a1\":{\"Mailbox\":\"1\"}}}\n\n";
+        let mut reader = BufReader::new(Cursor::new(&raw[..]));
+        let (sender, _receiver) = mpsc::channel();
+        let last_id_slot = Arc::new(Mutex::new(None));
+        let ((), captured) = jmap_tracing_capture::capture(|| {
+            stream_events(&mut reader, &CancelFlag::new(), &sender, &last_id_slot)
+                .expect("no I/O error")
+        });
+
+        assert!(
+            jmap_tracing_capture::has(&captured, Level::TRACE, "data", "{\"interval\":60}"),
+            "expected the ping frame's data traced, got {captured:?}"
+        );
+        assert!(
+            jmap_tracing_capture::has(
+                &captured,
+                Level::TRACE,
+                "data",
+                "{\"@type\":\"StateChange\",\"changed\":{\"a1\":{\"Mailbox\":\"1\"}}}"
+            ),
+            "expected the state frame's data traced, got {captured:?}"
         );
     }
 

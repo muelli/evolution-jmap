@@ -226,6 +226,7 @@ fn parse_inbound_frame_responses_errors_and_state_changes() {
         InboundFrameAction::StateChange {
             state_change,
             push_state,
+            ..
         } => {
             assert_eq!(push_state.as_deref(), Some("pstate-abc"));
             assert!(

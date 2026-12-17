@@ -192,6 +192,8 @@ pub enum InboundFrameAction {
         state_change: StateChange,
         /// The optional pushState token for delta resumption.
         push_state: Option<String>,
+        /// The raw frame text, for a trace log where the frame is consumed.
+        raw: String,
     },
     /// A Close control frame received from the server.
     Close(Option<String>),
@@ -273,6 +275,7 @@ pub fn parse_inbound_text(text: &str) -> InboundFrameAction {
                 InboundFrameAction::StateChange {
                     state_change,
                     push_state,
+                    raw: text.to_owned(),
                 }
             } else {
                 InboundFrameAction::Ignored
@@ -903,6 +906,7 @@ impl WebSocketConnection {
                         InboundFrameAction::StateChange {
                             state_change,
                             push_state,
+                            ..
                         } => {
                             last_inbound = Instant::now();
                             ping_sent_at = None;
@@ -1613,7 +1617,12 @@ impl Default for WebSocketPushTimeouts {
 #[derive(Clone, Debug, PartialEq)]
 pub enum WebSocketPushItem {
     /// A parsed state change event pushed by the server.
-    State(StateChange),
+    State {
+        /// The parsed StateChange notification.
+        change: StateChange,
+        /// The raw frame text, for a trace log where the frame is consumed.
+        raw: String,
+    },
     /// The connection dropped and was re-established.
     Reconnected {
         /// The last pushState seen before reconnection, if any.
@@ -1780,16 +1789,23 @@ impl WebSocketPushSubscription {
                 return None;
             }
             let remaining = deadline - now;
-            match self.receiver.recv_timeout(remaining).ok()? {
-                WebSocketPushItem::State(change) => return Some(change),
+            match self.recv_item_timeout(remaining)? {
+                WebSocketPushItem::State { change, .. } => return Some(change),
                 WebSocketPushItem::Reconnected { .. } | WebSocketPushItem::Connected => continue,
             }
         }
     }
 
     /// Block until a [`WebSocketPushItem`] arrives or `timeout` elapses.
+    ///
+    /// Traces the raw frame text of a `State` item here, on the caller's
+    /// thread, at the point the frame leaves the push channel.
     pub fn recv_item_timeout(&self, timeout: Duration) -> Option<WebSocketPushItem> {
-        self.receiver.recv_timeout(timeout).ok()
+        let item = self.receiver.recv_timeout(timeout).ok()?;
+        if let WebSocketPushItem::State { ref raw, .. } = item {
+            tracing::trace!(frame = %raw, "JMAP WebSocket push StateChange frame");
+        }
+        Some(item)
     }
 
     /// Return the last pushState received from the server, if any.
@@ -2100,12 +2116,19 @@ fn connect_and_stream_push(
                 InboundFrameAction::StateChange {
                     state_change,
                     push_state,
+                    raw,
                 } => {
                     ping_in_flight = None;
                     if let Some(new_state) = push_state {
                         *ctx.push_state_slot.lock().unwrap() = Some(new_state);
                     }
-                    if sender.send(WebSocketPushItem::State(state_change)).is_err() {
+                    if sender
+                        .send(WebSocketPushItem::State {
+                            change: state_change,
+                            raw,
+                        })
+                        .is_err()
+                    {
                         return Ok(());
                     }
                 }

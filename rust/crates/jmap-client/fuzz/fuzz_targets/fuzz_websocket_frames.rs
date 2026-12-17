@@ -173,6 +173,7 @@ fuzz_target!(|data: &[u8]| {
             InboundFrameAction::StateChange {
                 push_state,
                 state_change,
+                ..
             } => {
                 state_changes_count = state_changes_count.saturating_add(1);
                 if let Some(ps) = push_state {
@@ -266,7 +267,9 @@ fn inspect_action(action: &InboundFrameAction) {
         InboundFrameAction::StateChange {
             state_change,
             push_state,
+            raw,
         } => {
+            let _ = raw.len();
             let _ = push_state.as_deref();
             let _ = state_change.changed.len();
             let _ = &state_change.kind;

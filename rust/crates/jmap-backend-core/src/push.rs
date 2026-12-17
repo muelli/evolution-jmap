@@ -386,7 +386,7 @@ impl PushRefresh {
             types,
             move || {
                 Some(match subscription.recv_item_timeout(POLL_INTERVAL)? {
-                    WebSocketPushItem::State(change) => PushEvent::State(change),
+                    WebSocketPushItem::State { change, .. } => PushEvent::State(change),
                     WebSocketPushItem::Reconnected { .. } => PushEvent::Reconnected,
                     WebSocketPushItem::Connected => PushEvent::Connected,
                 })
