@@ -40,7 +40,7 @@ flathub_url="https://dl.flathub.org/repo/flathub.flatpakrepo"
 # FLATPAK_USER_DIR.
 export FLATPAK_USER_DIR="${FLATPAK_USER_DIR:-${work_dir}/installation}"
 
-# Each entry lists a module's path relative to the extension's prefix.
+# Each entry lists a file's path relative to the extension's prefix.
 # Keep this list in step with the install commands in the from-source
 # manifest.
 expected_files=(
@@ -50,6 +50,7 @@ expected_files=(
 	lib/evolution-data-server/camel-providers/libcameljmap.urls
 	lib/evolution-data-server/registry-modules/module-jmap-backend.so
 	lib/evolution/modules/module-jmap-configuration.so
+	share/metainfo/org.gnome.Evolution.Extension.evolution-jmap.metainfo.xml
 )
 
 fail() {

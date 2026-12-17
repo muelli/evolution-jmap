@@ -62,6 +62,9 @@ modules:
       - cmake --install _flatpak-build --component camel-provider
       - cmake --install _flatpak-build --component collection-backend
       - install -D -m 0755 _flatpak-build/cargo-target/release/libjmap_config_module.so ${FLATPAK_DEST}/lib/evolution/modules/module-jmap-configuration.so
+      # The config-module component also installs the .deb doc files, so this
+      # step installs the AppStream metainfo file on its own.
+      - install -D -m 0644 data/org.gnome.Evolution.Extension.evolution-jmap.metainfo.xml ${FLATPAK_DEST}/share/metainfo/org.gnome.Evolution.Extension.evolution-jmap.metainfo.xml
     sources:
       - type: dir
         path: ../..
