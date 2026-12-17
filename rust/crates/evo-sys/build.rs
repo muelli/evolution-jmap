@@ -160,6 +160,11 @@ const ALLOWED_FUNCTIONS: &[&str] = &[
     "e_shell_view_get_type",
     "e_shell_view_get_name",
     "e_shell_view_get_shell_content",
+    // Item 174: Ctrl+Z undoes a pending collection delete while its info
+    // bar shows. The handler needs the view's own window (it connects the
+    // key press there) and must act only for the view the window shows now.
+    "e_shell_view_get_shell_window",
+    "e_shell_view_is_active",
     // The shell view answers for its own `EUIManager`. Checked against
     // `e-rss-shell-view-extension.c`'s own use of it.
     "e_shell_view_get_ui_manager",
@@ -383,6 +388,8 @@ const ALLOWED_GTK_FUNCTIONS: &[&str] = &[
     // The Undo button of the info bar after a collection delete.
     "gtk_button_new_with_mnemonic",
     "gtk_button_get_type",
+    // Item 174: Ctrl+Z clicks the button the same way a pointer click does.
+    "gtk_button_clicked",
     // A dialog button's label, checked by HIG wording tests.
     "gtk_button_get_label",
     "gtk_widget_show",
@@ -1051,6 +1058,7 @@ fn main() {
         .raw_line("pub const GDK_KEY_Up: ::std::os::raw::c_uint = 0xff52;")
         .raw_line("pub const GDK_KEY_Right: ::std::os::raw::c_uint = 0xff53;")
         .raw_line("pub const GDK_KEY_Down: ::std::os::raw::c_uint = 0xff54;")
+        .raw_line("pub const GDK_KEY_z: ::std::os::raw::c_uint = 0x07a;")
         // `e_web_view_register_element_clicked`'s callback type. Bindgen
         // will not generate this on its own: its signature names
         // `GtkAllocation`, a blocklisted type, so bindgen drops the typedef

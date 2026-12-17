@@ -16,7 +16,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashSet;
-use std::ffi::{CStr, CString, c_char};
+use std::ffi::{CStr, CString, c_char, c_uint};
 use std::ptr;
 use std::time::SystemTime;
 
@@ -25,13 +25,17 @@ use eds_sys::{
     e_source_registry_list_sources, e_source_write, e_source_write_finish,
 };
 use evo_sys::{
-    EAlert, EShellView, GTK_RESPONSE_CLOSE, e_alert_add_widget, e_alert_new, e_alert_response,
-    e_alert_set_primary_text, e_alert_sink_submit_alert, e_alert_start_timer, e_shell_get_default,
-    e_shell_get_registry, e_shell_view_get_name, e_shell_view_get_shell_content,
-    e_shell_view_get_type, gtk_button_new_with_mnemonic, gtk_widget_show,
+    EAlert, EShellView, GDK_CONTROL_MASK, GDK_KEY_z, GTK_RESPONSE_CLOSE, GdkEventKey, GtkButton,
+    e_alert_add_widget, e_alert_new, e_alert_response, e_alert_set_primary_text,
+    e_alert_sink_submit_alert, e_alert_start_timer, e_shell_get_default, e_shell_get_registry,
+    e_shell_view_get_name, e_shell_view_get_shell_content, e_shell_view_get_shell_window,
+    e_shell_view_get_type, e_shell_view_is_active, gdk_event_get_keyval, gdk_event_get_state,
+    gtk_button_clicked, gtk_button_new_with_mnemonic, gtk_widget_show,
 };
 use gio_sys::GAsyncResult;
-use glib_sys::{GError, GFALSE, GList, GType, g_error_free, g_list_free_full, gpointer};
+use glib_sys::{
+    GError, GFALSE, GList, GTRUE, GType, g_error_free, g_list_free_full, gboolean, gpointer,
+};
 use gobject_sys::{
     GClosure, GObject, g_object_ref, g_object_unref, g_signal_connect_data, g_signal_connect_object,
 };
@@ -75,6 +79,13 @@ const SHOWN: ObjectData<Shown> = ObjectData::new(c"jmap-undo-delete-shown");
 /// A new delete of the same source has a new due time, and gets a new info bar.
 type Shown = RefCell<HashSet<(String, i64)>>;
 
+/// The Undo button of the info bar this view shows now, if any.
+const ACTIVE: ObjectData<Active> = ObjectData::new(c"jmap-undo-delete-active");
+
+/// A weak reference to the button. Once the info bar closes, GTK finalizes
+/// the button, and this reports no button again without a reset of its own.
+type Active = RefCell<Option<WeakBackend>>;
+
 /// On a calendar or contacts view, connects to the registry and shows the deletes that are pending now.
 unsafe fn constructed(extension: *mut EExtension) {
     unsafe {
@@ -97,6 +108,7 @@ unsafe fn constructed(extension: *mut EExtension) {
         }
 
         SHOWN.set(view.cast(), Shown::default());
+        ACTIVE.set(view.cast(), Active::default());
 
         // The view is the object of the connection, so GLib disconnects the
         // handler when the view is finalized.
@@ -110,6 +122,29 @@ unsafe fn constructed(extension: *mut EExtension) {
             view.cast(),
             0,
         );
+
+        // Item 174: Ctrl+Z undoes the delete while the bar shows. The key
+        // reaches the window before the widget the user's focus is on, so
+        // the connection is here, not on the bar itself (a stock
+        // `EAlertBar` never takes focus). `view` is the data object, so
+        // GLib disconnects this handler too when the view is finalized.
+        let window = e_shell_view_get_shell_window(view);
+        if !window.is_null() {
+            g_signal_connect_object(
+                window.cast(),
+                c"key-press-event".as_ptr(),
+                gcallback(
+                    on_window_key_press
+                        as unsafe extern "C" fn(
+                            *mut GObject,
+                            *mut GdkEventKey,
+                            gpointer,
+                        ) -> gboolean,
+                ),
+                view.cast(),
+                0,
+            );
+        }
 
         // A delete can be pending when Evolution starts.
         let sources: *mut GList = e_source_registry_list_sources(registry, ptr::null());
@@ -125,6 +160,60 @@ unsafe fn constructed(extension: *mut EExtension) {
 unsafe extern "C" fn unref(object: gpointer) {
     // SAFETY: a reference that the list owns.
     unsafe { g_object_unref(object.cast()) };
+}
+
+/// Whether a key event is the Ctrl+Z shortcut for Undo.
+#[allow(non_upper_case_globals)]
+fn is_undo_shortcut(keyval: c_uint, mod_state: c_uint) -> bool {
+    keyval == GDK_KEY_z && (mod_state & GDK_CONTROL_MASK) != 0
+}
+
+/// Clicks this view's Undo button for Ctrl+Z, while the window shows the
+/// view and an info bar is up. Every other key reaches its usual target.
+///
+/// `gtk_button_clicked` only emits the button's `clicked` signal; it does
+/// not move the keyboard focus, so this keeps the focus right where Ctrl+Z
+/// found it.
+///
+/// # Safety
+///
+/// The GLib signal system calls this. `view` is the shell view
+/// `constructed` connected, and it is alive. `event` is a live `GdkEventKey`.
+unsafe extern "C" fn on_window_key_press(
+    _window: *mut GObject,
+    event: *mut GdkEventKey,
+    view: gpointer,
+) -> gboolean {
+    guard(
+        "JmapUndoDeleteShellExtension::key-press",
+        GFALSE,
+        // SAFETY: `constructed` connected this handler for the live view, per
+        // the contract. The window gives a live `event`.
+        || unsafe {
+            let view = view.cast::<EShellView>();
+            if e_shell_view_is_active(view) == GFALSE {
+                return GFALSE;
+            }
+            let mut keyval: c_uint = 0;
+            let mut mod_state: c_uint = 0;
+            // SAFETY: `event` is the live `GdkEventKey` this signal emission
+            // passed, the same cast `on_source_key_press` uses.
+            gdk_event_get_keyval(event.cast(), &mut keyval);
+            gdk_event_get_state(event.cast(), &mut mod_state);
+            if !is_undo_shortcut(keyval, mod_state) {
+                return GFALSE;
+            }
+            let Some(active) = ACTIVE.get(view.cast()) else {
+                return GFALSE;
+            };
+            let clicked = active.borrow().as_ref().is_some_and(|button| {
+                button
+                    .with_strong(|button| gtk_button_clicked(button.cast::<GtkButton>()))
+                    .is_some()
+            });
+            if clicked { GTRUE } else { GFALSE }
+        },
+    )
 }
 
 /// # Safety
@@ -242,6 +331,13 @@ unsafe fn show(view: *mut EShellView, source: *mut ESource, notice: &Notice) {
 
         let button = gtk_button_new_with_mnemonic(translate_static(N_(c"_Undo")));
         gtk_widget_show(button);
+        // Item 174: Ctrl+Z clicks this button. A later delete on the same
+        // view replaces it; closing this one (Undo or the timeout) finalizes
+        // the button, so `on_window_key_press` then finds no live button to
+        // click, with no reset of its own needed.
+        if let Some(active) = ACTIVE.get(view.cast()) {
+            *active.borrow_mut() = Some(WeakBackend::new(button.cast()));
+        }
         let data = Box::new(UndoData {
             source: g_object_ref(source.cast()).cast(),
             content: g_object_ref(content.cast()).cast(),
@@ -405,5 +501,23 @@ mod tests {
         );
         // SAFETY: releases the test's own reference, the last one.
         unsafe { g_object_unref(object) };
+    }
+
+    /// Item 174: Ctrl+Z is the shortcut for Undo.
+    #[test]
+    fn ctrl_z_is_the_undo_shortcut() {
+        assert!(is_undo_shortcut(GDK_KEY_z, GDK_CONTROL_MASK));
+    }
+
+    /// Z alone, with no modifier, is a normal typed letter, not the shortcut.
+    #[test]
+    fn z_alone_is_not_the_undo_shortcut() {
+        assert!(!is_undo_shortcut(GDK_KEY_z, 0));
+    }
+
+    /// Ctrl held for a different key is not the Undo shortcut either.
+    #[test]
+    fn ctrl_without_z_is_not_the_undo_shortcut() {
+        assert!(!is_undo_shortcut(0xff0d, GDK_CONTROL_MASK));
     }
 }

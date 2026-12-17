@@ -32,6 +32,12 @@ class FakeXlib:
     def button(self, display, button, press, delay):
         self.calls.append(("press" if press else "release", button, delay))
 
+    def keycode(self, display, keysym):
+        return keysym + 1
+
+    def key(self, display, keycode, press, delay):
+        self.calls.append(("keypress" if press else "keyrelease", keycode, delay))
+
     def sync(self, display):
         self.calls.append(("sync",))
 
@@ -68,6 +74,34 @@ class ClickTest(unittest.TestCase):
         fake.button = mock.Mock(side_effect=OSError("gone"))
         with self.assertRaises(OSError):
             xtest.click(1, 1, xlib=fake)
+        self.assertEqual(fake.calls[-1], ("close",))
+
+
+class CtrlKeyTest(unittest.TestCase):
+    def test_control_is_still_down_for_the_key_in_between(self):
+        fake = FakeXlib()
+        xtest.ctrl_key(xtest.XK_z, xlib=fake)
+        control = xtest.XK_Control_L + 1
+        z = xtest.XK_z + 1
+        self.assertEqual(
+            fake.calls,
+            [
+                ("open",),
+                ("keypress", control, 0),
+                ("keypress", z, 0),
+                ("keyrelease", z, 0),
+                ("keyrelease", control, 0),
+                ("sync",),
+                ("close",),
+            ],
+        )
+
+    def test_a_keysym_with_no_keycode_fails_before_any_key_goes_down(self):
+        fake = FakeXlib()
+        fake.keycode = mock.Mock(side_effect=xtest.XTestError("no keycode"))
+        with self.assertRaises(xtest.XTestError):
+            xtest.ctrl_key(xtest.XK_z, xlib=fake)
+        self.assertEqual([call for call in fake.calls if call[0].startswith("key")], [])
         self.assertEqual(fake.calls[-1], ("close",))
 
 
