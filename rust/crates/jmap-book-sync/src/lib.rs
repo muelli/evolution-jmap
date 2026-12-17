@@ -143,6 +143,7 @@ impl BookSync {
     /// This does not check membership of this address book. EDS asks by the
     /// identifier it has, and [`BookSync::get_changes`] reports a moved card as removed.
     pub fn load_contact(&self, uid: &str) -> Result<ContactInfo, SyncError> {
+        tracing::trace!(uid, "load_contact_sync");
         let card = self.fetch(uid)?;
         ContactInfo::render(&self.client, &self.account_id, &card)
     }
@@ -174,7 +175,9 @@ impl BookSync {
         vcard: &str,
         existing_uid: Option<&str>,
     ) -> Result<ContactInfo, SyncError> {
+        tracing::trace!(existing_uid, vcard, "vCard text from EDS");
         let mut card = vcard_to_card(vcard)?;
+        tracing::trace!(card = ?card, "vCard text parsed as a ContactCard");
         resolve_member_uids(&self.client, &self.account_id, &mut card);
         let Some(uid) = existing_uid else {
             card.id = None;
@@ -444,6 +447,7 @@ impl ContactInfo {
         let card = resolve_member_ids(client, account_id, &card)?;
         let card = default_file_as(&card);
         let vcard = card_to_vcard(&card);
+        tracing::trace!(uid = uid.as_str(), vcard = %vcard, "vCard text for EDS");
         Ok(Self {
             revision: revision_of(&vcard),
             uid,
