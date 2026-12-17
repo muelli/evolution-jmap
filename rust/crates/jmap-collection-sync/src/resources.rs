@@ -237,12 +237,20 @@ enum Subscription {
 fn resources<C: Collection>(listing: Vec<C>, subscription: Subscription) -> Vec<Resource> {
     let mut resources: Vec<(u32, Resource)> = listing
         .into_iter()
-        .filter(|collection| {
-            subscription == Subscription::Ignored || collection.is_subscribed() != Some(false)
-        })
         .filter_map(|collection| {
-            let id = collection.id()?.clone();
+            if subscription == Subscription::Honoured && collection.is_subscribed() == Some(false) {
+                tracing::trace!(
+                    name = collection.name(),
+                    "collection hidden: isSubscribed is false"
+                );
+                return None;
+            }
+            let Some(id) = collection.id().cloned() else {
+                tracing::trace!(name = collection.name(), "collection dropped: no id");
+                return None;
+            };
             let name = shown_name(collection.name(), &id);
+            tracing::trace!(id = id.as_str(), name = %name, "collection kept");
             Some((
                 collection.sort_order(),
                 Resource {
