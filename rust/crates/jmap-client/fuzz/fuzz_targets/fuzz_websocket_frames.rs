@@ -157,6 +157,7 @@ fuzz_target!(|data: &[u8]| {
             InboundFrameAction::Response {
                 id: Some(id),
                 response,
+                ..
             } => {
                 let _ = pending.remove(&id);
                 let _ = response.responses_for("c1").count();
@@ -240,8 +241,9 @@ fuzz_target!(|data: &[u8]| {
 
 fn inspect_action(action: &InboundFrameAction) {
     match action {
-        InboundFrameAction::Response { id, response } => {
+        InboundFrameAction::Response { id, response, raw } => {
             let _ = id.as_deref();
+            let _ = raw.len();
             let _ = response.id.as_deref();
             let _ = response.session_state.as_ref();
             let _ = response.method_responses.len();
