@@ -88,12 +88,12 @@ use eds_sys::{
     e_source_authentication_get_type, e_source_resource_dup_identity, e_source_resource_get_type,
     e_source_security_get_secure, e_source_security_get_type,
 };
-use eds_sys::{EBackend, e_backend_get_source, e_backend_get_type};
+use eds_sys::{EBackend, e_backend_get_source, e_backend_get_type, e_source_get_uid};
 use glib_sys::GError;
 
 use crate::error::cstring_lossy;
 use crate::i18n::{translate, translate_with};
-use crate::marshal::{extension_if_present, take_string};
+use crate::marshal::{extension_if_present, read_string, take_string};
 
 /// The `[Authentication]` and `[Security]` fields of an account.
 ///
@@ -490,6 +490,10 @@ pub fn connect_target(
 /// `source` must be a valid `ESource` that stays alive for the call. This
 /// function only reads it.
 pub unsafe fn destination_address(source: *mut ESource) -> Option<(String, u16)> {
+    // SAFETY: a valid source, by this function's contract.
+    if let Some(uid) = unsafe { read_string(e_source_get_uid(source)) } {
+        tracing::trace!(uid, "resolving destination address");
+    }
     // `read_auth` adds no group: a source read for reachability monitoring,
     // which the caller does not own, must keep its account file.
     // SAFETY: a valid source, by this function's contract.

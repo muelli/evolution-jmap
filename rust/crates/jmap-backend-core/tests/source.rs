@@ -21,6 +21,8 @@ use jmap_backend_core::source::{
     AuthFields, ConnectTarget, OwnedSource, SourceConfig, SourceError, destination_address,
     read_auth,
 };
+use jmap_tracing_capture::{capture, has};
+use tracing::Level;
 
 /// An `ESource` that is not backed by the registry. EDS itself uses
 /// `e_source_new_with_uid` with a NULL D-Bus object for a source read from a
@@ -398,6 +400,19 @@ fn destination_address_does_not_create_an_authentication_group_it_lacks() {
     assert!(
         !source.has_extension(E_SOURCE_EXTENSION_AUTHENTICATION),
         "reading a source must not create the [Authentication] group it lacks"
+    );
+}
+
+#[test]
+fn destination_address_traces_the_source_uid_at_entry() {
+    let source = TestSource::new();
+
+    // SAFETY: as above.
+    let (_, captured) = capture(|| unsafe { destination_address(source.0.as_ptr()) });
+
+    assert!(
+        has(&captured, Level::TRACE, "uid", "jmap-test-source"),
+        "expected the source uid at TRACE on destination_address entry, got {captured:?}"
     );
 }
 
