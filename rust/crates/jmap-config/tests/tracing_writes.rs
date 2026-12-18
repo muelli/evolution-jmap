@@ -7,11 +7,13 @@
 //! discovery, client registration, PKCE query / token form preparation, and
 //! JMAP config lookup.
 
+use eds_sys::{e_named_parameters_free, e_named_parameters_new, e_named_parameters_set};
+use evo_sys::E_CONFIG_LOOKUP_PARAM_EMAIL_ADDRESS;
 use jmap_backend_core::source::OwnedSource;
 use jmap_client::resolver::{Resolver, SrvTarget};
 use jmap_client::transport::UreqTransport;
 use jmap_config::backend::{check_complete_for, commit};
-use jmap_config::config_lookup::probe_host;
+use jmap_config::config_lookup::{email_argument, probe_host};
 use jmap_config::oauth2_setup::discover_and_register;
 use jmap_mock::MockServer;
 use jmap_tracing_capture::{capture, has};
@@ -209,6 +211,30 @@ fn check_complete_for_traces_the_collection_and_source_uids_at_entry() {
         ),
         "expected source_uid at trace on entry to check_complete_for, got {captured:?}"
     );
+}
+
+#[test]
+fn run_traces_the_email_address_at_entry() {
+    // SAFETY: a freshly made `ENamedParameters` is valid for every call below.
+    unsafe {
+        let params = e_named_parameters_new();
+        e_named_parameters_set(
+            params,
+            E_CONFIG_LOOKUP_PARAM_EMAIL_ADDRESS.as_ptr(),
+            c"user@example.com".as_ptr(),
+        );
+
+        let (_, captured) = capture(|| {
+            let _ = email_argument(params);
+        });
+
+        e_named_parameters_free(params);
+
+        assert!(
+            has(&captured, Level::TRACE, "email", "user@example.com"),
+            "expected email at trace on entry to run, got {captured:?}"
+        );
+    }
 }
 
 #[test]

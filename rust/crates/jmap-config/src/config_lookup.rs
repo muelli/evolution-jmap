@@ -543,6 +543,20 @@ unsafe fn param(params: *const ENamedParameters, name: &CStr) -> Option<String> 
     })
 }
 
+/// Reads the email address argument of the `run` vfunc, tracing it right
+/// away: the first thing the vfunc reads, before it decides whether there is
+/// anything to probe.
+///
+/// # Safety
+///
+/// `params` must be NULL or a valid `ENamedParameters`, valid for the call.
+pub unsafe fn email_argument(params: *const ENamedParameters) -> Option<String> {
+    // SAFETY: from this function's contract.
+    let email = unsafe { param(params, E_CONFIG_LOOKUP_PARAM_EMAIL_ADDRESS) };
+    tracing::trace!(email = email.as_deref(), "config lookup run vfunc entered");
+    email
+}
+
 /// Adds `value`, if present, as `extension_name`/`property_name` on `result`.
 ///
 /// [`e_config_lookup_result_simple_add_string`] copies the string. Thus only
@@ -789,7 +803,7 @@ unsafe extern "C" fn run(
     // `params` and `cancellable` that are NULL or valid for the call, and with
     // an `error` that is NULL or points at a NULL `GError *`.
     guard("JmapConfigLookup::run", (), || unsafe {
-        let Some(email) = param(params, E_CONFIG_LOOKUP_PARAM_EMAIL_ADDRESS) else {
+        let Some(email) = email_argument(params) else {
             return;
         };
         // SAFETY: `cancellable` is NULL or a valid `GCancellable` that EDS
