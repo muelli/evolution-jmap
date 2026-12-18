@@ -84,9 +84,9 @@ use std::ptr;
 use eds_sys::{
     E_SOURCE_EXTENSION_AUTHENTICATION, E_SOURCE_EXTENSION_MAIL_ACCOUNT, E_SOURCE_EXTENSION_OFFLINE,
     E_SOURCE_EXTENSION_SECURITY, ESource, e_binding_bind_property, e_binding_bind_property_full,
-    e_source_authentication_get_type, e_source_get_extension, e_source_has_extension, e_source_new,
-    e_source_offline_get_stay_synchronized, e_source_offline_set_stay_synchronized,
-    e_source_security_get_type,
+    e_source_authentication_get_type, e_source_get_extension, e_source_get_uid,
+    e_source_has_extension, e_source_new, e_source_offline_get_stay_synchronized,
+    e_source_offline_set_stay_synchronized, e_source_security_get_type,
 };
 use evo_sys::{
     E_CONFIG_LOOKUP_RESULT_COLLECTION, EConfigLookup, EMailConfigPage, EMailConfigServiceBackend,
@@ -1323,6 +1323,16 @@ pub unsafe fn commit(collection: *mut ESource, source: *mut ESource) -> bool {
     if collection.is_null() || source.is_null() {
         return false;
     }
+
+    // SAFETY: non-NULL by the check above; a source's UID is NULL or a string it owns.
+    let collection_uid = unsafe { read_string(e_source_get_uid(collection)) };
+    // SAFETY: non-NULL by the check above; a source's UID is NULL or a string it owns.
+    let source_uid = unsafe { read_string(e_source_get_uid(source)) };
+    tracing::trace!(
+        collection_uid = collection_uid.as_deref(),
+        source_uid = source_uid.as_deref(),
+        "commit_changes vfunc entered"
+    );
 
     // SAFETY: non-NULL and a valid source by the contract of this function.
     let account = unsafe { read(collection) };

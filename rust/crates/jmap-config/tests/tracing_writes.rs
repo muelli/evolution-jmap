@@ -7,8 +7,10 @@
 //! discovery, client registration, PKCE query / token form preparation, and
 //! JMAP config lookup.
 
+use jmap_backend_core::source::OwnedSource;
 use jmap_client::resolver::{Resolver, SrvTarget};
 use jmap_client::transport::UreqTransport;
+use jmap_config::backend::commit;
 use jmap_config::config_lookup::probe_host;
 use jmap_config::oauth2_setup::discover_and_register;
 use jmap_mock::MockServer;
@@ -149,6 +151,30 @@ fn discover_and_register_traces_warning_on_missing_registration_endpoint() {
     assert!(
         has(&captured, Level::WARN, "issuer", server.origin()),
         "expected WARN issuer field on missing registration endpoint, got {captured:?}"
+    );
+}
+
+#[test]
+fn commit_traces_the_collection_and_source_uids_at_entry() {
+    let collection = OwnedSource::new("acc-commit-entry");
+    let source = OwnedSource::new("mail-commit-entry");
+
+    let (_, captured) = capture(|| {
+        let _ = unsafe { commit(collection.as_ptr(), source.as_ptr()) };
+    });
+
+    assert!(
+        has(
+            &captured,
+            Level::TRACE,
+            "collection_uid",
+            "acc-commit-entry"
+        ),
+        "expected collection_uid at trace on entry to commit, got {captured:?}"
+    );
+    assert!(
+        has(&captured, Level::TRACE, "source_uid", "mail-commit-entry"),
+        "expected source_uid at trace on entry to commit, got {captured:?}"
     );
 }
 
