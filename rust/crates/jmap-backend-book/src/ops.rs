@@ -44,6 +44,7 @@ pub unsafe fn list_existing(
 ) -> gboolean {
     let account_id = sync.account_id().as_str();
     let address_book_id = sync.address_book_id().as_str();
+    tracing::trace!(account_id, address_book_id, "list_existing vfunc entered");
     tracing::debug!(
         account_id,
         address_book_id,

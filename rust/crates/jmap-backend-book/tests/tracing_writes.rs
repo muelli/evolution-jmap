@@ -146,6 +146,48 @@ fn list_existing_traces_structured_fields() {
 }
 
 #[test]
+fn list_existing_traces_entry_at_trace() {
+    let fixture = Fixture::start();
+    let sync = fixture.sync();
+
+    let mut sync_tag: *mut gchar = ptr::null_mut();
+    let mut objects: *mut GSList = ptr::null_mut();
+    let mut error: *mut GError = ptr::null_mut();
+
+    let (_, captured) = capture(|| {
+        let _ = unsafe { ops::list_existing(&sync, &mut sync_tag, &mut objects, &mut error) };
+    });
+
+    unsafe {
+        if !sync_tag.is_null() {
+            g_free(sync_tag.cast());
+        }
+        if !objects.is_null() {
+            g_slist_free_full(objects, Some(unref_object));
+        }
+    }
+
+    assert!(
+        has(
+            &captured,
+            Level::TRACE,
+            "account_id",
+            fixture.server.account_id().as_ref()
+        ),
+        "expected account_id at TRACE on list_existing entry, got {captured:?}"
+    );
+    assert!(
+        has(
+            &captured,
+            Level::TRACE,
+            "address_book_id",
+            fixture.ours.as_ref()
+        ),
+        "expected address_book_id at TRACE on list_existing entry, got {captured:?}"
+    );
+}
+
+#[test]
 fn get_changes_traces_structured_fields() {
     let fixture = Fixture::start();
     let sync = fixture.sync();
