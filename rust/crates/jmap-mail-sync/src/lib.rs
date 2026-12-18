@@ -665,6 +665,7 @@ impl MailSync {
     /// mailbox id, is unique only within its own account (RFC 8621 section
     /// 2).
     pub fn message_source_as(&self, account: &Id, uid: &Id) -> Result<Vec<u8>, SyncError> {
+        tracing::trace!(uid = uid.as_ref(), "get_message_sync entry");
         let email = self
             .client
             .email_get(account, std::slice::from_ref(uid), Some(SOURCE_PROPERTIES))?
@@ -685,9 +686,15 @@ impl MailSync {
         // `{name}` in the download template is a filename hint for a browser.
         // Nothing reads it. The uid is safe in a URL: RFC 8620 §1.2 limits an
         // id to URL-safe characters.
-        Ok(self
+        let source = self
             .client
-            .download_blob(account, &blob_id, uid.as_str(), ceiling)?)
+            .download_blob(account, &blob_id, uid.as_str(), ceiling)?;
+        tracing::trace!(
+            uid = uid.as_ref(),
+            size = source.len(),
+            "get_message_sync result"
+        );
+        Ok(source)
     }
 
     /// Writes the keyword change of one message to the server. This is the
@@ -1286,6 +1293,8 @@ impl MailSync {
         let account_id = account.to_string();
         let mailbox_id = mailbox.to_string();
         tracing::debug!(account_id, mailbox_id, "importing message");
+        let size = source.len();
+        tracing::trace!(mailbox_id, size, "append_message_sync entry");
         let upload = self
             .client
             .upload_blob(account, MESSAGE_MEDIA_TYPE, source)
