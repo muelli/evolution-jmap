@@ -73,12 +73,12 @@ use eds_sys::{
     E_SOURCE_EXTENSION_ADDRESS_BOOK, E_SOURCE_EXTENSION_AUTHENTICATION,
     E_SOURCE_EXTENSION_CALENDAR, E_SOURCE_EXTENSION_MEMO_LIST, E_SOURCE_EXTENSION_SECURITY,
     E_SOURCE_EXTENSION_TASK_LIST, ESource, e_binding_bind_property, e_source_address_book_get_type,
-    e_source_authentication_get_type, e_source_calendar_get_type, e_source_memo_list_get_type,
-    e_source_security_get_type, e_source_task_list_get_type,
+    e_source_authentication_get_type, e_source_calendar_get_type, e_source_get_uid,
+    e_source_memo_list_get_type, e_source_security_get_type, e_source_task_list_get_type,
 };
 use glib_sys::gpointer;
 use gobject_sys::G_BINDING_SYNC_CREATE;
-use jmap_backend_core::marshal::extension_if_present;
+use jmap_backend_core::marshal::{extension_if_present, read_string};
 
 use crate::mail_child::{follow_server, jmap_kind_of, mail_service_of};
 
@@ -130,6 +130,17 @@ pub const CREDENTIAL_PROPERTY: &CStr = c"credential-name";
 /// that EDS creates holds what it needs, and removes itself when either object
 /// is finalized.
 pub unsafe fn follow_collection(collection: *mut ESource, child: *mut ESource) {
+    // SAFETY: both sources are valid by the contract of this function. Each
+    // UID is `(transfer none)`.
+    let collection_uid = unsafe { read_string(e_source_get_uid(collection)) };
+    // SAFETY: as above.
+    let child_uid = unsafe { read_string(e_source_get_uid(child)) };
+    tracing::trace!(
+        collection_uid = collection_uid.as_deref(),
+        child_uid = child_uid.as_deref(),
+        "child_added vfunc entered"
+    );
+
     // `e_source_get_extension` and `e_source_has_extension` find only
     // registered children of `E_TYPE_SOURCE_EXTENSION`. A reference to the
     // GType registers it.

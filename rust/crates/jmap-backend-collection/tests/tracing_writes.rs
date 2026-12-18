@@ -29,6 +29,7 @@ use eds_sys::{
 use glib_sys::{GFALSE, GTRUE};
 use gobject_sys::{g_object_ref, g_object_unref};
 use jmap_backend_collection::authenticate::{Login, authenticate_with};
+use jmap_backend_collection::child_added::follow_collection;
 use jmap_backend_collection::collection_source::Server;
 use jmap_backend_collection::create_resource::{
     adopt_created, create_on_server, stored_password_of,
@@ -324,6 +325,33 @@ fn authenticate_with_traces_structured_fields() {
 }
 
 #[test]
+fn authenticate_with_traces_the_account_uid_at_entry() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    with_timeout(|| {
+        let source = TestSource::new("acc-entry-trace").parts(Parts::NONE);
+
+        let mut error = ptr::null_mut();
+        let (_, captured) = capture(|| {
+            let _ = unsafe {
+                authenticate_with(
+                    source.0.as_ptr(),
+                    ptr::null(),
+                    ptr::null_mut(),
+                    &mut error,
+                    |_login| Ok(()),
+                    |_creds| {},
+                )
+            };
+        });
+
+        assert!(
+            has(&captured, Level::TRACE, "account_id", "acc-entry-trace"),
+            "expected account_id at trace on entry to authenticate_with, got {captured:?}"
+        );
+    });
+}
+
+#[test]
 fn authenticate_with_no_parts_traces_fast_path() {
     let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     with_timeout(|| {
@@ -608,6 +636,33 @@ fn remove_obsolete_traces_obsolete_count() {
         assert!(
             has(&captured, Level::DEBUG, "obsolete_count", "0"),
             "expected obsolete_count in remove_obsolete, got {captured:?}"
+        );
+    });
+}
+
+#[test]
+fn follow_collection_traces_the_collection_and_child_uids_at_entry() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    with_timeout(|| {
+        let collection = Source::new("acc-follow-entry");
+        let child = Source::new("child-follow-entry");
+
+        let (_, captured) = capture(|| {
+            unsafe { follow_collection(collection.0, child.0) };
+        });
+
+        assert!(
+            has(
+                &captured,
+                Level::TRACE,
+                "collection_uid",
+                "acc-follow-entry"
+            ),
+            "expected collection_uid at trace on entry to follow_collection, got {captured:?}"
+        );
+        assert!(
+            has(&captured, Level::TRACE, "child_uid", "child-follow-entry"),
+            "expected child_uid at trace on entry to follow_collection, got {captured:?}"
         );
     });
 }

@@ -173,6 +173,10 @@ where
     // SAFETY: `source` is valid and not NULL. Its UID is NULL or a string that it owns.
     let account_id = unsafe { read_string(e_source_get_uid(source)) };
     let account_id_str = account_id.as_deref();
+    tracing::trace!(
+        account_id = account_id_str,
+        "authenticate_sync vfunc entered"
+    );
 
     // Read the parts before the server. See the module documentation.
     // SAFETY: `source` is valid, and the check above makes sure it is not NULL.
