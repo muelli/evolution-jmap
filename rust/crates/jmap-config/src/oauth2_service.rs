@@ -796,6 +796,7 @@ unsafe extern "C" fn get_client_id(
 ) -> *const c_char {
     // SAFETY: EDS calls this vfunc with a valid `source`; it checks that before the call.
     guard("JmapOAuth2Service::get_client_id", ptr::null(), || unsafe {
+        trace_entry("get_client_id", source);
         oauth2::client_id(source)
     })
 }
@@ -808,7 +809,10 @@ unsafe extern "C" fn get_client_secret(
         "JmapOAuth2Service::get_client_secret",
         ptr::null(),
         // SAFETY: EDS calls this vfunc with a valid `source`; it checks that before the call.
-        || unsafe { oauth2::client_secret(source) },
+        || unsafe {
+            trace_entry("get_client_secret", source);
+            oauth2::client_secret(source)
+        },
     )
 }
 
@@ -820,7 +824,10 @@ unsafe extern "C" fn get_authentication_uri(
         "JmapOAuth2Service::get_authentication_uri",
         ptr::null(),
         // SAFETY: EDS calls this vfunc with a valid `source`; it checks that before the call.
-        || unsafe { oauth2::authorization_endpoint(source) },
+        || unsafe {
+            trace_entry("get_authentication_uri", source);
+            oauth2::authorization_endpoint(source)
+        },
     )
 }
 
@@ -832,7 +839,10 @@ unsafe extern "C" fn get_refresh_uri(
         "JmapOAuth2Service::get_refresh_uri",
         ptr::null(),
         // SAFETY: EDS calls this vfunc with a valid `source`; it checks that before the call.
-        || unsafe { oauth2::token_endpoint(source) },
+        || unsafe {
+            trace_entry("get_refresh_uri", source);
+            oauth2::token_endpoint(source)
+        },
     )
 }
 
@@ -844,8 +854,24 @@ unsafe extern "C" fn get_redirect_uri(
         "JmapOAuth2Service::get_redirect_uri",
         ptr::null(),
         // SAFETY: EDS calls this vfunc with a valid `source`; it checks that before the call.
-        || unsafe { oauth2::redirect_uri(source) },
+        || unsafe {
+            trace_entry("get_redirect_uri", source);
+            oauth2::redirect_uri(source)
+        },
     )
+}
+
+/// Traces the source uid at the entry of a getter vfunc, before it reads any
+/// value. Never logs a client secret or a URI: only the vfunc name and uid.
+///
+/// # Safety
+///
+/// `source` must be a valid `ESource`, as each getter vfunc's own contract
+/// requires.
+unsafe fn trace_entry(vfunc: &str, source: *mut ESource) {
+    // SAFETY: the caller's contract applies.
+    let uid = unsafe { read_string(e_source_get_uid(source)) };
+    tracing::trace!(account_uid = uid.as_deref(), vfunc, "vfunc entered");
 }
 
 #[cfg(test)]

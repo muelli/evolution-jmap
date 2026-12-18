@@ -276,7 +276,9 @@ mod own_oauth2_service {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use eds_sys::{
-        EOAuth2Services, e_oauth2_service_prepare_authentication_uri_query,
+        EOAuth2Services, e_oauth2_service_get_authentication_uri, e_oauth2_service_get_client_id,
+        e_oauth2_service_get_client_secret, e_oauth2_service_get_redirect_uri,
+        e_oauth2_service_get_refresh_uri, e_oauth2_service_prepare_authentication_uri_query,
         e_oauth2_service_prepare_get_token_form, e_oauth2_service_prepare_refresh_token_form,
         e_oauth2_services_new,
     };
@@ -429,5 +431,49 @@ mod own_oauth2_service {
             g_hash_table_destroy(form);
             g_hash_table_destroy(refresh_form);
         }
+    }
+
+    #[test]
+    fn getters_trace_the_account_uid_on_entry() {
+        let registry = unsafe { e_oauth2_services_new() };
+        let service = service_in(registry);
+        let source = OwnedSource::new("oauth2-getters-entry");
+        unsafe { oauth2::apply(source.as_ptr(), &test_config()) };
+
+        let (_, captured) = capture(|| unsafe {
+            e_oauth2_service_get_client_id(service, source.as_ptr());
+            e_oauth2_service_get_client_secret(service, source.as_ptr());
+            e_oauth2_service_get_authentication_uri(service, source.as_ptr());
+            e_oauth2_service_get_refresh_uri(service, source.as_ptr());
+            e_oauth2_service_get_redirect_uri(service, source.as_ptr());
+        });
+
+        for vfunc in [
+            "get_client_id",
+            "get_client_secret",
+            "get_authentication_uri",
+            "get_refresh_uri",
+            "get_redirect_uri",
+        ] {
+            assert!(
+                has(&captured, Level::TRACE, "vfunc", vfunc),
+                "expected a TRACE vfunc={vfunc} entry, got {captured:?}"
+            );
+        }
+        assert!(
+            has(
+                &captured,
+                Level::TRACE,
+                "account_uid",
+                "oauth2-getters-entry"
+            ),
+            "expected account_uid at trace on getter entry, got {captured:?}"
+        );
+        assert!(
+            !captured
+                .iter()
+                .any(|(_, _, value)| value.contains("s3cret")),
+            "a client secret value must never appear in a trace, got {captured:?}"
+        );
     }
 }
