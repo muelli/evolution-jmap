@@ -380,3 +380,65 @@ fn connect_from_source_traces_structured_fields() {
         "expected address_book_id in connect, got {captured:?}"
     );
 }
+
+#[test]
+fn load_contact_traces_the_uid_at_entry() {
+    let fixture = Fixture::start();
+    let sync = fixture.sync();
+
+    let uid = CString::new("no-such-contact").unwrap();
+    let mut out_contact = ptr::null_mut();
+    let mut out_extra: *mut gchar = ptr::null_mut();
+    let mut error = ptr::null_mut();
+
+    let (_, captured) = capture(|| {
+        let _ = unsafe {
+            ops::load_contact(
+                &sync,
+                uid.as_ptr(),
+                ptr::null(),
+                &mut out_contact,
+                &mut out_extra,
+                &mut error,
+            )
+        };
+    });
+
+    unsafe {
+        if !error.is_null() {
+            glib_sys::g_error_free(error);
+        }
+        if !out_extra.is_null() {
+            g_free(out_extra.cast());
+        }
+    }
+
+    assert!(
+        has(&captured, Level::TRACE, "uid", "no-such-contact"),
+        "expected uid at TRACE on load_contact entry, got {captured:?}"
+    );
+}
+
+#[test]
+fn remove_contact_traces_the_uid_at_entry() {
+    let fixture = Fixture::start();
+    let sync = fixture.sync();
+
+    let uid = CString::new("no-such-contact").unwrap();
+    let mut error = ptr::null_mut();
+
+    let (_, captured) = capture(|| {
+        let _ = unsafe { ops::remove_contact(&sync, uid.as_ptr(), &mut error) };
+    });
+
+    unsafe {
+        if !error.is_null() {
+            glib_sys::g_error_free(error);
+        }
+    }
+
+    assert!(
+        has(&captured, Level::TRACE, "uid", "no-such-contact"),
+        "expected uid at TRACE on remove_contact entry, got {captured:?}"
+    );
+}

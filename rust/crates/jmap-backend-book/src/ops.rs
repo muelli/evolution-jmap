@@ -421,7 +421,14 @@ pub unsafe fn remove_contact(
     let account_id = sync.account_id().as_str();
     let address_book_id = sync.address_book_id().as_str();
     // SAFETY: the caller guarantees a valid string or NULL.
-    let Some(uid) = (unsafe { read_string(uid) }) else {
+    let raw_uid = unsafe { read_string(uid) };
+    tracing::trace!(
+        account_id,
+        address_book_id,
+        uid = raw_uid.as_deref(),
+        "remove_contact vfunc entered"
+    );
+    let Some(uid) = raw_uid else {
         tracing::debug!(
             account_id,
             address_book_id,
