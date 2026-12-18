@@ -542,6 +542,9 @@ where
 
     // SAFETY: `source` is a valid ESource, checked non-NULL above.
     let account_id = unsafe { crate::marshal::read_string(eds_sys::e_source_get_uid(source)) };
+    if let Some(account_id) = account_id.as_deref() {
+        tracing::trace!(collection = %kind, account_id, "connect_sync entered");
+    }
 
     // SAFETY: `source` is a valid ESource, checked non-NULL above.
     let config = match unsafe { SourceConfig::from_source(source) } {

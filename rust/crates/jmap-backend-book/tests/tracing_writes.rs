@@ -382,6 +382,31 @@ fn connect_from_source_traces_structured_fields() {
 }
 
 #[test]
+fn connect_traces_the_account_uid_at_entry() {
+    let fixture = Fixture::start();
+    let source = TestSource::new(fixture.server.origin());
+    let mut auth_result = E_SOURCE_AUTHENTICATION_REJECTED;
+    let mut error = ptr::null_mut();
+
+    let (_, captured) = capture(|| {
+        let _ = unsafe {
+            connect::connect(
+                source.0.as_ptr(),
+                ptr::null(),
+                ptr::null_mut(),
+                &mut auth_result,
+                &mut error,
+            )
+        };
+    });
+
+    assert!(
+        has(&captured, Level::TRACE, "account_id", "jmap-tracing-source"),
+        "expected the source uid at TRACE on connect_sync entry, got {captured:?}"
+    );
+}
+
+#[test]
 fn load_contact_traces_the_uid_at_entry() {
     let fixture = Fixture::start();
     let sync = fixture.sync();
