@@ -442,7 +442,14 @@ pub unsafe fn remove_component(
     let account_id = sync.account_id().as_str();
     let calendar_id = sync.calendar_id().as_str();
     // SAFETY: Caller guarantees valid string or null.
-    let Some(uid) = (unsafe { read_string(uid) }) else {
+    let raw_uid = unsafe { read_string(uid) };
+    tracing::trace!(
+        account_id,
+        calendar_id,
+        uid = raw_uid.as_deref(),
+        "remove_component vfunc entered"
+    );
+    let Some(uid) = raw_uid else {
         tracing::debug!(
             account_id,
             calendar_id,

@@ -528,3 +528,27 @@ fn on_source_changed_traces_structured_fields() {
         "expected calendar_id in on_source_changed, got {captured:?}"
     );
 }
+
+#[test]
+fn remove_component_traces_the_uid_at_entry() {
+    let fixture = Fixture::start();
+    let sync = fixture.sync();
+
+    let uid = CString::new("no-such-component").unwrap();
+    let mut error = ptr::null_mut();
+
+    let (_, captured) = capture(|| {
+        let _ = unsafe { ops::remove_component(&sync, uid.as_ptr(), Itip::Send, &mut error) };
+    });
+
+    unsafe {
+        if !error.is_null() {
+            glib_sys::g_error_free(error);
+        }
+    }
+
+    assert!(
+        has(&captured, Level::TRACE, "uid", "no-such-component"),
+        "expected uid at TRACE on remove_component entry, got {captured:?}"
+    );
+}
