@@ -1130,7 +1130,7 @@ pub unsafe fn seed_existing(collection: *mut ESource, source: *mut ESource, addr
 unsafe extern "C" fn check_complete(backend: *mut EMailConfigServiceBackend) -> gboolean {
     guard("check_complete", GFALSE, || {
         // SAFETY: a live backend of this class, which is what Evolution
-        // dispatches through this slot. Both are `(transfer none)`: the
+        // dispatches through this slot. All three are `(transfer none)`: the
         // backend's own references, which live longer than this call.
         let (collection, source, page) = unsafe {
             (
@@ -1140,44 +1140,80 @@ unsafe extern "C" fn check_complete(backend: *mut EMailConfigServiceBackend) -> 
             )
         };
 
-        // Narrow the collection to the address that the user typed, if the page
-        // has it. `setup_defaults` is the Evolution hook for this, but it does
-        // not run when the user edits an autoconfig result and changes the
-        // server type to JMAP. Also, when `insert_widgets` constructs the
-        // widgets, the page has no address yet. Evolution calls
-        // `check_complete` after each change to the page, thus after the
-        // address is available. On that path, this is the reliable location
-        // for the narrow. `setup` writes only when the address is different
-        // from the address in the collection. Thus it does nothing after the
-        // first narrow. It does not overwrite a host that the user corrected,
-        // unless the user also changed the related address.
-        if !page.is_null() {
-            // SAFETY: `page` is the backend's own live page, checked non-NULL
-            // above; the address is `(transfer none)`: a NUL-terminated string
-            // that the page owns, which `read_string` copies.
-            let address =
-                unsafe { read_string(e_mail_config_service_page_get_email_address(page)) };
-            if let Some(address) = address.filter(|a| !a.trim().is_empty()) {
-                // SAFETY: `collection` and `source` are each NULL or one of the
-                // backend's live sources; both functions accept NULL and keep
-                // nothing after the call. `seed_existing` copies the real
-                // server of an existing standalone account before `setup`
-                // would replace it with an address-derived guess; see its doc.
-                if !unsafe { seed_existing(collection, source, &address) } {
-                    // SAFETY: as above.
-                    unsafe { setup(collection, &address) };
-                }
-            }
-        }
-
-        // SAFETY: NULL or the backend's live collection source, which is
-        // exactly what `is_complete` documents.
-        if unsafe { is_complete(collection) } {
+        // SAFETY: each pointer is NULL or one of the backend's own live
+        // objects, which `check_complete_for` accepts.
+        if unsafe { check_complete_for(collection, source, page) } {
             GTRUE
         } else {
             GFALSE
         }
     })
+}
+
+/// The deciding part of the `check_complete` vfunc above: the narrow and the
+/// completeness check, over plain pointers instead of a live backend
+/// instance. `tests/backend.rs` cannot call the vfunc itself (this crate's
+/// test binary has no display, so it cannot construct a live
+/// `EMailConfigServiceBackend`); this function is what `tests/tracing_writes.rs`
+/// calls instead.
+///
+/// # Safety
+///
+/// `collection` and `source` must each be NULL or a valid `ESource`; `page`
+/// must be NULL or a valid `EMailConfigServicePage`. This function only reads
+/// them and keeps nothing after the call.
+pub unsafe fn check_complete_for(
+    collection: *mut ESource,
+    source: *mut ESource,
+    page: *mut EMailConfigServicePage,
+) -> bool {
+    // SAFETY: a source's UID is NULL or a string it owns; NULL stays None.
+    let collection_uid = (!collection.is_null())
+        .then(|| unsafe { read_string(e_source_get_uid(collection)) })
+        .flatten();
+    // SAFETY: as above.
+    let source_uid = (!source.is_null())
+        .then(|| unsafe { read_string(e_source_get_uid(source)) })
+        .flatten();
+    tracing::trace!(
+        collection_uid = collection_uid.as_deref(),
+        source_uid = source_uid.as_deref(),
+        "check_complete vfunc entered"
+    );
+
+    // Narrow the collection to the address that the user typed, if the page
+    // has it. `setup_defaults` is the Evolution hook for this, but it does
+    // not run when the user edits an autoconfig result and changes the
+    // server type to JMAP. Also, when `insert_widgets` constructs the
+    // widgets, the page has no address yet. Evolution calls
+    // `check_complete` after each change to the page, thus after the
+    // address is available. On that path, this is the reliable location
+    // for the narrow. `setup` writes only when the address is different
+    // from the address in the collection. Thus it does nothing after the
+    // first narrow. It does not overwrite a host that the user corrected,
+    // unless the user also changed the related address.
+    if !page.is_null() {
+        // SAFETY: `page` is checked non-NULL above; the address is
+        // `(transfer none)`: a NUL-terminated string that the page owns,
+        // which `read_string` copies.
+        let address = unsafe { read_string(e_mail_config_service_page_get_email_address(page)) };
+        if let Some(address) = address.filter(|a| !a.trim().is_empty()) {
+            // SAFETY: `collection` and `source` are each NULL or a valid
+            // source by the contract of this function; both functions accept
+            // NULL and keep nothing after the call. `seed_existing` copies
+            // the real server of an existing standalone account before
+            // `setup` would replace it with an address-derived guess; see its
+            // doc.
+            if !unsafe { seed_existing(collection, source, &address) } {
+                // SAFETY: as above.
+                unsafe { setup(collection, &address) };
+            }
+        }
+    }
+
+    // SAFETY: NULL or a valid source by the contract of this function, which
+    // is exactly what `is_complete` documents.
+    unsafe { is_complete(collection) }
 }
 
 /// Tells if a commit can accept the account in `collection`. This is the

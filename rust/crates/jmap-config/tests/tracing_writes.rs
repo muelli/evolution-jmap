@@ -10,7 +10,7 @@
 use jmap_backend_core::source::OwnedSource;
 use jmap_client::resolver::{Resolver, SrvTarget};
 use jmap_client::transport::UreqTransport;
-use jmap_config::backend::commit;
+use jmap_config::backend::{check_complete_for, commit};
 use jmap_config::config_lookup::probe_host;
 use jmap_config::oauth2_setup::discover_and_register;
 use jmap_mock::MockServer;
@@ -175,6 +175,39 @@ fn commit_traces_the_collection_and_source_uids_at_entry() {
     assert!(
         has(&captured, Level::TRACE, "source_uid", "mail-commit-entry"),
         "expected source_uid at trace on entry to commit, got {captured:?}"
+    );
+}
+
+#[test]
+fn check_complete_for_traces_the_collection_and_source_uids_at_entry() {
+    let collection = OwnedSource::new("acc-check-complete-entry");
+    let source = OwnedSource::new("mail-check-complete-entry");
+
+    let (_, captured) = capture(|| {
+        // SAFETY: both are valid, live `ESource` instances; a NULL page skips
+        // the narrow and is accepted by contract.
+        let _ = unsafe {
+            check_complete_for(collection.as_ptr(), source.as_ptr(), std::ptr::null_mut())
+        };
+    });
+
+    assert!(
+        has(
+            &captured,
+            Level::TRACE,
+            "collection_uid",
+            "acc-check-complete-entry"
+        ),
+        "expected collection_uid at trace on entry to check_complete_for, got {captured:?}"
+    );
+    assert!(
+        has(
+            &captured,
+            Level::TRACE,
+            "source_uid",
+            "mail-check-complete-entry"
+        ),
+        "expected source_uid at trace on entry to check_complete_for, got {captured:?}"
     );
 }
 
