@@ -199,6 +199,14 @@ unsafe extern "C" fn dup_resource_id(
 ) -> *mut gchar {
     let _ = backend;
     guard("dup_resource_id", ptr::null_mut(), || {
+        // SAFETY: EDS gives one of its own sources, alive for the call. The
+        // uid is `(transfer none)`.
+        let child_uid = unsafe { read_string(e_source_get_uid(child_source)) };
+        tracing::trace!(
+            child_uid = child_uid.as_deref(),
+            "dup_resource_id vfunc entered"
+        );
+
         // SAFETY: EDS gives one of its own sources, alive for the call.
         let id_opt = unsafe { resource_id_of(child_source) };
         tracing::debug!(

@@ -36,6 +36,8 @@ use gobject_sys::{
 };
 use jmap_backend_collection::backend::{JmapCollectionBackend, JmapCollectionBackendClass};
 use jmap_backend_core::subclass::{ObjectSubclass, register_static};
+use jmap_tracing_capture::{capture, has};
+use tracing::Level;
 
 mod common;
 use common::{with_timeout, with_timeout_duration};
@@ -234,6 +236,29 @@ fn the_installed_vfunc_answers_with_the_kind_as_well_as_the_identity() {
                 .as_deref(),
             Some("calendar:X1"),
             "an address book and a calendar of one JMAP id must not answer alike"
+        );
+    });
+}
+
+#[test]
+fn dup_resource_id_traces_the_child_uid_at_entry() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    with_timeout(|| {
+        let class = Class::get();
+        let child = Source::new(E_SOURCE_EXTENSION_ADDRESS_BOOK.to_str().unwrap(), "X1");
+
+        let (_, captured) = capture(|| {
+            class.dup_resource_id(child.0);
+        });
+
+        assert!(
+            has(
+                &captured,
+                Level::TRACE,
+                "child_uid",
+                "jmap-collection-child"
+            ),
+            "expected child_uid at trace on entry to dup_resource_id, got {captured:?}"
         );
     });
 }
