@@ -180,6 +180,11 @@ and calendar in each such account. Mail in a shared account does not appear.
 - The child appears also if `isSubscribed` is `false`. A sharee often cannot
   change `isSubscribed`, and Evolution has no control for it.
 - If the owner withdraws the share, the next populate removes the child.
+- A share or a withdrawal while Evolution runs shows at the next refresh of
+  the account (`[Refresh]` of the account source, 60 minutes if not set). The
+  backend then logs in again with the credentials of its last login. It does
+  not ask for a password. Before the first login of the session, a refresh
+  does nothing.
 
 `[Resource] Identity` of a shared child is `<accountId>/<collectionId>`.
 The address book and calendar backends use it to find the account. An

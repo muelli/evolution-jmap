@@ -68,6 +68,7 @@ use crate::deferred_delete::{PendingChild, delete_later, watch};
 use crate::delete_resource::{DeleteError, delete_on_server, doomed_of, offer_deletion};
 use crate::fan_out::{Collection, Populated, fan_out};
 use crate::populate::Populating;
+use crate::refresh::{remember_login, watch_refresh};
 use crate::removal::remove_source;
 use crate::resource_id::resource_id_of;
 use crate::source_changed::{AccountWatch, login_fingerprint};
@@ -268,8 +269,8 @@ unsafe extern "C" fn populate(backend: *mut ECollectionBackend) {
 
         // Do these two steps before the body and in this order, as
         // `ews_backend_populate` does. First, mark the settings unproven until
-        // a fan-out succeeds. Then connect the handler once, in the first
-        // populate only.
+        // a fan-out succeeds. Then connect the handler and add the refresh
+        // timeout once, in the first populate only.
         // SAFETY: EDS dispatched this vfunc on an instance of this type.
         if let Some(watch) = unsafe { watch_of(backend) } {
             watch.populating(login);
@@ -277,7 +278,10 @@ unsafe extern "C" fn populate(backend: *mut ECollectionBackend) {
                 // SAFETY: the account source that EDS owns, alive at least as
                 // long as the backend that references it. The backend is the
                 // one on which EDS dispatched this vfunc.
-                unsafe { connect_account_changed(source, backend) };
+                unsafe {
+                    connect_account_changed(source, backend);
+                    watch_refresh(source, backend.cast());
+                }
             }
         }
 
@@ -563,14 +567,18 @@ unsafe extern "C" fn authenticate_sync(
     // SAFETY: `error` is what an EDS vfunc receives: NULL or a pointer to a
     // NULL `GError`. `authenticate_with` sets it only on paths that then
     // return. Thus a panic cannot unwind past a set error into the guard,
-    // where one `GError` would overwrite another.
+    // where one `GError` would overwrite another. `backend` and `credentials`
+    // are those of the vfunc, live for the call.
     unsafe {
-        guard_value(
+        let result = guard_value(
             "authenticate_sync",
             error,
             E_SOURCE_AUTHENTICATION_ERROR,
             authenticate,
-        )
+        );
+        // The refresh timeout logs in again with these credentials.
+        remember_login(backend, credentials, result);
+        result
     }
 }
 

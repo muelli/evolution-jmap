@@ -1,0 +1,270 @@
+// SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// Tests for `crate::refresh`: the refresh timeout of the account logs in again
+// with the credentials of the last accepted login.
+//
+// A real `ECollectionBackend` needs a running `evolution-source-registry`, so
+// these tests use a small `EBackend` subclass. Its `authenticate_sync` records
+// the user name that it gets. The `EBackend` part is real: the online state,
+// `e_backend_schedule_authenticate` and its thread are those of EDS.
+
+use std::ffi::{CStr, CString};
+use std::ptr;
+use std::sync::{Mutex, OnceLock};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use eds_sys::{
+    E_SOURCE_AUTHENTICATION_ACCEPTED, E_SOURCE_AUTHENTICATION_REJECTED, EBackend, EBackendClass,
+    ENamedParameters, ESource, ESourceAuthenticationResult, e_backend_get_type,
+    e_backend_set_online, e_named_parameters_free, e_named_parameters_get, e_named_parameters_new,
+    e_named_parameters_set, e_source_new_with_uid, e_source_refresh_force_timeout,
+};
+use gio_sys::{GCancellable, GTlsCertificateFlags};
+use glib_sys::{GError, GFALSE, GTRUE, gchar, gpointer};
+use gobject_sys::{g_object_new, g_object_unref, g_type_register_static_simple};
+use jmap_backend_collection::refresh::{recall_login, remember_login, watch_refresh};
+
+mod common;
+use common::with_timeout;
+
+/// One entry for each `authenticate_sync` call: the backend address and the
+/// user name of the credentials.
+static LOGINS: Mutex<Vec<(usize, Option<String>)>> = Mutex::new(Vec::new());
+
+unsafe extern "C" fn record_login(
+    backend: *mut EBackend,
+    credentials: *const ENamedParameters,
+    _out_certificate_pem: *mut *mut gchar,
+    _out_certificate_errors: *mut GTlsCertificateFlags,
+    _cancellable: *mut GCancellable,
+    _error: *mut *mut GError,
+) -> ESourceAuthenticationResult {
+    // SAFETY: EDS gives a live `ENamedParameters` or NULL.
+    let user = unsafe { user_of(credentials) };
+    LOGINS.lock().unwrap().push((backend as usize, user));
+    E_SOURCE_AUTHENTICATION_ACCEPTED
+}
+
+/// The `username` of `credentials`.
+///
+/// # Safety
+///
+/// `credentials` must be NULL or a live `ENamedParameters`.
+unsafe fn user_of(credentials: *const ENamedParameters) -> Option<String> {
+    if credentials.is_null() {
+        return None;
+    }
+    // SAFETY: the contract above. The value is `(transfer none)`.
+    let value = unsafe { e_named_parameters_get(credentials, c"username".as_ptr()) };
+    // SAFETY: NULL or a NUL-terminated string that `credentials` owns.
+    (!value.is_null()).then(|| {
+        unsafe { CStr::from_ptr(value) }
+            .to_string_lossy()
+            .into_owned()
+    })
+}
+
+unsafe extern "C" fn class_init(class: gpointer, _data: gpointer) {
+    // SAFETY: GLib gives the class struct of the type below.
+    let class = unsafe { &mut *class.cast::<EBackendClass>() };
+    class.authenticate_sync = Some(record_login);
+}
+
+fn recording_backend_type() -> glib_sys::GType {
+    static TYPE: OnceLock<glib_sys::GType> = OnceLock::new();
+    *TYPE.get_or_init(|| {
+        // SAFETY: a unique type name and the exact sizes of the parent structs.
+        unsafe {
+            g_type_register_static_simple(
+                e_backend_get_type(),
+                c"JmapCollectionTestRecordingBackend".as_ptr(),
+                size_of::<EBackendClass>() as u32,
+                Some(class_init),
+                size_of::<EBackend>() as u32,
+                None,
+                0,
+            )
+        }
+    })
+}
+
+/// An account source and an online recording backend for it.
+struct Account {
+    source: *mut ESource,
+    backend: *mut EBackend,
+}
+
+// SAFETY: the tests use both objects from one thread at a time; GObject
+// reference counts are atomic.
+unsafe impl Send for Account {}
+
+impl Account {
+    fn new(uid: &str) -> Self {
+        let uid = CString::new(uid).unwrap();
+        // SAFETY: a new source with no backing file and no registry.
+        let source =
+            unsafe { e_source_new_with_uid(uid.as_ptr(), ptr::null_mut(), ptr::null_mut()) };
+        assert!(!source.is_null());
+        // SAFETY: a registered `EBackend` subclass; "source" is its
+        // construct-only property, and the list ends with NULL.
+        let backend = unsafe {
+            g_object_new(
+                recording_backend_type(),
+                c"source".as_ptr(),
+                source,
+                ptr::null::<gchar>(),
+            )
+        }
+        .cast::<EBackend>();
+        assert!(!backend.is_null());
+        // SAFETY: a live backend. The test machine can have no network.
+        unsafe { e_backend_set_online(backend, GTRUE) };
+        Account { source, backend }
+    }
+
+    fn remember(&self, user: &str, result: ESourceAuthenticationResult) {
+        let user = CString::new(user).unwrap();
+        // SAFETY: a new parameters object, freed after the call.
+        unsafe {
+            let credentials = e_named_parameters_new();
+            e_named_parameters_set(credentials, c"username".as_ptr(), user.as_ptr());
+            remember_login(self.backend, credentials, result);
+            e_named_parameters_free(credentials);
+        }
+    }
+
+    fn logins(&self) -> Vec<Option<String>> {
+        let key = self.backend as usize;
+        LOGINS
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(backend, _)| *backend == key)
+            .map(|(_, user)| user.clone())
+            .collect()
+    }
+
+    /// The logins of this backend, after a wait for the first one or for
+    /// `quiet` with none.
+    fn logins_after(&self, quiet: Duration) -> Vec<Option<String>> {
+        let end = Instant::now() + quiet;
+        while self.logins().is_empty() && Instant::now() < end {
+            thread::sleep(Duration::from_millis(20));
+        }
+        self.logins()
+    }
+
+    fn tick(&self) {
+        // SAFETY: a live source. The callbacks run in this call.
+        unsafe { e_source_refresh_force_timeout(self.source) };
+    }
+}
+
+impl Drop for Account {
+    fn drop(&mut self) {
+        // SAFETY: each pointer holds one reference of this struct. NULL after
+        // a test released the backend itself.
+        unsafe {
+            if !self.backend.is_null() {
+                g_object_unref(self.backend.cast());
+            }
+            g_object_unref(self.source.cast());
+        }
+    }
+}
+
+#[test]
+fn a_tick_after_an_accepted_login_logs_in_again_with_its_credentials() {
+    with_timeout(|| {
+        let account = Account::new("refresh-accepted");
+        account.remember("refresh-accepted-user", E_SOURCE_AUTHENTICATION_ACCEPTED);
+        // SAFETY: both objects are live.
+        unsafe { watch_refresh(account.source, account.backend) };
+        account.tick();
+        assert_eq!(
+            account.logins_after(Duration::from_secs(5)),
+            vec![Some("refresh-accepted-user".to_owned())]
+        );
+    });
+}
+
+#[test]
+fn a_tick_before_any_accepted_login_logs_in_nothing() {
+    with_timeout(|| {
+        let account = Account::new("refresh-rejected");
+        account.remember("refresh-rejected-user", E_SOURCE_AUTHENTICATION_REJECTED);
+        // SAFETY: both objects are live.
+        unsafe { watch_refresh(account.source, account.backend) };
+        account.tick();
+        assert_eq!(
+            account.logins_after(Duration::from_millis(500)),
+            Vec::<Option<String>>::new()
+        );
+    });
+}
+
+#[test]
+fn a_tick_while_offline_logs_in_nothing() {
+    with_timeout(|| {
+        let account = Account::new("refresh-offline");
+        account.remember("refresh-offline-user", E_SOURCE_AUTHENTICATION_ACCEPTED);
+        // SAFETY: both objects are live.
+        unsafe {
+            watch_refresh(account.source, account.backend);
+            e_backend_set_online(account.backend, GFALSE);
+        }
+        account.tick();
+        assert_eq!(
+            account.logins_after(Duration::from_millis(500)),
+            Vec::<Option<String>>::new()
+        );
+    });
+}
+
+#[test]
+fn a_tick_after_the_backend_is_gone_does_nothing() {
+    with_timeout(|| {
+        let mut account = Account::new("refresh-gone");
+        account.remember("refresh-gone-user", E_SOURCE_AUTHENTICATION_ACCEPTED);
+        let key = account.backend as usize;
+        // SAFETY: both objects are live. Then the test releases its only
+        // reference of the backend, and the source stays.
+        unsafe {
+            watch_refresh(account.source, account.backend);
+            g_object_unref(account.backend.cast());
+        }
+        account.backend = ptr::null_mut();
+        account.tick();
+        thread::sleep(Duration::from_millis(300));
+        assert!(
+            LOGINS
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|(backend, _)| *backend != key)
+        );
+    });
+}
+
+#[test]
+fn the_last_accepted_login_replaces_the_one_before_and_a_rejected_one_does_not() {
+    with_timeout(|| {
+        let account = Account::new("refresh-replace");
+        // SAFETY: a live backend; each recalled copy is freed here.
+        let recalled = || unsafe {
+            let copy = recall_login(account.backend);
+            let user = user_of(copy);
+            if !copy.is_null() {
+                e_named_parameters_free(copy);
+            }
+            user
+        };
+        assert_eq!(recalled(), None);
+        account.remember("first", E_SOURCE_AUTHENTICATION_ACCEPTED);
+        account.remember("second", E_SOURCE_AUTHENTICATION_ACCEPTED);
+        account.remember("wrong", E_SOURCE_AUTHENTICATION_REJECTED);
+        assert_eq!(recalled(), Some("second".to_owned()));
+    });
+}

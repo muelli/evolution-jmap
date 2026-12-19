@@ -1,0 +1,210 @@
+// SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! The fan-out again on the refresh interval of the account, so that a share
+//! granted while Evolution runs appears without a restart.
+//!
+//! EDS runs a populate of a collection at construction, for the three
+//! enabled-toggles, for a manual refresh, and at most once per 24 hours when
+//! the account goes online (see [`crate::source_changed`]). No timer runs it.
+//! A new shared account is visible only in a new session document, and only a
+//! fan-out reads one. Stalwart sends the sharee no push for a share. Thus,
+//! without this module, a share appears only at the next login of the sharee.
+//!
+//! ## Why a new login, not a populate
+//!
+//! A populate asks EDS for the password of the account. For a user who did not
+//! save the password, that is a prompt. A timer must not show a prompt every
+//! hour. Thus this module keeps the credentials of the last accepted login and
+//! gives them back to `e_backend_schedule_authenticate`. The `EBookMetaBackend`
+//! of EDS keeps its last credentials for its own refresh in the same way.
+//! Before the first accepted login there is nothing to keep, and a tick does
+//! nothing. The populate that EDS runs is then responsible for the login.
+//!
+//! ## The interval
+//!
+//! The timeout comes from `e_source_refresh_add_timeout` on the account source.
+//! It uses the `[Refresh]` group of the account: enabled, every 60 minutes, if
+//! the account does not set other values. EDS does not call it for a disabled
+//! account. A tick also does nothing while the backend is offline.
+//!
+//! ## Why a weak reference, and no removal of the timeout
+//!
+//! The registry server holds the account source, and the source holds the
+//! timeout. Both can live longer than the backend. The timeout holds a
+//! `GWeakRef` to the backend, so a tick after the dispose of the backend finds
+//! no backend and does nothing. The timeout ends with the source.
+
+use eds_sys::{
+    E_SOURCE_AUTHENTICATION_ACCEPTED, EBackend, ENamedParameters, ESource,
+    ESourceAuthenticationResult, e_backend_get_online, e_backend_schedule_authenticate,
+    e_named_parameters_free, e_named_parameters_new_clone, e_source_refresh_add_timeout,
+};
+use glib_sys::{GFALSE, GQuark, g_quark_from_static_string, gpointer};
+use gobject_sys::{
+    GWeakRef, g_object_dup_qdata, g_object_set_qdata_full, g_object_unref, g_weak_ref_clear,
+    g_weak_ref_get, g_weak_ref_init,
+};
+use jmap_backend_core::trampoline::guard;
+
+/// What one tick of the refresh timeout does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tick {
+    /// The backend is gone. The source can live longer than the backend.
+    NoBackend,
+    /// The backend is offline. A login would only fail.
+    Offline,
+    /// No login was accepted yet, so there are no credentials to give again.
+    NoLogin,
+    /// A new login, with the credentials of the last accepted one.
+    Authenticate,
+}
+
+/// The qdata key of the credentials of the last accepted login.
+fn last_login_key() -> GQuark {
+    // SAFETY: a static NUL-terminated string. GLib interns it one time.
+    unsafe { g_quark_from_static_string(c"jmap-collection-last-login".as_ptr()) }
+}
+
+/// Keeps a copy of `credentials` on `backend` when EDS accepted the login.
+///
+/// The qdata frees the copy that it replaces, and the last copy when the
+/// backend finalizes. The copy holds a password for a password account. The
+/// backend gets that password from EDS for each login anyway.
+///
+/// # Safety
+///
+/// `backend` must be a live `EBackend`. `credentials` must be NULL or a live
+/// `ENamedParameters`.
+pub unsafe fn remember_login(
+    backend: *mut EBackend,
+    credentials: *const ENamedParameters,
+    result: ESourceAuthenticationResult,
+) {
+    if result != E_SOURCE_AUTHENTICATION_ACCEPTED {
+        return;
+    }
+    // SAFETY: the contract above. The clone accepts NULL and gives an empty
+    // set, which is the login of an OAuth 2.0 or anonymous account. GLib calls
+    // `free_parameters` on the copy exactly one time.
+    unsafe {
+        let copy = e_named_parameters_new_clone(credentials);
+        g_object_set_qdata_full(
+            backend.cast(),
+            last_login_key(),
+            copy.cast(),
+            Some(free_parameters),
+        );
+    }
+}
+
+/// A copy of the credentials of the last accepted login of `backend`, or
+/// NULL. Free the copy with `e_named_parameters_free`.
+///
+/// The copy is made under the qdata lock of GLib. Thus a login that replaces
+/// the credentials on the authentication thread cannot free them during the
+/// copy.
+///
+/// # Safety
+///
+/// `backend` must be a live `EBackend`.
+pub unsafe fn recall_login(backend: *mut EBackend) -> *mut ENamedParameters {
+    // SAFETY: the contract above. `clone_parameters` gets only the values that
+    // `remember_login` stored.
+    unsafe {
+        g_object_dup_qdata(
+            backend.cast(),
+            last_login_key(),
+            Some(clone_parameters),
+            std::ptr::null_mut(),
+        )
+    }
+    .cast()
+}
+
+/// Adds the refresh timeout (see [`Tick`]) to the account `source`, for
+/// `backend`. Returns the id of the timeout.
+///
+/// # Safety
+///
+/// `source` must be a live `ESource` and `backend` a live `EBackend`.
+pub unsafe fn watch_refresh(source: *mut ESource, backend: *mut EBackend) -> u32 {
+    let weak = Box::into_raw(Box::new(GWeakRef {
+        priv_: gobject_sys::GWeakRef_priv {
+            p: std::ptr::null_mut(),
+        },
+    }));
+    // SAFETY: the contract above. `weak` is a new, zeroed `GWeakRef`, as
+    // `g_weak_ref_init` requires. EDS calls `free_weak` on it exactly one time,
+    // when the timeout is removed or the source finalizes. A NULL context
+    // attaches the timeout to the default main context, where the registry
+    // server runs its populate.
+    unsafe {
+        g_weak_ref_init(weak, backend.cast());
+        e_source_refresh_add_timeout(
+            source,
+            std::ptr::null_mut(),
+            Some(on_refresh),
+            weak.cast(),
+            Some(free_weak),
+        )
+    }
+}
+
+/// One tick of the refresh timeout. See [`Tick`] and the module documentation.
+unsafe extern "C" fn on_refresh(_source: *mut ESource, data: gpointer) {
+    guard("refresh tick", (), || {
+        // SAFETY: `data` is the `GWeakRef` of `watch_refresh`, alive until
+        // `free_weak`. A strong reference from it is released below.
+        let tick = unsafe {
+            let backend = g_weak_ref_get(data.cast()).cast::<EBackend>();
+            let tick = if backend.is_null() {
+                Tick::NoBackend
+            } else if e_backend_get_online(backend) == GFALSE {
+                Tick::Offline
+            } else {
+                let credentials = recall_login(backend);
+                if credentials.is_null() {
+                    Tick::NoLogin
+                } else {
+                    // EDS copies the credentials for its thread.
+                    e_backend_schedule_authenticate(backend, credentials);
+                    e_named_parameters_free(credentials);
+                    Tick::Authenticate
+                }
+            };
+            if !backend.is_null() {
+                g_object_unref(backend.cast());
+            }
+            tick
+        };
+        tracing::debug!(?tick, "collection refresh tick");
+    });
+}
+
+/// The `GDuplicateFunc` of [`recall_login`].
+unsafe extern "C" fn clone_parameters(data: gpointer, _user_data: gpointer) -> gpointer {
+    // The clone of NULL is an empty set, which is not "no login".
+    if data.is_null() {
+        return data;
+    }
+    // SAFETY: GLib gives the `ENamedParameters` that `remember_login` stored.
+    unsafe { e_named_parameters_new_clone(data.cast()) }.cast()
+}
+
+/// The `GDestroyNotify` of the qdata of [`remember_login`].
+unsafe extern "C" fn free_parameters(data: gpointer) {
+    // SAFETY: the `ENamedParameters` that `remember_login` stored.
+    unsafe { e_named_parameters_free(data.cast()) }
+}
+
+/// The `GDestroyNotify` of the timeout of [`watch_refresh`].
+unsafe extern "C" fn free_weak(data: gpointer) {
+    let weak = data.cast::<GWeakRef>();
+    // SAFETY: the `GWeakRef` that `watch_refresh` boxed. EDS calls this one
+    // time, so the box is released one time.
+    unsafe {
+        g_weak_ref_clear(weak);
+        drop(Box::from_raw(weak));
+    }
+}

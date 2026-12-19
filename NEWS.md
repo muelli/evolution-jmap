@@ -392,6 +392,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - The add-on had no AppStream metadata, so software centers such as GNOME
   Software and KDE Discover could not list it. Now the `.deb` and the
   `.rpm` each ship one.
+- An address book or a calendar that another user shared with you while
+  Evolution ran appeared only after a restart. Now it appears at the next
+  refresh of the account (60 minutes if not set), and a withdrawn share
+  goes away at the same time. No password prompt shows for this refresh.
 
 ## 0.8.1 (2026-12-05)
 

@@ -142,6 +142,7 @@ pub mod mail_child;
 pub mod module;
 pub mod populate;
 pub mod prepare_mail;
+pub mod refresh;
 pub mod removal;
 pub mod resource_id;
 pub mod source_changed;
