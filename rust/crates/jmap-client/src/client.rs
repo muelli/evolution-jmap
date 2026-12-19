@@ -368,6 +368,7 @@ impl ClientBuilder {
             refresh_lock: std::sync::Mutex::new(()),
             next_call_id: AtomicU64::new(0),
             last_session_state: std::sync::Mutex::new(None),
+            told_session_state: std::sync::Mutex::new(None),
             rebase_origin,
             rebase_note: OnceLock::new(),
             max_rate_limit_retries: self.max_rate_limit_retries,
@@ -415,6 +416,8 @@ pub struct Client {
     refresh_lock: std::sync::Mutex<()>,
     next_call_id: AtomicU64,
     last_session_state: std::sync::Mutex<Option<jmap_proto::State>>,
+    // The value that `take_new_session_state` returned last.
+    told_session_state: std::sync::Mutex<Option<jmap_proto::State>>,
     rebase_origin: Option<String>,
     // Records download URL origin rewrites.
     rebase_note: OnceLock<Option<String>>,
@@ -555,6 +558,10 @@ impl Client {
         if let Ok(mut last_state) = self.last_session_state.lock() {
             *last_state = Some(session.state.clone());
         }
+        self.told_session_state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_or_insert_with(|| session.state.clone());
         self.request_limiter
             .set_limit(session.max_concurrent_requests());
         self.max_size_request
@@ -585,6 +592,24 @@ impl Client {
             (Some(last), Some(session)) => last != &session.state,
             _ => false,
         }
+    }
+
+    /// The `sessionState` of the last response when it differs from the value
+    /// that this function returned last, else `None` (RFC 8620 §2).
+    ///
+    /// The state of the first session is the start value. The test is "differs",
+    /// not "newer": a withdrawn share can give back an earlier value.
+    pub fn take_new_session_state(&self) -> Option<jmap_proto::State> {
+        let last = self.last_session_state()?;
+        let mut told = self
+            .told_session_state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if told.as_ref() == Some(&last) {
+            return None;
+        }
+        *told = Some(last.clone());
+        Some(last)
     }
 
     /// The most recent `sessionState` returned by the server, if any.

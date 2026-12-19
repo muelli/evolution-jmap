@@ -77,6 +77,7 @@ pub mod resolver;
 pub mod resolver_thread;
 pub mod retry;
 pub mod secret_store;
+pub mod session_news;
 pub mod setting_extension;
 pub mod source;
 pub mod stall;

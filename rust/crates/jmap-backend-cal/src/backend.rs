@@ -51,6 +51,7 @@ use jmap_backend_core::oauth2::{access_token, source_uses_oauth2};
 use jmap_backend_core::poison::{read, write};
 use jmap_backend_core::push::{self, PushRefresh};
 use jmap_backend_core::retry::retry_on_authentication_failure;
+use jmap_backend_core::session_news;
 use jmap_backend_core::source::{backend_source, destination_address};
 use jmap_backend_core::subclass::{self, ObjectSubclass};
 use jmap_backend_core::trampoline::{guard, guard_bool, guard_value};
@@ -1514,11 +1515,16 @@ unsafe fn with_connection(
             let Some(sync) = guard.as_ref() else {
                 return fail_offline(error);
             };
-            retry_on_authentication_failure(
+            let done = retry_on_authentication_failure(
                 error,
                 |slot| f(sync, slot),
                 || refresh_credentials(meta_backend, sync, cancellable),
-            )
+            );
+            // A new session state can mean a new shared account.
+            session_news::notice(meta_backend.cast(), sync.client(), || {
+                e_cal_backend_get_registry(meta_backend.cast())
+            });
+            done
         })
     }
 }

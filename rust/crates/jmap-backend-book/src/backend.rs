@@ -56,7 +56,7 @@ use eds_sys::{
     E_CONTACT_VIDEO_URL, EBackend, EBookBackend, EBookBackendSync, EBookMetaBackend,
     EBookMetaBackendClass, ECache, EConflictResolution, EContact, EContactField, ENamedParameters,
     ESourceAuthenticationResult, GTlsCertificateFlags, e_backend_get_online, e_backend_get_source,
-    e_book_backend_notify_remove, e_book_backend_notify_update,
+    e_book_backend_get_registry, e_book_backend_notify_remove, e_book_backend_notify_update,
     e_book_backend_schedule_custom_operation, e_book_backend_set_writable,
     e_book_cache_get_contact_extra, e_book_cache_put_contact, e_book_cache_remove_contact,
     e_book_meta_backend_get_type, e_book_meta_backend_ref_cache, e_book_meta_backend_refresh_sync,
@@ -83,6 +83,7 @@ use jmap_backend_core::owned::Owned;
 use jmap_backend_core::poison::{lock, read};
 use jmap_backend_core::push::{self, PushRefresh};
 use jmap_backend_core::retry::retry_on_authentication_failure;
+use jmap_backend_core::session_news;
 use jmap_backend_core::source::{backend_source, destination_address};
 use jmap_backend_core::subclass::{self, ObjectSubclass};
 use jmap_backend_core::trampoline::{guard, guard_bool};
@@ -905,11 +906,16 @@ unsafe fn with_connection(
             let Some(sync) = guard.as_ref() else {
                 return fail_offline(error);
             };
-            retry_on_authentication_failure(
+            let done = retry_on_authentication_failure(
                 error,
                 |slot| f(sync, slot),
                 || refresh_credentials(meta_backend, sync, cancellable),
-            )
+            );
+            // A new session state can mean a new shared account.
+            session_news::notice(meta_backend.cast(), sync.client(), || {
+                e_book_backend_get_registry(meta_backend.cast())
+            });
+            done
         })
     }
 }
