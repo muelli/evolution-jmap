@@ -13,10 +13,12 @@
 //!
 //! ## Why a new login, not a populate
 //!
-//! A populate asks EDS for the password of the account. For a user who did not
-//! save the password, that is a prompt. A timer must not show a prompt every
-//! hour. Thus this module keeps the credentials of the last accepted login and
-//! gives them back to `e_backend_schedule_authenticate`. The `EBookMetaBackend`
+//! A populate with no accepted login asks EDS for the password of the account.
+//! For a user who did not save the password, that is a prompt. A timer must
+//! not show a prompt every hour. Thus this module keeps the credentials of the
+//! last accepted login and gives them back to `e_backend_schedule_authenticate`.
+//! A populate uses them too, while the login settings stay the same
+//! ([`authenticate_again`], [`forget_login`]). The `EBookMetaBackend`
 //! of EDS keeps its last credentials for its own refresh in the same way.
 //! Before the first accepted login there is nothing to keep, and a tick does
 //! nothing. The populate that EDS runs is then responsible for the login.
@@ -42,8 +44,8 @@ use eds_sys::{
 };
 use glib_sys::{GFALSE, GQuark, g_quark_from_static_string, gpointer};
 use gobject_sys::{
-    GWeakRef, g_object_dup_qdata, g_object_set_qdata_full, g_object_unref, g_weak_ref_clear,
-    g_weak_ref_get, g_weak_ref_init,
+    GWeakRef, g_object_dup_qdata, g_object_set_qdata, g_object_set_qdata_full, g_object_unref,
+    g_weak_ref_clear, g_weak_ref_get, g_weak_ref_init,
 };
 use jmap_backend_core::trampoline::guard;
 
@@ -122,6 +124,38 @@ pub unsafe fn recall_login(backend: *mut EBackend) -> *mut ENamedParameters {
     .cast()
 }
 
+/// Logs in again with the credentials of the last accepted login of
+/// `backend`. Returns false, and does nothing, when there is no such login.
+///
+/// # Safety
+///
+/// `backend` must be a live `EBackend`.
+pub unsafe fn authenticate_again(backend: *mut EBackend) -> bool {
+    // SAFETY: the contract above. EDS copies the credentials for its thread,
+    // so this function frees its copy after the call.
+    unsafe {
+        let credentials = recall_login(backend);
+        if credentials.is_null() {
+            return false;
+        }
+        e_backend_schedule_authenticate(backend, credentials);
+        e_named_parameters_free(credentials);
+    }
+    true
+}
+
+/// Drops the credentials of the last accepted login of `backend`. Call this
+/// when the login settings of the account changed.
+///
+/// # Safety
+///
+/// `backend` must be a live `EBackend`.
+pub unsafe fn forget_login(backend: *mut EBackend) {
+    // SAFETY: the contract above. GLib frees the old copy with the destroy
+    // function of `remember_login`.
+    unsafe { g_object_set_qdata(backend.cast(), last_login_key(), std::ptr::null_mut()) };
+}
+
 /// Adds the refresh timeout (see [`Tick`]) to the account `source`, for
 /// `backend`. Returns the id of the timeout.
 ///
@@ -162,16 +196,10 @@ unsafe extern "C" fn on_refresh(_source: *mut ESource, data: gpointer) {
                 Tick::NoBackend
             } else if e_backend_get_online(backend) == GFALSE {
                 Tick::Offline
+            } else if authenticate_again(backend) {
+                Tick::Authenticate
             } else {
-                let credentials = recall_login(backend);
-                if credentials.is_null() {
-                    Tick::NoLogin
-                } else {
-                    // EDS copies the credentials for its thread.
-                    e_backend_schedule_authenticate(backend, credentials);
-                    e_named_parameters_free(credentials);
-                    Tick::Authenticate
-                }
+                Tick::NoLogin
             };
             if !backend.is_null() {
                 g_object_unref(backend.cast());

@@ -400,6 +400,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   Delegates, Filters or Vacation) could clip inside the page's own frame
   once the window was already open. Now the window grows to show the whole
   message.
+- A share also shows sooner: when an address book or a calendar of the
+  account gets the changed session state of the server in a response (on a
+  sync or a save), the account looks for new shared accounts at once, also
+  without a password prompt.
 
 ## 0.8.1 (2026-12-05)
 

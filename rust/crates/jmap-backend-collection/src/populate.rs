@@ -82,6 +82,12 @@
 //!   the credentials that it has. [`credentials`] intentionally treats an
 //!   account that names no user as anonymous. A password request for such an
 //!   account shows an unnecessary prompt and then ignores the answer.
+//! - **No password request after an accepted login.** The registry populates
+//!   the account when a book or a calendar sees a new session state. A
+//!   password request then is a prompt for a user who did not save the
+//!   password. Thus a populate gives the credentials of the last accepted
+//!   login again (see [`Asked::Again`]). The backend forgets them when the
+//!   login settings of the account change.
 //! - **No password request for an OAuth 2.0 account.** For such an account,
 //!   [`populate`] calls `e_backend_schedule_authenticate()` (see
 //!   [`Asked::Silently`]). Then
@@ -159,6 +165,11 @@ pub unsafe trait Populating {
     /// `authenticate_sync` now, with no credentials.
     fn authenticate_anonymously(&self);
 
+    /// `e_backend_schedule_authenticate` with the credentials of the last
+    /// accepted login, as [`crate::refresh::authenticate_again`] does. Returns
+    /// false, and asks nothing, when there is no such login.
+    fn authenticate_again(&self) -> bool;
+
     /// `e_server_side_source_set_remote_creatable (account_source, offer)`:
     /// whether Evolution can offer this account as the location for a new
     /// address book or calendar.
@@ -199,6 +210,11 @@ pub enum Asked {
     /// `e_backend_schedule_credentials_required`: the account names a user, so
     /// EDS gets its password before it calls the backend.
     Credentials,
+    /// `e_backend_schedule_authenticate` with the credentials of the last
+    /// accepted login. The account names a user, and a login with the same
+    /// settings already succeeded. A password request can show a prompt, for
+    /// example when the registry populates the account for a new session state.
+    Again,
     /// `e_backend_schedule_authenticate` with NULL: the account names no user,
     /// so there is no password and the fan-out is anonymous.
     Anonymously,
@@ -330,6 +346,7 @@ pub unsafe fn populate<P: Populating + ?Sized>(
             Asked::Silently
         } else {
             match user {
+                Some(_) if collection.authenticate_again() => Asked::Again,
                 Some(_) => {
                     collection.request_credentials();
                     Asked::Credentials

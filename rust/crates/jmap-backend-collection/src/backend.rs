@@ -68,7 +68,7 @@ use crate::deferred_delete::{PendingChild, delete_later, watch};
 use crate::delete_resource::{DeleteError, delete_on_server, doomed_of, offer_deletion};
 use crate::fan_out::{Collection, Populated, fan_out};
 use crate::populate::Populating;
-use crate::refresh::{remember_login, watch_refresh};
+use crate::refresh::{authenticate_again, forget_login, remember_login, watch_refresh};
 use crate::removal::remove_source;
 use crate::resource_id::resource_id_of;
 use crate::source_changed::{AccountWatch, login_fingerprint};
@@ -273,7 +273,11 @@ unsafe extern "C" fn populate(backend: *mut ECollectionBackend) {
         // timeout once, in the first populate only.
         // SAFETY: EDS dispatched this vfunc on an instance of this type.
         if let Some(watch) = unsafe { watch_of(backend) } {
-            watch.populating(login);
+            if !watch.populating(login) {
+                // Other login settings: the remembered login is for the old ones.
+                // SAFETY: the backend on which EDS dispatched this vfunc.
+                unsafe { forget_login(backend.cast()) };
+            }
             if !source.is_null() && watch.claim_connection() {
                 // SAFETY: the account source that EDS owns, alive at least as
                 // long as the backend that references it. The backend is the
@@ -1205,6 +1209,11 @@ unsafe impl Populating for Live {
         // SAFETY: as above. NULL credentials make an anonymous authenticate,
         // and `jmap_backend_core::marshal::password` reads them as absent.
         unsafe { e_backend_schedule_authenticate(self.0.cast(), ptr::null()) };
+    }
+
+    fn authenticate_again(&self) -> bool {
+        // SAFETY: as above.
+        unsafe { authenticate_again(self.0.cast()) }
     }
 
     fn offer_creation(&self, offer: bool) {

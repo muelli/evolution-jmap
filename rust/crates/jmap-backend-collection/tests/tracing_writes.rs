@@ -272,6 +272,10 @@ unsafe impl Populating for MockPopulating {
 
     fn authenticate_anonymously(&self) {}
 
+    fn authenticate_again(&self) -> bool {
+        false
+    }
+
     fn offer_creation(&self, creatable: bool) {
         *self.creatable.borrow_mut() = Some(creatable);
     }

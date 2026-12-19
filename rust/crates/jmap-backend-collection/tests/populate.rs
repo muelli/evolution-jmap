@@ -121,6 +121,8 @@ struct Collection {
     /// Each argument of `offer_creation`, in order. This flag tells whether
     /// Evolution can create a collection in this account.
     offered: RefCell<Vec<bool>>,
+    /// Whether the backend keeps the credentials of an accepted login.
+    remembered: bool,
 }
 
 impl Collection {
@@ -198,6 +200,13 @@ unsafe impl Populating for Collection {
 
     fn authenticate_anonymously(&self) {
         self.calls.borrow_mut().push("authenticate_anonymously");
+    }
+
+    fn authenticate_again(&self) -> bool {
+        if self.remembered {
+            self.calls.borrow_mut().push("authenticate_again");
+        }
+        self.remembered
     }
 
     fn offer_creation(&self, offer: bool) {
@@ -519,6 +528,46 @@ fn an_account_that_makes_no_children_is_not_offered_as_a_place_to_create_them() 
 
         assert!(!report.creatable);
         assert_eq!(collection.offered.borrow().as_slice(), [false]);
+    });
+}
+
+#[test]
+fn a_password_account_with_an_accepted_login_logs_in_again_without_a_prompt() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    with_timeout(|| {
+        // The registry populates the account when a book or a calendar sees a
+        // new session state. A password request can then show a prompt to a
+        // user who did not save the password.
+        let collection = Collection {
+            remembered: true,
+            ..Collection::default()
+        };
+
+        let report = run(&collection, Parts::ALL, Some("vera@example.com"), false)
+            .expect("nothing holds the freeze");
+
+        assert_eq!(report.asked, Asked::Again);
+        assert!(collection.calls().contains(&"authenticate_again"));
+        assert!(
+            !collection.calls().contains(&"request_credentials"),
+            "a login that already succeeded asked for the password again"
+        );
+    });
+}
+
+#[test]
+fn an_oauth2_account_with_an_accepted_login_stays_silent() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    with_timeout(|| {
+        let collection = Collection {
+            remembered: true,
+            ..Collection::default()
+        };
+
+        let report = run(&collection, Parts::ALL, Some("vera@example.com"), true)
+            .expect("nothing holds the freeze");
+
+        assert_eq!(report.asked, Asked::Silently);
     });
 }
 

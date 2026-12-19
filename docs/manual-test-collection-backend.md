@@ -185,6 +185,11 @@ and calendar in each such account. Mail in a shared account does not appear.
   backend then logs in again with the credentials of its last login. It does
   not ask for a password. Before the first login of the session, a refresh
   does nothing.
+- An address book or a calendar of the account that gets a response with a
+  new session state asks the registry to populate the account. A share
+  changes the session state of the sharee. The populate also logs in with the
+  credentials of the last login, while the server, the user and the
+  authentication method stay the same.
 
 `[Resource] Identity` of a shared child is `<accountId>/<collectionId>`.
 The address book and calendar backends use it to find the account. An

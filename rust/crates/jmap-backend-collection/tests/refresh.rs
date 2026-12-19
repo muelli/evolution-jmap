@@ -24,7 +24,9 @@ use eds_sys::{
 use gio_sys::{GCancellable, GTlsCertificateFlags};
 use glib_sys::{GError, GFALSE, GTRUE, gchar, gpointer};
 use gobject_sys::{g_object_new, g_object_unref, g_type_register_static_simple};
-use jmap_backend_collection::refresh::{recall_login, remember_login, watch_refresh};
+use jmap_backend_collection::refresh::{
+    authenticate_again, forget_login, recall_login, remember_login, watch_refresh,
+};
 
 mod common;
 use common::with_timeout;
@@ -266,5 +268,46 @@ fn the_last_accepted_login_replaces_the_one_before_and_a_rejected_one_does_not()
         account.remember("second", E_SOURCE_AUTHENTICATION_ACCEPTED);
         account.remember("wrong", E_SOURCE_AUTHENTICATION_REJECTED);
         assert_eq!(recalled(), Some("second".to_owned()));
+    });
+}
+
+#[test]
+fn a_login_again_uses_the_credentials_of_the_last_accepted_login() {
+    with_timeout(|| {
+        let account = Account::new("again-accepted");
+        account.remember("again-user", E_SOURCE_AUTHENTICATION_ACCEPTED);
+        // SAFETY: a live backend.
+        assert!(unsafe { authenticate_again(account.backend) });
+        assert_eq!(
+            account.logins_after(Duration::from_secs(5)),
+            vec![Some("again-user".to_owned())]
+        );
+    });
+}
+
+#[test]
+fn a_login_again_with_no_accepted_login_asks_nothing() {
+    with_timeout(|| {
+        let account = Account::new("again-none");
+        // SAFETY: a live backend.
+        assert!(!unsafe { authenticate_again(account.backend) });
+        assert_eq!(
+            account.logins_after(Duration::from_millis(500)),
+            Vec::<Option<String>>::new()
+        );
+    });
+}
+
+#[test]
+fn a_forgotten_login_is_not_used_again() {
+    with_timeout(|| {
+        let account = Account::new("again-forgotten");
+        account.remember("forgotten-user", E_SOURCE_AUTHENTICATION_ACCEPTED);
+        // SAFETY: a live backend.
+        unsafe { forget_login(account.backend) };
+        // SAFETY: as above.
+        assert!(unsafe { recall_login(account.backend) }.is_null());
+        // SAFETY: as above.
+        assert!(!unsafe { authenticate_again(account.backend) });
     });
 }

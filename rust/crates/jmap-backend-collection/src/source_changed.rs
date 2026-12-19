@@ -186,14 +186,17 @@ impl AccountWatch {
     /// A populate has started on the account for which [`login_fingerprint`]
     /// gave `login`. Its settings are unproven again until a fan-out succeeds
     /// with them.
-    pub fn populating(&self, login: u64) {
-        self.login.store(login, Ordering::SeqCst);
+    ///
+    /// Returns true when the populate before read the same login settings.
+    pub fn populating(&self, login: u64) -> bool {
+        let before = self.login.swap(login, Ordering::SeqCst);
         // One atomic step clears the proven bit and counts the populate.
         let _ = self
             .proof
             .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |proof| {
                 Some((proof & !PROVEN).wrapping_add(STEP))
             });
+        before != 0 && before == login
     }
 
     /// A fan-out starts. Call this before the fan-out reads the settings of
@@ -242,6 +245,15 @@ mod tests {
     const ONE_SERVER: u64 = 0x1111_1111_1111_1111;
     const ANOTHER_SERVER: u64 = 0x2222_2222_2222_2222;
     const THIRD_SERVER: u64 = 0x3333_3333_3333_3333;
+
+    #[test]
+    fn a_populate_tells_if_the_one_before_read_the_same_login() {
+        let watch = AccountWatch::new();
+        assert!(!watch.populating(ONE_SERVER), "no populate before");
+        assert!(watch.populating(ONE_SERVER));
+        assert!(!watch.populating(ANOTHER_SERVER), "an edited login");
+        assert!(watch.populating(ANOTHER_SERVER));
+    }
 
     #[test]
     fn only_the_first_caller_connects() {
