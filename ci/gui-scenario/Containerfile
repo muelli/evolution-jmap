@@ -24,7 +24,8 @@ RUN echo 'Acquire::Retries "5";' > /etc/apt/apt.conf.d/80-retries
 
 COPY install-deps-functional.sh install-deps-gui-smoke.sh /tmp/deps/
 
+# evolution.gdb needs ca-certificates to fetch debug info over HTTPS after a crash.
 RUN /tmp/deps/install-deps-functional.sh \
     && /tmp/deps/install-deps-gui-smoke.sh \
-    && apt-get install -y --no-install-recommends at-spi2-core dbus-x11 libglib2.0-bin libgtksourceview-4-0 gnupg \
+    && apt-get install -y --no-install-recommends at-spi2-core dbus-x11 libglib2.0-bin libgtksourceview-4-0 gnupg ca-certificates \
     && rm -rf /var/lib/apt/lists/* /tmp/deps

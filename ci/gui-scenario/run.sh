@@ -702,7 +702,9 @@ run_instance() {
 		# Runs under gdb so a fatal signal leaves a backtrace in evolution.log
 		# instead of a silent crash. gdb is the backgrounded
 		# process, so cleanup's pkill -P reaches Evolution, its direct child.
-		"${session_env[@]}" gdb -q --batch -x "$ROOT/ci/gui-scenario/evolution.gdb" \
+		"${session_env[@]}" gdb -q --batch \
+			-iex "python import sys; sys.path.insert(0, '$ROOT/ci/gui-scenario')" \
+			-x "$ROOT/ci/gui-scenario/evolution.gdb" \
 			--args evolution -c "$component" --force-online \
 			>"$out/evolution.log" 2>&1 &
 		PIDS+=($!)

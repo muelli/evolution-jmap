@@ -90,6 +90,31 @@ class ReasonTest(unittest.TestCase):
             "backtrace in evolution.log)",
         )
 
+    def test_a_crash_names_the_symbolised_frames_when_gdb_found_debug_info(self):
+        write(os.path.join(self.out, "transcript.txt"), "[1] FAIL: x\n")
+        write(
+            os.path.join(self.out, "evolution.log"),
+            'Thread 1 "evolution" received signal SIGSEGV, Segmentation fault.\n'
+            "0x00007f00aa001a83 in ?? () from /usr/lib/evolution/libevolution-util.so.0\n"
+            "===EVOLUTION-CRASH-THREAD===\n"
+            "#0  0x00007f00aa001a83 in ?? () from /usr/lib/evolution/libevolution-util.so.0\n"
+            "#1  0x00007f00bb00f00d in atk_object_ref_state_set () from /lib/libatk-1.0.so.0\n"
+            "===EVOLUTION-CRASH-BACKTRACE===\n"
+            "Thread 1 (Thread 0x1 (LWP 7)):\n"
+            "#0  0x00007f00aa001a83 in ?? () from /usr/lib/evolution/libevolution-util.so.0\n"
+            "===EVOLUTION-CRASH-SYMBOLS===\n"
+            "gdb: debug info for /usr/lib/evolution/libevolution-util.so.0: /c/debuginfo\n"
+            "From                To                  Syms Read   Shared Object Library\n"
+            "0x00007f00aa000000  0x00007f00aa100000  Yes         /usr/lib/evolution/libevolution-util.so.0\n"
+            "#0  ect_check (cell=0x0) at ../src/e-util/gal-a11y-e-cell-text.c:120\n"
+            "#1  0x00007f00bb00f00d in atk_object_ref_state_set () from /lib/libatk-1.0.so.0\n",
+        )
+        self.assertEqual(
+            reason(self.out),
+            "x (Evolution crashed: SIGSEGV in ect_check < "
+            "atk_object_ref_state_set (libatk-1.0.so.0); backtrace in evolution.log)",
+        )
+
     def test_a_crash_names_the_last_glib_critical_before_the_signal(self):
         write(os.path.join(self.out, "transcript.txt"), "[1] FAIL: x\n")
         write(

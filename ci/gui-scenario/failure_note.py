@@ -17,6 +17,8 @@ _STAMP = re.compile(r"^\[[^\]]*\] ")
 _CRASH_MARK = "===EVOLUTION-CRASH-BACKTRACE==="
 # evolution.gdb writes this line before the top frames of the signalled thread.
 _THREAD_MARK = "===EVOLUTION-CRASH-THREAD==="
+# After the backtrace, evolution.gdb writes the crashed thread again with debug info.
+_SYMBOLS_MARK = "===EVOLUTION-CRASH-SYMBOLS==="
 _SIGNAL = re.compile(r" received signal (SIG\w+)")
 _GLIB_MESSAGE = re.compile(r"\S+-(?:CRITICAL|ERROR) \*\*: (?:[0-9:.]+: )?(.*)")
 # A gdb frame: "#0  0x7f.. in name (args) from /lib/x.so" or "at file.c:12".
@@ -76,9 +78,13 @@ def _crash(path):
         if m:
             message = m.group(1)
     frames = []
-    if _THREAD_MARK in lines[stop:end]:
-        start = lines.index(_THREAD_MARK, stop) + 1
-        for line in lines[start:end]:
+    top = None
+    if _SYMBOLS_MARK in lines[end:]:
+        top = lines[lines.index(_SYMBOLS_MARK, end) + 1 :]
+    elif _THREAD_MARK in lines[stop:end]:
+        top = lines[lines.index(_THREAD_MARK, stop) + 1 : end]
+    if top is not None:
+        for line in top:
             if line.startswith("#"):
                 frame = _frame(line)
                 if frame:

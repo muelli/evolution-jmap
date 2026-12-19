@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # ci/gui-scenario/run.sh runs Evolution with this gdb command file. A fatal
-# signal writes a backtrace of each thread to evolution.log.
+# signal writes a backtrace of each thread to evolution.log. Then debuginfo.py
+# fetches debug info for the crashed thread, and gdb writes that thread again.
 #
 # Scenarios send signals to Evolution on purpose. gdb passes these signals on
 # and does not stop for them.
@@ -32,5 +33,25 @@ if inferior.pid != 0:
         gdb.execute("bt 8")
         gdb.write("\n===EVOLUTION-CRASH-BACKTRACE===\n")
         gdb.execute("thread apply all bt full")
+        # The fetch comes last: a cleanup that stops gdb now keeps the lines above.
+        gdb.flush()
+        gdb.write("\n===EVOLUTION-CRASH-SYMBOLS===\n")
+        try:
+            import debuginfo
+
+            urls = os.environ.get("DEBUGINFOD_URLS") or debuginfo.DEFAULT_URLS
+            cache = os.path.expanduser("~/.cache/evolution-gdb-debuginfo")
+            # gdb finds the dwz files of the debug files here by build ID.
+            directories = gdb.parameter("debug-file-directory")
+            gdb.execute(f"set debug-file-directory {cache}:{directories}")
+            for line in debuginfo.attach(gdb, lambda build_id: debuginfo.fetch(build_id, cache, urls)):
+                gdb.write(line + "\n")
+        except Exception as e:
+            gdb.write(f"gdb: no debug info: {e!r}\n")
+        for command in ("info sharedlibrary", "bt 8"):
+            try:
+                gdb.execute(command)
+            except gdb.error as e:
+                gdb.write(f"gdb: {command}: {e}\n")
 end
 quit
