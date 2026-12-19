@@ -43,6 +43,8 @@ fn has(captured: &[(Level, String, String)], level: Level, name: &str, value: &s
 
 mod common;
 use common::Fixture;
+use common::live::LiveBookBackend;
+use jmap_mock::MockServer;
 
 struct TestSource(OwnedSource);
 
@@ -611,6 +613,56 @@ fn save_contact_traces_entry_at_trace() {
             fixture.ours.as_ref()
         ),
         "expected address_book_id at TRACE on save_contact entry, got {captured:?}"
+    );
+}
+
+#[test]
+fn create_contacts_sync_traces_entry_at_trace() {
+    let server = MockServer::builder().start();
+    let book_id = server.with_account_mut(server.account_id(), |account| {
+        account.seed_address_book("Personal", true)
+    });
+    let backend = LiveBookBackend::new(&server, &book_id);
+    backend.refresh();
+
+    let (_, captured) = capture(|| {
+        let _ = backend.create_contact(CONTACT_VCARD);
+    });
+
+    assert!(
+        has(&captured, Level::TRACE, "context", "create_contacts_sync"),
+        "expected create_contacts_sync vfunc entry trace, got {captured:?}"
+    );
+    assert!(
+        has(&captured, Level::TRACE, "count", "1"),
+        "expected a vcard count of 1 in the create_contacts_sync entry trace, got {captured:?}"
+    );
+}
+
+#[test]
+fn modify_contacts_sync_traces_entry_at_trace() {
+    let server = MockServer::builder().start();
+    let book_id = server.with_account_mut(server.account_id(), |account| {
+        account.seed_address_book("Personal", true)
+    });
+    let backend = LiveBookBackend::new(&server, &book_id);
+    backend.refresh();
+    let (uid, _) = backend
+        .create_contact(CONTACT_VCARD)
+        .expect("contact is created");
+
+    let edited = CONTACT_VCARD.replace("END:VCARD", &format!("UID:{uid}\r\nEND:VCARD"));
+    let (_, captured) = capture(|| {
+        let _ = backend.modify_contact(&edited);
+    });
+
+    assert!(
+        has(&captured, Level::TRACE, "context", "modify_contacts_sync"),
+        "expected modify_contacts_sync vfunc entry trace, got {captured:?}"
+    );
+    assert!(
+        has(&captured, Level::TRACE, "count", "1"),
+        "expected a vcard count of 1 in the modify_contacts_sync entry trace, got {captured:?}"
     );
 }
 

@@ -595,6 +595,27 @@ unsafe extern "C" fn modify_contacts_sync(
     }
 }
 
+/// Counts the vcards in a NULL-terminated array, for a vfunc entry trace.
+///
+/// # Safety
+///
+/// `vcards` must be NULL or a NULL-terminated array of valid pointers.
+unsafe fn vcard_count(vcards: *const *const gchar) -> usize {
+    if vcards.is_null() {
+        return 0;
+    }
+    let mut count = 0;
+    let mut cursor = vcards;
+    // SAFETY: the caller guarantees a NULL-terminated array.
+    unsafe {
+        while !(*cursor).is_null() {
+            count += 1;
+            cursor = cursor.add(1);
+        }
+    }
+    count
+}
+
 /// Runs a parent create/modify vfunc and reconciles saved contacts when a
 /// refresh committed newer server state while the write was unlocked.
 ///
@@ -612,6 +633,7 @@ unsafe fn run_write_with_reconcile(
 ) -> gboolean {
     // SAFETY: `backend` is a live `JmapBookBackend` instance; parent class is registered.
     unsafe {
+        tracing::trace!(context, count = vcard_count(vcards), "vfunc entered");
         guard_bool(context, error, || {
             let meta_backend = backend.cast::<EBookMetaBackend>();
             let gen_before =
