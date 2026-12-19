@@ -764,8 +764,8 @@ pub fn drawn_tags(event: &CalendarEvent) -> Vec<&str> {
 
 /// Whether `alerts` can be faithfully represented as `VALARM` components.
 ///
-/// Returns true if `useDefaultAlerts` is not set and all alerts use supported display actions
-/// and relative offsets.
+/// Returns true if `useDefaultAlerts` is not set and every alert is drawable
+/// (`display`, `audio`, or `email` with an `OffsetTrigger` or `AbsoluteTrigger`).
 pub fn maps_alerts(event: &CalendarEvent) -> bool {
     !uses_default_alerts(event)
         && event
@@ -776,9 +776,9 @@ pub fn maps_alerts(event: &CalendarEvent) -> bool {
 }
 
 /// Whether the event says its reminders are the user's own defaults rather than
-/// the ones it carries: RFC 8984 §4.5.1, read out of [`CalendarEvent::extra`]
-/// because the property is not modeled: nothing here writes it, and the only
-/// question asked of it is whether it is `true`.
+/// the ones it carries (RFC 8984 §4.5.1). Checks [`CalendarEvent::use_default_alerts`]
+/// first and falls back to [`CalendarEvent::extra`]; nothing here writes it, and
+/// the only question asked of it is whether it is `true`.
 pub fn uses_default_alerts(event: &CalendarEvent) -> bool {
     event.use_default_alerts == Some(true)
         || event.extra.get("useDefaultAlerts") == Some(&Value::Bool(true))

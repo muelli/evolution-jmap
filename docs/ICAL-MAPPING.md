@@ -34,7 +34,7 @@ bis or JMAP section.
 
 1. **Edits are patches, not replacements.** A `VEVENT` shows only a part of a
    JSCalendar event. A save sends a PatchObject. The PatchObject names only the
-   properties in `MAPPED_PROPERTIES` (19 entries). Everything else stays on the
+   properties in `MAPPED_PROPERTIES` (20 entries). Everything else stays on the
    server.
 2. **The diff baseline is the event of the server after one round trip.**
    `patch::diff` compares the edited event with
@@ -56,7 +56,7 @@ bis or JMAP section.
    invented key:
    - `l1` (location)
    - `v1, v2, ...` (conference)
-   - `k1, k2, ...` (link)
+   - `k1, k2, ...` (link; uploaded blob attachments use `a1, a2, ...`)
    - `a1, a2, ...` (alert)
    - `p1, p2, ...` (participant)
 
@@ -88,6 +88,7 @@ bis or JMAP section.
 | `CLASS` | `privacy` | closed vocabulary | closed vocabulary | 3.3 |
 | `COLOR` | `color` | CSS3 names | CSS3 names | 3.3 |
 | `LOCATION` | `locations` (one entry), `mainLocationId` | yes | `mainLocationId` entry, else first named entry | 3.4 |
+| `GEO` | `locations` (`coordinates`), `mainLocationId` | yes | `mainLocationId` entry, else first entry with valid coordinates | 3.4 |
 | `CONFERENCE` | `virtualLocations` | every line | every entry with a URI | 3.5 |
 | `X-GOOGLE-CONFERENCE` | `virtualLocations` (key `x-google-conference`) | first line with a URI | that entry | 3.5 |
 | `ATTACH` | `links` | URI and binary values | other non-icon links and blob enclosures | 3.6 |
@@ -894,6 +895,7 @@ BEGIN:VALARM
 UID:<key>
 ACTION:DISPLAY                      (or AUDIO, or EMAIL)
 TRIGGER[;RELATED=END]:<offset>      (or TRIGGER;VALUE=DATE-TIME:<UTC date-time>)
+ACKNOWLEDGED:<UTC date-time>        (when dismissed)
 DESCRIPTION:<reminder text or event title>      (not for AUDIO; only when not empty)
 SUMMARY:<subject>                   (EMAIL only, when the member has one)
 ATTENDEE[;CN=<name>]:<address>      (EMAIL only, one for each recipient)
@@ -1215,7 +1217,7 @@ members that do not reach the component therefore stay on the server:
 | a `color` that is not a CSS3 colour name | RFC 7986 §5.9 admits only these names (section 3.3) |
 | `Location` members other than `name` and `coordinates` | section 3.4 |
 | `VirtualLocation.description` | section 3.5 |
-| `Link.title` (on `href`-only links), `Link.cid` | section 3.6 (`title` is carried as `FILENAME` for `blobId` file attachments) |
+| `Link.title` (on `href`-only links, output), `Link.cid` | section 3.6 (`FILENAME` on URI `ATTACH` is read into `title`; `blobId` file attachments carry `title` as `FILENAME` both ways) |
 | participant members other than those in section 3.8 | section 3.8 |
 | `rscale`, `skip` | Gregorian only (section 3.9) |
 | any other member that the mapping does not model | `CalendarEvent.extra` carries `relatedTo` (section 3.11), `descriptionContentType` (section 3.12), and `iCalendar` (section 3.13) from iCalendar |
