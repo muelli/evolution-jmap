@@ -211,7 +211,7 @@ unsafe extern "C" fn dup_resource_id(
         let id_opt = unsafe { resource_id_of(child_source) };
         tracing::debug!(
             resource_id = id_opt.as_deref(),
-            "duplicated resource id for child source"
+            "resource id for child source"
         );
         match id_opt {
             // SAFETY: the duplicate becomes the property of EDS, which puts it
