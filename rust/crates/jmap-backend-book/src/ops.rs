@@ -110,6 +110,7 @@ pub unsafe fn get_changes(
 ) -> Outcome {
     let account_id = sync.account_id().as_str();
     let address_book_id = sync.address_book_id().as_str();
+    tracing::trace!(account_id, address_book_id, "get_changes vfunc entered");
     // SAFETY: the caller guarantees a valid string or NULL.
     let Some(tag) = (unsafe { read_string(last_sync_tag) }) else {
         tracing::debug!(

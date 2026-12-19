@@ -266,6 +266,76 @@ fn get_changes_traces_structured_fields() {
 }
 
 #[test]
+fn get_changes_traces_entry_at_trace() {
+    let fixture = Fixture::start();
+    let sync = fixture.sync();
+
+    let mut sync_tag: *mut gchar = ptr::null_mut();
+    let mut objects: *mut GSList = ptr::null_mut();
+    let mut error: *mut GError = ptr::null_mut();
+    capture(|| unsafe {
+        ops::list_existing(&sync, &mut sync_tag, &mut objects, &mut error);
+        if !objects.is_null() {
+            g_slist_free_full(objects, Some(unref_object));
+        }
+    });
+    assert!(!sync_tag.is_null());
+
+    let mut new_sync_tag: *mut gchar = ptr::null_mut();
+    let mut repeat = GFALSE;
+    let mut created: *mut GSList = ptr::null_mut();
+    let mut modified: *mut GSList = ptr::null_mut();
+    let mut removed: *mut GSList = ptr::null_mut();
+
+    let (_, captured) = capture(|| {
+        let _ = unsafe {
+            ops::get_changes(
+                &sync,
+                sync_tag,
+                &mut new_sync_tag,
+                &mut repeat,
+                &mut created,
+                &mut modified,
+                &mut removed,
+                &mut error,
+            )
+        };
+    });
+
+    unsafe {
+        g_free(sync_tag.cast());
+        if !new_sync_tag.is_null() {
+            g_free(new_sync_tag.cast());
+        }
+        if !modified.is_null() {
+            g_slist_free_full(modified, Some(unref_object));
+        }
+        if !removed.is_null() {
+            g_slist_free_full(removed, Some(glib_sys::g_free));
+        }
+    }
+
+    assert!(
+        has(
+            &captured,
+            Level::TRACE,
+            "account_id",
+            fixture.server.account_id().as_ref()
+        ),
+        "expected account_id at TRACE on get_changes entry, got {captured:?}"
+    );
+    assert!(
+        has(
+            &captured,
+            Level::TRACE,
+            "address_book_id",
+            fixture.ours.as_ref()
+        ),
+        "expected address_book_id at TRACE on get_changes entry, got {captured:?}"
+    );
+}
+
+#[test]
 fn save_load_and_remove_contact_trace_structured_fields() {
     let fixture = Fixture::start();
     let sync = fixture.sync();
