@@ -123,7 +123,10 @@ pub unsafe fn connect_find(
 
 /// Builds the picker dialog with its state, unshown and not yet run: a search
 /// entry and button, a status label, and a list of matches with the columns
-/// name and email. Select stays insensitive until a row is selected.
+/// name and email. Select stays insensitive until a row is selected. A
+/// non-empty, trimmed `initial_query` seeds the search entry and starts that
+/// search at once, so a person already typed into the opening dialog's entry
+/// does not have to be retyped here.
 ///
 /// # Safety
 ///
@@ -133,6 +136,7 @@ pub(crate) unsafe fn build(
     parent_dialog: *mut GtkWidget,
     link: Arc<AccountLink>,
     texts: &'static PickerTexts,
+    initial_query: String,
 ) -> *mut GtkWidget {
     // SAFETY: `parent_dialog` is live, per the contract. Each widget below is
     // new, and the returned dialog holds them. The qdata and the signal
@@ -226,6 +230,12 @@ pub(crate) unsafe fn build(
             None,
             0,
         );
+
+        if !initial_query.is_empty() {
+            widget::set_text(search_entry.cast(), &initial_query);
+            trigger_search(dialog.cast());
+        }
+
         dialog
     }
 }
@@ -240,11 +250,12 @@ unsafe fn ask_for_principal(
     parent_dialog: *mut GtkWidget,
     link: Arc<AccountLink>,
     texts: &'static PickerTexts,
+    initial_query: String,
 ) -> Option<Id> {
     // SAFETY: `parent_dialog` is live, per the contract. This function owns
     // the picker dialog and destroys it before it returns.
     unsafe {
-        let dialog = build(parent_dialog, link, texts);
+        let dialog = build(parent_dialog, link, texts, initial_query);
         gtk_widget_show_all(dialog);
         let response = gtk_dialog_run(dialog.cast());
         let result = (response == GTK_RESPONSE_OK)
@@ -282,17 +293,59 @@ fn browse_now(dialog: *mut GObject) {
     else {
         return;
     };
+    // SAFETY: `entry` is a live child of `dialog`, which is still open.
+    let initial_query = unsafe { widget::get_text(entry.cast()) }.trim().to_owned();
     // SAFETY: as above. The picker is transient for the dialog and is
     // destroyed before this call returns.
-    let chosen = unsafe { ask_for_principal(dialog.cast::<GtkWidget>(), link, texts) };
+    let chosen =
+        unsafe { ask_for_principal(dialog.cast::<GtkWidget>(), link, texts, initial_query) };
     if let Some(principal_id) = chosen {
         // SAFETY: `entry` is a live child of the dialog, which is still open.
         unsafe { widget::set_text(entry.cast(), principal_id.as_str()) };
     }
 }
 
+/// Runs [`io::search`] on a worker thread for the picker's current search
+/// entry text, and fills the result list. Shared by [`on_search`] (the Search
+/// button and Enter in the entry) and [`build`]'s seeded search.
+///
+/// # Safety
+///
+/// `dialog` must be a live picker dialog from [`build`].
+unsafe fn trigger_search(dialog: *mut GObject) {
+    // SAFETY: the picker dialog is live, per the contract.
+    let Some(cell) = (unsafe { PICKER_STATE.get(dialog) }) else {
+        return;
+    };
+    let (link, text, search_entry, search_button, status) = {
+        let ui = cell.borrow();
+        // SAFETY: the search entry is a live child of the picker.
+        let text = unsafe { widget::get_text(ui.search_entry.cast()) };
+        (
+            ui.link.clone(),
+            text,
+            ui.search_entry,
+            ui.search_button,
+            ui.status,
+        )
+    };
+    // SAFETY: the three widgets are live children of the picker.
+    unsafe {
+        gtk_widget_set_sensitive(search_entry, GFALSE);
+        gtk_widget_set_sensitive(search_button, GFALSE);
+        status.set(&translate(SEARCHING), StatusKind::Info);
+    }
+    let work = move || io::search(&link, &text);
+    let finish = |dialog: *mut GObject, outcome: Result<PrincipalSearch, String>| {
+        // SAFETY: `with_strong` gives the live picker dialog.
+        unsafe { apply_outcome(dialog, outcome) };
+    };
+    // SAFETY: `dialog` is the live picker, per the contract.
+    unsafe { dispatch::spawn_for(dialog, work, finish) };
+}
+
 /// The `clicked` and `activate` handler of the Search button and the search
-/// entry: runs [`io::search`] on a worker thread and fills the result list.
+/// entry: runs [`trigger_search`] on the picker that emitted.
 ///
 /// # Safety
 ///
@@ -300,37 +353,9 @@ fn browse_now(dialog: *mut GObject) {
 /// connection: the live picker dialog.
 unsafe extern "C" fn on_search(_emitter: *mut GObject, dialog: gpointer) {
     guard("JmapPersonPicker::search", (), || {
-        let dialog = dialog.cast::<GObject>();
         // SAFETY: the picker dialog is live, because one of its own children
         // just emitted.
-        let Some(cell) = (unsafe { PICKER_STATE.get(dialog) }) else {
-            return;
-        };
-        let (link, text, search_entry, search_button, status) = {
-            let ui = cell.borrow();
-            // SAFETY: the search entry is a live child of the picker.
-            let text = unsafe { widget::get_text(ui.search_entry.cast()) };
-            (
-                ui.link.clone(),
-                text,
-                ui.search_entry,
-                ui.search_button,
-                ui.status,
-            )
-        };
-        // SAFETY: the three widgets are live children of the picker.
-        unsafe {
-            gtk_widget_set_sensitive(search_entry, GFALSE);
-            gtk_widget_set_sensitive(search_button, GFALSE);
-            status.set(&translate(SEARCHING), StatusKind::Info);
-        }
-        let work = move || io::search(&link, &text);
-        let finish = |dialog: *mut GObject, outcome: Result<PrincipalSearch, String>| {
-            // SAFETY: `with_strong` gives the live picker dialog.
-            unsafe { apply_outcome(dialog, outcome) };
-        };
-        // SAFETY: `dialog` is the live picker of this click.
-        unsafe { dispatch::spawn_for(dialog, work, finish) };
+        unsafe { trigger_search(dialog.cast::<GObject>()) };
     });
 }
 
@@ -449,6 +474,7 @@ mod tests {
         GTK_MESSAGE_ERROR, GTK_MESSAGE_INFO, GTK_MESSAGE_WARNING, gtk_info_bar_get_message_type,
         gtk_label_get_text,
     };
+    use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use std::ffi::c_void;
@@ -517,7 +543,7 @@ mod tests {
             let features = AccountFeatures::from_session(&client.session()).unwrap();
             let link = Arc::new(AccountLink::without_refresh(client, features));
             let parent = gtk_dialog_new();
-            let picker = build(parent, link, &TEST_TEXTS);
+            let picker = build(parent, link, &TEST_TEXTS, String::new());
             Some((parent, picker))
         }
     }
@@ -686,6 +712,106 @@ mod tests {
                 gtk_widget_destroy(dialog);
                 assert!(filled, "the entry stayed empty after the choice");
                 assert_eq!(text, "P-bob");
+            }
+        });
+    }
+
+    /// What [`capture_seeded_search_result`] found in the open picker once
+    /// its search reached a final state: the search entry's text, and the
+    /// status label's text.
+    static SEEDED: Mutex<Option<(String, String)>> = Mutex::new(None);
+
+    /// Waits for the picker that `find_with_already_typed_text_...` opens,
+    /// and for its search to reach a final status (not empty, not still
+    /// "Searching…"). Captures the search entry text and the status text,
+    /// then cancels the picker. Never clicks Search itself: the only way
+    /// the status can change from here is the seeded search `build` starts.
+    unsafe extern "C" fn capture_seeded_search_result(_data: gpointer) -> gboolean {
+        // SAFETY: the list and its windows are live on this thread.
+        unsafe {
+            let list = gtk_window_list_toplevels();
+            let mut picker = ptr::null_mut::<GtkWidget>();
+            let mut node = list;
+            while !node.is_null() {
+                let window = (*node).data.cast::<GtkWidget>();
+                if PICKER_STATE.get(window.cast()).is_some() {
+                    picker = window;
+                }
+                node = (*node).next;
+            }
+            g_list_free(list);
+            if picker.is_null() {
+                return G_SOURCE_CONTINUE;
+            }
+            let (status, search_entry) = {
+                let cell = PICKER_STATE
+                    .get(picker.cast())
+                    .expect("a picker from `build`");
+                let ui = cell.borrow();
+                (ui.status, ui.search_entry)
+            };
+            let status_text = label_text(status.label());
+            if status_text.is_empty() || status_text == translate(SEARCHING) {
+                return G_SOURCE_CONTINUE;
+            }
+            let entry_text = widget::get_text(search_entry.cast());
+            *SEEDED.lock().unwrap_or_else(|e| e.into_inner()) = Some((entry_text, status_text));
+            gtk_dialog_response(picker, GTK_RESPONSE_CANCEL);
+        }
+        G_SOURCE_REMOVE
+    }
+
+    /// Find seeds the picker's search field with the text already typed in
+    /// the principal entry, trimmed, and starts that search at once: the
+    /// user does not have to retype it and press Search again.
+    #[test]
+    fn find_with_already_typed_text_seeds_and_starts_the_search() {
+        crate::gtk_test_main::run(|| {
+            // SAFETY: a fresh dialog with its children, on the GTK thread; the
+            // dialog is destroyed below.
+            unsafe {
+                if gtk_init_check(ptr::null_mut(), ptr::null_mut()) == GFALSE {
+                    eprintln!("skipped: no display for GTK");
+                    return;
+                }
+                let server = MockServer::builder().start();
+                let client = Client::connect(server.origin(), Credentials::none()).unwrap();
+                let features = AccountFeatures::from_session(&client.session()).unwrap();
+                let link = Arc::new(AccountLink::without_refresh(client, features));
+                let dialog = gtk_dialog_new();
+                let find = gtk_button_new();
+                let entry = gtk_entry_new();
+                widget::set_text(entry.cast(), "  bob@example.com  ");
+                let area = gtk_dialog_get_content_area(dialog.cast());
+                gtk_container_add(area.cast(), find);
+                gtk_container_add(area.cast(), entry);
+                connect_find(dialog, find, entry, link, &TEST_TEXTS);
+                *SEEDED.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                let source = g_idle_add(Some(capture_seeded_search_result), ptr::null_mut());
+                gtk_button_clicked(find);
+                let captured = crate::gtk_test_main::pump_until(|| {
+                    SEEDED.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+                });
+                if !captured {
+                    g_source_remove(source);
+                }
+                let seeded = SEEDED.lock().unwrap_or_else(|e| e.into_inner()).take();
+                gtk_widget_destroy(dialog);
+                assert!(
+                    captured,
+                    "no search of the picker ever reached a final status; Find did not \
+                     start a search for the already-typed text"
+                );
+                let (text, status_text) = seeded.expect("captured implies Some");
+                assert_eq!(
+                    text, "bob@example.com",
+                    "Find did not seed the search entry with the trimmed typed text"
+                );
+                assert_eq!(
+                    status_text,
+                    translate(TEST_NO_RESULTS),
+                    "expected the seeded search for an unseeded principal to find no matches"
+                );
             }
         });
     }

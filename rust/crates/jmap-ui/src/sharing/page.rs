@@ -1243,7 +1243,7 @@ mod tests {
 
                 // Picker handles directory-off fallback cleanly.
                 let parent = gtk_dialog_new();
-                let picker = person_picker::build(parent, link, &PICKER_TEXTS);
+                let picker = person_picker::build(parent, link, &PICKER_TEXTS, String::new());
                 let (picker_status, search_entry, search_button) =
                     person_picker::search_widgets(picker);
                 person_picker::apply_outcome(picker.cast(), Ok(PrincipalSearch::QueryRefused));
