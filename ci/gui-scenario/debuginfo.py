@@ -8,15 +8,21 @@ frames from a debuginfod server, by build ID, and gives it to gdb. Only these
 libraries are fetched: a fetch of all libraries at startup takes too long.
 """
 
+import io
 import mmap
 import os
 import re
 import struct
+import tarfile
 import tempfile
 import urllib.request
 
 # Ubuntu's server also has the files of the amd64v3 packages.
 DEFAULT_URLS = "https://debuginfod.ubuntu.com"
+# Ubuntu's server often stops a body early. Its headers name the .ddeb that
+# holds the file, and this pool serves that .ddeb in full.
+_DDEB_MIRROR = "/srv/debug-mirror/ddebs/"
+_DDEB_POOL = "http://ddebs.ubuntu.com/pool/"
 _BUILD_ID = re.compile(r"[0-9a-f]{2,}")
 _MAX_BYTES = 512 << 20
 _TIMEOUT = 30
@@ -57,7 +63,9 @@ def _download(build_id, cache, urls, opener, max_bytes):
             continue
         # read() gives a short body without an error when the connection drops.
         if length is not None and len(data) != int(length):
-            continue
+            data = _from_archive(response.headers, opener, max_bytes)
+            if data is None:
+                continue
         os.makedirs(os.path.dirname(path), exist_ok=True)
         # The rename keeps a partial file out of the cache when a download stops.
         fd, part = tempfile.mkstemp(dir=os.path.dirname(path))
@@ -65,6 +73,52 @@ def _download(build_id, cache, urls, opener, max_bytes):
             f.write(data)
         os.replace(part, path)
         return path
+    return None
+
+
+def _from_archive(headers, opener, max_bytes):
+    """Return the debug file from the .ddeb that the debuginfod headers name, or None."""
+    archive = headers.get("X-Debuginfod-Archive") or ""
+    member = headers.get("X-Debuginfod-File")
+    if not member or not archive.startswith(_DDEB_MIRROR) or not archive.endswith(".ddeb"):
+        return None
+    try:
+        response = opener(_DDEB_POOL + archive[len(_DDEB_MIRROR) :], timeout=_TIMEOUT)
+        with response:
+            length = response.headers.get("Content-Length")
+            ddeb = response.read(max_bytes + 1)
+    except OSError:
+        return None
+    if len(ddeb) > max_bytes or (length is not None and len(ddeb) != int(length)):
+        return None
+    return _ddeb_member(ddeb, member.lstrip("/"), max_bytes)
+
+
+def _ddeb_member(ddeb, name, max_bytes):
+    """Return the file `name` from the data.tar of a .ddeb (an ar archive), or None."""
+    if not ddeb.startswith(b"!<arch>\n"):
+        return None
+    at = 8
+    while at + 60 <= len(ddeb):
+        header = ddeb[at : at + 60]
+        try:
+            size = int(header[48:58])
+        except ValueError:
+            return None
+        at += 60
+        if header[:16].rstrip().rstrip(b"/").startswith(b"data.tar"):
+            try:
+                with tarfile.open(fileobj=io.BytesIO(ddeb[at : at + size]), mode="r:*") as tar:
+                    for info in tar:
+                        if info.isfile() and info.name.lstrip("./") == name:
+                            if info.size > max_bytes:
+                                return None
+                            return tar.extractfile(info).read()
+            except Exception:
+                # tarfile.TarError, OSError or a decompressor error: a broken archive.
+                return None
+            return None
+        at += size + size % 2
     return None
 
 

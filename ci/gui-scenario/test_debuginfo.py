@@ -8,6 +8,7 @@ Run: python3 -m unittest discover -s ci/gui-scenario -p 'test_*.py'
 import io
 import os
 import struct
+import tarfile
 import tempfile
 import unittest
 import urllib.error
@@ -50,9 +51,11 @@ def cached(cache, build_id):
 
 
 class Response(io.BytesIO):
-    def __init__(self, data, length=None):
+    def __init__(self, data, length=None, headers=None):
         super().__init__(data)
-        self.headers = {} if length is None else {"Content-Length": str(length)}
+        self.headers = dict(headers or {})
+        if length is not None:
+            self.headers["Content-Length"] = str(length)
         self.was_read = False
 
     def read(self, *args):
@@ -73,6 +76,26 @@ class Opener:
         if answer is None:
             raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)
         return answer
+
+
+def ddeb(files):
+    """Return a .ddeb (an ar archive) whose data.tar.zst holds files."""
+    tar = io.BytesIO()
+    with tarfile.open(fileobj=tar, mode="w:zst") as t:
+        for name, data in files.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            t.addfile(info, io.BytesIO(data))
+    out = b"!<arch>\n"
+    for name, data in [("debian-binary", b"2.0\n"), ("data.tar.zst", tar.getvalue())]:
+        out += f"{name:<16}{0:<12}{0:<6}{0:<6}{644:<8}{len(data):<10}`\n".encode() + data
+        out += b"\n" * (len(data) % 2)
+    return out
+
+
+ARCHIVE = "/srv/debug-mirror/ddebs/universe/e/evolution/libevolution-dbgsym_3.56.2-9_amd64.ddeb"
+DDEB_URL = "http://ddebs.ubuntu.com/pool/universe/e/evolution/libevolution-dbgsym_3.56.2-9_amd64.ddeb"
+MEMBER = f"/usr/lib/debug/.build-id/{BUILD_ID[:2]}/{BUILD_ID[2:]}.debug"
 
 
 def url(base, build_id=BUILD_ID):
@@ -140,6 +163,66 @@ class FetchTest(unittest.TestCase):
         path = fetch(BUILD_ID, self.cache, "https://a.example https://b.example", opener)
         with open(path, "rb") as f:
             self.assertEqual(f.read(), b"ELF")
+
+    def short_with_archive(self):
+        return Response(
+            b"EL",
+            length=3,
+            headers={"X-Debuginfod-Archive": ARCHIVE, "X-Debuginfod-File": MEMBER},
+        )
+
+    def test_a_short_body_gets_the_file_from_the_archive_it_names(self):
+        opener = Opener(
+            {
+                url("https://a.example"): self.short_with_archive(),
+                DDEB_URL: Response(ddeb({"." + MEMBER: b"ELF"})),
+            }
+        )
+        path = fetch(BUILD_ID, self.cache, "https://a.example", opener)
+        self.assertEqual(opener.asked, [url("https://a.example"), DDEB_URL])
+        with open(path, "rb") as f:
+            self.assertEqual(f.read(), b"ELF")
+
+    def test_an_archive_without_the_file_gives_nothing(self):
+        opener = Opener(
+            {
+                url("https://a.example"): self.short_with_archive(),
+                DDEB_URL: Response(ddeb({"./usr/lib/debug/other.debug": b"ELF"})),
+            }
+        )
+        self.assertIsNone(fetch(BUILD_ID, self.cache, "https://a.example", opener))
+        self.assertEqual(os.listdir(self.cache), [])
+
+    def test_a_short_archive_gives_nothing(self):
+        data = ddeb({"." + MEMBER: b"ELF"})
+        opener = Opener(
+            {
+                url("https://a.example"): self.short_with_archive(),
+                DDEB_URL: Response(data[:-1], length=len(data)),
+            }
+        )
+        self.assertIsNone(fetch(BUILD_ID, self.cache, "https://a.example", opener))
+
+    def test_a_file_in_the_archive_over_the_size_limit_is_not_kept(self):
+        opener = Opener(
+            {
+                url("https://a.example"): self.short_with_archive(),
+                DDEB_URL: Response(ddeb({"." + MEMBER: b"ELF" * 100})),
+            }
+        )
+        self.assertIsNone(
+            fetch(BUILD_ID, self.cache, "https://a.example", opener, max_bytes=290)
+        )
+
+    def test_an_archive_outside_the_ddeb_mirror_is_not_asked_for(self):
+        response = Response(
+            b"EL",
+            length=3,
+            headers={"X-Debuginfod-Archive": "/elsewhere/x.ddeb", "X-Debuginfod-File": MEMBER},
+        )
+        opener = Opener({url("https://a.example"): response})
+        self.assertIsNone(fetch(BUILD_ID, self.cache, "https://a.example", opener))
+        self.assertEqual(opener.asked, [url("https://a.example")])
 
     def test_the_supplementary_dwz_file_lands_by_its_build_id(self):
         # gdb finds the dwz file by build ID under its debug-file-directory.
