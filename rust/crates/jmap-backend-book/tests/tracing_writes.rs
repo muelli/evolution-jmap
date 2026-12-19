@@ -557,6 +557,64 @@ fn load_contact_traces_the_uid_at_entry() {
 }
 
 #[test]
+fn save_contact_traces_entry_at_trace() {
+    let fixture = Fixture::start();
+    let sync = fixture.sync();
+
+    let vcard_c = CString::new(CONTACT_VCARD).unwrap();
+    let contact = unsafe { e_contact_new_from_vcard(vcard_c.as_ptr()) };
+    assert!(!contact.is_null());
+
+    let mut new_uid: *mut gchar = ptr::null_mut();
+    let mut extra: *mut gchar = ptr::null_mut();
+    let mut error: *mut GError = ptr::null_mut();
+
+    let (_, captured) = capture(|| {
+        let _ = unsafe {
+            ops::save_contact(
+                &sync,
+                GFALSE,
+                E_CONFLICT_RESOLUTION_KEEP_LOCAL,
+                contact,
+                ptr::null(),
+                &mut new_uid,
+                &mut extra,
+                &mut error,
+            )
+        };
+    });
+
+    unsafe {
+        if !new_uid.is_null() {
+            g_free(new_uid.cast());
+        }
+        if !extra.is_null() {
+            g_free(extra.cast());
+        }
+        g_object_unref(contact.cast());
+    }
+
+    assert!(
+        has(
+            &captured,
+            Level::TRACE,
+            "account_id",
+            fixture.server.account_id().as_ref()
+        ),
+        "expected account_id at TRACE on save_contact entry, got {captured:?}"
+    );
+    assert!(
+        has(
+            &captured,
+            Level::TRACE,
+            "address_book_id",
+            fixture.ours.as_ref()
+        ),
+        "expected address_book_id at TRACE on save_contact entry, got {captured:?}"
+    );
+}
+
+#[test]
 fn remove_contact_traces_the_uid_at_entry() {
     let fixture = Fixture::start();
     let sync = fixture.sync();

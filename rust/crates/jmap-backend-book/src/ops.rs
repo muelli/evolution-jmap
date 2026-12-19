@@ -303,6 +303,7 @@ pub unsafe fn save_contact(
 ) -> gboolean {
     let account_id = sync.account_id().as_str();
     let address_book_id = sync.address_book_id().as_str();
+    tracing::trace!(account_id, address_book_id, "save_contact vfunc entered");
     let is_overwrite = overwrite_existing != GFALSE;
 
     // SAFETY: the caller guarantees a valid EContact or NULL.
