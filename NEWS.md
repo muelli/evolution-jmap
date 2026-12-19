@@ -396,6 +396,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   Evolution ran appeared only after a restart. Now it appears at the next
   refresh of the account (60 minutes if not set), and a withdrawn share
   goes away at the same time. No password prompt shows for this refresh.
+- A long error or warning message on an account editor page (Sharing,
+  Delegates, Filters or Vacation) could clip inside the page's own frame
+  once the window was already open. Now the window grows to show the whole
+  message.
 
 ## 0.8.1 (2026-12-05)
 

@@ -536,6 +536,14 @@ const ALLOWED_GTK_FUNCTIONS: &[&str] = &[
     "gtk_widget_get_parent",
     // The rule dialog reserves the width of its widest row before it shows.
     "gtk_widget_get_preferred_width",
+    // `status_bar` grows the toplevel window when a long message would
+    // otherwise clip inside the `GtkScrolledWindow` of an account editor
+    // page: these read the live sizes, and `gtk_window_resize` applies the
+    // fix.
+    "gtk_widget_get_preferred_height_for_width",
+    "gtk_widget_get_allocated_width",
+    "gtk_widget_get_allocated_height",
+    "gtk_window_resize",
     // The results table of the collection wizard. `jmap-config` reads and
     // writes its `GtkTreeStore` through the iterator that
     // `gtk_tree_model_foreach` gives, so this crate allocates no

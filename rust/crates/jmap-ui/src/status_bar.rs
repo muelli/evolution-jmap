@@ -19,11 +19,14 @@ use evo_sys::{
     GTK_MESSAGE_ERROR, GTK_MESSAGE_INFO, GTK_MESSAGE_WARNING, GTK_RESPONSE_CLOSE, GtkMessageType,
     GtkWidget, gtk_box_pack_start, gtk_container_add, gtk_info_bar_add_button,
     gtk_info_bar_get_content_area, gtk_info_bar_new, gtk_info_bar_set_message_type, gtk_label_new,
-    gtk_label_set_text, gtk_label_set_xalign, gtk_widget_hide, gtk_widget_set_sensitive,
-    gtk_widget_set_visible, gtk_widget_show,
+    gtk_label_set_text, gtk_label_set_xalign, gtk_scrolled_window_get_type,
+    gtk_widget_get_allocated_height, gtk_widget_get_allocated_width, gtk_widget_get_parent,
+    gtk_widget_get_preferred_height_for_width, gtk_widget_get_toplevel, gtk_widget_hide,
+    gtk_widget_set_sensitive, gtk_widget_set_visible, gtk_widget_show, gtk_window_get_type,
+    gtk_window_resize,
 };
 use glib_sys::{GFALSE, gpointer};
-use gobject_sys::g_signal_connect_data;
+use gobject_sys::{g_signal_connect_data, g_type_check_instance_is_a};
 use jmap_backend_core::callback::gcallback;
 use jmap_backend_core::error::cstring_lossy;
 use jmap_backend_core::i18n::{N_, translate_static};
@@ -166,8 +169,69 @@ impl StatusBar {
                 gtk_widget_set_visible(self.close, closable);
                 gtk_widget_set_sensitive(self.close, closable);
                 gtk_widget_show(self.bar);
+                grow_toplevel_if_clipped(self.bar);
             }
         }
+    }
+}
+
+/// Grows the bar's toplevel window when its enclosing `GtkScrolledWindow`
+/// gives it less height than it now needs.
+///
+/// Every account editor page that holds this bar (Sharing, Delegates,
+/// Filters, Vacation) is itself a `GtkScrolledWindow`, so a wrapped page
+/// scrolls instead of growing when its content needs more room. The visible
+/// frame of that `GtkScrolledWindow` keeps the size it had before the
+/// message changed, even once the bar itself needs more height, so a long
+/// message just clips instead of scrolling into view. This walks up to that
+/// `GtkScrolledWindow`, if any, and widens the toplevel window by the part
+/// of the bar's now-needed height that the frame does not cover.
+///
+/// A changed label already invalidates its own cached size on the spot, so
+/// asking for the bar's preferred height at its current width gives today's
+/// answer at once, before the next main-loop turn reallocates anything.
+///
+/// # Safety
+///
+/// `bar` must be a live widget.
+unsafe fn grow_toplevel_if_clipped(bar: *mut GtkWidget) {
+    // SAFETY: each ancestor this walk reaches is a live widget, because a
+    // widget's parent stays alive as long as the widget itself does.
+    unsafe {
+        let mut ancestor = gtk_widget_get_parent(bar);
+        while !ancestor.is_null()
+            && g_type_check_instance_is_a(ancestor.cast(), gtk_scrolled_window_get_type()) == GFALSE
+        {
+            ancestor = gtk_widget_get_parent(ancestor);
+        }
+        if ancestor.is_null() {
+            return;
+        }
+        let scroller = ancestor;
+
+        let bar_width = gtk_widget_get_allocated_width(bar);
+        let frame_height = gtk_widget_get_allocated_height(scroller);
+        if bar_width <= 0 || frame_height <= 0 {
+            return;
+        }
+        let mut minimum = 0;
+        let mut needed = 0;
+        gtk_widget_get_preferred_height_for_width(bar, bar_width, &mut minimum, &mut needed);
+        let overflow = needed - frame_height;
+        if overflow <= 0 {
+            return;
+        }
+
+        let toplevel = gtk_widget_get_toplevel(scroller);
+        if g_type_check_instance_is_a(toplevel.cast(), gtk_window_get_type()) == GFALSE {
+            return;
+        }
+        let width = gtk_widget_get_allocated_width(toplevel);
+        let height = gtk_widget_get_allocated_height(toplevel);
+        if width <= 0 || height <= 0 {
+            return;
+        }
+        gtk_window_resize(toplevel.cast(), width, height + overflow);
     }
 }
 
@@ -197,6 +261,97 @@ mod tests {
         fn gtk_widget_get_sensitive(widget: *mut GtkWidget) -> gboolean;
         fn gtk_bin_get_child(bin: *mut GtkWidget) -> *mut GtkWidget;
         fn gtk_label_get_mnemonic_keyval(label: *mut GtkWidget) -> u32;
+        fn gtk_window_new(kind: c_int) -> *mut GtkWidget;
+        fn gtk_scrolled_window_new(
+            hadjustment: *mut std::ffi::c_void,
+            vadjustment: *mut std::ffi::c_void,
+        ) -> *mut GtkWidget;
+        fn gtk_widget_set_size_request(widget: *mut GtkWidget, width: c_int, height: c_int);
+        fn gtk_widget_show_all(widget: *mut GtkWidget);
+        fn gtk_widget_destroy(widget: *mut GtkWidget);
+        fn gtk_events_pending() -> gboolean;
+        fn gtk_main_iteration() -> gboolean;
+    }
+
+    /// Runs the main loop until the display has answered a resize.
+    fn settle() {
+        let end = std::time::Instant::now() + std::time::Duration::from_millis(300);
+        while std::time::Instant::now() < end {
+            // SAFETY: GTK is initialised on this thread.
+            while unsafe { gtk_events_pending() } != GFALSE {
+                // SAFETY: as above.
+                unsafe { gtk_main_iteration() };
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    /// `GtkScrolledWindow`'s `hscrollbar-policy` value (`gtkscrolledwindow.h`:
+    /// NEVER = 2), the same every account editor page sets.
+    const GTK_POLICY_NEVER: c_int = 2;
+
+    /// Layout: a page like Sharing or Delegates is itself a
+    /// `GtkScrolledWindow`. A long message must still fit in full, not be
+    /// clipped by the frame the page had before the message grew. Needs a
+    /// display; skips without one.
+    #[test]
+    fn a_long_message_grows_the_window_instead_of_clipping() {
+        crate::gtk_test_main::run(|| {
+            // SAFETY: GTK stays on this test thread.
+            if unsafe { gtk_init_check(std::ptr::null_mut(), std::ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            // SAFETY: a plain window and scrolled page stand in for the
+            // account editor and one of its pages; every widget here is
+            // destroyed before returning.
+            unsafe {
+                let window = gtk_window_new(0);
+                gtk_widget_set_size_request(window, 420, -1);
+
+                let scroller = gtk_scrolled_window_new(std::ptr::null_mut(), std::ptr::null_mut());
+                widget::set_enum_named(scroller.cast(), c"hscrollbar-policy", GTK_POLICY_NEVER);
+                gtk_container_add(window.cast(), scroller);
+
+                let content = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+                gtk_container_add(scroller.cast(), content);
+                let status = StatusBar::build(content.cast());
+
+                gtk_widget_show_all(window);
+                settle();
+
+                // A long message, written only after the page already
+                // settled on its first, smaller size: the actual order the
+                // operator's Sharing page error arrived in.
+                status.set(
+                    "the share could not be added: this server cannot look up an \
+                     address; use Find to search for the principal. This message \
+                     repeats to force several wrapped lines at this narrow a width: \
+                     this server cannot look up an address; use Find to search for \
+                     the principal.",
+                    StatusKind::Error,
+                );
+                settle();
+
+                let label_width = gtk_widget_get_allocated_width(status.label());
+                let mut minimum = 0;
+                let mut natural = 0;
+                gtk_widget_get_preferred_height_for_width(
+                    status.label(),
+                    label_width,
+                    &mut minimum,
+                    &mut natural,
+                );
+                assert!(
+                    gtk_widget_get_allocated_height(scroller) >= natural,
+                    "the page's allocated height ({}) does not cover the label's \
+                     natural height ({natural}) at width {label_width}: the message clips",
+                    gtk_widget_get_allocated_height(scroller),
+                );
+
+                gtk_widget_destroy(window);
+            }
+        });
     }
 
     /// `GDK_KEY_VoidSymbol`: the keyval of a label with no mnemonic.
