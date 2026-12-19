@@ -55,6 +55,9 @@ def _download(build_id, cache, urls, opener, max_bytes):
             data = response.read(max_bytes + 1)
         if len(data) > max_bytes:
             continue
+        # read() gives a short body without an error when the connection drops.
+        if length is not None and len(data) != int(length):
+            continue
         os.makedirs(os.path.dirname(path), exist_ok=True)
         # The rename keeps a partial file out of the cache when a download stops.
         fd, part = tempfile.mkstemp(dir=os.path.dirname(path))

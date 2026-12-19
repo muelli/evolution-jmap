@@ -125,6 +125,22 @@ class FetchTest(unittest.TestCase):
         self.assertIsNone(fetch(BUILD_ID, self.cache, "https://a.example", opener))
         self.assertFalse(response.was_read)
 
+    def test_a_body_shorter_than_its_stated_length_is_not_kept(self):
+        opener = Opener({url("https://a.example"): Response(b"EL", length=3)})
+        self.assertIsNone(fetch(BUILD_ID, self.cache, "https://a.example", opener))
+        self.assertEqual(os.listdir(self.cache), [])
+
+    def test_the_next_server_answers_when_the_first_body_is_short(self):
+        opener = Opener(
+            {
+                url("https://a.example"): Response(b"EL", length=3),
+                url("https://b.example"): Response(b"ELF", length=3),
+            }
+        )
+        path = fetch(BUILD_ID, self.cache, "https://a.example https://b.example", opener)
+        with open(path, "rb") as f:
+            self.assertEqual(f.read(), b"ELF")
+
     def test_the_supplementary_dwz_file_lands_by_its_build_id(self):
         # gdb finds the dwz file by build ID under its debug-file-directory.
         opener = Opener(
