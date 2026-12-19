@@ -35,7 +35,7 @@ use eds_sys::{
 };
 use gio_sys::GCancellable;
 use glib_sys::{
-    GError, GFALSE, GSList, GTRUE, GType, g_clear_error, g_free, g_slist_free_full,
+    GError, GFALSE, GSList, GTRUE, GType, g_clear_error, g_free, g_slist_free_full, g_slist_length,
     g_slist_prepend, g_slist_reverse, gboolean, gchar, guint16,
 };
 use gobject_sys::{GObject, g_object_unref, g_signal_connect_data};
@@ -1011,6 +1011,11 @@ unsafe extern "C" fn create_objects_sync(
 ) {
     // SAFETY: Valid `ECalBackendSync` instance and parameters per EDS vfunc contract.
     unsafe {
+        tracing::trace!(
+            context = "create_objects_sync",
+            count = g_slist_length(calobjs.cast_mut()),
+            "vfunc entered"
+        );
         guard_value("create_objects_sync", error, (), || {
             let Some(parent) =
                 parent_class().and_then(|class| class.parent_class.create_objects_sync)
@@ -1064,6 +1069,11 @@ unsafe extern "C" fn modify_objects_sync(
 ) {
     // SAFETY: Valid `ECalBackendSync` instance and parameters per EDS vfunc contract.
     unsafe {
+        tracing::trace!(
+            context = "modify_objects_sync",
+            count = g_slist_length(calobjs.cast_mut()),
+            "vfunc entered"
+        );
         guard_value("modify_objects_sync", error, (), || {
             let Some(parent) =
                 parent_class().and_then(|class| class.parent_class.modify_objects_sync)

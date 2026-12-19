@@ -9,11 +9,13 @@ use std::ffi::{CStr, CString};
 use std::ptr;
 
 use eds_sys::{
-    E_CONFLICT_RESOLUTION_KEEP_LOCAL, E_SOURCE_AUTHENTICATION_ACCEPTED,
-    E_SOURCE_AUTHENTICATION_REJECTED, E_SOURCE_EXTENSION_AUTHENTICATION,
-    E_SOURCE_EXTENSION_SECURITY, ECalComponent, e_cal_component_new_from_string,
-    e_cal_meta_backend_info_free, e_source_authentication_set_host,
-    e_source_authentication_set_port, e_source_get_extension, e_source_security_set_secure,
+    E_CAL_OBJ_MOD_ALL, E_CAL_OPERATION_FLAG_NONE, E_CONFLICT_RESOLUTION_KEEP_LOCAL,
+    E_SOURCE_AUTHENTICATION_ACCEPTED, E_SOURCE_AUTHENTICATION_REJECTED,
+    E_SOURCE_EXTENSION_AUTHENTICATION, E_SOURCE_EXTENSION_SECURITY, ECalBackendSync, ECalComponent,
+    e_cal_backend_sync_create_objects, e_cal_backend_sync_modify_objects,
+    e_cal_component_new_from_string, e_cal_meta_backend_info_free,
+    e_source_authentication_set_host, e_source_authentication_set_port, e_source_get_extension,
+    e_source_security_set_secure,
 };
 use glib_sys::{
     GError, GFALSE, GSList, GTRUE, g_free, g_slist_free, g_slist_free_full, g_slist_prepend, gchar,
@@ -21,9 +23,11 @@ use glib_sys::{
 use gobject_sys::g_object_unref;
 use jmap_backend_cal::connect::{self, open_calendar};
 use jmap_backend_cal::ops::{self, Outcome};
+use jmap_backend_core::marshal::read_string;
 use jmap_backend_core::source::OwnedSource;
 use jmap_cal_sync::Itip;
 use jmap_client::Credentials;
+use jmap_mock::MockServer;
 use jmap_tracing_capture::capture;
 use tracing::Level;
 
@@ -45,6 +49,7 @@ fn has(captured: &[(Level, String, String)], level: Level, name: &str, value: &s
 
 mod common;
 use common::Fixture;
+use common::live::LiveCalBackend;
 
 struct TestSource(OwnedSource);
 
@@ -174,6 +179,50 @@ fn list_existing_traces_structured_fields() {
 }
 
 #[test]
+fn list_existing_traces_entry_at_trace() {
+    let fixture = Fixture::start();
+    let sync = fixture.sync();
+
+    let mut sync_tag: *mut gchar = ptr::null_mut();
+    let mut objects: *mut GSList = ptr::null_mut();
+    let mut error: *mut GError = ptr::null_mut();
+
+    let (_, captured) = capture(|| {
+        let _ = unsafe {
+            ops::list_existing(&sync, &|_| None, &mut sync_tag, &mut objects, &mut error)
+        };
+    });
+
+    unsafe {
+        if !sync_tag.is_null() {
+            g_free(sync_tag.cast());
+        }
+        if !objects.is_null() {
+            g_slist_free_full(objects, Some(e_cal_meta_backend_info_free));
+        }
+    }
+
+    assert!(
+        has(
+            &captured,
+            Level::TRACE,
+            "account_id",
+            fixture.server.account_id().as_ref()
+        ),
+        "expected account_id at TRACE on list_existing entry, got {captured:?}"
+    );
+    assert!(
+        has(
+            &captured,
+            Level::TRACE,
+            "calendar_id",
+            fixture.ours.as_ref()
+        ),
+        "expected calendar_id at TRACE on list_existing entry, got {captured:?}"
+    );
+}
+
+#[test]
 fn get_changes_traces_structured_fields() {
     let fixture = Fixture::start();
     let sync = fixture.sync();
@@ -250,6 +299,78 @@ fn get_changes_traces_structured_fields() {
             .iter()
             .any(|(lvl, name, _)| *lvl == Level::DEBUG && name == "last_sync_tag"),
         "expected last_sync_tag in get_changes, got {captured:?}"
+    );
+}
+
+#[test]
+fn get_changes_traces_entry_at_trace() {
+    let fixture = Fixture::start();
+    let sync = fixture.sync();
+
+    let mut sync_tag: *mut gchar = ptr::null_mut();
+    let mut objects: *mut GSList = ptr::null_mut();
+    let mut error: *mut GError = ptr::null_mut();
+    capture(|| unsafe {
+        ops::list_existing(&sync, &|_| None, &mut sync_tag, &mut objects, &mut error);
+        if !objects.is_null() {
+            g_slist_free_full(objects, Some(e_cal_meta_backend_info_free));
+        }
+    });
+    assert!(!sync_tag.is_null());
+
+    let mut new_sync_tag: *mut gchar = ptr::null_mut();
+    let mut repeat = GFALSE;
+    let mut created: *mut GSList = ptr::null_mut();
+    let mut modified: *mut GSList = ptr::null_mut();
+    let mut removed: *mut GSList = ptr::null_mut();
+
+    let (_, captured) = capture(|| {
+        let _ = unsafe {
+            ops::get_changes(
+                &sync,
+                &|_| None,
+                sync_tag,
+                GFALSE,
+                &mut new_sync_tag,
+                &mut repeat,
+                &mut created,
+                &mut modified,
+                &mut removed,
+                &mut error,
+            )
+        };
+    });
+
+    unsafe {
+        g_free(sync_tag.cast());
+        if !new_sync_tag.is_null() {
+            g_free(new_sync_tag.cast());
+        }
+        if !modified.is_null() {
+            g_slist_free_full(modified, Some(e_cal_meta_backend_info_free));
+        }
+        if !removed.is_null() {
+            g_slist_free_full(removed, Some(e_cal_meta_backend_info_free));
+        }
+    }
+
+    assert!(
+        has(
+            &captured,
+            Level::TRACE,
+            "account_id",
+            fixture.server.account_id().as_ref()
+        ),
+        "expected account_id at TRACE on get_changes entry, got {captured:?}"
+    );
+    assert!(
+        has(
+            &captured,
+            Level::TRACE,
+            "calendar_id",
+            fixture.ours.as_ref()
+        ),
+        "expected calendar_id at TRACE on get_changes entry, got {captured:?}"
     );
 }
 
@@ -461,6 +582,66 @@ fn connect_traces_the_account_uid_at_entry() {
 }
 
 #[test]
+fn save_component_traces_entry_at_trace() {
+    let fixture = Fixture::start();
+    let sync = fixture.sync();
+
+    let components = [instance(NEW_EVENT)];
+    let list = instance_list(&components);
+
+    let mut new_uid: *mut gchar = ptr::null_mut();
+    let mut extra: *mut gchar = ptr::null_mut();
+    let mut error: *mut GError = ptr::null_mut();
+
+    let (_, captured) = capture(|| {
+        let result = unsafe {
+            ops::save_component(
+                &sync,
+                GFALSE,
+                E_CONFLICT_RESOLUTION_KEEP_LOCAL,
+                list,
+                ptr::null(),
+                ptr::null_mut(),
+                Itip::Send,
+                &mut new_uid,
+                &mut extra,
+                &mut error,
+            )
+        };
+        assert_eq!(result, GTRUE);
+    });
+
+    unsafe {
+        if !new_uid.is_null() {
+            g_free(new_uid.cast());
+        }
+        if !extra.is_null() {
+            g_free(extra.cast());
+        }
+        drop_instances(list, &components);
+    }
+
+    assert!(
+        has(
+            &captured,
+            Level::TRACE,
+            "account_id",
+            fixture.server.account_id().as_ref()
+        ),
+        "expected account_id at TRACE on save_component entry, got {captured:?}"
+    );
+    assert!(
+        has(
+            &captured,
+            Level::TRACE,
+            "calendar_id",
+            fixture.ours.as_ref()
+        ),
+        "expected calendar_id at TRACE on save_component entry, got {captured:?}"
+    );
+}
+
+#[test]
 fn get_free_busy_traces_structured_fields() {
     let fixture = Fixture::start();
     {
@@ -580,5 +761,109 @@ fn remove_component_traces_the_uid_at_entry() {
     assert!(
         has(&captured, Level::TRACE, "uid", "no-such-component"),
         "expected uid at TRACE on remove_component entry, got {captured:?}"
+    );
+}
+
+/// Creates `ical` through EDS and returns the uid that EDS keeps it under.
+fn create_through_eds(backend: &LiveCalBackend, ical: &str) -> String {
+    let c_ical = CString::new(ical).unwrap();
+    let mut uids: *mut GSList = ptr::null_mut();
+    let mut components: *mut GSList = ptr::null_mut();
+    let mut error: *mut GError = ptr::null_mut();
+    // SAFETY: a live backend, a one-node list that points at `c_ical`, and
+    // out-parameters that this function frees.
+    unsafe {
+        let objects = g_slist_prepend(ptr::null_mut(), c_ical.as_ptr().cast_mut().cast());
+        e_cal_backend_sync_create_objects(
+            backend.raw.cast::<ECalBackendSync>(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            objects,
+            E_CAL_OPERATION_FLAG_NONE,
+            &mut uids,
+            &mut components,
+            &mut error,
+        );
+        g_slist_free(objects);
+        assert!(error.is_null(), "create_objects_sync failed");
+        let uid = read_string((*uids).data.cast::<gchar>()).expect("a uid");
+        g_slist_free_full(uids, Some(g_free));
+        eds_sys::e_util_free_nullable_object_slist(components);
+        uid
+    }
+}
+
+#[test]
+fn create_objects_sync_traces_entry_at_trace() {
+    let server = MockServer::builder().start();
+    let calendar = server.with_account_mut(server.account_id(), |account| {
+        account.seed_calendar("Work", true)
+    });
+    let backend = LiveCalBackend::new(&server, &calendar);
+    backend.refresh();
+
+    let (_, captured) = capture(|| {
+        let _ = create_through_eds(&backend, NEW_EVENT);
+    });
+
+    assert!(
+        has(&captured, Level::TRACE, "context", "create_objects_sync"),
+        "expected create_objects_sync vfunc entry trace, got {captured:?}"
+    );
+    assert!(
+        has(&captured, Level::TRACE, "count", "1"),
+        "expected a calobj count of 1 in the create_objects_sync entry trace, got {captured:?}"
+    );
+}
+
+#[test]
+fn modify_objects_sync_traces_entry_at_trace() {
+    let server = MockServer::builder().start();
+    let calendar = server.with_account_mut(server.account_id(), |account| {
+        account.seed_calendar("Work", true)
+    });
+    let backend = LiveCalBackend::new(&server, &calendar);
+    backend.refresh();
+    let uid = create_through_eds(&backend, NEW_EVENT);
+
+    let edited = NEW_EVENT.replace("UID:20260810T090000-1234@evolution", &format!("UID:{uid}"));
+    let c_ical = CString::new(edited).unwrap();
+    let mut old_components: *mut GSList = ptr::null_mut();
+    let mut new_components: *mut GSList = ptr::null_mut();
+    let mut error: *mut GError = ptr::null_mut();
+
+    let (_, captured) = capture(|| {
+        // SAFETY: a live backend, a one-node list that points at `c_ical`, and
+        // out-parameters that this function frees.
+        unsafe {
+            let objects = g_slist_prepend(ptr::null_mut(), c_ical.as_ptr().cast_mut().cast());
+            e_cal_backend_sync_modify_objects(
+                backend.raw.cast::<ECalBackendSync>(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                objects,
+                E_CAL_OBJ_MOD_ALL,
+                E_CAL_OPERATION_FLAG_NONE,
+                &mut old_components,
+                &mut new_components,
+                &mut error,
+            );
+            g_slist_free(objects);
+        }
+    });
+
+    unsafe {
+        assert!(error.is_null(), "modify_objects_sync failed");
+        eds_sys::e_util_free_nullable_object_slist(old_components);
+        eds_sys::e_util_free_nullable_object_slist(new_components);
+    }
+
+    assert!(
+        has(&captured, Level::TRACE, "context", "modify_objects_sync"),
+        "expected modify_objects_sync vfunc entry trace, got {captured:?}"
+    );
+    assert!(
+        has(&captured, Level::TRACE, "count", "1"),
+        "expected a calobj count of 1 in the modify_objects_sync entry trace, got {captured:?}"
     );
 }

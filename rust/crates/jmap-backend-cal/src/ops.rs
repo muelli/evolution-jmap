@@ -49,6 +49,7 @@ pub unsafe fn list_existing(
 ) -> gboolean {
     let account_id = sync.account_id().as_str();
     let calendar_id = sync.calendar_id().as_str();
+    tracing::trace!(account_id, calendar_id, "list_existing vfunc entered");
     tracing::debug!(
         account_id,
         calendar_id,
@@ -116,6 +117,7 @@ pub unsafe fn get_changes(
 ) -> Outcome {
     let account_id = sync.account_id().as_str();
     let calendar_id = sync.calendar_id().as_str();
+    tracing::trace!(account_id, calendar_id, "get_changes vfunc entered");
     // SAFETY: Caller guarantees valid string or null.
     let Some(tag) = (unsafe { read_string(last_sync_tag) }) else {
         tracing::debug!(
@@ -316,6 +318,7 @@ pub unsafe fn save_component(
 ) -> gboolean {
     let account_id = sync.account_id().as_str();
     let calendar_id = sync.calendar_id().as_str();
+    tracing::trace!(account_id, calendar_id, "save_component vfunc entered");
     let is_overwrite = overwrite_existing != GFALSE;
 
     // SAFETY: Caller guarantees valid GSList shape.
