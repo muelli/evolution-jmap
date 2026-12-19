@@ -138,6 +138,7 @@ pub fn removed_info_list(uids: &[String]) -> *mut GSList {
 
 /// Parses a vCard string into a new `EContact`, or NULL if invalid or missing `BEGIN:VCARD`.
 pub fn contact_from_vcard(vcard: &str) -> *mut EContact {
+    tracing::trace!(vcard, "vCard text for EDS");
     if !looks_like_vcard(vcard) {
         return ptr::null_mut();
     }
@@ -173,6 +174,7 @@ pub unsafe fn vcard_from_contact(contact: *mut EContact) -> Option<String> {
         }
         let text = CStr::from_ptr(raw).to_string_lossy().into_owned();
         g_free(raw.cast());
+        tracing::trace!(vcard = %text, "vCard text from EDS");
         Some(text)
     }
 }
