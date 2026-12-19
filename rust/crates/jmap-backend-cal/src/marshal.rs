@@ -157,6 +157,7 @@ pub fn removed_info_list(uids: &[String]) -> *mut GSList {
 
 /// Parses an iCalendar string into an `ICalComponent`, or NULL if invalid or not containing an event.
 pub fn component_from_ical(icalendar: &str) -> *mut ICalComponent {
+    tracing::trace!(icalendar, "iCalendar text for EDS");
     let text = c_string(icalendar);
     // SAFETY: `text` is valid NUL-terminated string; caller receives owned reference via `into_raw`.
     let component = unsafe { Owned::from_raw(i_cal_component_new_from_string(text.as_ptr())) };
@@ -201,7 +202,9 @@ pub unsafe fn ical_from_component(component: *mut ICalComponent) -> Option<Strin
         return None;
     }
     // SAFETY: the returned string is a GLib allocation this call takes ownership of.
-    unsafe { take_string(i_cal_component_as_ical_string(component)) }
+    let icalendar = unsafe { take_string(i_cal_component_as_ical_string(component)) }?;
+    tracing::trace!(%icalendar, "iCalendar text from EDS");
+    Some(icalendar)
 }
 
 /// Extracts the event's UID from `component`, returning `None` if missing or empty.
