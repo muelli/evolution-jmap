@@ -32,9 +32,9 @@ use jmap_backend_collection::authenticate::{Login, authenticate_with};
 use jmap_backend_collection::child_added::follow_collection;
 use jmap_backend_collection::collection_source::Server;
 use jmap_backend_collection::create_resource::{
-    adopt_created, create_on_server, stored_password_of,
+    adopt_created, create_on_server, requested_of, stored_password_of,
 };
-use jmap_backend_collection::delete_resource::{delete_on_server, offer_deletion};
+use jmap_backend_collection::delete_resource::{delete_on_server, doomed_of, offer_deletion};
 use jmap_backend_collection::fan_out::{Collection as CollectionTrait, fan_out};
 use jmap_backend_collection::populate::{Populating, populate};
 use jmap_backend_collection::removal::remove_obsolete;
@@ -544,6 +544,40 @@ fn offer_deletion_traces_remote_deletable() {
         assert!(
             has(&captured, Level::DEBUG, "remote_deletable", "false"),
             "expected remote_deletable in offer_deletion, got {captured:?}"
+        );
+    });
+}
+
+#[test]
+fn requested_of_traces_the_source_uid_at_entry() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    with_timeout(|| {
+        let source = Source::new("create-entry-trace");
+
+        let (_, captured) = capture(|| {
+            let _ = unsafe { requested_of(source.0) };
+        });
+
+        assert!(
+            has(&captured, Level::TRACE, "source_uid", "create-entry-trace"),
+            "expected source_uid at trace on entry to requested_of, got {captured:?}"
+        );
+    });
+}
+
+#[test]
+fn doomed_of_traces_the_source_uid_at_entry() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    with_timeout(|| {
+        let source = Source::new("delete-entry-trace");
+
+        let (_, captured) = capture(|| {
+            let _ = unsafe { doomed_of(source.0) };
+        });
+
+        assert!(
+            has(&captured, Level::TRACE, "source_uid", "delete-entry-trace"),
+            "expected source_uid at trace on entry to doomed_of, got {captured:?}"
         );
     });
 }

@@ -89,10 +89,11 @@
 
 use std::fmt;
 
-use eds_sys::{ESource, e_server_side_source_set_remote_deletable};
+use eds_sys::{ESource, e_server_side_source_set_remote_deletable, e_source_get_uid};
 use glib_sys::{GError, GTRUE};
 use jmap_backend_core::error::{invalid_arg_gerror, to_gerror};
 use jmap_backend_core::i18n::{translate, translate_with};
+use jmap_backend_core::marshal::read_string;
 use jmap_backend_core::source::{self, ConnectTarget};
 use jmap_client::Credentials;
 use jmap_collection_sync::{
@@ -220,6 +221,15 @@ impl DeleteError {
 /// function only reads it and adds no extension to it. This is important,
 /// because callers also use it for sources of other parts of Evolution.
 pub unsafe fn doomed_of(source: *mut ESource) -> Option<Doomed> {
+    // SAFETY: `source` is NULL or a valid source by contract; the uid is
+    // `(transfer none)`.
+    let source_uid = (!source.is_null())
+        .then(|| unsafe { read_string(e_source_get_uid(source)) })
+        .flatten();
+    tracing::trace!(
+        source_uid = source_uid.as_deref(),
+        "delete_resource_sync vfunc entered"
+    );
     // SAFETY: the contract of the caller is the contract of `resource_id_of`.
     let resource_id = unsafe { resource_id_of(source) }?;
     let (kind, collection_id) = parse_resource_id(&resource_id)?;

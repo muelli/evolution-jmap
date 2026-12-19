@@ -251,6 +251,15 @@ impl CreateError {
 /// `source` must be NULL or a valid `ESource` that outlives the call. The
 /// function only reads it.
 pub unsafe fn requested_of(source: *mut ESource) -> Option<Requested> {
+    // SAFETY: `source` is NULL or a valid source by contract; the uid is
+    // `(transfer none)`.
+    let source_uid = (!source.is_null())
+        .then(|| unsafe { read_string(e_source_get_uid(source)) })
+        .flatten();
+    tracing::trace!(
+        source_uid = source_uid.as_deref(),
+        "create_resource_sync vfunc entered"
+    );
     // SAFETY: the contract of the caller is the contract of `kind_of`.
     let kind = unsafe { kind_of(source) }?;
     // SAFETY: a valid source, because `kind_of` returned `Some` for it. The
