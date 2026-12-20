@@ -90,6 +90,7 @@ fn child(kind: ChildKind, collection: &str) -> Child {
         color: None,
         read_only: false,
         remote_deletable: true,
+        shareable: true,
     }
 }
 
@@ -109,6 +110,7 @@ fn resource(id: &str) -> Resource {
         color: None,
         writable: None,
         deletable: None,
+        shareable: None,
     }
 }
 

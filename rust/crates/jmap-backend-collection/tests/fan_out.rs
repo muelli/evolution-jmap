@@ -273,6 +273,7 @@ fn resource(id: &str) -> Resource {
         color: None,
         writable: None,
         deletable: None,
+        shareable: None,
     }
 }
 
@@ -316,6 +317,7 @@ fn written_child(kind: ChildKind, collection: &str) -> Source {
         color: None,
         read_only: false,
         remote_deletable: true,
+        shareable: true,
     };
     // SAFETY: a live source that this process owns.
     unsafe {

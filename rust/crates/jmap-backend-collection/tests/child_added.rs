@@ -98,6 +98,7 @@ impl Source {
             color: None,
             read_only: false,
             remote_deletable: true,
+            shareable: true,
         };
         // SAFETY: a live source.
         unsafe { apply(source.0, &child.settings(connection)) }

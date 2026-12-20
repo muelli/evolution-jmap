@@ -78,6 +78,9 @@ pub struct Resource {
     /// `mayDelete`. [`crate::children::Child::for_resource`] reads `None` as
     /// "deletable", which is also the EDS default for a child.
     pub deletable: Option<bool>,
+    /// `myRights.mayShare`, unchanged. `None` when the server sent no
+    /// `myRights`, or sent one without `mayShare`.
+    pub shareable: Option<bool>,
 }
 
 /// Everything one JMAP login fans out into.
@@ -260,6 +263,7 @@ fn resources<C: Collection>(listing: Vec<C>, subscription: Subscription) -> Vec<
                     color: collection.color(),
                     writable: collection.writable(),
                     deletable: collection.deletable(),
+                    shareable: collection.shareable(),
                 },
             ))
         })
@@ -303,6 +307,9 @@ trait Collection {
     /// `myRights.mayDelete`, or `None` when the server sent no `myRights`, or
     /// sent one without `mayDelete` (see [`Resource::deletable`]).
     fn deletable(&self) -> Option<bool>;
+    /// `myRights.mayShare`, or `None` when the server sent no `myRights`, or
+    /// sent one without `mayShare` (see [`Resource::shareable`]).
+    fn shareable(&self) -> Option<bool>;
 }
 
 impl Collection for AddressBook {
@@ -330,6 +337,9 @@ impl Collection for AddressBook {
     fn deletable(&self) -> Option<bool> {
         self.my_rights.as_ref().and_then(|rights| rights.may_delete)
     }
+    fn shareable(&self) -> Option<bool> {
+        self.my_rights.as_ref().and_then(|rights| rights.may_share)
+    }
 }
 
 impl Collection for Calendar {
@@ -356,6 +366,9 @@ impl Collection for Calendar {
     }
     fn deletable(&self) -> Option<bool> {
         self.my_rights.as_ref().and_then(|rights| rights.may_delete)
+    }
+    fn shareable(&self) -> Option<bool> {
+        self.my_rights.as_ref().and_then(|rights| rights.may_share)
     }
 }
 
@@ -491,6 +504,29 @@ mod tests {
         assert_eq!(
             resources(vec![calendar], Subscription::Honoured)[0].deletable,
             Some(true)
+        );
+    }
+
+    #[test]
+    fn my_rights_absent_leaves_shareable_none_and_present_is_read_through() {
+        assert_eq!(
+            resources(vec![book(Some("AB1"), "Personal")], Subscription::Honoured)[0].shareable,
+            None
+        );
+
+        let mut unshareable = book(Some("AB2"), "Team");
+        unshareable.my_rights = Some(AddressBookRights::default().with_may_share(false));
+        assert_eq!(
+            resources(vec![unshareable], Subscription::Honoured)[0].shareable,
+            Some(false)
+        );
+
+        let calendar = Calendar::new("Work")
+            .with_id(Id::new("Cal1"))
+            .with_my_rights(CalendarRights::default().with_may_share(false));
+        assert_eq!(
+            resources(vec![calendar], Subscription::Honoured)[0].shareable,
+            Some(false)
         );
     }
 

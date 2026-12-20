@@ -105,6 +105,9 @@ pub const EXTENSION_RESOURCE: &str = "Resource";
 pub const EXTENSION_AUTHENTICATION: &str = "Authentication";
 /// See [`EXTENSION_ADDRESS_BOOK`].
 pub const EXTENSION_SECURITY: &str = "Security";
+/// The custom extension that holds [`Child::shareable`]. `jmap-config`
+/// registers its type under the same name.
+pub const EXTENSION_SHARE_RIGHTS: &str = "JMAP Share Rights";
 
 /// Where the collection source says its server is.
 ///
@@ -224,6 +227,12 @@ impl Child {
         {
             settings.push(Setting::new(EXTENSION_CALENDAR, "Color", &**color));
         }
+        // Always written, so that a right that comes back clears the old value.
+        settings.push(Setting::new(
+            EXTENSION_SHARE_RIGHTS,
+            "MayShare",
+            if self.shareable { "true" } else { "false" },
+        ));
         settings
     }
 }
@@ -274,6 +283,7 @@ mod tests {
             color: None,
             read_only: false,
             remote_deletable: true,
+            shareable: true,
         }
     }
 
@@ -300,8 +310,21 @@ mod tests {
                 ("Authentication", "User", "vera@example.com"),
                 ("Authentication", "Method", "plain/password"),
                 ("Security", "Method", "tls"),
+                ("JMAP Share Rights", "MayShare", "true"),
             ]
         );
+    }
+
+    #[test]
+    fn a_child_without_the_share_right_says_so() {
+        let mut child = child(ChildKind::Calendar, "Cal1", "Work");
+        child.shareable = false;
+
+        assert!(triples(&child.settings(&connection())).contains(&(
+            "JMAP Share Rights",
+            "MayShare",
+            "false"
+        )));
     }
 
     #[test]
@@ -402,6 +425,7 @@ mod tests {
                 ("Authentication", "Host", "127.0.0.1"),
                 ("Authentication", "Port", "31415"),
                 ("Security", "Method", "none"),
+                ("JMAP Share Rights", "MayShare", "true"),
             ],
             "a setting the account does not state is left unwritten rather \
              than written empty"

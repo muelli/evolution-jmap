@@ -27,6 +27,7 @@ use jmap_backend_core::test_module;
 use jmap_config::module::{load, unload};
 use jmap_config::oauth2::EXTENSION_NAME;
 use jmap_config::pending_delete::EXTENSION_NAME as PENDING_DELETE;
+use jmap_config::share_rights::EXTENSION_NAME as SHARE_RIGHTS;
 
 // Initialise the parent classes of the Evolution types before the tests start threads.
 jmap_backend_core::initialise_parents_before_main!(
@@ -95,6 +96,12 @@ fn the_module_load_registers_the_oauth2_extension_type() {
     assert!(
         !pending.is_null(),
         "e_module_load did not register the [JMAP Pending Delete] extension type"
+    );
+    // SAFETY: as above. The module load also registers the share-rights type.
+    let share = unsafe { e_source_get_extension(source, SHARE_RIGHTS.as_ptr()) };
+    assert!(
+        !share.is_null(),
+        "e_module_load did not register the [JMAP Share Rights] extension type"
     );
 
     // SAFETY: a live source this test created.

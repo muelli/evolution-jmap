@@ -67,7 +67,7 @@ use jmap_backend_core::error::cstring_lossy;
 use jmap_collection_sync::Setting;
 use jmap_collection_sync::child_source::{
     EXTENSION_AUTHENTICATION, EXTENSION_CALENDAR, EXTENSION_DATA_SOURCE, EXTENSION_RESOURCE,
-    EXTENSION_SECURITY,
+    EXTENSION_SECURITY, EXTENSION_SHARE_RIGHTS,
 };
 
 use crate::resource_id::KIND_EXTENSIONS;
@@ -223,6 +223,15 @@ unsafe fn write(source: *mut ESource, setting: &Setting) -> Result<(), Unwritabl
                     extension(source, E_SOURCE_EXTENSION_CALENDAR);
                 e_source_selectable_set_color(selectable, value.as_ptr());
             }
+        }
+        (EXTENSION_SHARE_RIGHTS, "MayShare") => {
+            let may_share = match setting.value.as_str() {
+                "true" => true,
+                "false" => false,
+                _ => return Err(UnwritableSetting::wrong_type(setting)),
+            };
+            // SAFETY: a live source by the contract of this function.
+            unsafe { jmap_config::share_rights::write(source, may_share) };
         }
         _ => return Err(UnwritableSetting::unknown(setting)),
     }

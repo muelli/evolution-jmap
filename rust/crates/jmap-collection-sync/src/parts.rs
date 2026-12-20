@@ -226,6 +226,7 @@ mod tests {
             color: None,
             writable: None,
             deletable: None,
+            shareable: None,
         }
     }
 

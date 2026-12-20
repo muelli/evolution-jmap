@@ -281,6 +281,7 @@ fn the_server_this_backend_contacts_is_the_one_its_children_are_given() {
             color: None,
             read_only: false,
             remote_deletable: true,
+            shareable: true,
         };
 
         let settings = child.settings(&server.connection);

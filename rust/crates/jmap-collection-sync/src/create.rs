@@ -137,6 +137,10 @@ pub fn create_collection(client: &Client, requested: &Requested) -> Result<Child
                 .my_rights
                 .as_ref()
                 .and_then(|rights| rights.may_delete);
+            let shareable = created
+                .my_rights
+                .as_ref()
+                .and_then(|rights| rights.may_share);
             created_resource(
                 created.id,
                 &created.name,
@@ -146,6 +150,10 @@ pub fn create_collection(client: &Client, requested: &Requested) -> Result<Child
                 writable,
                 deletable,
             )
+            .map(|resource| Resource {
+                shareable,
+                ..resource
+            })
         }
         ChildKind::Calendar => {
             let created = client
@@ -165,6 +173,10 @@ pub fn create_collection(client: &Client, requested: &Requested) -> Result<Child
                 .my_rights
                 .as_ref()
                 .and_then(|rights| rights.may_delete);
+            let shareable = created
+                .my_rights
+                .as_ref()
+                .and_then(|rights| rights.may_share);
             created_resource(
                 created.id,
                 &created.name,
@@ -174,6 +186,10 @@ pub fn create_collection(client: &Client, requested: &Requested) -> Result<Child
                 writable,
                 deletable,
             )
+            .map(|resource| Resource {
+                shareable,
+                ..resource
+            })
         }
     }
     .ok_or_else(|| CreateFailure::Client(missing_id(requested.kind)))?;
@@ -218,6 +234,7 @@ fn created_resource(
         color,
         writable,
         deletable,
+        shareable: None,
         id,
     })
 }

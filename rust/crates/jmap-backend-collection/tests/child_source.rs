@@ -135,6 +135,7 @@ fn child(kind: ChildKind, collection: &str, name: &str) -> Child {
         color: None,
         read_only: false,
         remote_deletable: true,
+        shareable: true,
     }
 }
 
@@ -454,5 +455,40 @@ fn a_calendar_the_server_named_no_color_for_gets_no_color_setting() {
 fn a_blocked_child_source_test_times_out_and_fails_fast() {
     with_timeout_duration(std::time::Duration::from_millis(50), || {
         std::thread::park();
+    });
+}
+
+#[test]
+fn the_share_right_is_written_only_when_it_is_refused_and_cleared_when_it_comes_back() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    with_timeout(|| {
+        let name = jmap_config::share_rights::EXTENSION_NAME;
+        assert_eq!(
+            name.to_str(),
+            Ok(jmap_collection_sync::child_source::EXTENSION_SHARE_RIGHTS)
+        );
+        let may_share = |source: &TestSource| {
+            // SAFETY: a live source.
+            unsafe { jmap_config::share_rights::may_share(source.0.as_ptr()) }
+        };
+
+        let mut book = child(ChildKind::AddressBook, "AB1", "Team");
+        let source = TestSource::new().written(&book, &connection());
+        assert!(!source.has_extension(name), "an allowed share adds a group");
+        assert!(may_share(&source));
+
+        book.shareable = false;
+        let source = source.written(&book, &connection());
+        assert!(
+            !may_share(&source),
+            "mayShare: false did not reach the source"
+        );
+
+        book.shareable = true;
+        let source = source.written(&book, &connection());
+        assert!(
+            may_share(&source),
+            "a share right that came back stays refused"
+        );
     });
 }

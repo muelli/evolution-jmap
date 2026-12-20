@@ -511,6 +511,7 @@ fn adopt_created_traces_structured_fields() {
             color: None,
             read_only: false,
             remote_deletable: true,
+            shareable: true,
         };
         let conn = connection();
 

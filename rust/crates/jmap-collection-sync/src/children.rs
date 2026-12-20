@@ -128,6 +128,10 @@ pub struct Child {
     /// For the user's own collections, an absent `mayDelete` gives `true`.
     /// For a shared one, it gives `false` (see [`Child::for_shared_resource`]).
     pub remote_deletable: bool,
+    /// Whether the user may share this collection: `myRights.mayShare`.
+    /// For the user's own collections, an absent `mayShare` gives `true`, as
+    /// on the Sharing page. For a shared one, it gives `false`.
+    pub shareable: bool,
 }
 
 impl Fanout {
@@ -232,6 +236,8 @@ impl Child {
             read_only: account.read_only || resource.writable == Some(false),
             // Absent `mayDelete` (`deletable` is `None`) gives deletable.
             remote_deletable: resource.deletable.unwrap_or(true),
+            // Absent `mayShare` gives shareable.
+            shareable: resource.shareable.unwrap_or(true),
         })
     }
 }
@@ -261,6 +267,7 @@ impl Child {
             resource_id: kind.shared_resource_id(&account.id, &resource.id),
             display_name: format!("{}: {}", plain(&account.name), plain(&resource.name)),
             remote_deletable: resource.deletable == Some(true),
+            shareable: resource.shareable == Some(true),
             ..base
         })
     }
@@ -350,6 +357,7 @@ mod tests {
             color: None,
             writable: None,
             deletable: None,
+            shareable: None,
         }
     }
 
@@ -549,6 +557,17 @@ mod tests {
             children[1].remote_deletable,
             "absent myRights stays deletable"
         );
+    }
+
+    #[test]
+    fn a_collections_own_my_rights_decides_whether_it_is_shareable() {
+        let mut unshareable = resource("AB1", "Team");
+        unshareable.shareable = Some(false);
+        let fanout = fanout(vec![unshareable, resource("AB2", "Personal")], Vec::new());
+
+        let children = fanout.children();
+        assert!(!children[0].shareable, "myRights said not shareable");
+        assert!(children[1].shareable, "absent myRights stays shareable");
     }
 
     #[test]
