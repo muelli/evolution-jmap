@@ -10,6 +10,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 `0.8.2-rc1` (2026-12-13) is the first release candidate for 0.8.2.
 `0.8.2-rc2` (2026-12-16) is the second.
 
+- An own address book or calendar that has "subscribed" off on the server
+  did not show in Evolution, and Evolution had no way to show it. The new
+  `Subscriptions` page in the account settings lists each address book and
+  calendar with a check box that shows or hides it.
 - The license is now AGPL-3.0-or-later. Releases up to and including
   0.8.2-rc1 stay under GPL-3.0-or-later.
 - On Stalwart, a comment or a vendor `X-` line of an event went away from

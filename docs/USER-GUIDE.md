@@ -194,6 +194,17 @@ Each change takes effect at once. You do not need to click `OK` in the account e
 
 If the server disables directory search, `Find…` shows a message and you must enter the person's principal ID directly. The list then shows raw principal IDs when the server does not return names.
 
+### Show or hide address books and calendars
+
+Evolution does not show an address book or a calendar of the account that has the "subscribed" setting off on the server. For example, an address book that an administrator makes for you can start hidden.
+
+To show or hide one:
+
+1. Open the account settings. Look for the `Subscriptions` page of the JMAP account.
+2. Select the check box of an address book or a calendar to show it. Clear the check box to hide it.
+
+Each change takes effect at once. Evolution then refreshes the account, and the address book or calendar appears in Contacts or Calendar, or goes away. Hiding deletes nothing on the server.
+
 ## Stars, labels and categories
 
 Use the star to flag a message. Use a label to put a message in a category, such as Work or Personal. Evolution offers five built-in labels: Important, Work, Personal, To Do, and Later. You can also add a label with your own name.
