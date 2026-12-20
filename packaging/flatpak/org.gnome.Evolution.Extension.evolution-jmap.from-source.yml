@@ -55,7 +55,7 @@ modules:
       - test -d packaging/flatpak/vendor
       - install -d "${CARGO_HOME}"
       - install -m 0644 packaging/flatpak/cargo-vendor-config.toml "${CARGO_HOME}/config.toml"
-      - cmake -S . -B _flatpak-build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_INSTALL_PREFIX=${FLATPAK_DEST} -DFORCE_INSTALL_PREFIX=ON
+      - cmake -S . -B _flatpak-build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_INSTALL_PREFIX=${FLATPAK_DEST} -DFORCE_INSTALL_PREFIX=ON -DEVOLUTION_JMAP_COMMIT=$(cat .flatpak-commit)
       - cmake --build _flatpak-build -j${FLATPAK_BUILDER_N_JOBS}
       - cmake --install _flatpak-build --component book-backend
       - cmake --install _flatpak-build --component cal-backend

@@ -45,6 +45,15 @@ set(CARGO_ENV
 	"RUSTFLAGS=--remap-path-prefix=${CMAKE_SOURCE_DIR}=/build --remap-path-prefix=$ENV{HOME}/.cargo=/cargo"
 )
 
+# A build from a tree with no .git (the Flatpak extension, see
+# ci/flatpak.sh) has no commit for build.rs to read itself. This cache
+# variable lets the caller give it one.
+set(EVOLUTION_JMAP_COMMIT "" CACHE STRING
+	"Git commit for the module version string, for a source tree with no .git")
+if(EVOLUTION_JMAP_COMMIT)
+	list(APPEND CARGO_ENV "EVOLUTION_JMAP_COMMIT=${EVOLUTION_JMAP_COMMIT}")
+endif()
+
 find_program(SCCACHE_EXECUTABLE sccache)
 if(SCCACHE_EXECUTABLE)
 	list(APPEND CARGO_ENV "RUSTC_WRAPPER=${SCCACHE_EXECUTABLE}")

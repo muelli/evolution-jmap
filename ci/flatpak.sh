@@ -94,6 +94,11 @@ build() {
 		tar --null --ignore-failed-read -T - -cf -) | tar -xf - -C "${stage}"
 	[[ -f "${stage}/${manifest_rel}" ]] || fail "staging the source tree failed"
 
+	# The stage has no .git, so jmap-backend-core's build.rs cannot read the
+	# commit itself. Read it here, in the real checkout, and let the
+	# manifest's build commands pass it to cmake.
+	"${script_dir}/flatpak-commit.sh" "${repo_root}" >"${stage}/.flatpak-commit"
+
 	# The sandbox has no network access.
 	# This step hands cargo every crate up front, before the sandbox build
 	# runs.

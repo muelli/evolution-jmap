@@ -255,6 +255,10 @@ if(BASH_EXECUTABLE)
 		NAME nightly-version-order
 		COMMAND ${BASH_EXECUTABLE} "${CMAKE_SOURCE_DIR}/cmake/tests/check-nightly-version.sh"
 	)
+	add_test(
+		NAME flatpak-commit
+		COMMAND ${BASH_EXECUTABLE} "${CMAKE_SOURCE_DIR}/cmake/tests/check-flatpak-commit.sh"
+	)
 endif()
 
 # A release tag with no matching AppStream <release> entry must fail before
