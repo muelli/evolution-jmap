@@ -531,11 +531,27 @@ pub struct AccountState {
     /// Session `isPersonal` value for this account (RFC 8620 §1.6.2).
     /// `false` marks an account shared with the login (RFC 9670).
     pub is_personal: bool,
+    /// Whether the session lists this account only while one of its address
+    /// books or calendars shares something. A change of `shareWith` then
+    /// changes the session state, as on Stalwart.
+    pub listed_only_when_shared: bool,
     pub blobs: BTreeMap<Id, Blob>,
     next_blob_id: u64,
 }
 
 impl AccountState {
+    /// Whether an address book or a calendar of this account shares something.
+    pub fn shares_a_collection(&self) -> bool {
+        let shares = |share_with: Option<usize>| share_with.is_some_and(|count| count > 0);
+        self.address_books
+            .iter()
+            .any(|(_, book)| shares(book.share_with.as_ref().map(BTreeMap::len)))
+            || self
+                .calendars
+                .iter()
+                .any(|(_, calendar)| shares(calendar.share_with.as_ref().map(BTreeMap::len)))
+    }
+
     pub fn new(name: impl Into<String>) -> Self {
         let mut vacation_response = Store::new("VR");
         vacation_response.seed_with_id(
@@ -579,6 +595,7 @@ impl AccountState {
             calendar_event_notifications: Store::new("CEN"),
             current_user_principal_id: None,
             is_personal: true,
+            listed_only_when_shared: false,
             blobs: BTreeMap::new(),
             next_blob_id: 1,
         }

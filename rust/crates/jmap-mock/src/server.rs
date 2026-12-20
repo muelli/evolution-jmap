@@ -2090,7 +2090,10 @@ fn session_document(state: &ServerState, origin: &str, authorized: bool) -> Sess
         None
     };
     if authorized {
-        for (id, account) in &state.accounts {
+        let listed = state.accounts.iter().filter(|(_, account)| {
+            !account.listed_only_when_shared || account.shares_a_collection()
+        });
+        for (id, account) in listed {
             let mut account_capabilities: std::collections::BTreeMap<String, Value> =
                 ACCOUNT_CAPABILITIES
                     .iter()

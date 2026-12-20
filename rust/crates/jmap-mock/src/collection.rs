@@ -280,10 +280,12 @@ pub(crate) fn collection_set<T: SharedCollection>(
     merge(&mut response.not_destroyed, forbidden_destroyed);
     after(account, &response);
 
+    let mut share_changed = false;
     for id in response.updated.iter().flat_map(BTreeMap::keys) {
         let new_share_with = T::store(account)
             .get(id)
             .and_then(|collection| collection.share_with().cloned());
+        share_changed |= old_share_with.get(id).and_then(Option::as_ref) != new_share_with.as_ref();
         crate::principals::record_share_changes(
             account,
             T::SHARE_TYPE,
@@ -292,6 +294,10 @@ pub(crate) fn collection_set<T: SharedCollection>(
             old_share_with.get(id).and_then(Option::as_ref),
             new_share_with.as_ref(),
         );
+    }
+
+    if share_changed && account.listed_only_when_shared {
+        state.session_state += 1;
     }
 
     let mut result = to_result(&response)?;

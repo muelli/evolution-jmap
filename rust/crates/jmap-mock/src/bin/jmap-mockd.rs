@@ -157,6 +157,7 @@ fn main() {
     let mut oauth2 = false;
     let mut seed_spoofed_shared_account = false;
     let mut seed_shared_account = false;
+    let mut share_later = false;
     let mut seed_path: Option<String> = None;
     let mut seed_scale: Option<jmap_mock::ScaleSeedOptions> = None;
     let mut delays: Vec<(String, std::time::Duration)> = Vec::new();
@@ -300,6 +301,10 @@ fn main() {
             }
             "--share" => {
                 seed_shared_account = true;
+            }
+            "--share-later" => {
+                seed_shared_account = true;
+                share_later = true;
             }
             "--download-via-redirect-to" => {
                 let origin = next_argument(
@@ -471,7 +476,10 @@ fn main() {
             account.seed_scale(&scale);
         }
         (None, None) => {
-            seed_default_data(&server, seed_spoofed_shared_account, seed_shared_account)
+            seed_default_data(&server, seed_spoofed_shared_account, seed_shared_account);
+            if share_later {
+                withdraw_seeded_shares(&server);
+            }
         }
     }
 
@@ -624,6 +632,37 @@ fn seed_default_data(
         "Another seeded message.",
         "2026-08-02T09:30:00Z",
     ));
+}
+
+/// `--share-later`: the shared account of `--share` shares nothing yet, and
+/// the session lists it only after a share.
+fn withdraw_seeded_shares(server: &MockServer) {
+    let state = server.state();
+    let mut state = state.lock().expect("state lock");
+    let shared = state
+        .account_mut(&Id::from("A2"))
+        .expect("--share seeds account A2");
+    shared.listed_only_when_shared = true;
+    let mailboxes: Vec<Id> = shared.mailboxes.iter().map(|(id, _)| id.clone()).collect();
+    for id in &mailboxes {
+        shared.mailboxes.get_mut(id).expect("listed id").share_with = None;
+    }
+    let books: Vec<Id> = shared
+        .address_books
+        .iter()
+        .map(|(id, _)| id.clone())
+        .collect();
+    for id in &books {
+        shared
+            .address_books
+            .get_mut(id)
+            .expect("listed id")
+            .share_with = None;
+    }
+    let calendars: Vec<Id> = shared.calendars.iter().map(|(id, _)| id.clone()).collect();
+    for id in &calendars {
+        shared.calendars.get_mut(id).expect("listed id").share_with = None;
+    }
 }
 
 fn seed_shared_account_data(state: &mut jmap_mock::ServerState) {
@@ -877,7 +916,7 @@ fn usage(error: &str) -> ! {
          [--new-collections-default-unsubscribed] [--terse-calendar-event-create] [--without-scheduling] \
          [--terse-collection-create] [--id-omitting-collection-create] [--reject-collection-create] \
          [--max-delayed-send N] [--snooze-extension] [--sieve-vacation-script] [--sieve-validate-long-error] \
-         [--tasks] [--disable-principal-query] [--share] [--seed PATH] \
+         [--tasks] [--disable-principal-query] [--share] [--share-later] [--seed PATH] \
          [--seed-scale] [--scale-mails N] [--scale-mailboxes M] [--scale-contacts K] [--scale-events E] \
          [--delay-method METHOD:MS] [--websocket] [--websocket-idle-limit SECONDS] [--bearer-identity TOKEN:EMAIL] [--hostile SCENARIO]"
     );
