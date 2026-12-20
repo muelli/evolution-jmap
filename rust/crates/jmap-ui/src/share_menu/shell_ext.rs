@@ -5,10 +5,11 @@
 //! book in the contacts view, of a calendar in the calendar view and of a
 //! folder in the mail view.
 //!
-//! The item shows only for a collection that a JMAP account owns. It opens
-//! the account editor of that account through the `edit-account` signal of
-//! the mail backend, as Edit > Accounts does. The Sharing page then selects
-//! the collection (see [`request`]).
+//! The item shows only for a collection that a JMAP account owns and that
+//! `myRights.mayShare` does not refuse. It opens the account editor of that
+//! account through the `edit-account` signal of the mail backend, as Edit >
+//! Accounts does. The Sharing page then selects the collection (see
+//! [`request`]).
 //!
 //! The collection is the source that the user right-clicked: the
 //! `clicked-source` property of `EBookShellView` and `ECalBaseShellView`. Each
@@ -410,6 +411,7 @@ unsafe fn source_request(
             backend.as_deref(),
             identity.as_deref(),
             parent.as_deref(),
+            jmap_config::share_rights::may_share(source),
         )
     }
 }

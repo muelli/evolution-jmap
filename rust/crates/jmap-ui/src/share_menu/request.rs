@@ -33,13 +33,16 @@ pub struct ShareRequest {
 /// `identity` is `[Resource] Identity`. `parent` is the uid of the collection
 /// source. A collection of another account has the identity
 /// `<accountId>/<collectionId>`, and the account cannot share it.
+/// `may_share` is `myRights.mayShare` of the collection. If it is `false`,
+/// there is no request.
 pub fn share_request(
     kind: CollectionKind,
     backend_name: Option<&str>,
     identity: Option<&str>,
     parent: Option<&str>,
+    may_share: bool,
 ) -> Option<ShareRequest> {
-    if backend_name != jmap_backend_core::BACKEND_NAME.to_str().ok() {
+    if !may_share || backend_name != jmap_backend_core::BACKEND_NAME.to_str().ok() {
         return None;
     }
     let identity = identity.filter(|id| !id.is_empty() && !id.contains('/'))?;
@@ -137,9 +140,21 @@ mod tests {
                 Some("jmap"),
                 Some("AB1"),
                 Some("collection-1"),
+                true,
             ),
             Some(request("AB1"))
         );
+    }
+
+    #[test]
+    fn a_collection_the_user_may_not_share_gives_no_request() {
+        for kind in [CollectionKind::AddressBook, CollectionKind::Calendar] {
+            assert_eq!(
+                share_request(kind, Some("jmap"), Some("AB1"), Some("collection-1"), false),
+                None,
+                "{kind:?}"
+            );
+        }
     }
 
     #[test]
@@ -177,7 +192,7 @@ mod tests {
         ];
         for (case, backend, identity, parent) in cases {
             assert_eq!(
-                share_request(kind, backend, identity, parent),
+                share_request(kind, backend, identity, parent, true),
                 None,
                 "{case}"
             );

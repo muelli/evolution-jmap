@@ -408,7 +408,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   account has a new item, "Share…". It opens the account editor on the
   Sharing page, with that address book, calendar or mail folder selected in
   "Item to share". The item shows only for an address book, a calendar or a
-  mail folder that the account owns.
+  mail folder that the account owns and that the server lets you share.
 - The `.deb` package now ships with the modules stripped, and a separate
   `evolution-jmap-dbgsym` package carries their debug info. Installing it
   lets a crash backtrace show function names and lines.
