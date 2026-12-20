@@ -188,6 +188,9 @@ const ALLOWED_FUNCTIONS: &[&str] = &[
     // waiting out a connection timeout.
     "e_shell_get_online",
     "e_shell_get_network_available",
+    // "Share…" on a book's context menu opens the account editor. The mail
+    // backend owns the editor, and its `edit-account` signal opens it.
+    "e_shell_get_backend_by_name",
     // The reader interface both surfaces hand the snooze action. This crate
     // reads the selection, its folder, and the `EUIManager` of its window.
     //
@@ -223,6 +226,8 @@ const ALLOWED_FUNCTIONS: &[&str] = &[
     "e_ui_action_set_sensitive",
     "e_ui_action_set_tooltip",
     "e_ui_action_set_label",
+    // "Share…" shows only for an own JMAP address book.
+    "e_ui_action_set_visible",
     // The vacation page's from/to fields. The key fact is "no date set":
     // this is how a nullable `fromDate`/`toDate` is expressed without the
     // page parsing typed text. This list is not `e_date_edit_.*`: a
@@ -558,6 +563,10 @@ const ALLOWED_GTK_FUNCTIONS: &[&str] = &[
     // `jmap-config` uses these types to find the wizard, its table and the
     // check box renderer. `tests/gtk.rs` checks them too.
     "gtk_notebook_get_type",
+    // The Sharing page shows itself first when "Share…" opened the editor.
+    "gtk_notebook_page_num",
+    "gtk_notebook_set_current_page",
+    "gtk_notebook_get_current_page",
     "gtk_tree_store_get_type",
     "gtk_cell_layout_get_type",
     "gtk_cell_renderer_toggle_get_type",
@@ -764,6 +773,8 @@ const EVO_HANDLES: &[&str] = &[
     // The account editor's page container. It is a `GtkNotebook` two
     // classes down.
     "EMailConfigNotebook",
+    // The mail backend, whose `edit-account` signal opens the account editor.
+    "EShellBackend",
     // Both are `ESourceConfig`s, so both are `GtkBox`es.
     // `tests/source_config.rs` confirms they derive from it. That is the
     // one fact `allow_creation`'s `E_CAL_SOURCE_CONFIG()`-shaped cast
@@ -835,6 +846,8 @@ const GTK_HANDLES: &[&str] = &[
     // account editor pages' own status bar.
     "GtkButton",
     "GtkInfoBar",
+    // The account editor's page container, as GTK sees it.
+    "GtkNotebook",
     // `EWebViewElementClickedFunc`'s click-position argument. A plain
     // `typedef GdkRectangle GtkAllocation` in the real header, not a class;
     // this crate never reads a field of it, only passes the pointer on.

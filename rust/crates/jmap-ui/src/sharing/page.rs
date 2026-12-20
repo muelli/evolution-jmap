@@ -14,7 +14,7 @@ use std::ffi::{CStr, c_int};
 use std::ptr;
 use std::sync::Arc;
 
-use eds_sys::ESource;
+use eds_sys::{ESource, e_source_get_uid};
 use evo_sys::{
     EMailConfigPage, EMailConfigPageInterface, GTK_ORIENTATION_HORIZONTAL,
     GTK_ORIENTATION_VERTICAL, GTK_RESPONSE_CANCEL, GTK_RESPONSE_OK, GTK_SELECTION_BROWSE,
@@ -29,9 +29,11 @@ use evo_sys::{
     gtk_tree_selection_set_mode, gtk_tree_view_get_selection, gtk_tree_view_new_with_model,
     gtk_tree_view_set_headers_visible, gtk_widget_destroy, gtk_widget_get_toplevel,
     gtk_widget_set_hexpand, gtk_widget_set_sensitive, gtk_widget_set_vexpand, gtk_widget_show_all,
-    gtk_window_get_type, gtk_window_set_title, gtk_window_set_transient_for,
+    gtk_notebook_get_type, gtk_notebook_page_num, gtk_notebook_set_current_page,
+    gtk_widget_get_parent, gtk_window_get_type, gtk_window_set_title,
+    gtk_window_set_transient_for,
 };
-use glib_sys::{GFALSE, GTRUE, GType, gpointer};
+use glib_sys::{GFALSE, GTRUE, GType, g_idle_add_full, gboolean, gpointer};
 use gobject_sys::{
     G_TYPE_STRING, GObject, GObjectClass, GTypeInstance, g_object_unref, g_signal_connect_data,
     g_type_check_instance_is_a,
@@ -39,9 +41,11 @@ use gobject_sys::{
 use jmap_backend_core::callback::gcallback;
 use jmap_backend_core::error::cstring_lossy;
 use jmap_backend_core::i18n::{N_, translate, translate_static, translate_with};
+use jmap_backend_core::marshal::read_string;
 use jmap_backend_core::object_data::ObjectData;
 use jmap_backend_core::subclass::{InterfaceDecl, InterfaceImpl, ObjectSubclass, TypeSizes};
 use jmap_backend_core::trampoline::guard;
+use jmap_backend_core::weak::WeakBackend;
 use jmap_proto::Id;
 
 use crate::dispatch;
@@ -51,6 +55,7 @@ use crate::link::LoadOutcome;
 use crate::link::{self, AccountLink, SendSource};
 use crate::page_load::{self, LoadWait, LoadedPage, ShellChange};
 use crate::person_picker::{self, PickerTexts};
+use crate::share_menu::request;
 use crate::sharing::io::{self, Loaded};
 use crate::sharing::model::{
     self, CollectionKey, CollectionKind, GrantAccess, ShareAccess, SharedCollection,
@@ -184,6 +189,8 @@ pub(crate) struct UiState {
     rebuilding_combo: bool,
     busy: bool,
     offline: bool,
+    /// The collection that "Share…" asked for. The first load selects it.
+    requested: Option<CollectionKey>,
 }
 
 unsafe fn state<'a>(page: *mut GObject) -> Option<&'a RefCell<UiState>> {
@@ -432,6 +439,7 @@ unsafe fn build_widgets_with(page: *mut GObject, shell: *mut GObject) {
                 rebuilding_combo: false,
                 busy: false,
                 offline: false,
+                requested: None,
             }),
         );
 
@@ -900,7 +908,71 @@ unsafe extern "C" fn on_remove(_button: *mut GObject, page: gpointer) {
 /// `connect_source` must be a live `ESource`. Call on the main loop.
 pub unsafe fn create(connect_source: *mut ESource) -> *mut EMailConfigPage {
     // SAFETY: the contract of this function.
-    unsafe { page_load::create::<SharingPage>(connect_source) }
+    let page = unsafe { page_load::create::<SharingPage>(connect_source) };
+    // SAFETY: the source is live, per the contract. It owns its uid.
+    let uid = unsafe { read_string(e_source_get_uid(connect_source)) };
+    let requested = uid.as_deref().and_then(request::take_for);
+    if let Some(key) = requested
+        && !page.is_null()
+    {
+        // SAFETY: `page` is the live new page, on the main loop.
+        unsafe {
+            if let Some(cell) = state(page.cast()) {
+                cell.borrow_mut().requested = Some(key);
+            }
+            show_when_idle(page.cast());
+        }
+    }
+    page
+}
+
+/// Makes `page` the current page of its notebook from an idle callback.
+/// The editor adds the page to its notebook after `create` returns.
+///
+/// # Safety
+///
+/// `page` must be a live widget. Call on the main loop.
+unsafe fn show_when_idle(page: *mut GObject) {
+    // SAFETY: `page` is live, per the contract. The idle owns the box.
+    unsafe {
+        let weak = Box::new(WeakBackend::new(page));
+        g_idle_add_full(
+            glib_sys::G_PRIORITY_DEFAULT_IDLE,
+            Some(show_page),
+            Box::into_raw(weak).cast(),
+            Some(drop_weak),
+        );
+    }
+}
+
+unsafe extern "C" fn show_page(data: gpointer) -> gboolean {
+    guard("sharing::show_page", GFALSE, || {
+        // SAFETY: `data` is the box of `show_when_idle`, alive until `drop_weak`.
+        let weak = unsafe { &*data.cast::<WeakBackend>() };
+        weak.with_strong(|page| {
+            // SAFETY: `with_strong` holds a reference to the page for this call.
+            unsafe {
+                let page: *mut GtkWidget = page.cast();
+                let notebook = gtk_widget_get_parent(page);
+                if notebook.is_null()
+                    || g_type_check_instance_is_a(notebook.cast(), gtk_notebook_get_type())
+                        == GFALSE
+                {
+                    return;
+                }
+                let number = gtk_notebook_page_num(notebook.cast(), page);
+                if number >= 0 {
+                    gtk_notebook_set_current_page(notebook.cast(), number);
+                }
+            }
+        });
+        GFALSE
+    })
+}
+
+unsafe extern "C" fn drop_weak(data: gpointer) {
+    // SAFETY: the box of `show_when_idle`; GLib calls this once.
+    drop(unsafe { Box::from_raw(data.cast::<WeakBackend>()) });
 }
 
 impl LoadedPage for SharingPage {
@@ -947,9 +1019,13 @@ impl LoadedPage for SharingPage {
         if !loaded.offered {
             return false;
         }
-        cell.borrow_mut().link = Some(link);
+        let requested = {
+            let mut ui = cell.borrow_mut();
+            ui.link = Some(link);
+            ui.requested.take()
+        };
         // SAFETY: widgets are live; no borrow held.
-        unsafe { fill_loaded(cell, &loaded, None) };
+        unsafe { fill_loaded(cell, &loaded, requested.as_ref()) };
         true
     }
 
@@ -1368,6 +1444,84 @@ mod tests {
     }
 
     /// One address book, so that the server offers something to share.
+    /// "Share…" on a book opens the Sharing page with that book in "Item to
+    /// share", and the editor shows the Sharing page first.
+    #[test]
+    fn a_share_request_selects_its_collection_and_shows_the_page() {
+        use crate::link::connect_account_tests::{account_source, mock_port};
+        use crate::share_menu::request::{ShareRequest, with_pending};
+
+        unsafe extern "C" {
+            fn gtk_notebook_new() -> *mut GtkWidget;
+            fn gtk_notebook_append_page(
+                notebook: *mut GtkWidget,
+                child: *mut GtkWidget,
+                tab_label: *mut GtkWidget,
+            ) -> c_int;
+            fn gtk_notebook_get_current_page(notebook: *mut GtkWidget) -> c_int;
+            fn gtk_notebook_page_num(notebook: *mut GtkWidget, child: *mut GtkWidget) -> c_int;
+            fn gtk_label_new(text: *const c_char) -> *mut GtkWidget;
+            fn gtk_widget_show(widget: *mut GtkWidget);
+        }
+
+        crate::gtk_test_main::run(|| {
+            // SAFETY: GTK stays on this test thread.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            let server = MockServer::builder().start();
+            let beta = {
+                let state = server.state();
+                let mut state = state.lock().unwrap();
+                let account = state.account_mut(&server.account_id()).unwrap();
+                account.seed_address_book("Alpha", false);
+                account.seed_address_book("Beta", false)
+            };
+            let uid = "token:sharing-request";
+            let source = account_source(
+                uid,
+                Some("127.0.0.1"),
+                mock_port(&server),
+                None,
+                "plain/password",
+            );
+            let request = ShareRequest {
+                collection_uid: uid.to_owned(),
+                key: CollectionKey {
+                    kind: CollectionKind::AddressBook,
+                    id: beta,
+                },
+            };
+            register_static::<SharingPage>();
+            // SAFETY: the widgets are live until `gtk_widget_destroy` below.
+            unsafe {
+                let notebook = gtk_notebook_new();
+                let first = gtk_label_new(c"first".as_ptr());
+                gtk_widget_show(first);
+                gtk_notebook_append_page(notebook, first, ptr::null_mut());
+                let page: *mut GtkWidget =
+                    with_pending(request, || create(source.as_ptr())).cast();
+                assert!(!page.is_null(), "no page");
+                gtk_widget_show(page);
+                gtk_notebook_append_page(notebook, page, ptr::null_mut());
+
+                let cell = state(page.cast()).unwrap();
+                let combo = cell.borrow().collection_combo;
+                let loaded = pump_until(|| cell.borrow().link.is_some());
+                let shown = pump_until(|| {
+                    gtk_notebook_get_current_page(notebook)
+                        == gtk_notebook_page_num(notebook, page)
+                });
+                let active = gtk_combo_box_get_active(combo.cast());
+                gtk_widget_destroy(notebook);
+                assert!(loaded, "the page did not load");
+                assert_eq!(active, 1, "\"Item to share\" is not the requested book");
+                assert!(shown, "the editor does not show the Sharing page");
+            }
+        });
+    }
+
     fn seed_one_book(server: &MockServer) {
         let state = server.state();
         let mut state = state.lock().unwrap();

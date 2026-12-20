@@ -49,6 +49,7 @@ mod page_surface_tests;
 pub(crate) mod person_picker;
 pub mod send_later;
 pub mod session_cache;
+pub mod share_menu;
 pub mod sharing;
 pub mod snooze;
 pub(crate) mod status_bar;
