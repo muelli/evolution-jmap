@@ -40,6 +40,15 @@ set(CPACK_RESOURCE_FILE_LICENSE "${CMAKE_SOURCE_DIR}/LICENSES/AGPL-3.0-or-later.
 
 set(CPACK_RPM_PACKAGE_GROUP "Applications/Productivity")
 
+# The debuginfo RPM: rpmbuild's own %debug_package moves the debug info of the
+# modules into ${PACKAGE_NAME}-debuginfo, named by GNU build ID, and strips
+# the main RPM. CPACK_RPM_DEBUGINFO_PACKAGE does not work here: CPack looks
+# for debug info only in files with a relative install path and no
+# CPACK_RPM_USER_FILELIST entry, and the modules have both.
+# The binaries name /build as the source tree (cmake/Rust.cmake), so the
+# package has no source files and no debugsource RPM.
+set(CPACK_RPM_SPEC_MORE_DEFINE "%undefine _debugsource_packages\n%debug_package")
+
 # This RPM payload ships no helper scripts or service files.
 # Keep explicit Requires unset.
 # Let automatic ELF dependency generation provide runtime Requires.

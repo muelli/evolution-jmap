@@ -51,6 +51,9 @@ fi
 # Use `--strict` so `rpmlint` warnings fail, like `package-rpm-lint`.
 rpmlint --strict "${build_dir}"/*.rpm
 
+# The debuginfo RPM names each module by its GNU build ID; the main RPM stays stripped.
+ctest --test-dir "${build_dir}" -R '^package-rpm-debuginfo$' --no-tests=error --output-on-failure
+
 privlibdir="$(pkg-config --variable=privlibdir evolution-shell-3.0)"
 if [[ -z "${privlibdir}" ]]; then
 	echo "ci/rpm.sh: evolution-shell-3.0 reports no privlibdir" >&2

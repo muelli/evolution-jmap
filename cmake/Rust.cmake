@@ -170,10 +170,9 @@ function(add_cargo_cdylib _lib_name)
 		COMPONENT "${_arg_COMPONENT}"
 	)
 
-	# Strip only for `cmake --install --strip` and for a CPack generator that
-	# sets CPACK_STRIP_FILES (RPM, see cmake/cpack-project-config.cmake.in).
-	# The DEB generator keeps the debug info: CPACK_DEBIAN_DEBUGINFO_PACKAGE
-	# moves it into the dbgsym package and strips the module itself.
+	# Strip only for `cmake --install --strip` and for CPACK_STRIP_FILES.
+	# The packages keep the debug info: CPACK_DEBIAN_DEBUGINFO_PACKAGE and the
+	# RPM's %debug_package move it into a debug package and strip the module.
 	# CMake's STRIP option applies only to `install(TARGETS ...)`, not to
 	# `install(PROGRAMS ...)`, so this install(CODE) block strips the file.
 	install(CODE

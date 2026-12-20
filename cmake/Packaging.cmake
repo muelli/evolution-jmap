@@ -242,6 +242,19 @@ add_test(
 		-P "${CMAKE_SOURCE_DIR}/cmake/tests/check-deb-debuginfo.cmake"
 )
 
+# Reads the RPMs that package-rpm writes (cmake/PackagingRpm.cmake).
+if(TEST package-rpm)
+	add_test(
+		NAME package-rpm-debuginfo
+		COMMAND ${CMAKE_COMMAND}
+			"-DRPM_DIR=${CMAKE_BINARY_DIR}"
+			"-DPACKAGE_NAME=${PACKAGE_NAME}"
+			"-DMODULES=${_expected_package_modules}"
+			-P "${CMAKE_SOURCE_DIR}/cmake/tests/check-rpm-debuginfo.cmake"
+	)
+	set_tests_properties(package-rpm-debuginfo PROPERTIES DEPENDS package-rpm)
+endif()
+
 # package-deb runs cpack with `-G DEB`. The release workflow builds the
 # `package` target (`cmake --build build --target package`, no `-G`), which
 # runs all generators in CPACK_GENERATOR. A generator without its toolchain

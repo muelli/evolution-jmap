@@ -25,6 +25,8 @@ $SUDO dnf -y install \
 	rust \
 	cargo \
 	rpm-build \
+	debugedit \
+	cpio \
 	rpmlint \
 	evolution-data-server-devel \
 	evolution-devel \
