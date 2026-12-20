@@ -295,6 +295,18 @@ The mock starts with `--share-later`: the session lists the shared account
 only while it shares an address book or a calendar. No log must show an
 error of evolution-jmap.
 
+### `share-book-from-menu`
+
+The JMAP account has the address books "Personal" and "Zeta Contacts". The
+scenario does these steps and checks:
+
+1. The user right-clicks "Zeta Contacts" in Contacts and clicks `Share…`.
+2. The account editor opens on the Sharing page. `Item to share` shows
+   "Address Book: Zeta Contacts", not the first item of the list.
+3. The context menu of the local address book "Personal" has no `Share…`.
+
+No log must show an error of evolution-jmap.
+
 ### `edit-conflict-event` and `edit-conflict-contact`
 
 The account has one event (or one contact). Evolution edits one field, and
