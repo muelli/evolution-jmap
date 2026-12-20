@@ -59,6 +59,8 @@ pub fn share_request(
 /// `folders` is the folder tree that the store holds. `parent` is the uid of
 /// the collection source of the mail account. A folder of a shared account
 /// and the headings above the shared folders are not folders of the account.
+/// A folder with `mayShare: false` gets no request. An absent `mayShare`
+/// gives a request, as on the Sharing page.
 pub fn mail_folder_request(
     folders: &FolderTree,
     path: &str,
@@ -66,7 +68,10 @@ pub fn mail_folder_request(
 ) -> Option<ShareRequest> {
     let parent = parent.filter(|uid| !uid.is_empty())?;
     let folder = folders.find(path)?;
-    if folder.account_id.is_some() || is_synthetic_folder_id(&folder.id) {
+    if folder.account_id.is_some()
+        || is_synthetic_folder_id(&folder.id)
+        || folder.may_share == Some(false)
+    {
         return None;
     }
     Some(ShareRequest {
@@ -181,13 +186,16 @@ mod tests {
 
     fn folders() -> FolderTree {
         use jmap_mail_sync::SharedMailAccount;
-        use jmap_proto::mail::Mailbox;
+        use jmap_proto::mail::{Mailbox, MailboxRights};
 
         let own = FolderTree::from_mailboxes(&[
             Mailbox::new("Inbox").with_id("M-inbox"),
             Mailbox::new("Projects")
                 .with_id("M-projects")
                 .with_parent_id("M-inbox"),
+            Mailbox::new("Kept")
+                .with_id("M-kept")
+                .with_my_rights(MailboxRights::new().with_may_share(false)),
         ])
         .expect("own tree");
         let shared = FolderTree::from_mailboxes(&[Mailbox::new("Team").with_id("M-team")])
@@ -229,6 +237,7 @@ mod tests {
             ("a shared folder", "Shared/Bob/Team", Some("collection-1")),
             ("the owner heading", "Shared/Bob", Some("collection-1")),
             ("the shared root", "Shared", Some("collection-1")),
+            ("a folder without mayShare", "Kept", Some("collection-1")),
             ("an unknown path", "Archive", Some("collection-1")),
             ("no collection", "Inbox", None),
             ("an empty parent", "Inbox", Some("")),

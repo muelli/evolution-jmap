@@ -53,6 +53,7 @@ fn mailbox(path: &str, display_name: &str, role: Option<FolderRole>) -> FolderIn
         may_add_items: None,
         may_set_seen: None,
         may_set_keywords: None,
+        may_share: None,
         account_id: None,
         children: Vec::new(),
     }
@@ -243,6 +244,7 @@ fn folder_properties_and_custom_subfolder_nesting() {
         may_add_items: None,
         may_set_seen: None,
         may_set_keywords: None,
+        may_share: None,
         account_id: None,
         children: Vec::new(),
     };

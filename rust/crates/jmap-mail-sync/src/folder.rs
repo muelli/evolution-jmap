@@ -129,6 +129,11 @@ pub struct FolderInfo {
     /// as for [`Self::may_add_items`].
     #[serde(default)]
     pub may_set_keywords: Option<bool>,
+    /// `Mailbox.myRights.mayShare` (draft-ietf-jmap-mail-sharing §2): the right to change the
+    /// `shareWith` of this mailbox. `None` is read the same as for
+    /// [`Self::may_add_items`].
+    #[serde(default)]
+    pub may_share: Option<bool>,
     /// The account this folder belongs to, if not the account that the
     /// enclosing `MailSync`/`CamelJmapStore` is itself configured for.
     ///
@@ -205,6 +210,7 @@ impl FolderInfo {
             may_add_items: self.may_add_items,
             may_set_seen: self.may_set_seen,
             may_set_keywords: self.may_set_keywords,
+            may_share: self.may_share,
             account_id: self.account_id.clone(),
             children: Vec::new(),
         }
@@ -385,6 +391,7 @@ impl FolderTree {
                     may_add_items: Some(false),
                     may_set_seen: Some(false),
                     may_set_keywords: Some(false),
+                    may_share: Some(false),
                     // Not a real mailbox: no operation can ever address this
                     // synthetic id, so it names no account to route to.
                     account_id: None,
@@ -404,6 +411,7 @@ impl FolderTree {
             may_add_items: Some(false),
             may_set_seen: Some(false),
             may_set_keywords: Some(false),
+            may_share: Some(false),
             account_id: None,
             children: owners,
         });
@@ -886,6 +894,10 @@ impl FolderTree {
                     .my_rights
                     .as_ref()
                     .and_then(|rights| rights.may_set_keywords),
+                may_share: mailbox
+                    .my_rights
+                    .as_ref()
+                    .and_then(|rights| rights.may_share),
                 // This listing came from the account's own `Mailbox/get`;
                 // `merge_shared` is what sets `Some` for a shared account.
                 account_id: None,
@@ -1623,6 +1635,7 @@ mod tests {
             may_add_items: None,
             may_set_seen: None,
             may_set_keywords: None,
+            may_share: None,
             account_id: None,
             children,
         }

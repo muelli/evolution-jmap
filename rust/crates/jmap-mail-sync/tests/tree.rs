@@ -159,6 +159,22 @@ fn may_add_items_follows_my_rights_and_defaults_to_unset() {
 }
 
 #[test]
+fn may_share_follows_my_rights_and_defaults_to_unset() {
+    let mut no_share = mailbox("M1", "Kept");
+    no_share.my_rights = Some(MailboxRights::new().with_may_share(false));
+    let mut share = mailbox("M2", "Shareable");
+    share.my_rights = Some(MailboxRights::new().with_may_share(true));
+    let tree = tree(&[no_share, share, mailbox("M3", "Owned, no myRights at all")]);
+
+    assert_eq!(tree.find("Kept").unwrap().may_share, Some(false));
+    assert_eq!(tree.find("Shareable").unwrap().may_share, Some(true));
+    assert_eq!(
+        tree.find("Owned, no myRights at all").unwrap().may_share,
+        None
+    );
+}
+
+#[test]
 fn by_id_finds_a_folder_by_mailbox_id_not_by_its_current_path() {
     let tree = tree(&[mailbox("M1", "Inbox"), child("M2", "Sub", "M1")]);
 
@@ -654,6 +670,7 @@ fn made(id: &str, path: &str) -> FolderInfo {
         may_add_items: None,
         may_set_seen: None,
         may_set_keywords: None,
+        may_share: None,
         account_id: None,
         children: Vec::new(),
     }

@@ -270,6 +270,7 @@ fn ticked(siblings: &[FolderInfo]) -> Vec<FolderInfo> {
             may_add_items: folder.may_add_items,
             may_set_seen: folder.may_set_seen,
             may_set_keywords: folder.may_set_keywords,
+            may_share: folder.may_share,
             account_id: folder.account_id.clone(),
             children,
         };

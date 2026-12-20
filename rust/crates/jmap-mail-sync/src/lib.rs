@@ -1758,6 +1758,7 @@ impl MailSync {
             may_add_items: None,
             may_set_seen: None,
             may_set_keywords: None,
+            may_share: None,
             // `None` when `account` is this `MailSync`'s own account, the
             // common case; `Some` keeps the shared owner so a later lookup
             // by this mailbox's id (`FolderTree::owning_account`) finds it.

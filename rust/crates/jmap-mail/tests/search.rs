@@ -79,6 +79,7 @@ fn mailbox() -> FolderInfo {
         may_add_items: None,
         may_set_seen: None,
         may_set_keywords: None,
+        may_share: None,
         account_id: None,
         children: Vec::new(),
     }
@@ -389,6 +390,7 @@ unsafe fn connected_folder_with_two_subjects() -> (MockServer, Account, *mut Cam
         may_add_items: None,
         may_set_seen: None,
         may_set_keywords: None,
+        may_share: None,
         account_id: None,
         children: Vec::new(),
     };
