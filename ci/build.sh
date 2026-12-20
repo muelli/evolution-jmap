@@ -26,4 +26,6 @@ git config --global --add safe.directory "$(pwd)" 2>/dev/null || true
 # This flag only makes the same choice explicit here too.
 cmake -S . -B build -G Ninja -DCMAKE_INSTALL_PREFIX=/usr
 cmake --build build
-ctest --test-dir build --output-on-failure
+# Job logs need admin rights to read, so the script also prints an annotation
+# with the end of the output of each failed test.
+ci/ctest-run.sh build

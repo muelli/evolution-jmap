@@ -290,6 +290,11 @@ if(BASH_EXECUTABLE)
 		NAME flatpak-commit
 		COMMAND ${BASH_EXECUTABLE} "${CMAKE_SOURCE_DIR}/cmake/tests/check-flatpak-commit.sh"
 	)
+	add_test(
+		NAME ctest-run-annotations
+		COMMAND ${BASH_EXECUTABLE} "${CMAKE_SOURCE_DIR}/cmake/tests/check-ctest-run.sh"
+			"${CMAKE_COMMAND}" "${CMAKE_CTEST_COMMAND}"
+	)
 endif()
 
 # A release tag with no matching AppStream <release> entry must fail before
