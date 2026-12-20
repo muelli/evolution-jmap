@@ -203,6 +203,15 @@ if [ "$host" -eq 0 ]; then
 	for component in "${COMPONENTS[@]}"; do
 		DESTDIR="$stage" cmake --install "$BUILD" --component "$component" >/dev/null || exit 2
 	done
+	# A crash backtrace names the frames of our modules only from their own
+	# symbols and line tables. debuginfo.py fetches debug info only for Evolution.
+	while IFS= read -r -d '' module; do
+		sections="$(readelf -S --wide "$module")" || exit 2
+		if ! grep -q ' \.symtab ' <<<"$sections" || ! grep -q ' \.debug_line ' <<<"$sections"; then
+			echo "gui-scenario: $module has no symbols or line tables; build without strip" >&2
+			exit 2
+		fi
+	done < <(find "$stage" -name '*.so' -type f -print0)
 	mkdir -p "$ARTIFACTS"
 	if [ "$live" -eq 1 ]; then
 		# The real server is rarely on the dovecot-oracle bridge's subnet

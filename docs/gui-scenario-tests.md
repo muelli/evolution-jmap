@@ -38,9 +38,11 @@ The script builds the image again if its Evolution version is not the version
 of the host.
 
 The script installs the five package components of `build/` into a new
-container for each run. Then it starts these items for each scenario:
-`jmap-mockd`, `Xvfb`, `openbox`, a private D-Bus session, a secret store and
-Evolution with `EVOLUTION_JMAP_LOG=trace`.
+container for each run. Each installed module must keep its symbols and line
+tables, so that a crash backtrace names the functions of our modules. A
+stripped module stops the run. Then the script starts these items for each
+scenario: `jmap-mockd`, `Xvfb`, `openbox`, a private D-Bus session, a secret
+store and Evolution with `EVOLUTION_JMAP_LOG=trace`.
 
 The secret store is a `gnome-keyring-daemon` with a new login keyring, which
 the script unlocks with the empty password. Evolution and EDS keep every
