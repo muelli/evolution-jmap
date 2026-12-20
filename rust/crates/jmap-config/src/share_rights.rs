@@ -36,7 +36,7 @@ pub type Extension = SettingExtension<ShareRights>;
 /// Registers [`Extension`], or finds the existing registration.
 ///
 /// The module load of each process that parses a JMAP child source must call
-/// this. [`may_share`] and [`write`] also call it.
+/// this. [`may_share`] and [`write()`] also call it.
 pub fn ensure_registered() {
     setting_extension::ensure_registered::<ShareRights>();
 }
