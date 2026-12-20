@@ -16,14 +16,15 @@ use jmap_proto::contacts::{
 };
 use jmap_vcard::{
     GROUP_KIND, VCardError, VENDOR_BARE_MEMBERS, VENDOR_LIST_SHOW_ADDRESSES, VENDOR_MEMBER_DETAILS,
-    address_label, anniversary_date, card_to_vcard, maps_context, maps_phone_feature,
-    online_service_handle, online_service_uri, restore_address_components, restore_name_components,
-    same_photo, same_service, states_a_point_in_time, states_address, states_address_component,
-    states_anniversary, states_assistant, states_calendar, states_context, states_email,
-    states_file_as, states_group_kind, states_keyword, states_link, states_manager, states_media,
-    states_member, states_name, states_name_component, states_nickname, states_note,
-    states_nothing_but_the_marriage, states_online_service, states_org_unit, states_organization,
-    states_phone, states_phone_feature, states_spouse, states_title, title_kind, vcard_to_card,
+    VENDOR_ORPHAN_GROUPS, address_label, anniversary_date, card_to_vcard, maps_context,
+    maps_phone_feature, online_service_handle, online_service_uri, restore_address_components,
+    restore_name_components, same_photo, same_service, states_a_point_in_time, states_address,
+    states_address_component, states_anniversary, states_assistant, states_calendar,
+    states_context, states_email, states_file_as, states_group_kind, states_keyword, states_link,
+    states_manager, states_media, states_member, states_name, states_name_component,
+    states_nickname, states_note, states_nothing_but_the_marriage, states_online_service,
+    states_org_unit, states_organization, states_phone, states_phone_feature, states_spouse,
+    states_title, title_kind, vcard_to_card,
 };
 use serde_json::{Value, json};
 
@@ -12718,6 +12719,71 @@ fn x_ablabel_group_lines_stay_parse_safe_and_return_on_export() {
         reparsed_email.label(),
         Some("Project Alias"),
         "the email label from a grouped X-ABLabel survives an export"
+    );
+}
+
+#[test]
+fn an_orphan_ablabel_or_abadr_group_is_kept_as_a_vendor_extra() {
+    // The operator's real address book has groups whose only property is
+    // already gone (the one it labelled was dropped on an earlier import),
+    // leaving a lone `X-ABLabel` or `X-ABADR` line in the group.
+    let vcard = concat!(
+        "BEGIN:VCARD\r\n",
+        "VERSION:3.0\r\n",
+        "UID:orphan-group-1\r\n",
+        "FN:Orphan Group\r\n",
+        "item1.TEL:+1-555-0199\r\n",
+        "item1.X-ABLabel:Direct Line\r\n",
+        "item2.X-ABLabel:Orphan Label Text\r\n",
+        "item3.X-ABADR:Orphan Formatted Address\r\n",
+        "END:VCARD\r\n",
+    );
+
+    let parsed = vcard_to_card(vcard).expect("parse orphan group card");
+
+    let phones = parsed.phones.as_ref().expect("phone map");
+    let phone = phones.values().next().expect("grouped phone entry");
+    assert_eq!(
+        phone.label(),
+        Some("Direct Line"),
+        "the real pair's label is unaffected by the orphans"
+    );
+
+    let orphans = parsed
+        .extra
+        .get(VENDOR_ORPHAN_GROUPS)
+        .and_then(Value::as_array)
+        .expect("orphan groups kept in the vendor extra");
+    assert_eq!(
+        orphans,
+        &vec![
+            json!({"kind": "label", "value": "Orphan Label Text"}),
+            json!({"kind": "addr", "value": "Orphan Formatted Address"}),
+        ],
+        "both orphan shapes are kept, in file order"
+    );
+
+    let emitted = card_to_vcard(&parsed);
+    assert!(
+        emitted.contains("item1.TEL;X-JMAP-KEY=p1:+1-555-0199\r\nitem1.X-ABLabel:Direct Line\r\n"),
+        "the real pair keeps its own group number:\n{emitted}"
+    );
+    assert!(
+        emitted.contains("item2.X-ABLabel:Orphan Label Text\r\n"),
+        "the orphan label gets its own group, not item1's:\n{emitted}"
+    );
+    assert!(
+        emitted.contains("item3.X-ABADR:Orphan Formatted Address\r\n"),
+        "the orphan address gets its own group:\n{emitted}"
+    );
+
+    let reparsed = vcard_to_card(&emitted).expect("reparse emitted card");
+    let reemitted = card_to_vcard(&reparsed);
+    assert_eq!(emitted, reemitted, "Export reaches fixed point");
+    assert_eq!(
+        reparsed.extra.get(VENDOR_ORPHAN_GROUPS),
+        parsed.extra.get(VENDOR_ORPHAN_GROUPS),
+        "the orphans survive a second round trip"
     );
 }
 

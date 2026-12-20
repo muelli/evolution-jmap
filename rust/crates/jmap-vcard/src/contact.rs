@@ -286,8 +286,17 @@ pub const VENDOR_MEMBER_DETAILS: &str = "evolution-jmap.org:memberDetails";
 /// hold. RFC 9553 §2.8.1 allows only `birth`, `death`, or `wedding`.
 pub const VENDOR_ANNIVERSARY_LABEL: &str = "evolution-jmap.org:label";
 
+/// Vendor property that keeps an orphan `X-ABLabel` or `X-ABADR` group: one
+/// whose companion property is already gone from the card. Each array entry
+/// is `{"kind": "label"|"addr", "value": <text>}`.
+pub const VENDOR_ORPHAN_GROUPS: &str = "evolution-jmap.org:orphanGroups";
+
 /// Apple's property for the label of the other lines in its group.
 const X_AB_LABEL: &str = "X-ABLabel";
+
+/// DAVx5 and Apple's property for a group's formatted address, normally
+/// alongside `ADR` in the same group.
+const X_AB_ADR: &str = "X-ABADR";
 
 /// Apple's property for a date that its group's `X-ABLabel` names.
 const X_AB_DATE: &str = "X-ABDATE";
@@ -1465,6 +1474,42 @@ fn group_labelled_entries(entries: &mut Vec<VCardEntry>, labels: Vec<(usize, Str
     }
 }
 
+/// Writes back an orphan `X-ABLabel` or `X-ABADR` group ([`VENDOR_ORPHAN_GROUPS`]):
+/// one with no companion property left to attach a label to. Each gets its
+/// own `itemN` group, numbered after `group_labelled_entries`'s groups so the
+/// names stay unique.
+fn emit_orphan_groups(card: &ContactCard, entries: &mut Vec<VCardEntry>, start: usize) {
+    let Some(orphans) = card
+        .extra
+        .get(VENDOR_ORPHAN_GROUPS)
+        .and_then(Value::as_array)
+    else {
+        return;
+    };
+    for (offset, orphan) in orphans.iter().enumerate() {
+        let Some(orphan) = orphan.as_object() else {
+            continue;
+        };
+        let Some(kind) = orphan.get("kind").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(value) = orphan.get("value").and_then(Value::as_str) else {
+            continue;
+        };
+        let property = match kind {
+            "label" => X_AB_LABEL,
+            "addr" => X_AB_ADR,
+            _ => continue,
+        };
+        let group = format!("item{}", start + offset + 1);
+        entries.push(
+            VCardEntry::new(VCardProperty::Other(property.to_owned()))
+                .with_group(Some(group))
+                .with_value(value.to_owned()),
+        );
+    }
+}
+
 /// Render one contact card as vCard 3.0 text for `e_contact_new_from_vcard()`.
 pub fn card_to_vcard(card: &ContactCard) -> String {
     let mut entries = Vec::new();
@@ -1974,7 +2019,9 @@ pub fn card_to_vcard(card: &ContactCard) -> String {
         );
     }
 
+    let orphan_group_start = labels.len();
     group_labelled_entries(&mut entries, labels);
+    emit_orphan_groups(card, &mut entries, orphan_group_start);
     let mut out = String::from("BEGIN:VCARD\r\nVERSION:3.0\r\n");
     for entry in &entries {
         entry
@@ -2418,6 +2465,37 @@ pub fn vcard_to_card(vcard: &str) -> Result<ContactCard, VCardError> {
                 group_labels.insert(group, text);
             }
         }
+    }
+
+    // An `X-ABLabel` or `X-ABADR` alone in its group has no companion
+    // property left to attach to (the property it labelled is already gone).
+    // Keep its text so a later write does not lose it.
+    let mut group_counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for entry in &card.entries {
+        if let Some(group) = entry.group.as_deref() {
+            *group_counts.entry(group).or_insert(0) += 1;
+        }
+    }
+    let mut orphan_groups = Vec::new();
+    for entry in &card.entries {
+        let Some(group) = entry.group.as_deref() else {
+            continue;
+        };
+        if group_counts.get(group).copied() != Some(1) {
+            continue;
+        }
+        let kind = if entry.name.as_str().eq_ignore_ascii_case(X_AB_LABEL) {
+            "label"
+        } else if entry.name.as_str().eq_ignore_ascii_case(X_AB_ADR) {
+            "addr"
+        } else {
+            continue;
+        };
+        let text = entry_text(entry);
+        if text.is_empty() {
+            continue;
+        }
+        orphan_groups.push(serde_json::json!({"kind": kind, "value": text}));
     }
 
     for entry in &card.entries {
@@ -2959,6 +3037,9 @@ pub fn vcard_to_card(vcard: &str) -> Result<ContactCard, VCardError> {
         }
     } else {
         contact_card.kind = None;
+    }
+    if !orphan_groups.is_empty() {
+        card_extra.insert(VENDOR_ORPHAN_GROUPS.to_owned(), Value::Array(orphan_groups));
     }
     contact_card.extra = card_extra;
     Ok(contact_card)
