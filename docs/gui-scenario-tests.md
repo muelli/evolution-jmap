@@ -319,6 +319,19 @@ The scenario does these steps and checks:
 
 No log must show an error of evolution-jmap.
 
+### `share-folder-from-menu`
+
+The JMAP account has the mail folders "Alpha Team" and "Zeta Team".
+The scenario does these steps and checks:
+
+1. The user opens the Inbox, right-clicks "Zeta Team" in the folder list
+   and clicks `Share…`.
+2. The account editor opens on the Sharing page. `Item to share` shows
+   "Mail Folder: Zeta Team", not the open Inbox.
+3. The context menu of the local Inbox (On This Computer) has no `Share…`.
+
+No log must show an error of evolution-jmap.
+
 ### `edit-conflict-event` and `edit-conflict-contact`
 
 The account has one event (or one contact). Evolution edits one field, and

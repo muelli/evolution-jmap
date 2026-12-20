@@ -177,7 +177,7 @@ When the owner revokes your access, the shared branch can stay in the folder lis
 
 Open the account settings. Look for the `Sharing` page of the JMAP account.
 
-To share an address book of the account, you can also right-click it in Contacts and click `Share…`. For a calendar, right-click it in Calendar. The account settings open on the `Sharing` page, with that address book or calendar selected.
+To share an address book of the account, you can also right-click it in Contacts and click `Share…`. For a calendar, right-click it in Calendar. For a mail folder, right-click it in the folder list of Mail. The account settings open on the `Sharing` page, with that address book, calendar or mail folder selected.
 
 Use this page to share one mail folder, one address book or one calendar with another person:
 

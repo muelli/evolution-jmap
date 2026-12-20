@@ -404,10 +404,11 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   account gets the changed session state of the server in a response (on a
   sync or a save), the account looks for new shared accounts at once, also
   without a password prompt.
-- The context menu of an address book or a calendar of a JMAP account has a
-  new item, "Share…". It opens the account editor on the Sharing page, with
-  that address book or calendar selected in "Item to share". The item shows
-  only for an address book or a calendar that the account owns.
+- The context menu of an address book, a calendar or a mail folder of a JMAP
+  account has a new item, "Share…". It opens the account editor on the
+  Sharing page, with that address book, calendar or mail folder selected in
+  "Item to share". The item shows only for an address book, a calendar or a
+  mail folder that the account owns.
 - The `.deb` package now ships with the modules stripped, and a separate
   `evolution-jmap-dbgsym` package carries their debug info. Installing it
   lets a crash backtrace show function names and lines.
