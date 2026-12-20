@@ -307,6 +307,22 @@ scenario does these steps and checks:
 
 No log must show an error of evolution-jmap.
 
+### `subscriptions`
+
+The JMAP account has the address books "Team Contacts" and "Hidden
+Contacts". "Hidden Contacts" has `isSubscribed: false` on the server. The
+scenario does these steps and checks:
+
+1. Contacts does not show "Hidden Contacts".
+2. The user opens the Subscriptions page of the account editor and selects
+   the box "Address Book: Hidden Contacts". The server has
+   `isSubscribed: true`, and "Hidden Contacts" shows in the source selector.
+3. The user clears the box. The server has `isSubscribed: false`, and
+   "Hidden Contacts" goes from the source selector. The address book stays
+   on the server.
+
+No log must show an error of evolution-jmap.
+
 ### `share-calendar-from-menu`
 
 The JMAP account has the calendars "Personal", "Alpha Team" and "Zeta Team".
