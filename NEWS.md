@@ -416,6 +416,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - The `.deb` package now ships with the modules stripped, and a separate
   `evolution-jmap-dbgsym` package carries their debug info. Installing it
   lets a crash backtrace show function names and lines.
+- A contact with an Apple-style label or formatted address on its own, with
+  no property left to label (for example after the labelled field was
+  cleared), used to lose that text on a save or export. Now it stays.
 
 ## 0.8.1 (2026-12-05)
 
