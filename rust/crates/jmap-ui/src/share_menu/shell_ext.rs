@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! `JmapShareMenuShellExtension`: "Share…" on the context menu of an address
-//! book in the contacts view and of a calendar in the calendar view.
+//! book in the contacts view, of a calendar in the calendar view and of a
+//! folder in the mail view.
 //!
 //! The item shows only for a collection that a JMAP account owns. It opens
 //! the account editor of that account through the `edit-account` signal of
@@ -13,22 +14,28 @@
 //! `clicked-source` property of `EBookShellView` and `ECalBaseShellView`. Each
 //! view clears it only in an idle after the menu closes, thus the activation
 //! can still read it.
+//!
+//! The mail view has no such property. A right-click there selects the row in
+//! the folder tree before the menu opens, and the view selects the open
+//! folder again only after the activation. Thus the collection is the
+//! selected folder of the tree.
 
-use std::ffi::{CStr, c_int};
+use std::ffi::{CStr, CString, c_char, c_int};
 use std::ptr;
 
 use eds_sys::{
-    E_SOURCE_EXTENSION_ADDRESS_BOOK, E_SOURCE_EXTENSION_CALENDAR, E_SOURCE_EXTENSION_MAIL_ACCOUNT,
-    E_SOURCE_EXTENSION_RESOURCE, EExtension, ESource, ESourceBackend, ESourceResource,
-    e_extension_get_extensible, e_source_backend_get_backend_name, e_source_get_parent,
-    e_source_registry_list_sources, e_source_resource_dup_identity,
+    CamelStore, E_SOURCE_EXTENSION_ADDRESS_BOOK, E_SOURCE_EXTENSION_CALENDAR,
+    E_SOURCE_EXTENSION_MAIL_ACCOUNT, E_SOURCE_EXTENSION_RESOURCE, EExtension, ESource,
+    ESourceBackend, ESourceResource, camel_service_get_uid, e_extension_get_extensible,
+    e_source_backend_get_backend_name, e_source_get_parent, e_source_registry_list_sources,
+    e_source_registry_ref_source, e_source_resource_dup_identity,
 };
 use evo_sys::{
     EShellView, EUIAction, EUIActionEntry, GVariant, e_shell_get_backend_by_name,
     e_shell_get_default, e_shell_get_registry, e_shell_view_get_name,
     e_shell_view_get_shell_window, e_shell_view_get_type, e_shell_view_get_ui_manager,
     e_ui_action_group_get_action, e_ui_action_set_visible, e_ui_manager_add_actions_with_eui_data,
-    e_ui_manager_get_action_group,
+    e_ui_manager_get_action_group, em_folder_tree_get_selected,
 };
 use glib_sys::{GFALSE, GTRUE, GType, g_list_free_full, gpointer};
 use gobject_sys::{
@@ -39,13 +46,15 @@ use gobject_sys::{
 use jmap_backend_core::callback::gcallback;
 use jmap_backend_core::extension::{Extension, ExtensionObject};
 use jmap_backend_core::i18n::{N_, translate_static};
-use jmap_backend_core::marshal::{extension_if_present, read_string, take_string};
+use jmap_backend_core::marshal::{checked_borrow, extension_if_present, read_string, take_string};
 use jmap_backend_core::trampoline::guard;
+use jmap_mail::store::{JmapStore, store_type};
 
+use crate::open_folder::folder_tree_of;
 use crate::share_menu::request::{self, ShareRequest};
 use crate::sharing::model::CollectionKind;
 
-/// "Share…" on the address book and calendar context menus.
+/// "Share…" on the address book, calendar and mail folder context menus.
 pub struct ShareMenuShell;
 
 /// The registered `JmapShareMenuShellExtension` type.
@@ -81,14 +90,23 @@ struct ViewMenu {
     action: &'static CStr,
     /// The item in the placeholder for extra actions of the source menu.
     ui: &'static CStr,
-    /// The source extension of the collections in this view.
-    extension: &'static CStr,
+    /// How the view names the clicked collection.
+    target: Target,
     /// The kind of collection in "Item to share".
     kind: CollectionKind,
 }
 
+/// How a view names the collection of its context menu.
+#[derive(Debug, PartialEq, Eq)]
+enum Target {
+    /// The `clicked-source` of the view, a source with this extension.
+    ClickedSource(&'static CStr),
+    /// The selected folder of the folder tree in the sidebar.
+    SelectedFolder,
+}
+
 /// The views whose source menu gets "Share…".
-const MENUS: [ViewMenu; 2] = [
+const MENUS: [ViewMenu; 3] = [
     ViewMenu {
         view: "addressbook",
         action: c"jmap-share-address-book",
@@ -99,7 +117,7 @@ const MENUS: [ViewMenu; 2] = [
 </placeholder>\
 </menu>\
 </eui>",
-        extension: E_SOURCE_EXTENSION_ADDRESS_BOOK,
+        target: Target::ClickedSource(E_SOURCE_EXTENSION_ADDRESS_BOOK),
         kind: CollectionKind::AddressBook,
     },
     ViewMenu {
@@ -112,8 +130,21 @@ const MENUS: [ViewMenu; 2] = [
 </placeholder>\
 </menu>\
 </eui>",
-        extension: E_SOURCE_EXTENSION_CALENDAR,
+        target: Target::ClickedSource(E_SOURCE_EXTENSION_CALENDAR),
         kind: CollectionKind::Calendar,
+    },
+    ViewMenu {
+        view: "mail",
+        action: c"jmap-share-mail-folder",
+        ui: c"<eui>\
+<menu id='mail-folder-popup'>\
+<placeholder id='mail-folder-popup-actions'>\
+<item action='jmap-share-mail-folder'/>\
+</placeholder>\
+</menu>\
+</eui>",
+        target: Target::SelectedFolder,
+        kind: CollectionKind::MailFolder,
     },
 ];
 
@@ -269,12 +300,65 @@ unsafe fn target_of(view: *mut EShellView) -> Option<(ShareRequest, *mut ESource
     // this function owns and releases.
     unsafe {
         let menu = menu_named(read_string(e_shell_view_get_name(view)))?;
+        let Target::ClickedSource(extension) = menu.target else {
+            return selected_folder_target(view);
+        };
         let clicked = clicked_source(view)?;
-        let share = source_request(clicked, menu);
+        let share = source_request(clicked, extension, menu.kind);
         g_object_unref(clicked.cast());
         let share = share?;
         let account = mail_account_of(&share.collection_uid)?;
         Some((share, account))
+    }
+}
+
+/// The share request of the selected folder in the mail view and a
+/// reference to the mail account source of its store. The folder must be in
+/// a JMAP store.
+///
+/// # Safety
+///
+/// `view` must be a live mail shell view. Call on the main loop.
+unsafe fn selected_folder_target(view: *mut EShellView) -> Option<(ShareRequest, *mut ESource)> {
+    // SAFETY: the contract of this function. This code releases the tree,
+    // the store and the outputs of `em_folder_tree_get_selected`. The type
+    // check makes the store borrow sound. The shell owns its registry. The
+    // caller owns the returned account reference.
+    unsafe {
+        let tree = folder_tree_of(view)?;
+        let mut store: *mut CamelStore = ptr::null_mut();
+        let mut name: *mut c_char = ptr::null_mut();
+        let found = em_folder_tree_get_selected(tree, &mut store, &mut name);
+        g_object_unref(tree.cast());
+        let path = take_string(name).filter(|_| found != GFALSE);
+        if store.is_null() {
+            return None;
+        }
+        let folders = checked_borrow::<CamelStore, JmapStore>(store, store_type())
+            .and_then(JmapStore::held_folders);
+        let uid =
+            read_string(camel_service_get_uid(store.cast())).and_then(|uid| CString::new(uid).ok());
+        g_object_unref(store.cast());
+        let (path, folders, uid) = (path?, folders?, uid?);
+        let shell = e_shell_get_default();
+        let registry = if shell.is_null() {
+            ptr::null_mut()
+        } else {
+            e_shell_get_registry(shell)
+        };
+        if registry.is_null() {
+            return None;
+        }
+        let account = e_source_registry_ref_source(registry, uid.as_ptr());
+        if account.is_null() {
+            return None;
+        }
+        let parent = read_string(e_source_get_parent(account));
+        let share = request::mail_folder_request(&folders, &path, parent.as_deref());
+        if share.is_none() {
+            g_object_unref(account.cast());
+        }
+        share.map(|share| (share, account))
     }
 }
 
@@ -303,21 +387,26 @@ unsafe fn clicked_source(view: *mut EShellView) -> Option<*mut ESource> {
     }
 }
 
-/// The share request for `source`, a collection of the kind of `menu`.
+/// The share request for `source`, a collection of `kind` with the source
+/// extension `extension`.
 ///
 /// # Safety
 ///
 /// `source` must be a live source.
-unsafe fn source_request(source: *mut ESource, menu: &ViewMenu) -> Option<ShareRequest> {
+unsafe fn source_request(
+    source: *mut ESource,
+    extension: &CStr,
+    kind: CollectionKind,
+) -> Option<ShareRequest> {
     // SAFETY: the source is live and owns its extensions and strings.
     unsafe {
-        let backend = extension_if_present::<ESourceBackend>(source, menu.extension)
+        let backend = extension_if_present::<ESourceBackend>(source, extension)
             .and_then(|backend| read_string(e_source_backend_get_backend_name(backend)));
         let identity = extension_if_present::<ESourceResource>(source, E_SOURCE_EXTENSION_RESOURCE)
             .and_then(|resource| take_string(e_source_resource_dup_identity(resource)));
         let parent = read_string(e_source_get_parent(source));
         request::share_request(
-            menu.kind,
+            kind,
             backend.as_deref(),
             identity.as_deref(),
             parent.as_deref(),
@@ -372,7 +461,7 @@ mod tests {
     use gobject_sys::{g_type_class_ref, g_type_class_unref, g_type_is_a};
     use jmap_backend_core::subclass::register_static;
 
-    use super::{JmapShareMenuShellExtension, menu_for};
+    use super::{JmapShareMenuShellExtension, Target, menu_for};
     use crate::sharing::model::CollectionKind;
 
     #[test]
@@ -390,7 +479,7 @@ mod tests {
     }
 
     #[test]
-    fn the_calendar_and_contacts_views_get_the_item_in_their_source_menu() {
+    fn the_calendar_contacts_and_mail_views_get_the_item_in_their_source_menu() {
         for (view, kind, popup) in [
             (
                 "addressbook",
@@ -398,6 +487,7 @@ mod tests {
                 "address-book-popup",
             ),
             ("calendar", CollectionKind::Calendar, "calendar-popup"),
+            ("mail", CollectionKind::MailFolder, "mail-folder-popup"),
         ] {
             let menu = menu_for(view).unwrap_or_else(|| panic!("{view} has no menu"));
             assert_eq!(menu.kind, kind, "{view}");
@@ -416,9 +506,21 @@ mod tests {
     }
 
     #[test]
+    fn only_the_mail_view_reads_the_folder_tree() {
+        for view in ["addressbook", "calendar", "mail"] {
+            let menu = menu_for(view).unwrap_or_else(|| panic!("{view} has no menu"));
+            assert_eq!(
+                menu.target == Target::SelectedFolder,
+                view == "mail",
+                "{view}"
+            );
+        }
+    }
+
+    #[test]
     fn views_without_own_jmap_collections_get_no_item() {
         // The collection account makes no task or memo list children.
-        for view in ["mail", "tasks", "memos", ""] {
+        for view in ["tasks", "memos", ""] {
             assert!(menu_for(view).is_none(), "{view:?}");
         }
     }

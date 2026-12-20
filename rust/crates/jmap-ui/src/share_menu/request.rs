@@ -12,6 +12,7 @@
 
 use std::cell::RefCell;
 
+use jmap_mail_sync::{FolderTree, is_synthetic_folder_id};
 use jmap_proto::Id;
 
 use crate::sharing::model::{CollectionKey, CollectionKind};
@@ -48,6 +49,31 @@ pub fn share_request(
         key: CollectionKey {
             kind,
             id: Id::new(identity),
+        },
+    })
+}
+
+/// The request for the mail folder at the Camel path `path` of a JMAP store,
+/// or `None` if "Share…" does not apply to it.
+///
+/// `folders` is the folder tree that the store holds. `parent` is the uid of
+/// the collection source of the mail account. A folder of a shared account
+/// and the headings above the shared folders are not folders of the account.
+pub fn mail_folder_request(
+    folders: &FolderTree,
+    path: &str,
+    parent: Option<&str>,
+) -> Option<ShareRequest> {
+    let parent = parent.filter(|uid| !uid.is_empty())?;
+    let folder = folders.find(path)?;
+    if folder.account_id.is_some() || is_synthetic_folder_id(&folder.id) {
+        return None;
+    }
+    Some(ShareRequest {
+        collection_uid: parent.to_owned(),
+        key: CollectionKey {
+            kind: CollectionKind::MailFolder,
+            id: folder.id.clone(),
         },
     })
 }
@@ -150,6 +176,64 @@ mod tests {
                 None,
                 "{case}"
             );
+        }
+    }
+
+    fn folders() -> FolderTree {
+        use jmap_mail_sync::SharedMailAccount;
+        use jmap_proto::mail::Mailbox;
+
+        let own = FolderTree::from_mailboxes(&[
+            Mailbox::new("Inbox").with_id("M-inbox"),
+            Mailbox::new("Projects")
+                .with_id("M-projects")
+                .with_parent_id("M-inbox"),
+        ])
+        .expect("own tree");
+        let shared = FolderTree::from_mailboxes(&[Mailbox::new("Team").with_id("M-team")])
+            .expect("shared tree");
+        own.merge_shared(&[(
+            SharedMailAccount {
+                id: Id::new("A-bob"),
+                name: "Bob".to_owned(),
+                read_only: false,
+            },
+            shared,
+        )])
+    }
+
+    #[test]
+    fn an_own_mail_folder_gives_a_request_for_its_mailbox() {
+        let folders = folders();
+        for (path, id) in [("Inbox", "M-inbox"), ("Inbox/Projects", "M-projects")] {
+            assert_eq!(
+                mail_folder_request(&folders, path, Some("collection-1")),
+                Some(ShareRequest {
+                    collection_uid: "collection-1".to_owned(),
+                    key: CollectionKey {
+                        kind: CollectionKind::MailFolder,
+                        id: Id::new(id),
+                    },
+                }),
+                "{path}"
+            );
+        }
+    }
+
+    #[test]
+    fn other_mail_folders_give_no_request() {
+        let folders = folders();
+        let paths: Vec<String> = folders.iter().map(|folder| folder.path.clone()).collect();
+        assert!(paths.contains(&"Shared/Bob/Team".to_owned()), "{paths:?}");
+        for (case, path, parent) in [
+            ("a shared folder", "Shared/Bob/Team", Some("collection-1")),
+            ("the owner heading", "Shared/Bob", Some("collection-1")),
+            ("the shared root", "Shared", Some("collection-1")),
+            ("an unknown path", "Archive", Some("collection-1")),
+            ("no collection", "Inbox", None),
+            ("an empty parent", "Inbox", Some("")),
+        ] {
+            assert_eq!(mail_folder_request(&folders, path, parent), None, "{case}");
         }
     }
 

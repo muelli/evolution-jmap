@@ -203,7 +203,7 @@ unsafe fn keep_selection(view: *mut EShellView, store: *mut CamelStore, old: &st
 /// # Safety
 ///
 /// `view` must be a live mail `EShellView`.
-unsafe fn folder_tree_of(view: *mut EShellView) -> Option<*mut EMFolderTree> {
+pub(crate) unsafe fn folder_tree_of(view: *mut EShellView) -> Option<*mut EMFolderTree> {
     // SAFETY: per the contract. The sidebar of the mail view has the object
     // property "folder-tree"; the value holds its own reference until unset.
     unsafe {
