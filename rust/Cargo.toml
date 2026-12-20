@@ -127,6 +127,9 @@ unsafe_op_in_unsafe_fn = "deny"
 # Reproducibility: deterministic codegen, no incremental state. cmake/Rust.cmake
 # sets RUSTFLAGS with --remap-path-prefix so debug info names no local path;
 # cargo's own `trim-paths` profile key needs a newer toolchain than CI pins.
+# "full" debug info made each module about three times as large as
+# "line-tables-only", with the same file names, line numbers and build ID
+# in a crash backtrace, so the lighter level stays.
 [profile.release]
 codegen-units = 1
 debug = "line-tables-only"
