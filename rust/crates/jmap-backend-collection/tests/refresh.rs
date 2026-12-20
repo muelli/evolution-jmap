@@ -17,9 +17,10 @@ use std::time::{Duration, Instant};
 
 use eds_sys::{
     E_SOURCE_AUTHENTICATION_ACCEPTED, E_SOURCE_AUTHENTICATION_REJECTED, EBackend, EBackendClass,
-    ENamedParameters, ESource, ESourceAuthenticationResult, e_backend_get_type,
-    e_backend_set_online, e_named_parameters_free, e_named_parameters_get, e_named_parameters_new,
-    e_named_parameters_set, e_source_new_with_uid, e_source_refresh_force_timeout,
+    ENamedParameters, ESource, ESourceAuthenticationResult, e_backend_get_source,
+    e_backend_get_type, e_backend_set_online, e_named_parameters_free, e_named_parameters_get,
+    e_named_parameters_new, e_named_parameters_set, e_source_get_uid, e_source_new_with_uid,
+    e_source_refresh_force_timeout,
 };
 use gio_sys::{GCancellable, GTlsCertificateFlags};
 use glib_sys::{GError, GFALSE, GTRUE, gchar, gpointer};
@@ -31,9 +32,12 @@ use jmap_backend_collection::refresh::{
 mod common;
 use common::with_timeout;
 
-/// One entry for each `authenticate_sync` call: the backend address and the
-/// user name of the credentials.
-static LOGINS: Mutex<Vec<(usize, Option<String>)>> = Mutex::new(Vec::new());
+/// One entry for each `authenticate_sync` call: the source uid of the backend
+/// and the user name of the credentials.
+///
+/// The key is the uid, not the backend address. A later test can get a
+/// backend at the address of a freed one, and then sees its logins.
+static LOGINS: Mutex<Vec<(String, Option<String>)>> = Mutex::new(Vec::new());
 
 unsafe extern "C" fn record_login(
     backend: *mut EBackend,
@@ -45,7 +49,11 @@ unsafe extern "C" fn record_login(
 ) -> ESourceAuthenticationResult {
     // SAFETY: EDS gives a live `ENamedParameters` or NULL.
     let user = unsafe { user_of(credentials) };
-    LOGINS.lock().unwrap().push((backend as usize, user));
+    // SAFETY: EDS gives a live backend, which owns its source and the uid.
+    let uid = unsafe { CStr::from_ptr(e_source_get_uid(e_backend_get_source(backend))) }
+        .to_string_lossy()
+        .into_owned();
+    LOGINS.lock().unwrap().push((uid, user));
     E_SOURCE_AUTHENTICATION_ACCEPTED
 }
 
@@ -94,6 +102,7 @@ fn recording_backend_type() -> glib_sys::GType {
 
 /// An account source and an online recording backend for it.
 struct Account {
+    uid: String,
     source: *mut ESource,
     backend: *mut EBackend,
 }
@@ -103,8 +112,8 @@ struct Account {
 unsafe impl Send for Account {}
 
 impl Account {
-    fn new(uid: &str) -> Self {
-        let uid = CString::new(uid).unwrap();
+    fn new(name: &str) -> Self {
+        let uid = CString::new(name).unwrap();
         // SAFETY: a new source with no backing file and no registry.
         let source =
             unsafe { e_source_new_with_uid(uid.as_ptr(), ptr::null_mut(), ptr::null_mut()) };
@@ -123,7 +132,11 @@ impl Account {
         assert!(!backend.is_null());
         // SAFETY: a live backend. The test machine can have no network.
         unsafe { e_backend_set_online(backend, GTRUE) };
-        Account { source, backend }
+        Account {
+            uid: name.to_owned(),
+            source,
+            backend,
+        }
     }
 
     fn remember(&self, user: &str, result: ESourceAuthenticationResult) {
@@ -138,12 +151,11 @@ impl Account {
     }
 
     fn logins(&self) -> Vec<Option<String>> {
-        let key = self.backend as usize;
         LOGINS
             .lock()
             .unwrap()
             .iter()
-            .filter(|(backend, _)| *backend == key)
+            .filter(|(uid, _)| *uid == self.uid)
             .map(|(_, user)| user.clone())
             .collect()
     }
@@ -230,7 +242,6 @@ fn a_tick_after_the_backend_is_gone_does_nothing() {
     with_timeout(|| {
         let mut account = Account::new("refresh-gone");
         account.remember("refresh-gone-user", E_SOURCE_AUTHENTICATION_ACCEPTED);
-        let key = account.backend as usize;
         // SAFETY: both objects are live. Then the test releases its only
         // reference of the backend, and the source stays.
         unsafe {
@@ -245,7 +256,7 @@ fn a_tick_after_the_backend_is_gone_does_nothing() {
                 .lock()
                 .unwrap()
                 .iter()
-                .all(|(backend, _)| *backend != key)
+                .all(|(uid, _)| *uid != account.uid)
         );
     });
 }
