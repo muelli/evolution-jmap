@@ -54,6 +54,14 @@ set(CPACK_DEBIAN_PACKAGE_HOMEPAGE "${CPACK_PACKAGE_HOMEPAGE_URL}")
 # correct when the EDS version used for the build changes.
 set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
 
+# Splits the debug info of every ELF file in the package into a separate
+# `evolution-jmap-dbgsym` package (Debian's automatic debug package
+# mechanism), instead of shipping it in the main package or discarding it.
+# cmake/Rust.cmake installs each module with its debug info still in it, for
+# this step to split; a module stripped before this would leave the dbgsym
+# package empty of that module's symbols.
+set(CPACK_DEBIAN_DEBUGINFO_PACKAGE ON)
+
 # Evolution keeps its own libraries in a private directory (`privlibdir`,
 # /usr/lib/evolution), not on the default loader path. Each module that
 # Evolution dlopens (ours also) links libevolution-mail.so.0 and
@@ -188,6 +196,19 @@ list(APPEND EXPECTED_PACKAGE_FILES ${INSTALLED_CATALOGUES})
 
 string(REPLACE ";" "|" _expected_package_files "${EXPECTED_PACKAGE_FILES}")
 
+# The subset of EXPECTED_PACKAGE_FILES that is an ELF module, for
+# check-deb-debuginfo.cmake. The translation catalogues, the sieve language
+# spec, the AppStream metadata and the Camel .urls file are not ELF, and
+# cpack's debug-info split does not touch them.
+set(EXPECTED_PACKAGE_MODULES
+	${EDS_BOOK_BACKEND_DIR}/libebookbackendjmap.so
+	${EDS_CAL_BACKEND_DIR}/libecalbackendjmap.so
+	${CAMEL_PROVIDER_DIR}/libcameljmap.so
+	${EDS_REGISTRY_MODULE_DIR}/module-jmap-backend.so
+	${EVOLUTION_MODULE_DIR}/module-jmap-configuration.so
+)
+string(REPLACE ";" "|" _expected_package_modules "${EXPECTED_PACKAGE_MODULES}")
+
 # Checks the AppStream metadata against the spec, the same check Flathub and
 # a distribution's QA run before they list the add-on.
 find_program(APPSTREAMCLI_EXECUTABLE appstreamcli)
@@ -209,6 +230,16 @@ add_test(
 		"-DPACKAGE_SUMMARY=${CPACK_PACKAGE_DESCRIPTION_SUMMARY}"
 		"-DEXPECTED=${_expected_package_files}"
 		-P "${CMAKE_SOURCE_DIR}/cmake/tests/check-deb-package.cmake"
+)
+
+add_test(
+	NAME package-deb-debuginfo
+	COMMAND ${CMAKE_COMMAND}
+		"-DBUILD_DIR=${CMAKE_BINARY_DIR}"
+		"-DSTAGE_DIR=${CMAKE_BINARY_DIR}/package-debuginfo-test"
+		"-DPACKAGE_NAME=${PACKAGE_NAME}"
+		"-DMODULES=${_expected_package_modules}"
+		-P "${CMAKE_SOURCE_DIR}/cmake/tests/check-deb-debuginfo.cmake"
 )
 
 # package-deb runs cpack with `-G DEB`. The release workflow builds the

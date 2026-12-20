@@ -170,15 +170,11 @@ function(add_cargo_cdylib _lib_name)
 		COMPONENT "${_arg_COMPONENT}"
 	)
 
-	# lintian's unstripped-binary-or-object. CMake's STRIP option applies only
-	# to `install(TARGETS ...)`, not to `install(PROGRAMS ...)`. CPack's
-	# CPACK_STRIP_FILES did not strip these five modules, for the same reason.
-	# An install(CODE) block strips the file at its install location. This
-	# applies to a real `cmake --install` and to the CPack staging tree.
-	install(CODE
-		"execute_process(COMMAND \"${CMAKE_STRIP}\" \"\$ENV{DESTDIR}${_arg_DESTINATION}/${_arg_OUTPUT_NAME}\")"
-		COMPONENT "${_arg_COMPONENT}"
-	)
+	# No strip here. cmake/Packaging.cmake's CPACK_DEBIAN_DEBUGINFO_PACKAGE
+	# strips each module when it stages the package, and keeps what it strips
+	# in the separate dbgsym package. Stripping here first would leave it
+	# nothing to keep. A plain `cmake --install`, outside CPack, thus installs
+	# the module with its debug info still in it.
 
 	# FILES, not PROGRAMS: these are read, not executed.
 	set(_expected_data)
