@@ -266,6 +266,10 @@ unsafe extern "C" fn populate(backend: *mut ECollectionBackend) {
             let login = unsafe { login_fingerprint(source) };
             (parts, user, uses_oauth2, account_id, login)
         };
+        tracing::trace!(
+            account_uid = account_id.as_deref(),
+            "populate vfunc entered"
+        );
 
         // Do these two steps before the body and in this order, as
         // `ews_backend_populate` does. First, mark the settings unproven until
