@@ -2,25 +2,26 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! `JmapShareMenuShellExtension`: "Share…" on the context menu of an address
-//! book in the contacts view.
+//! book in the contacts view and of a calendar in the calendar view.
 //!
-//! The item shows only for an address book that a JMAP account owns. It opens
+//! The item shows only for a collection that a JMAP account owns. It opens
 //! the account editor of that account through the `edit-account` signal of
 //! the mail backend, as Edit > Accounts does. The Sharing page then selects
-//! the book (see [`request`]).
+//! the collection (see [`request`]).
 //!
-//! The book is the source that the user right-clicked: the `clicked-source`
-//! property of `EBookShellView`. The view clears it only in an idle after the
-//! menu closes, thus the activation can still read it.
+//! The collection is the source that the user right-clicked: the
+//! `clicked-source` property of `EBookShellView` and `ECalBaseShellView`. Each
+//! view clears it only in an idle after the menu closes, thus the activation
+//! can still read it.
 
 use std::ffi::{CStr, c_int};
 use std::ptr;
 
 use eds_sys::{
-    E_SOURCE_EXTENSION_ADDRESS_BOOK, E_SOURCE_EXTENSION_MAIL_ACCOUNT, E_SOURCE_EXTENSION_RESOURCE,
-    EExtension, ESource, ESourceBackend, ESourceResource, e_extension_get_extensible,
-    e_source_backend_get_backend_name, e_source_get_parent, e_source_registry_list_sources,
-    e_source_resource_dup_identity,
+    E_SOURCE_EXTENSION_ADDRESS_BOOK, E_SOURCE_EXTENSION_CALENDAR, E_SOURCE_EXTENSION_MAIL_ACCOUNT,
+    E_SOURCE_EXTENSION_RESOURCE, EExtension, ESource, ESourceBackend, ESourceResource,
+    e_extension_get_extensible, e_source_backend_get_backend_name, e_source_get_parent,
+    e_source_registry_list_sources, e_source_resource_dup_identity,
 };
 use evo_sys::{
     EShellView, EUIAction, EUIActionEntry, GVariant, e_shell_get_backend_by_name,
@@ -44,7 +45,7 @@ use jmap_backend_core::trampoline::guard;
 use crate::share_menu::request::{self, ShareRequest};
 use crate::sharing::model::CollectionKind;
 
-/// "Share…" on the address book context menu.
+/// "Share…" on the address book and calendar context menus.
 pub struct ShareMenuShell;
 
 /// The registered `JmapShareMenuShellExtension` type.
@@ -68,36 +69,79 @@ impl Extension for ShareMenuShell {
 /// The group of this extension under the `EUIManager` of the view.
 const GROUP_NAME: &CStr = c"jmap-share-menu";
 
-/// The name of the action.
-const ACTION_NAME: &CStr = c"jmap-share-address-book";
+/// The label of the item.
+const LABEL: &CStr = N_(c"_Share…");
 
-/// The item goes in the placeholder for extra actions of the book menu.
-const UI: &CStr = c"<eui>\
+/// The context menu of one shell view that gets the item.
+#[derive(Debug)]
+struct ViewMenu {
+    /// The name of the shell view.
+    view: &'static str,
+    /// The name of the action.
+    action: &'static CStr,
+    /// The item in the placeholder for extra actions of the source menu.
+    ui: &'static CStr,
+    /// The source extension of the collections in this view.
+    extension: &'static CStr,
+    /// The kind of collection in "Item to share".
+    kind: CollectionKind,
+}
+
+/// The views whose source menu gets "Share…".
+const MENUS: [ViewMenu; 2] = [
+    ViewMenu {
+        view: "addressbook",
+        action: c"jmap-share-address-book",
+        ui: c"<eui>\
 <menu id='address-book-popup'>\
 <placeholder id='address-book-popup-actions'>\
 <item action='jmap-share-address-book'/>\
 </placeholder>\
 </menu>\
-</eui>";
+</eui>",
+        extension: E_SOURCE_EXTENSION_ADDRESS_BOOK,
+        kind: CollectionKind::AddressBook,
+    },
+    ViewMenu {
+        view: "calendar",
+        action: c"jmap-share-calendar",
+        ui: c"<eui>\
+<menu id='calendar-popup'>\
+<placeholder id='calendar-popup-actions'>\
+<item action='jmap-share-calendar'/>\
+</placeholder>\
+</menu>\
+</eui>",
+        extension: E_SOURCE_EXTENSION_CALENDAR,
+        kind: CollectionKind::Calendar,
+    },
+];
 
-/// The label of the item.
-const LABEL: &CStr = N_(c"_Share…");
+/// The menu of the shell view named `view`, or `None` if it gets no item.
+fn menu_for(view: &str) -> Option<&'static ViewMenu> {
+    MENUS.iter().find(|menu| menu.view == view)
+}
 
-/// On the contacts view, merges the item and connects `update-actions`.
+/// The menu of the view with the name `name`, as `e_shell_view_get_name` reads.
+fn menu_named(name: Option<String>) -> Option<&'static ViewMenu> {
+    menu_for(name.as_deref()?)
+}
+
+/// On a view of [`MENUS`], merges the item and connects `update-actions`.
 unsafe fn constructed(extension: *mut EExtension) {
     // SAFETY: `extension` is live. Its extensible is the shell view, which
     // owns its name and its manager.
     unsafe {
         let view: *mut EShellView = e_extension_get_extensible(extension).cast();
-        if read_string(e_shell_view_get_name(view)).as_deref() != Some("addressbook") {
+        let Some(menu) = menu_named(read_string(e_shell_view_get_name(view))) else {
             return;
-        }
+        };
         let manager = e_shell_view_get_ui_manager(view);
         if manager.is_null() {
             return;
         }
         let entries = [EUIActionEntry {
-            name: ACTION_NAME.as_ptr(),
+            name: menu.action.as_ptr(),
             icon_name: c"emblem-shared".as_ptr(),
             label: translate_static(LABEL),
             accel: ptr::null(),
@@ -114,11 +158,14 @@ unsafe fn constructed(extension: *mut EExtension) {
             entries.as_ptr(),
             entries.len() as c_int,
             view.cast(),
-            UI.as_ptr(),
+            menu.ui.as_ptr(),
         );
         let action = share_action(view);
         if action.is_null() {
-            tracing::error!("the Share item could not be merged into the address book menu");
+            tracing::error!(
+                view = menu.view,
+                "the Share item could not be merged into the menu"
+            );
             return;
         }
         e_ui_action_set_visible(action, GFALSE);
@@ -142,16 +189,19 @@ unsafe fn constructed(extension: *mut EExtension) {
 unsafe fn share_action(view: *mut EShellView) -> *mut EUIAction {
     // SAFETY: the contract of this function.
     unsafe {
+        let Some(menu) = menu_named(read_string(e_shell_view_get_name(view))) else {
+            return ptr::null_mut();
+        };
         let group =
             e_ui_manager_get_action_group(e_shell_view_get_ui_manager(view), GROUP_NAME.as_ptr());
         if group.is_null() {
             return ptr::null_mut();
         }
-        e_ui_action_group_get_action(group, ACTION_NAME.as_ptr())
+        e_ui_action_group_get_action(group, menu.action.as_ptr())
     }
 }
 
-/// Shows the item only when the clicked book has a share target.
+/// Shows the item only when the clicked collection has a share target.
 unsafe extern "C" fn on_update_actions(view: *mut EShellView, _data: gpointer) {
     guard("JmapShareMenuShellExtension::update-actions", (), || {
         // SAFETY: GLib passes the live view that `constructed` connected.
@@ -170,7 +220,7 @@ unsafe extern "C" fn on_update_actions(view: *mut EShellView, _data: gpointer) {
     });
 }
 
-/// Opens the account editor on the Sharing page of the clicked book.
+/// Opens the account editor on the Sharing page of the clicked collection.
 unsafe extern "C" fn on_activate(
     _action: *mut EUIAction,
     _parameter: *mut GVariant,
@@ -195,7 +245,8 @@ unsafe extern "C" fn on_activate(
                 tracing::trace!(
                     collection = share.collection_uid.as_str(),
                     id = share.key.id.as_str(),
-                    "opening the Sharing page for an address book"
+                    kind = ?share.key.kind,
+                    "opening the Sharing page for a collection"
                 );
                 let window = e_shell_view_get_shell_window(view);
                 request::with_pending(share, || {
@@ -207,8 +258,8 @@ unsafe extern "C" fn on_activate(
     });
 }
 
-/// The share request of the clicked book and a reference to the mail
-/// account source of its collection, or `None` if "Share…" does not apply.
+/// The share request of the clicked collection and a reference to the mail
+/// account source of its account, or `None` if "Share…" does not apply.
 ///
 /// # Safety
 ///
@@ -217,8 +268,9 @@ unsafe fn target_of(view: *mut EShellView) -> Option<(ShareRequest, *mut ESource
     // SAFETY: the contract of this function. `clicked` is a reference that
     // this function owns and releases.
     unsafe {
+        let menu = menu_named(read_string(e_shell_view_get_name(view)))?;
         let clicked = clicked_source(view)?;
-        let share = book_request(clicked);
+        let share = source_request(clicked, menu);
         g_object_unref(clicked.cast());
         let share = share?;
         let account = mail_account_of(&share.collection_uid)?;
@@ -232,8 +284,8 @@ unsafe fn target_of(view: *mut EShellView) -> Option<(ShareRequest, *mut ESource
 ///
 /// `view` must be a live shell view.
 unsafe fn clicked_source(view: *mut EShellView) -> Option<*mut ESource> {
-    // SAFETY: the view is live. Only `EBookShellView` has the property, so
-    // the code checks for it before the read.
+    // SAFETY: the view is live. Not every view has the property, so the
+    // code checks for it before the read.
     unsafe {
         let class = (*view.cast::<GObject>())
             .g_type_instance
@@ -251,22 +303,21 @@ unsafe fn clicked_source(view: *mut EShellView) -> Option<*mut ESource> {
     }
 }
 
-/// The share request for the address book `source`.
+/// The share request for `source`, a collection of the kind of `menu`.
 ///
 /// # Safety
 ///
 /// `source` must be a live source.
-unsafe fn book_request(source: *mut ESource) -> Option<ShareRequest> {
+unsafe fn source_request(source: *mut ESource, menu: &ViewMenu) -> Option<ShareRequest> {
     // SAFETY: the source is live and owns its extensions and strings.
     unsafe {
-        let backend =
-            extension_if_present::<ESourceBackend>(source, E_SOURCE_EXTENSION_ADDRESS_BOOK)
-                .and_then(|backend| read_string(e_source_backend_get_backend_name(backend)));
+        let backend = extension_if_present::<ESourceBackend>(source, menu.extension)
+            .and_then(|backend| read_string(e_source_backend_get_backend_name(backend)));
         let identity = extension_if_present::<ESourceResource>(source, E_SOURCE_EXTENSION_RESOURCE)
             .and_then(|resource| take_string(e_source_resource_dup_identity(resource)));
         let parent = read_string(e_source_get_parent(source));
         request::share_request(
-            CollectionKind::AddressBook,
+            menu.kind,
             backend.as_deref(),
             identity.as_deref(),
             parent.as_deref(),
@@ -321,7 +372,8 @@ mod tests {
     use gobject_sys::{g_type_class_ref, g_type_class_unref, g_type_is_a};
     use jmap_backend_core::subclass::register_static;
 
-    use super::JmapShareMenuShellExtension;
+    use super::{JmapShareMenuShellExtension, menu_for};
+    use crate::sharing::model::CollectionKind;
 
     #[test]
     fn the_extension_registers_and_targets_the_shell_view() {
@@ -334,6 +386,40 @@ mod tests {
             assert!(!class.is_null());
             assert_eq!((*class).extensible_type, e_shell_view_get_type());
             g_type_class_unref(class.cast());
+        }
+    }
+
+    #[test]
+    fn the_calendar_and_contacts_views_get_the_item_in_their_source_menu() {
+        for (view, kind, popup) in [
+            (
+                "addressbook",
+                CollectionKind::AddressBook,
+                "address-book-popup",
+            ),
+            ("calendar", CollectionKind::Calendar, "calendar-popup"),
+        ] {
+            let menu = menu_for(view).unwrap_or_else(|| panic!("{view} has no menu"));
+            assert_eq!(menu.kind, kind, "{view}");
+            let ui = menu.ui.to_str().expect("UTF-8");
+            assert!(ui.contains(&format!("<menu id='{popup}'>")), "{view}: {ui}");
+            assert!(
+                ui.contains(&format!("<placeholder id='{popup}-actions'>")),
+                "{view}: {ui}"
+            );
+            let action = menu.action.to_str().expect("UTF-8");
+            assert!(
+                ui.contains(&format!("<item action='{action}'/>")),
+                "{view}: {ui}"
+            );
+        }
+    }
+
+    #[test]
+    fn views_without_own_jmap_collections_get_no_item() {
+        // The collection account makes no task or memo list children.
+        for view in ["mail", "tasks", "memos", ""] {
+            assert!(menu_for(view).is_none(), "{view:?}");
         }
     }
 }
