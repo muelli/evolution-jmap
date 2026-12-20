@@ -53,6 +53,7 @@ pub mod share_menu;
 pub mod sharing;
 pub mod snooze;
 pub(crate) mod status_bar;
+pub mod subscriptions;
 pub(crate) mod tree_list;
 pub mod undo_delete;
 pub mod vacation;
