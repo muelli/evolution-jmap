@@ -115,17 +115,41 @@ mod tests {
     fn other_sources_give_no_request() {
         let kind = CollectionKind::AddressBook;
         let cases = [
-            ("another backend", Some("carddav"), Some("AB1"), Some("collection-1")),
+            (
+                "another backend",
+                Some("carddav"),
+                Some("AB1"),
+                Some("collection-1"),
+            ),
             ("no backend", None, Some("AB1"), Some("collection-1")),
-            ("a shared book", Some("jmap"), Some("A2/AB1"), Some("collection-1")),
-            ("a malformed identity", Some("jmap"), Some("A/B/C"), Some("collection-1")),
+            (
+                "a shared book",
+                Some("jmap"),
+                Some("A2/AB1"),
+                Some("collection-1"),
+            ),
+            (
+                "a malformed identity",
+                Some("jmap"),
+                Some("A/B/C"),
+                Some("collection-1"),
+            ),
             ("no identity", Some("jmap"), None, Some("collection-1")),
-            ("an empty identity", Some("jmap"), Some(""), Some("collection-1")),
+            (
+                "an empty identity",
+                Some("jmap"),
+                Some(""),
+                Some("collection-1"),
+            ),
             ("no collection", Some("jmap"), Some("AB1"), None),
             ("an empty parent", Some("jmap"), Some("AB1"), Some("")),
         ];
         for (case, backend, identity, parent) in cases {
-            assert_eq!(share_request(kind, backend, identity, parent), None, "{case}");
+            assert_eq!(
+                share_request(kind, backend, identity, parent),
+                None,
+                "{case}"
+            );
         }
     }
 
@@ -140,6 +164,10 @@ mod tests {
         assert_eq!(taken, Some(request("AB1").key));
 
         with_pending(request("AB1"), || ());
-        assert_eq!(take_for("collection-1"), None, "the request outlived the emission");
+        assert_eq!(
+            take_for("collection-1"),
+            None,
+            "the request outlived the emission"
+        );
     }
 }

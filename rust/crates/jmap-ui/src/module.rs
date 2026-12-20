@@ -17,8 +17,8 @@ use jmap_backend_core::module;
 use jmap_backend_core::subclass::register_dynamic;
 
 use crate::{
-    delegates, external_photo, filters, open_folder, send_later, sharing, snooze, undo_delete,
-    vacation, version_mix,
+    delegates, external_photo, filters, open_folder, send_later, share_menu, sharing, snooze,
+    undo_delete, vacation, version_mix,
 };
 
 /// Register the types of this crate against `type_module`.
@@ -45,6 +45,7 @@ pub unsafe fn load(type_module: *mut GTypeModule) {
             register_dynamic::<delegates::extension::JmapDelegatesExtension>(type_module);
             register_dynamic::<sharing::page::SharingPage>(type_module);
             register_dynamic::<sharing::extension::JmapSharingExtension>(type_module);
+            register_dynamic::<share_menu::shell_ext::JmapShareMenuShellExtension>(type_module);
             register_dynamic::<send_later::extension::JmapSendLaterExtension>(type_module);
             register_dynamic::<snooze::reader_ext::JmapSnoozeReaderExtension>(type_module);
             register_dynamic::<undo_delete::shell_ext::JmapUndoDeleteShellExtension>(type_module);

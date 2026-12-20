@@ -4,3 +4,4 @@
 //! "Share…" on the context menu of a JMAP address book.
 
 pub mod request;
+pub mod shell_ext;

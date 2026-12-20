@@ -25,13 +25,12 @@ use evo_sys::{
     gtk_dialog_add_button, gtk_dialog_get_content_area, gtk_dialog_new, gtk_dialog_run,
     gtk_dialog_set_default_response, gtk_dialog_set_response_sensitive, gtk_entry_new,
     gtk_entry_set_activates_default, gtk_label_new_with_mnemonic, gtk_label_set_mnemonic_widget,
-    gtk_list_store_clear, gtk_list_store_newv, gtk_scrolled_window_get_type,
-    gtk_tree_selection_set_mode, gtk_tree_view_get_selection, gtk_tree_view_new_with_model,
-    gtk_tree_view_set_headers_visible, gtk_widget_destroy, gtk_widget_get_toplevel,
-    gtk_widget_set_hexpand, gtk_widget_set_sensitive, gtk_widget_set_vexpand, gtk_widget_show_all,
-    gtk_notebook_get_type, gtk_notebook_page_num, gtk_notebook_set_current_page,
-    gtk_widget_get_parent, gtk_window_get_type, gtk_window_set_title,
-    gtk_window_set_transient_for,
+    gtk_list_store_clear, gtk_list_store_newv, gtk_notebook_get_type, gtk_notebook_page_num,
+    gtk_notebook_set_current_page, gtk_scrolled_window_get_type, gtk_tree_selection_set_mode,
+    gtk_tree_view_get_selection, gtk_tree_view_new_with_model, gtk_tree_view_set_headers_visible,
+    gtk_widget_destroy, gtk_widget_get_parent, gtk_widget_get_toplevel, gtk_widget_set_hexpand,
+    gtk_widget_set_sensitive, gtk_widget_set_vexpand, gtk_widget_show_all, gtk_window_get_type,
+    gtk_window_set_title, gtk_window_set_transient_for,
 };
 use glib_sys::{GFALSE, GTRUE, GType, g_idle_add_full, gboolean, gpointer};
 use gobject_sys::{
@@ -1500,8 +1499,7 @@ mod tests {
                 let first = gtk_label_new(c"first".as_ptr());
                 gtk_widget_show(first);
                 gtk_notebook_append_page(notebook, first, ptr::null_mut());
-                let page: *mut GtkWidget =
-                    with_pending(request, || create(source.as_ptr())).cast();
+                let page: *mut GtkWidget = with_pending(request, || create(source.as_ptr())).cast();
                 assert!(!page.is_null(), "no page");
                 gtk_widget_show(page);
                 gtk_notebook_append_page(notebook, page, ptr::null_mut());
@@ -1510,8 +1508,7 @@ mod tests {
                 let combo = cell.borrow().collection_combo;
                 let loaded = pump_until(|| cell.borrow().link.is_some());
                 let shown = pump_until(|| {
-                    gtk_notebook_get_current_page(notebook)
-                        == gtk_notebook_page_num(notebook, page)
+                    gtk_notebook_get_current_page(notebook) == gtk_notebook_page_num(notebook, page)
                 });
                 let active = gtk_combo_box_get_active(combo.cast());
                 gtk_widget_destroy(notebook);
