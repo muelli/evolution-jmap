@@ -419,6 +419,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - A contact with an Apple-style label or formatted address on its own, with
   no property left to label (for example after the labelled field was
   cleared), used to lose that text on a save or export. Now it stays.
+- Like the `.deb`, the RPM package now ships with the modules stripped, and a
+  separate `evolution-jmap-debuginfo` package carries their debug info.
 
 ## 0.8.1 (2026-12-05)
 
