@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: evolution-jmap\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-20 06:17+0000\n"
+"POT-Creation-Date: 2026-12-20 15:23+0000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -531,6 +531,7 @@ msgstr ""
 #: rust/crates/jmap-ui/src/delegates/page.rs:103
 #: rust/crates/jmap-ui/src/filters/page.rs:154
 #: rust/crates/jmap-ui/src/sharing/page.rs:75
+#: rust/crates/jmap-ui/src/subscriptions/page.rs:55
 #: rust/crates/jmap-ui/src/vacation/page.rs:99
 msgid "Contacting the mail server…"
 msgstr ""
@@ -1448,7 +1449,7 @@ msgid ""
 "%1$s)"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/share_menu/shell_ext.rs:82
+#: rust/crates/jmap-ui/src/share_menu/shell_ext.rs:83
 msgid "_Share…"
 msgstr ""
 
@@ -1516,12 +1517,14 @@ msgstr ""
 
 #. TRANSLATORS: %1$s is the name of an address book.
 #: rust/crates/jmap-ui/src/sharing/page.rs:93
+#: rust/crates/jmap-ui/src/subscriptions/page.rs:65
 #, c-format
 msgid "Address Book: %1$s"
 msgstr ""
 
 #. TRANSLATORS: %1$s is the name of a calendar.
 #: rust/crates/jmap-ui/src/sharing/page.rs:95
+#: rust/crates/jmap-ui/src/subscriptions/page.rs:67
 #, c-format
 msgid "Calendar: %1$s"
 msgstr ""
@@ -1594,6 +1597,46 @@ msgstr ""
 
 #: rust/crates/jmap-ui/src/sharing/page.rs:242
 msgid "Sharing"
+msgstr ""
+
+#: rust/crates/jmap-ui/src/subscriptions/io.rs:81
+msgid "This account does not offer address books."
+msgstr ""
+
+#: rust/crates/jmap-ui/src/subscriptions/io.rs:82
+msgid "This account does not offer calendars."
+msgstr ""
+
+#: rust/crates/jmap-ui/src/subscriptions/page.rs:56
+msgid "This account’s server does not offer address books or calendars."
+msgstr ""
+
+#: rust/crates/jmap-ui/src/subscriptions/page.rs:57
+msgid "This account has no address books or calendars."
+msgstr ""
+
+#: rust/crates/jmap-ui/src/subscriptions/page.rs:58
+msgid "You are offline. Subscriptions cannot be read until you reconnect."
+msgstr ""
+
+#. TRANSLATORS: %1$s is the reason the server gave.
+#: rust/crates/jmap-ui/src/subscriptions/page.rs:60
+#, c-format
+msgid "Subscriptions could not be read: %1$s"
+msgstr ""
+
+#. TRANSLATORS: %1$s is the reason the server gave.
+#: rust/crates/jmap-ui/src/subscriptions/page.rs:62
+#, c-format
+msgid "The subscription could not be changed: %1$s"
+msgstr ""
+
+#: rust/crates/jmap-ui/src/subscriptions/page.rs:63
+msgid "Show these address books and calendars in Evolution:"
+msgstr ""
+
+#: rust/crates/jmap-ui/src/subscriptions/page.rs:142
+msgid "Subscriptions"
 msgstr ""
 
 #: rust/crates/jmap-ui/src/snooze/action.rs:57
