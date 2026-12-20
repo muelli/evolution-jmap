@@ -226,18 +226,38 @@ unsafe extern "C" fn auto_configure(
         "JmapConfigServiceBackend::auto_configure",
         GFALSE,
         // SAFETY: Evolution calls this vfunc with its live backend and lookup;
-        // it checks both before the call. The helper gets the two out
-        // pointers unchanged, as in evolution-ews.
+        // it checks both before the call. A source's UID is NULL or a string
+        // it owns. The helper gets the two out pointers unchanged, as in
+        // evolution-ews. Each one is NULL or set when the helper returns TRUE.
         || unsafe {
-            e_mail_config_service_backend_auto_configure_for_kind(
+            let collection = e_mail_config_service_backend_get_collection(backend);
+            let collection_uid = (!collection.is_null())
+                .then(|| read_string(e_source_get_uid(collection)))
+                .flatten();
+            tracing::trace!(
+                collection_uid = collection_uid.as_deref(),
+                "auto_configure vfunc entered"
+            );
+            let taken = e_mail_config_service_backend_auto_configure_for_kind(
                 backend,
                 config_lookup,
                 E_CONFIG_LOOKUP_RESULT_COLLECTION,
                 ptr::null(),
-                e_mail_config_service_backend_get_collection(backend),
+                collection,
                 out_priority,
                 out_is_complete,
-            )
+            );
+            if taken == GFALSE {
+                tracing::trace!(taken = false, "auto_configure vfunc answered");
+            } else {
+                tracing::trace!(
+                    taken = true,
+                    priority = out_priority.as_ref().copied(),
+                    is_complete = out_is_complete.as_ref().map(|c| *c != GFALSE),
+                    "auto_configure vfunc answered"
+                );
+            }
+            taken
         },
     )
 }

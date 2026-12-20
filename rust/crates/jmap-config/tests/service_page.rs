@@ -21,8 +21,9 @@ use std::sync::Mutex;
 
 use eds_sys::{
     E_SOURCE_EXTENSION_AUTHENTICATION, E_SOURCE_EXTENSION_MAIL_ACCOUNT, E_SOURCE_EXTENSION_OFFLINE,
-    ESource, e_source_get_extension, e_source_new, e_source_offline_get_stay_synchronized,
-    e_source_offline_set_stay_synchronized, e_source_registry_get_type,
+    ESource, e_source_get_extension, e_source_get_uid, e_source_new,
+    e_source_offline_get_stay_synchronized, e_source_offline_set_stay_synchronized,
+    e_source_registry_get_type,
 };
 use evo_sys::{
     E_CONFIG_LOOKUP_RESULT_COLLECTION, EConfigLookup, EMailConfigServiceBackend,
@@ -42,6 +43,8 @@ use jmap_backend_core::marshal::read_string;
 use jmap_backend_core::subclass::register_static;
 use jmap_config::account::{Account, read};
 use jmap_config::backend::JmapConfigServiceBackend;
+use jmap_tracing_capture::{capture, has};
+use tracing::Level;
 
 unsafe extern "C" {
     fn gtk_init_check(argc: *mut c_int, argv: *mut *mut *mut c_char) -> gboolean;
@@ -571,13 +574,8 @@ fn the_offline_option_of_an_existing_mail_account_shows_on_the_page() {
     );
 }
 
-#[test]
-fn auto_configure_takes_a_jmap_result_of_the_lookup() {
-    let _gtk = GTK.lock().unwrap_or_else(|e| e.into_inner());
-    if !gtk() {
-        return;
-    }
-    let page = Page::new();
+/// A lookup with one complete JMAP result of priority 10. The caller owns it.
+fn jmap_lookup(page: &Page) -> *mut EConfigLookup {
     // SAFETY: the registry of the page; the lookup takes a reference.
     let lookup = unsafe { e_config_lookup_new(page.registry.cast()) };
     assert!(!lookup.is_null());
@@ -600,12 +598,25 @@ fn auto_configure_takes_a_jmap_result_of_the_lookup() {
         );
         e_config_lookup_add_result(lookup, result);
     }
+    lookup
+}
+
+#[test]
+fn auto_configure_takes_a_jmap_result_of_the_lookup() {
+    let _gtk = GTK.lock().unwrap_or_else(|e| e.into_inner());
+    if !gtk() {
+        return;
+    }
+    let page = Page::new();
+    let lookup = jmap_lookup(&page);
     let auto_configure = page.vfuncs().auto_configure.expect("auto_configure");
     let mut priority: c_int = -1;
     let mut is_complete: gboolean = GFALSE;
 
     // SAFETY: a live backend and lookup, and two out values.
-    let taken = unsafe { auto_configure(page.backend, lookup, &mut priority, &mut is_complete) };
+    let (taken, _) = capture(|| unsafe {
+        auto_configure(page.backend, lookup, &mut priority, &mut is_complete)
+    });
 
     assert_ne!(taken, GFALSE, "the JMAP result of the lookup was not taken");
     assert_eq!(priority, 10);
@@ -614,6 +625,79 @@ fn auto_configure_takes_a_jmap_result_of_the_lookup() {
         page.account().connection.host,
         "jmap.example.net",
         "the result was not written to the account"
+    );
+    // SAFETY: the test owns the lookup.
+    unsafe { g_object_unref(lookup.cast()) };
+}
+
+/// The `trace` log names the account that "Look Up Account Details" fills,
+/// and whether the backend took the result of the lookup.
+#[test]
+fn auto_configure_traces_its_collection_and_its_answer() {
+    let _gtk = GTK.lock().unwrap_or_else(|e| e.into_inner());
+    if !gtk() {
+        return;
+    }
+    let page = Page::new();
+    let lookup = jmap_lookup(&page);
+    // SAFETY: a live collection source; its UID is a string it owns.
+    let uid =
+        unsafe { read_string(e_source_get_uid(page.collection())) }.expect("a collection UID");
+    let auto_configure = page.vfuncs().auto_configure.expect("auto_configure");
+    let mut priority: c_int = -1;
+    let mut is_complete: gboolean = GFALSE;
+
+    // SAFETY: a live backend and lookup, and two out values.
+    let (_, captured) = capture(|| unsafe {
+        auto_configure(page.backend, lookup, &mut priority, &mut is_complete)
+    });
+
+    for (name, value) in [
+        ("message", "auto_configure vfunc entered"),
+        ("collection_uid", uid.as_str()),
+        ("message", "auto_configure vfunc answered"),
+        ("taken", "true"),
+        ("priority", "10"),
+        ("is_complete", "true"),
+    ] {
+        assert!(
+            has(&captured, Level::TRACE, name, value),
+            "no TRACE {name} = {value}, got {captured:?}"
+        );
+    }
+    // SAFETY: the test owns the lookup.
+    unsafe { g_object_unref(lookup.cast()) };
+}
+
+/// A lookup with no JMAP result: the `trace` log says that the backend took
+/// nothing, and names no priority.
+#[test]
+fn auto_configure_traces_that_it_took_no_result() {
+    let _gtk = GTK.lock().unwrap_or_else(|e| e.into_inner());
+    if !gtk() {
+        return;
+    }
+    let page = Page::new();
+    // SAFETY: the registry of the page; the lookup takes a reference.
+    let lookup = unsafe { e_config_lookup_new(page.registry.cast()) };
+    assert!(!lookup.is_null());
+    let auto_configure = page.vfuncs().auto_configure.expect("auto_configure");
+    let mut priority: c_int = -1;
+    let mut is_complete: gboolean = GFALSE;
+
+    // SAFETY: a live backend and lookup, and two out values.
+    let (taken, captured) = capture(|| unsafe {
+        auto_configure(page.backend, lookup, &mut priority, &mut is_complete)
+    });
+
+    assert_eq!(taken, GFALSE, "an empty lookup gave a result");
+    assert!(
+        has(&captured, Level::TRACE, "taken", "false"),
+        "no TRACE taken = false, got {captured:?}"
+    );
+    assert!(
+        !captured.iter().any(|(_, name, _)| name == "priority"),
+        "a priority was traced with no result, got {captured:?}"
     );
     // SAFETY: the test owns the lookup.
     unsafe { g_object_unref(lookup.cast()) };
