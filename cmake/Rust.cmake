@@ -170,11 +170,16 @@ function(add_cargo_cdylib _lib_name)
 		COMPONENT "${_arg_COMPONENT}"
 	)
 
-	# No strip here. cmake/Packaging.cmake's CPACK_DEBIAN_DEBUGINFO_PACKAGE
-	# strips each module when it stages the package, and keeps what it strips
-	# in the separate dbgsym package. Stripping here first would leave it
-	# nothing to keep. A plain `cmake --install`, outside CPack, thus installs
-	# the module with its debug info still in it.
+	# Strip only for `cmake --install --strip` and for a CPack generator that
+	# sets CPACK_STRIP_FILES (RPM, see cmake/cpack-project-config.cmake.in).
+	# The DEB generator keeps the debug info: CPACK_DEBIAN_DEBUGINFO_PACKAGE
+	# moves it into the dbgsym package and strips the module itself.
+	# CMake's STRIP option applies only to `install(TARGETS ...)`, not to
+	# `install(PROGRAMS ...)`, so this install(CODE) block strips the file.
+	install(CODE
+		"if(CMAKE_INSTALL_DO_STRIP)\n\texecute_process(COMMAND \"${CMAKE_STRIP}\" \"\$ENV{DESTDIR}${_arg_DESTINATION}/${_arg_OUTPUT_NAME}\" COMMAND_ERROR_IS_FATAL ANY)\nendif()"
+		COMPONENT "${_arg_COMPONENT}"
+	)
 
 	# FILES, not PROGRAMS: these are read, not executed.
 	set(_expected_data)

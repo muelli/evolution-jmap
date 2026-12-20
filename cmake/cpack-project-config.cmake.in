@@ -26,3 +26,12 @@ set(_epoch "@SOURCE_DATE_EPOCH@")
 if(_epoch MATCHES "^[0-9]+$")
 	set(ENV{SOURCE_DATE_EPOCH} "${_epoch}")
 endif()
+
+# rpmlint fails on a module with debug info (unstripped-binary-or-object).
+# The RPM has no debuginfo package yet, so its modules are stripped when CPack
+# stages them. CPACK_STRIP_FILES sets CMAKE_INSTALL_DO_STRIP for the
+# install(CODE) strip step in cmake/Rust.cmake. The DEB generator keeps the
+# debug info for its dbgsym package.
+if(CPACK_GENERATOR STREQUAL "RPM")
+	set(CPACK_STRIP_FILES TRUE)
+endif()
