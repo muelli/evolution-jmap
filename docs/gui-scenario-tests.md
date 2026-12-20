@@ -274,6 +274,27 @@ The mock has no plain shared account. These scenarios start the mock with
 `--shared-account-name-copies-user`, so the shared account has the name of
 the user, and the collection shows as "alice@example.com: Team calendar".
 
+### `shared-book-while-running`
+
+An owner shares an address book while Evolution runs. The server sends no
+push for a shared account. The share changes the session state, and the next
+response of the address book backend carries it. The scenario does these
+steps and checks:
+
+1. Contacts shows the address book of the account. The shared address book
+   is not in the source selector.
+2. The owner shares the address book "Shared". The server adds a contact to
+   the address book of the user, and its push makes the backend read it.
+3. The shared address book shows in the source selector within 60 seconds.
+   `dbus.log` shows that the backend asked the registry to populate the
+   account.
+4. The owner withdraws the share, and the server adds another contact. The
+   shared address book goes from the source selector.
+
+The mock starts with `--share-later`: the session lists the shared account
+only while it shares an address book or a calendar. No log must show an
+error of evolution-jmap.
+
 ### `edit-conflict-event` and `edit-conflict-contact`
 
 The account has one event (or one contact). Evolution edits one field, and
