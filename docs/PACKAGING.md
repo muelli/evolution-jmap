@@ -54,6 +54,15 @@ These are the CTest tests:
   `lintian` is installed. The only override is
   `docs/packaging/lintian-overrides`. It accepts the `/usr/lib/evolution`
   RUNPATH on the four modules that need it.
+- `package-deb-debuginfo`: checks that the main package has no debug info
+  and that `evolution-jmap-dbgsym` has the debug file of each module, by
+  build ID (`cmake/tests/check-deb-debuginfo.cmake`).
+
+`ci/deb-debug-symbols.sh <main.deb> <dbgsym.ddeb>` installs the two packages
+in a clean Ubuntu 26.04 podman container. It stops gdb in the entry function
+of each module and requires a source file and line in the backtrace. Without
+the dbgsym package, it fails. The nightly package workflow runs it before it
+publishes the package.
 
 ## Debian: the `debian/` skeleton
 

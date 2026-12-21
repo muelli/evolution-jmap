@@ -428,6 +428,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   40 MB smaller per module. The separate extension
   `org.gnome.Evolution.Extension.evolution_jmap.Debug` carries the debug
   info. With it installed, gdb in the sandbox shows source files and lines.
+- The user guide has a new section, "Report a crash". It tells how to
+  install the debug package of each channel and how to get a backtrace.
 
 ## 0.8.1 (2026-12-05)
 

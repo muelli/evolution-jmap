@@ -319,6 +319,32 @@ A few actions need the server at once. Evolution shows an "offline" message or a
 - If journald is not available (for example in some containers), start Evolution from a terminal. Read stderr in that terminal.
 - The account source files are in `${XDG_CONFIG_HOME:-~/.config}/evolution/sources/`.
 
+## Report a crash
+
+The packages ship the modules without debug info. A backtrace then shows the
+names of our functions, but no source files and no lines. Each package has a
+debug package that adds the files and lines. Install the debug package of the
+same version as the main package:
+
+- Debian or Ubuntu: `sudo apt install ./evolution-jmap-dbgsym_<version>_amd64.ddeb`.
+  The `.ddeb` file is a normal Debian package.
+- Fedora: `sudo dnf install ./evolution-jmap-debuginfo-<version>.x86_64.rpm`.
+- Flatpak: `flatpak install --user org.gnome.Evolution.Extension.evolution_jmap.Debug`.
+  Then run gdb in the sandbox with `flatpak run --devel --command=gdb org.gnome.Evolution`.
+
+gdb finds the debug files of our modules with no settings. To get a backtrace
+of Evolution, do these steps:
+
+1. Start Evolution in gdb: `gdb -ex run --args evolution`.
+2. Do the steps that make the crash.
+3. When gdb stops, type `thread apply all bt`.
+4. Attach the output to the bug report.
+
+The address book, calendar and account services are separate processes. If
+one of them crashes and `systemd-coredump` is installed, run
+`coredumpctl gdb evolution-addressbook-factory` (or the name of the other
+process), then type `thread apply all bt`.
+
 ## Uninstall
 
 Debian or Ubuntu:
