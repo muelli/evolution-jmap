@@ -549,6 +549,10 @@ const ALLOWED_GTK_FUNCTIONS: &[&str] = &[
     "gtk_widget_get_allocated_width",
     "gtk_widget_get_allocated_height",
     "gtk_window_resize",
+    // `status_bar` queues a full redraw of the bar's toplevel after a status
+    // change: a partial redraw can leave a stale row where the previous,
+    // shorter message used to end.
+    "gtk_widget_queue_draw",
     // The results table of the collection wizard. `jmap-config` reads and
     // writes its `GtkTreeStore` through the iterator that
     // `gtk_tree_model_foreach` gives, so this crate allocates no

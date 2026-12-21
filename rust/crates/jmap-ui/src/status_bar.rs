@@ -22,8 +22,8 @@ use evo_sys::{
     gtk_label_set_text, gtk_label_set_xalign, gtk_scrolled_window_get_type,
     gtk_widget_get_allocated_height, gtk_widget_get_allocated_width, gtk_widget_get_parent,
     gtk_widget_get_preferred_height_for_width, gtk_widget_get_toplevel, gtk_widget_hide,
-    gtk_widget_set_sensitive, gtk_widget_set_visible, gtk_widget_show, gtk_window_get_type,
-    gtk_window_resize,
+    gtk_widget_queue_draw, gtk_widget_set_sensitive, gtk_widget_set_visible, gtk_widget_show,
+    gtk_window_get_type, gtk_window_resize,
 };
 use glib_sys::{GFALSE, gpointer};
 use gobject_sys::{g_signal_connect_data, g_type_check_instance_is_a};
@@ -170,7 +170,28 @@ impl StatusBar {
                 gtk_widget_set_sensitive(self.close, closable);
                 gtk_widget_show(self.bar);
                 grow_toplevel_if_clipped(self.bar);
+                queue_toplevel_redraw(self.bar);
             }
+        }
+    }
+}
+
+/// Queues a full redraw of the bar's toplevel window.
+///
+/// A message that changes the bar's height can leave a stale row where the
+/// previous, shorter message used to end: a partial redraw misses it under
+/// some window managers. A full redraw of the toplevel always repaints it.
+///
+/// # Safety
+///
+/// `bar` must be a live widget.
+unsafe fn queue_toplevel_redraw(bar: *mut GtkWidget) {
+    // SAFETY: bar is live, per the contract; its toplevel stays live as long
+    // as bar does.
+    unsafe {
+        let toplevel = gtk_widget_get_toplevel(bar);
+        if g_type_check_instance_is_a(toplevel.cast(), gtk_window_get_type()) != GFALSE {
+            gtk_widget_queue_draw(toplevel);
         }
     }
 }
