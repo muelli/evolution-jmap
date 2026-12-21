@@ -83,6 +83,8 @@ pub struct Faults {
     pub contact_create_omits_uid: bool,
     /// Accept a `ContactCard` `members` key that names no card.
     pub contact_members_any_uid: bool,
+    /// Give each new `ContactCard` of the default account an id with a dash.
+    pub contact_ids_with_dash: bool,
     /// Rewrite `CalendarEvent/get` link `href` values to a local `file:` URI.
     pub calendar_event_link_uses_file_uri: bool,
     /// Leave the `iCalendar` member of each alert out of a `CalendarEvent/get`
@@ -368,6 +370,14 @@ impl MockServerBuilder {
     /// does. RFC 9553 section 2.1.6 does not require a card for each member.
     pub fn contact_members_any_uid(mut self) -> Self {
         self.faults.contact_members_any_uid = true;
+        self
+    }
+
+    /// Give each new `ContactCard` of the default account an id like
+    /// `card-1`. RFC 8620 section 1.2 allows `-` and `_` in an id, and Cyrus
+    /// uses them.
+    pub fn contact_ids_with_dash(mut self) -> Self {
+        self.faults.contact_ids_with_dash = true;
         self
     }
 
@@ -819,7 +829,10 @@ impl MockServerBuilder {
     /// Bind localhost and serve requests in a background thread.
     pub fn start(self) -> MockServer {
         let mut state = ServerState::new();
-        state.add_account(DEFAULT_ACCOUNT_ID, DEFAULT_ACCOUNT_NAME);
+        let account = state.add_account(DEFAULT_ACCOUNT_ID, DEFAULT_ACCOUNT_NAME);
+        if self.faults.contact_ids_with_dash {
+            account.contact_cards.set_prefix("card-");
+        }
         state.omitted_capabilities = self.omitted_capabilities.clone();
         state.omit_primary_accounts = self.omit_primary_accounts;
         state.calls_in_request = self.calls_in_request;

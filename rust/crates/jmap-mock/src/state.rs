@@ -695,6 +695,11 @@ impl<T> Store<T> {
         }
     }
 
+    /// Sets the text in front of the number of each new id.
+    pub fn set_prefix(&mut self, prefix: &'static str) {
+        self.prefix = prefix;
+    }
+
     pub fn alloc_id(&mut self) -> Id {
         let id = Id::new(format!("{}{}", self.prefix, self.next_id));
         self.next_id += 1;
