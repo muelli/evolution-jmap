@@ -120,8 +120,10 @@ def check_imap_account(account):
 
 
 def run():
-    # The IMAP account asks for its password once. Connect it first, so that
-    # the request does not take the focus from a later step.
+    # Each store asks for its password once, when it connects. Connect all
+    # three first, so that no request takes the focus from the account menu.
+    for account in (IMAP_ACCOUNT, COLLECTION_ACCOUNT, STANDALONE_ACCOUNT):
+        select_folder(account, "Inbox")
     check_imap_account(IMAP_ACCOUNT)
     check_jmap_account(COLLECTION_ACCOUNT)
     check_jmap_account(STANDALONE_ACCOUNT)
