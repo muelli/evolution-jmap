@@ -187,6 +187,22 @@ the modules link. A module that was built against a different EDS fails this
 check. `ci/flatpak.sh --check` does only the check, on the last build. The
 first run downloads several GB.
 
+The extension ships its modules without debug info, but with their symbol
+tables, so a backtrace shows function names.
+`packaging/flatpak/split-debug.sh` moves the debug info into a second
+extension, `org.gnome.Evolution.Extension.evolution_jmap.Debug`. A Flatpak
+ref allows no dash before `.Debug`, so this name has an underscore. To get
+source files and lines in a backtrace, install the debug extension and run
+gdb in the sandbox:
+
+```bash
+flatpak install --user org.gnome.Evolution.Extension.evolution_jmap.Debug
+flatpak run --devel --command=gdb org.gnome.Evolution
+```
+
+gdb finds the debug files with no settings. `ci/flatpak.sh` checks that gdb
+names a source line in each module.
+
 `.github/workflows/flatpak-build.yml` runs `ci/flatpak.sh` each Monday and on
 `workflow_dispatch`.
 

@@ -421,6 +421,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   cleared), used to lose that text on a save or export. Now it stays.
 - Like the `.deb`, the RPM package now ships with the modules stripped, and a
   separate `evolution-jmap-debuginfo` package carries their debug info.
+- The Flatpak extension now ships its modules without debug info, about
+  40 MB smaller per module. The separate extension
+  `org.gnome.Evolution.Extension.evolution_jmap.Debug` carries the debug
+  info. With it installed, gdb in the sandbox shows source files and lines.
 
 ## 0.8.1 (2026-12-05)
 
