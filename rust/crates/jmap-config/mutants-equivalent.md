@@ -75,12 +75,11 @@ No action needed.
 
 ## `src/registry_version.rs`
 
-`ensure_registered` replaced with `()` survives. `read` and
-`write_if_changed` call `setting_extension::ensure_registered` before they
-use the type, and EDS fills a new extension from the keyfile of its source
-when it creates it. Thus a late registration loses no value. The module
-load calls it only so that the type exists early. No test can see the
-difference.
+`ensure_registered` replaced with `()` (formerly left surviving) is now
+caught by `tests/oauth2_module.rs`, which checks that `e_module_load`
+registers `[JMAP Registry Module]` alongside `[JMAP OAuth2]`,
+`[JMAP Pending Delete]`, and `[JMAP Share Rights]`. Whole-file run on
+2026-12-21: 1 mutant, 1 caught, 0 missed, 0 timeouts.
 
 ## `src/wizard_ticks.rs`
 
