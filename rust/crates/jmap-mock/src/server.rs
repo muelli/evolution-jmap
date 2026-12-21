@@ -119,6 +119,8 @@ pub struct Faults {
     pub id_omitting_collection_create: bool,
     /// Reject `AddressBook` and `Calendar` creates as `forbidden`.
     pub reject_collection_create: bool,
+    /// Give new `AddressBook` and `Calendar` objects owner `myRights` without `mayShare`.
+    pub created_collections_not_shareable: bool,
     /// Advertise the Cyrus mail extension and accept `Email.snoozed`.
     pub snooze_extension: bool,
     /// Refuse `Principal/query` with `forbidden`, modeling Stalwart directory policy.
@@ -652,6 +654,12 @@ impl MockServerBuilder {
         self
     }
 
+    /// Give new `AddressBook` and `Calendar` objects owner `myRights` without `mayShare`.
+    pub fn created_collections_not_shareable(mut self) -> Self {
+        self.faults.created_collections_not_shareable = true;
+        self
+    }
+
     /// Advertise FUTURERELEASE support and set `maxDelayedSend`.
     pub fn max_delayed_send(mut self, seconds: u64) -> Self {
         self.max_delayed_send = Some(seconds);
@@ -856,6 +864,7 @@ impl MockServerBuilder {
         state.terse_collection_create = self.faults.terse_collection_create;
         state.id_omitting_collection_create = self.faults.id_omitting_collection_create;
         state.reject_collection_create = self.faults.reject_collection_create;
+        state.created_collections_not_shareable = self.faults.created_collections_not_shareable;
         state.max_delayed_send = self.max_delayed_send;
         state.snooze_extension = self.faults.snooze_extension;
         state.sieve_max_size_script = self.sieve_max_size_script;

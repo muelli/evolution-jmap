@@ -35,6 +35,8 @@ pub(crate) trait SharedCollection: Clone + Serialize + DeserializeOwned {
     fn is_subscribed_mut(&mut self) -> &mut Option<bool>;
     fn share_with(&self) -> Option<&BTreeMap<Id, Self::Rights>>;
     fn set_my_rights(&mut self, rights: Self::Rights);
+    /// Every owner right except `mayShare`.
+    fn owner_rights_without_share() -> Self::Rights;
     fn may_read(rights: &Self::Rights) -> bool;
     fn may_write(rights: &Self::Rights) -> bool;
     fn may_delete(rights: &Self::Rights) -> bool;
@@ -71,6 +73,17 @@ impl SharedCollection for Calendar {
     }
     fn set_my_rights(&mut self, rights: CalendarRights) {
         self.my_rights = Some(rights);
+    }
+    fn owner_rights_without_share() -> CalendarRights {
+        CalendarRights::default()
+            .with_may_read_free_busy(true)
+            .with_may_read_items(true)
+            .with_may_write_all(true)
+            .with_may_write_own(true)
+            .with_may_update_private(true)
+            .with_may_rsvp(true)
+            .with_may_delete(true)
+            .with_may_share(false)
     }
     fn may_read(rights: &CalendarRights) -> bool {
         rights.may_read_items == Some(true)
@@ -111,6 +124,13 @@ impl SharedCollection for AddressBook {
     }
     fn set_my_rights(&mut self, rights: AddressBookRights) {
         self.my_rights = Some(rights);
+    }
+    fn owner_rights_without_share() -> AddressBookRights {
+        AddressBookRights::default()
+            .with_may_read(true)
+            .with_may_write(true)
+            .with_may_delete(true)
+            .with_may_share(false)
     }
     fn may_read(_rights: &AddressBookRights) -> bool {
         true
@@ -190,6 +210,7 @@ pub(crate) fn collection_set<T: SharedCollection>(
     let terse_collection_create = state.terse_collection_create;
     let id_omitting_collection_create = state.id_omitting_collection_create;
     let reject_collection_create = state.reject_collection_create;
+    let not_shareable = state.created_collections_not_shareable;
     let account_id = request.account_id.clone();
     let account = account_mut(state, &account_id)?;
     let foreign =
@@ -266,6 +287,9 @@ pub(crate) fn collection_set<T: SharedCollection>(
                 );
             }
             *collection.id_mut() = Some(id.clone());
+            if not_shareable {
+                collection.set_my_rights(T::owner_rights_without_share());
+            }
             let is_subscribed = collection.is_subscribed_mut();
             if default_unsubscribed && *is_subscribed != Some(true) {
                 *is_subscribed = Some(false);

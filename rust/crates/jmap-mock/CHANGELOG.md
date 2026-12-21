@@ -16,6 +16,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - `MockServerBuilder::event_ical_only_when_named` leaves the `iCalendar` member
   of each event out of a `CalendarEvent/get` that names no properties, as
   Stalwart does.
+- `MockServerBuilder::created_collections_not_shareable` gives each new
+  `AddressBook` and `Calendar` every owner right in `myRights` except `mayShare`.
 
 ## [0.9.0] - 2026-12-16
 

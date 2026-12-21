@@ -124,6 +124,8 @@ pub struct ServerState {
     pub id_omitting_collection_create: bool,
     /// Whether collection creates fail with `notCreated/forbidden`.
     pub reject_collection_create: bool,
+    /// Whether a new collection gets owner `myRights` with `mayShare: false`.
+    pub created_collections_not_shareable: bool,
     /// Optional `maxDelayedSend` value in the submission capability.
     pub max_delayed_send: Option<u64>,
     /// Advertise the Cyrus snooze extension when true.
@@ -272,6 +274,7 @@ impl ServerState {
             terse_collection_create: false,
             id_omitting_collection_create: false,
             reject_collection_create: false,
+            created_collections_not_shareable: false,
             max_delayed_send: None,
             snooze_extension: false,
             sieve_max_size_script: 65_536,
