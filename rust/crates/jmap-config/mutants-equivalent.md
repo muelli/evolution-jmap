@@ -83,12 +83,18 @@ registers `[JMAP Registry Module]` alongside `[JMAP OAuth2]`,
 
 ## `src/wizard_ticks.rs`
 
-`install` replaced with `()`, and `signal != 0` replaced with `==` in
-`install`, survive `cargo test`. The hook acts only in the wizard of a
-running Evolution. The GUI scenario `account-wizard-imap-smtp-lookup-too`
-tests it: with `install` as a no-op, it fails at "after the lookup: these
-rows have the wrong check state" (checked by hand on 2026-12-09).
+Four mutants, all `Unviable` (none compile), no action needed (whole-file
+run on 2026-12-21 under `broadwayd` with `GDK_BACKEND=broadway`: 50
+mutants, 46 caught, 4 unviable, 0 missed, 0 timeouts):
+- `classify`'s body replaced with `vec![Default::default()]`: `Row` has no
+  `Default` impl.
+- `plan`, `jmap_wins`, and `untick_jmap` bodies replaced with
+  `vec![Default::default()]`: `Edit` has no `Default` impl.
 
-The run on 2026-12-09 covered the source changes after 2026-10-19: 115
-mutants, 95 caught, 9 unviable, 11 missed. New tests catch 8 of the 11.
-The 3 above are left.
+`install` replaced with `()`, and `signal != 0` replaced with `==` in
+`install` (formerly left surviving on 2026-12-09 before
+`tests/wizard_ticks.rs` was added), are now caught by
+`tests/wizard_ticks.rs` when a GTK display (such as `broadwayd` or Xvfb)
+is available. Without a display, `tests/wizard_ticks.rs` skips and those
+two mutants report MISSED; the GUI scenario
+`account-wizard-imap-smtp-lookup-too` also tests the hook in Evolution.
