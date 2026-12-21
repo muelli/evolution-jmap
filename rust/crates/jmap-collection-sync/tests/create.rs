@@ -239,6 +239,31 @@ fn a_created_collection_is_discoverable_even_when_the_server_defaults_new_collec
     }
 }
 
+/// A create response whose `myRights` refuses `mayShare` gives a child that is not
+/// shareable, the same as the next discovery.
+#[test]
+fn a_created_collection_the_user_may_not_share_is_not_shareable() {
+    let server = MockServer::builder()
+        .created_collections_not_shareable()
+        .start();
+
+    for kind in [ChildKind::AddressBook, ChildKind::Calendar] {
+        let child = create_collection(&client(&server), &requested(kind, "Work"))
+            .unwrap_or_else(|error| panic!("the mock creates {kind:?}s: {error}"));
+
+        assert!(
+            !child.shareable,
+            "myRights of the new {kind:?} refuses mayShare"
+        );
+        assert!(!child.read_only, "the other owner rights stay granted");
+        assert!(
+            child.remote_deletable,
+            "the other owner rights stay granted"
+        );
+        assert_eq!(discovered(&server, &child.resource_id), child);
+    }
+}
+
 /// A `notCreated` entry (RFC 8620 §5.3) must become `CreateFailure::Client`, not a panic.
 #[test]
 fn a_create_the_server_refuses_is_a_client_failure_not_a_panic() {

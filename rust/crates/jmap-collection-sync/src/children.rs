@@ -718,6 +718,40 @@ mod tests {
     }
 
     #[test]
+    fn a_shared_collection_is_shareable_only_when_my_rights_grants_it() {
+        let with = |id, shareable| {
+            let mut book = resource(id, "Team");
+            book.shareable = shareable;
+            book
+        };
+        let mut fanout = fanout(vec![], vec![]);
+        fanout.shared = vec![shared(
+            "A2",
+            Some(vec![
+                with("AB1", Some(true)),
+                with("AB2", Some(false)),
+                with("AB3", None),
+            ]),
+            None,
+        )];
+
+        assert_eq!(
+            fanout
+                .children()
+                .iter()
+                .map(|child| (child.resource_id.as_str(), child.shareable))
+                .collect::<Vec<_>>(),
+            [
+                ("addressbook:A2/AB1", true),
+                ("addressbook:A2/AB2", false),
+                // Unlike the user's own, absent rights do not let the user
+                // share the owner's collection.
+                ("addressbook:A2/AB3", false),
+            ]
+        );
+    }
+
+    #[test]
     fn a_sharer_cannot_make_a_shared_child_read_as_the_users_own() {
         let mut fanout = fanout(vec![], vec![]);
         fanout.shared = vec![shared(

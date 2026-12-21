@@ -7,3 +7,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 `cargo mutants`, 2026-12-06: 193 mutants, 166 caught, 27 unviable, 0 missed.
 No surviving mutant to fix or record as equivalent.
+
+`cargo mutants`, 2026-12-21: 203 mutants, 172 caught, 27 unviable, 4 missed.
+All 4 were on `shareable`: the `myRights.mayShare` of a shared collection, and of
+a created collection. Tests now catch all 4, so no mutant stays to record.
