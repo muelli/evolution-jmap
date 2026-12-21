@@ -67,8 +67,38 @@ jobs:
           path: build/*.deb
           if-no-files-found: error
 
-  publish:
+      # The dbgsym package is not published yet; only the check below uses it.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dbgsym
+          path: build/*.ddeb
+          if-no-files-found: error
+
+  # A user's backtrace must name our functions, files and lines with only the
+  # main package and the dbgsym package installed on a clean Ubuntu.
+  debug-symbols:
     needs: [package]
+    runs-on: ubuntu-26.04
+    container:
+      image: docker.io/library/ubuntu@sha256:59ece4bf6b7ecc5850550e13c2703fd252715fa4b0108bddb402651f68274c4c
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: deb
+          path: deb
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: dbgsym
+          path: dbgsym
+
+      - name: gdb names our frames from the dbgsym package
+        run: ci/deb-debug-symbols.sh --here deb/*.deb dbgsym/*.ddeb
+
+  publish:
+    needs: [package, debug-symbols]
     runs-on: ubuntu-26.04
     # Never cancel a half-finished upload.
     concurrency:
