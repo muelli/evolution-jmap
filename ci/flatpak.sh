@@ -22,6 +22,10 @@
 # The first run also builds the whole Rust workspace.
 # Expect the first run to take a long time.
 #
+# The check then confirms that each module ships without its debug info,
+# and that gdb in the sandbox names a source line in each module once the
+# .Debug extension is installed.
+#
 # Usage: ci/flatpak.sh            builds, installs into the private
 #                                 installation, and checks
 #        ci/flatpak.sh --check    only checks what the last build installed
@@ -33,6 +37,9 @@ repo_root="$(cd "${script_dir}/.." && pwd)"
 work_dir="${repo_root}/build-flatpak"
 app_id="org.gnome.Evolution"
 ext_id="org.gnome.Evolution.Extension.evolution-jmap"
+# A ref allows no dash before its last part, so flatpak-builder names the
+# debug extension with an underscore.
+debug_id="org.gnome.Evolution.Extension.evolution_jmap.Debug"
 manifest_rel="packaging/flatpak/${ext_id}.from-source.yml"
 flathub_url="https://dl.flathub.org/repo/flathub.flatpakrepo"
 
@@ -151,6 +158,54 @@ check() {
 		fail "the extension payload is incomplete or links libraries the sandbox does not have"
 	fi
 	echo "ci/flatpak.sh: all ${#expected_files[@]} files present, every library resolves in the ${app_id} sandbox"
+	check_debug
+}
+
+# Each entry is a module and a function it exports.
+# gdb must give a source line for that function.
+debug_probes=(
+	lib/evolution-data-server/addressbook-backends/libebookbackendjmap.so:e_module_load
+	lib/evolution-data-server/calendar-backends/libecalbackendjmap.so:e_module_load
+	lib/evolution-data-server/camel-providers/libcameljmap.so:camel_provider_module_init
+	lib/evolution-data-server/registry-modules/module-jmap-backend.so:e_module_load
+	lib/evolution/modules/module-jmap-configuration.so:e_module_load
+)
+
+check_debug() {
+	flatpak info --user "${debug_id}" >/dev/null 2>&1 ||
+		fail "${debug_id} is not installed in ${FLATPAK_USER_DIR}"
+
+	# The --devel flag runs the sandbox with the SDK, which has gdb and
+	# readelf.
+	# It prints "DEBUGINFO <path>" for a module that still has its debug
+	# info, and "NOLINE <path>" when gdb finds no source line.
+	local prefix="/app/evolution/extensions/evolution-jmap"
+	local report
+	report="$(flatpak run --user --devel --command=sh "${app_id}" -c '
+		prefix="$1"
+		shift
+		for probe in "$@"; do
+			path="${prefix}/${probe%%:*}"
+			if readelf -S -W "${path}" | grep -q " \.debug_info "; then
+				echo "DEBUGINFO ${probe%%:*}"
+			fi
+			line="$(gdb -nx -batch -ex "set debuginfod enabled off" \
+				-ex "file ${path}" -ex "info line ${probe#*:}" 2>&1)"
+			case "${line}" in
+			*"Line "*" of \""*) ;;
+			*) echo "NOLINE ${probe%%:*}: $(printf "%s\n" "${line}" | tail -n 1)" ;;
+			esac
+		done
+		echo DONE
+	' sh "${prefix}" "${debug_probes[@]}")" ||
+		fail "could not run gdb inside the ${app_id} sandbox"
+
+	grep -qx DONE <<<"${report}" || fail "the debug check did not finish: ${report}"
+	if grep -v -x DONE <<<"${report}" | grep -q .; then
+		grep -v -x DONE <<<"${report}" >&2
+		fail "a module keeps its debug info, or gdb cannot name its source lines"
+	fi
+	echo "ci/flatpak.sh: gdb names source lines in all ${#debug_probes[@]} modules through ${debug_id}"
 }
 
 case "${1-}" in

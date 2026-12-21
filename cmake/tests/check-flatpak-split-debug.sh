@@ -5,7 +5,9 @@
 # The Flatpak manifest runs packaging/flatpak/split-debug.sh on the
 # extension prefix. This test runs it on a small shared library with debug
 # info and checks the result: the library keeps its symbols and build ID but
-# loses its debug info, and the debug info is in lib/debug/.build-id.
+# loses its debug info, and the debug info is in lib/debug/.build-id. A
+# .debug link beside the library points into the mount of the .Debug
+# extension, so gdb finds the debug file there with no settings.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -31,7 +33,8 @@ has_section() { readelf -S -W "$1" | grep -q " $2 "; }
 id="$(build_id "$lib")"
 [[ -n "$id" ]] || fail "the sample has no build ID"
 
-"$script" "$prefix"
+mount=/app/evolution/extensions/sample.Debug
+"$script" "$prefix" "$mount"
 
 debug="$prefix/lib/debug/.build-id/${id:0:2}/${id:2}.debug"
 [[ -f "$debug" ]] || fail "no debug file at ${debug#"$prefix"/}"
@@ -42,9 +45,15 @@ has_section "$debug" .debug_info || fail "the debug file has no .debug_info"
 has_section "$debug" .debug_line || fail "the debug file has no .debug_line"
 [[ "$(build_id "$debug")" == "$id" ]] || fail "the debug file has another build ID"
 [[ -L "$(dirname "$lib")/libsample-link.so" ]] || fail "the symbolic link is gone"
+has_section "$lib" .gnu_debuglink || fail "the library has no .gnu_debuglink"
+link_name="$(readelf -p .gnu_debuglink "$lib" | sed -n 's/^ *\[ *0\] *//p')"
+[[ "$link_name" == "${id:2}.debug" ]] || fail "the debug link names '$link_name'"
+link="$(dirname "$lib")/.debug/$link_name"
+[[ "$(readlink "$link")" == "$mount/.build-id/${id:0:2}/${id:2}.debug" ]] ||
+	fail "the .debug link points to '$(readlink "$link" || true)'"
 
 # A second run must not touch the debug files or fail on a stripped library.
-"$script" "$prefix"
+"$script" "$prefix" "$mount"
 has_section "$debug" .debug_info || fail "a second run stripped the debug file"
 [[ "$(find "$prefix/lib/debug" -type f | wc -l)" -eq 1 ]] ||
 	fail "a second run added debug files"
