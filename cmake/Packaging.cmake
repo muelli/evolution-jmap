@@ -304,6 +304,10 @@ if(BASH_EXECUTABLE)
 		COMMAND ${BASH_EXECUTABLE} "${CMAKE_SOURCE_DIR}/cmake/tests/check-flatpak-commit.sh"
 	)
 	add_test(
+		NAME flatpak-split-debug
+		COMMAND ${BASH_EXECUTABLE} "${CMAKE_SOURCE_DIR}/cmake/tests/check-flatpak-split-debug.sh"
+	)
+	add_test(
 		NAME ctest-run-annotations
 		COMMAND ${BASH_EXECUTABLE} "${CMAKE_SOURCE_DIR}/cmake/tests/check-ctest-run.sh"
 			"${CMAKE_COMMAND}" "${CMAKE_CTEST_COMMAND}"

@@ -65,6 +65,9 @@ modules:
       # The config-module component also installs the .deb doc files, so this
       # step installs the AppStream metainfo file on its own.
       - install -D -m 0644 data/org.gnome.Evolution.Extension.evolution-jmap.metainfo.xml ${FLATPAK_DEST}/share/metainfo/org.gnome.Evolution.Extension.evolution-jmap.metainfo.xml
+      # flatpak-builder splits no debug info for an extension, so this step
+      # does it. ci/flatpak.sh exports lib/debug as the .Debug extension.
+      - bash packaging/flatpak/split-debug.sh ${FLATPAK_DEST}
     sources:
       - type: dir
         path: ../..
