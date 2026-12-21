@@ -145,6 +145,12 @@ problem.
 
 The `rpm` job in `.github/workflows/ci.yml` runs `ci/rpm.sh` on every push.
 
+`ci/rpm-debug-symbols.sh <main.rpm> <debuginfo.rpm>` installs the two
+packages in a clean container of the same Fedora image. It stops gdb in the
+entry function of each module and requires a source file and line in the
+backtrace. Without the debuginfo package, it fails. The `rpm` job runs it
+after `ci/rpm.sh`.
+
 ## Flatpak: an extension for `org.gnome.Evolution`
 
 The `org.gnome.Evolution` application on Flathub has the extension point

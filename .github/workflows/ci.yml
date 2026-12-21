@@ -81,6 +81,10 @@ jobs:
         with:
           fetch-depth: 0
       - run: ci/rpm.sh
+      # A user's backtrace must name our functions, files and lines with only
+      # the main RPM and the debuginfo RPM installed on a clean Fedora.
+      - name: gdb names our frames from the debuginfo RPM
+        run: ci/rpm-debug-symbols.sh build-rpm/evolution-jmap-[0-9]*.rpm build-rpm/evolution-jmap-debuginfo-*.rpm
 
   # M9 layer 1 (docs/functional-tests.md): real EDS daemons against
   # jmap-mockd. Needs evolution-data-server + dbus-daemon, not just the dev
