@@ -22,6 +22,7 @@
 
 use std::ffi::{CStr, CString};
 use std::ptr;
+use std::sync::Once;
 
 use eds_sys::{
     CamelNetworkSettings, CamelServiceAuthType, CamelSettings,
@@ -39,13 +40,17 @@ use jmap_mail::settings::settings_type;
 /// The module's entry point, called the way Camel calls it. It is
 /// idempotent, so every test may start by calling it.
 fn loaded() {
-    // SAFETY: neither call takes arguments. `camel_provider_init` is
-    // idempotent, and so is the entry point, because `provider::register`
-    // runs behind a `OnceLock`.
-    unsafe {
-        camel_provider_init();
-        camel_provider_module_init();
-    }
+    // Evolution and EDS call `camel_provider_init()` once, on one thread.
+    // This file's tests run as parallel threads of one binary and would
+    // otherwise call it at the same time, racing on its internal "loaded"
+    // flag, so a `Once` serializes the call here.
+    static INIT: Once = Once::new();
+    // SAFETY: no arguments, and `Once` runs this closure at most once.
+    INIT.call_once(|| unsafe { camel_provider_init() });
+    // Safe: declared `extern "C" fn camel_provider_module_init()`, and runs
+    // behind its own `OnceLock` (see `provider::register`), so calling it
+    // from many threads is safe.
+    camel_provider_module_init();
 }
 
 /// `camel_sasl_authtype`, as Evolution calls it.

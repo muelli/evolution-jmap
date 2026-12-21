@@ -25,6 +25,7 @@
 
 use std::ffi::CStr;
 use std::ptr;
+use std::sync::Once;
 
 use eds_sys::{
     CAMEL_NUM_PROVIDER_TYPES, CAMEL_PROVIDER_CONF_CHECKBOX, CAMEL_PROVIDER_CONF_END,
@@ -57,13 +58,17 @@ use jmap_mail::transport::JmapTransport;
 /// call too. The call matches the module's real starting state; it is not
 /// a dependency the module needs.
 fn registered() -> &'static CamelProvider {
-    // SAFETY: neither call takes arguments; `camel_provider_init` is
-    // idempotent, and calling the entry point twice is what a second load of
-    // the module would do anyway.
-    unsafe {
-        camel_provider_init();
-        camel_provider_module_init();
-    }
+    // Evolution and EDS call `camel_provider_init()` once, on one thread.
+    // This file's tests run as parallel threads of one binary and would
+    // otherwise call it at the same time, racing on its internal "loaded"
+    // flag, so a `Once` serializes the call here.
+    static INIT: Once = Once::new();
+    // SAFETY: no arguments, and `Once` runs this closure at most once.
+    INIT.call_once(|| unsafe { camel_provider_init() });
+    // Safe: declared `extern "C" fn camel_provider_module_init()`, and runs
+    // behind its own `OnceLock` (see `provider::register`), so calling it
+    // from many threads is safe.
+    camel_provider_module_init();
 
     let mut error: *mut GError = ptr::null_mut();
     // SAFETY: PROTOCOL is a 'static NUL-terminated string, and `error` is a

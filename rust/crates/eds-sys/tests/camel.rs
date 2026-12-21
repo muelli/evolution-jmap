@@ -10,6 +10,18 @@
 
 use eds_sys::*;
 use std::ptr;
+use std::sync::Once;
+
+/// Calls `camel_provider_init()` once per test binary.
+///
+/// Evolution and EDS call the entry point once, on one thread. This file's
+/// tests run as parallel threads of one binary and would otherwise call it
+/// at the same time, racing on its internal "loaded" flag.
+fn camel_provider_init_once() {
+    static INIT: Once = Once::new();
+    // SAFETY: no arguments, and `Once` runs this closure at most once.
+    INIT.call_once(|| unsafe { camel_provider_init() });
+}
 
 /// `camel_provider_get_type()` registers a *boxed* type, so `g_type_query()`
 /// gives zero for both sizes. In `tests/layout.rs`, `assert_layout!` would compare
@@ -40,11 +52,9 @@ fn a_provider_built_in_rust_reads_back_out_of_camels_registry() {
     // `camel_provider_module_init` from inside `camel_provider_init()`.
     // Registration works without it (Camel creates the table lazily, checked), but
     // this test uses the same state as the module.
-    // SAFETY: no arguments, and repeated calls are harmless (checked).
-    let store_type = unsafe {
-        camel_provider_init();
-        camel_offline_store_get_type()
-    };
+    camel_provider_init_once();
+    // SAFETY: no arguments.
+    let store_type = unsafe { camel_offline_store_get_type() };
 
     // No other provider registers this protocol, so the test cannot collide with
     // a provider that Camel loads from disk.
@@ -425,12 +435,9 @@ fn the_interface_has_no_default_behind_any_of_its_three_methods() {
 /// that changes for no clear reason.
 #[test]
 fn registering_a_provider_does_not_write_back_into_the_struct() {
-    // SAFETY: as in the round-trip test: no arguments, and repeated calls are
-    // harmless.
-    let store_type = unsafe {
-        camel_provider_init();
-        camel_offline_store_get_type()
-    };
+    camel_provider_init_once();
+    // SAFETY: no arguments.
+    let store_type = unsafe { camel_offline_store_get_type() };
 
     let protocol = c"jmap-eds-sys-immutable";
     let mut provider = CamelProvider {

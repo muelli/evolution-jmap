@@ -97,9 +97,6 @@ race_top:^cfs_schedule_info_release_timer$
 # Camel: camel_folder_summary_save reads the dirty flag before it takes the
 # summary lock. A flag set after that read gets its save at the next save.
 race_top:^camel_folder_summary_save$
-# Camel: the "loaded" flag has no lock. The tests call this from parallel
-# threads. Evolution and EDS call it once, on one thread.
-race_top:^camel_provider_init$
 
 # EDS: e_get_user_config_dir and e_server_side_source_get_user_dir (inlined
 # here) publish a lazy static string with no lock. The tests make sources on
