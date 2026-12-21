@@ -36,6 +36,7 @@ from scenario import (
     screenshot,
     select_folder,
     set_text,
+    type_password,
     wait_find,
     wait_for,
     window,
@@ -137,10 +138,7 @@ def answer_question():
         raise ScenarioFailure("the password question has no password field")
     field.queryComponent().grabFocus()
     wait_for(lambda: field.getState().contains(pyatspi.STATE_FOCUSED), "the password field focused")
-    # Small chunks: GTK loses a key of a long burst (see scenario.authenticate).
-    for start in range(0, len(PASSWORD), 4):
-        pyatspi.Registry.generateKeyboardEvent(0, PASSWORD[start : start + 4], pyatspi.KEY_STRING)
-        time.sleep(0.05)
+    type_password(field, PASSWORD)
     remember = find(dialog, "check box")
     if remember is not None and not remember.getState().contains(pyatspi.STATE_CHECKED):
         do_action(remember)

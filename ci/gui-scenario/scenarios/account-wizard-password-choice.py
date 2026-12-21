@@ -53,6 +53,7 @@ from scenario import (
     say,
     screenshot,
     set_text,
+    type_password,
     wait_find,
     wait_for,
     window,
@@ -236,10 +237,7 @@ def run():
     field = find(dialog, "password text")
     field.queryComponent().grabFocus()
     wait_for(lambda: field.getState().contains(pyatspi.STATE_FOCUSED), "the password field focused")
-    # Small chunks: GTK loses a key of a long burst (see `authenticate`).
-    for start in range(0, len(PASSWORD), 4):
-        pyatspi.Registry.generateKeyboardEvent(0, PASSWORD[start : start + 4], pyatspi.KEY_STRING)
-        time.sleep(0.05)
+    type_password(field, PASSWORD)
     click_button(dialog, "OK")
     wait_for(lambda: _password_dialog() is None, "the password question to close")
 

@@ -1238,17 +1238,56 @@ def labelled_field(root, label):
     return None
 
 
+def keys_reach_the_application():
+    """Return True when AT-SPI key events reach the application.
+
+    AT-SPI makes key events through XTest. Under Wayland they do not reach the
+    application, but EditableText works. GUI_SCENARIO_TEXT_INPUT ("keys" or
+    "atspi") overrides the session type.
+    """
+    mode = os.environ.get("GUI_SCENARIO_TEXT_INPUT", "")
+    if mode:
+        if mode not in ("keys", "atspi"):
+            raise ScenarioFailure(f"GUI_SCENARIO_TEXT_INPUT is {mode!r}, not 'keys' or 'atspi'")
+        return mode == "keys"
+    if os.environ.get("XDG_SESSION_TYPE") == "wayland":
+        return False
+    return not (os.environ.get("WAYLAND_DISPLAY") and not os.environ.get("DISPLAY"))
+
+
 def set_text(node, content):
-    """Replace the text of an editable text node through the keyboard.
+    """Replace the text of an editable text node.
 
     The contact editor ignores a text that AT-SPI sets: its Save stays
-    disabled. Key events count as an edit in each editor.
+    disabled. Key events count as an edit in each editor, so use them where
+    they reach the application. Under Wayland, set the text through AT-SPI.
     """
     node.queryComponent().grabFocus()
+    if not keys_reach_the_application():
+        node.queryEditableText().setTextContents(content)
+        wait_for(lambda: text_of(node) == content, f"the field shows {content!r}")
+        say(f"set {content!r}")
+        return
     node.queryEditableText().deleteText(0, len(text_of(node)))
     pyatspi.Registry.generateKeyboardEvent(0, content, pyatspi.KEY_STRING)
     wait_for(lambda: text_of(node) == content, f"the field shows {content!r}")
     say(f"typed {content!r}")
+
+
+def type_password(field, password):
+    """Give `password` to the empty password field `field`.
+
+    A password field reports no text over AT-SPI, so this does not read it
+    back. GTK can lose a key of a long burst of key events, so the keys go
+    in chunks of 4 with a pause. Under Wayland, set the text through AT-SPI.
+    """
+    field.queryComponent().grabFocus()
+    if not keys_reach_the_application():
+        field.queryEditableText().setTextContents(password)
+        return
+    for start in range(0, len(password), 4):
+        pyatspi.Registry.generateKeyboardEvent(0, password[start : start + 4], pyatspi.KEY_STRING)
+        time.sleep(0.05)
 
 
 MENU_ITEM_ROLES = ("menu item", "check menu item", "radio menu item")
@@ -1421,13 +1460,7 @@ def authenticate(password, remember=True, label=None, title="Mail authentication
     field = find(dialog, "password text")
     if field is None:
         raise ScenarioFailure("the authentication dialog has no password field")
-    field.queryComponent().grabFocus()
-    chunk_size = 4
-    for start in range(0, len(password), chunk_size):
-        pyatspi.Registry.generateKeyboardEvent(
-            0, password[start : start + chunk_size], pyatspi.KEY_STRING
-        )
-        time.sleep(0.05)
+    type_password(field, password)
     checkbox = find(dialog, "check box")
     if checkbox is not None:
         checked = checkbox.getState().contains(pyatspi.STATE_CHECKED)

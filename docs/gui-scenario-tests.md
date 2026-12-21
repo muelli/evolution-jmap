@@ -967,3 +967,9 @@ Obey these rules:
   the editor. The fields of the editors have no name: find a field by its
   text with `text_field()`, and type with `set_text()`. `set_text()` uses
   key events, because the contact editor ignores a text that AT-SPI sets.
+- Use `type_password()` to type into a password field.
+- Under Wayland, AT-SPI key events do not reach the application. There,
+  `set_text()` and `type_password()` set the text through AT-SPI, and the
+  contact editor keeps Save disabled. Steps that send other keys do not work.
+  Set `GUI_SCENARIO_TEXT_INPUT` to `keys` or `atspi` to choose the method;
+  the default is `atspi` in a Wayland session and `keys` otherwise.
