@@ -116,11 +116,6 @@ race_top:^e_backend_set_online$
 # another thread reads it. This project never reads or sets it.
 race_top:^e_source_get_connection_status$
 race_top:^e_source_set_connection_status$
-# EDS: ensure_connected calls connect_sync and then reads the writable flag
-# here, both under the connect lock of the meta backend. connect_sync sets
-# the flag. The tests call connect_sync directly, outside that lock, while
-# the refresh thread of the meta backend connects.
-race:^ecmb_update_connection_values$
 # EDS: e_cache_change_revision calls gmtime, which returns a static buffer.
 # Each cache holds only its own lock. The race is real, and only EDS can fix it.
 race:^e_cache_change_revision$
