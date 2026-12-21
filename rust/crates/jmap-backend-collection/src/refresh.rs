@@ -37,10 +37,13 @@
 //! `GWeakRef` to the backend, so a tick after the dispose of the backend finds
 //! no backend and does nothing. The timeout ends with the source.
 
+use std::sync::Mutex;
+
 use eds_sys::{
-    E_SOURCE_AUTHENTICATION_ACCEPTED, EBackend, ENamedParameters, ESource,
-    ESourceAuthenticationResult, e_backend_get_online, e_backend_schedule_authenticate,
-    e_named_parameters_free, e_named_parameters_new_clone, e_source_refresh_add_timeout,
+    E_SOURCE_AUTHENTICATION_ACCEPTED, E_SOURCE_AUTHENTICATION_REJECTED, EBackend, ENamedParameters,
+    ESource, ESourceAuthenticationResult, e_backend_get_online, e_backend_schedule_authenticate,
+    e_named_parameters_equal, e_named_parameters_free, e_named_parameters_new_clone,
+    e_source_refresh_add_timeout,
 };
 use glib_sys::{GFALSE, GQuark, g_quark_from_static_string, gpointer};
 use gobject_sys::{
@@ -56,7 +59,7 @@ pub enum Tick {
     NoBackend,
     /// The backend is offline. A login would only fail.
     Offline,
-    /// No login was accepted yet, so there are no credentials to give again.
+    /// No accepted login is kept, so there are no credentials to give again.
     NoLogin,
     /// A new login, with the credentials of the last accepted one.
     Authenticate,
@@ -68,7 +71,16 @@ fn last_login_key() -> GQuark {
     unsafe { g_quark_from_static_string(c"jmap-collection-last-login".as_ptr()) }
 }
 
+/// Serializes the changes of the remembered login, so that a forget after a
+/// comparison cannot remove a newer login.
+static LOGIN_CHANGE: Mutex<()> = Mutex::new(());
+
 /// Keeps a copy of `credentials` on `backend` when EDS accepted the login.
+/// Forgets the kept copy when the server rejected those same credentials.
+///
+/// Each tick would send refused credentials again, and EDS then shows a
+/// password prompt every time. Other refused credentials, for example a
+/// mistyped password, keep the remembered login.
 ///
 /// The qdata frees the copy that it replaces, and the last copy when the
 /// backend finalizes. The copy holds a password for a password account. The
@@ -83,20 +95,39 @@ pub unsafe fn remember_login(
     credentials: *const ENamedParameters,
     result: ESourceAuthenticationResult,
 ) {
-    if result != E_SOURCE_AUTHENTICATION_ACCEPTED {
+    if result != E_SOURCE_AUTHENTICATION_ACCEPTED && result != E_SOURCE_AUTHENTICATION_REJECTED {
         return;
     }
-    // SAFETY: the contract above. The clone accepts NULL and gives an empty
-    // set, which is the login of an OAuth 2.0 or anonymous account. GLib calls
-    // `free_parameters` on the copy exactly one time.
+    let _change = LOGIN_CHANGE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    // SAFETY: the contract above. The clone and the comparison accept NULL as
+    // an empty set, which is the login of an OAuth 2.0 or anonymous account.
+    // GLib calls `free_parameters` on the stored copy exactly one time. The
+    // recalled copy is freed here.
     unsafe {
-        let copy = e_named_parameters_new_clone(credentials);
-        g_object_set_qdata_full(
-            backend.cast(),
-            last_login_key(),
-            copy.cast(),
-            Some(free_parameters),
-        );
+        if result == E_SOURCE_AUTHENTICATION_ACCEPTED {
+            let copy = e_named_parameters_new_clone(credentials);
+            g_object_set_qdata_full(
+                backend.cast(),
+                last_login_key(),
+                copy.cast(),
+                Some(free_parameters),
+            );
+            return;
+        }
+        let remembered = recall_login(backend);
+        if remembered.is_null() {
+            return;
+        }
+        let same = e_named_parameters_equal(remembered, credentials) != GFALSE;
+        e_named_parameters_free(remembered);
+        if same {
+            tracing::debug!(
+                "the server refused the remembered login; the refresh timer forgets it"
+            );
+            forget_login(backend);
+        }
     }
 }
 

@@ -322,3 +322,23 @@ fn a_forgotten_login_is_not_used_again() {
         assert!(!unsafe { authenticate_again(account.backend) });
     });
 }
+
+#[test]
+fn a_rejected_replay_of_the_remembered_login_is_not_used_again() {
+    with_timeout(|| {
+        let account = Account::new("refresh-stale");
+        account.remember("stale-user", E_SOURCE_AUTHENTICATION_ACCEPTED);
+        // The server refuses the same credentials later, for example after a password change.
+        account.remember("stale-user", E_SOURCE_AUTHENTICATION_REJECTED);
+        // SAFETY: a live backend.
+        assert!(unsafe { recall_login(account.backend) }.is_null());
+        // SAFETY: both objects are live.
+        unsafe { watch_refresh(account.source, account.backend) };
+        account.tick();
+        assert_eq!(
+            account.logins_after(Duration::from_millis(500)),
+            Vec::<Option<String>>::new(),
+            "each tick would send the refused password again and prompt"
+        );
+    });
+}
