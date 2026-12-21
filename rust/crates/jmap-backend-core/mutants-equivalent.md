@@ -164,6 +164,33 @@ calls (`AtomicBool::default` returns `Self::new(false)`, `AtomicI64::default`
 returns `Self::new(0)`). The two expressions construct the identical value,
 so no test can tell them apart.
 
+## `src/rebase.rs`
+
+`ensure_registered` (the `rebase`-specific wrapper, not the generic
+`setting_extension::ensure_registered`) survives replaced with `()`. This is
+not equivalent, and not safe to test without more care, so it stays open
+rather than getting a rushed test.
+
+`rebase_urls` and `write` in this file call `setting_extension::read`/`write`,
+which call the generic `ensure_registered::<RebaseUrls>()` themselves, so
+every test here registers the type through that path regardless of the
+mutant. Only one production call site depends on the wrapper directly:
+`jmap-backend-collection/src/mail_child.rs` calls
+`rebase::ensure_registered()`, then reads `[JMAP Rebase]` straight off the
+account's collection source with `extension_if_present`, with no prior
+`read`/`write` of `RebaseUrls` guaranteed earlier in the process.
+`extension_if_present`'s `e_source_has_extension` guard checks the keyfile
+group by name, not the GType, so it still finds the group on an account
+loaded from disk with no registration at all. What a GType-unaware
+`e_source_get_extension` then hands back for that group, and what the
+following `.cast::<T>()` does with it, needs checking against EDS's own
+`source_find_extension_classes_rec` behaviour before any test asserts on it:
+getting that wrong risks a flaky or misleading test. A real, hermetic
+reproduction also needs its own test binary (a fresh process), since GType
+registration is global and other tests in this crate's own binary already
+register `RebaseUrls` by the time any single test here would observe the
+gap. Needs a dedicated session, not a one-file mutation-testing pass.
+
 ## Run on the code changed after `bcdbea17` (2026-12-09)
 
 `cargo mutants -p jmap-backend-core --in-diff` on the source changes after
