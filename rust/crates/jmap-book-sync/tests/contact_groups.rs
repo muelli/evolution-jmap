@@ -377,3 +377,60 @@ fn an_edit_with_no_base_keeps_a_member_that_names_no_card() {
     let stored = fixture.card(&Id::from(created.uid.as_str()));
     assert_eq!(member_keys(&stored), all, "after an edit with no base");
 }
+
+/// RFC 9553 §2.1.6 wants `true` for a member, but a server can store `false`.
+/// EDS cannot show such a member, and a save with no base copy must not
+/// make it active.
+#[test]
+fn an_edit_with_no_base_keeps_an_inactive_member_inactive() {
+    let fixture = Fixture::start_with(jmap_mock::MockServer::builder().contact_members_any_uid());
+    let sync = fixture.sync();
+    let uid_one = "urn:uuid:9d3c1f52-7a40-4b0e-9a8e-2f6b1c0d4e01";
+    sync.save_contact(&imported_contact(uid_one, "Vera Oldenburg"), None)
+        .unwrap();
+    let group = IMPORTED_GROUP.replace(
+        "X-EVOLUTION-MEMBER:urn:uuid:9d3c1f52-7a40-4b0e-9a8e-2f6b1c0d4e02\r\n",
+        "",
+    );
+    let created = sync.save_contact(&group, None).unwrap();
+    let id = Id::from(created.uid.as_str());
+    fixture.patch(&id, json!({ "members/mailto:club@example.com": false }));
+
+    let renamed = created.vcard.replace("Book Club", "Reading Circle");
+    sync.save_contact(&renamed, Some(created.uid.as_str()))
+        .unwrap();
+    let stored = fixture.card(&id);
+    assert_eq!(
+        stored.members,
+        Some(
+            [
+                (uid_one.to_owned(), true),
+                ("mailto:club@example.com".to_owned(), false)
+            ]
+            .into()
+        ),
+        "the inactive member stays inactive"
+    );
+}
+
+/// RFC 8620 §1.2 allows `-` and `_` in an id, and Cyrus uses them. A member
+/// named by such an id still reaches the server by its `uid`.
+#[test]
+fn a_member_whose_id_has_a_dash_is_sent_by_its_uid() {
+    let fixture = Fixture::start_with(jmap_mock::MockServer::builder().contact_ids_with_dash());
+    let sync = fixture.sync();
+    let member = fixture
+        .seed(&fixture.ours, "Vera Oldenburg", "vera@example.com")
+        .to_string();
+    assert!(
+        member.contains('-'),
+        "the mock gives an id with a dash: {member}"
+    );
+    let uid = fixture.card(&Id::from(member.as_str())).uid.unwrap();
+
+    let created = sync
+        .save_contact(&group_vcard("Book Club", &[&member]), None)
+        .unwrap();
+    let stored = fixture.card(&Id::from(created.uid.as_str()));
+    assert_eq!(member_keys(&stored), [uid].into());
+}

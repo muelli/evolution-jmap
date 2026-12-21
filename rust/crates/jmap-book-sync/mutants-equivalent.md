@@ -84,3 +84,18 @@ surviving mutant, so none needs a new test.
   `patch_for` entry above: some existing certificate test waits for a
   reconciliation this mutant never produces, and hits its own longer
   internal wait before cargo-mutants' 79 s budget expires.
+
+## Re-run of the changed `src/lib.rs` code, 2026-12-21
+
+`cargo mutants --in-diff` on the code changed since the last run: 51 mutants,
+42 caught, 4 unviable, 2 missed, 3 timeouts. Tests now catch both missed mutants:
+
+- `keep_unshown_members`, `||` to `&&`: an inactive member became active on a
+  save with no base copy.
+- `is_jmap_id`, the second `||` to `&&`: a member id with `-` or `_` was sent
+  as a `uid`.
+
+The 3 timeouts make the vendor property retry loop endless: the match guards
+in `save_contact_since` and `write_update` replaced with `true`, and
+`drop_refused_vendor_extras` replaced with `true`. A test that saves a refused
+card then never returns, so a hang catches each of them.
