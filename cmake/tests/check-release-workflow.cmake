@@ -371,6 +371,39 @@ if(NOT _apt_text MATCHES "\"\\$tag\" = nightly[^\n]*\n[^\n]*debs/nightly/[^\n]*\
 	message(FATAL_ERROR "${APT_WORKFLOW} must send the nightly release to debs/nightly and skip testing")
 endif()
 
+#
+# 6. The dbgsym debug package reaches the release and the APT repository.
+#
+# cpack writes it as `*.ddeb`, next to the main `*.deb` (see
+# cmake/tests/check-deb-debuginfo.cmake). Property 1 above already requires
+# the release to attest and publish the same `dist/*` glob, so once the
+# `.ddeb` lands in `dist/`, it is attested and released like any other
+# artifact. This property only has to show that it lands there, that the
+# APT workflow downloads it from the release, and that the repository
+# script indexes it.
+if(NOT _release_text MATCHES "build/\\*\\.ddeb")
+	message(FATAL_ERROR
+		"${RELEASE_WORKFLOW} never uploads build/*.ddeb from the package job, "
+		"so the dbgsym debug package it builds never reaches the release job")
+endif()
+if(NOT _release_text MATCHES "deb/\\*\\.ddeb")
+	message(FATAL_ERROR
+		"${RELEASE_WORKFLOW} never copies deb/*.ddeb into dist/, so a release "
+		"carries no debug package for a user's crash backtrace")
+endif()
+if(NOT _apt_text MATCHES "\\*\\.ddeb")
+	message(FATAL_ERROR
+		"${APT_WORKFLOW} never downloads a release's *.ddeb assets, so the "
+		"APT repository never carries the dbgsym package")
+endif()
+set(APT_REPO_SCRIPT "ci/apt-repo.sh")
+file(READ "${SOURCE_DIR}/${APT_REPO_SCRIPT}" _apt_repo_sh_text)
+if(NOT _apt_repo_sh_text MATCHES "\\*\\.ddeb")
+	message(FATAL_ERROR
+		"${APT_REPO_SCRIPT} never looks for a *.ddeb, so it would not index a "
+		"dbgsym package into the pool")
+endif()
+
 list(GET _digests 0 _digest)
 list(LENGTH _attested _attested_count)
 message(STATUS "release workflow: attests and publishes ${_attested_count} path pattern(s): ${_attested}")

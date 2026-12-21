@@ -72,7 +72,7 @@ jobs:
           cmake --build build
           ctest --test-dir build --output-on-failure -R '^package-deb'
           cmake --build build --target package
-          ls -l build/*.deb
+          ls -l build/*.deb build/*.ddeb
           # Here, not in the release job: only this image has the libraries
           # the package was linked against, so only here can their installed
           # versions be read for the SBOM.
@@ -84,6 +84,7 @@ jobs:
           name: deb
           path: |
             build/*.deb
+            build/*.ddeb
             build/deb-dependencies.json
           if-no-files-found: error
 
@@ -124,6 +125,9 @@ jobs:
           cp rust/target/release/jmap-mockd dist/
           cp "evolution-jmap-${GITHUB_REF_NAME}.tar.xz" dist/
           cp deb/*.deb dist/
+          # The dbgsym package: a user's crash backtrace needs it, but only
+          # after installing it on purpose, so it is not the default .deb.
+          cp deb/*.ddeb dist/
           # CycloneDX SBOM: the Rust crate graph plus the .deb's dpkg-shlibdeps
           # Depends, dated by SOURCE_DATE_EPOCH so re-running a tag is
           # byte-identical. Written into dist/, so the sha256sum below, the

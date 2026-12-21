@@ -49,14 +49,23 @@ jobs:
         shell: bash
         run: |
           mkdir -p debs/stable debs/testing debs/nightly
+          # Copies the release's .deb, and its .ddeb if it has one, into $1/.
+          copy_suite() {
+            cp "dl/$tag"/*.deb "$1/"
+            compgen -G "dl/$tag/*.ddeb" >/dev/null && cp "dl/$tag"/*.ddeb "$1/" || true
+          }
           gh release list --exclude-drafts --limit 1000 \
             --json tagName,isPrerelease --jq '.[] | [.tagName, .isPrerelease] | @tsv' \
             | while IFS=$'\t' read -r tag prerelease; do
-                # Old releases may have no .deb.
+                # Old releases may have no .deb, and none has a .ddeb
+                # (the dbgsym debug package) before 0.8.2.
                 names=$(gh release view "$tag" --json assets --jq '.assets[].name')
                 grep -q '\.deb$' <<<"$names" || continue
                 mkdir -p "dl/$tag"
                 gh release download "$tag" --pattern '*.deb' --dir "dl/$tag"
+                if grep -q '\.ddeb$' <<<"$names"; then
+                  gh release download "$tag" --pattern '*.ddeb' --dir "dl/$tag"
+                fi
                 # Releases before 0.8.0 are built for Ubuntu 24.04 and cannot
                 # install on 26.04.
                 for deb in "dl/$tag"/*.deb; do
@@ -66,11 +75,11 @@ jobs:
                 done
                 ls "dl/$tag"/*.deb >/dev/null 2>&1 || continue
                 if [ "$tag" = nightly ]; then
-                  cp "dl/$tag"/*.deb debs/nightly/
+                  copy_suite debs/nightly/
                   continue
                 fi
-                cp "dl/$tag"/*.deb debs/testing/
-                if [ "$prerelease" != true ]; then cp "dl/$tag"/*.deb debs/stable/; fi
+                copy_suite debs/testing/
+                if [ "$prerelease" != true ]; then copy_suite debs/stable/; fi
               done
           ls debs/stable debs/testing debs/nightly
 

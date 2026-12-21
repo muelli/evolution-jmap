@@ -54,7 +54,10 @@ fpr="$(gpg --batch --with-colons --list-secret-keys | awk -F: '/^fpr:/ {print $1
 pool="$site/pool/main"
 archs=""
 for suite in $suites; do
-    for deb in "$debs/$suite"/*.deb; do
+    # A dbgsym package is cpack's `*.ddeb`. apt only reads `.deb` file names,
+    # so the pool copy gets that extension; Package: ...-dbgsym inside it
+    # already says what it is.
+    for deb in "$debs/$suite"/*.deb "$debs/$suite"/*.ddeb; do
         [ -e "$deb" ] || continue
         name="$(dpkg-deb -f "$deb" Package)"
         arch="$(dpkg-deb -f "$deb" Architecture)"
@@ -79,7 +82,7 @@ for suite in $suites; do
     # give each suite a pool that holds only its own packages.
     stage="$work/stage/$suite"
     mkdir -p "$stage/pool/main"
-    for deb in "$debs/$suite"/*.deb; do
+    for deb in "$debs/$suite"/*.deb "$debs/$suite"/*.ddeb; do
         [ -e "$deb" ] || continue
         name="$(dpkg-deb -f "$deb" Package)"
         ver="$(dpkg-deb -f "$deb" Version)"
