@@ -50,6 +50,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   type of a web address, and an added, changed or removed scheduling address
   (`CALADRURI`). Now it sends them. A type or member that vCard cannot show
   stays on the server.
+- The APT repository now also carries an `evolution-jmap-dbgsym` package for
+  each release from 0.8.2 on. It has the debug info a crash backtrace needs.
 - With Evolution Data Server 3.60, an edit of a contact removed its
   scheduling addresses from the server. Now they stay. The local copy keeps
   them on an `X-EVOLUTION-CALADRURI` line, the name that EDS uses in vCard 3.0.
