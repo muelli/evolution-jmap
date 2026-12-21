@@ -67,7 +67,6 @@ jobs:
           path: build/*.deb
           if-no-files-found: error
 
-      # The dbgsym package is not published yet; only the check below uses it.
       - uses: actions/upload-artifact@v4
         with:
           name: dbgsym
@@ -112,10 +111,17 @@ jobs:
           name: deb
           path: deb
 
+      - uses: actions/download-artifact@v4
+        with:
+          name: dbgsym
+          path: dbgsym
+
       - name: Attest build provenance (Sigstore/Rekor)
         uses: actions/attest-build-provenance@v2
         with:
-          subject-path: deb/*.deb
+          subject-path: |
+            deb/*.deb
+            dbgsym/*.ddeb
 
       - name: Upload to the rolling nightly release
         run: |
@@ -128,7 +134,7 @@ jobs:
               --target "$GITHUB_SHA" --title "Nightly packages" \
               --notes "Rolling pre-release. Each asset is the package of one master commit. Install from the nightly APT suite: docs/apt-repository.md"
           fi
-          gh release upload nightly deb/*.deb --repo "$GITHUB_REPOSITORY" --clobber
+          gh release upload nightly deb/*.deb dbgsym/*.ddeb --repo "$GITHUB_REPOSITORY" --clobber
           # Keep the newest packages only.
           gh release view nightly --repo "$GITHUB_REPOSITORY" --json assets \
             --jq ".assets | sort_by(.createdAt) | reverse | .[$KEEP_NIGHTLY:] | .[].name" \

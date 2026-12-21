@@ -357,7 +357,7 @@ if(NOT _nightly_text MATCHES "${CI_IMAGE_REPO}@sha256:")
 endif()
 foreach(_needle "branches: [master]" "DEB_VERSION_OVERRIDE" "ci/nightly-version.sh"
 		"gh release upload nightly" "uses: ./.github/workflows/apt-repo.yml"
-		"attest-build-provenance@")
+		"attest-build-provenance@" "dbgsym/*.ddeb")
 	string(FIND "${_nightly_text}" "${_needle}" _pos)
 	if(_pos EQUAL -1)
 		message(FATAL_ERROR "${NIGHTLY_WORKFLOW} lacks `${_needle}`")

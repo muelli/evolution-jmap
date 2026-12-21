@@ -107,8 +107,9 @@ attestation, like a release.
 
 ## Debug symbols
 
-Each release from 0.8.2 on also has an `evolution-jmap-dbgsym` package. It
-carries the debug info a crash backtrace needs, and depends on the exact
+Each release and nightly package from 0.8.2 on also has an
+`evolution-jmap-dbgsym` package. It carries the debug info a crash
+backtrace needs, and depends on the exact
 `evolution-jmap` build it was made from. The main package stays stripped,
 so installing it does not need the debug package. Install it with:
 
