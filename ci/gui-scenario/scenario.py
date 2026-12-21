@@ -1680,13 +1680,58 @@ def message_status_name(subject):
 # The calendar and contacts views.
 
 
+def in_selected_page(node):
+    """Return True if a "page tab" ancestor of `node` is selected.
+
+    The window keeps a hidden notebook page for each other view, each with
+    its own tree, for example an unshown "Mail Folder Tree". A hidden page's
+    tree can still report `STATE_SHOWING`: Evolution's ETable and ETree
+    accessible objects (the mail message list, and so on) do not clear it
+    when their page stops being the active one. The page tab itself has no
+    such bug, so its own selected state is the reliable check.
+    """
+    node = node.parent
+    while node is not None:
+        try:
+            if node.getRoleName() == "page tab":
+                return node.getState().contains(pyatspi.STATE_SELECTED)
+        except Exception:  # noqa: BLE001
+            return False
+        node = node.parent
+    return False
+
+
+def source_selector_cells(name=None, root=None):
+    """Return the showing, named cells of the active page's source selector tree.
+
+    The source selector sits in the left pane, the content pane in the
+    right. This function never reads the content pane. The content pane
+    can hold an ETable, and a read of its cells can hit a stock Evolution
+    crash while the server connection replaces a cell view
+    (gal-a11y-e-cell-text.c, GNOME/evolution#3170). Pass `name` to keep only
+    the cells with that name; `root` restricts the search for the tree
+    itself (default: the whole application).
+    """
+    tree = next(
+        (t for t in descendants(root or evolution(), "tree table") if in_selected_page(t)), None
+    )
+    if tree is None:
+        return []
+    return [
+        cell
+        for cell in descendants(tree, "table cell")
+        if is_showing(cell) and cell.name and (name is None or cell.name == name)
+    ]
+
+
 def source_cell(name):
     """Return the showing cell of the source `name` in a source selector, or None.
 
     A source selector lists only enabled sources, so a disabled calendar or
     address book has no cell.
     """
-    return find(evolution(), "table cell", name, showing=True)
+    cells = source_selector_cells(name)
+    return cells[0] if cells else None
 
 
 def select_source(name):

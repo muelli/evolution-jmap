@@ -36,6 +36,7 @@ from scenario import (
     screenshot,
     select_folder,
     set_text,
+    source_selector_cells,
     type_password,
     wait_find,
     wait_for,
@@ -204,54 +205,17 @@ def open_first_message():
         raise ScenarioFailure("the message does not open: Unable to retrieve message")
 
 
-def _in_selected_page(node):
-    """Return True if a "page tab" ancestor of `node` is selected.
-
-    The window keeps a hidden notebook page for each other view, each with
-    its own tree, for example an unshown "Mail Folder Tree". A hidden page's
-    tree can still report `STATE_SHOWING`: Evolution's ETable and ETree
-    accessible objects (the mail message list, and so on) do not clear it
-    when their page stops being the active one. The page tab itself has no
-    such bug, so its own selected state is the reliable check.
-    """
-    node = node.parent
-    while node is not None:
-        try:
-            if node.getRoleName() == "page tab":
-                return node.getState().contains(pyatspi.STATE_SELECTED)
-        except Exception:  # noqa: BLE001
-            return False
-        node = node.parent
-    return False
-
-
-def _source_selector(view):
-    """Return the source selector tree of `view`'s active page, or None.
-
-    The source selector sits in the left pane, the content pane in the
-    right. This function never reads the content pane. The content pane
-    can hold an ETable, and a read of its cells can hit a stock Evolution
-    crash while the server connection replaces a cell view
-    (gal-a11y-e-cell-text.c, GNOME/evolution#3170).
-    """
-    frame = window(view)
-    if frame is None:
-        return None
-    return next((tree for tree in descendants(frame, "tree table") if _in_selected_page(tree)), None)
-
-
 def select_first_source(account, view, kind):
     """Select the first source below the group of `account` in the source selector of `view`."""
 
     last = {"saw": "no probe"}
 
     def first_source():
-        tree = _source_selector(view)
-        if tree is None:
-            last["saw"] = f"no showing source selector of window {view!r}"
+        last["saw"] = f"no showing window {view!r}"
+        frame = window(view)
+        if frame is None:
             return None
-        # Each row also has cells with no name, for the icons.
-        cells = [c for c in descendants(tree, "table cell") if is_showing(c) and c.name]
+        cells = source_selector_cells(root=frame)
         names = [c.name for c in cells]
         last["saw"] = f"cells {names!r}"
         if account in names and names.index(account) + 1 < len(cells):

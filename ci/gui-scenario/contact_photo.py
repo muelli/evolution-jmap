@@ -35,6 +35,7 @@ from scenario import (
     say,
     screenshot,
     set_text,
+    source_selector_cells,
     text_field,
     text_of,
     wait_find,
@@ -150,11 +151,7 @@ def show_account_book():
     """Select the address book of the account, not the local "Personal" above it."""
 
     def jmap_book():
-        cells = [
-            cell
-            for cell in descendants(evolution(), "table cell")
-            if cell.name == "Personal" and is_showing(cell)
-        ]
+        cells = source_selector_cells(name="Personal")
         return cells[-1] if len(cells) > 1 else None
 
     wait_for(jmap_book, "the address book of the account").queryComponent().grabFocus()
