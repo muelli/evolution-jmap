@@ -220,10 +220,13 @@ pub fn probe_host(
 
 /// The address for the answer of [`probe_host`]: a bare host, an explicit port
 /// (0 if none), and whether to use TLS.
-struct Target {
-    host: String,
-    port: u16,
-    secure: bool,
+pub struct Target {
+    /// Bare hostname or IP address without a scheme or brackets.
+    pub host: String,
+    /// Explicit TCP port, or `0` to use the scheme default.
+    pub port: u16,
+    /// Whether to connect over TLS (`https`).
+    pub secure: bool,
 }
 
 /// Reads a `scheme://host:port` override from the answer of [`probe_host`].
@@ -750,7 +753,7 @@ unsafe fn add_results(
 /// # Safety
 ///
 /// `config_lookup` must be a valid `EConfigLookup`.
-unsafe fn add_password_result(config_lookup: *mut EConfigLookup, email: &str, target: &Target) {
+pub unsafe fn add_password_result(config_lookup: *mut EConfigLookup, email: &str, target: &Target) {
     let result = new_result(
         email,
         target,
