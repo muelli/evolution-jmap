@@ -118,7 +118,8 @@ race_top:^e_backend_set_online$
 race_top:^e_source_get_connection_status$
 race_top:^e_source_set_connection_status$
 # EDS: e_cache_change_revision calls gmtime, which returns a static buffer.
-# Each cache holds only its own lock. The race is real, and only EDS can fix it.
+# Each cache holds only its own lock. The race is real. EDS merge request 322
+# formats the time with GDateTime; remove the entry when CI has that fix.
 race:^e_cache_change_revision$
 # EDS: e_source_registry_debug_enabled (inlined into the print function)
 # reads ESR_DEBUG into a lazy static with no lock. Every thread computes the
