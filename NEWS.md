@@ -404,6 +404,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   Delegates, Filters or Vacation) could clip inside the page's own frame
   once the window was already open. Now the window grows to show the whole
   message.
+- A status message on an account editor page could leave a thin stray line
+  where a shorter, earlier message used to end. Now the page always
+  repaints in full when the message changes.
 - A share also shows sooner: when an address book or a calendar of the
   account gets the changed session state of the server in a response (on a
   sync or a save), the account looks for new shared accounts at once, also
