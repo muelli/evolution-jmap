@@ -19,3 +19,16 @@ leak:e_source_registry_set_default_for_extension_name
 # that call it at the same time both allocate the name, and one copy leaks.
 # The backend tests construct ESourceServerSide objects in parallel threads.
 leak:e_server_side_source_get_user_dir
+
+# False positive in fontconfig, the same stack as upstream issue
+# https://gitlab.freedesktop.org/fontconfig/fontconfig/-/issues/355 .
+# An FcPattern stores the address of its element array as an offset from
+# the pattern, not as a pointer. LeakSanitizer finds no pointer to the
+# array, so it reports the array and its value lists as leaked. The pattern
+# itself stays reachable from the default FcConfig. The report shows only
+# when no other memory holds a stale copy of the array address by chance.
+# The real frame is FcPatternObjectAddWithBinding. That function is not
+# exported, so the symbolizer names the nearest exported symbol instead:
+# FcPatternRemove in the Ubuntu 26.04 package (2.17.1-3ubuntu1). The
+# FcPattern struct comes from FcPatternCreate, so a real leak still shows.
+leak:FcPatternRemove
