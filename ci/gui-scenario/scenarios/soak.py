@@ -11,8 +11,12 @@ message list. Evolution runs with the main-loop stall watchdog
 (EVOLUTION_JMAP_STALL_MS).
 
 At each interval, the script records the RSS and the open file descriptors
-of each Evolution process of the session, and the stalls that the log shows.
-It writes the samples to soak-samples.csv. At the end, it stops the load,
+of each Evolution process of the session, the stalls that the log shows,
+and the free disk space of XDG_CACHE_HOME (a shared runner can fill the
+disk with another lane's build; GUI_SCENARIO_SOAK_DISK_FREE_MIN_KIB marks
+that as a likely cause, separate from a product defect, when the run ends
+with the floor already reached). It writes the samples to soak-samples.csv.
+At the end, it stops the load,
 lets Evolution sync, and quits Evolution through File/Quit. Then the cached
 rows of each folder that it read must match the server: the same ids, the
 same seen and flagged flags, and the same counts. The verdict is in
@@ -50,6 +54,11 @@ Settings, from the environment:
   GUI_SCENARIO_SOAK_RATE           server changes per second (default 1.0)
   GUI_SCENARIO_SOAK_STALL_FAIL_MS  a longer stall fails the run (default 1000)
   GUI_SCENARIO_SOAK_FAULTS         the faults to inject (default: none)
+  GUI_SCENARIO_SOAK_DISK_FREE_MIN_KIB  a floor for the host free disk space, in KiB
+                                   (default 524288, 512 MiB); at or below it when
+                                   the run ends, the summary notes that a host
+                                   disk condition, not a product defect, may be
+                                   the cause
   GUI_SCENARIO_SEED                seed of the load and of the reader
 """
 
@@ -85,6 +94,7 @@ from scenario import (
     wait_for,
     write_standalone_mail_account,
 )
+from soak_disk import disk_free_kib, low_disk_hint
 from soak_reader import Reader
 from soak_stalls import planned, stalls, stop_windows
 
@@ -95,6 +105,7 @@ DURATION = float(os.environ.get("GUI_SCENARIO_SOAK_DURATION") or "86400")
 INTERVAL = float(os.environ.get("GUI_SCENARIO_SOAK_INTERVAL") or "600")
 RATE = float(os.environ.get("GUI_SCENARIO_SOAK_RATE") or "1.0")
 STALL_FAIL_MS = int(os.environ.get("GUI_SCENARIO_SOAK_STALL_FAIL_MS") or "1000")
+DISK_FREE_MIN_KIB = int(os.environ.get("GUI_SCENARIO_SOAK_DISK_FREE_MIN_KIB") or str(512 * 1024))
 LOAD = os.environ.get("GUI_SCENARIO_SOAK_LOAD", "")
 FAULTS = os.environ.get("GUI_SCENARIO_SOAK_FAULTS") or ""
 SEED = int(os.environ.get("GUI_SCENARIO_SEED") or random.SystemRandom().randrange(1 << 32))
@@ -479,11 +490,13 @@ def run():
     # An AT-SPI call to a busy Evolution can fail with a GLib.GError timeout.
     reader = Reader(lambda: read_once(rng, folders), (ScenarioFailure, GLib.GError), reader_error, ScenarioFailure)
 
-    columns = ["elapsed_s", "pid", "process", "rss_kib", "fds", "stalls", "max_stall_ms", "reader_actions"]
+    columns = ["elapsed_s", "pid", "process", "rss_kib", "fds", "stalls", "max_stall_ms",
+               "reader_actions", "disk_free_kib"]
     all_stalls = []
     fallbacks = 0
     problems = []
     first, last, peak = {}, {}, {}
+    disk_samples = []
     with open(SAMPLES, "w", newline="", encoding="utf-8") as out:
         samples = csv.writer(out)
         samples.writerow(columns)
@@ -499,6 +512,8 @@ def run():
                     found = stalls(logs[0]) + stalls(logs[1])
                     fallbacks += sum(len(FALLBACK.findall(log)) for log in logs)
                     all_stalls.extend(found)
+                    free_kib = disk_free_kib(os.environ["XDG_CACHE_HOME"])
+                    disk_samples.append(free_kib)
                     for pid, name in sorted(session_pids().items()):
                         measured = usage(pid)
                         if measured is None:
@@ -508,12 +523,17 @@ def run():
                         last[key] = measured
                         peak[key] = tuple(max(a, b) for a, b in zip(peak.get(key, measured), measured))
                         samples.writerow([round(now - start), pid, name, *measured, len(found),
-                                          max((stall.ms for stall in found), default=0), reader.actions])
+                                          max((stall.ms for stall in found), default=0), reader.actions,
+                                          free_kib])
                     out.flush()
-                    say(f"sample at {now - start:.0f} s: {dict(last)}, stalls {[(stall.ms, stall.kind) for stall in found]}")
+                    say(f"sample at {now - start:.0f} s: {dict(last)}, stalls "
+                        f"{[(stall.ms, stall.kind) for stall in found]}, disk free {free_kib} KiB")
                     next_sample += INTERVAL
                 if usage(watched) is None:
                     problems.append(f"Evolution (pid {watched}) ended at {now - start:.0f} s")
+                    hint = low_disk_hint(disk_samples, DISK_FREE_MIN_KIB)
+                    if hint:
+                        problems.append(hint)
                     break
                 if load.poll() is not None:
                     break
@@ -538,6 +558,11 @@ def run():
         "faults": faults.records,
         "load": {key: load_summary().get(key) for key in ("total_changes", "stats")},
         "processes": {key: {"first": first[key], "last": last[key], "peak": peak[key]} for key in first},
+        "disk_free_kib": {
+            "first": disk_samples[0] if disk_samples else None,
+            "last": disk_samples[-1] if disk_samples else None,
+            "min": min(disk_samples) if disk_samples else None,
+        },
     }
     if not problems:
         say("load ended: the reader opens each folder once more, then File/Quit")
