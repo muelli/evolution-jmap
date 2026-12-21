@@ -105,6 +105,17 @@ the next one. A release candidate must use the version `0.8.0~rc1` in
 The repository keeps the last 30 nightly packages. Each one has a Sigstore
 attestation, like a release.
 
+## Debug symbols
+
+Each release from 0.8.2 on also has an `evolution-jmap-dbgsym` package. It
+carries the debug info a crash backtrace needs, and depends on the exact
+`evolution-jmap` build it was made from. The main package stays stripped,
+so installing it does not need the debug package. Install it with:
+
+```bash
+sudo apt install evolution-jmap-dbgsym
+```
+
 ## The key
 
 The key restricts trust to this repository. `Signed-By` makes `apt` accept
@@ -120,7 +131,10 @@ The release workflow runs after each release. The nightly workflow
 (`.github/workflows/nightly-deb.yml`) runs after each push to `master`. It
 builds a package and uploads it to one rolling pre-release, tagged
 `nightly`. Both workflows then call `apt-repo.yml`. This workflow downloads
-the `.deb` file of every GitHub release. The `nightly` pre-release goes into
+the `.deb` and, where a release has one, the `.ddeb` file of every GitHub
+release. `ci/apt-repo.sh` puts a `.ddeb` in the pool under a `.deb` name,
+since `apt` does not look for `.ddeb`; its `Package:` field still says
+`evolution-jmap-dbgsym`. The `nightly` pre-release goes into
 the `nightly` suite only. It builds the repository and the website (`website/`) with
 `ci/apt-repo.sh` and signs the repository. Then it publishes the result on GitHub Pages. The workflow also
 attests the index files (`Release`, `InRelease`, `Release.gpg` and
