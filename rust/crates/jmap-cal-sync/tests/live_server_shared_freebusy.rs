@@ -33,7 +33,7 @@
 //! advertise the principals capability. When a `_USER` variable is set, a
 //! missing `_PASSWORD` or `JMAP_LIVE_SERVER_URL` causes a panic.
 
-use jmap_cal_sync::{CalSync, SyncError};
+use jmap_cal_sync::CalSync;
 use jmap_proto::calendars::{Calendar, CalendarEvent};
 use jmap_proto::principals::PrincipalQueryFilter;
 use jmap_proto::session::{CAPABILITY_CALENDARS, CAPABILITY_PRINCIPALS};
@@ -159,30 +159,9 @@ fn free_busy_of_another_account_reflects_only_what_was_shared() {
         "2026-09-23T00:00:00Z".to_string(),
     );
 
-    let before = match sync.free_busy(std::slice::from_ref(&owner_address), &window.0, &window.1) {
-        Ok(before) => before,
-        Err(SyncError::Client(jmap_client::Error::Method(method_error)))
-            if method_error.error_type == "forbidden"
-                && method_error
-                    .description
-                    .as_deref()
-                    .is_some_and(|desc| desc.contains("disabled directory queries")) =>
-        {
-            eprintln!(
-                "skipping shared free/busy test: server disabled directory queries (RFC 9670 Section 2 policy)"
-            );
-            owner
-                .event_destroy(&owner_account_id, &created.id.expect("server-named event"))
-                .expect("CalendarEvent/set destroy failed against the real server (cleanup)");
-            owner
-                .calendar_destroy(&owner_account_id, &calendar_id)
-                .expect("Calendar/set destroy failed against the real server (cleanup)");
-            return;
-        }
-        Err(error) => {
-            panic!("free_busy failed against the real server (before any grant): {error:?}")
-        }
-    };
+    let before = sync
+        .free_busy(std::slice::from_ref(&owner_address), &window.0, &window.1)
+        .expect("free_busy failed against the real server (before any grant)");
     if !before.is_empty() {
         assert_eq!(
             before.len(),
@@ -209,10 +188,10 @@ fn free_busy_of_another_account_reflects_only_what_was_shared() {
         .free_busy(std::slice::from_ref(&owner_address), &window.0, &window.1)
         .expect("free_busy failed against the real server (after the grant)");
     if during.is_empty() {
-        // Cyrus Principal/query and Principal/getAvailability fail to locate shared calendar
-        // principals under unixhierarchysep: yes (CYRUS-RFC-FINDINGS.md Finding 19).
+        // The server refuses directory queries (Stalwart's default), or Cyrus fails to
+        // locate shared calendar principals under unixhierarchysep: yes (Finding 19).
         eprintln!(
-            "skipping shared free/busy assertions: server failed to locate shared principal (CYRUS-RFC-FINDINGS.md Finding 19)"
+            "skipping shared free/busy assertions: server disabled directory queries or failed to locate the shared principal"
         );
         owner
             .calendar_update(
