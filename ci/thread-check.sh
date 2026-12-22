@@ -68,6 +68,12 @@ export RUSTFLAGS="-Zsanitizer=thread -Cforce-frame-pointers=yes"
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$PWD/build/thread-check-target}
 export TSAN_OPTIONS="halt_on_error=0 second_deadlock_stack=1 ${THREAD_TSAN_OPTIONS:-}"
 
+# With TZ unset, each tzset() and mktime() call in glibc frees and copies the
+# zone name. glibc holds an internal lock for that, which ThreadSanitizer does
+# not see, so two threads that read the local time give a false report. This
+# value names the same zone file, and glibc then reads it only once.
+export TZ=${TZ:-:/etc/localtime}
+
 echo "== ThreadSanitizer: ${packages[*]} =="
 cd rust
 cargo "+$toolchain" --config 'build.rustc-wrapper=""' test --locked \
