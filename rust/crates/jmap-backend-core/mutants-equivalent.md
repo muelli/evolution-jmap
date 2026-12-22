@@ -92,6 +92,11 @@ dependency registered overrides this method to call the dependency's own
 the default is only reached by a type with no such dependency, for which
 one dummy `GType` in an otherwise-unread vec changes nothing observable.
 
+`register` is an `unsafe fn`, so cargo-mutants does not mutate it. A hand
+mutant that always takes the `GTypeModule` call survives, in the interface loop
+or for the type. GLib 2.88 makes the static call itself for a NULL module
+(`gtypemodule.c` lines 391 and 480), so both forms register the same type.
+
 ## `src/extension.rs`
 
 `Extension::interfaces`'s default body survives replaced with `vec![]`. The
