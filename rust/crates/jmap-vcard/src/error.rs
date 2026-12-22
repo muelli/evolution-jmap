@@ -6,6 +6,7 @@
 /// Classify why input is not a valid vCard.
 /// Treat unknown semantic fields as absent so partial contacts still load.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum VCardError {
     /// Input does not start with `BEGIN:VCARD`.
     NotAVCard,
