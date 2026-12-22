@@ -100,6 +100,8 @@ race_top:^camel_pstring_free$
 # Camel: cfs_schedule_info_release_timer reads CAMEL_FREE_INFOS into the
 # lazy statics know_can_do and can_do with no lock. Each thread holds the
 # lock of its own summary only. Every thread computes the same value.
+# EDS master removed the statics (fd3d27647, M!308, in no release yet).
+# Remove the entry when the CI image has an EDS with that commit.
 race_top:^cfs_schedule_info_release_timer$
 
 # Camel: camel_folder_summary_save reads the dirty flag before it takes the
