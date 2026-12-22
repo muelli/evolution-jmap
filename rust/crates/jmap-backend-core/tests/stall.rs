@@ -7,11 +7,11 @@
 //! handler for a process-wide signal. Each file in `tests/` gets its own
 //! process.
 
-use std::sync::mpsc;
+use std::sync::{Mutex, MutexGuard, mpsc};
 use std::time::{Duration, Instant};
 
 use glib_sys::{
-    GFALSE, GMainContext, g_idle_source_new, g_main_context_iteration, g_main_context_new,
+    GFALSE, GMainContext, GTRUE, g_idle_source_new, g_main_context_iteration, g_main_context_new,
     g_main_context_unref, g_source_attach, g_source_set_callback, g_source_unref, gboolean,
     gpointer,
 };
@@ -20,6 +20,15 @@ use jmap_backend_core::stall::{self, Stall};
 // Wide margins, so a busy test machine does not look like a stall.
 const LIMIT: Duration = Duration::from_millis(250);
 const BLOCK: Duration = Duration::from_millis(1000);
+
+/// Only one watchdog can run in a process, so each test that starts one holds this lock.
+static ONE_WATCHDOG: Mutex<()> = Mutex::new(());
+
+fn one_watchdog() -> MutexGuard<'static, ()> {
+    ONE_WATCHDOG
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 /// Blocks the thread that runs it. The test looks for this frame in the stack.
 #[inline(never)]
@@ -73,6 +82,7 @@ fn under_thread_sanitizer() -> bool {
 
 #[test]
 fn a_stall_over_the_limit_is_reported_with_its_duration_and_the_blocked_stack() {
+    let _one = one_watchdog();
     // SAFETY: a new context, owned by this test.
     let context = unsafe { g_main_context_new() };
     let (sender, stalls) = mpsc::channel::<Stall>();
@@ -127,6 +137,79 @@ fn a_stall_over_the_limit_is_reported_with_its_duration_and_the_blocked_stack() 
     watchdog.stop();
     // SAFETY: the watchdog removed its source; nothing else holds the context.
     unsafe { g_main_context_unref(context) };
+}
+
+/// Runs one dispatch of `context`. It waits for a source to be ready.
+fn dispatch_once(context: *mut GMainContext) {
+    // SAFETY: this thread is the only thread that iterates `context`.
+    unsafe { g_main_context_iteration(context, GTRUE) };
+}
+
+/// Starts a watchdog on a new context that sends each stall to the receiver.
+fn watched(limit: Duration) -> (*mut GMainContext, stall::Watchdog, mpsc::Receiver<Stall>) {
+    // SAFETY: a new context, owned by the test.
+    let context = unsafe { g_main_context_new() };
+    let (sender, stalls) = mpsc::channel::<Stall>();
+    // SAFETY: the test thread iterates `context` until the watchdog stops.
+    let watchdog = unsafe {
+        stall::watch(context, limit, move |stall| {
+            let _ = sender.send(stall);
+        })
+    }
+    .expect("the watchdog starts");
+    (context, watchdog, stalls)
+}
+
+/// Stops the watchdog and releases its context.
+fn finish(context: *mut GMainContext, watchdog: stall::Watchdog) {
+    watchdog.stop();
+    // SAFETY: the watchdog removed its source; nothing else holds the context.
+    unsafe { g_main_context_unref(context) };
+}
+
+/// The time before the loop runs for the first time is not a stall.
+/// Evolution can start the watchdog before its main loop runs.
+#[test]
+fn the_time_before_the_first_beat_is_not_a_stall() {
+    let _one = one_watchdog();
+    let (context, watchdog, stalls) = watched(LIMIT);
+
+    std::thread::sleep(BLOCK);
+    iterate_for(context, Duration::from_millis(300));
+    assert!(
+        stalls.try_recv().is_err(),
+        "a loop that started late has no stall"
+    );
+
+    finish(context, watchdog);
+}
+
+/// A beat comes once in each interval, so the reported stall excludes one interval.
+#[test]
+fn the_reported_duration_excludes_the_expected_interval() {
+    // The limit gives an interval of 250 ms, a wide margin for a busy machine.
+    let limit = Duration::from_secs(1);
+    let interval = limit / 4;
+    let block = Duration::from_secs(2);
+    let _one = one_watchdog();
+    let (context, watchdog, stalls) = watched(limit);
+
+    // The block starts directly after a beat, so the gap is the block plus a few milliseconds.
+    dispatch_once(context);
+    dispatch_once(context);
+    std::thread::sleep(block);
+    dispatch_once(context);
+    let stall = stalls
+        .recv_timeout(Duration::from_secs(2))
+        .expect("the blocked loop is reported");
+    assert!(
+        stall.duration >= block - interval - interval / 2 && stall.duration < block - interval / 2,
+        "a gap of {block:?} is a stall of about {:?}, reported {:?}",
+        block - interval,
+        stall.duration
+    );
+
+    finish(context, watchdog);
 }
 
 #[test]

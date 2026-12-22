@@ -23,15 +23,14 @@ internal no-op, which is not this crate's contract to pin.
 
 ## `src/mime.rs`
 
-`<impl Drop for Unwritable>::drop` survives replaced with `()`. The body
-frees the `GError` the value owns with `g_error_free`; under the mutant,
-an `Unwritable` built from `explained()` and never reported through
-`into_gerror` would leak that `GError` instead. No test in this crate or in
-`jmap-functional` can tell the two apart: `g_error_free` deallocates memory
-and has no other observable effect, and this project runs no sanitizer or
-leak checker (`ci/checks.sh` has no ASAN or valgrind pass) that would
-surface the leak. Pinning this would need memory instrumentation this
-project does not have, not a better test of this file's logic.
+`<impl Drop for Unwritable>::drop` survives replaced with `()` in the plain
+test run. Under the mutant, the unit test `a_failure_nobody_reports_frees_its_error`
+leaks its `GError`. The plain run has no leak checker, but the weekly leak
+check (`ci/leak-check.sh`) reports the leak: 33 bytes in 2 allocations.
+
+`write_message` is an `unsafe fn`, so cargo-mutants does not mutate it. By hand,
+`written >= 0` changed to `written > 0` survives. Camel writes at least the
+`MIME-Version` header for each message, so a write that succeeds never gives 0.
 
 ## `src/logging.rs`
 
@@ -236,6 +235,10 @@ None changes what a user or a test sees:
   blocks the signal does not occur here.
 - In the same wait, `<` changed to `<=`: the difference is one instant at the
   deadline.
+
+`beat` (`src/stall.rs`) is an `unsafe extern "C" fn`, so cargo-mutants does not
+mutate it. By hand, `blocked > shared.limit` changed to `>=` survives: the
+difference is one nanosecond at the limit.
 
 `<impl SettingValue for String>::new_cell` (`src/setting_extension.rs`)
 survives replaced with `Mutex::new("xyzzy".into())`. EDS overwrites the value
