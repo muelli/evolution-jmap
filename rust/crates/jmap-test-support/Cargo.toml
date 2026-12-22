@@ -17,7 +17,7 @@ workspace = true
 name = "jmap_test_support"
 
 [dependencies]
-evolution-jmap-client = { workspace = true }
+jmap-client = { workspace = true }
 
 [dev-dependencies]
 jmap-mock = { workspace = true }

@@ -79,7 +79,7 @@ const OWN_CRATE_TARGETS: &[&str] = &[
     "jmap_backend_core",
     "jmap_book_sync",
     "jmap_cal_sync",
-    "jmap_client",
+    "jmap_blocking",
     "jmap_collection_sync",
     "jmap_config",
     "jmap_config_module",
@@ -302,7 +302,7 @@ mod tests {
     fn a_bare_level_raises_only_our_own_crates() {
         let built = directive(Some("trace"));
         assert!(built.starts_with("warn,"), "{built}");
-        assert!(built.contains("jmap_client=trace"), "{built}");
+        assert!(built.contains("jmap_blocking=trace"), "{built}");
         assert!(built.contains("eds_sys=trace"), "{built}");
         assert!(!built.contains("tungstenite"), "{built}");
     }
@@ -389,7 +389,7 @@ mod tests {
                 "Request: GET /jmap/ws HTTP/1.1\r\nAuthorization: Bearer leaked-secret-token\r\n"
             );
             tracing::event!(
-                target: "jmap_client::client",
+                target: "jmap_blocking::client",
                 tracing::Level::TRACE,
                 "our own trace line"
             );

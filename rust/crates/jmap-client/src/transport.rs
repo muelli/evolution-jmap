@@ -21,6 +21,7 @@ pub struct CancelFlag {
 }
 
 impl CancelFlag {
+    /// A flag that is not cancelled.
     pub fn new() -> Self {
         Self::default()
     }
@@ -34,6 +35,7 @@ impl CancelFlag {
         }
     }
 
+    /// Cancels the operations that use this flag or a child of it.
     pub fn cancel(&self) {
         self.own.store(true, Ordering::SeqCst);
     }
@@ -44,6 +46,7 @@ impl CancelFlag {
         self.own.load(Ordering::SeqCst)
     }
 
+    /// Whether this flag or one of its parents is cancelled.
     pub fn is_cancelled(&self) -> bool {
         self.own.load(Ordering::SeqCst) || self.parent.as_ref().is_some_and(|p| p.is_cancelled())
     }
@@ -119,19 +122,27 @@ impl Drop for CancelScope {
     }
 }
 
+/// The HTTP method of a request. A [`Transport`] must support each one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HttpMethod {
+    /// `GET`.
     Get,
+    /// `POST`.
     Post,
 }
 
 /// A request as handed to the transport. Headers already include
 /// authorization and content type.
 pub struct HttpRequest<'a> {
+    /// The HTTP method.
     pub method: HttpMethod,
+    /// The absolute URL.
     pub url: &'a str,
+    /// The request headers, as name and value.
     pub headers: &'a [(String, String)],
+    /// The request body, if the request has one.
     pub body: Option<&'a [u8]>,
+    /// The flag that cancels the request, if the caller gave one.
     pub cancel: Option<&'a CancelFlag>,
     /// Maximum response body size in bytes.
     ///
@@ -140,9 +151,13 @@ pub struct HttpRequest<'a> {
     pub max_response_bytes: u64,
 }
 
+/// A response as the transport gives it back.
 pub struct HttpResponse {
+    /// The HTTP status code.
     pub status: u16,
+    /// The `Content-Type` header, if the response has one.
     pub content_type: Option<String>,
+    /// The response body.
     pub body: Vec<u8>,
     /// Final URL after following redirects.
     ///
@@ -154,8 +169,11 @@ pub struct HttpResponse {
 /// Errors a transport can produce; mapped onto [`crate::Error`] by the
 /// client.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum TransportError {
+    /// The [`CancelFlag`] of the request was cancelled.
     Cancelled,
+    /// Any other failure, with a message for people.
     Failed(String),
     /// No connection to the server: the name lookup or the connect failed.
     Unreachable(String),
@@ -163,6 +181,7 @@ pub enum TransportError {
     ///
     /// `limit` records the maximum allowed size from [`HttpRequest::max_response_bytes`].
     ResponseTooLarge {
+        /// The largest body allowed, in bytes.
         limit: u64,
     },
 }
@@ -182,7 +201,11 @@ impl std::fmt::Display for TransportError {
 
 impl std::error::Error for TransportError {}
 
+/// Sends HTTP requests for a [`crate::Client`].
+///
+/// Implement it to use another HTTP library, or to answer requests in tests.
 pub trait Transport: Send + Sync + 'static {
+    /// Sends `request` and returns the response, after any redirects.
     fn execute(&self, request: HttpRequest<'_>) -> Result<HttpResponse, TransportError>;
 
     /// As [`Transport::execute`], for a blob of about `bytes` bytes that may
@@ -319,6 +342,8 @@ mod ureq_transport {
             }
         }
 
+        /// A transport that uses `timeout` for the connect, each read, and the
+        /// whole request.
         pub fn new(timeout: Duration) -> Self {
             Self::with_timeouts(timeout, timeout, timeout)
         }

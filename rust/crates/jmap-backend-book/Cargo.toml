@@ -27,7 +27,7 @@ eds-sys = { workspace = true }
 jmap-backend-core = { workspace = true }
 jmap-config = { workspace = true }
 evolution-jmap-book-sync = { workspace = true }
-evolution-jmap-client = { workspace = true }
+jmap-client = { workspace = true }
 jmap-proto = { workspace = true }
 gio-sys = { workspace = true }
 glib-sys = { workspace = true }

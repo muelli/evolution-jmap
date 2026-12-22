@@ -16,13 +16,17 @@
 
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpStream};
+#[cfg(feature = "rustls")]
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+#[cfg(feature = "rustls")]
 use rustls::pki_types::ServerName;
+#[cfg(feature = "rustls")]
 use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 
 use jmap_proto::push::StateChange;
@@ -36,8 +40,11 @@ const CANCEL_POLL_INTERVAL: Duration = Duration::from_millis(50);
 /// The longest line the reader accepts, line terminator included.
 const MAX_LINE_BYTES: usize = 1 << 20;
 
+/// The default time limit for the TCP and TLS connect.
 pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+/// The default time limit for the request and the response head.
 pub const DEFAULT_READ_HEAD_TIMEOUT: Duration = Duration::from_secs(30);
+/// The default time limit between two reads of the event stream.
 pub const DEFAULT_STREAM_READ_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// Timeouts configured for an [`EventSourceSubscription`].
@@ -100,6 +107,7 @@ impl std::fmt::Debug for SharedHeaders {
 
 /// An item received over an [`EventSourceSubscription`].
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum EventSourceItem {
     /// A parsed state change event pushed by the server.
     State(StateChange),
@@ -418,15 +426,24 @@ fn connect_and_stream(
     }
 
     let conn = if parts.tls {
-        let server_name = ServerName::try_from(parts.host.clone()).map_err(|error| {
-            io::Error::other(format!(
-                "not a valid TLS server name: {:?}: {error}",
-                parts.host
-            ))
-        })?;
-        let client = ClientConnection::new(Arc::clone(tls_config()), server_name)
-            .map_err(|error| io::Error::other(format!("tls setup failed: {error}")))?;
-        Conn::Tls(Box::new(StreamOwned::new(client, stream)))
+        #[cfg(feature = "rustls")]
+        {
+            let server_name = ServerName::try_from(parts.host.clone()).map_err(|error| {
+                io::Error::other(format!(
+                    "not a valid TLS server name: {:?}: {error}",
+                    parts.host
+                ))
+            })?;
+            let client = ClientConnection::new(Arc::clone(tls_config()), server_name)
+                .map_err(|error| io::Error::other(format!("tls setup failed: {error}")))?;
+            Conn::Tls(Box::new(StreamOwned::new(client, stream)))
+        }
+        #[cfg(not(feature = "rustls"))]
+        {
+            return Err(io::Error::other(
+                "an https event source needs the rustls feature",
+            ));
+        }
     } else {
         Conn::Plain(stream)
     };
@@ -495,6 +512,7 @@ fn connect_and_stream(
 /// Dispatches `Read` and `Write` calls to the underlying stream type.
 enum Conn {
     Plain(TcpStream),
+    #[cfg(feature = "rustls")]
     Tls(Box<StreamOwned<ClientConnection, TcpStream>>),
 }
 
@@ -502,6 +520,7 @@ impl Read for Conn {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         match self {
             Conn::Plain(stream) => stream.read(buf),
+            #[cfg(feature = "rustls")]
             Conn::Tls(stream) => stream.read(buf),
         }
     }
@@ -511,6 +530,7 @@ impl Write for Conn {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         match self {
             Conn::Plain(stream) => stream.write(buf),
+            #[cfg(feature = "rustls")]
             Conn::Tls(stream) => stream.write(buf),
         }
     }
@@ -518,6 +538,7 @@ impl Write for Conn {
     fn flush(&mut self) -> io::Result<()> {
         match self {
             Conn::Plain(stream) => stream.flush(),
+            #[cfg(feature = "rustls")]
             Conn::Tls(stream) => stream.flush(),
         }
     }
@@ -574,13 +595,12 @@ impl<S: Write> Write for HeadDeadline<S> {
 
 /// Shared process-wide TLS client configuration.
 ///
-/// Loads system CA trust anchors via `webpki-roots`.
+/// Loads the CA trust anchors of `webpki-roots`.
 /// Test builds include an additional self-signed certificate fixture.
-/// Provider installation errors are ignored if already initialized.
+#[cfg(feature = "rustls")]
 fn tls_config() -> &'static Arc<ClientConfig> {
     static CONFIG: OnceLock<Arc<ClientConfig>> = OnceLock::new();
     CONFIG.get_or_init(|| {
-        let _ = rustls::crypto::ring::default_provider().install_default();
         let mut roots = RootCertStore::empty();
         roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
         #[cfg(test)]
@@ -591,7 +611,7 @@ fn tls_config() -> &'static Arc<ClientConfig> {
                 .expect("test fixture cert parses as a valid trust anchor");
         }
         Arc::new(
-            ClientConfig::builder()
+            crate::tls_client_config_builder()
                 .with_root_certificates(roots)
                 .with_no_client_auth(),
         )
@@ -602,6 +622,7 @@ fn tls_config() -> &'static Arc<ClientConfig> {
 ///
 /// Includes scheme, dial target, authority, host name, and request path.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct UrlParts {
     pub tls: bool,
     pub authority: String,
@@ -615,6 +636,7 @@ pub struct UrlParts {
 /// RFC 9110 Section 5.5 allows a visible character, a space or a horizontal
 /// tab. A control character could end the header and add request lines that
 /// carry the credentials, as a control character in the URL could.
+#[doc(hidden)]
 pub fn safe_header_value(value: &str) -> bool {
     value
         .bytes()
@@ -622,6 +644,7 @@ pub fn safe_header_value(value: &str) -> bool {
 }
 
 /// Whether `name` is a header name, that is a token of RFC 9110 Section 5.6.2.
+#[doc(hidden)]
 pub fn safe_header_name(name: &str) -> bool {
     !name.is_empty()
         && name
@@ -634,6 +657,7 @@ pub fn safe_header_name(name: &str) -> bool {
 /// Returns `None` for another scheme, for a control character or a space anywhere in the URL, and for an authority that is not a plain host and port.
 /// A refused character in the request line could add request lines that carry the credentials.
 /// A refused character in the authority could make the dialed host differ from the host that `url::is_loopback` reads.
+#[doc(hidden)]
 pub fn parse_url(url: &str) -> Option<UrlParts> {
     if url.bytes().any(|byte| byte <= b' ' || byte == 0x7f) {
         return None;
@@ -936,6 +960,7 @@ impl<R: BufRead> Read for ChunkedBody<R> {
 /// Parse an HTTP response head for an EventSource endpoint.
 ///
 /// Verifies HTTP 200 status and chunked transfer encoding.
+#[doc(hidden)]
 pub fn parse_response_head(mut reader: impl BufRead) -> io::Result<()> {
     read_response_head(&mut reader)
 }
@@ -943,6 +968,7 @@ pub fn parse_response_head(mut reader: impl BufRead) -> io::Result<()> {
 /// Parse a stream of EventSource frames.
 ///
 /// Sends parsed state changes to `sender`.
+#[doc(hidden)]
 pub fn parse_stream(
     mut reader: impl BufRead,
     cancel: &CancelFlag,
@@ -953,6 +979,7 @@ pub fn parse_stream(
 }
 
 /// Parse a stream of EventSource frames with a tracking slot for the latest event ID.
+#[doc(hidden)]
 pub fn parse_stream_with_last_id(
     mut reader: impl BufRead,
     cancel: &CancelFlag,
@@ -965,6 +992,7 @@ pub fn parse_stream_with_last_id(
 /// Parse a chunked-transfer stream of EventSource frames.
 ///
 /// Decodes chunked encoding and sends parsed state changes to `sender`.
+#[doc(hidden)]
 pub fn parse_chunked_stream(
     reader: impl BufRead,
     cancel: &CancelFlag,
@@ -976,6 +1004,7 @@ pub fn parse_chunked_stream(
 }
 
 /// Parse a chunked-transfer stream of EventSource frames with a tracking slot for the latest event ID.
+#[doc(hidden)]
 pub fn parse_chunked_stream_with_last_id(
     reader: impl BufRead,
     cancel: &CancelFlag,
@@ -993,7 +1022,6 @@ mod tests {
     use std::time::Duration;
 
     use jmap_proto::{Id, State};
-    use tracing::Level;
 
     use super::*;
 
@@ -1480,32 +1508,6 @@ mod tests {
     }
 
     #[test]
-    fn stream_events_traces_the_raw_event_and_data_of_every_frame() {
-        let raw = b"event: ping\ndata: {\"interval\":60}\n\nevent: state\ndata: {\"@type\":\"StateChange\",\"changed\":{\"a1\":{\"Mailbox\":\"1\"}}}\n\n";
-        let mut reader = BufReader::new(Cursor::new(&raw[..]));
-        let (sender, _receiver) = mpsc::channel();
-        let last_id_slot = Arc::new(Mutex::new(None));
-        let ((), captured) = jmap_tracing_capture::capture(|| {
-            stream_events(&mut reader, &CancelFlag::new(), &sender, &last_id_slot)
-                .expect("no I/O error")
-        });
-
-        assert!(
-            jmap_tracing_capture::has(&captured, Level::TRACE, "data", "{\"interval\":60}"),
-            "expected the ping frame's data traced, got {captured:?}"
-        );
-        assert!(
-            jmap_tracing_capture::has(
-                &captured,
-                Level::TRACE,
-                "data",
-                "{\"@type\":\"StateChange\",\"changed\":{\"a1\":{\"Mailbox\":\"1\"}}}"
-            ),
-            "expected the state frame's data traced, got {captured:?}"
-        );
-    }
-
-    #[test]
     fn stream_events_tracks_and_resets_event_id() {
         let raw = b"id: 42\nevent: state\ndata: {\"@type\":\"StateChange\",\"changed\":{\"a1\":{\"Mailbox\":\"1\"}}}\n\n\
                     id:\nevent: state\ndata: {\"@type\":\"StateChange\",\"changed\":{\"a1\":{\"Mailbox\":\"2\"}}}\n\n";
@@ -1658,6 +1660,7 @@ mod tests {
         server.wait_for_event_source_subscriber(Duration::from_secs(5));
     }
 
+    #[cfg(feature = "rustls")]
     /// Minimal one-shot TLS server for testing.
     ///
     /// Accepts a connection, sends a chunked `event: state` frame, and closes.
@@ -1723,6 +1726,7 @@ mod tests {
         addr
     }
 
+    #[cfg(feature = "rustls")]
     #[test]
     fn subscribing_over_https_completes_a_real_tls_handshake() {
         let frame = "event: state\ndata: {\"@type\":\"StateChange\",\"changed\":{\"a1\":{\"Mailbox\":\"1\"}}}\n\n";

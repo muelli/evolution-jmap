@@ -31,6 +31,7 @@ use crate::websocket::{
 
 /// Active transport mode for a JMAP client session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum TransportMode {
     /// Requests and push use the active RFC 8887 WebSocket connection.
     WebSocket,
@@ -71,6 +72,7 @@ impl Default for WebSocketTransportConfig {
 
 /// An event produced by [`UnifiedPushSubscription`].
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum UnifiedPushItem {
     /// A `StateChange` delivered over either the shared WebSocket or the
     /// fallback EventSource stream.

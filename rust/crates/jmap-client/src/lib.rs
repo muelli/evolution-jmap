@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 #![forbid(unsafe_code)]
+#![warn(missing_docs)]
 
 //! Blocking JMAP client.
 //!
@@ -19,8 +20,8 @@
 //!
 //! ```rust
 //! use std::time::Duration;
-//! use jmap_client::{Client, Credentials};
-//! use jmap_client::transport::{HttpRequest, HttpResponse, Transport, TransportError};
+//! use jmap_blocking::{Client, Credentials};
+//! use jmap_blocking::transport::{HttpRequest, HttpResponse, Transport, TransportError};
 //!
 //! struct MockTransport;
 //!
@@ -126,9 +127,7 @@ pub use ws_transport::{
 };
 
 pub use changes::ChangeSet;
-pub use client::{
-    Client, ClientBuilder, Credentials, rebase_urls_from_env, websocket_enabled_from_env,
-};
+pub use client::{Client, ClientBuilder, Credentials};
 pub use error::Error;
 pub use eventsource::{
     EventSourceItem, EventSourceSubscription, EventSourceTimeouts, SharedHeaders, expand_url,
@@ -142,6 +141,23 @@ pub use sieve::{Activation, SieveSetErrorKind, set_error_kind};
 pub use transfer::{BlobTransferPath, CrossAccountEmailTransfer, CrossAccountTransferOutcome};
 pub use transport::CancelFlag;
 pub use url::{origin, origin_of, split_http_scheme};
+
+/// Compiles and runs the examples of the README as doctests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+pub struct ReadmeDoctests;
+
+/// Starts a rustls client configuration with the `ring` provider. The
+/// provider is passed in, so the process-wide default does not matter.
+#[cfg(feature = "rustls")]
+pub(crate) fn tls_client_config_builder()
+-> rustls::ConfigBuilder<rustls::ClientConfig, rustls::WantsVerifier> {
+    rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .expect("the ring provider supports the default TLS versions")
+}
 
 /// Compute the next exponential backoff delay, doubling `current` and capping
 /// the result at `max`.

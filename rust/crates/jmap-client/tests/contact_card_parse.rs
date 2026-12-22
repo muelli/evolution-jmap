@@ -5,7 +5,7 @@
 //! uploaded vCard blob turns into a `ContactCard`, without being filed into
 //! any address book.
 
-use jmap_client::{Client, Credentials};
+use jmap_blocking::{Client, Credentials};
 use jmap_proto::blob::{BlobUploadRequest, UploadBlob};
 use jmap_proto::contacts::ContactCardParseRequest;
 

@@ -18,11 +18,11 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use jmap_client::eventsource::{
+use jmap_blocking::eventsource::{
     ALL_TYPES, DEFAULT_CONNECT_TIMEOUT, DEFAULT_READ_HEAD_TIMEOUT, DEFAULT_STREAM_READ_TIMEOUT,
     EventSourceItem, EventSourceSubscription, EventSourceTimeouts, SharedHeaders, expand_url,
 };
-use jmap_client::transport::CancelFlag;
+use jmap_blocking::transport::CancelFlag;
 use jmap_proto::push::StateChange;
 use jmap_proto::{Id, State};
 

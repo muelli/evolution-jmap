@@ -370,12 +370,12 @@ impl PushRefresh {
             false,
             accounts,
             types,
-            move || {
-                Some(match subscription.recv_item_timeout(POLL_INTERVAL)? {
-                    EventSourceItem::State(change) => PushEvent::State(change),
-                    EventSourceItem::Reconnected { .. } => PushEvent::Reconnected,
-                    EventSourceItem::Connected => PushEvent::Connected,
-                })
+            move || match subscription.recv_item_timeout(POLL_INTERVAL)? {
+                EventSourceItem::State(change) => Some(PushEvent::State(change)),
+                EventSourceItem::Reconnected { .. } => Some(PushEvent::Reconnected),
+                EventSourceItem::Connected => Some(PushEvent::Connected),
+                // An item that a later library version added means nothing here.
+                _ => None,
             },
             refresh,
         )
@@ -398,12 +398,12 @@ impl PushRefresh {
             true,
             accounts,
             types,
-            move || {
-                Some(match subscription.recv_item_timeout(POLL_INTERVAL)? {
-                    WebSocketPushItem::State { change, .. } => PushEvent::State(change),
-                    WebSocketPushItem::Reconnected { .. } => PushEvent::Reconnected,
-                    WebSocketPushItem::Connected => PushEvent::Connected,
-                })
+            move || match subscription.recv_item_timeout(POLL_INTERVAL)? {
+                WebSocketPushItem::State { change, .. } => Some(PushEvent::State(change)),
+                WebSocketPushItem::Reconnected { .. } => Some(PushEvent::Reconnected),
+                WebSocketPushItem::Connected => Some(PushEvent::Connected),
+                // An item that a later library version added means nothing here.
+                _ => None,
             },
             refresh,
         )

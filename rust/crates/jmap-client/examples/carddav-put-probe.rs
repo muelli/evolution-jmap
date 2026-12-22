@@ -9,7 +9,7 @@
 // field by field. Mirrors caldav-put-probe.rs's shape for calendars.
 //
 // Usage:
-//   cargo run -p evolution-jmap-client --example carddav-put-probe -- \
+//   cargo run -p jmap-blocking --example carddav-put-probe -- \
 //       <origin> <user> <password>
 
 use std::collections::{BTreeMap, BTreeSet};

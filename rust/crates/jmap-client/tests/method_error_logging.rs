@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Verify tracing levels emitted by `jmap_client::Client` for method call
+//! Verify tracing levels emitted by `jmap_blocking::Client` for method call
 //! failures.
 //!
 //! Cancellations and method errors that callers handle as normal control flow
@@ -10,10 +10,10 @@
 
 use std::sync::{Arc, Mutex};
 
-use jmap_client::transport::{
+use jmap_blocking::transport::{
     CancelFlag, HttpMethod, HttpRequest, HttpResponse, Transport, TransportError,
 };
-use jmap_client::{Client, Credentials, CrossAccountEmailTransfer, Error};
+use jmap_blocking::{Client, Credentials, CrossAccountEmailTransfer, Error};
 use jmap_mock::{EmailSeed, MockServer};
 use jmap_proto::error::method;
 use jmap_proto::principals::PrincipalQueryFilter;

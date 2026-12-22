@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::Duration;
 
-use jmap_client::transport::{HttpMethod, HttpRequest, Transport, UreqTransport};
+use jmap_blocking::transport::{HttpMethod, HttpRequest, Transport, UreqTransport};
 
 /// Read one request head. Return false when the client closed the connection.
 fn read_request(stream: &mut TcpStream) -> bool {

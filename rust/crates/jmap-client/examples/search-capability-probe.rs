@@ -7,10 +7,10 @@
 // Prints PASS or FAIL per check and exits non-zero on any failure.
 //
 // Usage:
-//   cargo run -p evolution-jmap-client --example search-capability-probe -- \
+//   cargo run -p jmap-blocking --example search-capability-probe -- \
 //       <origin> <user> <password>
 
-use jmap_client::{Client, Credentials};
+use jmap_blocking::{Client, Credentials};
 use jmap_proto::mail::{EmailImport, EmailQueryFilter};
 
 const MAIL: &str = "urn:ietf:params:jmap:mail";

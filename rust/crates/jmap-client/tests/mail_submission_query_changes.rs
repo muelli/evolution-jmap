@@ -5,7 +5,7 @@
 //! (RFC 8620 §5.2): the two ways to discover submissions after the fact,
 //! independent of `EmailSubmission/set`'s own create/cancel.
 
-use jmap_client::{Client, Credentials};
+use jmap_blocking::{Client, Credentials};
 use jmap_mock::{EmailSeed, MockServer};
 use jmap_proto::mail::{
     Email, EmailAddress, EmailBodyPart, EmailBodyValue, EmailSubmissionQueryFilter, Envelope,

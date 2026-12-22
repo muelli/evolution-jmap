@@ -4,7 +4,7 @@
 //! Sending email: draft creation + submission in one request, envelope
 //! derivation, onSuccessUpdateEmail, and rejection paths.
 
-use jmap_client::{Client, Credentials, Error, limits};
+use jmap_blocking::{Client, Credentials, Error, limits};
 use jmap_mock::MockServer;
 use jmap_proto::Id;
 use jmap_proto::mail::{
@@ -191,7 +191,7 @@ fn submit_email_tolerates_a_server_that_omits_identity_and_email_id() {
 
     let message = b"From: alice@example.com\r\nTo: bob@example.com\r\nSubject: Ping\r\n\r\nHi\r\n";
     let upload = client
-        .upload_blob(&account_id, "message/rfc822", message.to_vec())
+        .upload_blob(&account_id, "message/rfc822", message)
         .unwrap();
     let imported = client
         .email_import(&account_id, &EmailImport::new(upload.blob_id, inbox))
@@ -298,7 +298,7 @@ fn ready_to_submit(server: &MockServer) -> (Client, Id, Id) {
 
     let message = b"From: alice@example.com\r\nTo: bob@example.com\r\nSubject: Ping\r\n\r\nHi\r\n";
     let upload = client
-        .upload_blob(&account_id, "message/rfc822", message.to_vec())
+        .upload_blob(&account_id, "message/rfc822", message)
         .unwrap();
     let imported = client
         .email_import(&account_id, &EmailImport::new(upload.blob_id, inbox))
@@ -495,7 +495,7 @@ fn a_pending_submission_can_be_canceled() {
 /// is the regression trap. Raw request, since the client no longer can.
 #[test]
 fn a_client_set_send_at_is_refused_as_server_set() {
-    use jmap_client::transport::{HttpMethod, HttpRequest, Transport, UreqTransport};
+    use jmap_blocking::transport::{HttpMethod, HttpRequest, Transport, UreqTransport};
 
     let server = MockServer::builder().max_delayed_send(3600).start();
     let account_id = server.account_id();

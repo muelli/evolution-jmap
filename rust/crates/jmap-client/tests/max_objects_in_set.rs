@@ -6,8 +6,10 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use jmap_client::transport::{HttpRequest, HttpResponse, Transport, TransportError, UreqTransport};
-use jmap_client::{Client, Credentials, Error};
+use jmap_blocking::transport::{
+    HttpRequest, HttpResponse, Transport, TransportError, UreqTransport,
+};
+use jmap_blocking::{Client, Credentials, Error};
 use jmap_mock::{EmailSeed, MockServer};
 use jmap_proto::Id;
 use jmap_proto::calendars::{Calendar, CalendarEvent, CalendarEventSetRequest};
@@ -523,10 +525,10 @@ mod proptests {
     use std::collections::{BTreeMap, HashMap, HashSet};
     use std::sync::{Arc, Mutex};
 
-    use jmap_client::transport::{
+    use jmap_blocking::transport::{
         HttpRequest, HttpResponse, Transport, TransportError, UreqTransport,
     };
-    use jmap_client::{Client, Credentials};
+    use jmap_blocking::{Client, Credentials};
     use jmap_mock::MockServer;
     use jmap_proto::calendars::{CalendarEvent, CalendarEventSetRequest};
     use jmap_proto::methods::SetRequest;

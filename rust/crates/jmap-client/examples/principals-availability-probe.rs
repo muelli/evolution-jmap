@@ -6,12 +6,12 @@
 // `Client::single_call` prints raw JSON before testing the typed wrapper.
 //
 // Usage:
-//   cargo run -p evolution-jmap-client --example principals-availability-probe -- \
+//   cargo run -p jmap-blocking --example principals-availability-probe -- \
 //       <origin> <user> <password>
 // e.g.
 //   ... -- http://stalwart-1....internal:8080 agent1@agent-avail-probe.test '...'
 
-use jmap_client::{Client, Credentials};
+use jmap_blocking::{Client, Credentials};
 use jmap_proto::calendars::CalendarEvent;
 use jmap_proto::principals::PrincipalQueryFilter;
 use jmap_proto::session::{CAPABILITY_CALENDARS, CAPABILITY_CORE, CAPABILITY_PRINCIPALS};

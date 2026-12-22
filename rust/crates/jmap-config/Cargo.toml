@@ -43,7 +43,7 @@ evolution-jmap-collection-sync = { workspace = true }
 # The discovery and registration calls of `oauth2_setup`: the RFC 8414/7591
 # client that `jmap_backend_collection` also links. It is the only part of this
 # crate that uses the network directly, not through an `ESource`.
-evolution-jmap-client = { workspace = true }
+jmap-client = { workspace = true }
 glib-sys = { workspace = true }
 # The `GCancellable` argument of `EConfigLookupWorker::run`, connected to a
 # `CancelFlag` through `jmap_backend_core::cancel::CancelBridge`.

@@ -13,8 +13,8 @@ use std::sync::{Arc, Barrier, RwLock};
 use std::thread;
 use std::time::Duration;
 
-use jmap_client::transport::{CancelFlag, HttpRequest, HttpResponse, Transport, TransportError};
-use jmap_client::{Client, Credentials, Error};
+use jmap_blocking::transport::{CancelFlag, HttpRequest, HttpResponse, Transport, TransportError};
+use jmap_blocking::{Client, Credentials, Error};
 use jmap_proto::Id;
 use serde_json::json;
 
@@ -254,7 +254,7 @@ fn concurrent_uploads_are_bounded_to_max_concurrent_upload() {
         let c = Arc::clone(&client);
         handles.push(common::BoundedThread::spawn("conc-upload", move || {
             let account_id = Id::new("acc1");
-            c.upload_blob_slice(&account_id, "text/plain", format!("payload {i}").as_bytes())
+            c.upload_blob(&account_id, "text/plain", format!("payload {i}").as_bytes())
         }));
     }
 

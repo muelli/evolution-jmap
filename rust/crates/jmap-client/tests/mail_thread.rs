@@ -3,7 +3,7 @@
 
 //! `Thread/get` (RFC 8621 §3.1) tests.
 
-use jmap_client::{Client, Credentials};
+use jmap_blocking::{Client, Credentials};
 use jmap_mock::{EmailSeed, MockServer};
 use jmap_proto::Id;
 use jmap_proto::mail::role;

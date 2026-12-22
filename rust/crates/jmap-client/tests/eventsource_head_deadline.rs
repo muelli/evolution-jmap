@@ -11,8 +11,8 @@ use std::sync::atomic::Ordering;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use jmap_client::eventsource::{EventSourceSubscription, EventSourceTimeouts, SharedHeaders};
-use jmap_client::transport::CancelFlag;
+use jmap_blocking::eventsource::{EventSourceSubscription, EventSourceTimeouts, SharedHeaders};
+use jmap_blocking::transport::CancelFlag;
 
 #[test]
 fn a_response_head_that_drips_header_lines_ends_at_the_head_timeout() {

@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use jmap_client::{Client, Credentials};
+use jmap_blocking::{Client, Credentials};
 use jmap_proto::Id;
 use jmap_proto::blob::{
     BlobGetRequest, BlobLookupRequest, BlobUploadRequest, DataSource, UploadBlob,

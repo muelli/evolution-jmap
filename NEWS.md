@@ -437,6 +437,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   info. With it installed, gdb in the sandbox shows source files and lines.
 - The user guide has a new section, "Report a crash". It tells how to
   install the debug package of each channel and how to get a backtrace.
+- The log filter name of the JMAP client code is now `jmap_blocking`. It was
+  `jmap_client`. Change a filter such as
+  `EVOLUTION_JMAP_LOG=warn,jmap_client=trace` to
+  `EVOLUTION_JMAP_LOG=warn,jmap_blocking=trace`.
 
 ## 0.8.1 (2026-12-05)
 

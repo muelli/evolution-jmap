@@ -12,7 +12,7 @@
 //! `#`, `?`, `/` or a space that is pasted in verbatim does not name the blob
 //! it came from: it names a different URL.
 
-use jmap_client::{Client, Credentials, limits};
+use jmap_blocking::{Client, Credentials, limits};
 use jmap_mock::{AccountState, Blob, MockServer};
 use jmap_proto::Id;
 
@@ -107,7 +107,7 @@ fn an_account_id_with_url_syntax_uploads_and_downloads() {
 
 #[test]
 fn dot_and_dot_dot_values_are_percent_encoded_so_they_never_form_dot_segments() {
-    use jmap_client::transport::{HttpRequest, HttpResponse, Transport, TransportError};
+    use jmap_blocking::transport::{HttpRequest, HttpResponse, Transport, TransportError};
     use serde_json::json;
     use std::sync::{Arc, Mutex};
 
@@ -158,7 +158,7 @@ fn dot_and_dot_dot_values_are_percent_encoded_so_they_never_form_dot_segments() 
         .unwrap();
 
     client
-        .upload_blob_slice(&Id::new(".."), "application/octet-stream", b"data")
+        .upload_blob(&Id::new(".."), "application/octet-stream", b"data")
         .unwrap();
     client
         .download_blob(&Id::new("."), &Id::new(".."), "..", 1024)

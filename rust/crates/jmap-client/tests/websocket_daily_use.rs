@@ -27,7 +27,7 @@ use std::sync::{Arc, Barrier, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use jmap_client::{
+use jmap_blocking::{
     Client, Credentials, Error, TransportMode, WebSocketKeepalive, WebSocketLimits,
     WebSocketTimeouts, WebSocketTransportConfig,
 };
@@ -361,7 +361,7 @@ fn in_flight_mutations_set_copy_import_and_mixed_never_retry_after_send() {
     // 2. Email/import dropped after dispatch: must return Err, never retry.
     let raw = b"From: alice@example.com\r\nTo: bob@example.com\r\nSubject: Once\r\n\r\nHello\r\n";
     let uploaded = client
-        .upload_blob(&account_id, "message/rfc822", raw.to_vec())
+        .upload_blob(&account_id, "message/rfc822", raw)
         .expect("upload blob");
     warm_ws(&client, &server);
     let http_before = server.api_requests();

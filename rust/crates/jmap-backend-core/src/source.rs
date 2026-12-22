@@ -382,12 +382,19 @@ pub enum ConnectTarget {
 /// connection. Thus the environment variable stays a process-wide override
 /// for the `--features live-server` harness and the committed probes, and
 /// each account can opt in or out on its own.
+///
+/// `EVOLUTION_JMAP_WEBSOCKET` set to `0`, `false`, `no`, or `off` turns the
+/// RFC 8887 WebSocket transport off, for troubleshooting.
 pub fn connect(
     target: &ConnectTarget,
     rebase_urls: bool,
     credentials: jmap_client::Credentials,
 ) -> Result<jmap_client::Client, jmap_client::Error> {
-    let rebase = rebase_urls || jmap_client::rebase_urls_from_env();
+    let rebase = rebase_urls || crate::rebase::rebase_urls_from_env();
+    let mut builder = jmap_client::Client::builder().rebase_urls_to_origin(rebase);
+    if !websocket_enabled(std::env::var("EVOLUTION_JMAP_WEBSOCKET").ok().as_deref()) {
+        builder = builder.use_websocket(false);
+    }
     match target {
         ConnectTarget::Origin(origin) => {
             tracing::debug!(
@@ -395,9 +402,7 @@ pub fn connect(
                 rebase,
                 "connecting to JMAP origin"
             );
-            jmap_client::Client::builder()
-                .rebase_urls_to_origin(rebase)
-                .connect(origin, credentials)
+            builder.connect(origin, credentials)
         }
         ConnectTarget::Domain(domain) => {
             tracing::debug!(
@@ -405,12 +410,24 @@ pub fn connect(
                 rebase,
                 "connecting to JMAP domain via SRV autodiscovery"
             );
-            jmap_client::Client::builder()
-                .rebase_urls_to_origin(rebase)
+            builder
                 .resolver(crate::resolver::SystemResolver)
                 .connect_domain(domain, credentials)
         }
     }
+}
+
+/// Whether the value of `EVOLUTION_JMAP_WEBSOCKET` allows the WebSocket
+/// transport.
+fn websocket_enabled(value: Option<&str>) -> bool {
+    !matches!(
+        value.map(str::trim),
+        Some(v)
+            if v == "0"
+                || v.eq_ignore_ascii_case("false")
+                || v.eq_ignore_ascii_case("no")
+                || v.eq_ignore_ascii_case("off")
+    )
 }
 
 /// Decides the [`ConnectTarget`] for a JMAP client, and refuses the two ways
@@ -698,6 +715,16 @@ mod tests {
     use jmap_tracing_capture::capture;
 
     use super::*;
+
+    #[test]
+    fn websocket_env_turns_the_transport_off_only_for_false_values() {
+        for value in [None, Some(""), Some("1"), Some("true"), Some("yes")] {
+            assert!(websocket_enabled(value), "{value:?}");
+        }
+        for value in ["0", " 0 ", "false", "FALSE", "no", "OFF"] {
+            assert!(!websocket_enabled(Some(value)), "{value:?}");
+        }
+    }
 
     #[test]
     fn an_ipv6_literal_is_bracketed_and_a_name_is_not() {
