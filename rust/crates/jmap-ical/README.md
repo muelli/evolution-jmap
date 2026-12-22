@@ -72,6 +72,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
+## Example: import a file into a JMAP calendar
+
+`ical_to_event` puts the `UID` of the file into `id`. That is not an id of your
+server. Move it to `uid`, so that later updates and replies find the event:
+
+```rust
+use jmap_ical::ical_to_event;
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let text = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Example//EN\r\n\
+        BEGIN:VEVENT\r\nUID:lunch-1@example.org\r\nSUMMARY:Lunch\r\n\
+        DTSTART:20260112T120000Z\r\nDURATION:PT1H\r\n\
+        END:VEVENT\r\nEND:VCALENDAR\r\n";
+
+    let mut event = ical_to_event(text)?;
+    let from_file = event.id.take().map(|id| id.to_string());
+    event.uid = event.uid.take().or(from_file);
+    assert_eq!(event.uid.as_deref(), Some("lunch-1@example.org"));
+
+    // Set `calendar_ids`, and send the event in `CalendarEvent/set`.
+    Ok(())
+}
+```
+
 ## Example: save an edit and lose nothing
 
 iCalendar cannot show all data of a JSCalendar event. If you replace the event on
