@@ -9,28 +9,48 @@ use std::str::FromStr;
 /// Hostile server scenario to simulate an adversarial or broken server.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum HostileScenario {
+    /// Answers every API request with a response of about 10 MB.
     OversizedResponse,
+    /// Answers API requests with JSON nested 10,000 levels deep.
     DeepJson,
+    /// Answers API requests with a query response whose numbers are negative or too large.
     NumbersOutOfRange,
+    /// Answers `Email/query` with ids that contain path separators, NUL, and control characters.
     DangerousIds,
+    /// Reports a wrong size for each upload and serves other bytes for each download.
     BlobSizeMismatch,
+    /// Advertises API, download, upload, and EventSource URLs on another origin.
     SessionUrlsOtherOrigin,
+    /// Advertises `file:` URLs for API, download, upload, and EventSource.
     SessionUrlsFile,
+    /// Redirects API requests to another origin with HTTP 307.
     RedirectOtherOrigin,
+    /// Gives every method response a method call id that the request did not use.
     WrongMethodCallId,
+    /// Gives all method responses the same method call id.
     DuplicateMethodCallId,
+    /// Sends the method responses in reverse order.
     OutOfOrderResponses,
+    /// Answers every API request with the first response again.
     ReplayedResponse,
+    /// Makes the session state go backwards from one response to the next.
     StateBackwards,
+    /// Sends an EventSource state change for an unknown account and unknown types.
     EventsourceUnknown,
+    /// Adds a second account whose objects have the same ids as objects of the first account.
     CollidingAccountObjectIds,
+    /// Answers `serverFail` to every method of an advertised capability.
     FailingAdvertisedCapability,
+    /// Puts an invalid UTF-8 byte in a JSON string of a method response.
     InvalidUtf8MethodResponse,
+    /// Puts an invalid UTF-8 byte in an EventSource line.
     InvalidUtf8EventSource,
+    /// Does both `InvalidUtf8MethodResponse` and `InvalidUtf8EventSource`.
     InvalidUtf8,
 }
 
 impl HostileScenario {
+    /// Returns the name that `jmap-mockd --hostile` takes.
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::OversizedResponse => "oversized-response",
@@ -62,6 +82,7 @@ impl fmt::Display for HostileScenario {
     }
 }
 
+/// Error for an unknown hostile scenario name. Holds the name.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ParseHostileScenarioError(pub String);
 

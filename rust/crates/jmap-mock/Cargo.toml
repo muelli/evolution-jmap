@@ -3,7 +3,7 @@
 
 [package]
 name = "jmap-mock"
-description = "Stateful in-memory mock JMAP server for testing"
+description = "A JMAP server for tests. Runs inside your Rust tests or as the jmap-mockd program, keeps mail, contacts, and calendars in memory for tests to seed and check, and can act like a limited, buggy, or hostile server to test error handling."
 repository = "https://github.com/muelli/evolution-jmap"
 readme = "README.md"
 documentation = "https://docs.rs/jmap-mock"

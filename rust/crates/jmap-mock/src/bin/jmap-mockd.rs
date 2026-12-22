@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Run a standalone mock JMAP server for manual tests with curl or Evolution.
+//! Run a standalone mock JMAP server for tests with curl or any JMAP client.
 
 #![cfg_attr(not(test), deny(clippy::undocumented_unsafe_blocks))]
 
@@ -610,9 +610,8 @@ fn seed_default_data(
     account.seed_identity("Alice", "alice@example.com");
     account.seed_address_book("Personal", true);
     account.seed_calendar("Personal", true);
-    // The Delegates page's Add dialog resolves a typed address through
-    // `Principal/query` (ROADMAP item 185(b)): seed the two people the
-    // GUI scenarios already use as mail senders as real principals too.
+    // A client can look up a typed address with `Principal/query`, so the
+    // two mail senders are principals too.
     account.seed_principal(Principal::new("Bob").with_email("bob@example.com"));
     account.seed_principal(Principal::new("Carol").with_email("carol@example.com"));
     let inbox = account.seed_mailbox("Inbox", Some(jmap_proto::mail::role::INBOX));

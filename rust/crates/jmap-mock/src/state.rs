@@ -16,7 +16,9 @@ pub type TypeStateSnapshot = BTreeMap<Id, BTreeMap<&'static str, u64>>;
 
 /// Mock server state for fixture seeding and assertions.
 pub struct ServerState {
+    /// Counter behind the session `state`.
     pub session_state: u64,
+    /// Accounts by id.
     pub accounts: BTreeMap<Id, AccountState>,
     /// Method names in call order for request-shape assertions.
     pub method_calls: Vec<String>,
@@ -223,6 +225,7 @@ impl ServerState {
         }
     }
 
+    /// Creates a state with no accounts.
     pub fn new() -> Self {
         Self {
             session_state: 1,
@@ -334,20 +337,24 @@ impl ServerState {
         self.hostile_scenarios.contains(&scenario)
     }
 
+    /// Adds an empty account, or replaces the account with this id, and returns it.
     pub fn add_account(&mut self, id: impl Into<Id>, name: impl Into<String>) -> &mut AccountState {
         let id = id.into();
         self.accounts.insert(id.clone(), AccountState::new(name));
         self.accounts.get_mut(&id).expect("just inserted")
     }
 
+    /// Returns the account with this id.
     pub fn account(&self, id: &Id) -> Option<&AccountState> {
         self.accounts.get(id)
     }
 
+    /// Returns the account with this id for changes.
     pub fn account_mut(&mut self, id: &Id) -> Option<&mut AccountState> {
         self.accounts.get_mut(id)
     }
 
+    /// Returns the session state as a JMAP `State`.
     pub fn session_state(&self) -> State {
         State::new(self.session_state.to_string())
     }
@@ -412,6 +419,7 @@ pub struct EventSourceHub {
 }
 
 impl EventSourceHub {
+    /// Creates a hub with no subscribers.
     pub fn new() -> Self {
         Self::default()
     }
@@ -496,12 +504,17 @@ fn filter_for(change: &StateChange, types: Option<&BTreeSet<String>>) -> Option<
 
 /// Data for one account.
 pub struct AccountState {
+    /// Account name in the session.
     pub name: String,
+    /// `Mailbox` objects.
     pub mailboxes: Store<jmap_proto::mail::Mailbox>,
+    /// `Email` objects.
     pub emails: Store<jmap_proto::mail::Email>,
     /// `Thread` objects (RFC 8621 §3), updated with `emails`.
     pub threads: Store<jmap_proto::mail::Thread>,
+    /// `Identity` objects.
     pub identities: Store<jmap_proto::mail::Identity>,
+    /// `EmailSubmission` objects.
     pub submissions: Store<jmap_proto::mail::EmailSubmission>,
     /// `VacationResponse` singleton (RFC 8621 §8.1), seeded as `"singleton"`.
     pub vacation_response: Store<jmap_proto::mail::VacationResponse>,
@@ -515,12 +528,19 @@ pub struct AccountState {
     pub scheduling_outbox: Vec<RecordedSchedulingMessage>,
     /// `ParticipantIdentity` objects (draft-ietf-jmap-calendars-28 §3), seeded in tests.
     pub participant_identities: Store<jmap_proto::calendars::ParticipantIdentity>,
+    /// `AddressBook` objects.
     pub address_books: Store<jmap_proto::contacts::AddressBook>,
+    /// `ContactCard` objects.
     pub contact_cards: Store<jmap_proto::contacts::ContactCard>,
+    /// `Calendar` objects.
     pub calendars: Store<jmap_proto::calendars::Calendar>,
+    /// `CalendarEvent` objects.
     pub calendar_events: Store<jmap_proto::calendars::CalendarEvent>,
+    /// `TaskList` objects.
     pub task_lists: Store<jmap_proto::tasks::TaskList>,
+    /// `Task` objects.
     pub tasks: Store<jmap_proto::tasks::Task>,
+    /// `Principal` objects.
     pub principals: Store<jmap_proto::principals::Principal>,
     /// `ShareNotification` records (RFC 9670 §4), keyed by recipient id.
     /// Keep this per account because this mock maps one bearer token to one account.
@@ -538,6 +558,7 @@ pub struct AccountState {
     /// books or calendars shares something. A change of `shareWith` then
     /// changes the session state, as on Stalwart.
     pub listed_only_when_shared: bool,
+    /// Uploaded and seeded blobs by blob id.
     pub blobs: BTreeMap<Id, Blob>,
     next_blob_id: u64,
 }
@@ -555,6 +576,8 @@ impl AccountState {
                 .any(|(_, calendar)| shares(calendar.share_with.as_ref().map(BTreeMap::len)))
     }
 
+    /// Creates an account with this name. It has a `VacationResponse` and a
+    /// `Quota`, and no other objects.
     pub fn new(name: impl Into<String>) -> Self {
         let mut vacation_response = Store::new("VR");
         vacation_response.seed_with_id(
@@ -604,12 +627,14 @@ impl AccountState {
         }
     }
 
+    /// Returns a new blob id.
     pub fn alloc_blob_id(&mut self) -> Id {
         let id = Id::new(format!("B{}", self.next_blob_id));
         self.next_blob_id += 1;
         id
     }
 
+    /// Stores a blob and returns its new id.
     pub fn add_blob(&mut self, content_type: impl Into<String>, data: Vec<u8>) -> Id {
         let id = self.alloc_blob_id();
         self.blobs.insert(
@@ -630,15 +655,21 @@ impl AccountState {
 
 /// An uploaded or seeded binary blob.
 pub struct Blob {
+    /// Media type of the blob.
     pub content_type: String,
+    /// Content of the blob.
     pub data: Vec<u8>,
 }
 
 /// A submission the mock accepted for delivery.
 pub struct RecordedSubmission {
+    /// Id of the `EmailSubmission`.
     pub id: Id,
+    /// Id of the email to send.
     pub email_id: Id,
+    /// Id of the identity that sends it.
     pub identity_id: Id,
+    /// SMTP envelope of the submission.
     pub envelope: jmap_proto::mail::Envelope,
 }
 
@@ -647,7 +678,9 @@ pub struct RecordedSubmission {
 pub struct RecordedSchedulingMessage {
     /// iTIP method from `jmap_proto::calendars::scheduling_method`.
     pub method: String,
+    /// Id of the `CalendarEvent`.
     pub event_id: Id,
+    /// `uid` of the event, if it has one.
     pub uid: Option<String>,
     /// Sender `calendarAddress`.
     pub sender: Option<String>,
@@ -662,16 +695,22 @@ pub struct RecordedSchedulingMessage {
 /// One object change kind for the changes log.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChangeKind {
+    /// The object was created.
     Created,
+    /// The object was updated.
     Updated,
+    /// The object was destroyed.
     Destroyed,
 }
 
 /// One change-log entry: object `id` changed at state `state`.
 #[derive(Debug, Clone)]
 pub struct Change {
+    /// Store state after the change.
     pub state: u64,
+    /// What happened to the object.
     pub kind: ChangeKind,
+    /// Id of the object.
     pub id: Id,
 }
 
@@ -685,6 +724,7 @@ pub struct Store<T> {
 }
 
 impl<T> Store<T> {
+    /// Creates an empty store. Each new id is `prefix` followed by a number.
     pub fn new(prefix: &'static str) -> Self {
         Self {
             prefix,
@@ -700,40 +740,50 @@ impl<T> Store<T> {
         self.prefix = prefix;
     }
 
+    /// Returns a new id.
     pub fn alloc_id(&mut self) -> Id {
         let id = Id::new(format!("{}{}", self.prefix, self.next_id));
         self.next_id += 1;
         id
     }
 
+    /// Returns the store state as a JMAP `State`.
     pub fn state(&self) -> State {
         State::new(self.state.to_string())
     }
 
+    /// Returns the store state as a number.
     pub fn state_counter(&self) -> u64 {
         self.state
     }
 
+    /// Returns the object with this id.
     pub fn get(&self, id: &Id) -> Option<&T> {
         self.objects.get(id)
     }
 
+    /// Returns the object with this id for changes. A change through it does not
+    /// change the state and is not in the change log.
     pub fn get_mut(&mut self, id: &Id) -> Option<&mut T> {
         self.objects.get_mut(id)
     }
 
+    /// Whether the store has an object with this id.
     pub fn contains(&self, id: &Id) -> bool {
         self.objects.contains_key(id)
     }
 
+    /// Iterates over the objects in id order.
     pub fn iter(&self) -> impl Iterator<Item = (&Id, &T)> {
         self.objects.iter()
     }
 
+    /// Number of objects.
     pub fn len(&self) -> usize {
         self.objects.len()
     }
 
+    /// Whether the store has no objects.
     pub fn is_empty(&self) -> bool {
         self.objects.is_empty()
     }

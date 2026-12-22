@@ -25,7 +25,9 @@ use crate::dispatch;
 use crate::hold::{HoldPoint, HoldQueue, MethodHold};
 use crate::state::ServerState;
 
+/// Id of the account that each new server has.
 pub const DEFAULT_ACCOUNT_ID: &str = "A1";
+/// Name of the account that each new server has.
 pub const DEFAULT_ACCOUNT_NAME: &str = "alice@example.com";
 
 /// Default for `maxObjectsInGet` in session output and request checks.
@@ -154,6 +156,8 @@ pub struct Faults {
     pub hostile_scenarios: BTreeSet<crate::hostile::HostileScenario>,
 }
 
+/// Configures a [`MockServer`]. Get one from [`MockServer::builder`], then call
+/// [`MockServerBuilder::start`].
 pub struct MockServerBuilder {
     auth: AuthConfig,
     port: u16,
@@ -202,6 +206,7 @@ impl MockServerBuilder {
         self
     }
 
+    /// Allow a bearer token. Any configured credential makes auth mandatory.
     pub fn bearer_token(mut self, token: &str) -> Self {
         self.auth.allow_bearer(token);
         self
@@ -295,6 +300,7 @@ impl MockServerBuilder {
         self
     }
 
+    /// Set `maxCallsInRequest` and reject a request with more method calls.
     pub fn calls_in_request(mut self, calls: u64) -> Self {
         self.calls_in_request = Some(calls);
         self
@@ -324,6 +330,7 @@ impl MockServerBuilder {
         self
     }
 
+    /// Set `maxObjectsInGet` and reject a `/get` with more ids.
     pub fn objects_in_get(mut self, ids: u64) -> Self {
         self.objects_in_get = Some(ids);
         self
@@ -423,6 +430,7 @@ impl MockServerBuilder {
         self
     }
 
+    /// Set `maxSizeRequest` and reject a larger request body.
     pub fn size_request(mut self, bytes: u64) -> Self {
         self.size_request = Some(bytes);
         self
@@ -434,6 +442,7 @@ impl MockServerBuilder {
         self
     }
 
+    /// Set `maxSizeUpload` and reject a larger upload.
     pub fn size_upload(mut self, bytes: u64) -> Self {
         self.size_upload = Some(bytes);
         self
@@ -554,6 +563,7 @@ impl MockServerBuilder {
         self
     }
 
+    /// Replace all fault settings with `faults`.
     pub fn faults(mut self, faults: Faults) -> Self {
         self.faults = faults;
         self
@@ -1035,6 +1045,7 @@ pub struct MockServer {
 }
 
 impl MockServer {
+    /// Start the configuration of a new server.
     pub fn builder() -> MockServerBuilder {
         MockServerBuilder {
             auth: AuthConfig::default(),

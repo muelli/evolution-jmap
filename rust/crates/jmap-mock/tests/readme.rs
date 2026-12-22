@@ -21,7 +21,7 @@ fn readme_exists_and_covers_release_topics() {
         "README must identify the crate"
     );
     assert!(
-        content.contains("## What It Is"),
+        content.contains("## What you can use it for"),
         "README must explain what the crate provides"
     );
     assert!(

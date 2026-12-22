@@ -12,6 +12,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Changed
+- The crate description, the README, and the crate documentation say what the
+  crate is for, show how to use it from Rust and from `jmap-mockd`, and give the
+  seed file format. Every public item has documentation. The README examples
+  run as doctests.
+
 ### Added
 - `MockServerBuilder::event_ical_only_when_named` leaves the `iCalendar` member
   of each event out of a `CalendarEvent/get` that names no properties, as

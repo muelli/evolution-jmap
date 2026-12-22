@@ -2410,15 +2410,25 @@ pub fn email_submission_query(
 
 /// Everything needed to seed one email into an account.
 pub struct EmailSeed {
+    /// Mailbox of the email.
     pub mailbox_id: Id,
+    /// Sender.
     pub from: EmailAddress,
+    /// Recipients. [`EmailSeed::new`] sets Alice.
     pub to: Vec<EmailAddress>,
+    /// Cc recipients.
     pub cc: Vec<EmailAddress>,
+    /// Bcc recipients.
     pub bcc: Vec<EmailAddress>,
+    /// Subject.
     pub subject: String,
+    /// Body text, HTML if `html` is `true`.
     pub text_body: String,
+    /// `receivedAt` date.
     pub received_at: UtcDate,
+    /// Keywords such as `$seen`.
     pub keywords: Vec<String>,
+    /// Extra header fields.
     pub headers: Vec<EmailHeader>,
     /// (blob id, filename, content type)
     pub attachments: Vec<(Id, String, String)>,
@@ -2434,6 +2444,9 @@ pub struct EmailSeed {
 }
 
 impl EmailSeed {
+    /// Creates a seed from the sender's name and address, the subject, the body
+    /// text, and `receivedAt` (RFC 3339). The email goes to Alice
+    /// (`alice@example.com`).
     pub fn new(
         mailbox_id: impl Into<Id>,
         from: (&str, &str),
@@ -2458,6 +2471,7 @@ impl EmailSeed {
         }
     }
 
+    /// Adds a keyword such as `$seen`.
     pub fn keyword(mut self, keyword: &str) -> Self {
         self.keywords.push(keyword.to_owned());
         self
@@ -2478,21 +2492,25 @@ impl EmailSeed {
         self
     }
 
+    /// Adds a Cc recipient.
     pub fn cc(mut self, name: &str, email: &str) -> Self {
         self.cc.push(EmailAddress::new(Some(name), email));
         self
     }
 
+    /// Adds a Bcc recipient.
     pub fn bcc(mut self, name: &str, email: &str) -> Self {
         self.bcc.push(EmailAddress::new(Some(name), email));
         self
     }
 
+    /// Adds a header field.
     pub fn header(mut self, name: &str, value: &str) -> Self {
         self.headers.push(EmailHeader::new(name, value));
         self
     }
 
+    /// Adds an attachment from a blob of the account.
     pub fn attachment(mut self, blob_id: Id, name: &str, content_type: &str) -> Self {
         self.attachments
             .push((blob_id, name.to_owned(), content_type.to_owned()));
