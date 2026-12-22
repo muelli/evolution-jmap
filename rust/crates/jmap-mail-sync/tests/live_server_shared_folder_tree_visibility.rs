@@ -43,9 +43,10 @@ use std::net::{TcpListener, TcpStream};
 
 use jmap_mail_sync::MailSync;
 use jmap_proto::mail::Mailbox;
-use jmap_proto::principals::PrincipalQueryFilter;
 use jmap_proto::session::{CAPABILITY_MAIL, CAPABILITY_PRINCIPALS};
-use jmap_test_support::{connect_owner, connect_recipient_with_user, unique_suffix};
+use jmap_test_support::{
+    connect_owner, connect_recipient_with_user, recipient_principal_id, unique_suffix,
+};
 use serde_json::json;
 
 /// Forwards a loopback port to `target`, so a plain-http, non-loopback test
@@ -103,7 +104,11 @@ fn route_through_loopback() {
     let Ok(real) = std::env::var("JMAP_LIVE_SERVER_URL") else {
         return;
     };
-    if real.starts_with("http://127.0.0.1:") || real.starts_with("http://[::1]:") {
+    // A TLS URL carries the credentials already, and a plain proxy cannot relay it.
+    if !real.starts_with("http://")
+        || real.starts_with("http://127.0.0.1:")
+        || real.starts_with("http://[::1]:")
+    {
         return;
     }
     let proxied = loopback_proxy_to(&host_port(&real));
@@ -149,15 +154,9 @@ fn a_shared_mailbox_is_visible_in_the_folder_tree_regardless_of_the_grantees_sub
         .primary_account(CAPABILITY_MAIL)
         .expect("the write-test account needs the mail capability");
 
-    let recipient_principal_id = owner
-        .principal_query(
-            &owner_account_id,
-            PrincipalQueryFilter::email(&recipient_address),
-        )
-        .expect("Principal/query failed against the real server")
-        .into_iter()
-        .next()
-        .expect("the owner cannot resolve the recipient's principal id by email");
+    let recipient_principal_id =
+        recipient_principal_id(&owner, &owner_account_id, &recipient, &recipient_address)
+            .expect("the owner cannot resolve the recipient's principal id");
 
     let suffix = unique_suffix();
     let mailbox = owner
@@ -189,8 +188,9 @@ fn a_shared_mailbox_is_visible_in_the_folder_tree_regardless_of_the_grantees_sub
     let (_, tree) = recipient_sync
         .folder_tree_with_shared()
         .expect("folder_tree_with_shared failed against the real server");
+    // Ids are unique per account only, and the grantee can hold the same id.
     let merged = tree
-        .by_id(&mailbox_id)
+        .by_id_in_account(&mailbox_id, Some(&owner_account_id))
         .expect("the shared mailbox should merge into the recipient's own folder tree");
     assert!(
         merged.subscribed,
