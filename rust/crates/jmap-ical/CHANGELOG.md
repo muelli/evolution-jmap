@@ -12,6 +12,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Fixed
+- `event_to_ical` left out the `RRULE` when the end of the rule was in UTC and the
+  time zone of the event was unknown. It now writes the end in UTC.
+
 ## [0.9.0] - 2026-12-22
 
 ### Changed

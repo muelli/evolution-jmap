@@ -2236,12 +2236,17 @@ pub fn excluded(patch: &Value) -> bool {
     patch.get("excluded") == Some(&Value::Bool(true))
 }
 
-/// Returns whether an `RRULE` has a non-empty frequency, positive `interval`
-/// and `count` (when set), and a valid `until` DATE-TIME (when set).
-pub fn writable(rule: &RecurrenceRule) -> bool {
+/// Returns whether the parts of a rule other than its end can be written.
+fn repeats(rule: &RecurrenceRule) -> bool {
     !rule.frequency.is_empty()
         && rule.interval.is_none_or(|interval| interval >= 1)
         && rule.count.is_none_or(|count| count >= 1)
+}
+
+/// Returns whether an `RRULE` has a non-empty frequency, positive `interval`
+/// and `count` (when set), and a valid `until` DATE-TIME (when set).
+pub fn writable(rule: &RecurrenceRule) -> bool {
+    repeats(rule)
         && rule
             .until
             .as_deref()
@@ -2252,7 +2257,7 @@ pub fn writable(rule: &RecurrenceRule) -> bool {
 ///
 /// The text leaves out data that iCalendar cannot carry. A recurrence rule with
 /// an end date in a named time zone needs the time zone database of the system.
-/// Without the database, the text can have no `RRULE`.
+/// Without the database, the `UNTIL` of a JMAP event is in local time, not UTC.
 pub fn event_to_ical(event: &CalendarEvent) -> String {
     event_calendar(event, None).to_ics()
 }
@@ -5698,7 +5703,18 @@ pub fn days_in_month_of(year: i64, month: i64) -> Option<i64> {
 ///
 /// Returns `None` if the rule cannot be represented in iCalendar format.
 pub fn rule_to_rrule(rule: &RecurrenceRule, ends: Ends, as_a_date: bool) -> Option<String> {
-    if !writable(rule) {
+    // The end that `read_until` could not convert. It is still a correct `UNTIL`.
+    // Any other form is a malformed value that `read_until` kept as it was.
+    let utc_until = rule
+        .until
+        .as_deref()
+        .filter(|_| !as_a_date)
+        .and_then(|until| {
+            let local = until.strip_suffix('Z')?;
+            let stated = to_ical_date_time(local)?;
+            (to_local_date_time(&stated).as_deref() == Some(local)).then_some(stated)
+        });
+    if !writable(rule) && (utc_until.is_none() || !repeats(rule)) {
         return None;
     }
     let mut parts = vec![format!("FREQ={}", rule.frequency.to_ascii_uppercase())];
@@ -5706,7 +5722,9 @@ pub fn rule_to_rrule(rule: &RecurrenceRule, ends: Ends, as_a_date: bool) -> Opti
     if let Some(count) = rule.count {
         parts.push(format!("COUNT={count}"));
     }
-    if let Some(until) = rule.until.as_deref() {
+    if let Some(until) = utc_until {
+        parts.push(format!("UNTIL={until}Z"));
+    } else if let Some(until) = rule.until.as_deref() {
         // Format UNTIL based on event timezone or offset (RFC 5545 §3.3.10).
         let (stated, suffix) = match ends {
             Ends::At(offset) => (from_offset(until, offset), "Z"),
