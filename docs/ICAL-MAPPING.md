@@ -693,13 +693,17 @@ dropping them.
   each call, and `state_on_every_call.rs` sets a limit on calls. Thus an
   event that comes without the member keeps the lines that EDS shows:
   - After a create, the component shows the lines of the created event.
-  - After an edit, the component shows the lines of the base of the edit.
-    An edit does not patch the member, so the server keeps those lines.
+  - After an edit, the component shows the lines that the server keeps.
     An edit with no base shows no lines.
   - A refresh, a full listing and a load keep the lines of the cached
     component if the server copy with those lines gives the same component.
     If the server copy changed, the lines can have changed with it. The
     component then shows only what the server sent.
+- An edit that changes the drawn lines gets the member with a second get
+  that names it. The patch sends the whole member: the entries that are not
+  drawn, then the edited lines. If no entry stays, the patch sends `null`.
+  If the server changed the drawn lines since the base, the conflict choice
+  of the save decides. An edit with no base does not change the member.
 
 Tests: `jmap-ical/tests/passthrough_properties.rs`,
 `jmap-cal-sync/tests/save.rs`, `jmap-cal-sync/tests/kept_icalendar_lines.rs`,

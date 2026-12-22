@@ -84,28 +84,119 @@ fn an_edit_keeps_the_comment_after_the_save() {
     assert!(info.icalendar.contains(COMMENT), "{}", info.icalendar);
 }
 
+/// Saves `edited` as an edit of `base` and returns the component after the save.
+fn edit(fixture: &Fixture, id: &Id, base: &str, edited: &str, on_conflict: OnConflict) -> String {
+    let base = Base {
+        icalendar: base,
+        on_conflict,
+    };
+    fixture
+        .sync()
+        .save_component_since(Some(base), edited, Some(id.as_str()), Itip::Send)
+        .unwrap()
+        .icalendar
+}
+
+/// The `[name, value]` pairs of the stored member's entries.
+fn stored_lines(fixture: &Fixture, id: &Id) -> Vec<(String, String)> {
+    let member = stored_member(fixture, id).expect("the server has the member");
+    member["properties"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| {
+            (
+                entry[0].as_str().unwrap().to_owned(),
+                entry[3].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect()
+}
+
 #[test]
-fn an_edit_shows_the_lines_that_the_server_keeps() {
-    // An edit does not patch the `iCalendar` member, so the server keeps the
-    // lines of the base. The component after the save shows those lines.
+fn an_edit_of_the_comment_reaches_the_server() {
     let fixture = hiding();
     let (id, icalendar) = saved(&fixture);
 
-    let edited = icalendar
-        .replacen(COMMENT, "COMMENT:Bring your laptop\r\n", 1)
-        .replacen("SUMMARY:Quarterly Review", "SUMMARY:Annual Review", 1);
-    let base = Base {
-        icalendar: &icalendar,
-        on_conflict: OnConflict::KeepServer,
-    };
-    let info = fixture
-        .sync()
-        .save_component_since(Some(base), &edited, Some(id.as_str()), Itip::Send)
-        .unwrap();
+    let edited = icalendar.replacen(COMMENT, "COMMENT:Bring your laptop\r\n", 1);
+    let after = edit(&fixture, &id, &icalendar, &edited, OnConflict::KeepServer);
 
-    assert!(info.icalendar.contains("SUMMARY:Annual Review\r\n"));
-    assert!(info.icalendar.contains(COMMENT), "{}", info.icalendar);
-    assert!(stored_member(&fixture, &id).is_some());
+    assert_eq!(
+        stored_lines(&fixture, &id),
+        [
+            ("comment".to_owned(), "Bring your laptop".to_owned()),
+            ("x-microsoft-cdo-busystatus".to_owned(), "BUSY".to_owned()),
+        ]
+    );
+    assert!(after.contains("COMMENT:Bring your laptop\r\n"), "{after}");
+    assert!(!after.contains(COMMENT), "{after}");
+}
+
+#[test]
+fn a_removed_comment_goes_from_the_server() {
+    let fixture = hiding();
+    let (id, icalendar) = saved(&fixture);
+
+    let edited = icalendar.replacen(COMMENT, "", 1);
+    let after = edit(&fixture, &id, &icalendar, &edited, OnConflict::KeepServer);
+
+    assert_eq!(
+        stored_lines(&fixture, &id),
+        [("x-microsoft-cdo-busystatus".to_owned(), "BUSY".to_owned())]
+    );
+    assert!(!after.contains("COMMENT"), "{after}");
+}
+
+#[test]
+fn removing_every_line_removes_the_member() {
+    let fixture = hiding();
+    let (id, icalendar) = saved(&fixture);
+
+    let edited = icalendar.replacen(COMMENT, "", 1).replacen(VENDOR, "", 1);
+    let after = edit(&fixture, &id, &icalendar, &edited, OnConflict::KeepServer);
+
+    assert_eq!(stored_member(&fixture, &id), None);
+    assert!(!after.contains("COMMENT"), "{after}");
+}
+
+#[test]
+fn an_edit_of_the_comment_keeps_the_entries_that_evolution_does_not_show() {
+    let fixture = hiding();
+    let (id, icalendar) = saved(&fixture);
+    let mut member = stored_member(&fixture, &id).unwrap();
+    let hidden = json!(["comment", {"language": "de"}, "text", "Ausweis mitbringen"]);
+    member["properties"]
+        .as_array_mut()
+        .unwrap()
+        .insert(0, hidden.clone());
+    fixture.patch(&id, json!({"iCalendar": member}));
+
+    let edited = icalendar.replacen(COMMENT, "COMMENT:Bring your laptop\r\n", 1);
+    edit(&fixture, &id, &icalendar, &edited, OnConflict::KeepServer);
+
+    let member = stored_member(&fixture, &id).unwrap();
+    let entries = member["properties"].as_array().unwrap();
+    assert!(entries.contains(&hidden), "{member}");
+    assert!(
+        entries.contains(&json!(["comment", {}, "text", "Bring your laptop"])),
+        "{member}"
+    );
+}
+
+#[test]
+fn a_comment_that_both_sides_changed_follows_the_conflict_choice() {
+    let fixture = hiding();
+    let (id, icalendar) = saved(&fixture);
+    let mut member = stored_member(&fixture, &id).unwrap();
+    member["properties"][0][3] = json!("Bring a pen");
+    fixture.patch(&id, json!({"iCalendar": member}));
+
+    let edited = icalendar.replacen(COMMENT, "COMMENT:Bring your laptop\r\n", 1);
+    edit(&fixture, &id, &icalendar, &edited, OnConflict::KeepServer);
+    assert_eq!(stored_lines(&fixture, &id)[0].1, "Bring a pen");
+
+    edit(&fixture, &id, &icalendar, &edited, OnConflict::KeepLocal);
+    assert_eq!(stored_lines(&fixture, &id)[0].1, "Bring your laptop");
 }
 
 #[test]

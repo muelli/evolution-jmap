@@ -753,10 +753,14 @@ impl CalSync {
         retry: bool,
     ) -> Result<ComponentInfo, SyncError> {
         let (current, state) = self.fetch_with_state(uid)?;
-        // A patch never names the `iCalendar` member, so the server keeps the
-        // lines of the base. With no base, the lines on the server are unknown.
+        // With no base, the lines on the server are unknown.
         let kept_from = base.and_then(|base| ical_to_event(base.icalendar).ok());
-        let kept = kept_from.as_ref().map_or(Kept::Earlier(None), Kept::Held);
+        let lines_now = self.lines_after_save(uid, base, kept_from.as_ref(), event)?;
+        let kept = match (&lines_now, &kept_from) {
+            (Some((lines, _)), _) => Kept::Held(lines),
+            (None, Some(base)) => Kept::Held(base),
+            (None, None) => Kept::Earlier(None),
+        };
         let mut patch = match base {
             Some(base) => jmap_object_sync::patch_since::<Events>(
                 ical_to_event(base.icalendar),
@@ -768,6 +772,9 @@ impl CalSync {
             .map_err(|_| SyncError::OutOfSync(uid.to_owned()))?,
             None => patch::diff(&current, event),
         };
+        if let Some((_, Some(member))) = &lines_now {
+            patch.insert(ICALENDAR_MEMBER.to_owned(), member.clone());
+        }
         attachments::patch_attachments(
             &self.client,
             &self.account_id,
@@ -849,6 +856,48 @@ impl CalSync {
                 ))
             }
         }
+    }
+
+    /// The server's `COMMENT` and `X-` lines after the save, and the `iCalendar` member to send,
+    /// when the user changed the shown lines.
+    ///
+    /// The event holds only the member. Lines that the server changed since `base` follow
+    /// `on_conflict`. Entries that Evolution does not show stay.
+    fn lines_after_save(
+        &self,
+        uid: &str,
+        base: Option<Base<'_>>,
+        shown: Option<&CalendarEvent>,
+        event: &CalendarEvent,
+    ) -> Result<Option<(CalendarEvent, Option<Value>)>, SyncError> {
+        let (Some(base), Some(shown)) = (base, shown) else {
+            return Ok(None);
+        };
+        let shown = patch::drawn_lines(shown.extra.get(ICALENDAR_MEMBER));
+        let edited = event.extra.get(ICALENDAR_MEMBER);
+        let edited_lines = patch::drawn_lines(edited);
+        if edited_lines == shown {
+            return Ok(None);
+        }
+        let held = self
+            .client
+            .event_icalendar_member(&self.account_id, &Id::from(uid))?;
+        let held_lines = patch::drawn_lines(held.as_ref());
+        let (member, send) = if held_lines == edited_lines {
+            (held.unwrap_or(Value::Null), false)
+        } else if held_lines == shown || base.on_conflict == OnConflict::KeepLocal {
+            (patch::member_with_lines(held.as_ref(), edited), true)
+        } else if base.on_conflict == OnConflict::KeepServer {
+            (held.unwrap_or(Value::Null), false)
+        } else {
+            return Err(SyncError::OutOfSync(uid.to_owned()));
+        };
+        let to_send = send.then(|| member.clone());
+        let mut lines = CalendarEvent::default();
+        if !member.is_null() {
+            lines.extra.insert(ICALENDAR_MEMBER.to_owned(), member);
+        }
+        Ok(Some((lines, to_send)))
     }
 
     /// Sends the user's answer to occurrences of a series that a different account organises.
