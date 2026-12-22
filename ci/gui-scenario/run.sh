@@ -76,7 +76,9 @@
 # -DEVOLUTION_JMAP_SANITIZER=address. The container gets the file of the host
 # read-only. Evolution and the D-Bus services preload it, and each report goes
 # to asan.<pid> in the artifacts of the scenario. A report fails the scenario.
-# Leak detection stays off: ci/leak-check.sh covers leaks.
+# Leak detection stays off: ci/leak-check.sh covers leaks. A static bwrap
+# wrapper, ci/gui-scenario/asan-bwrap.c, keeps the runtime out of the image
+# loaders of glycin. Building it needs gcc and a static libc.
 # EVOLUTION_JMAP_STALL_MS goes to Evolution and to the D-Bus services. It turns
 # on the main-loop stall watchdog. GITHUB_ACTIONS goes to the container: there, a
 # failed scenario gets its name in a run annotation. GUI_SCENARIO_LOG_LEVEL sets
@@ -192,8 +194,19 @@ if [ -n "${GUI_SCENARIO_ASAN:-}" ] && [ ! -f "$GUI_SCENARIO_ASAN" ]; then
 	echo "gui-scenario: GUI_SCENARIO_ASAN names no file: $GUI_SCENARIO_ASAN" >&2
 	exit 2
 fi
-# The path of the ASan runtime in the container.
+# The path of the ASan runtime in the container, and the directory of the
+# bwrap wrapper (asan-bwrap.c) that the stage installs.
 CONTAINER_ASAN=/usr/local/lib/gui-scenario-asan/libasan.so
+ASAN_BIN=/usr/local/libexec/gui-scenario-asan
+
+# Build the bwrap wrapper of an ASan run into directory $1.
+build_asan_bwrap() {
+	mkdir -p "$1" &&
+		gcc -static -O2 -o "$1/bwrap" "$ROOT/ci/gui-scenario/asan-bwrap.c" || {
+		echo "gui-scenario: GUI_SCENARIO_ASAN needs gcc and a static libc for asan-bwrap.c" >&2
+		exit 2
+	}
+}
 for scenario in "$@"; do
 	[ -f "$SCENARIOS/$scenario.py" ] || usage
 done
@@ -224,6 +237,9 @@ if [ "$host" -eq 0 ]; then
 			exit 2
 		fi
 	done < <(find "$stage" -name '*.so' -type f -print0)
+	if [ -n "${GUI_SCENARIO_ASAN:-}" ]; then
+		build_asan_bwrap "$stage$ASAN_BIN"
+	fi
 	mkdir -p "$ARTIFACTS"
 	if [ "$live" -eq 1 ]; then
 		# The real server is rarely on the dovecot-oracle bridge's subnet
@@ -384,6 +400,16 @@ MOCK_BIN="${JMAP_MOCKD:-$BUILD/cargo-target/release/jmap-mockd}"
 DISPLAY_NUM="${GUI_SCENARIO_DISPLAY:-:96}"
 MOCK_PORT="${GUI_SCENARIO_PORT:-8090}"
 WORK="$(mktemp -d)"
+if [ -n "${GUI_SCENARIO_ASAN:-}" ]; then
+	if [ -f "$ASAN_BIN/bwrap" ]; then
+		# The container copies the stage without its modes.
+		chmod 755 "$ASAN_BIN/bwrap" || exit 2
+	else
+		ASAN_BIN="$WORK/asan-bin"
+		build_asan_bwrap "$ASAN_BIN"
+	fi
+	PATH="$ASAN_BIN:$PATH"
+fi
 
 
 PIDS=()

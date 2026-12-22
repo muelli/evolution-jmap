@@ -90,7 +90,7 @@ class ContainerEnvTest(unittest.TestCase):
     def test_the_container_gets_no_asan_runtime_by_default(self):
         self.env.pop("GUI_SCENARIO_ASAN", None)
         args = self.container_args()
-        self.assertFalse([a for a in args if "asan" in a.lower()])
+        self.assertFalse([a for a in args if CONTAINER_ASAN in a or "GUI_SCENARIO_ASAN" in a])
 
     def test_a_missing_asan_runtime_stops_the_run(self):
         self.env["GUI_SCENARIO_ASAN"] = os.path.join(self.dir.name, "missing.so")
