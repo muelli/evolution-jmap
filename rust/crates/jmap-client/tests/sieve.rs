@@ -924,7 +924,7 @@ fn sieve_scripts_with_state_returns_the_state_a_guarded_set_needs() {
     assert!(scripts.is_empty());
 
     let blob = client
-        .upload_blob_slice(&account_id, "application/sieve", b"keep;\n")
+        .upload_blob(&account_id, "application/sieve", b"keep;\n")
         .unwrap()
         .blob_id;
     let create = |key: &str| {

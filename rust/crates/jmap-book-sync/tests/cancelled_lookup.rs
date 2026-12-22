@@ -69,7 +69,7 @@ fn a_listing_stopped_during_a_photo_download_fails() {
     let fixture = Fixture::start();
     let blob = fixture
         .client()
-        .upload_blob(&fixture.account_id, "image/png", b"photo-bytes".to_vec())
+        .upload_blob(&fixture.account_id, "image/png", b"photo-bytes")
         .unwrap();
     let mut card = ContactCard::simple(fixture.ours.clone(), "Vera Oldenburg", "vera@example.test");
     card.media = Some(BTreeMap::from([(

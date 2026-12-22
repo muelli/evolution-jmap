@@ -181,7 +181,7 @@ fn snooze_client_methods_and_mailbox_management() {
 
     let email_raw = b"From: sender@example.com\r\nSubject: Test\r\n\r\nBody\r\n";
     let upload = client
-        .upload_blob(&account_id, "message/rfc822", email_raw.to_vec())
+        .upload_blob(&account_id, "message/rfc822", email_raw)
         .unwrap();
     let imported = client
         .email_import(
@@ -219,7 +219,7 @@ fn snooze_client_methods_and_mailbox_management() {
         .unwrap();
 
     let unextended_upload = unextended_client
-        .upload_blob(&unextended_account, "message/rfc822", email_raw.to_vec())
+        .upload_blob(&unextended_account, "message/rfc822", email_raw)
         .unwrap();
     let unextended_imported = unextended_client
         .email_import(

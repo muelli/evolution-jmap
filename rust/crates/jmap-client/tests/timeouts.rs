@@ -224,7 +224,7 @@ fn client_upload_blob_to_hung_server_times_out() {
         .expect("connected to session server");
 
     let start = Instant::now();
-    let result = client.upload_blob(&Id::new("a1"), "text/plain", b"hello".to_vec());
+    let result = client.upload_blob(&Id::new("a1"), "text/plain", b"hello");
     let elapsed = start.elapsed();
 
     assert!(

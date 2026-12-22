@@ -1902,7 +1902,7 @@ fn email_submission_query_returns_ids() {
 // =========================================================================
 
 #[test]
-fn upload_blob_slice_and_upload_blob_size_boundaries() {
+fn upload_blob_size_boundaries() {
     let client = client_with_handler(|req| {
         if req.method == HttpMethod::Get {
             return HttpResponse {
@@ -1936,14 +1936,14 @@ fn upload_blob_slice_and_upload_blob_size_boundaries() {
     // Exact limit: 100 bytes must succeed
     let data_100 = vec![b'a'; 100];
     let res = client
-        .upload_blob_slice(&account_id, "text/plain", &data_100)
+        .upload_blob(&account_id, "text/plain", &data_100)
         .unwrap();
     assert_eq!(res.blob_id.as_str(), "uploaded-b1");
     assert_eq!(res.size, 100);
 
     // Over limit: 101 bytes returns Error::TooLarge
     let data_101 = vec![b'a'; 101];
-    match client.upload_blob_slice(&account_id, "text/plain", &data_101) {
+    match client.upload_blob(&account_id, "text/plain", &data_101) {
         Err(Error::TooLarge { size, limit }) => {
             assert_eq!(size, 101);
             assert_eq!(limit, 100);
@@ -1953,7 +1953,7 @@ fn upload_blob_slice_and_upload_blob_size_boundaries() {
 
     // Over limit: 102 bytes returns Error::TooLarge
     let data_102 = vec![b'a'; 102];
-    match client.upload_blob_slice(&account_id, "text/plain", &data_102) {
+    match client.upload_blob(&account_id, "text/plain", &data_102) {
         Err(Error::TooLarge { size, limit }) => {
             assert_eq!(size, 102);
             assert_eq!(limit, 100);

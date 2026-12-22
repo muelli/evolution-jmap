@@ -26,7 +26,7 @@ fn seeded(server: &MockServer) -> (Client, Id, Id) {
     let client = Client::connect(server.origin(), Credentials::none()).unwrap();
     let message = b"From: alice@example.com\r\nTo: bob@example.com\r\nSubject: Ping\r\n\r\nHi\r\n";
     let upload = client
-        .upload_blob(&account_id, "message/rfc822", message.to_vec())
+        .upload_blob(&account_id, "message/rfc822", message)
         .unwrap();
     let imported = client
         .email_import(

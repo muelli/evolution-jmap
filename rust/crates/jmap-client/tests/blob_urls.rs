@@ -158,7 +158,7 @@ fn dot_and_dot_dot_values_are_percent_encoded_so_they_never_form_dot_segments() 
         .unwrap();
 
     client
-        .upload_blob_slice(&Id::new(".."), "application/octet-stream", b"data")
+        .upload_blob(&Id::new(".."), "application/octet-stream", b"data")
         .unwrap();
     client
         .download_blob(&Id::new("."), &Id::new(".."), "..", 1024)

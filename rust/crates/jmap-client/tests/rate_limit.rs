@@ -561,11 +561,7 @@ fn idempotent_blob_download_retries_on_429_and_succeeds() {
         .expect("connect succeeds");
 
     let uploaded = client
-        .upload_blob(
-            &account_id,
-            "text/plain",
-            b"download retry payload".to_vec(),
-        )
+        .upload_blob(&account_id, "text/plain", b"download retry payload")
         .expect("blob upload succeeds");
 
     interceptor.set_download_429_count(1);
@@ -593,7 +589,7 @@ fn non_idempotent_blob_upload_never_retries_and_returns_rate_limited() {
     interceptor.set_upload_429_count(1);
     let requests_before = interceptor.upload_requests();
 
-    let result = client.upload_blob(&account_id, "text/plain", b"upload payload".to_vec());
+    let result = client.upload_blob(&account_id, "text/plain", b"upload payload");
 
     assert_eq!(
         interceptor.upload_requests() - requests_before,

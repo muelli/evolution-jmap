@@ -1715,7 +1715,7 @@ fn sieve_script_create_activate_deactivate_then_destroy_round_trips_through_the_
 
     let name = format!("agent-livewrite-{}", unique_suffix());
     let upload = client
-        .upload_blob(&account_id, "application/sieve", b"keep;\r\n".to_vec())
+        .upload_blob(&account_id, "application/sieve", b"keep;\r\n")
         .expect("blob upload failed against the real server");
 
     let created = client
@@ -1864,7 +1864,7 @@ fn sieve_script_query_filters_by_name_and_is_active_against_the_real_server() {
     let name_b = format!("agent-sievequery-{suffix}-b");
 
     let upload_a = client
-        .upload_blob(&account_id, "application/sieve", b"keep;\r\n".to_vec())
+        .upload_blob(&account_id, "application/sieve", b"keep;\r\n")
         .expect("blob upload failed against the real server");
     let id_a = client
         .sieve_script_create(
@@ -1876,7 +1876,7 @@ fn sieve_script_query_filters_by_name_and_is_active_against_the_real_server() {
         .expect("the server named the new script");
 
     let upload_b = client
-        .upload_blob(&account_id, "application/sieve", b"keep;\r\n".to_vec())
+        .upload_blob(&account_id, "application/sieve", b"keep;\r\n")
         .expect("blob upload failed against the real server");
     let id_b = client
         .sieve_script_create(
@@ -4118,7 +4118,7 @@ fn contact_card_parse_parses_an_uploaded_vcard_blob_through_the_real_api() {
 
     // Verify unparsable content is placed in notParsable.
     let bad_upload = client
-        .upload_blob(&account_id, "text/vcard", b"not a valid vcard".to_vec())
+        .upload_blob(&account_id, "text/vcard", b"not a valid vcard")
         .expect("bad blob upload failed against the real server");
     let bad_response = client
         .contact_card_parse(&ContactCardParseRequest::new(

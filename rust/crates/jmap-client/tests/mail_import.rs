@@ -70,11 +70,7 @@ impl Fixture {
     /// of every import, since a method call cannot carry bytes.
     fn upload(&self, source: &str) -> Id {
         self.client
-            .upload_blob(
-                &self.account_id,
-                "message/rfc822",
-                source.as_bytes().to_vec(),
-            )
+            .upload_blob(&self.account_id, "message/rfc822", source.as_bytes())
             .unwrap()
             .blob_id
     }

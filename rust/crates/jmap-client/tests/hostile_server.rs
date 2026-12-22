@@ -154,7 +154,7 @@ fn hostile_server_blob_size_mismatch_returns_bounded_result() {
 
     let account_id = server.account_id();
     let uploaded = client
-        .upload_blob(&account_id, "text/plain", b"upload-data".to_vec())
+        .upload_blob(&account_id, "text/plain", b"upload-data")
         .unwrap();
     assert_eq!(uploaded.size, 1_000_000, "declared size was 1000000");
 

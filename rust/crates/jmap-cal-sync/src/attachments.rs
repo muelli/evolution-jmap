@@ -356,7 +356,7 @@ fn upload_one(
     let size = attachment.data.len() as u64;
 
     let uploaded = client
-        .upload_blob_slice(account_id, &content_type, &attachment.data)
+        .upload_blob(account_id, &content_type, &attachment.data)
         .map_err(|error| map_upload_error(error, &filename, size, client))?;
 
     Ok(json!({

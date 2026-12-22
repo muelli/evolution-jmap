@@ -132,7 +132,7 @@ impl Client {
         text: &str,
         activate: Activation,
     ) -> Result<SieveScript, Error> {
-        let uploaded = self.upload_blob_slice(account, "application/sieve", text.as_bytes())?;
+        let uploaded = self.upload_blob(account, "application/sieve", text.as_bytes())?;
         let blob_id = uploaded.blob_id;
         let is_cyrus = self.is_cyrus_sieve(account);
 

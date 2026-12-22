@@ -254,7 +254,7 @@ fn concurrent_uploads_are_bounded_to_max_concurrent_upload() {
         let c = Arc::clone(&client);
         handles.push(common::BoundedThread::spawn("conc-upload", move || {
             let account_id = Id::new("acc1");
-            c.upload_blob_slice(&account_id, "text/plain", format!("payload {i}").as_bytes())
+            c.upload_blob(&account_id, "text/plain", format!("payload {i}").as_bytes())
         }));
     }
 

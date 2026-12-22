@@ -332,7 +332,7 @@ fn blob_copy_works_without_rfc9404_blob_capability() {
         .upload_blob(
             &from_account_id,
             "message/rfc822",
-            b"Subject: Core copy\r\n\r\nBody\r\n".to_vec(),
+            b"Subject: Core copy\r\n\r\nBody\r\n",
         )
         .expect("upload_blob");
 
