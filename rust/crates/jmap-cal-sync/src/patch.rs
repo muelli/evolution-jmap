@@ -87,7 +87,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use jmap_ical::event::{
     AlarmLines, DESCRIBEDBY_REL, OWNER_ROLE, PARTICIPANT_ROLES, alarm_lines, calendar_address,
-    drawn_alert, geo_uri_position, known_privacy, uses_default_alerts,
+    drawn_alert, drawn_passthrough, geo_uri_position, known_privacy, uses_default_alerts,
 };
 use jmap_ical::{
     description_content_type, event_to_ical, ical_to_event, maps_alerts, maps_keyword,
@@ -95,7 +95,7 @@ use jmap_ical::{
     sends_recurrence_override, time_zone_definition,
 };
 use jmap_proto::calendars::CalendarEvent;
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 /// Returns the patch that changes the server's event into the event that
 /// Evolution saved. The patch is empty when the edit changes nothing this mapping
@@ -1391,4 +1391,60 @@ fn set(patch: &mut Map<String, Value>, property: &str, value: Option<&str>) {
         property.to_owned(),
         value.map_or(Value::Null, |value| Value::String(value.to_owned())),
     );
+}
+
+/// The `COMMENT` and `X-` lines that Evolution shows from an `iCalendar` member, as name and value.
+pub(crate) fn drawn_lines(member: Option<&Value>) -> Vec<(String, String)> {
+    member_entries(member)
+        .filter(|entry| is_drawn(entry))
+        .filter_map(|entry| {
+            Some((
+                entry[0].as_str()?.to_ascii_lowercase(),
+                entry[3].as_str()?.to_owned(),
+            ))
+        })
+        .collect()
+}
+
+/// The `iCalendar` member with the lines of `edited` and the entries of `held` that Evolution
+/// does not show. `null` when no entry is left.
+pub(crate) fn member_with_lines(held: Option<&Value>, edited: Option<&Value>) -> Value {
+    let properties: Vec<Value> = member_entries(held)
+        .filter(|entry| !is_drawn(entry))
+        .chain(member_entries(edited).filter(|entry| is_drawn(entry)))
+        .cloned()
+        .collect();
+    let mut member = match held.and_then(Value::as_object) {
+        Some(held) => held.clone(),
+        None => Map::from_iter([
+            ("@type".to_owned(), json!("ICalComponent")),
+            ("name".to_owned(), json!("vevent")),
+        ]),
+    };
+    let only_entries = member
+        .keys()
+        .all(|key| matches!(key.as_str(), "@type" | "name" | "properties"));
+    if properties.is_empty() && only_entries {
+        return Value::Null;
+    }
+    member.insert("properties".to_owned(), Value::Array(properties));
+    Value::Object(member)
+}
+
+fn member_entries(member: Option<&Value>) -> impl Iterator<Item = &Value> {
+    member
+        .and_then(|member| member.get("properties"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+}
+
+/// Whether Evolution shows `entry` as a line. [`drawn_passthrough`] decides.
+fn is_drawn(entry: &Value) -> bool {
+    let mut probe = CalendarEvent::default();
+    probe.extra.insert(
+        "iCalendar".to_owned(),
+        json!({"@type": "ICalComponent", "properties": [entry]}),
+    );
+    !drawn_passthrough(&probe).is_empty()
 }

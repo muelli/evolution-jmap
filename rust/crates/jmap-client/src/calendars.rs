@@ -185,6 +185,23 @@ impl Client {
         Ok(response)
     }
 
+    /// Fetch the `iCalendar` member of one event. Stalwart sends it only to a get that names it.
+    pub fn event_icalendar_member(&self, account_id: &Id, id: &Id) -> Result<Option<Value>, Error> {
+        let response: GetResponse<CalendarEvent> = self.get_chunked(
+            &[CAPABILITY_CORE, CAPABILITY_CALENDARS],
+            "CalendarEvent/get",
+            account_id,
+            std::slice::from_ref(id),
+            Some(&["id", "iCalendar"]),
+            |event: &CalendarEvent| event.id.as_ref(),
+        )?;
+        Ok(response
+            .list
+            .into_iter()
+            .next()
+            .and_then(|mut event| event.extra.remove("iCalendar")))
+    }
+
     /// Fetch all calendar events in the account (`CalendarEvent/get` with `ids: null`, RFC 8620 §5.1, RFC 8984).
     pub fn events(&self, account_id: &Id) -> Result<Vec<CalendarEvent>, Error> {
         let arguments = self.single_call(
