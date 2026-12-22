@@ -272,7 +272,8 @@ impl WsTransportInner {
             let delay_ms = if !already_scheduled {
                 let delay = guard.backoff.max(Duration::from_millis(1));
                 guard.next_retry_at = Some(now + delay);
-                guard.backoff = (delay * 2).min(config.max_backoff.max(config.initial_backoff));
+                guard.backoff =
+                    crate::next_backoff(delay, config.max_backoff.max(config.initial_backoff));
                 delay.as_millis() as u64
             } else {
                 guard
@@ -336,7 +337,8 @@ impl WsTransportInner {
             if guard.next_retry_at.is_none_or(|t| t <= now) {
                 let delay = guard.backoff.max(Duration::from_millis(1));
                 guard.next_retry_at = Some(now + delay);
-                guard.backoff = (delay * 2).min(config.max_backoff.max(config.initial_backoff));
+                guard.backoff =
+                    crate::next_backoff(delay, config.max_backoff.max(config.initial_backoff));
             }
             guard.in_fallback = true;
             if !guard.upgrade_fallback_logged {
@@ -481,8 +483,10 @@ impl WsTransportInner {
                         if guard.next_retry_at.is_none_or(|t| t <= now) {
                             let delay = guard.backoff.max(Duration::from_millis(1));
                             guard.next_retry_at = Some(now + delay);
-                            guard.backoff =
-                                (delay * 2).min(config.max_backoff.max(config.initial_backoff));
+                            guard.backoff = crate::next_backoff(
+                                delay,
+                                config.max_backoff.max(config.initial_backoff),
+                            );
                         }
                         guard.in_fallback = true;
                         transitioned = true;

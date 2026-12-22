@@ -1965,7 +1965,7 @@ fn run_push_loop(cfg: PushLoopConfig) {
         }
         let jittered = apply_jitter(backoff);
         sleep_cancellable(jittered, &cfg.cancel);
-        backoff = (backoff * 2).min(cfg.timeouts.max_backoff);
+        backoff = crate::next_backoff(backoff, cfg.timeouts.max_backoff);
     }
 }
 

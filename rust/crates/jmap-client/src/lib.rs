@@ -142,3 +142,63 @@ pub use sieve::{Activation, SieveSetErrorKind, set_error_kind};
 pub use transfer::{BlobTransferPath, CrossAccountEmailTransfer, CrossAccountTransferOutcome};
 pub use transport::CancelFlag;
 pub use url::{origin, origin_of, split_http_scheme};
+
+/// Compute the next exponential backoff delay, doubling `current` and capping
+/// the result at `max`.
+pub(crate) fn next_backoff(
+    current: std::time::Duration,
+    max: std::time::Duration,
+) -> std::time::Duration {
+    current.saturating_mul(2).min(max)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::next_backoff;
+    use std::time::Duration;
+
+    #[test]
+    fn next_backoff_doubles_and_caps_at_max() {
+        let max = Duration::from_secs(30);
+        let mut backoff = Duration::from_millis(500);
+        let expected = [
+            Duration::from_secs(1),
+            Duration::from_secs(2),
+            Duration::from_secs(4),
+            Duration::from_secs(8),
+            Duration::from_secs(16),
+            Duration::from_secs(30),
+            Duration::from_secs(30),
+        ];
+        for want in expected {
+            backoff = next_backoff(backoff, max);
+            assert_eq!(backoff, want);
+        }
+    }
+
+    #[test]
+    fn next_backoff_clamps_values_at_or_above_max() {
+        let max = Duration::from_secs(30);
+        assert_eq!(next_backoff(Duration::from_secs(30), max), max);
+        assert_eq!(next_backoff(Duration::from_secs(45), max), max);
+        assert_eq!(
+            next_backoff(Duration::from_secs(1), Duration::ZERO),
+            Duration::ZERO
+        );
+    }
+
+    #[test]
+    fn next_backoff_keeps_zero_at_zero() {
+        assert_eq!(
+            next_backoff(Duration::ZERO, Duration::from_secs(30)),
+            Duration::ZERO
+        );
+    }
+
+    #[test]
+    fn next_backoff_saturates_without_overflow() {
+        let max = Duration::from_secs(30);
+        assert_eq!(next_backoff(Duration::MAX, max), max);
+        assert_eq!(next_backoff(Duration::MAX, Duration::MAX), Duration::MAX);
+    }
+}

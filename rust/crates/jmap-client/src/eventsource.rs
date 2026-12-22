@@ -325,7 +325,7 @@ fn run(
             break;
         }
         sleep_cancellable(backoff, &cancel);
-        backoff = (backoff * 2).min(MAX_BACKOFF);
+        backoff = crate::next_backoff(backoff, MAX_BACKOFF);
     }
 }
 
