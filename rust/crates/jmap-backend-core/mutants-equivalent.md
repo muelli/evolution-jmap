@@ -193,11 +193,6 @@ gap. Needs a dedicated session, not a one-file mutation-testing pass.
 
 ## `src/push.rs`
 
-`start_for_with` is an `unsafe fn`, so cargo-mutants does not mutate it. A hand
-mutant that deletes its Cyrus check survives. `start_for_client_accounts` makes
-the same check before it opens any stream, so the result is `None` in both
-forms. Only the debug line is different.
-
 `spawn_pump` with `!` deleted from `while !cancel.is_cancelled()` shows as a
 timeout, not as a miss. Ten unit tests fail on it. The timeout comes from
 `stop_returns_after_the_subscription_is_closed`: its pump thread starts after
