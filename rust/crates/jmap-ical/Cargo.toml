@@ -2,13 +2,24 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
 [package]
-name = "evolution-jmap-ical"
-description = "JSCalendar (RFC 8984) to iCalendar mapping for the Evolution calendar backend"
-version.workspace = true
+name = "jmap-ical"
+description = "Converts JMAP calendar events (JSCalendar) to iCalendar and back: recurrence rules and exceptions, time zones, alarms, attendees, attachments, scheduling messages, and free/busy times. Tells you which data iCalendar cannot show, so that saving an edit loses nothing."
+repository = "https://github.com/muelli/evolution-jmap"
+readme = "README.md"
+documentation = "https://docs.rs/jmap-ical"
+keywords = ["jmap", "jscalendar", "icalendar", "calendar", "ics"]
+categories = ["parser-implementations", "encoding", "date-and-time"]
+# Published on crates.io, so versioned on its own, not with the plugin.
+version = "0.9.0"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-publish = false
+exclude = [
+    "mutants-equivalent.md",
+    "fuzz/",
+    "examples/",
+    "tests/package_contents.rs",
+]
 
 [lints]
 workspace = true
@@ -21,7 +32,7 @@ calcard = { workspace = true }
 jiff = { workspace = true }
 percent-encoding = { workspace = true }
 serde_json = { workspace = true }
-jmap-proto = { workspace = true }
+jmap-proto = { path = "../jmap-proto", version = "0.9", default-features = false, features = ["calendars", "principals"] }
 
 [dev-dependencies]
 proptest = "1"

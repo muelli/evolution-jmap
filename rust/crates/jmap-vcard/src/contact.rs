@@ -255,22 +255,22 @@ const X_EVOLUTION_VIDEO_URL: &str = "X-EVOLUTION-VIDEO-URL";
 /// RFC 9553 §2.1.4 card kind for a contact group.
 pub const GROUP_KIND: &str = "group";
 
-/// EDS line that marks an `E_CONTACT_IS_LIST` contact list.
+/// The property that marks a vCard as a contact list in Evolution.
 pub const X_EVOLUTION_LIST: &str = "X-EVOLUTION-LIST";
 
-/// EDS line that keeps `E_CONTACT_LIST_SHOW_ADDRESSES`.
+/// The property that says whether a mail to an Evolution contact list shows all addresses.
 pub const X_EVOLUTION_LIST_SHOW_ADDRESSES: &str = "X-EVOLUTION-LIST-SHOW-ADDRESSES";
 
-/// EDS parameter that stores the contact UID of a list destination.
+/// The parameter with the contact UID of a contact list member in Evolution.
 pub const X_EVOLUTION_DEST_CONTACT_UID: &str = "X-EVOLUTION-DEST-CONTACT-UID";
 
 /// Legacy EDS parameter alias for [`X_EVOLUTION_DEST_CONTACT_UID`].
 const X_EVOLUTION_CONTACT_LIST_UID: &str = "X-EVOLUTION-CONTACT-LIST-UID";
 
-/// EDS parameter that stores the email address of a list destination.
+/// The parameter with the email address of a contact list member in Evolution.
 pub const X_EVOLUTION_DEST_EMAIL: &str = "X-EVOLUTION-DEST-EMAIL";
 
-/// EDS parameter that stores the display name of a list destination.
+/// The parameter with the display name of a contact list member in Evolution.
 pub const X_EVOLUTION_DEST_NAME: &str = "X-EVOLUTION-DEST-NAME";
 
 /// Vendor property that stores `X-EVOLUTION-LIST-SHOW-ADDRESSES` on a group card.
@@ -342,14 +342,12 @@ fn maps_title_kind(kind: Option<&str>) -> bool {
 
 /// Whether the written `N` value states this component.
 ///
-/// Save logic distinguishes "not mappable" from "mappable but absent".
+/// A component that it does not state is not removed when it is missing from an edited vCard.
 pub fn states_name_component(component: &NameComponent) -> bool {
     !component.value.is_empty() && name_field(&component.kind).is_some()
 }
 
 /// Whether a JSContact [`Name`] states any mapped vCard property.
-///
-/// Names with no mapped values emit no lines and are save-invisible.
 pub fn states_name(name: &Name) -> bool {
     name.full
         .as_deref()
@@ -365,9 +363,7 @@ pub fn states_name(name: &Name) -> bool {
         || states_file_as(Some(name))
 }
 
-/// Whether a name states an Evolution file-as string.
-///
-/// `E_CONTACT_FILE_AS` is serialized as `X-EVOLUTION-FILE-AS`.
+/// Whether a name states the "File under" text of Evolution (`X-EVOLUTION-FILE-AS`).
 pub fn states_file_as(name: Option<&Name>) -> bool {
     let Some(name) = name else {
         return false;
@@ -410,7 +406,7 @@ fn context_slot(contexts: Option<&Value>) -> Option<&'static str> {
 /// Whether the line written for an entry with these `contexts` states this
 /// context.
 ///
-/// Save uses this before treating an omitted context as removed.
+/// A context that it does not state is not removed when it is missing from an edited vCard.
 pub fn states_context(contexts: Option<&Value>, key: &str) -> bool {
     let Some(slot) = context_slot(contexts) else {
         return false;
@@ -466,7 +462,7 @@ fn address_field(kind: &str) -> Option<usize> {
         .map(|(_, index)| *index)
 }
 
-/// Whether an address is user-visible through either `ADR` or `LABEL`.
+/// Whether an address shows in the vCard, as `ADR` or as `LABEL`.
 pub fn states_address(address: &Address) -> bool {
     address_fields(address).is_some() || address_label(address).is_some()
 }
@@ -650,10 +646,9 @@ fn read_related_types(entry: &VCardEntry, group_labels: &BTreeMap<&str, String>)
     vec!["contact".to_owned()]
 }
 
-/// Whether this media entry can be emitted as `PHOTO`.
+/// Whether this media entry shows in the vCard, as `PHOTO`.
 ///
-/// It must state photo kind and data that a `PHOTO` line can carry.
-/// The internal `photo` helper shares this decision point with [`card_to_vcard`].
+/// It must be a photo with data that a `PHOTO` line can carry.
 pub fn states_media(media: &Media) -> bool {
     photo(media).is_some()
 }
@@ -742,6 +737,7 @@ fn decoded(payload: &str) -> Option<Vec<u8>> {
 
 /// Parsed fields from an RFC 2397 `data:` URI.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub struct DataUri<'a> {
     /// Optional media type before payload bytes.
     pub media_type: Option<&'a str>,
@@ -791,9 +787,7 @@ fn states_empty_scheme_photo_uri(uri: &str) -> bool {
     uri.starts_with("://")
 }
 
-/// Whether this crypto key entry can be emitted as `KEY`.
-///
-/// The internal `crypto_key` helper shares this decision point with [`card_to_vcard`].
+/// Whether this crypto key shows in the vCard, as `KEY`.
 pub fn states_crypto_key(key: &CryptoKey) -> bool {
     crypto_key(key).is_some()
 }
@@ -921,7 +915,7 @@ fn drawn_service(service: &OnlineService) -> Option<(&'static str, &str)> {
     drawable.then_some((property, handle))
 }
 
-/// Return `user` when present. Else parse a plain handle from `uri`.
+/// The handle of a service: `user` when present, or else a plain handle from `uri`.
 pub fn online_service_handle(service: &OnlineService) -> Option<&str> {
     match service.user.as_deref() {
         Some(user) => Some(user),
@@ -1081,24 +1075,24 @@ fn read_keywords(entries: &[VCardEntry]) -> Option<BTreeMap<String, Value>> {
     (!tags.is_empty()).then_some(tags)
 }
 
-/// Whether an email address reaches the user at all.
+/// Whether an email address shows in the vCard.
 pub fn states_email(email: &ContactEmail) -> bool {
     !email.address.is_empty()
 }
 
-/// Whether a phone number reaches the user at all.
+/// Whether a phone number shows in the vCard.
 pub fn states_phone(phone: &ContactPhone) -> bool {
     !phone.number.is_empty()
 }
 
-/// Whether a title reaches the user at all.
+/// Whether a title shows in the vCard.
 ///
 /// The title must have a mapped `kind` and a non-empty `name`.
 pub fn states_title(title: &Title) -> bool {
     !title.name.is_empty() && maps_title_kind(title.kind.as_deref())
 }
 
-/// Whether an organisation reaches the user at all.
+/// Whether an organisation shows in the vCard.
 pub fn states_organization(organization: &Organization) -> bool {
     organization_components(organization).is_some()
 }
@@ -1110,16 +1104,16 @@ pub fn states_org_unit(unit: &OrgUnit) -> bool {
     !unit.name.is_empty()
 }
 
-/// Whether an anniversary reaches the user at all.
+/// Whether an anniversary shows in the vCard.
 ///
 /// The anniversary must have a mapped `kind` and a value that resolves to one day.
 pub fn states_anniversary(anniversary: &Anniversary) -> bool {
     anniversary_property(&anniversary.kind).is_some() && anniversary_date(anniversary).is_some()
 }
 
-/// Return the day from an anniversary line, if parsing succeeds.
+/// The day that the vCard line of an anniversary states, if it states one.
 ///
-/// Save compares this canonical day, so equivalent JSContact day shapes stay equal.
+/// JSContact has more than one form for a day. Compare anniversaries by this value.
 pub fn anniversary_date(anniversary: &Anniversary) -> Option<String> {
     let date = anniversary.date.as_ref()?;
     // Read timestamp days in UTC. The vCard line names no other zone.
@@ -1136,9 +1130,7 @@ pub fn anniversary_date(anniversary: &Anniversary) -> Option<String> {
     day.survives_the_field_it_lands_in().then(|| day.text())
 }
 
-/// Whether an anniversary value uses point-in-time `Timestamp` shape.
-///
-/// Save logic patches timestamps and calendar days in different ways.
+/// Whether the anniversary has a `Timestamp`, not a calendar day.
 pub fn states_a_point_in_time(anniversary: &Anniversary) -> bool {
     anniversary
         .date
@@ -1510,7 +1502,10 @@ fn emit_orphan_groups(card: &ContactCard, entries: &mut Vec<VCardEntry>, start: 
     }
 }
 
-/// Render one contact card as vCard 3.0 text for `e_contact_new_from_vcard()`.
+/// Writes one contact card as vCard 3.0 text.
+///
+/// The text leaves out data that vCard 3.0 cannot carry. See the
+/// [crate documentation](crate) on how to save an edited vCard.
 pub fn card_to_vcard(card: &ContactCard) -> String {
     let mut entries = Vec::new();
     let mut labels = Vec::new();
@@ -2404,10 +2399,16 @@ fn normalize_date_value(val: &str) -> String {
     }
 }
 
-/// Read a vCard 3.0 string into a contact card.
+/// Reads a vCard (2.1, 3.0, or 4.0) into a contact card. If the text has more
+/// than one vCard, reads only the first.
 ///
-/// `id` comes from `UID`. Evolution can use local placeholders there for
-/// unsynced contacts. Callers must drop local-only IDs before create.
+/// The `id` of the card is the `UID` of the vCard. For a vCard that did not come
+/// from [`card_to_vcard`], that is not a JMAP id: remove it before you create the
+/// card on a server.
+///
+/// # Errors
+///
+/// Returns an error if the text is not one complete vCard.
 pub fn vcard_to_card(vcard: &str) -> Result<ContactCard, VCardError> {
     let normalized = normalize_vcard_dates(vcard);
     let card = match Parser::new(&normalized).strict().entry() {

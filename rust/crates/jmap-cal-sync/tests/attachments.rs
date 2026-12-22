@@ -60,13 +60,11 @@ fn add_attachment_on_create_uploads_blob_and_reads_it_back() {
     seed_event.duration = Some("PT1H".into());
     let ical = event_to_ical_with_attachments(
         &seed_event,
-        &[ResolvedAttachment {
-            key: "a1".to_owned(),
-            filename: "contract.pdf".to_owned(),
-            content_type: None,
-            size: pdf_bytes.len() as u64,
-            data: pdf_bytes.clone(),
-        }],
+        &[ResolvedAttachment::new(
+            "a1",
+            "contract.pdf",
+            pdf_bytes.clone(),
+        )],
     );
 
     let saved = sync.save_component(&ical, None).expect("create succeeds");
@@ -283,13 +281,8 @@ fn upload_over_max_size_upload_fails_with_clear_error_not_silent_drop() {
     event.duration = Some("PT1H".into());
     let ical = event_to_ical_with_attachments(
         &event,
-        &[ResolvedAttachment {
-            key: "a1".to_owned(),
-            filename: "huge.bin".to_owned(),
-            content_type: Some("application/octet-stream".to_owned()),
-            size: big_bytes.len() as u64,
-            data: big_bytes.clone(),
-        }],
+        &[ResolvedAttachment::new("a1", "huge.bin", big_bytes.clone())
+            .with_content_type("application/octet-stream")],
     );
 
     let err = sync
@@ -325,13 +318,7 @@ fn upload_over_max_size_upload_fails_with_clear_error_not_silent_drop() {
     edit_event.duration = Some("PT1H".into());
     let edit_ical = event_to_ical_with_attachments(
         &edit_event,
-        &[ResolvedAttachment {
-            key: "a1".to_owned(),
-            filename: "huge.bin".to_owned(),
-            content_type: None,
-            size: big_bytes.len() as u64,
-            data: big_bytes,
-        }],
+        &[ResolvedAttachment::new("a1", "huge.bin", big_bytes)],
     );
     let edit_err = sync
         .save_component_since(
@@ -822,11 +809,11 @@ fn a_file_with_no_valid_media_type_gets_one_from_its_name_or_its_bytes() {
         ("a.ods", "application/vnd.oasis.opendocument.spreadsheet"),
         ("a.odp", "application/vnd.oasis.opendocument.presentation"),
     ];
-    let file = |name: &str, content_type: Option<&str>, data: &[u8]| InlineAttachment {
-        key: None,
-        filename: Some(name.to_owned()),
-        content_type: content_type.map(str::to_owned),
-        data: data.to_vec(),
+    let file = |name: &str, content_type: Option<&str>, data: &[u8]| {
+        let mut attachment = InlineAttachment::new(data.to_vec());
+        attachment.filename = Some(name.to_owned());
+        attachment.content_type = content_type.map(str::to_owned);
+        attachment
     };
     for (name, expected) in by_name {
         assert_eq!(content_type_for(&file(name, None, b"")), expected, "{name}");

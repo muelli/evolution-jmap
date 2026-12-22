@@ -464,11 +464,11 @@ dependencies = [
  "evolution-jmap-object-sync",
  "evolution-jmap-test-support",
  "evolution-jmap-tracing-capture",
- "evolution-jmap-vcard",
  "getrandom 0.3.4",
  "jmap-blocking",
  "jmap-mock",
  "jmap-proto",
+ "jmap-vcard",
  "proptest",
  "serde",
  "serde_json",
@@ -479,11 +479,11 @@ dependencies = [
 name = "evolution-jmap-cal-sync"
 version = "0.8.2-rc.3"
 dependencies = [
- "evolution-jmap-ical",
  "evolution-jmap-object-sync",
  "evolution-jmap-test-support",
  "evolution-jmap-tracing-capture",
  "jmap-blocking",
+ "jmap-ical",
  "jmap-mock",
  "jmap-proto",
  "proptest",
@@ -508,26 +508,14 @@ dependencies = [
 name = "evolution-jmap-crosscheck"
 version = "0.8.2-rc.3"
 dependencies = [
- "evolution-jmap-ical",
- "evolution-jmap-vcard",
  "ical-rs",
+ "jmap-ical",
  "jmap-mock",
  "jmap-proto",
+ "jmap-vcard",
  "proptest",
  "serde_json",
  "vcard-rs",
-]
-
-[[package]]
-name = "evolution-jmap-ical"
-version = "0.8.2-rc.3"
-dependencies = [
- "calcard",
- "jiff",
- "jmap-proto",
- "percent-encoding",
- "proptest",
- "serde_json",
 ]
 
 [[package]]
@@ -571,19 +559,6 @@ name = "evolution-jmap-tracing-capture"
 version = "0.8.2-rc.3"
 dependencies = [
  "tracing",
-]
-
-[[package]]
-name = "evolution-jmap-vcard"
-version = "0.8.2-rc.3"
-dependencies = [
- "base64 0.22.1",
- "calcard",
- "jmap-blocking",
- "jmap-mock",
- "jmap-proto",
- "proptest",
- "serde_json",
 ]
 
 [[package]]
@@ -912,7 +887,6 @@ dependencies = [
  "eds-sys",
  "evolution-jmap-book-sync",
  "evolution-jmap-tracing-capture",
- "evolution-jmap-vcard",
  "gio-sys",
  "glib-sys",
  "gobject-sys",
@@ -922,6 +896,7 @@ dependencies = [
  "jmap-config",
  "jmap-mock",
  "jmap-proto",
+ "jmap-vcard",
  "serde_json",
  "tracing",
 ]
@@ -941,7 +916,6 @@ version = "0.8.2-rc.3"
 dependencies = [
  "eds-sys",
  "evolution-jmap-cal-sync",
- "evolution-jmap-ical",
  "evolution-jmap-tracing-capture",
  "gio-sys",
  "glib-sys",
@@ -950,6 +924,7 @@ dependencies = [
  "jmap-backend-core",
  "jmap-blocking",
  "jmap-config",
+ "jmap-ical",
  "jmap-mock",
  "jmap-proto",
  "libc",
@@ -1025,13 +1000,13 @@ name = "jmap-blocking"
 version = "0.9.0"
 dependencies = [
  "base64 0.22.1",
- "evolution-jmap-ical",
  "evolution-jmap-tracing-capture",
- "evolution-jmap-vcard",
  "flate2",
  "getrandom 0.3.4",
+ "jmap-ical",
  "jmap-mock",
  "jmap-proto",
+ "jmap-vcard",
  "percent-encoding",
  "proptest",
  "rustls",
@@ -1085,12 +1060,24 @@ name = "jmap-functional"
 version = "0.8.2-rc.3"
 dependencies = [
  "base64 0.22.1",
- "evolution-jmap-ical",
  "evolution-jmap-test-support",
  "jmap-blocking",
+ "jmap-ical",
  "jmap-mock",
  "jmap-proto",
  "libc",
+ "serde_json",
+]
+
+[[package]]
+name = "jmap-ical"
+version = "0.9.0"
+dependencies = [
+ "calcard",
+ "jiff",
+ "jmap-proto",
+ "percent-encoding",
+ "proptest",
  "serde_json",
 ]
 
@@ -1169,6 +1156,19 @@ dependencies = [
  "shlex 1.3.0",
  "sieve-rs",
  "tracing",
+]
+
+[[package]]
+name = "jmap-vcard"
+version = "0.9.0"
+dependencies = [
+ "base64 0.22.1",
+ "calcard",
+ "jmap-blocking",
+ "jmap-mock",
+ "jmap-proto",
+ "proptest",
+ "serde_json",
 ]
 
 [[package]]

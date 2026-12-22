@@ -8,6 +8,7 @@
 /// Unrecognised properties are treated as absent rather than errors.
 /// [`NoEvent`](Self::NoEvent) indicates that the document contains no event.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ICalError {
     /// The input does not start with `BEGIN:VCALENDAR`.
     NotACalendar,
@@ -24,7 +25,7 @@ pub enum ICalError {
     Trailing(String),
     /// Components nested beyond [`MAX_DEPTH`].
     ///
-    /// [`MAX_DEPTH`]: crate::event::MAX_DEPTH
+    /// [`MAX_DEPTH`]: crate::MAX_DEPTH
     TooDeep(String),
     /// The calendar object contains no `VEVENT` component.
     NoEvent,

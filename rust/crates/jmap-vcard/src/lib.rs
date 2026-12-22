@@ -2,16 +2,59 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 #![forbid(unsafe_code)]
+#![warn(missing_docs)]
 
-//! Map JSContact contacts to Evolution vCard text.
+//! Converts between JMAP contacts and vCard.
 //!
-//! Evolution stores contacts as vCard text. JMAP stores contacts as JSContact
-//! `ContactCard` values from RFC 9553 and RFC 9610. This crate keeps mapping
-//! logic free of GLib. Tests can then cover mapping behavior.
+//! JMAP servers give contacts as JSContact ([RFC 9553]). Most address books use
+//! vCard. [`card_to_vcard`] writes vCard 3.0, and [`vcard_to_card`] reads vCard
+//! 2.1, 3.0, and 4.0. The contacts are [`ContactCard`] values of `jmap-proto`.
 //!
-//! See [`contact`] for field-preservation rules.
+//! ```
+//! use jmap_vcard::{card_to_vcard, vcard_to_card};
+//!
+//! let text = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:c1\r\nFN:Ada Lovelace\r\n\
+//!     N:Lovelace;Ada;;;\r\nEMAIL;TYPE=WORK:ada@example.org\r\nEND:VCARD\r\n";
+//!
+//! let card = vcard_to_card(text)?;
+//! let emails = card.emails.as_ref().unwrap();
+//! assert_eq!(emails["e1"].address, "ada@example.org");
+//!
+//! assert!(card_to_vcard(&card).contains("FN:Ada Lovelace\r\n"));
+//! # Ok::<(), jmap_vcard::VCardError>(())
+//! ```
+//!
+//! # Save an edited contact
+//!
+//! vCard 3.0 cannot show all data of a JSContact card. Do not replace the card
+//! on the server with the result of [`vcard_to_card`]. Instead:
+//!
+//! 1. Read the text that you gave to the user with [`vcard_to_card`]. This is
+//!    the baseline.
+//! 2. Read the edited text with [`vcard_to_card`] and compare the two cards.
+//! 3. Send only the differences as a patch.
+//! 4. If an entry of the server is missing from the edited card, ask the
+//!    `states_*` function for it. If it returns `false`, the text did not show
+//!    the entry, so the user did not remove it.
+//!
+//! [`restore_name_components`] and [`restore_address_components`] give back the
+//! name and address parts that one vCard field joins.
+//!
+//! # Evolution
+//!
+//! The vCard text is made for GNOME Evolution. It has `X-EVOLUTION-*` lines for
+//! data that vCard 3.0 has no line for, such as a spouse or a contact list.
+//! Other programs can ignore these lines. Data of Evolution that JSContact has no
+//! property for is in vendor properties (the `VENDOR_*` constants).
+//!
+//! [RFC 9553]: https://www.rfc-editor.org/rfc/rfc9553
+//! [`ContactCard`]: jmap_proto::contacts::ContactCard
 
+// The modules are public for the evolution-jmap workspace and its tests only.
+// The root exports are the API.
+#[doc(hidden)]
 pub mod contact;
+#[doc(hidden)]
 pub mod error;
 
 pub use contact::{
@@ -31,3 +74,8 @@ pub use contact::{
     title_kind, vcard_to_card,
 };
 pub use error::VCardError;
+
+/// Compiles and runs the examples of the README.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+pub struct ReadmeDoctests;

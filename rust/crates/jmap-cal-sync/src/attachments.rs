@@ -80,14 +80,9 @@ pub fn download_attachments(
             .map(str::to_owned);
         match client.download_blob(account_id, &Id::from(blob_id), &filename, max_bytes) {
             Ok(data) => {
-                let size = data.len() as u64;
-                resolved.push(ResolvedAttachment {
-                    key: key.clone(),
-                    filename,
-                    content_type,
-                    size,
-                    data,
-                });
+                let mut attachment = ResolvedAttachment::new(key, filename, data);
+                attachment.content_type = content_type;
+                resolved.push(attachment);
             }
             Err(jmap_client::Error::Cancelled) => {
                 return Err(SyncError::Client(jmap_client::Error::Cancelled));

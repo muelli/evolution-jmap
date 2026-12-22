@@ -23,8 +23,8 @@ name = "jmap_crosscheck"
 vcard-rs = { version = "=0.6.1", features = ["jscontact"] }
 ical-rs = { version = "=0.7.3", features = ["jscalendar", "tzdb"] }
 serde_json = { workspace = true }
-evolution-jmap-vcard = { workspace = true }
-evolution-jmap-ical = { workspace = true }
+jmap-vcard = { workspace = true }
+jmap-ical = { workspace = true }
 jmap-proto = { workspace = true }
 jmap-mock = { workspace = true }
 

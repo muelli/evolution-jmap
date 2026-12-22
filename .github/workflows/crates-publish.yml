@@ -8,7 +8,7 @@ name: crates-publish
 
 on:
   push:
-    tags: ["jmap-proto-v*", "jmap-mock-v*", "jmap-blocking-v*"]
+    tags: ["jmap-proto-v*", "jmap-mock-v*", "jmap-blocking-v*", "jmap-ical-v*", "jmap-vcard-v*"]
   workflow_dispatch:
     inputs:
       crate:
@@ -24,7 +24,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   # Only these packages can be published from this workflow.
-  PUBLISHABLE: "jmap-proto jmap-mock jmap-blocking"
+  PUBLISHABLE: "jmap-proto jmap-mock jmap-blocking jmap-ical jmap-vcard"
 
 jobs:
   verify:

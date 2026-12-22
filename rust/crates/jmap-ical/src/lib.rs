@@ -2,22 +2,67 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 #![forbid(unsafe_code)]
+#![warn(missing_docs)]
 
-//! Translates between JSCalendar and iCalendar for the Evolution calendar backend.
+//! Converts between JMAP calendar events and iCalendar.
 //!
-//! Translates between JSCalendar ([RFC 8984]) and iCalendar ([RFC 5545]).
-//! `ECalMetaBackend` uses iCalendar text, while JMAP uses JSCalendar `CalendarEvent` objects.
-//! The crate does not depend on GLib or Evolution headers.
+//! JMAP servers give events as JSCalendar ([RFC 8984]). Most calendar programs
+//! use iCalendar ([RFC 5545]). [`event_to_ical`] and [`ical_to_event`] convert
+//! between the two. The events are [`CalendarEvent`] values of `jmap-proto`.
 //!
-//! [`event`] maps between JSCalendar and iCalendar events.
-//! [`freebusy`] converts busy periods to `VFREEBUSY` components.
+//! ```
+//! use jmap_ical::{event_to_ical, ical_to_event};
+//!
+//! let text = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Example//EN\r\n\
+//!     BEGIN:VEVENT\r\nUID:lunch-1\r\nSUMMARY:Lunch\r\n\
+//!     DTSTART;TZID=Europe/Berlin:20260112T120000\r\nDURATION:PT1H\r\n\
+//!     RRULE:FREQ=WEEKLY;COUNT=4\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+//!
+//! let event = ical_to_event(text)?;
+//! assert_eq!(event.title.as_deref(), Some("Lunch"));
+//! assert_eq!(event.start.as_deref(), Some("2026-01-12T12:00:00"));
+//! assert_eq!(event.time_zone.as_deref(), Some("Europe/Berlin"));
+//!
+//! assert!(event_to_ical(&event).contains("RRULE:FREQ=WEEKLY;COUNT=4\r\n"));
+//! # Ok::<(), jmap_ical::ICalError>(())
+//! ```
+//!
+//! # Save an edited event
+//!
+//! iCalendar cannot show all data of a JSCalendar event. Do not replace the
+//! event on the server with the result of [`ical_to_event`]. Instead:
+//!
+//! 1. Read the text that you gave to the user with [`ical_to_event`]. This is
+//!    the baseline.
+//! 2. Read the edited text with [`ical_to_event`] and compare the two events.
+//! 3. Send only the differences, and only in [`MAPPED_PROPERTIES`], as a patch.
+//! 4. Ask the `maps_*` functions about the event of the server first. If one of
+//!    them returns `false`, the text did not show the whole value: leave that
+//!    property alone.
+//!
+//! # Other functions
+//!
+//! - [`scheduling_ical`] writes an invitation, a reply, or a cancellation.
+//! - [`read_occurrences`] reads a message about single occurrences.
+//! - [`busy_periods_to_vfreebusy`] writes the busy times of a person.
+//! - [`event_to_ical_with_attachments`] and [`read_inline_attachments`] handle
+//!   attached files.
+//! - [`resolve_canonical_time_zone`] finds the IANA name of a time zone,
+//!   also from a Windows name.
 //!
 //! [RFC 5545]: https://www.rfc-editor.org/rfc/rfc5545
 //! [RFC 8984]: https://www.rfc-editor.org/rfc/rfc8984
+//! [`CalendarEvent`]: jmap_proto::calendars::CalendarEvent
 
+// The modules are public for the evolution-jmap workspace and its tests only.
+// The root exports are the API.
+#[doc(hidden)]
 pub mod attachments;
+#[doc(hidden)]
 pub mod error;
+#[doc(hidden)]
 pub mod event;
+#[doc(hidden)]
 pub mod freebusy;
 mod iana;
 mod zone;
@@ -38,3 +83,8 @@ pub use event::{
     windows_time_zone_to_iana,
 };
 pub use freebusy::{busy_periods_to_vfreebusy, free_busy_type};
+
+/// Compiles and runs the examples of the README.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+pub struct ReadmeDoctests;

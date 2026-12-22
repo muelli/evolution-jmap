@@ -33,8 +33,8 @@ fi
 patch_args=(
     --config "patch.crates-io.jmap-proto.path=\"${workspace_dir}/crates/jmap-proto\""
     --config "patch.crates-io.jmap-blocking.path=\"${workspace_dir}/crates/jmap-client\""
-    --config "patch.crates-io.evolution-jmap-vcard.path=\"${workspace_dir}/crates/jmap-vcard\""
-    --config "patch.crates-io.evolution-jmap-ical.path=\"${workspace_dir}/crates/jmap-ical\""
+    --config "patch.crates-io.jmap-vcard.path=\"${workspace_dir}/crates/jmap-vcard\""
+    --config "patch.crates-io.jmap-ical.path=\"${workspace_dir}/crates/jmap-ical\""
 )
 
 echo "== Packaging jmap-mock =="

@@ -2,13 +2,25 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
 [package]
-name = "evolution-jmap-vcard"
-description = "JSContact (RFC 9553) to vCard 3.0 mapping for the Evolution address book backend"
-version.workspace = true
+name = "jmap-vcard"
+description = "Converts JMAP contacts (JSContact) to vCard 3.0, and vCard 2.1, 3.0, and 4.0 to JMAP contacts: names, phones, addresses, photos, keys, and contact lists. Tells you which data vCard cannot show, so that saving an edit loses nothing."
+repository = "https://github.com/muelli/evolution-jmap"
+readme = "README.md"
+documentation = "https://docs.rs/jmap-vcard"
+keywords = ["jmap", "jscontact", "vcard", "contacts", "vcf"]
+categories = ["parser-implementations", "encoding"]
+# Published on crates.io, so versioned on its own, not with the plugin.
+version = "0.9.0"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-publish = false
+exclude = [
+    "mutants-equivalent.md",
+    "fuzz/",
+    "tests/package_contents.rs",
+    # Uses jmap-blocking and jmap-mock, which this crate does not need otherwise.
+    "tests/server_roundtrip.rs",
+]
 
 [lints]
 workspace = true
@@ -22,7 +34,7 @@ name = "jmap_vcard"
 # vCard uses an `ENCODING=b` value.
 base64 = { workspace = true }
 calcard = { workspace = true }
-jmap-proto = { workspace = true }
+jmap-proto = { path = "../jmap-proto", version = "0.9", default-features = false, features = ["contacts"] }
 serde_json = { workspace = true }
 
 [dev-dependencies]

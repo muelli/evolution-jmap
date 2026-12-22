@@ -1,0 +1,27 @@
+<!--
+SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
+SPDX-License-Identifier: AGPL-3.0-or-later
+-->
+
+# Changelog
+
+All notable changes to the `jmap-ical` crate are documented in this file.
+
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+## [0.9.0] - 2026-12-22
+
+### Changed
+- First release on crates.io. Up to 0.8.2-rc.3, the crate had the name
+  `evolution-jmap-ical`. From this release on, the crate gets its version
+  numbers independently of the evolution-jmap plugin.
+- The API is the root of the crate. The modules are hidden from the documentation
+  and can change in any release.
+- `ICalError`, `InlineAttachment`, and `ResolvedAttachment` are non-exhaustive. Make
+  attachments with `new`.
+- `ResolvedAttachment` has no `size` field. The `SIZE` parameter is the length of
+  the data.
+- `MAPPED_PROPERTIES` and `OVERRIDE_PROPERTIES` are slices.
