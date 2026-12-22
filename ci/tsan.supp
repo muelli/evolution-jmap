@@ -45,10 +45,10 @@ race_top:^g_rw_lock_reader_lock$
 race_top:^g_closure_
 race_top:^closure_invoke_notifiers$
 
-# GLib: type_data_make_W sets a flag in a bit field of the type node on the
-# first reference of a dynamic type. Other threads read the same word, and the
-# flag, with no lock. A GLib patch makes the flag a separate atomic field;
-# remove this entry when the image has a GLib with that change.
+# GLib: on the first reference of a dynamic type, type_data_make_W writes the
+# type data pointer and a flag in a bit field of the type node. Other threads
+# read both with no lock. Two GLib patches make these accesses atomic; remove
+# this entry when the image has a GLib with both.
 race_top:^type_data_make_W$
 
 # GLib: g_type_register_static zeroes a new type node and its data. A
