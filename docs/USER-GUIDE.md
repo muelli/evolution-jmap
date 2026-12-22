@@ -281,6 +281,7 @@ A few actions need the server at once. Evolution shows an "offline" message or a
 - Snooze works only on servers that offer the Cyrus snooze capability.
 - If the server advertises an `eventSourceUrl`, mail uses JMAP Push.
   If it does not, new mail arrives at the refresh interval of the account.
+- On Cyrus, push works only with Cyrus 3.14 or newer, and only over the WebSocket. An older Cyrus blocks all other requests while push is on. Cyrus sends a change up to 60 seconds after it occurs (`jmap_pushpoll`).
 - Checking another person's free or busy time does not yet fall back to locally cached calendar data. It can show no information, online or offline.
 - To show the free or busy time of another person, the server must find that person by email address. Stalwart turns off these directory lookups by default (`allowDirectoryQueries`). Then the `Schedule` page shows `No Information` for each other person. Ask the server administrator to turn on directory lookups.
 - The Delegates page shows a delegate's raw account id instead of its name and email when the server has directory lookups turned off. The server refuses a lookup of another user's principal in that mode.

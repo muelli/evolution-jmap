@@ -13,6 +13,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `cyrus_push_is_safe` tells if a Cyrus server is new enough for push.
+
+### Changed
+- `Client::unified_push` uses the WebSocket of a Cyrus server from version 3.14
+  on. Before, push was off for each Cyrus server. An older Cyrus holds the lock
+  of the user while a push connection is open. The client never uses
+  EventSource push on Cyrus.
+
 ## [0.9.0] - 2026-12-22
 
 ### Changed

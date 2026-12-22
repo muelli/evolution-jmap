@@ -124,6 +124,7 @@ pub use websocket::{
 #[cfg(feature = "websocket")]
 pub use ws_transport::{
     TransportMode, UnifiedPushItem, UnifiedPushSubscription, WebSocketTransportConfig,
+    cyrus_push_is_safe,
 };
 
 pub use changes::ChangeSet;

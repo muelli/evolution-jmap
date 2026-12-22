@@ -789,8 +789,8 @@ meetings of `answers`.
 
 The scenario also runs with Cyrus as bob's server
 (`ci/two-server-lab-cyrus.sh`, JMAP at `http://127.0.0.1:18580/jmap/`).
-Push is off for a Cyrus account, so bob refreshes the Inbox while he waits
-for a mail.
+Push is off for a Cyrus account before 3.14, so bob refreshes the Inbox
+while he waits for a mail.
 
 ### `two-server-sharing`
 

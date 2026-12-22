@@ -16,6 +16,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gobject_sys::{G_TYPE_OBJECT, GObject, g_object_new_with_properties, g_object_unref};
 use jmap_backend_core::push::{self, PushRefresh};
+use jmap_client::cyrus_push_is_safe;
 use jmap_client::transport::UreqTransport;
 use jmap_client::websocket::WebSocketPushTimeouts;
 use jmap_client::websocket::tungstenite;
@@ -546,6 +547,117 @@ fn start_for_returns_none_on_cyrus_even_when_websocket_is_advertised() {
     unsafe { g_object_unref(backend) };
 }
 
+fn cyrus_capabilities(version: &str, websocket: Value) -> Value {
+    let mut caps = core_capabilities(Some(websocket));
+    caps[CAPABILITY_CYRUS_MAIL] = json!({});
+    caps["urn:ietf:params:jmap:core:backendInfo"] =
+        json!({"product": {"name": "Cyrus JMAP", "version": version}});
+    caps
+}
+
+#[test]
+fn start_for_pushes_over_websocket_on_cyrus_3_14() {
+    let enable_frames = Arc::new(Mutex::new(Vec::new()));
+    let e_frames = Arc::clone(&enable_frames);
+    let ws_server = TestPushWsServer::start(move |mut ws, _| {
+        while let Ok(msg) = ws.read() {
+            if msg.is_close() {
+                break;
+            }
+            let Message::Text(text) = msg else {
+                continue;
+            };
+            let val: Value = serde_json::from_str(&text).unwrap();
+            if val["@type"] != "WebSocketPushEnable" {
+                continue;
+            }
+            e_frames.lock().unwrap().push(val);
+            let change = json!({
+                "@type": "StateChange",
+                "changed": {"acc-1": {"Email": "cyrus-1"}}
+            });
+            if ws.send(Message::Text(change.to_string().into())).is_err() {
+                break;
+            }
+        }
+    });
+    let caps = cyrus_capabilities(
+        "3.14.0",
+        json!({"url": ws_server.ws_url(), "supportsPush": true}),
+    );
+    let http_server = TestSessionHttpServer::start(caps, json!({CAPABILITY_CYRUS_MAIL: {}}), None);
+    let client = Client::builder()
+        .connect(http_server.origin(), Credentials::basic("user", "pass"))
+        .unwrap();
+
+    let backend = plain_object();
+    let (tx, rx) = channel();
+    // SAFETY: `backend` is a live `GObject` owned by this test until `g_object_unref`.
+    let mut push = unsafe {
+        push::start_for_with(
+            backend,
+            &client,
+            &Id::new("acc-1"),
+            &["Email"],
+            move |_obj, matched| {
+                let _ = tx.send(matched.to_vec());
+            },
+        )
+    }
+    .expect("Cyrus 3.14 must get push over WebSocket");
+    assert!(push.is_websocket());
+
+    // The first connect gives one refresh, and the StateChange gives one more.
+    for _ in 0..2 {
+        let matched = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("Cyrus 3.14 push must refresh");
+        assert_eq!(matched, vec!["Email".to_owned()]);
+    }
+    assert_eq!(
+        enable_frames.lock().unwrap()[0]["dataTypes"],
+        json!(["Email"])
+    );
+    assert_eq!(http_server.eventsource_hits(), 0);
+
+    push.stop();
+    // SAFETY: releases this test's sole reference to `backend`.
+    unsafe { g_object_unref(backend) };
+}
+
+#[test]
+fn start_for_never_uses_eventsource_on_cyrus_3_14() {
+    unsafe extern "C" fn never_called(_object: *mut GObject) {
+        panic!("a Cyrus account without WebSocket push must not refresh by push");
+    }
+    let caps = cyrus_capabilities(
+        "3.14.0",
+        json!({"url": "ws://127.0.0.1:1/jmap/ws", "supportsPush": false}),
+    );
+    let http_server = TestSessionHttpServer::start(caps, json!({CAPABILITY_CYRUS_MAIL: {}}), None);
+    let client = Client::builder()
+        .connect(http_server.origin(), Credentials::basic("user", "pass"))
+        .unwrap();
+
+    let backend = plain_object();
+    // SAFETY: `backend` is a live `GObject` owned by this test until `g_object_unref`.
+    let push = unsafe {
+        push::start_for(
+            backend,
+            &client,
+            &Id::new("acc-1"),
+            &["Email"],
+            never_called,
+        )
+    };
+    assert!(push.is_none(), "Cyrus must not get EventSource push");
+    thread::sleep(Duration::from_millis(200));
+    assert_eq!(http_server.eventsource_hits(), 0);
+
+    // SAFETY: releases this test's sole reference to `backend`.
+    unsafe { g_object_unref(backend) };
+}
+
 #[test]
 fn websocket_push_reconnects_after_drop_connection_resumes_push_state_and_refreshes_headers() {
     let enable_frames = Arc::new(Mutex::new(Vec::new()));
@@ -1011,38 +1123,45 @@ fn second_client_change_reaches_push_refresh_over_websocket_against_the_real_ser
         )
     };
 
-    if is_cyrus {
+    if is_cyrus && !cyrus_push_is_safe(&client1.session()) {
         assert!(
             started.is_none(),
-            "Cyrus accounts must keep PushRefresh disabled (Finding 17 and Finding 22)"
+            "a Cyrus before 3.14 must keep PushRefresh disabled"
         );
-        eprintln!(
-            "live Cyrus check: push::start_for_with returned None as required (Finding 17 / Finding 22)"
-        );
+        eprintln!("live Cyrus check: push stays off before Cyrus 3.14");
         // SAFETY: releases this test's sole reference to `backend`.
         unsafe { g_object_unref(backend) };
         return;
     }
 
-    let mut push = started.expect("Stalwart live server must start PushRefresh over WebSocket");
+    let mut push = started.expect("the live server must start PushRefresh over WebSocket");
     assert!(
         push.is_websocket(),
         "PushRefresh must use WebSocket when session advertises supportsPush: true"
     );
 
     thread::sleep(Duration::from_millis(300));
+    // The refresh of the first connect is not a pushed change.
+    while rx.recv_timeout(Duration::from_millis(500)).is_ok() {}
+    // Cyrus sends a change up to `jmap_pushpoll` (60 s) after it occurs.
+    let push_wait = Duration::from_secs(if is_cyrus { 75 } else { 15 });
 
     let suffix = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_nanos();
     let name = format!("agent-b72-wspush-{suffix}");
+    let started_at = Instant::now();
     let created = client2
         .mailbox_create(&account_id, &Mailbox::new(name.clone()))
         .expect("second client Mailbox/set create failed");
+    assert!(
+        started_at.elapsed() < Duration::from_secs(5),
+        "an open push connection must not hold up a write of the same user"
+    );
     let mailbox_id = created.id.clone().expect("server assigned mailbox id");
 
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + push_wait;
     let mut saw_create = false;
     while Instant::now() < deadline {
         let remaining = deadline.saturating_duration_since(Instant::now());
@@ -1064,7 +1183,7 @@ fn second_client_change_reaches_push_refresh_over_websocket_against_the_real_ser
         .mailbox_destroy(&account_id, &mailbox_id)
         .expect("second client Mailbox/set destroy failed");
 
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + push_wait;
     let mut saw_destroy = false;
     while Instant::now() < deadline {
         let remaining = deadline.saturating_duration_since(Instant::now());
