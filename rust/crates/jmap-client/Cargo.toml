@@ -3,16 +3,37 @@
 
 [package]
 name = "jmap-blocking"
-description = "Blocking JMAP client with pluggable transport, OAuth 2.0 discovery/PKCE, and mail, contacts, and calendars support"
+description = "A JMAP client for mail, contacts, and calendars that needs no async runtime. It finds the server, batches method calls, moves blobs, follows changes and push, signs in with OAuth 2.0, and sends HTTP through a transport that you can replace."
 repository = "https://github.com/muelli/evolution-jmap"
 readme = "README.md"
+documentation = "https://docs.rs/jmap-blocking"
 keywords = ["jmap", "client", "email", "calendar", "contacts"]
 categories = ["email", "network-programming", "api-bindings"]
-version.workspace = true
+# Published on crates.io, so versioned on its own, not with the plugin.
+version = "0.9.0"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-publish = false
+# Tests and examples that use crates of this repository that are not on
+# crates.io stay out of the package, as do the fuzz targets and notes.
+exclude = [
+    "mutants-equivalent.md",
+    "fuzz/",
+    "examples/",
+    "tests/package_contents.rs",
+    "tests/consumer_check.rs",
+    "tests/cyrus_oracle.rs",
+    "tests/blob_transfer_logging.rs",
+    "tests/calendar_event_parse.rs",
+    "tests/calendar_scheduling.rs",
+    "tests/contact_card_parse.rs",
+    "tests/eventsource_logging.rs",
+    "tests/host_lookup_logging.rs",
+    "tests/live_server.rs",
+    "tests/oauth_logging.rs",
+    "tests/session_document_logging.rs",
+    "tests/websocket_body_logging.rs",
+]
 
 [lints]
 workspace = true
@@ -44,7 +65,7 @@ tungstenite = { version = "0.30", default-features = false, features = ["handsha
 
 
 [dev-dependencies]
-jmap-mock = { workspace = true }
+jmap-mock = { path = "../jmap-mock", version = "0.9", default-features = false }
 evolution-jmap-ical = { workspace = true }
 evolution-jmap-vcard = { workspace = true }
 evolution-jmap-tracing-capture = { workspace = true }

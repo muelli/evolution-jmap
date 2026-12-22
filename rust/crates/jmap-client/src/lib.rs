@@ -142,6 +142,11 @@ pub use transfer::{BlobTransferPath, CrossAccountEmailTransfer, CrossAccountTran
 pub use transport::CancelFlag;
 pub use url::{origin, origin_of, split_http_scheme};
 
+/// Compiles and runs the examples of the README as doctests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+pub struct ReadmeDoctests;
+
 /// Starts a rustls client configuration with the `ring` provider. The
 /// provider is passed in, so the process-wide default does not matter.
 #[cfg(feature = "rustls")]

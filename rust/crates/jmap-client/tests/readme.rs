@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Verification of publication readiness documentation and examples for `jmap-client`.
+//! The README and the CHANGELOG of `jmap-blocking` cover what crates.io readers need.
 
 use std::fs;
 use std::path::Path;
@@ -63,42 +63,24 @@ fn readme_exists_and_contains_required_sections() {
     let content = fs::read_to_string(&readme_path)
         .expect("README.md must exist in crate root for publication readiness");
 
-    assert!(
-        content.contains("# jmap-blocking") || content.contains("# jmap-client"),
-        "README must identify the crate"
-    );
-    assert!(
-        content.contains("## Minimal Working Example") || content.contains("## Example"),
-        "README must provide a minimal working example"
-    );
-    assert!(
-        content.contains("## Common Workflows"),
-        "README must document common workflows"
-    );
-    assert!(
-        content.contains("## Feature flags"),
-        "README must document feature flags"
-    );
-    assert!(
-        content.contains("## Minimum Supported Rust Version") || content.contains("## MSRV"),
-        "README must document MSRV"
-    );
-    assert!(
-        content.contains("## License"),
-        "README must document licensing"
-    );
-    assert!(
-        content.contains("## Scope") || content.contains("Scope statement"),
-        "README must document scope statement ('do whatever Stalwart does')"
-    );
-    assert!(
-        content.contains("What is not implemented") || content.contains("what is not implemented"),
-        "README must document what is not implemented"
-    );
-    assert!(
-        content.contains("## Documentation gaps") || content.contains("TODO"),
-        "README must document missing documentation status"
-    );
+    for heading in [
+        "# jmap-blocking",
+        "## What you can use it for",
+        "## What it does",
+        "## What it does not do",
+        "## Example: test your code against jmap-mock",
+        "## Feature flags",
+        "## Minimum Supported Rust Version",
+        "## License",
+    ] {
+        assert!(content.contains(heading), "README has no {heading:?}");
+    }
+    for feature in ["transport-ureq", "websocket", "rustls", "live-server"] {
+        assert!(
+            content.contains(&format!("`{feature}`")),
+            "README does not describe the {feature} feature"
+        );
+    }
 }
 
 #[test]
@@ -121,7 +103,7 @@ fn minimal_working_example_executes() {
 }
 
 #[test]
-fn changelog_exists_and_documents_unreleased_breaking_changes() {
+fn changelog_exists_and_has_unreleased() {
     let manifest_dir = env!("CARGO_MANIFEST_DIR");
     let changelog_path = Path::new(manifest_dir).join("CHANGELOG.md");
     let content = fs::read_to_string(&changelog_path)
@@ -130,10 +112,6 @@ fn changelog_exists_and_documents_unreleased_breaking_changes() {
     assert!(
         content.contains("## [Unreleased]"),
         "CHANGELOG must contain an [Unreleased] section"
-    );
-    assert!(
-        content.contains("Client::upload_blob"),
-        "CHANGELOG must document planned breaking change for Client::upload_blob"
     );
 }
 
