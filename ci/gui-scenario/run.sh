@@ -71,6 +71,12 @@
 # with ci/gui-scenario/fetch-release.sh (GUI_SCENARIO_OLD_VERSION, default
 # 0.8.0), and the scenarios read its path in GUI_SCENARIO_OLD_DEB. Before each
 # scenario, the container removes that package and installs this build again.
+# GUI_SCENARIO_ASAN names an AddressSanitizer runtime, for example the
+# libasan.so.8 of GCC. Use it with modules built with
+# -DEVOLUTION_JMAP_SANITIZER=address. The container gets the file of the host
+# read-only. Evolution and the D-Bus services preload it, and each report goes
+# to asan.<pid> in the artifacts of the scenario. A report fails the scenario.
+# Leak detection stays off: ci/leak-check.sh covers leaks.
 # EVOLUTION_JMAP_STALL_MS goes to Evolution and to the D-Bus services. It turns
 # on the main-loop stall watchdog. GITHUB_ACTIONS goes to the container: there, a
 # failed scenario gets its name in a run annotation. GUI_SCENARIO_LOG_LEVEL sets
@@ -182,6 +188,12 @@ while :; do
 	shift
 done
 [ "$#" -gt 0 ] || usage
+if [ -n "${GUI_SCENARIO_ASAN:-}" ] && [ ! -f "$GUI_SCENARIO_ASAN" ]; then
+	echo "gui-scenario: GUI_SCENARIO_ASAN names no file: $GUI_SCENARIO_ASAN" >&2
+	exit 2
+fi
+# The path of the ASan runtime in the container.
+CONTAINER_ASAN=/usr/local/lib/gui-scenario-asan/libasan.so
 for scenario in "$@"; do
 	[ -f "$SCENARIOS/$scenario.py" ] || usage
 done
@@ -308,6 +320,10 @@ if [ "$host" -eq 0 ]; then
 	fi
 	if [ -n "${GUI_SCENARIO_SOAK_LOAD:-}" ]; then
 		live_mount_args+=(-v "$GUI_SCENARIO_SOAK_LOAD:$GUI_SCENARIO_SOAK_LOAD:ro")
+	fi
+	if [ -n "${GUI_SCENARIO_ASAN:-}" ]; then
+		live_mount_args+=(-v "$GUI_SCENARIO_ASAN:$CONTAINER_ASAN:ro")
+		live_env_args+=(-e "GUI_SCENARIO_ASAN=$CONTAINER_ASAN")
 	fi
 	if [ -n "$locale" ]; then
 		extra_flags+=(--locale "$locale")
@@ -636,8 +652,18 @@ run_instance() {
 		# at-spi2-registryd synthesizes input on the display, so the
 		# activation environment needs DISPLAY. A window manager gives the
 		# windows a position and the keyboard focus.
+		# Only Evolution and the services that D-Bus starts get the ASan
+		# runtime, not the tools of this script.
+		local asan_env=() gdb_asan=()
+		if [ -n "${GUI_SCENARIO_ASAN:-}" ]; then
+			asan_env=(LD_PRELOAD="$GUI_SCENARIO_ASAN" ASAN_OPTIONS="detect_leaks=0:log_path=$out/asan")
+			local setting
+			for setting in "${asan_env[@]}"; do
+				gdb_asan+=(-iex "set environment $setting")
+			done
+		fi
 		"${session_env[@]}" dbus-update-activation-environment DISPLAY EVOLUTION_JMAP_LOG \
-			EVOLUTION_JMAP_STALL_MS JMAP_LIVE_SERVER_REBASE_URLS
+			EVOLUTION_JMAP_STALL_MS JMAP_LIVE_SERVER_REBASE_URLS "${asan_env[@]}"
 
 		# A scenario account with a user name needs a secret store: EDS and
 		# Evolution keep a password in `org.freedesktop.secrets`, not in the
@@ -713,6 +739,7 @@ run_instance() {
 		# process, so cleanup's pkill -P reaches Evolution, its direct child.
 		"${session_env[@]}" gdb -q --batch \
 			-iex "python import sys; sys.path.insert(0, '$ROOT/ci/gui-scenario')" \
+			"${gdb_asan[@]}" \
 			-x "$ROOT/ci/gui-scenario/evolution.gdb" \
 			--args evolution -c "$component" --force-online \
 			>"$out/evolution.log" 2>&1 &
@@ -734,6 +761,13 @@ run_instance() {
 
 	[ -z "$instance" ] || echo "$verdict" >"$signals/.ended-$instance"
 	cleanup
+	local report
+	for report in "$out"/asan.*; do
+		[ -f "$report" ] || continue
+		echo "gui-scenario: AddressSanitizer report in $report:" >>"$out/transcript.txt"
+		head -n 40 "$report" >>"$out/transcript.txt"
+		verdict=1
+	done
 	[ -n "$instance" ] || sed 's/^/  /' "$out/transcript.txt"
 	return "$verdict"
 }

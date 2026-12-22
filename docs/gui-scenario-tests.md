@@ -63,6 +63,7 @@ These variables change the defaults:
 | `GUI_SCENARIO_PORT` | `8090` | The port of the mock |
 | `GUI_SCENARIO_DISPLAY` | `:96` | The display of `Xvfb` |
 | `GUI_SCENARIO_MOCKD` | `build/cargo-target/release/jmap-mockd` | The `jmap-mockd` binary |
+| `GUI_SCENARIO_ASAN` | (none) | An ASan runtime to preload, see [A soak run](#a-soak-run) |
 | `GUI_SCENARIO_OLD_VERSION` | `0.8.0` | The released version that the upgrade scenarios install |
 
 ### Upgrade and downgrade
@@ -201,6 +202,26 @@ with the server. It fails when Evolution ends early, when a stall in jmap
 code is longer than 1 second, or when the cache does not match. The results
 are `soak-samples.csv` and `soak-summary.json` in the `soak` output
 directory. The header of `ci/soak.sh` lists all settings.
+
+To find memory errors in the modules during a soak run, build a second tree
+with AddressSanitizer. Then give the soak run the ASan runtime of GCC:
+
+```sh
+rustup toolchain install nightly-2026-10-18 --profile minimal
+cmake -S . -B build-asan -G Ninja -DCMAKE_INSTALL_PREFIX=/usr \
+  -DEVOLUTION_JMAP_SANITIZER=address
+cmake --build build-asan
+GUI_SCENARIO_BUILD=build-asan \
+GUI_SCENARIO_MOCKD=build-asan/cargo-target/x86_64-unknown-linux-gnu/release/jmap-mockd \
+GUI_SCENARIO_ASAN="$(gcc -print-file-name=libasan.so.8)" \
+GUI_SCENARIO_JMAP_URL=... GUI_SCENARIO_USER=... GUI_SCENARIO_PASSWORD=... \
+SOAK_LOAD_PY=/path/to/soak-load.py \
+  ci/soak.sh --duration 24h --interval 10m
+```
+
+Evolution and the D-Bus services preload the runtime. Each report goes to
+`asan.<pid>` in the `soak` output directory, and a report fails the run. Do
+not package an ASan build.
 
 ### A scale run
 

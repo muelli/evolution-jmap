@@ -13,6 +13,7 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RUN_SH = os.path.join(HERE, "run.sh")
+CONTAINER_ASAN = "/usr/local/lib/gui-scenario-asan/libasan.so"
 
 # The stub podman records the arguments of the container run and answers the
 # image and network checks of run.sh.
@@ -72,6 +73,36 @@ class ContainerEnvTest(unittest.TestCase):
         args = self.container_args()
         passed = [b for a, b in zip(args, args[1:]) if a == "-e"]
         self.assertIn("GITHUB_ACTIONS", passed)
+
+    def test_the_container_gets_the_asan_runtime_of_the_host(self):
+        # The image has no ASan runtime. The host's library goes in read-only,
+        # and the scenario loop gets its path in the container.
+        runtime = os.path.join(self.dir.name, "libasan.so.8")
+        with open(runtime, "w", encoding="utf-8") as f:
+            f.write("")
+        self.env["GUI_SCENARIO_ASAN"] = runtime
+        args = self.container_args()
+        mounts = [b for a, b in zip(args, args[1:]) if a == "-v"]
+        self.assertIn(runtime + ":" + CONTAINER_ASAN + ":ro", mounts)
+        passed = [b for a, b in zip(args, args[1:]) if a == "-e"]
+        self.assertIn("GUI_SCENARIO_ASAN=" + CONTAINER_ASAN, passed)
+
+    def test_the_container_gets_no_asan_runtime_by_default(self):
+        self.env.pop("GUI_SCENARIO_ASAN", None)
+        args = self.container_args()
+        self.assertFalse([a for a in args if "asan" in a.lower()])
+
+    def test_a_missing_asan_runtime_stops_the_run(self):
+        self.env["GUI_SCENARIO_ASAN"] = os.path.join(self.dir.name, "missing.so")
+        result = subprocess.run(
+            ["bash", RUN_SH, "event-colour"],
+            env=self.env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("GUI_SCENARIO_ASAN", result.stderr)
 
 
 if __name__ == "__main__":

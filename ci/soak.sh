@@ -27,6 +27,8 @@
 #   SOAK_STALL_MS     The watchdog limit in ms (default: 200).
 #   SOAK_STALL_FAIL_MS  A longer stall fails the run (default: 1000).
 #   GUI_SCENARIO_SEED   Repeats a run. The transcript prints the seed.
+#   GUI_SCENARIO_ASAN   An ASan runtime to preload, for a build tree with
+#       -DEVOLUTION_JMAP_SANITIZER=address (see docs/gui-scenario-tests.md).
 #   GUI_SCENARIO_BUILD, GUI_SCENARIO_ARTIFACTS  As for ci/gui-scenario/run.sh.
 #
 # The results are in $GUI_SCENARIO_ARTIFACTS/soak/ (default
