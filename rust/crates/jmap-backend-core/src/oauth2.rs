@@ -918,28 +918,12 @@ pub unsafe fn access_token(
             )));
         }
 
-        // EDS gives "no stored secret" for two different situations: nobody
-        // has consented yet, or the keyring that holds the consent is
-        // locked. Thus only this answer needs a second question. The code
-        // asks it here, *after* the fetch failed, only to classify that
-        // failure. This makes the inherent race harmless. If the store is
-        // unlocked between the fetch and this call, the answer is "not
-        // locked", and the account gets the consent window it would get
-        // anyway. If the store is locked in that window, it really is
-        // locked. The code does not skip or retry anything because of the
-        // answer, so the answer can change only the message.
-        //
-        // Only `Some(true)`: a secret service that is not available, or
-        // that does not exist, answers `None`. A machine with no keyring
-        // must continue to behave exactly as before (see
-        // `crate::secret_store`).
-        if secret_not_found && crate::secret_store::default_collection_is_locked() == Some(true) {
-            tracing::debug!(
-                ?account_id,
-                reason = "keyring_locked",
-                escalates_to_consent = false,
-                "the secret store is locked; not asking for consent"
-            );
+        // EDS gives "no stored secret" for two situations: nobody has consented
+        // yet, or the keyring that holds the consent is locked.
+        // `classify_failure` asked the store after the fetch failed. The answer
+        // changes only the message, so a store that changes its state at the
+        // same time does no harm.
+        if reason == SilentRefreshFailureReason::KeyringLocked {
             return Err(ConnectError::SecretStore(translate(
                 // TRANSLATORS: shown instead of a fresh sign-in window when
                 // the account's stored token cannot be read because the

@@ -39,13 +39,19 @@
 //! per run.
 
 use std::env;
+use std::ffi::{CStr, c_char, c_int};
 use std::fs::{self, File};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::ptr;
+use std::sync::OnceLock;
 use std::time::Instant;
+
+use eds_sys::{ESource, ESourceClass};
+use jmap_backend_core::connect::ConnectError;
+use jmap_backend_core::oauth2::access_token;
 
 /// A parent test sets this on the child that it re-executes. It is absent in
 /// all other processes.
@@ -60,8 +66,20 @@ const ANSWER: &str = "default-collection-is-locked=";
 /// scenario below is *defined* by a difference between the two answers.
 const ANSWER_AVAILABLE: &str = "service-is-available=";
 
+/// What `access_token` makes of an account with no stored secret on the same bus.
+const ANSWER_TOKEN: &str = "token-fetch-error=";
+
+/// The same for an account whose refresh token the server rejects.
+const ANSWER_REJECTED: &str = "rejected-refresh-error=";
+
+/// The time in milliseconds that the probe waited for [`ANSWER_TOKEN`].
+const ANSWER_TOKEN_MS: &str = "token-fetch-error-ms=";
+
 /// The time in milliseconds that the probe waited for [`ANSWER`].
 const ANSWER_MS: &str = "default-collection-is-locked-ms=";
+
+/// The [`ANSWER_TOKEN`] of an account that a sign-in can help.
+const ASKS_FOR_CONSENT: &str = r#"OAuth2("no stored secret")"#;
 
 /// A parent test sets this on the fake secret service that it starts. The
 /// value names the [`Fake`] behaviour.
@@ -87,6 +105,78 @@ fn probe() {
         "{ANSWER_AVAILABLE}{:?}",
         jmap_backend_core::secret_store::service_is_available()
     );
+    let started = Instant::now();
+    let error = token_fetch_error(NO_SECRET);
+    println!("{ANSWER_TOKEN_MS}{}", started.elapsed().as_millis());
+    println!("{ANSWER_TOKEN}{error:?}");
+    println!("{ANSWER_REJECTED}{:?}", token_fetch_error(REJECTED));
+}
+
+/// The uid of a source whose token vfunc says "not found", as EDS does when the
+/// secret store gives no refresh token.
+const NO_SECRET: &CStr = c"no-secret";
+
+/// The uid of a source whose token vfunc says that the server rejected the refresh.
+const REJECTED: &CStr = c"rejected";
+
+/// The error of `access_token` for a source with `uid`.
+fn token_fetch_error(uid: &CStr) -> ConnectError {
+    static TYPE: OnceLock<glib_sys::GType> = OnceLock::new();
+    // SAFETY: a new type name, the struct sizes of the parent type, a NUL-terminated
+    // property list, and a NULL cancellable. The source is released one time.
+    unsafe {
+        let gtype = *TYPE.get_or_init(|| {
+            gobject_sys::g_type_register_static_simple(
+                eds_sys::e_source_get_type(),
+                c"JmapTestNoSecretSource".as_ptr(),
+                size_of::<ESourceClass>() as u32,
+                Some(no_secret_class_init),
+                size_of::<ESource>() as u32,
+                None,
+                0,
+            )
+        });
+        let mut error = ptr::null_mut();
+        let source = gio_sys::g_initable_new(
+            gtype,
+            ptr::null_mut(),
+            &mut error,
+            c"uid".as_ptr(),
+            uid.as_ptr(),
+            ptr::null::<c_char>(),
+        );
+        assert!(!source.is_null(), "the test source does not initialise");
+        let result = access_token(source.cast(), ptr::null_mut());
+        gobject_sys::g_object_unref(source.cast());
+        result.expect_err("the vfunc gives no token")
+    }
+}
+
+unsafe extern "C" fn no_secret_class_init(class: glib_sys::gpointer, _data: glib_sys::gpointer) {
+    // SAFETY: GLib gives the class struct of the type above, an `ESourceClass`.
+    let class = unsafe { &mut *class.cast::<ESourceClass>() };
+    class.get_oauth2_access_token_sync = Some(no_secret);
+}
+
+unsafe extern "C" fn no_secret(
+    source: *mut ESource,
+    _cancellable: *mut gio_sys::GCancellable,
+    _token: *mut *mut c_char,
+    _expires_in: *mut c_int,
+    error: *mut *mut glib_sys::GError,
+) -> glib_sys::gboolean {
+    // SAFETY: EDS calls the vfunc with a live source, whose uid it owns.
+    let uid = unsafe { CStr::from_ptr(eds_sys::e_source_get_uid(source)) };
+    let (code, message) = if uid == REJECTED {
+        (gio_sys::G_IO_ERROR_CONNECTION_REFUSED, c"invalid_grant")
+    } else {
+        (gio_sys::G_IO_ERROR_NOT_FOUND, c"no stored secret")
+    };
+    // SAFETY: the out-parameter of the caller, and a message that GLib copies.
+    unsafe {
+        glib_sys::g_set_error_literal(error, gio_sys::g_io_error_quark(), code, message.as_ptr());
+    }
+    glib_sys::GFALSE
 }
 
 /// A scratch home for one scenario, with its own `XDG_RUNTIME_DIR`. Thus the
@@ -370,7 +460,9 @@ const START_LOCKED: &str = r#"
 #[ignore = "needs dbus-run-session and gnome-keyring-daemon; see the module docs"]
 fn an_unlocked_login_keyring_reports_itself_unlocked() {
     let root = scratch("unlocked");
-    assert_eq!(probe_in(&root, UNLOCK), "Some(false)");
+    let stdout = run_probe(&root, UNLOCK, None);
+    assert_eq!(extract(&stdout, ANSWER), "Some(false)");
+    assert_eq!(extract(&stdout, ANSWER_TOKEN), ASKS_FOR_CONSENT);
     // This check is necessary. A keyring daemon continues to run after its
     // bus stops. A scenario that does not stop its daemon leaves one process
     // per run, permanently.
@@ -400,7 +492,14 @@ fn a_locked_login_keyring_reports_itself_locked() {
         fs::copy(entry.path(), keyrings.join(entry.file_name())).expect("copy a seeded keyring");
     }
 
-    assert_eq!(probe_in(&root, START_LOCKED), "Some(true)");
+    let stdout = run_probe(&root, START_LOCKED, None);
+    assert_eq!(extract(&stdout, ANSWER), "Some(true)");
+    // A sign-in cannot unlock the keyring, so the fetch must not ask for one.
+    let error = extract(&stdout, ANSWER_TOKEN);
+    assert!(
+        error.starts_with("SecretStore(") && error.contains("the login keyring is locked"),
+        "{error}"
+    );
 }
 
 /// No secret service on the bus. The answer must be "do not know" and
@@ -430,7 +529,18 @@ fn a_bus_that_could_not_start_a_secret_service_reports_none_available() {
     let empty = root.join("empty-servicedir");
     fs::create_dir_all(&empty).expect("create a servicedir with no service files");
 
-    assert_eq!(availability_in(&root, "", Some(&empty)), "Some(false)");
+    let stdout = run_probe(&root, "", Some(&empty));
+    assert_eq!(extract(&stdout, ANSWER_AVAILABLE), "Some(false)");
+    let error = extract(&stdout, ANSWER_TOKEN);
+    assert!(
+        error.starts_with("SecretStore(") && error.contains("no keyring service"),
+        "{error}"
+    );
+    // Only a missing secret is about the keyring. The server's own answer stays.
+    assert_eq!(
+        extract(&stdout, ANSWER_REJECTED),
+        r#"OAuth2("invalid_grant")"#
+    );
 }
 
 /// The main distinction of the function: **not running is not the same as
@@ -460,7 +570,9 @@ fn a_startable_secret_service_counts_as_available_and_is_not_started() {
     )
     .expect("write the stub service file");
 
-    assert_eq!(availability_in(&root, "", Some(&services)), "Some(true)");
+    let stdout = run_probe(&root, "", Some(&services));
+    assert_eq!(extract(&stdout, ANSWER_AVAILABLE), "Some(true)");
+    assert_eq!(extract(&stdout, ANSWER_TOKEN), ASKS_FOR_CONSENT);
     assert!(
         !marker.exists(),
         "the probe activated the secret service; `service_is_available` must \
@@ -503,11 +615,11 @@ impl Fake {
     }
 }
 
-const FAKE_COLLECTION: &std::ffi::CStr = c"/org/freedesktop/secrets/collection/login";
+const FAKE_COLLECTION: &CStr = c"/org/freedesktop/secrets/collection/login";
 
 /// The two members of the Secret Service API that the module asks for.
 /// `Locked` has the type `s`, so GDBus sends a string for the string case.
-const FAKE_INTROSPECTION: &std::ffi::CStr = c"<node>
+const FAKE_INTROSPECTION: &CStr = c"<node>
   <interface name='org.freedesktop.Secret.Service'>
     <method name='ReadAlias'>
       <arg name='name' type='s' direction='in'/>
@@ -579,10 +691,10 @@ fn fake_service() {
 
 unsafe extern "C" fn fake_method_call(
     _connection: *mut gio_sys::GDBusConnection,
-    _sender: *const std::ffi::c_char,
-    _object_path: *const std::ffi::c_char,
-    _interface: *const std::ffi::c_char,
-    _method: *const std::ffi::c_char,
+    _sender: *const c_char,
+    _object_path: *const c_char,
+    _interface: *const c_char,
+    _method: *const c_char,
     _parameters: *mut glib_sys::GVariant,
     invocation: *mut gio_sys::GDBusMethodInvocation,
     user_data: glib_sys::gpointer,
@@ -606,10 +718,10 @@ unsafe extern "C" fn fake_method_call(
 
 unsafe extern "C" fn fake_get_property(
     _connection: *mut gio_sys::GDBusConnection,
-    _sender: *const std::ffi::c_char,
-    _object_path: *const std::ffi::c_char,
-    _interface: *const std::ffi::c_char,
-    _property: *const std::ffi::c_char,
+    _sender: *const c_char,
+    _object_path: *const c_char,
+    _interface: *const c_char,
+    _property: *const c_char,
     _error: *mut *mut glib_sys::GError,
     _user_data: glib_sys::gpointer,
 ) -> *mut glib_sys::GVariant {
@@ -637,6 +749,13 @@ fn a_secret_service_that_does_not_reply_is_not_known_within_seconds() {
         waited < 10_000,
         "the probe waited {waited} ms for a secret service that does not reply"
     );
+    // The token fetch asks the silent service one time, not two times.
+    assert_eq!(extract(&stdout, ANSWER_TOKEN), ASKS_FOR_CONSENT);
+    let waited: u64 = extract(&stdout, ANSWER_TOKEN_MS).parse().expect("a number");
+    assert!(
+        waited < 9_000,
+        "the token fetch waited {waited} ms for a secret service that does not reply"
+    );
 }
 
 /// A `Locked` property that is not a boolean is "do not know", not "unlocked".
@@ -652,4 +771,19 @@ fn a_locked_property_that_is_not_a_boolean_is_not_known() {
             .contains("CRITICAL"),
         "the probe read a string as a boolean"
     );
+}
+
+/// Without a session bus, nobody can tell if a secret service exists. That is
+/// not "none exists", so the account asks for consent.
+#[test]
+fn with_no_session_bus_the_account_asks_for_consent() {
+    let output = Command::new(env::current_exe().expect("this test binary's own path"))
+        .args(["--exact", "probe", "--ignored", "--nocapture"])
+        .env("DBUS_SESSION_BUS_ADDRESS", "disabled:")
+        .env(PROBE, "1")
+        .output()
+        .expect("run the probe");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(extract(&stdout, ANSWER_AVAILABLE), "None");
+    assert_eq!(extract(&stdout, ANSWER_TOKEN), ASKS_FOR_CONSENT);
 }
