@@ -3,7 +3,7 @@
 
 [package]
 name = "jmap-proto"
-description = "JMAP protocol types: RFC 8620 core, RFC 8621 mail, RFC 9610 contacts, JMAP Calendars draft, RFC 9670 principals"
+description = "Rust types for JMAP, the JSON protocol for email, contacts, and calendars (RFC 8620, RFC 8621, RFC 9610, JMAP Calendars). Build and parse JMAP requests, responses, emails, mailboxes, contact cards, and calendar events in a client, server, or test tool. No networking: use any HTTP library."
 repository = "https://github.com/muelli/evolution-jmap"
 documentation = "https://docs.rs/jmap-proto"
 readme = "README.md"

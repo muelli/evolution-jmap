@@ -3,9 +3,18 @@
 
 #![forbid(unsafe_code)]
 
-//! JMAP protocol types.
+//! Rust types for [JMAP], the JSON protocol for email, contacts, and
+//! calendars.
 //!
-//! Pure data types with serde implementations and no I/O. Wire format follows:
+//! A JMAP client and a JMAP server exchange JSON documents. This crate gives
+//! you these documents as Rust structs and enums: the session resource, the
+//! request and response envelopes, the arguments and results of the standard
+//! methods, and the data objects such as `Email`, `Mailbox`, `ContactCard`,
+//! or `CalendarEvent`. Use it to write a JMAP client, server, or test tool
+//! without writing or parsing the JSON by hand. The crate does no networking:
+//! send the JSON with the HTTP or WebSocket library of your choice.
+//!
+//! The types follow these specifications:
 //!
 //! - [RFC 8620] JMAP core: session object, request/response envelopes,
 //!   `Id`/`State` primitives, method-level and set-level errors.
@@ -29,6 +38,7 @@
 //! - [draft-ietf-jmap-metadata] JMAP Metadata: `MetadataCapability`, `MetadataFilterCondition`.
 //! - [draft-ietf-jmap-mail-sharing] JMAP Mail Sharing: `MailShareCapability`, `MailboxRights`.
 //!
+//! [JMAP]: https://jmap.io/
 //! [RFC 8620]: https://www.rfc-editor.org/rfc/rfc8620
 //! [RFC 8621]: https://www.rfc-editor.org/rfc/rfc8621
 //! [RFC 9610]: https://www.rfc-editor.org/rfc/rfc9610
@@ -64,37 +74,49 @@
 //!
 //! # Examples
 //!
+//! Ask a server for two emails and read the answer:
+//!
 //! ```rust
-//! use jmap_proto::id::Id;
-//! use jmap_proto::request::Request;
-//! use serde_json::json;
-//!
+//! # #[cfg(feature = "mail")]
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
-//! let request = Request::new([
-//!     "urn:ietf:params:jmap:core",
-//!     "urn:ietf:params:jmap:mail",
-//! ])
-//! .call(
-//!     "Core/echo",
-//!     &json!({
-//!         "message": "hello jmap"
-//!     }),
-//!     "c0",
-//! )?;
+//! use jmap_proto::mail::Email;
+//! use jmap_proto::methods::{GetRequest, GetResponse};
+//! use jmap_proto::request::Request;
+//! use jmap_proto::response::Response;
 //!
-//! let serialized = serde_json::to_string_pretty(&request)?;
-//! let deserialized: Request = serde_json::from_str(&serialized)?;
+//! let request = Request::new(["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail"])
+//!     .call(
+//!         "Email/get",
+//!         &GetRequest::ids("u1", ["M1", "M2"]).properties(["subject", "from"]),
+//!         "c1",
+//!     )?;
+//! let body = serde_json::to_string(&request)?;
+//! assert!(body.contains("Email/get"));
 //!
-//! assert_eq!(deserialized.using.len(), 2);
-//! assert_eq!(deserialized.method_calls.len(), 1);
-//! assert_eq!(deserialized.method_calls[0].name, "Core/echo");
-//! assert_eq!(deserialized.method_calls[0].call_id, "c0");
-//! assert_eq!(deserialized.method_calls[0].arguments["message"], "hello jmap");
+//! // Send `body` in a POST request to the session's `apiUrl`, with any HTTP
+//! // client. The server answers with JSON like this:
+//! let answer = r#"{
+//!     "methodResponses": [["Email/get", {
+//!         "accountId": "u1",
+//!         "state": "42",
+//!         "list": [{
+//!             "id": "M1",
+//!             "subject": "Lunch?",
+//!             "from": [{"name": "Ada", "email": "ada@example.org"}]
+//!         }],
+//!         "notFound": ["M2"]
+//!     }, "c1"]],
+//!     "sessionState": "s1"
+//! }"#;
 //!
-//! let account_id = Id::from("acc123");
-//! assert_eq!(account_id.as_str(), "acc123");
+//! let response: Response = serde_json::from_str(answer)?;
+//! let emails: GetResponse<Email> = response.method_responses[0].parse()?;
+//! assert_eq!(emails.list[0].subject.as_deref(), Some("Lunch?"));
+//! assert_eq!(emails.not_found[0].as_str(), "M2");
 //! # Ok(())
 //! # }
+//! # #[cfg(not(feature = "mail"))]
+//! # fn main() {}
 //! ```
 
 #[warn(missing_docs)]
@@ -146,3 +168,7 @@ pub mod websocket;
 
 pub use id::Id;
 pub use state::{State, UtcDate};
+
+#[cfg(all(doctest, feature = "mail"))]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;

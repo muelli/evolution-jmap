@@ -6,10 +6,6 @@
 use std::fs;
 use std::path::Path;
 
-use jmap_proto::id::Id;
-use jmap_proto::request::Request;
-use serde_json::json;
-
 #[test]
 fn readme_exists_and_contains_required_sections() {
     let manifest_dir = env!("CARGO_MANIFEST_DIR");
@@ -20,6 +16,10 @@ fn readme_exists_and_contains_required_sections() {
     assert!(
         content.contains("# jmap-proto"),
         "README must identify the crate"
+    );
+    assert!(
+        content.contains("## What you can use it for"),
+        "README must say what the crate is for"
     );
     assert!(
         content.contains("## Feature flags"),
@@ -45,33 +45,4 @@ fn readme_exists_and_contains_required_sections() {
         content.contains("## Stability"),
         "README must state the semver policy for draft-backed types"
     );
-}
-
-#[test]
-fn minimal_working_example_roundtrips() {
-    let request = Request::new(["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail"])
-        .call(
-            "Core/echo",
-            &json!({
-                "message": "hello jmap"
-            }),
-            "c0",
-        )
-        .expect("call builder should succeed");
-
-    let serialized = serde_json::to_string_pretty(&request)
-        .expect("serialization of minimal example request must succeed");
-
-    let deserialized: Request = serde_json::from_str(&serialized)
-        .expect("deserialization of minimal example request must succeed");
-
-    assert_eq!(deserialized.using.len(), 2);
-    assert_eq!(deserialized.method_calls.len(), 1);
-    let inv = &deserialized.method_calls[0];
-    assert_eq!(inv.name, "Core/echo");
-    assert_eq!(inv.call_id, "c0");
-    assert_eq!(inv.arguments["message"], "hello jmap");
-
-    let account_id = Id::from("acc123");
-    assert_eq!(account_id.as_str(), "acc123");
 }

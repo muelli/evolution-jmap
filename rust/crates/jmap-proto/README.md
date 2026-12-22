@@ -5,11 +5,85 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 # jmap-proto
 
-Pure data types and serde serialization and deserialization for the JMAP
-(JSON Meta Application Protocol) wire format.
+Rust types for [JMAP](https://jmap.io/), the JSON protocol for email,
+contacts, and calendars. JMAP is a modern alternative to IMAP, CardDAV, and
+CalDAV that works over HTTP. Fastmail, Stalwart, and Cyrus IMAP support it.
 
-This crate contains data models and JSON wire codecs with zero I/O and zero
-external network dependencies.
+A JMAP client and a JMAP server exchange JSON documents. This crate gives you
+these documents as Rust structs and enums, so you do not write or parse the
+JSON by hand:
+
+- the session resource, which tells a client the server's URLs, accounts, and
+  capabilities;
+- the request and response envelopes, with method calls, back-references, and
+  errors;
+- the arguments and results of the standard methods: `/get`, `/set`,
+  `/query`, `/changes`, `/queryChanges`, and `/copy`;
+- the data objects: `Email`, `Mailbox`, `Thread`, `Identity`,
+  `EmailSubmission`, `AddressBook`, `ContactCard`, `Calendar`,
+  `CalendarEvent`, `Principal`, and more.
+
+Each type serializes to, and parses from, the JSON that the specifications
+define. The crate uses serde for this.
+
+## What you can use it for
+
+- A JMAP client: a mail, contacts, or calendar app, a sync or backup tool, a
+  command-line tool, or a bridge to another protocol.
+- A JMAP server or proxy: the types of its API.
+- Tests and fuzzers that make or check JMAP traffic.
+
+The crate does no networking. You send the JSON with the HTTP or WebSocket
+library of your choice, so the crate works in blocking and in async code. It
+accepts the small deviations from the standards that real servers show, and
+it always writes standard JSON.
+
+The evolution-jmap plugin for GNOME Evolution uses this crate for all of its
+JMAP traffic.
+
+## Example
+
+Ask a server for two emails and read the answer:
+
+```rust
+use jmap_proto::mail::Email;
+use jmap_proto::methods::{GetRequest, GetResponse};
+use jmap_proto::request::Request;
+use jmap_proto::response::Response;
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let request = Request::new(["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail"])
+        .call(
+            "Email/get",
+            &GetRequest::ids("u1", ["M1", "M2"]).properties(["subject", "from"]),
+            "c1",
+        )?;
+    let body = serde_json::to_string(&request)?;
+    assert!(body.contains("Email/get"));
+
+    // Send `body` in a POST request to the session's `apiUrl`, with any HTTP
+    // client. The server answers with JSON like this:
+    let answer = r#"{
+        "methodResponses": [["Email/get", {
+            "accountId": "u1",
+            "state": "42",
+            "list": [{
+                "id": "M1",
+                "subject": "Lunch?",
+                "from": [{"name": "Ada", "email": "ada@example.org"}]
+            }],
+            "notFound": ["M2"]
+        }, "c1"]],
+        "sessionState": "s1"
+    }"#;
+
+    let response: Response = serde_json::from_str(answer)?;
+    let emails: GetResponse<Email> = response.method_responses[0].parse()?;
+    assert_eq!(emails.list[0].subject.as_deref(), Some("Lunch?"));
+    assert_eq!(emails.not_found[0].as_str(), "M2");
+    Ok(())
+}
+```
 
 ## Supported Specifications
 
@@ -39,41 +113,6 @@ The crate implements wire types following standard RFCs and active IETF drafts:
   MetadataFilterCondition).
 - **draft-ietf-jmap-mail-sharing**: JMAP Mail Sharing (MailShareCapability,
   MailboxRights).
-
-## Minimal Working Example
-
-```rust
-use jmap_proto::id::Id;
-use jmap_proto::request::Request;
-use serde_json::json;
-
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let request = Request::new([
-        "urn:ietf:params:jmap:core",
-        "urn:ietf:params:jmap:mail",
-    ])
-    .call(
-        "Core/echo",
-        &json!({
-            "message": "hello jmap"
-        }),
-        "c0",
-    )?;
-
-    let serialized = serde_json::to_string_pretty(&request)?;
-    let deserialized: Request = serde_json::from_str(&serialized)?;
-
-    assert_eq!(deserialized.using.len(), 2);
-    assert_eq!(deserialized.method_calls.len(), 1);
-    assert_eq!(deserialized.method_calls[0].name, "Core/echo");
-    assert_eq!(deserialized.method_calls[0].call_id, "c0");
-    assert_eq!(deserialized.method_calls[0].arguments["message"], "hello jmap");
-
-    let account_id = Id::from("acc123");
-    assert_eq!(account_id.as_str(), "acc123");
-    Ok(())
-}
-```
 
 ## Feature flags
 

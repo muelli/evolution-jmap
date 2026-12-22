@@ -12,6 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- The crate description, the README, and the crate documentation say what the
+  crate is for. The example reads emails from a server answer.
+
 ### Fixed
 - The tests build and pass with any set of features, also without the default
   features.
