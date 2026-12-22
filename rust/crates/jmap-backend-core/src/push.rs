@@ -61,7 +61,7 @@ use jmap_client::transport::CancelFlag;
 use jmap_client::ws_transport::TransportMode;
 use jmap_client::{
     Client, EventSourceSubscription, UnifiedPushItem, UnifiedPushSubscription, WebSocketPushItem,
-    WebSocketPushSubscription, WebSocketPushTimeouts,
+    WebSocketPushSubscription, WebSocketPushTimeouts, cyrus_push_is_safe,
 };
 use jmap_proto::Id;
 use jmap_proto::State;
@@ -205,10 +205,9 @@ pub fn authorization_headers(client: &Client) -> Vec<(String, String)> {
 /// advertises `supportsPush: true` and falling back to `eventSourceUrl` (RFC 8620 §7.3). If neither is available
 /// or WebSocket push fails to initialize without an EventSource fallback,
 /// returns `None` without an error: on a server without push, the periodic
-/// refresh of EDS stays the only trigger. Also returns `None`, the same way,
-/// when the account's server is Cyrus: Cyrus holds its own lock for the whole
-/// lifetime of an EventSource stream, and its WebSocket push handler aborts
-/// on `WebSocketPushEnable`.
+/// refresh of EDS stays the only trigger. On Cyrus, push uses only the
+/// WebSocket, and only from Cyrus 3.14 on: an older Cyrus holds the lock of
+/// the user for the whole life of a push connection.
 ///
 /// `schedule_refresh` is the EDS call to make, which is per backend
 /// (`e_book_meta_backend_schedule_refresh` and its calendar twin). The call
@@ -258,13 +257,6 @@ pub unsafe fn start_for_with(
     types: &[&str],
     action: impl Fn(*mut GObject, &[String]) + Send + Sync + 'static,
 ) -> Option<PushRefresh> {
-    if is_cyrus_account(&client.session(), account_id) {
-        tracing::debug!(
-            account_id = account_id.as_str(),
-            "the account is on a Cyrus server; push stays off for it"
-        );
-        return None;
-    }
     // SAFETY: `backend` is valid and referenced, by this function's contract.
     let weak = unsafe { WeakBackend::new(backend) };
     PushRefresh::start_for_client(client, account_id, types, move |matched: &[String]| {
@@ -576,14 +568,13 @@ impl PushRefresh {
     ) -> Option<Self> {
         let account_id = accounts.first()?;
         let session = client.session();
-        if let Some(cyrus) = accounts
+        let cyrus = accounts
             .iter()
-            .find(|account| is_cyrus_account(&session, account))
-        {
-            let account_id = cyrus;
+            .any(|account| is_cyrus_account(&session, account));
+        if cyrus && !cyrus_push_is_safe(&session) {
             tracing::debug!(
                 account_id = account_id.as_str(),
-                "the account is on a Cyrus server; push stays off for it"
+                "the account is on a Cyrus server older than 3.14; push stays off for it"
             );
             return None;
         }
@@ -635,8 +626,8 @@ impl PushRefresh {
             }
         }
         let template = session.event_source_url.trim();
-        if template.is_empty() {
-            tracing::debug!("the server advertises no eventSourceUrl; push is unavailable");
+        if template.is_empty() || cyrus {
+            tracing::debug!("the server offers no usable eventSourceUrl; push is unavailable");
             return None;
         }
         let url = expand_url(template, types, false, PING_SECONDS);
