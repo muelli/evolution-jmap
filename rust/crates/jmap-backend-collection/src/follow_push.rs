@@ -234,6 +234,13 @@ struct Follower {
     subscription: Mutex<Option<Subscription>>,
 }
 
+// The qdata is a raw pointer, so the compiler does not check this. The push
+// thread, the login thread and the main thread share the follower.
+const _: () = {
+    const fn shared_between_threads<T: Send + Sync>() {}
+    shared_between_threads::<Follower>();
+};
+
 /// The qdata key of the [`Follower`] of a backend.
 fn follower_key() -> GQuark {
     // SAFETY: a static NUL-terminated string. GLib interns it one time.
