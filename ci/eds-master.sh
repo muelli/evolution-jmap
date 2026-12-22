@@ -33,6 +33,9 @@ build evolution-data-server \
 	-DENABLE_INTROSPECTION=OFF -DENABLE_GTK4=OFF -DENABLE_OAUTH2_WEBKITGTK4=OFF \
 	-DWITH_PHONENUMBER=OFF -DWITH_LIBDB=OFF
 
+# Evolution must link the EDS from master, not the one builddep installed.
+rpm -e --nodeps evolution-data-server-devel
+
 export PKG_CONFIG_PATH="${prefix}/lib/pkgconfig:${prefix}/share/pkgconfig"
 export LD_LIBRARY_PATH="${prefix}/lib"
 export PATH="${prefix}/bin:${PATH}"
