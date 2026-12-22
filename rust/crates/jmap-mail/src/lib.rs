@@ -196,6 +196,8 @@ jmap_backend_core::initialise_parents_before_main!(
     folder::JmapFolder,
     summary::JmapSummary,
     message_info::JmapMessageInfo,
-    sasl::JmapSasl,
     settings::JmapSettings,
 );
+// An EDS with `CamelSaslXOAuth2Dynamic` needs no mechanism type of this provider.
+#[cfg(all(feature = "testing", not(eds_oauth2_dynamic)))]
+jmap_backend_core::initialise_parents_before_main!(sasl::JmapSasl);
