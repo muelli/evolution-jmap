@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
 [package]
-name = "evolution-jmap-ical"
+name = "jmap-ical"
 description = "JSCalendar (RFC 8984) to iCalendar mapping for the Evolution calendar backend"
 version.workspace = true
 edition.workspace = true

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
 [package]
-name = "evolution-jmap-vcard"
+name = "jmap-vcard"
 description = "JSContact (RFC 9553) to vCard 3.0 mapping for the Evolution address book backend"
 version.workspace = true
 edition.workspace = true

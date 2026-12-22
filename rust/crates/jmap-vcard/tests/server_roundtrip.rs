@@ -126,7 +126,7 @@ fn an_orphan_label_group_survives_the_mock_server() {
 ///
 /// Set `JMAP_LIVE_SERVER_URL`, `JMAP_LIVE_SERVER_WRITE_USER` and
 /// `JMAP_LIVE_SERVER_WRITE_PASSWORD` to run it:
-/// `cargo test -p evolution-jmap-vcard --test server_roundtrip -- --ignored`.
+/// `cargo test -p jmap-vcard --test server_roundtrip -- --ignored`.
 #[test]
 #[ignore = "needs a real JMAP server; see docs/manual-test-live-server.md"]
 fn an_orphan_label_group_is_refused_then_dropped_by_a_live_server() {

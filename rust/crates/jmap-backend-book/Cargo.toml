@@ -40,5 +40,5 @@ jmap-backend-book = { path = ".", features = ["testing"] }
 jmap-mock = { workspace = true }
 evolution-jmap-tracing-capture = { workspace = true }
 # Names the VCardError variant for error mapping tests.
-evolution-jmap-vcard = { workspace = true }
+jmap-vcard = { workspace = true }
 serde_json = { workspace = true }

@@ -101,8 +101,8 @@ jmap-proto = { path = "crates/jmap-proto" }
 # Published as jmap-blocking; the other crates call it `jmap_client`.
 jmap-client = { package = "jmap-blocking", path = "crates/jmap-client" }
 jmap-mock = { path = "crates/jmap-mock", default-features = false }
-evolution-jmap-vcard = { path = "crates/jmap-vcard" }
-evolution-jmap-ical = { path = "crates/jmap-ical" }
+jmap-vcard = { path = "crates/jmap-vcard" }
+jmap-ical = { path = "crates/jmap-ical" }
 evolution-jmap-book-sync = { path = "crates/jmap-book-sync" }
 evolution-jmap-cal-sync = { path = "crates/jmap-cal-sync" }
 evolution-jmap-mail-sync = { path = "crates/jmap-mail-sync" }
