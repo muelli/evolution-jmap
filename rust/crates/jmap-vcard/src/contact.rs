@@ -6,6 +6,7 @@
 //! Preserve unsupported data through `states_*` save checks and
 //! `X_JMAP_UID` plus `X_JMAP_KEY` identity lines.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use base64::Engine;
@@ -55,20 +56,98 @@ const NAME_COMPONENTS: [(&str, usize); 5] = [
 /// JSContact `contexts` keys and emitted vCard `TYPE` tokens.
 const CONTEXTS: [(&str, &str); 2] = [("work", "WORK"), ("private", "HOME")];
 
+/// The vendor prefix (RFC 9553 §1.8.1) of the names below.
+const VENDOR_PREFIX: &str = "muelli.github.io:";
+
+/// The prefix that releases up to 0.9.0 wrote. Contacts on servers still have it.
+const OLD_VENDOR_PREFIX: &str = "evolution-jmap.org:";
+
+/// The name that releases up to 0.9.0 used for a vendor property or value.
+pub fn old_vendor_name(name: &str) -> Option<String> {
+    let name = name.strip_prefix(VENDOR_PREFIX)?;
+    Some(format!("{OLD_VENDOR_PREFIX}{name}"))
+}
+
+/// The current name for a vendor name that has the old prefix.
+fn new_vendor_name(name: &str) -> Option<String> {
+    let name = name.strip_prefix(OLD_VENDOR_PREFIX)?;
+    Some(format!("{VENDOR_PREFIX}{name}"))
+}
+
+/// Gives the old vendor names in `members` their new names. A value that is
+/// already there under the new name wins.
+fn rename_old_members(members: impl IntoIterator<Item = (String, Value)>) -> Vec<(String, Value)> {
+    let (old, mut renamed): (Vec<_>, Vec<_>) = members
+        .into_iter()
+        .partition(|(name, _)| name.starts_with(OLD_VENDOR_PREFIX));
+    for (name, value) in old {
+        let name = new_vendor_name(&name).unwrap_or(name);
+        if !renamed.iter().any(|(taken, _)| *taken == name) {
+            renamed.push((name, value));
+        }
+    }
+    renamed
+}
+
+fn has_old_names<'a>(names: impl IntoIterator<Item = &'a String>) -> bool {
+    names
+        .into_iter()
+        .any(|name| name.starts_with(OLD_VENDOR_PREFIX))
+}
+
+/// `features` with the current vendor names.
+fn current_features(features: &Value) -> Cow<'_, Value> {
+    match features {
+        Value::Object(flags) if has_old_names(flags.keys()) => Cow::Owned(Value::Object(
+            rename_old_members(flags.clone()).into_iter().collect(),
+        )),
+        _ => Cow::Borrowed(features),
+    }
+}
+
+/// `card` with the current names for all vendor data that this crate writes.
+pub fn with_current_vendor_names(card: &ContactCard) -> Cow<'_, ContactCard> {
+    let phones = || card.phones.iter().flat_map(|phones| phones.values());
+    let days = || card.anniversaries.iter().flat_map(|days| days.values());
+    let is_old = has_old_names(card.extra.keys())
+        || days().any(|day| has_old_names(day.extra.keys()))
+        || phones().any(|phone| {
+            let flags = phone.features.as_ref().and_then(Value::as_object);
+            flags.is_some_and(|flags| has_old_names(flags.keys()))
+        });
+    if !is_old {
+        return Cow::Borrowed(card);
+    }
+    let mut card = card.clone();
+    card.extra = rename_old_members(card.extra).into_iter().collect();
+    for day in card.anniversaries.iter_mut().flat_map(|d| d.values_mut()) {
+        day.extra = rename_old_members(std::mem::take(&mut day.extra))
+            .into_iter()
+            .collect();
+    }
+    for phone in card.phones.iter_mut().flat_map(|p| p.values_mut()) {
+        phone.features = phone
+            .features
+            .as_ref()
+            .map(|features| current_features(features).into_owned());
+    }
+    Cow::Owned(card)
+}
+
 /// Vendor phone feature for Evolution's Car Phone (`TYPE=CAR`) slot.
-pub const VENDOR_PHONE_CAR: &str = "evolution-jmap.org:car";
+pub const VENDOR_PHONE_CAR: &str = "muelli.github.io:car";
 /// Vendor phone feature for Evolution's ISDN (`TYPE=ISDN`) slot.
-pub const VENDOR_PHONE_ISDN: &str = "evolution-jmap.org:isdn";
+pub const VENDOR_PHONE_ISDN: &str = "muelli.github.io:isdn";
 /// Vendor phone feature for Evolution's Callback Phone (`TYPE=X-EVOLUTION-CALLBACK`) slot.
-pub const VENDOR_PHONE_CALLBACK: &str = "evolution-jmap.org:callback";
+pub const VENDOR_PHONE_CALLBACK: &str = "muelli.github.io:callback";
 /// Vendor phone feature for Evolution's Company Phone (`TYPE=X-EVOLUTION-COMPANY`) slot.
-pub const VENDOR_PHONE_COMPANY: &str = "evolution-jmap.org:company";
+pub const VENDOR_PHONE_COMPANY: &str = "muelli.github.io:company";
 /// Vendor phone feature for Evolution's Radio (`TYPE=X-EVOLUTION-RADIO`) slot.
-pub const VENDOR_PHONE_RADIO: &str = "evolution-jmap.org:radio";
+pub const VENDOR_PHONE_RADIO: &str = "muelli.github.io:radio";
 /// Vendor phone feature for Evolution's Telex (`TYPE=X-EVOLUTION-TELEX`) slot.
-pub const VENDOR_PHONE_TELEX: &str = "evolution-jmap.org:telex";
+pub const VENDOR_PHONE_TELEX: &str = "muelli.github.io:telex";
 /// Vendor phone feature for Evolution's Assistant Phone (`TYPE=X-EVOLUTION-ASSISTANT`) slot.
-pub const VENDOR_PHONE_ASSISTANT: &str = "evolution-jmap.org:assistant";
+pub const VENDOR_PHONE_ASSISTANT: &str = "muelli.github.io:assistant";
 
 /// JSContact phone `features` and vCard `TYPE` tokens, most specific first.
 ///
@@ -274,22 +353,22 @@ pub const X_EVOLUTION_DEST_EMAIL: &str = "X-EVOLUTION-DEST-EMAIL";
 pub const X_EVOLUTION_DEST_NAME: &str = "X-EVOLUTION-DEST-NAME";
 
 /// Vendor property that stores `X-EVOLUTION-LIST-SHOW-ADDRESSES` on a group card.
-pub const VENDOR_LIST_SHOW_ADDRESSES: &str = "evolution-jmap.org:listShowAddresses";
+pub const VENDOR_LIST_SHOW_ADDRESSES: &str = "muelli.github.io:listShowAddresses";
 
 /// Vendor property that stores bare list addresses without a contact UID.
-pub const VENDOR_BARE_MEMBERS: &str = "evolution-jmap.org:bareMembers";
+pub const VENDOR_BARE_MEMBERS: &str = "muelli.github.io:bareMembers";
 
 /// Vendor property that stores display names and emails for contact-backed members.
-pub const VENDOR_MEMBER_DETAILS: &str = "evolution-jmap.org:memberDetails";
+pub const VENDOR_MEMBER_DETAILS: &str = "muelli.github.io:memberDetails";
 
 /// Vendor property that stores an Apple `X-ABLabel` an `Anniversary.kind` cannot
 /// hold. RFC 9553 §2.8.1 allows only `birth`, `death`, or `wedding`.
-pub const VENDOR_ANNIVERSARY_LABEL: &str = "evolution-jmap.org:label";
+pub const VENDOR_ANNIVERSARY_LABEL: &str = "muelli.github.io:label";
 
 /// Vendor property that keeps an orphan `X-ABLabel` or `X-ABADR` group: one
 /// whose companion property is already gone from the card. Each array entry
 /// is `{"kind": "label"|"addr", "value": <text>}`.
-pub const VENDOR_ORPHAN_GROUPS: &str = "evolution-jmap.org:orphanGroups";
+pub const VENDOR_ORPHAN_GROUPS: &str = "muelli.github.io:orphanGroups";
 
 /// Apple's property for the label of the other lines in its group.
 const X_AB_LABEL: &str = "X-ABLabel";
@@ -418,12 +497,17 @@ pub fn states_context(contexts: Option<&Value>, key: &str) -> bool {
 
 /// Whether the vCard mapping covers a JSContact phone `features` key.
 pub fn maps_phone_feature(key: &str) -> bool {
+    let renamed = new_vendor_name(key);
+    let key = renamed.as_deref().unwrap_or(key);
     PHONE_FEATURES.iter().any(|(mapped, _)| *mapped == key)
 }
 
 /// The emitted phone-feature `TYPE`, or `None` if none is mappable.
 fn feature_slot(features: Option<&Value>) -> Option<&'static str> {
-    type_names(&PHONE_FEATURES, features).into_iter().next()
+    let features = features.map(current_features);
+    type_names(&PHONE_FEATURES, features.as_deref())
+        .into_iter()
+        .next()
 }
 
 /// Whether the line written for a phone with these `features` states this
@@ -434,6 +518,8 @@ pub fn states_phone_feature(features: Option<&Value>, key: &str) -> bool {
     let Some(slot) = feature_slot(features) else {
         return false;
     };
+    let renamed = new_vendor_name(key);
+    let key = renamed.as_deref().unwrap_or(key);
     PHONE_FEATURES
         .iter()
         .any(|(mapped, name)| *mapped == key && *name == slot)
@@ -1507,6 +1593,7 @@ fn emit_orphan_groups(card: &ContactCard, entries: &mut Vec<VCardEntry>, start: 
 /// The text leaves out data that vCard 3.0 cannot carry. See the
 /// [crate documentation](crate) on how to save an edited vCard.
 pub fn card_to_vcard(card: &ContactCard) -> String {
+    let card = &*with_current_vendor_names(card);
     let mut entries = Vec::new();
     let mut labels = Vec::new();
 

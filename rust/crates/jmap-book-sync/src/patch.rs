@@ -100,6 +100,7 @@ use jmap_proto::contacts::{
     CryptoKey, Link, Media, Name, Nickname, Note, OnlineService, OrgUnit, Organization, Relation,
     SchedulingAddress, Title,
 };
+use jmap_vcard::contact::{old_vendor_name, with_current_vendor_names};
 use jmap_vcard::{
     VENDOR_BARE_MEMBERS, VENDOR_LIST_SHOW_ADDRESSES, VENDOR_MEMBER_DETAILS, address_label,
     anniversary_date, maps_context, maps_phone_feature, online_service_handle, online_service_uri,
@@ -127,6 +128,8 @@ const MAPPED_RELATIONS: &[(&str, RelationPredicate)] = &[
 /// Returns the patch from the server's card to the card that Evolution saved.
 /// The patch is empty when the edit changed nothing that the mapping shows.
 pub fn diff(current: &ContactCard, edited: &ContactCard) -> Map<String, Value> {
+    let current = &*with_current_vendor_names(current);
+    let edited = &*with_current_vendor_names(edited);
     let mut patch = Map::new();
     diff_name(
         &mut patch,
@@ -198,6 +201,17 @@ pub fn diff(current: &ContactCard, edited: &ContactCard) -> Map<String, Value> {
     diff_member_vendor_extra(&mut patch, current, edited);
     diff_list_show_addresses(&mut patch, current, edited);
     patch
+}
+
+/// Removes from the server each vendor property that `patch` writes under its
+/// new name and `current` still has under its old name.
+pub(crate) fn remove_old_vendor_names(patch: &mut Map<String, Value>, current: &ContactCard) {
+    let old: Vec<String> = patch
+        .keys()
+        .filter_map(|name| old_vendor_name(name))
+        .filter(|name| current.extra.contains_key(name))
+        .collect();
+    patch.extend(old.into_iter().map(|name| (name, Value::Null)));
 }
 
 /// Patches the mapped relations (`spouse`, `manager`, `assistant`). The line

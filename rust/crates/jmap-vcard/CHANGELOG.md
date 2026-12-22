@@ -12,6 +12,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Changed
+- The vendor properties and phone features start with `muelli.github.io:`, not
+  `evolution-jmap.org:`. RFC 9553 needs a domain that the project controls.
+  `card_to_vcard`, `maps_phone_feature`, and `states_phone_feature` still accept
+  the old prefix.
+
 ## [0.9.0] - 2026-12-22
 
 ### Changed

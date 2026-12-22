@@ -4545,13 +4545,13 @@ fn maps_phone_feature_predicate_characterization() {
     assert!(maps_phone_feature("pager"));
     assert!(maps_phone_feature("fax"));
     assert!(maps_phone_feature("textphone"));
-    assert!(maps_phone_feature("evolution-jmap.org:car"));
-    assert!(maps_phone_feature("evolution-jmap.org:isdn"));
-    assert!(maps_phone_feature("evolution-jmap.org:callback"));
-    assert!(maps_phone_feature("evolution-jmap.org:company"));
-    assert!(maps_phone_feature("evolution-jmap.org:radio"));
-    assert!(maps_phone_feature("evolution-jmap.org:telex"));
-    assert!(maps_phone_feature("evolution-jmap.org:assistant"));
+    assert!(maps_phone_feature("muelli.github.io:car"));
+    assert!(maps_phone_feature("muelli.github.io:isdn"));
+    assert!(maps_phone_feature("muelli.github.io:callback"));
+    assert!(maps_phone_feature("muelli.github.io:company"));
+    assert!(maps_phone_feature("muelli.github.io:radio"));
+    assert!(maps_phone_feature("muelli.github.io:telex"));
+    assert!(maps_phone_feature("muelli.github.io:assistant"));
     assert!(maps_phone_feature("voice"));
     assert!(maps_phone_feature("video"));
     assert!(maps_phone_feature("text"));
@@ -15659,7 +15659,7 @@ fn apple_property_groups_custom_labels_and_extended_relations() {
     // `kind`; a custom label keeps its text in a vendor property instead.
     assert_eq!(ann.kind, "wedding");
     assert_eq!(
-        ann.extra.get("evolution-jmap.org:label"),
+        ann.extra.get("muelli.github.io:label"),
         Some(&json!("First Met"))
     );
     assert_eq!(

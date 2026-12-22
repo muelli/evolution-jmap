@@ -4,7 +4,7 @@
 //! A save goes through on a server that refuses vendor properties.
 //!
 //! Stalwart 1.2.1 answers `invalidProperties` to a `ContactCard/set` create or
-//! update that holds an `evolution-jmap.org:` property (RFC 9553 §3.3). It names
+//! update that holds a `muelli.github.io:` property (RFC 9553 §3.3). It names
 //! one such property per refusal. Evolution's contact list editor writes
 //! `X-EVOLUTION-LIST-SHOW-ADDRESSES` on each save, so each list save failed there.
 //! The save now sends the set again without the properties that the server names.
@@ -14,6 +14,7 @@ mod common;
 use std::sync::{Arc, Mutex};
 
 use common::Fixture;
+use jmap_book_sync::{Base, OnConflict};
 use jmap_client::transport::{
     HttpMethod, HttpRequest, HttpResponse, Transport, TransportError, UreqTransport,
 };
@@ -248,4 +249,85 @@ fn a_server_that_keeps_vendor_properties_gets_them() {
 
     let stored = fixture.card(&Id::from(created.uid.as_str()));
     assert!(stored.extra.contains_key(VENDOR_BARE_MEMBERS), "{stored:?}");
+}
+
+const OLD_BARE_MEMBERS: &str = "evolution-jmap.org:bareMembers";
+
+/// Puts a list with one outside reader under the old vendor name on the server.
+fn list_with_the_old_name(fixture: &Fixture) -> (String, String) {
+    let created = fixture
+        .sync()
+        .save_contact(
+            "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Friends\r\nX-EVOLUTION-LIST:TRUE\r\nEND:VCARD\r\n",
+            None,
+        )
+        .unwrap();
+    let id = Id::from(created.uid.as_str());
+    let old = json!([{"name": "Old Reader", "email": "old@example.com"}]);
+    fixture.patch(&id, json!({OLD_BARE_MEMBERS: old}));
+    let shown = fixture.sync().load_contact(&created.uid).unwrap().vcard;
+    // Unfold the lines, so that a test can replace the address.
+    let shown = shown.replace("\r\n ", "");
+    assert_eq!(shown.matches("old@example.com").count(), 2, "{shown}");
+    (created.uid, shown)
+}
+
+#[test]
+fn a_changed_value_moves_from_the_old_name_to_the_new_one() {
+    for with_base in [false, true] {
+        let fixture = Fixture::start();
+        let (uid, shown) = list_with_the_old_name(&fixture);
+        let edited = shown.replace("old@example.com", "new@example.com");
+        let base = with_base.then_some(Base {
+            vcard: &shown,
+            on_conflict: OnConflict::Fail,
+        });
+
+        fixture
+            .sync()
+            .save_contact_since(base, &edited, Some(&uid))
+            .unwrap();
+
+        let stored = fixture.card(&Id::from(uid.as_str()));
+        assert!(!stored.extra.contains_key(OLD_BARE_MEMBERS), "{stored:?}");
+        let members = stored.extra[VENDOR_BARE_MEMBERS].to_string();
+        assert!(members.contains("new@example.com"), "{members}");
+        assert!(!members.contains("old@example.com"), "{members}");
+    }
+}
+
+#[test]
+fn an_unrelated_edit_does_not_touch_the_old_name() {
+    let fixture = Fixture::start();
+    let (uid, shown) = list_with_the_old_name(&fixture);
+    let (client, refused) = refusing_client(&fixture);
+
+    fixture
+        .sync_with(client)
+        .save_contact(&shown.replace("Friends", "Good Friends"), Some(&uid))
+        .unwrap();
+
+    let stored = fixture.card(&Id::from(uid.as_str()));
+    assert!(stored.extra.contains_key(OLD_BARE_MEMBERS), "{stored:?}");
+    assert!(refused.lock().unwrap().is_empty(), "{refused:?}");
+}
+
+/// A server that refuses only the new name must not lose the old value.
+#[test]
+fn a_refused_new_name_keeps_the_old_value() {
+    let fixture = Fixture::start();
+    let (uid, shown) = list_with_the_old_name(&fixture);
+    let (client, refused) = refusing_client(&fixture);
+
+    fixture
+        .sync_with(client)
+        .save_contact(
+            &shown.replace("old@example.com", "new@example.com"),
+            Some(&uid),
+        )
+        .unwrap();
+
+    let stored = fixture.card(&Id::from(uid.as_str()));
+    assert!(stored.extra.contains_key(OLD_BARE_MEMBERS), "{stored:?}");
+    assert!(!refused.lock().unwrap().is_empty());
 }
