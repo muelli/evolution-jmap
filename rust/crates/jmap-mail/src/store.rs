@@ -39,7 +39,7 @@ use eds_sys::{
     camel_service_ref_settings, camel_store_get_flags, camel_store_set_flags,
 };
 use glib_sys::GType;
-use gobject_sys::GObject;
+use gobject_sys::{GObject, g_type_from_name};
 use jmap_backend_core::instance::Slot;
 #[cfg(feature = "testing")]
 use jmap_backend_core::instance::zeroed_box;
@@ -2076,6 +2076,18 @@ unsafe impl ObjectSubclass for JmapStore {
 /// *can* unload here is one that Camel can still try to instantiate.
 pub fn store_type() -> GType {
     register_static::<JmapStore>()
+}
+
+/// The store type if this process registered it, or `None`. This does not
+/// register the type.
+///
+/// Another module of the same build can use this to recognise a JMAP store.
+/// A registration there would give the type the class functions of that
+/// module, and the provider would then use them.
+pub fn registered_store_type() -> Option<GType> {
+    // SAFETY: the name is a NUL-terminated string.
+    let gtype = unsafe { g_type_from_name(<JmapStore as ObjectSubclass>::NAME.as_ptr()) };
+    (gtype != 0).then_some(gtype)
 }
 
 #[cfg(test)]

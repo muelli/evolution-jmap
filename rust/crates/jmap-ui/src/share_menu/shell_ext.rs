@@ -23,6 +23,7 @@
 
 use std::ffi::{CStr, CString, c_char, c_int};
 use std::ptr;
+use std::sync::Arc;
 
 use eds_sys::{
     CamelStore, E_SOURCE_EXTENSION_ADDRESS_BOOK, E_SOURCE_EXTENSION_CALENDAR,
@@ -49,7 +50,8 @@ use jmap_backend_core::extension::{Extension, ExtensionObject};
 use jmap_backend_core::i18n::{N_, translate_static};
 use jmap_backend_core::marshal::{checked_borrow, extension_if_present, read_string, take_string};
 use jmap_backend_core::trampoline::guard;
-use jmap_mail::store::{JmapStore, store_type};
+use jmap_mail::store::{JmapStore, registered_store_type};
+use jmap_mail_sync::FolderTree;
 
 use crate::open_folder::folder_tree_of;
 use crate::share_menu::request::{self, ShareRequest};
@@ -335,8 +337,7 @@ unsafe fn selected_folder_target(view: *mut EShellView) -> Option<(ShareRequest,
         if store.is_null() {
             return None;
         }
-        let folders = checked_borrow::<CamelStore, JmapStore>(store, store_type())
-            .and_then(JmapStore::held_folders);
+        let folders = held_folders_of(store);
         let uid =
             read_string(camel_service_get_uid(store.cast())).and_then(|uid| CString::new(uid).ok());
         g_object_unref(store.cast());
@@ -360,6 +361,22 @@ unsafe fn selected_folder_target(view: *mut EShellView) -> Option<(ShareRequest,
             g_object_unref(account.cast());
         }
         share.map(|share| (share, account))
+    }
+}
+
+/// The folder tree that `store` holds, or `None` if it is not a JMAP store.
+///
+/// The Camel provider registers the store type. This module only looks it up.
+/// A registration here gives the type the class functions of this module.
+///
+/// # Safety
+///
+/// `store` must be NULL or a live `CamelStore`. Call on the main loop.
+pub unsafe fn held_folders_of(store: *mut CamelStore) -> Option<Arc<FolderTree>> {
+    let gtype = registered_store_type()?;
+    // SAFETY: the contract of this function. The type check makes the borrow sound.
+    unsafe {
+        checked_borrow::<CamelStore, JmapStore>(store, gtype).and_then(JmapStore::held_folders)
     }
 }
 
