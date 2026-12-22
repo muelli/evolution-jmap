@@ -1154,8 +1154,8 @@ fn when_an_event_was_made_and_last_changed_are_stamped_on_the_component() {
 #[test]
 fn a_timestamp_that_is_not_an_instant_in_utc_is_left_off_rather_than_mangled() {
     // The same rule every other unreadable value gets: treated as absent. A
-    // timestamp is only ever written, so nothing downstream loses an edit by it
-    //, but a CREATED libical refuses costs the whole component, and every field
+    // timestamp is only ever written, so nothing downstream loses an edit by it,
+    // but a CREATED libical refuses costs the whole component, and every field
     // of the event with it.
     for value in [
         // A LocalDateTime: it names no instant without a zone beside it, and
@@ -2828,8 +2828,8 @@ fn a_zone_of_one_observance_states_the_offset_it_never_moves_from() {
 fn a_transition_the_zone_lists_by_date_counts_like_any_other() {
     // Not every zone moves on a rule. Casablanca's clocks go back for Ramadan,
     // which is not a date any `RRULE` states, so tzdata's renderers write the
-    // transitions out one date at a time: a `DTSTART` and an `RDATE` per year
-    //, and a zone whose dated transitions went uncounted would be read as
+    // transitions out one date at a time: a `DTSTART` and an `RDATE` per year,
+    // and a zone whose dated transitions went uncounted would be read as
     // whatever its last *rule* said, an hour out for weeks at a time.
     let definition = "BEGIN:VTIMEZONE\r\n\
          TZID:Africa/Casablanca\r\n\
@@ -10617,8 +10617,8 @@ fn real_exporter_fixture_corpus_table_driven_roundtrip() {
             expected_show_without_time: None,
             // X-MICROSOFT-CDO-BUSYSTATUS, X-MICROSOFT-CDO-IMPORTANCE,
             // X-MICROSOFT-DISALLOW-COUNTER and X-MS-OLK-AUTOFILLLOCATION are
-            // VEVENT properties the Event's iCalendar member now carries
-            // (item 257(g)); X-MS-OLK-FORCEINSPECTOROPEN is VCALENDAR-level and
+            // VEVENT properties the Event's iCalendar member now carries;
+            // X-MS-OLK-FORCEINSPECTOROPEN is VCALENDAR-level and
             // X-WR-ALARMUID is a VALARM property, so both stay dropped.
             unmapped_vendor_properties_dropped_on_export: &[
                 "X-MS-OLK-FORCEINSPECTOROPEN",
@@ -10646,8 +10646,8 @@ fn real_exporter_fixture_corpus_table_driven_roundtrip() {
             expected_recurrence_overrides_count: 1,
             expected_show_without_time: None,
             // X-APPLE-STRUCTURED-LOCATION and X-APPLE-TRAVEL-ADVISORY-BEHAVIOR are
-            // VEVENT properties the Event's iCalendar member now carries
-            // (item 257(g)); X-WR-ALARMUID is a VALARM property, so it still drops.
+            // VEVENT properties the Event's iCalendar member now carries;
+            // X-WR-ALARMUID is a VALARM property, so it still drops.
             unmapped_vendor_properties_dropped_on_export: &["X-WR-ALARMUID"],
         },
         RealExporterTestCase {
@@ -10715,7 +10715,7 @@ fn real_exporter_fixture_corpus_table_driven_roundtrip() {
             expected_recurrence_overrides_count: 1,
             expected_show_without_time: None,
             // The X-MOZ- properties are VEVENT properties the Event's iCalendar
-            // member now carries (item 257(g)).
+            // member now carries.
             unmapped_vendor_properties_dropped_on_export: &[],
         },
         RealExporterTestCase {
@@ -10739,7 +10739,7 @@ fn real_exporter_fixture_corpus_table_driven_roundtrip() {
             expected_recurrence_overrides_count: 3,
             expected_show_without_time: None,
             // The X-MOZ- properties are VEVENT properties the Event's iCalendar
-            // member now carries (item 257(g)).
+            // member now carries.
             unmapped_vendor_properties_dropped_on_export: &[],
         },
         RealExporterTestCase {
@@ -10763,7 +10763,7 @@ fn real_exporter_fixture_corpus_table_driven_roundtrip() {
             expected_recurrence_overrides_count: 0,
             expected_show_without_time: None,
             // X-SOGO-COMPONENT-CREATED and X-RADICALE-MODIFIED are VEVENT
-            // properties the Event's iCalendar member now carries (item 257(g)).
+            // properties the Event's iCalendar member now carries.
             unmapped_vendor_properties_dropped_on_export: &[],
         },
         RealExporterTestCase {
@@ -10787,7 +10787,7 @@ fn real_exporter_fixture_corpus_table_driven_roundtrip() {
             expected_recurrence_overrides_count: 1,
             expected_show_without_time: Some(true),
             // The X-CALDAV- and X-FASTMAIL- properties are VEVENT properties the
-            // Event's iCalendar member now carries (item 257(g)).
+            // Event's iCalendar member now carries.
             unmapped_vendor_properties_dropped_on_export: &[],
         },
     ];
@@ -11141,8 +11141,8 @@ fn real_exporter_fixture_outlook_modern_m365_detailed_roundtrip() {
     let ics_text = read_fixture("outlook_m365_export.ics");
     let event = ical_to_event(&ics_text).expect("parse Outlook M365 fixture");
 
-    // 1. Outlook CDO/OLK VEVENT properties are kept in the iCalendar member
-    // (item 257(g)), not dropped.
+    // 1. Outlook CDO/OLK VEVENT properties are kept in the iCalendar member,
+    // not dropped.
     assert_eq!(
         event.extra["iCalendar"]["properties"],
         json!([
@@ -11238,7 +11238,7 @@ fn real_exporter_fixture_apple_calendar_macos_detailed_roundtrip() {
     let event = ical_to_event(&ics_text).expect("parse Apple Calendar fixture");
 
     // 1. Apple travel/location VEVENT properties are kept in the iCalendar
-    // member (item 257(g)), not dropped.
+    // member, not dropped.
     assert_eq!(
         event.extra["iCalendar"]["properties"],
         json!([
@@ -11526,7 +11526,7 @@ fn real_exporter_fixture_sogo_caldav_detailed_roundtrip() {
     let event = ical_to_event(&ics_text).expect("parse SOGo calendar fixture");
 
     // 1. The fixture's X-SOGO- and X-RADICALE- properties are kept in the
-    // iCalendar member (item 257(g))
+    // iCalendar member
     assert_eq!(
         event.extra["iCalendar"]["properties"],
         json!([
@@ -11721,7 +11721,7 @@ fn real_exporter_fixture_cyrus_caldav_detailed_roundtrip() {
     let event = ical_to_event(&ics_text).expect("parse Cyrus CalDAV fixture");
 
     // 1. The fixture's X-CALDAV- and X-FASTMAIL- properties are kept in the
-    // iCalendar member (item 257(g))
+    // iCalendar member
     assert_eq!(
         event.extra["iCalendar"]["properties"],
         json!([
@@ -14874,7 +14874,7 @@ fn mapping_docs_completeness_audit_unmodeled_and_dropped_properties_matrix() {
     // Asserts that standard unmodeled envelope and server-owned properties in
     // incoming iCalendar documents are safely ignored on parse and cleanly
     // excluded on outbound serialization, while vendor X-properties are kept in
-    // the Event's iCalendar member (item 257(g)) and drawn back on export.
+    // the Event's iCalendar member and drawn back on export.
 
     let raw_ics = "BEGIN:VCALENDAR\r\n\
 VERSION:2.0\r\n\
@@ -17993,8 +17993,8 @@ fn differential_oracle_vendor_x_properties_dropped_on_import_to_avoid_extra_poll
     // Compared with Stalwart's own CalendarEvent/parse:
     // Calendar exporters emit vendor X- properties (such as X-APPLE-*, X-MICROSOFT-*, X-MOZ-*).
     // The JSCalendar to iCalendar draft (section 5.1, Appendix A.1.2.4) gives them a home in
-    // the Event's iCalendar member, and a live check confirms Stalwart stores and returns it
-    // (item 257(g)), so jmap-ical now keeps them there rather than dropping them: the earlier
+    // the Event's iCalendar member, and a live check confirms Stalwart stores and returns it,
+    // so jmap-ical now keeps them there rather than dropping them: the earlier
     // concern that any vendor key in event.extra would reach the server as a rejected
     // top-level property does not apply to this one recognized key, any more than it does to
     // the already-established extra["relatedTo"] and extra["descriptionContentType"].
@@ -19113,7 +19113,7 @@ fn differential_oracle_comment_notes_dropped_on_import_preserving_description_id
     // Stalwart v1.0.0 may concatenate COMMENT into description or capture it in convertedProperties tracking metadata.
     // In contrast, jmap-ical:
     // 1. Maps DESCRIPTION strictly to event.description.
-    // 2. Keeps COMMENT lines in the Event's iCalendar member (item 257(g), the
+    // 2. Keeps COMMENT lines in the Event's iCalendar member (the
     //    draft's own mechanism for exactly this) rather than appending them to
     //    description.
     // 3. Outbound export emits DESCRIPTION and draws the same COMMENT lines back
@@ -43159,8 +43159,8 @@ fn differential_oracle_icalendar_extension_filtering_and_schema_discipline() {
     );
     assert_eq!(event.start.as_deref(), Some("2026-09-01T10:00:00"));
 
-    // 2. Unmodeled vendor X-properties are kept in the Event's iCalendar member
-    // (item 257(g)), not dropped: the draft gives them a home there.
+    // 2. Unmodeled vendor X-properties are kept in the Event's iCalendar member,
+    // not dropped: the draft gives them a home there.
     assert_eq!(
         event.extra["iCalendar"]["properties"],
         json!([
@@ -45382,7 +45382,7 @@ fn differential_oracle_icalendar_ast_container_and_vendor_extension_isolation() 
     );
     assert_eq!(ev.title.as_deref(), Some("Vendor Extension Test"));
     // jmap-ical keeps unmodeled vendor properties in the Event's iCalendar
-    // member, the ICalComponent the draft defines for exactly this (item 257(g)),
+    // member, the ICalComponent the draft defines for exactly this,
     // and nowhere else: event.extra has no top-level vendor keys of its own.
     assert_eq!(
         ev.extra["iCalendar"]["properties"],
@@ -46238,7 +46238,7 @@ fn differential_oracle_caldav_sync_extension_properties_isolation() {
 
     let ev = ical_to_event(ics).expect("parses calendar");
     // Unmodeled X- properties, sync tokens included, are kept in the Event's
-    // iCalendar member (item 257(g)) rather than dropped.
+    // iCalendar member rather than dropped.
     assert_eq!(
         ev.extra["iCalendar"]["properties"],
         json!([
@@ -46433,8 +46433,8 @@ fn differential_oracle_apple_structured_location_vendor_extension_isolation() {
         Some("Paris Design Lab, Amphithéâtre Marie Curie")
     );
 
-    // Proprietary vendor extensions are kept in the Event's iCalendar member
-    // (item 257(g)); the entry has no parameters, so X-ADDRESS and X-TITLE on
+    // Proprietary vendor extensions are kept in the Event's iCalendar member;
+    // the entry has no parameters, so X-ADDRESS and X-TITLE on
     // the original line are not among the data the draft's mechanism carries.
     assert_eq!(
         ev_apple.extra["iCalendar"]["properties"],
@@ -46690,8 +46690,8 @@ fn differential_oracle_alert_description_stripping_and_wire_synthesis() {
             "Reminder: Thunderbird Release & Quality Sync"
         ]])
     );
-    // The fixture's X-MOZ- lines are kept in the Event's iCalendar member
-    // (item 257(g)), the same mechanism as the alert's own member above.
+    // The fixture's X-MOZ- lines are kept in the Event's iCalendar member,
+    // the same mechanism as the alert's own member above.
     assert_eq!(
         ev_tb.extra["iCalendar"]["properties"],
         json!([
@@ -46821,8 +46821,8 @@ fn differential_oracle_audio_alarm_rejection_and_sound_attachment_filtering() {
             "alert {key} must not retain sound attachment URI"
         );
     }
-    // The fixture's two X-APPLE- properties are kept in the iCalendar member
-    // (item 257(g)); see the apple structured location test for the full value.
+    // The fixture's two X-APPLE- properties are kept in the iCalendar member;
+    // see the apple structured location test for the full value.
     assert!(ev_apple.extra.contains_key("iCalendar"));
 
     // 2. Outbound capability gating: maps_alerts refuses an `audio` action, which
@@ -47452,7 +47452,7 @@ fn differential_oracle_vendor_snooze_and_notification_metadata_isolation() {
     let ev_tb = ical_to_event(tb_ics).expect("parses thunderbird calendar");
     assert!(
         ev_tb.extra.contains_key("iCalendar"),
-        "the vendor x-moz properties are kept in the iCalendar member (item 257(g))"
+        "the vendor x-moz properties are kept in the iCalendar member"
     );
 
     let tb_detached_ics = include_str!("fixtures/thunderbird_detached_export.ics");
@@ -47517,7 +47517,7 @@ fn differential_oracle_participant_extended_parameters_and_scheduling_isolation(
         ]
     );
     // The ATTENDEE parameters are not read; the fixture's own top-level X-CALDAV-
-    // and X-FASTMAIL- properties are, in the Event's iCalendar member (item 257(g)).
+    // and X-FASTMAIL- properties are, in the Event's iCalendar member.
     assert_eq!(
         ev_cyrus.extra["iCalendar"]["properties"],
         json!([
