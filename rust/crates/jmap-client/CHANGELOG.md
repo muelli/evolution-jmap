@@ -5,12 +5,60 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 # Changelog
 
-All notable changes to the `evolution-jmap-client` crate will be documented in this file.
+All notable changes to the `jmap-blocking` crate are documented in this file.
+Up to 0.8.2-rc.3, the crate had the name `evolution-jmap-client`.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+
+### Added
+- `cyrus_push_is_safe` tells if a Cyrus server is new enough for push.
+
+### Changed
+- `Client::unified_push` uses the WebSocket of a Cyrus server from version 3.14
+  on. Before, push was off for each Cyrus server. An older Cyrus holds the lock
+  of the user while a push connection is open. The client never uses
+  EventSource push on Cyrus.
+
+## [0.9.0] - 2026-12-22
+
+### Changed
+- First release on crates.io, with the name `jmap-blocking`, because crates.io
+  already has a crate with the name `jmap-client`. Code uses
+  `jmap_blocking::Client`, and log filters use the target `jmap_blocking`. From
+  this release on, the crate gets its version numbers independently of the
+  evolution-jmap plugin.
+- The library reads no environment variables. Before, `JMAP_LIVE_SERVER_REBASE_URLS`
+  turned on URL rebasing and `EVOLUTION_JMAP_WEBSOCKET` turned off the
+  WebSocket. Use `ClientBuilder::rebase_urls_to_origin` and
+  `ClientBuilder::use_websocket` instead. The note about URL rebasing is now a
+  `tracing` event at info level. Before, the library wrote it to stderr.
+- The new `rustls` feature (on by default, and turned on by `websocket`) holds
+  rustls, ring, and the webpki roots. Without it, an `https` EventSource URL
+  fails. The TLS setup gives the ring provider to rustls directly and no longer
+  installs a default `CryptoProvider` for the whole process.
+- These enums are `#[non_exhaustive]`, so a `match` on them needs a wildcard
+  arm: `Error`, `TransportError`, `Credentials`, `EventSourceItem`,
+  `WebSocketPushItem`, `UnifiedPushItem`, `TransportMode`,
+  `CloseHandshakeOutcome`, `BlobTransferPath`, `Activation`, and
+  `SieveSetErrorKind`.
+- These structs that the library returns are `#[non_exhaustive]`, so other
+  crates cannot build them with a struct expression: `ChangeSet`,
+  `AuthorizationServer`, `ClientRegistration`, `TokenResponse`, and
+  `CrossAccountTransferOutcome`. `ChangeSet::new` gives an empty change set.
+- `Credentials` implements `PartialEq`, `Eq`, and `Hash`, so a caller can see
+  that the login changed without a `match`.
+- `Client::upload_blob` takes any `impl AsRef<[u8]>`, such as a `Vec<u8>`, an
+  array, or a slice. `Client::upload_blob_slice` is removed. Use
+  `Client::upload_blob`.
+- The documentation no longer shows the parsers that only tests and fuzz targets
+  use, such as `eventsource::parse_stream` and `websocket::parse_websocket_url`.
+  They stay public.
+- Every public item has documentation. The README says what the crate is for,
+  and its examples compile as doctests.
+- The package contains the license text.
 
 ## [0.8.2-rc.3] - 2026-12-22
 
