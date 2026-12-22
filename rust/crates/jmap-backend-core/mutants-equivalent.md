@@ -56,6 +56,20 @@ most one time.
 `10 * 60` changed to `10 + 60` in `TOKEN_FETCH_LONGEST` survives. A test that
 names the number would only copy the constant.
 
+## `src/invoke.rs` and `src/session_news.rs`
+
+All code here is `unsafe fn`, so cargo-mutants does not mutate it. By hand,
+three mutants survive.
+
+`queue_in` without `g_source_unref` leaks the source. The plain run has no leak
+checker, but the weekly leak check (`ci/leak-check.sh`) runs the test.
+
+`notice` without `g_error_free` leaks the error of a refused request. Only a
+test with a real registry gets there, and the leak check does not run it.
+
+`notice` without the `source.is_null()` test gives the same result:
+`e_source_get_parent` gives NULL for a NULL source, after a GLib critical.
+
 ## `src/logging.rs`
 
 `init` and `install` both survive replaced with `()`. Neither can be pinned

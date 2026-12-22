@@ -1376,7 +1376,8 @@ if(ENABLE_FUNCTIONAL_TESTS)
 	# product tells the user to unlock it. An absent store cannot hold a
 	# token, so the product shows no sign-in window.
 	# `oauth2_token_outcomes` needs `evolution-source-registry` for the test of
-	# a child account that uses the token of its collection.
+	# a child account that uses the token of its collection. `session_news`
+	# needs it for the test of the populate request.
 	# It is registered here, not in `rust-test-eds`, because it needs
 	# `gnome-keyring-daemon` and `dbus-run-session`, and only
 	# ci/install-deps-functional.sh installs them. Thus each test in the file
@@ -1386,7 +1387,7 @@ if(ENABLE_FUNCTIONAL_TESTS)
 	add_test(
 		NAME functional-secret-store-lock
 		COMMAND ${CARGO_EXECUTABLE} test --locked -p jmap-backend-core
-			--test secret_store --test oauth2_token_outcomes
+			--test secret_store --test oauth2_token_outcomes --test session_news
 			-- --ignored --test-threads=1
 		WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}/rust"
 	)
