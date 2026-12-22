@@ -118,6 +118,18 @@ and `a_valid_placeholder_gives_its_position_and_byte_length`.
 only as an `Unviable` mutant: `&CStr` has no `Default`, so it does not
 compile. No action needed.
 
+## `src/secret_store.rs`
+
+All six cargo-mutants mutants survive a plain `cargo test`: every test in
+`tests/secret_store.rs` is `#[ignore]`d, because it needs `dbus-run-session`
+and `gnome-keyring-daemon`. Run the file with `-- --include-ignored`, as the
+`functional-secret-store-lock` CTest does, and all six are caught.
+
+By hand, the `path != NO_SUCH_OBJECT` filter in `default_alias_path` survives
+when removed. The Secret Service answers `/` for an alias with no collection,
+and it has no `Collection` object at `/`. Thus the `Get` call fails and gives
+the same `None`.
+
 ## `src/api_token.rs`
 
 `source_uses_api_token` survives with its `e_source_authentication_get_type()`
