@@ -1,9 +1,10 @@
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
-# This image gives a GLib and an evolution-data-server (with Camel) that are
-# built with ThreadSanitizer. With it, ThreadSanitizer sees the locks of GLib,
-# Camel and EDS, and the FFI crates can run their tests under it.
+# This image gives a GLib, a libical-glib and an evolution-data-server (with
+# Camel) that are built with ThreadSanitizer. With it, ThreadSanitizer sees the
+# locks and atomics of these libraries, and the FFI crates can run their tests
+# under it.
 #
 # The versions are the ones that Ubuntu 26.04 ships. The build installs them
 # over the Ubuntu files, so every library that links GLib or EDS uses them.
@@ -44,6 +45,7 @@ RUN apt-get update -q && apt-get install -y --no-install-recommends \
         libclang-rt-21-dev \
         meson \
         ninja-build \
+        perl \
         pkg-config \
         python3 \
         python3-packaging \
@@ -65,22 +67,28 @@ RUN apt-get update -q && apt-get install -y --no-install-recommends \
         zlib1g-dev \
     && rm -rf /var/lib/apt/lists/*
 
-# The source tarballs, pinned by the SHA-256 that GNOME publishes.
+# The source tarballs, pinned by their SHA-256. GNOME publishes the sums of
+# GLib and EDS. The libical sum is the one of the Debian orig tarball.
 ARG GLIB_VERSION=2.88.0
 ARG GLIB_SHA256=3546251ccbb3744d4bc4eb48354540e1f6200846572bab68e3a2b7b2b64dfd07
+ARG LIBICAL_VERSION=3.0.20
+ARG LIBICAL_SHA256=e73de92f5a6ce84c1b00306446b290a2b08cdf0a80988eca0a2c9d5c3510b4c2
 ARG EDS_VERSION=3.56.2
 ARG EDS_SHA256=df4ec29950f29a76eac6fbe0f814c48d2cef7d3fdb905002a4a883dd761ce93c
 
 WORKDIR /src
 RUN curl -sSfLO "https://download.gnome.org/sources/glib/${GLIB_VERSION%.*}/glib-${GLIB_VERSION}.tar.xz" \
+    && curl -sSfLO "https://github.com/libical/libical/releases/download/v${LIBICAL_VERSION}/libical-${LIBICAL_VERSION}.tar.gz" \
     && curl -sSfLO "https://download.gnome.org/sources/evolution-data-server/${EDS_VERSION%.*}/evolution-data-server-${EDS_VERSION}.tar.xz" \
     && printf '%s  %s\n' \
         "${GLIB_SHA256}" "glib-${GLIB_VERSION}.tar.xz" \
+        "${LIBICAL_SHA256}" "libical-${LIBICAL_VERSION}.tar.gz" \
         "${EDS_SHA256}" "evolution-data-server-${EDS_VERSION}.tar.xz" \
         | sha256sum -c - \
     && tar xf "glib-${GLIB_VERSION}.tar.xz" \
+    && tar xf "libical-${LIBICAL_VERSION}.tar.gz" \
     && tar xf "evolution-data-server-${EDS_VERSION}.tar.xz" \
-    && rm ./*.tar.xz
+    && rm ./*.tar.xz ./*.tar.gz
 
 # b_lundef=false: an instrumented shared library leaves the runtime symbols
 # undefined.
@@ -101,6 +109,36 @@ RUN meson setup glib-build "glib-${GLIB_VERSION}" \
     && meson compile -C glib-build \
     && DESTDIR=/stage meson install -C glib-build --no-rebuild \
     && rm -rf glib-build "glib-${GLIB_VERSION}"
+
+# libical-glib publishes its GTypes with g_once_init_leave. Without
+# instrumentation, ThreadSanitizer does not see that atomic store. The options
+# are the ones of the Ubuntu package, without the parts that the crates do not
+# use (introspection, Vala, documentation, tests, static libraries). The
+# build runs ical-glib-src-generator, so executables link the runtime.
+# Only libical-glib goes into the image. The libical 3.0 core changes global
+# state with no lock (the icalerror state table on each parse), so an
+# instrumented core reports races in most calendar tests. libical 4.0 makes
+# that state thread-local.
+RUN cmake -G Ninja -S "libical-${LIBICAL_VERSION}" -B libical-build \
+        -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+        -DCMAKE_INSTALL_PREFIX=/usr \
+        -DCMAKE_INSTALL_LIBDIR=lib/x86_64-linux-gnu \
+        -DCMAKE_C_FLAGS=-fsanitize=thread \
+        -DCMAKE_CXX_FLAGS=-fsanitize=thread \
+        -DCMAKE_EXE_LINKER_FLAGS=-fsanitize=thread \
+        -DCMAKE_SHARED_LINKER_FLAGS=-Wl,-z,undefs \
+        -DSHARED_ONLY=ON \
+        -DICAL_GLIB=ON \
+        -DGOBJECT_INTROSPECTION=OFF \
+        -DICAL_GLIB_VAPI=OFF \
+        -DICAL_BUILD_DOCS=OFF \
+        -DLIBICAL_BUILD_TESTING=OFF \
+    && cmake --build libical-build \
+    && DESTDIR=/libical-stage cmake --install libical-build \
+    && mkdir -p /stage/usr/lib/x86_64-linux-gnu \
+    && cp -a /libical-stage/usr/lib/x86_64-linux-gnu/libical-glib.so.3* \
+        /stage/usr/lib/x86_64-linux-gnu/ \
+    && rm -rf /libical-stage libical-build "libical-${LIBICAL_VERSION}"
 
 # EDS compiles against the Ubuntu GLib headers. They are the same version.
 # EDS adds -Wl,--no-undefined, and -z undefs after it cancels it for the
@@ -188,6 +226,7 @@ RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
 COPY tsan/smoke.c /tmp/smoke.c
 RUN set -e; \
     for lib in libglib-2.0.so.0 libgobject-2.0.so.0 libgio-2.0.so.0 \
+               libical-glib.so.3 \
                libcamel-1.2.so libedataserver-1.2.so libebackend-1.2.so \
                libedata-book-1.2.so libedata-cal-2.0.so; do \
         nm -D "/usr/lib/x86_64-linux-gnu/${lib}" | grep -q ' U __tsan_func_entry' \

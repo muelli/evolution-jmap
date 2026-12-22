@@ -51,13 +51,6 @@ race_top:^closure_invoke_notifiers$
 # this entry when the image has a GLib with both.
 race_top:^type_data_make_W$
 
-# GLib: g_type_register_static zeroes a new type node and its data. A
-# get_type function gives the GType to other threads with g_once_init_leave,
-# and they load it with an inline atomic read. ThreadSanitizer does not see
-# that read in a library that is not instrumented (libical-glib), so the
-# lock-free read of the node in g_type_class_get looks unordered.
-race:^g_type_register_static$
-
 # GLib: g_object_base_class_init sets a bit in the flags of the parent class
 # under the class init lock. g_object_new_internal reads other bits of the same
 # word with no lock. A GLib patch makes every access to these flags atomic;
@@ -140,7 +133,3 @@ race_top:^e_source_registry_debug_print$
 # real. libical fixed it on the 4.0 branch (bd6607e6, 5785b11b, in no release
 # yet). Remove the entry when the CI libical has both fixes.
 race:^icaltimezone_get_builtin_timezone$
-
-# libical-glib: the library is not instrumented, so ThreadSanitizer does not
-# see the atomic g_once that publishes its type ids to g_object_new.
-race:^i_cal_object_construct$
