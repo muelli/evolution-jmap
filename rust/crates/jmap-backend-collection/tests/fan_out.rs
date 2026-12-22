@@ -31,6 +31,7 @@ use gobject_sys::{GObject, g_object_ref, g_object_unref};
 use jmap_backend_collection::authenticate::Login;
 use jmap_backend_collection::collection_source::Server;
 use jmap_backend_collection::fan_out::{Adopted, Populated, adopt, apply_fanout, fan_out};
+use jmap_backend_collection::follow_push::Watch;
 use jmap_backend_collection::resource_id::resource_id_of;
 use jmap_backend_core::source::ConnectTarget;
 use jmap_client::Credentials;
@@ -109,6 +110,8 @@ struct Collection {
     /// The colours of the calendars, task lists and memo lists of other
     /// accounts, as the registry has them.
     other_colors: Vec<String>,
+    /// The watch of each `follow` call, and the order of that call.
+    followed: RefCell<Vec<Watch>>,
 }
 
 impl Collection {
@@ -241,6 +244,12 @@ unsafe impl jmap_backend_collection::fan_out::Collection for Collection {
         self.remote_deletable
             .borrow_mut()
             .push((resource_id, deletable));
+    }
+
+    fn follow(&self, client: jmap_client::Client, watch: Watch) {
+        self.calls.borrow_mut().push("follow");
+        drop(client);
+        self.followed.borrow_mut().push(watch);
     }
 }
 
@@ -539,6 +548,31 @@ fn an_address_book_gets_no_colour() {
 fn display_name(source: *mut ESource) -> Option<String> {
     // SAFETY: a live source. The source owns the name that it returns.
     unsafe { jmap_backend_core::marshal::read_string(e_source_get_display_name(source)) }
+}
+
+#[test]
+fn a_fan_out_gives_its_client_to_the_push_follower_after_the_children() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    with_timeout(|| {
+        // The list of collections follows push only when each successful
+        // fan-out hands over its client. It does so last: a push can then only
+        // start a new fan-out, never interrupt this one.
+        let server = MockServer::builder().start();
+        with_account(&server, |account| {
+            account.seed_calendar("Work", true);
+        });
+
+        let collection = Collection::default();
+        // SAFETY: the collection satisfies the trait's contract.
+        unsafe { fan_out(&collection, &login(server.origin(), Parts::ALL)) }
+            .expect("the mock answers every listing the fan-out sends");
+
+        let followed = collection.followed.borrow();
+        assert_eq!(followed.len(), 1, "one fan-out, one hand-over");
+        assert_eq!(followed[0].accounts, vec![Id::new(DEFAULT_ACCOUNT_ID)]);
+        assert_eq!(followed[0].types, vec!["AddressBook", "Calendar"]);
+        assert_eq!(collection.calls.borrow().last(), Some(&"follow"));
+    });
 }
 
 #[test]

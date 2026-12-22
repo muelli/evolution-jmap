@@ -11,6 +11,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 `0.8.2-rc2` (2026-12-16) is the second.
 `0.8.2-rc3` (2026-12-22) is the third.
 
+- A new, renamed, recoloured or deleted calendar or address book from
+  another client showed in Evolution only after a manual refresh or the
+  refresh interval of the account. Now the account follows push: the change
+  shows a few seconds after the server reports it.
 - An own address book or calendar that has "subscribed" off on the server
   did not show in Evolution, and Evolution had no way to show it. The new
   `Subscriptions` page in the account settings lists each address book and

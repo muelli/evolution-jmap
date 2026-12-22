@@ -90,6 +90,7 @@ use jmap_collection_sync::{Fanout, Setting};
 
 use crate::authenticate::Login;
 use crate::child_source::{UnwritableSetting, apply};
+use crate::follow_push::{Watch, watch_of};
 use crate::removal::{NotRemoved, remove_obsolete};
 
 /// The five calls on a live collection that a fan-out needs.
@@ -168,6 +169,12 @@ pub unsafe trait Collection {
     /// default. This call then changes that default to the real value for the
     /// resource, so it must run last.
     fn set_remote_deletable(&self, child: *mut ESource, deletable: bool);
+
+    /// Gives the client of a successful fan-out to the push follower of the
+    /// collection (see [`crate::follow_push`]). The default does nothing.
+    fn follow(&self, client: jmap_client::Client, watch: Watch) {
+        let _ = (client, watch);
+    }
 }
 
 /// What one fan-out did, with all the data for a log line.
@@ -238,14 +245,19 @@ pub unsafe fn fan_out<C: Collection + ?Sized>(
     );
 
     // SAFETY: the contract of this function is the contract of the callee.
-    Ok(unsafe {
+    let report = unsafe {
         apply_fanout(
             collection,
             &fanout,
             &login.server.connection,
             login.server.rebase_urls,
         )
-    })
+    };
+    // After the children are written: a push can then only start a new fan-out.
+    if let Some(watch) = watch_of(&fanout, &login.credentials) {
+        collection.follow(client, watch);
+    }
+    Ok(report)
 }
 
 /// The fan-out without the network: all changes that a discovered [`Fanout`]

@@ -289,6 +289,7 @@ unsafe extern "C" fn populate(backend: *mut ECollectionBackend) {
                 unsafe {
                     connect_account_changed(source, backend);
                     watch_refresh(source, backend.cast());
+                    crate::follow_push::install(backend.cast());
                 }
             }
         }
@@ -672,6 +673,9 @@ unsafe extern "C" fn create_resource_sync(
     cancellable: *mut GCancellable,
     error: *mut *mut GError,
 ) -> gboolean {
+    // A push during this call must not start a fan-out before the call ends.
+    // SAFETY: EDS gives one of its own backends, alive for the call.
+    let _local_change = unsafe { crate::follow_push::local_change(backend.cast()) };
     let create = || {
         // Read the kind and the name from the scratch source that EDS built
         // from the keyfile that Evolution sent. For a source with no kind, the
@@ -824,6 +828,9 @@ unsafe extern "C" fn delete_resource_sync(
 ) -> gboolean {
     // Nothing here waits, so there is nothing to cancel.
     let _ = cancellable;
+    // A push during this call must not start a fan-out before the call ends.
+    // SAFETY: EDS gives one of its own backends, alive for the call.
+    let _local_change = unsafe { crate::follow_push::local_change(backend.cast()) };
     let delete = || {
         // The collection of this source, read as `dup_resource_id` reads it.
         // A source with no answer does not belong to this backend, so this
@@ -1349,6 +1356,12 @@ unsafe impl Collection for Live {
                 if deletable { GTRUE } else { GFALSE },
             )
         };
+    }
+
+    fn follow(&self, client: jmap_client::Client, watch: crate::follow_push::Watch) {
+        // SAFETY: the backend of the running fan-out, alive for the call. A
+        // fan-out runs in `authenticate_sync`, never on the thread of a push.
+        unsafe { crate::follow_push::follow(self.0.cast(), client, watch) };
     }
 }
 

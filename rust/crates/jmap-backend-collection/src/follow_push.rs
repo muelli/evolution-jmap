@@ -1,0 +1,422 @@
+// SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! The list of calendars and address books follows push: a new, renamed,
+//! recoloured or deleted collection from another client shows without a
+//! manual refresh.
+//!
+//! Each fan-out gives its client and a [`Watch`] to the follower of the
+//! backend. The follower subscribes to `Calendar` and `AddressBook` changes of
+//! the own account and of each shared account. A push starts a timer. When
+//! the timer fires, the follower logs in again with the kept credentials,
+//! as one tick of [`crate::refresh`] does. That login runs the fan-out, and the
+//! fan-out writes, adds and removes the children.
+//!
+//! ## One fan-out for a burst
+//!
+//! A rename and a colour change are often two pushes. [`Follow`] waits until
+//! no push arrived for [`DEBOUNCE`], but not longer than [`MAX_DELAY`] after
+//! the first push of the burst. A push during a fan-out starts a new burst,
+//! because the fan-out can have read the server before that change.
+//!
+//! ## No fan-out during a local change of a collection
+//!
+//! A create or a delete of a collection from Evolution changes the server and
+//! then the children. A fan-out between the two steps can remove a new child
+//! before the create exports it, or add again a child that the delete removes.
+//! Thus [`Follow::fire`] waits while a [`LocalChange`] is alive. The push of
+//! the local change itself then gives one fan-out after the change, which
+//! finds nothing to do.
+//!
+//! ## Removed collections
+//!
+//! The fan-out removes a child only when the listing of its account
+//! succeeded and does not contain the collection (see [`crate::removal`]). A
+//! push alone never removes a child or its local data.
+//!
+//! ## One subscription for each login
+//!
+//! The first connect of a subscription runs the action one time (see
+//! [`PushRefresh::start`]). A fan-out that restarts the subscription each time
+//! thus causes a fan-out without end. The follower keeps its subscription when
+//! the new [`Watch`] is equal to the old one, and restarts it only for other
+//! accounts or other credentials. New credentials need a new subscription,
+//! because the subscription on the shared socket uses the credentials of its
+//! client.
+
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use eds_sys::{EBackend, e_backend_get_online};
+use glib_sys::{
+    G_PRIORITY_DEFAULT, G_SOURCE_REMOVE, GFALSE, GQuark, g_quark_from_static_string,
+    g_timeout_add_full, gboolean, gpointer,
+};
+use gobject_sys::{
+    GWeakRef, g_object_get_qdata, g_object_set_qdata_full, g_object_unref, g_weak_ref_clear,
+    g_weak_ref_get, g_weak_ref_init,
+};
+use jmap_backend_core::push::PushRefresh;
+use jmap_backend_core::trampoline::guard;
+use jmap_backend_core::weak::WeakBackend;
+use jmap_client::Id;
+use jmap_client::{Client, Credentials};
+use jmap_collection_sync::Fanout;
+
+use crate::refresh::authenticate_again;
+
+/// The quiet time after the last push of a burst.
+pub const DEBOUNCE: Duration = Duration::from_secs(2);
+
+/// The longest time from the first push of a burst to its fan-out.
+pub const MAX_DELAY: Duration = Duration::from_secs(8);
+
+/// What the follower of one fan-out subscribes to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Watch {
+    /// The own account of each enabled part, then each shared account. Each
+    /// account is in the list one time.
+    pub accounts: Vec<Id>,
+    /// `AddressBook` when contacts are on, `Calendar` when calendars are on.
+    pub types: Vec<&'static str>,
+    /// A hash of the credentials. Equal credentials give an equal hash.
+    login: u64,
+}
+
+/// The [`Watch`] for `fanout` with `credentials`. `None` when contacts and
+/// calendars are both off: then there is nothing to follow.
+pub fn watch_of(fanout: &Fanout, credentials: &Credentials) -> Option<Watch> {
+    let parts = fanout.parts;
+    let mut types = Vec::new();
+    let mut accounts: Vec<Id> = Vec::new();
+    let mut add = |id: &Id| {
+        if !accounts.contains(id) {
+            accounts.push(id.clone());
+        }
+    };
+    if parts.contacts {
+        types.push("AddressBook");
+        if let Some(account) = &fanout.layout.contacts {
+            add(&account.id);
+        }
+    }
+    if parts.calendars {
+        types.push("Calendar");
+        if let Some(account) = &fanout.layout.calendars {
+            add(&account.id);
+        }
+    }
+    if types.is_empty() {
+        return None;
+    }
+    for shared in &fanout.shared {
+        add(&shared.account.id);
+    }
+    Some(Watch {
+        accounts,
+        types,
+        login: login_hash(credentials),
+    })
+}
+
+/// A hash of `credentials`. The value stays in memory and is never written.
+fn login_hash(credentials: &Credentials) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    match credentials {
+        Credentials::None => 0u8.hash(&mut hasher),
+        Credentials::Basic { user, password } => {
+            1u8.hash(&mut hasher);
+            user.hash(&mut hasher);
+            password.hash(&mut hasher);
+        }
+        Credentials::Bearer(token) => {
+            2u8.hash(&mut hasher);
+            token.hash(&mut hasher);
+        }
+    }
+    hasher.finish()
+}
+
+/// What a fired timer does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fire {
+    /// Log in again, so that the fan-out runs.
+    Repopulate,
+    /// Start the timer again with this delay.
+    Wait(Duration),
+    /// No push waits. Do nothing.
+    Idle,
+}
+
+#[derive(Debug, Default)]
+struct Burst {
+    /// The first and the last push of the burst that waits.
+    first: Option<Instant>,
+    last: Option<Instant>,
+    /// The number of local changes of a collection that run now.
+    local_changes: usize,
+}
+
+/// The debounce of the pushes of one backend.
+#[derive(Debug, Default)]
+pub struct Follow {
+    burst: Mutex<Burst>,
+}
+
+impl Follow {
+    fn burst(&self) -> MutexGuard<'_, Burst> {
+        self.burst.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Records a push at `now`. Returns true for the first push of a burst:
+    /// then the caller starts a timer of [`DEBOUNCE`].
+    pub fn pushed(&self, now: Instant) -> bool {
+        let mut burst = self.burst();
+        let starts = burst.first.is_none();
+        if starts {
+            burst.first = Some(now);
+        }
+        burst.last = Some(now);
+        starts
+    }
+
+    /// Decides what a timer that fires at `now` does. A
+    /// [`Fire::Repopulate`] ends the burst.
+    pub fn fire(&self, now: Instant) -> Fire {
+        let mut burst = self.burst();
+        let (Some(first), Some(last)) = (burst.first, burst.last) else {
+            return Fire::Idle;
+        };
+        if burst.local_changes > 0 {
+            return Fire::Wait(DEBOUNCE);
+        }
+        let quiet = now.saturating_duration_since(last);
+        if quiet < DEBOUNCE && now.saturating_duration_since(first) < MAX_DELAY {
+            return Fire::Wait(DEBOUNCE - quiet);
+        }
+        burst.first = None;
+        burst.last = None;
+        Fire::Repopulate
+    }
+
+    /// Marks a local change of a collection until the result is dropped.
+    pub fn local_change(&self) -> LocalChange<'_> {
+        self.burst().local_changes += 1;
+        LocalChange(self)
+    }
+}
+
+/// A local create or delete of a collection. See the module documentation.
+#[derive(Debug)]
+pub struct LocalChange<'a>(&'a Follow);
+
+impl Drop for LocalChange<'_> {
+    fn drop(&mut self) {
+        let mut burst = self.0.burst();
+        burst.local_changes = burst.local_changes.saturating_sub(1);
+    }
+}
+
+/// The subscription of one fan-out. The fields drop in order: the
+/// subscription stops before its client closes the shared socket.
+struct Subscription {
+    watch: Watch,
+    _push: PushRefresh,
+    _client: Client,
+}
+
+/// The follower of one backend, in its qdata.
+#[derive(Default)]
+struct Follower {
+    follow: Follow,
+    subscription: Mutex<Option<Subscription>>,
+}
+
+/// The qdata key of the [`Follower`] of a backend.
+fn follower_key() -> GQuark {
+    // SAFETY: a static NUL-terminated string. GLib interns it one time.
+    unsafe { g_quark_from_static_string(c"jmap-collection-push-follower".as_ptr()) }
+}
+
+/// Gives `backend` a follower. Call this one time, before the first login.
+/// The follower ends with the backend.
+///
+/// # Safety
+///
+/// `backend` must be a live `EBackend`.
+pub unsafe fn install(backend: *mut EBackend) {
+    let follower = Box::into_raw(Box::<Follower>::default());
+    // SAFETY: the contract above. GLib calls `free_follower` one time, when
+    // the backend finalizes or the key gets a new value.
+    unsafe {
+        g_object_set_qdata_full(
+            backend.cast(),
+            follower_key(),
+            follower.cast(),
+            Some(free_follower),
+        )
+    };
+}
+
+/// The follower of `backend`, or `None` before [`install`].
+///
+/// # Safety
+///
+/// `backend` must be a live `EBackend`, and the result must not outlive it.
+unsafe fn follower<'a>(backend: *mut EBackend) -> Option<&'a Follower> {
+    // SAFETY: the contract above. The qdata is a `Follower` from `install`,
+    // freed only when the backend finalizes.
+    unsafe {
+        g_object_get_qdata(backend.cast(), follower_key())
+            .cast::<Follower>()
+            .as_ref()
+    }
+}
+
+/// Marks a local change of a collection of `backend` until the result is
+/// dropped. `None` before [`install`].
+///
+/// # Safety
+///
+/// `backend` must be a live `EBackend`, and the result must not outlive it.
+pub unsafe fn local_change<'a>(backend: *mut EBackend) -> Option<LocalChange<'a>> {
+    // SAFETY: the contract above.
+    unsafe { follower(backend) }.map(|follower| follower.follow.local_change())
+}
+
+/// Subscribes `backend` to the pushes that `watch` names, on `client`. Keeps
+/// the running subscription when its watch is equal.
+///
+/// # Safety
+///
+/// `backend` must be a live `EBackend`. Do not call this on the thread of a
+/// push action.
+pub unsafe fn follow(backend: *mut EBackend, client: Client, watch: Watch) {
+    // SAFETY: the contract above.
+    let Some(follower) = (unsafe { follower(backend) }) else {
+        return;
+    };
+    let mut subscription = follower
+        .subscription
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if subscription.as_ref().is_some_and(|old| old.watch == watch) {
+        return;
+    }
+    // Stop the old subscription before the new one starts.
+    *subscription = None;
+    // SAFETY: the contract above. The weak reference does not keep the
+    // backend alive.
+    let weak = unsafe { WeakBackend::new(backend.cast()) };
+    let push = PushRefresh::start_for_client_accounts(
+        &client,
+        &watch.accounts,
+        &watch.types,
+        move |_types: &[String]| {
+            weak.with_strong(|object| {
+                // SAFETY: a strong reference to the backend, held for the call.
+                unsafe { pushed(object.cast()) }
+            });
+        },
+    );
+    tracing::debug!(
+        accounts_count = watch.accounts.len(),
+        subscribed = push.is_some(),
+        "the collection follows calendar and address book pushes"
+    );
+    *subscription = push.map(|push| Subscription {
+        watch,
+        _push: push,
+        _client: client,
+    });
+}
+
+/// The push action: the first push of a burst starts a timer.
+///
+/// # Safety
+///
+/// `backend` must be a live `EBackend`.
+unsafe fn pushed(backend: *mut EBackend) {
+    // SAFETY: the contract above.
+    let Some(follower) = (unsafe { follower(backend) }) else {
+        return;
+    };
+    if follower.follow.pushed(Instant::now()) {
+        // SAFETY: the contract above.
+        unsafe { start_timer(backend, DEBOUNCE) };
+    }
+}
+
+/// Starts a timer on the default main context, the context of the populate.
+///
+/// # Safety
+///
+/// `backend` must be a live `EBackend`.
+unsafe fn start_timer(backend: *mut EBackend, delay: Duration) {
+    let weak = Box::into_raw(Box::new(GWeakRef {
+        priv_: gobject_sys::GWeakRef_priv {
+            p: std::ptr::null_mut(),
+        },
+    }));
+    let millis = u32::try_from(delay.as_millis()).unwrap_or(u32::MAX);
+    // SAFETY: the contract above. `weak` is a new, zeroed `GWeakRef`, as
+    // `g_weak_ref_init` requires. GLib calls `free_weak` on it one time, after
+    // the last call of `on_timer`. `g_timeout_add_full` is safe on any thread.
+    unsafe {
+        g_weak_ref_init(weak, backend.cast());
+        g_timeout_add_full(
+            G_PRIORITY_DEFAULT,
+            millis,
+            Some(on_timer),
+            weak.cast(),
+            Some(free_weak),
+        );
+    }
+}
+
+/// A fired timer. See [`Follow::fire`].
+unsafe extern "C" fn on_timer(data: gpointer) -> gboolean {
+    guard("collection push timer", (), || {
+        // SAFETY: `data` is the `GWeakRef` of `start_timer`, alive until
+        // `free_weak`. The strong reference is released below.
+        unsafe {
+            let backend = g_weak_ref_get(data.cast()).cast::<EBackend>();
+            if backend.is_null() {
+                return;
+            }
+            if let Some(follower) = follower(backend) {
+                match follower.follow.fire(Instant::now()) {
+                    Fire::Wait(delay) => start_timer(backend, delay),
+                    Fire::Repopulate if e_backend_get_online(backend) != GFALSE => {
+                        let again = authenticate_again(backend);
+                        tracing::debug!(again, "a collection push gives a new login");
+                    }
+                    Fire::Repopulate | Fire::Idle => {}
+                }
+            }
+            g_object_unref(backend.cast());
+        }
+    });
+    G_SOURCE_REMOVE
+}
+
+/// The `GDestroyNotify` of the timer of [`start_timer`].
+unsafe extern "C" fn free_weak(data: gpointer) {
+    let weak = data.cast::<GWeakRef>();
+    // SAFETY: the `GWeakRef` that `start_timer` boxed. GLib calls this one
+    // time, so the box is released one time.
+    unsafe {
+        g_weak_ref_clear(weak);
+        drop(Box::from_raw(weak));
+    }
+}
+
+/// The `GDestroyNotify` of the qdata of [`install`].
+unsafe extern "C" fn free_follower(data: gpointer) {
+    // SAFETY: the `Follower` that `install` boxed. GLib calls this one time.
+    // The drop stops the subscription. On the thread of the push action, the
+    // stop does not join that thread (see `PushRefresh::stop`).
+    drop(unsafe { Box::from_raw(data.cast::<Follower>()) });
+}
