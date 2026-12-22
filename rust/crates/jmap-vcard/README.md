@@ -99,7 +99,8 @@ describes each property.
 - The output is made for GNOME Evolution. It has `X-EVOLUTION-*` lines for data
   that vCard 3.0 has no line for. Other programs can ignore these lines.
 - Data of Evolution that JSContact has no property for is in vendor properties
-  that start with `evolution-jmap.org:`.
+  that start with `muelli.github.io:`. Version 0.9.0 wrote the prefix
+  `evolution-jmap.org:`. The crate still reads it.
 - `X-JMAP-KEY` parameters and the `X-JMAP-UID` line carry the keys of the entries
   and the JSContact `uid`. Keep them when you edit the text.
 

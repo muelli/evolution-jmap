@@ -1188,36 +1188,32 @@ fn saving_updating_and_loading_a_contact_preserves_specialized_phone_slots() {
 
     let eds_slots: &[(u32, &str, &str)] = &[
         (E_CONTACT_PHONE_TTYTDD, "+49 30 2001", "textphone"),
-        (E_CONTACT_PHONE_CAR, "+49 30 2002", "evolution-jmap.org:car"),
-        (
-            E_CONTACT_PHONE_ISDN,
-            "+49 30 2003",
-            "evolution-jmap.org:isdn",
-        ),
+        (E_CONTACT_PHONE_CAR, "+49 30 2002", "muelli.github.io:car"),
+        (E_CONTACT_PHONE_ISDN, "+49 30 2003", "muelli.github.io:isdn"),
         (
             E_CONTACT_PHONE_CALLBACK,
             "+49 30 2004",
-            "evolution-jmap.org:callback",
+            "muelli.github.io:callback",
         ),
         (
             E_CONTACT_PHONE_COMPANY,
             "+49 30 2005",
-            "evolution-jmap.org:company",
+            "muelli.github.io:company",
         ),
         (
             E_CONTACT_PHONE_RADIO,
             "+49 30 2006",
-            "evolution-jmap.org:radio",
+            "muelli.github.io:radio",
         ),
         (
             E_CONTACT_PHONE_TELEX,
             "+49 30 2007",
-            "evolution-jmap.org:telex",
+            "muelli.github.io:telex",
         ),
         (
             E_CONTACT_PHONE_ASSISTANT,
             "+49 30 2008",
-            "evolution-jmap.org:assistant",
+            "muelli.github.io:assistant",
         ),
     ];
 
@@ -1345,7 +1341,7 @@ fn saving_updating_and_loading_a_contact_preserves_specialized_phone_slots() {
             .expect("updated car phone");
         assert_eq!(
             updated_car.features,
-            Some(json!({"evolution-jmap.org:car": true}))
+            Some(json!({"muelli.github.io:car": true}))
         );
         let kept_voice_text = updated_phones
             .values()

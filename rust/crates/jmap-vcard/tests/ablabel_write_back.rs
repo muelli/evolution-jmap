@@ -50,7 +50,7 @@ fn labels_of(card: &Value, property: &str) -> Vec<String> {
         .filter_map(|entry| {
             entry
                 .get("label")
-                .or_else(|| entry.get("evolution-jmap.org:label"))
+                .or_else(|| entry.get("muelli.github.io:label"))
                 .and_then(Value::as_str)
                 .map(str::to_owned)
         })

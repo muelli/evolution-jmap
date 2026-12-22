@@ -390,7 +390,7 @@ fn a_custom_x_abdate_label_keeps_its_text_off_kind() {
     let entry = anniversaries.values().next().unwrap();
     assert_eq!(entry.kind, "wedding", "kind must be a valid RFC 9553 token");
     assert_eq!(
-        entry.extra.get("evolution-jmap.org:label"),
+        entry.extra.get("muelli.github.io:label"),
         Some(&json!("First Date")),
         "the label text must survive off kind"
     );

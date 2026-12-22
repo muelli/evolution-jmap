@@ -28,6 +28,7 @@ use jmap_object_sync::{ObjectKind, revision_of};
 use jmap_proto::contacts::{ContactCard, ContactCardQueryFilter, Name, name_component_kind};
 use jmap_proto::methods::SetRequest;
 use jmap_proto::{Id, State};
+use jmap_vcard::contact::{old_vendor_name, with_current_vendor_names};
 use jmap_vcard::{
     VENDOR_MEMBER_DETAILS, card_to_vcard, states_group_kind, states_member, vcard_to_card,
 };
@@ -240,7 +241,7 @@ impl BookSync {
         // property), so diffing against the raw copy would read every
         // untouched `blobId` photo as edited.
         let resolved = resolve_inline_photos(&self.client, &self.account_id, &current)?;
-        let patch = match base {
+        let mut patch = match base {
             Some(base) => {
                 let base_card = vcard_to_card(base.vcard).map(|mut base_card| {
                     resolve_member_uids(&self.client, &self.account_id, &mut base_card);
@@ -261,6 +262,7 @@ impl BookSync {
                 patch::diff(&resolved, &card)
             }
         };
+        patch::remove_old_vendor_names(&mut patch, &current);
         Ok((patch, state, current))
     }
 
@@ -625,7 +627,7 @@ fn resolve_member_ids(
     account_id: &Id,
     card: &ContactCard,
 ) -> Result<ContactCard, SyncError> {
-    let mut card = card.clone();
+    let mut card = with_current_vendor_names(card).into_owned();
     if !states_group_kind(card.kind.as_deref()) {
         return Ok(card);
     }
@@ -776,7 +778,7 @@ fn is_jmap_id(key: &str) -> bool {
 
 /// Removes from `object` each vendor property (RFC 9553 §3.3) that `error` refuses.
 ///
-/// Stalwart 1.2.1 refuses each `evolution-jmap.org:` property with
+/// Stalwart 1.2.1 refuses each `muelli.github.io:` property with
 /// `invalidProperties`, and names one property per refusal. Then the save sends
 /// the set again without it. The result is `false`, and `object` stays the same,
 /// for any other refusal, or for a refusal of a property that `object` does not hold.
@@ -796,7 +798,13 @@ fn drop_refused_vendor_properties(
     if !named.iter().all(|path| property(path).contains(':')) {
         return false;
     }
-    let refused: Vec<String> = named.iter().map(|path| property(path)).collect();
+    let mut refused: Vec<String> = named.iter().map(|path| property(path)).collect();
+    // The removal of the old name goes with the new one. Alone, it loses the value.
+    let old: Vec<String> = refused
+        .iter()
+        .filter_map(|name| old_vendor_name(name))
+        .collect();
+    refused.extend(old);
     let before = object.len();
     object.retain(|path, _| !refused.contains(&property(path)));
     object.len() < before
@@ -974,6 +982,20 @@ mod tests {
         assert!(drop_refused_vendor_properties(
             &mut patch,
             &refusal_of(&["ex.org:b/k2"])
+        ));
+        assert_eq!(patch, object(&["name/full"]));
+    }
+
+    #[test]
+    fn a_refused_new_name_also_drops_the_removal_of_the_old_name() {
+        let mut patch = object(&[
+            "muelli.github.io:bareMembers",
+            "evolution-jmap.org:bareMembers",
+            "name/full",
+        ]);
+        assert!(drop_refused_vendor_properties(
+            &mut patch,
+            &refusal_of(&["muelli.github.io:bareMembers"])
         ));
         assert_eq!(patch, object(&["name/full"]));
     }
