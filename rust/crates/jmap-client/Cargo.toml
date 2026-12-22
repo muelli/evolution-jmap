@@ -18,9 +18,12 @@ publish = false
 workspace = true
 
 [features]
-default = ["transport-ureq", "websocket"]
+default = ["transport-ureq", "websocket", "rustls"]
 transport-ureq = ["dep:ureq"]
-websocket = ["dep:tungstenite"]
+websocket = ["dep:tungstenite", "rustls"]
+# TLS with rustls and the webpki roots for event source and WebSocket
+# connections. Without it, an https event source fails.
+rustls = ["dep:rustls", "dep:webpki-roots"]
 # Gates tests/live_server.rs: opt-in integration tests against a real JMAP
 # deployment, never run by default or in CI. See docs/manual-test-live-server.md.
 live-server = []
@@ -35,8 +38,8 @@ base64 = { workspace = true }
 getrandom = { workspace = true }
 sha2 = { workspace = true }
 tracing = { workspace = true }
-rustls = { workspace = true }
-webpki-roots = { workspace = true }
+rustls = { workspace = true, optional = true }
+webpki-roots = { workspace = true, optional = true }
 tungstenite = { version = "0.30", default-features = false, features = ["handshake", "rustls-tls-webpki-roots"], optional = true }
 
 

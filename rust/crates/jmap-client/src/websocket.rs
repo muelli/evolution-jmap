@@ -528,7 +528,7 @@ fn tls_config() -> &'static Arc<ClientConfig> {
     CONFIG.get_or_init(|| {
         let mut roots = RootCertStore::empty();
         roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-        let config = ClientConfig::builder()
+        let config = crate::tls_client_config_builder()
             .with_root_certificates(roots)
             .with_no_client_auth();
         Arc::new(config)

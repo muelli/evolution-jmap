@@ -141,6 +141,18 @@ pub use transfer::{BlobTransferPath, CrossAccountEmailTransfer, CrossAccountTran
 pub use transport::CancelFlag;
 pub use url::{origin, origin_of, split_http_scheme};
 
+/// Starts a rustls client configuration with the `ring` provider. The
+/// provider is passed in, so the process-wide default does not matter.
+#[cfg(feature = "rustls")]
+pub(crate) fn tls_client_config_builder()
+-> rustls::ConfigBuilder<rustls::ClientConfig, rustls::WantsVerifier> {
+    rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .expect("the ring provider supports the default TLS versions")
+}
+
 /// Compute the next exponential backoff delay, doubling `current` and capping
 /// the result at `max`.
 pub(crate) fn next_backoff(

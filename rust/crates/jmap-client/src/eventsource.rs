@@ -16,13 +16,17 @@
 
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpStream};
+#[cfg(feature = "rustls")]
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+#[cfg(feature = "rustls")]
 use rustls::pki_types::ServerName;
+#[cfg(feature = "rustls")]
 use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 
 use jmap_proto::push::StateChange;
@@ -418,15 +422,24 @@ fn connect_and_stream(
     }
 
     let conn = if parts.tls {
-        let server_name = ServerName::try_from(parts.host.clone()).map_err(|error| {
-            io::Error::other(format!(
-                "not a valid TLS server name: {:?}: {error}",
-                parts.host
-            ))
-        })?;
-        let client = ClientConnection::new(Arc::clone(tls_config()), server_name)
-            .map_err(|error| io::Error::other(format!("tls setup failed: {error}")))?;
-        Conn::Tls(Box::new(StreamOwned::new(client, stream)))
+        #[cfg(feature = "rustls")]
+        {
+            let server_name = ServerName::try_from(parts.host.clone()).map_err(|error| {
+                io::Error::other(format!(
+                    "not a valid TLS server name: {:?}: {error}",
+                    parts.host
+                ))
+            })?;
+            let client = ClientConnection::new(Arc::clone(tls_config()), server_name)
+                .map_err(|error| io::Error::other(format!("tls setup failed: {error}")))?;
+            Conn::Tls(Box::new(StreamOwned::new(client, stream)))
+        }
+        #[cfg(not(feature = "rustls"))]
+        {
+            return Err(io::Error::other(
+                "an https event source needs the rustls feature",
+            ));
+        }
     } else {
         Conn::Plain(stream)
     };
@@ -495,6 +508,7 @@ fn connect_and_stream(
 /// Dispatches `Read` and `Write` calls to the underlying stream type.
 enum Conn {
     Plain(TcpStream),
+    #[cfg(feature = "rustls")]
     Tls(Box<StreamOwned<ClientConnection, TcpStream>>),
 }
 
@@ -502,6 +516,7 @@ impl Read for Conn {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         match self {
             Conn::Plain(stream) => stream.read(buf),
+            #[cfg(feature = "rustls")]
             Conn::Tls(stream) => stream.read(buf),
         }
     }
@@ -511,6 +526,7 @@ impl Write for Conn {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         match self {
             Conn::Plain(stream) => stream.write(buf),
+            #[cfg(feature = "rustls")]
             Conn::Tls(stream) => stream.write(buf),
         }
     }
@@ -518,6 +534,7 @@ impl Write for Conn {
     fn flush(&mut self) -> io::Result<()> {
         match self {
             Conn::Plain(stream) => stream.flush(),
+            #[cfg(feature = "rustls")]
             Conn::Tls(stream) => stream.flush(),
         }
     }
@@ -574,13 +591,12 @@ impl<S: Write> Write for HeadDeadline<S> {
 
 /// Shared process-wide TLS client configuration.
 ///
-/// Loads system CA trust anchors via `webpki-roots`.
+/// Loads the CA trust anchors of `webpki-roots`.
 /// Test builds include an additional self-signed certificate fixture.
-/// Provider installation errors are ignored if already initialized.
+#[cfg(feature = "rustls")]
 fn tls_config() -> &'static Arc<ClientConfig> {
     static CONFIG: OnceLock<Arc<ClientConfig>> = OnceLock::new();
     CONFIG.get_or_init(|| {
-        let _ = rustls::crypto::ring::default_provider().install_default();
         let mut roots = RootCertStore::empty();
         roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
         #[cfg(test)]
@@ -591,7 +607,7 @@ fn tls_config() -> &'static Arc<ClientConfig> {
                 .expect("test fixture cert parses as a valid trust anchor");
         }
         Arc::new(
-            ClientConfig::builder()
+            crate::tls_client_config_builder()
                 .with_root_certificates(roots)
                 .with_no_client_auth(),
         )
@@ -1658,6 +1674,7 @@ mod tests {
         server.wait_for_event_source_subscriber(Duration::from_secs(5));
     }
 
+    #[cfg(feature = "rustls")]
     /// Minimal one-shot TLS server for testing.
     ///
     /// Accepts a connection, sends a chunked `event: state` frame, and closes.
@@ -1723,6 +1740,7 @@ mod tests {
         addr
     }
 
+    #[cfg(feature = "rustls")]
     #[test]
     fn subscribing_over_https_completes_a_real_tls_handshake() {
         let frame = "event: state\ndata: {\"@type\":\"StateChange\",\"changed\":{\"a1\":{\"Mailbox\":\"1\"}}}\n\n";
