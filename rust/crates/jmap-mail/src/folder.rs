@@ -305,9 +305,9 @@ unsafe impl ObjectSubclass for JmapFolder {
         // message-list view ("Unread Messages", "Hide Deleted Messages") is an
         // expression, so if the folder cannot answer, the list does not show.
         //
-        // Only EDS up to 3.52 has these slots. There, `CamelFolderClass` leaves `search_by_expression` and `search_by_uids`
-        // NULL and asserts on a class that does not fill them in. The two
-        // functions below fill them with a `CamelFolderSearch` over the local
+        // Only EDS up to 3.56 has these slots. There, `CamelFolderClass`
+        // leaves `search_by_expression` and `search_by_uids` NULL and asserts
+        // on a class that does not fill them in. The two functions below fill them with a `CamelFolderSearch` over the local
         // summary. From 3.58, both slots are removed: `search_sync` replaces
         // them, and the base class implements it with `CamelStoreSearch` over
         // the same rows, with the same result. Thus on a newer EDS, install
@@ -389,7 +389,7 @@ extern "C" fn get_permanent_flags(_folder: *mut CamelFolder) -> u32 {
         | CAMEL_MESSAGE_USER
 }
 
-/// `CamelFolderClass.search_by_expression`, up to EDS 3.52: the messages of
+/// `CamelFolderClass.search_by_expression`, up to EDS 3.56: the messages of
 /// this folder that match `expression`.
 ///
 /// It tries the server first. [`search_sexp::translate`] changes `expression`
