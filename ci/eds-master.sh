@@ -23,7 +23,7 @@ build() {
 	git clone --depth 1 "https://gitlab.gnome.org/GNOME/${module}.git" "${src}/${module}"
 	echo "${module} master: $(git -C "${src}/${module}" rev-parse HEAD)"
 	cmake -S "${src}/${module}" -B "${src}/${module}/_build" -G Ninja \
-		-DCMAKE_BUILD_TYPE=Debug -DCMAKE_INSTALL_PREFIX="${prefix}" \
+		-DCMAKE_BUILD_TYPE=Debug -DCMAKE_INSTALL_PREFIX="${prefix}" -DCMAKE_INSTALL_LIBDIR=lib \
 		-DENABLE_GTK_DOC=OFF -DENABLE_INSTALLED_TESTS=OFF "$@"
 	ninja -C "${src}/${module}/_build" install
 }
@@ -33,8 +33,8 @@ build evolution-data-server \
 	-DENABLE_INTROSPECTION=OFF -DENABLE_GTK4=OFF -DENABLE_OAUTH2_WEBKITGTK4=OFF \
 	-DWITH_PHONENUMBER=OFF -DWITH_LIBDB=OFF
 
-export PKG_CONFIG_PATH="${prefix}/lib64/pkgconfig:${prefix}/share/pkgconfig"
-export LD_LIBRARY_PATH="${prefix}/lib64"
+export PKG_CONFIG_PATH="${prefix}/lib/pkgconfig:${prefix}/share/pkgconfig"
+export LD_LIBRARY_PATH="${prefix}/lib"
 export PATH="${prefix}/bin:${PATH}"
 
 build evolution \
