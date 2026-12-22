@@ -3522,8 +3522,9 @@ pub fn param_text(value: &ICalendarParameterValue) -> String {
 /// dropped: use [`read_occurrences`] for such a document.
 ///
 /// The `id` of the event is the `UID` of the component. For a component that did
-/// not come from [`event_to_ical`], that is not a JMAP id: remove it before you
-/// create the event on a server.
+/// not come from [`event_to_ical`], that is not a JMAP id, and `uid` is `None`.
+/// Move the value from `id` to `uid` before you create the event on a server.
+/// Without its `UID`, an invitation does not match its replies and updates.
 ///
 /// # Errors
 ///

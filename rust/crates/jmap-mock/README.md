@@ -53,6 +53,9 @@ The server supports:
 The server listens on `127.0.0.1` over plain HTTP and keeps no data on disk.
 It is a test tool: do not use it as a real mail server.
 
+The server prints each API request and response to the standard output. In a
+Rust test, `cargo test` shows that output only when the test fails.
+
 ## Modes
 
 `jmap-mock` supports both normal and hostile modes.
