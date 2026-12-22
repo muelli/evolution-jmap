@@ -1071,7 +1071,7 @@ dependencies = [
 
 [[package]]
 name = "jmap-ical"
-version = "0.8.2-rc.3"
+version = "0.9.0"
 dependencies = [
  "calcard",
  "jiff",
@@ -1160,7 +1160,7 @@ dependencies = [
 
 [[package]]
 name = "jmap-vcard"
-version = "0.8.2-rc.3"
+version = "0.9.0"
 dependencies = [
  "base64 0.22.1",
  "calcard",

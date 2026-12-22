@@ -74,3 +74,8 @@ pub use contact::{
     title_kind, vcard_to_card,
 };
 pub use error::VCardError;
+
+/// Compiles and runs the examples of the README.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+pub struct ReadmeDoctests;
