@@ -2409,6 +2409,7 @@ pub fn email_submission_query(
 }
 
 /// Everything needed to seed one email into an account.
+#[non_exhaustive]
 pub struct EmailSeed {
     /// Mailbox of the email.
     pub mailbox_id: Id,

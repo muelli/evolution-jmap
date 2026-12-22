@@ -17,6 +17,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   crate is for, show how to use it from Rust and from `jmap-mockd`, and give the
   seed file format. Every public item has documentation. The README examples
   run as doctests.
+- `ServerState`, `AccountState`, `RecordedSubmission`,
+  `RecordedSchedulingMessage`, `Change`, `EmailSeed`, `HostileScenario`,
+  `ChangeKind`, `HoldPoint`, and `WebSocketUpgradeFault` are `#[non_exhaustive]`,
+  so later releases can add fields and variants without a breaking change.
 
 ### Added
 - `MockServerBuilder::event_ical_only_when_named` leaves the `iCalendar` member

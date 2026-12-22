@@ -15,6 +15,7 @@ use jmap_proto::{Id, State};
 pub type TypeStateSnapshot = BTreeMap<Id, BTreeMap<&'static str, u64>>;
 
 /// Mock server state for fixture seeding and assertions.
+#[non_exhaustive]
 pub struct ServerState {
     /// Counter behind the session `state`.
     pub session_state: u64,
@@ -503,6 +504,7 @@ fn filter_for(change: &StateChange, types: Option<&BTreeSet<String>>) -> Option<
 }
 
 /// Data for one account.
+#[non_exhaustive]
 pub struct AccountState {
     /// Account name in the session.
     pub name: String,
@@ -662,6 +664,7 @@ pub struct Blob {
 }
 
 /// A submission the mock accepted for delivery.
+#[non_exhaustive]
 pub struct RecordedSubmission {
     /// Id of the `EmailSubmission`.
     pub id: Id,
@@ -675,6 +678,7 @@ pub struct RecordedSubmission {
 
 /// Scheduling message queued in [`AccountState::scheduling_outbox`].
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct RecordedSchedulingMessage {
     /// iTIP method from `jmap_proto::calendars::scheduling_method`.
     pub method: String,
@@ -694,6 +698,7 @@ pub struct RecordedSchedulingMessage {
 
 /// One object change kind for the changes log.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ChangeKind {
     /// The object was created.
     Created,
@@ -705,6 +710,7 @@ pub enum ChangeKind {
 
 /// One change-log entry: object `id` changed at state `state`.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct Change {
     /// Store state after the change.
     pub state: u64,

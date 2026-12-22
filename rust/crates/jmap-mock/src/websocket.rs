@@ -28,6 +28,7 @@ use crate::state::ServerState;
 
 /// Fault injected during `/jmap/ws` upgrade handshakes.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum WebSocketUpgradeFault {
     /// Reject the upgrade with an HTTP status code instead of `101 Switching Protocols`.
     HttpStatus(u16),

@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 /// Point in the `/jmap` request lifecycle where a [`MethodHold`] pauses the request.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum HoldPoint {
     /// Pause before dispatching the JMAP request against server state.
     ///

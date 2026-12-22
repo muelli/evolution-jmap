@@ -8,6 +8,7 @@ use std::str::FromStr;
 
 /// Hostile server scenario to simulate an adversarial or broken server.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[non_exhaustive]
 pub enum HostileScenario {
     /// Answers every API request with a response of about 10 MB.
     OversizedResponse,
