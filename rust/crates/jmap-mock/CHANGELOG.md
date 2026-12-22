@@ -21,11 +21,18 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   `RecordedSchedulingMessage`, `Change`, `EmailSeed`, `HostileScenario`,
   `ChangeKind`, `HoldPoint`, and `WebSocketUpgradeFault` are `#[non_exhaustive]`,
   so later releases can add fields and variants without a breaking change.
-- `jmap-mockd --help` writes to standard output and describes each option in
-  groups, with each scenario of `--hostile`. A wrong argument prints the error
-  and a hint to run `--help`, not the whole list of options.
+- `jmap-mockd` reads its options with clap. `-h` describes each option in
+  groups, and `--help` also describes each scenario of `--hostile`. A wrong
+  argument prints the error and a hint to run `--help`, not the whole list of
+  options. `--calls-in-request` and `--no-calls-in-request` (and the same pairs
+  for `--size-request` and `--size-upload`) can no longer be given together.
+- `jmap-mockd` needs the new `cli` feature, which is on by default. A user of
+  the library with `default-features = false` does not build clap.
 
 ### Added
+- `jmap-mockd --completions SHELL` prints a completion script for bash, zsh,
+  fish, elvish, or PowerShell, and `jmap-mockd --version` prints the version.
+- `HostileScenario::ALL` lists every scenario.
 - `MockServerBuilder::event_ical_only_when_named` leaves the `iCalendar` member
   of each event out of a `CalendarEvent/get` that names no properties, as
   Stalwart does.

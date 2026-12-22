@@ -51,6 +51,29 @@ pub enum HostileScenario {
 }
 
 impl HostileScenario {
+    /// Every scenario.
+    pub const ALL: &'static [Self] = &[
+        Self::OversizedResponse,
+        Self::DeepJson,
+        Self::NumbersOutOfRange,
+        Self::DangerousIds,
+        Self::BlobSizeMismatch,
+        Self::SessionUrlsOtherOrigin,
+        Self::SessionUrlsFile,
+        Self::RedirectOtherOrigin,
+        Self::WrongMethodCallId,
+        Self::DuplicateMethodCallId,
+        Self::OutOfOrderResponses,
+        Self::ReplayedResponse,
+        Self::StateBackwards,
+        Self::EventsourceUnknown,
+        Self::CollidingAccountObjectIds,
+        Self::FailingAdvertisedCapability,
+        Self::InvalidUtf8MethodResponse,
+        Self::InvalidUtf8EventSource,
+        Self::InvalidUtf8,
+    ];
+
     /// Returns the name that `jmap-mockd --hostile` takes.
     pub fn as_str(&self) -> &'static str {
         match self {

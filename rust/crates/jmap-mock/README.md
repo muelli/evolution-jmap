@@ -95,6 +95,14 @@ With `--port 0`, the server takes a free port. Read the origin from the line
 that starts with `listening:`, which contains JSON. `jmap-mockd --help` lists
 all options.
 
+For completion of the options in bash, add this line to `~/.bashrc`:
+
+```sh
+source <(jmap-mockd --completions bash)
+```
+
+`--completions` also takes `zsh`, `fish`, `elvish`, and `powershell`.
+
 ### Seed file
 
 With `--seed PATH`, the server starts with the accounts in a JSON file instead

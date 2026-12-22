@@ -6,10 +6,18 @@
 #![cfg_attr(not(test), deny(clippy::undocumented_unsafe_blocks))]
 
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use base64::Engine;
-use jmap_mock::{EmailSeed, MockServer};
+use clap::builder::{PossibleValue, PossibleValuesParser, TypedValueParser};
+use clap::error::ErrorKind;
+use clap::parser::ValueSource;
+use clap::{Args, CommandFactory, FromArgMatches, Parser, ValueHint};
+use jmap_mock::{EmailSeed, HostileScenario, MockServer, ScaleSeedOptions};
 use jmap_proto::Id;
 use jmap_proto::calendars::{CalendarEvent, CalendarRights};
 use jmap_proto::contacts::{AddressBookRights, ContactCard};
@@ -148,293 +156,475 @@ fn default_true() -> bool {
     true
 }
 
+/// Run a JMAP server for tests on 127.0.0.1 until Ctrl-C or SIGTERM.
+///
+/// The server keeps mail, contacts, and calendars in memory. By default,
+/// account A1 belongs to alice@example.com and has three mailboxes, two
+/// emails, an address book, and a calendar. Requests need no sign-in unless
+/// --basic, --bearer, or --bearer-as is given. With --port 0, read the origin
+/// from the JSON on the line that starts with "listening:".
+#[derive(Parser)]
+#[command(
+    name = "jmap-mockd",
+    version,
+    args_override_self = true,
+    max_term_width = 79,
+    next_line_help = true
+)]
+struct Cli {
+    /// Print a completion script for SHELL and exit
+    #[arg(long, value_name = "SHELL", exclusive = true)]
+    completions: Option<clap_complete::Shell>,
+    #[command(flatten)]
+    sign_in: SignIn,
+    #[command(flatten)]
+    session: Session,
+    #[command(flatten)]
+    limits: Limits,
+    #[command(flatten)]
+    data: Data,
+    #[command(flatten)]
+    protocol: ProtocolFaults,
+    #[command(flatten)]
+    objects: ObjectFaults,
+    /// Misbehave in one of these ways; repeatable
+    #[arg(long, value_name = "SCENARIO", value_parser = HostileParser, help_heading = "Hostile modes")]
+    hostile: Vec<HostileScenario>,
+}
+
+#[derive(Args)]
+#[command(next_help_heading = "Server and sign-in")]
+struct SignIn {
+    /// Listen on port N; 0 takes a free port
+    #[arg(long, value_name = "N", default_value_t = 8080)]
+    port: u16,
+    /// Accept these HTTP Basic credentials; repeatable
+    #[arg(long, value_name = "USER:PASS", value_parser = colon_pair)]
+    basic: Vec<(String, String)>,
+    /// Accept this bearer token; repeatable
+    #[arg(long, value_name = "TOKEN")]
+    bearer: Vec<String>,
+    /// Accept TOKEN as the principal with id PRINCIPAL; repeatable
+    #[arg(long, value_name = "TOKEN:PRINCIPAL", value_parser = colon_pair)]
+    bearer_as: Vec<(String, String)>,
+    /// Treat TOKEN as the principal that has EMAIL; repeatable
+    #[arg(long, value_name = "TOKEN:EMAIL", value_parser = colon_pair)]
+    bearer_identity: Vec<(String, String)>,
+    /// Serve OAuth 2.0 sign-in that approves at once
+    #[arg(long)]
+    oauth2: bool,
+}
+
+#[derive(Args)]
+#[command(next_help_heading = "Session and capabilities")]
+struct Session {
+    /// Put ORIGIN, not the listener, in session URLs
+    #[arg(long, value_name = "ORIGIN", value_hint = ValueHint::Url)]
+    advertise_origin: Option<String>,
+    /// Redirect /.well-known/jmap to /jmap/session
+    #[arg(long)]
+    session_via_redirect: bool,
+    /// Redirect /.well-known/jmap to ORIGIN/jmap/session
+    #[arg(long, value_name = "ORIGIN", value_hint = ValueHint::Url)]
+    well_known_redirect_to: Option<String>,
+    /// Redirect each download to the same path on ORIGIN
+    #[arg(long, value_name = "ORIGIN", value_hint = ValueHint::Url)]
+    download_via_redirect_to: Option<String>,
+    /// Leave the capability URN out of the session; repeatable
+    #[arg(long, value_name = "URN")]
+    without_capability: Vec<String>,
+    /// Leave primaryAccounts out of the session
+    #[arg(long)]
+    without_primary_accounts: bool,
+    /// Leave the Sieve capability out of the session
+    #[arg(long)]
+    no_sieve: bool,
+    /// Advertise these comma-separated Sieve extensions
+    #[arg(long, value_name = "LIST")]
+    sieve_extensions: Option<String>,
+    /// Serve the TaskList and Task methods
+    #[arg(long)]
+    tasks: bool,
+    /// Serve JMAP over WebSocket on /jmap/ws (RFC 8887)
+    #[arg(long)]
+    websocket: bool,
+    /// Like --websocket; close a socket idle for SECONDS
+    #[arg(long, value_name = "SECONDS", value_parser = seconds)]
+    websocket_idle_limit: Option<Duration>,
+    /// Accept Email.snoozed (Cyrus mail extension)
+    #[arg(long)]
+    snooze_extension: bool,
+    /// Advertise FUTURERELEASE with this maxDelayedSend
+    #[arg(long, value_name = "SECONDS")]
+    max_delayed_send: Option<u64>,
+}
+
+#[derive(Args)]
+#[command(next_help_heading = "Limits")]
+struct Limits {
+    /// Allow at most N method calls per request
+    #[arg(long, value_name = "N", default_value_t = jmap_mock::DEFAULT_CALLS_IN_REQUEST)]
+    calls_in_request: u64,
+    /// Allow any number of method calls per request
+    #[arg(long, conflicts_with = "calls_in_request")]
+    no_calls_in_request: bool,
+    /// Allow at most N ids per /get call
+    #[arg(long, value_name = "N", default_value_t = jmap_mock::DEFAULT_OBJECTS_IN_GET)]
+    objects_in_get: u64,
+    /// Allow requests of at most N bytes
+    #[arg(long, value_name = "N", default_value_t = jmap_mock::DEFAULT_SIZE_REQUEST)]
+    size_request: u64,
+    /// Allow requests of any size
+    #[arg(long, conflicts_with = "size_request")]
+    no_size_request: bool,
+    /// Allow uploads of at most N bytes
+    #[arg(long, value_name = "N", default_value_t = jmap_mock::DEFAULT_SIZE_UPLOAD)]
+    size_upload: u64,
+    /// Allow uploads of any size
+    #[arg(long, conflicts_with = "size_upload")]
+    no_size_upload: bool,
+    /// Return at most N ids per /changes call
+    #[arg(long, value_name = "N")]
+    changes_page_size: Option<u64>,
+    /// Cap email, card, and event query pages at N ids
+    #[arg(long, value_name = "N")]
+    query_page_size: Option<u64>,
+    /// Refuse a card over BYTES of JSON as tooLarge
+    #[arg(long, value_name = "BYTES")]
+    max_contact_size: Option<u64>,
+}
+
+#[derive(Args)]
+#[command(next_help_heading = "Data and seeding")]
+struct Data {
+    /// Load the accounts from a JSON file; see README
+    #[arg(long, value_name = "FILE", value_hint = ValueHint::FilePath)]
+    seed: Option<PathBuf>,
+    /// Seed A1 with generated data for scale tests
+    #[arg(long)]
+    seed_scale: bool,
+    /// Like --seed-scale, with N emails
+    #[arg(long, value_name = "N", default_value_t = ScaleSeedOptions::default().mails)]
+    scale_mails: usize,
+    /// Like --seed-scale, with N mailboxes
+    #[arg(long, value_name = "N", default_value_t = ScaleSeedOptions::default().mailboxes)]
+    scale_mailboxes: usize,
+    /// Like --seed-scale, with N contacts
+    #[arg(long, value_name = "N", default_value_t = ScaleSeedOptions::default().contacts)]
+    scale_contacts: usize,
+    /// Like --seed-scale, with N events
+    #[arg(long, value_name = "N", default_value_t = ScaleSeedOptions::default().events)]
+    scale_events: usize,
+    /// Add another user's account A2, partly shared
+    #[arg(long)]
+    share: bool,
+    /// Like --share, but A2 shares nothing at first
+    #[arg(long)]
+    share_later: bool,
+}
+
+#[derive(Args)]
+#[command(next_help_heading = "Protocol faults")]
+struct ProtocolFaults {
+    /// Hold each call of METHOD for MS milliseconds; repeatable
+    #[arg(long, value_name = "METHOD:MS", value_parser = method_delay)]
+    delay_method: Vec<(String, Duration)>,
+    /// Make paged /changes never reach the end
+    #[arg(long)]
+    changes_never_terminates: bool,
+    /// Refuse an unknown sinceState as invalidArguments
+    #[arg(long)]
+    stalwart_shaped_unrecognized_changes_state: bool,
+    /// Repeat the first Email/query page forever
+    #[arg(long)]
+    query_never_terminates: bool,
+    /// Leave limit out of a capped query page
+    #[arg(long)]
+    query_hides_limit: bool,
+    /// Answer 406 to Accept: application/json downloads
+    #[arg(long)]
+    reject_download_accept_json: bool,
+    /// Give shared accounts the user's account name
+    #[arg(long)]
+    shared_account_name_copies_user: bool,
+    /// Refuse Principal/query as forbidden
+    #[arg(long)]
+    disable_principal_query: bool,
+}
+
+#[derive(Args)]
+#[command(next_help_heading = "Mail, contact, and calendar faults")]
+struct ObjectFaults {
+    /// Add unrequested emails to Email/get responses
+    #[arg(long)]
+    email_get_includes_unrequested: bool,
+    /// Leave shareWith out of Mailbox/get unless named
+    #[arg(long)]
+    mailbox_get_omits_unnamed_share_with: bool,
+    /// Refuse to get all mailboxes over --objects-in-get
+    #[arg(long)]
+    mailbox_get_refuses_all_over_limit: bool,
+    /// Leave identityId and emailId out of submissions
+    #[arg(long)]
+    terse_submission_create: bool,
+    /// Give contact photos a local file: URI
+    #[arg(long)]
+    contact_photo_uses_file_uri: bool,
+    /// Serve data: URI photos as blobId and mediaType
+    #[arg(long)]
+    contact_photo_data_uri_as_blob_id: bool,
+    /// Assign no uid to a new card without one
+    #[arg(long)]
+    contact_create_omits_uid: bool,
+    /// Return only the id of a created card
+    #[arg(long)]
+    terse_contact_create: bool,
+    /// Give event links a local file: URI
+    #[arg(long)]
+    calendar_event_link_uses_file_uri: bool,
+    /// Return only the id of a created event
+    #[arg(long)]
+    terse_calendar_event_create: bool,
+    /// Refuse sendSchedulingMessages as invalidArguments
+    #[arg(long)]
+    without_scheduling: bool,
+    /// Create address books and calendars unsubscribed
+    #[arg(long)]
+    new_collections_default_unsubscribed: bool,
+    /// Leave name out of created books and calendars
+    #[arg(long)]
+    terse_collection_create: bool,
+    /// Leave id out of created books and calendars
+    #[arg(long)]
+    id_omitting_collection_create: bool,
+    /// Refuse new books and calendars as forbidden
+    #[arg(long)]
+    reject_collection_create: bool,
+    /// Back VacationResponse with an active Sieve script
+    #[arg(long)]
+    sieve_vacation_script: bool,
+    /// Refuse trigger-long-error scripts with long text
+    #[arg(long)]
+    sieve_validate_long_error: bool,
+}
+
+/// Parses each name of a scenario that `HostileScenario::from_str` takes, and
+/// offers the names of `HostileScenario::as_str` to help and completion.
+#[derive(Clone)]
+struct HostileParser;
+
+impl TypedValueParser for HostileParser {
+    type Value = HostileScenario;
+
+    fn parse_ref(
+        &self,
+        command: &clap::Command,
+        arg: Option<&clap::Arg>,
+        value: &OsStr,
+    ) -> Result<HostileScenario, clap::Error> {
+        if let Some(scenario) = value.to_str().and_then(|value| value.parse().ok()) {
+            return Ok(scenario);
+        }
+        let names = HostileScenario::ALL.iter().map(HostileScenario::as_str);
+        PossibleValuesParser::new(names).parse_ref(command, arg, value)?;
+        Err(command
+            .clone()
+            .error(ErrorKind::InvalidValue, "unknown scenario"))
+    }
+
+    fn possible_values(&self) -> Option<Box<dyn Iterator<Item = PossibleValue> + '_>> {
+        Some(Box::new(HostileScenario::ALL.iter().map(|scenario| {
+            PossibleValue::new(scenario.as_str()).help(hostile_description(*scenario))
+        })))
+    }
+}
+
+fn hostile_description(scenario: HostileScenario) -> &'static str {
+    match scenario {
+        HostileScenario::OversizedResponse => "Answer with about 10 MB of JSON",
+        HostileScenario::DeepJson => "Nest response JSON 10,000 deep",
+        HostileScenario::NumbersOutOfRange => "Put out-of-range numbers in queries",
+        HostileScenario::DangerousIds => "Put /, NUL, and controls in ids",
+        HostileScenario::BlobSizeMismatch => "Report wrong blob sizes and bytes",
+        HostileScenario::SessionUrlsOtherOrigin => "Put session URLs on another origin",
+        HostileScenario::SessionUrlsFile => "Put file: URLs in the session",
+        HostileScenario::RedirectOtherOrigin => "Redirect API calls to another origin",
+        HostileScenario::WrongMethodCallId => "Answer with unknown method call ids",
+        HostileScenario::DuplicateMethodCallId => "Use one method call id for all",
+        HostileScenario::OutOfOrderResponses => "Send method responses in reverse",
+        HostileScenario::ReplayedResponse => "Replay the first response every time",
+        HostileScenario::StateBackwards => "Make the session state go backwards",
+        HostileScenario::EventsourceUnknown => "Push unknown accounts and types",
+        HostileScenario::CollidingAccountObjectIds => "Add an account with A1's object ids",
+        HostileScenario::FailingAdvertisedCapability => "Fail all methods of a capability",
+        HostileScenario::InvalidUtf8MethodResponse => "Put bad UTF-8 in a method response",
+        HostileScenario::InvalidUtf8EventSource => "Put bad UTF-8 in an EventSource line",
+        HostileScenario::InvalidUtf8 => "Do both invalid-utf8 scenarios",
+        _ => "",
+    }
+}
+
+/// Calls the builder method of each flag that is set; a flag has its method's name.
+macro_rules! builder_flags {
+    ($builder:ident, $args:ident, [$($flag:ident),+ $(,)?]) => {
+        $(
+            if $args.$flag {
+                $builder = $builder.$flag();
+            }
+        )+
+    };
+}
+
+/// Calls the builder method of each value that is given; a value has its method's name.
+macro_rules! builder_values {
+    ($builder:ident, $args:ident, [$($value:ident),+ $(,)?]) => {
+        $(
+            if let Some(value) = $args.$value {
+                $builder = $builder.$value(value);
+            }
+        )+
+    };
+}
+
 fn main() {
     // Before anything else: a caller that reads the startup line (every
     // `Mockd::spawn`) may send `SIGTERM` right after, with no handler race.
     install_sigterm_handler();
 
-    let mut port: u16 = 8080;
-    let mut oauth2 = false;
-    let mut seed_spoofed_shared_account = false;
-    let mut seed_shared_account = false;
-    let mut share_later = false;
-    let mut seed_path: Option<String> = None;
-    let mut seed_scale: Option<jmap_mock::ScaleSeedOptions> = None;
-    let mut delays: Vec<(String, std::time::Duration)> = Vec::new();
-    let mut identities: Vec<(String, String)> = Vec::new();
-    let mut builder = MockServer::builder();
+    let matches = Cli::command().get_matches();
+    let scale_given = [
+        "scale_mails",
+        "scale_mailboxes",
+        "scale_contacts",
+        "scale_events",
+    ]
+    .into_iter()
+    .any(|id| matches.value_source(id) == Some(ValueSource::CommandLine));
+    let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|error| error.exit());
+    if let Some(shell) = cli.completions {
+        let mut script = Vec::new();
+        clap_complete::generate(shell, &mut Cli::command(), "jmap-mockd", &mut script);
+        // Ignore a closed pipe, as in `jmap-mockd --completions bash | head`.
+        let _ = std::io::stdout().write_all(&script);
+        return;
+    }
+    let Cli {
+        sign_in,
+        session,
+        limits,
+        data,
+        protocol,
+        objects,
+        hostile,
+        ..
+    } = cli;
 
-    let mut arguments = std::env::args().skip(1);
-    while let Some(argument) = arguments.next() {
-        match argument.as_str() {
-            "--port" => {
-                let value = next_argument(&mut arguments, "--port needs a number");
-                port = parse_u16(value, "--port needs a number");
-            }
-            "--basic" => {
-                let value = next_argument(&mut arguments, "--basic needs user:pass");
-                let (user, password) = value
-                    .split_once(':')
-                    .unwrap_or_else(|| usage("--basic needs user:pass"));
-                builder = builder.basic_auth(user, password);
-            }
-            "--bearer" => {
-                let token = next_argument(&mut arguments, "--bearer needs a token");
-                builder = builder.bearer_token(&token);
-            }
-            "--bearer-as" => {
-                let value = next_argument(&mut arguments, "--bearer-as needs token:principalId");
-                let (token, principal) = value
-                    .split_once(':')
-                    .unwrap_or_else(|| usage("--bearer-as needs token:principalId"));
-                builder = builder.bearer_token_as(token, Id::new(principal));
-            }
-            "--without-capability" => {
-                let capability = next_argument(
-                    &mut arguments,
-                    "--without-capability needs a capability URN",
-                );
-                builder = builder.without_capability(&capability);
-            }
-            "--no-sieve" => {
-                builder = builder.no_sieve();
-            }
-            "--without-primary-accounts" => {
-                builder = builder.without_primary_accounts();
-            }
-            "--calls-in-request" => {
-                let value = next_argument(&mut arguments, "--calls-in-request needs a number");
-                builder =
-                    builder.calls_in_request(parse_u64(value, "--calls-in-request needs a number"));
-            }
-            "--no-calls-in-request" => {
-                builder = builder.no_calls_in_request();
-            }
-            "--oauth2" => oauth2 = true,
-            "--changes-page-size" => {
-                let value = next_argument(&mut arguments, "--changes-page-size needs a number");
-                builder = builder
-                    .changes_page_size(parse_u64(value, "--changes-page-size needs a number"));
-            }
-            "--changes-never-terminates" => {
-                builder = builder.changes_never_terminates();
-            }
-            "--stalwart-shaped-unrecognized-changes-state" => {
-                builder = builder.stalwart_shaped_unrecognized_changes_state();
-            }
-            "--objects-in-get" => {
-                let value = next_argument(&mut arguments, "--objects-in-get needs a number");
-                builder =
-                    builder.objects_in_get(parse_u64(value, "--objects-in-get needs a number"));
-            }
-            "--query-page-size" => {
-                let value = next_argument(&mut arguments, "--query-page-size needs a number");
-                builder =
-                    builder.query_page_size(parse_u64(value, "--query-page-size needs a number"));
-            }
-            "--query-never-terminates" => {
-                builder = builder.query_never_terminates();
-            }
-            "--query-hides-limit" => {
-                builder = builder.query_hides_limit();
-            }
-            "--size-request" => {
-                let value = next_argument(&mut arguments, "--size-request needs a number");
-                builder = builder.size_request(parse_u64(value, "--size-request needs a number"));
-            }
-            "--no-size-request" => {
-                builder = builder.no_size_request();
-            }
-            "--size-upload" => {
-                let value = next_argument(&mut arguments, "--size-upload needs a number");
-                builder = builder.size_upload(parse_u64(value, "--size-upload needs a number"));
-            }
-            "--no-size-upload" => {
-                builder = builder.no_size_upload();
-            }
-            "--sieve-extensions" => {
-                let value = next_argument(
-                    &mut arguments,
-                    "--sieve-extensions needs a comma-separated list",
-                );
-                builder = builder.sieve_extensions(parse_csv_list(&value));
-            }
-            "--email-get-includes-unrequested" => {
-                builder = builder.email_get_includes_unrequested();
-            }
-            "--mailbox-get-omits-unnamed-share-with" => {
-                builder = builder.mailbox_get_omits_unnamed_share_with();
-            }
-            "--mailbox-get-refuses-all-over-limit" => {
-                builder = builder.mailbox_get_refuses_all_over_limit();
-            }
-            "--contact-photo-uses-file-uri" => {
-                builder = builder.contact_photo_uses_file_uri();
-            }
-            "--contact-photo-data-uri-as-blob-id" => {
-                builder = builder.contact_photo_data_uri_as_blob_id();
-            }
-            "--contact-create-omits-uid" => {
-                builder = builder.contact_create_omits_uid();
-            }
-            "--calendar-event-link-uses-file-uri" => {
-                builder = builder.calendar_event_link_uses_file_uri();
-            }
-            "--session-via-redirect" => {
-                builder = builder.session_via_redirect();
-            }
-            "--well-known-redirect-to" => {
-                let origin = next_argument(
-                    &mut arguments,
-                    "--well-known-redirect-to needs an origin URL",
-                );
-                builder = builder.well_known_redirect_to(origin);
-            }
-            "--advertise-origin" => {
-                let origin =
-                    next_argument(&mut arguments, "--advertise-origin needs an origin URL");
-                builder = builder.advertise_origin(origin);
-            }
-            "--shared-account-name-copies-user" => {
-                builder = builder.shared_account_name_copies_user();
-                seed_spoofed_shared_account = true;
-            }
-            "--share" => {
-                seed_shared_account = true;
-            }
-            "--share-later" => {
-                seed_shared_account = true;
-                share_later = true;
-            }
-            "--download-via-redirect-to" => {
-                let origin = next_argument(
-                    &mut arguments,
-                    "--download-via-redirect-to needs an origin URL",
-                );
-                builder = builder.download_via_redirect_to(origin);
-            }
-            "--reject-download-accept-json" => {
-                builder = builder.reject_download_accept_json();
-            }
-            "--terse-submission-create" => {
-                builder = builder.terse_submission_create();
-            }
-            "--terse-contact-create" => {
-                builder = builder.terse_contact_create();
-            }
-            "--max-contact-size" => {
-                let value = next_argument(&mut arguments, "--max-contact-size needs a number");
-                builder =
-                    builder.max_contact_size(parse_u64(value, "--max-contact-size needs a number"));
-            }
-            "--new-collections-default-unsubscribed" => {
-                builder = builder.new_collections_default_unsubscribed();
-            }
-            "--terse-calendar-event-create" => {
-                builder = builder.terse_calendar_event_create();
-            }
-            "--without-scheduling" => {
-                builder = builder.without_scheduling();
-            }
-            "--terse-collection-create" => {
-                builder = builder.terse_collection_create();
-            }
-            "--id-omitting-collection-create" => {
-                builder = builder.id_omitting_collection_create();
-            }
-            "--reject-collection-create" => {
-                builder = builder.reject_collection_create();
-            }
-            "--max-delayed-send" => {
-                let value = next_argument(&mut arguments, "--max-delayed-send needs a number");
-                builder =
-                    builder.max_delayed_send(parse_u64(value, "--max-delayed-send needs a number"));
-            }
-            "--snooze-extension" => {
-                builder = builder.snooze_extension();
-            }
-            "--sieve-vacation-script" => {
-                builder = builder.sieve_vacation_script();
-            }
-            "--sieve-validate-long-error" => {
-                builder = builder.sieve_validate_long_error();
-            }
-            "--tasks" => {
-                builder = builder.tasks();
-            }
-            "--disable-principal-query" => {
-                builder = builder.disable_principal_query();
-            }
-            "--bearer-identity" => {
-                let message = "--bearer-identity needs token:email";
-                let value = next_argument(&mut arguments, message);
-                let (token, email) = value.split_once(':').unwrap_or_else(|| usage(message));
-                identities.push((token.to_owned(), email.to_owned()));
-            }
-            "--websocket" => {
-                builder = builder.with_websocket();
-            }
-            "--websocket-idle-limit" => {
-                let message = "--websocket-idle-limit needs a number of seconds";
-                let seconds = parse_u64(next_argument(&mut arguments, message), message);
-                builder = builder.websocket_idle_limit(std::time::Duration::from_secs(seconds));
-            }
-            "--delay-method" => {
-                let value = next_argument(&mut arguments, "--delay-method needs METHOD:MS");
-                delays.push(parse_delay(&value));
-            }
-            "--hostile" => {
-                let scenario_name =
-                    next_argument(&mut arguments, "--hostile needs a scenario name");
-                let scenario: jmap_mock::HostileScenario =
-                    scenario_name.parse().unwrap_or_else(|_| {
-                        usage(&format!("unknown hostile scenario: {scenario_name}"))
-                    });
-                builder = builder.hostile(scenario);
-            }
-            "--seed" => {
-                let path = next_argument(&mut arguments, "--seed needs a JSON file path");
-                seed_path = Some(path);
-            }
-            "--seed-scale" => {
-                if seed_scale.is_none() {
-                    seed_scale = Some(jmap_mock::ScaleSeedOptions::default());
-                }
-            }
-            "--scale-mails" => {
-                let val = next_argument(&mut arguments, "--scale-mails needs a number");
-                let mut opts = seed_scale.unwrap_or_default();
-                opts.mails = parse_usize(val, "--scale-mails needs a number");
-                seed_scale = Some(opts);
-            }
-            "--scale-mailboxes" => {
-                let val = next_argument(&mut arguments, "--scale-mailboxes needs a number");
-                let mut opts = seed_scale.unwrap_or_default();
-                opts.mailboxes = parse_usize(val, "--scale-mailboxes needs a number");
-                seed_scale = Some(opts);
-            }
-            "--scale-contacts" => {
-                let val = next_argument(&mut arguments, "--scale-contacts needs a number");
-                let mut opts = seed_scale.unwrap_or_default();
-                opts.contacts = parse_usize(val, "--scale-contacts needs a number");
-                seed_scale = Some(opts);
-            }
-            "--scale-events" => {
-                let val = next_argument(&mut arguments, "--scale-events needs a number");
-                let mut opts = seed_scale.unwrap_or_default();
-                opts.events = parse_usize(val, "--scale-events needs a number");
-                seed_scale = Some(opts);
-            }
-            "--help" | "-h" => {
-                // Ignore a closed pipe, as in `jmap-mockd --help | head`.
-                let _ = std::io::Write::write_all(&mut std::io::stdout(), HELP.as_bytes());
-                return;
-            }
-            other => usage(&format!("unknown argument: {other}")),
-        }
+    let mut builder = MockServer::builder().port(sign_in.port);
+    for (user, password) in &sign_in.basic {
+        builder = builder.basic_auth(user, password);
+    }
+    for token in &sign_in.bearer {
+        builder = builder.bearer_token(token);
+    }
+    for (token, principal) in sign_in.bearer_as {
+        builder = builder.bearer_token_as(&token, Id::new(principal));
     }
 
-    if oauth2 {
+    for capability in &session.without_capability {
+        builder = builder.without_capability(capability);
+    }
+    if session.websocket {
+        builder = builder.with_websocket();
+    }
+    if let Some(list) = &session.sieve_extensions {
+        builder = builder.sieve_extensions(parse_csv_list(list));
+    }
+    builder_flags!(
+        builder,
+        session,
+        [
+            no_sieve,
+            without_primary_accounts,
+            session_via_redirect,
+            tasks,
+            snooze_extension,
+        ]
+    );
+    builder_values!(
+        builder,
+        session,
+        [
+            advertise_origin,
+            well_known_redirect_to,
+            download_via_redirect_to,
+            websocket_idle_limit,
+            max_delayed_send,
+        ]
+    );
+
+    builder = if limits.no_calls_in_request {
+        builder.no_calls_in_request()
+    } else {
+        builder.calls_in_request(limits.calls_in_request)
+    };
+    builder = if limits.no_size_request {
+        builder.no_size_request()
+    } else {
+        builder.size_request(limits.size_request)
+    };
+    builder = if limits.no_size_upload {
+        builder.no_size_upload()
+    } else {
+        builder.size_upload(limits.size_upload)
+    };
+    builder = builder.objects_in_get(limits.objects_in_get);
+    builder_values!(
+        builder,
+        limits,
+        [changes_page_size, query_page_size, max_contact_size]
+    );
+
+    builder_flags!(
+        builder,
+        protocol,
+        [
+            changes_never_terminates,
+            stalwart_shaped_unrecognized_changes_state,
+            query_never_terminates,
+            query_hides_limit,
+            reject_download_accept_json,
+            shared_account_name_copies_user,
+            disable_principal_query,
+        ]
+    );
+    builder_flags!(
+        builder,
+        objects,
+        [
+            email_get_includes_unrequested,
+            mailbox_get_omits_unnamed_share_with,
+            mailbox_get_refuses_all_over_limit,
+            terse_submission_create,
+            contact_photo_uses_file_uri,
+            contact_photo_data_uri_as_blob_id,
+            contact_create_omits_uid,
+            terse_contact_create,
+            calendar_event_link_uses_file_uri,
+            terse_calendar_event_create,
+            without_scheduling,
+            new_collections_default_unsubscribed,
+            terse_collection_create,
+            id_omitting_collection_create,
+            reject_collection_create,
+            sieve_vacation_script,
+            sieve_validate_long_error,
+        ]
+    );
+    for scenario in hostile {
+        builder = builder.hostile(scenario);
+    }
+
+    if sign_in.oauth2 {
         builder = builder
             .oauth_authorization_server(|origin| {
                 json!({
@@ -467,10 +657,18 @@ fn main() {
             });
     }
 
-    let server = builder.port(port).start();
+    let server = builder.start();
 
-    match (seed_path, seed_scale) {
-        (Some(path), _) => seed_from_file(&server, &path).unwrap_or_else(|error| usage(&error)),
+    let scale = (data.seed_scale || scale_given).then_some(ScaleSeedOptions {
+        mails: data.scale_mails,
+        mailboxes: data.scale_mailboxes,
+        contacts: data.scale_contacts,
+        events: data.scale_events,
+    });
+    match (data.seed, scale) {
+        (Some(path), _) => {
+            seed_from_file(&server, &path).unwrap_or_else(|error| fail(ErrorKind::Io, error));
+        }
         (None, Some(scale)) => {
             let state = server.state();
             let mut state = state.lock().expect("state lock");
@@ -480,20 +678,25 @@ fn main() {
             account.seed_scale(&scale);
         }
         (None, None) => {
+            let seed_shared_account = data.share || data.share_later;
+            let seed_spoofed_shared_account = protocol.shared_account_name_copies_user;
             seed_default_data(&server, seed_spoofed_shared_account, seed_shared_account);
-            if share_later {
+            if data.share_later {
                 withdraw_seeded_shares(&server);
             }
         }
     }
 
-    for (token, email) in &identities {
-        let principal = principal_with_email(&server, email)
-            .unwrap_or_else(|| usage(&format!("--bearer-identity: no principal has {email}")));
+    for (token, email) in &sign_in.bearer_identity {
+        let principal = principal_with_email(&server, email).unwrap_or_else(|| {
+            let error = format!("--bearer-identity: no principal has {email}");
+            fail(ErrorKind::ValueValidation, error)
+        });
         server.identify_bearer_as(token, principal);
     }
 
     // Arm each first hold before the startup line, so no early call passes unheld.
+    let delays = protocol.delay_method;
     let first_holds: Vec<_> = delays
         .iter()
         .map(|(method, _)| server.hold_next_method(method.clone()))
@@ -533,17 +736,6 @@ fn principal_with_email(server: &MockServer, email: &str) -> Option<Id> {
         .map(|(id, _)| id.clone())
 }
 
-/// Parses `METHOD:MS` of `--delay-method`.
-fn parse_delay(value: &str) -> (String, std::time::Duration) {
-    let message = "--delay-method needs METHOD:MS";
-    let (method, ms) = value.rsplit_once(':').unwrap_or_else(|| usage(message));
-    if method.is_empty() {
-        usage(message);
-    }
-    let ms = parse_u64(ms.to_owned(), message);
-    (method.to_owned(), std::time::Duration::from_millis(ms))
-}
-
 /// Holds each `/jmap` request that calls `method` for `delay`, starting with `first`.
 ///
 /// The next hold is armed before the current one is released, so a call that
@@ -569,20 +761,26 @@ fn delay_each_call(
     }
 }
 
-fn parse_u16(value: String, usage_message: &str) -> u16 {
-    value.parse().unwrap_or_else(|_| usage(usage_message))
+/// Splits `value` at its first colon.
+fn colon_pair(value: &str) -> Result<(String, String), String> {
+    let (first, second) = value
+        .split_once(':')
+        .ok_or("needs two parts with a colon between them")?;
+    Ok((first.to_owned(), second.to_owned()))
 }
 
-fn parse_u64(value: String, usage_message: &str) -> u64 {
-    value.parse().unwrap_or_else(|_| usage(usage_message))
+/// Parses `METHOD:MS` of `--delay-method`.
+fn method_delay(value: &str) -> Result<(String, Duration), String> {
+    let (method, ms) = value
+        .rsplit_once(':')
+        .filter(|(method, _)| !method.is_empty())
+        .ok_or("needs METHOD:MS")?;
+    let ms = ms.parse().map_err(|_| "needs METHOD:MS, MS a number")?;
+    Ok((method.to_owned(), Duration::from_millis(ms)))
 }
 
-fn parse_usize(value: String, usage_message: &str) -> usize {
-    value.parse().unwrap_or_else(|_| usage(usage_message))
-}
-
-fn next_argument(arguments: &mut impl Iterator<Item = String>, usage_message: &str) -> String {
-    arguments.next().unwrap_or_else(|| usage(usage_message))
+fn seconds(value: &str) -> Result<Duration, std::num::ParseIntError> {
+    value.parse().map(Duration::from_secs)
 }
 
 fn parse_csv_list(value: &str) -> Vec<String> {
@@ -772,11 +970,11 @@ fn seed_shared_account_data(state: &mut jmap_mock::ServerState) {
     );
 }
 
-fn seed_from_file(server: &MockServer, path: &str) -> Result<(), String> {
-    let raw =
-        std::fs::read(path).map_err(|error| format!("cannot read seed file {path}: {error}"))?;
+fn seed_from_file(server: &MockServer, path: &Path) -> Result<(), String> {
+    let raw = std::fs::read(path)
+        .map_err(|error| format!("cannot read seed file {}: {error}", path.display()))?;
     let seed: SeedFile = serde_json::from_slice(&raw)
-        .map_err(|error| format!("cannot parse seed file {path}: {error}"))?;
+        .map_err(|error| format!("cannot parse seed file {}: {error}", path.display()))?;
 
     if seed.accounts.is_empty() {
         return Err("seed file needs at least one account".to_owned());
@@ -900,142 +1098,7 @@ fn seed_from_file(server: &MockServer, path: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// The text of `--help`; `tests/mockd_help.rs` checks that it lists every option.
-const HELP: &str = r#"Usage: jmap-mockd [OPTION]...
-
-Run a JMAP server for tests on 127.0.0.1 until Ctrl-C or SIGTERM. It keeps
-mail, contacts, and calendars in memory. By default, account A1 belongs to
-alice@example.com and has three mailboxes, two emails, an address book, and
-a calendar. Requests need no sign-in unless --basic, --bearer, or
---bearer-as is given. With --port 0, read the origin from the JSON on the
-line that starts with "listening:".
-
-These options can be given more than once: --basic, --bearer, --bearer-as,
---bearer-identity, --without-capability, --delay-method, and --hostile.
-
-Server and sign-in:
-  --port N                    Listen on port N (8080); 0 takes a free port
-  --basic USER:PASS           Accept these HTTP Basic credentials
-  --bearer TOKEN              Accept this bearer token
-  --bearer-as TOKEN:PRINCIPAL
-                              Accept TOKEN as the principal with id PRINCIPAL
-  --bearer-identity TOKEN:EMAIL
-                              Treat TOKEN as the principal that has EMAIL
-  --oauth2                    Serve OAuth 2.0 sign-in that approves at once
-  -h, --help                  Print this help and exit
-
-Session and capabilities:
-  --advertise-origin ORIGIN   Put ORIGIN, not the listener, in session URLs
-  --session-via-redirect      Redirect /.well-known/jmap to /jmap/session
-  --well-known-redirect-to ORIGIN
-                              Redirect /.well-known/jmap to ORIGIN/jmap/session
-  --download-via-redirect-to ORIGIN
-                              Redirect each download to the same path on ORIGIN
-  --without-capability URN    Leave the capability URN out of the session
-  --without-primary-accounts  Leave primaryAccounts out of the session
-  --no-sieve                  Leave the Sieve capability out of the session
-  --sieve-extensions LIST     Advertise these comma-separated Sieve extensions
-  --tasks                     Serve the TaskList and Task methods
-  --websocket                 Serve JMAP over WebSocket on /jmap/ws (RFC 8887)
-  --websocket-idle-limit SECONDS
-                              Like --websocket; close a socket idle for SECONDS
-  --snooze-extension          Accept Email.snoozed (Cyrus mail extension)
-  --max-delayed-send SECONDS  Advertise FUTURERELEASE with this maxDelayedSend
-
-Limits:
-  --calls-in-request N        Allow at most N method calls per request (16)
-  --no-calls-in-request       Allow any number of method calls per request
-  --objects-in-get N          Allow at most N ids per /get call (256)
-  --size-request N            Allow requests of at most N bytes (10000000)
-  --no-size-request           Allow requests of any size
-  --size-upload N             Allow uploads of at most N bytes (50000000)
-  --no-size-upload            Allow uploads of any size
-  --changes-page-size N       Return at most N ids per /changes call
-  --query-page-size N         Cap email, card, and event query pages at N ids
-  --max-contact-size BYTES    Refuse a card over BYTES of JSON as tooLarge
-
-Data and seeding:
-  --seed FILE                 Load the accounts from a JSON file; see README
-  --seed-scale                Seed A1 with generated data for scale tests
-  --scale-mails N             Like --seed-scale, with N emails (100)
-  --scale-mailboxes N         Like --seed-scale, with N mailboxes (20)
-  --scale-contacts N          Like --seed-scale, with N contacts (50)
-  --scale-events N            Like --seed-scale, with N events (25)
-  --share                     Add another user's account A2, partly shared
-  --share-later               Like --share, but A2 shares nothing at first
-
-Protocol faults:
-  --delay-method METHOD:MS    Hold each call of METHOD for MS milliseconds
-  --changes-never-terminates  Make paged /changes never reach the end
-  --stalwart-shaped-unrecognized-changes-state
-                              Refuse an unknown sinceState as invalidArguments
-  --query-never-terminates    Repeat the first Email/query page forever
-  --query-hides-limit         Leave limit out of a capped query page
-  --reject-download-accept-json
-                              Answer 406 to Accept: application/json downloads
-  --shared-account-name-copies-user
-                              Give shared accounts the user's account name
-  --disable-principal-query   Refuse Principal/query as forbidden
-
-Mail, contact, and calendar faults:
-  --email-get-includes-unrequested
-                              Add unrequested emails to Email/get responses
-  --mailbox-get-omits-unnamed-share-with
-                              Leave shareWith out of Mailbox/get unless named
-  --mailbox-get-refuses-all-over-limit
-                              Refuse to get all mailboxes over --objects-in-get
-  --terse-submission-create   Leave identityId and emailId out of submissions
-  --contact-photo-uses-file-uri
-                              Give contact photos a local file: URI
-  --contact-photo-data-uri-as-blob-id
-                              Serve data: URI photos as blobId and mediaType
-  --contact-create-omits-uid  Assign no uid to a new card without one
-  --terse-contact-create      Return only the id of a created card
-  --calendar-event-link-uses-file-uri
-                              Give event links a local file: URI
-  --terse-calendar-event-create
-                              Return only the id of a created event
-  --without-scheduling        Refuse sendSchedulingMessages as invalidArguments
-  --new-collections-default-unsubscribed
-                              Create address books and calendars unsubscribed
-  --terse-collection-create   Leave name out of created books and calendars
-  --id-omitting-collection-create
-                              Leave id out of created books and calendars
-  --reject-collection-create  Refuse new books and calendars as forbidden
-  --sieve-vacation-script     Back VacationResponse with an active Sieve script
-  --sieve-validate-long-error
-                              Refuse trigger-long-error scripts with long text
-
-Hostile modes:
-  --hostile SCENARIO          Misbehave in one of these ways:
-    oversized-response        Answer each API request with about 10 MB
-    deep-json                 Nest the JSON of each response 10,000 deep
-    numbers-out-of-range      Put negative and huge numbers in query results
-    dangerous-ids             Put /, NUL, and control characters in email ids
-    blob-size-mismatch        Report wrong upload sizes; download other bytes
-    session-urls-other-origin
-                              Put session URLs on another origin
-    session-urls-file         Put file: URLs in the session
-    redirect-other-origin     Redirect API requests to another origin (307)
-    wrong-method-call-id      Use method call ids the request did not use
-    duplicate-method-call-id  Give all responses the same method call id
-    out-of-order-responses    Send the method responses in reverse order
-    replayed-response         Answer each API request with the first response
-    state-backwards           Make the session state go backwards
-    eventsource-unknown       Push changes for unknown accounts and types
-    colliding-account-object-ids
-                              Add an account whose object ids clash with A1
-    failing-advertised-capability
-                              Fail every method of an advertised capability
-    invalid-utf8-method-response
-                              Put invalid UTF-8 in a method response
-    invalid-utf8-eventsource  Put invalid UTF-8 in an EventSource line
-    invalid-utf8              Do both invalid-utf8 scenarios above
-"#;
-
-/// Prints `error` and a pointer to `--help`, then exits with status 2.
-fn usage(error: &str) -> ! {
-    eprintln!("error: {error}");
-    eprintln!("Run \"jmap-mockd --help\" to list the options.");
-    std::process::exit(2);
+/// Exits with `message` as clap exits for a wrong argument.
+fn fail(kind: ErrorKind, message: impl std::fmt::Display) -> ! {
+    Cli::command().error(kind, message).exit()
 }

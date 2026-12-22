@@ -1,12 +1,16 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Check that `jmap-mockd --help` describes every option that it accepts.
+//! Check the help, the argument errors, and the shell completion of `jmap-mockd`.
 
-use std::collections::{BTreeMap, BTreeSet};
+mod common;
+
+use std::collections::BTreeSet;
 use std::process::{Command, Output};
 
-const MOCKD_SOURCE: &str = include_str!("../src/bin/jmap-mockd.rs");
+use common::Mockd;
+use serde_json::{Value, json};
+
 const HOSTILE_SOURCE: &str = include_str!("../src/hostile.rs");
 
 fn run(arguments: &[&str]) -> Output {
@@ -16,137 +20,121 @@ fn run(arguments: &[&str]) -> Output {
         .expect("run jmap-mockd")
 }
 
-fn help() -> String {
-    let output = run(&["--help"]);
+fn stdout_of(arguments: &[&str]) -> String {
+    let output = run(arguments);
     assert!(output.status.success(), "{output:?}");
     assert!(output.stderr.is_empty(), "{output:?}");
-    String::from_utf8(output.stdout).expect("UTF-8 help")
-}
-
-/// Returns the options of the arms of the argument `match` in `main`.
-fn parser_options() -> BTreeSet<&'static str> {
-    let start = MOCKD_SOURCE
-        .find("match argument.as_str() {")
-        .expect("the argument match");
-    let length = MOCKD_SOURCE[start..]
-        .find("other => usage(")
-        .expect("the arm for an unknown argument");
-    let parser = &MOCKD_SOURCE[start..start + length];
-    let options: BTreeSet<_> = parser
-        .match_indices("\"-")
-        .filter_map(|(at, _)| {
-            let rest = &parser[at + 1..];
-            let literal = &rest[..rest.find('"')?];
-            is_option(literal).then_some(literal)
-        })
-        .collect();
-    assert!(options.contains("--port"), "{options:?}");
-    options
-}
-
-fn is_option(literal: &str) -> bool {
-    let name = literal.trim_start_matches('-');
-    name.len() < literal.len()
-        && !name.is_empty()
-        && name
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
-}
-
-/// Where `--help` puts each description.
-const DESCRIPTION_COLUMN: usize = 30;
-
-fn description_at_column(line: &str) -> Option<&str> {
-    let before = line.get(..DESCRIPTION_COLUMN)?;
-    let description = line.get(DESCRIPTION_COLUMN..)?;
-    (before.ends_with("  ") && !description.is_empty() && !description.starts_with(' '))
-        .then_some(description)
-}
-
-/// Returns each name that a help line indented by `indent` lists, with its
-/// description at `DESCRIPTION_COLUMN` of the same line or the next.
-fn help_entries(help: &str, indent: usize) -> BTreeMap<&str, &str> {
-    let lines: Vec<&str> = help.lines().collect();
-    let mut entries = BTreeMap::new();
-    for (index, line) in lines.iter().enumerate() {
-        let text = line.trim_start();
-        if line.len() - text.len() != indent || text.is_empty() {
-            continue;
-        }
-        let (head, description) = match description_at_column(line) {
-            Some(description) => (line[..DESCRIPTION_COLUMN].trim(), description),
-            None => {
-                let next = lines.get(index + 1).copied().unwrap_or_default();
-                let blank = next
-                    .get(..DESCRIPTION_COLUMN)
-                    .is_some_and(|start| start.trim().is_empty());
-                let description = description_at_column(next).filter(|_| blank);
-                (text, description.unwrap_or_default())
-            }
-        };
-        for name in head.split(", ") {
-            let name = name.split(' ').next().expect("a name");
-            entries.insert(name, description);
-        }
-    }
-    entries
+    String::from_utf8(output.stdout).expect("UTF-8 output")
 }
 
 /// Returns the names of `HostileScenario::as_str`.
-fn hostile_scenarios() -> Vec<&'static str> {
-    let names: Vec<_> = HOSTILE_SOURCE
+fn hostile_scenarios() -> BTreeSet<&'static str> {
+    let names: BTreeSet<_> = HOSTILE_SOURCE
         .lines()
         .filter(|line| line.trim_start().starts_with("Self::"))
         .filter_map(|line| line.split_once("=> \"")?.1.split_once('"'))
         .map(|(name, _)| name)
         .collect();
-    assert!(names.contains(&"oversized-response"), "{names:?}");
+    assert!(names.contains("oversized-response"), "{names:?}");
     names
 }
 
+/// Returns the words that the bash completion offers after `words`.
+fn bash_completions(words: &[&str]) -> BTreeSet<String> {
+    let script = stdout_of(&["--completions", "bash"]);
+    let function = script
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("complete -F "))
+        .and_then(|rest| rest.split_whitespace().next())
+        .expect("a complete -F line");
+    let current = words.len() - 1;
+    let quoted: Vec<String> = words.iter().map(|word| format!("'{word}'")).collect();
+    let program = format!(
+        "{script}\nCOMP_WORDS=({}); COMP_CWORD={current}; {function} jmap-mockd '{}' '{}'; \
+         printf '%s\\n' \"${{COMPREPLY[@]}}\"",
+        quoted.join(" "),
+        words[current],
+        words[current - 1],
+    );
+    let output = Command::new("bash")
+        .arg("-c")
+        .arg(program)
+        .output()
+        .expect("run bash");
+    assert!(output.status.success(), "{output:?}");
+    String::from_utf8(output.stdout)
+        .expect("UTF-8 completions")
+        .lines()
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
 #[test]
-fn help_describes_every_option_that_the_parser_accepts() {
-    let help = help();
-    let entries = help_entries(&help, 2);
-    for option in parser_options() {
-        let description = entries
-            .get(option)
-            .unwrap_or_else(|| panic!("--help does not list {option}:\n{help}"));
-        assert!(
-            !description.is_empty(),
-            "--help has no description of {option} at column {DESCRIPTION_COLUMN}:\n{help}"
-        );
+fn help_lists_every_option_that_bash_completes() {
+    let help = stdout_of(&["--help"]);
+    let listed: BTreeSet<&str> = help
+        .lines()
+        .map(str::trim_start)
+        .filter(|line| line.starts_with('-'))
+        .flat_map(|line| line.split(", "))
+        .filter_map(|option| option.split(' ').next())
+        .collect();
+    let completed = bash_completions(&["jmap-mockd", "-"]);
+    assert!(completed.contains("--hostile"), "{completed:?}");
+    for option in &completed {
+        assert!(listed.contains(option.as_str()), "--help lacks {option}");
     }
 }
 
 #[test]
-fn help_lists_no_option_that_the_parser_refuses() {
-    let help = help();
-    let accepted = parser_options();
-    for option in help_entries(&help, 2).keys() {
-        assert!(accepted.contains(option), "{option} is not accepted");
+fn every_option_has_a_description() {
+    let fish = stdout_of(&["--completions", "fish"]);
+    let options: Vec<&str> = fish.lines().filter(|line| line.contains(" -l ")).collect();
+    assert!(options.len() > 60, "{fish}");
+    for line in options {
+        assert!(line.contains(" -d '") && !line.contains(" -d ''"), "{line}");
     }
 }
 
 #[test]
 fn help_describes_every_hostile_scenario() {
-    let help = help();
-    let entries = help_entries(&help, 4);
+    let help = stdout_of(&["--help"]);
     for scenario in hostile_scenarios() {
-        let description = entries
-            .get(scenario)
-            .unwrap_or_else(|| panic!("--help does not list {scenario}:\n{help}"));
-        assert!(
-            !description.is_empty(),
-            "--help has no description of {scenario} at column {DESCRIPTION_COLUMN}:\n{help}"
-        );
+        let prefix = format!("- {scenario}:");
+        let described = help.lines().any(|line| {
+            line.trim_start()
+                .strip_prefix(&prefix)
+                .is_some_and(|description| !description.trim().is_empty())
+        });
+        assert!(described, "--help does not describe {scenario}:\n{help}");
     }
 }
 
 #[test]
 fn help_lines_are_under_80_columns() {
-    for line in help().lines() {
-        assert!(line.chars().count() < 80, "{line:?}");
+    for flag in ["-h", "--help"] {
+        for line in stdout_of(&[flag]).lines() {
+            assert!(line.chars().count() < 80, "{flag}: {line:?}");
+        }
+    }
+}
+
+#[test]
+fn bash_completes_options_and_hostile_scenarios() {
+    let options = bash_completions(&["jmap-mockd", "--hos"]);
+    assert_eq!(options, BTreeSet::from(["--hostile".to_owned()]));
+
+    let scenarios = bash_completions(&["jmap-mockd", "--hostile", ""]);
+    let expected: BTreeSet<String> = hostile_scenarios().into_iter().map(str::to_owned).collect();
+    assert_eq!(scenarios, expected);
+}
+
+#[test]
+fn every_shell_gets_a_completion_script() {
+    for shell in ["bash", "elvish", "fish", "powershell", "zsh"] {
+        let script = stdout_of(&["--completions", shell]);
+        assert!(script.contains("hostile"), "{shell}:\n{script}");
     }
 }
 
@@ -155,20 +143,51 @@ fn a_wrong_argument_prints_the_error_and_a_hint() {
     for (arguments, error) in [
         (
             &["--no-such-option"][..],
-            "unknown argument: --no-such-option",
+            "unexpected argument '--no-such-option'",
         ),
-        (&["--port"][..], "--port needs a number"),
+        (&["--port"][..], "a value is required for '--port <N>'"),
+        (&["--hostile", "polite"][..], "invalid value 'polite'"),
         (
-            &["--hostile", "polite"][..],
-            "unknown hostile scenario: polite",
+            &["--calls-in-request", "5", "--no-calls-in-request"][..],
+            "cannot be used with",
         ),
     ] {
         let output = run(arguments);
         assert_eq!(output.status.code(), Some(2), "{output:?}");
         assert!(output.stdout.is_empty(), "{output:?}");
-        assert_eq!(
-            String::from_utf8(output.stderr).expect("UTF-8 error"),
-            format!("error: {error}\nRun \"jmap-mockd --help\" to list the options.\n"),
+        let stderr = String::from_utf8(output.stderr).expect("UTF-8 error");
+        assert!(stderr.starts_with("error: "), "{stderr}");
+        assert!(stderr.contains(error), "{stderr}");
+        assert!(
+            stderr.ends_with("For more information, try '--help'.\n"),
+            "{stderr}"
         );
     }
+}
+
+#[test]
+fn hostile_takes_the_other_names_of_a_scenario() {
+    let mockd = Mockd::spawn(&["--hostile", "OVERSIZED"]);
+    let request = json!({
+        "using": ["urn:ietf:params:jmap:core"],
+        "methodCalls": [["Core/echo", {}, "c1"]],
+    });
+    let payload = serde_json::to_vec(&request).expect("serialize the request");
+    let (status, _, body) = mockd.request("POST", "/jmap", &payload);
+    assert!(status.contains("200"), "{status}");
+    assert!(body.len() > 10_000_000, "{}", body.len());
+}
+
+#[test]
+fn a_scale_option_alone_seeds_scale_data() {
+    let mockd = Mockd::spawn(&["--scale-mails", "3"]);
+    let request = json!({
+        "using": ["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail"],
+        "methodCalls": [["Email/query", {"accountId": "A1", "calculateTotal": true}, "q"]],
+    });
+    let payload = serde_json::to_vec(&request).expect("serialize the request");
+    let (status, _, body) = mockd.request("POST", "/jmap", &payload);
+    assert!(status.contains("200"), "{status}");
+    let response: Value = serde_json::from_str(&body).expect("a JSON response");
+    assert_eq!(response["methodResponses"][0][1]["total"], 3, "{response}");
 }
