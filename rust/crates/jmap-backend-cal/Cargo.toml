@@ -42,6 +42,6 @@ jmap-backend-cal = { path = ".", features = ["testing"] }
 jmap-mock = { workspace = true }
 evolution-jmap-tracing-capture = { workspace = true }
 # Error variant inspection and timezone resolution test assertions.
-evolution-jmap-ical = { workspace = true }
+jmap-ical = { workspace = true }
 # JSON test values for timeZones definitions.
 serde_json = { workspace = true }
