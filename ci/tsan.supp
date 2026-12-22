@@ -41,13 +41,9 @@ race_top:^g_rw_lock_reader_lock$
 # GLib: a GClosure keeps its flags in bit fields of one int. Writers change
 # them with compare-and-exchange. During an emission, closure_invoke_notifiers
 # and G_CCLOSURE_SWAP_DATA read them with plain loads. A GLib patch makes these
-# reads atomic; remove the first two entries when the image has a GLib with it.
+# reads atomic; remove these entries when the image has a GLib with it.
 race_top:^g_closure_
 race_top:^closure_invoke_notifiers$
-# _g_closure_is_void reads closure->marshal and ->data with plain loads, and
-# g_closure_invalidate can write them on another thread. The patch does not
-# change this.
-race_top:^_g_closure_is_void$
 
 # GLib: type_data_make_W sets a flag in a bit field of the type node on the
 # first reference of a dynamic type. Other threads read the same word, and the
