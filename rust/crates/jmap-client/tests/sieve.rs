@@ -8,7 +8,7 @@
 mod common;
 
 use jmap_blocking::sieve::{Activation, SieveSetErrorKind, set_error_kind};
-use jmap_blocking::{Client, Credentials, Error, rebase_urls_from_env};
+use jmap_blocking::{Client, Credentials, Error};
 use jmap_mock::MockServer;
 use jmap_proto::Id;
 use jmap_proto::blob::{BlobUploadRequest, UploadBlob};
@@ -766,7 +766,9 @@ fn connect_live_write() -> Option<Client> {
     let pass = std::env::var("JMAP_LIVE_SERVER_WRITE_PASSWORD").ok()?;
     Some(
         Client::builder()
-            .rebase_urls_to_origin(rebase_urls_from_env())
+            .rebase_urls_to_origin(
+                std::env::var("JMAP_LIVE_SERVER_REBASE_URLS").is_ok_and(|value| value != "0"),
+            )
             .connect(&url, Credentials::basic(user, pass))
             .expect("failed to connect to live JMAP server"),
     )

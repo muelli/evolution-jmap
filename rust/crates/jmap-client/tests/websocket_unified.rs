@@ -490,7 +490,7 @@ fn live_websocket_vs_http_request_latency() {
         return;
     };
 
-    let rebase = jmap_blocking::rebase_urls_from_env();
+    let rebase = std::env::var("JMAP_LIVE_SERVER_REBASE_URLS").is_ok_and(|value| value != "0");
     let ws_client = Client::builder()
         .rebase_urls_to_origin(rebase)
         .use_websocket(true)

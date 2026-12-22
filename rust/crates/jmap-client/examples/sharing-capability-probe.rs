@@ -49,9 +49,14 @@ fn main() {
         std::process::exit(2);
     };
 
-    let alice = Client::connect(&origin, Credentials::basic(alice_user.clone(), alice_pass))
+    let rebase = std::env::var("JMAP_LIVE_SERVER_REBASE_URLS").is_ok_and(|value| value != "0");
+    let alice = Client::builder()
+        .rebase_urls_to_origin(rebase)
+        .connect(&origin, Credentials::basic(alice_user.clone(), alice_pass))
         .expect("connect as alice");
-    let bob = Client::connect(&origin, Credentials::basic(bob_user.clone(), bob_pass))
+    let bob = Client::builder()
+        .rebase_urls_to_origin(rebase)
+        .connect(&origin, Credentials::basic(bob_user.clone(), bob_pass))
         .expect("connect as bob");
 
     println!(

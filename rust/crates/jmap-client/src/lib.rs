@@ -126,9 +126,7 @@ pub use ws_transport::{
 };
 
 pub use changes::ChangeSet;
-pub use client::{
-    Client, ClientBuilder, Credentials, rebase_urls_from_env, websocket_enabled_from_env,
-};
+pub use client::{Client, ClientBuilder, Credentials};
 pub use error::Error;
 pub use eventsource::{
     EventSourceItem, EventSourceSubscription, EventSourceTimeouts, SharedHeaders, expand_url,

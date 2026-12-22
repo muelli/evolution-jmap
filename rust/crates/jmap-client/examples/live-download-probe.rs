@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // Live probe of the exact code path Evolution's mail provider uses to fetch a
-// message body: `Client::connect` (honouring `JMAP_LIVE_SERVER_REBASE_URLS`,
-// like every backend) followed by `Client::download_blob`: guardrail,
+// message body: a connect that rebases the URLs when
+// `JMAP_LIVE_SERVER_REBASE_URLS` is set, as every backend does, followed by
+// `Client::download_blob`: guardrail,
 // download-URL templating, Accept header and all. Built to verify blob download
 // against a real server without clicking through Evolution.
 //
@@ -35,12 +36,13 @@ fn main() {
         .trim()
         .to_owned();
 
-    println!(
-        "rebase env active: {}",
-        jmap_blocking::rebase_urls_from_env()
-    );
+    let rebase = std::env::var("JMAP_LIVE_SERVER_REBASE_URLS").is_ok_and(|value| value != "0");
+    println!("rebase env active: {rebase}");
 
-    let client = Client::connect(&origin, Credentials::Bearer(token)).expect("connect");
+    let client = Client::builder()
+        .rebase_urls_to_origin(rebase)
+        .connect(&origin, Credentials::Bearer(token))
+        .expect("connect");
     let session = client.session();
     println!("apiUrl      = {}", session.api_url);
     println!("downloadUrl = {}", session.download_url);

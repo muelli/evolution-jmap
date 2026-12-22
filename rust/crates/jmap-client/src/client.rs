@@ -108,35 +108,6 @@ impl Credentials {
     }
 }
 
-/// Read `JMAP_LIVE_SERVER_REBASE_URLS` to configure URL rebasing.
-///
-/// Returns true when the environment variable is set to `1` or `true`.
-pub fn rebase_urls_from_env() -> bool {
-    std::env::var("JMAP_LIVE_SERVER_REBASE_URLS")
-        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-        .unwrap_or(false)
-}
-
-/// Read `EVOLUTION_JMAP_WEBSOCKET` to decide whether RFC 8887 WebSocket
-/// transport is enabled by default.
-///
-/// Returns `false` when set to `0`, `false`, `no`, or `off`
-/// (trimmed, case-insensitive). Returns `true` when unset or any other value.
-pub fn websocket_enabled_from_env() -> bool {
-    parse_websocket_env(std::env::var("EVOLUTION_JMAP_WEBSOCKET").ok().as_deref())
-}
-
-fn parse_websocket_env(value: Option<&str>) -> bool {
-    !matches!(
-        value.map(str::trim),
-        Some(v)
-            if v == "0"
-                || v.eq_ignore_ascii_case("false")
-                || v.eq_ignore_ascii_case("no")
-                || v.eq_ignore_ascii_case("off")
-    )
-}
-
 pub struct ClientBuilder {
     timeout: Duration,
     connect_timeout: Option<Duration>,
@@ -178,7 +149,7 @@ impl Default for ClientBuilder {
             read_timeout: None,
             transport: None,
             cancel: None,
-            rebase_urls_to_origin: rebase_urls_from_env(),
+            rebase_urls_to_origin: false,
             resolver: Box::new(NoSrvResolver),
             max_rate_limit_retries: 3,
             max_retry_after: Duration::from_secs(30),
@@ -338,8 +309,7 @@ impl ClientBuilder {
         let request_limiter = std::sync::Arc::new(ConcurrencyLimiter::new(None));
         let max_size_request = std::sync::Arc::new(AtomicU64::new(0));
         #[cfg(feature = "websocket")]
-        let websocket_disabled_by_config = matches!(self.use_websocket, Some(false))
-            || (self.use_websocket.is_none() && !websocket_enabled_from_env());
+        let websocket_disabled_by_config = matches!(self.use_websocket, Some(false));
         #[cfg(feature = "websocket")]
         let ws_transport = {
             let enable_ws =
@@ -470,13 +440,9 @@ impl Client {
         self.id_budget
     }
 
-    /// Connect with default transport and timeout.
-    ///
-    /// Checks `JMAP_LIVE_SERVER_REBASE_URLS` to enable URL rebasing.
+    /// Connect with the default settings of [`ClientBuilder`].
     pub fn connect(origin: &str, credentials: Credentials) -> Result<Self, Error> {
-        Self::builder()
-            .rebase_urls_to_origin(rebase_urls_from_env())
-            .connect(origin, credentials)
+        Self::builder().connect(origin, credentials)
     }
 
     /// The session object, updated when refreshed (RFC 8620 §2).
@@ -529,11 +495,9 @@ impl Client {
             let note = if crate::url::same_origin(&advertised_download_origin, origin) {
                 None
             } else {
-                let note = format!(
-                    "note: JMAP_LIVE_SERVER_REBASE_URLS is active and rewrote \
-                     {advertised_download_origin} to {origin}"
-                );
-                eprintln!("{note}");
+                let note =
+                    format!("note: URL rebasing rewrote {advertised_download_origin} to {origin}");
+                tracing::info!("{note}");
                 Some(note)
             };
             let _ = self.rebase_note.set(note);
@@ -2724,20 +2688,5 @@ mod tests {
             calls[0].1.is_some(),
             "Authorization header must be sent to the configured plain-http origin"
         );
-    }
-
-    #[test]
-    fn parse_websocket_env_handles_defaults_and_falsy_values() {
-        assert!(parse_websocket_env(None));
-        assert!(parse_websocket_env(Some("")));
-        assert!(parse_websocket_env(Some("1")));
-        assert!(parse_websocket_env(Some("true")));
-        assert!(parse_websocket_env(Some("yes")));
-        assert!(!parse_websocket_env(Some("0")));
-        assert!(!parse_websocket_env(Some(" 0 ")));
-        assert!(!parse_websocket_env(Some("false")));
-        assert!(!parse_websocket_env(Some("FALSE")));
-        assert!(!parse_websocket_env(Some("no")));
-        assert!(!parse_websocket_env(Some("OFF")));
     }
 }

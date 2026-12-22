@@ -671,7 +671,7 @@ fn live_shared_mailbox_cross_account_transfer() {
         return;
     };
 
-    let rebase = jmap_blocking::rebase_urls_from_env();
+    let rebase = std::env::var("JMAP_LIVE_SERVER_REBASE_URLS").is_ok_and(|value| value != "0");
     let owner = Client::builder()
         .rebase_urls_to_origin(rebase)
         .connect(&url, Credentials::basic(&owner_user, &owner_pw))
