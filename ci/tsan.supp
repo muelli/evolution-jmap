@@ -58,8 +58,9 @@ race_top:^type_data_make_W$
 race:^g_type_register_static$
 
 # GLib: g_object_base_class_init sets a bit in the flags of the parent class
-# under the type lock. g_object_new_internal reads other bits of the same word
-# with no lock. Those bits do not change after the parent class is made.
+# under the class init lock. g_object_new_internal reads other bits of the same
+# word with no lock. A GLib patch makes every access to these flags atomic;
+# remove this entry when the image has a GLib with that change.
 race_top:^g_object_base_class_init$
 
 # GLib: GAtomicArray puts an old buffer on a free list under its lock, and a
