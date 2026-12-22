@@ -1,6 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+#![cfg(feature = "calendars")]
+#![cfg_attr(
+    not(all(feature = "mail", feature = "contacts", feature = "principals")),
+    allow(unused_imports, dead_code)
+)]
+
 use std::collections::BTreeMap;
 
 use jmap_proto::Id;
@@ -12,6 +18,7 @@ use jmap_proto::calendars::{
     ParticipantProblem, RecurrenceRule, SendCalendarEvent, SendCalendarEventResult,
     VirtualLocation, participant_problem_kind,
 };
+#[cfg(feature = "principals")]
 use jmap_proto::principals::Principal;
 use jmap_proto::state::UtcDate;
 use serde_json::json;
@@ -580,6 +587,7 @@ fn default_calendar_alert_and_event_notification_types_serde() {
     assert_eq!(notif.kind, "CalendarEventNotification");
 }
 
+#[cfg(feature = "principals")]
 #[test]
 fn calendar_event_notification_and_query_filter_builders() {
     let created = UtcDate::new("2026-06-01T12:00:00Z");

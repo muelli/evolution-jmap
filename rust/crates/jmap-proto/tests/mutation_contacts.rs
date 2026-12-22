@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+#![cfg(feature = "contacts")]
+
 use std::collections::BTreeMap;
 
 use jmap_proto::Id;

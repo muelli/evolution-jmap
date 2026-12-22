@@ -4,8 +4,14 @@
 //! Round-trip tests for RFC 8620 core types against RFC fixture JSON.
 //! Comparison uses serde_json::Value to detect dropped or renamed fields.
 
+#![cfg_attr(
+    not(all(feature = "mail", feature = "contacts", feature = "principals")),
+    allow(unused_imports, dead_code)
+)]
+
 use jmap_proto::error::{MethodError, RequestError};
 use jmap_proto::id::Id;
+#[cfg(feature = "mail")]
 use jmap_proto::mail::EmailQueryFilter;
 use jmap_proto::methods::{Comparator, Filter, GetRequest, QueryRequest};
 use jmap_proto::push::StateChange;
@@ -397,6 +403,7 @@ fn comparator_defaults_to_ascending_when_the_wire_omits_it() {
     assert!(comparator.is_ascending);
 }
 
+#[cfg(feature = "mail")]
 /// Verifies Filter::Condition serializes as an untagged condition object (RFC 8620 §5.5).
 #[test]
 fn filter_condition_serializes_as_the_bare_condition() {
@@ -408,6 +415,7 @@ fn filter_condition_serializes_as_the_bare_condition() {
     assert_eq!(filter_json, condition_json);
 }
 
+#[cfg(feature = "mail")]
 /// A flat filter object on the wire (no `operator`/`conditions`) deserializes
 /// as `Filter::Condition`, so callers that never nest filters see no change.
 #[test]
@@ -420,6 +428,7 @@ fn filter_deserializes_a_flat_condition_as_a_condition() {
     );
 }
 
+#[cfg(feature = "mail")]
 /// `Filter::and`/`or`/`not` nest to arbitrary depth and round-trip through
 /// the RFC 8620 §5.5 `FilterOperator` wire shape (`operator` + `conditions`).
 #[test]
@@ -448,6 +457,7 @@ fn filter_operator_and_or_not_round_trip_rfc8620() {
     assert_eq!(roundtrip, filter);
 }
 
+#[cfg(feature = "mail")]
 /// `Filter::and` with more than one condition nests correctly and is
 /// distinguishable from `or`/`not` by the `operator` field alone.
 #[test]
@@ -1147,6 +1157,7 @@ fn core_echo_and_builder_methods_roundtrip() {
     );
 }
 
+#[cfg(all(feature = "contacts", feature = "mail", feature = "principals"))]
 #[test]
 fn session_typed_capability_accessors_and_websocket_roundtrip() {
     use jmap_proto::session::{
@@ -1511,6 +1522,7 @@ fn set_response_and_set_request_builders_and_roundtrip() {
     assert_eq!(round_resp, resp);
 }
 
+#[cfg(feature = "mail")]
 /// Servers can return a null newState in VacationResponse/set (RFC 8620 §5.3).
 /// The response deserializes without error.
 #[test]

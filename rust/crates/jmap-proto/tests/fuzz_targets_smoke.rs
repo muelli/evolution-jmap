@@ -250,6 +250,7 @@ fn response_and_invocation_and_errors_smoke() {
     assert!(serde_json::from_slice::<ResultReference>(&serialized_ref).is_ok());
 }
 
+#[cfg(all(feature = "contacts", feature = "mail", feature = "principals"))]
 #[test]
 fn hostile_bytes_do_not_panic_expanded_proto_parsers() {
     let hostile_inputs: &[&[u8]] = &[
@@ -442,6 +443,7 @@ fn hostile_bytes_do_not_panic_expanded_proto_parsers() {
     }
 }
 
+#[cfg(all(feature = "contacts", feature = "mail", feature = "principals"))]
 #[test]
 fn session_all_capabilities_and_builders_smoke() {
     use jmap_proto::session::*;
@@ -1081,6 +1083,7 @@ fn response_method_envelopes_and_builders_smoke() {
     assert_eq!(req_err_parsed, req_err);
 }
 
+#[cfg(all(feature = "contacts", feature = "mail", feature = "principals"))]
 #[test]
 fn changes_domain_filters_and_push_smoke() {
     use jmap_proto::calendars::{CalendarEventNotificationQueryFilter, CalendarEventQueryFilter};
@@ -1359,6 +1362,7 @@ fn changes_domain_filters_and_push_smoke() {
     assert_eq!(days_in_month(2024, 2), 29);
 }
 
+#[cfg(all(feature = "contacts", feature = "mail", feature = "principals"))]
 #[test]
 fn domain_requests_responses_and_groups_smoke() {
     use jmap_proto::blob::{
@@ -1507,6 +1511,7 @@ fn domain_requests_responses_and_groups_smoke() {
     }
 }
 
+#[cfg(all(feature = "contacts", feature = "principals"))]
 #[test]
 fn fuzz_proto_parsers_extended_types_smoke() {
     use jmap_proto::calendars::CalendarEventQueryFilter;
@@ -1812,6 +1817,7 @@ fn fuzz_changes_push_and_error_frames_smoke() {
     assert_eq!(sc_parsed.changed.len(), 1);
 }
 
+#[cfg(all(feature = "contacts", feature = "mail", feature = "principals"))]
 #[test]
 fn fuzz_proto_parsers_domain_filters_and_capabilities_smoke() {
     use jmap_proto::blob::{

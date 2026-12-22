@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+#![cfg(feature = "contacts")]
+
 use jmap_proto::contacts::ContactCardQueryFilter;
 use jmap_proto::id::Id;
 use jmap_proto::state::UtcDate;

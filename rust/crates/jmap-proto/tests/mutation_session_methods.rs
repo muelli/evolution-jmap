@@ -104,6 +104,7 @@ fn account_has_capability_predicate() {
     assert!(!account.has_capability("unknown:capability:urn"));
 }
 
+#[cfg(feature = "mail")]
 #[test]
 fn account_submission_capability_typed_accessor() {
     let account_without_sub = Account::new("Read Only Account");

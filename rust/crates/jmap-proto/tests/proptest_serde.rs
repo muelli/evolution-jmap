@@ -4,12 +4,19 @@
 //! Property tests for jmap-proto serde implementations.
 //! Verifies roundtrip serialization and preservation of extra properties.
 
+#![cfg_attr(
+    not(all(feature = "mail", feature = "contacts", feature = "principals")),
+    allow(unused_imports, dead_code)
+)]
+
 use std::collections::BTreeMap;
 
+#[cfg(feature = "calendars")]
 use jmap_proto::calendars::{
     Calendar, CalendarEvent, CalendarEventSetRequest, CalendarRights, CalendarSetRequest, NDay,
     RecurrenceRule,
 };
+#[cfg(feature = "contacts")]
 use jmap_proto::contacts::{
     Address, AddressBook, AddressBookRights, AddressBookSetRequest, Anniversary, Author,
     ContactCard, ContactEmail, ContactPhone, Name, NameComponent, Note, Organization, PartialDate,
@@ -17,6 +24,7 @@ use jmap_proto::contacts::{
 };
 use jmap_proto::error::SetError;
 use jmap_proto::id::Id;
+#[cfg(feature = "mail")]
 use jmap_proto::mail::{
     Email, EmailAddress, EmailBodyPart, EmailBodyValue, EmailGetRequest, EmailHeader, Identity,
     Mailbox, MailboxRights, SnoozeDetails,
@@ -84,6 +92,7 @@ fn arb_result_reference() -> impl Strategy<Value = ResultReference> {
         .prop_map(|(res, name, path)| ResultReference::new(res, name, path))
 }
 
+#[cfg(feature = "mail")]
 prop_compose! {
     fn arb_mailbox_rights()(
         may_read_items in any::<Option<bool>>(),
@@ -114,6 +123,7 @@ prop_compose! {
     }
 }
 
+#[cfg(feature = "mail")]
 prop_compose! {
     fn arb_mailbox()(
         id in prop::option::of(arb_id()),
@@ -154,6 +164,7 @@ prop_compose! {
     }
 }
 
+#[cfg(feature = "mail")]
 prop_compose! {
     fn arb_email_address()(
         name in prop::option::of("[A-Za-z ]{1,20}"),
@@ -166,6 +177,7 @@ prop_compose! {
     }
 }
 
+#[cfg(feature = "mail")]
 prop_compose! {
     fn arb_email_header()(
         name in "[A-Za-z-]{1,16}",
@@ -175,6 +187,7 @@ prop_compose! {
     }
 }
 
+#[cfg(feature = "mail")]
 prop_compose! {
     fn arb_email_body_value()(
         value in "[A-Za-z0-9 \n\r]{0,32}",
@@ -188,6 +201,7 @@ prop_compose! {
     }
 }
 
+#[cfg(feature = "mail")]
 prop_compose! {
     fn arb_email_body_part()(
         part_id in prop::option::of("[0-9]{1,3}"),
@@ -218,6 +232,7 @@ prop_compose! {
     }
 }
 
+#[cfg(feature = "mail")]
 prop_compose! {
     fn arb_snooze_details()(
         until in arb_utc_date(),
@@ -233,6 +248,7 @@ prop_compose! {
     }
 }
 
+#[cfg(feature = "mail")]
 prop_compose! {
     fn arb_email_meta()(
         id in prop::option::of(arb_id()),
@@ -269,6 +285,7 @@ prop_compose! {
     }
 }
 
+#[cfg(feature = "mail")]
 prop_compose! {
     fn arb_email_envelope()(
         message_id in prop::option::of(prop::collection::vec("[a-z0-9@.-]{1,24}", 0..2)),
@@ -285,6 +302,7 @@ prop_compose! {
     }
 }
 
+#[cfg(feature = "mail")]
 prop_compose! {
     fn arb_email_content()(
         has_attachment in any::<Option<bool>>(),
@@ -303,6 +321,7 @@ prop_compose! {
     }
 }
 
+#[cfg(feature = "mail")]
 prop_compose! {
     fn arb_email()(
         (id, blob_id, thread_id, mailbox_ids, keywords, snoozed, size, received_at, extra) in arb_email_meta(),
@@ -347,6 +366,7 @@ prop_compose! {
     }
 }
 
+#[cfg(feature = "mail")]
 prop_compose! {
     fn arb_identity()(
         id in prop::option::of(arb_id()),
@@ -377,6 +397,7 @@ prop_compose! {
     }
 }
 
+#[cfg(feature = "contacts")]
 prop_compose! {
     fn arb_address_book_rights()(
         may_read in any::<Option<bool>>(),
@@ -395,6 +416,7 @@ prop_compose! {
     }
 }
 
+#[cfg(feature = "contacts")]
 prop_compose! {
     fn arb_address_book()(
         id in prop::option::of(arb_id()),
@@ -422,6 +444,7 @@ prop_compose! {
     }
 }
 
+#[cfg(feature = "contacts")]
 prop_compose! {
     fn arb_name_component()(
         value in "[A-Za-z]{1,16}",
@@ -436,6 +459,7 @@ prop_compose! {
     }
 }
 
+#[cfg(feature = "contacts")]
 prop_compose! {
     fn arb_name()(
         full in prop::option::of("[A-Za-z ]{1,32}"),
@@ -454,6 +478,7 @@ prop_compose! {
     }
 }
 
+#[cfg(feature = "contacts")]
 prop_compose! {
     fn arb_contact_email()(
         address in "[a-z0-9]{1,8}@[a-z0-9]{1,8}\\.org",
@@ -467,6 +492,7 @@ prop_compose! {
     }
 }
 
+#[cfg(feature = "contacts")]
 prop_compose! {
     fn arb_contact_phone()(
         number in "\\+1[0-9]{10}",
@@ -480,6 +506,7 @@ prop_compose! {
     }
 }
 
+#[cfg(feature = "contacts")]
 prop_compose! {
     fn arb_organization()(
         name in "[A-Za-z0-9 ]{1,24}",
@@ -491,6 +518,7 @@ prop_compose! {
     }
 }
 
+#[cfg(feature = "contacts")]
 prop_compose! {
     fn arb_title()(
         name in "[A-Za-z ]{1,24}",
@@ -503,6 +531,7 @@ prop_compose! {
     }
 }
 
+#[cfg(feature = "contacts")]
 prop_compose! {
     fn arb_address()(
         full in prop::option::of("[0-9]{1,4} Main St, Anytown CA 90210"),
@@ -519,6 +548,7 @@ prop_compose! {
     }
 }
 
+#[cfg(feature = "contacts")]
 prop_compose! {
     fn arb_partial_date()(
         y in 2020..2030i32,
@@ -529,6 +559,7 @@ prop_compose! {
     }
 }
 
+#[cfg(feature = "contacts")]
 prop_compose! {
     fn arb_anniversary()(
         kind in prop_oneof![Just("birth".to_string()), Just("wedding".to_string())],
@@ -543,6 +574,7 @@ prop_compose! {
     }
 }
 
+#[cfg(feature = "contacts")]
 prop_compose! {
     fn arb_note()(
         note in "[A-Za-z0-9 .,]{1,32}",
@@ -578,6 +610,7 @@ prop_compose! {
     }
 }
 
+#[cfg(feature = "contacts")]
 prop_compose! {
     fn arb_card_names()(
         name in prop::option::of(arb_name()),
@@ -592,6 +625,7 @@ prop_compose! {
     }
 }
 
+#[cfg(feature = "contacts")]
 prop_compose! {
     fn arb_card_comm()(
         emails in prop::option::of(prop::collection::btree_map("[a-z0-9]{1,4}", arb_contact_email(), 0..2)),
@@ -606,6 +640,7 @@ prop_compose! {
     }
 }
 
+#[cfg(feature = "contacts")]
 prop_compose! {
     fn arb_card_entries()(
         notes in prop::option::of(prop::collection::btree_map("[a-z0-9]{1,4}", arb_note(), 0..2)),
@@ -618,6 +653,7 @@ prop_compose! {
     }
 }
 
+#[cfg(feature = "contacts")]
 prop_compose! {
     fn arb_contact_card()(
         (id, address_book_ids, uid, created, extra) in arb_card_meta(),
@@ -646,6 +682,7 @@ prop_compose! {
     }
 }
 
+#[cfg(feature = "calendars")]
 prop_compose! {
     fn arb_calendar_rights()(
         may_read_free_busy in any::<Option<bool>>(),
@@ -672,6 +709,7 @@ prop_compose! {
     }
 }
 
+#[cfg(feature = "calendars")]
 prop_compose! {
     fn arb_calendar()(
         id in prop::option::of(arb_id()),
@@ -708,6 +746,7 @@ prop_compose! {
     }
 }
 
+#[cfg(feature = "calendars")]
 prop_compose! {
     fn arb_nday()(
         day in prop_oneof![
@@ -731,6 +770,7 @@ prop_compose! {
     }
 }
 
+#[cfg(feature = "calendars")]
 prop_compose! {
     fn arb_recurrence_rule()(
         frequency in prop_oneof![
@@ -770,6 +810,7 @@ prop_compose! {
     }
 }
 
+#[cfg(feature = "calendars")]
 prop_compose! {
     fn arb_event_schedule()(
         start in prop::option::of("2026-06-15T10:00:00"),
@@ -810,6 +851,7 @@ prop_compose! {
     }
 }
 
+#[cfg(feature = "calendars")]
 prop_compose! {
     fn arb_calendar_event()(
         (id, calendar_ids, uid, main_location_id, is_origin, extra) in arb_event_meta(),
@@ -1002,6 +1044,7 @@ where
         )
 }
 
+#[cfg(feature = "mail")]
 prop_compose! {
     fn arb_email_get_request()(
         account_id in prop::option::of(arb_id()),
@@ -1028,6 +1071,7 @@ prop_compose! {
     }
 }
 
+#[cfg(feature = "contacts")]
 fn arb_address_book_set_request() -> impl Strategy<Value = AddressBookSetRequest> {
     (
         arb_set_request(arb_address_book),
@@ -1044,6 +1088,7 @@ fn arb_address_book_set_request() -> impl Strategy<Value = AddressBookSetRequest
         )
 }
 
+#[cfg(feature = "calendars")]
 fn arb_calendar_set_request() -> impl Strategy<Value = CalendarSetRequest> {
     (
         arb_id(),
@@ -1087,6 +1132,7 @@ fn arb_calendar_set_request() -> impl Strategy<Value = CalendarSetRequest> {
         )
 }
 
+#[cfg(feature = "calendars")]
 fn arb_calendar_event_set_request() -> impl Strategy<Value = CalendarEventSetRequest> {
     (arb_set_request(arb_calendar_event), any::<Option<bool>>()).prop_map(
         |(set, send_scheduling_messages)| {
@@ -1144,11 +1190,13 @@ fn assert_unknown_property_survives<T>(
 
 proptest! {
     // 1. Mailbox
+    #[cfg(feature = "mail")]
     #[test]
     fn prop_roundtrip_mailbox(mailbox in arb_mailbox()) {
         assert_roundtrip(&mailbox);
     }
 
+    #[cfg(feature = "mail")]
     #[test]
     fn prop_unknown_property_mailbox(
         mailbox in arb_mailbox(),
@@ -1159,11 +1207,13 @@ proptest! {
     }
 
     // 2. Email
+    #[cfg(feature = "mail")]
     #[test]
     fn prop_roundtrip_email(email in arb_email()) {
         assert_roundtrip(&email);
     }
 
+    #[cfg(feature = "mail")]
     #[test]
     fn prop_unknown_property_email(
         email in arb_email(),
@@ -1174,11 +1224,13 @@ proptest! {
     }
 
     // 3. Identity
+    #[cfg(feature = "mail")]
     #[test]
     fn prop_roundtrip_identity(identity in arb_identity()) {
         assert_roundtrip(&identity);
     }
 
+    #[cfg(feature = "mail")]
     #[test]
     fn prop_unknown_property_identity(
         identity in arb_identity(),
@@ -1189,11 +1241,13 @@ proptest! {
     }
 
     // 4. AddressBook
+    #[cfg(feature = "contacts")]
     #[test]
     fn prop_roundtrip_address_book(address_book in arb_address_book()) {
         assert_roundtrip(&address_book);
     }
 
+    #[cfg(feature = "contacts")]
     #[test]
     fn prop_unknown_property_address_book(
         address_book in arb_address_book(),
@@ -1204,11 +1258,13 @@ proptest! {
     }
 
     // 5. ContactCard
+    #[cfg(feature = "contacts")]
     #[test]
     fn prop_roundtrip_contact_card(contact_card in arb_contact_card()) {
         assert_roundtrip(&contact_card);
     }
 
+    #[cfg(feature = "contacts")]
     #[test]
     fn prop_unknown_property_contact_card(
         contact_card in arb_contact_card(),
@@ -1219,11 +1275,13 @@ proptest! {
     }
 
     // 6. Calendar
+    #[cfg(feature = "calendars")]
     #[test]
     fn prop_roundtrip_calendar(calendar in arb_calendar()) {
         assert_roundtrip(&calendar);
     }
 
+    #[cfg(feature = "calendars")]
     #[test]
     fn prop_unknown_property_calendar(
         calendar in arb_calendar(),
@@ -1234,11 +1292,13 @@ proptest! {
     }
 
     // 7. CalendarEvent
+    #[cfg(feature = "calendars")]
     #[test]
     fn prop_roundtrip_calendar_event(event in arb_calendar_event()) {
         assert_roundtrip(&event);
     }
 
+    #[cfg(feature = "calendars")]
     #[test]
     fn prop_unknown_property_calendar_event(
         event in arb_calendar_event(),
@@ -1254,129 +1314,154 @@ proptest! {
         assert_roundtrip(&req);
     }
 
+    #[cfg(feature = "mail")]
     #[test]
     fn prop_roundtrip_email_get_request(req in arb_email_get_request()) {
         assert_roundtrip(&req);
     }
 
+    #[cfg(feature = "contacts")]
     #[test]
     fn prop_roundtrip_address_book_set_request(req in arb_address_book_set_request()) {
         assert_roundtrip(&req);
     }
 
+    #[cfg(feature = "calendars")]
     #[test]
     fn prop_roundtrip_calendar_set_request(req in arb_calendar_set_request()) {
         assert_roundtrip(&req);
     }
 
+    #[cfg(feature = "calendars")]
     #[test]
     fn prop_roundtrip_calendar_event_set_request(req in arb_calendar_event_set_request()) {
         assert_roundtrip(&req);
     }
 
     // GetResponse shapes for all 7 record types
+    #[cfg(feature = "mail")]
     #[test]
     fn prop_roundtrip_mailbox_get_response(resp in arb_get_response(arb_mailbox)) {
         assert_roundtrip(&resp);
     }
 
+    #[cfg(feature = "mail")]
     #[test]
     fn prop_roundtrip_email_get_response(resp in arb_get_response(arb_email)) {
         assert_roundtrip(&resp);
     }
 
+    #[cfg(feature = "mail")]
     #[test]
     fn prop_roundtrip_identity_get_response(resp in arb_get_response(arb_identity)) {
         assert_roundtrip(&resp);
     }
 
+    #[cfg(feature = "contacts")]
     #[test]
     fn prop_roundtrip_address_book_get_response(resp in arb_get_response(arb_address_book)) {
         assert_roundtrip(&resp);
     }
 
+    #[cfg(feature = "contacts")]
     #[test]
     fn prop_roundtrip_contact_card_get_response(resp in arb_get_response(arb_contact_card)) {
         assert_roundtrip(&resp);
     }
 
+    #[cfg(feature = "calendars")]
     #[test]
     fn prop_roundtrip_calendar_get_response(resp in arb_get_response(arb_calendar)) {
         assert_roundtrip(&resp);
     }
 
+    #[cfg(feature = "calendars")]
     #[test]
     fn prop_roundtrip_calendar_event_get_response(resp in arb_get_response(arb_calendar_event)) {
         assert_roundtrip(&resp);
     }
 
     // SetRequest shapes for all 7 record types
+    #[cfg(feature = "mail")]
     #[test]
     fn prop_roundtrip_mailbox_set_request(req in arb_set_request(arb_mailbox)) {
         assert_roundtrip(&req);
     }
 
+    #[cfg(feature = "mail")]
     #[test]
     fn prop_roundtrip_email_set_request(req in arb_set_request(arb_email)) {
         assert_roundtrip(&req);
     }
 
+    #[cfg(feature = "mail")]
     #[test]
     fn prop_roundtrip_identity_set_request(req in arb_set_request(arb_identity)) {
         assert_roundtrip(&req);
     }
 
+    #[cfg(feature = "contacts")]
     #[test]
     fn prop_roundtrip_address_book_set_request_generic(req in arb_set_request(arb_address_book)) {
         assert_roundtrip(&req);
     }
 
+    #[cfg(feature = "contacts")]
     #[test]
     fn prop_roundtrip_contact_card_set_request(req in arb_set_request(arb_contact_card)) {
         assert_roundtrip(&req);
     }
 
+    #[cfg(feature = "calendars")]
     #[test]
     fn prop_roundtrip_calendar_set_request_generic(req in arb_set_request(arb_calendar)) {
         assert_roundtrip(&req);
     }
 
+    #[cfg(feature = "calendars")]
     #[test]
     fn prop_roundtrip_calendar_event_set_request_generic(req in arb_set_request(arb_calendar_event)) {
         assert_roundtrip(&req);
     }
 
     // SetResponse shapes for all 7 record types
+    #[cfg(feature = "mail")]
     #[test]
     fn prop_roundtrip_mailbox_set_response(resp in arb_set_response(arb_mailbox)) {
         assert_roundtrip(&resp);
     }
 
+    #[cfg(feature = "mail")]
     #[test]
     fn prop_roundtrip_email_set_response(resp in arb_set_response(arb_email)) {
         assert_roundtrip(&resp);
     }
 
+    #[cfg(feature = "mail")]
     #[test]
     fn prop_roundtrip_identity_set_response(resp in arb_set_response(arb_identity)) {
         assert_roundtrip(&resp);
     }
 
+    #[cfg(feature = "contacts")]
     #[test]
     fn prop_roundtrip_address_book_set_response(resp in arb_set_response(arb_address_book)) {
         assert_roundtrip(&resp);
     }
 
+    #[cfg(feature = "contacts")]
     #[test]
     fn prop_roundtrip_contact_card_set_response(resp in arb_set_response(arb_contact_card)) {
         assert_roundtrip(&resp);
     }
 
+    #[cfg(feature = "calendars")]
     #[test]
     fn prop_roundtrip_calendar_set_response(resp in arb_set_response(arb_calendar)) {
         assert_roundtrip(&resp);
     }
 
+    #[cfg(feature = "calendars")]
     #[test]
     fn prop_roundtrip_calendar_event_set_response(resp in arb_set_response(arb_calendar_event)) {
         assert_roundtrip(&resp);

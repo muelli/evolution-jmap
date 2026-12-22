@@ -6,12 +6,21 @@
 //! Asserts that deserializing JMAP envelopes and top-level domain types
 //! never panics on arbitrary or malformed byte sequences on stable Rust.
 
+#![cfg_attr(
+    not(all(feature = "mail", feature = "contacts", feature = "principals")),
+    allow(unused_imports, dead_code)
+)]
+
+#[cfg(feature = "calendars")]
 use jmap_proto::calendars::CalendarEvent;
+#[cfg(feature = "contacts")]
 use jmap_proto::contacts::ContactCard;
+#[cfg(feature = "mail")]
 use jmap_proto::mail::{Email, Mailbox};
 use jmap_proto::response::Response;
 use jmap_proto::session::Session;
 
+#[cfg(all(feature = "calendars", feature = "contacts", feature = "mail"))]
 fn parse_all_types(data: &[u8]) {
     if let Ok(resp) = serde_json::from_slice::<Response>(data) {
         let _ = serde_json::to_vec(&resp);
@@ -33,6 +42,7 @@ fn parse_all_types(data: &[u8]) {
     }
 }
 
+#[cfg(all(feature = "calendars", feature = "contacts", feature = "mail"))]
 #[test]
 fn malformed_and_truncated_bytes_never_panic() {
     let hostile_inputs: &[&[u8]] = &[
@@ -59,6 +69,7 @@ fn malformed_and_truncated_bytes_never_panic() {
     }
 }
 
+#[cfg(all(feature = "calendars", feature = "contacts", feature = "mail"))]
 #[test]
 fn fixture_seeds_deserialize_and_roundtrip_cleanly() {
     let session_bytes = include_bytes!("fixtures/core/session.json");

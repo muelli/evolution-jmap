@@ -912,30 +912,35 @@ proptest! {
         let _ = serde_json::from_str::<jmap_proto::blob::BlobLookupMatch>(&text);
     }
 
+    #[cfg(feature = "calendars")]
     #[test]
     fn arbitrary_json_never_panics_deserializing_task(value in json_value()) {
         let text = value.to_string();
         let _ = serde_json::from_str::<jmap_proto::tasks::Task>(&text);
     }
 
+    #[cfg(feature = "calendars")]
     #[test]
     fn arbitrary_json_never_panics_deserializing_task_list(value in json_value()) {
         let text = value.to_string();
         let _ = serde_json::from_str::<jmap_proto::tasks::TaskList>(&text);
     }
 
+    #[cfg(feature = "calendars")]
     #[test]
     fn arbitrary_json_never_panics_deserializing_task_list_rights(value in json_value()) {
         let text = value.to_string();
         let _ = serde_json::from_str::<jmap_proto::tasks::TaskListRights>(&text);
     }
 
+    #[cfg(feature = "calendars")]
     #[test]
     fn arbitrary_json_never_panics_deserializing_tasks_capability(value in json_value()) {
         let text = value.to_string();
         let _ = serde_json::from_str::<jmap_proto::tasks::TasksCapability>(&text);
     }
 
+    #[cfg(feature = "calendars")]
     #[test]
     fn arbitrary_json_never_panics_deserializing_task_query_filter(value in json_value()) {
         let text = value.to_string();

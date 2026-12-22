@@ -14,13 +14,16 @@ use jmap_proto::blob::{
     BlobGetRequest, BlobGetResponse, BlobLookupRequest, BlobLookupResponse, BlobUploadRequest,
     BlobUploadResponse,
 };
+#[cfg(feature = "calendars")]
 use jmap_proto::calendars::{
     Calendar, CalendarAlert, CalendarEvent, CalendarEventParseRequest, CalendarEventSetRequest,
     CalendarGroup, CalendarSetRequest,
 };
+#[cfg(feature = "contacts")]
 use jmap_proto::contacts::{AddressBook, AddressBookSetRequest, ContactCard, Name};
 use jmap_proto::error::RequestError;
 use jmap_proto::id::Id;
+#[cfg(feature = "mail")]
 use jmap_proto::mail::{
     Email, EmailAddress, EmailAddressGroup, EmailGetRequest, EmailSubmission,
     EmailSubmissionSetRequest, Identity, Mailbox, SearchSnippetGetRequest,
@@ -30,6 +33,7 @@ use jmap_proto::methods::{
     ChangesRequest, ChangesResponse, CopyRequest, CopyResponse, GetRequest, GetResponse,
     SetRequest, SetResponse,
 };
+#[cfg(feature = "principals")]
 use jmap_proto::principals::Principal;
 use jmap_proto::push::{PushSubscription, PushVerification, StateChange};
 use jmap_proto::quota::Quota;
@@ -37,6 +41,7 @@ use jmap_proto::request::{Invocation, Request, ResultReference};
 use jmap_proto::response::Response;
 use jmap_proto::session::Session;
 use jmap_proto::sieve::{SieveCapability, SieveScript, SieveScriptSetRequest};
+#[cfg(feature = "calendars")]
 use jmap_proto::tasks::Task;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -692,6 +697,7 @@ fn rfc8621_sec_2_6_get_request() {
     assert!(get_req.ids.is_none());
 }
 
+#[cfg(feature = "mail")]
 #[test]
 fn rfc8621_sec_2_6_get_response() {
     let (note, responses, _) = load_rfc_fixture::<Vec<Invocation>>("rfc8621/2.6_get_response.json");
@@ -738,6 +744,7 @@ fn rfc8621_sec_2_6_changes_request() {
     assert_eq!(changes.since_state.as_str(), "78540");
 }
 
+#[cfg(feature = "mail")]
 #[test]
 fn rfc8621_sec_2_6_changes_response() {
     let (note, responses, _) =
@@ -764,6 +771,7 @@ fn rfc8621_sec_2_6_changes_response() {
     assert_eq!(get_res.list[0].unread_emails, Some(13903));
 }
 
+#[cfg(feature = "mail")]
 #[test]
 fn rfc8621_sec_2_6_set_request() {
     let (note, calls, _) = load_rfc_fixture::<Vec<Invocation>>("rfc8621/2.6_set_request.json");
@@ -785,6 +793,7 @@ fn rfc8621_sec_2_6_set_request() {
     assert_eq!(set.destroy, Some(vec![Id::from("MB23cfa8094c0f41e6")]));
 }
 
+#[cfg(feature = "mail")]
 #[test]
 fn rfc8621_sec_2_6_set_response() {
     let (note, responses, _) = load_rfc_fixture::<Vec<Invocation>>("rfc8621/2.6_set_response.json");
@@ -826,6 +835,7 @@ fn rfc8621_sec_3_1_1_get_request() {
     );
 }
 
+#[cfg(feature = "mail")]
 #[test]
 fn rfc8621_sec_3_1_1_get_response() {
     let (note, responses, _) =
@@ -849,6 +859,7 @@ fn rfc8621_sec_3_1_1_get_response() {
     assert_eq!(res.list[1].email_ids, vec![Id::from("82cf7bb")]);
 }
 
+#[cfg(feature = "mail")]
 #[test]
 fn rfc8621_sec_4_1_2_3_addresses() {
     let (note, addrs, _) = load_rfc_fixture::<Vec<EmailAddress>>("rfc8621/4.1.2.3_addresses.json");
@@ -864,6 +875,7 @@ fn rfc8621_sec_4_1_2_3_addresses() {
     assert_eq!(addrs[2].email, "john@example.com");
 }
 
+#[cfg(feature = "mail")]
 #[test]
 fn rfc8621_sec_4_1_2_4_grouped_addresses() {
     let (note, groups, _) =
@@ -881,6 +893,7 @@ fn rfc8621_sec_4_1_2_4_grouped_addresses() {
     assert_eq!(groups[1].addresses[1].email, "john@example.com");
 }
 
+#[cfg(feature = "mail")]
 #[test]
 fn rfc8621_sec_4_2_1_get_request() {
     let (note, calls, _) = load_rfc_fixture::<Vec<Invocation>>("rfc8621/4.2.1_get_request.json");
@@ -908,6 +921,7 @@ fn rfc8621_sec_4_2_1_get_request() {
     );
 }
 
+#[cfg(feature = "mail")]
 #[test]
 fn rfc8621_sec_4_2_1_get_response() {
     let (note, responses, _) =
@@ -954,6 +968,7 @@ fn rfc8621_sec_4_10_initial_sync_request() {
     assert_eq!(calls[3].name, "Email/get");
 }
 
+#[cfg(feature = "mail")]
 #[test]
 fn rfc8621_sec_4_10_initial_sync_response() {
     let (note, responses, _) =
@@ -974,6 +989,7 @@ fn rfc8621_sec_4_10_initial_sync_response() {
     assert!(em_get.list[0].has_attachment.unwrap());
 }
 
+#[cfg(feature = "mail")]
 #[test]
 fn rfc8621_sec_4_10_set_update_request() {
     let (note, calls, _) =
@@ -993,6 +1009,7 @@ fn rfc8621_sec_4_10_set_update_request() {
     );
 }
 
+#[cfg(feature = "mail")]
 #[test]
 fn rfc8621_sec_4_10_set_update_response() {
     let (note, responses, _) =
@@ -1045,6 +1062,7 @@ fn rfc8621_sec_4_10_resync_response() {
     );
 }
 
+#[cfg(feature = "mail")]
 #[test]
 fn rfc8621_sec_4_10_set_create_text_request() {
     let (note, calls, _) =
@@ -1069,6 +1087,7 @@ fn rfc8621_sec_4_10_set_create_text_request() {
     );
 }
 
+#[cfg(feature = "mail")]
 #[test]
 fn rfc8621_sec_4_10_set_create_text_response() {
     let (note, responses, _) =
@@ -1088,6 +1107,7 @@ fn rfc8621_sec_4_10_set_create_text_response() {
     assert_eq!(created.size, Some(359));
 }
 
+#[cfg(feature = "mail")]
 #[test]
 fn rfc8621_sec_4_10_set_create_html_request() {
     let (note, calls, _) =
@@ -1110,6 +1130,7 @@ fn rfc8621_sec_4_10_set_create_html_request() {
     );
 }
 
+#[cfg(feature = "mail")]
 #[test]
 fn rfc8621_sec_4_10_set_create_html_response() {
     let (note, responses, _) =
@@ -1127,6 +1148,7 @@ fn rfc8621_sec_4_10_set_create_html_response() {
     );
 }
 
+#[cfg(feature = "mail")]
 #[test]
 fn rfc8621_sec_4_10_copy_request() {
     let (note, calls, _) = load_rfc_fixture::<Vec<Invocation>>("rfc8621/4.10_copy_request.json");
@@ -1142,6 +1164,7 @@ fn rfc8621_sec_4_10_copy_request() {
     assert!(copy.on_success_destroy_original);
 }
 
+#[cfg(feature = "mail")]
 #[test]
 fn rfc8621_sec_4_10_copy_response() {
     let (note, responses, _) =
@@ -1169,6 +1192,7 @@ fn rfc8621_sec_4_10_copy_response() {
     );
 }
 
+#[cfg(feature = "mail")]
 #[test]
 fn rfc8621_sec_5_2_get_request() {
     let (note, calls, _) = load_rfc_fixture::<Vec<Invocation>>("rfc8621/5.2_get_request.json");
@@ -1183,6 +1207,7 @@ fn rfc8621_sec_5_2_get_request() {
     assert_eq!(req.email_ids.len(), 3);
 }
 
+#[cfg(feature = "mail")]
 #[test]
 fn rfc8621_sec_5_2_get_response() {
     let (note, responses, _) = load_rfc_fixture::<Vec<Invocation>>("rfc8621/5.2_get_response.json");
@@ -1216,6 +1241,7 @@ fn rfc8621_sec_6_4_get_request() {
     assert_eq!(req.account_id.as_str(), "acme");
 }
 
+#[cfg(feature = "mail")]
 #[test]
 fn rfc8621_sec_6_4_get_response() {
     let (note, inv, _) = load_rfc_fixture::<Invocation>("rfc8621/6.4_get_response.json");
@@ -1231,6 +1257,7 @@ fn rfc8621_sec_6_4_get_response() {
     assert_eq!(res.list[0].email, "joe@example.com");
 }
 
+#[cfg(feature = "mail")]
 #[test]
 fn rfc8621_sec_7_5_1_set_create_request() {
     let (note, calls, _) =
@@ -1247,6 +1274,7 @@ fn rfc8621_sec_7_5_1_set_create_request() {
     assert!(req.on_success_update_email.is_some());
 }
 
+#[cfg(feature = "mail")]
 #[test]
 fn rfc8621_sec_7_5_1_set_created_response() {
     let (note, responses, _) =
@@ -1279,6 +1307,7 @@ fn rfc8621_sec_7_5_1_set_created_response() {
     );
 }
 
+#[cfg(feature = "mail")]
 #[test]
 fn rfc8621_sec_7_5_1_set_error_response() {
     let (note, responses, _) =
@@ -1320,6 +1349,7 @@ fn rfc9610_sec_4_1_get_request() {
     assert_eq!(cc_get.account_id.as_str(), "a0x9");
 }
 
+#[cfg(feature = "contacts")]
 #[test]
 fn rfc9610_sec_4_1_get_response() {
     let (note, responses, _) = load_rfc_fixture::<Vec<Invocation>>("rfc9610/4.1_get_response.json");
@@ -1360,6 +1390,7 @@ fn rfc9610_sec_4_1_get_response() {
     );
 }
 
+#[cfg(feature = "contacts")]
 #[test]
 fn rfc9610_sec_4_2_set_request() {
     let (note, invocations, _) =
@@ -1400,6 +1431,7 @@ fn rfc9610_sec_4_2_set_response() {
 // RFC 9553 JSContact (May 2024)
 // ===========================================================================
 
+#[cfg(feature = "contacts")]
 #[test]
 fn rfc9553_sec_1_4_5_phonetic() {
     let (note, card, _) = load_rfc_fixture::<ContactCard>("rfc9553/1.4.5_phonetic.json");
@@ -1408,6 +1440,7 @@ fn rfc9553_sec_1_4_5_phonetic() {
     assert!(card.name.is_some());
 }
 
+#[cfg(feature = "contacts")]
 #[test]
 fn rfc9553_sec_1_6_2_vendor_properties() {
     let (note, card, _) = load_rfc_fixture::<ContactCard>("rfc9553/1.6.2_vendor_properties.json");
@@ -1416,6 +1449,7 @@ fn rfc9553_sec_1_6_2_vendor_properties() {
     assert!(card.extra.contains_key("example.com:foo"));
 }
 
+#[cfg(feature = "contacts")]
 #[test]
 fn rfc9553_sec_1_6_2_vendor_value() {
     let (note, card, _) = load_rfc_fixture::<ContactCard>("rfc9553/1.6.2_vendor_value.json");
@@ -1424,6 +1458,7 @@ fn rfc9553_sec_1_6_2_vendor_value() {
     assert_eq!(card.kind.as_deref(), Some("example.com:baz"));
 }
 
+#[cfg(feature = "contacts")]
 #[test]
 fn rfc9553_sec_2_1_basic_card() {
     let (note, card, _) = load_rfc_fixture::<ContactCard>("rfc9553/2.1_basic_card.json");
@@ -1442,6 +1477,7 @@ fn rfc9553_sec_2_1_basic_card() {
     );
 }
 
+#[cfg(feature = "contacts")]
 #[test]
 fn rfc9553_sec_2_1_2_version() {
     let (note, card, _) = load_rfc_fixture::<ContactCard>("rfc9553/2.1.2_version.json");
@@ -1450,6 +1486,7 @@ fn rfc9553_sec_2_1_2_version() {
     assert_eq!(card.version.as_deref(), Some("1.0"));
 }
 
+#[cfg(feature = "contacts")]
 #[test]
 fn rfc9553_sec_2_1_3_created() {
     let (note, card, _) = load_rfc_fixture::<ContactCard>("rfc9553/2.1.3_created.json");
@@ -1458,6 +1495,7 @@ fn rfc9553_sec_2_1_3_created() {
     assert!(card.created.is_some());
 }
 
+#[cfg(feature = "contacts")]
 #[test]
 fn rfc9553_sec_2_1_4_kind() {
     let (note, card, _) = load_rfc_fixture::<ContactCard>("rfc9553/2.1.4_kind.json");
@@ -1466,6 +1504,7 @@ fn rfc9553_sec_2_1_4_kind() {
     assert_eq!(card.kind.as_deref(), Some("individual"));
 }
 
+#[cfg(feature = "contacts")]
 #[test]
 fn rfc9553_sec_2_1_5_language() {
     let (note, card, _) = load_rfc_fixture::<ContactCard>("rfc9553/2.1.5_language.json");
@@ -1474,6 +1513,7 @@ fn rfc9553_sec_2_1_5_language() {
     assert_eq!(card.language.as_deref(), Some("de-AT"));
 }
 
+#[cfg(feature = "contacts")]
 #[test]
 fn rfc9553_sec_2_1_6_members() {
     let (note, card, _) = load_rfc_fixture::<ContactCard>("rfc9553/2.1.6_members.json");
@@ -1483,6 +1523,7 @@ fn rfc9553_sec_2_1_6_members() {
     assert_eq!(card.members.as_ref().unwrap().len(), 2);
 }
 
+#[cfg(feature = "contacts")]
 #[test]
 fn rfc9553_sec_2_1_7_prod_id() {
     let (note, card, _) = load_rfc_fixture::<ContactCard>("rfc9553/2.1.7_prod_id.json");
@@ -1491,6 +1532,7 @@ fn rfc9553_sec_2_1_7_prod_id() {
     assert!(card.prod_id.as_ref().unwrap().contains("ACME Contacts App"));
 }
 
+#[cfg(feature = "contacts")]
 #[test]
 fn rfc9553_sec_2_1_8_related_to() {
     let (note, card, _) = load_rfc_fixture::<ContactCard>("rfc9553/2.1.8_related_to.json");
@@ -1499,6 +1541,7 @@ fn rfc9553_sec_2_1_8_related_to() {
     assert_eq!(card.related_to.as_ref().unwrap().len(), 2);
 }
 
+#[cfg(feature = "contacts")]
 #[test]
 fn rfc9553_sec_2_1_9_uid() {
     let (note, card, _) = load_rfc_fixture::<ContactCard>("rfc9553/2.1.9_uid.json");
@@ -1510,6 +1553,7 @@ fn rfc9553_sec_2_1_9_uid() {
     );
 }
 
+#[cfg(feature = "contacts")]
 #[test]
 fn rfc9553_sec_2_1_10_updated() {
     let (note, card, _) = load_rfc_fixture::<ContactCard>("rfc9553/2.1.10_updated.json");
@@ -1518,6 +1562,7 @@ fn rfc9553_sec_2_1_10_updated() {
     assert!(card.updated.is_some());
 }
 
+#[cfg(feature = "contacts")]
 #[test]
 fn rfc9553_sec_2_2_1_name_two_words() {
     let (note, card, _) = load_rfc_fixture::<ContactCard>("rfc9553/2.2.1_name_two_words.json");
@@ -1535,6 +1580,7 @@ fn rfc9553_sec_2_2_1_name_two_words() {
     );
 }
 
+#[cfg(feature = "contacts")]
 #[test]
 fn rfc9553_sec_2_2_1_name_second_surname() {
     let (note, card, _) = load_rfc_fixture::<ContactCard>("rfc9553/2.2.1_name_second_surname.json");
@@ -1552,6 +1598,7 @@ fn rfc9553_sec_2_2_1_name_second_surname() {
     );
 }
 
+#[cfg(feature = "contacts")]
 #[test]
 fn rfc9553_sec_2_2_1_name_full() {
     let (note, card, _) = load_rfc_fixture::<Name>("rfc9553/2.2.1_name_full.json");
@@ -1560,6 +1607,7 @@ fn rfc9553_sec_2_2_1_name_full() {
     assert_eq!(card.full.as_deref(), Some("Mr. John Q. Public, Esq."));
 }
 
+#[cfg(feature = "contacts")]
 #[test]
 fn rfc9553_sec_2_2_1_name_sort_as() {
     let (note, card, _) = load_rfc_fixture::<ContactCard>("rfc9553/2.2.1_name_sort_as.json");
@@ -1568,6 +1616,7 @@ fn rfc9553_sec_2_2_1_name_sort_as() {
     assert!(card.name.as_ref().unwrap().sort_as.is_some());
 }
 
+#[cfg(feature = "contacts")]
 #[test]
 fn rfc9553_sec_2_2_1_name_phonetic_localizations() {
     let (note, card, _) =
@@ -1578,6 +1627,7 @@ fn rfc9553_sec_2_2_1_name_phonetic_localizations() {
     assert_eq!(card.language.as_deref(), Some("zh-Hant"));
 }
 
+#[cfg(feature = "contacts")]
 #[test]
 fn rfc9553_sec_2_2_2_nicknames() {
     let (note, card, _) = load_rfc_fixture::<ContactCard>("rfc9553/2.2.2_nicknames.json");
@@ -1586,6 +1636,7 @@ fn rfc9553_sec_2_2_2_nicknames() {
     assert!(card.nicknames.as_ref().unwrap().contains_key("k391"));
 }
 
+#[cfg(feature = "contacts")]
 #[test]
 fn rfc9553_sec_2_2_3_organizations() {
     let (note, card, _) = load_rfc_fixture::<ContactCard>("rfc9553/2.2.3_organizations.json");
@@ -1594,6 +1645,7 @@ fn rfc9553_sec_2_2_3_organizations() {
     assert_eq!(card.organizations.as_ref().unwrap().len(), 1);
 }
 
+#[cfg(feature = "contacts")]
 #[test]
 fn rfc9553_sec_2_2_4_speak_to_as() {
     let (note, card, _) = load_rfc_fixture::<ContactCard>("rfc9553/2.2.4_speak_to_as.json");
@@ -1610,6 +1662,7 @@ fn rfc9553_sec_2_2_4_speak_to_as() {
     assert!(card.speak_to_as.as_ref().unwrap().pronouns.is_some());
 }
 
+#[cfg(feature = "contacts")]
 #[test]
 fn rfc9553_sec_2_2_5_titles() {
     let (note, card, _) = load_rfc_fixture::<ContactCard>("rfc9553/2.2.5_titles.json");
@@ -1618,6 +1671,7 @@ fn rfc9553_sec_2_2_5_titles() {
     assert_eq!(card.titles.as_ref().unwrap().len(), 2);
 }
 
+#[cfg(feature = "contacts")]
 #[test]
 fn rfc9553_sec_2_3_1_emails() {
     let (note, card, _) = load_rfc_fixture::<ContactCard>("rfc9553/2.3.1_emails.json");
@@ -1626,6 +1680,7 @@ fn rfc9553_sec_2_3_1_emails() {
     assert_eq!(card.emails.as_ref().unwrap().len(), 2);
 }
 
+#[cfg(feature = "contacts")]
 #[test]
 fn rfc9553_sec_2_3_2_online_services() {
     let (note, card, _) = load_rfc_fixture::<ContactCard>("rfc9553/2.3.2_online_services.json");
@@ -1634,6 +1689,7 @@ fn rfc9553_sec_2_3_2_online_services() {
     assert_eq!(card.online_services.as_ref().unwrap().len(), 2);
 }
 
+#[cfg(feature = "contacts")]
 #[test]
 fn rfc9553_sec_2_3_3_phones() {
     let (note, card, _) = load_rfc_fixture::<ContactCard>("rfc9553/2.3.3_phones.json");
@@ -1642,6 +1698,7 @@ fn rfc9553_sec_2_3_3_phones() {
     assert_eq!(card.phones.as_ref().unwrap().len(), 2);
 }
 
+#[cfg(feature = "contacts")]
 #[test]
 fn rfc9553_sec_2_3_4_preferred_languages() {
     let (note, card, _) = load_rfc_fixture::<ContactCard>("rfc9553/2.3.4_preferred_languages.json");
@@ -1650,6 +1707,7 @@ fn rfc9553_sec_2_3_4_preferred_languages() {
     assert_eq!(card.preferred_languages.as_ref().unwrap().len(), 3);
 }
 
+#[cfg(feature = "contacts")]
 #[test]
 fn rfc9553_sec_2_4_1_calendars() {
     let (note, card, _) = load_rfc_fixture::<ContactCard>("rfc9553/2.4.1_calendars.json");
@@ -1658,6 +1716,7 @@ fn rfc9553_sec_2_4_1_calendars() {
     assert_eq!(card.calendars.as_ref().unwrap().len(), 2);
 }
 
+#[cfg(feature = "contacts")]
 #[test]
 fn rfc9553_sec_2_4_2_scheduling_addresses() {
     let (note, card, _) =
@@ -1672,6 +1731,7 @@ fn rfc9553_sec_2_4_2_scheduling_addresses() {
     );
 }
 
+#[cfg(feature = "contacts")]
 #[test]
 fn rfc9553_sec_2_5_1_address_usa() {
     let (note, card, _) = load_rfc_fixture::<ContactCard>("rfc9553/2.5.1_address_usa.json");
@@ -1680,6 +1740,7 @@ fn rfc9553_sec_2_5_1_address_usa() {
     assert!(card.addresses.as_ref().unwrap().contains_key("k23"));
 }
 
+#[cfg(feature = "contacts")]
 #[test]
 fn rfc9553_sec_2_5_1_address_thailand() {
     let (note, card, _) = load_rfc_fixture::<ContactCard>("rfc9553/2.5.1_address_thailand.json");
@@ -1688,6 +1749,7 @@ fn rfc9553_sec_2_5_1_address_thailand() {
     assert!(card.addresses.as_ref().unwrap().contains_key("k25"));
 }
 
+#[cfg(feature = "contacts")]
 #[test]
 fn rfc9553_sec_2_5_1_address_tokyo() {
     let (note, card, _) = load_rfc_fixture::<ContactCard>("rfc9553/2.5.1_address_tokyo.json");
@@ -1697,6 +1759,7 @@ fn rfc9553_sec_2_5_1_address_tokyo() {
     assert!(card.localizations.is_some());
 }
 
+#[cfg(feature = "contacts")]
 #[test]
 fn rfc9553_sec_2_6_1_crypto_keys_external() {
     let (note, card, _) =
@@ -1706,6 +1769,7 @@ fn rfc9553_sec_2_6_1_crypto_keys_external() {
     assert!(card.crypto_keys.as_ref().unwrap().contains_key("mykey1"));
 }
 
+#[cfg(feature = "contacts")]
 #[test]
 fn rfc9553_sec_2_6_1_crypto_keys_embedded() {
     let (note, card, _) =
@@ -1715,6 +1779,7 @@ fn rfc9553_sec_2_6_1_crypto_keys_embedded() {
     assert!(card.crypto_keys.as_ref().unwrap().contains_key("mykey2"));
 }
 
+#[cfg(feature = "contacts")]
 #[test]
 fn rfc9553_sec_2_6_2_directories() {
     let (note, card, _) = load_rfc_fixture::<ContactCard>("rfc9553/2.6.2_directories.json");
@@ -1723,6 +1788,7 @@ fn rfc9553_sec_2_6_2_directories() {
     assert_eq!(card.directories.as_ref().unwrap().len(), 2);
 }
 
+#[cfg(feature = "contacts")]
 #[test]
 fn rfc9553_sec_2_6_3_links() {
     let (note, card, _) = load_rfc_fixture::<ContactCard>("rfc9553/2.6.3_links.json");
@@ -1731,6 +1797,7 @@ fn rfc9553_sec_2_6_3_links() {
     assert!(card.links.as_ref().unwrap().contains_key("link3"));
 }
 
+#[cfg(feature = "contacts")]
 #[test]
 fn rfc9553_sec_2_6_4_media() {
     let (note, card, _) = load_rfc_fixture::<ContactCard>("rfc9553/2.6.4_media.json");
@@ -1739,6 +1806,7 @@ fn rfc9553_sec_2_6_4_media() {
     assert_eq!(card.media.as_ref().unwrap().len(), 3);
 }
 
+#[cfg(feature = "contacts")]
 #[test]
 fn rfc9553_sec_2_7_1_localization_top_level() {
     let (note, card, _) =
@@ -1748,6 +1816,7 @@ fn rfc9553_sec_2_7_1_localization_top_level() {
     assert!(card.localizations.is_some());
 }
 
+#[cfg(feature = "contacts")]
 #[test]
 fn rfc9553_sec_2_7_1_localization_nested() {
     let (note, card, _) = load_rfc_fixture::<ContactCard>("rfc9553/2.7.1_localization_nested.json");
@@ -1757,6 +1826,7 @@ fn rfc9553_sec_2_7_1_localization_nested() {
     assert!(card.titles.is_some());
 }
 
+#[cfg(feature = "contacts")]
 #[test]
 fn rfc9553_sec_2_8_1_anniversaries() {
     let (note, card, _) = load_rfc_fixture::<ContactCard>("rfc9553/2.8.1_anniversaries.json");
@@ -1765,6 +1835,7 @@ fn rfc9553_sec_2_8_1_anniversaries() {
     assert_eq!(card.anniversaries.as_ref().unwrap().len(), 2);
 }
 
+#[cfg(feature = "contacts")]
 #[test]
 fn rfc9553_sec_2_8_2_keywords() {
     let (note, card, _) = load_rfc_fixture::<ContactCard>("rfc9553/2.8.2_keywords.json");
@@ -1773,6 +1844,7 @@ fn rfc9553_sec_2_8_2_keywords() {
     assert_eq!(card.keywords.as_ref().unwrap().len(), 2);
 }
 
+#[cfg(feature = "contacts")]
 #[test]
 fn rfc9553_sec_2_8_3_notes() {
     let (note, card, _) = load_rfc_fixture::<ContactCard>("rfc9553/2.8.3_notes.json");
@@ -1781,6 +1853,7 @@ fn rfc9553_sec_2_8_3_notes() {
     assert!(card.notes.as_ref().unwrap().contains_key("n1"));
 }
 
+#[cfg(feature = "contacts")]
 #[test]
 fn rfc9553_sec_2_8_4_personal_info() {
     let (note, card, _) = load_rfc_fixture::<ContactCard>("rfc9553/2.8.4_personal_info.json");
@@ -1793,6 +1866,7 @@ fn rfc9553_sec_2_8_4_personal_info() {
 // RFC 8984 JSCalendar Specifications (July 2021)
 // ===========================================================================
 
+#[cfg(feature = "calendars")]
 #[test]
 fn rfc8984_sec_6_1_simple_event() {
     let (note, event, _) = load_rfc_fixture::<CalendarEvent>("rfc8984/6.1_simple_event.json");
@@ -1802,6 +1876,7 @@ fn rfc8984_sec_6_1_simple_event() {
     assert_eq!(event.duration.as_deref(), Some("PT1H"));
 }
 
+#[cfg(feature = "calendars")]
 #[test]
 fn rfc8984_sec_6_2_simple_task() {
     let (note, task, _) = load_rfc_fixture::<Task>("rfc8984/6.2_simple_task.json");
@@ -1810,6 +1885,7 @@ fn rfc8984_sec_6_2_simple_task() {
     assert_eq!(task.title.as_deref(), Some("Do something"));
 }
 
+#[cfg(feature = "calendars")]
 #[test]
 fn rfc8984_sec_6_3_simple_group() {
     let (note, group, _) = load_rfc_fixture::<CalendarGroup>("rfc8984/6.3_simple_group.json");
@@ -1822,6 +1898,7 @@ fn rfc8984_sec_6_3_simple_group() {
     assert!(group.entries.is_some());
 }
 
+#[cfg(feature = "calendars")]
 #[test]
 fn rfc8984_sec_6_4_all_day_event() {
     let (note, event, _) = load_rfc_fixture::<CalendarEvent>("rfc8984/6.4_all_day_event.json");
@@ -1831,6 +1908,7 @@ fn rfc8984_sec_6_4_all_day_event() {
     assert_eq!(event.show_without_time, Some(true));
 }
 
+#[cfg(feature = "calendars")]
 #[test]
 fn rfc8984_sec_6_5_task_due_date() {
     let (note, task, _) = load_rfc_fixture::<Task>("rfc8984/6.5_task_due_date.json");
@@ -1840,6 +1918,7 @@ fn rfc8984_sec_6_5_task_due_date() {
     assert_eq!(task.due.as_deref(), Some("2020-01-19T18:00:00"));
 }
 
+#[cfg(feature = "calendars")]
 #[test]
 fn rfc8984_sec_6_6_event_end_time_zone() {
     let (note, event, _) =
@@ -1850,6 +1929,7 @@ fn rfc8984_sec_6_6_event_end_time_zone() {
     assert_eq!(event.locations.as_ref().unwrap().len(), 2);
 }
 
+#[cfg(feature = "calendars")]
 #[test]
 fn rfc8984_sec_6_7_floating_time_event() {
     let (note, event, _) =
@@ -1860,6 +1940,7 @@ fn rfc8984_sec_6_7_floating_time_event() {
     assert_eq!(event.duration.as_deref(), Some("PT30M"));
 }
 
+#[cfg(feature = "calendars")]
 #[test]
 fn rfc8984_sec_6_8_multiple_locations() {
     let (note, event, _) = load_rfc_fixture::<CalendarEvent>("rfc8984/6.8_multiple_locations.json");
@@ -1881,6 +1962,7 @@ fn rfc8984_sec_6_8_multiple_locations() {
     assert!(roundtripped.localizations.is_none());
 }
 
+#[cfg(feature = "calendars")]
 #[test]
 fn rfc8984_sec_6_9_recurring_event_overrides() {
     let (note, event, _) =
@@ -1891,6 +1973,7 @@ fn rfc8984_sec_6_9_recurring_event_overrides() {
     assert_eq!(event.recurrence_overrides.as_ref().unwrap().len(), 3);
 }
 
+#[cfg(feature = "calendars")]
 #[test]
 fn rfc8984_sec_6_10_recurring_event_participants() {
     let (note, event, _) =
@@ -1906,6 +1989,7 @@ fn rfc8984_sec_6_10_recurring_event_participants() {
 // draft-ietf-jmap-calendars (October 2026 / draft-33)
 // ===========================================================================
 
+#[cfg(feature = "calendars")]
 #[test]
 fn jmap_calendars_sec_5_9_1_calendar_event() {
     let (note, event, _) =
@@ -1928,6 +2012,7 @@ fn jmap_calendars_sec_5_9_1_patch_zoe_decline() {
     assert_eq!(calls[0].name, "CalendarEvent/set");
 }
 
+#[cfg(feature = "calendars")]
 #[test]
 fn jmap_calendars_sec_5_9_1_recurrence_overrides() {
     let (note, event, _) =
@@ -1993,6 +2078,7 @@ fn jmap_calendars_sec_8_1_initial_data_response() {
     assert_eq!(responses[3].name, "CalendarEvent/get");
 }
 
+#[cfg(feature = "calendars")]
 #[test]
 fn jmap_calendars_sec_8_2_create_event_request() {
     let (note, calls, _) =
@@ -2009,6 +2095,7 @@ fn jmap_calendars_sec_8_2_create_event_request() {
     assert_eq!(draft.title.as_deref(), Some("Party at Pete's"));
 }
 
+#[cfg(feature = "calendars")]
 #[test]
 fn jmap_calendars_sec_8_2_create_event_response() {
     let (note, responses, _) =
@@ -2028,6 +2115,7 @@ fn jmap_calendars_sec_8_2_create_event_response() {
     assert_eq!(created.is_origin, Some(true));
 }
 
+#[cfg(feature = "calendars")]
 #[test]
 fn jmap_calendars_sec_8_3_push_alert_notification() {
     let (note, alert, _) =
@@ -2062,6 +2150,7 @@ fn jmap_calendars_sec_8_3_get_event_request() {
     );
 }
 
+#[cfg(feature = "calendars")]
 #[test]
 fn jmap_calendars_sec_8_3_get_event_response() {
     let (note, responses, _) =
@@ -2090,6 +2179,7 @@ fn jmap_calendars_sec_8_3_snooze_alert_request() {
     assert_eq!(calls[0].name, "CalendarEvent/set");
 }
 
+#[cfg(feature = "calendars")]
 #[test]
 fn jmap_calendars_sec_8_4_default_calendar_request() {
     let (note, calls, _) =
@@ -2107,6 +2197,7 @@ fn jmap_calendars_sec_8_4_default_calendar_request() {
     );
 }
 
+#[cfg(feature = "calendars")]
 #[test]
 fn jmap_calendars_sec_8_4_default_calendar_response() {
     let (note, responses, _) =
@@ -2121,6 +2212,7 @@ fn jmap_calendars_sec_8_4_default_calendar_response() {
     assert!(res.updated.is_some());
 }
 
+#[cfg(feature = "calendars")]
 #[test]
 fn jmap_calendars_sec_8_5_parse_ical_request() {
     let (note, calls, _) =
@@ -2300,6 +2392,7 @@ fn rfc9670_sec_4_1_principal_get_request() {
     assert_eq!(req.ids, None);
 }
 
+#[cfg(feature = "principals")]
 #[test]
 fn rfc9670_sec_4_1_principal_get_response() {
     let (note, responses, _) =

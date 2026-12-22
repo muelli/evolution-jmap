@@ -90,6 +90,14 @@ RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked --all-features
 echo "== tests =="
 cargo test --locked
 
+echo "== jmap-proto tests with each feature on its own =="
+# Each feature set adds about 1 GB of test binaries, so build them aside and delete them.
+for features in "" mail contacts calendars principals; do
+    CARGO_TARGET_DIR=target/jmap-proto-features CARGO_PROFILE_DEV_DEBUG=0 \
+        cargo test --locked -q -p jmap-proto --no-default-features ${features:+--features "$features"}
+    rm -rf target/jmap-proto-features
+done
+
 echo "== cargo-deny (licences, advisories, bans) =="
 have cargo-deny || cargo install --locked cargo-deny
 cargo deny check

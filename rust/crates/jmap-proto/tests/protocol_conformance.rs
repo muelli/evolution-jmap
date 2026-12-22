@@ -10,14 +10,23 @@
 //! - draft-ietf-jmap-calendars-33 & RFC 8984 (Calendars / JSCalendar): Forward-compatibility with unknown event statuses, free/busy states, and alert actions.
 //! - RFC 9670 (Principals): Forward-compatibility with unknown principal types and extension capability bags.
 
+#![cfg_attr(
+    not(all(feature = "mail", feature = "contacts", feature = "principals")),
+    allow(unused_imports, dead_code)
+)]
+
+#[cfg(feature = "calendars")]
 use jmap_proto::calendars::{
     Calendar, CalendarEvent, calendar_free_busy_status, event_status, free_busy_status,
 };
+#[cfg(feature = "contacts")]
 use jmap_proto::contacts::{AddressBook, ContactCard, card_kind};
 use jmap_proto::error::MethodError;
 use jmap_proto::id::Id;
+#[cfg(feature = "mail")]
 use jmap_proto::mail::{Email, EmailBodyPart, EmailBodyValue, Mailbox, role};
 use jmap_proto::methods::{GetRequest, GetResponse};
+#[cfg(feature = "principals")]
 use jmap_proto::principals::Principal;
 use jmap_proto::request::Request;
 use jmap_proto::response::Response;
@@ -30,6 +39,7 @@ use jmap_proto::session::{
 use jmap_proto::sieve::{
     SieveCapability, SieveScript, SieveScriptValidateResponse, sieve_set_error,
 };
+#[cfg(feature = "calendars")]
 use jmap_proto::tasks::{
     Task, TaskList, TasksCapability, task_progress, task_set_error, task_status,
 };
@@ -39,6 +49,7 @@ use serde_json::json;
 // RFC 8620 Core: Session, Envelopes & Forward Compatibility
 // ===========================================================================
 
+#[cfg(feature = "mail")]
 #[test]
 fn session_forward_compatibility_with_unknown_capabilities_and_fields() {
     let raw_session = json!({
@@ -161,6 +172,7 @@ fn session_forward_compatibility_with_unknown_capabilities_and_fields() {
     );
 }
 
+#[cfg(feature = "calendars")]
 #[test]
 fn session_quota_blob_tasks_and_sieve_capabilities_typed_accessors() {
     let raw = json!({
@@ -211,6 +223,7 @@ fn session_quota_blob_tasks_and_sieve_capabilities_typed_accessors() {
     );
 }
 
+#[cfg(feature = "mail")]
 #[test]
 fn response_and_invocation_forward_compatibility_with_unknown_methods() {
     let raw_response = json!({
@@ -280,6 +293,7 @@ fn response_and_invocation_forward_compatibility_with_unknown_methods() {
     );
 }
 
+#[cfg(feature = "mail")]
 #[test]
 fn minimal_request_and_response_payloads_per_rfc8620() {
     // Minimal Request: using and methodCalls
@@ -328,6 +342,7 @@ fn minimal_request_and_response_payloads_per_rfc8620() {
 // RFC 8621 Mail: Mailbox, Email, Roles & Snooze Draft Conformance
 // ===========================================================================
 
+#[cfg(feature = "mail")]
 #[test]
 fn mailbox_conformance_required_vs_optional_fields_and_defaults() {
     // Minimal Mailbox (RFC 8621 §2): only id and name
@@ -350,6 +365,7 @@ fn mailbox_conformance_required_vs_optional_fields_and_defaults() {
     assert!(mbx.extra.is_empty());
 }
 
+#[cfg(feature = "mail")]
 #[test]
 fn mailbox_conformance_snoozed_role_and_unknown_roles_and_extensions() {
     // draft-ietf-extra-email-snooze specifies role "snoozed"
@@ -379,6 +395,7 @@ fn mailbox_conformance_snoozed_role_and_unknown_roles_and_extensions() {
     assert_eq!(mbx.extra["wakeUpPolicy"], "automatic");
 }
 
+#[cfg(feature = "mail")]
 #[test]
 fn email_conformance_required_vs_optional_fields_and_snooze_payload() {
     // Minimal Email (RFC 8621 §4)
@@ -459,6 +476,7 @@ fn email_conformance_required_vs_optional_fields_and_snooze_payload() {
     assert_eq!(snoozed_email.extra["aiPriorityScore"], 8.5);
 }
 
+#[cfg(feature = "mail")]
 #[test]
 fn email_body_part_and_value_conformance_and_forward_compatibility() {
     let minimal_part = json!({
@@ -492,6 +510,7 @@ fn email_body_part_and_value_conformance_and_forward_compatibility() {
 // RFC 9610 & RFC 9553: Contacts & JSContact Forward Conformance
 // ===========================================================================
 
+#[cfg(feature = "contacts")]
 #[test]
 fn contact_card_forward_compatibility_with_unknown_kinds_and_components() {
     let payload = json!({
@@ -541,6 +560,7 @@ fn contact_card_forward_compatibility_with_unknown_kinds_and_components() {
     assert_eq!(card.extra["quantumSecureKey"], "QSK-998877");
 }
 
+#[cfg(feature = "contacts")]
 #[test]
 fn address_book_conformance_required_vs_optional_fields() {
     let minimal_book = json!({
@@ -565,6 +585,7 @@ fn address_book_conformance_required_vs_optional_fields() {
 // draft-ietf-jmap-calendars-33 & RFC 8984: JSCalendar Conformance
 // ===========================================================================
 
+#[cfg(feature = "calendars")]
 #[test]
 fn calendar_event_forward_compatibility_with_unknown_statuses_and_properties() {
     let payload = json!({
@@ -619,6 +640,7 @@ fn calendar_event_forward_compatibility_with_unknown_statuses_and_properties() {
     );
 }
 
+#[cfg(feature = "calendars")]
 #[test]
 fn calendar_conformance_required_vs_optional_fields() {
     let minimal_calendar = json!({
@@ -646,6 +668,7 @@ fn calendar_conformance_required_vs_optional_fields() {
 // draft-ietf-jmap-tasks & RFC 8984: Task & TaskList Conformance
 // ===========================================================================
 
+#[cfg(feature = "calendars")]
 #[test]
 fn task_forward_compatibility_with_unknown_statuses_and_properties() {
     let payload = json!({
@@ -677,6 +700,7 @@ fn task_forward_compatibility_with_unknown_statuses_and_properties() {
     assert_eq!(task.extra["telemetryKey"], "TM-889900");
 }
 
+#[cfg(feature = "calendars")]
 #[test]
 fn task_list_conformance_required_vs_optional_fields() {
     let minimal_list = json!({
@@ -701,6 +725,7 @@ fn task_list_conformance_required_vs_optional_fields() {
 // RFC 9670: Principals & Sharing Conformance
 // ===========================================================================
 
+#[cfg(feature = "principals")]
 #[test]
 fn principal_forward_compatibility_with_unknown_types_and_capabilities() {
     let payload = json!({
@@ -757,6 +782,7 @@ fn principal_forward_compatibility_with_unknown_types_and_capabilities() {
 // Standard RFC Constants Coverage & Verification
 // ===========================================================================
 
+#[cfg(all(feature = "calendars", feature = "contacts", feature = "mail"))]
 #[test]
 fn standard_rfc_capability_and_role_constants_exact_values() {
     // Core & Capabilities
@@ -895,6 +921,7 @@ fn rfc9661_sieve_script_and_validation_forward_compatibility() {
 // RFC 8984 JSCalendar Group & Capability Conformance
 // ===========================================================================
 
+#[cfg(all(feature = "calendars", feature = "mail"))]
 #[test]
 fn rfc8984_calendar_group_and_capabilities_forward_compatibility() {
     use jmap_proto::calendars::{CalendarGroup, CalendarPreferencesCapability};
@@ -982,6 +1009,7 @@ fn rfc8984_calendar_group_and_capabilities_forward_compatibility() {
 // draft-ietf-jmap-calendars-33 §5.9.2, §7: Scheduling, Notifications & Replies
 // ===========================================================================
 
+#[cfg(feature = "principals")]
 #[test]
 fn calendar_scheduling_and_notifications_forward_compatibility() {
     use jmap_proto::calendars::{
@@ -1216,6 +1244,7 @@ fn calendar_scheduling_and_notifications_forward_compatibility() {
     assert_eq!(share_filter.extra["includeSubscribed"], true);
 }
 
+#[cfg(feature = "principals")]
 #[test]
 fn principals_owner_and_share_notification_forward_compatibility() {
     use jmap_proto::methods::SetResponse;
@@ -1419,6 +1448,7 @@ fn push_subscription_verification_and_state_change_forward_compatibility() {
     assert_eq!(sc.extra["pushedAt"], "2026-08-30T14:22:00Z");
 }
 
+#[cfg(all(feature = "mail", feature = "principals"))]
 #[test]
 fn rfc8620_standard_error_and_enum_constants_exact_values() {
     use jmap_proto::blob::blob_set_error;
@@ -1537,6 +1567,7 @@ fn rfc8620_standard_error_and_enum_constants_exact_values() {
     assert_eq!(quota_set_error::OVER_QUOTA, "overQuota");
 }
 
+#[cfg(feature = "mail")]
 #[test]
 fn rfc9219_smime_signature_verification_forward_compatibility() {
     use jmap_proto::mail::{Email, EmailQueryFilter, smime_status};
@@ -2058,6 +2089,7 @@ fn filenode_and_refplus_forward_compatibility_and_conformance() {
     assert_eq!(filenode_set_error::INVALID_NODE_TYPE, "invalidNodeType");
 }
 
+#[cfg(feature = "mail")]
 #[test]
 fn metadata_and_mail_sharing_forward_compatibility_and_conformance() {
     use jmap_proto::metadata::MetadataFilterCondition;
@@ -2206,6 +2238,7 @@ fn metadata_and_mail_sharing_forward_compatibility_and_conformance() {
     assert_eq!(CAPABILITY_MAIL_SHARE, "urn:ietf:params:jmap:mail:share");
 }
 
+#[cfg(all(feature = "contacts", feature = "mail", feature = "principals"))]
 #[test]
 fn participant_identity_availability_and_webpush_vapid_conformance_and_forward_compatibility() {
     use jmap_proto::calendars::{
@@ -2336,6 +2369,7 @@ fn participant_identity_availability_and_webpush_vapid_conformance_and_forward_c
     assert_eq!(set::CANNOT_DESTROY_DEFAULT, "cannotDestroyDefault");
 }
 
+#[cfg(all(feature = "contacts", feature = "mail", feature = "principals"))]
 #[test]
 fn vacation_response_capability_and_unknown_data_type_conformance() {
     use jmap_proto::blob::{BlobInfo, UploadBlobResult};

@@ -1,12 +1,19 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+#![cfg_attr(
+    not(all(feature = "mail", feature = "contacts", feature = "principals")),
+    allow(unused_imports, dead_code)
+)]
+
 use std::collections::BTreeMap;
 
+#[cfg(feature = "calendars")]
 use jmap_proto::calendars::CalendarEvent;
 use jmap_proto::error::SetError;
 use jmap_proto::id::Id;
 use jmap_proto::methods::SetRequest;
+#[cfg(feature = "principals")]
 use jmap_proto::principals::{
     BusyPeriod, GetAvailabilityRequest, GetAvailabilityResponse, Principal,
     PrincipalAvailabilityCapability, PrincipalQueryFilter, PrincipalsCapability,
@@ -20,6 +27,7 @@ use jmap_proto::sieve::{
 use jmap_proto::state::UtcDate;
 use serde_json::json;
 
+#[cfg(feature = "principals")]
 #[test]
 fn principal_builders_and_properties() {
     let mut capabilities = BTreeMap::new();
@@ -90,6 +98,7 @@ fn principal_builders_and_properties() {
     assert_eq!(roundtripped, principal);
 }
 
+#[cfg(feature = "principals")]
 #[test]
 fn principal_query_filter_builders_and_properties() {
     let filter = PrincipalQueryFilter::email("alice@example.com")
@@ -110,6 +119,7 @@ fn principal_query_filter_builders_and_properties() {
     assert_eq!(roundtripped, filter);
 }
 
+#[cfg(feature = "principals")]
 #[test]
 fn get_availability_request_and_response() {
     let request = GetAvailabilityRequest::new(
@@ -168,6 +178,7 @@ fn get_availability_request_and_response() {
     assert_eq!(roundtripped_resp, response);
 }
 
+#[cfg(feature = "principals")]
 #[test]
 fn share_notification_builders_and_properties() {
     let mut extra = BTreeMap::new();
@@ -229,6 +240,7 @@ fn share_notification_builders_and_properties() {
     assert_eq!(roundtripped, notification);
 }
 
+#[cfg(feature = "principals")]
 #[test]
 fn share_notification_query_filter_builders_and_properties() {
     let mut extra = BTreeMap::new();
@@ -262,6 +274,7 @@ fn share_notification_query_filter_builders_and_properties() {
     assert_eq!(roundtripped, filter);
 }
 
+#[cfg(feature = "principals")]
 #[test]
 fn principals_capabilities_and_constants() {
     let mut cap_extra = BTreeMap::new();

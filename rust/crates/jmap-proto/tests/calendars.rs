@@ -1121,6 +1121,7 @@ fn calendar_preferences_capability_accessor() {
     );
 }
 
+#[cfg(feature = "principals")]
 #[test]
 fn calendar_event_notification_roundtrip_and_builders() {
     use jmap_proto::calendars::{

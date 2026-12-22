@@ -12,6 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- The tests build and pass with any set of features, also without the default
+  features.
+
 ## [0.9.0] - 2026-12-22
 
 ### Changed
