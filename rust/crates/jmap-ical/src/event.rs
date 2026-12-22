@@ -554,22 +554,19 @@ pub const PARTICIPANT_KINDS: [(&str, &str); 4] = [
     ("location", "ROOM"),
 ];
 
-/// The JSCalendar properties this mapping covers, and therefore the only ones
-/// a save may name in a `CalendarEvent/set` update patch.
+/// The JSCalendar properties that this mapping covers. When you save an edited
+/// iCalendar object, change only these properties on the server.
 ///
-/// Five are covered *conditionally*: see [`maps_locations`],
+/// The mapping covers five of them only in part. [`maps_locations`],
 /// [`maps_virtual_locations`], [`maps_alerts`], [`maps_recurrence_rule`] and
-/// [`maps_recurrence_override`], which say when a save may name them.
+/// [`maps_recurrence_override`] say whether the iCalendar object showed the
+/// value.
 ///
-/// `locations`, `virtualLocations` and `links` are also the three properties
-/// named *into* rather than replaced: a save patches `locations/<key>/name`,
-/// `virtualLocations/<key>/uri` and `links/<key>/href`, so the rest of the entry
-/// stays. See `X_JMAP_KEY`, which is how a line says which entry it was drawn
-/// from. `links` is conditional too, per entry rather than per property: see
-/// `jmap_cal_sync::patch`, which is where the condition lives, since it is about
-/// which entry a patch path can reach. `participants` is named into as well, one
-/// guest at a time, under the key the server files each address under.
-pub const MAPPED_PROPERTIES: [&str; 20] = [
+/// For `locations`, `virtualLocations`, `links` and `participants`, patch the
+/// members of an entry (`locations/<key>/name`), not the whole entry. The entry
+/// can have members that iCalendar does not show. An `X-JMAP-KEY` parameter
+/// carries the key of the entry.
+pub const MAPPED_PROPERTIES: &[&str] = &[
     "title",
     "description",
     "start",
@@ -592,35 +589,16 @@ pub const MAPPED_PROPERTIES: [&str; 20] = [
     "organizerCalendarAddress",
 ];
 
-/// The event properties an edited instance may restate, and therefore the only
-/// keys (besides `excluded`) a `recurrenceOverrides` PatchObject may hold for
-/// [`maps_recurrence_override`] to call it covered.
+/// The event properties that one occurrence of a series can restate.
 ///
-/// `timeZone` is here because iCalendar states a zone per property rather than
-/// per document: the instance's own `DTSTART` carries its own `TZID`, so an
-/// occurrence the user moved into another zone has a spelling of its own, and
-/// one with no `TZID` at all is the floating instance a null asks for.
+/// [`maps_recurrence_override`] accepts only these keys, and `excluded`, in a
+/// `recurrenceOverrides` patch. An occurrence has its own `VEVENT`, which states
+/// each of these properties again. `locations` and `participants` count only when
+/// the `LOCATION` and `ATTENDEE` lines state the whole value.
 ///
-/// `keywords` is here because a `CATEGORIES` line is drawn whole and the
-/// instance has one of its own, so the tags an occurrence is filed under are
-/// stated where that occurrence is. `locations` and `participants` are here for
-/// the same reason, but only when the instance's `LOCATION` and `ATTENDEE` lines
-/// state them whole (see [`restated_exactly`]); a pointer into the series entry
-/// is resolved first (see [`override_fields`]).
-///
-/// `alerts` is here for the same reason as `keywords`, one component down: an
-/// instance's `VALARM`s are drawn whole on its own component, so the reminders one
-/// occurrence has are stated where that occurrence is. It is also the only
-/// restated property whose coverage the *series* decides: RFC 8984 §4.5.1's
-/// `useDefaultAlerts` is not itself restatable, so it holds for every instance,
-/// and an occurrence whose reminders nothing reads has none to write; see
-/// [`maps_recurrence_override`], which is asked of the event for that one reason.
-///
-/// `color` is here because the instance has its own `COLOR` line.
-///
-/// `showWithoutTime` is absent, one step further out: see
-/// `shows_without_time`, which is decided once for the whole document.
-pub const OVERRIDE_PROPERTIES: [&str; 14] = [
+/// `useDefaultAlerts` and `showWithoutTime` are not here, because they apply to
+/// the whole series.
+pub const OVERRIDE_PROPERTIES: &[&str] = &[
     "title",
     "description",
     "start",
@@ -637,7 +615,7 @@ pub const OVERRIDE_PROPERTIES: [&str; 14] = [
     "participants",
 ];
 
-/// Whether `locations` can be faithfully updated in place by a save patch.
+/// Whether an iCalendar object can show `locations` well enough to save an edit.
 ///
 /// Returns true if the map has at most one non-empty string-named location entry.
 pub fn maps_locations(locations: &BTreeMap<String, Value>) -> bool {
@@ -651,7 +629,7 @@ pub fn maps_locations(locations: &BTreeMap<String, Value>) -> bool {
         && matches!(location.get("name"), None | Some(Value::String(_)))
 }
 
-/// Whether `virtualLocations` can be faithfully updated in place by a save patch.
+/// Whether an iCalendar object can show `virtualLocations` well enough to save an edit.
 ///
 /// Returns true if all entries have non-empty keys, valid conference URIs, and valid features.
 pub fn maps_virtual_locations(locations: &BTreeMap<String, Value>) -> bool {
@@ -1474,9 +1452,8 @@ fn parse_text_media_type(raw: &str, allow_params: bool) -> Option<String> {
 /// `descriptionContentType` (RFC 8984 §4.2.2), or `None` when omitted,
 /// `"text/plain"`, or invalid.
 ///
-/// Sync code can compare this against `event.extra.get("descriptionContentType")`
-/// to clear stale `"text/html"` when a user edits a description as plain text
-/// while keeping server metadata intact when the description did not change.
+/// Compare it with `event.extra.get("descriptionContentType")` to clear an old
+/// `"text/html"` when an edit made the description plain text.
 pub fn description_content_type(event: &CalendarEvent) -> Option<String> {
     let raw = event.extra.get("descriptionContentType")?.as_str()?;
     parse_text_media_type(raw, true).filter(|ct| ct != "text/plain")
@@ -2272,6 +2249,10 @@ pub fn writable(rule: &RecurrenceRule) -> bool {
 }
 
 /// Renders a [`CalendarEvent`] as an iCalendar `VCALENDAR` string.
+///
+/// The text leaves out data that iCalendar cannot carry. A recurrence rule with
+/// an end date in a named time zone needs the time zone database of the system.
+/// Without the database, the text can have no `RRULE`.
 pub fn event_to_ical(event: &CalendarEvent) -> String {
     event_calendar(event, None).to_ics()
 }
@@ -3528,23 +3509,21 @@ pub fn param_text(value: &ICalendarParameterValue) -> String {
     }
 }
 
-/// Read an iCalendar object into a calendar event.
+/// Reads an iCalendar object into a calendar event.
 ///
-/// The series is the `VEVENT` **without** a `RECURRENCE-ID`, found by that
-/// rather than by position: EDS hands a save every instance of one uid it holds,
-/// in no promised order, and taking the first component would read a single
-/// edited day as if it were the whole series. The rest become
-/// `recurrenceOverrides` entries: see `read_overrides`.
+/// The series is the `VEVENT` without a `RECURRENCE-ID`, at any position. The
+/// other `VEVENT`s become `recurrenceOverrides` entries. If all `VEVENT`s have a
+/// `RECURRENCE-ID`, the first one is read as the event and the others are
+/// dropped: use [`read_occurrences`] for such a document.
 ///
-/// A document holding *nothing but* detached instances has no series to attach
-/// them to, so the first component is read as the event it describes and the
-/// others are dropped. There is nothing better available: JSCalendar says
-/// "this instance differs" only relative to a series.
+/// The `id` of the event is the `UID` of the component. For a component that did
+/// not come from [`event_to_ical`], that is not a JMAP id: remove it before you
+/// create the event on a server.
 ///
-/// The `id` is whatever the component's `UID` says, which for an event
-/// Evolution has just created is a locally invented string rather than a JMAP
-/// id: the caller knows which case it is in and must drop it before sending
-/// a create.
+/// # Errors
+///
+/// Returns an error if the text is not one complete iCalendar object, nests
+/// components deeper than [`MAX_DEPTH`], or has no `VEVENT`.
 pub fn ical_to_event(text: &str) -> Result<CalendarEvent, ICalError> {
     let calendar = parse_ical(text)?;
     let components = &calendar.components;
@@ -3569,15 +3548,14 @@ pub fn ical_to_event(text: &str) -> Result<CalendarEvent, ICalError> {
     Ok(event)
 }
 
-/// Reads the series component's own `CREATED` and `SEQUENCE` (RFC 5545
-/// §3.8.7.1, §3.8.7.4).
+/// Reads the `CREATED` and `SEQUENCE` of the series (RFC 5545 §3.8.7.1, §3.8.7.4).
 ///
-/// `read_vevent` always reads these as `None`: once the server holds the
-/// event, they are its own record and a later save must not send them back.
-/// A create has no server copy yet, so the values the document states (what
-/// the user typed, or what another client last set) are the only values
-/// there are. The caller reads them here and applies them to the event it
-/// sends, only on create.
+/// [`ical_to_event`] leaves both out, because the server owns them once it holds
+/// the event. Use these values only when you create an event on a server.
+///
+/// # Errors
+///
+/// Returns the same errors as [`ical_to_event`].
 pub fn creation_metadata(text: &str) -> Result<(Option<String>, Option<u32>), ICalError> {
     let calendar = parse_ical(text)?;
     let components = &calendar.components;
@@ -4000,20 +3978,13 @@ pub fn referred_zones(event: &CalendarEvent) -> impl Iterator<Item = &str> {
         .flatten()
 }
 
-/// Drop every `timeZones` entry the event no longer refers to.
+/// Drops every `timeZones` entry that the event and its occurrences do not use.
 ///
-/// A §4.7.2 entry nothing names is a claim about a zone the event is not in, so
-/// it is not sent, but "nothing names it" has to be asked of the whole event
-/// rather than of its series alone. A caller that clears an unsendable
-/// [`CalendarEvent::time_zone`] (see [`maps_time_zone`], and `jmap_cal_sync`'s
-/// create path, which is the one caller) used to clear the map with it; that
-/// took the definition of a zone one *occurrence* had been moved into, leaving
-/// the override naming a `TimeZoneId` nothing resolved. RFC 8984 §1.4.8 does not
-/// admit that identifier without its definition, and a server is entitled to
-/// refuse the whole `CalendarEvent/set` over it: costing the user the
-/// appointment rather than the series' zone.
+/// Call it after you clear a [`CalendarEvent::time_zone`] that
+/// [`maps_time_zone`] refuses. An occurrence can use a time zone that the series
+/// does not use, and RFC 8984 §1.4.8 needs the definition of that zone.
 ///
-/// Emptied completely, the map goes away rather than being sent as `{}`.
+/// An empty map becomes `None`.
 pub fn prune_time_zones(event: &mut CalendarEvent) {
     let referred: BTreeSet<String> = referred_zones(event).map(str::to_owned).collect();
     let Some(definitions) = event.time_zones.as_mut() else {

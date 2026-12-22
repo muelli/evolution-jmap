@@ -26,11 +26,12 @@ use crate::event::{
     parse_ical, restricted_name,
 };
 
-/// Fallback filename matching EDS's `e_cal_meta_backend_store_inline_attachments_sync`.
+/// The filename of an attachment that states none. Evolution uses the same name.
 pub const DEFAULT_FILENAME: &str = "attachment.dat";
 
 /// One inline binary `ATTACH` extracted from an iCalendar `VEVENT`.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct InlineAttachment {
     /// Original `X-JMAP-KEY` parameter, when present and valid as a JSCalendar id.
     pub key: Option<String>,
@@ -43,7 +44,17 @@ pub struct InlineAttachment {
 }
 
 impl InlineAttachment {
-    /// Safe filename for display, JMAP `title`, and matching across EDS round trips.
+    /// An attachment with this content and no key, filename, or media type.
+    pub fn new(data: Vec<u8>) -> Self {
+        Self {
+            key: None,
+            filename: None,
+            content_type: None,
+            data,
+        }
+    }
+
+    /// Safe filename for display, JMAP `title`, and matching.
     pub fn effective_filename(&self) -> String {
         self.filename
             .as_deref()
@@ -55,6 +66,7 @@ impl InlineAttachment {
 /// One JMAP `blobId` link whose bytes have been downloaded for rendering as an
 /// inline binary `ATTACH` property.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ResolvedAttachment {
     /// Key in `CalendarEvent.links`.
     pub key: String,
@@ -62,10 +74,27 @@ pub struct ResolvedAttachment {
     pub filename: String,
     /// Media type to write as `FMTTYPE` when it is a bare `type/subtype`.
     pub content_type: Option<String>,
-    /// Size in octets to write as `SIZE`.
-    pub size: u64,
     /// Raw attachment octets.
     pub data: Vec<u8>,
+}
+
+impl ResolvedAttachment {
+    /// The content of the link `key` in `CalendarEvent.links`, with no media type.
+    pub fn new(key: impl Into<String>, filename: impl Into<String>, data: Vec<u8>) -> Self {
+        Self {
+            key: key.into(),
+            filename: filename.into(),
+            content_type: None,
+            data,
+        }
+    }
+
+    /// Sets the media type to write as `FMTTYPE`.
+    #[must_use]
+    pub fn with_content_type(mut self, content_type: impl Into<String>) -> Self {
+        self.content_type = Some(content_type.into());
+        self
+    }
 }
 
 /// Returns a safe single-component filename for `FILENAME` and JMAP `title`.
@@ -101,6 +130,10 @@ pub fn valid_media_type(media_type: &str) -> Option<&str> {
 ///
 /// Recognizes `ATTACH` lines carrying `VALUE=BINARY` or a binary value.
 /// Plain URI `ATTACH` lines (`https:`, `file:`, `data:`) are ignored here.
+///
+/// # Errors
+///
+/// Returns the same errors as [`ical_to_event`](crate::ical_to_event).
 pub fn read_inline_attachments(icalendar: &str) -> Result<Vec<InlineAttachment>, ICalError> {
     let calendar = parse_ical(icalendar)?;
     let vevents: Vec<_> = calendar
@@ -217,7 +250,7 @@ pub fn drawn_inline_attachment(attachment: &ResolvedAttachment) -> ICalendarEntr
     {
         entry = entry.with_named_param("FMTTYPE", media);
     }
-    entry = entry.with_named_param("SIZE", &attachment.size.to_string());
+    entry = entry.with_named_param("SIZE", &attachment.data.len().to_string());
     if names_map_entry(&attachment.key) {
         entry = entry.with_named_param(X_JMAP_KEY, &attachment.key);
     }

@@ -397,22 +397,16 @@ fn detached_occurrence_inline_attachments_read_and_write_round_trip() {
         )]
         .into(),
     );
-    let master_resolved = vec![ResolvedAttachment {
-        key: "m1".to_owned(),
-        filename: "master.txt".to_owned(),
-        content_type: Some("text/plain".to_owned()),
-        size: 6,
-        data: b"master".to_vec(),
-    }];
+    let master_resolved = vec![
+        ResolvedAttachment::new("m1", "master.txt", b"master".to_vec())
+            .with_content_type("text/plain"),
+    ];
     let occ_resolved = BTreeMap::from([(
         "2026-01-22T10:00:00".to_owned(),
-        vec![ResolvedAttachment {
-            key: "o1".to_owned(),
-            filename: "week2.txt".to_owned(),
-            content_type: Some("text/plain".to_owned()),
-            size: 5,
-            data: b"week2".to_vec(),
-        }],
+        vec![
+            ResolvedAttachment::new("o1", "week2.txt", b"week2".to_vec())
+                .with_content_type("text/plain"),
+        ],
     )]);
 
     let rendered = event_to_ical_with_all_attachments(&event, &master_resolved, &occ_resolved);
