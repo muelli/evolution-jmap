@@ -234,8 +234,10 @@ let server = MockServer::builder()
 ## Feature flags
 
 - `sieve-parse` (default): checks Sieve scripts with the `sieve-rs` parser.
-  Without it, the server uses a smaller built-in check. `jmap-mockd` needs this
-  feature.
+  Without it, the server uses a smaller built-in check.
+- `cli` (default): builds the `jmap-mockd` program with clap. It also turns on
+  `sieve-parse`. Tests that use only the library can set
+  `default-features = false` and do not build clap.
 
 ## Minimum Supported Rust Version
 

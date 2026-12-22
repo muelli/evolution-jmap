@@ -12,7 +12,14 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-22
+
 ### Changed
+- First release on crates.io. From this release on, the crate gets its version
+  numbers independently of the evolution-jmap plugin.
+- The package contains the license text.
+- `examples/client_smoke.rs` sends a plain HTTP request and checks the mock state
+  with `MockServer::with_account`. It no longer uses `evolution-jmap-client`.
 - The crate description, the README, and the crate documentation say what the
   crate is for, show how to use it from Rust and from `jmap-mockd`, and give the
   seed file format. Every public item has documentation. The README examples
@@ -38,15 +45,6 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   Stalwart does.
 - `MockServerBuilder::created_collections_not_shareable` gives each new
   `AddressBook` and `Calendar` every owner right in `myRights` except `mayShare`.
-
-## [0.9.0] - 2026-12-16
-
-### Changed
-- First release on crates.io. From this release on, the crate gets its version
-  numbers independently of the evolution-jmap plugin.
-- The package contains the license text.
-- `examples/client_smoke.rs` sends a plain HTTP request and checks the mock state
-  with `MockServer::with_account`. It no longer uses `evolution-jmap-client`.
 
 ## [0.8.2-rc.2] - 2026-12-16
 
