@@ -127,6 +127,34 @@ fn a_revoked_shared_account_drops_out_of_the_merge_instead_of_failing_the_listin
 }
 
 #[test]
+fn a_share_granted_after_the_first_listing_shows_on_the_next_check() {
+    let fixture = Fixture::start();
+    fixture.seed_mailbox("Inbox", Some("inbox"));
+
+    let sync = fixture.sync();
+    let (state, _) = sync.folder_tree_with_shared().unwrap();
+
+    // A new grant adds an account to the session, so the server moves its
+    // `sessionState`. Only the next response tells the client.
+    {
+        let state = fixture.server.state();
+        let mut state = state.lock().unwrap();
+        let sharer = state.add_account(Id::new("A2"), "Bob");
+        sharer.is_personal = false;
+        sharer.seed_mailbox("Projects", None);
+        state.session_state += 1;
+    }
+
+    let tree = match sync.folder_tree_since(&state).unwrap() {
+        FolderUpdate::Rebuilt { tree, .. } => tree,
+        FolderUpdate::Unchanged(state) => {
+            panic!("the new share was missed, the listing stayed at {state}")
+        }
+    };
+    assert!(tree.find("Shared/Bob/Projects").is_some());
+}
+
+#[test]
 fn nothing_changing_anywhere_skips_the_full_rebuild() {
     let fixture = Fixture::start();
     fixture.seed_mailbox("Inbox", Some("inbox"));

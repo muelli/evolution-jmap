@@ -244,6 +244,10 @@ impl MailSync {
     /// [`MailSync::folder_tree_since`] can skip the rebuild entirely when
     /// neither the primary account nor any shared account moved.
     fn shared_accounts_changed(&self, known: &SharedStates) -> Result<bool, SyncError> {
+        // A new grant shows first as the `sessionState` of the call just made.
+        if self.client.is_session_stale() {
+            self.client.refresh_session()?;
+        }
         let shared = shared_mail_accounts(&self.client.session());
         let since: Vec<(Id, State)> = {
             let known = &known.0;
