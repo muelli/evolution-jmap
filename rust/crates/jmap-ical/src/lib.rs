@@ -83,3 +83,8 @@ pub use event::{
     windows_time_zone_to_iana,
 };
 pub use freebusy::{busy_periods_to_vfreebusy, free_busy_type};
+
+/// Compiles and runs the examples of the README.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+pub struct ReadmeDoctests;
