@@ -85,8 +85,7 @@ use eds_sys::{
     EClientError, ESource, ESourceAuthentication, ESourceResource, ESourceSecurity,
     e_client_error_create, e_source_authentication_dup_host, e_source_authentication_dup_method,
     e_source_authentication_dup_user, e_source_authentication_get_port,
-    e_source_authentication_get_type, e_source_resource_dup_identity, e_source_resource_get_type,
-    e_source_security_get_secure, e_source_security_get_type,
+    e_source_resource_dup_identity, e_source_security_get_secure,
 };
 use eds_sys::{EBackend, e_backend_get_source, e_backend_get_type, e_source_get_uid};
 use glib_sys::GError;
@@ -124,20 +123,14 @@ pub struct AuthFields {
 /// This can run on a worker thread while the main loop frees an old string
 /// in a setter. Thus each string read uses a `dup_` getter.
 ///
+/// The class init of `ESource` registers each built-in extension type. Thus
+/// `extension_if_present` finds them without a GType reference here.
+///
 /// # Safety
 ///
 /// `source` must be a valid `ESource` that stays alive for the call. This
 /// function only reads it.
 pub unsafe fn read_auth(source: *mut ESource) -> AuthFields {
-    // `e_source_has_extension` finds an extension through the registered
-    // children of `E_TYPE_SOURCE_EXTENSION`. A reference to the GType
-    // registers a type that nothing in this process used yet.
-    // SAFETY: no arguments, and the type system initializes itself.
-    unsafe {
-        e_source_authentication_get_type();
-        e_source_security_get_type();
-    }
-
     // SAFETY: the source is valid by this function's contract, and the name
     // is a header constant.
     let secure = match unsafe {
@@ -305,10 +298,6 @@ impl SourceConfig {
         // own contract.
         let auth = unsafe { read_auth(source) };
 
-        // `e_source_has_extension` cannot find an extension type that nothing
-        // has referenced yet. A reference to the GType registers it.
-        // SAFETY: no arguments, and the type system initializes itself.
-        unsafe { e_source_resource_get_type() };
         // Use the same `extension_if_present` guard as `read_auth`. A source
         // read for diagnostics or validation must not get an empty
         // `[Resource]` group only because something read it.
@@ -515,11 +504,7 @@ pub unsafe fn destination_address(source: *mut ESource) -> Option<(String, u16)>
     // which the caller does not own, must keep its account file.
     // SAFETY: a valid source, by this function's contract.
     let AuthFields { host, port, .. } = unsafe { read_auth(source) };
-    let host = host?;
-    if host.is_empty() {
-        return None;
-    }
-    Some((host, if port == 0 { 443 } else { port }))
+    Some((host?, if port == 0 { 443 } else { port }))
 }
 
 /// The `ESource` for which EDS constructed `backend`, or NULL if `backend` is

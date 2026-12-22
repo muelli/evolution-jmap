@@ -470,6 +470,59 @@ fn a_source_without_an_identity_names_no_account_and_no_collection() {
     assert_eq!(config.collection_id(), None);
 }
 
+#[test]
+fn from_source_carries_the_rebase_opt_in_of_the_account() {
+    // An account behind a tunnel connects only with the rebase on. A config
+    // that drops the opt-in connects to the host the tunnel hides.
+    let plain = TestSource::new().host("jmap.example.com");
+    let opted_in = TestSource::new().host("jmap.example.com");
+    // SAFETY: a live source.
+    unsafe { jmap_backend_core::rebase::write(opted_in.0.as_ptr(), true) };
+
+    assert!(!plain.config().expect("a valid source").rebase_urls);
+    assert!(opted_in.config().expect("a valid source").rebase_urls);
+}
+
+/// A concrete subclass of the abstract `EBackend`, with no vfuncs of its own.
+fn plain_backend_type() -> glib_sys::GType {
+    static TYPE: std::sync::OnceLock<glib_sys::GType> = std::sync::OnceLock::new();
+    // SAFETY: a new type name and the struct sizes of the parent type.
+    *TYPE.get_or_init(|| unsafe {
+        gobject_sys::g_type_register_static_simple(
+            eds_sys::e_backend_get_type(),
+            c"JmapTestPlainBackend".as_ptr(),
+            size_of::<eds_sys::EBackendClass>() as u32,
+            None,
+            size_of::<eds_sys::EBackend>() as u32,
+            None,
+            0,
+        )
+    })
+}
+
+#[test]
+fn backend_source_gives_the_source_that_a_real_backend_was_made_for() {
+    let source = TestSource::new().host("jmap.example.com");
+    // SAFETY: `source` is a construct property of `EBackend` that takes an
+    // `ESource`, and the NULL name ends the property list.
+    let backend = unsafe {
+        gobject_sys::g_object_new(
+            plain_backend_type(),
+            c"source".as_ptr(),
+            source.0.as_ptr(),
+            std::ptr::null::<std::ffi::c_char>(),
+        )
+    };
+    assert!(!backend.is_null());
+
+    // SAFETY: `backend` is a live `EBackend`.
+    let found = unsafe { jmap_backend_core::source::backend_source(backend.cast()) };
+    assert_eq!(found, source.0.as_ptr());
+
+    // SAFETY: the only reference of this test.
+    unsafe { gobject_sys::g_object_unref(backend) };
+}
+
 /// A source that two threads share, as the backend's worker thread and the
 /// main loop share it in EDS.
 struct Shared(*mut ESource);
