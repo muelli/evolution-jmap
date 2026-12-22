@@ -344,6 +344,20 @@ impl PushRefresh {
         types: Vec<String>,
         refresh: impl Fn(&[String]) + Send + 'static,
     ) -> Self {
+        Self::start_accounts(url, headers, vec![account_id], types, refresh)
+    }
+
+    /// Like [`PushRefresh::start`], for a `StateChange` that names any of
+    /// `accounts`. Each account keeps its own last state string per type.
+    /// `refresh` receives each matched type one time, also when several
+    /// accounts name it.
+    pub fn start_accounts(
+        url: String,
+        headers: Vec<(String, String)>,
+        accounts: Vec<Id>,
+        types: Vec<String>,
+        refresh: impl Fn(&[String]) + Send + 'static,
+    ) -> Self {
         let cancel = CancelFlag::new();
         let headers = SharedHeaders::new(headers);
         let subscription = EventSourceSubscription::start(url, headers.clone(), cancel.clone());
@@ -354,7 +368,7 @@ impl PushRefresh {
             drop_conn,
             true,
             false,
-            account_id,
+            accounts,
             types,
             move || {
                 Some(match subscription.recv_item_timeout(POLL_INTERVAL)? {
@@ -369,7 +383,7 @@ impl PushRefresh {
 
     fn from_websocket(
         subscription: WebSocketPushSubscription,
-        account_id: Id,
+        accounts: Vec<Id>,
         types: Vec<String>,
         refresh: impl Fn(&[String]) + Send + 'static,
     ) -> Self {
@@ -382,7 +396,7 @@ impl PushRefresh {
             drop_conn,
             true,
             true,
-            account_id,
+            accounts,
             types,
             move || {
                 Some(match subscription.recv_item_timeout(POLL_INTERVAL)? {
@@ -400,7 +414,7 @@ impl PushRefresh {
     /// does not send again the changes of the time without a socket.
     fn from_unified(
         subscription: UnifiedPushSubscription,
-        account_id: Id,
+        accounts: Vec<Id>,
         types: Vec<String>,
         refresh: impl Fn(&[String]) + Send + 'static,
     ) -> Self {
@@ -413,7 +427,7 @@ impl PushRefresh {
             drop_conn,
             false,
             true,
-            account_id,
+            accounts,
             types,
             move || {
                 if let Some(event) = gaps.take() {
@@ -437,7 +451,7 @@ impl PushRefresh {
         drop_conn: Box<dyn Fn() + Send + Sync>,
         owns_socket: bool,
         is_websocket: bool,
-        account_id: Id,
+        accounts: Vec<Id>,
         types: Vec<String>,
         mut recv_next: impl FnMut() -> Option<PushEvent> + Send + 'static,
         refresh: impl Fn(&[String]) + Send + 'static,
@@ -446,12 +460,14 @@ impl PushRefresh {
         let pump = {
             let cancel = cancel.clone();
             thread::spawn(move || {
-                let mut last_state: BTreeMap<String, State> = BTreeMap::new();
+                // The first account names the subscription in the log.
+                let account_id = accounts.first().cloned().unwrap_or_else(|| Id::new(""));
+                let mut last_state = BTreeMap::new();
                 let mut gap = GapRefresh::default();
                 while !cancel.is_cancelled() {
                     match recv_next() {
                         Some(PushEvent::State(change)) => {
-                            let matched = concerns(&change, &account_id, &types, &mut last_state);
+                            let matched = concerns_any(&change, &accounts, &types, &mut last_state);
                             if !matched.is_empty() {
                                 tracing::debug!(
                                     account_id = account_id.as_str(),
@@ -524,8 +540,47 @@ impl PushRefresh {
         ws_timeouts: WebSocketPushTimeouts,
         refresh: impl Fn(&[String]) + Send + 'static,
     ) -> Option<Self> {
+        Self::start_for_client_accounts_with_timeouts(
+            client,
+            std::slice::from_ref(account_id),
+            types,
+            ws_timeouts,
+            refresh,
+        )
+    }
+
+    /// Like [`PushRefresh::start_for_client`], for a `StateChange` that names
+    /// any of `accounts` (see [`PushRefresh::start_accounts`]). Returns `None`
+    /// for an empty `accounts`, and when any of them is on a Cyrus server.
+    pub fn start_for_client_accounts(
+        client: &Client,
+        accounts: &[Id],
+        types: &[&str],
+        refresh: impl Fn(&[String]) + Send + 'static,
+    ) -> Option<Self> {
+        Self::start_for_client_accounts_with_timeouts(
+            client,
+            accounts,
+            types,
+            WebSocketPushTimeouts::default(),
+            refresh,
+        )
+    }
+
+    fn start_for_client_accounts_with_timeouts(
+        client: &Client,
+        accounts: &[Id],
+        types: &[&str],
+        ws_timeouts: WebSocketPushTimeouts,
+        refresh: impl Fn(&[String]) + Send + 'static,
+    ) -> Option<Self> {
+        let account_id = accounts.first()?;
         let session = client.session();
-        if is_cyrus_account(&session, account_id) {
+        if let Some(cyrus) = accounts
+            .iter()
+            .find(|account| is_cyrus_account(&session, account))
+        {
+            let account_id = cyrus;
             tracing::debug!(
                 account_id = account_id.as_str(),
                 "the account is on a Cyrus server; push stays off for it"
@@ -542,7 +597,7 @@ impl PushRefresh {
                     );
                     return Some(Self::from_unified(
                         subscription,
-                        account_id.clone(),
+                        accounts.to_vec(),
                         type_names,
                         refresh,
                     ));
@@ -565,7 +620,7 @@ impl PushRefresh {
                     );
                     return Some(Self::from_websocket(
                         subscription,
-                        account_id.clone(),
+                        accounts.to_vec(),
                         type_names,
                         refresh,
                     ));
@@ -591,10 +646,10 @@ impl PushRefresh {
             account_id = account_id.as_str(),
             "subscribing to JMAP push over EventSource"
         );
-        Some(Self::start(
+        Some(Self::start_accounts(
             url,
             headers,
-            account_id.clone(),
+            accounts.to_vec(),
             type_names,
             refresh,
         ))
@@ -674,6 +729,27 @@ impl Drop for PushRefresh {
 /// pushes the same state many times causes zero refreshes after the first.
 /// The first time a type appears always counts as a change, because
 /// `last_state` has no value to compare it with yet.
+/// [`concerns`] for each of `accounts`, each with its own last states. A
+/// type that several accounts name is in the result one time, in the order of
+/// its first match.
+fn concerns_any(
+    change: &StateChange,
+    accounts: &[Id],
+    types: &[String],
+    last_state: &mut BTreeMap<Id, BTreeMap<String, State>>,
+) -> Vec<String> {
+    let mut matched: Vec<String> = Vec::new();
+    for account in accounts {
+        let last = last_state.entry(account.clone()).or_default();
+        for name in concerns(change, account, types, last) {
+            if !matched.contains(&name) {
+                matched.push(name);
+            }
+        }
+    }
+    matched
+}
+
 fn concerns(
     change: &StateChange,
     account_id: &Id,
@@ -1026,6 +1102,95 @@ mod tests {
         );
     }
 
+    /// A collection watches the calendars and address books of several
+    /// accounts: its own and each shared one. A push that names any watched
+    /// account runs the action, and a push for an account outside the list
+    /// does not.
+    #[test]
+    fn a_push_for_any_watched_account_runs_the_refresh_action() {
+        let server = jmap_mock::MockServer::builder().start();
+        let url = expand_url(
+            &format!("{}/eventsource", server.origin()),
+            &["Calendar"],
+            false,
+            0,
+        );
+        let seen = Arc::new(Mutex::new(Vec::<Vec<String>>::new()));
+        let sink = Arc::clone(&seen);
+        let _push = PushRefresh::start_accounts(
+            url,
+            Vec::new(),
+            vec![Id::new("a1"), Id::new("shared")],
+            names(&["Calendar"]),
+            move |types: &[String]| sink.lock().unwrap().push(types.to_vec()),
+        );
+
+        server.wait_for_event_source_subscriber(Duration::from_secs(5));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while seen.lock().unwrap().is_empty() {
+            assert!(
+                Instant::now() < deadline,
+                "the first connect gave no refresh"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        server.push_state_change(&change("someone-else", "Calendar"));
+        server.push_state_change(&change("shared", "Calendar"));
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while seen.lock().unwrap().len() < 2 {
+            assert!(
+                Instant::now() < deadline,
+                "a push for the shared account did not refresh"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        thread::sleep(Duration::from_millis(100));
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![names(&["Calendar"]), names(&["Calendar"])],
+            "one refresh for the first connect, one for the shared account, none for the other"
+        );
+    }
+
+    /// Each account has its own last state. The same state string in two
+    /// accounts is two changes, not one.
+    #[test]
+    fn each_watched_account_keeps_its_own_last_state() {
+        let accounts = [Id::new("a1"), Id::new("shared")];
+        let types = names(&["Calendar"]);
+        let mut last = BTreeMap::new();
+        assert_eq!(
+            concerns_any(&change("a1", "Calendar"), &accounts, &types, &mut last),
+            names(&["Calendar"])
+        );
+        assert_eq!(
+            concerns_any(&change("shared", "Calendar"), &accounts, &types, &mut last),
+            names(&["Calendar"])
+        );
+        assert!(concerns_any(&change("a1", "Calendar"), &accounts, &types, &mut last).is_empty());
+    }
+
+    /// Two accounts in one `StateChange` that name the same type give that
+    /// type one time.
+    #[test]
+    fn a_type_that_two_accounts_name_is_matched_once() {
+        let accounts = [Id::new("a1"), Id::new("shared")];
+        let types = names(&["Calendar", "AddressBook"]);
+        let mut changed = BTreeMap::new();
+        for account in ["a1", "shared"] {
+            changed.insert(
+                Id::new(account),
+                BTreeMap::from([("Calendar".to_owned(), State::new("s1"))]),
+            );
+        }
+        let mut last = BTreeMap::new();
+        assert_eq!(
+            concerns_any(&StateChange::new(changed), &accounts, &types, &mut last),
+            names(&["Calendar"])
+        );
+    }
+
     /// The pump-level counterpart of the `concerns` unit tests above: if a
     /// server pushes the same state string two times, exactly one refresh
     /// must occur. A state string that is really different must still cause
@@ -1266,7 +1431,7 @@ mod tests {
             Box::new(|| {}),
             false,
             false,
-            Id::new("a1"),
+            vec![Id::new("a1")],
             Vec::new(),
             move || {
                 let _owned = &subscription;
