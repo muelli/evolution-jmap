@@ -29,8 +29,13 @@ race_top:^e_cache_sqlite_exec_internal$
 # macro reads it atomically. The mutex in g_once_impl orders the real work.
 race_top:^g_once_impl$
 
-# GLib: a static GRWLock creates its pthread lock lazily with a
-# compare-and-exchange, and the fast path reads the pointer with no barrier.
+# GLib: a static GRWLock, GPrivate or GRecMutex makes its pthread object
+# lazily with a compare-and-exchange. A thread that loses reads the pointer
+# again with a plain load, and g_rec_mutex_unlock reads it the same way.
+# ThreadSanitizer counts the failed compare-and-exchange of a third thread
+# as a write. A failed compare-and-exchange only reads, so the report is false.
+# A GLib patch takes the pointer from the compare-and-exchange; remove these
+# three entries when the image has a GLib with that change.
 race_top:^g_rw_lock_reader_lock$
 
 # GLib: a GClosure keeps its counters in bit fields. Writers change them with
@@ -61,14 +66,10 @@ race_top:^g_object_base_class_init$
 # reads again.
 race_top:^freelist_free$
 
-# GLib: g_private_get makes its pthread key lazily with a
-# compare-and-exchange. When it loses the race, it reads the winner's key
-# with a plain load.
+# GLib: the same lazy pthread object as g_rw_lock_reader_lock.
 race_top:^g_private_get$
 
-# GLib: g_rec_mutex_lock makes the pthread lock of a static GRecMutex lazily
-# with a compare-and-exchange. When it loses the race, it reads the winner's
-# lock with a plain load.
+# GLib: the same lazy pthread object as g_rw_lock_reader_lock.
 race_top:^g_rec_mutex_lock$
 
 # GLib: get_tmp_file increments a static counter with no lock. The counter
