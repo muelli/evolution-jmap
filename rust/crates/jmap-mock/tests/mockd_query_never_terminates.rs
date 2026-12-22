@@ -3,8 +3,6 @@
 
 //! Verify hostile `Email/query` flags on standalone `jmap-mockd`.
 
-use std::process::Command;
-
 use serde_json::{Value, json};
 
 mod common;
@@ -45,16 +43,4 @@ fn the_flag_keeps_query_paging_non_terminating() {
     assert_eq!(second["limit"], json!(1));
     assert_eq!(second["ids"].as_array().map(Vec::len), Some(1));
     assert_eq!(second["ids"], first["ids"]);
-}
-
-#[test]
-fn help_lists_the_query_never_terminates_flags() {
-    let output = Command::new(env!("CARGO_BIN_EXE_jmap-mockd"))
-        .arg("--help")
-        .output()
-        .expect("run jmap-mockd --help");
-    let stderr = String::from_utf8(output.stderr).expect("utf8 help output");
-
-    assert!(stderr.contains("--query-page-size"), "{stderr}");
-    assert!(stderr.contains("--query-never-terminates"), "{stderr}");
 }

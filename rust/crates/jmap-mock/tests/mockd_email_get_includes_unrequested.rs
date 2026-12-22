@@ -3,8 +3,6 @@
 
 //! Verify hostile `Email/get` object padding on standalone `jmap-mockd`.
 
-use std::process::Command;
-
 use serde_json::{Value, json};
 
 mod common;
@@ -58,18 +56,4 @@ fn the_flag_makes_email_get_include_unrequested_objects() {
     let response = email_get(&mockd, &["E1"]);
 
     assert_eq!(email_ids(&response), vec!["E1", "E2"]);
-}
-
-#[test]
-fn help_lists_the_email_get_includes_unrequested_flag() {
-    let output = Command::new(env!("CARGO_BIN_EXE_jmap-mockd"))
-        .arg("--help")
-        .output()
-        .expect("run jmap-mockd --help");
-    let stderr = String::from_utf8(output.stderr).expect("utf8 help output");
-
-    assert!(
-        stderr.contains("--email-get-includes-unrequested"),
-        "{stderr}"
-    );
 }

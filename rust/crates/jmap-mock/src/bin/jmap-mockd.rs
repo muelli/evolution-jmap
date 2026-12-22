@@ -425,7 +425,11 @@ fn main() {
                 opts.events = parse_usize(val, "--scale-events needs a number");
                 seed_scale = Some(opts);
             }
-            "--help" | "-h" => usage(""),
+            "--help" | "-h" => {
+                // Ignore a closed pipe, as in `jmap-mockd --help | head`.
+                let _ = std::io::Write::write_all(&mut std::io::stdout(), HELP.as_bytes());
+                return;
+            }
             other => usage(&format!("unknown argument: {other}")),
         }
     }
@@ -896,28 +900,142 @@ fn seed_from_file(server: &MockServer, path: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The text of `--help`; `tests/mockd_help.rs` checks that it lists every option.
+const HELP: &str = r#"Usage: jmap-mockd [OPTION]...
+
+Run a JMAP server for tests on 127.0.0.1 until Ctrl-C or SIGTERM. It keeps
+mail, contacts, and calendars in memory. By default, account A1 belongs to
+alice@example.com and has three mailboxes, two emails, an address book, and
+a calendar. Requests need no sign-in unless --basic, --bearer, or
+--bearer-as is given. With --port 0, read the origin from the JSON on the
+line that starts with "listening:".
+
+These options can be given more than once: --basic, --bearer, --bearer-as,
+--bearer-identity, --without-capability, --delay-method, and --hostile.
+
+Server and sign-in:
+  --port N                    Listen on port N (8080); 0 takes a free port
+  --basic USER:PASS           Accept these HTTP Basic credentials
+  --bearer TOKEN              Accept this bearer token
+  --bearer-as TOKEN:PRINCIPAL
+                              Accept TOKEN as the principal with id PRINCIPAL
+  --bearer-identity TOKEN:EMAIL
+                              Treat TOKEN as the principal that has EMAIL
+  --oauth2                    Serve OAuth 2.0 sign-in that approves at once
+  -h, --help                  Print this help and exit
+
+Session and capabilities:
+  --advertise-origin ORIGIN   Put ORIGIN, not the listener, in session URLs
+  --session-via-redirect      Redirect /.well-known/jmap to /jmap/session
+  --well-known-redirect-to ORIGIN
+                              Redirect /.well-known/jmap to ORIGIN/jmap/session
+  --download-via-redirect-to ORIGIN
+                              Redirect each download to the same path on ORIGIN
+  --without-capability URN    Leave the capability URN out of the session
+  --without-primary-accounts  Leave primaryAccounts out of the session
+  --no-sieve                  Leave the Sieve capability out of the session
+  --sieve-extensions LIST     Advertise these comma-separated Sieve extensions
+  --tasks                     Serve the TaskList and Task methods
+  --websocket                 Serve JMAP over WebSocket on /jmap/ws (RFC 8887)
+  --websocket-idle-limit SECONDS
+                              Like --websocket; close a socket idle for SECONDS
+  --snooze-extension          Accept Email.snoozed (Cyrus mail extension)
+  --max-delayed-send SECONDS  Advertise FUTURERELEASE with this maxDelayedSend
+
+Limits:
+  --calls-in-request N        Allow at most N method calls per request (16)
+  --no-calls-in-request       Allow any number of method calls per request
+  --objects-in-get N          Allow at most N ids per /get call (256)
+  --size-request N            Allow requests of at most N bytes (10000000)
+  --no-size-request           Allow requests of any size
+  --size-upload N             Allow uploads of at most N bytes (50000000)
+  --no-size-upload            Allow uploads of any size
+  --changes-page-size N       Return at most N ids per /changes call
+  --query-page-size N         Cap email, card, and event query pages at N ids
+  --max-contact-size BYTES    Refuse a card over BYTES of JSON as tooLarge
+
+Data and seeding:
+  --seed FILE                 Load the accounts from a JSON file; see README
+  --seed-scale                Seed A1 with generated data for scale tests
+  --scale-mails N             Like --seed-scale, with N emails (100)
+  --scale-mailboxes N         Like --seed-scale, with N mailboxes (20)
+  --scale-contacts N          Like --seed-scale, with N contacts (50)
+  --scale-events N            Like --seed-scale, with N events (25)
+  --share                     Add another user's account A2, partly shared
+  --share-later               Like --share, but A2 shares nothing at first
+
+Protocol faults:
+  --delay-method METHOD:MS    Hold each call of METHOD for MS milliseconds
+  --changes-never-terminates  Make paged /changes never reach the end
+  --stalwart-shaped-unrecognized-changes-state
+                              Refuse an unknown sinceState as invalidArguments
+  --query-never-terminates    Repeat the first Email/query page forever
+  --query-hides-limit         Leave limit out of a capped query page
+  --reject-download-accept-json
+                              Answer 406 to Accept: application/json downloads
+  --shared-account-name-copies-user
+                              Give shared accounts the user's account name
+  --disable-principal-query   Refuse Principal/query as forbidden
+
+Mail, contact, and calendar faults:
+  --email-get-includes-unrequested
+                              Add unrequested emails to Email/get responses
+  --mailbox-get-omits-unnamed-share-with
+                              Leave shareWith out of Mailbox/get unless named
+  --mailbox-get-refuses-all-over-limit
+                              Refuse to get all mailboxes over --objects-in-get
+  --terse-submission-create   Leave identityId and emailId out of submissions
+  --contact-photo-uses-file-uri
+                              Give contact photos a local file: URI
+  --contact-photo-data-uri-as-blob-id
+                              Serve data: URI photos as blobId and mediaType
+  --contact-create-omits-uid  Assign no uid to a new card without one
+  --terse-contact-create      Return only the id of a created card
+  --calendar-event-link-uses-file-uri
+                              Give event links a local file: URI
+  --terse-calendar-event-create
+                              Return only the id of a created event
+  --without-scheduling        Refuse sendSchedulingMessages as invalidArguments
+  --new-collections-default-unsubscribed
+                              Create address books and calendars unsubscribed
+  --terse-collection-create   Leave name out of created books and calendars
+  --id-omitting-collection-create
+                              Leave id out of created books and calendars
+  --reject-collection-create  Refuse new books and calendars as forbidden
+  --sieve-vacation-script     Back VacationResponse with an active Sieve script
+  --sieve-validate-long-error
+                              Refuse trigger-long-error scripts with long text
+
+Hostile modes:
+  --hostile SCENARIO          Misbehave in one of these ways:
+    oversized-response        Answer each API request with about 10 MB
+    deep-json                 Nest the JSON of each response 10,000 deep
+    numbers-out-of-range      Put negative and huge numbers in query results
+    dangerous-ids             Put /, NUL, and control characters in email ids
+    blob-size-mismatch        Report wrong upload sizes; download other bytes
+    session-urls-other-origin
+                              Put session URLs on another origin
+    session-urls-file         Put file: URLs in the session
+    redirect-other-origin     Redirect API requests to another origin (307)
+    wrong-method-call-id      Use method call ids the request did not use
+    duplicate-method-call-id  Give all responses the same method call id
+    out-of-order-responses    Send the method responses in reverse order
+    replayed-response         Answer each API request with the first response
+    state-backwards           Make the session state go backwards
+    eventsource-unknown       Push changes for unknown accounts and types
+    colliding-account-object-ids
+                              Add an account whose object ids clash with A1
+    failing-advertised-capability
+                              Fail every method of an advertised capability
+    invalid-utf8-method-response
+                              Put invalid UTF-8 in a method response
+    invalid-utf8-eventsource  Put invalid UTF-8 in an EventSource line
+    invalid-utf8              Do both invalid-utf8 scenarios above
+"#;
+
+/// Prints `error` and a pointer to `--help`, then exits with status 2.
 fn usage(error: &str) -> ! {
-    if !error.is_empty() {
-        eprintln!("error: {error}\n");
-    }
-    eprintln!(
-        "usage: jmap-mockd [--port N] [--basic user:pass] [--bearer TOKEN] [--bearer-as TOKEN:PRINCIPAL] [--oauth2] \
-         [--without-capability URN] [--no-sieve] [--without-primary-accounts] [--calls-in-request N] [--no-calls-in-request] \
-         [--changes-page-size N] [--changes-never-terminates] [--stalwart-shaped-unrecognized-changes-state] \
-         [--objects-in-get N] [--query-page-size N] [--query-never-terminates] [--query-hides-limit] \
-         [--size-request N] [--no-size-request] [--size-upload N] [--no-size-upload] [--sieve-extensions A,B,C] \
-         [--email-get-includes-unrequested] [--mailbox-get-omits-unnamed-share-with] [--mailbox-get-refuses-all-over-limit] \
-         [--contact-photo-uses-file-uri] [--contact-photo-data-uri-as-blob-id] \
-         [--contact-create-omits-uid] [--calendar-event-link-uses-file-uri] \
-         [--session-via-redirect] [--well-known-redirect-to ORIGIN] [--advertise-origin ORIGIN] \
-         [--shared-account-name-copies-user] [--download-via-redirect-to ORIGIN] [--reject-download-accept-json] \
-         [--terse-submission-create] [--terse-contact-create] [--max-contact-size N] \
-         [--new-collections-default-unsubscribed] [--terse-calendar-event-create] [--without-scheduling] \
-         [--terse-collection-create] [--id-omitting-collection-create] [--reject-collection-create] \
-         [--max-delayed-send N] [--snooze-extension] [--sieve-vacation-script] [--sieve-validate-long-error] \
-         [--tasks] [--disable-principal-query] [--share] [--share-later] [--seed PATH] \
-         [--seed-scale] [--scale-mails N] [--scale-mailboxes M] [--scale-contacts K] [--scale-events E] \
-         [--delay-method METHOD:MS] [--websocket] [--websocket-idle-limit SECONDS] [--bearer-identity TOKEN:EMAIL] [--hostile SCENARIO]"
-    );
-    std::process::exit(if error.is_empty() { 0 } else { 2 });
+    eprintln!("error: {error}");
+    eprintln!("Run \"jmap-mockd --help\" to list the options.");
+    std::process::exit(2);
 }

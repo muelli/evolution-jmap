@@ -23,60 +23,6 @@ fn api(mockd: &Mockd, body: Value) -> Value {
 }
 
 #[test]
-fn help_lists_the_expanded_builder_mode_flags() {
-    let output = Command::new(env!("CARGO_BIN_EXE_jmap-mockd"))
-        .arg("--help")
-        .output()
-        .expect("run jmap-mockd --help");
-    let stderr = String::from_utf8(output.stderr).expect("utf8 help output");
-
-    for flag in [
-        "--bearer-as",
-        "--without-capability",
-        "--no-sieve",
-        "--without-primary-accounts",
-        "--calls-in-request",
-        "--no-calls-in-request",
-        "--stalwart-shaped-unrecognized-changes-state",
-        "--objects-in-get",
-        "--query-hides-limit",
-        "--size-request",
-        "--no-size-request",
-        "--size-upload",
-        "--no-size-upload",
-        "--sieve-extensions",
-        "--mailbox-get-omits-unnamed-share-with",
-        "--mailbox-get-refuses-all-over-limit",
-        "--contact-photo-data-uri-as-blob-id",
-        "--contact-create-omits-uid",
-        "--session-via-redirect",
-        "--download-via-redirect-to",
-        "--reject-download-accept-json",
-        "--terse-submission-create",
-        "--terse-contact-create",
-        "--max-contact-size",
-        "--new-collections-default-unsubscribed",
-        "--terse-calendar-event-create",
-        "--without-scheduling",
-        "--terse-collection-create",
-        "--id-omitting-collection-create",
-        "--reject-collection-create",
-        "--max-delayed-send",
-        "--snooze-extension",
-        "--sieve-vacation-script",
-        "--tasks",
-        "--share",
-        "--seed",
-        "--hostile",
-    ] {
-        assert!(
-            stderr.contains(flag),
-            "missing {flag} in help output:\n{stderr}"
-        );
-    }
-}
-
-#[test]
 fn startup_emits_a_machine_readable_listening_line() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_jmap-mockd"))
         .arg("--port")

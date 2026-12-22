@@ -3,8 +3,6 @@
 
 //! Verify hostile contact-photo URI flags on standalone `jmap-mockd`.
 
-use std::process::Command;
-
 use serde_json::{Value, json};
 
 mod common;
@@ -102,15 +100,4 @@ fn the_flag_rewrites_contact_photo_uri_to_file_scheme() {
     let uri = contact_photo_uri(&mockd, &card_id);
 
     assert_eq!(uri, HOSTILE_PHOTO_URI);
-}
-
-#[test]
-fn help_lists_the_contact_photo_uses_file_uri_flag() {
-    let output = Command::new(env!("CARGO_BIN_EXE_jmap-mockd"))
-        .arg("--help")
-        .output()
-        .expect("run jmap-mockd --help");
-    let stderr = String::from_utf8(output.stderr).expect("utf8 help output");
-
-    assert!(stderr.contains("--contact-photo-uses-file-uri"), "{stderr}");
 }

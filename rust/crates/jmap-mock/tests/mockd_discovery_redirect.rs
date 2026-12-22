@@ -3,8 +3,6 @@
 
 //! Verify discovery redirect flags on standalone `jmap-mockd`.
 
-use std::process::Command;
-
 mod common;
 
 use common::Mockd;
@@ -31,15 +29,4 @@ fn the_flag_redirects_well_known_to_the_given_origin() {
         header_value(&headers, "Location"),
         Some("http://foreign.example/jmap/session")
     );
-}
-
-#[test]
-fn help_lists_the_well_known_redirect_flag() {
-    let output = Command::new(env!("CARGO_BIN_EXE_jmap-mockd"))
-        .arg("--help")
-        .output()
-        .expect("run jmap-mockd --help");
-    let stderr = String::from_utf8(output.stderr).expect("utf8 help output");
-
-    assert!(stderr.contains("--well-known-redirect-to"), "{stderr}");
 }

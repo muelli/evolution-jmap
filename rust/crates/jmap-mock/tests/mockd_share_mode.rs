@@ -3,8 +3,6 @@
 
 //! Verify `jmap-mockd --share` seeds a shared-account scenario.
 
-use std::process::Command;
-
 use serde_json::{Value, json};
 
 mod common;
@@ -132,15 +130,4 @@ fn share_mode_seeds_read_only_and_read_write_mailboxes_with_messages() {
         .as_array()
         .expect("email query ids");
     assert_eq!(query_ids.len(), 4, "{response}");
-}
-
-#[test]
-fn help_lists_the_share_flag() {
-    let output = Command::new(env!("CARGO_BIN_EXE_jmap-mockd"))
-        .arg("--help")
-        .output()
-        .expect("run jmap-mockd --help");
-    let stderr = String::from_utf8(output.stderr).expect("utf8 help output");
-
-    assert!(stderr.contains("--share"), "{stderr}");
 }

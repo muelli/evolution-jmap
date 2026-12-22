@@ -141,14 +141,3 @@ fn a_rename_without_a_share_change_keeps_the_session_state() {
 
     assert_eq!(session(&mockd)["state"], before);
 }
-
-#[test]
-fn help_lists_the_share_later_flag() {
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_jmap-mockd"))
-        .arg("--help")
-        .output()
-        .expect("run jmap-mockd --help");
-    let stderr = String::from_utf8(output.stderr).expect("utf8 help output");
-
-    assert!(stderr.contains("[--share-later]"), "{stderr}");
-}

@@ -21,6 +21,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   `RecordedSchedulingMessage`, `Change`, `EmailSeed`, `HostileScenario`,
   `ChangeKind`, `HoldPoint`, and `WebSocketUpgradeFault` are `#[non_exhaustive]`,
   so later releases can add fields and variants without a breaking change.
+- `jmap-mockd --help` writes to standard output and describes each option in
+  groups, with each scenario of `--hostile`. A wrong argument prints the error
+  and a hint to run `--help`, not the whole list of options.
 
 ### Added
 - `MockServerBuilder::event_ical_only_when_named` leaves the `iCalendar` member

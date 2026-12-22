@@ -3,8 +3,6 @@
 
 //! Verify advertised session endpoint flags on standalone `jmap-mockd`.
 
-use std::process::Command;
-
 mod common;
 
 use common::Mockd;
@@ -31,15 +29,4 @@ fn the_flag_rewrites_session_endpoints_to_the_given_origin() {
         session["eventSourceUrl"],
         format!("{advertised}/eventsource")
     );
-}
-
-#[test]
-fn help_lists_the_advertise_origin_flag() {
-    let output = Command::new(env!("CARGO_BIN_EXE_jmap-mockd"))
-        .arg("--help")
-        .output()
-        .expect("run jmap-mockd --help");
-    let stderr = String::from_utf8(output.stderr).expect("utf8 help output");
-
-    assert!(stderr.contains("--advertise-origin"), "{stderr}");
 }

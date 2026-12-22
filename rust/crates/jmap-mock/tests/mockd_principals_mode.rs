@@ -5,21 +5,8 @@
 
 mod common;
 
-use std::process::Command;
-
 use common::Mockd;
 use serde_json::{Value, json};
-
-#[test]
-fn help_lists_the_disable_principal_query_flag() {
-    let output = Command::new(env!("CARGO_BIN_EXE_jmap-mockd"))
-        .arg("--help")
-        .output()
-        .expect("run jmap-mockd --help");
-    let stderr = String::from_utf8(output.stderr).expect("utf8 help output");
-
-    assert!(stderr.contains("--disable-principal-query"), "{stderr}");
-}
 
 #[test]
 fn disable_principal_query_flag_rejects_query() {

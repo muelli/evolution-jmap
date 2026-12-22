@@ -5,26 +5,11 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpStream;
-use std::process::Command;
 
 use serde_json::json;
 
 mod common;
 use common::Mockd;
-
-#[test]
-fn help_lists_hostile_flag_and_scenarios() {
-    let output = Command::new(env!("CARGO_BIN_EXE_jmap-mockd"))
-        .arg("--help")
-        .output()
-        .expect("run jmap-mockd --help");
-    let stderr = String::from_utf8(output.stderr).expect("utf8 help output");
-
-    assert!(
-        stderr.contains("--hostile"),
-        "missing --hostile in help output:\n{stderr}"
-    );
-}
 
 #[test]
 fn mockd_hostile_oversized_response() {
