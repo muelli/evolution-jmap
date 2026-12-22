@@ -134,7 +134,7 @@ Run the protocol client with the feature gate:
 
 ```console
 $ cd rust
-$ cargo test -p evolution-jmap-client --features live-server --test live_server -- --ignored
+$ cargo test -p jmap-blocking --features live-server --test live_server -- --ignored
 ```
 
 In these crates, only the live-server tests are ignored. `--ignored` therefore
@@ -230,7 +230,7 @@ field against what was sent.
 You can also run the probe directly against Cyrus or Stalwart:
 
 ```console
-$ cargo run -p evolution-jmap-client --example caldav-put-probe -- \
+$ cargo run -p jmap-blocking --example caldav-put-probe -- \
     http://127.0.0.1:8080 writer password
 ```
 
@@ -246,7 +246,7 @@ field against what was sent.
 You can also run the probe directly against Cyrus or Stalwart:
 
 ```console
-$ cargo run -p evolution-jmap-client --example carddav-put-probe -- \
+$ cargo run -p jmap-blocking --example carddav-put-probe -- \
     http://127.0.0.1:8080 writer password
 ```
 

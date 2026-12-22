@@ -12,7 +12,7 @@ use std::process::Command;
 /// Names of crates that are not on crates.io. Packaged code must not use them.
 const UNPUBLISHED: &[&str] = &[
     "jmap_client",
-    "evolution-jmap-client",
+    "jmap-blocking",
     "evolution_jmap",
     "jmap_ical",
     "jmap_vcard",

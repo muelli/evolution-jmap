@@ -6,9 +6,9 @@
 
 use std::collections::BTreeMap;
 
-use jmap_client::proto::error::SetError;
-use jmap_client::proto::methods::SetResponse;
-use jmap_client::{Error, Id, expect_created, expect_destroyed, expect_updated};
+use jmap_blocking::proto::error::SetError;
+use jmap_blocking::proto::methods::SetResponse;
+use jmap_blocking::{Error, Id, expect_created, expect_destroyed, expect_updated};
 
 #[test]
 fn expect_created_returns_object_on_success() {

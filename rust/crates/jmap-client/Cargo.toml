@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
 [package]
-name = "evolution-jmap-client"
+name = "jmap-blocking"
 description = "Blocking JMAP client with pluggable transport, OAuth 2.0 discovery/PKCE, and mail, contacts, and calendars support"
 repository = "https://github.com/muelli/evolution-jmap"
 readme = "README.md"
@@ -16,9 +16,6 @@ publish = false
 
 [lints]
 workspace = true
-
-[lib]
-name = "jmap_client"
 
 [features]
 default = ["transport-ureq", "websocket"]

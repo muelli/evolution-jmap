@@ -5,7 +5,7 @@
 //! gate, the move-and-record round trip, and the two refusals (no extension;
 //! snoozed but not in the snoozed mailbox).
 
-use jmap_client::{Client, Credentials, Error};
+use jmap_blocking::{Client, Credentials, Error};
 use jmap_mock::MockServer;
 use jmap_proto::mail::{Email, EmailImport, SnoozeDetails, role};
 use jmap_proto::methods::{SetRequest, SetResponse};

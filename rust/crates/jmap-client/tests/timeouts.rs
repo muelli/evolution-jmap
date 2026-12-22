@@ -15,9 +15,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use jmap_client::eventsource::{EventSourceSubscription, EventSourceTimeouts, SharedHeaders};
-use jmap_client::transport::{CancelFlag, UreqTransport};
-use jmap_client::{ClientBuilder, Credentials, Error};
+use jmap_blocking::eventsource::{EventSourceSubscription, EventSourceTimeouts, SharedHeaders};
+use jmap_blocking::transport::{CancelFlag, UreqTransport};
+use jmap_blocking::{ClientBuilder, Credentials, Error};
 use jmap_proto::Id;
 
 struct StopGuard {
@@ -277,7 +277,7 @@ fn oauth_discover_to_hung_server_times_out() {
 
     let start = Instant::now();
     let result =
-        jmap_client::oauth::discover(&transport, &format!("http://127.0.0.1:{hung_port}"), None);
+        jmap_blocking::oauth::discover(&transport, &format!("http://127.0.0.1:{hung_port}"), None);
     let elapsed = start.elapsed();
 
     assert!(

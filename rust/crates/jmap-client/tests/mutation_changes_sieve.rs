@@ -8,8 +8,8 @@
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use jmap_client::transport::{HttpMethod, HttpRequest, HttpResponse, Transport, TransportError};
-use jmap_client::{ChangeSet, Client, Credentials, Error};
+use jmap_blocking::transport::{HttpMethod, HttpRequest, HttpResponse, Transport, TransportError};
+use jmap_blocking::{ChangeSet, Client, Credentials, Error};
 use jmap_mock::MockServer;
 use jmap_proto::blob::{BlobUploadRequest, UploadBlob};
 use jmap_proto::sieve::{SieveScript, SieveScriptQueryFilter};

@@ -8,8 +8,8 @@
 
 use std::time::Duration;
 
-use jmap_client::transport::{HttpMethod, HttpRequest, Transport, UreqTransport};
-use jmap_client::{Client, Credentials, Error, limits};
+use jmap_blocking::transport::{HttpMethod, HttpRequest, Transport, UreqTransport};
+use jmap_blocking::{Client, Credentials, Error, limits};
 use jmap_mock::{EmailSeed, MockServer};
 use jmap_proto::Id;
 use jmap_proto::calendars::CalendarEvent;

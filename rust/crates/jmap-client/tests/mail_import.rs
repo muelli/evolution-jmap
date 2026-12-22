@@ -10,7 +10,7 @@
 //! message dragged out of another account) is bytes, and an import is how it
 //! arrives unaltered. It is what `append_message_sync` will be.
 
-use jmap_client::{Client, Credentials, Error, limits};
+use jmap_blocking::{Client, Credentials, Error, limits};
 use jmap_mock::MockServer;
 use jmap_proto::error::set;
 use jmap_proto::mail::{EmailImport, EmailImportRequest, email_import_error, keyword, role};

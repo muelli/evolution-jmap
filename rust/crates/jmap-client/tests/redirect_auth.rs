@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use jmap_client::{Client, Credentials, Error, limits};
+use jmap_blocking::{Client, Credentials, Error, limits};
 use jmap_mock::{Blob, MockServer};
 use jmap_proto::Id;
 use jmap_proto::session::CAPABILITY_MAIL;

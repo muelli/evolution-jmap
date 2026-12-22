@@ -11,8 +11,10 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use jmap_client::transport::{HttpRequest, HttpResponse, Transport, TransportError, UreqTransport};
-use jmap_client::{Client, Credentials, Error, limits};
+use jmap_blocking::transport::{
+    HttpRequest, HttpResponse, Transport, TransportError, UreqTransport,
+};
+use jmap_blocking::{Client, Credentials, Error, limits};
 use jmap_mock::{HostileScenario, MockServer};
 use jmap_proto::Id;
 use jmap_proto::mail::EmailQueryFilter;

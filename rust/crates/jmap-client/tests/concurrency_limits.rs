@@ -13,8 +13,8 @@ use std::sync::{Arc, Barrier, RwLock};
 use std::thread;
 use std::time::Duration;
 
-use jmap_client::transport::{CancelFlag, HttpRequest, HttpResponse, Transport, TransportError};
-use jmap_client::{Client, Credentials, Error};
+use jmap_blocking::transport::{CancelFlag, HttpRequest, HttpResponse, Transport, TransportError};
+use jmap_blocking::{Client, Credentials, Error};
 use jmap_proto::Id;
 use serde_json::json;
 

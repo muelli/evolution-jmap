@@ -98,7 +98,8 @@ webpki-roots = "1"
 eds-sys = { path = "crates/eds-sys" }
 evo-sys = { path = "crates/evo-sys" }
 jmap-proto = { path = "crates/jmap-proto" }
-evolution-jmap-client = { path = "crates/jmap-client" }
+# Published as jmap-blocking; the other crates call it `jmap_client`.
+jmap-client = { package = "jmap-blocking", path = "crates/jmap-client" }
 jmap-mock = { path = "crates/jmap-mock", default-features = false }
 evolution-jmap-vcard = { path = "crates/jmap-vcard" }
 evolution-jmap-ical = { path = "crates/jmap-ical" }

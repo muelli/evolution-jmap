@@ -7,8 +7,8 @@ use std::fs;
 use std::path::Path;
 use std::time::Duration;
 
-use jmap_client::transport::{HttpRequest, HttpResponse, Transport, TransportError};
-use jmap_client::{Client, Credentials};
+use jmap_blocking::transport::{HttpRequest, HttpResponse, Transport, TransportError};
+use jmap_blocking::{Client, Credentials};
 
 struct MockTransport;
 
@@ -64,7 +64,7 @@ fn readme_exists_and_contains_required_sections() {
         .expect("README.md must exist in crate root for publication readiness");
 
     assert!(
-        content.contains("# evolution-jmap-client") || content.contains("# jmap-client"),
+        content.contains("# jmap-blocking") || content.contains("# jmap-client"),
         "README must identify the crate"
     );
     assert!(

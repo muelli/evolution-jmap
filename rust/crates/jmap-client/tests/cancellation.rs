@@ -16,7 +16,7 @@
 //! ([`CancelScope`]), and, when no operation installed one, the flag the
 //! client was built with.
 //!
-//! [`ClientBuilder::cancel_flag`]: jmap_client::ClientBuilder::cancel_flag
+//! [`ClientBuilder::cancel_flag`]: jmap_blocking::ClientBuilder::cancel_flag
 
 mod common;
 
@@ -25,8 +25,8 @@ use std::sync::atomic::Ordering;
 use std::sync::mpsc;
 use std::time::Duration;
 
-use jmap_client::transport::{CancelFlag, CancelScope, observed};
-use jmap_client::{Client, Credentials, Error};
+use jmap_blocking::transport::{CancelFlag, CancelScope, observed};
+use jmap_blocking::{Client, Credentials, Error};
 use jmap_mock::MockServer;
 use serde_json::json;
 

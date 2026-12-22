@@ -4,8 +4,8 @@
 //! The `Debug` output of a credential type must not show a secret. A log
 //! line or a panic message can contain this output.
 
-use jmap_client::Credentials;
-use jmap_client::oauth::TokenResponse;
+use jmap_blocking::Credentials;
+use jmap_blocking::oauth::TokenResponse;
 
 const PASSWORD: &str = "pw-7c1e9a54-secret";
 const ACCESS: &str = "at-0b3d22f1-secret";

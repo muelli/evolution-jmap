@@ -70,5 +70,5 @@ clap = { version = "4.6.10", default-features = false, features = [
 clap_complete = { version = "4.6.12", optional = true }
 
 [dev-dependencies]
-evolution-jmap-client = { path = "../jmap-client" }
+jmap-client = { package = "jmap-blocking", path = "../jmap-client" }
 proptest = { workspace = true }

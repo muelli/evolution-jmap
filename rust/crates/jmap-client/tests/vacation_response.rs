@@ -6,7 +6,7 @@
 //! destroy). No Evolution UI or EDS surface consumes this yet; the wiring
 //! waits ready, the same way scheduled send did.
 
-use jmap_client::{Client, Credentials};
+use jmap_blocking::{Client, Credentials};
 use jmap_mock::MockServer;
 use jmap_proto::error::set;
 use jmap_proto::mail::VacationResponse;

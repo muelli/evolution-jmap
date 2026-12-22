@@ -461,12 +461,12 @@ name = "evolution-jmap-book-sync"
 version = "0.8.2-rc.3"
 dependencies = [
  "base64 0.22.1",
- "evolution-jmap-client",
  "evolution-jmap-object-sync",
  "evolution-jmap-test-support",
  "evolution-jmap-tracing-capture",
  "evolution-jmap-vcard",
  "getrandom 0.3.4",
+ "jmap-blocking",
  "jmap-mock",
  "jmap-proto",
  "proptest",
@@ -479,50 +479,25 @@ dependencies = [
 name = "evolution-jmap-cal-sync"
 version = "0.8.2-rc.3"
 dependencies = [
- "evolution-jmap-client",
  "evolution-jmap-ical",
  "evolution-jmap-object-sync",
  "evolution-jmap-test-support",
  "evolution-jmap-tracing-capture",
+ "jmap-blocking",
  "jmap-mock",
  "jmap-proto",
  "proptest",
  "serde_json",
  "tracing",
-]
-
-[[package]]
-name = "evolution-jmap-client"
-version = "0.8.2-rc.3"
-dependencies = [
- "base64 0.22.1",
- "evolution-jmap-ical",
- "evolution-jmap-tracing-capture",
- "evolution-jmap-vcard",
- "flate2",
- "getrandom 0.3.4",
- "jmap-mock",
- "jmap-proto",
- "percent-encoding",
- "proptest",
- "rustls",
- "serde",
- "serde_json",
- "sha2",
- "tiny_http",
- "tracing",
- "tungstenite",
- "ureq",
- "webpki-roots 1.0.10",
 ]
 
 [[package]]
 name = "evolution-jmap-collection-sync"
 version = "0.8.2-rc.3"
 dependencies = [
- "evolution-jmap-client",
  "evolution-jmap-test-support",
  "evolution-jmap-tracing-capture",
+ "jmap-blocking",
  "jmap-mock",
  "jmap-proto",
  "serde_json",
@@ -559,9 +534,9 @@ dependencies = [
 name = "evolution-jmap-mail-sync"
 version = "0.8.2-rc.3"
 dependencies = [
- "evolution-jmap-client",
  "evolution-jmap-test-support",
  "evolution-jmap-tracing-capture",
+ "jmap-blocking",
  "jmap-mock",
  "jmap-proto",
  "serde",
@@ -573,7 +548,7 @@ dependencies = [
 name = "evolution-jmap-object-sync"
 version = "0.8.2-rc.3"
 dependencies = [
- "evolution-jmap-client",
+ "jmap-blocking",
  "jmap-proto",
  "serde_json",
  "tracing",
@@ -587,7 +562,7 @@ version = "0.8.2-rc.3"
 name = "evolution-jmap-test-support"
 version = "0.8.2-rc.3"
 dependencies = [
- "evolution-jmap-client",
+ "jmap-blocking",
  "jmap-mock",
 ]
 
@@ -604,7 +579,7 @@ version = "0.8.2-rc.3"
 dependencies = [
  "base64 0.22.1",
  "calcard",
- "evolution-jmap-client",
+ "jmap-blocking",
  "jmap-mock",
  "jmap-proto",
  "proptest",
@@ -936,7 +911,6 @@ version = "0.8.2-rc.3"
 dependencies = [
  "eds-sys",
  "evolution-jmap-book-sync",
- "evolution-jmap-client",
  "evolution-jmap-tracing-capture",
  "evolution-jmap-vcard",
  "gio-sys",
@@ -944,6 +918,7 @@ dependencies = [
  "gobject-sys",
  "jmap-backend-book",
  "jmap-backend-core",
+ "jmap-blocking",
  "jmap-config",
  "jmap-mock",
  "jmap-proto",
@@ -966,7 +941,6 @@ version = "0.8.2-rc.3"
 dependencies = [
  "eds-sys",
  "evolution-jmap-cal-sync",
- "evolution-jmap-client",
  "evolution-jmap-ical",
  "evolution-jmap-tracing-capture",
  "gio-sys",
@@ -974,6 +948,7 @@ dependencies = [
  "gobject-sys",
  "jmap-backend-cal",
  "jmap-backend-core",
+ "jmap-blocking",
  "jmap-config",
  "jmap-mock",
  "jmap-proto",
@@ -996,7 +971,6 @@ name = "jmap-backend-collection"
 version = "0.8.2-rc.3"
 dependencies = [
  "eds-sys",
- "evolution-jmap-client",
  "evolution-jmap-collection-sync",
  "evolution-jmap-test-support",
  "evolution-jmap-tracing-capture",
@@ -1005,6 +979,7 @@ dependencies = [
  "gobject-sys",
  "jmap-backend-collection",
  "jmap-backend-core",
+ "jmap-blocking",
  "jmap-config",
  "jmap-mail",
  "jmap-mock",
@@ -1028,13 +1003,13 @@ version = "0.8.2-rc.3"
 dependencies = [
  "base64 0.22.1",
  "eds-sys",
- "evolution-jmap-client",
  "evolution-jmap-object-sync",
  "evolution-jmap-tracing-capture",
  "gio-sys",
  "glib-sys",
  "gobject-sys",
  "jmap-backend-core",
+ "jmap-blocking",
  "jmap-mock",
  "jmap-proto",
  "libc",
@@ -1046,13 +1021,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "jmap-blocking"
+version = "0.8.2-rc.3"
+dependencies = [
+ "base64 0.22.1",
+ "evolution-jmap-ical",
+ "evolution-jmap-tracing-capture",
+ "evolution-jmap-vcard",
+ "flate2",
+ "getrandom 0.3.4",
+ "jmap-mock",
+ "jmap-proto",
+ "percent-encoding",
+ "proptest",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tiny_http",
+ "tracing",
+ "tungstenite",
+ "ureq",
+ "webpki-roots 1.0.10",
+]
+
+[[package]]
 name = "jmap-config"
 version = "0.8.2-rc.3"
 dependencies = [
  "base64 0.22.1",
  "eds-sys",
  "evo-sys",
- "evolution-jmap-client",
  "evolution-jmap-collection-sync",
  "evolution-jmap-tracing-capture",
  "getrandom 0.3.4",
@@ -1061,6 +1060,7 @@ dependencies = [
  "gobject-sys",
  "jmap-backend-collection",
  "jmap-backend-core",
+ "jmap-blocking",
  "jmap-config",
  "jmap-mail",
  "jmap-mock",
@@ -1085,9 +1085,9 @@ name = "jmap-functional"
 version = "0.8.2-rc.3"
 dependencies = [
  "base64 0.22.1",
- "evolution-jmap-client",
  "evolution-jmap-ical",
  "evolution-jmap-test-support",
+ "jmap-blocking",
  "jmap-mock",
  "jmap-proto",
  "libc",
@@ -1099,7 +1099,6 @@ name = "jmap-mail"
 version = "0.8.2-rc.3"
 dependencies = [
  "eds-sys",
- "evolution-jmap-client",
  "evolution-jmap-mail-sync",
  "evolution-jmap-test-support",
  "evolution-jmap-tracing-capture",
@@ -1108,6 +1107,7 @@ dependencies = [
  "glib-sys",
  "gobject-sys",
  "jmap-backend-core",
+ "jmap-blocking",
  "jmap-mail",
  "jmap-mock",
  "jmap-proto",
@@ -1122,7 +1122,7 @@ dependencies = [
  "base64 0.22.1",
  "clap",
  "clap_complete",
- "evolution-jmap-client",
+ "jmap-blocking",
  "jmap-proto",
  "libc",
  "percent-encoding",
@@ -1151,7 +1151,6 @@ dependencies = [
  "base64 0.22.1",
  "eds-sys",
  "evo-sys",
- "evolution-jmap-client",
  "evolution-jmap-collection-sync",
  "evolution-jmap-mail-sync",
  "evolution-jmap-tracing-capture",
@@ -1160,6 +1159,7 @@ dependencies = [
  "glib-sys",
  "gobject-sys",
  "jmap-backend-core",
+ "jmap-blocking",
  "jmap-config",
  "jmap-mail",
  "jmap-mock",

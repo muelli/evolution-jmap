@@ -5,13 +5,13 @@
 
 use libfuzzer_sys::fuzz_target;
 
-use jmap_client::eventsource::{
+use jmap_blocking::eventsource::{
     ALL_TYPES, EventSourceItem, EventSourceTimeouts, SharedHeaders, expand_url,
     parse_chunked_stream, parse_chunked_stream_with_last_id, parse_response_head, parse_stream,
     parse_stream_with_last_id, parse_url, safe_header_name, safe_header_value,
 };
-use jmap_client::transport::CancelFlag;
-use jmap_client::url::{origin, origin_of, same_origin, split_http_scheme};
+use jmap_blocking::transport::CancelFlag;
+use jmap_blocking::url::{origin, origin_of, same_origin, split_http_scheme};
 
 fuzz_target!(|data: &[u8]| {
     let cancel = CancelFlag::new();
@@ -252,7 +252,7 @@ fuzz_target!(|data: &[u8]| {
     let _ = expand_url(&lossy, &[], false, 0);
     let _ = expand_url(&lossy, &[&lossy], true, 60);
 
-    let builder = jmap_client::Client::builder();
+    let builder = jmap_blocking::Client::builder();
     let _ = format!("{builder:?}");
     let _ = builder.rebase_urls_to_origin(data.len() % 2 == 0);
 });

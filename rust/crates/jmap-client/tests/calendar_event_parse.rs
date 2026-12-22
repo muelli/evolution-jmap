@@ -4,7 +4,7 @@
 //! `CalendarEvent/parse` (draft-ietf-jmap-calendars section 5.7) against the
 //! mock server: an iCalendar blob turns into a JSCalendar `CalendarEvent`.
 
-use jmap_client::{Client, Credentials};
+use jmap_blocking::{Client, Credentials};
 use jmap_proto::blob::{BlobUploadRequest, UploadBlob};
 use jmap_proto::calendars::CalendarEventParseRequest;
 

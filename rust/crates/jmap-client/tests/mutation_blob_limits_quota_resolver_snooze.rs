@@ -8,12 +8,12 @@
 //! - resolver.rs (RFC 8620 Section 2.2 SRV autodiscovery and NoSrvResolver)
 //! - snooze.rs (vendor email snoozing and snoozed mailbox management)
 
-use jmap_client::limits::{
+use jmap_blocking::limits::{
     MAX_API_RESPONSE_BYTES, MAX_BLOB_BYTES, MAX_OAUTH_METADATA_BYTES, MAX_OAUTH_REGISTRATION_BYTES,
     MAX_OAUTH_TOKEN_BYTES,
 };
-use jmap_client::resolver::{NoSrvResolver, Resolver, SrvTarget};
-use jmap_client::{Client, Credentials, Error};
+use jmap_blocking::resolver::{NoSrvResolver, Resolver, SrvTarget};
+use jmap_blocking::{Client, Credentials, Error};
 use jmap_proto::blob::{BlobGetRequest, BlobLookupRequest, BlobUploadRequest, UploadBlob};
 use jmap_proto::mail::{EmailImport, SnoozeDetails, role};
 use jmap_proto::methods::BlobCopyRequest;

@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-use jmap_client::{
+use jmap_blocking::{
     Client, Credentials, TransportMode, UnifiedPushItem, WebSocketLimits, WebSocketTimeouts,
     WebSocketTransportConfig,
 };
@@ -490,7 +490,7 @@ fn live_websocket_vs_http_request_latency() {
         return;
     };
 
-    let rebase = jmap_client::rebase_urls_from_env();
+    let rebase = jmap_blocking::rebase_urls_from_env();
     let ws_client = Client::builder()
         .rebase_urls_to_origin(rebase)
         .use_websocket(true)

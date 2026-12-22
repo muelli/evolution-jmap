@@ -9,7 +9,7 @@
 //! hand to its transport in a per-account scheduling outbox, the same way it
 //! already records accepted `EmailSubmission`s. These tests read that outbox.
 
-use jmap_client::{Client, Credentials};
+use jmap_blocking::{Client, Credentials};
 use jmap_mock::{MockServer, RecordedSchedulingMessage};
 use jmap_proto::Id;
 use jmap_proto::calendars::{CalendarEvent, CalendarEventSetRequest};
@@ -312,7 +312,7 @@ fn a_refusal_to_schedule_is_the_helpers_error() {
         .event_create_with_scheduling(&fixture.account_id, &event, true)
         .expect_err("the server cannot reach Dave");
     assert!(
-        matches!(&error, jmap_client::Error::Set(set) if set.error_type == "noSupportedScheduleMethods"),
+        matches!(&error, jmap_blocking::Error::Set(set) if set.error_type == "noSupportedScheduleMethods"),
         "{error:?}"
     );
 }
@@ -1070,7 +1070,7 @@ fn a_server_without_scheduling_refuses_the_argument_it_does_not_know() {
         .event_create_with_scheduling(&account_id, &event, true)
         .expect_err("a server that does not schedule refuses the argument");
     assert!(
-        matches!(&error, jmap_client::Error::Method(method) if method.error_type == "invalidArguments"),
+        matches!(&error, jmap_blocking::Error::Method(method) if method.error_type == "invalidArguments"),
         "{error:?}"
     );
     assert!(
@@ -1099,7 +1099,7 @@ mod wire_send_scheduling_messages {
     use super::*;
     use std::sync::{Arc, Mutex};
 
-    use jmap_client::transport::{
+    use jmap_blocking::transport::{
         HttpMethod, HttpRequest, HttpResponse, Transport, TransportError,
     };
     use jmap_proto::session::{CAPABILITY_CALENDARS, CAPABILITY_CORE};
@@ -1381,7 +1381,7 @@ mod wire_send_scheduling_messages {
             .event_create_with_scheduling(&account, &event, true)
             .expect_err("send_scheduling_messages = true must never fall back");
         assert!(
-            matches!(&error, jmap_client::Error::Method(m) if m.error_type == "invalidArguments"),
+            matches!(&error, jmap_blocking::Error::Method(m) if m.error_type == "invalidArguments"),
             "{error:?}"
         );
         assert_eq!(
@@ -1404,7 +1404,7 @@ mod wire_send_scheduling_messages {
             .event_create_with_scheduling(&account, &bad, false)
             .expect_err("unrelated invalidArguments must still fail");
         assert!(
-            matches!(&error, jmap_client::Error::Method(m) if m.error_type == "invalidArguments"),
+            matches!(&error, jmap_blocking::Error::Method(m) if m.error_type == "invalidArguments"),
             "{error:?}"
         );
 
@@ -1434,7 +1434,7 @@ mod wire_send_scheduling_messages {
             .event_set(&CalendarEventSetRequest::new(set).send_scheduling_messages(false))
             .expect_err("event_set with explicit Some(false) does not silently hide refusal");
         assert!(
-            matches!(&error, jmap_client::Error::Method(m) if m.error_type == "invalidArguments"),
+            matches!(&error, jmap_blocking::Error::Method(m) if m.error_type == "invalidArguments"),
             "{error:?}"
         );
         assert_eq!(

@@ -5,7 +5,7 @@
 //! and `Email/import` (RFC 8621 Section 4.8), including fallback, failure
 //! isolation, `maxSizeUpload`, and wire byte savings.
 
-use jmap_client::{
+use jmap_blocking::{
     BlobTransferPath, CancelFlag, Client, Credentials, CrossAccountEmailTransfer, Error,
 };
 use jmap_mock::{EmailSeed, MockServer, MockServerBuilder};
@@ -671,7 +671,7 @@ fn live_shared_mailbox_cross_account_transfer() {
         return;
     };
 
-    let rebase = jmap_client::rebase_urls_from_env();
+    let rebase = jmap_blocking::rebase_urls_from_env();
     let owner = Client::builder()
         .rebase_urls_to_origin(rebase)
         .connect(&url, Credentials::basic(&owner_user, &owner_pw))

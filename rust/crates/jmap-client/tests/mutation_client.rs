@@ -12,11 +12,11 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use jmap_client::resolver::{Resolver, SrvTarget};
-use jmap_client::transport::{
+use jmap_blocking::resolver::{Resolver, SrvTarget};
+use jmap_blocking::transport::{
     CancelFlag, CancelScope, HttpRequest, HttpResponse, Transport, TransportError,
 };
-use jmap_client::{Client, Credentials, Error, rebase_urls_from_env};
+use jmap_blocking::{Client, Credentials, Error, rebase_urls_from_env};
 use jmap_mock::MockServer;
 use jmap_proto::request::{Invocation, Request};
 use serde_json::{Value, json};

@@ -4,8 +4,8 @@
 //! Mock regression tests verifying that `jmap-client` tolerates
 //! specification deviations emitted by Stalwart deployments.
 
-use jmap_client::transport::{HttpMethod, HttpRequest, HttpResponse, Transport, TransportError};
-use jmap_client::{Client, Credentials, Error};
+use jmap_blocking::transport::{HttpMethod, HttpRequest, HttpResponse, Transport, TransportError};
+use jmap_blocking::{Client, Credentials, Error};
 use jmap_mock::MockServer;
 use jmap_proto::Id;
 use jmap_proto::calendars::{CalendarEvent, CalendarEventParseRequest, ParticipantIdentity};

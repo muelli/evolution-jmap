@@ -27,7 +27,7 @@ use std::sync::{Arc, Barrier, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use jmap_client::{
+use jmap_blocking::{
     Client, Credentials, Error, TransportMode, WebSocketKeepalive, WebSocketLimits,
     WebSocketTimeouts, WebSocketTransportConfig,
 };

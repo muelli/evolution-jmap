@@ -8,7 +8,7 @@
 
 #![cfg(feature = "websocket")]
 
-use jmap_client::{Client, Credentials, TransportMode};
+use jmap_blocking::{Client, Credentials, TransportMode};
 use jmap_mock::MockServer;
 use serde_json::json;
 

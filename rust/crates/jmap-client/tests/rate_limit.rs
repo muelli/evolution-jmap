@@ -10,10 +10,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use jmap_client::transport::{
+use jmap_blocking::transport::{
     CancelFlag, HttpRequest, HttpResponse, Transport, TransportError, UreqTransport,
 };
-use jmap_client::{Client, Credentials, Error};
+use jmap_blocking::{Client, Credentials, Error};
 use jmap_mock::MockServer;
 use jmap_proto::Id;
 use jmap_proto::calendars::CalendarEvent;
@@ -103,7 +103,7 @@ impl Transport for RateLimitInterceptor {
             let remaining = self.inject_429_for_session.load(Ordering::SeqCst);
             if remaining > 0 {
                 self.inject_429_for_session.fetch_sub(1, Ordering::SeqCst);
-                jmap_client::transport::set_observed_retry_after(Some(Duration::from_secs(
+                jmap_blocking::transport::set_observed_retry_after(Some(Duration::from_secs(
                     self.retry_after_seconds,
                 )));
                 return Ok(HttpResponse {
@@ -126,7 +126,7 @@ impl Transport for RateLimitInterceptor {
             let remaining = self.inject_429_for_upload.load(Ordering::SeqCst);
             if remaining > 0 {
                 self.inject_429_for_upload.fetch_sub(1, Ordering::SeqCst);
-                jmap_client::transport::set_observed_retry_after(Some(Duration::from_secs(
+                jmap_blocking::transport::set_observed_retry_after(Some(Duration::from_secs(
                     self.retry_after_seconds,
                 )));
                 return Ok(HttpResponse {
@@ -149,7 +149,7 @@ impl Transport for RateLimitInterceptor {
             let remaining = self.inject_429_for_download.load(Ordering::SeqCst);
             if remaining > 0 {
                 self.inject_429_for_download.fetch_sub(1, Ordering::SeqCst);
-                jmap_client::transport::set_observed_retry_after(Some(Duration::from_secs(
+                jmap_blocking::transport::set_observed_retry_after(Some(Duration::from_secs(
                     self.retry_after_seconds,
                 )));
                 return Ok(HttpResponse {
@@ -207,7 +207,7 @@ impl Transport for RateLimitInterceptor {
             let remaining = self.inject_429_for_jmap.load(Ordering::SeqCst);
             if remaining > 0 {
                 self.inject_429_for_jmap.fetch_sub(1, Ordering::SeqCst);
-                jmap_client::transport::set_observed_retry_after(Some(Duration::from_secs(
+                jmap_blocking::transport::set_observed_retry_after(Some(Duration::from_secs(
                     self.retry_after_seconds,
                 )));
                 return Ok(HttpResponse {
@@ -632,7 +632,7 @@ fn stale_observed_retry_after_does_not_leak_into_subsequent_headerless_429() {
             let current = self.step.fetch_add(1, Ordering::SeqCst);
             if current == 0 {
                 // First request sets thread-local Retry-After header duration of 9s.
-                jmap_client::transport::set_observed_retry_after(Some(Duration::from_secs(9)));
+                jmap_blocking::transport::set_observed_retry_after(Some(Duration::from_secs(9)));
                 return Ok(HttpResponse {
                     status: 429,
                     content_type: Some("application/problem+json".to_owned()),
@@ -688,10 +688,10 @@ mod proptests {
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
-    use jmap_client::transport::{
+    use jmap_blocking::transport::{
         HttpRequest, HttpResponse, Transport, TransportError, UreqTransport,
     };
-    use jmap_client::{Client, Credentials};
+    use jmap_blocking::{Client, Credentials};
     use jmap_mock::MockServer;
     use jmap_proto::calendars::{CalendarEvent, CalendarEventQueryFilter};
     use proptest::prelude::*;
@@ -763,7 +763,7 @@ mod proptests {
             let next = self.plan.lock().unwrap().pop_front();
             if let Some((true, retry_secs, via_header)) = next {
                 let body = if via_header {
-                    jmap_client::transport::set_observed_retry_after(Some(Duration::from_secs(
+                    jmap_blocking::transport::set_observed_retry_after(Some(Duration::from_secs(
                         retry_secs,
                     )));
                     json!({

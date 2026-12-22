@@ -19,7 +19,7 @@ libc = "0.2.189"
 
 [dev-dependencies]
 base64 = { workspace = true }
-evolution-jmap-client = { workspace = true }
+jmap-client = { workspace = true }
 evolution-jmap-ical = { workspace = true }
 jmap-proto = { workspace = true }
 evolution-jmap-test-support = { workspace = true }

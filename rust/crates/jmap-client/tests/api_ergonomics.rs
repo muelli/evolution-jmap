@@ -6,8 +6,8 @@
 use std::error::Error as StdError;
 use std::time::Duration;
 
-use jmap_client::transport::{HttpRequest, HttpResponse, Transport, TransportError};
-use jmap_client::{
+use jmap_blocking::transport::{HttpRequest, HttpResponse, Transport, TransportError};
+use jmap_blocking::{
     Client, ClientBuilder, Credentials, EventSourceItem, EventSourceSubscription,
     EventSourceTimeouts, Id, SharedHeaders, State, expand_url, proto,
 };

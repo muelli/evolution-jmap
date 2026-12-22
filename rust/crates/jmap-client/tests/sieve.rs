@@ -7,8 +7,8 @@
 
 mod common;
 
-use jmap_client::sieve::{Activation, SieveSetErrorKind, set_error_kind};
-use jmap_client::{Client, Credentials, Error, rebase_urls_from_env};
+use jmap_blocking::sieve::{Activation, SieveSetErrorKind, set_error_kind};
+use jmap_blocking::{Client, Credentials, Error, rebase_urls_from_env};
 use jmap_mock::MockServer;
 use jmap_proto::Id;
 use jmap_proto::blob::{BlobUploadRequest, UploadBlob};
@@ -668,7 +668,7 @@ fn sieve_script_text_rejects_non_utf8_blob_bytes() {
     );
 }
 
-/// Verifies `jmap_client::sieve::set_error_kind` across RFC 9661 and server-variant error types,
+/// Verifies `jmap_blocking::sieve::set_error_kind` across RFC 9661 and server-variant error types,
 /// and checks that `SetError` description stays reachable through `Error::Set`.
 #[test]
 fn sieve_set_error_kind_maps_standard_and_server_variant_codes_with_description() {

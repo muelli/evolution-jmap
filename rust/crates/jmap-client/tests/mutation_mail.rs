@@ -16,8 +16,8 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use jmap_client::transport::{HttpMethod, HttpRequest, HttpResponse, Transport, TransportError};
-use jmap_client::{Client, Credentials, Error};
+use jmap_blocking::transport::{HttpMethod, HttpRequest, HttpResponse, Transport, TransportError};
+use jmap_blocking::{Client, Credentials, Error};
 use jmap_proto::Id;
 use jmap_proto::mail::{
     Email, EmailImport, EmailParseRequest, EmailQueryFilter, EmailSubmissionQueryFilter, Envelope,

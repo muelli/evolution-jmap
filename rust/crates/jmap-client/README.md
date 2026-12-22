@@ -3,7 +3,7 @@ SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
 SPDX-License-Identifier: AGPL-3.0-or-later
 -->
 
-# evolution-jmap-client
+# jmap-blocking
 
 A blocking, embeddable JMAP (JSON Meta Application Protocol) client in Rust.
 
@@ -14,7 +14,7 @@ download, change tracking, and server-sent event streams.
 ## Features and Positioning
 
 Stalwart's `jmap-client` crate is an established async-first client designed around
-Tokio. `evolution-jmap-client` is designed for distinct architectural needs:
+Tokio. `jmap-blocking` is designed for distinct architectural needs:
 
 - **Blocking and synchronous**: Minimal dependency footprint without forcing an
   async runtime (such as Tokio) onto embedders.
@@ -39,8 +39,8 @@ Tokio. `evolution-jmap-client` is designed for distinct architectural needs:
 
 ```rust
 use std::time::Duration;
-use jmap_client::{Client, Credentials};
-use jmap_client::transport::{HttpRequest, HttpResponse, Transport, TransportError};
+use jmap_blocking::{Client, Credentials};
+use jmap_blocking::transport::{HttpRequest, HttpResponse, Transport, TransportError};
 
 struct MockTransport;
 
@@ -108,7 +108,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 ### Mailbox Listing and Email Retrieval
 
 ```rust,no_run
-use jmap_client::{Client, Credentials, Id};
+use jmap_blocking::{Client, Credentials, Id};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let client = Client::connect("https://mail.example.com", Credentials::bearer("secret-token"))?;
@@ -133,7 +133,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ```rust,no_run
 use std::time::Duration;
-use jmap_client::{Client, Credentials, EventSourceItem};
+use jmap_blocking::{Client, Credentials, EventSourceItem};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let client = Client::connect("https://mail.example.com", Credentials::bearer("secret-token"))?;

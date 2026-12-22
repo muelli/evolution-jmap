@@ -12,11 +12,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use jmap_client::websocket::{
+use jmap_blocking::websocket::{
     DEFAULT_MAX_FRAME_SIZE, DEFAULT_MAX_MESSAGE_SIZE, InboundFrameAction, WebSocketConnection,
     WebSocketLimits, WebSocketTimeouts, parse_inbound_message, parse_inbound_text,
 };
-use jmap_client::{Client, Credentials, Error};
+use jmap_blocking::{Client, Credentials, Error};
 use jmap_proto::websocket::WebSocketRequest;
 use serde_json::json;
 
@@ -442,7 +442,7 @@ fn websocket_limits_enforced_against_oversized_frames() {
 
 #[test]
 fn websocket_url_parsing_and_rebasing() {
-    use jmap_client::websocket::{
+    use jmap_blocking::websocket::{
         ParsedWsUrl, parse_websocket_url, rebase_websocket_url, to_http_equivalent_url,
     };
 

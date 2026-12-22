@@ -10,7 +10,7 @@
 //! removed because it holds mail or holds another folder, are the two answers a
 //! backend has to be able to tell its user about.
 
-use jmap_client::{Client, Credentials, Error};
+use jmap_blocking::{Client, Credentials, Error};
 use jmap_mock::{EmailSeed, MockServer};
 use jmap_proto::mail::{Mailbox, role};
 use jmap_proto::{Id, State};

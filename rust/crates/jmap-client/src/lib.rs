@@ -19,8 +19,8 @@
 //!
 //! ```rust
 //! use std::time::Duration;
-//! use jmap_client::{Client, Credentials};
-//! use jmap_client::transport::{HttpRequest, HttpResponse, Transport, TransportError};
+//! use jmap_blocking::{Client, Credentials};
+//! use jmap_blocking::transport::{HttpRequest, HttpResponse, Transport, TransportError};
 //!
 //! struct MockTransport;
 //!

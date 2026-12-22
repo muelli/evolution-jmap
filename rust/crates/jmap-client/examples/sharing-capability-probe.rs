@@ -15,10 +15,10 @@
 // server, e.g. via the server's own admin tooling; set
 // JMAP_LIVE_SERVER_REBASE_URLS=1 if reaching the server through an address
 // it does not itself advertise):
-//   cargo run -p evolution-jmap-client --example sharing-capability-probe -- \
+//   cargo run -p jmap-blocking --example sharing-capability-probe -- \
 //       <origin> <alice-user> <alice-password> <bob-user> <bob-password>
 
-use jmap_client::{Client, Credentials};
+use jmap_blocking::{Client, Credentials};
 use jmap_proto::calendars::{Calendar, CalendarRights};
 use jmap_proto::contacts::{AddressBook, AddressBookRights};
 use jmap_proto::methods::{GetRequest, SetRequest};

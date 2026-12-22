@@ -5,8 +5,8 @@
 
 use libfuzzer_sys::fuzz_target;
 
-use jmap_client::transport::{HttpMethod, HttpRequest, HttpResponse, Transport, TransportError};
-use jmap_client::{Client, Credentials};
+use jmap_blocking::transport::{HttpMethod, HttpRequest, HttpResponse, Transport, TransportError};
+use jmap_blocking::{Client, Credentials};
 use jmap_proto::Id;
 
 const MINIMAL_AUTHENTICATED_SESSION: &str = r#"{"capabilities":{"urn:ietf:params:jmap:core":{"maxSizeUpload":50000000,"maxConcurrentUpload":4,"maxSizeRequest":10000000,"maxConcurrentRequests":4,"maxCallsInRequest":16,"maxObjectsInGet":500,"maxObjectsInSet":500,"collationAlgorithms":["i;ascii-numeric","i;ascii-casemap","i;unicode-casemap"]},"urn:ietf:params:jmap:mail":{},"urn:ietf:params:jmap:contacts":{},"urn:ietf:params:jmap:calendars":{},"urn:ietf:params:jmap:principals":{},"urn:ietf:params:jmap:sieve":{},"urn:ietf:params:jmap:quota":{},"urn:ietf:params:jmap:blob":{}},"accounts":{"acc1":{"name":"user","isPersonal":true,"isReadOnly":false,"accountCapabilities":{"urn:ietf:params:jmap:core":{},"urn:ietf:params:jmap:mail":{},"urn:ietf:params:jmap:contacts":{},"urn:ietf:params:jmap:calendars":{},"urn:ietf:params:jmap:principals":{},"urn:ietf:params:jmap:sieve":{},"urn:ietf:params:jmap:quota":{},"urn:ietf:params:jmap:blob":{}}}},"primaryAccounts":{"urn:ietf:params:jmap:mail":"acc1","urn:ietf:params:jmap:contacts":"acc1","urn:ietf:params:jmap:calendars":"acc1","urn:ietf:params:jmap:principals":"acc1"},"username":"user","apiUrl":"https://mail.example.internal/jmap/","downloadUrl":"https://mail.example.internal/jmap/download/{accountId}/{blobId}/{name}?accept={type}","uploadUrl":"https://mail.example.internal/jmap/upload/{accountId}/","eventSourceUrl":"https://mail.example.internal/jmap/eventsource/","state":"0"}"#;
@@ -80,7 +80,7 @@ fuzz_target!(|data: &[u8]| {
         .read_timeout(std::time::Duration::from_millis(50))
         .max_rate_limit_retries(1)
         .max_retry_after(std::time::Duration::from_millis(100))
-        .id_budget(jmap_client::limits::IdBudget::per_sync())
+        .id_budget(jmap_blocking::limits::IdBudget::per_sync())
         .connect(
             "https://mail.example.internal",
             Credentials::basic("user", "pass"),
@@ -446,13 +446,13 @@ fuzz_target!(|data: &[u8]| {
         let _ = client.last_session_state();
 
         if let Ok(text) = std::str::from_utf8(data) {
-            let _ = jmap_client::transport::parse_retry_after(text);
-            let _ = jmap_client::url::origin(text);
-            let _ = jmap_client::url::origin_of(text);
-            let _ = jmap_client::url::split_http_scheme(text);
-            let _ = jmap_client::websocket::parse_inbound_text(text);
-            let _ = jmap_client::websocket::parse_websocket_url(text);
-            let _ = jmap_client::websocket::to_http_equivalent_url(text);
+            let _ = jmap_blocking::transport::parse_retry_after(text);
+            let _ = jmap_blocking::url::origin(text);
+            let _ = jmap_blocking::url::origin_of(text);
+            let _ = jmap_blocking::url::split_http_scheme(text);
+            let _ = jmap_blocking::websocket::parse_inbound_text(text);
+            let _ = jmap_blocking::websocket::parse_websocket_url(text);
+            let _ = jmap_blocking::websocket::to_http_equivalent_url(text);
         }
     }
 });

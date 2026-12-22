@@ -8,7 +8,7 @@
 //! project's standing rule that every client method is TDD'd against the
 //! mock.
 
-use jmap_client::{Client, Credentials, Error};
+use jmap_blocking::{Client, Credentials, Error};
 use jmap_proto::blob::{BlobGetRequest, BlobLookupRequest, BlobUploadRequest, DataSource};
 use jmap_proto::error::method;
 use jmap_proto::methods::BlobCopyRequest;

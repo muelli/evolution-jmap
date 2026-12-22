@@ -5,8 +5,8 @@
 
 use std::collections::BTreeSet;
 
-use jmap_client::limits::IdBudget;
-use jmap_client::{ChangeSet, Client, Credentials, Error};
+use jmap_blocking::limits::IdBudget;
+use jmap_blocking::{ChangeSet, Client, Credentials, Error};
 use jmap_mock::MockServer;
 use jmap_proto::contacts::ContactCard;
 use jmap_proto::{Id, State};
@@ -440,8 +440,8 @@ fn the_default_budget_is_the_per_sync_one() {
     assert_eq!(
         IdBudget::per_sync(),
         IdBudget::new(
-            jmap_client::limits::MAX_SYNC_IDS,
-            jmap_client::limits::MAX_SYNC_ID_BYTES
+            jmap_blocking::limits::MAX_SYNC_IDS,
+            jmap_blocking::limits::MAX_SYNC_ID_BYTES
         )
     );
 }

@@ -8,7 +8,7 @@
 // against a real server without clicking through Evolution.
 //
 // Usage:
-//   cargo run -p evolution-jmap-client --example live-download-probe -- \
+//   cargo run -p jmap-blocking --example live-download-probe -- \
 //       <origin> <account-id> <blob-id> [token-file]
 // e.g.
 //   ... -- https://api.fastmail.com u7dbe43a0 G87eb72e... ~/.fastmail-api-token
@@ -16,7 +16,7 @@
 // The token is read from the file (default ~/.fastmail-api-token) and never
 // printed.
 
-use jmap_client::{Client, Credentials};
+use jmap_blocking::{Client, Credentials};
 
 fn main() {
     let mut args = std::env::args().skip(1);
@@ -35,7 +35,10 @@ fn main() {
         .trim()
         .to_owned();
 
-    println!("rebase env active: {}", jmap_client::rebase_urls_from_env());
+    println!(
+        "rebase env active: {}",
+        jmap_blocking::rebase_urls_from_env()
+    );
 
     let client = Client::connect(&origin, Credentials::Bearer(token)).expect("connect");
     let session = client.session();

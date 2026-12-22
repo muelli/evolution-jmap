@@ -8,13 +8,13 @@
 //! touches this variable, so there is no race with another test reading or
 //! writing it concurrently.
 
-use jmap_client::rebase_urls_from_env;
+use jmap_blocking::rebase_urls_from_env;
 
 const VAR: &str = "JMAP_LIVE_SERVER_REBASE_URLS";
 
 #[test]
 fn rebase_urls_from_env_and_client_builder() {
-    use jmap_client::ClientBuilder;
+    use jmap_blocking::ClientBuilder;
 
     // SAFETY: this test is the only test in this binary, so no concurrent threads mutate VAR.
     unsafe {
