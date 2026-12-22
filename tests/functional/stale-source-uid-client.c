@@ -266,6 +266,51 @@ authenticate_cb (ESource *source,
 		(*count)++;
 }
 
+/* Record the object path of each source that gets the `Authenticate` D-Bus
+ * signal. */
+static void
+authenticate_signal_cb (GDBusConnection *connection,
+                        const gchar *sender_name,
+                        const gchar *object_path,
+                        const gchar *interface_name,
+                        const gchar *signal_name,
+                        GVariant *parameters,
+                        gpointer user_data)
+{
+	GHashTable *authenticated = user_data;
+
+	g_hash_table_add (authenticated, g_strdup (object_path));
+}
+
+/* Wait until `source` got its `Authenticate` signal from the login of the
+ * collection. That signal cancels a pending password lookup of the source
+ * (`e-server-side-source.c:346`). A request sent before it thus gets no
+ * answer. */
+static gboolean
+wait_for_authenticate (GHashTable *authenticated,
+                       ESource *source)
+{
+	gint64 deadline = g_get_monotonic_time () + WAIT_SECONDS * G_TIME_SPAN_SECOND;
+	GDBusObject *object;
+	gboolean seen;
+
+	object = e_source_ref_dbus_object (source);
+	if (!object)
+		return FALSE;
+
+	for (;;) {
+		seen = g_hash_table_contains (authenticated, g_dbus_object_get_object_path (object));
+		if (seen || g_get_monotonic_time () >= deadline)
+			break;
+
+		g_main_context_iteration (NULL, FALSE);
+		g_usleep (10 * G_TIME_SPAN_MILLISECOND);
+	}
+	g_object_unref (object);
+
+	return seen;
+}
+
 /* The children of `parent_uid` in the registry. Poll, as in
  * `collection-client.c`: the backend writes the children to disk, and the file
  * monitor of the registry reads them. */
@@ -319,6 +364,20 @@ run_collection_child (const gchar *account_uid,
 	GError *error = NULL;
 	guint credentials_required = 0;
 	guint authenticate = 0;
+	GDBusConnection *connection;
+	GHashTable *authenticated;
+	guint subscription;
+
+	/* Subscribe before the registry starts. Thus no `Authenticate` signal of
+	 * a child can come before the subscription. */
+	connection = g_bus_get_sync (G_BUS_TYPE_SESSION, NULL, &error);
+	if (!connection)
+		return functional_fail ("session-bus", error);
+	authenticated = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
+	subscription = g_dbus_connection_signal_subscribe (
+		connection, NULL, "org.gnome.evolution.dataserver.Source", "Authenticate",
+		NULL, NULL, G_DBUS_SIGNAL_FLAGS_NONE,
+		authenticate_signal_cb, authenticated, NULL);
 
 	registry = e_source_registry_new_sync (NULL, &error);
 	if (!registry)
@@ -386,6 +445,15 @@ run_collection_child (const gchar *account_uid,
 	g_clear_object (&credentials_source);
 	g_object_unref (provider);
 
+	/* The login of the collection sends `authenticate` to each child, and that
+	 * cancels the password lookup of a request sent before it. Wait for it. */
+	if (!wait_for_authenticate (authenticated, child)) {
+		g_printerr ("the child got no authenticate from the collection login in %d seconds\n",
+			    WAIT_SECONDS);
+
+		return 1;
+	}
+
 	/* The path of the operator, called as
 	 * `e_backend_schedule_credentials_required()` calls it for a backend that
 	 * needs credentials. This program is in place of that backend, as
@@ -404,6 +472,9 @@ run_collection_child (const gchar *account_uid,
 	g_list_free_full (children, g_object_unref);
 	g_object_unref (account);
 	g_object_unref (registry);
+	g_dbus_connection_signal_unsubscribe (connection, subscription);
+	g_hash_table_unref (authenticated);
+	g_object_unref (connection);
 
 	return 0;
 }
