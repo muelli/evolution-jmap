@@ -213,6 +213,10 @@ impl MailSync {
     /// the caller keeps only one tree.
     pub fn list_folders(&self) -> Result<FolderListing, SyncError> {
         let (state, tree) = self.folder_tree()?;
+        // A new grant shows first as the `sessionState` of the call just made.
+        if self.client.is_session_stale() {
+            self.client.refresh_session()?;
+        }
         let mut pairs = Vec::new();
         let mut states = BTreeMap::new();
         for account in shared_mail_accounts(&self.client.session()) {

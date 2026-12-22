@@ -155,6 +155,27 @@ fn a_share_granted_after_the_first_listing_shows_on_the_next_check() {
 }
 
 #[test]
+fn a_share_granted_after_the_first_listing_shows_in_the_next_full_listing() {
+    let fixture = Fixture::start();
+    fixture.seed_mailbox("Inbox", Some("inbox"));
+
+    let sync = fixture.sync();
+    sync.folder_tree_with_shared().unwrap();
+
+    {
+        let state = fixture.server.state();
+        let mut state = state.lock().unwrap();
+        let sharer = state.add_account(Id::new("A2"), "Bob");
+        sharer.is_personal = false;
+        sharer.seed_mailbox("Projects", None);
+        state.session_state += 1;
+    }
+
+    let (_, tree) = sync.folder_tree_with_shared().unwrap();
+    assert!(tree.find("Shared/Bob/Projects").is_some());
+}
+
+#[test]
 fn nothing_changing_anywhere_skips_the_full_rebuild() {
     let fixture = Fixture::start();
     fixture.seed_mailbox("Inbox", Some("inbox"));
