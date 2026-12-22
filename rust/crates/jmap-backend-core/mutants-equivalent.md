@@ -47,6 +47,14 @@ afterward. By the time any test here could check whether `install`'s
 process with no capture call ahead of it, which is what a module's real
 entry point gives it and a shared test binary cannot.
 
+`FieldsInMessage::on_event` (`src/logging.rs`) survives with
+`fields.others.is_empty() || fields.others.len() >= MAX_FIELDS` changed to
+`&&`. The second test is never true: a `tracing` event has at most 32 fields,
+so `others` has fewer than `MAX_FIELDS`. With `&&`, an event with no other
+field goes through the rewrite, and the rewrite gives the same message. Only
+an event with `message = Empty` changes: it then gets an empty message. No
+code in this workspace logs such an event.
+
 ## `src/weak.rs`
 
 `<impl Drop for WeakBackend>::drop` survives replaced with `()`. The body
@@ -109,25 +117,6 @@ and `a_valid_placeholder_gives_its_position_and_byte_length`.
 `N_`'s body survives replaced with `Box::leak(Box::new(Default::default()))`
 only as an `Unviable` mutant: `&CStr` has no `Default`, so it does not
 compile. No action needed.
-
-## `src/resolver_thread.rs`
-
-`lookup_first_service_target`'s body survives replaced with `None`, and the
-`!targets.is_null()` guard before `g_resolver_free_targets` survives with
-the `!` deleted. Both are only reachable with a *successful* SRV lookup: a
-non-NULL `targets` list from `g_resolver_lookup_service`. Every lookup in
-this crate's hermetic tests resolves `.invalid` domains (RFC 6761), which
-never succeed, so `targets` is always NULL and both mutants are silent:
-the full-body replacement skips work that would have produced the same
-`None` anyway, and the deleted `!` only changes behaviour on the non-NULL
-branch nothing here reaches. `jmap-backend-core/tests/resolver.rs` already
-draws this exact line: its one test against a real SRV record,
-`fastmail_publishes_its_jmap_host_via_srv`, is `#[ignore]`d because it
-needs live DNS egress and asserts a third party's record, so cargo-mutants'
-plain `cargo test` never runs it either. Closing this gap for real needs a
-fake `GResolver` (a GObject subclass overriding `lookup_service`) to force
-the success path hermetically, which is its own `unsafe`/vtable-correctness
-undertaking, not a one-file mutation-testing session.
 
 ## `src/api_token.rs`
 
