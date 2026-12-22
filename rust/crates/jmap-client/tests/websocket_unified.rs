@@ -142,6 +142,7 @@ fn the_fallback_eventsource_reports_its_connect_before_its_first_change() {
                 assert_eq!(mode, TransportMode::HttpFallback);
                 items.push("mode");
             }
+            Some(other) => panic!("unexpected push item {other:?}"),
             None => {}
         }
     }

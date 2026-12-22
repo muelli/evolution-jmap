@@ -104,6 +104,7 @@ impl std::fmt::Debug for SharedHeaders {
 
 /// An item received over an [`EventSourceSubscription`].
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum EventSourceItem {
     /// A parsed state change event pushed by the server.
     State(StateChange),
@@ -618,6 +619,7 @@ fn tls_config() -> &'static Arc<ClientConfig> {
 ///
 /// Includes scheme, dial target, authority, host name, and request path.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct UrlParts {
     pub tls: bool,
     pub authority: String,
@@ -631,6 +633,7 @@ pub struct UrlParts {
 /// RFC 9110 Section 5.5 allows a visible character, a space or a horizontal
 /// tab. A control character could end the header and add request lines that
 /// carry the credentials, as a control character in the URL could.
+#[doc(hidden)]
 pub fn safe_header_value(value: &str) -> bool {
     value
         .bytes()
@@ -638,6 +641,7 @@ pub fn safe_header_value(value: &str) -> bool {
 }
 
 /// Whether `name` is a header name, that is a token of RFC 9110 Section 5.6.2.
+#[doc(hidden)]
 pub fn safe_header_name(name: &str) -> bool {
     !name.is_empty()
         && name
@@ -650,6 +654,7 @@ pub fn safe_header_name(name: &str) -> bool {
 /// Returns `None` for another scheme, for a control character or a space anywhere in the URL, and for an authority that is not a plain host and port.
 /// A refused character in the request line could add request lines that carry the credentials.
 /// A refused character in the authority could make the dialed host differ from the host that `url::is_loopback` reads.
+#[doc(hidden)]
 pub fn parse_url(url: &str) -> Option<UrlParts> {
     if url.bytes().any(|byte| byte <= b' ' || byte == 0x7f) {
         return None;
@@ -952,6 +957,7 @@ impl<R: BufRead> Read for ChunkedBody<R> {
 /// Parse an HTTP response head for an EventSource endpoint.
 ///
 /// Verifies HTTP 200 status and chunked transfer encoding.
+#[doc(hidden)]
 pub fn parse_response_head(mut reader: impl BufRead) -> io::Result<()> {
     read_response_head(&mut reader)
 }
@@ -959,6 +965,7 @@ pub fn parse_response_head(mut reader: impl BufRead) -> io::Result<()> {
 /// Parse a stream of EventSource frames.
 ///
 /// Sends parsed state changes to `sender`.
+#[doc(hidden)]
 pub fn parse_stream(
     mut reader: impl BufRead,
     cancel: &CancelFlag,
@@ -969,6 +976,7 @@ pub fn parse_stream(
 }
 
 /// Parse a stream of EventSource frames with a tracking slot for the latest event ID.
+#[doc(hidden)]
 pub fn parse_stream_with_last_id(
     mut reader: impl BufRead,
     cancel: &CancelFlag,
@@ -981,6 +989,7 @@ pub fn parse_stream_with_last_id(
 /// Parse a chunked-transfer stream of EventSource frames.
 ///
 /// Decodes chunked encoding and sends parsed state changes to `sender`.
+#[doc(hidden)]
 pub fn parse_chunked_stream(
     reader: impl BufRead,
     cancel: &CancelFlag,
@@ -992,6 +1001,7 @@ pub fn parse_chunked_stream(
 }
 
 /// Parse a chunked-transfer stream of EventSource frames with a tracking slot for the latest event ID.
+#[doc(hidden)]
 pub fn parse_chunked_stream_with_last_id(
     reader: impl BufRead,
     cancel: &CancelFlag,

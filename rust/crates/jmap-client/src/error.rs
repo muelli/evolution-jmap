@@ -6,6 +6,7 @@
 use jmap_proto::error::{MethodError, RequestError, SetError};
 
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum Error {
     /// Network/transport failure after the connect, or TLS.
     Transport(String),

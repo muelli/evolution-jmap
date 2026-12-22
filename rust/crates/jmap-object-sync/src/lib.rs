@@ -411,12 +411,8 @@ mod tests {
     fn classify_loads_and_renders_a_created_candidate() {
         let own = Id::new("own");
         let created = Id::new("created");
-        let delta = ChangeSet {
-            new_state: State::new("2"),
-            created: BTreeSet::from([created.clone()]),
-            updated: BTreeSet::new(),
-            destroyed: BTreeSet::new(),
-        };
+        let mut delta = ChangeSet::new(State::new("2"));
+        delta.created.insert(created.clone());
         let object = TestObject {
             id: Some(created),
             membership: Some(BTreeMap::from([(own.clone(), true)])),
@@ -437,12 +433,9 @@ mod tests {
     /// A delta with one created and one updated id, and a `/get` that finds neither.
     fn classify_with_nothing_found() -> Changes<String> {
         let own = Id::new("own");
-        let delta = ChangeSet {
-            new_state: State::new("2"),
-            created: BTreeSet::from([Id::new("created")]),
-            updated: BTreeSet::from([Id::new("updated")]),
-            destroyed: BTreeSet::new(),
-        };
+        let mut delta = ChangeSet::new(State::new("2"));
+        delta.created.insert(Id::new("created"));
+        delta.updated.insert(Id::new("updated"));
         let mut response = GetResponse::<TestObject>::new(own.clone(), "2", []);
         response.not_found = vec![Id::new("created"), Id::new("updated")];
         classify::<TestKind, _, jmap_client::Error>(

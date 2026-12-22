@@ -201,6 +201,7 @@ pub(crate) fn downgrades(current: &str, next: &str) -> bool {
 /// Returns `Some((true, rest))` for `https://` and `Some((false, rest))` for `http://`.
 /// Matches the scheme without case sensitivity.
 /// Returns `None` for any other scheme or for a relative path.
+#[doc(hidden)]
 pub fn split_http_scheme(url: &str) -> Option<(bool, &str)> {
     if url
         .get(..8)

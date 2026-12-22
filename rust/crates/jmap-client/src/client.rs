@@ -53,7 +53,8 @@ impl std::fmt::Display for MethodList<'_> {
 }
 
 /// How the client authenticates (RFC 8620 leaves the scheme to HTTP).
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Credentials {
     None,
     Basic { user: String, password: String },

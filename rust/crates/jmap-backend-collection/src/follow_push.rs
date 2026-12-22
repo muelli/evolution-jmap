@@ -124,18 +124,7 @@ pub fn watch_of(fanout: &Fanout, credentials: &Credentials) -> Option<Watch> {
 /// A hash of `credentials`. The value stays in memory and is never written.
 fn login_hash(credentials: &Credentials) -> u64 {
     let mut hasher = DefaultHasher::new();
-    match credentials {
-        Credentials::None => 0u8.hash(&mut hasher),
-        Credentials::Basic { user, password } => {
-            1u8.hash(&mut hasher);
-            user.hash(&mut hasher);
-            password.hash(&mut hasher);
-        }
-        Credentials::Bearer(token) => {
-            2u8.hash(&mut hasher);
-            token.hash(&mut hasher);
-        }
-    }
+    credentials.hash(&mut hasher);
     hasher.finish()
 }
 

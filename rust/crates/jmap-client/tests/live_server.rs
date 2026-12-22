@@ -7712,19 +7712,15 @@ mod live_ws_upgrade_refusal {
             let Some(item) = sub.recv_item_timeout(step) else {
                 continue;
             };
-            match item {
-                UnifiedPushItem::State(change) => {
-                    if change
-                        .changed
-                        .get(account_id)
-                        .and_then(|ts| ts.get("Mailbox"))
-                        == Some(expected_state)
-                    {
-                        saw_change = true;
-                        break;
-                    }
-                }
-                UnifiedPushItem::ModeChanged { .. } | UnifiedPushItem::FallbackConnected => {}
+            if let UnifiedPushItem::State(change) = item
+                && change
+                    .changed
+                    .get(account_id)
+                    .and_then(|ts| ts.get("Mailbox"))
+                    == Some(expected_state)
+            {
+                saw_change = true;
+                break;
             }
         }
         (saw_change, sub.mode(), sub.push_state())

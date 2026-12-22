@@ -153,6 +153,7 @@ impl Default for WebSocketTimeouts {
 
 /// Outcome of an RFC 6455 Section 5.5.1 client-initiated WebSocket close handshake.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum CloseHandshakeOutcome {
     /// The server echoed a Close control frame (RFC 6455 Section 5.5.1).
     EchoedClose {
@@ -169,6 +170,7 @@ pub enum CloseHandshakeOutcome {
 
 /// An action or parsed event resulting from processing an inbound WebSocket message.
 #[derive(Debug, Clone, PartialEq)]
+#[doc(hidden)]
 pub enum InboundFrameAction {
     /// A correlated Response frame for a request.
     Response {
@@ -206,6 +208,7 @@ pub enum InboundFrameAction {
 }
 
 /// Parse an inbound WebSocket message into an [`InboundFrameAction`].
+#[doc(hidden)]
 pub fn parse_inbound_message(msg: &tungstenite::Message) -> InboundFrameAction {
     match msg {
         tungstenite::Message::Text(text) => parse_inbound_text(text),
@@ -221,6 +224,7 @@ pub fn parse_inbound_message(msg: &tungstenite::Message) -> InboundFrameAction {
 }
 
 /// Parse an inbound text payload into an [`InboundFrameAction`].
+#[doc(hidden)]
 pub fn parse_inbound_text(text: &str) -> InboundFrameAction {
     let Ok(val) = serde_json::from_str::<serde_json::Value>(text) else {
         return InboundFrameAction::Ignored;
@@ -1485,6 +1489,7 @@ impl Drop for WebSocketConnection {
 
 /// Parsed URL components for opening an RFC 8887 WebSocket connection.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct ParsedWsUrl {
     /// Whether the URL specifies TLS (`wss://`).
     pub is_tls: bool,
@@ -1497,6 +1502,7 @@ pub struct ParsedWsUrl {
 }
 
 /// Parse a WebSocket URL (`ws://` or `wss://`) into its host, port, TLS mode, and dial string.
+#[doc(hidden)]
 pub fn parse_websocket_url(url: &str) -> Result<ParsedWsUrl, Error> {
     let (is_tls, rest) = if let Some(stripped) = url.strip_prefix("wss://") {
         (true, stripped)
@@ -1561,6 +1567,7 @@ pub fn parse_websocket_url(url: &str) -> Result<ParsedWsUrl, Error> {
 }
 
 /// Convert a WebSocket URL to its HTTP/HTTPS equivalent URL.
+#[doc(hidden)]
 pub fn to_http_equivalent_url(ws_url: &str) -> String {
     if let Some(rest) = ws_url.strip_prefix("wss://") {
         format!("https://{rest}")
@@ -1572,6 +1579,7 @@ pub fn to_http_equivalent_url(ws_url: &str) -> String {
 }
 
 /// Rebase a WebSocket URL against an origin host/scheme.
+#[doc(hidden)]
 pub fn rebase_websocket_url(url: &str, origin: &str) -> String {
     let http_equiv = to_http_equivalent_url(url);
     let rebased_http = crate::url::rebase_origin(&http_equiv, origin);
@@ -1615,6 +1623,7 @@ impl Default for WebSocketPushTimeouts {
 
 /// An item received over a [`WebSocketPushSubscription`].
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum WebSocketPushItem {
     /// A parsed state change event pushed by the server.
     State {

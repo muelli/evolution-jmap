@@ -17,30 +17,19 @@ use serde_json::json;
 /// directly (`full.created`, `middle.updated`, ...).
 #[test]
 fn change_set_is_empty_iff_all_three_sets_are() {
-    let nothing = ChangeSet {
-        new_state: State::new("s1"),
-        created: BTreeSet::new(),
-        updated: BTreeSet::new(),
-        destroyed: BTreeSet::new(),
-    };
+    let nothing = ChangeSet::new(State::new("s1"));
     assert!(nothing.is_empty());
 
-    let only_created = ChangeSet {
-        created: BTreeSet::from([Id::new("a")]),
-        ..nothing.clone()
-    };
+    let mut only_created = nothing.clone();
+    only_created.created.insert(Id::new("a"));
     assert!(!only_created.is_empty());
 
-    let only_updated = ChangeSet {
-        updated: BTreeSet::from([Id::new("a")]),
-        ..nothing.clone()
-    };
+    let mut only_updated = nothing.clone();
+    only_updated.updated.insert(Id::new("a"));
     assert!(!only_updated.is_empty());
 
-    let only_destroyed = ChangeSet {
-        destroyed: BTreeSet::from([Id::new("a")]),
-        ..nothing
-    };
+    let mut only_destroyed = nothing;
+    only_destroyed.destroyed.insert(Id::new("a"));
     assert!(!only_destroyed.is_empty());
 }
 

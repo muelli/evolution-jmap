@@ -35,6 +35,7 @@ const DEFAULT_GRANT_TYPES: [&str; 2] = ["authorization_code", "implicit"];
 ///
 /// Parsed instances have validated issuer URIs and absolute endpoint URLs.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct AuthorizationServer {
     /// The issuer identifier, equal to the (normalised) one discovery asked
     /// for: see this module's note on RFC 8414 §3.3.
@@ -212,6 +213,7 @@ pub struct ClientRegistrationRequest<'a> {
 
 /// A client registered with a deployment, as RFC 7591 §3.2.1 hands one back.
 #[derive(Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ClientRegistration {
     /// RFC 7591 §3.2.1's one required response field.
     pub client_id: String,
@@ -388,6 +390,7 @@ impl PkceVerifier {
 /// `EOAuth2Service` needs to hand back to EDS's credential store, and no
 /// others.
 #[derive(Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct TokenResponse {
     /// RFC 6749 §5.1's one required field.
     pub access_token: String,
@@ -980,5 +983,37 @@ mod tests {
             ),
             "got {error:?}"
         );
+    }
+
+    #[test]
+    fn token_response_debug_shows_no_token() {
+        let response = super::TokenResponse {
+            access_token: "at-0b3d22f1-secret".to_owned(),
+            token_type: "Bearer".to_owned(),
+            expires_in: Some(3600),
+            refresh_token: Some("rt-5e88a0c6-secret".to_owned()),
+            scope: Some("urn:ietf:params:jmap:core".to_owned()),
+        };
+        for shown in [format!("{response:?}"), format!("{response:#?}")] {
+            assert!(!shown.contains("at-0b3d22f1-secret"), "{shown}");
+            assert!(!shown.contains("rt-5e88a0c6-secret"), "{shown}");
+            assert!(shown.contains("3600"), "{shown}");
+            assert!(shown.contains("urn:ietf:params:jmap:core"), "{shown}");
+        }
+    }
+
+    #[test]
+    fn token_response_debug_tells_whether_a_refresh_token_is_present() {
+        let mut response = super::TokenResponse {
+            access_token: "at-0b3d22f1-secret".to_owned(),
+            token_type: "Bearer".to_owned(),
+            expires_in: None,
+            refresh_token: Some("rt-5e88a0c6-secret".to_owned()),
+            scope: None,
+        };
+        let with = format!("{response:?}");
+        response.refresh_token = None;
+        let without = format!("{response:?}");
+        assert_ne!(with, without);
     }
 }

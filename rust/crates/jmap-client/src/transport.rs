@@ -154,6 +154,7 @@ pub struct HttpResponse {
 /// Errors a transport can produce; mapped onto [`crate::Error`] by the
 /// client.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum TransportError {
     Cancelled,
     Failed(String),

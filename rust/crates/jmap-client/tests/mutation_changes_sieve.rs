@@ -5,7 +5,6 @@
 //! - changes.rs (RFC 8620 Section 5.2 /changes, capability mappings, pagination, loop protection)
 //! - sieve.rs (RFC 9661 SieveScript/get, /set, /query, and /validate)
 
-use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use jmap_blocking::transport::{HttpMethod, HttpRequest, HttpResponse, Transport, TransportError};
@@ -187,36 +186,19 @@ fn changes_data_types_map_to_expected_capabilities() {
 #[test]
 fn change_set_is_empty_evaluation() {
     let base_state = State::new("state-1");
-    let empty_set = ChangeSet {
-        new_state: base_state.clone(),
-        created: BTreeSet::new(),
-        updated: BTreeSet::new(),
-        destroyed: BTreeSet::new(),
-    };
+    let empty_set = ChangeSet::new(base_state.clone());
     assert!(empty_set.is_empty());
 
-    let with_created = ChangeSet {
-        new_state: base_state.clone(),
-        created: BTreeSet::from([Id::new("c1")]),
-        updated: BTreeSet::new(),
-        destroyed: BTreeSet::new(),
-    };
+    let mut with_created = ChangeSet::new(base_state.clone());
+    with_created.created.insert(Id::new("c1"));
     assert!(!with_created.is_empty());
 
-    let with_updated = ChangeSet {
-        new_state: base_state.clone(),
-        created: BTreeSet::new(),
-        updated: BTreeSet::from([Id::new("u1")]),
-        destroyed: BTreeSet::new(),
-    };
+    let mut with_updated = ChangeSet::new(base_state.clone());
+    with_updated.updated.insert(Id::new("u1"));
     assert!(!with_updated.is_empty());
 
-    let with_destroyed = ChangeSet {
-        new_state: base_state,
-        created: BTreeSet::new(),
-        updated: BTreeSet::new(),
-        destroyed: BTreeSet::from([Id::new("d1")]),
-    };
+    let mut with_destroyed = ChangeSet::new(base_state);
+    with_destroyed.destroyed.insert(Id::new("d1"));
     assert!(!with_destroyed.is_empty());
 }
 
