@@ -14,9 +14,8 @@
 With --live, the scenario creates the calendar on the real server, and
 answers the password dialog of the account first.
 
-The registry reads the calendars of an account only when it starts, when it
-goes online, after an edit of the account, and on this refresh. Thus step 3
-needs the refresh, as for a CalDAV account.
+The refresh reads the list of calendars at once. Push also brings the new
+colour after a few seconds: collection-list-push checks that path.
 """
 
 import configparser
