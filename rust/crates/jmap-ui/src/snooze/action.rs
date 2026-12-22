@@ -72,7 +72,8 @@ type MenuAction = *mut EUIAction;
 struct SnoozeState {
     /// The reader that supplies the selection and the folder.
     /// It is the mail view (shell window) or the browser itself.
-    /// It stays alive while the owner is alive.
+    /// It stays alive until the dispose of the owner. After that dispose, no
+    /// weak reference to the owner gives the owner back.
     reader: *mut EMailReader,
     /// The action of the submenu. Its sensitivity shows the result of the gate.
     menu_action: MenuAction,
