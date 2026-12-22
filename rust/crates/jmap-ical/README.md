@@ -123,9 +123,10 @@ describes each property.
 - **Time zone database.** To convert the end of a recurrence rule between UTC and
   local time, the crate needs the time zone database of the system
   (`/usr/share/zoneinfo`). Windows and small container images do not have it.
-  Then [`event_to_ical`](https://docs.rs/jmap-ical/latest/jmap_ical/fn.event_to_ical.html)
-  can leave out the `RRULE` line of a rule with an end date. On such systems, put
-  a copy of the database in your program with this line in your `Cargo.toml`:
+  Then an end that the crate read in UTC stays in UTC, which JMAP does not
+  accept, and an end from a JMAP server is written in local time. On such
+  systems, put a copy of the database in your program with this line in your
+  `Cargo.toml`:
 
   ```toml
   jiff = { version = "1", default-features = false, features = ["tzdb-bundle-always"] }
