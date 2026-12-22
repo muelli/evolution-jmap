@@ -16,6 +16,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gobject_sys::{G_TYPE_OBJECT, GObject, g_object_new_with_properties, g_object_unref};
 use jmap_backend_core::push::{self, PushRefresh};
+use jmap_client::transport::UreqTransport;
 use jmap_client::websocket::WebSocketPushTimeouts;
 use jmap_client::websocket::tungstenite;
 use jmap_client::websocket::tungstenite::Message;
@@ -841,6 +842,122 @@ fn websocket_push_stops_cleanly_and_ignores_pushes_after_stop_or_backend_unref()
         "action must not run after backend GObject is finalized"
     );
     push_b.stop();
+}
+
+/// Waits until `count` reaches `want`, for at most 5 s.
+fn wait_for_count(count: &AtomicUsize, want: usize, what: &str) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while count.load(Ordering::SeqCst) < want {
+        assert!(Instant::now() < deadline, "{what}");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn a_client_without_its_own_websocket_gets_pushes_and_gap_refreshes_on_a_second_socket() {
+    let ws_server = TestPushWsServer::start(move |mut ws, conn_idx| {
+        if let Ok(Message::Text(_)) = ws.read() {
+            let state = if conn_idx == 0 { "s1" } else { "s2" };
+            let change = json!({
+                "@type": "StateChange",
+                "changed": { "acc-1": { "ContactCard": state } }
+            });
+            ws.send(Message::Text(change.to_string().into())).unwrap();
+        }
+        while let Ok(msg) = ws.read() {
+            if msg.is_close() {
+                break;
+            }
+        }
+    });
+    let caps = core_capabilities(Some(json!({
+        "url": ws_server.ws_url(),
+        "supportsPush": true
+    })));
+    let http_server = TestSessionHttpServer::start(caps, json!({}), None);
+    // A transport of its own leaves the client without a WebSocket for requests.
+    let client = Client::builder()
+        .transport(UreqTransport::default())
+        .connect(http_server.origin(), Credentials::basic("user", "pass"))
+        .unwrap();
+    let timeouts = WebSocketPushTimeouts {
+        connect: Duration::from_secs(5),
+        ping_interval: Duration::from_secs(30),
+        ping_timeout: Duration::from_secs(5),
+        initial_backoff: Duration::from_millis(20),
+        max_backoff: Duration::from_millis(50),
+    };
+    let refreshes = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&refreshes);
+    let mut push = PushRefresh::start_for_client_with_timeouts(
+        &client,
+        &Id::new("acc-1"),
+        &["ContactCard"],
+        timeouts,
+        move |_types| {
+            counter.fetch_add(1, Ordering::SeqCst);
+        },
+    )
+    .expect("push must start on a second WebSocket");
+    assert!(push.is_websocket());
+
+    // The first connect gives one refresh, and "s1" gives one more.
+    wait_for_count(&refreshes, 2, "the push of \"s1\" never refreshed");
+    push.drop_connection();
+    // The reconnect gives one refresh for the gap, and "s2" gives one more.
+    wait_for_count(&refreshes, 4, "the gap and \"s2\" never both refreshed");
+    assert_eq!(ws_server.connection_count(), 2);
+    assert_eq!(http_server.eventsource_hits(), 0);
+    push.stop();
+}
+
+#[test]
+fn a_subscription_for_several_accounts_refreshes_for_a_change_on_any_of_them() {
+    let ws_server = TestPushWsServer::start(move |mut ws, _conn_idx| {
+        if let Ok(Message::Text(_)) = ws.read() {
+            let change = json!({
+                "@type": "StateChange",
+                "changed": { "acc-2": { "Calendar": "c1" } }
+            });
+            ws.send(Message::Text(change.to_string().into())).unwrap();
+        }
+        while let Ok(msg) = ws.read() {
+            if msg.is_close() {
+                break;
+            }
+        }
+    });
+    let caps = core_capabilities(Some(json!({
+        "url": ws_server.ws_url(),
+        "supportsPush": true
+    })));
+    let http_server = TestSessionHttpServer::start(caps, json!({}), None);
+    let client = Client::builder()
+        .connect(http_server.origin(), Credentials::basic("user", "pass"))
+        .unwrap();
+    let (tx, rx) = channel();
+    let mut push = PushRefresh::start_for_client_accounts(
+        &client,
+        &[Id::new("acc-1"), Id::new("acc-2")],
+        &["Calendar"],
+        move |matched| {
+            let _ = tx.send(matched.to_vec());
+        },
+    )
+    .expect("push must start for two accounts");
+    let first = rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the first connect refreshes one time");
+    assert_eq!(first, vec!["Calendar".to_owned()]);
+    let pushed = rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("a change on the second account must refresh");
+    assert_eq!(pushed, vec!["Calendar".to_owned()]);
+    push.stop();
+    assert!(
+        PushRefresh::start_for_client_accounts(&client, &[], &["Calendar"], |_| {}).is_none(),
+        "no accounts means no subscription"
+    );
 }
 
 fn connect_live_write_client() -> Option<Client> {
