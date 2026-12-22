@@ -5,8 +5,8 @@
 
 use std::collections::BTreeSet;
 
-use jmap_client::limits::IdBudget;
-use jmap_client::{ChangeSet, Client, Credentials, Error};
+use jmap_blocking::limits::IdBudget;
+use jmap_blocking::{ChangeSet, Client, Credentials, Error};
 use jmap_mock::MockServer;
 use jmap_proto::contacts::ContactCard;
 use jmap_proto::{Id, State};
@@ -17,30 +17,19 @@ use serde_json::json;
 /// directly (`full.created`, `middle.updated`, ...).
 #[test]
 fn change_set_is_empty_iff_all_three_sets_are() {
-    let nothing = ChangeSet {
-        new_state: State::new("s1"),
-        created: BTreeSet::new(),
-        updated: BTreeSet::new(),
-        destroyed: BTreeSet::new(),
-    };
+    let nothing = ChangeSet::new(State::new("s1"));
     assert!(nothing.is_empty());
 
-    let only_created = ChangeSet {
-        created: BTreeSet::from([Id::new("a")]),
-        ..nothing.clone()
-    };
+    let mut only_created = nothing.clone();
+    only_created.created.insert(Id::new("a"));
     assert!(!only_created.is_empty());
 
-    let only_updated = ChangeSet {
-        updated: BTreeSet::from([Id::new("a")]),
-        ..nothing.clone()
-    };
+    let mut only_updated = nothing.clone();
+    only_updated.updated.insert(Id::new("a"));
     assert!(!only_updated.is_empty());
 
-    let only_destroyed = ChangeSet {
-        destroyed: BTreeSet::from([Id::new("a")]),
-        ..nothing
-    };
+    let mut only_destroyed = nothing;
+    only_destroyed.destroyed.insert(Id::new("a"));
     assert!(!only_destroyed.is_empty());
 }
 
@@ -440,8 +429,8 @@ fn the_default_budget_is_the_per_sync_one() {
     assert_eq!(
         IdBudget::per_sync(),
         IdBudget::new(
-            jmap_client::limits::MAX_SYNC_IDS,
-            jmap_client::limits::MAX_SYNC_ID_BYTES
+            jmap_blocking::limits::MAX_SYNC_IDS,
+            jmap_blocking::limits::MAX_SYNC_ID_BYTES
         )
     );
 }

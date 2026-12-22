@@ -6,8 +6,8 @@
 //! others for each chunk. Otherwise a server with a small `maxObjectsInGet`
 //! can add objects to each answer and make the client keep all of them.
 
-use jmap_client::transport::{HttpMethod, HttpRequest, HttpResponse, Transport, TransportError};
-use jmap_client::{Client, Credentials};
+use jmap_blocking::transport::{HttpMethod, HttpRequest, HttpResponse, Transport, TransportError};
+use jmap_blocking::{Client, Credentials};
 use jmap_mock::{EmailSeed, MockServer};
 use jmap_proto::Id;
 use serde_json::{Value, json};

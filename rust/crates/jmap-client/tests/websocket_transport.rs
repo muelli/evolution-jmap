@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use jmap_client::{Client, CloseHandshakeOutcome, Credentials, Error, WebSocketTimeouts};
+use jmap_blocking::{Client, CloseHandshakeOutcome, Credentials, Error, WebSocketTimeouts};
 use jmap_proto::request::Invocation;
 use jmap_proto::websocket::WebSocketRequest;
 use serde_json::json;

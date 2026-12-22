@@ -85,8 +85,7 @@ use eds_sys::{
     EClientError, ESource, ESourceAuthentication, ESourceResource, ESourceSecurity,
     e_client_error_create, e_source_authentication_dup_host, e_source_authentication_dup_method,
     e_source_authentication_dup_user, e_source_authentication_get_port,
-    e_source_authentication_get_type, e_source_resource_dup_identity, e_source_resource_get_type,
-    e_source_security_get_secure, e_source_security_get_type,
+    e_source_resource_dup_identity, e_source_security_get_secure,
 };
 use eds_sys::{EBackend, e_backend_get_source, e_backend_get_type, e_source_get_uid};
 use glib_sys::GError;
@@ -124,20 +123,14 @@ pub struct AuthFields {
 /// This can run on a worker thread while the main loop frees an old string
 /// in a setter. Thus each string read uses a `dup_` getter.
 ///
+/// The class init of `ESource` registers each built-in extension type. Thus
+/// `extension_if_present` finds them without a GType reference here.
+///
 /// # Safety
 ///
 /// `source` must be a valid `ESource` that stays alive for the call. This
 /// function only reads it.
 pub unsafe fn read_auth(source: *mut ESource) -> AuthFields {
-    // `e_source_has_extension` finds an extension through the registered
-    // children of `E_TYPE_SOURCE_EXTENSION`. A reference to the GType
-    // registers a type that nothing in this process used yet.
-    // SAFETY: no arguments, and the type system initializes itself.
-    unsafe {
-        e_source_authentication_get_type();
-        e_source_security_get_type();
-    }
-
     // SAFETY: the source is valid by this function's contract, and the name
     // is a header constant.
     let secure = match unsafe {
@@ -305,10 +298,6 @@ impl SourceConfig {
         // own contract.
         let auth = unsafe { read_auth(source) };
 
-        // `e_source_has_extension` cannot find an extension type that nothing
-        // has referenced yet. A reference to the GType registers it.
-        // SAFETY: no arguments, and the type system initializes itself.
-        unsafe { e_source_resource_get_type() };
         // Use the same `extension_if_present` guard as `read_auth`. A source
         // read for diagnostics or validation must not get an empty
         // `[Resource]` group only because something read it.
@@ -382,12 +371,19 @@ pub enum ConnectTarget {
 /// connection. Thus the environment variable stays a process-wide override
 /// for the `--features live-server` harness and the committed probes, and
 /// each account can opt in or out on its own.
+///
+/// `EVOLUTION_JMAP_WEBSOCKET` set to `0`, `false`, `no`, or `off` turns the
+/// RFC 8887 WebSocket transport off, for troubleshooting.
 pub fn connect(
     target: &ConnectTarget,
     rebase_urls: bool,
     credentials: jmap_client::Credentials,
 ) -> Result<jmap_client::Client, jmap_client::Error> {
-    let rebase = rebase_urls || jmap_client::rebase_urls_from_env();
+    let rebase = rebase_urls || crate::rebase::rebase_urls_from_env();
+    let mut builder = jmap_client::Client::builder().rebase_urls_to_origin(rebase);
+    if !websocket_enabled(std::env::var("EVOLUTION_JMAP_WEBSOCKET").ok().as_deref()) {
+        builder = builder.use_websocket(false);
+    }
     match target {
         ConnectTarget::Origin(origin) => {
             tracing::debug!(
@@ -395,9 +391,7 @@ pub fn connect(
                 rebase,
                 "connecting to JMAP origin"
             );
-            jmap_client::Client::builder()
-                .rebase_urls_to_origin(rebase)
-                .connect(origin, credentials)
+            builder.connect(origin, credentials)
         }
         ConnectTarget::Domain(domain) => {
             tracing::debug!(
@@ -405,12 +399,24 @@ pub fn connect(
                 rebase,
                 "connecting to JMAP domain via SRV autodiscovery"
             );
-            jmap_client::Client::builder()
-                .rebase_urls_to_origin(rebase)
+            builder
                 .resolver(crate::resolver::SystemResolver)
                 .connect_domain(domain, credentials)
         }
     }
+}
+
+/// Whether the value of `EVOLUTION_JMAP_WEBSOCKET` allows the WebSocket
+/// transport.
+fn websocket_enabled(value: Option<&str>) -> bool {
+    !matches!(
+        value.map(str::trim),
+        Some(v)
+            if v == "0"
+                || v.eq_ignore_ascii_case("false")
+                || v.eq_ignore_ascii_case("no")
+                || v.eq_ignore_ascii_case("off")
+    )
 }
 
 /// Decides the [`ConnectTarget`] for a JMAP client, and refuses the two ways
@@ -498,11 +504,7 @@ pub unsafe fn destination_address(source: *mut ESource) -> Option<(String, u16)>
     // which the caller does not own, must keep its account file.
     // SAFETY: a valid source, by this function's contract.
     let AuthFields { host, port, .. } = unsafe { read_auth(source) };
-    let host = host?;
-    if host.is_empty() {
-        return None;
-    }
-    Some((host, if port == 0 { 443 } else { port }))
+    Some((host?, if port == 0 { 443 } else { port }))
 }
 
 /// The `ESource` for which EDS constructed `backend`, or NULL if `backend` is
@@ -698,6 +700,16 @@ mod tests {
     use jmap_tracing_capture::capture;
 
     use super::*;
+
+    #[test]
+    fn websocket_env_turns_the_transport_off_only_for_false_values() {
+        for value in [None, Some(""), Some("1"), Some("true"), Some("yes")] {
+            assert!(websocket_enabled(value), "{value:?}");
+        }
+        for value in ["0", " 0 ", "false", "FALSE", "no", "OFF"] {
+            assert!(!websocket_enabled(Some(value)), "{value:?}");
+        }
+    }
 
     #[test]
     fn an_ipv6_literal_is_bracketed_and_a_name_is_not() {

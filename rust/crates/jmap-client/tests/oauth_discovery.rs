@@ -10,8 +10,8 @@
 //! credentials, and that a deployment offering no OAuth 2.0 (or no
 //! registration) says so.
 
-use jmap_client::oauth::{self, AuthorizationServer, ClientRegistrationRequest};
-use jmap_client::transport::UreqTransport;
+use jmap_blocking::oauth::{self, AuthorizationServer, ClientRegistrationRequest};
+use jmap_blocking::transport::UreqTransport;
 use jmap_mock::MockServer;
 use serde_json::json;
 
@@ -29,7 +29,7 @@ fn metadata(origin: &str) -> serde_json::Value {
     })
 }
 
-fn discover(origin: &str) -> Result<AuthorizationServer, jmap_client::Error> {
+fn discover(origin: &str) -> Result<AuthorizationServer, jmap_blocking::Error> {
     oauth::discover(&UreqTransport::default(), origin, None)
 }
 
@@ -100,7 +100,7 @@ fn a_document_naming_another_issuer_is_refused() {
     let error = discover(server.origin()).expect_err("the issuer disagrees");
 
     assert!(
-        matches!(&error, jmap_client::Error::Protocol(message)
+        matches!(&error, jmap_blocking::Error::Protocol(message)
             if message.contains("issuer") && message.contains("idp.attacker.example")),
         "expected an issuer-mismatch protocol error, got {error:?}"
     );
@@ -116,7 +116,7 @@ fn a_deployment_that_offers_no_oauth2_says_so() {
     let error = discover(server.origin()).expect_err("no metadata is published");
 
     assert!(
-        matches!(error, jmap_client::Error::Http { status: 404, .. }),
+        matches!(error, jmap_blocking::Error::Http { status: 404, .. }),
         "expected HTTP 404, got {error:?}"
     );
 }
@@ -148,7 +148,7 @@ fn a_server_naming_no_grant_types_gets_rfc_8414s_default() {
 fn register(
     endpoint: &str,
     request: &ClientRegistrationRequest<'_>,
-) -> Result<oauth::ClientRegistration, jmap_client::Error> {
+) -> Result<oauth::ClientRegistration, jmap_blocking::Error> {
     oauth::register_client(&UreqTransport::default(), endpoint, request, None)
 }
 
@@ -271,7 +271,7 @@ fn a_deployment_that_offers_no_registration_says_so() {
         .expect_err("no registration endpoint exists");
 
     assert!(
-        matches!(error, jmap_client::Error::Http { status: 404, .. }),
+        matches!(error, jmap_blocking::Error::Http { status: 404, .. }),
         "expected HTTP 404, got {error:?}"
     );
 }

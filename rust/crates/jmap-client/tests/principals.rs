@@ -4,7 +4,7 @@
 //! Principal lookup against the mock server (RFC 9670): the shared floor
 //! for scheduling and per-source sharing.
 
-use jmap_client::{Client, Credentials};
+use jmap_blocking::{Client, Credentials};
 use jmap_mock::MockServer;
 use jmap_proto::Id;
 use jmap_proto::calendars::CalendarEvent;
@@ -184,7 +184,7 @@ fn get_availability_is_not_found_when_the_principal_denies_it() {
         .unwrap_err();
 
     match error {
-        jmap_client::Error::Method(method_error) => {
+        jmap_blocking::Error::Method(method_error) => {
             assert_eq!(method_error.error_type, "notFound");
         }
         other => panic!("expected a notFound method error, got {other:?}"),

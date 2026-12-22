@@ -56,17 +56,21 @@ const MAX_CHANGES_PAGES: usize = 1024;
 ///
 /// Identifiers are stored in sets to eliminate duplicates across pages.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ChangeSet {
     /// The state to ask from next time.
     pub new_state: State,
+    /// The ids of the objects that the server created.
     pub created: BTreeSet<Id>,
+    /// The ids of the objects that the server changed.
     pub updated: BTreeSet<Id>,
+    /// The ids of the objects that the server destroyed.
     pub destroyed: BTreeSet<Id>,
 }
 
 impl ChangeSet {
-    /// The answer for a caller that is already up to date.
-    fn nothing(new_state: State) -> Self {
+    /// A change set with no changes up to `new_state`.
+    pub fn new(new_state: State) -> Self {
         Self {
             new_state,
             created: BTreeSet::new(),
@@ -173,7 +177,7 @@ fn keep<'a>(
 
 impl ChangeSet {
     fn classify(new_state: State, by_id: BTreeMap<Id, Disposition>) -> Self {
-        let mut set = Self::nothing(new_state);
+        let mut set = Self::new(new_state);
         for (id, disposition) in by_id {
             match (disposition.new, disposition.gone) {
                 // Discard objects created and destroyed in the same window.

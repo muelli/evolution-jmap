@@ -60,6 +60,7 @@ pub struct CrossAccountEmailTransfer {
 
 /// How the message blob reached the destination account.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum BlobTransferPath {
     /// Server copied the blob directly via `Blob/copy` (RFC 8620 Section 6.3).
     BlobCopy,
@@ -70,6 +71,7 @@ pub enum BlobTransferPath {
 
 /// Result of [`Client::transfer_email_between_accounts`].
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct CrossAccountTransferOutcome {
     /// Newly imported email id in `to_account_id`.
     pub imported_email_id: Id,

@@ -108,7 +108,7 @@ pub type CamelSummaryFolderRecord = crate::CamelStoreDBFolderRecord;
 /// Every uid that has a row in the summary, as an array that the caller owns
 /// and frees with [`summary_free_uids`].
 ///
-/// `camel_folder_summary_get_array` up to 3.52, `camel_folder_summary_dup_uids`
+/// `camel_folder_summary_get_array` up to 3.56, `camel_folder_summary_dup_uids`
 /// from 3.58. In both, the array holds its own reference to each uid string.
 /// Thus a caller can remove a row from the summary during a walk of the
 /// snapshot: the string being read stays valid and the walk is not disturbed.
@@ -135,7 +135,7 @@ pub unsafe fn summary_dup_uids(summary: *mut crate::CamelFolderSummary) -> *mut 
 /// `FOLDER_FLAGGED` work list of Camel). Ownership is as for
 /// [`summary_dup_uids`].
 ///
-/// `camel_folder_summary_get_changed` up to 3.52,
+/// `camel_folder_summary_get_changed` up to 3.56,
 /// `camel_folder_summary_dup_changed` from 3.58.
 ///
 /// # Safety
@@ -191,7 +191,7 @@ pub unsafe fn search_hash_message_id(
 /// Every uid that has a message in the folder, as an array that the caller owns
 /// and frees with [`folder_free_uids`].
 ///
-/// Up to 3.52, `camel_folder_get_uids` returns an array of the folder, which
+/// Up to 3.56, `camel_folder_get_uids` returns an array of the folder, which
 /// `camel_folder_free_uids` gives back. From 3.58, `camel_folder_dup_uids`
 /// returns a reference-counted `GPtrArray`. The old pair borrows and the new
 /// call copies. Thus they are interchangeable only for a caller that reads the
@@ -221,7 +221,7 @@ pub unsafe fn folder_dup_uids(folder: *mut crate::CamelFolder) -> *mut GPtrArray
 
 /// Releases an array that [`folder_dup_uids`] returned.
 ///
-/// Up to 3.52, the release is a method of the folder,
+/// Up to 3.56, the release is a method of the folder,
 /// `camel_folder_free_uids(folder, array)`, so a class can get back what its
 /// `get_uids` lent. From 3.58, it is an unref. Thus the wrapper also takes the
 /// folder.

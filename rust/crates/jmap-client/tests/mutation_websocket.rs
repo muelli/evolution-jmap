@@ -18,15 +18,15 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::Duration;
 
-use jmap_client::transport::{CancelFlag, CancelScope};
-use jmap_client::websocket::{
+use jmap_blocking::transport::{CancelFlag, CancelScope};
+use jmap_blocking::websocket::{
     CloseHandshakeOutcome, DEFAULT_CONNECT_TIMEOUT, DEFAULT_MAX_FRAME_SIZE,
     DEFAULT_MAX_MESSAGE_SIZE, DEFAULT_REQUEST_TIMEOUT, InboundFrameAction, WebSocketConnection,
     WebSocketLimits, WebSocketPushItem, WebSocketPushSubscription, WebSocketPushTimeouts,
     WebSocketTimeouts, parse_inbound_message, parse_inbound_text, parse_websocket_url,
     rebase_websocket_url, to_http_equivalent_url, tungstenite,
 };
-use jmap_client::{Client, Credentials, Error};
+use jmap_blocking::{Client, Credentials, Error};
 use serde_json::json;
 
 struct TestHttpServer {

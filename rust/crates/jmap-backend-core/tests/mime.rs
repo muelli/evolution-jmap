@@ -45,10 +45,11 @@ use std::ffi::CStr;
 use std::ptr;
 
 use eds_sys::{
-    CamelDataWrapper, CamelMimeMessage, camel_data_wrapper_construct_from_data_sync,
-    camel_mime_message_get_subject,
+    CAMEL_SERVICE_ERROR_INVALID, CamelDataWrapper, CamelMimeMessage,
+    camel_data_wrapper_construct_from_data_sync, camel_mime_message_get_subject,
+    camel_service_error_quark,
 };
-use glib_sys::{GError, GFALSE, gssize};
+use glib_sys::{GError, GFALSE, g_error_free, gssize};
 use gobject_sys::g_object_unref;
 use jmap_backend_core::mime::write_message;
 
@@ -113,6 +114,28 @@ impl Drop for Message {
     fn drop(&mut self) {
         // SAFETY: the one reference, taken at construction.
         unsafe { g_object_unref(self.0.cast()) };
+    }
+}
+
+/// A write that fails is an error for the caller, not an empty message for the upload.
+///
+/// A NULL message is the one failure that this file can make: Camel's writer
+/// refuses it with a GLib critical and returns -1. The flush of the empty
+/// stream after it succeeds, so only the check of the write keeps the failure.
+#[test]
+fn a_message_that_camel_cannot_write_is_an_error_and_not_an_empty_upload() {
+    // SAFETY: NULL is a valid argument by the contract of `write_message`.
+    let failure = match unsafe { write_message(ptr::null_mut()) } {
+        Ok(source) => panic!("a failed write gave {} bytes to upload", source.len()),
+        Err(failure) => failure,
+    };
+    // SAFETY: a quark and a code are plain values.
+    let domain = unsafe { camel_service_error_quark() };
+    let error = failure.into_gerror(domain, CAMEL_SERVICE_ERROR_INVALID as std::ffi::c_int);
+    // SAFETY: `into_gerror` gives an owned `GError`, freed here one time.
+    unsafe {
+        assert_eq!((*error).domain, domain, "the caller names the domain");
+        g_error_free(error);
     }
 }
 

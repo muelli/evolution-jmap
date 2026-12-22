@@ -3,7 +3,7 @@
 
 //! Contacts CRUD against the mock server (RFC 9610).
 
-use jmap_client::{Client, Credentials, Error};
+use jmap_blocking::{Client, Credentials, Error};
 use jmap_mock::MockServer;
 use jmap_proto::Id;
 use jmap_proto::contacts::{AddressBook, ContactCard, ContactCardQueryFilter};

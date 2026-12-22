@@ -4,7 +4,7 @@
 //! `Email/parse` (RFC 8621 section 4.8) against the mock server: an RFC 5322
 //! blob turns into an `Email`, without being imported into the mailbox.
 
-use jmap_client::{Client, Credentials};
+use jmap_blocking::{Client, Credentials};
 use jmap_proto::blob::{BlobUploadRequest, UploadBlob};
 use jmap_proto::mail::EmailParseRequest;
 

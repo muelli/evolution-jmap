@@ -190,6 +190,7 @@ pub fn same_origin(a: &str, b: &str) -> bool {
     origin(a) == origin(b)
 }
 
+#[cfg(any(test, feature = "transport-ureq"))]
 /// Whether a redirect from `current` to `next` leaves TLS behind.
 pub(crate) fn downgrades(current: &str, next: &str) -> bool {
     on_tls(current) && !on_tls(next)
@@ -200,6 +201,7 @@ pub(crate) fn downgrades(current: &str, next: &str) -> bool {
 /// Returns `Some((true, rest))` for `https://` and `Some((false, rest))` for `http://`.
 /// Matches the scheme without case sensitivity.
 /// Returns `None` for any other scheme or for a relative path.
+#[doc(hidden)]
 pub fn split_http_scheme(url: &str) -> Option<(bool, &str)> {
     if url
         .get(..8)
@@ -262,6 +264,7 @@ pub(crate) fn may_carry_credentials(session_url: &str, endpoint: &str) -> bool {
         || (!on_tls(session_url) && same_origin(session_url, endpoint))
 }
 
+#[cfg(any(test, feature = "transport-ureq"))]
 /// Whether `url` starts with an RFC 3986 URI scheme (`ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ) ":"`).
 fn has_uri_scheme(url: &str) -> bool {
     let head = match url.find(['/', '?', '#']) {
@@ -276,6 +279,7 @@ fn has_uri_scheme(url: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
 }
 
+#[cfg(any(test, feature = "transport-ureq"))]
 /// Resolves a redirect location against the current URL.
 pub(crate) fn resolve_redirect(current_url: &str, location: &str) -> Result<String, String> {
     if split_http_scheme(location).is_some() {

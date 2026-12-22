@@ -6,13 +6,18 @@
 # Each entry names a function of GLib or EDS, never a function of this
 # project. Give the reason for each entry.
 
-# `e_source_registry_new_sync` builds a real D-Bus client once per process
-# and never frees it: a test that reaches the OAuth2 code path holds it in a
-# process-wide `Forever` on purpose (see `oauth2.rs`'s `credentials_provider`
-# doc), because EDS keeps only a weak reference from the credentials
-# provider it feeds. In a sandbox with a session bus, the one-time
-# GDBusObjectManagerClient this builds caches its initial properties in a
-# way LeakSanitizer cannot trace back to that holder.
+# A real EDS leak, in EDS 3.56 and EDS master. The dispose of an
+# ESourceRegistry frees the main context of its manager thread first. Then it
+# frees its ESource objects. Each GDBus proxy of an ESource frees the GWeakRef
+# of its signal subscriptions in an idle callback in that main context. The
+# callback never runs, so each GWeakRef leaks.
+# The tests reach it through e_source_get_oauth2_access_token_sync: for a
+# source with no D-Bus object, EDS makes a registry and frees it again.
+# EDS CI suppresses the same leak as a GLib leak (async_initable_init_first).
+# A fix for EDS is proposed: dispatch that main context after the ESource
+# objects go. Remove the entry when the CI image has an EDS with the fix.
+# The real frame is source_registry_object_manager_thread. That function is
+# not exported, so the symbolizer names the nearest exported symbol instead.
 leak:e_source_registry_set_default_for_extension_name
 
 # EDS 3.52 computes this directory name once, without a lock. Two threads

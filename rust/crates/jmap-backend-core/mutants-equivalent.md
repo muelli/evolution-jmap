@@ -23,15 +23,14 @@ internal no-op, which is not this crate's contract to pin.
 
 ## `src/mime.rs`
 
-`<impl Drop for Unwritable>::drop` survives replaced with `()`. The body
-frees the `GError` the value owns with `g_error_free`; under the mutant,
-an `Unwritable` built from `explained()` and never reported through
-`into_gerror` would leak that `GError` instead. No test in this crate or in
-`jmap-functional` can tell the two apart: `g_error_free` deallocates memory
-and has no other observable effect, and this project runs no sanitizer or
-leak checker (`ci/checks.sh` has no ASAN or valgrind pass) that would
-surface the leak. Pinning this would need memory instrumentation this
-project does not have, not a better test of this file's logic.
+`<impl Drop for Unwritable>::drop` survives replaced with `()` in the plain
+test run. Under the mutant, the unit test `a_failure_nobody_reports_frees_its_error`
+leaks its `GError`. The plain run has no leak checker, but the weekly leak
+check (`ci/leak-check.sh`) reports the leak: 33 bytes in 2 allocations.
+
+`write_message` is an `unsafe fn`, so cargo-mutants does not mutate it. By hand,
+`written >= 0` changed to `written > 0` survives. Camel writes at least the
+`MIME-Version` header for each message, so a write that succeeds never gives 0.
 
 ## `src/logging.rs`
 
@@ -47,6 +46,14 @@ afterward. By the time any test here could check whether `install`'s
 `install` itself ran or was skipped. Telling the two apart needs a fresh
 process with no capture call ahead of it, which is what a module's real
 entry point gives it and a shared test binary cannot.
+
+`FieldsInMessage::on_event` (`src/logging.rs`) survives with
+`fields.others.is_empty() || fields.others.len() >= MAX_FIELDS` changed to
+`&&`. The second test is never true: a `tracing` event has at most 32 fields,
+so `others` has fewer than `MAX_FIELDS`. With `&&`, an event with no other
+field goes through the rewrite, and the rewrite gives the same message. Only
+an event with `message = Empty` changes: it then gets an empty message. No
+code in this workspace logs such an event.
 
 ## `src/weak.rs`
 
@@ -111,24 +118,17 @@ and `a_valid_placeholder_gives_its_position_and_byte_length`.
 only as an `Unviable` mutant: `&CStr` has no `Default`, so it does not
 compile. No action needed.
 
-## `src/resolver_thread.rs`
+## `src/secret_store.rs`
 
-`lookup_first_service_target`'s body survives replaced with `None`, and the
-`!targets.is_null()` guard before `g_resolver_free_targets` survives with
-the `!` deleted. Both are only reachable with a *successful* SRV lookup: a
-non-NULL `targets` list from `g_resolver_lookup_service`. Every lookup in
-this crate's hermetic tests resolves `.invalid` domains (RFC 6761), which
-never succeed, so `targets` is always NULL and both mutants are silent:
-the full-body replacement skips work that would have produced the same
-`None` anyway, and the deleted `!` only changes behaviour on the non-NULL
-branch nothing here reaches. `jmap-backend-core/tests/resolver.rs` already
-draws this exact line: its one test against a real SRV record,
-`fastmail_publishes_its_jmap_host_via_srv`, is `#[ignore]`d because it
-needs live DNS egress and asserts a third party's record, so cargo-mutants'
-plain `cargo test` never runs it either. Closing this gap for real needs a
-fake `GResolver` (a GObject subclass overriding `lookup_service`) to force
-the success path hermetically, which is its own `unsafe`/vtable-correctness
-undertaking, not a one-file mutation-testing session.
+All six cargo-mutants mutants survive a plain `cargo test`: every test in
+`tests/secret_store.rs` is `#[ignore]`d, because it needs `dbus-run-session`
+and `gnome-keyring-daemon`. Run the file with `-- --include-ignored`, as the
+`functional-secret-store-lock` CTest does, and all six are caught.
+
+By hand, the `path != NO_SUCH_OBJECT` filter in `default_alias_path` survives
+when removed. The Secret Service answers `/` for an alias with no collection,
+and it has no `Collection` object at `/`. Thus the `Get` call fails and gives
+the same `None`.
 
 ## `src/api_token.rs`
 
@@ -191,6 +191,18 @@ registration is global and other tests in this crate's own binary already
 register `RebaseUrls` by the time any single test here would observe the
 gap. Needs a dedicated session, not a one-file mutation-testing pass.
 
+## `src/push.rs`
+
+`start_for_with` is an `unsafe fn`, so cargo-mutants does not mutate it. A hand
+mutant that deletes its Cyrus check survives. `start_for_client_accounts` makes
+the same check before it opens any stream, so the result is `None` in both
+forms. Only the debug line is different.
+
+`spawn_pump` with `!` deleted from `while !cancel.is_cancelled()` shows as a
+timeout, not as a miss. Ten unit tests fail on it. The timeout comes from
+`stop_returns_after_the_subscription_is_closed`: its pump thread starts after
+`stop` cancels, then loops for ever, and `stop` waits for it with no limit.
+
 ## Run on the code changed after `bcdbea17` (2026-12-09)
 
 `cargo mutants -p jmap-backend-core --in-diff` on the source changes after
@@ -236,6 +248,10 @@ None changes what a user or a test sees:
   blocks the signal does not occur here.
 - In the same wait, `<` changed to `<=`: the difference is one instant at the
   deadline.
+
+`beat` (`src/stall.rs`) is an `unsafe extern "C" fn`, so cargo-mutants does not
+mutate it. By hand, `blocked > shared.limit` changed to `>=` survives: the
+difference is one nanosecond at the limit.
 
 `<impl SettingValue for String>::new_cell` (`src/setting_extension.rs`)
 survives replaced with `Mutex::new("xyzzy".into())`. EDS overwrites the value

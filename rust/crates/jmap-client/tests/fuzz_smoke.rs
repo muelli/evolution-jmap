@@ -6,8 +6,8 @@
 //! Asserts that feeding arbitrary or malformed response bodies through a fake
 //! transport yields standard client errors without panicking.
 
-use jmap_client::transport::{HttpMethod, HttpRequest, HttpResponse, Transport, TransportError};
-use jmap_client::{Client, Credentials};
+use jmap_blocking::transport::{HttpMethod, HttpRequest, HttpResponse, Transport, TransportError};
+use jmap_blocking::{Client, Credentials};
 use jmap_proto::Id;
 
 const MINIMAL_AUTHENTICATED_SESSION: &str = r#"{"capabilities":{"urn:ietf:params:jmap:core":{"maxSizeUpload":50000000,"maxConcurrentUpload":4,"maxSizeRequest":10000000,"maxConcurrentRequests":4,"maxCallsInRequest":16,"maxObjectsInGet":500,"maxObjectsInSet":500,"collationAlgorithms":["i;ascii-numeric","i;ascii-casemap","i;unicode-casemap"]},"urn:ietf:params:jmap:mail":{},"urn:ietf:params:jmap:contacts":{},"urn:ietf:params:jmap:calendars":{},"urn:ietf:params:jmap:principals":{},"urn:ietf:params:jmap:sieve":{},"urn:ietf:params:jmap:quota":{},"urn:ietf:params:jmap:blob":{}},"accounts":{"acc1":{"name":"user","isPersonal":true,"isReadOnly":false,"accountCapabilities":{"urn:ietf:params:jmap:core":{},"urn:ietf:params:jmap:mail":{},"urn:ietf:params:jmap:contacts":{},"urn:ietf:params:jmap:calendars":{},"urn:ietf:params:jmap:principals":{},"urn:ietf:params:jmap:sieve":{},"urn:ietf:params:jmap:quota":{},"urn:ietf:params:jmap:blob":{}}}},"primaryAccounts":{"urn:ietf:params:jmap:mail":"acc1","urn:ietf:params:jmap:contacts":"acc1","urn:ietf:params:jmap:calendars":"acc1","urn:ietf:params:jmap:principals":"acc1"},"username":"user","apiUrl":"https://mail.example.internal/jmap/","downloadUrl":"https://mail.example.internal/jmap/download/{accountId}/{blobId}/{name}?accept={type}","uploadUrl":"https://mail.example.internal/jmap/upload/{accountId}/","eventSourceUrl":"https://mail.example.internal/jmap/eventsource/","state":"0"}"#;
@@ -423,7 +423,7 @@ fn exercise_session_connect_with_body(body: &[u8]) {
         .read_timeout(std::time::Duration::from_millis(50))
         .max_rate_limit_retries(1)
         .max_retry_after(std::time::Duration::from_millis(100))
-        .id_budget(jmap_client::limits::IdBudget::per_sync())
+        .id_budget(jmap_blocking::limits::IdBudget::per_sync())
         .connect(
             "https://mail.example.internal",
             Credentials::basic("user", "pass"),
@@ -465,13 +465,13 @@ fn hostile_response_bodies_never_panic() {
 
 #[test]
 fn hostile_eventsource_streams_never_panic() {
-    use jmap_client::eventsource::{
+    use jmap_blocking::eventsource::{
         ALL_TYPES, EventSourceItem, EventSourceTimeouts, SharedHeaders, expand_url,
         parse_chunked_stream, parse_chunked_stream_with_last_id, parse_response_head, parse_stream,
         parse_stream_with_last_id, parse_url, safe_header_name, safe_header_value,
     };
-    use jmap_client::transport::CancelFlag;
-    use jmap_client::url::{origin, origin_of, same_origin, split_http_scheme};
+    use jmap_blocking::transport::CancelFlag;
+    use jmap_blocking::url::{origin, origin_of, same_origin, split_http_scheme};
 
     let hostile_inputs: &[&[u8]] = &[
         b"",
@@ -723,7 +723,7 @@ fn hostile_eventsource_streams_never_panic() {
 #[cfg(feature = "websocket")]
 #[test]
 fn fuzz_websocket_frames_smoke() {
-    use jmap_client::websocket::{
+    use jmap_blocking::websocket::{
         CloseHandshakeOutcome, DEFAULT_MAX_FRAME_SIZE, DEFAULT_MAX_MESSAGE_SIZE,
         InboundFrameAction, WebSocketLimits, WebSocketPushItem, WebSocketPushTimeouts,
         WebSocketTimeouts, parse_inbound_message, parse_inbound_text, parse_websocket_url,

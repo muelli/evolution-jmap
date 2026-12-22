@@ -14,7 +14,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use jmap_client::{Client, Credentials};
+use jmap_blocking::{Client, Credentials};
 use jmap_mock::MockServer;
 use jmap_proto::push::StateChange;
 use jmap_proto::{Id, State};
@@ -83,7 +83,7 @@ fn a_pushed_state_change_traces_its_raw_frame_where_it_is_received() {
     let sub = client.websocket_push(&["Mailbox"]).expect("start push");
     assert_eq!(
         sub.recv_item_timeout(Duration::from_secs(3)),
-        Some(jmap_client::websocket::WebSocketPushItem::Connected),
+        Some(jmap_blocking::websocket::WebSocketPushItem::Connected),
         "the first connect comes before any pushed change"
     );
     server.wait_for_websocket_push_subscriber(Duration::from_secs(2));

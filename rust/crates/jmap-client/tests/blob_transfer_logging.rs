@@ -7,7 +7,7 @@
 //! request and response body. Debugging a transfer needed to see the blob's
 //! size, type, id and the HTTP status, never the bytes themselves.
 
-use jmap_client::{Client, Credentials, limits};
+use jmap_blocking::{Client, Credentials, limits};
 use jmap_mock::{Blob, MockServer};
 use jmap_proto::Id;
 use jmap_tracing_capture::capture;

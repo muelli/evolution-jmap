@@ -76,7 +76,7 @@ pub fn load(link: &AccountLink) -> Result<Loaded, String> {
 pub fn check(link: &AccountLink, text: &str) -> Result<Option<String>, String> {
     let account = link.features.account_id.clone();
     let uploaded = link
-        .call(|client| client.upload_blob_slice(&account, "application/sieve", text.as_bytes()))
+        .call(|client| client.upload_blob(&account, "application/sieve", text.as_bytes()))
         .map_err(|error| link::describe(&error))?;
     let validated = link
         .call(|client| client.sieve_script_validate(&account, uploaded.blob_id.clone()))
@@ -261,7 +261,7 @@ pub fn save(link: &AccountLink, plan: &SavePlan) -> Result<(), String> {
             ScriptWrite::Update { name, text, .. } => (name, text),
         };
         let uploaded = link
-            .call(|client| client.upload_blob_slice(&account, "application/sieve", text.as_bytes()))
+            .call(|client| client.upload_blob(&account, "application/sieve", text.as_bytes()))
             .map_err(|error| link::describe(&error))?;
         let validated = link
             .call(|client| client.sieve_script_validate(&account, uploaded.blob_id.clone()))

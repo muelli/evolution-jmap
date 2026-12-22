@@ -5,7 +5,9 @@
 
 use jmap_proto::error::{MethodError, RequestError, SetError};
 
+/// An error from a JMAP request, a transfer, or an OAuth 2.0 call.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum Error {
     /// Network/transport failure after the connect, or TLS.
     Transport(String),
@@ -17,7 +19,9 @@ pub enum Error {
     ///
     /// Includes parsed problem details when provided (RFC 8620 Section 3.6.1).
     Http {
+        /// The HTTP status code.
         status: u16,
+        /// The problem details of the response, if it had valid ones.
         problem: Option<RequestError>,
     },
     /// Method-level error response (RFC 8620 Section 3.6.2).
@@ -34,23 +38,38 @@ pub enum Error {
     ///
     /// The client detects this limit locally without querying the server.
     /// Callers can inspect the size and limit values to show progress or link the file.
-    TooLarge { size: u64, limit: u64 },
+    TooLarge {
+        /// The size of the payload in bytes.
+        size: u64,
+        /// The `maxSizeUpload` of the server in bytes.
+        limit: u64,
+    },
     /// Request size exceeds `maxSizeRequest` (RFC 8620 Section 2).
     ///
     /// Unlike blob uploads, callers can usually split oversized requests into batches.
     /// Returns this error when a single ID alone exceeds the limit.
-    RequestTooLarge { size: u64, limit: u64 },
+    RequestTooLarge {
+        /// The size of the request in bytes.
+        size: u64,
+        /// The `maxSizeRequest` of the server in bytes.
+        limit: u64,
+    },
     /// Response exceeds the expected byte limit (see [`crate::limits`]).
     ///
     /// The client aborts reading rather than buffering excessive data.
     /// Only the limit is known because the full body was not read.
-    ResponseTooLarge { limit: u64 },
+    ResponseTooLarge {
+        /// The largest response the client reads, in bytes.
+        limit: u64,
+    },
     /// OAuth 2.0 token endpoint refused a grant (RFC 6749 Section 5.2).
     ///
     /// Token endpoints return HTTP 400 for multiple distinct failure conditions.
     /// The response error code distinguishes cases such as `invalid_grant` from `invalid_client`.
     OAuthTokenRefused {
+        /// The `error` code of the response, such as `invalid_grant`.
         error: String,
+        /// The `error_description` of the response, if it has one.
         description: Option<String>,
     },
     /// Blob download redirected to an unexpected origin.
@@ -60,8 +79,11 @@ pub enum Error {
     ///
     /// `rebase_note` contains origin details when URL rebasing was active.
     CrossOriginRedirect {
+        /// The URL that the client asked for.
         requested: String,
+        /// The URL that the redirect went to.
         followed: String,
+        /// The note of the URL rebase, if the client rebased the session URLs.
         rebase_note: Option<String>,
     },
     /// Cross-origin redirect omitted credentials and received HTTP 401.
@@ -69,24 +91,39 @@ pub enum Error {
     /// The transport withholds credentials on cross-origin redirects per RFC 7235.
     /// This represents a connection routing failure rather than an invalid token.
     /// Callers must not trigger re-authentication prompts for this error.
-    RedirectCredentialsWithheld { requested: String, followed: String },
+    RedirectCredentialsWithheld {
+        /// The URL that the client asked for.
+        requested: String,
+        /// The URL that the redirect went to.
+        followed: String,
+    },
     /// Creation reference broken by `maxObjectsInSet` chunk boundary (RFC 8620 Section 5.3).
     ///
     /// The client cannot resolve the reference before creating the referenced object.
-    ChunkBoundaryReferenceBroken { creation_id: String, reason: String },
+    ChunkBoundaryReferenceBroken {
+        /// The creation id that a later chunk refers to.
+        creation_id: String,
+        /// Why the client cannot keep the reference.
+        reason: String,
+    },
     /// A later chunk of a split `/set` failed after the server applied earlier chunks.
     ///
     /// `committed` holds the merged results of the applied chunks. Do not send those objects again.
     SetPartiallyApplied {
+        /// The merged results of the chunks that the server applied.
         committed: Box<jmap_proto::methods::SetResponse<serde_json::Value>>,
+        /// The error of the chunk that failed.
         cause: Box<Error>,
     },
     /// Rate limit or resource limit exceeded (HTTP 429 or RFC 8620 limit).
     ///
     /// For non-idempotent operations, the client surfaces this error without retrying.
     RateLimited {
+        /// How long the server asks the client to wait, from `Retry-After`.
         retry_after: Option<std::time::Duration>,
+        /// The method that hit the limit, if the limit is per method.
         method: Option<String>,
+        /// The problem details of the response, if it had valid ones.
         problem: Option<RequestError>,
     },
 }

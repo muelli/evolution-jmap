@@ -476,7 +476,7 @@ const ALLOWED_FUNCTIONS: &[&str] = &[
     "camel_folder_append_message_sync",
     "camel_folder_get_message_count",
     // Both names of the folder uid list: `compat::folder_dup_uids` resolves
-    // which one exists. Up to 3.52, `get_uids` with `free_uids`; from 3.58,
+    // which one exists. Up to 3.56, `get_uids` with `free_uids`; from 3.58,
     // only `dup_uids`. A name that this EDS does not declare costs nothing
     // (bindgen emits only what the headers have), so one allowlist serves both.
     "camel_folder_(get|free|dup)_uids",

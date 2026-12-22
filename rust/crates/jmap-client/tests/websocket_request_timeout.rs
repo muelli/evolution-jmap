@@ -9,7 +9,7 @@ use std::net::{TcpListener, TcpStream};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use jmap_client::{Client, Credentials, WebSocketTimeouts, WebSocketTransportConfig};
+use jmap_blocking::{Client, Credentials, WebSocketTimeouts, WebSocketTransportConfig};
 use jmap_proto::request::Request;
 use serde_json::{Value, json};
 

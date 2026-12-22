@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Targeted branch-coverage tests for `jmap_client::websocket`.
+//! Targeted branch-coverage tests for `jmap_blocking::websocket`.
 //!
 //! Covers user-reachable error, security, keepalive, close-handshake,
 //! TLS-failure, rebasing, and push-subscription paths.
@@ -18,12 +18,12 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use jmap_client::transport::{CancelFlag, CancelScope};
-use jmap_client::websocket::{
+use jmap_blocking::transport::{CancelFlag, CancelScope};
+use jmap_blocking::websocket::{
     CloseHandshakeOutcome, WebSocketConnection, WebSocketPushItem, WebSocketPushSubscription,
     WebSocketPushTimeouts, WebSocketTimeouts, tungstenite,
 };
-use jmap_client::{Client, Credentials, Error};
+use jmap_blocking::{Client, Credentials, Error};
 use jmap_proto::websocket::WebSocketRequest;
 use serde_json::json;
 
