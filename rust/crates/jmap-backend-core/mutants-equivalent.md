@@ -32,6 +32,30 @@ check (`ci/leak-check.sh`) reports the leak: 33 bytes in 2 allocations.
 `written >= 0` changed to `written > 0` survives. Camel writes at least the
 `MIME-Version` header for each message, so a write that succeeds never gives 0.
 
+## `src/oauth2.rs`
+
+`credentials_source` is an `unsafe fn`, so cargo-mutants does not mutate it. By
+hand, `parent.is_none_or(|parent| parent.is_empty())` changed to
+`parent.is_none()` survives. `take_string` gives `None` for an empty string, so
+the second test is never true.
+
+`access_token` is an `unsafe fn` too. By hand, two mutants survive. Without
+`ok == GFALSE` in the failure test, only `token.is_null()` decides: EDS sets no
+token when it fails, so the result is the same. Without `g_free(token)`, the
+token leaks. The plain run has no leak checker, but the weekly leak check
+(`ci/leak-check.sh`) runs the tests that get a token.
+
+`credentials_provider` replaced with NULL survives in the plain run. The test
+that catches it, `a_child_of_a_collection_uses_the_token_of_the_collection`,
+needs a session bus and runs in the functional job.
+
+`!error.is_null()` without the `!`, in the same function, survives. It then does
+not free the `GError` of a registry that cannot start. The process does this at
+most one time.
+
+`10 * 60` changed to `10 + 60` in `TOKEN_FETCH_LONGEST` survives. A test that
+names the number would only copy the constant.
+
 ## `src/logging.rs`
 
 `init` and `install` both survive replaced with `()`. Neither can be pinned
