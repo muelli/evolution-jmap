@@ -63,7 +63,8 @@ race_top:^g_object_base_class_init$
 
 # GLib: GAtomicArray puts an old buffer on a free list under its lock, and a
 # reader can still read it. The reader then sees a changed array pointer and
-# reads again.
+# reads again. A GLib patch never writes or reuses an old buffer; remove this
+# entry when the image has a GLib with that change.
 race_top:^freelist_free$
 
 # GLib: the same lazy pthread object as g_rw_lock_reader_lock.
