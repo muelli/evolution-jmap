@@ -80,6 +80,8 @@ race_top:^get_tmp_file$
 # plain read before its atomic increment. The static UTC zone is never freed.
 race_top:^g_time_zone_new_utc$
 # GLib: timer_perturb is a lazy static. Every thread computes the same value.
+# GLib 2.89.4 and 2.90.0 fix it with g_once (commit bd94fb2ab). Remove the
+# entry when the CI image has GLib 2.90.0 or later.
 race_top:^g_timeout_set_expiration$
 
 # Camel: camel_db_release_cache_memory, inlined here, reads a lazy static
