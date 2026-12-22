@@ -464,7 +464,7 @@ if(ENABLE_FUNCTIONAL_TESTS)
 		# first connect. The limit makes a blocked factory fail the run, not hang it.
 		TIMEOUT 300
 		ENVIRONMENT
-			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_BOOK_CLIENT=$<TARGET_FILE:functional-book-client>;JMAP_FUNCTIONAL_BOOK_MODULE=${CARGO_TARGET_DIR}/release/libjmap_backend_book_module.so"
+			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_BOOK_CLIENT=$<TARGET_FILE:functional-book-client>;JMAP_FUNCTIONAL_BOOK_MODULE=${CARGO_OUTPUT_DIR}/libjmap_backend_book_module.so"
 	)
 
 	# Uses the binary and module of `functional-book-client` (the `list` phase
@@ -482,7 +482,7 @@ if(ENABLE_FUNCTIONAL_TESTS)
 		LABELS functional
 		TIMEOUT 300
 		ENVIRONMENT
-			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_BOOK_CLIENT=$<TARGET_FILE:functional-book-client>;JMAP_FUNCTIONAL_BOOK_MODULE=${CARGO_TARGET_DIR}/release/libjmap_backend_book_module.so"
+			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_BOOK_CLIENT=$<TARGET_FILE:functional-book-client>;JMAP_FUNCTIONAL_BOOK_MODULE=${CARGO_OUTPUT_DIR}/libjmap_backend_book_module.so"
 	)
 
 	# Three connects on one cache: list, edit offline, replay. EDS gives the
@@ -498,7 +498,7 @@ if(ENABLE_FUNCTIONAL_TESTS)
 		LABELS functional
 		TIMEOUT 300
 		ENVIRONMENT
-			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_BOOK_CLIENT=$<TARGET_FILE:functional-book-client>;JMAP_FUNCTIONAL_BOOK_MODULE=${CARGO_TARGET_DIR}/release/libjmap_backend_book_module.so"
+			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_BOOK_CLIENT=$<TARGET_FILE:functional-book-client>;JMAP_FUNCTIONAL_BOOK_MODULE=${CARGO_OUTPUT_DIR}/libjmap_backend_book_module.so"
 	)
 
 	# The `functional-book-offline-edit` twin for a create and a delete,
@@ -514,7 +514,7 @@ if(ENABLE_FUNCTIONAL_TESTS)
 		LABELS functional
 		TIMEOUT 300
 		ENVIRONMENT
-			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_BOOK_CLIENT=$<TARGET_FILE:functional-book-client>;JMAP_FUNCTIONAL_BOOK_MODULE=${CARGO_TARGET_DIR}/release/libjmap_backend_book_module.so"
+			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_BOOK_CLIENT=$<TARGET_FILE:functional-book-client>;JMAP_FUNCTIONAL_BOOK_MODULE=${CARGO_OUTPUT_DIR}/libjmap_backend_book_module.so"
 	)
 
 	# ROADMAP item 176(a): a restart with nothing listening on the mock's
@@ -531,7 +531,7 @@ if(ENABLE_FUNCTIONAL_TESTS)
 		LABELS functional
 		TIMEOUT 300
 		ENVIRONMENT
-			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_BOOK_CLIENT=$<TARGET_FILE:functional-book-client>;JMAP_FUNCTIONAL_BOOK_MODULE=${CARGO_TARGET_DIR}/release/libjmap_backend_book_module.so"
+			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_BOOK_CLIENT=$<TARGET_FILE:functional-book-client>;JMAP_FUNCTIONAL_BOOK_MODULE=${CARGO_OUTPUT_DIR}/libjmap_backend_book_module.so"
 	)
 
 	# An edit of a copy that an editor kept open across a refresh. See
@@ -546,7 +546,7 @@ if(ENABLE_FUNCTIONAL_TESTS)
 		LABELS functional
 		TIMEOUT 300
 		ENVIRONMENT
-			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_BOOK_CLIENT=$<TARGET_FILE:functional-book-client>;JMAP_FUNCTIONAL_BOOK_MODULE=${CARGO_TARGET_DIR}/release/libjmap_backend_book_module.so"
+			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_BOOK_CLIENT=$<TARGET_FILE:functional-book-client>;JMAP_FUNCTIONAL_BOOK_MODULE=${CARGO_OUTPUT_DIR}/libjmap_backend_book_module.so"
 	)
 
 	# Saves in a row while the mock pushes after each write. See
@@ -561,7 +561,7 @@ if(ENABLE_FUNCTIONAL_TESTS)
 		LABELS functional
 		TIMEOUT 300
 		ENVIRONMENT
-			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_BOOK_CLIENT=$<TARGET_FILE:functional-book-client>;JMAP_FUNCTIONAL_BOOK_MODULE=${CARGO_TARGET_DIR}/release/libjmap_backend_book_module.so"
+			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_BOOK_CLIENT=$<TARGET_FILE:functional-book-client>;JMAP_FUNCTIONAL_BOOK_MODULE=${CARGO_OUTPUT_DIR}/libjmap_backend_book_module.so"
 	)
 
 	# The same `functional-book-client` binary and module, against a real
@@ -582,7 +582,7 @@ if(ENABLE_FUNCTIONAL_TESTS)
 		LABELS functional
 		TIMEOUT 300
 		ENVIRONMENT
-			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_BOOK_CLIENT=$<TARGET_FILE:functional-book-client>;JMAP_FUNCTIONAL_BOOK_MODULE=${CARGO_TARGET_DIR}/release/libjmap_backend_book_module.so"
+			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_BOOK_CLIENT=$<TARGET_FILE:functional-book-client>;JMAP_FUNCTIONAL_BOOK_MODULE=${CARGO_OUTPUT_DIR}/libjmap_backend_book_module.so"
 	)
 
 	# The real-EDS test of the book-sync scale checkpoint. It seeds a
@@ -601,7 +601,7 @@ if(ENABLE_FUNCTIONAL_TESTS)
 		LABELS functional
 		TIMEOUT 1800
 		ENVIRONMENT
-			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_BOOK_CLIENT=$<TARGET_FILE:functional-book-client>;JMAP_FUNCTIONAL_BOOK_MODULE=${CARGO_TARGET_DIR}/release/libjmap_backend_book_module.so"
+			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_BOOK_CLIENT=$<TARGET_FILE:functional-book-client>;JMAP_FUNCTIONAL_BOOK_MODULE=${CARGO_OUTPUT_DIR}/libjmap_backend_book_module.so"
 	)
 
 	# The two-connects-one-cache test of `functional-book-changes`, against a
@@ -619,7 +619,7 @@ if(ENABLE_FUNCTIONAL_TESTS)
 		LABELS functional
 		TIMEOUT 300
 		ENVIRONMENT
-			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_BOOK_CLIENT=$<TARGET_FILE:functional-book-client>;JMAP_FUNCTIONAL_BOOK_MODULE=${CARGO_TARGET_DIR}/release/libjmap_backend_book_module.so"
+			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_BOOK_CLIENT=$<TARGET_FILE:functional-book-client>;JMAP_FUNCTIONAL_BOOK_MODULE=${CARGO_OUTPUT_DIR}/libjmap_backend_book_module.so"
 	)
 
 	# functional-cal-live-client against a real Stalwart instead of the
@@ -637,7 +637,7 @@ if(ENABLE_FUNCTIONAL_TESTS)
 		LABELS functional
 		TIMEOUT 300
 		ENVIRONMENT
-			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_CAL_LIVE_CLIENT=$<TARGET_FILE:functional-cal-live-client>;JMAP_FUNCTIONAL_CAL_MODULE=${CARGO_TARGET_DIR}/release/libjmap_backend_cal_module.so"
+			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_CAL_LIVE_CLIENT=$<TARGET_FILE:functional-cal-live-client>;JMAP_FUNCTIONAL_CAL_MODULE=${CARGO_OUTPUT_DIR}/libjmap_backend_cal_module.so"
 	)
 
 	# functional-cal-attendees-client against a real Stalwart.
@@ -654,7 +654,7 @@ if(ENABLE_FUNCTIONAL_TESTS)
 		LABELS functional
 		TIMEOUT 300
 		ENVIRONMENT
-			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_CAL_ATTENDEES_CLIENT=$<TARGET_FILE:functional-cal-attendees-client>;JMAP_FUNCTIONAL_CAL_MODULE=${CARGO_TARGET_DIR}/release/libjmap_backend_cal_module.so"
+			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_CAL_ATTENDEES_CLIENT=$<TARGET_FILE:functional-cal-attendees-client>;JMAP_FUNCTIONAL_CAL_MODULE=${CARGO_OUTPUT_DIR}/libjmap_backend_cal_module.so"
 	)
 
 	# functional-cal-attendees-remote-client against a real Stalwart.
@@ -671,7 +671,7 @@ if(ENABLE_FUNCTIONAL_TESTS)
 		LABELS functional
 		TIMEOUT 300
 		ENVIRONMENT
-			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_CAL_ATTENDEES_REMOTE_CLIENT=$<TARGET_FILE:functional-cal-attendees-remote-client>;JMAP_FUNCTIONAL_CAL_MODULE=${CARGO_TARGET_DIR}/release/libjmap_backend_cal_module.so"
+			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_CAL_ATTENDEES_REMOTE_CLIENT=$<TARGET_FILE:functional-cal-attendees-remote-client>;JMAP_FUNCTIONAL_CAL_MODULE=${CARGO_OUTPUT_DIR}/libjmap_backend_cal_module.so"
 	)
 
 	# functional-cal-scheduling-live-client against a real Stalwart with two
@@ -689,7 +689,7 @@ if(ENABLE_FUNCTIONAL_TESTS)
 		LABELS functional
 		TIMEOUT 300
 		ENVIRONMENT
-			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_CAL_SCHEDULING_LIVE_CLIENT=$<TARGET_FILE:functional-cal-scheduling-live-client>;JMAP_FUNCTIONAL_CAL_MODULE=${CARGO_TARGET_DIR}/release/libjmap_backend_cal_module.so"
+			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_CAL_SCHEDULING_LIVE_CLIENT=$<TARGET_FILE:functional-cal-scheduling-live-client>;JMAP_FUNCTIONAL_CAL_MODULE=${CARGO_OUTPUT_DIR}/libjmap_backend_cal_module.so"
 	)
 
 	# The real-EDS test of the cal-sync scale checkpoint, the calendar twin of
@@ -710,7 +710,7 @@ if(ENABLE_FUNCTIONAL_TESTS)
 		LABELS functional
 		TIMEOUT 1800
 		ENVIRONMENT
-			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_CAL_CHANGES_CLIENT=$<TARGET_FILE:functional-cal-changes-client>;JMAP_FUNCTIONAL_CAL_MODULE=${CARGO_TARGET_DIR}/release/libjmap_backend_cal_module.so"
+			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_CAL_CHANGES_CLIENT=$<TARGET_FILE:functional-cal-changes-client>;JMAP_FUNCTIONAL_CAL_MODULE=${CARGO_OUTPUT_DIR}/libjmap_backend_cal_module.so"
 	)
 
 	add_test(
@@ -723,7 +723,7 @@ if(ENABLE_FUNCTIONAL_TESTS)
 		LABELS functional
 		TIMEOUT 300
 		ENVIRONMENT
-			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_CAL_CLIENT=$<TARGET_FILE:functional-cal-client>;JMAP_FUNCTIONAL_CAL_EDIT_CLIENT=$<TARGET_FILE:functional-cal-edit-client>;JMAP_FUNCTIONAL_CAL_ZONE_CLIENT=$<TARGET_FILE:functional-cal-zone-client>;JMAP_FUNCTIONAL_CAL_MODULE=${CARGO_TARGET_DIR}/release/libjmap_backend_cal_module.so"
+			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_CAL_CLIENT=$<TARGET_FILE:functional-cal-client>;JMAP_FUNCTIONAL_CAL_EDIT_CLIENT=$<TARGET_FILE:functional-cal-edit-client>;JMAP_FUNCTIONAL_CAL_ZONE_CLIENT=$<TARGET_FILE:functional-cal-zone-client>;JMAP_FUNCTIONAL_CAL_MODULE=${CARGO_OUTPUT_DIR}/libjmap_backend_cal_module.so"
 	)
 
 	# The calendar twin of `functional-book-changes`: two connects that share
@@ -739,7 +739,7 @@ if(ENABLE_FUNCTIONAL_TESTS)
 		LABELS functional
 		TIMEOUT 300
 		ENVIRONMENT
-			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_CAL_CHANGES_CLIENT=$<TARGET_FILE:functional-cal-changes-client>;JMAP_FUNCTIONAL_CAL_MODULE=${CARGO_TARGET_DIR}/release/libjmap_backend_cal_module.so"
+			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_CAL_CHANGES_CLIENT=$<TARGET_FILE:functional-cal-changes-client>;JMAP_FUNCTIONAL_CAL_MODULE=${CARGO_OUTPUT_DIR}/libjmap_backend_cal_module.so"
 	)
 
 	# The calendar twin of `functional-book-offline-edit`: list, edit offline,
@@ -754,7 +754,7 @@ if(ENABLE_FUNCTIONAL_TESTS)
 		LABELS functional
 		TIMEOUT 300
 		ENVIRONMENT
-			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_CAL_CHANGES_CLIENT=$<TARGET_FILE:functional-cal-changes-client>;JMAP_FUNCTIONAL_CAL_MODULE=${CARGO_TARGET_DIR}/release/libjmap_backend_cal_module.so"
+			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_CAL_CHANGES_CLIENT=$<TARGET_FILE:functional-cal-changes-client>;JMAP_FUNCTIONAL_CAL_MODULE=${CARGO_OUTPUT_DIR}/libjmap_backend_cal_module.so"
 	)
 
 	# The calendar twin of `functional-book-offline-create-delete`: list,
@@ -770,7 +770,7 @@ if(ENABLE_FUNCTIONAL_TESTS)
 		LABELS functional
 		TIMEOUT 300
 		ENVIRONMENT
-			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_CAL_CHANGES_CLIENT=$<TARGET_FILE:functional-cal-changes-client>;JMAP_FUNCTIONAL_CAL_MODULE=${CARGO_TARGET_DIR}/release/libjmap_backend_cal_module.so"
+			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_CAL_CHANGES_CLIENT=$<TARGET_FILE:functional-cal-changes-client>;JMAP_FUNCTIONAL_CAL_MODULE=${CARGO_OUTPUT_DIR}/libjmap_backend_cal_module.so"
 	)
 
 	# ROADMAP item 176(a): the calendar twin of
@@ -786,7 +786,7 @@ if(ENABLE_FUNCTIONAL_TESTS)
 		LABELS functional
 		TIMEOUT 300
 		ENVIRONMENT
-			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_CAL_CHANGES_CLIENT=$<TARGET_FILE:functional-cal-changes-client>;JMAP_FUNCTIONAL_CAL_MODULE=${CARGO_TARGET_DIR}/release/libjmap_backend_cal_module.so"
+			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_CAL_CHANGES_CLIENT=$<TARGET_FILE:functional-cal-changes-client>;JMAP_FUNCTIONAL_CAL_MODULE=${CARGO_OUTPUT_DIR}/libjmap_backend_cal_module.so"
 	)
 
 	# An edit of a copy that an editor kept open across a refresh. See
@@ -801,7 +801,7 @@ if(ENABLE_FUNCTIONAL_TESTS)
 		LABELS functional
 		TIMEOUT 300
 		ENVIRONMENT
-			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_CAL_CHANGES_CLIENT=$<TARGET_FILE:functional-cal-changes-client>;JMAP_FUNCTIONAL_CAL_MODULE=${CARGO_TARGET_DIR}/release/libjmap_backend_cal_module.so"
+			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_CAL_CHANGES_CLIENT=$<TARGET_FILE:functional-cal-changes-client>;JMAP_FUNCTIONAL_CAL_MODULE=${CARGO_OUTPUT_DIR}/libjmap_backend_cal_module.so"
 	)
 
 	# The two-connects-one-cache test of `functional-cal-changes`, against a
@@ -819,7 +819,7 @@ if(ENABLE_FUNCTIONAL_TESTS)
 		LABELS functional
 		TIMEOUT 300
 		ENVIRONMENT
-			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_CAL_CHANGES_CLIENT=$<TARGET_FILE:functional-cal-changes-client>;JMAP_FUNCTIONAL_CAL_MODULE=${CARGO_TARGET_DIR}/release/libjmap_backend_cal_module.so"
+			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_CAL_CHANGES_CLIENT=$<TARGET_FILE:functional-cal-changes-client>;JMAP_FUNCTIONAL_CAL_MODULE=${CARGO_OUTPUT_DIR}/libjmap_backend_cal_module.so"
 	)
 
 	# The D2 write half through a real, running backend instance: a colour edit
@@ -838,7 +838,7 @@ if(ENABLE_FUNCTIONAL_TESTS)
 		# PUSH_SETTLE_SECONDS wait in the client.
 		TIMEOUT 300
 		ENVIRONMENT
-			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_CAL_COLOR_CLIENT=$<TARGET_FILE:functional-cal-color-client>;JMAP_FUNCTIONAL_CAL_MODULE=${CARGO_TARGET_DIR}/release/libjmap_backend_cal_module.so"
+			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_CAL_COLOR_CLIENT=$<TARGET_FILE:functional-cal-color-client>;JMAP_FUNCTIONAL_CAL_MODULE=${CARGO_OUTPUT_DIR}/libjmap_backend_cal_module.so"
 	)
 
 	# Through a real, running backend instance: the scheduling capabilities
@@ -854,7 +854,7 @@ if(ENABLE_FUNCTIONAL_TESTS)
 		LABELS functional
 		TIMEOUT 300
 		ENVIRONMENT
-			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_CAL_SCHEDULING_CLIENT=$<TARGET_FILE:functional-cal-scheduling-client>;JMAP_FUNCTIONAL_CAL_MODULE=${CARGO_TARGET_DIR}/release/libjmap_backend_cal_module.so"
+			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_CAL_SCHEDULING_CLIENT=$<TARGET_FILE:functional-cal-scheduling-client>;JMAP_FUNCTIONAL_CAL_MODULE=${CARGO_OUTPUT_DIR}/libjmap_backend_cal_module.so"
 	)
 
 	# Received components, through a real, running backend instance: the
@@ -870,7 +870,7 @@ if(ENABLE_FUNCTIONAL_TESTS)
 		LABELS functional
 		TIMEOUT 300
 		ENVIRONMENT
-			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_CAL_RECEIVED_CLIENT=$<TARGET_FILE:functional-cal-received-client>;JMAP_FUNCTIONAL_CAL_MODULE=${CARGO_TARGET_DIR}/release/libjmap_backend_cal_module.so"
+			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_CAL_RECEIVED_CLIENT=$<TARGET_FILE:functional-cal-received-client>;JMAP_FUNCTIONAL_CAL_MODULE=${CARGO_OUTPUT_DIR}/libjmap_backend_cal_module.so"
 	)
 
 	# A dismissed reminder, through a real, running backend instance:
@@ -887,7 +887,7 @@ if(ENABLE_FUNCTIONAL_TESTS)
 		LABELS functional
 		TIMEOUT 300
 		ENVIRONMENT
-			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_CAL_DISCARD_ALARM_CLIENT=$<TARGET_FILE:functional-cal-discard-alarm-client>;JMAP_FUNCTIONAL_CAL_MODULE=${CARGO_TARGET_DIR}/release/libjmap_backend_cal_module.so"
+			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_CAL_DISCARD_ALARM_CLIENT=$<TARGET_FILE:functional-cal-discard-alarm-client>;JMAP_FUNCTIONAL_CAL_MODULE=${CARGO_OUTPUT_DIR}/libjmap_backend_cal_module.so"
 	)
 
 	# Track E Path A `get_free_busy_sync` through a real, running backend
@@ -905,7 +905,7 @@ if(ENABLE_FUNCTIONAL_TESTS)
 		LABELS functional
 		TIMEOUT 300
 		ENVIRONMENT
-			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_CAL_FREE_BUSY_CLIENT=$<TARGET_FILE:functional-cal-free-busy-client>;JMAP_FUNCTIONAL_CAL_MODULE=${CARGO_TARGET_DIR}/release/libjmap_backend_cal_module.so"
+			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_CAL_FREE_BUSY_CLIENT=$<TARGET_FILE:functional-cal-free-busy-client>;JMAP_FUNCTIONAL_CAL_MODULE=${CARGO_OUTPUT_DIR}/libjmap_backend_cal_module.so"
 	)
 
 	# The `get_free_busy_sync` test of `functional-cal-free-busy`, against a
@@ -923,7 +923,7 @@ if(ENABLE_FUNCTIONAL_TESTS)
 		LABELS functional
 		TIMEOUT 300
 		ENVIRONMENT
-			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_CAL_FREE_BUSY_CLIENT=$<TARGET_FILE:functional-cal-free-busy-client>;JMAP_FUNCTIONAL_CAL_MODULE=${CARGO_TARGET_DIR}/release/libjmap_backend_cal_module.so"
+			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_CAL_FREE_BUSY_CLIENT=$<TARGET_FILE:functional-cal-free-busy-client>;JMAP_FUNCTIONAL_CAL_MODULE=${CARGO_OUTPUT_DIR}/libjmap_backend_cal_module.so"
 	)
 
 	# The populate/fan-out of the collection backend. A real
@@ -941,7 +941,7 @@ if(ENABLE_FUNCTIONAL_TESTS)
 		LABELS functional
 		TIMEOUT 300
 		ENVIRONMENT
-			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_COLLECTION_CLIENT=$<TARGET_FILE:functional-collection-client>;JMAP_FUNCTIONAL_COLLECTION_MODULE=${CARGO_TARGET_DIR}/release/libjmap_backend_collection_module.so"
+			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_COLLECTION_CLIENT=$<TARGET_FILE:functional-collection-client>;JMAP_FUNCTIONAL_COLLECTION_MODULE=${CARGO_OUTPUT_DIR}/libjmap_backend_collection_module.so"
 	)
 
 	# Does an edit of the host (here, the port) of a broken, live account cause
@@ -956,7 +956,7 @@ if(ENABLE_FUNCTIONAL_TESTS)
 		LABELS functional
 		TIMEOUT 300
 		ENVIRONMENT
-			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_COLLECTION_EDIT_CLIENT=$<TARGET_FILE:functional-collection-edit-client>;JMAP_FUNCTIONAL_COLLECTION_MODULE=${CARGO_TARGET_DIR}/release/libjmap_backend_collection_module.so"
+			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_COLLECTION_EDIT_CLIENT=$<TARGET_FILE:functional-collection-edit-client>;JMAP_FUNCTIONAL_COLLECTION_MODULE=${CARGO_OUTPUT_DIR}/libjmap_backend_collection_module.so"
 	)
 
 	# The same functional-collection-client binary and module, against a real
@@ -974,7 +974,7 @@ if(ENABLE_FUNCTIONAL_TESTS)
 		LABELS functional
 		TIMEOUT 300
 		ENVIRONMENT
-			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_COLLECTION_CLIENT=$<TARGET_FILE:functional-collection-client>;JMAP_FUNCTIONAL_COLLECTION_MODULE=${CARGO_TARGET_DIR}/release/libjmap_backend_collection_module.so"
+			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_COLLECTION_CLIENT=$<TARGET_FILE:functional-collection-client>;JMAP_FUNCTIONAL_COLLECTION_MODULE=${CARGO_OUTPUT_DIR}/libjmap_backend_collection_module.so"
 	)
 
 	# Calendars and address books that a different real account shares with
@@ -991,7 +991,7 @@ if(ENABLE_FUNCTIONAL_TESTS)
 		LABELS functional
 		TIMEOUT 300
 		ENVIRONMENT
-			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_COLLECTION_SHARED_CLIENT=$<TARGET_FILE:functional-collection-shared-client>;JMAP_FUNCTIONAL_COLLECTION_MODULE=${CARGO_TARGET_DIR}/release/libjmap_backend_collection_module.so"
+			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_COLLECTION_SHARED_CLIENT=$<TARGET_FILE:functional-collection-shared-client>;JMAP_FUNCTIONAL_COLLECTION_MODULE=${CARGO_OUTPUT_DIR}/libjmap_backend_collection_module.so"
 	)
 
 	# The write half: "New Address Book"/"Delete" through the same registry.
@@ -1006,7 +1006,7 @@ if(ENABLE_FUNCTIONAL_TESTS)
 		LABELS functional
 		TIMEOUT 300
 		ENVIRONMENT
-			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_COLLECTION_CREATE_CLIENT=$<TARGET_FILE:functional-collection-create-client>;JMAP_FUNCTIONAL_COLLECTION_MODULE=${CARGO_TARGET_DIR}/release/libjmap_backend_collection_module.so"
+			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_COLLECTION_CREATE_CLIENT=$<TARGET_FILE:functional-collection-create-client>;JMAP_FUNCTIONAL_COLLECTION_MODULE=${CARGO_OUTPUT_DIR}/libjmap_backend_collection_module.so"
 	)
 
 	# The calendar test of the same write half: "New Calendar"/"Delete" against
@@ -1022,7 +1022,7 @@ if(ENABLE_FUNCTIONAL_TESTS)
 		LABELS functional
 		TIMEOUT 300
 		ENVIRONMENT
-			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_COLLECTION_CREATE_CALENDAR_CLIENT=$<TARGET_FILE:functional-collection-create-calendar-client>;JMAP_FUNCTIONAL_COLLECTION_MODULE=${CARGO_TARGET_DIR}/release/libjmap_backend_collection_module.so"
+			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_COLLECTION_CREATE_CALENDAR_CLIENT=$<TARGET_FILE:functional-collection-create-calendar-client>;JMAP_FUNCTIONAL_COLLECTION_MODULE=${CARGO_OUTPUT_DIR}/libjmap_backend_collection_module.so"
 	)
 
 	# module-jmap-configuration.so is not one of the four EDS/Camel backends.
@@ -1038,7 +1038,7 @@ if(ENABLE_FUNCTIONAL_TESTS)
 		LABELS functional
 		TIMEOUT 300
 		ENVIRONMENT
-			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_CONFIG_LOOKUP_CLIENT=$<TARGET_FILE:functional-config-lookup-client>;JMAP_FUNCTIONAL_CONFIG_LOOKUP_MODULE=${CARGO_TARGET_DIR}/release/libjmap_config_module.so"
+			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_CONFIG_LOOKUP_CLIENT=$<TARGET_FILE:functional-config-lookup-client>;JMAP_FUNCTIONAL_CONFIG_LOOKUP_MODULE=${CARGO_OUTPUT_DIR}/libjmap_config_module.so"
 	)
 
 	# The discovery test of `functional-config-lookup`, against a real
@@ -1056,7 +1056,7 @@ if(ENABLE_FUNCTIONAL_TESTS)
 		LABELS functional
 		TIMEOUT 300
 		ENVIRONMENT
-			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_CONFIG_LOOKUP_CLIENT=$<TARGET_FILE:functional-config-lookup-client>;JMAP_FUNCTIONAL_CONFIG_LOOKUP_MODULE=${CARGO_TARGET_DIR}/release/libjmap_config_module.so"
+			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_CONFIG_LOOKUP_CLIENT=$<TARGET_FILE:functional-config-lookup-client>;JMAP_FUNCTIONAL_CONFIG_LOOKUP_MODULE=${CARGO_OUTPUT_DIR}/libjmap_config_module.so"
 	)
 
 	# The mail test needs a third path that the book and calendar tests do not:
@@ -1072,7 +1072,7 @@ if(ENABLE_FUNCTIONAL_TESTS)
 		LABELS functional
 		TIMEOUT 300
 		ENVIRONMENT
-			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_MAIL_CLIENT=$<TARGET_FILE:functional-mail-client>;JMAP_FUNCTIONAL_MAIL_LIVE_CLIENT=$<TARGET_FILE:functional-mail-live-client>;JMAP_FUNCTIONAL_MAIL_MODULE=${CARGO_TARGET_DIR}/release/libjmap_mail.so;JMAP_FUNCTIONAL_MAIL_URLS=${CMAKE_SOURCE_DIR}/rust/crates/jmap-mail/libcameljmap.urls"
+			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_MAIL_CLIENT=$<TARGET_FILE:functional-mail-client>;JMAP_FUNCTIONAL_MAIL_LIVE_CLIENT=$<TARGET_FILE:functional-mail-live-client>;JMAP_FUNCTIONAL_MAIL_MODULE=${CARGO_OUTPUT_DIR}/libjmap_mail.so;JMAP_FUNCTIONAL_MAIL_URLS=${CMAKE_SOURCE_DIR}/rust/crates/jmap-mail/libcameljmap.urls"
 	)
 
 	# ROADMAP item 176(b): the offline-journal fix for `expunge_sync`, a
@@ -1089,7 +1089,7 @@ if(ENABLE_FUNCTIONAL_TESTS)
 		LABELS functional
 		TIMEOUT 300
 		ENVIRONMENT
-			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_MAIL_CLIENT=$<TARGET_FILE:functional-mail-client>;JMAP_FUNCTIONAL_MAIL_MODULE=${CARGO_TARGET_DIR}/release/libjmap_mail.so;JMAP_FUNCTIONAL_MAIL_URLS=${CMAKE_SOURCE_DIR}/rust/crates/jmap-mail/libcameljmap.urls"
+			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_MAIL_CLIENT=$<TARGET_FILE:functional-mail-client>;JMAP_FUNCTIONAL_MAIL_MODULE=${CARGO_OUTPUT_DIR}/libjmap_mail.so;JMAP_FUNCTIONAL_MAIL_URLS=${CMAKE_SOURCE_DIR}/rust/crates/jmap-mail/libcameljmap.urls"
 	)
 
 	# ROADMAP item 176(b): restart survival for a queued offline append, a
@@ -1106,7 +1106,7 @@ if(ENABLE_FUNCTIONAL_TESTS)
 		LABELS functional
 		TIMEOUT 300
 		ENVIRONMENT
-			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_MAIL_CLIENT=$<TARGET_FILE:functional-mail-client>;JMAP_FUNCTIONAL_MAIL_MODULE=${CARGO_TARGET_DIR}/release/libjmap_mail.so;JMAP_FUNCTIONAL_MAIL_URLS=${CMAKE_SOURCE_DIR}/rust/crates/jmap-mail/libcameljmap.urls"
+			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_MAIL_CLIENT=$<TARGET_FILE:functional-mail-client>;JMAP_FUNCTIONAL_MAIL_MODULE=${CARGO_OUTPUT_DIR}/libjmap_mail.so;JMAP_FUNCTIONAL_MAIL_URLS=${CMAKE_SOURCE_DIR}/rust/crates/jmap-mail/libcameljmap.urls"
 	)
 
 	# ROADMAP item 181(a) section 4: whether a reconnect flushes a queued
@@ -1124,7 +1124,7 @@ if(ENABLE_FUNCTIONAL_TESTS)
 		LABELS functional
 		TIMEOUT 300
 		ENVIRONMENT
-			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_MAIL_CLIENT=$<TARGET_FILE:functional-mail-client>;JMAP_FUNCTIONAL_MAIL_MODULE=${CARGO_TARGET_DIR}/release/libjmap_mail.so;JMAP_FUNCTIONAL_MAIL_URLS=${CMAKE_SOURCE_DIR}/rust/crates/jmap-mail/libcameljmap.urls"
+			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_MAIL_CLIENT=$<TARGET_FILE:functional-mail-client>;JMAP_FUNCTIONAL_MAIL_MODULE=${CARGO_OUTPUT_DIR}/libjmap_mail.so;JMAP_FUNCTIONAL_MAIL_URLS=${CMAKE_SOURCE_DIR}/rust/crates/jmap-mail/libcameljmap.urls"
 	)
 
 	# functional-mail-live-client against a real Stalwart instead of the
@@ -1145,7 +1145,7 @@ if(ENABLE_FUNCTIONAL_TESTS)
 		LABELS functional
 		TIMEOUT 300
 		ENVIRONMENT
-			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_MAIL_LIVE_CLIENT=$<TARGET_FILE:functional-mail-live-client>;JMAP_FUNCTIONAL_TRANSPORT_LIVE_CLIENT=$<TARGET_FILE:functional-transport-live-client>;JMAP_FUNCTIONAL_MAIL_MODULE=${CARGO_TARGET_DIR}/release/libjmap_mail.so;JMAP_FUNCTIONAL_MAIL_URLS=${CMAKE_SOURCE_DIR}/rust/crates/jmap-mail/libcameljmap.urls"
+			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_MAIL_LIVE_CLIENT=$<TARGET_FILE:functional-mail-live-client>;JMAP_FUNCTIONAL_TRANSPORT_LIVE_CLIENT=$<TARGET_FILE:functional-transport-live-client>;JMAP_FUNCTIONAL_MAIL_MODULE=${CARGO_OUTPUT_DIR}/libjmap_mail.so;JMAP_FUNCTIONAL_MAIL_URLS=${CMAKE_SOURCE_DIR}/rust/crates/jmap-mail/libcameljmap.urls"
 	)
 
 	# ROADMAP item 181's live verification: does a move queued while offline
@@ -1165,7 +1165,7 @@ if(ENABLE_FUNCTIONAL_TESTS)
 		LABELS functional
 		TIMEOUT 300
 		ENVIRONMENT
-			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_MAIL_LIVE_CLIENT=$<TARGET_FILE:functional-mail-live-client>;JMAP_FUNCTIONAL_MAIL_MODULE=${CARGO_TARGET_DIR}/release/libjmap_mail.so;JMAP_FUNCTIONAL_MAIL_URLS=${CMAKE_SOURCE_DIR}/rust/crates/jmap-mail/libcameljmap.urls"
+			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_MAIL_LIVE_CLIENT=$<TARGET_FILE:functional-mail-live-client>;JMAP_FUNCTIONAL_MAIL_MODULE=${CARGO_OUTPUT_DIR}/libjmap_mail.so;JMAP_FUNCTIONAL_MAIL_URLS=${CMAKE_SOURCE_DIR}/rust/crates/jmap-mail/libcameljmap.urls"
 	)
 
 	# The mail twin of functional-book-scale-live-stalwart and
@@ -1186,7 +1186,7 @@ if(ENABLE_FUNCTIONAL_TESTS)
 		LABELS functional
 		TIMEOUT 1800
 		ENVIRONMENT
-			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_MAIL_LIVE_CLIENT=$<TARGET_FILE:functional-mail-live-client>;JMAP_FUNCTIONAL_MAIL_MODULE=${CARGO_TARGET_DIR}/release/libjmap_mail.so;JMAP_FUNCTIONAL_MAIL_URLS=${CMAKE_SOURCE_DIR}/rust/crates/jmap-mail/libcameljmap.urls"
+			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_MAIL_LIVE_CLIENT=$<TARGET_FILE:functional-mail-live-client>;JMAP_FUNCTIONAL_MAIL_MODULE=${CARGO_OUTPUT_DIR}/libjmap_mail.so;JMAP_FUNCTIONAL_MAIL_URLS=${CMAKE_SOURCE_DIR}/rust/crates/jmap-mail/libcameljmap.urls"
 	)
 
 	# The send test stages the same module and `.urls` file with the same two
@@ -1202,7 +1202,7 @@ if(ENABLE_FUNCTIONAL_TESTS)
 		LABELS functional
 		TIMEOUT 300
 		ENVIRONMENT
-			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_TRANSPORT_CLIENT=$<TARGET_FILE:functional-transport-client>;JMAP_FUNCTIONAL_TRANSPORT_LIVE_CLIENT=$<TARGET_FILE:functional-transport-live-client>;JMAP_FUNCTIONAL_MAIL_MODULE=${CARGO_TARGET_DIR}/release/libjmap_mail.so;JMAP_FUNCTIONAL_MAIL_URLS=${CMAKE_SOURCE_DIR}/rust/crates/jmap-mail/libcameljmap.urls"
+			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_TRANSPORT_CLIENT=$<TARGET_FILE:functional-transport-client>;JMAP_FUNCTIONAL_TRANSPORT_LIVE_CLIENT=$<TARGET_FILE:functional-transport-live-client>;JMAP_FUNCTIONAL_MAIL_MODULE=${CARGO_OUTPUT_DIR}/libjmap_mail.so;JMAP_FUNCTIONAL_MAIL_URLS=${CMAKE_SOURCE_DIR}/rust/crates/jmap-mail/libcameljmap.urls"
 	)
 
 	# The mail test of the hourly-re-consent acceptance test, without a GUI.
@@ -1220,7 +1220,7 @@ if(ENABLE_FUNCTIONAL_TESTS)
 		LABELS functional
 		TIMEOUT 300
 		ENVIRONMENT
-			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_MAIL_STALE_TOKEN_CLIENT=$<TARGET_FILE:functional-mail-stale-token-client>;JMAP_FUNCTIONAL_MAIL_MODULE=${CARGO_TARGET_DIR}/release/libjmap_mail.so;JMAP_FUNCTIONAL_MAIL_URLS=${CMAKE_SOURCE_DIR}/rust/crates/jmap-mail/libcameljmap.urls"
+			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_MAIL_STALE_TOKEN_CLIENT=$<TARGET_FILE:functional-mail-stale-token-client>;JMAP_FUNCTIONAL_MAIL_MODULE=${CARGO_OUTPUT_DIR}/libjmap_mail.so;JMAP_FUNCTIONAL_MAIL_URLS=${CMAKE_SOURCE_DIR}/rust/crates/jmap-mail/libcameljmap.urls"
 	)
 
 	# The calendar test of the same acceptance test as
@@ -1243,7 +1243,7 @@ if(ENABLE_FUNCTIONAL_TESTS)
 		LABELS functional
 		TIMEOUT 300
 		ENVIRONMENT
-			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_CAL_STALE_TOKEN_CLIENT=$<TARGET_FILE:functional-cal-stale-token-client>;JMAP_FUNCTIONAL_CAL_MODULE=${CARGO_TARGET_DIR}/release/libjmap_backend_cal_module.so;JMAP_FUNCTIONAL_COLLECTION_MODULE=${CARGO_TARGET_DIR}/release/libjmap_backend_collection_module.so;JMAP_FUNCTIONAL_EDS_OAUTH2_SERVICES_MODULE=${MODULE_OAUTH2_SERVICES_LIBRARY}"
+			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_CAL_STALE_TOKEN_CLIENT=$<TARGET_FILE:functional-cal-stale-token-client>;JMAP_FUNCTIONAL_CAL_MODULE=${CARGO_OUTPUT_DIR}/libjmap_backend_cal_module.so;JMAP_FUNCTIONAL_COLLECTION_MODULE=${CARGO_OUTPUT_DIR}/libjmap_backend_collection_module.so;JMAP_FUNCTIONAL_EDS_OAUTH2_SERVICES_MODULE=${MODULE_OAUTH2_SERVICES_LIBRARY}"
 	)
 
 	# The address-book test of the same acceptance test as
@@ -1261,7 +1261,7 @@ if(ENABLE_FUNCTIONAL_TESTS)
 		LABELS functional
 		TIMEOUT 300
 		ENVIRONMENT
-			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_BOOK_STALE_TOKEN_CLIENT=$<TARGET_FILE:functional-book-stale-token-client>;JMAP_FUNCTIONAL_BOOK_MODULE=${CARGO_TARGET_DIR}/release/libjmap_backend_book_module.so;JMAP_FUNCTIONAL_COLLECTION_MODULE=${CARGO_TARGET_DIR}/release/libjmap_backend_collection_module.so;JMAP_FUNCTIONAL_EDS_OAUTH2_SERVICES_MODULE=${MODULE_OAUTH2_SERVICES_LIBRARY}"
+			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_BOOK_STALE_TOKEN_CLIENT=$<TARGET_FILE:functional-book-stale-token-client>;JMAP_FUNCTIONAL_BOOK_MODULE=${CARGO_OUTPUT_DIR}/libjmap_backend_book_module.so;JMAP_FUNCTIONAL_COLLECTION_MODULE=${CARGO_OUTPUT_DIR}/libjmap_backend_collection_module.so;JMAP_FUNCTIONAL_EDS_OAUTH2_SERVICES_MODULE=${MODULE_OAUTH2_SERVICES_LIBRARY}"
 	)
 
 	# Does a real `EBookMetaBackend` connect through a cross-origin redirect
@@ -1279,7 +1279,7 @@ if(ENABLE_FUNCTIONAL_TESTS)
 		LABELS functional
 		TIMEOUT 300
 		ENVIRONMENT
-			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_REDIRECT_CREDENTIALS_WITHHELD_CLIENT=$<TARGET_FILE:functional-redirect-credentials-withheld-client>;JMAP_FUNCTIONAL_BOOK_MODULE=${CARGO_TARGET_DIR}/release/libjmap_backend_book_module.so"
+			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_REDIRECT_CREDENTIALS_WITHHELD_CLIENT=$<TARGET_FILE:functional-redirect-credentials-withheld-client>;JMAP_FUNCTIONAL_BOOK_MODULE=${CARGO_OUTPUT_DIR}/libjmap_backend_book_module.so"
 	)
 
 	# Checks if a source UID that only dconf/GSettings contains can make the
@@ -1300,7 +1300,7 @@ if(ENABLE_FUNCTIONAL_TESTS)
 		LABELS functional
 		TIMEOUT 300
 		ENVIRONMENT
-			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_STALE_SOURCE_UID_CLIENT=$<TARGET_FILE:functional-stale-source-uid-client>;JMAP_FUNCTIONAL_COLLECTION_MODULE=${CARGO_TARGET_DIR}/release/libjmap_backend_collection_module.so"
+			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_STALE_SOURCE_UID_CLIENT=$<TARGET_FILE:functional-stale-source-uid-client>;JMAP_FUNCTIONAL_COLLECTION_MODULE=${CARGO_OUTPUT_DIR}/libjmap_backend_collection_module.so"
 	)
 
 	# The stale Source.OAuth2Support proxy that changes a silent token fetch
@@ -1318,7 +1318,7 @@ if(ENABLE_FUNCTIONAL_TESTS)
 		LABELS functional
 		TIMEOUT 300
 		ENVIRONMENT
-			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_OAUTH2_STALE_PROXY_CLIENT=$<TARGET_FILE:functional-oauth2-stale-proxy-client>;JMAP_FUNCTIONAL_COLLECTION_MODULE=${CARGO_TARGET_DIR}/release/libjmap_backend_collection_module.so;JMAP_FUNCTIONAL_EDS_OAUTH2_SERVICES_MODULE=${MODULE_OAUTH2_SERVICES_LIBRARY}"
+			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_OAUTH2_STALE_PROXY_CLIENT=$<TARGET_FILE:functional-oauth2-stale-proxy-client>;JMAP_FUNCTIONAL_COLLECTION_MODULE=${CARGO_OUTPUT_DIR}/libjmap_backend_collection_module.so;JMAP_FUNCTIONAL_EDS_OAUTH2_SERVICES_MODULE=${MODULE_OAUTH2_SERVICES_LIBRARY}"
 	)
 
 	# Two accounts that share one [Authentication] User and use two
@@ -1333,7 +1333,7 @@ if(ENABLE_FUNCTIONAL_TESTS)
 		LABELS functional
 		TIMEOUT 300
 		ENVIRONMENT
-			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_OAUTH2_TOKEN_COLLISION_CLIENT=$<TARGET_FILE:functional-oauth2-token-collision-client>;JMAP_FUNCTIONAL_COLLECTION_MODULE=${CARGO_TARGET_DIR}/release/libjmap_backend_collection_module.so;JMAP_FUNCTIONAL_EDS_OAUTH2_SERVICES_MODULE=${MODULE_OAUTH2_SERVICES_LIBRARY}"
+			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_OAUTH2_TOKEN_COLLISION_CLIENT=$<TARGET_FILE:functional-oauth2-token-collision-client>;JMAP_FUNCTIONAL_COLLECTION_MODULE=${CARGO_OUTPUT_DIR}/libjmap_backend_collection_module.so;JMAP_FUNCTIONAL_EDS_OAUTH2_SERVICES_MODULE=${MODULE_OAUTH2_SERVICES_LIBRARY}"
 	)
 
 	# `Session::run` (rust/crates/jmap-functional/src/lib.rs) unlocks a login

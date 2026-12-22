@@ -8,6 +8,8 @@
 find_program(CARGO_EXECUTABLE cargo REQUIRED)
 
 set(CARGO_TARGET_DIR "${CMAKE_BINARY_DIR}/cargo-target")
+# The release output of cargo. A sanitizer build moves it, see below.
+set(CARGO_OUTPUT_DIR "${CARGO_TARGET_DIR}/release")
 
 # Reproducible builds: a fixed timestamp from the environment or the last
 # commit. The binaries get remapped source and cargo paths.
@@ -38,12 +40,52 @@ endif()
 # same as gettext.
 # EVOLUTION_JMAP_VERSION: the package version that jmap-backend-core's
 # build.rs puts in the version string of each module, with the git commit.
+set(_rustflags "--remap-path-prefix=${CMAKE_SOURCE_DIR}=/build --remap-path-prefix=$ENV{HOME}/.cargo=/cargo")
+
+# EVOLUTION_JMAP_SANITIZER=address builds the workspace with AddressSanitizer,
+# for a soak run (ci/soak.sh). Never package such a build. The host process
+# must preload an ASan runtime, for example the libasan.so.8 of GCC: see
+# GUI_SCENARIO_ASAN in ci/gui-scenario/run.sh. The sanitizer needs a nightly
+# toolchain, the same pin as ci/asan-check.sh by default.
+set(EVOLUTION_JMAP_SANITIZER "" CACHE STRING
+	"Sanitizer for the Rust code: empty (none) or address")
+set(EVOLUTION_JMAP_SANITIZER_TOOLCHAIN "nightly-2026-10-18" CACHE STRING
+	"rustup toolchain for EVOLUTION_JMAP_SANITIZER")
+set(_cargo_target_args)
+if(EVOLUTION_JMAP_SANITIZER STREQUAL "address")
+	find_program(RUSTUP_EXECUTABLE rustup REQUIRED)
+	execute_process(
+		COMMAND ${RUSTUP_EXECUTABLE} run ${EVOLUTION_JMAP_SANITIZER_TOOLCHAIN} rustc -vV
+		OUTPUT_VARIABLE _rustc_version
+		RESULT_VARIABLE _result
+		ERROR_VARIABLE _error
+	)
+	if(NOT _result EQUAL 0 OR NOT _rustc_version MATCHES "\nhost: ([^\n]+)")
+		message(FATAL_ERROR
+			"EVOLUTION_JMAP_SANITIZER needs the rustup toolchain "
+			"${EVOLUTION_JMAP_SANITIZER_TOOLCHAIN}: rustup toolchain install "
+			"${EVOLUTION_JMAP_SANITIZER_TOOLCHAIN}\n${_error}")
+	endif()
+	set(_rust_host "${CMAKE_MATCH_1}")
+	string(APPEND _rustflags " -Zsanitizer=address")
+	# An explicit --target keeps RUSTFLAGS away from build scripts and proc
+	# macros. rustc loads a proc macro, and rustc has no ASan runtime.
+	list(APPEND _cargo_target_args --target "${_rust_host}")
+	set(CARGO_OUTPUT_DIR "${CARGO_TARGET_DIR}/${_rust_host}/release")
+elseif(EVOLUTION_JMAP_SANITIZER)
+	message(FATAL_ERROR
+		"EVOLUTION_JMAP_SANITIZER is '${EVOLUTION_JMAP_SANITIZER}'; use address or leave it empty")
+endif()
+
 set(CARGO_ENV
 	"CARGO_INCREMENTAL=0"
 	"EVOLUTION_JMAP_VERSION=${PACKAGE_DEB_VERSION}"
 	"EVOLUTION_JMAP_LOCALEDIR=${LANGUAGE_SUPPORT_DIRECTORY}"
-	"RUSTFLAGS=--remap-path-prefix=${CMAKE_SOURCE_DIR}=/build --remap-path-prefix=$ENV{HOME}/.cargo=/cargo"
+	"RUSTFLAGS=${_rustflags}"
 )
+if(EVOLUTION_JMAP_SANITIZER)
+	list(APPEND CARGO_ENV "RUSTUP_TOOLCHAIN=${EVOLUTION_JMAP_SANITIZER_TOOLCHAIN}")
+endif()
 
 # A build from a tree with no .git (the Flatpak extension, see
 # ci/flatpak.sh) has no commit for build.rs to read itself. This cache
@@ -73,7 +115,7 @@ endif()
 add_custom_target(rust-build ALL
 	COMMAND ${CMAKE_COMMAND} -E env ${CARGO_ENV}
 		${CARGO_EXECUTABLE} build --workspace --locked --release
-		--target-dir "${CARGO_TARGET_DIR}"
+		--target-dir "${CARGO_TARGET_DIR}" ${_cargo_target_args}
 	WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}/rust"
 	COMMENT "cargo build --workspace --release"
 	VERBATIM
@@ -164,7 +206,7 @@ function(add_cargo_cdylib _lib_name)
 	endif()
 
 	# PROGRAMS, not FILES: a shared module needs mode 0755.
-	install(PROGRAMS "${CARGO_TARGET_DIR}/release/lib${_lib_name}.so"
+	install(PROGRAMS "${CARGO_OUTPUT_DIR}/lib${_lib_name}.so"
 		DESTINATION "${_arg_DESTINATION}"
 		RENAME "${_arg_OUTPUT_NAME}"
 		COMPONENT "${_arg_COMPONENT}"
@@ -235,7 +277,16 @@ function(add_cargo_cdylib _lib_name)
 	add_test(
 		NAME release-debug-info-${_arg_COMPONENT}
 		COMMAND ${CMAKE_COMMAND}
-			"-DMODULE=${CARGO_TARGET_DIR}/release/lib${_lib_name}.so"
+			"-DMODULE=${CARGO_OUTPUT_DIR}/lib${_lib_name}.so"
 			-P "${CMAKE_SOURCE_DIR}/cmake/tests/check-release-debug-info.cmake"
 	)
+
+	if(EVOLUTION_JMAP_SANITIZER)
+		add_test(
+			NAME sanitizer-${_arg_COMPONENT}
+			COMMAND ${CMAKE_COMMAND}
+				"-DMODULE=${CARGO_OUTPUT_DIR}/lib${_lib_name}.so"
+				-P "${CMAKE_SOURCE_DIR}/cmake/tests/check-sanitized-module.cmake"
+		)
+	endif()
 endfunction()

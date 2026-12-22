@@ -10,7 +10,7 @@
 
 include(${CMAKE_CURRENT_LIST_DIR}/AddTranslations.cmake)
 
-set(PO_COMPILE_EXECUTABLE "${CARGO_TARGET_DIR}/release/po-compile")
+set(PO_COMPILE_EXECUTABLE "${CARGO_OUTPUT_DIR}/po-compile")
 
 add_translations(
 	PO_DIR "${CMAKE_SOURCE_DIR}/po"
