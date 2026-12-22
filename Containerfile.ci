@@ -61,7 +61,7 @@ RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
     && rustc --version
 
 # cargo-deny (license/advisory gate) and the reuse tool (SPDX lint).
-ARG CARGO_DENY_VERSION=0.18.3
+ARG CARGO_DENY_VERSION=0.22.3
 RUN cargo install cargo-deny --locked --version "${CARGO_DENY_VERSION}" \
     && rm -rf "${CARGO_HOME}/registry" "${CARGO_HOME}/git"
 ARG REUSE_VERSION=5.1.1
