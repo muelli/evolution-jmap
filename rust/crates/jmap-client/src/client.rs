@@ -56,8 +56,16 @@ impl std::fmt::Display for MethodList<'_> {
 #[derive(Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Credentials {
+    /// No `Authorization` header.
     None,
-    Basic { user: String, password: String },
+    /// HTTP Basic authentication (RFC 7617).
+    Basic {
+        /// The user name.
+        user: String,
+        /// The password.
+        password: String,
+    },
+    /// A bearer token (RFC 6750), for example an OAuth 2.0 access token.
     Bearer(String),
 }
 
@@ -80,10 +88,12 @@ impl std::fmt::Debug for Credentials {
 }
 
 impl Credentials {
+    /// No credentials.
     pub fn none() -> Self {
         Credentials::None
     }
 
+    /// HTTP Basic credentials.
     pub fn basic(user: impl Into<String>, password: impl Into<String>) -> Self {
         Credentials::Basic {
             user: user.into(),
@@ -91,6 +101,7 @@ impl Credentials {
         }
     }
 
+    /// A bearer token.
     pub fn bearer(token: impl Into<String>) -> Self {
         Credentials::Bearer(token.into())
     }
@@ -109,6 +120,7 @@ impl Credentials {
     }
 }
 
+/// Settings for a [`Client`]. Get one with [`Client::builder`].
 pub struct ClientBuilder {
     timeout: Duration,
     connect_timeout: Option<Duration>,
@@ -186,6 +198,8 @@ impl ClientBuilder {
         self
     }
 
+    /// Send the requests through `transport` instead of the built-in `ureq`
+    /// transport.
     pub fn transport(mut self, transport: impl Transport) -> Self {
         self.transport = Some(Box::new(transport));
         self
@@ -377,6 +391,9 @@ impl ClientBuilder {
     }
 }
 
+/// A connection to one JMAP server, made from its session document.
+///
+/// A `Client` is `Send` and `Sync`. Share it between threads with an `Arc`.
 pub struct Client {
     transport: Box<dyn Transport>,
     // Synchronizes credential updates across shared client instances.
@@ -432,6 +449,7 @@ impl std::fmt::Debug for Client {
 }
 
 impl Client {
+    /// Starts a [`ClientBuilder`] with the default settings.
     pub fn builder() -> ClientBuilder {
         ClientBuilder::default()
     }
@@ -958,7 +976,7 @@ impl Client {
 
         let mut seen = std::collections::HashSet::new();
         for resp in resp_calls {
-            // Cyrus quirk (CYRUS-RFC-FINDINGS.md Finding 22): for EmailSubmission/set with
+            // Cyrus quirk: for EmailSubmission/set with
             // onSuccessUpdateEmail or onSuccessDestroyEmail, Cyrus emits an extraneous Email/set
             // response with the same call_id as EmailSubmission/set.
             let is_cyrus_submission_subreq = resp.name == "Email/set"
@@ -1058,7 +1076,8 @@ impl Client {
 
     /// Return `true` for a transport error while the WebSocket reconnects.
     ///
-    /// The WebSocket loss causes the error. After the reconnect, the push of the backends refreshes the gap.
+    /// The WebSocket loss causes the error. After the reconnect, the caller gets the missed changes
+    /// through push or `/changes`.
     fn failed_while_websocket_reconnects(&self, error: &Error) -> bool {
         #[cfg(feature = "websocket")]
         if matches!(error, Error::Transport(_) | Error::Unreachable(_)) {

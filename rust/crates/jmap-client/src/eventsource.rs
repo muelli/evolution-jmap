@@ -40,8 +40,11 @@ const CANCEL_POLL_INTERVAL: Duration = Duration::from_millis(50);
 /// The longest line the reader accepts, line terminator included.
 const MAX_LINE_BYTES: usize = 1 << 20;
 
+/// The default time limit for the TCP and TLS connect.
 pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+/// The default time limit for the request and the response head.
 pub const DEFAULT_READ_HEAD_TIMEOUT: Duration = Duration::from_secs(30);
+/// The default time limit between two reads of the event stream.
 pub const DEFAULT_STREAM_READ_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// Timeouts configured for an [`EventSourceSubscription`].

@@ -162,9 +162,9 @@ pub enum CloseHandshakeOutcome {
         /// Optional close reason string from the server's Close frame.
         reason: Option<String>,
     },
-    /// The server closed the TCP stream with a clean EOF without sending a Close frame (Stalwart 1.1.1, Finding 28).
+    /// The server closed the TCP stream with a clean EOF without sending a Close frame (Stalwart 1.1.1 does this).
     EofWithoutCloseFrame,
-    /// The server reset the TCP connection without sending a Close frame (Stalwart 1.0.1, Finding 28).
+    /// The server reset the TCP connection without sending a Close frame (Stalwart 1.0.1 does this).
     ResetWithoutCloseFrame,
 }
 

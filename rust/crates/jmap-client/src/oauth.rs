@@ -128,8 +128,8 @@ impl AuthorizationServer {
         })
     }
 
-    /// Whether this server does the authorization-code flow: the one an
-    /// `EOAuth2Service` drives.
+    /// Whether this server does the authorization-code flow, the flow of a
+    /// desktop or mobile app that opens a browser for the sign-in.
     pub fn supports_authorization_code(&self) -> bool {
         self.authorization_endpoint.is_some()
             && self.token_endpoint.is_some()
@@ -386,9 +386,8 @@ impl PkceVerifier {
     }
 }
 
-/// A successful token response (RFC 6749 §5.1): the fields an
-/// `EOAuth2Service` needs to hand back to EDS's credential store, and no
-/// others.
+/// A successful token response (RFC 6749 §5.1): the fields that a client
+/// keeps to use and renew the access, and no others.
 #[derive(Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct TokenResponse {

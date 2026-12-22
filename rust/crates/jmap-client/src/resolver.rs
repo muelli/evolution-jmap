@@ -12,7 +12,9 @@
 /// The host and port an SRV lookup resolved a domain to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SrvTarget {
+    /// The host name of the target.
     pub host: String,
+    /// The TCP port of the target.
     pub port: u16,
 }
 

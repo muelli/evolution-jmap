@@ -60,8 +60,11 @@ const MAX_CHANGES_PAGES: usize = 1024;
 pub struct ChangeSet {
     /// The state to ask from next time.
     pub new_state: State,
+    /// The ids of the objects that the server created.
     pub created: BTreeSet<Id>,
+    /// The ids of the objects that the server changed.
     pub updated: BTreeSet<Id>,
+    /// The ids of the objects that the server destroyed.
     pub destroyed: BTreeSet<Id>,
 }
 
