@@ -22,6 +22,8 @@
 //!   person outside the organisation is the usual case. An empty
 //!   `Principal/query` result is how the server tells this. That attendee gets
 //!   no component, and the editor shows their row as unknown.
+//!   A refused `Principal/query` (`forbidden`, Stalwart's default) is the same
+//!   answer for every address.
 //! - **`getAvailability` with the answer `notFound`** is an answer. The draft
 //!   (draft-ietf-jmap-calendars §2.2) uses that one error for "no such
 //!   principal" and for "you cannot see this principal". Thus it means "not
@@ -108,7 +110,11 @@ impl CalSync {
         utc_end: &UtcDate,
     ) -> Result<Option<Vec<jmap_proto::principals::BusyPeriod>>, SyncError> {
         let filter = PrincipalQueryFilter::email(address_of(user));
-        let ids = self.client().principal_query(self.account_id(), filter)?;
+        let ids = match self.client().principal_query(self.account_id(), filter) {
+            Ok(ids) => ids,
+            Err(error) if is_query_refused(&error) => return Ok(None),
+            Err(error) => return Err(SyncError::Client(error)),
+        };
         let Some(principal_id) = ids.first() else {
             return Ok(None);
         };
@@ -142,6 +148,13 @@ fn address_of(user: &str) -> &str {
     user.split_at_checked("mailto:".len())
         .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("mailto:"))
         .map_or(user, |(_, address)| address)
+}
+
+/// Whether the server refuses directory lookups (Stalwart's default) or has none.
+/// Then it names nobody, which is an answer, as in `jmap-ui` `search_principals`.
+fn is_query_refused(error: &Error) -> bool {
+    matches!(error, Error::Method(method)
+        if method.error_type == "forbidden" || method.error_type == "unknownMethod")
 }
 
 /// Whether the server said "not this principal", not "an error occurred". The

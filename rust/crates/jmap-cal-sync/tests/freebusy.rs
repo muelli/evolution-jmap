@@ -168,6 +168,24 @@ fn an_address_no_principal_matches_is_silently_absent() {
     assert_eq!(users, vec!["bob@example.com"]);
 }
 
+/// Stalwart refuses `Principal/query` by default (`allowDirectoryQueries`). The
+/// server then names nobody, so each attendee has no answer, not a failure.
+#[test]
+fn a_refused_directory_query_leaves_each_attendee_without_an_answer() {
+    let fixture = Fixture::start();
+    seed_principal(&fixture, "Bob Example", "bob@example.com", true);
+    fixture
+        .server
+        .state()
+        .lock()
+        .unwrap()
+        .disable_principal_query = true;
+
+    let answers = ask(&fixture, &["bob@example.com"]).unwrap();
+
+    assert!(answers.is_empty(), "{answers:?}");
+}
+
 /// `getAvailability` answers `notFound` for a principal that does not exist and for
 /// one that the caller must not see (draft §2.2). Neither is a failure of the
 /// operation, so neither must stop the answers for other attendees.
