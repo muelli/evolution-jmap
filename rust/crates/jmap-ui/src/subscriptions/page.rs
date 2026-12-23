@@ -308,6 +308,14 @@ unsafe extern "C" fn on_toggled(check: *mut GObject, page: gpointer) {
         if row.shown == shown {
             return;
         }
+        if cell.borrow().busy {
+            // A program toggled an insensitive box. Put it back; the running write refills the list.
+            cell.borrow_mut().filling = true;
+            // SAFETY: `check` is live; `filling` makes the nested signal return.
+            unsafe { widget::set_bool(check, row.shown) };
+            cell.borrow_mut().filling = false;
+            return;
+        }
         cell.borrow_mut().busy = true;
         // SAFETY: the widgets are live; no borrow is held.
         unsafe { update_sensitivity(cell) };
@@ -635,6 +643,82 @@ mod tests {
                 ]
             );
             let _ = calendar;
+            // SAFETY: the reference of `new_page`.
+            unsafe { g_object_unref(page) };
+        });
+    }
+
+    #[test]
+    fn a_toggle_while_a_write_runs_starts_no_second_write() {
+        crate::gtk_test_main::run(|| {
+            // SAFETY: NULL argc/argv is allowed.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipping: no display");
+                return;
+            }
+            let server = MockServer::builder().start();
+            let account_id = server.account_id();
+            let (book, calendar) = {
+                let state = server.state();
+                let mut state = state.lock().unwrap();
+                let account = state.account_mut(&account_id).unwrap();
+                (
+                    account.seed_address_book("Team", false),
+                    account.seed_calendar("Holidays", false),
+                )
+            };
+            let link = link_to(&server);
+            let loaded = io::load(&link).unwrap();
+            let page = new_page();
+            // SAFETY: the page is live, on this test's main loop.
+            unsafe {
+                page_load::apply_outcome::<SubscriptionsPage>(
+                    page,
+                    LoadOutcome::Loaded((Arc::clone(&link), loaded)),
+                    &None,
+                );
+            }
+            assert_eq!(
+                rows(page),
+                vec![
+                    ("Address Book: Team".to_owned(), true, true),
+                    ("Calendar: Holidays".to_owned(), true, true),
+                ]
+            );
+
+            // A program toggles the second box while the write of the first runs.
+            // SAFETY: the page and its boxes are live.
+            unsafe {
+                let list = state(page).unwrap().borrow().list;
+                let boxes = check_boxes(list);
+                widget::set_bool(boxes[0].cast(), false);
+                widget::set_bool(boxes[1].cast(), false);
+            }
+            assert_eq!(
+                rows(page)[1],
+                ("Calendar: Holidays".to_owned(), true, false),
+                "the second box goes back while the write runs"
+            );
+            pump_until(|| {
+                // SAFETY: the page is live.
+                !unsafe { state(page) }.unwrap().borrow().busy
+            });
+            let calendar_subscribed = link
+                .client
+                .calendars(&account_id)
+                .unwrap()
+                .into_iter()
+                .find(|c| c.id.as_ref() == Some(&calendar))
+                .and_then(|c| c.is_subscribed);
+            assert_ne!(calendar_subscribed, Some(false), "no second write ran");
+            assert_eq!(
+                rows(page),
+                vec![
+                    ("Address Book: Team".to_owned(), false, true),
+                    ("Calendar: Holidays".to_owned(), true, true),
+                ]
+            );
+            let _ = book;
             // SAFETY: the reference of `new_page`.
             unsafe { g_object_unref(page) };
         });
