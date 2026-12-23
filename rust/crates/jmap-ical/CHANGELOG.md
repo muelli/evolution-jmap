@@ -12,9 +12,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-23
+
 ### Fixed
 - `event_to_ical` left out the `RRULE` when the end of the rule was in UTC and the
   time zone of the event was unknown. It now writes the end in UTC.
+- The documentation said to remove `id` before an import, which loses the `UID` of
+  the file. It now says to move the value to `uid`, with an example.
 
 ## [0.9.0] - 2026-12-22
 

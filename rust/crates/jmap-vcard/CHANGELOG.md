@@ -12,6 +12,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-23
+
 ### Changed
 - The vendor properties and phone features start with `muelli.github.io:`, not
   `evolution-jmap.org:`. RFC 9553 needs a domain that the project controls.

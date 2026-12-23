@@ -10,7 +10,7 @@ documentation = "https://docs.rs/jmap-vcard"
 keywords = ["jmap", "jscontact", "vcard", "contacts", "vcf"]
 categories = ["parser-implementations", "encoding"]
 # Published on crates.io, so versioned on its own, not with the plugin.
-version = "0.9.0"
+version = "0.9.1"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
