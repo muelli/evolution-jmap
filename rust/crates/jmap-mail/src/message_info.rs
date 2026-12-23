@@ -129,8 +129,12 @@
 //!
 //! ## The mailbox a junk message came from
 //!
-//! The last column. Only a row in a Junk folder has a value, and the value
+//! After the removal column. Only a row in a Junk folder has a value, and the value
 //! goes when the row goes.
+//!
+//! ## The junk click of the user
+//!
+//! The last column. `JunkClick` tells why the flags are not sufficient.
 
 use std::borrow::Cow;
 use std::ffi::CStr;
@@ -140,10 +144,11 @@ use std::sync::Mutex;
 use eds_sys::compat::CamelSummaryMessageRecord;
 use eds_sys::{
     CAMEL_MESSAGE_ANSWERED, CAMEL_MESSAGE_ATTACHMENTS, CAMEL_MESSAGE_DELETED, CAMEL_MESSAGE_DRAFT,
-    CAMEL_MESSAGE_FLAGGED, CAMEL_MESSAGE_FORWARDED, CAMEL_MESSAGE_JUNK, CAMEL_MESSAGE_NOTJUNK,
-    CAMEL_MESSAGE_SEEN, CamelAddress, CamelFolderSummary, CamelMessageFlags, CamelMessageInfo,
-    CamelMessageInfoBase, CamelMessageInfoBaseClass, CamelMessageInfoClass, CamelMimeMessage,
-    camel_address_format, camel_folder_summary_info_new_from_message, camel_internet_address_add,
+    CAMEL_MESSAGE_FLAGGED, CAMEL_MESSAGE_FOLDER_FLAGGED, CAMEL_MESSAGE_FORWARDED,
+    CAMEL_MESSAGE_JUNK, CAMEL_MESSAGE_JUNK_LEARN, CAMEL_MESSAGE_NOTJUNK, CAMEL_MESSAGE_SEEN,
+    CamelAddress, CamelFolderSummary, CamelMessageFlags, CamelMessageInfo, CamelMessageInfoBase,
+    CamelMessageInfoBaseClass, CamelMessageInfoClass, CamelMimeMessage, camel_address_format,
+    camel_folder_summary_info_new_from_message, camel_internet_address_add,
     camel_internet_address_new, camel_message_info_base_get_type,
     camel_message_info_dup_user_flags, camel_message_info_freeze_notifications,
     camel_message_info_get_flags, camel_message_info_get_folder_flagged,
@@ -220,9 +225,28 @@ struct RowData {
     blob: Option<Box<str>>,
     /// Whether the user asked for the removal of the message with no connection.
     removal: bool,
+    /// What only a junk message has. Boxed, because few rows have it.
+    junk: Option<Box<JunkState>>,
+}
+
+/// The junk columns of a row.
+#[derive(Default, PartialEq)]
+struct JunkState {
     /// In a Junk folder, the mailbox that the message came from. Not Junk
-    /// moves the message back there. Boxed, because few rows have one.
-    junk_origin: Option<Box<Id>>,
+    /// moves the message back there.
+    origin: Option<Id>,
+    click: Option<JunkClick>,
+}
+
+/// A click on Mark as Junk or on Not Junk that this provider has not settled.
+///
+/// The flags cannot tell this. A row can have the flag already, a clone takes
+/// the flags of its source, and the spam filter of Evolution clears
+/// `CAMEL_MESSAGE_JUNK_LEARN` soon after the click.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum JunkClick {
+    Junk,
+    NotJunk,
 }
 
 impl JmapMessageInfo {
@@ -313,7 +337,7 @@ impl JmapMessageInfo {
 }
 
 /// The class struct: the vfunc slots of the parent, with functions of this
-/// module in three of them.
+/// module in four of them.
 #[repr(C)]
 pub struct JmapMessageInfoClass {
     parent_class: CamelMessageInfoBaseClass,
@@ -688,9 +712,10 @@ pub unsafe fn junk_origin(info: *mut CamelMessageInfo) -> Option<Id> {
     // SAFETY: the contract above.
     unsafe { JmapMessageInfo::borrow(info) }?
         .data()?
-        .junk_origin
-        .as_deref()
-        .cloned()
+        .junk
+        .as_deref()?
+        .origin
+        .clone()
 }
 
 /// Records the mailbox that a message in a Junk folder came from.
@@ -700,10 +725,52 @@ pub unsafe fn junk_origin(info: *mut CamelMessageInfo) -> Option<Id> {
 /// `info` must be NULL or point at a live `CamelMessageInfo`.
 pub(crate) unsafe fn set_junk_origin(info: *mut CamelMessageInfo, origin: Option<Id>) {
     // SAFETY: the contract above.
-    if let Some(mut data) = unsafe { JmapMessageInfo::borrow(info) }.and_then(JmapMessageInfo::data)
-    {
-        data.junk_origin = origin.map(Box::new);
-    }
+    unsafe { change_junk(info, |junk| junk.origin = origin) };
+}
+
+/// The junk click that waits on the row.
+///
+/// # Safety
+///
+/// `info` must be NULL or point at a live `CamelMessageInfo`.
+pub(crate) unsafe fn junk_click(info: *mut CamelMessageInfo) -> Option<JunkClick> {
+    // SAFETY: the contract above.
+    unsafe { JmapMessageInfo::borrow(info) }?
+        .data()?
+        .junk
+        .as_deref()?
+        .click
+}
+
+/// Records a junk click, or settles it. Tells whether the value is new.
+///
+/// # Safety
+///
+/// `info` must be NULL or point at a live `CamelMessageInfo`.
+pub(crate) unsafe fn set_junk_click(info: *mut CamelMessageInfo, click: Option<JunkClick>) -> bool {
+    // SAFETY: the contract above.
+    unsafe { change_junk(info, |junk| std::mem::replace(&mut junk.click, click)) }
+        .is_some_and(|before| before != click)
+}
+
+/// Changes the junk columns of a row, and frees them when they are empty.
+///
+/// # Safety
+///
+/// `info` must be NULL or point at a live `CamelMessageInfo`.
+unsafe fn change_junk<T>(
+    info: *mut CamelMessageInfo,
+    change: impl FnOnce(&mut JunkState) -> T,
+) -> Option<T> {
+    // SAFETY: the contract above.
+    let mut data = unsafe { JmapMessageInfo::borrow(info) }?.data()?;
+    let mut junk = data
+        .junk
+        .take()
+        .map_or_else(JunkState::default, |junk| *junk);
+    let answer = change(&mut junk);
+    data.junk = (junk != JunkState::default()).then(|| Box::new(junk));
+    Some(answer)
 }
 
 /// The append that [`crate::append`] could not send while offline, if the
@@ -972,6 +1039,12 @@ unsafe extern "C" fn save(
                 }
                 None => camel_util_bdata_put_number(bdata, 0),
             }
+            let click = match junk_click(info.cast_mut()) {
+                None => 0,
+                Some(JunkClick::Junk) => CLICKED_JUNK,
+                Some(JunkClick::NotJunk) => CLICKED_NOT_JUNK,
+            };
+            camel_util_bdata_put_number(bdata, click);
         }
         GTRUE
     })
@@ -981,6 +1054,10 @@ unsafe extern "C" fn save(
 const OTHER_ACCOUNT_NONE: i64 = 0;
 const OTHER_ACCOUNT_OWN: i64 = 1;
 const OTHER_ACCOUNT_SHARED: i64 = 2;
+
+/// The values of the junk click column.
+const CLICKED_JUNK: i64 = 1;
+const CLICKED_NOT_JUNK: i64 = 2;
 
 /// `CamelMessageInfoClass.load`: reads our columns back from the stored
 /// data.
@@ -1097,9 +1174,17 @@ unsafe extern "C" fn load(
         // removal column has no data there, and 0 is the default.
         unsafe { set_removal(info, camel_util_bdata_get_number(cursor, 0) == 1) };
 
-        // SAFETY: the cursor is after all other columns. A row from before the
-        // junk columns gives `None`.
-        unsafe { set_junk_origin(info, read_id_column(cursor)) };
+        // SAFETY: as above. The two junk columns are the last ones, and a row
+        // from before them gives `None`.
+        unsafe {
+            set_junk_origin(info, read_id_column(cursor));
+            let click = match camel_util_bdata_get_number(cursor, 0) {
+                CLICKED_JUNK => Some(JunkClick::Junk),
+                CLICKED_NOT_JUNK => Some(JunkClick::NotJunk),
+                _ => None,
+            };
+            set_junk_click(info, click);
+        }
         GTRUE
     })
 }
@@ -1280,18 +1365,21 @@ unsafe extern "C" fn clone(
     })
 }
 
-/// `CamelMessageInfoClass.set_flags`: an undelete takes a waiting removal back.
+/// `CamelMessageInfoClass.set_flags`: also records a junk click. An undelete
+/// takes a waiting removal back.
 ///
-/// Without this, a message that the user undeletes and deletes again would be
+/// Without that, a message that the user undeletes and deletes again would be
 /// destroyed, although a delete alone destroys nothing.
+///
+/// Evolution sets `CAMEL_MESSAGE_JUNK_LEARN` for a click only. Camel sets all
+/// bits at once when it loads or clones a row, which is not a click.
 ///
 /// # Safety
 ///
 /// Camel calls this with a live row of this type, and holds its property lock.
 unsafe extern "C" fn set_flags(info: *mut CamelMessageInfo, mask: u32, set: u32) -> gboolean {
     guard_row("set_flags", info, GFALSE, || {
-        // SAFETY: a chain-up to the `set_flags` of the parent with the
-        // arguments from Camel.
+        // SAFETY: a chain-up with the arguments from Camel.
         let changed = unsafe { parent_class() }
             .and_then(|class| class.set_flags)
             .map_or(GFALSE, |set_flags| unsafe { set_flags(info, mask, set) });
@@ -1299,7 +1387,21 @@ unsafe extern "C" fn set_flags(info: *mut CamelMessageInfo, mask: u32, set: u32)
             // SAFETY: a live row of this type.
             unsafe { set_removal(info, false) };
         }
-        changed
+        let new = mask & set;
+        let click = match new & (CAMEL_MESSAGE_JUNK | CAMEL_MESSAGE_NOTJUNK) {
+            _ if mask & CAMEL_MESSAGE_FOLDER_FLAGGED != 0 => None,
+            _ if new & CAMEL_MESSAGE_JUNK_LEARN == 0 => None,
+            CAMEL_MESSAGE_JUNK => Some(JunkClick::Junk),
+            CAMEL_MESSAGE_NOTJUNK => Some(JunkClick::NotJunk),
+            _ => None,
+        };
+        // A second click can set the flags that the row has. `TRUE` puts the
+        // row on the work list all the same.
+        // SAFETY: `info` is a live row.
+        match click.is_some() && unsafe { set_junk_click(info, click) } {
+            true => GTRUE,
+            false => changed,
+        }
     })
 }
 
@@ -2567,9 +2669,13 @@ mod pending_append_tests {
         }
     }
 
-    /// The new row has the junk origin of a row that `save` wrote. `cut` takes
+    /// The junk columns of a new row that loads what `save` wrote. `cut` takes
     /// the end of the stored columns away.
-    fn origin_after_a_save(origin: Option<Id>, cut: &str) -> (Option<PendingAppend>, Option<Id>) {
+    fn junk_after_a_save(
+        origin: Option<Id>,
+        click: Option<JunkClick>,
+        cut: &str,
+    ) -> (Option<PendingAppend>, Option<Id>, Option<JunkClick>) {
         // SAFETY: NULL is a valid summary; `new_message_info` tolerates it.
         let info = unsafe { new_message_info(ptr::null_mut(), &row("M1")) };
         // SAFETY: as above.
@@ -2579,6 +2685,7 @@ mod pending_append_tests {
         unsafe {
             set_pending_append(info, Some(PendingAppend::into_mailbox(Id::new("Drafts"))));
             set_junk_origin(info, origin);
+            set_junk_click(info, click);
             let mut record: CamelSummaryMessageRecord = std::mem::zeroed();
             let bdata = g_string_new(ptr::null());
             assert_ne!(
@@ -2593,7 +2700,11 @@ mod pending_append_tests {
                 camel_message_info_load(restored, ptr::addr_of!(record), ptr::addr_of_mut!(cursor)),
                 GFALSE
             );
-            let loaded = (pending_append(restored), junk_origin(restored));
+            let loaded = (
+                pending_append(restored),
+                junk_origin(restored),
+                junk_click(restored),
+            );
             free_saved_strings(&mut record);
             g_string_free(bdata, GTRUE);
             g_object_unref(restored.cast());
@@ -2603,19 +2714,50 @@ mod pending_append_tests {
     }
 
     #[test]
-    fn a_junk_origin_survives_a_trip_through_the_summary_database() {
-        let origin = Id::new("Projects");
-        let (_, loaded) = origin_after_a_save(Some(origin.clone()), "");
-        assert_eq!(loaded, Some(origin));
-        assert_eq!(origin_after_a_save(None, "").1, None);
+    fn the_junk_columns_survive_a_trip_through_the_summary_database() {
+        for origin in [None, Some(Id::new("Projects"))] {
+            for click in [None, Some(JunkClick::Junk), Some(JunkClick::NotJunk)] {
+                let (_, loaded, clicked) = junk_after_a_save(origin.clone(), click, "");
+                assert_eq!((&loaded, clicked), (&origin, click));
+            }
+        }
     }
 
-    /// An older version does not write the last column.
+    /// An older version does not write the last two columns.
     #[test]
-    fn a_row_stored_without_the_origin_column_loads_with_its_other_columns() {
-        let (append, origin) = origin_after_a_save(None, " 0");
+    fn a_row_stored_without_the_junk_columns_loads_with_its_other_columns() {
+        let (append, origin, click) = junk_after_a_save(None, None, " 0 0");
         assert_eq!(append, Some(PendingAppend::into_mailbox(Id::new("Drafts"))));
-        assert_eq!(origin, None);
+        assert_eq!((origin, click), (None, None));
+    }
+
+    /// Only the flags of the two menu items are a click. A listing, a load and
+    /// the spam filter set the same bits in another way.
+    #[test]
+    fn only_a_click_of_the_user_is_a_junk_click() {
+        // SAFETY: NULL is a valid summary, and the row is live until the end.
+        unsafe {
+            let info = new_message_info(ptr::null_mut(), &row("M1"));
+            let learn = CAMEL_MESSAGE_JUNK_LEARN;
+            let both = CAMEL_MESSAGE_JUNK | CAMEL_MESSAGE_NOTJUNK;
+            camel_message_info_set_flags(info, both, CAMEL_MESSAGE_JUNK);
+            assert_eq!(junk_click(info), None);
+            camel_message_info_set_flags(info, !0, CAMEL_MESSAGE_JUNK | learn);
+            assert_eq!(junk_click(info), None);
+            camel_message_info_set_flags(info, both | learn, CAMEL_MESSAGE_NOTJUNK | learn);
+            assert_eq!(junk_click(info), Some(JunkClick::NotJunk));
+            camel_message_info_set_flags(info, learn, 0);
+            assert_eq!(junk_click(info), Some(JunkClick::NotJunk));
+            // The flags are the same as after the last click.
+            set_junk_click(info, None);
+            camel_message_info_set_flags(info, learn, learn);
+            set_junk_click(info, None);
+            camel_message_info_set_folder_flagged(info, GFALSE);
+            camel_message_info_set_flags(info, both | learn, CAMEL_MESSAGE_NOTJUNK | learn);
+            assert_eq!(junk_click(info), Some(JunkClick::NotJunk));
+            assert_ne!(camel_message_info_get_folder_flagged(info), GFALSE);
+            g_object_unref(info.cast());
+        }
     }
 
     /// Two calls never collide: `synthetic_uid`'s own randomness, not a
