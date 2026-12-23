@@ -582,8 +582,7 @@ unsafe extern "C" fn submit_thread(
         // The editor committed the source before this submit. Send the
         // remembered script to the registry, also after a failed save.
         if let (Some(source), Some(on_source)) = (&job.source, &on_source)
-            && on_source.stored()
-            && let Err(reason) = (job.write_source)(source)
+            && let Err(reason) = on_source.write_stored(source, job.write_source)
         {
             tracing::warn!(%reason, "the remembered filter script did not get to the registry");
         }
@@ -1840,6 +1839,161 @@ mod tests {
             written[0].contains("[JMAP Vacation]") && written[0].contains(script_id.as_str()),
             "the registry did not get the remembered script: {}",
             written[0]
+        );
+    }
+
+    /// A server with the active user script "my-rules", a link to it and the
+    /// id of the script.
+    fn server_with_active_rules() -> (MockServer, Arc<AccountLink>, Id) {
+        use jmap_proto::sieve::SieveScript;
+
+        let server = MockServer::builder().sieve_vacation_script().start();
+        let client = Client::connect(server.origin(), Credentials::none()).unwrap();
+        let features = AccountFeatures::from_session(&client.session()).unwrap();
+        let link = Arc::new(AccountLink::without_refresh(client, features));
+        let account = link.features.account_id.clone();
+        let blob = {
+            let state = server.state();
+            let mut state = state.lock().unwrap();
+            let account = state.account_mut(&server.account_id()).unwrap();
+            account.add_blob("application/sieve", b"keep;\n".to_vec())
+        };
+        let script_id = link
+            .call(|client| {
+                client.sieve_script_create(&account, &SieveScript::new("my-rules", blob.clone()))
+            })
+            .unwrap()
+            .id
+            .expect("id");
+        link.call(|client| client.sieve_script_activate(&account, &script_id))
+            .unwrap();
+        (server, link, script_id)
+    }
+
+    /// Runs the submit that turns vacation on, with `write_source` as the registry.
+    fn submit_turning_vacation_on(
+        link: Arc<AccountLink>,
+        source: *mut ESource,
+        write_source: fn(&SendSource) -> Result<(), String>,
+    ) {
+        // SAFETY: a plain object stands in for the page. The test owns one
+        // reference to it, one to the task and one to the source, and
+        // releases each. `source` is live, per the caller.
+        unsafe {
+            let page = gobject_sys::g_object_new_with_properties(
+                gobject_sys::G_TYPE_OBJECT,
+                0,
+                ptr::null_mut(),
+                ptr::null(),
+            );
+            let job = Box::new(SubmitJob {
+                link,
+                patch: serde_json::json!({"isEnabled": true, "subject": "Away"}),
+                if_in_state: None,
+                source: Some(SendSource::adopt(g_object_ref(source.cast()).cast())),
+                notice: Arc::new(Mutex::new(None)),
+                page: WeakBackend::new(page),
+                write_source,
+            });
+            let task = g_task_new(page.cast(), ptr::null_mut(), None, ptr::null_mut());
+            g_task_set_task_data(task, Box::into_raw(job).cast(), Some(drop_job));
+            gio_sys::g_task_run_in_thread_sync(task, Some(submit_thread));
+            let mut error: *mut GError = ptr::null_mut();
+            assert_eq!(g_task_propagate_boolean(task, &mut error), GTRUE);
+            g_object_unref(task.cast());
+            g_object_unref(page);
+        }
+    }
+
+    /// Does what a late reload of EDS 3.61.2 and later does to a source whose
+    /// file has no remembered script: it sets both properties to their default.
+    ///
+    /// # Safety
+    ///
+    /// `source` must be a live `ESource`.
+    unsafe fn reload_without_remembered_script(source: *mut ESource) {
+        // SAFETY: the contract of this function.
+        let late_reload = unsafe { settings::SourceSettings::new(source) };
+        late_reload.store_remembered_script(None);
+    }
+
+    /// The source data, as `e_source_write_sync` sends it to the registry.
+    fn serialized(source: &SendSource) -> String {
+        // SAFETY: `SendSource` keeps the source alive. The string is new.
+        unsafe {
+            let raw = eds_sys::e_source_to_string(source.as_ptr(), ptr::null_mut());
+            let data = read_string(raw).unwrap_or_default();
+            glib_sys::g_free(raw.cast());
+            data
+        }
+    }
+
+    static WRITTEN_AFTER_RELOAD_IN_SET: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    /// The editor commits the source just before the submit. EDS 3.61.2 and
+    /// later reload it later, in an idle, and this reload can come while the
+    /// server works on `VacationResponse/set`.
+    #[test]
+    fn a_late_reload_during_the_vacation_save_does_not_lose_the_remembered_script() {
+        use jmap_backend_core::source::OwnedSource;
+
+        let (server, link, script_id) = server_with_active_rules();
+        let scratch = OwnedSource::new("jmap-vacation-reload-in-set");
+        let gate = server.hold_next_method("VacationResponse/set");
+        let reloader = {
+            // SAFETY: the test keeps `scratch` until after the join.
+            let source = unsafe { SendSource::adopt(g_object_ref(scratch.as_ptr().cast()).cast()) };
+            std::thread::spawn(move || {
+                gate.wait_until_held(std::time::Duration::from_secs(10));
+                // SAFETY: `source` keeps the source alive.
+                unsafe { reload_without_remembered_script(source.as_ptr()) };
+                gate.release();
+            })
+        };
+
+        submit_turning_vacation_on(link, scratch.as_ptr(), |source| {
+            WRITTEN_AFTER_RELOAD_IN_SET
+                .lock()
+                .unwrap()
+                .push(serialized(source));
+            Ok(())
+        });
+        reloader.join().unwrap();
+
+        let written = WRITTEN_AFTER_RELOAD_IN_SET.lock().unwrap().clone();
+        let last = written.last().expect("the source was sent to the registry");
+        assert!(
+            last.contains(script_id.as_str()) && last.contains("my-rules"),
+            "the registry did not get the remembered script: {last}"
+        );
+    }
+
+    static WRITTEN_AFTER_RELOAD_IN_WRITE: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    /// A late reload can also come between the store of the remembered script
+    /// and the moment that the write reads the source.
+    #[test]
+    fn a_late_reload_just_before_the_write_does_not_lose_the_remembered_script() {
+        use jmap_backend_core::source::OwnedSource;
+
+        let (_server, link, script_id) = server_with_active_rules();
+        let scratch = OwnedSource::new("jmap-vacation-reload-in-write");
+
+        submit_turning_vacation_on(link, scratch.as_ptr(), |source| {
+            let mut written = WRITTEN_AFTER_RELOAD_IN_WRITE.lock().unwrap();
+            if written.is_empty() {
+                // SAFETY: `source` keeps the source alive.
+                unsafe { reload_without_remembered_script(source.as_ptr()) };
+            }
+            written.push(serialized(source));
+            Ok(())
+        });
+
+        let written = WRITTEN_AFTER_RELOAD_IN_WRITE.lock().unwrap().clone();
+        let last = written.last().expect("the source was sent to the registry");
+        assert!(
+            last.contains(script_id.as_str()) && last.contains("my-rules"),
+            "the registry did not get the remembered script: {written:?}"
         );
     }
 }

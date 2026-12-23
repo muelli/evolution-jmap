@@ -31,7 +31,7 @@ jmap-object-sync 0
 jmap-proto 0
 jmap-test-support 0
 jmap-tracing-capture 0
-jmap-ui 1797
+jmap-ui 1804
 jmap-vcard 0
 po-compile 0
 sieve-rules 0

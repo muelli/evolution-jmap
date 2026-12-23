@@ -11,6 +11,11 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 `0.8.2-rc2` (2026-12-16) is the second.
 `0.8.2-rc3` (2026-12-22) is the third.
 
+- After the autoresponder was turned off, the filter script of the user could
+  stay inactive. With EDS 3.61.2 and later, a late reload of the account
+  could reset the name of the script before Evolution stored it. Now the
+  page stores the name after the save and checks that the stored copy has
+  it.
 - The hourly refresh of an account, or a push of a calendar or address book
   change, cancelled a login that ran. A password that the user just typed
   then went away, and the account logged in with the old one. Now the

@@ -15,7 +15,6 @@
 use std::ffi::CStr;
 use std::ptr;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use eds_sys::{
     E_SOURCE_PARAM_SETTING, ESource, ESourceExtension, ESourceExtensionClass,
@@ -235,11 +234,14 @@ pub(crate) fn write_to_registry(source: &crate::link::SendSource) -> Result<(), 
     }
 }
 
+/// The number of writes that [`SourceSettings::write_stored`] tries.
+const WRITE_ATTEMPTS: usize = 3;
+
 /// Settings backed by an `ESource`.
 pub struct SourceSettings {
     source: *mut ESource,
-    /// True after a store. Then the source must go to the registry.
-    stored: AtomicBool,
+    /// The value of the last store. Then the source must go to the registry.
+    stored: Mutex<Option<Option<RememberedScript>>>,
 }
 
 impl SourceSettings {
@@ -251,13 +253,38 @@ impl SourceSettings {
     pub unsafe fn new(source: *mut ESource) -> Self {
         Self {
             source,
-            stored: AtomicBool::new(false),
+            stored: Mutex::new(None),
         }
     }
 
     /// True when a store changed the source.
     pub fn stored(&self) -> bool {
-        self.stored.load(Ordering::Relaxed)
+        self.stored.lock().unwrap().is_some()
+    }
+
+    /// Sends the source to the registry with `write` after a store.
+    ///
+    /// EDS 3.61.2 and later reload a committed source later, in an idle. This
+    /// reload can reset the stored script before `write` reads the source.
+    /// Then this function stores the script again and writes again.
+    pub(crate) fn write_stored(
+        &self,
+        source: &crate::link::SendSource,
+        write: fn(&crate::link::SendSource) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let Some(wanted) = self.stored.lock().unwrap().clone() else {
+            return Ok(());
+        };
+        for _ in 0..WRITE_ATTEMPTS {
+            write(source)?;
+            if self.load_remembered_script() == wanted {
+                return Ok(());
+            }
+            self.store_remembered_script(wanted.as_ref());
+        }
+        Err(format!(
+            "a reload reset the remembered script {WRITE_ATTEMPTS} times"
+        ))
     }
 }
 
@@ -288,7 +315,7 @@ impl VacationSettings for SourceSettings {
 
     fn store_remembered_script(&self, script: Option<&RememberedScript>) {
         ensure_registered();
-        self.stored.store(true, Ordering::Relaxed);
+        *self.stored.lock().unwrap() = Some(script.cloned());
         let ext: *mut VacationExtension =
             // SAFETY: the source is live, per the contract of `new`. The type is registered above.
             unsafe { e_source_get_extension(self.source, EXTENSION_NAME.as_ptr()).cast() };

@@ -78,19 +78,20 @@ pub fn save_with_settings(
     let is_enabling = patch.get("isEnabled").and_then(Value::as_bool) == Some(true);
     let is_disabling = patch.get("isEnabled").and_then(Value::as_bool) == Some(false);
 
+    // Keep the script in a local value until the set is done. A late reload
+    // of the source can reset a value stored earlier.
+    let mut to_remember = None;
     if link.features.sieve && is_enabling {
         let (scripts, _) = link
             .call(|client| client.sieve_scripts_with_state(&account))
             .map_err(|error| refused(&error))?;
-        let active = scripts
+        to_remember = scripts
             .into_iter()
-            .find(|s| s.is_active && s.name != "vacation" && s.name != "managed" && s.id.is_some());
-        if let Some(script) = active {
-            settings.store_remembered_script(Some(&RememberedScript {
+            .find(|s| s.is_active && s.name != "vacation" && s.name != "managed" && s.id.is_some())
+            .map(|script| RememberedScript {
                 id: script.id.unwrap().to_string(),
                 name: script.name,
-            }));
-        }
+            });
     }
 
     let id: Id = "singleton".into();
@@ -102,6 +103,9 @@ pub fn save_with_settings(
     link.call(|client| client.vacation_response_set(&request))
         .map_err(|error| refused(&error))
         .and_then(|response| expect_updated(&response, &id).map_err(|error| refused(&error)))?;
+    if let Some(script) = &to_remember {
+        settings.store_remembered_script(Some(script));
+    }
 
     let remembered = if link.features.sieve && is_disabling {
         settings.load_remembered_script()
@@ -355,6 +359,21 @@ mod tests {
         let remembered = settings.load_remembered_script().expect("remembered");
         assert_eq!(remembered.id, active.to_string());
         assert_eq!(remembered.name, "my-rules");
+    }
+
+    #[test]
+    fn a_refused_save_that_turns_vacation_on_remembers_no_script() {
+        let server = MockServer::builder().sieve_vacation_script().start();
+        let link = link_to(&server);
+        let active = create_script(&server, &link, "my-rules");
+        link.call(|client| client.sieve_script_activate(&link.features.account_id, &active))
+            .unwrap();
+        let settings = super::settings::InMemorySettings::default();
+
+        let patch = json!({"isEnabled": true, "subject": 7});
+        assert!(super::save_with_settings(&link, patch, None, &settings).is_err());
+
+        assert_eq!(settings.load_remembered_script(), None);
     }
 
     #[test]
