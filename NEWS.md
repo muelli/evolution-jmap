@@ -449,6 +449,11 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   did not work, also when that CA was installed on the computer. Now the
   plugin trusts the CAs that are installed on the computer, as the IMAP and
   CalDAV accounts of Evolution do.
+- An event with two different attachments of the same name, or of names such
+  as "a b.pdf" and "a_b.pdf", showed the second file for both. The next save
+  of the event deleted the first file on the server. Now Evolution shows such
+  files with a short key in the name, for example "scan (a1).pdf", and a save
+  keeps both. The names on the server stay as they are.
 
 ## 0.8.1 (2026-12-05)
 

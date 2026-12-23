@@ -340,6 +340,10 @@ RFC 8984 §4.2.7 keeps one `links` map. iCalendar splits it in three:
   `SIZE`, and `X-JMAP-KEY`. On read, `jmap-backend-cal` and `ECalMetaBackend` store inline binary
   attachments to local cache files with `e_cal_meta_backend_store_inline_attachments_sync` so
   Evolution displays them.
+- EDS makes the path of the cache file from the event id and `FILENAME`, with `_` for each
+  unsafe or unprintable byte. If two files of an event would get one path, `FILENAME` of
+  each gets the end of its link key (`scan (a1).pdf`), and `X-JMAP-TITLE` holds the
+  sanitized `title`. The edit base keeps `X-JMAP-TITLE`, so a save does not rename the link.
 - The mapping writes `FMTTYPE` only for a bare `type/subtype` that consists of
   RFC 6838 §4.2 restricted-name characters. It omits a type with parameters
   (`text/plain; charset=utf-8`).
@@ -376,10 +380,12 @@ RFC 8984 §4.2.7 keeps one `links` map. iCalendar splits it in three:
     A changed address writes `links/<key>/href`. A removed line removes that entry,
     or `links` with its last entry. A new line adds a `describedby` link.
   - For `blobId` file attachments (`attachments::patch_attachments`): matches unchanged
-    attachments by `(X-JMAP-KEY, bytes, filename)` first and then by `(bytes, filename)`
-    (because EDS strips `X-JMAP-KEY`, `FMTTYPE`, and `SIZE` when caching and re-inlining
-    local files), uploads only new files, and patches `links/<key>: null` when the user
-    removes an attachment that was present in the edit base. Each file in the edit base
+    attachments by `(X-JMAP-KEY, bytes, title)` first and then by `(bytes, title)`. EDS
+    strips all parameters except `FILENAME` when caching and re-inlining local files, so
+    the key and the title come from the file of the edit base with the same bytes and
+    `FILENAME`. A file that the user changed in the cache is a new file with the title of
+    the old one. The save uploads only new files, and patches `links/<key>: null` when the
+    user removes an attachment that was present in the edit base. Each file in the edit base
     removes at most one server file, so a second copy that another client added stays.
     An edit with no base removes no server file, because a failed download can leave a
     file out of the copy in Evolution. A received change with no base removes the

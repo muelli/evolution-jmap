@@ -204,3 +204,15 @@ fn large_folded_binary_attachment_round_trips_and_respects_75_octet_folding() {
     assert_eq!(back.len(), 1);
     assert_eq!(back[0].data, payload);
 }
+
+#[test]
+fn a_title_that_differs_from_the_filename_round_trips() {
+    let mut file = ResolvedAttachment::new("a2", "scan (a2).pdf", b"%PDF-".to_vec());
+    file.title = Some("scan.pdf".to_owned());
+    let rendered = event_to_ical_with_attachments(&minimal_event(), &[file]);
+
+    let back = read_inline_attachments(&rendered).expect("inline attachments");
+    assert_eq!(back[0].filename.as_deref(), Some("scan (a2).pdf"));
+    assert_eq!(back[0].title.as_deref(), Some("scan.pdf"));
+    assert_eq!(back[0].effective_filename(), "scan.pdf");
+}

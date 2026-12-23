@@ -12,6 +12,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Added
+- `InlineAttachment` and `ResolvedAttachment` have a `title` field for a file whose
+  `FILENAME` differs from the `title` of its link. The `X-JMAP-TITLE` parameter of
+  the `ATTACH` line carries it.
+
 ## [0.9.1] - 2026-12-23
 
 ### Fixed

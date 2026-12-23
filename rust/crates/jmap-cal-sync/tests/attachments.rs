@@ -1054,3 +1054,48 @@ fn fail_accepts_the_removal_of_a_file_next_to_a_file_that_another_client_added()
 
     assert_eq!(link_keys(&fixture, &id), ["a2"]);
 }
+
+#[test]
+fn an_event_that_eds_cached_with_one_file_for_two_names_keeps_both_files() {
+    let fixture = Fixture::start();
+    let id = fixture.seed(&fixture.ours, "Minutes", "2026-12-10T10:00:00");
+    let mut links = serde_json::Map::new();
+    for (key, data) in [("a1", b"draft one"), ("a2", b"draft two")] {
+        let blob = fixture
+            .server
+            .with_account_mut(fixture.account_id.clone(), |a| {
+                a.add_blob("text/plain", data.to_vec())
+            });
+        links.insert(
+            key.to_owned(),
+            json!({ "@type": "Link", "blobId": blob.as_str(), "contentType": "text/plain",
+                    "title": "notes.txt", "rel": "enclosure" }),
+        );
+    }
+    fixture.patch(&id, json!({ "links": links }));
+    let before = fixture.event(&id).links;
+
+    // An older version gave both files one name, and EDS kept the last content for both.
+    let line = |key: &str, data: &str| {
+        format!("ATTACH;VALUE=BINARY;ENCODING=BASE64;FILENAME=notes.txt{key}:{data}")
+    };
+    let base = ical_with_attach_lines(
+        &id,
+        "Minutes",
+        &[
+            &line(";X-JMAP-KEY=a1", DRAFT_ONE),
+            &line(";X-JMAP-KEY=a2", DRAFT_TWO),
+        ],
+    );
+    let cached = line("", DRAFT_TWO);
+    save_edit(
+        &fixture,
+        &id,
+        &base,
+        &ical_with_attach_lines(&id, "Minutes v2", &[&cached, &cached]),
+    );
+
+    let after = fixture.event(&id);
+    assert_eq!(after.title.as_deref(), Some("Minutes v2"));
+    assert_eq!(after.links, before);
+}

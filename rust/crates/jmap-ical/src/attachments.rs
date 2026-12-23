@@ -29,6 +29,9 @@ use crate::event::{
 /// The filename of an attachment that states none. Evolution uses the same name.
 pub const DEFAULT_FILENAME: &str = "attachment.dat";
 
+/// Holds the title of the link when `FILENAME` differs from it.
+const X_JMAP_TITLE: &str = "X-JMAP-TITLE";
+
 /// One inline binary `ATTACH` extracted from an iCalendar `VEVENT`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -37,6 +40,8 @@ pub struct InlineAttachment {
     pub key: Option<String>,
     /// `FILENAME` (or `X-APPLE-FILENAME` fallback) parameter, if stated.
     pub filename: Option<String>,
+    /// JMAP `title`, if the line states one that differs from `filename`.
+    pub title: Option<String>,
     /// `FMTTYPE` parameter, if stated.
     pub content_type: Option<String>,
     /// Decoded raw attachment octets.
@@ -49,15 +54,17 @@ impl InlineAttachment {
         Self {
             key: None,
             filename: None,
+            title: None,
             content_type: None,
             data,
         }
     }
 
-    /// Safe filename for display, JMAP `title`, and matching.
+    /// Safe filename for JMAP `title` and matching: `title`, or else `filename`.
     pub fn effective_filename(&self) -> String {
-        self.filename
+        self.title
             .as_deref()
+            .or(self.filename.as_deref())
             .map(sanitize_filename)
             .unwrap_or_else(|| DEFAULT_FILENAME.to_owned())
     }
@@ -72,6 +79,8 @@ pub struct ResolvedAttachment {
     pub key: String,
     /// Filename to write as `FILENAME` (sanitized before emission).
     pub filename: String,
+    /// JMAP `title` of the link, if it differs from `filename`.
+    pub title: Option<String>,
     /// Media type to write as `FMTTYPE` when it is a bare `type/subtype`.
     pub content_type: Option<String>,
     /// Raw attachment octets.
@@ -84,6 +93,7 @@ impl ResolvedAttachment {
         Self {
             key: key.into(),
             filename: filename.into(),
+            title: None,
             content_type: None,
             data,
         }
@@ -217,12 +227,14 @@ fn extract_inline_attachments(vevent: &ICalendarComponent) -> Vec<InlineAttachme
             .or_else(|| entry_param(entry, "X-APPLE-FILENAME"))
             .map(|name| name.trim().to_owned())
             .filter(|name| !name.is_empty());
+        let title = entry_param(entry, X_JMAP_TITLE).filter(|title| !title.is_empty());
         let content_type = entry_param(entry, "FMTTYPE")
             .map(|media| media.trim().to_owned())
             .filter(|media| !media.is_empty());
         attachments.push(InlineAttachment {
             key,
             filename,
+            title,
             content_type,
             data,
         });
@@ -234,7 +246,7 @@ fn extract_inline_attachments(vevent: &ICalendarComponent) -> Vec<InlineAttachme
 ///
 /// `calcard` emits `;ENCODING=BASE64` automatically when the value is
 /// [`ICalendarValue::Binary`], so this adds `VALUE=BINARY`, `FILENAME`,
-/// optional `FMTTYPE`, `SIZE`, and optional `X-JMAP-KEY`.
+/// optional `FMTTYPE`, `SIZE`, and optional `X-JMAP-KEY` and `X-JMAP-TITLE`.
 pub fn drawn_inline_attachment(attachment: &ResolvedAttachment) -> ICalendarEntry {
     let mut entry = ICalendarEntry::new(ICalendarProperty::Attach);
     entry.params.push(ICalendarParameter::new(
@@ -253,6 +265,9 @@ pub fn drawn_inline_attachment(attachment: &ResolvedAttachment) -> ICalendarEntr
     entry = entry.with_named_param("SIZE", &attachment.data.len().to_string());
     if names_map_entry(&attachment.key) {
         entry = entry.with_named_param(X_JMAP_KEY, &attachment.key);
+    }
+    if let Some(title) = &attachment.title {
+        entry = entry.with_named_param(X_JMAP_TITLE, &sanitize_filename(title));
     }
     entry.with_value(ICalendarValue::Binary(attachment.data.clone()))
 }

@@ -19,8 +19,8 @@ use eds_sys::{
     e_util_free_nullable_object_slist, i_cal_component_as_ical_string,
 };
 use glib_sys::{
-    GError, GFALSE, GSList, GTRUE, g_error_free, g_free, g_slist_free, g_slist_free_full,
-    g_slist_prepend, gchar,
+    GError, GFALSE, GSList, GTRUE, g_error_free, g_filename_from_uri, g_free, g_slist_free,
+    g_slist_free_full, g_slist_prepend, gchar,
 };
 use gobject_sys::{g_object_unref, g_type_class_peek};
 use jmap_backend_cal::backend::{JmapCalBackend, JmapCalBackendClass};
@@ -31,6 +31,7 @@ use jmap_client::{Client, Credentials};
 use jmap_mock::MockServer;
 use jmap_proto::Id;
 use jmap_proto::calendars::CalendarEvent;
+use serde_json::json;
 
 mod common;
 use common::live::{LiveCalBackend, TempDir, assert_no_gerror, init_gio_defaults};
@@ -228,8 +229,7 @@ fn extract_file_uris(ical: &str) -> Vec<String> {
     unfolded
         .lines()
         .filter(|line| line.starts_with("ATTACH"))
-        .filter_map(|line| line.split_once(':').map(|(_, v)| v.trim().to_owned()))
-        .filter(|v| v.starts_with("file://"))
+        .filter_map(|line| line.find("file://").map(|at| line[at..].trim().to_owned()))
         .collect()
 }
 
@@ -513,6 +513,209 @@ fn received_invitation_with_binary_attach_stores_blob_and_caches_local_file() {
     );
     let cached_path = uris[0].strip_prefix("file://").unwrap();
     assert_eq!(std::fs::read(cached_path).unwrap(), b"%PDF-1.4\n");
+}
+
+/// The link of a file with this title and content.
+fn seed_file(h: &Harness, title: &str, data: &[u8]) -> serde_json::Value {
+    let blob = h.server.with_account_mut(h.server.account_id(), |a| {
+        a.add_blob("application/pdf", data.to_vec())
+    });
+    json!({
+        "@type": "Link", "rel": "enclosure", "blobId": blob.as_str(),
+        "title": title, "contentType": "application/pdf", "size": data.len(),
+    })
+}
+
+/// Seeds an event with these links and returns its id.
+fn seed_event_with_links(h: &Harness, links: serde_json::Value) -> Id {
+    let mut event =
+        CalendarEvent::simple(h.calendar.clone(), "Meeting", "2026-12-10T10:00:00", "PT1H");
+    event.links = serde_json::from_value(links).unwrap();
+    Client::connect(h.server.origin(), Credentials::none())
+        .unwrap()
+        .event_create(&h.server.account_id(), &event)
+        .unwrap()
+        .id
+        .unwrap()
+}
+
+/// Changes the links of an event as a different client.
+fn patch_links(h: &Harness, id: &Id, patch: serde_json::Value) {
+    Client::connect(h.server.origin(), Credentials::none())
+        .unwrap()
+        .event_update(&h.server.account_id(), id, patch)
+        .unwrap();
+}
+
+/// The title and the content of each file of the only event, sorted.
+fn server_files(h: &Harness) -> Vec<(String, String)> {
+    let client = Client::connect(h.server.origin(), Credentials::none()).unwrap();
+    let mut files: Vec<_> = h.server_events()[0]
+        .links
+        .iter()
+        .flatten()
+        .map(|(_, link)| {
+            let blob = Id::from(link["blobId"].as_str().unwrap());
+            let data = client
+                .download_blob(&h.server.account_id(), &blob, "x", 1000)
+                .unwrap();
+            (
+                link["title"].as_str().unwrap().to_owned(),
+                String::from_utf8(data).unwrap(),
+            )
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+/// The content of each local file that the component points to, sorted.
+fn local_files(ical: &str) -> Vec<String> {
+    let mut files: Vec<_> = extract_file_uris(ical)
+        .iter()
+        .map(|uri| {
+            let uri = CString::new(uri.replace('\\', "")).unwrap();
+            // SAFETY: a valid C string, and the returned path is freed after the copy.
+            let path = unsafe {
+                let raw = g_filename_from_uri(uri.as_ptr(), ptr::null_mut(), ptr::null_mut());
+                let path = read_string(raw).expect("a file URI");
+                g_free(raw.cast());
+                path
+            };
+            std::fs::read_to_string(path).unwrap()
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+fn retitled(ical: &str) -> String {
+    let edited = ical.replace("SUMMARY:Meeting", "SUMMARY:Moved");
+    assert_ne!(edited, ical);
+    edited
+}
+
+/// The component without the attachment that points to a file with this content.
+fn without_file(ical: &str, content: &str) -> String {
+    let unfolded = ical.replace("\r\n ", "").replace("\n ", "");
+    unfolded
+        .lines()
+        .filter(|line| {
+            !line.starts_with("ATTACH") || local_files(&format!("{line}\n")) != [content]
+        })
+        .map(|line| format!("{line}\r\n"))
+        .collect()
+}
+
+#[test]
+fn a_title_edit_keeps_files_whose_names_eds_maps_to_one_file() {
+    for titles in [
+        &["one.pdf", "two.pdf"][..],
+        &["scan.pdf", "scan.pdf"],
+        &["scan.pdf", "scan.pdf", "scan.pdf"],
+        &["scan.pdf", "scan.pdf", "scan (a1).pdf"],
+        &["scan (a1).pdf", "scan.pdf", "scan.pdf"],
+        &["a b.pdf", "a_b.pdf"],
+        &["a\u{200b}b.pdf", "a\u{2060}b.pdf"],
+        &["notes", "notes"],
+        &[".profile", ".profile"],
+        &["a\"^;:,.pdf", "a\"^;:,.pdf"],
+    ] {
+        let h = Harness::start(MockServer::builder());
+        let links: serde_json::Map<_, _> = titles
+            .iter()
+            .enumerate()
+            .map(|(i, title)| {
+                (
+                    format!("a{i}"),
+                    seed_file(&h, title, format!("file {i}").as_bytes()),
+                )
+            })
+            .collect();
+        let id = seed_event_with_links(&h, links.into());
+        h.backend.refresh();
+        let cached = h.backend.cached_component_ical(id.as_str());
+        let contents: Vec<_> = (0..titles.len()).map(|i| format!("file {i}")).collect();
+        assert_eq!(local_files(&cached), contents, "{titles:?}: {cached}");
+
+        let before = h.server_events()[0].links.clone();
+        h.modify_object(&retitled(&cached)).unwrap();
+        let after = h.server_events().remove(0);
+        assert_eq!(after.title.as_deref(), Some("Moved"));
+        assert_eq!(after.links, before, "{titles:?}: {cached}");
+    }
+}
+
+#[test]
+fn the_user_attaches_two_files_of_one_name_and_removes_one() {
+    let h = Harness::start(MockServer::builder());
+    for dir in ["x", "y"] {
+        std::fs::create_dir(h.files_dir.path().join(dir)).unwrap();
+    }
+    let (_, one) = h.write_local_file("x/scan.pdf", b"first");
+    let (_, two) = h.write_local_file("y/scan.pdf", b"second");
+    let (_, cached) = h
+        .create_object(&format!(
+            "BEGIN:VEVENT\r\nUID:l1\r\nDTSTART:20261210T100000Z\r\nDTEND:20261210T110000Z\r\n\
+             SUMMARY:Meeting\r\nATTACH:{one}\r\nATTACH:{two}\r\nEND:VEVENT\r\n"
+        ))
+        .unwrap();
+    let file = |content: &str| ("scan.pdf".to_owned(), content.to_owned());
+
+    let cached = h.modify_object(&retitled(&cached)).unwrap();
+    assert_eq!(server_files(&h), [file("first"), file("second")]);
+
+    let cached = h.modify_object(&without_file(&cached, "first")).unwrap();
+    assert_eq!(server_files(&h), [file("second")]);
+    assert_eq!(local_files(&cached), ["second"]);
+}
+
+#[test]
+fn a_file_that_the_user_changes_in_the_cache_keeps_its_title() {
+    changing_the_local_file_keeps_its_title("scan.pdf");
+}
+
+#[track_caller]
+fn changing_the_local_file_keeps_its_title(title: &str) {
+    let h = Harness::start(MockServer::builder());
+    let id = seed_event_with_links(
+        &h,
+        json!({ "a1": seed_file(&h, title, b"first"), "a2": seed_file(&h, title, b"second") }),
+    );
+    h.backend.refresh();
+    let cached = h.backend.cached_component_ical(id.as_str());
+    let shown = std::fs::read_dir(h.cache_dir.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| std::fs::read(path).is_ok_and(|data| data == b"first"))
+        .unwrap();
+    std::fs::write(shown, b"changed").unwrap();
+
+    let cached = h.modify_object(&retitled(&cached)).unwrap();
+
+    let file = |content: &str| (title.to_owned(), content.to_owned());
+    assert_eq!(server_files(&h), [file("changed"), file("second")]);
+    assert_eq!(local_files(&cached), ["changed", "second"]);
+}
+
+#[test]
+fn a_different_client_adds_and_removes_files_of_one_name_before_a_title_edit() {
+    let h = Harness::start(MockServer::builder());
+    let id = seed_event_with_links(
+        &h,
+        json!({ "a1": seed_file(&h, "scan.pdf", b"first"), "a2": seed_file(&h, "scan.pdf", b"second") }),
+    );
+    h.backend.refresh();
+    let cached = h.backend.cached_component_ical(id.as_str());
+    // The key of the new file sorts first, so each other file changes its position.
+    let new = seed_file(&h, "scan.pdf", b"new");
+    patch_links(&h, &id, json!({ "links/a0": new, "links/a1": null }));
+
+    let cached = h.modify_object(&retitled(&cached)).unwrap();
+
+    let file = |content: &str| ("scan.pdf".to_owned(), content.to_owned());
+    assert_eq!(server_files(&h), [file("new"), file("second")]);
+    assert_eq!(local_files(&cached), ["new", "second"]);
 }
 
 #[test]
