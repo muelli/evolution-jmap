@@ -1215,6 +1215,105 @@ fn a_drag_back_after_the_first_move_landed_moves_the_message_back() {
     fixture.assert_only_in(&uid, &fixture.inbox_id);
 }
 
+/// The message list hides a row with the junk flag in each other folder. The
+/// move and the keyword are one update, so that the server learns once.
+#[test]
+fn a_drag_out_of_junk_takes_the_junk_keyword_away() {
+    for offline in [false, true] {
+        let fixture = Fixture::start();
+        let uid = fixture.message();
+        fixture.inbox.mark_junk(&uid);
+        fixture.inbox.synchronize().unwrap();
+        let junk = fixture.open(JUNK);
+        let writes = fixture.writes();
+        if offline {
+            fixture.go_offline();
+        }
+        junk.drag(&uid, &fixture.inbox);
+        if offline {
+            fixture.assert_shows_as_good(&fixture.inbox, &uid);
+            fixture.go_online();
+            fixture.synchronize_both(&junk, true);
+        }
+        fixture.inbox.refresh();
+
+        fixture.assert_only_in(&uid, &fixture.inbox_id);
+        fixture.assert_shows_as_good(&fixture.inbox, &uid);
+        assert!(!fixture.has_keyword(&uid, "$junk"));
+        assert_eq!(fixture.writes(), writes + 1, "offline: {offline}");
+    }
+}
+
+/// The mark also set `$seen`, which waits too. The message goes back to the
+/// inbox, or on to another folder.
+#[test]
+fn a_drag_out_of_junk_offline_takes_an_unsent_mark_back() {
+    for back in [true, false] {
+        let fixture = Fixture::start();
+        let uid = fixture.message();
+        let junk = fixture.open(JUNK);
+        let projects = fixture.open("Projects");
+        fixture.go_offline();
+        fixture.inbox.mark_junk(&uid);
+        fixture.inbox.synchronize().unwrap();
+        let (to, id) = match back {
+            true => (&fixture.inbox, &fixture.inbox_id),
+            false => (&projects, &fixture.projects_id),
+        };
+        junk.drag(&uid, to);
+        fixture.assert_shows_as_good(to, &uid);
+        assert!(!junk.shows(&uid));
+
+        fixture.go_online();
+        fixture.synchronize_both(&junk, true);
+        projects.synchronize().unwrap();
+
+        fixture.assert_only_in(&uid, id);
+        fixture.assert_shows_as_good(to, &uid);
+        assert!(!fixture.has_keyword(&uid, "$junk"));
+        assert!(fixture.has_keyword(&uid, "$seen"));
+    }
+}
+
+/// Junk that the user throws away is still junk.
+#[test]
+fn a_drag_from_junk_into_the_trash_keeps_the_junk_keyword() {
+    let fixture = Fixture::start();
+    let trash_id = fixture
+        .server
+        .with_account_mut(fixture.server.account_id(), |account| {
+            account.create_mailbox("Trash", Some(role::TRASH), None)
+        });
+    fixture.list_folders();
+    let uid = fixture.deliver_with(&fixture.junk_id, |seed| seed.keyword("$junk"));
+    let junk = fixture.open(JUNK);
+    junk.refresh();
+
+    junk.drag(&uid, &fixture.open("Trash"));
+
+    fixture.assert_only_in(&uid, &trash_id);
+    assert!(fixture.has_keyword(&uid, "$junk"));
+}
+
+/// The refused move keeps the message as it was, on the server and on screen.
+#[test]
+fn a_refused_drag_out_of_junk_keeps_the_junk_mark() {
+    let fixture = Fixture::start();
+    let uid = fixture.deliver_with(&fixture.junk_id, |seed| seed.keyword("$junk"));
+    let junk = fixture.open(JUNK);
+    junk.refresh();
+    fixture
+        .server
+        .fail_next_email_set_update(uid.clone(), "forbidden");
+
+    junk.try_drag(&uid, &fixture.inbox).unwrap_err();
+
+    fixture.assert_only_in(&uid, &fixture.junk_id);
+    assert_ne!(junk.flags(&uid).unwrap() & CAMEL_MESSAGE_JUNK, 0);
+    junk.synchronize().unwrap();
+    assert!(fixture.has_keyword(&uid, "$junk"));
+}
+
 /// The user selects a Junk folder that is on screen, and later another one.
 #[test]
 fn an_open_folder_follows_the_junk_folder_setting() {

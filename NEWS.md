@@ -715,7 +715,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - "Mark as Junk" only set a keyword, and the message stayed in its folder.
   Now the message moves to the Junk folder, also after a mark made offline.
   "Mark as Not Junk" in the Junk folder moves it back to the folder it came
-  from, or to the Inbox. The Defaults page of the account settings has the
+  from, or to the Inbox. A drag out of the Junk folder also takes the junk
+  mark away. The Defaults page of the account settings has the
   two folder choices, as for IMAP.
 - Offline, a second move of a message could hide it, or leave it in two
   folders, if the first move had reached the server and only one of the two

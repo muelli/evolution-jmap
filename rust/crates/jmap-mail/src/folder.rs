@@ -301,6 +301,16 @@ unsafe fn with_listed<T>(
     Some(read(info, store))
 }
 
+/// Whether the listing gives `folder` the role.
+///
+/// # Safety
+///
+/// `folder` must be NULL or point at a live `CamelFolder`.
+pub(crate) unsafe fn has_role(folder: *mut CamelFolder, role: FolderRole) -> bool {
+    // SAFETY: the contract above.
+    unsafe { with_listed(folder, |info, _| info.role == Some(role)) }.unwrap_or(false)
+}
+
 /// Whether `folder` is a Junk folder now. Brings `IS_JUNK` in line first,
 /// because the user can select another Junk folder while this one is open.
 ///

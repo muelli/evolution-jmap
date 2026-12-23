@@ -202,14 +202,14 @@ use std::os::raw::c_int;
 use std::ptr;
 
 use eds_sys::{
-    CAMEL_MESSAGE_DELETED, CAMEL_MESSAGE_JUNK_LEARN, CAMEL_STORE_FOLDER_NONE, CamelFolder,
-    CamelFolderClass, CamelFolderSummary, CamelMessageInfo, camel_folder_changed,
+    CAMEL_MESSAGE_DELETED, CAMEL_MESSAGE_JUNK, CAMEL_MESSAGE_JUNK_LEARN, CAMEL_STORE_FOLDER_NONE,
+    CamelFolder, CamelFolderClass, CamelFolderSummary, CamelMessageInfo, camel_folder_changed,
     camel_folder_get_folder_summary, camel_folder_get_full_name, camel_folder_get_parent_store,
     camel_folder_lock, camel_folder_summary_add, camel_folder_summary_check_uid,
     camel_folder_summary_get, camel_folder_summary_lock, camel_folder_summary_save,
     camel_folder_summary_touch, camel_folder_summary_unlock, camel_folder_unlock,
-    camel_message_info_clone, camel_message_info_property_lock, camel_message_info_property_unlock,
-    camel_message_info_set_dirty, camel_message_info_set_flags,
+    camel_message_info_clone, camel_message_info_get_flags, camel_message_info_property_lock,
+    camel_message_info_property_unlock, camel_message_info_set_dirty, camel_message_info_set_flags,
     camel_message_info_set_folder_flagged, camel_store_get_folder_sync,
 };
 use gio_sys::GCancellable;
@@ -226,13 +226,15 @@ use jmap_backend_core::error::fail_bool;
 use jmap_backend_core::marshal::{checked_borrow, read_string};
 use jmap_backend_core::owned::Owned;
 use jmap_backend_core::trampoline::guard_bool;
-use jmap_mail_sync::{Filing, KeywordChange, Keywords, OtherAccount};
+use jmap_mail_sync::{Filing, FolderRole, KeywordChange, Keywords, OtherAccount};
 use jmap_proto::Id;
 
 use crate::append::{Replayed, replay_append};
 use crate::changes::Changes;
 use crate::connect::StoreError;
-use crate::folder::{JmapFolder, folder_type, follow_junk_setting, parent_store, settle_place};
+use crate::folder::{
+    JmapFolder, folder_type, follow_junk_setting, has_role, parent_store, settle_place,
+};
 use crate::junk::{JunkWalk, drop_not_junk_mark, has_junk_mark};
 use crate::message_info::{
     copy_keywords, junk_click, pending_append, pending_filing, row_keywords, server_keywords,
@@ -377,19 +379,22 @@ unsafe extern "C" fn transfer_messages_to_sync(
             let limit = parent_store(source).map_or(1, |store| store.changes_per_request());
             let mut together = Vec::new().into_iter();
             let mut walk = JunkWalk::default();
+            let from_junk = follow_junk_setting(source);
             let into_junk = follow_junk_setting(destination);
             let origin = (into_junk && !crosses).then_some(left);
             let drag = if !moving {
                 Drag::Copy
             } else if into_junk {
                 Drag::IntoJunk
+            } else if from_junk && !has_role(destination, FolderRole::Trash) {
+                Drag::OutOfJunk
             } else {
                 Drag::Move
             };
             for (index, uid) in uids.iter().enumerate() {
                 if index % limit == 0 {
                     let batch = &uids[index..uids.len().min(index + limit)];
-                    together = file_together(source, summary, batch, &filing, moving).into_iter();
+                    together = file_together(source, summary, batch, &filing, drag).into_iter();
                 }
                 let filed_together = together.next().flatten();
                 // A NULL slot in Camel's own array never happens in practice
@@ -611,6 +616,7 @@ pub(crate) enum Filed {
 ///
 /// - The row waits for its upload or for an earlier filing.
 /// - A move, and the row has a junk mark, which goes in the request of the move.
+///   A drag out of a Junk folder takes the junk flag of the row away.
 /// - A move, and the server did not take the unsaved flags of the row.
 /// - There is no connection, so the filing must be queued.
 /// - The server refused the full request, and one message can be the reason.
@@ -623,7 +629,7 @@ unsafe fn file_together(
     summary: *mut CamelFolderSummary,
     uids: &[Option<CString>],
     filing: &Filing,
-    moving: bool,
+    drag: Drag,
 ) -> Vec<Option<Result<Filed, StoreError>>> {
     let mut answers: Vec<_> = uids.iter().map(|_| None).collect();
     // SAFETY: the contract above.
@@ -633,6 +639,7 @@ unsafe fn file_together(
     if uids.len() < 2 || filing.other_account().is_some() {
         return answers;
     }
+    let moving = drag != Drag::Copy;
     if moving {
         let rows: Vec<CString> = uids.iter().flatten().cloned().collect();
         // SAFETY: the contract above.
@@ -648,6 +655,8 @@ unsafe fn file_together(
             pending_append(info.as_ptr()).is_some()
                 || pending_filing(info.as_ptr()).is_some()
                 || (moving && has_junk_mark(info.as_ptr()))
+                || (drag == Drag::OutOfJunk
+                    && camel_message_info_get_flags(info.as_ptr()) & CAMEL_MESSAGE_JUNK != 0)
         });
         // SAFETY: the contract above.
         !waits && (!moving || unsafe { unsent(folder, summary, uid, Marks::Keep) }.is_none())
@@ -693,9 +702,15 @@ enum Drag {
     Move,
     /// A move into a Junk folder. It replaces an unsent Not Junk mark.
     IntoJunk,
+    /// A move out of a Junk folder, not into the trash. The message list hides
+    /// a junk message in each other folder, so `$junk` goes, as for IMAPX.
+    OutOfJunk,
 }
 
 /// Files one message, and returns what happened.
+///
+/// A drag out of a Junk folder changes a keyword too. A failure shows the
+/// junk mark of the row again.
 ///
 /// # Safety
 ///
@@ -710,12 +725,23 @@ unsafe fn file_message(
 ) -> Result<Filed, StoreError> {
     // SAFETY: the contract above. `Owned` releases the reference of the row.
     unsafe {
-        if drag == Drag::IntoJunk
-            && let Some(row) = Owned::from_raw(camel_folder_summary_get(summary, uid.as_ptr()))
-        {
-            drop_not_junk_mark(row.as_ptr());
+        let row = Owned::from_raw(camel_folder_summary_get(summary, uid.as_ptr()));
+        let mut unmarked = false;
+        if let Some(row) = &row {
+            match drag {
+                Drag::Copy | Drag::Move => {}
+                Drag::IntoJunk => drop_not_junk_mark(row.as_ptr()),
+                Drag::OutOfJunk => {
+                    let flags = camel_message_info_set_flags(row.as_ptr(), CAMEL_MESSAGE_JUNK, 0);
+                    unmarked = flags != GFALSE;
+                }
+            }
         }
-        file_settled(walk, folder, summary, uid, filing, drag)
+        let filed = file_settled(walk, folder, summary, uid, filing, drag);
+        if let (Some(row), Err(_), true) = (&row, &filed, unmarked) {
+            camel_message_info_set_flags(row.as_ptr(), CAMEL_MESSAGE_JUNK, CAMEL_MESSAGE_JUNK);
+        }
+        filed
     }
 }
 
@@ -765,7 +791,7 @@ unsafe fn file_settled(
         return Ok(Filed::NoOp);
     };
     let moving = drag != Drag::Copy;
-    let carry = drag == Drag::IntoJunk;
+    let carry = matches!(drag, Drag::IntoJunk | Drag::OutOfJunk);
     // SAFETY: the contract above. `push_row` has the same contract for this pair.
     unsafe {
         let crosses = filing.other_account().is_some();
@@ -863,7 +889,7 @@ unsafe fn file_settled(
         };
         // The row of a filing that did not land carries the unsaved keyword
         // to the reconnect walk. A row that goes away carries nothing, but a
-        // drag into Junk gave its keywords to the origin row.
+        // drag from or to Junk gave its keywords to the origin row.
         let kept = match &filed {
             Filed::Queued(_) | Filed::Held | Filed::NoOp => true,
             Filed::Rechained(_) => carry,
