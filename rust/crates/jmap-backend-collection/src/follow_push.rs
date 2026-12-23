@@ -32,6 +32,13 @@
 //! destroy on the server comes later (see [`crate::deferred_delete`]). A
 //! fan-out after that destroy removes the same child that the destroy removes.
 //!
+//! ## No new login during a login
+//!
+//! A new login cancels the login that runs, for example one with a password
+//! that the user just typed. Thus a timer that fires during a login does not
+//! log in (see [`crate::refresh::refresh_login`]). It starts a new burst
+//! instead, because the running login can have read the server before the push.
+//!
 //! ## Removed collections
 //!
 //! The fan-out removes a child only when the listing of its account
@@ -69,7 +76,7 @@ use jmap_client::Id;
 use jmap_client::{Client, Credentials};
 use jmap_collection_sync::Fanout;
 
-use crate::refresh::authenticate_again;
+use crate::refresh::{Again, refresh_login};
 
 /// The quiet time after the last push of a burst.
 pub const DEBOUNCE: Duration = Duration::from_secs(2);
@@ -416,8 +423,11 @@ unsafe extern "C" fn on_timer(data: gpointer) -> gboolean {
                 match follower.follow.fire(Instant::now()) {
                     Fire::Wait(delay) => start_timer(backend, delay),
                     Fire::Repopulate if e_backend_get_online(backend) != GFALSE => {
-                        let again = authenticate_again(backend);
-                        tracing::debug!(again, "a collection push gives a new login");
+                        let again = refresh_login(backend);
+                        if again == Again::LoginRuns && follower.follow.pushed(Instant::now()) {
+                            start_timer(backend, DEBOUNCE);
+                        }
+                        tracing::debug!(?again, "a collection push gives a new login");
                     }
                     Fire::Repopulate | Fire::Idle => {}
                 }

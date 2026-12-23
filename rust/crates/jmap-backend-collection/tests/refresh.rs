@@ -11,7 +11,7 @@
 
 use std::ffi::{CStr, CString};
 use std::ptr;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Condvar, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -22,11 +22,13 @@ use eds_sys::{
     e_named_parameters_new, e_named_parameters_set, e_source_get_uid, e_source_new_with_uid,
     e_source_refresh_force_timeout,
 };
+use gio_sys::g_cancellable_is_cancelled;
 use gio_sys::{GCancellable, GTlsCertificateFlags};
 use glib_sys::{GError, GFALSE, GTRUE, gchar, gpointer};
 use gobject_sys::{g_object_new, g_object_unref, g_type_register_static_simple};
 use jmap_backend_collection::refresh::{
-    authenticate_again, forget_login, recall_login, remember_login, watch_refresh,
+    Again, authenticate_again, forget_login, login_runs, recall_login, refresh_login,
+    remember_login, watch_refresh,
 };
 
 mod common;
@@ -44,7 +46,7 @@ unsafe extern "C" fn record_login(
     credentials: *const ENamedParameters,
     _out_certificate_pem: *mut *mut gchar,
     _out_certificate_errors: *mut GTlsCertificateFlags,
-    _cancellable: *mut GCancellable,
+    cancellable: *mut GCancellable,
     _error: *mut *mut GError,
 ) -> ESourceAuthenticationResult {
     // SAFETY: EDS gives a live `ENamedParameters` or NULL.
@@ -53,8 +55,53 @@ unsafe extern "C" fn record_login(
     let uid = unsafe { CStr::from_ptr(e_source_get_uid(e_backend_get_source(backend))) }
         .to_string_lossy()
         .into_owned();
+    let blocks = uid == BLOCKED_UID && user.as_deref() == Some(BLOCKED_USER);
     LOGINS.lock().unwrap().push((uid, user));
+    if blocks {
+        // SAFETY: EDS gives a live backend and a live cancellable for the call.
+        unsafe { block_login(backend, cancellable) };
+    }
     E_SOURCE_AUTHENTICATION_ACCEPTED
+}
+
+/// The account and the user whose login blocks until the test releases it.
+const BLOCKED_UID: &str = "refresh-login-runs";
+const BLOCKED_USER: &str = "typed-user";
+
+/// The state of the blocked login: started, released, and then whether EDS
+/// cancelled it.
+#[derive(Default)]
+struct Blocked {
+    started: bool,
+    released: bool,
+    cancelled: Option<bool>,
+}
+
+static BLOCKED: Mutex<Blocked> = Mutex::new(Blocked {
+    started: false,
+    released: false,
+    cancelled: None,
+});
+static BLOCKED_CHANGED: Condvar = Condvar::new();
+
+/// Marks a running login, as the `authenticate_sync` of the backend does, and
+/// waits until the test releases it.
+///
+/// # Safety
+///
+/// `backend` must be a live `EBackend` and `cancellable` a live `GCancellable`.
+unsafe fn block_login(backend: *mut EBackend, cancellable: *mut GCancellable) {
+    // SAFETY: the contract above.
+    let _running = unsafe { login_runs(backend) };
+    let mut blocked = BLOCKED.lock().unwrap();
+    blocked.started = true;
+    BLOCKED_CHANGED.notify_all();
+    while !blocked.released {
+        blocked = BLOCKED_CHANGED.wait(blocked).unwrap();
+    }
+    // SAFETY: the contract above.
+    blocked.cancelled = Some(unsafe { g_cancellable_is_cancelled(cancellable) } != GFALSE);
+    BLOCKED_CHANGED.notify_all();
 }
 
 /// The `username` of `credentials`.
@@ -339,6 +386,79 @@ fn a_rejected_replay_of_the_remembered_login_is_not_used_again() {
             account.logins_after(Duration::from_millis(500)),
             Vec::<Option<String>>::new(),
             "each tick would send the refused password again and prompt"
+        );
+    });
+}
+
+#[test]
+fn a_tick_during_a_login_does_not_cancel_it_and_a_tick_after_it_logs_in() {
+    with_timeout(|| {
+        let account = Account::new(BLOCKED_UID);
+        account.remember("kept-user", E_SOURCE_AUTHENTICATION_ACCEPTED);
+        // SAFETY: both objects are live. The new credentials are freed after
+        // the call: EDS copies them for its thread.
+        unsafe {
+            watch_refresh(account.source, account.backend);
+            let typed = e_named_parameters_new();
+            e_named_parameters_set(typed, c"username".as_ptr(), c"typed-user".as_ptr());
+            eds_sys::e_backend_schedule_authenticate(account.backend, typed);
+            e_named_parameters_free(typed);
+        }
+        let mut blocked = BLOCKED.lock().unwrap();
+        while !blocked.started {
+            blocked = BLOCKED_CHANGED.wait(blocked).unwrap();
+        }
+        drop(blocked);
+
+        account.tick();
+        // SAFETY: a live backend.
+        assert_eq!(unsafe { refresh_login(account.backend) }, Again::LoginRuns);
+        thread::sleep(Duration::from_millis(300));
+
+        let mut blocked = BLOCKED.lock().unwrap();
+        blocked.released = true;
+        BLOCKED_CHANGED.notify_all();
+        while blocked.cancelled.is_none() {
+            blocked = BLOCKED_CHANGED.wait(blocked).unwrap();
+        }
+        assert_eq!(
+            blocked.cancelled,
+            Some(false),
+            "a tick cancelled the login that the user started"
+        );
+        drop(blocked);
+        assert_eq!(account.logins(), vec![Some("typed-user".to_owned())]);
+
+        // The mark ends with the login. Then a tick logs in again.
+        let end = Instant::now() + Duration::from_secs(5);
+        // SAFETY: a live backend.
+        while unsafe { refresh_login(account.backend) } == Again::LoginRuns {
+            assert!(Instant::now() < end, "the mark outlived the login");
+            thread::sleep(Duration::from_millis(20));
+        }
+        let end = Instant::now() + Duration::from_secs(5);
+        while account.logins().len() < 2 && Instant::now() < end {
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(
+            account.logins(),
+            vec![Some("typed-user".to_owned()), Some("kept-user".to_owned())]
+        );
+    });
+}
+
+#[test]
+fn a_refresh_login_with_no_accepted_login_asks_nothing() {
+    with_timeout(|| {
+        let account = Account::new("refresh-login-none");
+        // SAFETY: a live backend.
+        assert_eq!(unsafe { refresh_login(account.backend) }, Again::NoLogin);
+        account.remember("refresh-login-user", E_SOURCE_AUTHENTICATION_ACCEPTED);
+        // SAFETY: as above.
+        assert_eq!(unsafe { refresh_login(account.backend) }, Again::Scheduled);
+        assert_eq!(
+            account.logins_after(Duration::from_secs(5)),
+            vec![Some("refresh-login-user".to_owned())]
         );
     });
 }

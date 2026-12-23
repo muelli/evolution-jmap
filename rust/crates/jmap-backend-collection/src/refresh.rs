@@ -23,6 +23,15 @@
 //! Before the first accepted login there is nothing to keep, and a tick does
 //! nothing. The populate that EDS runs is then responsible for the login.
 //!
+//! ## No tick during a login
+//!
+//! `e_backend_schedule_authenticate` cancels the login that runs. A tick in a
+//! login that the user started, for example with a new password, then gives
+//! the old credentials again. Thus `authenticate_sync` holds a
+//! [`RunningLogin`], and a tick does nothing while one is alive: the running
+//! login runs the fan-out. EDS can still start a login after the check. This
+//! module cannot see that login, because EDS has no getter for it.
+//!
 //! ## The interval
 //!
 //! The timeout comes from `e_source_refresh_add_timeout` on the account source.
@@ -38,6 +47,7 @@
 //! no backend and does nothing. The timeout ends with the source.
 
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use eds_sys::{
     E_SOURCE_AUTHENTICATION_ACCEPTED, E_SOURCE_AUTHENTICATION_REJECTED, EBackend, ENamedParameters,
@@ -47,8 +57,8 @@ use eds_sys::{
 };
 use glib_sys::{GFALSE, GQuark, g_quark_from_static_string, gpointer};
 use gobject_sys::{
-    GWeakRef, g_object_dup_qdata, g_object_set_qdata, g_object_set_qdata_full, g_object_unref,
-    g_weak_ref_clear, g_weak_ref_get, g_weak_ref_init,
+    GWeakRef, g_object_dup_qdata, g_object_get_qdata, g_object_set_qdata, g_object_set_qdata_full,
+    g_object_unref, g_weak_ref_clear, g_weak_ref_get, g_weak_ref_init,
 };
 use jmap_backend_core::trampoline::guard;
 
@@ -61,8 +71,115 @@ pub enum Tick {
     Offline,
     /// No accepted login is kept, so there are no credentials to give again.
     NoLogin,
+    /// A login runs. Its fan-out does the work of this tick.
+    LoginRuns,
     /// A new login, with the credentials of the last accepted one.
     Authenticate,
+}
+
+/// What [`refresh_login`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Again {
+    /// A new login with the credentials of the last accepted login.
+    Scheduled,
+    /// No accepted login is kept. Nothing happened.
+    NoLogin,
+    /// A login runs. Nothing happened, so that login is not cancelled.
+    LoginRuns,
+}
+
+/// The qdata key of the number of logins that run now.
+fn running_key() -> GQuark {
+    // SAFETY: a static NUL-terminated string. GLib interns it one time.
+    unsafe { g_quark_from_static_string(c"jmap-collection-running-logins".as_ptr()) }
+}
+
+/// The number of logins of `backend` that run now. The counter ends with the
+/// backend.
+///
+/// # Safety
+///
+/// `backend` must be a live `EBackend`, and the result must not outlive it.
+unsafe fn running_logins<'a>(backend: *mut EBackend) -> &'a AtomicUsize {
+    // Only one thread at a time creates a counter.
+    let _create = COUNTER_CREATE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    // SAFETY: the contract above. The qdata is a counter from this function,
+    // freed only when the backend finalizes.
+    let found = unsafe { g_object_get_qdata(backend.cast(), running_key()) };
+    if !found.is_null() {
+        // SAFETY: as above.
+        return unsafe { &*found.cast::<AtomicUsize>() };
+    }
+    let counter = Box::into_raw(Box::new(AtomicUsize::new(0)));
+    // SAFETY: the contract above. GLib calls `free_counter` on the counter one
+    // time, when the backend finalizes.
+    unsafe {
+        g_object_set_qdata_full(
+            backend.cast(),
+            running_key(),
+            counter.cast(),
+            Some(free_counter),
+        );
+        &*counter
+    }
+}
+
+/// Serializes the creation of the counters of [`running_logins`].
+static COUNTER_CREATE: Mutex<()> = Mutex::new(());
+
+/// A login of a backend that runs now. See the module documentation.
+#[derive(Debug)]
+pub struct RunningLogin<'a>(&'a AtomicUsize);
+
+impl Drop for RunningLogin<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Marks a login of `backend` as running until the result is dropped. Call
+/// this at the start of `authenticate_sync`.
+///
+/// # Safety
+///
+/// `backend` must be a live `EBackend`, and the result must not outlive it.
+pub unsafe fn login_runs<'a>(backend: *mut EBackend) -> RunningLogin<'a> {
+    // SAFETY: the contract above.
+    let counter = unsafe { running_logins(backend) };
+    counter.fetch_add(1, Ordering::SeqCst);
+    RunningLogin(counter)
+}
+
+/// Whether a login of `backend` runs now (see [`login_runs`]).
+///
+/// # Safety
+///
+/// `backend` must be a live `EBackend`.
+pub unsafe fn login_running(backend: *mut EBackend) -> bool {
+    // SAFETY: the contract above.
+    unsafe { running_logins(backend) }.load(Ordering::SeqCst) > 0
+}
+
+/// Logs in again with the credentials of the last accepted login of
+/// `backend`, but not while a login runs. For a timer: a timer must not cancel
+/// a login that the user started.
+///
+/// # Safety
+///
+/// `backend` must be a live `EBackend`.
+pub unsafe fn refresh_login(backend: *mut EBackend) -> Again {
+    // SAFETY: the contract above.
+    if unsafe { login_running(backend) } {
+        return Again::LoginRuns;
+    }
+    // SAFETY: the contract above.
+    if unsafe { authenticate_again(backend) } {
+        Again::Scheduled
+    } else {
+        Again::NoLogin
+    }
 }
 
 /// The qdata key of the credentials of the last accepted login.
@@ -158,6 +275,10 @@ pub unsafe fn recall_login(backend: *mut EBackend) -> *mut ENamedParameters {
 /// Logs in again with the credentials of the last accepted login of
 /// `backend`. Returns false, and does nothing, when there is no such login.
 ///
+/// This cancels a login that runs. A populate needs that, because its settings
+/// can be newer than those of the running login. A timer uses
+/// [`refresh_login`].
+///
 /// # Safety
 ///
 /// `backend` must be a live `EBackend`.
@@ -227,10 +348,12 @@ unsafe extern "C" fn on_refresh(_source: *mut ESource, data: gpointer) {
                 Tick::NoBackend
             } else if e_backend_get_online(backend) == GFALSE {
                 Tick::Offline
-            } else if authenticate_again(backend) {
-                Tick::Authenticate
             } else {
-                Tick::NoLogin
+                match refresh_login(backend) {
+                    Again::Scheduled => Tick::Authenticate,
+                    Again::NoLogin => Tick::NoLogin,
+                    Again::LoginRuns => Tick::LoginRuns,
+                }
             };
             if !backend.is_null() {
                 g_object_unref(backend.cast());
@@ -255,6 +378,12 @@ unsafe extern "C" fn clone_parameters(data: gpointer, _user_data: gpointer) -> g
 unsafe extern "C" fn free_parameters(data: gpointer) {
     // SAFETY: the `ENamedParameters` that `remember_login` stored.
     unsafe { e_named_parameters_free(data.cast()) }
+}
+
+/// The `GDestroyNotify` of the qdata of [`running_logins`].
+unsafe extern "C" fn free_counter(data: gpointer) {
+    // SAFETY: the counter that `running_logins` boxed. GLib calls this one time.
+    drop(unsafe { Box::from_raw(data.cast::<AtomicUsize>()) });
 }
 
 /// The `GDestroyNotify` of the timeout of [`watch_refresh`].

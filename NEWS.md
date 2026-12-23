@@ -11,6 +11,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 `0.8.2-rc2` (2026-12-16) is the second.
 `0.8.2-rc3` (2026-12-22) is the third.
 
+- The hourly refresh of an account, or a push of a calendar or address book
+  change, cancelled a login that ran. A password that the user just typed
+  then went away, and the account logged in with the old one. Now the
+  refresh and the push wait until the login ends.
 - A new, renamed, recoloured or deleted calendar or address book from
   another client showed in Evolution only after a manual refresh or the
   refresh interval of the account. Now the account follows push: the change

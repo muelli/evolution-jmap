@@ -68,7 +68,7 @@ use crate::deferred_delete::{PendingChild, delete_later, watch};
 use crate::delete_resource::{DeleteError, delete_on_server, doomed_of, offer_deletion};
 use crate::fan_out::{Collection, Populated, fan_out};
 use crate::populate::Populating;
-use crate::refresh::{authenticate_again, forget_login, remember_login, watch_refresh};
+use crate::refresh::{authenticate_again, forget_login, login_runs, remember_login, watch_refresh};
 use crate::removal::remove_source;
 use crate::resource_id::resource_id_of;
 use crate::source_changed::{AccountWatch, login_fingerprint};
@@ -523,6 +523,9 @@ unsafe extern "C" fn authenticate_sync(
     error: *mut *mut GError,
 ) -> ESourceAuthenticationResult {
     let _ = (out_certificate_pem, out_certificate_errors);
+    // The refresh tick and the push timer do not cancel this login.
+    // SAFETY: EDS gives one of its own backends, alive for the call.
+    let _running = unsafe { login_runs(backend) };
 
     let authenticate = || {
         // Before `authenticate_with` reads the account: a populate after this
