@@ -115,4 +115,68 @@ mod tests {
         }
         assert_eq!(finalized.load(Ordering::SeqCst), 1);
     }
+
+    static DESTROYS: AtomicUsize = AtomicUsize::new(0);
+
+    unsafe extern "C" fn count_destroy(_widget: *mut GObject, _data: gpointer) {
+        DESTROYS.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Emits of "destroy" on a new window: one by `before`, if set, then one
+    /// for each destroy that [`Hold::destroy`] runs. `None` without a display.
+    fn destroys_of_a_window(before: bool) -> Option<usize> {
+        unsafe extern "C" {
+            fn gtk_init_check(
+                argc: *mut std::ffi::c_int,
+                argv: *mut *mut *mut std::ffi::c_char,
+            ) -> glib_sys::gboolean;
+            fn gtk_window_new(kind: std::ffi::c_int) -> *mut evo_sys::GtkWidget;
+        }
+        DESTROYS.store(0, Ordering::SeqCst);
+        // SAFETY: GTK stays on the test thread. The window is live until the
+        // hold ends.
+        unsafe {
+            if gtk_init_check(ptr::null_mut(), ptr::null_mut()) == glib_sys::GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return None;
+            }
+            let window: *mut GObject = gtk_window_new(0).cast();
+            gobject_sys::g_signal_connect_data(
+                window,
+                c"destroy".as_ptr(),
+                jmap_backend_core::callback::gcallback(
+                    count_destroy as unsafe extern "C" fn(*mut GObject, gpointer),
+                ),
+                ptr::null_mut(),
+                None,
+                0,
+            );
+            let hold = Hold::new(window);
+            if before {
+                evo_sys::gtk_widget_destroy(window.cast());
+            }
+            hold.destroy();
+        }
+        Some(DESTROYS.load(Ordering::SeqCst))
+    }
+
+    /// `destroy` destroys a widget that nothing destroyed yet.
+    #[test]
+    fn destroy_destroys_a_live_widget() {
+        crate::gtk_test_main::run(|| {
+            if let Some(destroys) = destroys_of_a_window(false) {
+                assert_eq!(destroys, 1, "the hold did not destroy the window");
+            }
+        });
+    }
+
+    /// `destroy` does not destroy a widget a second time.
+    #[test]
+    fn destroy_skips_a_widget_that_was_destroyed_already() {
+        crate::gtk_test_main::run(|| {
+            if let Some(destroys) = destroys_of_a_window(true) {
+                assert_eq!(destroys, 1, "the hold destroyed the window again");
+            }
+        });
+    }
 }
