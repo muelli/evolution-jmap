@@ -630,61 +630,68 @@ unsafe extern "C" fn submit(
         // releases the task after hand-off (GTask stays alive until it returns).
         let task = unsafe { g_task_new(page.cast(), cancellable, callback, user_data) };
 
-        // SAFETY: the page is live, per the vfunc contract. The reference ends in this statement.
-        let job = unsafe { state(page.cast()) }.and_then(|ui| {
-            let ui = ui.borrow();
-            let link = ui.link.clone()?;
-            if !link.features.vacation {
-                return None;
-            }
-            // SAFETY: live children of the page, read on the main thread.
-            let form = unsafe { snapshot(&ui) };
-            if ui.baseline.as_ref() == Some(&form) {
-                return None; // no changes: nothing to write
-            }
-            let source = ui.load.source();
-            Some((link, form, ui.state.clone(), source))
+        // A panic in the read of the form gives an error too. A task with no
+        // value never calls back, and the editor waits.
+        let panicked = Err(crate::dispatch::worker_panicked_message());
+        let job = guard("JmapVacationPage::submit form", panicked, || {
+            // SAFETY: the page is live, per the vfunc contract. The reference ends in this statement.
+            let job = unsafe { state(page.cast()) }.and_then(|ui| {
+                let ui = ui.borrow();
+                let link = ui.link.clone()?;
+                if !link.features.vacation {
+                    return None;
+                }
+                // SAFETY: live children of the page, read on the main thread.
+                let form = unsafe { snapshot(&ui) };
+                if ui.baseline.as_ref() == Some(&form) {
+                    return None; // no changes: nothing to write
+                }
+                let source = ui.load.source();
+                Some((link, form, ui.state.clone(), source))
+            });
+            Ok(job.map(|(link, form, if_in_state, source)| {
+                let patch = form.patch().map_err(translate);
+                (link, patch, if_in_state, source)
+            }))
         });
 
         match job {
-            None => {
+            Ok(None) => {
                 // SAFETY: completes the new task and releases the local reference.
                 unsafe {
                     g_task_return_boolean(task, GTRUE);
                     g_object_unref(task.cast());
                 }
             }
-            Some((link, form, if_in_state, source)) => match form.patch() {
-                Err(reason) => {
-                    let text = cstring_lossy(&translate(reason));
-                    // SAFETY: as above. The task gets the ownership of the error.
-                    unsafe {
-                        let error = g_error_new_literal(g_io_error_quark(), 0, text.as_ptr());
-                        g_task_return_error(task, error);
-                        g_object_unref(task.cast());
-                    }
+            Err(message) | Ok(Some((_, Err(message), _, _))) => {
+                let text = cstring_lossy(&message);
+                // SAFETY: as above. The task gets the ownership of the error.
+                unsafe {
+                    let error = g_error_new_literal(g_io_error_quark(), 0, text.as_ptr());
+                    g_task_return_error(task, error);
+                    g_object_unref(task.cast());
                 }
-                Ok(patch) => {
-                    let job = Box::new(SubmitJob {
-                        link,
-                        patch,
-                        if_in_state,
-                        source,
-                        notice: Arc::new(Mutex::new(None)),
-                        // SAFETY: the page is live during its own vfunc.
-                        page: unsafe { WeakBackend::new(page.cast()) },
-                        write_source: settings::write_to_registry,
-                    });
-                    // SAFETY: the task is live and gets the ownership of the
-                    // data (drop_job). run_in_thread keeps its own reference,
-                    // so this releases the local reference.
-                    unsafe {
-                        g_task_set_task_data(task, Box::into_raw(job).cast(), Some(drop_job));
-                        g_task_run_in_thread(task, Some(submit_thread));
-                        g_object_unref(task.cast());
-                    }
+            }
+            Ok(Some((link, Ok(patch), if_in_state, source))) => {
+                let job = Box::new(SubmitJob {
+                    link,
+                    patch,
+                    if_in_state,
+                    source,
+                    notice: Arc::new(Mutex::new(None)),
+                    // SAFETY: the page is live during its own vfunc.
+                    page: unsafe { WeakBackend::new(page.cast()) },
+                    write_source: settings::write_to_registry,
+                });
+                // SAFETY: the task is live and gets the ownership of the
+                // data (drop_job). run_in_thread keeps its own reference,
+                // so this releases the local reference.
+                unsafe {
+                    g_task_set_task_data(task, Box::into_raw(job).cast(), Some(drop_job));
+                    g_task_run_in_thread(task, Some(submit_thread));
+                    g_object_unref(task.cast());
                 }
-            },
+            }
         }
     });
 }
@@ -1558,6 +1565,66 @@ mod tests {
                 return;
             }
             assert_eq!(status_after_a_notice(true), "before");
+        });
+    }
+
+    /// What [`record_submit`] got: the result and whether it had an error.
+    type SubmitAnswer = std::cell::Cell<Option<(gboolean, bool)>>;
+
+    unsafe extern "C" fn record_submit(
+        _page: *mut GObject,
+        result: *mut GAsyncResult,
+        answer: gpointer,
+    ) {
+        let mut error: *mut GError = ptr::null_mut();
+        // SAFETY: `result` is the task of `submit`, and `answer` is the
+        // test's `SubmitAnswer`, live until the callback ran.
+        unsafe {
+            let saved = g_task_propagate_boolean(result.cast(), &mut error);
+            let has_error = !error.is_null();
+            if has_error {
+                glib_sys::g_error_free(error);
+            }
+            (*answer.cast::<SubmitAnswer>()).set(Some((saved, has_error)));
+        }
+    }
+
+    /// A panic while `submit` reads the form must reach the editor as an
+    /// error. A task with no value never calls back, and the editor waits.
+    /// Needs a display; skips without one.
+    #[test]
+    fn a_panic_while_submit_reads_the_form_fails_the_save() {
+        crate::gtk_test_main::run(|| {
+            // SAFETY: no arguments. GTK stays on this thread for the whole test.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            let server = MockServer::builder().start();
+            let answer: SubmitAnswer = std::cell::Cell::new(None);
+            // SAFETY: the page is live until `gtk_widget_destroy` below.
+            // `answer` outlives the pump.
+            unsafe {
+                let page = page_for(&server, "token:vacation-submit-panic");
+                let cell = state(page).unwrap();
+                // A held borrow makes the read panic, as any bug there would.
+                let held = cell.borrow_mut();
+                submit(
+                    page.cast(),
+                    ptr::null_mut(),
+                    Some(record_submit),
+                    ptr::from_ref(&answer).cast_mut().cast(),
+                );
+                drop(held);
+                let answered = pump_until(|| answer.get().is_some());
+                gtk_widget_destroy(page.cast());
+                assert!(answered, "the editor got no answer from the submit");
+                assert_eq!(
+                    answer.get(),
+                    Some((GFALSE, true)),
+                    "a submit that panicked must fail with an error"
+                );
+            }
         });
     }
 

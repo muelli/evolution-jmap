@@ -3612,25 +3612,30 @@ unsafe extern "C" fn submit(
         // releases the task after hand-off (GTask stays alive until it returns).
         let task = unsafe { g_task_new(page.cast(), cancellable, callback, user_data) };
 
-        // SAFETY: the page is live, and the text view is its live child.
-        let planned = unsafe { state(page.cast()) }.map(|cell| {
-            // SAFETY: a live page on the main thread, and no borrow of `cell` is held.
-            unsafe { flush(cell) };
-            let ui = cell.borrow();
-            (ui.link.clone(), ui.form.plan())
+        // A panic in the plan gives an error too. A task with no value never
+        // calls back, and the editor waits.
+        let panicked = Err(dispatch::worker_panicked_message());
+        let planned = guard("JmapFiltersPage::submit plan", panicked, || {
+            // SAFETY: the page is live, and the text view is its live child.
+            Ok(unsafe { state(page.cast()) }.map(|cell| {
+                // SAFETY: a live page on the main thread, and no borrow of `cell` is held.
+                unsafe { flush(cell) };
+                let ui = cell.borrow();
+                (ui.link.clone(), ui.form.plan())
+            }))
         });
 
         match planned {
             // No link, no plan, or nothing changed: Evolution submits every
             // page on every save, and a page without changes must not write.
-            None | Some((None, _)) | Some((_, Ok(None))) => {
+            Ok(None | Some((None, _)) | Some((_, Ok(None)))) => {
                 // SAFETY: completes the new task and releases the local reference.
                 unsafe {
                     g_task_return_boolean(task, GTRUE);
                     g_object_unref(task.cast());
                 }
             }
-            Some((_, Err(reason))) => {
+            Err(reason) | Ok(Some((_, Err(reason)))) => {
                 let text = cstring_lossy(&reason);
                 // SAFETY: as above. The task gets the ownership of the error.
                 unsafe {
@@ -3639,7 +3644,7 @@ unsafe extern "C" fn submit(
                     g_object_unref(task.cast());
                 }
             }
-            Some((Some(link), Ok(Some(plan)))) => {
+            Ok(Some((Some(link), Ok(Some(plan))))) => {
                 let job = Box::new(SubmitJob {
                     link,
                     plan,
@@ -5742,6 +5747,65 @@ mod tests {
             assert_eq!(saved, GFALSE, "a save that panicked must fail");
             assert!(has_error, "a failed save must give the editor an error");
         }
+    }
+
+    /// What [`record_submit`] got: the result and whether it had an error.
+    type SubmitAnswer = Cell<Option<(gboolean, bool)>>;
+
+    unsafe extern "C" fn record_submit(
+        _page: *mut GObject,
+        result: *mut GAsyncResult,
+        answer: gpointer,
+    ) {
+        let mut error: *mut GError = ptr::null_mut();
+        // SAFETY: `result` is the task of `submit`, and `answer` is the
+        // test's `SubmitAnswer`, live until the callback ran.
+        unsafe {
+            let saved = g_task_propagate_boolean(result.cast(), &mut error);
+            let has_error = !error.is_null();
+            if has_error {
+                glib_sys::g_error_free(error);
+            }
+            (*answer.cast::<SubmitAnswer>()).set(Some((saved, has_error)));
+        }
+    }
+
+    /// A panic while `submit` makes the plan must reach the editor as an
+    /// error. A task with no value never calls back, and the editor waits.
+    /// Needs a display; skips without one.
+    #[test]
+    fn a_panic_while_submit_plans_fails_the_save() {
+        crate::gtk_test_main::run(|| {
+            // SAFETY: no arguments. GTK stays on this thread for the whole test.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            let server = jmap_mock::MockServer::builder().start();
+            let answer: SubmitAnswer = Cell::new(None);
+            // SAFETY: GTK is initialised, and the page stays live until the
+            // window is destroyed at the end. `answer` outlives the pump.
+            unsafe {
+                let (window, page) = shown_page_with_one_script(&server);
+                let cell = state(page).expect("a loaded page has state");
+                // A held borrow makes the plan panic, as any bug there would.
+                let held = cell.borrow_mut();
+                submit(
+                    page.cast(),
+                    ptr::null_mut(),
+                    Some(record_submit),
+                    ptr::from_ref(&answer).cast_mut().cast(),
+                );
+                drop(held);
+                pump_until(|| answer.get().is_some(), Duration::from_secs(5));
+                assert_eq!(
+                    answer.get(),
+                    Some((GFALSE, true)),
+                    "a submit that panicked must fail with an error"
+                );
+                gtk_widget_destroy(window);
+            }
+        });
     }
 
     #[test]
