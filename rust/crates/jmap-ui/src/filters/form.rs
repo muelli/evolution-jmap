@@ -39,7 +39,8 @@ pub fn is_vacation_script(name: &str) -> bool {
 
 pub const NAME_EMPTY: &CStr = N_(c"Give the script a name.");
 pub const NO_SCRIPT_SELECTED: &CStr = N_(c"Select a script first.");
-pub const NAME_BAD_CHARS: &CStr = N_(c"A script name cannot contain a newline or NUL character.");
+pub const NAME_BAD_CHARS: &CStr =
+    N_(c"A script name cannot contain a line break, a tab or another control character.");
 pub const NAME_RESERVED: &CStr = N_(c"This name belongs to the vacation responder.");
 pub const NAME_TAKEN: &CStr = N_(c"Another script already has this name.");
 pub const NAME_TOO_LONG: &CStr = N_(c"This name is too long for this server.");
@@ -504,7 +505,7 @@ impl FiltersForm {
         if name.trim().is_empty() {
             return Err(NAME_EMPTY);
         }
-        if name.contains('\n') || name.contains('\0') {
+        if name.contains(|c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')) {
             return Err(NAME_BAD_CHARS);
         }
         if is_vacation_script(name) {
@@ -738,6 +739,18 @@ mod tests {
         );
         assert_eq!(form.add("two\nlines"), Err(NAME_BAD_CHARS));
         assert_eq!(form.entries().len(), 1);
+    }
+
+    /// RFC 9661 Section 2 lists these characters.
+    #[test]
+    fn a_name_with_a_character_that_servers_must_reject_is_refused() {
+        for bad in "\0\t\r\u{1b}\u{1f}\u{7f}\u{80}\u{85}\u{9f}\u{2028}\u{2029}".chars() {
+            let mut form = form(vec![script("a", "work", false)]);
+            let name = format!("a{bad}b");
+            assert_eq!(form.add(&name), Err(NAME_BAD_CHARS), "{name:?}");
+            assert_eq!(form.rename(0, &name), Err(NAME_BAD_CHARS), "{name:?}");
+        }
+        assert!(form(Vec::new()).add("Büro \u{200b}仕事").is_ok());
     }
 
     #[test]

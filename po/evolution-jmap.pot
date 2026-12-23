@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: evolution-jmap\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-20 15:23+0000\n"
+"POT-Creation-Date: 2026-12-23 04:58+0000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -180,7 +180,7 @@ msgstr ""
 #. the account's stored token cannot be read because the
 #. system keyring is locked, which signing in again cannot
 #. fix.
-#: rust/crates/jmap-backend-core/src/oauth2.rs:948
+#: rust/crates/jmap-backend-core/src/oauth2.rs:932
 msgid ""
 "the login keyring is locked, so this account's OAuth 2.0 token can be "
 "neither read nor stored; unlock the keyring and try again"
@@ -189,7 +189,7 @@ msgstr ""
 #. TRANSLATORS: shown instead of a fresh sign-in window when
 #. the system has no keyring service at all, so a token
 #. obtained by signing in could not be saved anywhere.
-#: rust/crates/jmap-backend-core/src/oauth2.rs:975
+#: rust/crates/jmap-backend-core/src/oauth2.rs:959
 msgid ""
 "this system has no keyring service to store an OAuth 2.0 token in, so "
 "signing in again would not keep this account signed in; enable a keyring "
@@ -198,7 +198,7 @@ msgstr ""
 
 #. TRANSLATORS: shown when EDS refused an OAuth 2.0 account's
 #. access token but did not say why.
-#: rust/crates/jmap-backend-core/src/oauth2.rs:987
+#: rust/crates/jmap-backend-core/src/oauth2.rs:971
 msgid "the account has no OAuth 2.0 access token"
 msgstr ""
 
@@ -206,25 +206,25 @@ msgstr ""
 #. token that was empty rather than absent.
 #. TRANSLATORS: shown when the system gives the mail account an
 #. OAuth 2.0 token that is empty.
-#: rust/crates/jmap-backend-core/src/oauth2.rs:1018
+#: rust/crates/jmap-backend-core/src/oauth2.rs:1002
 #: rust/crates/jmap-mail/src/oauth2.rs:163
 msgid "the OAuth 2.0 service returned an empty access token"
 msgstr ""
 
 #. TRANSLATORS: shown when an account's Authentication
 #. extension names no host to connect to.
-#: rust/crates/jmap-backend-core/src/source.rs:225
+#: rust/crates/jmap-backend-core/src/source.rs:218
 msgid "the account does not name a JMAP server"
 msgstr ""
 
 #. TRANSLATORS: %1$s is the host name the account named.
-#: rust/crates/jmap-backend-core/src/source.rs:229
+#: rust/crates/jmap-backend-core/src/source.rs:222
 #, c-format
 msgid "\"%1$s\" is not a valid server host name"
 msgstr ""
 
 #. TRANSLATORS: %1$s is the host name the account named.
-#: rust/crates/jmap-backend-core/src/source.rs:234
+#: rust/crates/jmap-backend-core/src/source.rs:227
 #, c-format
 msgid ""
 "refusing to contact %1$s without TLS: credentials and contacts would go over "
@@ -290,35 +290,35 @@ msgid ""
 "removed: %1$s"
 msgstr ""
 
-#: rust/crates/jmap-config/src/backend.rs:338
+#: rust/crates/jmap-config/src/backend.rs:358
 msgid "_Server:"
 msgstr ""
 
-#: rust/crates/jmap-config/src/backend.rs:339
+#: rust/crates/jmap-config/src/backend.rs:359
 msgid "_Port:"
 msgstr ""
 
-#: rust/crates/jmap-config/src/backend.rs:340
+#: rust/crates/jmap-config/src/backend.rs:360
 msgid "_Username:"
 msgstr ""
 
-#: rust/crates/jmap-config/src/backend.rs:346
+#: rust/crates/jmap-config/src/backend.rs:366
 msgid "Use a _secure connection (TLS)"
 msgstr ""
 
-#: rust/crates/jmap-config/src/backend.rs:351
+#: rust/crates/jmap-config/src/backend.rs:371
 msgid "A_uthentication:"
 msgstr ""
 
-#: rust/crates/jmap-config/src/backend.rs:381
+#: rust/crates/jmap-config/src/backend.rs:401
 msgid "Password"
 msgstr ""
 
-#: rust/crates/jmap-config/src/backend.rs:382
+#: rust/crates/jmap-config/src/backend.rs:402
 msgid "OAuth 2.0"
 msgstr ""
 
-#: rust/crates/jmap-config/src/backend.rs:385
+#: rust/crates/jmap-config/src/backend.rs:405
 msgid "API Token"
 msgstr ""
 
@@ -340,28 +340,28 @@ msgid ""
 "Details\" instead."
 msgstr ""
 
-#: rust/crates/jmap-config/src/config_lookup.rs:524
+#: rust/crates/jmap-config/src/config_lookup.rs:529
 msgid "Look up JMAP account details"
 msgstr ""
 
-#: rust/crates/jmap-config/src/config_lookup.rs:716
+#: rust/crates/jmap-config/src/config_lookup.rs:721
 msgid "JMAP account (OAuth 2.0)"
 msgstr ""
 
 #. TRANSLATORS: %1$s is the server this account was discovered
 #. against, shown in the account assistant's list of lookup results.
-#: rust/crates/jmap-config/src/config_lookup.rs:720
+#: rust/crates/jmap-config/src/config_lookup.rs:725
 #, c-format
 msgid "JMAP account at %1$s, using OAuth 2.0"
 msgstr ""
 
-#: rust/crates/jmap-config/src/config_lookup.rs:758
+#: rust/crates/jmap-config/src/config_lookup.rs:763
 msgid "JMAP account (password)"
 msgstr ""
 
 #. TRANSLATORS: %1$s is the server this account was discovered
 #. against, shown in the account assistant's list of lookup results.
-#: rust/crates/jmap-config/src/config_lookup.rs:762
+#: rust/crates/jmap-config/src/config_lookup.rs:767
 #, c-format
 msgid "JMAP account at %1$s, using a password"
 msgstr ""
@@ -688,12 +688,12 @@ msgstr ""
 msgid "Editor"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/delegates/page.rs:711
-#: rust/crates/jmap-ui/src/filters/page.rs:3186
+#: rust/crates/jmap-ui/src/delegates/page.rs:717
+#: rust/crates/jmap-ui/src/filters/page.rs:3188
 #: rust/crates/jmap-ui/src/filters/rule_dialog.rs:458
-#: rust/crates/jmap-ui/src/person_picker.rs:150
+#: rust/crates/jmap-ui/src/person_picker.rs:151
 #: rust/crates/jmap-ui/src/send_later/extension.rs:795
-#: rust/crates/jmap-ui/src/sharing/page.rs:559
+#: rust/crates/jmap-ui/src/sharing/page.rs:565
 msgid "_Cancel"
 msgstr ""
 
@@ -724,38 +724,40 @@ msgstr ""
 msgid "Select a script first."
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/form.rs:43
-msgid "A script name cannot contain a newline or NUL character."
-msgstr ""
-
 #: rust/crates/jmap-ui/src/filters/form.rs:44
-msgid "This name belongs to the vacation responder."
+msgid ""
+"A script name cannot contain a line break, a tab or another control "
+"character."
 msgstr ""
 
 #: rust/crates/jmap-ui/src/filters/form.rs:45
-msgid "Another script already has this name."
+msgid "This name belongs to the vacation responder."
 msgstr ""
 
 #: rust/crates/jmap-ui/src/filters/form.rs:46
-msgid "This name is too long for this server."
+msgid "Another script already has this name."
 msgstr ""
 
 #: rust/crates/jmap-ui/src/filters/form.rs:47
+msgid "This name is too long for this server."
+msgstr ""
+
+#: rust/crates/jmap-ui/src/filters/form.rs:48
 msgid "This server holds no more scripts. Remove one first."
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/form.rs:49
+#: rust/crates/jmap-ui/src/filters/form.rs:50
 msgid ""
 "The vacation responder owns this script. Change it on the Vacation Responder "
 "page."
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/form.rs:51
+#: rust/crates/jmap-ui/src/filters/form.rs:52
 msgid "Turn off the vacation responder to activate server filters."
 msgstr ""
 
 #. TRANSLATORS: %1$s is the name of the filter script.
-#: rust/crates/jmap-ui/src/filters/form.rs:53
+#: rust/crates/jmap-ui/src/filters/form.rs:54
 #, c-format
 msgid "%1$s: the script is too large for this server."
 msgstr ""
@@ -1002,8 +1004,8 @@ msgid "Server Filters"
 msgstr ""
 
 #: rust/crates/jmap-ui/src/filters/page.rs:723
-#: rust/crates/jmap-ui/src/filters/page.rs:828
-#: rust/crates/jmap-ui/src/person_picker.rs:75
+#: rust/crates/jmap-ui/src/filters/page.rs:830
+#: rust/crates/jmap-ui/src/person_picker.rs:76
 msgid "Name"
 msgstr ""
 
@@ -1019,31 +1021,31 @@ msgstr ""
 msgid "_Script:"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/page.rs:827
+#: rust/crates/jmap-ui/src/filters/page.rs:829
 msgid "Enabled"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/page.rs:841
+#: rust/crates/jmap-ui/src/filters/page.rs:843
 msgid "Rem_ove"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/page.rs:842
+#: rust/crates/jmap-ui/src/filters/page.rs:844
 msgid "Move _Up"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/page.rs:843
+#: rust/crates/jmap-ui/src/filters/page.rs:845
 msgid "Move Do_wn"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/page.rs:844
+#: rust/crates/jmap-ui/src/filters/page.rs:846
 msgid "E_nable"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/page.rs:845
+#: rust/crates/jmap-ui/src/filters/page.rs:847
 msgid "Disa_ble"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/page.rs:3189
+#: rust/crates/jmap-ui/src/filters/page.rs:3191
 #: rust/crates/jmap-ui/src/filters/rule_dialog.rs:461
 msgid "_OK"
 msgstr ""
@@ -1307,28 +1309,28 @@ msgstr ""
 msgid "the session document names no usable mail account"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/person_picker.rs:72
+#: rust/crates/jmap-ui/src/person_picker.rs:73
 msgid "_Search:"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/person_picker.rs:73
+#: rust/crates/jmap-ui/src/person_picker.rs:74
 msgid "Search"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/person_picker.rs:74
+#: rust/crates/jmap-ui/src/person_picker.rs:75
 msgid "Se_lect"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/person_picker.rs:76
+#: rust/crates/jmap-ui/src/person_picker.rs:77
 msgid "Email"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/person_picker.rs:77
+#: rust/crates/jmap-ui/src/person_picker.rs:78
 msgid "Searching…"
 msgstr ""
 
 #. TRANSLATORS: %1$s is the reason the mail server gave.
-#: rust/crates/jmap-ui/src/person_picker.rs:79
+#: rust/crates/jmap-ui/src/person_picker.rs:80
 #, c-format
 msgid "The search failed: %1$s"
 msgstr ""
@@ -1453,7 +1455,7 @@ msgid ""
 "%1$s)"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/share_menu/shell_ext.rs:83
+#: rust/crates/jmap-ui/src/share_menu/shell_ext.rs:85
 msgid "_Share…"
 msgstr ""
 
@@ -1665,23 +1667,23 @@ msgstr ""
 msgid "The message could not be snoozed: %1$s"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/snooze/action.rs:126
+#: rust/crates/jmap-ui/src/snooze/action.rs:127
 msgid "For One _Hour"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/snooze/action.rs:129
+#: rust/crates/jmap-ui/src/snooze/action.rs:130
 msgid "Until _Tomorrow Morning"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/snooze/action.rs:134
+#: rust/crates/jmap-ui/src/snooze/action.rs:135
 msgid "Until Next _Monday Morning"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/snooze/action.rs:205
+#: rust/crates/jmap-ui/src/snooze/action.rs:206
 msgid "S_nooze"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/snooze/action.rs:702
+#: rust/crates/jmap-ui/src/snooze/action.rs:703
 msgid "the server named no id for the snoozed mailbox"
 msgstr ""
 

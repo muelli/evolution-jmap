@@ -503,6 +503,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   and end of the subject and the message, for example the indent of a
   Japanese paragraph. This occurred also when only the check box changed.
   Now the text stays as it is.
+- A new name for a filter script could contain a tab, a line separator or a
+  control character, which a server must refuse. Now the Server Filters
+  page refuses it at once and tells why.
 
 ## 0.8.1 (2026-12-05)
 
