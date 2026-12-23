@@ -28,12 +28,19 @@
 //! which is the order Evolution gives them.
 
 use std::any::Any;
+use std::ffi::c_char;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Mutex, OnceLock};
 
-use glib_sys::{GFALSE, GTRUE, g_main_context_acquire, g_main_context_iteration};
+use glib_sys::{
+    G_LOG_LEVEL_CRITICAL, G_LOG_LEVEL_WARNING, G_SOURCE_REMOVE, GFALSE, GList, GLogLevelFlags,
+    GTRUE, g_list_free, g_log_set_default_handler, g_main_context_acquire,
+    g_main_context_iteration, gboolean, gpointer,
+};
+use gobject_sys::{g_type_check_instance_is_a, g_type_from_name};
 
 /// The test thread, started one time.
 static GTK_THREAD: OnceLock<()> = OnceLock::new();
@@ -112,6 +119,61 @@ pub(crate) fn pump_until(done: impl Fn() -> bool) -> bool {
         std::thread::yield_now();
     }
     true
+}
+
+/// Counts the GLib warnings and criticals that `body` logs. GTK logs a
+/// critical for a call on a freed widget. Call from a test body of [`run`].
+pub(crate) fn criticals_from(body: impl FnOnce()) -> usize {
+    static COUNT: AtomicUsize = AtomicUsize::new(0);
+
+    unsafe extern "C" fn count_one(
+        _domain: *const c_char,
+        level: GLogLevelFlags,
+        _message: *const c_char,
+        _data: gpointer,
+    ) {
+        if level & (G_LOG_LEVEL_CRITICAL | G_LOG_LEVEL_WARNING) != 0 {
+            COUNT.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    COUNT.store(0, Ordering::SeqCst);
+    // SAFETY: the handler only counts. The previous handler goes back after
+    // the body.
+    unsafe {
+        let previous = g_log_set_default_handler(Some(count_one), ptr::null_mut());
+        body();
+        g_log_set_default_handler(previous, ptr::null_mut());
+    }
+    COUNT.load(Ordering::SeqCst)
+}
+
+unsafe extern "C" {
+    fn gtk_window_list_toplevels() -> *mut GList;
+}
+
+/// An idle callback that destroys every toplevel `GtkDialog`. Queue it with
+/// `g_idle_add` before a `gtk_dialog_run`: it then runs in the nested loop.
+///
+/// # Safety
+///
+/// GLib calls this on the GTK test thread.
+pub(crate) unsafe extern "C" fn destroy_dialogs(_data: gpointer) -> gboolean {
+    // SAFETY: each toplevel in the list is live. The list is freed below.
+    unsafe {
+        let dialog_type = g_type_from_name(c"GtkDialog".as_ptr());
+        let list = gtk_window_list_toplevels();
+        let mut node = list;
+        while !node.is_null() {
+            let window = (*node).data;
+            if g_type_check_instance_is_a(window.cast(), dialog_type) != GFALSE {
+                evo_sys::gtk_widget_destroy(window.cast());
+            }
+            node = (*node).next;
+        }
+        g_list_free(list);
+    }
+    G_SOURCE_REMOVE
 }
 
 /// The message of a panic payload, as `panic!` and `assert!` make it.

@@ -22,9 +22,8 @@ use evo_sys::{
     gtk_label_new_with_mnemonic, gtk_label_set_mnemonic_widget, gtk_list_store_clear,
     gtk_list_store_newv, gtk_scrolled_window_new, gtk_tree_selection_set_mode,
     gtk_tree_view_get_selection, gtk_tree_view_new_with_model, gtk_tree_view_set_headers_visible,
-    gtk_widget_destroy, gtk_widget_set_hexpand, gtk_widget_set_sensitive,
-    gtk_widget_set_size_request, gtk_widget_show_all, gtk_window_set_title,
-    gtk_window_set_transient_for,
+    gtk_widget_set_hexpand, gtk_widget_set_sensitive, gtk_widget_set_size_request,
+    gtk_widget_show_all, gtk_window_set_title, gtk_window_set_transient_for,
 };
 use glib_sys::{GFALSE, GTRUE, gpointer};
 use gobject_sys::{G_TYPE_STRING, GObject, g_object_unref, g_signal_connect_data};
@@ -38,6 +37,7 @@ use jmap_proto::Id;
 use crate::delegates::io;
 use crate::delegation::PrincipalSearch;
 use crate::dispatch;
+use crate::hold::Hold;
 use crate::link::AccountLink;
 use crate::status_bar::{StatusBar, StatusKind};
 use crate::tree_list::{add_text_column, append_text_row, selected_row};
@@ -257,6 +257,7 @@ unsafe fn ask_for_principal(
     // the picker dialog and destroys it before it returns.
     unsafe {
         let dialog = build(parent_dialog, link, texts, initial_query);
+        let hold = Hold::new(dialog.cast());
         gtk_widget_show_all(dialog);
         let response = gtk_dialog_run(dialog.cast());
         let result = (response == GTK_RESPONSE_OK)
@@ -267,7 +268,7 @@ unsafe fn ask_for_principal(
                 let selection = gtk_tree_view_get_selection(ui.view.cast());
                 selected_row(selection).and_then(|row| ui.principals.get(row).cloned())
             });
-        gtk_widget_destroy(dialog);
+        hold.destroy();
         result
     }
 }
@@ -476,6 +477,7 @@ unsafe extern "C" fn on_selection_changed(_selection: *mut GObject, dialog: gpoi
 
 #[cfg(test)]
 mod tests {
+    use evo_sys::gtk_widget_destroy;
     use std::ffi::{CStr, c_char};
 
     use evo_sys::{
@@ -504,6 +506,7 @@ mod tests {
         fn gtk_widget_get_sensitive(widget: *mut GtkWidget) -> gboolean;
         fn gtk_widget_get_visible(widget: *mut GtkWidget) -> gboolean;
         fn gtk_button_new() -> *mut GtkWidget;
+        fn gtk_window_new(kind: c_int) -> *mut GtkWidget;
         fn gtk_button_clicked(button: *mut GtkWidget);
         fn gtk_dialog_response(dialog: *mut GtkWidget, response: c_int);
         fn gtk_window_list_toplevels() -> *mut GList;
@@ -777,6 +780,35 @@ mod tests {
             gtk_dialog_response(picker, GTK_RESPONSE_OK);
         }
         G_SOURCE_REMOVE
+    }
+
+    /// Something destroys the picker while it runs. The code then makes no
+    /// call on the freed picker, and gives no choice.
+    #[test]
+    fn a_picker_destroyed_while_it_runs_is_not_destroyed_again() {
+        crate::gtk_test_main::run(|| {
+            // SAFETY: fresh widgets on the GTK thread. The idle runs in the
+            // nested loop of the picker. The test destroys the parent below.
+            unsafe {
+                if gtk_init_check(ptr::null_mut(), ptr::null_mut()) == GFALSE {
+                    eprintln!("skipped: no display for GTK");
+                    return;
+                }
+                let server = MockServer::builder().start();
+                let client = Client::connect(server.origin(), Credentials::none()).unwrap();
+                let features = AccountFeatures::from_session(&client.session()).unwrap();
+                let link = Arc::new(AccountLink::without_refresh(client, features));
+                let parent = gtk_window_new(0);
+                g_idle_add(Some(crate::gtk_test_main::destroy_dialogs), ptr::null_mut());
+                let mut chosen = Some(Id::new("P-none"));
+                let criticals = crate::gtk_test_main::criticals_from(|| {
+                    chosen = ask_for_principal(parent, link, &TEST_TEXTS, String::new());
+                });
+                gtk_widget_destroy(parent);
+                assert_eq!(criticals, 0, "a call on the destroyed picker");
+                assert_eq!(chosen, None, "a destroyed picker gave a choice");
+            }
+        });
     }
 
     /// The dialog with the Find button closes while the picker runs. A

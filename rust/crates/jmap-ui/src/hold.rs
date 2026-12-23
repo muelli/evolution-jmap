@@ -9,14 +9,16 @@
 //! qdata after the dialog uses freed memory. [`Hold`] keeps the object and
 //! its qdata until the caller ends. [`Hold::disposed`] tells the caller if a
 //! destroy ran in the meantime: then the children of the widget are gone.
+//! [`Hold::destroy`] destroys a widget only once.
 
-use gobject_sys::{GObject, g_object_ref, g_object_unref};
+use gobject_sys::{GObject, g_object_ref, g_object_run_dispose, g_object_unref};
 use jmap_backend_core::weak::WeakBackend;
 
 /// A strong reference, plus a weak one that dispose clears.
 pub struct Hold {
     object: *mut GObject,
     weak: Option<WeakBackend>,
+    destroy: bool,
 }
 
 impl Hold {
@@ -32,6 +34,7 @@ impl Hold {
             Self {
                 object,
                 weak: Some(WeakBackend::new(object)),
+                destroy: false,
             }
         }
     }
@@ -44,14 +47,28 @@ impl Hold {
             .and_then(|weak| weak.with_strong(|_| ()))
             .is_none()
     }
+
+    /// Destroys the object, unless a destroy already ran, then ends the hold.
+    /// Use it for a dialog after `gtk_dialog_run`: something else can destroy
+    /// the dialog in the nested loop.
+    pub fn destroy(mut self) {
+        self.destroy = true;
+    }
 }
 
 impl Drop for Hold {
     fn drop(&mut self) {
+        let destroy = self.destroy && !self.disposed();
         // Clear the weak reference before the object can finalize.
         drop(self.weak.take());
-        // SAFETY: `new` took this reference.
-        unsafe { g_object_unref(self.object.cast()) };
+        // SAFETY: `new` took this reference, thus the object is live. For a
+        // GTK 3 widget, `gtk_widget_destroy` is `g_object_run_dispose`.
+        unsafe {
+            if destroy {
+                g_object_run_dispose(self.object);
+            }
+            g_object_unref(self.object.cast());
+        }
     }
 }
 

@@ -45,7 +45,7 @@ use evo_sys::{
     gtk_label_new_with_mnemonic, gtk_label_set_mnemonic_widget, gtk_list_store_clear,
     gtk_list_store_newv, gtk_scrolled_window_get_type, gtk_tree_selection_set_mode,
     gtk_tree_view_get_selection, gtk_tree_view_new_with_model, gtk_tree_view_set_headers_visible,
-    gtk_widget_destroy, gtk_widget_get_toplevel, gtk_widget_set_hexpand, gtk_widget_set_sensitive,
+    gtk_widget_get_toplevel, gtk_widget_set_hexpand, gtk_widget_set_sensitive,
     gtk_widget_set_vexpand, gtk_widget_show_all, gtk_window_get_type, gtk_window_set_title,
     gtk_window_set_transient_for,
 };
@@ -929,6 +929,7 @@ unsafe fn ask_for_grant(
     unsafe {
         let (dialog, entry, calendar_combo, book_combo, mail_combo, _find) =
             build_add_dialog(page, title, confirm_label, draft);
+        let hold = Hold::new(dialog.cast());
         gtk_widget_show_all(dialog);
 
         let response = gtk_dialog_run(dialog.cast());
@@ -953,7 +954,7 @@ unsafe fn ask_for_grant(
                     mail,
                 }
             });
-        gtk_widget_destroy(dialog);
+        hold.destroy();
         result
     }
 }
@@ -1299,6 +1300,7 @@ unsafe fn apply_offline_change(page: *mut GObject, offline: bool) {
 
 #[cfg(test)]
 mod tests {
+    use evo_sys::gtk_widget_destroy;
     use std::ffi::{c_char, c_int, c_void};
     use std::time::{Duration, Instant};
 
@@ -2910,9 +2912,12 @@ mod tests {
             }
         }
 
-        /// Runs `act` on a loaded page while the shell goes offline under its
+        /// Runs `act` on a loaded page, with `idle` in the nested loop of its
         /// dialog. Returns true when a write started. `None` without a display.
-        fn write_after_offline_dialog(act: unsafe fn(*mut GObject)) -> Option<bool> {
+        fn write_after_dialog(
+            act: unsafe fn(*mut GObject),
+            idle: unsafe extern "C" fn(gpointer) -> glib_sys::gboolean,
+        ) -> Option<bool> {
             // SAFETY: no arguments. GTK stays on this thread for the whole test.
             if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
                 eprintln!("skipped: no display for GTK");
@@ -2923,7 +2928,7 @@ mod tests {
             // inside the dialog's nested loop.
             unsafe {
                 let page = page_with_bob_selected(&server);
-                g_idle_add(Some(go_offline_then_answer_ok), page.cast());
+                g_idle_add(Some(idle), page.cast());
                 act(page.cast());
                 let busy = state(page.cast()).unwrap().borrow().busy;
                 gtk_widget_destroy(page);
@@ -2936,7 +2941,7 @@ mod tests {
         #[test]
         fn a_change_confirmed_after_the_shell_went_offline_writes_nothing() {
             crate::gtk_test_main::run(|| {
-                if let Some(busy) = write_after_offline_dialog(act_change) {
+                if let Some(busy) = write_after_dialog(act_change, go_offline_then_answer_ok) {
                     assert!(!busy, "the change went to the server while offline");
                 }
             });
@@ -2946,8 +2951,39 @@ mod tests {
         #[test]
         fn an_add_confirmed_after_the_shell_went_offline_writes_nothing() {
             crate::gtk_test_main::run(|| {
-                if let Some(busy) = write_after_offline_dialog(act_add) {
+                if let Some(busy) = write_after_dialog(act_add, go_offline_then_answer_ok) {
                     assert!(!busy, "the grant went to the server while offline");
+                }
+            });
+        }
+
+        /// Something destroys the Change dialog while it runs. The page then makes
+        /// no call on the freed dialog, and writes nothing.
+        #[test]
+        fn a_change_dialog_destroyed_while_it_runs_is_not_destroyed_again() {
+            crate::gtk_test_main::run(|| {
+                let mut busy = None;
+                let criticals = crate::gtk_test_main::criticals_from(|| {
+                    busy = write_after_dialog(act_change, crate::gtk_test_main::destroy_dialogs);
+                });
+                if let Some(busy) = busy {
+                    assert_eq!(criticals, 0, "a call on the destroyed dialog");
+                    assert!(!busy, "the grant went to the server with no answer");
+                }
+            });
+        }
+
+        /// As above, for the Add dialog.
+        #[test]
+        fn an_add_dialog_destroyed_while_it_runs_is_not_destroyed_again() {
+            crate::gtk_test_main::run(|| {
+                let mut busy = None;
+                let criticals = crate::gtk_test_main::criticals_from(|| {
+                    busy = write_after_dialog(act_add, crate::gtk_test_main::destroy_dialogs);
+                });
+                if let Some(busy) = busy {
+                    assert_eq!(criticals, 0, "a call on the destroyed dialog");
+                    assert!(!busy, "the grant went to the server with no answer");
                 }
             });
         }

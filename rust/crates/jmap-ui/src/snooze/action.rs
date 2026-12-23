@@ -30,7 +30,6 @@ use evo_sys::{
     EMailReader, GTK_BUTTONS_CLOSE, GTK_MESSAGE_ERROR, GTK_RESPONSE_CLOSE, GtkWidget,
     e_mail_reader_get_selected_uids, e_mail_reader_ref_folder, e_shell_get_default,
     e_shell_get_registry, gtk_dialog_run, gtk_dialog_set_default_response, gtk_message_dialog_new,
-    gtk_widget_destroy,
 };
 use evo_sys::{
     EUIAction, EUIActionEntry, EUIManager, GVariant, e_ui_action_group_get_action,
@@ -48,6 +47,7 @@ use jmap_proto::Id;
 use jmap_proto::mail::SnoozeDetails;
 
 use crate::dispatch;
+use crate::hold::Hold;
 use crate::link::{self, AccountLink, SendSource};
 use crate::send_later::schedule::{self, Preset};
 use crate::session_cache;
@@ -752,8 +752,9 @@ fn warn_dialog(text: String) {
     // SAFETY: the dialog is new, and this code runs and destroys it before it returns.
     unsafe {
         let dialog = build_warn_dialog(&text);
+        let hold = Hold::new(dialog.cast());
         gtk_dialog_run(dialog.cast());
-        gtk_widget_destroy(dialog);
+        hold.destroy();
     }
 }
 
@@ -770,6 +771,35 @@ mod tests {
     use crate::session_cache::AccountFeatures;
 
     const UNTIL: &str = "2026-01-02T08:00:00Z";
+
+    /// Something destroys the error dialog while it runs. The code then
+    /// makes no call on the freed dialog. Needs a display; skips without one.
+    #[test]
+    fn a_warning_destroyed_while_it_runs_is_not_destroyed_again() {
+        unsafe extern "C" {
+            fn gtk_init_check(
+                argc: *mut std::ffi::c_int,
+                argv: *mut *mut *mut std::ffi::c_char,
+            ) -> glib_sys::gboolean;
+        }
+        crate::gtk_test_main::run(|| {
+            // SAFETY: GTK stays on this thread. The idle runs in the nested
+            // loop of the dialog.
+            unsafe {
+                if gtk_init_check(std::ptr::null_mut(), std::ptr::null_mut()) == glib_sys::GFALSE {
+                    eprintln!("skipped: no display for GTK");
+                    return;
+                }
+                glib_sys::g_idle_add(
+                    Some(crate::gtk_test_main::destroy_dialogs),
+                    std::ptr::null_mut(),
+                );
+            }
+            let criticals =
+                crate::gtk_test_main::criticals_from(|| super::warn_dialog("refused.".to_owned()));
+            assert_eq!(criticals, 0, "a call on the destroyed dialog");
+        });
+    }
 
     /// "Next Monday Morning" is a Monday at 09:00, also from a Tuesday.
     /// 2026-10-20 is a Tuesday, 2026-10-26 the next Monday.
