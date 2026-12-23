@@ -228,7 +228,10 @@ mod ureq_transport {
     use std::io::Read;
     use std::time::{Duration, Instant};
 
+    use ureq::tls::{Certificate, RootCerts, TlsConfig};
+
     use super::{HttpMethod, HttpRequest, HttpResponse, Transport, TransportError};
+    use crate::tls::RootCertificates;
 
     /// The longest idle time after which a request uses a connection again.
     ///
@@ -311,7 +314,42 @@ mod ureq_transport {
             total: Duration,
             max_idle_age: Duration,
         ) -> Self {
+            Self::build(
+                connect,
+                read,
+                total,
+                max_idle_age,
+                &RootCertificates::default(),
+            )
+        }
+
+        /// Build a transport that trusts the certificate authorities in `roots`.
+        pub fn with_timeouts_and_roots(
+            connect: Duration,
+            read: Duration,
+            total: Duration,
+            roots: &RootCertificates,
+        ) -> Self {
+            Self::build(connect, read, total, MAX_IDLE_AGE, roots)
+        }
+
+        fn build(
+            connect: Duration,
+            read: Duration,
+            total: Duration,
+            max_idle_age: Duration,
+            roots: &RootCertificates,
+        ) -> Self {
+            let root_certs = match roots.certificates() {
+                Some(certificates) => certificates
+                    .iter()
+                    .map(|der| Certificate::from_der(der).to_owned())
+                    .collect::<Vec<_>>()
+                    .into(),
+                None => RootCerts::WebPki,
+            };
             let config = ureq::Agent::config_builder()
+                .tls_config(TlsConfig::builder().root_certs(root_certs).build())
                 // A path can drop an idle connection and send no close. A
                 // request on that connection gets no answer.
                 .max_idle_age(max_idle_age)

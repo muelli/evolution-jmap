@@ -16,8 +16,6 @@
 
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpStream};
-#[cfg(feature = "rustls")]
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -27,11 +25,12 @@ use std::time::{Duration, Instant};
 #[cfg(feature = "rustls")]
 use rustls::pki_types::ServerName;
 #[cfg(feature = "rustls")]
-use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
+use rustls::{ClientConnection, StreamOwned};
 
 use jmap_proto::push::StateChange;
 
 use crate::host_lookup::{self, LookupError};
+use crate::tls::RootCertificates;
 use crate::transport::CancelFlag;
 
 const INITIAL_BACKOFF: Duration = Duration::from_millis(500);
@@ -153,6 +152,18 @@ impl EventSourceSubscription {
         cancel: CancelFlag,
         timeouts: EventSourceTimeouts,
     ) -> Self {
+        Self::start_with_roots(url, headers, cancel, timeouts, RootCertificates::default())
+    }
+
+    /// Like [`start_with_timeouts`](Self::start_with_timeouts), and trust
+    /// the certificate authorities in `roots`.
+    pub fn start_with_roots(
+        url: String,
+        headers: SharedHeaders,
+        cancel: CancelFlag,
+        timeouts: EventSourceTimeouts,
+        roots: RootCertificates,
+    ) -> Self {
         let (sender, receiver) = mpsc::channel();
         let socket = Arc::new(Mutex::new(None));
         let drop_pending = Arc::new(AtomicBool::new(false));
@@ -166,6 +177,7 @@ impl EventSourceSubscription {
                 drop_pending: Arc::clone(&drop_pending),
                 last_id_slot: Arc::clone(&last_event_id),
                 reconnect_count: Arc::clone(&reconnect_count),
+                roots,
             };
             thread::spawn(move || run(url, headers, cancel, sender, ctx, timeouts))
         };
@@ -291,6 +303,8 @@ struct ConnectionContext {
     drop_pending: Arc<AtomicBool>,
     last_id_slot: Arc<Mutex<Option<String>>>,
     reconnect_count: Arc<AtomicU64>,
+    #[cfg_attr(not(feature = "rustls"), allow(dead_code))]
+    roots: RootCertificates,
 }
 
 /// Reconnect loop: keep opening `url` until `cancel` fires. Reads `headers`
@@ -434,7 +448,7 @@ fn connect_and_stream(
                     parts.host
                 ))
             })?;
-            let client = ClientConnection::new(Arc::clone(tls_config()), server_name)
+            let client = ClientConnection::new(ctx.roots.client_config(), server_name)
                 .map_err(|error| io::Error::other(format!("tls setup failed: {error}")))?;
             Conn::Tls(Box::new(StreamOwned::new(client, stream)))
         }
@@ -591,31 +605,6 @@ impl<S: Write> Write for HeadDeadline<S> {
     fn flush(&mut self) -> io::Result<()> {
         self.inner.flush()
     }
-}
-
-/// Shared process-wide TLS client configuration.
-///
-/// Loads the CA trust anchors of `webpki-roots`.
-/// Test builds include an additional self-signed certificate fixture.
-#[cfg(feature = "rustls")]
-fn tls_config() -> &'static Arc<ClientConfig> {
-    static CONFIG: OnceLock<Arc<ClientConfig>> = OnceLock::new();
-    CONFIG.get_or_init(|| {
-        let mut roots = RootCertStore::empty();
-        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-        #[cfg(test)]
-        {
-            let fixture = include_bytes!("../tests/fixtures/tls-test-cert.der");
-            roots
-                .add(rustls::pki_types::CertificateDer::from(fixture.as_slice()).into_owned())
-                .expect("test fixture cert parses as a valid trust anchor");
-        }
-        Arc::new(
-            crate::tls_client_config_builder()
-                .with_root_certificates(roots)
-                .with_no_client_auth(),
-        )
-    })
 }
 
 /// Parsed URL components for opening an event source connection.
@@ -1152,6 +1141,7 @@ mod tests {
             drop_pending: Arc::new(AtomicBool::new(false)),
             last_id_slot: Arc::new(Mutex::new(None)),
             reconnect_count: Arc::new(AtomicU64::new(0)),
+            roots: RootCertificates::default(),
         };
         let (sender, _receiver) = std::sync::mpsc::channel();
         let error = connect_and_stream(
@@ -1176,6 +1166,7 @@ mod tests {
             drop_pending: Arc::new(AtomicBool::new(false)),
             last_id_slot: Arc::new(Mutex::new(None)),
             reconnect_count: Arc::new(AtomicU64::new(0)),
+            roots: RootCertificates::default(),
         };
         let (sender, _receiver) = std::sync::mpsc::channel();
         let url = format!("http://{}/es", crate::host_lookup::tests::STALLED_HOST);
@@ -1733,8 +1724,15 @@ mod tests {
         let addr = start_tls_test_server(frame);
         let url = format!("https://{addr}/eventsource?types=*");
 
-        let subscription =
-            EventSourceSubscription::start(url, SharedHeaders::new(Vec::new()), CancelFlag::new());
+        let subscription = EventSourceSubscription::start_with_roots(
+            url,
+            SharedHeaders::new(Vec::new()),
+            CancelFlag::new(),
+            EventSourceTimeouts::default(),
+            RootCertificates::from_der([
+                include_bytes!("../tests/fixtures/tls-test-cert.der").as_slice()
+            ]),
+        );
         let received = subscription
             .recv_timeout(Duration::from_secs(5))
             .expect("the pushed StateChange arrives over TLS");

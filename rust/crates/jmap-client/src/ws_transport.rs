@@ -21,7 +21,10 @@ use jmap_proto::websocket::WebSocketRequest;
 
 use crate::concurrency::ConcurrencyLimiter;
 use crate::error::Error;
-use crate::eventsource::{EventSourceItem, EventSourceSubscription, SharedHeaders, expand_url};
+use crate::eventsource::{
+    EventSourceItem, EventSourceSubscription, EventSourceTimeouts, SharedHeaders, expand_url,
+};
+use crate::tls::RootCertificates;
 use crate::transport::CancelFlag;
 use crate::websocket::{
     SendRequestError, WebSocketConnectParams, WebSocketConnection, WebSocketKeepalive,
@@ -99,7 +102,7 @@ pub(crate) enum ApiCallAttempt {
 }
 
 #[derive(Clone, Default)]
-struct WsSessionInfo {
+pub(crate) struct WsSessionInfo {
     session_url: String,
     rebase_origin: Option<String>,
     ws_url: Option<String>,
@@ -206,6 +209,7 @@ struct WsTransportInner {
     authorization: RwLock<Option<String>>,
     config: RwLock<WebSocketTransportConfig>,
     keepalive: WebSocketKeepalive,
+    roots: RootCertificates,
     request_limiter: Arc<ConcurrencyLimiter>,
     max_size_request: Arc<AtomicU64>,
     connect_lock: Mutex<()>,
@@ -535,6 +539,7 @@ impl WsTransportInner {
                 on_state_change: Some(on_state_change),
                 on_close: Some(on_close),
                 cancel: cancel.cloned(),
+                roots: self.roots.clone(),
             }) {
                 Ok(conn) => Arc::new(conn),
                 Err(WsConnectFailure::Permanent { reason, error }) => {
@@ -688,27 +693,34 @@ pub(crate) struct WsTransportManager {
     inner: Arc<WsTransportInner>,
 }
 
+impl WsSessionInfo {
+    /// The state before the first session document.
+    pub(crate) fn new(session_url: String, rebase_origin: Option<String>) -> Self {
+        Self {
+            session_url,
+            rebase_origin,
+            ..Self::default()
+        }
+    }
+}
+
 impl WsTransportManager {
     pub(crate) fn new(
-        session_url: String,
-        rebase_origin: Option<String>,
+        info: WsSessionInfo,
         authorization: Option<String>,
         config: WebSocketTransportConfig,
         keepalive: WebSocketKeepalive,
+        roots: RootCertificates,
         request_limiter: Arc<ConcurrencyLimiter>,
         max_size_request: Arc<AtomicU64>,
     ) -> Self {
-        let info = WsSessionInfo {
-            session_url,
-            rebase_origin,
-            ..WsSessionInfo::default()
-        };
         Self {
             inner: Arc::new(WsTransportInner {
                 session: RwLock::new(info),
                 authorization: RwLock::new(authorization),
                 config: RwLock::new(config),
                 keepalive,
+                roots,
                 request_limiter,
                 max_size_request,
                 connect_lock: Mutex::new(()),
@@ -1356,10 +1368,12 @@ fn start_fallback_eventsource(
         .unwrap_or_default();
     let url = expand_url(template, &type_refs, false, ping_seconds);
     let headers = SharedHeaders::new(auth_headers_for(inner, &url));
-    Some(EventSourceSubscription::start(
+    Some(EventSourceSubscription::start_with_roots(
         url,
         headers,
         CancelFlag::new(),
+        EventSourceTimeouts::default(),
+        inner.roots.clone(),
     ))
 }
 

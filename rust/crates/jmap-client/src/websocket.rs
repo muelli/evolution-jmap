@@ -50,12 +50,12 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, SyncSender};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use rustls::pki_types::ServerName;
-use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
+use rustls::{ClientConnection, StreamOwned};
 
 use jmap_proto::push::StateChange;
 use jmap_proto::request::Invocation;
@@ -64,6 +64,7 @@ use jmap_proto::websocket::{WebSocketRequest, WebSocketRequestError, WebSocketRe
 use crate::concurrency::ConcurrencyLimiter;
 use crate::eventsource::SharedHeaders;
 use crate::host_lookup::{self, LookupError};
+use crate::tls::RootCertificates;
 use crate::transport::CancelFlag;
 use crate::{Client, Error};
 
@@ -369,6 +370,7 @@ pub(crate) struct WebSocketConnectParams {
     pub(crate) on_state_change: Option<StateChangeCallback>,
     pub(crate) on_close: Option<Arc<dyn Fn() + Send + Sync>>,
     pub(crate) cancel: Option<CancelFlag>,
+    pub(crate) roots: RootCertificates,
 }
 
 /// A connection abstraction for plain TCP and TLS streams.
@@ -527,18 +529,6 @@ impl WsStream {
     }
 }
 
-fn tls_config() -> &'static Arc<ClientConfig> {
-    static CONFIG: OnceLock<Arc<ClientConfig>> = OnceLock::new();
-    CONFIG.get_or_init(|| {
-        let mut roots = RootCertStore::empty();
-        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-        let config = crate::tls_client_config_builder()
-            .with_root_certificates(roots)
-            .with_no_client_auth();
-        Arc::new(config)
-    })
-}
-
 /// An established RFC 8887 WebSocket connection to a JMAP server.
 pub struct WebSocketConnection {
     url: String,
@@ -644,6 +634,7 @@ impl WebSocketConnection {
             on_state_change: None,
             on_close: None,
             cancel: crate::transport::observed(),
+            roots: client.root_certificates().clone(),
         })
         .map_err(WsConnectFailure::into_error)
     }
@@ -663,6 +654,7 @@ impl WebSocketConnection {
             on_state_change,
             on_close,
             cancel,
+            roots,
         } = params;
 
         let deadline = Instant::now() + timeouts.connect;
@@ -728,10 +720,9 @@ impl WebSocketConnection {
                     parsed.host
                 )))
             })?;
-            let conn =
-                ClientConnection::new(Arc::clone(tls_config()), server_name).map_err(|e| {
-                    WsConnectFailure::transient(Error::Transport(format!("tls setup failed: {e}")))
-                })?;
+            let conn = ClientConnection::new(roots.client_config(), server_name).map_err(|e| {
+                WsConnectFailure::transient(Error::Transport(format!("tls setup failed: {e}")))
+            })?;
             WsStream::Tls(Box::new(StreamOwned::new(conn, tcp_stream)))
         } else {
             WsStream::Plain(tcp_stream)
@@ -1770,6 +1761,7 @@ impl WebSocketPushSubscription {
             ctx,
             timeouts,
             limits,
+            roots: client.root_certificates().clone(),
         };
         let handle = thread::spawn(move || {
             run_push_loop(loop_config);
@@ -1928,6 +1920,7 @@ struct PushLoopConfig {
     ctx: PushConnectionContext,
     timeouts: WebSocketPushTimeouts,
     limits: WebSocketLimits,
+    roots: RootCertificates,
 }
 
 struct PushStreamConfig<'a> {
@@ -1937,6 +1930,7 @@ struct PushStreamConfig<'a> {
     headers: &'a [(String, String)],
     timeouts: WebSocketPushTimeouts,
     limits: WebSocketLimits,
+    roots: &'a RootCertificates,
 }
 
 fn run_push_loop(cfg: PushLoopConfig) {
@@ -1953,6 +1947,7 @@ fn run_push_loop(cfg: PushLoopConfig) {
             headers: &headers_snapshot,
             timeouts: cfg.timeouts,
             limits: cfg.limits,
+            roots: &cfg.roots,
         };
         let started = Instant::now();
         match connect_and_stream_push(config, &cfg.cancel, &cfg.sender, &cfg.ctx, is_reconnect) {
@@ -2034,7 +2029,7 @@ fn connect_and_stream_push(
         let server_name = ServerName::try_from(parsed.host.clone()).map_err(|e| {
             Error::Transport(format!("invalid TLS server name {}: {e}", parsed.host))
         })?;
-        let conn = ClientConnection::new(Arc::clone(tls_config()), server_name)
+        let conn = ClientConnection::new(config.roots.client_config(), server_name)
             .map_err(|e| Error::Transport(format!("tls setup failed: {e}")))?;
         WsStream::Tls(Box::new(StreamOwned::new(conn, tcp_stream)))
     } else {
@@ -2311,6 +2306,7 @@ mod tests {
                 drop(owned);
                 let _ = done_tx.send(());
             })),
+            roots: RootCertificates::default(),
         })
         .map_err(WsConnectFailure::into_error)
         .expect("connect websocket");
@@ -2369,6 +2365,7 @@ mod tests {
             on_state_change: None,
             cancel: None,
             on_close: None,
+            roots: RootCertificates::default(),
         })
         .map_err(WsConnectFailure::into_error)
         .expect("connect websocket");
@@ -2444,6 +2441,7 @@ mod tests {
             on_state_change: None,
             cancel: None,
             on_close: None,
+            roots: RootCertificates::default(),
         })
         .map_err(WsConnectFailure::into_error)
         .expect("connect websocket");
@@ -2498,6 +2496,7 @@ mod tests {
             on_state_change: None,
             on_close: None,
             cancel,
+            roots: RootCertificates::default(),
         }
     }
 
@@ -2559,6 +2558,7 @@ mod tests {
                 ..WebSocketPushTimeouts::default()
             },
             limits: WebSocketLimits::default(),
+            roots: &RootCertificates::default(),
         };
         let ctx = PushConnectionContext {
             socket: Arc::new(Mutex::new(None)),
@@ -2614,6 +2614,7 @@ mod tests {
             on_state_change: None,
             on_close: None,
             cancel: None,
+            roots: RootCertificates::default(),
         })
         .map_err(WsConnectFailure::into_error)
         .expect("connect websocket")
@@ -2898,6 +2899,7 @@ mod tests {
                 headers: &[],
                 timeouts: WebSocketPushTimeouts::default(),
                 limits: WebSocketLimits::default(),
+                roots: &RootCertificates::default(),
             },
             &cancel,
             &tx,
@@ -2915,6 +2917,7 @@ mod tests {
                 headers: &[],
                 timeouts: WebSocketPushTimeouts::default(),
                 limits: WebSocketLimits::default(),
+                roots: &RootCertificates::default(),
             },
             &cancel,
             &tx,
@@ -2938,6 +2941,7 @@ mod tests {
                     ..WebSocketPushTimeouts::default()
                 },
                 limits: WebSocketLimits::default(),
+                roots: &RootCertificates::default(),
             },
             &CancelFlag::new(),
             &tx,
@@ -2974,6 +2978,7 @@ mod tests {
                     ..WebSocketPushTimeouts::default()
                 },
                 limits: WebSocketLimits::default(),
+                roots: &RootCertificates::default(),
             },
             &CancelFlag::new(),
             &tx_drop,
@@ -3019,6 +3024,7 @@ mod tests {
                     ..WebSocketPushTimeouts::default()
                 },
                 limits: WebSocketLimits::default(),
+                roots: &RootCertificates::default(),
             },
             &CancelFlag::new(),
             &tx_ping,

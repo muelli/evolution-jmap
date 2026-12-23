@@ -15,6 +15,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - `cyrus_push_is_safe` tells if a Cyrus server is new enough for push.
+- `RootCertificates` and `ClientBuilder::root_certificates` set the certificate
+  authorities that a client trusts, for HTTP, EventSource and WebSocket. The
+  default is still the built-in list of Mozilla.
+  `UreqTransport::with_timeouts_and_roots` and
+  `EventSourceSubscription::start_with_roots` do the same without a client.
 
 ### Changed
 - `Client::unified_push` uses the WebSocket of a Cyrus server from version 3.14

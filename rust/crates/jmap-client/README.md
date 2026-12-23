@@ -163,6 +163,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
+## Certificate authorities
+
+The client trusts the list of Mozilla that is built in. To trust other
+certificate authorities instead, for example those of the system, give them to
+the client in DER form:
+
+```rust,no_run
+use jmap_blocking::{Client, Credentials, RootCertificates};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let ca = std::fs::read("my-ca.der")?;
+    let client = Client::builder()
+        .root_certificates(RootCertificates::from_der([ca]))
+        .connect("https://jmap.example.com", Credentials::bearer("token"))?;
+    println!("signed in as {}", client.session().username);
+    Ok(())
+}
+```
+
 ## Feature flags
 
 | Feature | Default | What it gives |

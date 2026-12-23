@@ -23,6 +23,7 @@ use crate::concurrency::ConcurrencyLimiter;
 use crate::error::Error;
 use crate::limits::{self, IdBudget};
 use crate::resolver::{NoSrvResolver, Resolver};
+use crate::tls::RootCertificates;
 use crate::transport::{
     CancelFlag, HttpMethod, HttpRequest, HttpResponse, Transport, TransportError,
 };
@@ -126,6 +127,7 @@ pub struct ClientBuilder {
     connect_timeout: Option<Duration>,
     read_timeout: Option<Duration>,
     transport: Option<Box<dyn Transport>>,
+    root_certificates: RootCertificates,
     cancel: Option<CancelFlag>,
     rebase_urls_to_origin: bool,
     resolver: Box<dyn Resolver>,
@@ -146,6 +148,7 @@ impl std::fmt::Debug for ClientBuilder {
             .field("timeout", &self.timeout)
             .field("connect_timeout", &self.connect_timeout)
             .field("read_timeout", &self.read_timeout)
+            .field("root_certificates", &self.root_certificates)
             .field("rebase_urls_to_origin", &self.rebase_urls_to_origin)
             .field("max_rate_limit_retries", &self.max_rate_limit_retries)
             .field("max_retry_after", &self.max_retry_after)
@@ -161,6 +164,7 @@ impl Default for ClientBuilder {
             connect_timeout: None,
             read_timeout: None,
             transport: None,
+            root_certificates: RootCertificates::default(),
             cancel: None,
             rebase_urls_to_origin: false,
             resolver: Box::new(NoSrvResolver),
@@ -202,6 +206,15 @@ impl ClientBuilder {
     /// transport.
     pub fn transport(mut self, transport: impl Transport) -> Self {
         self.transport = Some(Box::new(transport));
+        self
+    }
+
+    /// Trust the certificate authorities in `roots`, not the built-in list.
+    ///
+    /// This applies to the built-in HTTP transport, the EventSource, and the
+    /// WebSocket. A custom [`Transport`] does its own TLS.
+    pub fn root_certificates(mut self, roots: RootCertificates) -> Self {
+        self.root_certificates = roots;
         self
     }
 
@@ -302,10 +315,11 @@ impl ClientBuilder {
                 {
                     let connect = self.connect_timeout.unwrap_or(self.timeout);
                     let read = self.read_timeout.unwrap_or(self.timeout);
-                    Box::new(crate::transport::UreqTransport::with_timeouts(
+                    Box::new(crate::transport::UreqTransport::with_timeouts_and_roots(
                         connect,
                         read,
                         self.timeout,
+                        &self.root_certificates,
                     ))
                 }
                 #[cfg(not(feature = "transport-ureq"))]
@@ -331,11 +345,14 @@ impl ClientBuilder {
                 !websocket_disabled_by_config && self.use_websocket.unwrap_or(!custom_transport);
             enable_ws.then(|| {
                 crate::ws_transport::WsTransportManager::new(
-                    session_url.clone(),
-                    rebase_origin.clone(),
+                    crate::ws_transport::WsSessionInfo::new(
+                        session_url.clone(),
+                        rebase_origin.clone(),
+                    ),
                     auth_header.clone(),
                     self.websocket_config,
                     self.websocket_keepalive,
+                    self.root_certificates.clone(),
                     std::sync::Arc::clone(&request_limiter),
                     std::sync::Arc::clone(&max_size_request),
                 )
@@ -346,6 +363,7 @@ impl ClientBuilder {
 
         let client = Client {
             transport,
+            root_certificates: self.root_certificates,
             authorization: RwLock::new(auth_header),
             cancel: self.cancel,
             session_url,
@@ -396,6 +414,7 @@ impl ClientBuilder {
 /// A `Client` is `Send` and `Sync`. Share it between threads with an `Arc`.
 pub struct Client {
     transport: Box<dyn Transport>,
+    root_certificates: RootCertificates,
     // Synchronizes credential updates across shared client instances.
     authorization: RwLock<Option<String>>,
     cancel: Option<CancelFlag>,
@@ -1542,13 +1561,19 @@ impl Client {
             .unwrap_or_default();
         let cancel = crate::transport::CancelFlag::default();
         Ok(
-            crate::eventsource::EventSourceSubscription::start_with_timeouts(
+            crate::eventsource::EventSourceSubscription::start_with_roots(
                 url,
                 crate::eventsource::SharedHeaders::new(headers),
                 cancel,
                 timeouts,
+                self.root_certificates.clone(),
             ),
         )
+    }
+
+    /// Return the certificate authorities that this client trusts.
+    pub fn root_certificates(&self) -> &RootCertificates {
+        &self.root_certificates
     }
 
     /// Return the session URL used to connect to the server.
