@@ -497,6 +497,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   address with special characters in their own name, or push it out of the
   column with a name that looks like an address. Now the list removes such
   characters, and shows the real address first when the name looks like one.
+- The `Sharing` and `Subscriptions` pages now also show the id of an address
+  book, a calendar or a mail folder whose name has only invisible characters.
 
 ## 0.8.1 (2026-12-05)
 

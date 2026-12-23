@@ -3,6 +3,7 @@
 
 //! The rows of the Subscriptions page, with no GTK or network calls.
 
+use jmap_collection_sync::resources::shown_name;
 use jmap_proto::Id;
 use jmap_proto::calendars::Calendar;
 use jmap_proto::contacts::AddressBook;
@@ -69,11 +70,7 @@ fn row(
     is_subscribed: Option<bool>,
 ) -> Option<(u32, Subscription)> {
     let id = id?.clone();
-    let name = if name.trim().is_empty() {
-        id.as_str().to_owned()
-    } else {
-        name.to_owned()
-    };
+    let name = shown_name(name, &id);
     Some((
         sort_order.unwrap_or(0),
         Subscription {
@@ -142,6 +139,14 @@ mod tests {
             ],
             "an empty name shows the id"
         );
+    }
+
+    #[test]
+    fn a_name_with_nothing_visible_shows_the_id() {
+        for name in ["\u{200b}", "\u{202e}", "\u{2800}", "\u{e0061}"] {
+            let rows = build_subscriptions(&[book("B1", name, None, None)], &[]);
+            assert_eq!(rows[0].name, "B1", "{name:?}");
+        }
     }
 
     #[test]

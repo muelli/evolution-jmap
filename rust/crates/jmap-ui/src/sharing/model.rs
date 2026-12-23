@@ -5,6 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use jmap_collection_sync::resources::shown_name;
 use jmap_mail_sync::folder::{FolderInfo, FolderTree};
 use jmap_proto::Id;
 use jmap_proto::calendars::{Calendar, CalendarRights};
@@ -143,16 +144,6 @@ impl SharedCollection {
     }
 }
 
-/// Normalizes a collection display name, falling back to its ID when blank.
-fn collection_name(name: &str, id: &Id) -> String {
-    let trimmed = name.trim();
-    if trimmed.is_empty() {
-        id.as_str().to_owned()
-    } else {
-        trimmed.to_owned()
-    }
-}
-
 /// The folder paths of `mailboxes`, as `Parent/Child`; empty if the list does not form a tree.
 fn mail_folder_paths(mailboxes: &[Mailbox]) -> BTreeMap<Id, String> {
     let mut paths = BTreeMap::new();
@@ -202,7 +193,7 @@ pub fn build_collections(
             .as_ref()
             .and_then(|rights| rights.may_share)
             .unwrap_or(true);
-        let name = collection_name(&book.name, &id);
+        let name = shown_name(book.name.trim(), &id);
         collections.push(SharedCollection {
             kind: CollectionKind::AddressBook,
             id,
@@ -231,7 +222,7 @@ pub fn build_collections(
             .as_ref()
             .and_then(|rights| rights.may_share)
             .unwrap_or(true);
-        let name = collection_name(&calendar.name, &id);
+        let name = shown_name(calendar.name.trim(), &id);
         collections.push(SharedCollection {
             kind: CollectionKind::Calendar,
             id,
@@ -262,8 +253,8 @@ pub fn build_collections(
             .and_then(|rights| rights.may_share)
             .unwrap_or(true);
         let name = match paths.get(&id) {
-            Some(path) => collection_name(path, &id),
-            None => collection_name(&mailbox.name, &id),
+            Some(path) => shown_name(path.trim(), &id),
+            None => shown_name(mailbox.name.trim(), &id),
         };
         collections.push(SharedCollection {
             kind: CollectionKind::MailFolder,
@@ -351,6 +342,19 @@ mod tests {
     use jmap_proto::mail::{Mailbox, MailboxRights, role};
 
     use super::*;
+
+    #[test]
+    fn a_name_with_nothing_visible_shows_the_id() {
+        for name in ["\u{200b}", "\u{202e}", "\u{2800}", "\u{e0061}"] {
+            let mut book = AddressBook::new(name);
+            book.id = Some(Id::new("AB1"));
+            let mut folder = Mailbox::new(name);
+            folder.id = Some(Id::new("M1"));
+            let collections = build_collections(&[book], &[], &[folder]);
+            assert_eq!(collections[0].name, "AB1", "{name:?}");
+            assert_eq!(collections[1].name, "M1", "{name:?}");
+        }
+    }
 
     #[test]
     fn grant_access_maps_to_expected_rights_levels() {
