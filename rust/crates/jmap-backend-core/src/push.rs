@@ -713,19 +713,6 @@ impl Drop for PushRefresh {
     }
 }
 
-/// Which of `types` a pushed `StateChange` names for `account_id` with a
-/// state string that is different from the last one seen. Empty if the
-/// change does not concern this account, names none of the requested types,
-/// or names only types whose state string did not change since the last
-/// call. An empty `types` accepts each type that the account has, so each
-/// type that the `StateChange` names for it is a candidate.
-///
-/// The `StateChange` of RFC 8620 §7.1 has a state string per (account,
-/// type). This function compares it with `last_state`, and updates
-/// `last_state` for each candidate, matched or not. Thus a server that
-/// pushes the same state many times causes zero refreshes after the first.
-/// The first time a type appears always counts as a change, because
-/// `last_state` has no value to compare it with yet.
 /// [`concerns`] for each of `accounts`, each with its own last states. A
 /// type that several accounts name is in the result one time, in the order of
 /// its first match.
@@ -747,6 +734,19 @@ fn concerns_any(
     matched
 }
 
+/// Which of `types` a pushed `StateChange` names for `account_id` with a
+/// state string that is different from the last one seen. Empty if the
+/// change does not concern this account, names none of the requested types,
+/// or names only types whose state string did not change since the last
+/// call. An empty `types` accepts each type that the account has, so each
+/// type that the `StateChange` names for it is a candidate.
+///
+/// The `StateChange` of RFC 8620 §7.1 has a state string per (account,
+/// type). This function compares it with `last_state`, and updates
+/// `last_state` for each candidate, matched or not. Thus a server that
+/// pushes the same state many times causes zero refreshes after the first.
+/// The first time a type appears always counts as a change, because
+/// `last_state` has no value to compare it with yet.
 fn concerns(
     change: &StateChange,
     account_id: &Id,
