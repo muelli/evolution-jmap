@@ -1020,6 +1020,32 @@ impl MailSync {
         Ok(uids.iter().map(outcome).collect())
     }
 
+    /// Files one message and changes its keywords in one `Email/set` update.
+    ///
+    /// A server that trains its spam filter does so for each update, so a
+    /// junk mark and the move to the Junk folder must be one update.
+    pub fn refile_as(
+        &self,
+        account: &Id,
+        uid: &Id,
+        filing: &Filing,
+        change: &KeywordChange,
+    ) -> Result<(), SyncError> {
+        let mut patch = change.exclusive_patch();
+        if let (serde_json::Value::Object(patch), serde_json::Value::Object(filing)) =
+            (&mut patch, filing.patch())
+        {
+            patch.extend(filing);
+        }
+        let account_id = account.to_string();
+        let message_uid = uid.to_string();
+        tracing::debug!(account_id, uid = message_uid, "refiling message");
+        self.update_email_as(account, uid, patch).map_err(|error| {
+            tracing::warn!(account_id, uid = message_uid, %error, "message refiling failed");
+            error
+        })
+    }
+
     /// Files a message of `account` into a mailbox of a different account,
     /// and gives the id that the message has there.
     ///

@@ -243,6 +243,34 @@ impl KeywordChange {
         Value::Object(patch)
     }
 
+    /// Whether the change says that the message is junk.
+    pub fn marks_junk(&self) -> bool {
+        names(&self.set, keyword::JUNK)
+    }
+
+    /// Whether the change says that the message is not junk.
+    pub fn marks_not_junk(&self) -> bool {
+        !self.marks_junk()
+            && (names(&self.set, keyword::NOT_JUNK) || names(&self.cleared, keyword::JUNK))
+    }
+
+    /// The patch that also removes the opposite of the new junk mark. Another
+    /// client can have set that keyword after the last listing.
+    pub(crate) fn exclusive_patch(&self) -> Value {
+        let mut patch = self.patch();
+        let opposite = match (self.marks_junk(), self.marks_not_junk()) {
+            (true, _) => keyword::NOT_JUNK,
+            (_, true) => keyword::JUNK,
+            _ => return patch,
+        };
+        if let Value::Object(members) = &mut patch
+            && !names(&self.cleared, opposite)
+        {
+            members.insert(pointer::member(KEYWORDS, opposite), Value::Null);
+        }
+        patch
+    }
+
     /// The part of this change that `Mailbox.myRights` (RFC 8621 §2) permits.
     ///
     /// `$seen` has its own right, `maySetSeen`. `maySetKeywords` is the right
@@ -271,6 +299,11 @@ impl KeywordChange {
 /// The property a keyword change patches.
 const KEYWORDS: &str = "keywords";
 
+/// Whether `list` has `keyword`, in any case.
+fn names(list: &[String], keyword: &str) -> bool {
+    list.iter().any(|name| name.eq_ignore_ascii_case(keyword))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -287,6 +320,45 @@ mod tests {
             set: vec!["Work".to_owned()],
             cleared: Vec::new(),
         }
+    }
+
+    fn between(before: &[&str], after: &[&str]) -> KeywordChange {
+        let set = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect();
+        KeywordChange::between(&set(before), &set(after))
+    }
+
+    /// Each click of the user is one of the two marks, and no other change is.
+    #[test]
+    fn a_change_tells_whether_it_marks_a_message_as_junk_or_as_not_junk() {
+        for (before, after, junk, not_junk) in [
+            (vec![], vec!["$Junk", "$seen"], true, false),
+            (vec!["$notjunk"], vec!["$junk"], true, false),
+            (vec!["$junk"], vec!["$notjunk"], false, true),
+            (vec![], vec!["$notjunk"], false, true),
+            (vec!["$junk"], vec![], false, true),
+            (vec!["$junk"], vec!["$junk", "$seen"], false, false),
+            (vec!["$notjunk"], vec![], false, false),
+        ] {
+            let change = between(&before, &after);
+            assert_eq!(change.marks_junk(), junk, "{before:?} to {after:?}");
+            assert_eq!(change.marks_not_junk(), not_junk, "{before:?} to {after:?}");
+        }
+    }
+
+    #[test]
+    fn a_junk_mark_removes_its_opposite_that_no_listing_showed() {
+        assert_eq!(
+            between(&[], &["$junk"]).exclusive_patch(),
+            serde_json::json!({"keywords/$junk": true, "keywords/$notjunk": null})
+        );
+        assert_eq!(
+            between(&["$junk"], &["$notjunk"]).exclusive_patch(),
+            serde_json::json!({"keywords/$junk": null, "keywords/$notjunk": true})
+        );
+        assert_eq!(
+            between(&[], &["$seen"]).exclusive_patch(),
+            serde_json::json!({"keywords/$seen": true})
+        );
     }
 
     const NO: Option<bool> = Some(false);
