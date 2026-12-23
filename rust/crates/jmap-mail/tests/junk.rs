@@ -1155,6 +1155,66 @@ fn a_drag_into_junk_replaces_an_unsent_not_junk_mark() {
     }
 }
 
+/// The first move reached the server through the other folder, and this row
+/// does not know it.
+#[test]
+fn a_mark_on_a_row_whose_first_move_landed_moves_the_message_from_here() {
+    // Not Junk after a drag into Junk.
+    let fixture = Fixture::start();
+    let uid = fixture.message();
+    let junk = fixture.open(JUNK);
+    fixture.go_offline();
+    fixture.inbox.drag(&uid, &junk);
+    fixture.go_online();
+    fixture.inbox.synchronize().unwrap();
+    fixture.assert_only_in(&uid, &fixture.junk_id);
+    fixture.go_offline();
+    junk.mark_not_junk(&uid);
+    junk.synchronize().unwrap();
+    assert!(fixture.inbox.shows(&uid) && !junk.shows(&uid));
+    fixture.go_online();
+    fixture.synchronize_both(&junk, false);
+    fixture.assert_only_in(&uid, &fixture.inbox_id);
+
+    // Mark as Junk after a drag into another folder.
+    let fixture = Fixture::start();
+    let uid = fixture.message();
+    let junk = fixture.open(JUNK);
+    let projects = fixture.open("Projects");
+    fixture.go_offline();
+    fixture.inbox.drag(&uid, &projects);
+    fixture.go_online();
+    fixture.inbox.synchronize().unwrap();
+    fixture.go_offline();
+    projects.mark_junk(&uid);
+    projects.synchronize().unwrap();
+    fixture.go_online();
+    projects.synchronize().unwrap();
+    fixture.synchronize_both(&junk, false);
+    fixture.assert_only_in(&uid, &fixture.junk_id);
+}
+
+/// A drag back has the same problem.
+#[test]
+fn a_drag_back_after_the_first_move_landed_moves_the_message_back() {
+    let fixture = Fixture::start();
+    let uid = fixture.message();
+    let projects = fixture.open("Projects");
+    fixture.go_offline();
+    fixture.inbox.drag(&uid, &projects);
+    fixture.go_online();
+    fixture.inbox.synchronize().unwrap();
+    fixture.go_offline();
+    projects.drag(&uid, &fixture.inbox);
+    assert!(fixture.inbox.shows(&uid));
+
+    fixture.go_online();
+    projects.synchronize().unwrap();
+    fixture.inbox.synchronize().unwrap();
+
+    fixture.assert_only_in(&uid, &fixture.inbox_id);
+}
+
 /// The user selects a Junk folder that is on screen, and later another one.
 #[test]
 fn an_open_folder_follows_the_junk_folder_setting() {

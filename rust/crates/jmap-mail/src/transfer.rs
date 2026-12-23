@@ -1099,7 +1099,9 @@ pub(crate) unsafe fn queue_filing(
                 filing.into_mailbox().clone(),
             );
             // SAFETY: the contract above.
-            return Ok(unsafe { rechain(folder, uid, origin, joined, marked) });
+            if let Some(filed) = unsafe { rechain(folder, uid, origin, joined, marked) } {
+                return Ok(filed);
+            }
         }
         // The waiting filing is a copy with a known source: a move out of
         // it now must take the message out of its *source*, not out of
@@ -1111,7 +1113,9 @@ pub(crate) unsafe fn queue_filing(
                 filing.into_mailbox().clone(),
             );
             // SAFETY: the contract above.
-            return Ok(unsafe { rechain(folder, uid, source, joined, marked) });
+            if let Some(filed) = unsafe { rechain(folder, uid, source, joined, marked) } {
+                return Ok(filed);
+            }
         }
     }
     // SAFETY: `info` is a live row for as long as this function holds it.
@@ -1161,6 +1165,10 @@ pub(crate) unsafe fn queue_filing(
 /// server for, so the first move goes away: the row of `origin` loses its
 /// filing and shows again.
 ///
+/// If the folder of `origin` has no row for the message, that folder sent the
+/// first filing already, and the answer is `None`: the message is in the
+/// mailbox of `folder` now, so the second filing starts here.
+///
 /// If the folder of `origin` cannot be opened (the account has no listing,
 /// or the folder is gone), the joined filing is still correct for the two
 /// folders this call has. The row of `origin` then keeps the first filing.
@@ -1175,14 +1183,16 @@ unsafe fn rechain(
     origin: &Id,
     joined: Filing,
     marked: Option<*mut CamelMessageInfo>,
-) -> Filed {
+) -> Option<Filed> {
     // SAFETY: the contract above.
-    unsafe { rewrite_origin_row(folder, uid, origin, &joined, marked) };
+    if !unsafe { rewrite_origin_row(folder, uid, origin, &joined, marked) } {
+        return None;
+    }
     tracing::trace!(
         uid = uid.to_string_lossy().as_ref(),
         "rechained queued filing"
     );
-    Filed::Rechained(joined)
+    Some(Filed::Rechained(joined))
 }
 
 /// Opens the folder that shows `mailbox` of the account `owner`, in the store
@@ -1228,6 +1238,7 @@ pub(crate) unsafe fn open_folder(
 
 /// Writes `joined` on the row that holds the first filing, in the folder
 /// that shows `origin`. An empty `joined` clears that row's filing instead.
+/// Returns `false` if that folder is open and has no such row.
 ///
 /// # Safety
 ///
@@ -1239,21 +1250,21 @@ unsafe fn rewrite_origin_row(
     origin: &Id,
     joined: &Filing,
     marked: Option<*mut CamelMessageInfo>,
-) {
+) -> bool {
     // SAFETY: the contract above.
     let Some(opened) = (unsafe { open_folder(folder, origin, joined.origin_owner()) }) else {
-        return;
+        return true;
     };
     // SAFETY: a live folder, thus a live summary or NULL.
     let summary = unsafe { camel_folder_get_folder_summary(opened.as_ptr()) };
     if summary.is_null() {
-        return;
+        return true;
     }
     // SAFETY: a live summary, and a uid that outlives the call. `Owned`
     // releases the row's reference when it drops at the end of this function.
     let Some(info) = (unsafe { Owned::from_raw(camel_folder_summary_get(summary, uid.as_ptr())) })
     else {
-        return;
+        return false;
     };
     // SAFETY: `info` is a live row for as long as this function holds it.
     unsafe {
@@ -1287,6 +1298,7 @@ unsafe fn rewrite_origin_row(
         camel_folder_summary_save(summary, &mut save_error);
         g_clear_error(&mut save_error);
     }
+    true
 }
 
 /// Gives the destination folder a row for a message whose filing is still

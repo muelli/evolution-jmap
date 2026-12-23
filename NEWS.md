@@ -717,6 +717,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   "Mark as Not Junk" in the Junk folder moves it back to the folder it came
   from, or to the Inbox. The Defaults page of the account settings has the
   two folder choices, as for IMAP.
+- Offline, a second move of a message could hide it, or leave it in two
+  folders, if the first move had reached the server and only one of the two
+  folders was synchronized. Now the second move starts from the folder that
+  the message is in.
 - The hourly refresh of an account, or a push of a calendar or address book
   change, cancelled a login that ran. A password that the user just typed
   then went away, and the account logged in with the old one. Now the
