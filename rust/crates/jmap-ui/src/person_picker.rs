@@ -32,6 +32,7 @@ use jmap_backend_core::callback::gcallback;
 use jmap_backend_core::i18n::{N_, translate, translate_static, translate_with};
 use jmap_backend_core::object_data::ObjectData;
 use jmap_backend_core::trampoline::guard;
+use jmap_backend_core::weak::WeakBackend;
 use jmap_proto::Id;
 
 use crate::delegates::io;
@@ -293,15 +294,22 @@ fn browse_now(dialog: *mut GObject) {
     else {
         return;
     };
-    // SAFETY: `entry` is a live child of `dialog`, which is still open.
-    let initial_query = unsafe { widget::get_text(entry.cast()) }.trim().to_owned();
-    // SAFETY: as above. The picker is transient for the dialog and is
-    // destroyed before this call returns.
+    // SAFETY: `entry` is a live child of `dialog`, which `with_strong` gave
+    // before its dispose.
+    let (initial_query, entry) = unsafe {
+        let text = widget::get_text(entry.cast()).trim().to_owned();
+        (text, WeakBackend::new(entry.cast()))
+    };
+    // SAFETY: the dialog is live. The picker is transient for the dialog and
+    // is destroyed before this call returns.
     let chosen =
         unsafe { ask_for_principal(dialog.cast::<GtkWidget>(), link, texts, initial_query) };
+    // The picker runs a main loop, so the dialog can close before the choice.
     if let Some(principal_id) = chosen {
-        // SAFETY: `entry` is a live child of the dialog, which is still open.
-        unsafe { widget::set_text(entry.cast(), principal_id.as_str()) };
+        entry.with_strong(|entry| {
+            // SAFETY: `with_strong` gives the entry only before its dispose.
+            unsafe { widget::set_text(entry.cast(), principal_id.as_str()) }
+        });
     }
 }
 
@@ -475,7 +483,7 @@ mod tests {
         gtk_label_get_text,
     };
     use std::sync::Mutex;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 
     use std::ffi::c_void;
 
@@ -712,6 +720,107 @@ mod tests {
                 gtk_widget_destroy(dialog);
                 assert!(filled, "the entry stayed empty after the choice");
                 assert_eq!(text, "P-bob");
+            }
+        });
+    }
+
+    /// The dialog with the Find button, for [`close_the_dialog_then_select`].
+    static FIND_DIALOG: AtomicPtr<GtkWidget> = AtomicPtr::new(ptr::null_mut());
+
+    /// The open picker, or NULL.
+    ///
+    /// # Safety
+    ///
+    /// Call on the GTK thread.
+    unsafe fn open_picker() -> *mut GtkWidget {
+        // SAFETY: the list and its windows are live on this thread. The list
+        // is freed below; GTK owns the windows.
+        unsafe {
+            let list = gtk_window_list_toplevels();
+            let mut picker = ptr::null_mut::<GtkWidget>();
+            let mut node = list;
+            while !node.is_null() {
+                let window = (*node).data.cast::<GtkWidget>();
+                if PICKER_STATE.get(window.cast()).is_some() {
+                    picker = window;
+                }
+                node = (*node).next;
+            }
+            g_list_free(list);
+            picker
+        }
+    }
+
+    /// Waits for the running picker, then destroys the dialog that opened
+    /// it. Then gives the picker one match, selects it and clicks Select.
+    unsafe extern "C" fn close_the_dialog_then_select(_data: gpointer) -> gboolean {
+        // SAFETY: the picker runs, thus it is live. The test holds a
+        // reference to the entry of the destroyed dialog.
+        unsafe {
+            let picker = open_picker();
+            if picker.is_null() {
+                return G_SOURCE_CONTINUE;
+            }
+            gtk_widget_destroy(FIND_DIALOG.load(Ordering::SeqCst));
+            let mut bob = Principal::default();
+            bob.id = Some(Id::new("P-bob"));
+            bob.name = "Bob".to_owned();
+            apply_outcome(picker.cast(), Ok(PrincipalSearch::Found(vec![bob])));
+            let view = PICKER_STATE
+                .get(picker.cast())
+                .map(|cell| cell.borrow().view)
+                .expect("a picker from `build`");
+            let path = gtk_tree_path_new_first();
+            gtk_tree_selection_select_path(gtk_tree_view_get_selection(view.cast()), path);
+            gtk_tree_path_free(path);
+            ANSWERED.store(true, Ordering::SeqCst);
+            gtk_dialog_response(picker, GTK_RESPONSE_OK);
+        }
+        G_SOURCE_REMOVE
+    }
+
+    /// The dialog with the Find button closes while the picker runs. A
+    /// choice in the picker must not write into the entry of that dialog.
+    #[test]
+    fn a_choice_after_the_dialog_closed_does_not_write_into_its_entry() {
+        crate::gtk_test_main::run(|| {
+            // SAFETY: fresh widgets on the GTK thread. The test keeps one
+            // reference to the entry, so the entry stays a valid object
+            // after the destroy of its dialog, and releases it below.
+            unsafe {
+                if gtk_init_check(ptr::null_mut(), ptr::null_mut()) == GFALSE {
+                    eprintln!("skipped: no display for GTK");
+                    return;
+                }
+                let server = MockServer::builder().start();
+                let client = Client::connect(server.origin(), Credentials::none()).unwrap();
+                let features = AccountFeatures::from_session(&client.session()).unwrap();
+                let link = Arc::new(AccountLink::without_refresh(client, features));
+                let dialog = gtk_dialog_new();
+                let find = gtk_button_new();
+                let entry = gtk_entry_new();
+                gobject_sys::g_object_ref(entry.cast());
+                let area = gtk_dialog_get_content_area(dialog.cast());
+                gtk_container_add(area.cast(), find);
+                gtk_container_add(area.cast(), entry);
+                connect_find(dialog, find, entry, link, &TEST_TEXTS);
+                FIND_DIALOG.store(dialog, Ordering::SeqCst);
+                ANSWERED.store(false, Ordering::SeqCst);
+                let source = g_idle_add(Some(close_the_dialog_then_select), ptr::null_mut());
+                gtk_button_clicked(find);
+                let done = crate::gtk_test_main::pump_until(|| {
+                    ANSWERED.load(Ordering::SeqCst) && open_picker().is_null()
+                });
+                if !ANSWERED.load(Ordering::SeqCst) {
+                    g_source_remove(source);
+                }
+                let text = widget::get_text(entry.cast());
+                g_object_unref(entry.cast());
+                assert!(done, "the picker never closed");
+                assert_eq!(
+                    text, "",
+                    "the choice went into the entry of a closed dialog"
+                );
             }
         });
     }
