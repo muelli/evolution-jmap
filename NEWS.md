@@ -11,6 +11,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 `0.8.2-rc2` (2026-12-16) is the second.
 `0.8.2-rc3` (2026-12-22) is the third.
 
+- The Account Summary page of the account assistant showed no receiving
+  server, user name or security for a JMAP account. Now it shows the values
+  of the account.
 - After the autoresponder was turned off, the filter script of the user could
   stay inactive. With EDS 3.61.2 and later, a late reload of the account
   could reset the name of the script before Evolution stored it. Now the
