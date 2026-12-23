@@ -63,10 +63,11 @@
 //!
 //! A backend uses `out_certificate_pem` and `out_certificate_errors` to give
 //! EDS a server certificate that it could not verify. Evolution can then offer
-//! to trust it. This backend does not set them: `ureq` and the system trust
-//! store do TLS. This code cannot see the certificate, so it must not ask a
-//! user to accept it. Thus a JMAP account with a self-signed certificate fails
-//! with an error, not with a "trust this certificate?" dialog.
+//! to trust it. This backend does not set them: `ureq` does TLS, with the
+//! CAs of the system ([`jmap_backend_core::tls`]). This code cannot see the
+//! certificate, so it must not ask a user to accept it. Thus a JMAP account
+//! with a self-signed certificate fails with an error, not with a "trust this
+//! certificate?" dialog.
 
 use std::fmt;
 

@@ -380,7 +380,9 @@ pub fn connect(
     credentials: jmap_client::Credentials,
 ) -> Result<jmap_client::Client, jmap_client::Error> {
     let rebase = rebase_urls || crate::rebase::rebase_urls_from_env();
-    let mut builder = jmap_client::Client::builder().rebase_urls_to_origin(rebase);
+    let mut builder = jmap_client::Client::builder()
+        .rebase_urls_to_origin(rebase)
+        .root_certificates(crate::tls::system_roots());
     if !websocket_enabled(std::env::var("EVOLUTION_JMAP_WEBSOCKET").ok().as_deref()) {
         builder = builder.use_websocket(false);
     }

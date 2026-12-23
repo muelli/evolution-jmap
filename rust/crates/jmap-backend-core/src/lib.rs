@@ -82,6 +82,7 @@ pub mod setting_extension;
 pub mod source;
 pub mod stall;
 pub mod subclass;
+pub mod tls;
 pub mod trampoline;
 pub mod version;
 pub mod weak;

@@ -99,6 +99,19 @@ EDS authentication flow. It is not a duplicate-account bug.
 
 If the prompts repeat and sign-in never succeeds, treat this as an error. Capture the debug logs.
 
+## Certificates of a private CA
+
+A company or home server can have a certificate from its own certificate authority (CA). The module trusts the CAs that are installed on the computer, as the IMAP and CalDAV accounts of Evolution do.
+
+To install a CA:
+
+1. Get the CA certificate in PEM format from the server administrator.
+2. On Debian or Ubuntu, copy it to `/usr/local/share/ca-certificates/` with a name that ends in `.crt`. Then run `sudo update-ca-certificates`.
+3. On Fedora, copy it to `/etc/pki/ca-trust/source/anchors/`. Then run `sudo update-ca-trust`.
+4. Log out and log in again. Evolution reads the CAs one time, when it starts, and its background services continue to run when you close the window.
+
+The module does not offer to trust a single certificate that it cannot verify. Install the CA instead.
+
 ## Trailing-dot server names
 
 The module removes one trailing dot from a server name. For example, it treats `api.fastmail.com.` as `api.fastmail.com`.

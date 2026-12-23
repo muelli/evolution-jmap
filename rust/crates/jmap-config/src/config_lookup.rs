@@ -118,7 +118,6 @@ use jmap_backend_core::subclass::{InterfaceDecl, InterfaceImpl, registered_type}
 use jmap_backend_core::trampoline::guard;
 use jmap_backend_core::weak::WeakBackend;
 use jmap_client::CancelFlag;
-use jmap_client::transport::UreqTransport;
 
 use crate::account::{self, Account, BACKEND_NAME};
 use crate::lookup_result;
@@ -348,6 +347,9 @@ unsafe fn prior_server_of(source: *mut ESource, email: &str) -> Option<String> {
 
 /// How often a worker that waits for the main thread looks at its cancel flag.
 const CANCEL_POLL: Duration = Duration::from_millis(50);
+
+/// The longest time for one HTTP request of the lookup.
+const LOOKUP_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// [`prior_server_of`] for the collection of `config_lookup`, read in the main
 /// thread.
@@ -853,7 +855,7 @@ unsafe extern "C" fn run(
             "running JMAP config lookup worker"
         );
 
-        let transport = UreqTransport::default();
+        let transport = jmap_backend_core::tls::transport(LOOKUP_TIMEOUT);
 
         let config = match discover_and_register(
             &transport,

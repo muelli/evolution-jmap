@@ -60,8 +60,8 @@ use jmap_client::eventsource::{EventSourceItem, SharedHeaders, expand_url};
 use jmap_client::transport::CancelFlag;
 use jmap_client::ws_transport::TransportMode;
 use jmap_client::{
-    Client, EventSourceSubscription, UnifiedPushItem, UnifiedPushSubscription, WebSocketPushItem,
-    WebSocketPushSubscription, WebSocketPushTimeouts, cyrus_push_is_safe,
+    Client, EventSourceSubscription, EventSourceTimeouts, UnifiedPushItem, UnifiedPushSubscription,
+    WebSocketPushItem, WebSocketPushSubscription, WebSocketPushTimeouts, cyrus_push_is_safe,
 };
 use jmap_proto::Id;
 use jmap_proto::State;
@@ -352,7 +352,13 @@ impl PushRefresh {
     ) -> Self {
         let cancel = CancelFlag::new();
         let headers = SharedHeaders::new(headers);
-        let subscription = EventSourceSubscription::start(url, headers.clone(), cancel.clone());
+        let subscription = EventSourceSubscription::start_with_roots(
+            url,
+            headers.clone(),
+            cancel.clone(),
+            EventSourceTimeouts::default(),
+            crate::tls::system_roots(),
+        );
         let drop_conn = Box::new(subscription.connection_dropper());
         Self::spawn_pump(
             cancel,

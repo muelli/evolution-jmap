@@ -441,6 +441,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   `jmap_client`. Change a filter such as
   `EVOLUTION_JMAP_LOG=warn,jmap_client=trace` to
   `EVOLUTION_JMAP_LOG=warn,jmap_blocking=trace`.
+- A JMAP server with a certificate from a private certificate authority (CA)
+  did not work, also when that CA was installed on the computer. Now the
+  plugin trusts the CAs that are installed on the computer, as the IMAP and
+  CalDAV accounts of Evolution do.
 
 ## 0.8.1 (2026-12-05)
 
