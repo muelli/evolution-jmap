@@ -551,7 +551,8 @@ pub fn describe_share_error(error: &Error, principal_id: &Id) -> String {
     };
     let detail = set_error
         .description
-        .clone()
+        .as_deref()
+        .and_then(visible_text)
         .unwrap_or_else(|| set_error.error_type.clone());
     // TRANSLATORS: %1$s is the principal id the share named; %2$s is the
     // reason the mail server gave.
@@ -592,6 +593,20 @@ mod tests {
             text.contains("Find"),
             "the text gave no next step when the server already named the id: {text}"
         );
+    }
+
+    #[test]
+    fn describe_share_error_keeps_the_advice_readable_after_the_text_of_the_server() {
+        let error = Error::Set(
+            SetError::new("invalidProperties").with_description("no \u{202e}such\u{2028}id."),
+        );
+        assert_eq!(
+            describe_share_error(&error, &Id::new("z9")),
+            "the server refused to share with the id \"z9\": no such id. Check the id, or use Find to search by name."
+        );
+
+        let blank = Error::Set(SetError::new("forbidden").with_description("\u{200b}"));
+        assert!(describe_share_error(&blank, &Id::new("z9")).contains(": forbidden Check"));
     }
 
     #[test]
