@@ -702,8 +702,8 @@ enum Drag {
     Move,
     /// A move into a Junk folder. It replaces an unsent Not Junk mark.
     IntoJunk,
-    /// A move out of a Junk folder, not into the trash. The message list hides
-    /// a junk message in each other folder, so `$junk` goes, as for IMAPX.
+    /// A move out of a Junk folder, not into the trash. In each other folder a
+    /// junk message is not in the counts, so `$junk` goes, as for IMAPX.
     OutOfJunk,
 }
 

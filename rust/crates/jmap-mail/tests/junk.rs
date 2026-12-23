@@ -640,7 +640,7 @@ fn a_missing_junk_folder_is_reported_and_the_message_stays() {
     assert_eq!(
         fixture.inbox.flags(&uid).unwrap() & CAMEL_MESSAGE_JUNK,
         0,
-        "the message list hides a row with the junk flag"
+        "a row with the junk flag is not in the counts"
     );
     // The mark is gone, so the next walk has no reason to complain again.
     fixture.inbox.synchronize().unwrap();
@@ -1215,7 +1215,7 @@ fn a_drag_back_after_the_first_move_landed_moves_the_message_back() {
     fixture.assert_only_in(&uid, &fixture.inbox_id);
 }
 
-/// The message list hides a row with the junk flag in each other folder. The
+/// A row with the junk flag is not in the counts of each other folder. The
 /// move and the keyword are one update, so that the server learns once.
 #[test]
 fn a_drag_out_of_junk_takes_the_junk_keyword_away() {

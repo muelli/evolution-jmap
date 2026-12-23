@@ -1659,8 +1659,8 @@ fn the_junk_is_the_mailbox_holding_the_junk_role() {
     assert!(opened.error.is_null(), "opening the junk set an error");
     assert_eq!(opened.path(), "System/Werbung");
     assert_eq!(opened.mailbox(), junk);
-    // Without this flag, the message list of Evolution hides each message
-    // that has `$junk`, also in this folder.
+    // Without this flag, Camel leaves each message that has `$junk` out of
+    // the counts, also in this folder.
     assert_eq!(
         opened.flags(),
         CAMEL_FOLDER_HAS_SUMMARY_CAPABILITY | CAMEL_FOLDER_IS_JUNK

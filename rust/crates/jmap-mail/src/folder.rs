@@ -1021,8 +1021,8 @@ unsafe fn account_cache_dir(store: *mut CamelStore, owner: Option<&Id>) -> Optio
 /// `"INBOX"`. This provider finds the inbox from its JMAP role, which comes
 /// from the account data and not from a name convention.
 ///
-/// A Junk folder has `IS_JUNK`: the message list of Evolution hides a message
-/// with the junk flag in each other folder. `junk` is the path of the settings.
+/// A Junk folder has `IS_JUNK`: in each other folder, Camel leaves a message
+/// with the junk flag out of the counts. `junk` is the path of the settings.
 ///
 /// This function does not set `IS_TRASH` from the role, and this is an open
 /// question. `camel_store_get_trash_folder_sync` sets it only on the virtual
