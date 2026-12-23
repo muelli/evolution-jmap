@@ -301,6 +301,7 @@ A few actions need the server at once. Evolution shows an "offline" message or a
 
 - Snooze works only on servers that offer the Cyrus snooze capability.
 - The contact editor of Evolution 3.59.1 and later removes a photo that is stored on a web server; see [Externally hosted contact photos](#externally-hosted-contact-photos).
+- Evolution does not show the tasks and memos of the server. The task lists and memo lists in Evolution stay on this computer.
 - If the server advertises an `eventSourceUrl`, mail uses JMAP Push.
   If it does not, new mail arrives at the refresh interval of the account.
 - On Cyrus, push works only with Cyrus 3.14 or newer, and only over the WebSocket. An older Cyrus blocks all other requests while push is on. Cyrus sends a change up to 60 seconds after it occurs (`jmap_pushpoll`).
