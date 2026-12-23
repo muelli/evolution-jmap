@@ -156,10 +156,18 @@ main (int argc,
 		ECalComponent *component = E_CAL_COMPONENT (out_freebusy->data);
 		ICalComponent *icalcomp = e_cal_component_get_icalcomponent (component);
 		ICalProperty *attendee_prop = i_cal_component_get_first_property (icalcomp, I_CAL_ATTENDEE_PROPERTY);
+		ICalProperty *organizer_prop;
 
 		if (attendee_prop) {
 			g_print ("free-busy-attendee=%s\n", i_cal_property_get_attendee (attendee_prop));
 			g_object_unref (attendee_prop);
+		}
+
+		/* The cache answer of EDS names the owner as ORGANIZER, not ATTENDEE. */
+		organizer_prop = i_cal_component_get_first_property (icalcomp, I_CAL_ORGANIZER_PROPERTY);
+		if (organizer_prop) {
+			g_print ("free-busy-organizer=%s\n", i_cal_property_get_organizer (organizer_prop));
+			g_object_unref (organizer_prop);
 		}
 
 		report_free_busy_periods (icalcomp);

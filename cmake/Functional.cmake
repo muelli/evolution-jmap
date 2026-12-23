@@ -894,7 +894,8 @@ if(ENABLE_FUNCTIONAL_TESTS)
 	# instance: a free/busy query for a seeded principal. The test checks if
 	# the running vfunc sends it through `Principal/query` and
 	# `Principal/getAvailability`, not only if the pure decision function
-	# (`jmap-backend-cal/tests/ops.rs`) does.
+	# (`jmap-backend-cal/tests/ops.rs`) does. Two more tests check that the
+	# owner gets their own time from the cache when the server gives no answer.
 	add_test(
 		NAME functional-cal-free-busy
 		COMMAND ${CARGO_EXECUTABLE} test --locked -p jmap-functional
@@ -905,7 +906,7 @@ if(ENABLE_FUNCTIONAL_TESTS)
 		LABELS functional
 		TIMEOUT 300
 		ENVIRONMENT
-			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_CAL_FREE_BUSY_CLIENT=$<TARGET_FILE:functional-cal-free-busy-client>;JMAP_FUNCTIONAL_CAL_MODULE=${CARGO_OUTPUT_DIR}/libjmap_backend_cal_module.so"
+			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_CAL_CHANGES_CLIENT=$<TARGET_FILE:functional-cal-changes-client>;JMAP_FUNCTIONAL_CAL_FREE_BUSY_CLIENT=$<TARGET_FILE:functional-cal-free-busy-client>;JMAP_FUNCTIONAL_CAL_MODULE=${CARGO_OUTPUT_DIR}/libjmap_backend_cal_module.so"
 	)
 
 	# The `get_free_busy_sync` test of `functional-cal-free-busy`, against a
