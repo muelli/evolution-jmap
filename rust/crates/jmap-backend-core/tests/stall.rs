@@ -7,7 +7,6 @@
 //! handler for a process-wide signal. Each file in `tests/` gets its own
 //! process.
 
-use std::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, mpsc};
 use std::time::{Duration, Instant};
 
@@ -98,18 +97,18 @@ fn under_thread_sanitizer() -> bool {
 fn a_stall_over_the_limit_is_reported_with_its_duration_and_the_blocked_stack() {
     let _one = one_watchdog();
     let watched = watched(LIMIT);
-    let (context, stalls) = (watched.context, &watched.stalls);
+    let context = watched.context;
 
     iterate_for(context, Duration::from_millis(300));
     add_idle(context, pause_briefly);
     iterate_for(context, Duration::from_millis(300));
     assert!(
-        stalls.try_recv().is_err(),
+        watched.stalls.try_recv().is_err(),
         "a loop that runs, or pauses under the limit, has no stall"
     );
 
     add_idle(context, block_once);
-    let stall = next_stall(context, stalls);
+    let stall = next_stall(context, &watched.stalls);
     assert!(
         stall.duration >= BLOCK - LIMIT / 2 && stall.duration < BLOCK * 3,
         "the stall lasted about {BLOCK:?}, reported {:?}",
@@ -136,7 +135,10 @@ fn a_stall_over_the_limit_is_reported_with_its_duration_and_the_blocked_stack() 
         );
     }
     iterate_for(context, Duration::from_millis(300));
-    assert!(stalls.try_recv().is_err(), "one stall gives one report");
+    assert!(
+        watched.stalls.try_recv().is_err(),
+        "one stall gives one report"
+    );
 }
 
 /// Runs one dispatch of `context`. It waits for a source to be ready.
@@ -145,8 +147,8 @@ fn dispatch_once(context: *mut GMainContext) {
     unsafe { g_main_context_iteration(context, GTRUE) };
 }
 
-/// A watchdog on a context of its own. The drop stops the watchdog, so a test
-/// that fails does not keep the next test from starting one.
+/// A watchdog on a new context that sends each stall to `stalls`.
+/// The drop stops the watchdog, also when the test fails.
 struct Watched {
     context: *mut GMainContext,
     watchdog: Option<stall::Watchdog>,
@@ -163,23 +165,24 @@ impl Drop for Watched {
     }
 }
 
-/// Starts a watchdog on a new context that sends each stall to the receiver.
+/// Starts a watchdog on a new context.
 fn watched(limit: Duration) -> Watched {
     // SAFETY: a new context, owned by the test.
     let context = unsafe { g_main_context_new() };
     let (sender, stalls) = mpsc::channel::<Stall>();
-    // SAFETY: the test thread iterates `context` until the watchdog stops.
+    // SAFETY: the test thread iterates `context` until the drop of `Watched` stops the watchdog.
     let watchdog = unsafe {
         stall::watch(context, limit, move |stall| {
             let _ = sender.send(stall);
         })
-    }
-    .expect("the watchdog starts");
-    Watched {
+    };
+    let watched = Watched {
         context,
-        watchdog: Some(watchdog),
+        watchdog,
         stalls,
-    }
+    };
+    assert!(watched.watchdog.is_some(), "the watchdog starts");
+    watched
 }
 
 /// The time before the loop runs for the first time is not a stall.
@@ -188,12 +191,12 @@ fn watched(limit: Duration) -> Watched {
 fn the_time_before_the_first_beat_is_not_a_stall() {
     let _one = one_watchdog();
     let watched = watched(LIMIT);
-    let (context, stalls) = (watched.context, &watched.stalls);
+    let context = watched.context;
 
     std::thread::sleep(BLOCK);
     iterate_for(context, Duration::from_millis(300));
     assert!(
-        stalls.try_recv().is_err(),
+        watched.stalls.try_recv().is_err(),
         "a loop that started late has no stall"
     );
 }
@@ -207,14 +210,15 @@ fn the_reported_duration_excludes_the_expected_interval() {
     let block = Duration::from_secs(2);
     let _one = one_watchdog();
     let watched = watched(limit);
-    let (context, stalls) = (watched.context, &watched.stalls);
+    let context = watched.context;
 
     // The block starts directly after a beat, so the gap is the block plus a few milliseconds.
     dispatch_once(context);
     dispatch_once(context);
     std::thread::sleep(block);
     dispatch_once(context);
-    let stall = stalls
+    let stall = watched
+        .stalls
         .recv_timeout(Duration::from_secs(2))
         .expect("the blocked loop is reported");
     assert!(
@@ -248,14 +252,11 @@ impl ColdPage {
         use std::io::Write;
         use std::os::fd::AsRawFd;
 
-        // Tests run at the same time. A shared file would let one test read the
-        // page of the other into memory.
-        static NEXT_FILE: AtomicUsize = AtomicUsize::new(0);
-        let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
-            "stall-cold-page-{}-{}",
-            std::process::id(),
-            NEXT_FILE.fetch_add(1, Ordering::Relaxed)
-        ));
+        // Tests run in parallel threads of one process, so each page gets its own file.
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let number = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("stall-cold-page-{}-{number}", std::process::id()));
         let length = 64 * 4096;
         let mut file = std::fs::File::create(&path).ok()?;
         file.write_all(&vec![7u8; length]).ok()?;
@@ -299,10 +300,11 @@ impl Drop for ColdPage {
 }
 
 /// The mapping that `read_cold_page_and_block` reads.
-static COLD_PAGE: AtomicPtr<u8> = AtomicPtr::new(std::ptr::null_mut());
+static COLD_PAGE: std::sync::atomic::AtomicPtr<u8> =
+    std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
 
 unsafe extern "C" fn read_cold_page_and_block(_data: gpointer) -> gboolean {
-    let page = COLD_PAGE.load(Ordering::Acquire);
+    let page = COLD_PAGE.load(std::sync::atomic::Ordering::Acquire);
     // SAFETY: the test keeps the mapping until the loop ran this callback.
     let _ = unsafe { std::ptr::read_volatile(page) };
     block_the_loop();
@@ -320,15 +322,15 @@ fn a_stall_reports_the_major_page_faults_of_the_loop_thread() {
     };
     let _one = one_watchdog();
     let watched = watched(LIMIT);
-    let (context, stalls) = (watched.context, &watched.stalls);
+    let context = watched.context;
 
     iterate_for(context, Duration::from_millis(300));
     add_idle(context, block_once);
-    let plain = next_stall(context, stalls);
+    let plain = next_stall(context, &watched.stalls);
 
-    COLD_PAGE.store(page.address.cast(), Ordering::Release);
+    COLD_PAGE.store(page.address.cast(), std::sync::atomic::Ordering::Release);
     add_idle(context, read_cold_page_and_block);
-    let paging = next_stall(context, stalls);
+    let paging = next_stall(context, &watched.stalls);
     drop(page);
 
     assert_eq!(plain.major_faults, 0, "a sleep reads no page from the disk");
@@ -351,15 +353,27 @@ fn the_first_report_counts_no_page_fault_from_before_the_watchdog() {
     drop(page);
     let _one = one_watchdog();
     let watched = watched(LIMIT);
-    let (context, stalls) = (watched.context, &watched.stalls);
+    let context = watched.context;
 
     std::thread::sleep(BLOCK);
     iterate_for(context, Duration::from_millis(300));
     add_idle(context, block_once);
-    let first = next_stall(context, stalls);
+    let first = next_stall(context, &watched.stalls);
 
     assert_eq!(
         first.major_faults, 0,
         "the read before the watchdog started is no fault of this stall: {first:?}"
     );
+}
+
+/// A test that fails with a running watchdog stops it, so the next test can start one.
+#[test]
+fn a_failed_test_stops_its_watchdog() {
+    let _one = one_watchdog();
+    let failed = std::panic::catch_unwind(|| {
+        let _watched = watched(LIMIT);
+        panic!("a failed test");
+    });
+    assert!(failed.is_err());
+    let _watched = watched(LIMIT);
 }
