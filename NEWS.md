@@ -493,6 +493,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - A calendar or address book whose name, or the name of its owner, has only
   invisible characters showed as a row with no name or no owner. Now the row
   shows the id in that place.
+- In the `Sharing` and `Delegates` lists, a person could hide or reverse their
+  address with special characters in their own name, or push it out of the
+  column with a name that looks like an address. Now the list removes such
+  characters, and shows the real address first when the name looks like one.
 
 ## 0.8.1 (2026-12-05)
 

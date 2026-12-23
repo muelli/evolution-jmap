@@ -48,7 +48,7 @@ use jmap_proto::Id;
 use jmap_proto::calendars::{Calendar, CalendarRights};
 use jmap_proto::contacts::{AddressBook, AddressBookRights};
 
-use crate::children::ChildKind;
+use crate::children::{ChildKind, plain};
 use crate::layout::{CollectionLayout, ServiceAccount};
 use crate::parts::Parts;
 
@@ -194,6 +194,36 @@ pub fn shown_name(name: &str, id: &Id) -> String {
     } else {
         id.to_string()
     }
+}
+
+/// `text` from another person as one line for display, or `None` if nothing in
+/// it is visible.
+///
+/// The result has no character that changes the order of the text beside it,
+/// and no wide gap that pushes that text away. The joiners stay, because emoji
+/// and the Persian and Indic scripts need them.
+pub fn visible_text(text: &str) -> Option<String> {
+    // Tag characters spell the region of a flag emoji, for example Scotland.
+    let has_flag = text.contains('\u{1f3f4}');
+    let spaced: String = text
+        .chars()
+        .filter(|c| match c {
+            '\u{ad}' | '\u{200b}' | '\u{2060}'..='\u{206f}' | '\u{feff}' => false,
+            '\u{e0000}'..='\u{e007f}' => has_flag,
+            _ => true,
+        })
+        .map(|c| match c {
+            '\u{115f}' | '\u{1160}' | '\u{2800}' | '\u{3164}' | '\u{ffa0}' => ' ',
+            c if c.is_whitespace() => ' ',
+            c => c,
+        })
+        .collect();
+    let line = plain(&spaced)
+        .split(' ')
+        .filter(|word| word.contains(is_visible))
+        .collect::<Vec<_>>()
+        .join(" ");
+    (!line.is_empty()).then_some(line)
 }
 
 /// True if a reader can see `c`. The list is Unicode's

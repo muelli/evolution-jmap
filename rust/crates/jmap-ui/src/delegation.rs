@@ -17,6 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use jmap_backend_core::i18n::translate_with;
 use jmap_client::{Client, Error};
+use jmap_collection_sync::resources::visible_text;
 use jmap_proto::Id;
 use jmap_proto::calendars::{Calendar, CalendarRights};
 use jmap_proto::contacts::{AddressBook, AddressBookRights};
@@ -460,14 +461,15 @@ pub fn account_delegates(client: &Client, account_id: &Id) -> Result<Vec<Delegat
 /// (item 179(f): the Delegates list must not show only a raw principal id).
 /// `"Name <email>"` when both are present, the one present alone when only
 /// one is, `None` when neither, so the caller falls back to the raw id.
+///
+/// A person can choose their own name (RFC 9670 §6.1), so a name that looks
+/// like an address goes after the real address.
 pub fn principal_label(name: &str, email: Option<&str>) -> Option<String> {
-    let name = name.trim();
-    let email = email.map(str::trim).filter(|email| !email.is_empty());
-    match (name.is_empty(), email) {
-        (false, Some(email)) => Some(format!("{name} <{email}>")),
-        (false, None) => Some(name.to_string()),
-        (true, Some(email)) => Some(email.to_string()),
-        (true, None) => None,
+    match (visible_text(name), email.and_then(visible_text)) {
+        (Some(name), Some(email)) if name == email => Some(email),
+        (Some(name), Some(email)) if name.contains(['@', '<']) => Some(format!("{email} ({name})")),
+        (Some(name), Some(email)) => Some(format!("{name} <{email}>")),
+        (name, email) => name.or(email),
     }
 }
 
@@ -1125,6 +1127,61 @@ mod tests {
             principal_label("Bob Jones", None),
             Some("Bob Jones".to_string())
         );
+    }
+
+    #[test]
+    fn principal_label_shows_the_address_whatever_the_name_holds() {
+        let label = |name: &str| principal_label(name, Some("mallory@corp.example")).unwrap();
+        for name in [
+            "Alice\u{202e}",
+            "Al\u{200b}ice",
+            "Alice\u{e0061}",
+            "\u{2068}Alice\u{0}",
+            "Alice \u{3000}\u{200d} \u{3164}\n\u{202e} \u{2800}",
+            "Alice\u{115f}\u{1160}\u{1160}",
+        ] {
+            assert_eq!(label(name), "Alice <mallory@corp.example>", "{name:?}");
+        }
+        assert_eq!(
+            label("Alice Boss <alice@corp.example>"),
+            "mallory@corp.example (Alice Boss <alice@corp.example>)",
+            "a narrow column must not show only an address from the name"
+        );
+        assert_eq!(label("mallory@corp.example"), "mallory@corp.example");
+    }
+
+    #[test]
+    fn principal_label_keeps_names_of_all_scripts() {
+        for name in [
+            "\u{5d3}\u{5e0}\u{5d4} \u{5db}\u{5d4}\u{5df}",
+            "\u{645}\u{6cc}\u{200c}\u{62e}\u{648}\u{627}\u{647}\u{645}",
+            "\u{915}\u{94d}\u{200d}\u{937}",
+            "Ann \u{1f469}\u{200d}\u{1f4bb}\u{2764}\u{fe0f}",
+            "\u{1f3f4}\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f}",
+        ] {
+            assert_eq!(
+                principal_label(name, Some("a@example.com")),
+                Some(format!("{name} <a@example.com>"))
+            );
+        }
+    }
+
+    #[test]
+    fn principal_label_ignores_a_name_or_an_address_with_nothing_visible() {
+        for blank in [
+            "\u{200b}",
+            "\u{2060}\u{200d}",
+            "\u{3164}",
+            "\u{e0061}",
+            "\u{202e}",
+        ] {
+            assert_eq!(principal_label(blank, None), None, "{blank:?}");
+            assert_eq!(principal_label("Bob", Some(blank)), Some("Bob".to_owned()));
+            assert_eq!(
+                principal_label(blank, Some("bob@example.com")),
+                Some("bob@example.com".to_owned())
+            );
+        }
     }
 
     #[test]

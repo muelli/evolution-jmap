@@ -289,7 +289,7 @@ impl Child {
 /// `name` without control characters, line or paragraph separators and bidi
 /// formatting characters. These can put text on a new line or move it before
 /// the owner.
-fn plain(name: &str) -> String {
+pub(crate) fn plain(name: &str) -> String {
     name.chars()
         .filter(|&c| {
             !c.is_control()
