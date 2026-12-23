@@ -3,14 +3,15 @@
 
 //! The contact editor writes back each field that it shows. That is not an edit.
 
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
 
 use eds_sys::{
-    E_CONTACT_EMAIL_1, E_CONTACT_FULL_NAME, E_CONTACT_NICKNAME, E_CONTACT_NOTE, E_CONTACT_ORG,
-    E_CONTACT_ORG_UNIT, E_CONTACT_PHONE_BUSINESS, E_CONTACT_ROLE, E_CONTACT_TITLE, EContactField,
-    e_contact_get, e_contact_set,
+    E_CONTACT_ADDRESS_WORK, E_CONTACT_EMAIL_1, E_CONTACT_FULL_NAME, E_CONTACT_NICKNAME,
+    E_CONTACT_NOTE, E_CONTACT_ORG, E_CONTACT_ORG_UNIT, E_CONTACT_PHONE_BUSINESS, E_CONTACT_ROLE,
+    E_CONTACT_TITLE, EContactAddress, EContactField, e_contact_address_free, e_contact_get,
+    e_contact_set,
 };
-use glib_sys::g_free;
+use glib_sys::{g_free, g_strdup};
 use jmap_backend_book::marshal;
 use jmap_proto::contacts::ContactCard;
 use jmap_vcard::{card_to_vcard, vcard_to_card};
@@ -117,4 +118,37 @@ fn an_edit_of_one_field_sends_only_that_field() {
             );
         }
     }
+}
+
+#[test]
+fn a_removed_space_at_the_end_of_a_structured_address_is_an_edit() {
+    let card: ContactCard = serde_json::from_value(json!({
+        "@type": "Card", "version": "1.0", "name": { "full": "Vera" },
+        "addresses": { "a1": {
+            "contexts": { "work": true },
+            "components": [{ "kind": "locality", "value": "Berlin " }]
+        } }
+    }))
+    .unwrap();
+    // SAFETY: a live contact. The getter returns a copy, and the test frees it.
+    let saved = unsafe {
+        let contact = marshal::contact_from_vcard(&card_to_vcard(&card));
+        let address = e_contact_get(contact, E_CONTACT_ADDRESS_WORK).cast::<EContactAddress>();
+        assert!(!address.is_null());
+        assert_eq!(CStr::from_ptr((*address).locality), c"Berlin ");
+        g_free((*address).locality.cast());
+        (*address).locality = g_strdup(c"Berlin".as_ptr());
+        e_contact_set(contact, E_CONTACT_ADDRESS_WORK, address.cast());
+        e_contact_address_free(address);
+        let saved = marshal::vcard_from_contact(contact).unwrap();
+        marshal::contact_unref(contact);
+        saved
+    };
+    let edited = vcard_to_card(&saved).unwrap();
+    let patch = jmap_book_sync::patch::diff(&card, &edited);
+    assert_eq!(
+        patch.get("addresses/a1/components"),
+        Some(&json!([{ "kind": "locality", "value": "Berlin" }])),
+        "{patch:?} {saved}"
+    );
 }

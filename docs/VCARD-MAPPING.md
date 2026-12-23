@@ -34,7 +34,9 @@ This table shows where the code lives:
    a PatchObject that names only mapped paths that the user edited. The other
    data therefore stays on the server. The contact editor writes back each
    field that it shows, and libebook trims the text and changes CR LF to LF. A
-   text that comes back in that form is no edit (`through_libebook`).
+   text that comes back in that form is no edit (`through_libebook`). This
+   applies only to simple text fields. EDS keeps the text of an address as it
+   is, so a removed space in an address is an edit.
 2. **Predicates guard properties that the mapping shows only in part.** A
    missing field in an edited vCard means "deleted" only if the mapping could
    show the field. The predicates say whether the mapping showed a value. The

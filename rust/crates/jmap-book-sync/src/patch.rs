@@ -133,29 +133,45 @@ pub fn diff(current: &ContactCard, edited: &ContactCard) -> Map<String, Value> {
     if patch.is_empty() {
         return patch;
     }
-    match through_libebook(current) {
-        Some(shown) => without_unedited_text(patch, &diff_from(&shown, edited)),
-        None => patch,
-    }
+    without_unedited_text(patch, &diff_from(&through_libebook(current), edited))
 }
 
 /// The card with the text changes that libebook makes when the contact editor
-/// writes a field back: it trims ASCII whitespace, and each CR LF or CR is LF.
+/// writes a simple text field back: it trims ASCII whitespace, and each CR LF or CR is LF.
 /// Blank text stays, because an entry with no text is a removed entry.
-fn through_libebook(card: &ContactCard) -> Option<ContactCard> {
-    fn clean(value: &mut Value) {
-        match value {
-            Value::String(text) if !text.trim_ascii().is_empty() => {
-                *text = text.trim_ascii().replace("\r\n", "\n").replace('\r', "\n");
-            }
-            Value::Array(items) => items.iter_mut().for_each(clean),
-            Value::Object(members) => members.values_mut().for_each(clean),
-            _ => {}
+/// EDS keeps the text of structured fields such as addresses, so they do not change.
+fn through_libebook(card: &ContactCard) -> ContactCard {
+    fn clean(text: &mut String) {
+        if !text.trim_ascii().is_empty() {
+            *text = text.trim_ascii().replace("\r\n", "\n").replace('\r', "\n");
         }
     }
-    let mut card = serde_json::to_value(card).ok()?;
-    clean(&mut card);
-    serde_json::from_value(card).ok()
+    let mut card = card.clone();
+    if let Some(full) = card.name.as_mut().and_then(|name| name.full.as_mut()) {
+        clean(full);
+    }
+    for nickname in card.nicknames.iter_mut().flat_map(|n| n.values_mut()) {
+        clean(&mut nickname.name);
+    }
+    for email in card.emails.iter_mut().flat_map(|e| e.values_mut()) {
+        clean(&mut email.address);
+    }
+    for phone in card.phones.iter_mut().flat_map(|p| p.values_mut()) {
+        clean(&mut phone.number);
+    }
+    for organization in card.organizations.iter_mut().flat_map(|o| o.values_mut()) {
+        organization.name.iter_mut().for_each(clean);
+        for unit in organization.units.iter_mut().flatten() {
+            clean(&mut unit.name);
+        }
+    }
+    for title in card.titles.iter_mut().flat_map(|t| t.values_mut()) {
+        clean(&mut title.name);
+    }
+    for note in card.notes.iter_mut().flat_map(|n| n.values_mut()) {
+        clean(&mut note.note);
+    }
+    card
 }
 
 fn diff_from(current: &ContactCard, edited: &ContactCard) -> Map<String, Value> {

@@ -11,6 +11,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 `0.8.2-rc2` (2026-12-16) is the second.
 `0.8.2-rc3` (2026-12-22) is the third.
 
+- A save of a contact did not send a correction to an address when the
+  correction only removed a space at the start or end of a part, for
+  example `Berlin ` to `Berlin`. Now the save sends the correction.
 - When another client added a second copy of a file to an event, and the
   user then removed the file in Evolution, the save could remove the copy
   of the other client and keep the old file. Now the save removes the file
