@@ -1925,6 +1925,33 @@ fn initial_setup_reports_sent_and_drafts_by_role() {
     );
 }
 
+/// The Junk folder of the settings gets the path of the mailbox with the
+/// `junk` role, so the Defaults page of Evolution shows the folder in use.
+#[test]
+fn initial_setup_fills_the_junk_folder_setting() {
+    let server = MockServer::builder().start();
+    edit(&server, |account| {
+        account.seed_mailbox("Inbox", Some(role::INBOX));
+        let system = account.seed_mailbox("System", None);
+        account.seed_child_mailbox("Unerwuenscht", Some(role::JUNK), &system)
+    });
+    let account = Account::open();
+    account.connect(sync_against(&server));
+
+    let setup = Setup::run(account.store);
+
+    assert_eq!(setup.ok, GTRUE, "initial setup failed");
+    assert_eq!(
+        setup.get(c"Backend:Jmap Backend:real-junk-path:s"),
+        Some("System/Unerwuenscht".to_owned())
+    );
+    // "Lookup Folders" of the Defaults page unticks the box before the lookup.
+    assert_eq!(
+        setup.get(c"Backend:Jmap Backend:use-real-junk-path:b"),
+        Some("true".to_owned())
+    );
+}
+
 /// An account whose server assigns neither role. This is legal, like the
 /// role-less inbox elsewhere in this file, and answered the way the vfunc's
 /// own contract states: succeed, with nothing to save.

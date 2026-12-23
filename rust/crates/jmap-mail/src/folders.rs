@@ -72,16 +72,17 @@
 //! connection can still be in progress then. `CAMEL_STORE_SUPPORTS_INITIAL_SETUP`
 //! enables the call. The `instance_init` of [`crate::store`] sets this flag
 //! together with the vfunc pointer that this module installs. The answer is
-//! not a folder. It is two entries of a `GHashTable` that Evolution saves on
-//! the account sources: `CAMEL_STORE_SETUP_SENT_FOLDER` and
-//! `CAMEL_STORE_SETUP_DRAFTS_FOLDER`. Each entry is a Camel path, which the
-//! wizard changes into a folder URI.
+//! not a folder. It is three entries of a `GHashTable` that Evolution saves on
+//! the account sources: `CAMEL_STORE_SETUP_SENT_FOLDER`,
+//! `CAMEL_STORE_SETUP_DRAFTS_FOLDER` and the Junk folder of
+//! [`crate::settings`]. Each entry is a Camel path. The wizard changes the
+//! first two into a folder URI.
 //!
 //! RFC 8621 §2 gives a `role` to `sent` and `drafts` mailboxes, as it does to
 //! `inbox`, `trash` and `junk`. This vfunc reads the same tree that
 //! `open_by_role` reads for those three. The difference is the result: a
-//! string for Evolution, not a folder for Camel. If the server assigns neither
-//! role, nothing is saved. This agrees with the documented contract:
+//! string for Evolution, not a folder for Camel. If the server assigns none of
+//! the roles, nothing is saved. This agrees with the documented contract:
 //! "The function should return TRUE even if it didn't populate anything."
 
 use std::borrow::Cow;
@@ -605,8 +606,13 @@ unsafe extern "C" fn get_junk_folder_sync(
     }
 }
 
-/// Gives the account's Sent and Drafts mailboxes to the account wizard: the
-/// vfunc of `camel_store_initial_setup_sync`.
+/// The setup keys of the Junk folder setting. Evolution writes them into the
+/// settings group of the account source.
+const SETUP_JUNK_FOLDER: &CStr = c"Backend:Jmap Backend:real-junk-path:s";
+const SETUP_USE_JUNK_FOLDER: &CStr = c"Backend:Jmap Backend:use-real-junk-path:b";
+
+/// Gives the account's Sent, Drafts and Junk mailboxes to the account wizard:
+/// the vfunc of `camel_store_initial_setup_sync`.
 ///
 /// This function opens no folder, unlike the three above. `out_save_setup` is
 /// a `GHashTable` that the Camel wrapper created (`g_str_hash`/`g_str_equal`
@@ -643,7 +649,9 @@ unsafe extern "C" fn initial_setup_sync(
             reconnect_if_dropped(store, instance, cancellable, error);
 
             let tree = match tree_holding(instance, |tree| {
-                tree.role(FolderRole::Sent).is_some() && tree.role(FolderRole::Drafts).is_some()
+                [FolderRole::Sent, FolderRole::Drafts, FolderRole::Junk]
+                    .iter()
+                    .all(|role| tree.role(*role).is_some())
             }) {
                 Ok(tree) => tree,
                 Err(failure) => return fail_bool(error, &failure, StoreError::to_gerror),
@@ -661,6 +669,11 @@ unsafe extern "C" fn initial_setup_sync(
                 FolderRole::Drafts,
                 CAMEL_STORE_SETUP_DRAFTS_FOLDER,
             );
+            save_role(out_save_setup, &tree, FolderRole::Junk, SETUP_JUNK_FOLDER);
+            // "Lookup Folders" of the Defaults page unticks the box first.
+            if tree.role(FolderRole::Junk).is_some() {
+                save_setup(out_save_setup, SETUP_USE_JUNK_FOLDER, c"true");
+            }
 
             GTRUE
         })
@@ -679,14 +692,23 @@ unsafe fn save_role(out: *mut GHashTable, tree: &FolderTree, role: FolderRole, k
     let Some(folder) = tree.role(role) else {
         return;
     };
-    let path = c_string(&folder.path);
+    // SAFETY: the contract above.
+    unsafe { save_setup(out, key, &c_string(&folder.path)) };
+}
+
+/// Inserts one entry into the setup table.
+///
+/// # Safety
+///
+/// As for [`save_role`].
+unsafe fn save_setup(out: *mut GHashTable, key: &CStr, value: &CStr) {
     // SAFETY: the contract above; both strings are new allocations that the
     // table owns.
     unsafe {
         g_hash_table_insert(
             out,
             g_strdup(key.as_ptr()).cast(),
-            g_strdup(path.as_ptr()).cast(),
+            g_strdup(value.as_ptr()).cast(),
         );
     }
 }

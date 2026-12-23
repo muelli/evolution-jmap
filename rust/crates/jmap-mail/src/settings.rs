@@ -41,9 +41,10 @@
 //! storage of their own, which is what Camel's providers do and what keeps the
 //! two doors — property and accessor — looking at one value instead of two.
 
-use std::ffi::CStr;
+use std::ffi::{CStr, CString};
 use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 use eds_sys::{
     CamelNetworkSecurityMethod, CamelNetworkSettings, CamelOfflineSettings,
@@ -55,25 +56,45 @@ use eds_sys::{
     camel_network_settings_set_security_method, camel_network_settings_set_user,
     camel_offline_settings_get_type,
 };
-use glib_sys::{GFALSE, GType};
+use glib_sys::{GFALSE, GTRUE, GType};
 use gobject_sys::{
-    G_PARAM_READWRITE, GObject, GObjectClass, GParamSpec, GValue, g_object_class_install_property,
-    g_object_class_override_property, g_param_spec_boolean, g_value_get_boolean, g_value_get_enum,
-    g_value_get_string, g_value_get_uint, g_value_set_boolean, g_value_set_enum, g_value_set_uint,
-    g_value_take_string,
+    G_PARAM_CONSTRUCT, G_PARAM_EXPLICIT_NOTIFY, G_PARAM_READWRITE, GObject, GObjectClass,
+    GParamSpec, GValue, g_object_class_install_property, g_object_class_override_property,
+    g_object_notify_by_pspec, g_param_spec_boolean, g_param_spec_string, g_value_get_boolean,
+    g_value_get_enum, g_value_get_string, g_value_get_uint, g_value_set_boolean, g_value_set_enum,
+    g_value_set_string, g_value_set_uint, g_value_take_string,
 };
+use jmap_backend_core::instance::Slot;
+use jmap_backend_core::marshal::read_string;
 use jmap_backend_core::subclass::{InterfaceDecl, ObjectSubclass, register_static};
 use jmap_backend_core::trampoline::{guard, log_critical};
 
 /// The instance struct. Every value of the `CamelNetworkSettings` interface
-/// is stored by the interface itself, in per-object data. `rebase_urls` is
-/// the one value this type stores on its own: the rebase opt-in has no
-/// interface to back it, so `jmap-backend-collection`'s `mail_child` module
-/// binds it here by plain property name instead.
+/// is stored by the interface itself, in per-object data. `rebase_urls` has
+/// no interface to back it, so `jmap-backend-collection`'s `mail_child` module
+/// binds it here by plain property name instead. `junk` has the settings of the
+/// Defaults page of Evolution.
 #[repr(C)]
 pub struct JmapSettings {
     parent: CamelOfflineSettings,
     rebase_urls: AtomicBool,
+    junk: Slot<Mutex<JunkFolders>>,
+}
+
+/// Where a message goes when the user marks it as junk or as not junk.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct JunkFolders {
+    /// Whether a message moves at all. If not, `use_not_junk` has no effect,
+    /// as for IMAPX.
+    pub use_junk: bool,
+    /// The Camel path of the Junk folder. `None` is the mailbox with the
+    /// `junk` role.
+    pub junk: Option<String>,
+    /// Whether `not_junk` is in use. If not, a message goes back to the
+    /// mailbox it came from.
+    pub use_not_junk: bool,
+    /// The Camel path of the folder for messages that are not junk.
+    pub not_junk: Option<String>,
 }
 
 /// The class struct, where the property overrides and the two accessors that
@@ -119,6 +140,14 @@ const PROP_REBASE_URLS: u32 = 6;
 /// the `jmap` protocol. `jmap-backend-collection`'s `mail_child` module binds
 /// the account's `[JMAP Rebase]` onto that mirrored property.
 const PROP_NAME_REBASE_URLS: &CStr = c"rebase-urls";
+
+/// The Defaults page of Evolution shows its Junk widgets for a settings class
+/// that has properties with these names. The IMAPX names and flags.
+const PROP_USE_REAL_JUNK_PATH: u32 = 7;
+const PROP_REAL_JUNK_PATH: u32 = 8;
+const PROP_USE_REAL_NOT_JUNK_PATH: u32 = 9;
+const PROP_REAL_NOT_JUNK_PATH: u32 = 10;
+const JUNK_FLAGS: u32 = G_PARAM_READWRITE | G_PARAM_CONSTRUCT | G_PARAM_EXPLICIT_NOTIFY;
 
 // SAFETY: both structs are #[repr(C)] and lead with the CamelOfflineSettings
 // instance and class structs, whose layouts eds-sys's tests/layout.rs checks
@@ -174,8 +203,86 @@ unsafe impl ObjectSubclass for JmapSettings {
                 G_PARAM_READWRITE,
             );
             g_object_class_install_property(object_class, PROP_REBASE_URLS, pspec);
+
+            // An account source with no key gets the default of the property.
+            for (id, name, default) in [
+                (PROP_USE_REAL_JUNK_PATH, c"use-real-junk-path", GTRUE),
+                (
+                    PROP_USE_REAL_NOT_JUNK_PATH,
+                    c"use-real-not-junk-path",
+                    GFALSE,
+                ),
+            ] {
+                let pspec = g_param_spec_boolean(
+                    name.as_ptr(),
+                    ptr::null(),
+                    ptr::null(),
+                    default,
+                    JUNK_FLAGS,
+                );
+                g_object_class_install_property(object_class, id, pspec);
+            }
+            for (id, name) in [
+                (PROP_REAL_JUNK_PATH, c"real-junk-path"),
+                (PROP_REAL_NOT_JUNK_PATH, c"real-not-junk-path"),
+            ] {
+                let pspec = g_param_spec_string(
+                    name.as_ptr(),
+                    ptr::null(),
+                    ptr::null(),
+                    ptr::null(),
+                    JUNK_FLAGS,
+                );
+                g_object_class_install_property(object_class, id, pspec);
+            }
         }
     }
+
+    unsafe fn instance_init(instance: *mut Self::Instance) {
+        // SAFETY: the instance is in construction, so this is the only
+        // reference to it.
+        unsafe { (*instance).junk.init(Mutex::default()) };
+    }
+
+    unsafe fn finalize(instance: *mut Self::Instance) {
+        // SAFETY: nothing can get to an instance in finalization.
+        unsafe { (*instance).junk.clear() };
+    }
+}
+
+impl JmapSettings {
+    /// Runs `with` on the locked junk settings.
+    fn junk<T>(&self, with: impl FnOnce(&mut JunkFolders) -> T) -> Option<T> {
+        let junk = self.junk.get()?;
+        Some(with(
+            &mut junk.lock().unwrap_or_else(PoisonError::into_inner),
+        ))
+    }
+
+    /// Changes one junk setting, and tells whether its value is new.
+    fn set_junk<T: PartialEq>(
+        &self,
+        field: impl FnOnce(&mut JunkFolders) -> &mut T,
+        value: T,
+    ) -> bool {
+        self.junk(|junk| {
+            let field = field(junk);
+            let changed = *field != value;
+            *field = value;
+            changed
+        })
+        .unwrap_or(false)
+    }
+}
+
+/// The text of a folder path. Evolution writes an empty string for no folder.
+///
+/// # Safety
+///
+/// `value` must be a live `GValue` that holds a string.
+unsafe fn folder_path(value: *const GValue) -> Option<String> {
+    // SAFETY: the contract above. `read_string` copies the text.
+    unsafe { read_string(g_value_get_string(value)) }.filter(|path| !path.is_empty())
 }
 
 /// Registers the settings type, or returns it if it is already registered.
@@ -197,7 +304,7 @@ unsafe extern "C" fn set_property(
     object: *mut GObject,
     id: u32,
     value: *mut GValue,
-    _pspec: *mut GParamSpec,
+    pspec: *mut GParamSpec,
 ) {
     guard("CamelJmapSettings::set_property", (), || {
         let settings = object.cast::<CamelNetworkSettings>();
@@ -229,6 +336,28 @@ unsafe extern "C" fn set_property(
                     .expect("object is a live instance by the contract above")
                     .rebase_urls
                     .store(g_value_get_boolean(value) != GFALSE, Ordering::Relaxed),
+                PROP_USE_REAL_JUNK_PATH
+                | PROP_REAL_JUNK_PATH
+                | PROP_USE_REAL_NOT_JUNK_PATH
+                | PROP_REAL_NOT_JUNK_PATH => {
+                    let Some(own) = object.cast::<JmapSettings>().as_ref() else {
+                        return;
+                    };
+                    let changed = match id {
+                        PROP_USE_REAL_JUNK_PATH => {
+                            own.set_junk(|j| &mut j.use_junk, g_value_get_boolean(value) != GFALSE)
+                        }
+                        PROP_REAL_JUNK_PATH => own.set_junk(|j| &mut j.junk, folder_path(value)),
+                        PROP_USE_REAL_NOT_JUNK_PATH => own.set_junk(
+                            |j| &mut j.use_not_junk,
+                            g_value_get_boolean(value) != GFALSE,
+                        ),
+                        _ => own.set_junk(|j| &mut j.not_junk, folder_path(value)),
+                    };
+                    if changed {
+                        g_object_notify_by_pspec(object, pspec);
+                    }
+                }
                 _ => log_critical(&format!(
                     "CamelJmapSettings has no property with id {id}; the value is dropped"
                 )),
@@ -277,6 +406,25 @@ unsafe extern "C" fn get_property(
                         .rebase_urls
                         .load(Ordering::Relaxed) as _,
                 ),
+                PROP_USE_REAL_JUNK_PATH | PROP_USE_REAL_NOT_JUNK_PATH => {
+                    let junk = junk_folders(object.cast());
+                    let on = match id {
+                        PROP_USE_REAL_JUNK_PATH => junk.use_junk,
+                        _ => junk.use_not_junk,
+                    };
+                    g_value_set_boolean(value, on.into());
+                }
+                PROP_REAL_JUNK_PATH | PROP_REAL_NOT_JUNK_PATH => {
+                    let junk = junk_folders(object.cast());
+                    let path = match id {
+                        PROP_REAL_JUNK_PATH => junk.junk,
+                        _ => junk.not_junk,
+                    };
+                    // The path came from a C string, so it has no NUL.
+                    let path = path.and_then(|path| CString::new(path).ok());
+                    // `g_value_set_string` copies the text.
+                    g_value_set_string(value, path.as_ref().map_or(ptr::null(), |p| p.as_ptr()));
+                }
                 _ => log_critical(&format!(
                     "CamelJmapSettings has no property with id {id}; nothing is read"
                 )),
@@ -312,4 +460,16 @@ pub unsafe fn rebase_urls(settings: *mut CamelSettings) -> bool {
             .rebase_urls
             .load(Ordering::Relaxed)
     }
+}
+
+/// The junk settings of an account.
+///
+/// # Safety
+///
+/// `settings` must be a valid instance of the type [`settings_type`] registers.
+pub unsafe fn junk_folders(settings: *mut CamelSettings) -> JunkFolders {
+    // SAFETY: the contract above.
+    unsafe { settings.cast::<JmapSettings>().as_ref() }
+        .and_then(|settings| settings.junk(|junk| junk.clone()))
+        .unwrap_or_default()
 }

@@ -21,6 +21,7 @@
 // properties, not the interface.
 
 use std::ffi::CStr;
+use std::path::Path;
 use std::ptr;
 
 use eds_sys::{
@@ -30,13 +31,17 @@ use eds_sys::{
     camel_network_settings_get_type, camel_network_settings_get_user,
     camel_network_settings_set_host, camel_network_settings_set_user,
     camel_offline_settings_get_type, camel_settings_clone, camel_settings_equal,
+    e_source_camel_generate_subtype, e_source_camel_get_extension_name,
+    e_source_camel_get_settings, e_source_get_extension,
 };
-use glib_sys::{GFALSE, GTRUE, gpointer};
+use glib_sys::{GFALSE, GTRUE, gboolean, gpointer};
 use gobject_sys::{
     GObject, g_object_class_find_property, g_object_get, g_object_new, g_object_set,
     g_object_unref, g_type_class_ref, g_type_class_unref, g_type_is_a,
 };
+use jmap_backend_core::source::RegistrySource;
 use jmap_backend_core::subclass::ObjectSubclass;
+use jmap_mail::provider::PROTOCOL;
 use jmap_mail::settings::{JmapSettings, rebase_urls, settings_type};
 use jmap_mail::store::store_type;
 
@@ -335,4 +340,171 @@ fn rebase_urls_set_by_name_reaches_the_accessor() {
 
         g_object_unref(settings.cast());
     }
+}
+
+/// The value of a boolean property, read by name as Evolution reads it.
+fn flag(settings: *mut CamelSettings, name: &CStr) -> bool {
+    assert_property(settings, name);
+    let mut value: gboolean = GFALSE;
+    // SAFETY: a live settings object that has this boolean property.
+    unsafe { g_object_get(settings.cast::<GObject>(), name.as_ptr(), &mut value, END) };
+    value != GFALSE
+}
+
+/// The value of a string property, read by name.
+fn text(settings: *mut CamelSettings, name: &CStr) -> Option<String> {
+    assert_property(settings, name);
+    let mut value: *mut i8 = ptr::null_mut();
+    // SAFETY: a live settings object that has this string property. The copy
+    // is owned here.
+    unsafe {
+        g_object_get(settings.cast::<GObject>(), name.as_ptr(), &mut value, END);
+        let text = (!value.is_null()).then(|| CStr::from_ptr(value).to_string_lossy().into_owned());
+        glib_sys::g_free(value.cast());
+        text
+    }
+}
+
+const END: *const i8 = ptr::null();
+
+fn assert_property(settings: *mut CamelSettings, name: &CStr) {
+    // SAFETY: a live GObject, thus a live class, and a NUL-terminated name.
+    unsafe {
+        let class = g_type_class_ref(settings_type()).cast::<gobject_sys::GObjectClass>();
+        let pspec = g_object_class_find_property(class, name.as_ptr());
+        g_type_class_unref(class.cast());
+        assert!(
+            !settings.is_null() && !pspec.is_null(),
+            "no {name:?} property"
+        );
+    }
+}
+
+fn set_text(settings: *mut CamelSettings, name: &CStr, value: &CStr) {
+    assert_property(settings, name);
+    // SAFETY: a live settings object that has this string property.
+    unsafe {
+        g_object_set(
+            settings.cast::<GObject>(),
+            name.as_ptr(),
+            value.as_ptr(),
+            END,
+        );
+    }
+}
+
+fn set_flag(settings: *mut CamelSettings, name: &CStr, value: bool) {
+    assert_property(settings, name);
+    // SAFETY: a live settings object that has this boolean property.
+    unsafe {
+        g_object_set(
+            settings.cast::<GObject>(),
+            name.as_ptr(),
+            gboolean::from(value),
+            END,
+        );
+    }
+}
+
+/// The Defaults page of Evolution finds its Junk widgets by these names, the
+/// names that IMAPX uses.
+#[test]
+fn the_junk_folder_is_on_with_no_path_and_the_not_junk_folder_is_off() {
+    let settings = new_settings();
+
+    assert!(flag(settings, c"use-real-junk-path"));
+    assert_eq!(text(settings, c"real-junk-path"), None);
+    assert!(!flag(settings, c"use-real-not-junk-path"));
+    assert_eq!(text(settings, c"real-not-junk-path"), None);
+
+    // SAFETY: the one reference of this test.
+    unsafe { g_object_unref(settings.cast()) };
+}
+
+/// Camel clones and compares the settings through their properties.
+#[test]
+fn the_junk_settings_survive_a_clone_and_count_in_a_comparison() {
+    let settings = new_settings();
+    set_flag(settings, c"use-real-junk-path", false);
+    set_text(settings, c"real-junk-path", c"System/Spam");
+    set_flag(settings, c"use-real-not-junk-path", true);
+    set_text(settings, c"real-not-junk-path", c"Checked");
+
+    // SAFETY: a live settings object; the clone is owned here.
+    let clone = unsafe { camel_settings_clone(settings) };
+    assert!(!flag(clone, c"use-real-junk-path"));
+    assert_eq!(
+        text(clone, c"real-junk-path").as_deref(),
+        Some("System/Spam")
+    );
+    assert!(flag(clone, c"use-real-not-junk-path"));
+    assert_eq!(
+        text(clone, c"real-not-junk-path").as_deref(),
+        Some("Checked")
+    );
+
+    // The folder button of Evolution writes an empty string for no folder.
+    set_text(clone, c"real-junk-path", c"");
+    assert_eq!(text(clone, c"real-junk-path"), None);
+    // SAFETY: two live settings objects, and one reference to each.
+    unsafe {
+        assert_eq!(camel_settings_equal(settings, clone), GFALSE);
+        g_object_unref(clone.cast());
+        g_object_unref(settings.cast());
+    }
+}
+
+/// The settings of an account source loaded from a file with this
+/// `[Jmap Backend]` group, as the registry and Evolution load it.
+fn settings_from_file(name: &str, group: &str, check: impl FnOnce(*mut CamelSettings)) {
+    let directory = std::env::temp_dir().join(format!("jmap-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).expect("a directory for the source");
+    let path = directory.join("account.source");
+    let content = format!("[Data Source]\nDisplayName=Mail\nEnabled=true\n\n{group}");
+    std::fs::write(&path, content).expect("the source file");
+    let source = RegistrySource::load(Path::new(&path));
+    // SAFETY: a protocol name and a settings type of the process, and a live
+    // source that owns the extension and the settings object.
+    unsafe {
+        e_source_camel_generate_subtype(PROTOCOL.as_ptr(), settings_type());
+        let extension = e_source_camel_get_extension_name(PROTOCOL.as_ptr());
+        let extension = e_source_get_extension(source.as_ptr(), extension);
+        assert!(!extension.is_null(), "no settings extension");
+        check(e_source_camel_get_settings(extension.cast()));
+    }
+    std::fs::remove_dir_all(&directory).expect("the directory of this test");
+}
+
+/// Both cases in one test: the subtype must not be generated on two threads.
+#[test]
+fn the_junk_settings_come_from_the_account_source() {
+    // An account that an older version made has no junk keys.
+    settings_from_file(
+        "old",
+        "[Jmap Backend]\nStaySynchronized=true\n",
+        |settings| {
+            assert!(flag(settings, c"use-real-junk-path"));
+            assert_eq!(text(settings, c"real-junk-path").unwrap_or_default(), "");
+            assert!(!flag(settings, c"use-real-not-junk-path"));
+            assert_eq!(
+                text(settings, c"real-not-junk-path").unwrap_or_default(),
+                ""
+            );
+        },
+    );
+
+    let group = "[Jmap Backend]\nUseRealJunkPath=false\nRealJunkPath=System/Spam\n\
+                 UseRealNotJunkPath=true\nRealNotJunkPath=Checked\n";
+    settings_from_file("new", group, |settings| {
+        assert!(!flag(settings, c"use-real-junk-path"));
+        assert_eq!(
+            text(settings, c"real-junk-path").as_deref(),
+            Some("System/Spam")
+        );
+        assert!(flag(settings, c"use-real-not-junk-path"));
+        assert_eq!(
+            text(settings, c"real-not-junk-path").as_deref(),
+            Some("Checked")
+        );
+    });
 }
