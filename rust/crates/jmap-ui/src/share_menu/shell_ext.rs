@@ -21,9 +21,9 @@
 //! folder again only after the activation. Thus the collection is the
 //! selected folder of the tree.
 
+use std::collections::BTreeMap;
 use std::ffi::{CStr, CString, c_char, c_int};
 use std::ptr;
-use std::sync::Arc;
 
 use eds_sys::{
     CamelStore, E_SOURCE_EXTENSION_ADDRESS_BOOK, E_SOURCE_EXTENSION_CALENDAR,
@@ -39,19 +39,22 @@ use evo_sys::{
     e_ui_action_group_get_action, e_ui_action_set_visible, e_ui_manager_add_actions_with_eui_data,
     e_ui_manager_get_action_group, em_folder_tree_get_selected,
 };
-use glib_sys::{GFALSE, GTRUE, GType, g_list_free_full, gpointer};
+use glib_sys::{
+    GFALSE, GTRUE, GType, g_list_free_full, g_variant_get_child_value, g_variant_get_string,
+    g_variant_is_of_type, g_variant_n_children, g_variant_type_free, g_variant_type_new,
+    g_variant_unref, gpointer,
+};
 use gobject_sys::{
-    G_TYPE_OBJECT, GObject, GObjectClass, GValue, g_object_class_find_property,
+    G_TYPE_OBJECT, G_TYPE_VARIANT, GObject, GObjectClass, GValue, g_object_class_find_property,
     g_object_get_property, g_object_ref, g_object_unref, g_signal_connect_data,
-    g_signal_emit_by_name, g_value_dup_object, g_value_init, g_value_unset,
+    g_signal_emit_by_name, g_value_dup_object, g_value_get_variant, g_value_init, g_value_unset,
 };
 use jmap_backend_core::callback::gcallback;
 use jmap_backend_core::extension::{Extension, ExtensionObject};
 use jmap_backend_core::i18n::{N_, translate_static};
-use jmap_backend_core::marshal::{checked_borrow, extension_if_present, read_string, take_string};
+use jmap_backend_core::marshal::{extension_if_present, read_string, take_string};
 use jmap_backend_core::trampoline::guard;
-use jmap_mail::store::{JmapStore, registered_store_type};
-use jmap_mail_sync::FolderTree;
+use jmap_mail::shareable::{PROPERTY_NAME, VALUE_TYPE as SHAREABLE_TYPE};
 
 use crate::open_folder::folder_tree_of;
 use crate::share_menu::request::{self, ShareRequest};
@@ -324,9 +327,9 @@ unsafe fn target_of(view: *mut EShellView) -> Option<(ShareRequest, *mut ESource
 /// `view` must be a live mail shell view. Call on the main loop.
 unsafe fn selected_folder_target(view: *mut EShellView) -> Option<(ShareRequest, *mut ESource)> {
     // SAFETY: the contract of this function. This code releases the tree,
-    // the store and the outputs of `em_folder_tree_get_selected`. The type
-    // check makes the store borrow sound. The shell owns its registry. The
-    // caller owns the returned account reference.
+    // the store and the outputs of `em_folder_tree_get_selected`. The store
+    // is live until its release. The shell owns its registry. The caller
+    // owns the returned account reference.
     unsafe {
         let tree = folder_tree_of(view)?;
         let mut store: *mut CamelStore = ptr::null_mut();
@@ -337,7 +340,7 @@ unsafe fn selected_folder_target(view: *mut EShellView) -> Option<(ShareRequest,
         if store.is_null() {
             return None;
         }
-        let folders = held_folders_of(store);
+        let folders = shareable_folders_of(store);
         let uid =
             read_string(camel_service_get_uid(store.cast())).and_then(|uid| CString::new(uid).ok());
         g_object_unref(store.cast());
@@ -364,19 +367,83 @@ unsafe fn selected_folder_target(view: *mut EShellView) -> Option<(ShareRequest,
     }
 }
 
-/// The folder tree that `store` holds, or `None` if it is not a JMAP store.
+/// The shareable folders of `store`: the Camel path and the mailbox id of
+/// each. `None` if it is not a JMAP store or it has no folder listing.
 ///
-/// The Camel provider registers the store type. This module only looks it up.
-/// A registration here gives the type the class functions of this module.
+/// The store gives them in its `jmap-shareable-folders` property. The
+/// provider can come from another build than this module, so this code
+/// reads only that property, not the Rust fields of the store.
 ///
 /// # Safety
 ///
 /// `store` must be NULL or a live `CamelStore`. Call on the main loop.
-pub unsafe fn held_folders_of(store: *mut CamelStore) -> Option<Arc<FolderTree>> {
-    let gtype = registered_store_type()?;
-    // SAFETY: the contract of this function. The type check makes the borrow sound.
+pub unsafe fn shareable_folders_of(store: *mut CamelStore) -> Option<BTreeMap<String, String>> {
+    if store.is_null() {
+        return None;
+    }
+    let object = store.cast::<GObject>();
+    // SAFETY: the contract of this function. The code checks the name and
+    // the type of the property before the read. The value owns one variant
+    // reference, which `g_value_unset` releases after the copy.
     unsafe {
-        checked_borrow::<CamelStore, JmapStore>(store, gtype).and_then(JmapStore::held_folders)
+        let class = (*object).g_type_instance.g_class.cast::<GObjectClass>();
+        let pspec = g_object_class_find_property(class, PROPERTY_NAME.as_ptr());
+        if pspec.is_null() || (*pspec).value_type != G_TYPE_VARIANT {
+            return None;
+        }
+        let mut value: GValue = std::mem::zeroed();
+        g_value_init(&mut value, G_TYPE_VARIANT);
+        g_object_get_property(object, PROPERTY_NAME.as_ptr(), &mut value);
+        let folders = string_pairs(g_value_get_variant(&value));
+        g_value_unset(&mut value);
+        folders
+    }
+}
+
+/// The pairs of an `a{ss}` variant, or `None` if `variant` is NULL or of
+/// another type.
+///
+/// # Safety
+///
+/// `variant` must be NULL or a live variant.
+unsafe fn string_pairs(variant: *mut glib_sys::GVariant) -> Option<BTreeMap<String, String>> {
+    if variant.is_null() {
+        return None;
+    }
+    // SAFETY: the contract of this function. Each child is a new reference,
+    // which the code releases after it copies the strings.
+    unsafe {
+        let pairs_type = g_variant_type_new(SHAREABLE_TYPE.as_ptr());
+        let matches = g_variant_is_of_type(variant, pairs_type);
+        g_variant_type_free(pairs_type);
+        if matches == GFALSE {
+            return None;
+        }
+        let mut pairs = BTreeMap::new();
+        for index in 0..g_variant_n_children(variant) {
+            let entry = g_variant_get_child_value(variant, index);
+            let path = string_child(entry, 0);
+            let id = string_child(entry, 1);
+            g_variant_unref(entry);
+            pairs.insert(path, id);
+        }
+        Some(pairs)
+    }
+}
+
+/// A copy of the string child at `index` of `entry`.
+///
+/// # Safety
+///
+/// `entry` must be a live variant with a string child at `index`.
+unsafe fn string_child(entry: *mut glib_sys::GVariant, index: usize) -> String {
+    // SAFETY: the contract of this function. The string belongs to the
+    // child, which the code releases after the copy.
+    unsafe {
+        let child = g_variant_get_child_value(entry, index);
+        let text = read_string(g_variant_get_string(child, ptr::null_mut())).unwrap_or_default();
+        g_variant_unref(child);
+        text
     }
 }
 

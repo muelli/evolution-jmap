@@ -12,7 +12,7 @@ use eds_sys::{
     CamelProvider, CamelStore, CamelStoreClass, camel_session_get_type, camel_store_get_type,
 };
 use gobject_sys::{g_object_new, g_object_unref, g_type_from_name, g_type_register_static_simple};
-use jmap_ui::share_menu::shell_ext::held_folders_of;
+use jmap_ui::share_menu::shell_ext::shareable_folders_of;
 
 /// A store of another provider, with no JMAP account in the process. Then
 /// the provider registers the type, and the lookup finds it.
@@ -57,7 +57,7 @@ fn a_folder_of_another_store_does_not_register_the_jmap_store_type() {
         assert!(!store.is_null(), "no store");
 
         assert!(
-            held_folders_of(store).is_none(),
+            shareable_folders_of(store).is_none(),
             "another store has JMAP folders"
         );
         assert_eq!(

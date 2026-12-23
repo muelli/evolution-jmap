@@ -11,8 +11,8 @@
 //! outlives the emission.
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 
-use jmap_mail_sync::{FolderTree, is_synthetic_folder_id};
 use jmap_proto::Id;
 
 use crate::sharing::model::{CollectionKey, CollectionKind};
@@ -59,29 +59,21 @@ pub fn share_request(
 /// The request for the mail folder at the Camel path `path` of a JMAP store,
 /// or `None` if "Share…" does not apply to it.
 ///
-/// `folders` is the folder tree that the store holds. `parent` is the uid of
-/// the collection source of the mail account. A folder of a shared account
-/// and the headings above the shared folders are not folders of the account.
-/// A folder with `mayShare: false` gets no request. An absent `mayShare`
-/// gives a request, as on the Sharing page.
+/// `shareable` maps the Camel path of each shareable folder of the store to
+/// its mailbox id. `parent` is the uid of the collection source of the mail
+/// account.
 pub fn mail_folder_request(
-    folders: &FolderTree,
+    shareable: &BTreeMap<String, String>,
     path: &str,
     parent: Option<&str>,
 ) -> Option<ShareRequest> {
     let parent = parent.filter(|uid| !uid.is_empty())?;
-    let folder = folders.find(path)?;
-    if folder.account_id.is_some()
-        || is_synthetic_folder_id(&folder.id)
-        || folder.may_share == Some(false)
-    {
-        return None;
-    }
+    let id = shareable.get(path)?;
     Some(ShareRequest {
         collection_uid: parent.to_owned(),
         key: CollectionKey {
             kind: CollectionKind::MailFolder,
-            id: folder.id.clone(),
+            id: Id::new(id),
         },
     })
 }
@@ -199,8 +191,9 @@ mod tests {
         }
     }
 
-    fn folders() -> FolderTree {
-        use jmap_mail_sync::SharedMailAccount;
+    /// The shareable folders of a tree with own, shared and refused folders.
+    fn folders() -> BTreeMap<String, String> {
+        use jmap_mail_sync::{FolderTree, SharedMailAccount};
         use jmap_proto::mail::{Mailbox, MailboxRights};
 
         let own = FolderTree::from_mailboxes(&[
@@ -215,14 +208,18 @@ mod tests {
         .expect("own tree");
         let shared = FolderTree::from_mailboxes(&[Mailbox::new("Team").with_id("M-team")])
             .expect("shared tree");
-        own.merge_shared(&[(
+        let tree = own.merge_shared(&[(
             SharedMailAccount {
                 id: Id::new("A-bob"),
                 name: "Bob".to_owned(),
                 read_only: false,
             },
             shared,
-        )])
+        )]);
+        assert!(tree.find("Shared/Bob/Team").is_some(), "no shared folder");
+        tree.shareable()
+            .map(|folder| (folder.path.clone(), folder.id.as_str().to_owned()))
+            .collect()
     }
 
     #[test]
@@ -246,8 +243,6 @@ mod tests {
     #[test]
     fn other_mail_folders_give_no_request() {
         let folders = folders();
-        let paths: Vec<String> = folders.iter().map(|folder| folder.path.clone()).collect();
-        assert!(paths.contains(&"Shared/Bob/Team".to_owned()), "{paths:?}");
         for (case, path, parent) in [
             ("a shared folder", "Shared/Bob/Team", Some("collection-1")),
             ("the owner heading", "Shared/Bob", Some("collection-1")),
