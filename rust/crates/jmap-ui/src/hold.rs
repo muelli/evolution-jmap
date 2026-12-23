@@ -9,7 +9,8 @@
 //! qdata after the dialog uses freed memory. [`Hold`] keeps the object and
 //! its qdata until the caller ends. [`Hold::disposed`] tells the caller if a
 //! destroy ran in the meantime: then the children of the widget are gone.
-//! [`Hold::destroy`] destroys a widget only once.
+//! [`Hold::destroy`] destroys the widget at the end, also after a destroy
+//! in the nested loop.
 
 use gobject_sys::{GObject, g_object_ref, g_object_run_dispose, g_object_unref};
 use jmap_backend_core::weak::WeakBackend;
@@ -48,9 +49,9 @@ impl Hold {
             .is_none()
     }
 
-    /// Destroys the object, unless a destroy already ran, then ends the hold.
-    /// Use it for a dialog after `gtk_dialog_run`: something else can destroy
-    /// the dialog in the nested loop.
+    /// Destroys the object, then ends the hold. Use it for a dialog after
+    /// `gtk_dialog_run`. If a destroy already ran in the nested loop, the
+    /// hold kept the object, so the second destroy is on a live object.
     pub fn destroy(mut self) {
         self.destroy = true;
     }
@@ -58,13 +59,12 @@ impl Hold {
 
 impl Drop for Hold {
     fn drop(&mut self) {
-        let destroy = self.destroy && !self.disposed();
         // Clear the weak reference before the object can finalize.
         drop(self.weak.take());
         // SAFETY: `new` took this reference, thus the object is live. For a
         // GTK 3 widget, `gtk_widget_destroy` is `g_object_run_dispose`.
         unsafe {
-            if destroy {
+            if self.destroy {
                 g_object_run_dispose(self.object);
             }
             g_object_unref(self.object.cast());
@@ -122,8 +122,8 @@ mod tests {
         DESTROYS.fetch_add(1, Ordering::SeqCst);
     }
 
-    /// Emits of "destroy" on a new window: one by `before`, if set, then one
-    /// for each destroy that [`Hold::destroy`] runs. `None` without a display.
+    /// The emits of "destroy" on a new window, with a destroy before
+    /// [`Hold::destroy`] if `before` is set. `None` without a display.
     fn destroys_of_a_window(before: bool) -> Option<usize> {
         unsafe extern "C" {
             fn gtk_init_check(
@@ -170,12 +170,13 @@ mod tests {
         });
     }
 
-    /// `destroy` does not destroy a widget a second time.
+    /// A second destroy of a widget emits no second "destroy": GTK 3
+    /// removes the signal handlers of a widget in its first destroy.
     #[test]
-    fn destroy_skips_a_widget_that_was_destroyed_already() {
+    fn destroy_after_a_destroy_emits_no_second_destroy_signal() {
         crate::gtk_test_main::run(|| {
             if let Some(destroys) = destroys_of_a_window(true) {
-                assert_eq!(destroys, 1, "the hold destroyed the window again");
+                assert_eq!(destroys, 1, "the second destroy emitted again");
             }
         });
     }
