@@ -325,6 +325,54 @@ fn restore_overwritten(edited: &mut [InlineAttachment], base: &[InlineAttachment
     }
 }
 
+/// The files of the base, each one taken by at most one file of the server or
+/// of the edited copy.
+struct BaseFiles<'a> {
+    files: &'a [InlineAttachment],
+    taken: Vec<bool>,
+}
+
+impl<'a> BaseFiles<'a> {
+    fn new(files: Option<&'a [InlineAttachment]>) -> Self {
+        let files = files.unwrap_or_default();
+        Self {
+            files,
+            taken: vec![false; files.len()],
+        }
+    }
+
+    /// Takes the first free base file that `matches` accepts.
+    fn take_first(&mut self, matches: impl Fn(&InlineAttachment) -> bool) -> bool {
+        let found = (0..self.files.len()).find(|&at| !self.taken[at] && matches(&self.files[at]));
+        if let Some(at) = found {
+            self.taken[at] = true;
+        }
+        found.is_some()
+    }
+
+    /// Takes a free base file with this link key, content and title.
+    fn take_keyed(&mut self, key: &str, data: &[u8], name: &str) -> bool {
+        self.take_first(|b| {
+            b.key.as_deref() == Some(key) && b.data == data && b.effective_filename() == name
+        })
+    }
+
+    /// Takes a free base file with this content and title, with any link key.
+    fn take(&mut self, data: &[u8], name: &str) -> bool {
+        self.take_first(|b| b.data == data && b.effective_filename() == name)
+    }
+
+    /// The link keys of the base files that nothing took.
+    fn untaken_keys(&self) -> BTreeSet<&'a str> {
+        self.files
+            .iter()
+            .zip(&self.taken)
+            .filter(|(_, taken)| !**taken)
+            .filter_map(|(file, _)| file.key.as_deref())
+            .collect()
+    }
+}
+
 /// Computes `links` patch entries for added and removed file attachments on an edit.
 ///
 /// Matches unchanged attachments by `(key, data, title)` first, then by
@@ -398,24 +446,24 @@ pub fn patch_attachments(
         }
     }
 
-    // Each base file pairs with at most one server file. The matched pairs
-    // take their base file first.
-    let mut consumed_base = vec![false; base_inline.as_ref().map_or(0, Vec::len)];
-    let mut take_base = |data: &[u8], name: &str| -> bool {
-        let Some(base_list) = &base_inline else {
-            return false;
-        };
-        let found = base_list.iter().enumerate().position(|(bi, b)| {
-            !consumed_base[bi] && b.data == data && b.effective_filename() == name
-        });
-        if let Some(bi) = found {
-            consumed_base[bi] = true;
-        }
-        found.is_some()
-    };
-    for (ei, att) in edited_inline.iter().enumerate() {
-        if matched_edited[ei] {
-            take_base(&att.data, &att.effective_filename());
+    // Each base file pairs with at most one server file. A pair with the same
+    // link key comes first, so a copy of another client keeps its own link.
+    let mut bases = BaseFiles::new(base_inline.as_deref());
+    let keyed_server: Vec<bool> = server_blobs
+        .iter()
+        .map(|sb| bases.take_keyed(&sb.key, &sb.data, title_of(sb)))
+        .collect();
+    let gone_edited: Vec<bool> = edited_inline
+        .iter()
+        .enumerate()
+        .map(|(ei, att)| match (matched_edited[ei], att.key.as_deref()) {
+            (false, Some(key)) => bases.take_keyed(key, &att.data, &att.effective_filename()),
+            _ => false,
+        })
+        .collect();
+    for (si, sb) in server_blobs.iter().enumerate() {
+        if matched_server[si] && !keyed_server[si] {
+            bases.take(&sb.data, title_of(sb));
         }
     }
 
@@ -428,7 +476,7 @@ pub fn patch_attachments(
         }
         let shown = match &base_inline {
             None => received,
-            Some(_) => take_base(&sb.data, title_of(sb)),
+            Some(_) => keyed_server[si] || bases.take(&sb.data, title_of(sb)),
         };
         if shown {
             to_remove.push(sb.key.clone());
@@ -437,11 +485,11 @@ pub fn patch_attachments(
 
     let mut to_add: Vec<&InlineAttachment> = Vec::new();
     for (ei, att) in edited_inline.iter().enumerate() {
-        if matched_edited[ei] {
+        if matched_edited[ei] || gone_edited[ei] {
             continue;
         }
         // A file in base that the server no longer holds: another client removed it.
-        if !take_base(&att.data, &att.effective_filename()) {
+        if !bases.take(&att.data, &att.effective_filename()) {
             to_add.push(att);
         }
     }
@@ -449,13 +497,7 @@ pub fn patch_attachments(
     // A base file that is not in the edited copy and not unchanged on the
     // server: the user removed it. A server file under its key that the loops
     // above kept is a replacement or a rename by a different client.
-    let removed_keys: BTreeSet<&str> = base_inline
-        .iter()
-        .flatten()
-        .zip(&consumed_base)
-        .filter(|(_, consumed)| !**consumed)
-        .filter_map(|(file, _)| file.key.as_deref())
-        .collect();
+    let removed_keys = bases.untaken_keys();
     let changed_elsewhere: Vec<String> = server_blobs
         .iter()
         .enumerate()

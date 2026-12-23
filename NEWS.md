@@ -11,6 +11,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 `0.8.2-rc2` (2026-12-16) is the second.
 `0.8.2-rc3` (2026-12-22) is the third.
 
+- When another client added a second copy of a file to an event, and the
+  user then removed the file in Evolution, the save could remove the copy
+  of the other client and keep the old file. Now the save removes the file
+  that the user saw.
 - A save of an event could undo a change to a file attachment. This
   happened when two files had names with different symbols that are not
   ASCII, for example `★.txt` and `☀.txt`, and the user put the content of

@@ -922,7 +922,7 @@ fn the_user_removes_a_file_that_another_client_attached_a_second_time() {
     );
 
     // The user removed the one copy they saw; the copy of the other client stays.
-    assert_eq!(link_keys(&fixture, &id).len(), 1);
+    assert_eq!(link_keys(&fixture, &id), ["b1"]);
 }
 
 #[test]
@@ -1134,5 +1134,27 @@ fn a_file_replaced_by_a_copy_of_a_file_with_another_unsafe_name_keeps_the_new_co
     assert!(
         files.iter().all(|file| file.data == b"draft two"),
         "{files:?}"
+    );
+}
+
+#[test]
+fn the_user_removes_a_file_and_the_copy_that_another_client_added_first_stays() {
+    let fixture = Fixture::start();
+    let (id, base) = seed_with_attachment(&fixture, "Minutes", b"draft one");
+    let mut copy = fixture.event(&id).links.unwrap()["a1"].clone();
+    copy["cid"] = json!("new@example.org");
+    fixture.patch(&id, json!({ "links/a0": copy }));
+
+    save_edit(
+        &fixture,
+        &id,
+        &base,
+        &ical_without_attach(id.as_str(), "Minutes"),
+    );
+
+    assert_eq!(link_keys(&fixture, &id), ["a0"]);
+    assert_eq!(
+        fixture.event(&id).links.unwrap()["a0"]["cid"],
+        "new@example.org"
     );
 }
