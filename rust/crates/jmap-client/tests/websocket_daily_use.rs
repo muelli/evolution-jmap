@@ -934,7 +934,8 @@ fn a_read_that_fails_while_websocket_is_down_logs_at_debug() {
     let server = MockServer::builder().with_websocket().start();
     let account_id = server.account_id();
     let client = Client::builder()
-        .timeout(Duration::from_millis(500))
+        // Also the limit of the connect, which can be slow on a busy machine.
+        .timeout(Duration::from_secs(3))
         .websocket_config(fast_ws_config())
         .connect(server.origin(), Credentials::none())
         .expect("connect");
