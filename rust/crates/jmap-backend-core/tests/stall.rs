@@ -83,28 +83,21 @@ fn under_thread_sanitizer() -> bool {
 #[test]
 fn a_stall_over_the_limit_is_reported_with_its_duration_and_the_blocked_stack() {
     let _one = one_watchdog();
-    // SAFETY: a new context, owned by this test.
-    let context = unsafe { g_main_context_new() };
-    let (sender, stalls) = mpsc::channel::<Stall>();
-    // SAFETY: this thread iterates `context` until the watchdog stops.
-    let watchdog = unsafe {
-        stall::watch(context, LIMIT, move |stall| {
-            let _ = sender.send(stall);
-        })
-    }
-    .expect("the watchdog starts");
+    let watched = watched(LIMIT);
+    let context = watched.context;
 
     iterate_for(context, Duration::from_millis(300));
     add_idle(context, pause_briefly);
     iterate_for(context, Duration::from_millis(300));
     assert!(
-        stalls.try_recv().is_err(),
+        watched.stalls.try_recv().is_err(),
         "a loop that runs, or pauses under the limit, has no stall"
     );
 
     add_idle(context, block_once);
     iterate_for(context, BLOCK + Duration::from_millis(300));
-    let stall = stalls
+    let stall = watched
+        .stalls
         .recv_timeout(Duration::from_secs(2))
         .expect("the blocked loop is reported");
     assert!(
@@ -132,11 +125,10 @@ fn a_stall_over_the_limit_is_reported_with_its_duration_and_the_blocked_stack() 
             stall.frames
         );
     }
-    assert!(stalls.try_recv().is_err(), "one stall gives one report");
-
-    watchdog.stop();
-    // SAFETY: the watchdog removed its source; nothing else holds the context.
-    unsafe { g_main_context_unref(context) };
+    assert!(
+        watched.stalls.try_recv().is_err(),
+        "one stall gives one report"
+    );
 }
 
 /// Runs one dispatch of `context`. It waits for a source to be ready.
@@ -145,26 +137,42 @@ fn dispatch_once(context: *mut GMainContext) {
     unsafe { g_main_context_iteration(context, GTRUE) };
 }
 
-/// Starts a watchdog on a new context that sends each stall to the receiver.
-fn watched(limit: Duration) -> (*mut GMainContext, stall::Watchdog, mpsc::Receiver<Stall>) {
+/// A watchdog on a new context that sends each stall to `stalls`.
+/// The drop stops the watchdog, also when the test fails.
+struct Watched {
+    context: *mut GMainContext,
+    watchdog: Option<stall::Watchdog>,
+    stalls: mpsc::Receiver<Stall>,
+}
+
+impl Drop for Watched {
+    fn drop(&mut self) {
+        if let Some(watchdog) = self.watchdog.take() {
+            watchdog.stop();
+        }
+        // SAFETY: the watchdog removed its source; nothing else holds the context.
+        unsafe { g_main_context_unref(self.context) };
+    }
+}
+
+/// Starts a watchdog on a new context.
+fn watched(limit: Duration) -> Watched {
     // SAFETY: a new context, owned by the test.
     let context = unsafe { g_main_context_new() };
     let (sender, stalls) = mpsc::channel::<Stall>();
-    // SAFETY: the test thread iterates `context` until the watchdog stops.
+    // SAFETY: the test thread iterates `context` until the drop of `Watched` stops the watchdog.
     let watchdog = unsafe {
         stall::watch(context, limit, move |stall| {
             let _ = sender.send(stall);
         })
-    }
-    .expect("the watchdog starts");
-    (context, watchdog, stalls)
-}
-
-/// Stops the watchdog and releases its context.
-fn finish(context: *mut GMainContext, watchdog: stall::Watchdog) {
-    watchdog.stop();
-    // SAFETY: the watchdog removed its source; nothing else holds the context.
-    unsafe { g_main_context_unref(context) };
+    };
+    let watched = Watched {
+        context,
+        watchdog,
+        stalls,
+    };
+    assert!(watched.watchdog.is_some(), "the watchdog starts");
+    watched
 }
 
 /// The time before the loop runs for the first time is not a stall.
@@ -172,16 +180,15 @@ fn finish(context: *mut GMainContext, watchdog: stall::Watchdog) {
 #[test]
 fn the_time_before_the_first_beat_is_not_a_stall() {
     let _one = one_watchdog();
-    let (context, watchdog, stalls) = watched(LIMIT);
+    let watched = watched(LIMIT);
+    let context = watched.context;
 
     std::thread::sleep(BLOCK);
     iterate_for(context, Duration::from_millis(300));
     assert!(
-        stalls.try_recv().is_err(),
+        watched.stalls.try_recv().is_err(),
         "a loop that started late has no stall"
     );
-
-    finish(context, watchdog);
 }
 
 /// A beat comes once in each interval, so the reported stall excludes one interval.
@@ -192,14 +199,16 @@ fn the_reported_duration_excludes_the_expected_interval() {
     let interval = limit / 4;
     let block = Duration::from_secs(2);
     let _one = one_watchdog();
-    let (context, watchdog, stalls) = watched(limit);
+    let watched = watched(limit);
+    let context = watched.context;
 
     // The block starts directly after a beat, so the gap is the block plus a few milliseconds.
     dispatch_once(context);
     dispatch_once(context);
     std::thread::sleep(block);
     dispatch_once(context);
-    let stall = stalls
+    let stall = watched
+        .stalls
         .recv_timeout(Duration::from_secs(2))
         .expect("the blocked loop is reported");
     assert!(
@@ -208,8 +217,6 @@ fn the_reported_duration_excludes_the_expected_interval() {
         block - interval,
         stall.duration
     );
-
-    finish(context, watchdog);
 }
 
 #[test]
@@ -304,19 +311,22 @@ fn a_stall_reports_the_major_page_faults_of_the_loop_thread() {
         return;
     };
     let _one = one_watchdog();
-    let (context, watchdog, stalls) = watched(LIMIT);
+    let watched = watched(LIMIT);
+    let context = watched.context;
 
     iterate_for(context, Duration::from_millis(300));
     add_idle(context, block_once);
     iterate_for(context, BLOCK + Duration::from_millis(300));
-    let plain = stalls
+    let plain = watched
+        .stalls
         .recv_timeout(Duration::from_secs(2))
         .expect("the blocked loop is reported");
 
     COLD_PAGE.store(page.address.cast(), std::sync::atomic::Ordering::Release);
     add_idle(context, read_cold_page_and_block);
     iterate_for(context, BLOCK + Duration::from_millis(300));
-    let paging = stalls
+    let paging = watched
+        .stalls
         .recv_timeout(Duration::from_secs(2))
         .expect("the blocked loop is reported");
     drop(page);
@@ -326,7 +336,6 @@ fn a_stall_reports_the_major_page_faults_of_the_loop_thread() {
         paging.major_faults >= 1,
         "the read of a page that is not in memory is a major fault: {paging:?}"
     );
-    finish(context, watchdog);
 }
 
 /// The first report counts only the faults after the first beat. The faults
@@ -341,13 +350,15 @@ fn the_first_report_counts_no_page_fault_from_before_the_watchdog() {
     let _ = unsafe { std::ptr::read_volatile(page.address.cast::<u8>()) };
     drop(page);
     let _one = one_watchdog();
-    let (context, watchdog, stalls) = watched(LIMIT);
+    let watched = watched(LIMIT);
+    let context = watched.context;
 
     std::thread::sleep(BLOCK);
     iterate_for(context, Duration::from_millis(300));
     add_idle(context, block_once);
     iterate_for(context, BLOCK + Duration::from_millis(300));
-    let first = stalls
+    let first = watched
+        .stalls
         .recv_timeout(Duration::from_secs(2))
         .expect("the blocked loop is reported");
 
@@ -355,5 +366,16 @@ fn the_first_report_counts_no_page_fault_from_before_the_watchdog() {
         first.major_faults, 0,
         "the read before the watchdog started is no fault of this stall: {first:?}"
     );
-    finish(context, watchdog);
+}
+
+/// A test that fails with a running watchdog stops it, so the next test can start one.
+#[test]
+fn a_failed_test_stops_its_watchdog() {
+    let _one = one_watchdog();
+    let failed = std::panic::catch_unwind(|| {
+        let _watched = watched(LIMIT);
+        panic!("a failed test");
+    });
+    assert!(failed.is_err());
+    let _watched = watched(LIMIT);
 }
