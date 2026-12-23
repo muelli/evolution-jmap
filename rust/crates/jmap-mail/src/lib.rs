@@ -181,6 +181,7 @@ pub mod send;
 pub mod server;
 pub mod service;
 pub mod settings;
+pub mod shareable;
 pub mod store;
 pub mod subscribe;
 pub mod summary;

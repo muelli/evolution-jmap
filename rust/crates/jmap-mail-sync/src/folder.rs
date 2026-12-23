@@ -525,6 +525,20 @@ impl FolderTree {
         self.iter().find(|folder| folder.path == path)
     }
 
+    /// The folders that the account can share, depth first.
+    ///
+    /// A folder of a shared account and the headings above the shared
+    /// folders are not folders of the account. A folder with `mayShare:
+    /// false` is not shareable. An absent `mayShare` allows sharing, as on
+    /// the Sharing page.
+    pub fn shareable(&self) -> impl Iterator<Item = &FolderInfo> {
+        self.iter().filter(|folder| {
+            folder.account_id.is_none()
+                && !is_synthetic_folder_id(&folder.id)
+                && folder.may_share != Some(false)
+        })
+    }
+
     /// The folder with a mailbox id, if the account has one.
     ///
     /// By id, not by path. [`set_subscribed`](Self::set_subscribed) uses the
@@ -2018,5 +2032,39 @@ mod tests {
         let tree = FolderTree::from_mailboxes(&[looping]).unwrap();
 
         assert_eq!(tree.by_id(&Id::from("1")).unwrap().path, "Loop");
+    }
+
+    /// Only the own folders of the account may be shared. A folder with
+    /// `mayShare: false` may not. An absent `mayShare` allows it.
+    #[test]
+    fn shareable_gives_the_own_folders_that_allow_sharing() {
+        use jmap_proto::mail::MailboxRights;
+
+        let own = FolderTree::from_mailboxes(&[
+            mailbox("M-inbox", "Inbox", None, 0, 0),
+            mailbox("M-projects", "Projects", Some("M-inbox"), 0, 0),
+            mailbox("M-kept", "Kept", None, 0, 0)
+                .with_my_rights(MailboxRights::new().with_may_share(false)),
+        ])
+        .unwrap();
+        let shared = FolderTree::from_mailboxes(&[mailbox("M-team", "Team", None, 0, 0)]).unwrap();
+        let tree = own.merge_shared(&[(
+            SharedMailAccount {
+                id: Id::from("A-bob"),
+                name: "Bob".to_owned(),
+                read_only: false,
+            },
+            shared,
+        )]);
+        assert!(tree.find("Shared/Bob/Team").is_some(), "no shared folder");
+
+        let shareable: Vec<(&str, &str)> = tree
+            .shareable()
+            .map(|folder| (folder.path.as_str(), folder.id.as_str()))
+            .collect();
+        assert_eq!(
+            shareable,
+            [("Inbox", "M-inbox"), ("Inbox/Projects", "M-projects")]
+        );
     }
 }

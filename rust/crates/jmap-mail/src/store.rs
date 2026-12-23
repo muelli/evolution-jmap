@@ -39,7 +39,7 @@ use eds_sys::{
     camel_service_ref_settings, camel_store_get_flags, camel_store_set_flags,
 };
 use glib_sys::GType;
-use gobject_sys::{GObject, g_type_from_name};
+use gobject_sys::{GObject, GObjectClass, g_type_from_name};
 use jmap_backend_core::instance::Slot;
 #[cfg(feature = "testing")]
 use jmap_backend_core::instance::zeroed_box;
@@ -1998,6 +1998,12 @@ unsafe impl ObjectSubclass for JmapStore {
         // SAFETY: the class starts with CamelOfflineStoreClass. This is the
         // contract above.
         unsafe { crate::offline_sync::install_vfuncs(class.cast::<CamelOfflineStoreClass>()) };
+
+        // The shareable folders, for the share menu of the configuration
+        // module. That module reads the property, not the Rust fields.
+        //
+        // SAFETY: the class derives from GObjectClass. This is the contract above.
+        unsafe { crate::shareable::install_property(class.cast::<GObjectClass>()) };
     }
 
     unsafe fn instance_init(instance: *mut Self::Instance) {
