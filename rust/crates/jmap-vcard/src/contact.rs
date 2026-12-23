@@ -766,6 +766,8 @@ fn photo(media: &Media) -> Option<Photo<'_>> {
 /// Whether two media entries render to the same `PHOTO` line.
 ///
 /// Compare rendered forms so base64 padding and media-type case do not create false edits.
+/// Equal bytes with no media type on one side are the same photo.
+/// The contact editor of Evolution 3.57 and later drops the type of an unchanged photo.
 pub fn same_photo(one: &Media, other: &Media) -> bool {
     if one.blob_id.is_some() || other.blob_id.is_some() {
         return one.blob_id == other.blob_id;
@@ -784,9 +786,10 @@ pub fn same_photo(one: &Media, other: &Media) -> bool {
             }),
         ) => {
             ours == theirs
-                && one
-                    .unwrap_or_default()
-                    .eq_ignore_ascii_case(other.unwrap_or_default())
+                && match (one, other) {
+                    (Some(one), Some(other)) => one.eq_ignore_ascii_case(other),
+                    _ => true,
+                }
         }
         _ => false,
     }
@@ -3447,14 +3450,32 @@ fn read_photo(entry: &VCardEntry) -> Option<Media> {
         return None;
     }
 
-    let media_type =
-        media_type.or_else(|| stated_media_type.filter(|mt| image_subtype(mt).is_some()));
+    let media_type = media_type
+        .or_else(|| stated_media_type.filter(|mt| image_subtype(mt).is_some()))
+        .or_else(|| sniffed_image_type(&bytes).map(str::to_owned));
     let uri = format!(
         "{DATA_SCHEME}{}{BASE64_MARKER},{}",
         media_type.as_deref().unwrap_or_default(),
         BASE64.encode(&bytes)
     );
     Some(photo_entry(uri, media_type, pref))
+}
+
+/// The media type that the first bytes of a common image format state, or `None`.
+///
+/// The contact editor of Evolution 3.57 and later writes a photo with no type.
+fn sniffed_image_type(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if bytes.starts_with(b"\xff\xd8\xff") {
+        Some("image/jpeg")
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some("image/gif")
+    } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+        Some("image/webp")
+    } else {
+        None
+    }
 }
 
 fn is_known_image_subtype(subtype: &str) -> bool {

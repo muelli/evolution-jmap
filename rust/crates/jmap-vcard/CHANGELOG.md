@@ -12,6 +12,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Fixed
+- `same_photo` takes two photos with equal bytes as the same photo when one of
+  them has no media type.
+- A `PHOTO` line with no image type, or with `TYPE="X-EVOLUTION-UNKNOWN"`, gets
+  the type of a PNG, JPEG, GIF or WebP image from its first bytes.
+
 ## [0.9.1] - 2026-12-23
 
 ### Changed

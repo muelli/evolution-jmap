@@ -2736,6 +2736,46 @@ fn a_photo_eds_holds_no_media_type_for_reads_back_without_one() {
     );
 }
 
+/// The contact editor of Evolution 3.57 and later writes a picked photo as
+/// `TYPE="X-EVOLUTION-UNKNOWN"`. The first bytes of a common image format give its type.
+#[test]
+fn a_photo_eds_holds_no_media_type_for_takes_the_type_of_its_image_bytes() {
+    for (bytes, media_type) in [
+        (&b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR"[..], "image/png"),
+        (&b"\xff\xd8\xff\xe0\0\x10JFIF\0"[..], "image/jpeg"),
+        (&b"GIF89a\x01\0\x01\0"[..], "image/gif"),
+        (&b"GIF87a\x01\0\x01\0"[..], "image/gif"),
+        (&b"RIFF\x1a\0\0\0WEBPVP8 "[..], "image/webp"),
+    ] {
+        let payload = base64::engine::general_purpose::STANDARD.encode(bytes);
+        for line in [
+            format!("PHOTO;TYPE=\"X-EVOLUTION-UNKNOWN\";ENCODING=b:{payload}"),
+            format!("PHOTO;ENCODING=b:{payload}"),
+        ] {
+            let media = photo_line(&line);
+            assert_eq!(media.media_type.as_deref(), Some(media_type), "{line}");
+            assert_eq!(
+                media.uri.as_deref(),
+                Some(format!("data:{media_type};base64,{payload}").as_str()),
+                "{line}"
+            );
+        }
+    }
+
+    // A stated type wins over the bytes.
+    let payload =
+        base64::engine::general_purpose::STANDARD.encode(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR");
+    let media = photo_line(&format!("PHOTO;TYPE=jpeg;ENCODING=b:{payload}"));
+    assert_eq!(media.media_type.as_deref(), Some("image/jpeg"));
+
+    // Too few bytes, or a "RIFF" file that is not WebP, give no type.
+    for bytes in [&b"\x89PN"[..], &b"RIFF\x1a\0\0\0WAVEfmt "[..], &b"GIF8"[..]] {
+        let payload = base64::engine::general_purpose::STANDARD.encode(bytes);
+        let media = photo_line(&format!("PHOTO;ENCODING=b:{payload}"));
+        assert_eq!(media.media_type, None, "{bytes:?}");
+    }
+}
+
 #[test]
 fn reads_a_reference_photo_line_back_as_the_uri_it_names() {
     let media = photo_line("PHOTO;VALUE=uri:https://vera.example/me.png");

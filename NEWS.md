@@ -519,6 +519,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - A save on the Vacation Responder page sent all fields again. This cut a
   message that contains a NUL character, and it moved a start or end time to
   midnight. Now a save sends only the fields that you changed.
+- With Evolution 3.57 and later, a change to a contact with a photo, for
+  example a new name, sent the photo to the server again with no image type.
+  Now an unchanged photo is not sent. A new PNG, JPEG, GIF or WebP photo
+  gets its image type.
 
 ## 0.8.1 (2026-12-05)
 

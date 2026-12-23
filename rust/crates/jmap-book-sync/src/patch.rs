@@ -2104,6 +2104,58 @@ mod tests {
         assert_eq!(patch, Map::new());
     }
 
+    /// The contact editor of Evolution 3.57 and later writes the photo again
+    /// with `TYPE="X-EVOLUTION-UNKNOWN"` on each save, so it reads back with no
+    /// media type. The bytes are the same, so a rename must not send the photo.
+    #[test]
+    fn a_photo_read_back_with_no_type_and_the_same_bytes_patches_nothing() {
+        for blob_id in [Some("B5"), None] {
+            let mut old = Media::new("data:image/x-test;base64,aGVsbG8=")
+                .with_kind("photo")
+                .with_media_type("image/x-test");
+            if let Some(blob_id) = blob_id {
+                old = old.with_blob_id(blob_id);
+            }
+            let current = BTreeMap::from([("p1".to_owned(), old)]);
+            let edited = BTreeMap::from([(
+                "p1".to_owned(),
+                Media::new("data:;base64,aGVsbG8=").with_kind("photo"),
+            )]);
+
+            let mut patch = Map::new();
+            diff_media(&mut patch, Some(&current), Some(&edited));
+
+            assert_eq!(patch, Map::new(), "blobId {blob_id:?}");
+        }
+    }
+
+    /// A photo with new bytes and no type replaces the old one. The save
+    /// clears the old type, as no type is known for the new bytes.
+    #[test]
+    fn a_photo_with_new_bytes_and_no_type_patches_the_uri_and_the_type() {
+        let current = BTreeMap::from([(
+            "p1".to_owned(),
+            Media::from_blob_id("B5")
+                .with_kind("photo")
+                .with_uri("data:image/png;base64,aGVsbG8=")
+                .with_media_type("image/png"),
+        )]);
+        let edited = BTreeMap::from([(
+            "p1".to_owned(),
+            Media::new("data:;base64,Z29vZGJ5ZQ==").with_kind("photo"),
+        )]);
+
+        let mut patch = Map::new();
+        diff_media(&mut patch, Some(&current), Some(&edited));
+
+        assert_eq!(
+            patch.get("media/p1/uri"),
+            Some(&json!("data:;base64,Z29vZGJ5ZQ=="))
+        );
+        assert_eq!(patch.get("media/p1/mediaType"), Some(&Value::Null));
+        assert_eq!(patch.get("media/p1/blobId"), Some(&Value::Null));
+    }
+
     /// `diff_media`'s guard at the top of its callback must hold all three
     /// conditions (the old side has a `blobId`, the new side has none, and
     /// the resolved bytes match) before it skips the patch. A card where the
