@@ -133,7 +133,7 @@ fn split_offset(text: &str) -> Option<(&str, i64)> {
     // `Date` header does not. JMAP servers send both.
     let (hours, minutes) = match offset.split_once(':') {
         Some((hours, minutes)) => (hours, minutes),
-        None if offset.len() == 4 => offset.split_at(2),
+        None if offset.len() == 4 => offset.split_at_checked(2)?,
         None => return None,
     };
     let (hours, minutes): (u32, u32) = (hours.parse().ok()?, minutes.parse().ok()?);
@@ -192,6 +192,11 @@ mod tests {
             let written = utc_date(seconds).expect("a date inside the grammar");
             assert_eq!(epoch_seconds(&written), Some(seconds), "{written}");
         }
+    }
+
+    #[test]
+    fn an_offset_that_is_not_ascii_is_no_date() {
+        assert_eq!(epoch_seconds("2026-01-15T09:30:00+0€"), None);
     }
 
     #[test]
