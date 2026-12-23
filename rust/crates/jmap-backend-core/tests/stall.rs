@@ -7,6 +7,7 @@
 //! handler for a process-wide signal. Each file in `tests/` gets its own
 //! process.
 
+use std::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, mpsc};
 use std::time::{Duration, Instant};
 
@@ -235,8 +236,14 @@ impl ColdPage {
         use std::io::Write;
         use std::os::fd::AsRawFd;
 
-        let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
-            .join(format!("stall-cold-page-{}", std::process::id()));
+        // Tests run at the same time. A shared file would let one test read the
+        // page of the other into memory.
+        static NEXT_FILE: AtomicUsize = AtomicUsize::new(0);
+        let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+            "stall-cold-page-{}-{}",
+            std::process::id(),
+            NEXT_FILE.fetch_add(1, Ordering::Relaxed)
+        ));
         let length = 64 * 4096;
         let mut file = std::fs::File::create(&path).ok()?;
         file.write_all(&vec![7u8; length]).ok()?;
@@ -280,11 +287,10 @@ impl Drop for ColdPage {
 }
 
 /// The mapping that `read_cold_page_and_block` reads.
-static COLD_PAGE: std::sync::atomic::AtomicPtr<u8> =
-    std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+static COLD_PAGE: AtomicPtr<u8> = AtomicPtr::new(std::ptr::null_mut());
 
 unsafe extern "C" fn read_cold_page_and_block(_data: gpointer) -> gboolean {
-    let page = COLD_PAGE.load(std::sync::atomic::Ordering::Acquire);
+    let page = COLD_PAGE.load(Ordering::Acquire);
     // SAFETY: the test keeps the mapping until the loop ran this callback.
     let _ = unsafe { std::ptr::read_volatile(page) };
     block_the_loop();
@@ -310,7 +316,7 @@ fn a_stall_reports_the_major_page_faults_of_the_loop_thread() {
         .recv_timeout(Duration::from_secs(2))
         .expect("the blocked loop is reported");
 
-    COLD_PAGE.store(page.address.cast(), std::sync::atomic::Ordering::Release);
+    COLD_PAGE.store(page.address.cast(), Ordering::Release);
     add_idle(context, read_cold_page_and_block);
     iterate_for(context, BLOCK + Duration::from_millis(300));
     let paging = stalls
