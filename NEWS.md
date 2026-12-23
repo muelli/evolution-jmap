@@ -511,6 +511,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   address, so the mail could be lost if the rule kept no copy. Now the rule
   dialog refuses such an address, and an address with nothing before or
   after the "@".
+- A save on the Vacation Responder page sent all fields again. This cut a
+  message that contains a NUL character, and it moved a start or end time to
+  midnight. Now a save sends only the fields that you changed.
 
 ## 0.8.1 (2026-12-05)
 

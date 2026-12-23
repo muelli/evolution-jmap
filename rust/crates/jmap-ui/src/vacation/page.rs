@@ -466,9 +466,9 @@ impl LoadedPage for VacationPage {
                 ui.grid,
             )
         };
-        // SAFETY: these are live children of the page. No borrow of `cell` is
-        // held during these calls.
-        unsafe {
+        // SAFETY: these are live children of the page. No mutable borrow of
+        // `cell` is held during these calls.
+        let baseline = unsafe {
             set_bool(enabled.cast(), form.enabled);
             set_date(from_date, &form.from_date);
             set_date(to_date, &form.to_date);
@@ -477,9 +477,11 @@ impl LoadedPage for VacationPage {
             status.set("", StatusKind::Info);
             gtk_widget_set_sensitive(enabled, GTRUE);
             gtk_widget_set_sensitive(grid, if form.enabled { GTRUE } else { GFALSE });
-        }
+            // A widget can change the text that it gets, for example cut it at a NUL.
+            snapshot(&cell.borrow())
+        };
         let mut ui = cell.borrow_mut();
-        ui.baseline = Some(form);
+        ui.baseline = Some(baseline);
         ui.link = Some(link);
         ui.state = Some(load_state);
         true
@@ -643,14 +645,15 @@ unsafe extern "C" fn submit(
                 }
                 // SAFETY: live children of the page, read on the main thread.
                 let form = unsafe { snapshot(&ui) };
-                if ui.baseline.as_ref() == Some(&form) {
+                let baseline = ui.baseline.clone()?;
+                if baseline == form {
                     return None; // no changes: nothing to write
                 }
                 let source = ui.load.source();
-                Some((link, form, ui.state.clone(), source))
+                Some((link, form, baseline, ui.state.clone(), source))
             });
-            Ok(job.map(|(link, form, if_in_state, source)| {
-                let patch = form.patch().map_err(translate);
+            Ok(job.map(|(link, form, baseline, if_in_state, source)| {
+                let patch = form.patch_from(&baseline).map_err(translate);
                 (link, patch, if_in_state, source)
             }))
         });
@@ -1624,6 +1627,62 @@ mod tests {
                     Some((GFALSE, true)),
                     "a submit that panicked must fail with an error"
                 );
+            }
+        });
+    }
+
+    /// The text widget cuts a text at a NUL character. A save must not send
+    /// that cut text for a message that the user did not edit.
+    /// Needs a display; skips without one.
+    #[test]
+    fn a_save_keeps_a_message_that_the_widget_cuts() {
+        const MESSAGE: &str = "Away until May.\u{0}Call Bob.";
+        crate::gtk_test_main::run(|| {
+            // SAFETY: no arguments. GTK stays on this thread for the whole test.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            let server = MockServer::builder().start();
+            let singleton = Id::new("singleton");
+            let on_server = || {
+                let state = server.state();
+                let state = state.lock().unwrap();
+                let account = state.account(&server.account_id()).unwrap();
+                account.vacation_response.get(&singleton).unwrap().clone()
+            };
+            {
+                let state = server.state();
+                let mut state = state.lock().unwrap();
+                let account = state.account_mut(&server.account_id()).unwrap();
+                let response = account.vacation_response.get_mut(&singleton).unwrap();
+                response.text_body = Some(MESSAGE.into());
+            }
+            // SAFETY: the page is live until `gtk_widget_destroy` below. Each
+            // `answer` outlives its pump.
+            unsafe {
+                let page = page_for(&server, "token:vacation-cut-message");
+                let cell = state(page).unwrap();
+                let _shell = ShellOffline::set(false);
+                start_load(page);
+                assert!(pump_until(|| cell.borrow().link.is_some()), "no load");
+                for subject in ["", "Away"] {
+                    let entry = cell.borrow().subject;
+                    set_text(entry.cast(), subject);
+                    let answer: SubmitAnswer = std::cell::Cell::new(None);
+                    submit(
+                        page.cast(),
+                        ptr::null_mut(),
+                        Some(record_submit),
+                        ptr::from_ref(&answer).cast_mut().cast(),
+                    );
+                    assert!(pump_until(|| answer.get().is_some()), "no answer");
+                    assert_eq!(answer.get(), Some((GTRUE, false)));
+                    let response = on_server();
+                    assert_eq!(response.subject.unwrap_or_default(), subject);
+                    assert_eq!(response.text_body.as_deref(), Some(MESSAGE), "{subject:?}");
+                }
+                gtk_widget_destroy(page.cast());
             }
         });
     }
