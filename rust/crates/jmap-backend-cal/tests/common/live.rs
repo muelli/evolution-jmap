@@ -121,10 +121,11 @@ impl LiveCalBackend {
         unsafe {
             e_cal_meta_backend_set_cache(raw, cache);
             (*raw.cast::<JmapCalBackend>()).store_connection(sync);
-            e_backend_set_online(raw.cast::<EBackend>(), GTRUE);
             e_cal_backend_set_writable(raw.cast::<ECalBackend>(), GTRUE);
             e_cal_meta_backend_set_ever_connected(raw, GTRUE);
             e_cal_meta_backend_set_connected_writable(raw, GTRUE);
+            // Last: this starts a refresh on another thread.
+            e_backend_set_online(raw.cast::<EBackend>(), GTRUE);
         }
 
         Self {

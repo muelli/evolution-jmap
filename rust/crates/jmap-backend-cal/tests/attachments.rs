@@ -673,10 +673,11 @@ impl LiveEdsClient {
             eds_sys::e_cal_meta_backend_set_cache(raw, cache);
             let sync = CalSync::new(client, account_id, calendar_id);
             (*raw.cast::<JmapCalBackend>()).store_connection(sync);
-            e_backend_set_online(raw.cast::<EBackend>(), GTRUE);
             eds_sys::e_cal_backend_set_writable(raw.cast::<ECalBackend>(), GTRUE);
             eds_sys::e_cal_meta_backend_set_ever_connected(raw, GTRUE);
             eds_sys::e_cal_meta_backend_set_connected_writable(raw, GTRUE);
+            // Last: this starts a refresh on another thread.
+            e_backend_set_online(raw.cast::<EBackend>(), GTRUE);
             (raw, cache)
         };
         Self {
