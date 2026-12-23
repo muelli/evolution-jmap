@@ -712,6 +712,11 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   could reset the name of the script before Evolution stored it. Now the
   page stores the name after the save and checks that the stored copy has
   it.
+- "Mark as Junk" only set a keyword, and the message stayed in its folder.
+  Now the message moves to the Junk folder, also after a mark made offline.
+  "Mark as Not Junk" in the Junk folder moves it back to the folder it came
+  from, or to the Inbox. The Defaults page of the account settings has the
+  two folder choices, as for IMAP.
 - The hourly refresh of an account, or a push of a calendar or address book
   change, cancelled a login that ran. A password that the user just typed
   then went away, and the account logged in with the old one. Now the

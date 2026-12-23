@@ -154,13 +154,15 @@ use crate::connect::StoreError;
 use crate::expunge::Walk;
 use crate::failures::Failures;
 use crate::folder::{JmapFolder, parent_store};
+use crate::junk::{JunkWalk, Marked, file_marked_row, has_junk_mark};
 use crate::message_info::{
-    pending_append, pending_filing, removal_requested, row_keywords, server_keywords,
-    set_server_keywords, undo_refused_change,
+    junk_click, pending_append, pending_filing, removal_requested, row_keywords, server_keywords,
+    set_junk_click, set_server_keywords, undo_refused_change,
 };
 use crate::refresh::{Origin, settle_origin};
-use crate::summary::remove_settled_row;
-use crate::transfer::{replay_filing, settle_other_rows};
+use crate::store::JmapStore;
+use crate::summary::{remove_settled_row, summary_state};
+use crate::transfer::{Mark, Replay, replay_filing, settle_other_rows};
 
 /// Installs the write vfunc of the folder on a class whose first member is a
 /// `CamelFolderClass`.
@@ -224,11 +226,11 @@ unsafe extern "C" fn synchronize_sync(
                     problem => failures.add(problem),
                 }
             }
-            let mut landed_filings = Vec::new();
+            let mut walk = JunkWalk::default();
             for uid in queued {
                 // The upload goes first: until it lands, the uid of the row names
-                // no message, so nothing can file it. The new row takes the
-                // pending filing over.
+                // no message, so nothing can file or mark it. The new row takes
+                // the pending filing over.
                 let mut landed = None;
                 match replay_append(folder, summary, &uid) {
                     Ok(Replayed::Landed(new_uid)) => {
@@ -240,13 +242,6 @@ unsafe extern "C" fn synchronize_sync(
                         }
                         if let Ok(new_text) = new_uid.to_str() {
                             changes.add(new_text);
-                        }
-                        // A keyword change that the upload did not carry.
-                        for unwritten in push_rows(folder, summary, std::slice::from_ref(&new_uid))
-                        {
-                            unsent_keywords |= !unwritten.problem.refuses_retry();
-                            unwritten.undo_if_final(summary);
-                            failures.add(unwritten.problem);
                         }
                         landed = Some(new_uid);
                     }
@@ -263,36 +258,33 @@ unsafe extern "C" fn synchronize_sync(
                 }
                 // The keyword walk skips such a row, but the user can change it.
                 kept |= landed.is_none() && is_unsaved_append(summary, &uid);
+                let landed_here = landed.is_some();
                 let uid = landed.unwrap_or(uid);
-                // The next walk sends the keywords, then the filing.
-                if unsent_keywords && filing_drops_keywords(summary, &uid) {
+                // `push_rows` had the rows with no junk mark, but not a new row.
+                let sent = if landed_here || waits_for_a_move(summary, &uid) {
+                    send_row(&mut walk, folder, summary, &uid, &mut changes, true)
+                } else if unsent_keywords && filing_drops_keywords(summary, &uid) {
+                    // The next walk sends the keywords, then the filing.
                     continue;
-                }
-                // A pending filing (`crate::transfer`'s own offline queue)
-                // shares this walk and this work list: Camel marks a row
-                // `CAMEL_MESSAGE_FOLDER_FLAGGED` for either reason, and a row
-                // can carry both at once (a flag changed, then the message
-                // was moved, both offline).
-                // A removal and a failure can both come back: a filing the
-                // server refuses for good takes its own destination row away
-                // and still reports the reason.
-                let replay = replay_filing(folder, summary, &uid);
-                if let Some(sent) = replay.landed {
-                    landed_filings.push((uid.clone(), sent));
-                }
-                // SAFETY: a live summary and a NUL-terminated uid.
-                if replay.remove
-                    && remove_settled_row(summary, &uid)
-                    && let Ok(text) = uid.to_str()
-                {
-                    changes.remove(text);
-                }
-                if let Some(problem) = replay.failure {
-                    failures.add(problem);
+                } else {
+                    let replay = send_filing(&mut walk, folder, summary, &uid, &mut changes);
+                    Sent {
+                        waits: false,
+                        failure: replay.failure,
+                    }
+                };
+                kept |= sent.waits;
+                match sent.failure {
+                    // The row keeps its mark for the reconnect flush.
+                    Some(StoreError::Disconnected) if offline => kept = true,
+                    Some(problem) => failures.add(problem),
+                    None => {}
                 }
             }
-
-            settle_other_rows(folder, landed_filings);
+            let landed = std::mem::take(&mut walk.landed);
+            // This saves and announces the other folders that got a row.
+            drop(walk);
+            settle_other_rows(folder, landed);
 
             // Write a kept change to disk now. Otherwise a crash before the
             // next save loses a change that the user already sees.
@@ -394,11 +386,197 @@ pub(crate) unsafe fn push_queued_keywords(
     folder: *mut CamelFolder,
     summary: *mut CamelFolderSummary,
 ) {
+    let mut walk = JunkWalk::of_refresh();
+    let mut changes = Changes::new();
+    let mut kept = false;
+    // SAFETY: the contract above. `Changes` owns what `camel_folder_changed`
+    // reads, and the error out-parameter is writable and NULL.
+    unsafe {
+        let queued = queued_rows(summary);
+        let rows = not_removed(summary, &queued);
+        for Unwritten { problem, .. } in push_rows(folder, summary, &rows) {
+            tracing::debug!(%problem, "a queued keyword change waits");
+        }
+        for uid in queued {
+            if !waits_for_a_move(summary, &uid) {
+                continue;
+            }
+            let sent = send_row(&mut walk, folder, summary, &uid, &mut changes, false);
+            kept |= sent.waits;
+            if let Some(problem) = sent.failure {
+                tracing::debug!(uid = ?uid, %problem, "a queued keyword change waits");
+            }
+        }
+        if kept {
+            let mut save_error: *mut GError = std::ptr::null_mut();
+            camel_folder_summary_save(summary, &mut save_error);
+            g_clear_error(&mut save_error);
+        }
+        if !changes.is_empty() {
+            camel_folder_changed(folder, changes.as_ptr());
+        }
+    }
+}
+
+/// What [`send_row`] leaves for its caller.
+struct Sent {
+    /// Whether a new filing waits on the row and needs a save.
+    waits: bool,
+    failure: Option<StoreError>,
+}
+
+/// Sends the keyword change of one row, and with `filings` also a filing that
+/// waits (the offline queue of [`crate::transfer`]).
+///
+/// Camel marks a row `CAMEL_MESSAGE_FOLDER_FLAGGED` for either reason, and a
+/// row can carry both at once. A junk mark is the exception: it goes together
+/// with its filing, in both cases of `filings`.
+///
+/// A removal and a failure can both occur: a filing the server refuses for
+/// good takes its own destination row away and still reports the reason.
+///
+/// With `filings`, a change that the server refuses for good is undone, so the
+/// caller must report the failure.
+///
+/// # Safety
+///
+/// `folder` must point at a live `JmapFolder` and `summary` at its summary.
+unsafe fn send_row(
+    walk: &mut JunkWalk,
+    folder: *mut CamelFolder,
+    summary: *mut CamelFolderSummary,
+    uid: &CStr,
+    changes: &mut Changes,
+    filings: bool,
+) -> Sent {
     // SAFETY: the contract above.
-    let rows = unsafe { not_removed(summary, &queued_rows(summary)) };
+    let marked = unsafe { waits_for_a_move(summary, uid) };
+    // Camel holds the name of a folder that opens for the first time. A move
+    // opens the other folder, whose walk can wait for that name for ever.
     // SAFETY: the contract above.
-    for Unwritten { problem, .. } in unsafe { push_rows(folder, summary, &rows) } {
-        tracing::debug!(%problem, "a queued keyword change waits");
+    if marked && !filings && unsafe { summary_state(summary) }.is_none() {
+        return Sent {
+            waits: false,
+            failure: None,
+        };
+    }
+    // The code below reads the row again, after the turn of the other folder.
+    // SAFETY: the contract above.
+    let store = unsafe { parent_store(folder) }.filter(|_| marked);
+    let _turn = store.and_then(JmapStore::junk_turn);
+    // Get the row out of the way of the mark that moves it, twice at most:
+    // after a refused filing, the mark looks for a new destination.
+    let mut refused = None;
+    loop {
+        // SAFETY: the contract above.
+        match unsafe { file_marked_row(walk, folder, summary, uid) } {
+            Ok(Marked::Filed {
+                remove,
+                waits,
+                failure,
+            }) => {
+                if remove {
+                    // SAFETY: the contract above.
+                    unsafe { remove_row(summary, uid, changes) };
+                }
+                return Sent { waits, failure };
+            }
+            Err(problem) => {
+                return Sent {
+                    waits: false,
+                    failure: Some(problem),
+                };
+            }
+            Ok(Marked::Plain) => {}
+        }
+        if refused.is_some() {
+            return Sent {
+                waits: false,
+                failure: refused,
+            };
+        }
+
+        // SAFETY: the contract above.
+        let pushed = unsafe { push_one(folder, summary, uid, filings) };
+        let with_filing = matches!(pushed, Ok(Pushed::WithFiling));
+        let mut failure = pushed.err();
+        // The next walk sends the keywords, then the filing.
+        // SAFETY: the contract above.
+        let held = failure
+            .as_ref()
+            .is_some_and(|problem| !problem.refuses_retry())
+            && unsafe { filing_drops_keywords(summary, uid) };
+        if (filings && !held) || with_filing {
+            // SAFETY: the contract above.
+            let replay = unsafe { send_filing(walk, folder, summary, uid, changes) };
+            if let Some(problem) = replay.failure {
+                if with_filing && !replay.remove && problem.refuses_retry() {
+                    refused = Some(problem);
+                    continue;
+                }
+                failure.get_or_insert(problem);
+            }
+        }
+        return Sent {
+            waits: false,
+            failure,
+        };
+    }
+}
+
+/// Sends the filing that waits on the row, and removes the row if the message
+/// left the folder.
+///
+/// # Safety
+///
+/// `folder` must point at a live `JmapFolder` and `summary` at its summary.
+unsafe fn send_filing(
+    walk: &mut JunkWalk,
+    folder: *mut CamelFolder,
+    summary: *mut CamelFolderSummary,
+    uid: &CStr,
+    changes: &mut Changes,
+) -> Replay {
+    // SAFETY: the contract above.
+    unsafe {
+        let mut replay = replay_filing(walk, folder, summary, uid, Mark::Send);
+        if let Some(sent) = replay.landed.take() {
+            walk.landed.push((uid.to_owned(), sent));
+        }
+        if replay.remove {
+            remove_row(summary, uid, changes);
+        }
+        replay
+    }
+}
+
+/// Removes the row and records it in `changes`.
+///
+/// # Safety
+///
+/// `summary` must point at a live `CamelFolderSummary`.
+unsafe fn remove_row(summary: *mut CamelFolderSummary, uid: &CStr, changes: &mut Changes) {
+    // SAFETY: the contract above.
+    if unsafe { remove_settled_row(summary, uid) }
+        && let Ok(text) = uid.to_str()
+    {
+        changes.remove(text);
+    }
+}
+
+/// Whether the row has a junk mark, which can move it. A row that waits for its
+/// removal does not move ([`not_removed`]).
+///
+/// # Safety
+///
+/// `summary` must point at a live `CamelFolderSummary`.
+unsafe fn waits_for_a_move(summary: *mut CamelFolderSummary, uid: &CStr) -> bool {
+    // SAFETY: the contract above. `Owned` releases the reference of the row.
+    unsafe {
+        Owned::from_raw(camel_folder_summary_get(summary, uid.as_ptr())).is_some_and(|row| {
+            has_junk_mark(row.as_ptr())
+                && (!removal_requested(row.as_ptr()) || pending_filing(row.as_ptr()).is_some())
+        })
     }
 }
 
@@ -439,6 +617,7 @@ impl Unwritten {
             let newer = undo_refused_change(info, &row.change.1);
             // A newer click and a queued filing still wait for the server.
             if !newer && pending_filing(info).is_none() {
+                set_junk_click(info, None);
                 camel_message_info_set_folder_flagged(info, GFALSE);
             }
             camel_message_info_property_unlock(info);
@@ -473,7 +652,7 @@ pub(crate) unsafe fn push_rows(
         // SAFETY: the contract above.
         let batch: Vec<Unsent> = uids
             .by_ref()
-            .filter_map(|uid| unsafe { unsent(folder, summary, uid) })
+            .filter_map(|uid| unsafe { unsent(folder, summary, uid, Marks::Keep) })
             .take(limit)
             .collect();
         if batch.is_empty() {
@@ -567,7 +746,9 @@ pub(crate) fn one_change_can_cause(problem: &StoreError) -> bool {
 /// A row with a queued filing is not settled by a write or by no write: it
 /// keeps its mark until [`replay_filing`] sends the filing.
 ///
-/// [`crate::transfer`] calls this function before it removes a row. A move
+/// A junk mark on a row with a queued filing is not sent here: see [`Pushed`].
+///
+/// [`crate::transfer`] also calls this function before it removes a row. A move
 /// removes the row, and the row is the only record of a change the user has not saved.
 ///
 /// A row with no remembered set (loaded from a summary older than that column)
@@ -590,13 +771,44 @@ pub(crate) unsafe fn push_row(
     folder: *mut CamelFolder,
     summary: *mut CamelFolderSummary,
     uid: &CStr,
-) -> Result<(), StoreError> {
+) -> Result<Pushed, StoreError> {
     // SAFETY: the contract above.
+    unsafe { push_one(folder, summary, uid, false) }
+}
+
+/// [`push_row`]. With `undo`, a change that the server refuses for good is
+/// undone, and the caller must report the failure to the user.
+///
+/// # Safety
+///
+/// As [`push_row`].
+unsafe fn push_one(
+    folder: *mut CamelFolder,
+    summary: *mut CamelFolderSummary,
+    uid: &CStr,
+    undo: bool,
+) -> Result<Pushed, StoreError> {
+    // SAFETY: the contract above. `row` holds a reference to its live row.
     unsafe {
-        match unsent(folder, summary, uid) {
-            Some(row) => settle(summary, &row, send(folder, &row)),
-            None => Ok(()),
+        let Some(row) = unsent(folder, summary, uid, Marks::Send) else {
+            return Ok(Pushed::Settled);
+        };
+        let change = &row.change.1;
+        if (change.marks_junk() || change.marks_not_junk())
+            && pending_filing(row.info.as_ptr())
+                .is_some_and(|filing| filing.other_account().is_none())
+        {
+            return Ok(Pushed::WithFiling);
         }
+        let Err(problem) = settle(summary, &row, send(folder, &row)) else {
+            return Ok(Pushed::Settled);
+        };
+        let row = Some(row);
+        let unwritten = Unwritten { problem, row };
+        if undo {
+            unwritten.undo_if_final(summary);
+        }
+        Err(unwritten.problem)
     }
 }
 
@@ -636,6 +848,14 @@ unsafe fn is_unsaved_append(summary: *mut CamelFolderSummary, uid: &CStr) -> boo
     }
 }
 
+/// What [`unsent`] does with a row that has a junk mark.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Marks {
+    /// Leave the row as it is, for [`send_row`]: the mark can move the message.
+    Keep,
+    Send,
+}
+
 /// The change of the row `uid` for the server, or `None` if it has none. A row
 /// with no change to send is settled here.
 ///
@@ -646,6 +866,7 @@ pub(crate) unsafe fn unsent(
     folder: *mut CamelFolder,
     summary: *mut CamelFolderSummary,
     uid: &CStr,
+    marks: Marks,
 ) -> Option<Unsent> {
     // SAFETY: the contract above. `summary_get` returns a reference that `info`
     // owns. `None` means that a parallel refresh removed the row after the work
@@ -666,9 +887,14 @@ pub(crate) unsafe fn unsent(
         let stamp = camel_message_info_get_folder_flagged_stamp(info.as_ptr());
         let before = server_keywords(info.as_ptr()).unwrap_or_default();
         let after = row_keywords(info.as_ptr());
+        let click = junk_click(info.as_ptr());
         camel_message_info_property_unlock(info.as_ptr());
         let change = KeywordChange::between(&before, &after);
 
+        let marked = click.is_some() || change.marks_junk() || change.marks_not_junk();
+        if marked && marks == Marks::Keep {
+            return None;
+        }
         if change.is_empty() {
             settle_written(summary, info.as_ptr(), stamp, after);
             return None;
@@ -694,12 +920,25 @@ pub(crate) unsafe fn unsent(
     }
 }
 
+/// What [`push_row`] did with the keyword change of a row.
+pub(crate) enum Pushed {
+    /// The row has no keyword change to send any more.
+    Settled,
+    /// The change is a junk mark, and the row has a filing that waits.
+    /// [`replay_filing`] sends both in one request, so that the server learns
+    /// once.
+    WithFiling,
+}
+
 /// The part of `change` that the user may write in the mailbox of `folder`.
 ///
 /// # Safety
 ///
 /// `folder` must point at a live `CamelFolder`.
-unsafe fn permitted_by_rights(folder: *mut CamelFolder, change: KeywordChange) -> KeywordChange {
+pub(crate) unsafe fn permitted_by_rights(
+    folder: *mut CamelFolder,
+    change: KeywordChange,
+) -> KeywordChange {
     // SAFETY: the contract above.
     let (store, mailbox, owner) = unsafe {
         let mailbox = JmapFolder::borrow(folder).and_then(JmapFolder::mailbox);
@@ -788,6 +1027,8 @@ unsafe fn settle_written(
         if camel_message_info_get_folder_flagged_stamp(info) == stamp
             && pending_filing(info).is_none()
         {
+            // The click is done: the settings or the rights keep the message here.
+            set_junk_click(info, None);
             camel_message_info_set_folder_flagged(info, GFALSE);
         }
         camel_message_info_property_unlock(info);

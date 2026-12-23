@@ -39,7 +39,7 @@ use std::time::Duration;
 use common::Account;
 use common::sync_against;
 use eds_sys::{
-    CAMEL_FOLDER_HAS_SUMMARY_CAPABILITY, CAMEL_SERVICE_ERROR_NOT_CONNECTED,
+    CAMEL_FOLDER_HAS_SUMMARY_CAPABILITY, CAMEL_FOLDER_IS_JUNK, CAMEL_SERVICE_ERROR_NOT_CONNECTED,
     CAMEL_STORE_ERROR_NO_FOLDER, CAMEL_STORE_FOLDER_INFO_RECURSIVE,
     CAMEL_STORE_FOLDER_INFO_REFRESH, CAMEL_STORE_FOLDER_INFO_SUBSCRIBED,
     CAMEL_STORE_FOLDER_INFO_SUBSCRIPTION_LIST, CAMEL_STORE_FOLDER_NONE,
@@ -1659,7 +1659,12 @@ fn the_junk_is_the_mailbox_holding_the_junk_role() {
     assert!(opened.error.is_null(), "opening the junk set an error");
     assert_eq!(opened.path(), "System/Werbung");
     assert_eq!(opened.mailbox(), junk);
-    assert_eq!(opened.flags(), CAMEL_FOLDER_HAS_SUMMARY_CAPABILITY);
+    // Without this flag, the message list of Evolution hides each message
+    // that has `$junk`, also in this folder.
+    assert_eq!(
+        opened.flags(),
+        CAMEL_FOLDER_HAS_SUMMARY_CAPABILITY | CAMEL_FOLDER_IS_JUNK
+    );
 }
 
 /// The same folder Camel already has open for that path, for the same

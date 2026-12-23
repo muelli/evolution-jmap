@@ -32,12 +32,12 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use eds_sys::{
     CAMEL_FOLDER_FILTER_JUNK, CAMEL_FOLDER_FILTER_RECENT, CAMEL_FOLDER_HAS_SUMMARY_CAPABILITY,
-    CAMEL_MESSAGE_ANSWERED, CAMEL_MESSAGE_DELETED, CAMEL_MESSAGE_DRAFT, CAMEL_MESSAGE_FLAGGED,
-    CAMEL_MESSAGE_FORWARDED, CAMEL_MESSAGE_JUNK, CAMEL_MESSAGE_NOTJUNK, CAMEL_MESSAGE_SEEN,
-    CAMEL_MESSAGE_USER, CamelFolder, CamelFolderClass, CamelFolderFlags, CamelOfflineFolder,
-    CamelOfflineFolderClass, CamelService, CamelStore, camel_folder_get_folder_summary,
-    camel_folder_get_full_name, camel_folder_get_parent_store, camel_folder_set_flags,
-    camel_offline_folder_get_type, camel_service_get_user_cache_dir,
+    CAMEL_FOLDER_IS_JUNK, CAMEL_MESSAGE_ANSWERED, CAMEL_MESSAGE_DELETED, CAMEL_MESSAGE_DRAFT,
+    CAMEL_MESSAGE_FLAGGED, CAMEL_MESSAGE_FORWARDED, CAMEL_MESSAGE_JUNK, CAMEL_MESSAGE_NOTJUNK,
+    CAMEL_MESSAGE_SEEN, CAMEL_MESSAGE_USER, CamelFolder, CamelFolderClass, CamelFolderFlags,
+    CamelOfflineFolder, CamelOfflineFolderClass, CamelService, CamelStore, camel_folder_get_flags,
+    camel_folder_get_folder_summary, camel_folder_get_full_name, camel_folder_get_parent_store,
+    camel_folder_set_flags, camel_offline_folder_get_type, camel_service_get_user_cache_dir,
 };
 #[cfg(camel_folder_search_object)]
 use eds_sys::{camel_folder_summary_get_info_flags, camel_pstring_strdup};
@@ -66,6 +66,7 @@ use crate::folders::tree_holding;
 use crate::pending_append_cache::{PendingAppendCache, SHARED_PREFIX};
 #[cfg(camel_folder_search_object)]
 use crate::search_sexp;
+use crate::settings::JunkFolders;
 use crate::store::{JmapStore, store_type};
 use crate::summary::{attach_summary, summary_origin};
 
@@ -277,6 +278,50 @@ pub(crate) unsafe fn settle_place(folder: *mut CamelFolder) -> Result<(), StoreE
         };
     }
     Ok(())
+}
+
+/// Reads `folder` in the held listing of its store. This makes no request.
+///
+/// # Safety
+///
+/// `folder` must be NULL or point at a live `CamelFolder`.
+unsafe fn with_listed<T>(
+    folder: *mut CamelFolder,
+    read: impl FnOnce(&FolderInfo, &JmapStore) -> T,
+) -> Option<T> {
+    // SAFETY: the contract above. The type check makes the borrow sound.
+    let (instance, store) = unsafe {
+        (
+            checked_borrow::<_, JmapFolder>(folder, folder_type())?,
+            parent_store(folder)?,
+        )
+    };
+    let tree = store.cached_tree()?;
+    let info = tree.by_id_in_account(&instance.mailbox()?, instance.owner().as_ref())?;
+    Some(read(info, store))
+}
+
+/// Whether `folder` is a Junk folder now. Brings `IS_JUNK` in line first,
+/// because the user can select another Junk folder while this one is open.
+///
+/// # Safety
+///
+/// `folder` must be NULL or point at a live `CamelFolder`.
+pub(crate) unsafe fn follow_junk_setting(folder: *mut CamelFolder) -> bool {
+    if folder.is_null() {
+        return false;
+    }
+    // SAFETY: the contract above.
+    unsafe {
+        let before = camel_folder_get_flags(folder);
+        let listed = with_listed(folder, |info, store| flags(info, &store.junk_folders()));
+        let after =
+            before & !CAMEL_FOLDER_IS_JUNK | listed.unwrap_or(before) & CAMEL_FOLDER_IS_JUNK;
+        if after != before {
+            camel_folder_set_flags(folder, after);
+        }
+        after & CAMEL_FOLDER_IS_JUNK != 0
+    }
 }
 
 /// The class struct, with the same layout rule. It has no fields of its own,
@@ -818,7 +863,8 @@ pub unsafe fn new_folder(store: *mut CamelStore, mailbox: &FolderInfo) -> *mut C
                 .pending_append_cache
                 .init(cache);
         }
-        camel_folder_set_flags(folder, flags(mailbox));
+        let junk = JmapStore::borrow(store).map(JmapStore::junk_folders);
+        camel_folder_set_flags(folder, flags(mailbox, &junk.unwrap_or_default()));
         attach_summary(folder);
         if let Some(path) = state_file(store, mailbox) {
             create_state_dir(&path);
@@ -965,18 +1011,19 @@ unsafe fn account_cache_dir(store: *mut CamelStore, owner: Option<&Id>) -> Optio
 /// `"INBOX"`. This provider finds the inbox from its JMAP role, which comes
 /// from the account data and not from a name convention.
 ///
-/// This function does not set `IS_TRASH` or `IS_JUNK` from the role, and this
-/// is an open question. The first guess was that
-/// `camel_store_get_trash_folder_sync` sets them on the folder that it returns.
-/// That is true for the virtual folder that Camel makes, but false for a
-/// folder from a store. `tests/folders.rs` proves that the folder that
-/// [`crate::folders`] returns for that call keeps this flags word unchanged.
-/// Thus only that answer tells Camel which folder is the trash. Whether that
-/// is sufficient depends on the code that reads the bit. Decide this bit when
-/// a delete moves the message into the trash.
-fn flags(mailbox: &FolderInfo) -> CamelFolderFlags {
+/// A Junk folder has `IS_JUNK`: the message list of Evolution hides a message
+/// with the junk flag in each other folder. `junk` is the path of the settings.
+///
+/// This function does not set `IS_TRASH` from the role, and this is an open
+/// question. `camel_store_get_trash_folder_sync` sets it only on the virtual
+/// folder that Camel makes, and keeps the flags word of a folder from a store.
+/// Decide this bit when a delete moves the message into the trash.
+fn flags(mailbox: &FolderInfo, junk: &JunkFolders) -> CamelFolderFlags {
+    let chosen = junk.use_junk && junk.junk.as_ref() == Some(&mailbox.path);
     let role = match mailbox.role {
         Some(FolderRole::Inbox) => CAMEL_FOLDER_FILTER_RECENT | CAMEL_FOLDER_FILTER_JUNK,
+        Some(FolderRole::Junk) => CAMEL_FOLDER_IS_JUNK,
+        _ if chosen => CAMEL_FOLDER_IS_JUNK,
         _ => 0,
     };
     CAMEL_FOLDER_HAS_SUMMARY_CAPABILITY | role

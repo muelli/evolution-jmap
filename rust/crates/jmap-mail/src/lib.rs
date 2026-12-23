@@ -163,6 +163,7 @@ mod failures;
 pub mod folder;
 pub mod folder_info;
 pub mod folders;
+mod junk;
 mod labels;
 pub mod manage;
 pub mod message;

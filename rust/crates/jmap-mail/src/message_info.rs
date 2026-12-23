@@ -753,6 +753,20 @@ pub(crate) unsafe fn set_junk_click(info: *mut CamelMessageInfo, click: Option<J
         .is_some_and(|before| before != click)
 }
 
+/// Settles the `sent` click. A different click during the request stays.
+///
+/// # Safety
+///
+/// `info` must be NULL or point at a live `CamelMessageInfo`.
+pub(crate) unsafe fn settle_junk_click(info: *mut CamelMessageInfo, sent: Option<JunkClick>) {
+    // SAFETY: the contract above.
+    unsafe {
+        change_junk(info, |junk| {
+            junk.click = junk.click.filter(|now| Some(*now) != sent)
+        })
+    };
+}
+
 /// Changes the junk columns of a row, and frees them when they are empty.
 ///
 /// # Safety
@@ -1800,6 +1814,40 @@ unsafe fn set_user_flags(info: *mut CamelMessageInfo, tags: &[String]) -> glib_s
             camel_named_flags_insert(flags, c_string(&encode_camel_label(&tag)).as_ptr());
         }
         camel_message_info_take_user_flags(info, flags)
+    }
+}
+
+/// Gives the flags and the labels of one row to another row of the message.
+///
+/// # Safety
+///
+/// `from` and `to` must be live message infos.
+pub(crate) unsafe fn copy_keywords(from: *mut CamelMessageInfo, to: *mut CamelMessageInfo) {
+    // SAFETY: the contract above.
+    unsafe {
+        let flags = camel_message_info_get_flags(from);
+        camel_message_info_set_flags(to, FLAGS_FROM_JMAP, flags);
+        set_user_flags(to, &user_tags(from));
+    }
+}
+
+/// Takes the junk mark and the click of the user off the row, and shows the
+/// mark that the server has.
+///
+/// # Safety
+///
+/// `info` must be a live message info.
+pub(crate) unsafe fn undo_junk_mark(info: *mut CamelMessageInfo) {
+    let marks = CAMEL_MESSAGE_JUNK | CAMEL_MESSAGE_NOTJUNK;
+    // SAFETY: the contract above.
+    unsafe {
+        let (flags, _) = server_keywords(info).unwrap_or_default().split();
+        camel_message_info_set_flags(
+            info,
+            marks | CAMEL_MESSAGE_JUNK_LEARN,
+            flags_word(&flags) & marks,
+        );
+        set_junk_click(info, None);
     }
 }
 

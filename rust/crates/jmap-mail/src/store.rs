@@ -30,7 +30,7 @@ use std::ffi::CStr;
 use std::path::PathBuf;
 use std::ptr;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 
 use eds_sys::{
     CAMEL_STORE_FOLDER_INFO_REFRESH, CAMEL_STORE_SUPPORTS_INITIAL_SETUP, CAMEL_STORE_VJUNK,
@@ -65,7 +65,7 @@ use crate::connect::StoreError;
 use crate::oauth2;
 use crate::push::FolderRefresh;
 use crate::service::Connected;
-use crate::settings::settings_type;
+use crate::settings::{JunkFolders, junk_folders, settings_type};
 use crate::subscribe::Subscribable;
 
 /// The origin of the account of `sync` (see [`crate::origin`]).
@@ -214,6 +214,9 @@ pub struct JmapStore {
     /// the account and the id of the message, and the filing. The server can
     /// have the copy.
     unfinished_transfers: Slot<Mutex<HashSet<(Id, Id, Filing)>>>,
+    /// Held while one junk mark is sent. The two folders of a junk move both
+    /// have a row for it, and two threads can walk them at the same time.
+    junk_turn: Slot<Mutex<()>>,
 }
 
 impl JmapStore {
@@ -524,6 +527,20 @@ impl JmapStore {
         // `checked_borrow_ptr` checks it against the target type before it
         // reads further, as the doc comment above tells.
         unsafe { checked_borrow_ptr(ptr, camel_service_get_type()) }
+    }
+
+    /// The junk settings of the account. A detached instance moves nothing.
+    pub(crate) fn junk_folders(&self) -> JunkFolders {
+        let Some(service) = self.service() else {
+            return JunkFolders::default();
+        };
+        // SAFETY: a live `CamelService`, by the check in `Self::service`. The
+        // store class makes its settings of `settings_type`.
+        unsafe {
+            Owned::from_raw(camel_service_ref_settings(service))
+                .map(|settings| junk_folders(settings.as_ptr()))
+                .unwrap_or_default()
+        }
     }
 
     /// Gets a new OAuth 2.0 access token for the account, installs it on the
@@ -1025,8 +1042,14 @@ impl JmapStore {
         }
     }
 
+    /// The turn to send a junk mark. The holder can open the other folder, so
+    /// the first refresh of a folder, inside that open, takes no turn.
+    pub(crate) fn junk_turn(&self) -> Option<MutexGuard<'_, ()>> {
+        self.junk_turn.get().map(lock)
+    }
+
     /// The held folder tree, if the account has a listing.
-    fn cached_tree(&self) -> Option<Arc<FolderTree>> {
+    pub(crate) fn cached_tree(&self) -> Option<Arc<FolderTree>> {
         let folders = self.folder_listing()?;
         read(folders)
             .as_ref()
@@ -1384,6 +1407,20 @@ impl JmapStore {
             .into_iter()
             .map(|outcome| outcome.map_err(StoreError::from))
             .collect())
+    }
+
+    /// Files one message and changes its keywords in one request, for a junk
+    /// mark. The arguments are those of [`JmapStore::file_message`].
+    pub fn refile(
+        &self,
+        uid: &Id,
+        owner: Option<&Id>,
+        filing: &Filing,
+        change: &KeywordChange,
+    ) -> Result<(), StoreError> {
+        let (sync, account) = self.connection_for(owner)?;
+        self.retried(&sync, || sync.refile_as(&account, uid, filing, change))
+            .map_err(StoreError::from)
     }
 
     /// Files the message `uid` of the account `owner` into a mailbox of a
@@ -2091,6 +2128,7 @@ impl JmapStore {
         store.transition.init(Mutex::new(()));
         store.oversized.init(Mutex::new(HashMap::new()));
         store.unfinished_transfers.init(Mutex::default());
+        store.junk_turn.init(Mutex::new(()));
         store
     }
 
@@ -2275,6 +2313,7 @@ unsafe impl ObjectSubclass for JmapStore {
             (*instance).transition.init(Mutex::new(()));
             (*instance).oversized.init(Mutex::new(HashMap::new()));
             (*instance).unfinished_transfers.init(Mutex::default());
+            (*instance).junk_turn.init(Mutex::new(()));
         };
 
         // On a JMAP account, trash and junk are mailboxes of the account, not
@@ -2330,6 +2369,7 @@ unsafe impl ObjectSubclass for JmapStore {
             (*instance).transition.clear();
             (*instance).oversized.clear();
             (*instance).unfinished_transfers.clear();
+            (*instance).junk_turn.clear();
         };
     }
 }

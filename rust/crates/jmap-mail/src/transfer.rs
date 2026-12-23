@@ -74,11 +74,13 @@
 //!
 //! A filing that reached the server adds no row there. The message appears
 //! when the next listing of that folder occurs. Only the listing knows the
-//! contents of a row, and this module has only a uid.
+//! contents of a row, and this module has only a uid. A Junk folder is the
+//! exception: its new row records the mailbox that the message came from, so
+//! that Not Junk (`crate::junk`) can move the message back.
 //!
 //! A *queued* filing is different, because no listing can show it: the server
-//! does not have the change yet. `place_in_destination` therefore clones the
-//! source row into the destination summary at queue time, under the same uid.
+//! does not have the change yet. `arrive` therefore clones the source
+//! row into the destination summary at queue time, under the same uid.
 //! A clone has the subject, the sender and the date, so the user sees the move
 //! or the copy at once.
 //!
@@ -200,13 +202,13 @@ use std::os::raw::c_int;
 use std::ptr;
 
 use eds_sys::{
-    CAMEL_MESSAGE_DELETED, CAMEL_STORE_FOLDER_NONE, CamelFolder, CamelFolderClass,
-    CamelFolderSummary, CamelMessageInfo, camel_folder_changed, camel_folder_get_folder_summary,
-    camel_folder_get_full_name, camel_folder_get_parent_store, camel_folder_lock,
-    camel_folder_summary_add, camel_folder_summary_check_uid, camel_folder_summary_get,
-    camel_folder_summary_lock, camel_folder_summary_save, camel_folder_summary_touch,
-    camel_folder_summary_unlock, camel_folder_unlock, camel_message_info_clone,
-    camel_message_info_property_lock, camel_message_info_property_unlock,
+    CAMEL_MESSAGE_DELETED, CAMEL_MESSAGE_JUNK_LEARN, CAMEL_STORE_FOLDER_NONE, CamelFolder,
+    CamelFolderClass, CamelFolderSummary, CamelMessageInfo, camel_folder_changed,
+    camel_folder_get_folder_summary, camel_folder_get_full_name, camel_folder_get_parent_store,
+    camel_folder_lock, camel_folder_summary_add, camel_folder_summary_check_uid,
+    camel_folder_summary_get, camel_folder_summary_lock, camel_folder_summary_save,
+    camel_folder_summary_touch, camel_folder_summary_unlock, camel_folder_unlock,
+    camel_message_info_clone, camel_message_info_property_lock, camel_message_info_property_unlock,
     camel_message_info_set_dirty, camel_message_info_set_flags,
     camel_message_info_set_folder_flagged, camel_store_get_folder_sync,
 };
@@ -224,20 +226,25 @@ use jmap_backend_core::error::fail_bool;
 use jmap_backend_core::marshal::{checked_borrow, read_string};
 use jmap_backend_core::owned::Owned;
 use jmap_backend_core::trampoline::guard_bool;
-use jmap_mail_sync::{Filing, KeywordChange, OtherAccount};
+use jmap_mail_sync::{Filing, KeywordChange, Keywords, OtherAccount};
 use jmap_proto::Id;
 
 use crate::append::{Replayed, replay_append};
 use crate::changes::Changes;
 use crate::connect::StoreError;
-use crate::folder::{JmapFolder, folder_type, parent_store, settle_place};
+use crate::folder::{JmapFolder, folder_type, follow_junk_setting, parent_store, settle_place};
+use crate::junk::{JunkWalk, drop_not_junk_mark, has_junk_mark};
 use crate::message_info::{
-    pending_append, pending_filing, row_keywords, server_keywords, set_pending_filing,
+    copy_keywords, junk_click, pending_append, pending_filing, row_keywords, server_keywords,
+    set_junk_click, set_junk_origin, set_pending_filing, set_server_keywords, settle_junk_click,
     swap_pending_filing,
 };
 use crate::refresh::{Origin, forget_saved_state, settle_origin};
 use crate::summary::{remove_settled_row, summary_origin};
-use crate::synchronize::{Unwritten, one_change_can_cause, push_row, push_rows, unsent};
+use crate::synchronize::{
+    Marks, Pushed, Unwritten, one_change_can_cause, permitted_by_rights, push_row, push_rows,
+    unsent,
+};
 
 /// Installs the filing vfunc of the folder on a class whose first member is a
 /// `CamelFolderClass`.
@@ -336,6 +343,7 @@ unsafe extern "C" fn transfer_messages_to_sync(
                 .and_then(JmapFolder::owner);
             let crosses = owner != into_owner;
             let moving = delete_originals != GFALSE;
+            let left = out_of.clone();
             let filing = match moving {
                 true => Filing::moved_from_account(out_of, owner, into),
                 false => Filing::copied_from_account(out_of, owner, into),
@@ -368,6 +376,16 @@ unsafe extern "C" fn transfer_messages_to_sync(
             let mut failure = None;
             let limit = parent_store(source).map_or(1, |store| store.changes_per_request());
             let mut together = Vec::new().into_iter();
+            let mut walk = JunkWalk::default();
+            let into_junk = follow_junk_setting(destination);
+            let origin = (into_junk && !crosses).then_some(left);
+            let drag = if !moving {
+                Drag::Copy
+            } else if into_junk {
+                Drag::IntoJunk
+            } else {
+                Drag::Move
+            };
             for (index, uid) in uids.iter().enumerate() {
                 if index % limit == 0 {
                     let batch = &uids[index..uids.len().min(index + limit)];
@@ -413,7 +431,7 @@ unsafe extern "C" fn transfer_messages_to_sync(
                 let uid = uploaded.as_deref().unwrap_or(uid);
                 let filed = match filed_together {
                     Some(filed) => filed,
-                    None => file_message(source, summary, uid, &filing, moving),
+                    None => file_message(&mut walk, source, summary, uid, &filing, drag),
                 };
                 // A message that is not on the server is also not in this
                 // folder, for a copy and for a move. A queued filing stays in
@@ -432,10 +450,16 @@ unsafe extern "C" fn transfer_messages_to_sync(
                 };
                 // The destination row is a clone of this folder's row, so it
                 // is taken before the removal above can take that row away.
-                if let Ok(Filed::Queued(queued) | Filed::Rechained(queued)) = &filed
-                    && place_in_destination(summary, destination, uid, queued)
-                    && let Ok(text) = uid.to_str()
-                {
+                let added = match &filed {
+                    Ok(Filed::Queued(queued) | Filed::Rechained(queued)) => {
+                        arrive(summary, destination, uid, queued, true, origin.clone())
+                    }
+                    Ok(Filed::Landed) if origin.is_some() => {
+                        arrive(summary, destination, uid, &filing, false, origin.clone())
+                    }
+                    _ => false,
+                };
+                if added && let Ok(text) = uid.to_str() {
                     arrivals.add(text);
                 }
                 if leaves {
@@ -553,7 +577,7 @@ impl Drop for FolderLock {
 }
 
 /// What happened when this provider tried to file one message.
-enum Filed {
+pub(crate) enum Filed {
     /// The filing reached the server.
     Landed,
     /// There is no connection. The row now carries the filing, and
@@ -586,6 +610,7 @@ enum Filed {
 /// must go alone, through [`file_message`]:
 ///
 /// - The row waits for its upload or for an earlier filing.
+/// - A move, and the row has a junk mark, which goes in the request of the move.
 /// - A move, and the server did not take the unsaved flags of the row.
 /// - There is no connection, so the filing must be queued.
 /// - The server refused the full request, and one message can be the reason.
@@ -620,10 +645,12 @@ unsafe fn file_together(
         let info = unsafe { Owned::from_raw(camel_folder_summary_get(summary, uid.as_ptr())) };
         // SAFETY: `info` is a live row for as long as this closure holds it.
         let waits = info.is_some_and(|info| unsafe {
-            pending_append(info.as_ptr()).is_some() || pending_filing(info.as_ptr()).is_some()
+            pending_append(info.as_ptr()).is_some()
+                || pending_filing(info.as_ptr()).is_some()
+                || (moving && has_junk_mark(info.as_ptr()))
         });
         // SAFETY: the contract above.
-        !waits && (!moving || unsafe { unsent(folder, summary, uid) }.is_none())
+        !waits && (!moving || unsafe { unsent(folder, summary, uid, Marks::Keep) }.is_none())
     };
     let (slots, ids): (Vec<usize>, Vec<Id>) = uids
         .iter()
@@ -659,7 +686,43 @@ unsafe fn file_together(
     answers
 }
 
+/// What the user asked [`file_message`] to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Drag {
+    Copy,
+    Move,
+    /// A move into a Junk folder. It replaces an unsent Not Junk mark.
+    IntoJunk,
+}
+
 /// Files one message, and returns what happened.
+///
+/// # Safety
+///
+/// `folder` must point at a live `JmapFolder` and `summary` at its summary.
+unsafe fn file_message(
+    walk: &mut JunkWalk,
+    folder: *mut CamelFolder,
+    summary: *mut CamelFolderSummary,
+    uid: &CStr,
+    filing: &Filing,
+    drag: Drag,
+) -> Result<Filed, StoreError> {
+    // SAFETY: the contract above. `Owned` releases the reference of the row.
+    unsafe {
+        if drag == Drag::IntoJunk
+            && let Some(row) = Owned::from_raw(camel_folder_summary_get(summary, uid.as_ptr()))
+        {
+            drop_not_junk_mark(row.as_ptr());
+        }
+        file_settled(walk, folder, summary, uid, filing, drag)
+    }
+}
+
+/// Sends or queues the filing of [`file_message`].
+///
+/// A junk change of the row goes in the request of a move, so that the server
+/// learns once.
 ///
 /// A move settles the row first (see the module header): the move removes the
 /// row, which is the only record of an unsaved change. An unchanged row sends
@@ -690,35 +753,79 @@ unsafe fn file_together(
 /// # Safety
 ///
 /// `folder` must point at a live `JmapFolder` and `summary` at its summary.
-unsafe fn file_message(
+unsafe fn file_settled(
+    walk: &mut JunkWalk,
     folder: *mut CamelFolder,
     summary: *mut CamelFolderSummary,
     uid: &CStr,
     filing: &Filing,
-    moving: bool,
+    drag: Drag,
 ) -> Result<Filed, StoreError> {
     let Ok(text) = uid.to_str() else {
         return Ok(Filed::NoOp);
     };
+    let moving = drag != Drag::Copy;
+    let carry = drag == Drag::IntoJunk;
     // SAFETY: the contract above. `push_row` has the same contract for this pair.
     unsafe {
         let crosses = filing.other_account().is_some();
         if crosses {
-            send_waiting_first(folder, summary, uid, filing)?;
+            send_waiting_first(walk, folder, summary, uid, filing)?;
+        }
+        if moving
+            && !crosses
+            && let Some(info) = Owned::from_raw(camel_folder_summary_get(summary, uid.as_ptr()))
+            && pending_append(info.as_ptr()).is_none()
+            && pending_filing(info.as_ptr()).is_none()
+            && let click = junk_click(info.as_ptr())
+            && let Some((change, after)) = junk_change(folder, info.as_ptr())
+        {
+            let store = parent_store(folder).ok_or(StoreError::Disconnected)?;
+            let owner = JmapFolder::borrow(folder).and_then(JmapFolder::owner);
+            return match store.refile(&Id::new(text), owner.as_ref(), filing, &change) {
+                Ok(()) => {
+                    set_server_keywords(info.as_ptr(), after);
+                    settle_junk_click(info.as_ptr(), click);
+                    Ok(Filed::Landed)
+                }
+                Err(StoreError::Disconnected) => {
+                    queue_filing(folder, summary, uid, filing, false, true)
+                }
+                Err(other) => Err(other),
+            };
         }
         // A transfer into a different account copies the keywords that the
         // server has, so a copy settles the row too.
         let settled = match moving || crosses {
             true => push_row(folder, summary, uid),
-            false => Ok(()),
+            false => Ok(Pushed::Settled),
         };
+        // A junk mark goes with the filing that the row waits for.
         let held_over = match settled {
-            Ok(()) => false,
+            Ok(Pushed::Settled) => false,
+            Ok(Pushed::WithFiling) => {
+                let replay = replay_filing(walk, folder, summary, uid, Mark::Send);
+                if let Some(failure) = replay.failure {
+                    return Err(failure);
+                }
+                if replay.remove {
+                    return Err(StoreError::NoMessage(uid.to_string_lossy().into_owned()));
+                }
+                let waits = Owned::from_raw(camel_folder_summary_get(summary, uid.as_ptr()))
+                    .is_some_and(|info| pending_filing(info.as_ptr()).is_some());
+                if waits {
+                    return match crosses {
+                        true => hold_filing(folder, summary, uid, filing),
+                        false => queue_filing(folder, summary, uid, filing, false, true),
+                    };
+                }
+                false
+            }
             Err(StoreError::Disconnected) => true,
             Err(other) => return Err(other),
         };
         if moving {
-            land_arrival_first(folder, summary, uid)?;
+            land_arrival_first(walk, folder, summary, uid)?;
         }
         let store = parent_store(folder).ok_or(StoreError::Disconnected)?;
         let owner = JmapFolder::borrow(folder).and_then(JmapFolder::owner);
@@ -740,7 +847,7 @@ unsafe fn file_message(
                 }
             }
             false => {
-                send_waiting_first(folder, summary, uid, filing)?;
+                send_waiting_first(walk, folder, summary, uid, filing)?;
                 let sent = match unsent {
                     true => Err(StoreError::Disconnected),
                     false => store.file_message(&Id::new(text), owner.as_ref(), filing),
@@ -748,15 +855,21 @@ unsafe fn file_message(
                 match sent {
                     Ok(()) => Filed::Landed,
                     Err(StoreError::Disconnected) => {
-                        queue_filing(folder, summary, uid, filing, held_over)?
+                        queue_filing(folder, summary, uid, filing, held_over && !carry, carry)?
                     }
                     Err(other) => return Err(other),
                 }
             }
         };
         // The row of a filing that did not land carries the unsaved keyword
-        // to the reconnect walk. A row that goes away carries nothing.
-        if held_over && !matches!(filed, Filed::Queued(_) | Filed::Held | Filed::NoOp) {
+        // to the reconnect walk. A row that goes away carries nothing, but a
+        // drag into Junk gave its keywords to the origin row.
+        let kept = match &filed {
+            Filed::Queued(_) | Filed::Held | Filed::NoOp => true,
+            Filed::Rechained(_) => carry,
+            Filed::Landed | Filed::Transferred(_) => false,
+        };
+        if held_over && !kept {
             return Err(StoreError::Disconnected);
         }
         Ok(filed)
@@ -789,7 +902,8 @@ pub(crate) unsafe fn waits_for_upload(summary: *mut CamelFolderSummary, uid: &CS
 /// # Safety
 ///
 /// `folder` must point at a live `JmapFolder` and `summary` at its summary.
-unsafe fn send_waiting_first(
+pub(crate) unsafe fn send_waiting_first(
+    walk: &mut JunkWalk,
     folder: *mut CamelFolder,
     summary: *mut CamelFolderSummary,
     uid: &CStr,
@@ -810,7 +924,7 @@ unsafe fn send_waiting_first(
     let replay = unsafe {
         match push_row(folder, summary, uid) {
             Err(problem) if !problem.refuses_retry() => return Err(problem),
-            _ => replay_filing(folder, summary, uid),
+            _ => replay_filing(walk, folder, summary, uid, Mark::Send),
         }
     };
     if let Some(sent) = replay.landed {
@@ -848,7 +962,7 @@ unsafe fn carried_only_here(folder: *mut CamelFolder, uid: &CStr, waiting: &Fili
             return false;
         }
         let owner = JmapFolder::borrow(folder).and_then(JmapFolder::owner);
-        let Some(opened) = open_folder_of(folder, waiting.into_mailbox(), owner.as_ref()) else {
+        let Some(opened) = open_folder(folder, waiting.into_mailbox(), owner.as_ref()) else {
             return true;
         };
         let target = camel_folder_get_folder_summary(opened.as_ptr());
@@ -927,15 +1041,19 @@ unsafe fn hold_filing(
 /// rechain can refuse it before it rewrites the other row: see
 /// [`file_message`]'s doc comment for why.
 ///
+/// `carry` tells that this row has a junk mark that goes with the filing. A
+/// rechain then also gives the keywords of this row to the origin row.
+///
 /// # Safety
 ///
 /// `folder` must point at a live `JmapFolder` and `summary` at its summary.
-unsafe fn queue_filing(
+pub(crate) unsafe fn queue_filing(
     folder: *mut CamelFolder,
     summary: *mut CamelFolderSummary,
     uid: &CStr,
     filing: &Filing,
     held_over: bool,
+    carry: bool,
 ) -> Result<Filed, StoreError> {
     // SAFETY: the contract above. `Owned` releases the row's reference when it
     // drops at the end of this function.
@@ -973,6 +1091,7 @@ unsafe fn queue_filing(
         if held_over {
             return Err(StoreError::Disconnected);
         }
+        let marked = carry.then_some(info.as_ptr());
         if let Some(origin) = waiting.out_of_mailbox() {
             let joined = Filing::moved_from_account(
                 origin.clone(),
@@ -980,7 +1099,7 @@ unsafe fn queue_filing(
                 filing.into_mailbox().clone(),
             );
             // SAFETY: the contract above.
-            return Ok(unsafe { rechain(folder, uid, origin, joined) });
+            return Ok(unsafe { rechain(folder, uid, origin, joined, marked) });
         }
         // The waiting filing is a copy with a known source: a move out of
         // it now must take the message out of its *source*, not out of
@@ -992,7 +1111,7 @@ unsafe fn queue_filing(
                 filing.into_mailbox().clone(),
             );
             // SAFETY: the contract above.
-            return Ok(unsafe { rechain(folder, uid, source, joined) });
+            return Ok(unsafe { rechain(folder, uid, source, joined, marked) });
         }
     }
     // SAFETY: `info` is a live row for as long as this function holds it.
@@ -1036,7 +1155,7 @@ unsafe fn queue_filing(
 /// vfunc holds on `folder` cannot meet one. It waits only while another
 /// thread builds that same folder. Writing the row of the other folder needs
 /// no folder lock either: the row has its own, as the clone that
-/// [`place_in_destination`] adds to another summary already relies on.
+/// [`arrive`] adds to another summary already relies on.
 ///
 /// A move back into `origin` is empty. There is then nothing left to ask the
 /// server for, so the first move goes away: the row of `origin` loses its
@@ -1048,66 +1167,22 @@ unsafe fn queue_filing(
 ///
 /// # Safety
 ///
-/// `folder` must point at a live `JmapFolder`.
-unsafe fn rechain(folder: *mut CamelFolder, uid: &CStr, origin: &Id, joined: Filing) -> Filed {
+/// `folder` must point at a live `JmapFolder`, and `marked` at a live row whose
+/// keywords the origin row gets.
+unsafe fn rechain(
+    folder: *mut CamelFolder,
+    uid: &CStr,
+    origin: &Id,
+    joined: Filing,
+    marked: Option<*mut CamelMessageInfo>,
+) -> Filed {
     // SAFETY: the contract above.
-    unsafe { rewrite_origin_row(folder, uid, origin, &joined) };
+    unsafe { rewrite_origin_row(folder, uid, origin, &joined, marked) };
     tracing::trace!(
         uid = uid.to_string_lossy().as_ref(),
         "rechained queued filing"
     );
     Filed::Rechained(joined)
-}
-
-/// Writes `joined` on the row that holds the first filing, in the folder
-/// that shows `origin`. An empty `joined` clears that row's filing instead.
-///
-/// # Safety
-///
-/// `folder` must point at a live `JmapFolder`.
-unsafe fn rewrite_origin_row(folder: *mut CamelFolder, uid: &CStr, origin: &Id, joined: &Filing) {
-    // SAFETY: the contract above.
-    let Some(opened) = (unsafe { open_folder_of(folder, origin, joined.origin_owner()) }) else {
-        return;
-    };
-    // SAFETY: a live folder, thus a live summary or NULL.
-    let summary = unsafe { camel_folder_get_folder_summary(opened.as_ptr()) };
-    if summary.is_null() {
-        return;
-    }
-    // SAFETY: a live summary, and a uid that outlives the call. `Owned`
-    // releases the row's reference when it drops at the end of this function.
-    let Some(info) = (unsafe { Owned::from_raw(camel_folder_summary_get(summary, uid.as_ptr())) })
-    else {
-        return;
-    };
-    // SAFETY: `info` is a live row for as long as this function holds it.
-    unsafe {
-        if joined.is_empty() {
-            set_pending_filing(info.as_ptr(), None);
-            // Undo the hide first: `camel_message_info_set_flags` sets
-            // `CAMEL_MESSAGE_FOLDER_FLAGGED` again on any change it makes,
-            // so the clear below must come after it.
-            camel_message_info_set_flags(info.as_ptr(), CAMEL_MESSAGE_DELETED, 0);
-            camel_message_info_set_folder_flagged(info.as_ptr(), GFALSE);
-        } else {
-            set_pending_filing(info.as_ptr(), Some(joined.clone()));
-            camel_message_info_set_folder_flagged(info.as_ptr(), GTRUE);
-        }
-    }
-    // Write the row to the database now. The filing itself is a column that
-    // no Camel accessor touches, and the one bit above is already set for a
-    // row that waits, so nothing else marks this row for a save. The folder
-    // is also open for this call alone, and Camel keeps only a weak
-    // reference to it, so it can go as soon as the reference below does.
-    // SAFETY: a live row, and the live summary that row belongs to.
-    unsafe {
-        camel_message_info_set_dirty(info.as_ptr(), GTRUE);
-        camel_folder_summary_touch(summary);
-        let mut save_error: *mut GError = ptr::null_mut();
-        camel_folder_summary_save(summary, &mut save_error);
-        g_clear_error(&mut save_error);
-    }
 }
 
 /// Opens the folder that shows `mailbox` of the account `owner`, in the store
@@ -1117,7 +1192,7 @@ unsafe fn rewrite_origin_row(folder: *mut CamelFolder, uid: &CStr, origin: &Id, 
 /// # Safety
 ///
 /// `folder` must point at a live `JmapFolder`.
-unsafe fn open_folder_of(
+pub(crate) unsafe fn open_folder(
     folder: *mut CamelFolder,
     mailbox: &Id,
     owner: Option<&Id>,
@@ -1148,6 +1223,69 @@ unsafe fn open_folder_of(
             (Some(ours), Some(theirs)) if !crate::origin::same(&ours, &theirs) => None,
             _ => Some(opened),
         }
+    }
+}
+
+/// Writes `joined` on the row that holds the first filing, in the folder
+/// that shows `origin`. An empty `joined` clears that row's filing instead.
+///
+/// # Safety
+///
+/// `folder` must point at a live `JmapFolder`, and `marked` at a live row whose
+/// keywords the origin row gets.
+unsafe fn rewrite_origin_row(
+    folder: *mut CamelFolder,
+    uid: &CStr,
+    origin: &Id,
+    joined: &Filing,
+    marked: Option<*mut CamelMessageInfo>,
+) {
+    // SAFETY: the contract above.
+    let Some(opened) = (unsafe { open_folder(folder, origin, joined.origin_owner()) }) else {
+        return;
+    };
+    // SAFETY: a live folder, thus a live summary or NULL.
+    let summary = unsafe { camel_folder_get_folder_summary(opened.as_ptr()) };
+    if summary.is_null() {
+        return;
+    }
+    // SAFETY: a live summary, and a uid that outlives the call. `Owned`
+    // releases the row's reference when it drops at the end of this function.
+    let Some(info) = (unsafe { Owned::from_raw(camel_folder_summary_get(summary, uid.as_ptr())) })
+    else {
+        return;
+    };
+    // SAFETY: `info` is a live row for as long as this function holds it.
+    unsafe {
+        if let Some(marked) = marked {
+            // The mark of the other row is newer than a click on this one.
+            copy_keywords(marked, info.as_ptr());
+            set_junk_click(info.as_ptr(), None);
+        }
+        if joined.is_empty() {
+            set_pending_filing(info.as_ptr(), None);
+            // Undo the hide first: `camel_message_info_set_flags` sets
+            // `CAMEL_MESSAGE_FOLDER_FLAGGED` again on any change it makes,
+            // so the clear below must come after it.
+            camel_message_info_set_flags(info.as_ptr(), CAMEL_MESSAGE_DELETED, 0);
+            clear_mark_unless_clicked(summary, info.as_ptr());
+        } else {
+            set_pending_filing(info.as_ptr(), Some(joined.clone()));
+            camel_message_info_set_folder_flagged(info.as_ptr(), GTRUE);
+        }
+    }
+    // Write the row to the database now. The filing itself is a column that
+    // no Camel accessor touches, and the one bit above is already set for a
+    // row that waits, so nothing else marks this row for a save. The folder
+    // is also open for this call alone, and Camel keeps only a weak
+    // reference to it, so it can go as soon as the reference below does.
+    // SAFETY: a live row, and the live summary that row belongs to.
+    unsafe {
+        camel_message_info_set_dirty(info.as_ptr(), GTRUE);
+        camel_folder_summary_touch(summary);
+        let mut save_error: *mut GError = ptr::null_mut();
+        camel_folder_summary_save(summary, &mut save_error);
+        g_clear_error(&mut save_error);
     }
 }
 
@@ -1183,15 +1321,22 @@ unsafe fn open_folder_of(
 /// - A row whose filing is empty: a second queued move that comes back to the
 ///   mailbox the first one started from asks the server for nothing.
 ///
+/// With `waits` false, the server has the filing already. The new row then
+/// carries no filing, and a row that the destination has is settled
+/// ([`settle_arrival`]). `origin` is for a Junk folder: the mailbox that the
+/// message came from.
+///
 /// # Safety
 ///
 /// `summary` must point at a live `CamelFolderSummary` and `destination` at a
 /// live `CamelFolder`.
-unsafe fn place_in_destination(
+pub(crate) unsafe fn arrive(
     summary: *mut CamelFolderSummary,
     destination: *mut CamelFolder,
     uid: &CStr,
     filing: &Filing,
+    waits: bool,
+    origin: Option<Id>,
 ) -> bool {
     if filing.is_empty() {
         return false;
@@ -1222,8 +1367,14 @@ unsafe fn place_in_destination(
     // add` below gives the summary its own reference. `add` also marks the row
     // for the work list that `crate::synchronize` walks.
     unsafe {
-        set_pending_filing(copy.as_ptr(), Some(filing.clone()));
-        camel_message_info_set_flags(copy.as_ptr(), CAMEL_MESSAGE_DELETED, 0);
+        set_pending_filing(copy.as_ptr(), waits.then(|| filing.clone()));
+        set_junk_origin(copy.as_ptr(), origin.clone());
+        let marks = CAMEL_MESSAGE_DELETED | CAMEL_MESSAGE_JUNK_LEARN;
+        camel_message_info_set_flags(copy.as_ptr(), marks, 0);
+        if !waits {
+            // A click during the request goes with the message.
+            set_junk_click(copy.as_ptr(), junk_click(info.as_ptr()));
+        }
     }
     // The question and the add are one step. `force_keep_uid` keeps the uid of
     // the clone, which also tells Camel to skip its own test for a uid the
@@ -1249,11 +1400,75 @@ unsafe fn place_in_destination(
         camel_folder_summary_unlock(target);
         !arrived
     };
+    if !waits {
+        // SAFETY: the contract above. A row of the summary is live.
+        unsafe {
+            match added {
+                true => clear_mark_unless_clicked(target, copy.as_ptr()),
+                false => settle_arrival(destination, target, uid, filing, info.as_ptr(), origin),
+            }
+        }
+    }
     if !added {
         return false;
     }
-    tracing::trace!(uid = uid.to_string_lossy().as_ref(), "queued arrival");
+    tracing::trace!(uid = uid.to_string_lossy().as_ref(), "arrival");
     true
+}
+
+/// Brings the row that the destination already has in line with a filing that
+/// the server just accepted for `sent`, the row in the other folder.
+///
+/// # Safety
+///
+/// `destination` must point at a live `CamelFolder`, `target` at its summary,
+/// and `sent` at a live row.
+unsafe fn settle_arrival(
+    destination: *mut CamelFolder,
+    target: *mut CamelFolderSummary,
+    uid: &CStr,
+    filing: &Filing,
+    sent: *mut CamelMessageInfo,
+    origin: Option<Id>,
+) {
+    // SAFETY: the contract above. `Owned` releases the reference of the row.
+    unsafe {
+        let Some(row) = Owned::from_raw(camel_folder_summary_get(target, uid.as_ptr())) else {
+            return;
+        };
+        let row = row.as_ptr();
+        match pending_filing(row) {
+            // The clone of the sent row. It has the origin already.
+            Some(waiting) if waiting == *filing => {
+                set_pending_filing(row, None);
+                set_server_keywords(row, server_keywords(sent).unwrap_or_default());
+                clear_mark_unless_clicked(target, row);
+            }
+            // An old move out of here, which the message has undone.
+            Some(waiting) if left_here(destination, &waiting) => {
+                set_pending_filing(row, None);
+                copy_keywords(sent, row);
+                set_junk_click(row, None);
+                set_server_keywords(row, server_keywords(sent).unwrap_or_default());
+                camel_message_info_set_flags(row, CAMEL_MESSAGE_DELETED, 0);
+                clear_mark_unless_clicked(target, row);
+            }
+            Some(_) => return,
+            None if origin.is_some() => set_junk_origin(row, origin),
+            None => return,
+        }
+        // The columns of this provider do not mark the row for a save.
+        camel_message_info_set_dirty(row, GTRUE);
+        camel_folder_summary_touch(target);
+    }
+}
+
+/// Whether [`replay_filing`] also sends the junk mark of the row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Mark {
+    Send,
+    /// A second filing takes the mark.
+    Hold,
 }
 
 /// What one [`replay_filing`] call leaves for its caller to do.
@@ -1298,13 +1513,19 @@ impl Replay {
 /// that window is not this call's to clear, and the row stays where it is,
 /// because the row carries that filing: see [`settle_sent_filing`].
 ///
+/// A junk mark goes in the request of the filing. The clone in the other
+/// folder must not send that request again, because a server learns from each
+/// one, so `walk` settles the clone too.
+///
 /// # Safety
 ///
 /// `folder` must point at a live `JmapFolder` and `summary` at its summary.
 pub(crate) unsafe fn replay_filing(
+    walk: &mut JunkWalk,
     folder: *mut CamelFolder,
     summary: *mut CamelFolderSummary,
     uid: &CStr,
+    mark: Mark,
 ) -> Replay {
     // SAFETY: the contract above. `Owned` releases the row's reference when it
     // drops at the end of this function.
@@ -1332,8 +1553,26 @@ pub(crate) unsafe fn replay_filing(
     let crosses = filing.other_account().is_some();
     // SAFETY: `folder` is live by the contract above.
     let store = unsafe { parent_store(folder) };
+    // SAFETY: `info` is still the live row. Read before its flags, so that a
+    // click after this point stays.
+    let click = unsafe { junk_click(info.as_ptr()) };
+    let marked = match mark == Mark::Send && !crosses {
+        // SAFETY: `info` is still the live row, and `folder` a live folder.
+        true => unsafe { junk_change(folder, info.as_ptr()) },
+        false => None,
+    };
+    // SAFETY: the contract above.
+    let arrived = unsafe { arrived_here(folder, &filing) };
+    // The other folder that has a row with this filing.
+    let twin = match filing.out_of_mailbox() {
+        Some(out_of) if arrived && (marked.is_some() || mark == Mark::Hold) => Some(out_of),
+        _ => None,
+    };
     let result = match (store, crosses) {
-        (Some(store), false) => store.file_message(&Id::new(text), owner.as_ref(), &filing),
+        (Some(store), false) => match &marked {
+            Some((change, _)) => store.refile(&Id::new(text), owner.as_ref(), &filing, change),
+            None => store.file_message(&Id::new(text), owner.as_ref(), &filing),
+        },
         (Some(store), true) => store
             .replay_transfer_between_accounts(&Id::new(text), owner.as_ref(), &filing)
             .map(drop),
@@ -1341,6 +1580,22 @@ pub(crate) unsafe fn replay_filing(
     };
     match result {
         Ok(()) => {
+            let sent_mark = marked.is_some();
+            if let Some((_, sent)) = marked {
+                // SAFETY: `info` is still the live row.
+                unsafe {
+                    set_server_keywords(info.as_ptr(), sent);
+                    settle_junk_click(info.as_ptr(), click);
+                }
+            }
+            // SAFETY: the contract above.
+            unsafe {
+                if let Some(out_of) = twin {
+                    walk.drop_twin(folder, uid, &filing, out_of);
+                } else if sent_mark && leaves_here {
+                    walk.arrive(folder, summary, uid, &filing, false);
+                }
+            }
             // A filing into a different account starts no chain: the message
             // has a new id there, so no later filing amends this one.
             let settled = match crosses {
@@ -1348,8 +1603,7 @@ pub(crate) unsafe fn replay_filing(
                 true => unsafe { swap_pending_filing(info.as_ptr(), Some(&filing), None) }.is_ok(),
                 // SAFETY: as above.
                 false => unsafe {
-                    let arrival = arrived_here(folder, &filing);
-                    settle_sent_filing(info.as_ptr(), &filing, owner.as_ref(), arrival)
+                    settle_sent_filing(info.as_ptr(), &filing, owner.as_ref(), arrived)
                 },
             };
             if !settled {
@@ -1400,6 +1654,14 @@ pub(crate) unsafe fn replay_filing(
         // A refusal that no retry changes. Undo the filing, and the
         // destination row that showed it, instead of asking again for ever.
         Err(refusal) if refusal.refuses_retry() => {
+            // SAFETY: the contract above.
+            unsafe {
+                if let Some(out_of) = twin {
+                    walk.restore_twin(folder, uid, &filing, out_of);
+                } else if marked.is_some() && leaves_here {
+                    walk.drop_twin(folder, uid, &filing, filing.into_mailbox());
+                }
+            }
             // SAFETY: `info` is still the live row.
             if unsafe { swap_pending_filing(info.as_ptr(), Some(&filing), None) }.is_err() {
                 // A filing queued during the request. The refused one never
@@ -1485,7 +1747,7 @@ pub(crate) unsafe fn settle_other_rows(folder: *mut CamelFolder, landed: Vec<(CS
         // SAFETY: the contract above. `Owned` keeps the folder, thus also its
         // summary, alive for the calls.
         unsafe {
-            let Some(other) = open_folder_of(folder, &mailbox, owner.as_ref()) else {
+            let Some(other) = open_folder(folder, &mailbox, owner.as_ref()) else {
                 continue;
             };
             let summary = camel_folder_get_folder_summary(other.as_ptr());
@@ -1521,6 +1783,8 @@ unsafe fn settle_rows_of(
             if left_here(folder, sent) {
                 // The row is the only record of its keyword change. It keeps the
                 // filing until it goes: a hidden row with no filing is a removal.
+                // A junk mark goes with it: the row that sent the filing has the
+                // newer mark.
                 if push_row(folder, summary, uid).is_ok()
                     && remove_settled_row(summary, uid)
                     && let Ok(text) = uid.to_str()
@@ -1559,6 +1823,7 @@ unsafe fn settle_rows_of(
 ///
 /// `folder` must point at a live `JmapFolder` and `summary` at its summary.
 unsafe fn land_arrival_first(
+    walk: &mut JunkWalk,
     folder: *mut CamelFolder,
     summary: *mut CamelFolderSummary,
     uid: &CStr,
@@ -1571,7 +1836,7 @@ unsafe fn land_arrival_first(
         if !arrives {
             return Ok(());
         }
-        let replay = replay_filing(folder, summary, uid);
+        let replay = replay_filing(walk, folder, summary, uid, Mark::Send);
         if let Some(sent) = replay.landed {
             settle_other_rows(folder, vec![(uid.to_owned(), sent)]);
         }
@@ -1581,6 +1846,28 @@ unsafe fn land_arrival_first(
             forget_saved_state(summary);
         }
         replay.failure.map_or(Ok(()), Err)
+    }
+}
+
+/// The keyword change of the row and the keywords after it, if the change
+/// marks the message as junk or as not junk and the mailbox allows it.
+///
+/// # Safety
+///
+/// `folder` must point at a live `JmapFolder` and `info` at a live row of it.
+pub(crate) unsafe fn junk_change(
+    folder: *mut CamelFolder,
+    info: *mut CamelMessageInfo,
+) -> Option<(KeywordChange, Keywords)> {
+    // SAFETY: the contract above.
+    unsafe {
+        camel_message_info_property_lock(info);
+        let before = server_keywords(info).unwrap_or_default();
+        let after = row_keywords(info);
+        camel_message_info_property_unlock(info);
+        let change = permitted_by_rights(folder, KeywordChange::between(&before, &after));
+        let marks = change.marks_junk() || change.marks_not_junk();
+        marks.then_some((change, after))
     }
 }
 
@@ -1597,7 +1884,8 @@ unsafe fn clear_mark_unless_clicked(summary: *mut CamelFolderSummary, info: *mut
         camel_folder_summary_lock(summary);
         camel_message_info_property_lock(info);
         let written = server_keywords(info).unwrap_or_default();
-        if KeywordChange::between(&written, &row_keywords(info)).is_empty() {
+        let change = KeywordChange::between(&written, &row_keywords(info));
+        if change.is_empty() && junk_click(info).is_none() {
             camel_message_info_set_folder_flagged(info, GFALSE);
         }
         camel_message_info_property_unlock(info);
@@ -1694,14 +1982,14 @@ fn rechained_from(sent: &Filing, queued: &Filing) -> bool {
 /// lands, so that the row goes with it.
 ///
 /// Only the folder the move takes the message out of loses its row. The
-/// destination row carries the same move filing ([`place_in_destination`]),
+/// destination row carries the same move filing ([`arrive`]),
 /// and a walk there must keep its own row: the message arrives in that
 /// mailbox. A copy removes no row anywhere.
 ///
 /// # Safety
 ///
 /// `folder` must be NULL or point at a live `CamelFolder`.
-unsafe fn left_here(folder: *mut CamelFolder, filing: &Filing) -> bool {
+pub(crate) unsafe fn left_here(folder: *mut CamelFolder, filing: &Filing) -> bool {
     let Some(out_of) = filing.out_of_mailbox() else {
         return false;
     };
@@ -1710,7 +1998,7 @@ unsafe fn left_here(folder: *mut CamelFolder, filing: &Filing) -> bool {
 }
 
 /// Whether this row is the arrival record that the folder keeps for itself:
-/// the clone of [`place_in_destination`], not the row the transfer came from.
+/// the clone of [`arrive`], not the row the transfer came from.
 ///
 /// The mailbox of the folder gives the answer. Only the clone sits in the
 /// mailbox that its own filing names. A source row names a different mailbox,
@@ -1721,7 +2009,7 @@ unsafe fn left_here(folder: *mut CamelFolder, filing: &Filing) -> bool {
 /// # Safety
 ///
 /// `folder` must be NULL or point at a live `CamelFolder`.
-unsafe fn arrived_here(folder: *mut CamelFolder, filing: &Filing) -> bool {
+pub(crate) unsafe fn arrived_here(folder: *mut CamelFolder, filing: &Filing) -> bool {
     // A filing into a different account has no clone, and its destination
     // can have the id of this mailbox.
     // SAFETY: the contract above.
@@ -1734,7 +2022,7 @@ unsafe fn arrived_here(folder: *mut CamelFolder, filing: &Filing) -> bool {
 /// # Safety
 ///
 /// `folder` must be NULL or point at a live `CamelFolder`.
-unsafe fn mailbox_of(folder: *mut CamelFolder) -> Option<Id> {
+pub(crate) unsafe fn mailbox_of(folder: *mut CamelFolder) -> Option<Id> {
     // SAFETY: the contract above. The type check makes the borrow below sound,
     // as it does for the store of a folder.
     unsafe { checked_borrow::<_, JmapFolder>(folder, folder_type())?.mailbox() }

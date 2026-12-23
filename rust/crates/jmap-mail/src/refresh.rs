@@ -168,6 +168,8 @@ pub(crate) unsafe extern "C" fn refresh_info_sync(
                 return fail_bool(error, &StoreError::Disconnected, StoreError::to_gerror);
             };
 
+            crate::folder::follow_junk_setting(folder);
+
             // The stored state can be older than rows that a refresh added
             // while the load failed, so the folder lists in full.
             let loaded = load_missed_rows(summary);
