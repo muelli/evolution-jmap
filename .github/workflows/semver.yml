@@ -8,9 +8,9 @@ name: semver
 on:
   push:
     branches: [master]
-    paths: ["rust/crates/jmap-proto/**", "rust/crates/jmap-mock/**", "rust/crates/jmap-client/**", "rust/crates/jmap-ical/**", "rust/crates/jmap-vcard/**", "rust/Cargo.toml"]
+    paths: ["rust/crates/jmap-proto/**", "rust/crates/jmap-mock/**", "rust/crates/jmap-client/**", "rust/crates/jmap-ical/**", "rust/crates/jmap-vcard/**", "rust/crates/sieve-rules/**", "rust/Cargo.toml"]
   pull_request:
-    paths: ["rust/crates/jmap-proto/**", "rust/crates/jmap-mock/**", "rust/crates/jmap-client/**", "rust/crates/jmap-ical/**", "rust/crates/jmap-vcard/**", "rust/Cargo.toml"]
+    paths: ["rust/crates/jmap-proto/**", "rust/crates/jmap-mock/**", "rust/crates/jmap-client/**", "rust/crates/jmap-ical/**", "rust/crates/jmap-vcard/**", "rust/crates/sieve-rules/**", "rust/Cargo.toml"]
   workflow_dispatch:
 
 permissions:
@@ -26,7 +26,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        crate: [jmap-proto, jmap-mock, jmap-blocking, jmap-ical, jmap-vcard]
+        crate: [jmap-proto, jmap-mock, jmap-blocking, jmap-ical, jmap-vcard, sieve-rules]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
