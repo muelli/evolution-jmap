@@ -21,12 +21,16 @@
 //!
 //! ## No fan-out during a local change of a collection
 //!
-//! A create or a delete of a collection from Evolution changes the server and
-//! then the children. A fan-out between the two steps can remove a new child
-//! before the create exports it, or add again a child that the delete removes.
-//! Thus [`Follow::fire`] waits while a [`LocalChange`] is alive. The push of
-//! the local change itself then gives one fan-out after the change, which
-//! finds nothing to do.
+//! A create of a collection from Evolution changes the server and then the
+//! children. A fan-out between the two steps can remove the new child before
+//! the create exports it. Thus [`Follow::fire`] waits while a [`LocalChange`]
+//! is alive. The push of the local change itself then gives one fan-out after
+//! the change, which finds nothing to do. A fan-out that listed the server
+//! before a local change removes no child (see [`Follow::local_change_since`]).
+//!
+//! A delete from Evolution only disables the child and stores a due time. The
+//! destroy on the server comes later (see [`crate::deferred_delete`]). A
+//! fan-out after that destroy removes the same child that the destroy removes.
 //!
 //! ## Removed collections
 //!
@@ -146,6 +150,8 @@ struct Burst {
     last: Option<Instant>,
     /// The number of local changes of a collection that run now.
     local_changes: usize,
+    /// The number of local changes of a collection that started so far.
+    local_changes_started: u64,
 }
 
 /// The debounce of the pushes of one backend.
@@ -192,8 +198,22 @@ impl Follow {
 
     /// Marks a local change of a collection until the result is dropped.
     pub fn local_change(&self) -> LocalChange<'_> {
-        self.burst().local_changes += 1;
+        let mut burst = self.burst();
+        burst.local_changes += 1;
+        burst.local_changes_started += 1;
         LocalChange(self)
+    }
+
+    /// A mark for [`Follow::local_change_since`]: the number of local changes
+    /// that started so far.
+    pub fn local_change_mark(&self) -> u64 {
+        self.burst().local_changes_started
+    }
+
+    /// Whether a local change runs now or started after `mark`.
+    pub fn local_change_since(&self, mark: u64) -> bool {
+        let burst = self.burst();
+        burst.local_changes > 0 || burst.local_changes_started != mark
     }
 }
 
@@ -280,6 +300,16 @@ unsafe fn follower<'a>(backend: *mut EBackend) -> Option<&'a Follower> {
 pub unsafe fn local_change<'a>(backend: *mut EBackend) -> Option<LocalChange<'a>> {
     // SAFETY: the contract above.
     unsafe { follower(backend) }.map(|follower| follower.follow.local_change())
+}
+
+/// The [`Follow`] of `backend`, or `None` before [`install`].
+///
+/// # Safety
+///
+/// `backend` must be a live `EBackend`, and the result must not outlive it.
+pub unsafe fn follow_of<'a>(backend: *mut EBackend) -> Option<&'a Follow> {
+    // SAFETY: the contract above.
+    unsafe { follower(backend) }.map(|follower| &follower.follow)
 }
 
 /// Subscribes `backend` to the pushes that `watch` names, on `client`. Keeps

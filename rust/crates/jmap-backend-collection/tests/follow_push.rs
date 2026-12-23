@@ -201,3 +201,26 @@ fn a_timer_with_no_push_does_nothing() {
     // A timer that outlived a reset must not run a fan-out of its own.
     assert_eq!(Follow::default().fire(Instant::now()), Fire::Idle);
 }
+
+#[test]
+fn a_local_change_that_runs_or_started_after_the_mark_is_seen() {
+    let follow = Follow::default();
+    let mark = follow.local_change_mark();
+    assert!(!follow.local_change_since(mark), "nothing changed");
+    {
+        let _change = follow.local_change();
+        assert!(follow.local_change_since(mark), "a change that runs");
+    }
+    assert!(
+        follow.local_change_since(mark),
+        "a change that started and ended after the mark"
+    );
+    let running = follow.local_change();
+    let during = follow.local_change_mark();
+    assert!(
+        follow.local_change_since(during),
+        "a change that started before the mark and still runs"
+    );
+    drop(running);
+    assert!(!follow.local_change_since(follow.local_change_mark()));
+}

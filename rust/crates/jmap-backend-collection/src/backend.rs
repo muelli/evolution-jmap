@@ -1093,6 +1093,12 @@ fn report_fan_out(report: &Populated, account_id: Option<&str>) {
 struct Live(*mut ECollectionBackend);
 
 impl Live {
+    /// The push follower of the backend of the running fan-out.
+    fn push_follow(&self) -> Option<&crate::follow_push::Follow> {
+        // SAFETY: the backend of the running fan-out, alive while `self` is.
+        unsafe { crate::follow_push::follow_of(self.0.cast()) }
+    }
+
     /// `e_source_registry_server_add_source (server, child)`. Both traits call
     /// it `publish`. It is a call on the server, not on the backend.
     ///
@@ -1356,6 +1362,16 @@ unsafe impl Collection for Live {
                 if deletable { GTRUE } else { GFALSE },
             )
         };
+    }
+
+    fn local_change_mark(&self) -> u64 {
+        self.push_follow()
+            .map_or(0, crate::follow_push::Follow::local_change_mark)
+    }
+
+    fn local_change_since(&self, mark: u64) -> bool {
+        self.push_follow()
+            .is_some_and(|follow| follow.local_change_since(mark))
     }
 
     fn follow(&self, client: jmap_client::Client, watch: crate::follow_push::Watch) {

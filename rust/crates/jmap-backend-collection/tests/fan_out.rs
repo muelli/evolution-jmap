@@ -15,7 +15,7 @@
 //
 // Only the part that needs a session bus is a test double.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ffi::CString;
 use std::ptr;
 
@@ -112,6 +112,10 @@ struct Collection {
     other_colors: Vec<String>,
     /// The watch of each `follow` call, and the order of that call.
     followed: RefCell<Vec<Watch>>,
+    /// The number of local creates and deletes of a collection so far.
+    local_changes: Cell<u64>,
+    /// When true, a local create starts while the fan-out lists the children.
+    create_while_listing: bool,
 }
 
 impl Collection {
@@ -218,6 +222,9 @@ unsafe impl jmap_backend_collection::fan_out::Collection for Collection {
 
     fn existing_children(&self) -> Vec<*mut ESource> {
         self.calls.borrow_mut().push("existing_children");
+        if self.create_while_listing {
+            self.local_changes.set(self.local_changes.get() + 1);
+        }
         self.existing.iter().map(Source::dup).collect()
     }
 
@@ -244,6 +251,14 @@ unsafe impl jmap_backend_collection::fan_out::Collection for Collection {
         self.remote_deletable
             .borrow_mut()
             .push((resource_id, deletable));
+    }
+
+    fn local_change_mark(&self) -> u64 {
+        self.local_changes.get()
+    }
+
+    fn local_change_since(&self, mark: u64) -> bool {
+        self.local_changes.get() != mark
     }
 
     fn follow(&self, client: jmap_client::Client, watch: Watch) {
@@ -1004,6 +1019,47 @@ fn the_children_the_login_no_longer_warrants_are_removed() {
             attempted,
             [ChildKind::AddressBook.resource_id(&Id::new("AB2"))],
             "the child whose collection the server still lists must stay"
+        );
+    });
+}
+
+#[test]
+fn a_fan_out_removes_no_child_when_a_local_create_started_after_its_discovery() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    with_timeout(|| {
+        // The server listing of this fan-out is older than a collection that a
+        // local create made. The child of that create is not in the listing,
+        // but the fan-out must not remove it. The next fan-out removes what is
+        // really obsolete.
+        let server = MockServer::builder().start();
+        with_account(&server, |account| {
+            account.seed_address_book("Personal", true);
+        });
+        let attempted = |create_while_listing: bool| {
+            let collection = Collection {
+                existing: vec![written_child(ChildKind::AddressBook, "NEW")],
+                create_while_listing,
+                ..Collection::default()
+            };
+            // SAFETY: the collection satisfies the trait's contract.
+            let report = unsafe { fan_out(&collection, &login(server.origin(), Parts::ALL)) }
+                .expect("the mock answers every listing the fan-out sends");
+            report
+                .not_removed
+                .iter()
+                .map(|failure| failure.resource_id.clone())
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(
+            attempted(false),
+            [ChildKind::AddressBook.resource_id(&Id::new("NEW"))],
+            "with no local change, a child that the server does not list goes"
+        );
+        assert_eq!(
+            attempted(true),
+            Vec::<String>::new(),
+            "a child of a local create that the listing cannot know stays"
         );
     });
 }
