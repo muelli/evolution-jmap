@@ -1,0 +1,8 @@
+# SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+[env]
+# The tests must not depend on the network of the machine. An EDS backend that
+# starts with no network does an extra refresh when a test puts it online. This
+# GLib monitor always reports a network.
+GIO_USE_NETWORK_MONITOR = "base"
