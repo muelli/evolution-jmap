@@ -75,9 +75,12 @@ pub fn download_attachments(
         })
         .collect();
 
+    let uid = event.id.as_ref().map_or("", |id| id.as_str());
     let mut resolved = Vec::new();
-    for (((key, link), (_, title)), filename) in
-        links.into_iter().zip(&titles).zip(local_names(&titles))
+    for (((key, link), (_, title)), filename) in links
+        .into_iter()
+        .zip(&titles)
+        .zip(local_names(uid, &titles))
     {
         let blob_id = link["blobId"].as_str().unwrap_or_default();
         let content_type = link
@@ -111,42 +114,59 @@ pub fn download_attachments(
 /// The longest part of a link key that a file name shows.
 const MAX_KEY_TAG: usize = 8;
 
+/// The longest extension, with its dot, that stays when a name is cut.
+const MAX_EXTENSION: usize = 16;
+
+/// The longest file name on Linux, in bytes.
+const MAX_FILE_NAME: usize = 255;
+
+/// The random suffix (`.XXXXXX`) of the temporary file that GLib writes first.
+const TEMPORARY_SUFFIX: usize = 7;
+
 /// The local file name for each `(key, title)`: the title, plus the link key if
 /// EDS would write two files of the event to one path.
 ///
 /// The key, and not the position, keeps a name on its file when another client
-/// adds or removes a file.
-fn local_names(files: &[(&str, String)]) -> Vec<String> {
+/// adds or removes a file. EDS puts `uid` and `-` before each name.
+fn local_names(uid: &str, files: &[(&str, String)]) -> Vec<String> {
+    let room = MAX_FILE_NAME.saturating_sub(uid.len() + "-".len() + TEMPORARY_SUFFIX);
+    let names: Vec<String> = files
+        .iter()
+        .map(|(_, title)| local_name(title, "", room))
+        .collect();
     let mut uses: BTreeMap<String, usize> = BTreeMap::new();
-    for (_, title) in files {
-        *uses.entry(cache_name(title)).or_default() += 1;
+    for name in &names {
+        *uses.entry(cache_name(name)).or_default() += 1;
     }
     let mut taken: BTreeSet<String> = uses.keys().cloned().collect();
     files
         .iter()
-        .map(|(key, title)| {
-            if uses[&cache_name(title)] == 1 {
-                return title.clone();
+        .zip(names)
+        .map(|((key, title), name)| {
+            if uses[&cache_name(&name)] == 1 {
+                return name;
             }
             let tag: String = key.chars().filter(char::is_ascii_alphanumeric).collect();
             let tag = &tag[tag.len().saturating_sub(MAX_KEY_TAG)..];
-            let mut name = tagged_name(title, tag);
+            let mut name = local_name(title, &format!(" ({tag})"), room);
             let mut count = 1;
             while !taken.insert(cache_name(&name)) {
                 count += 1;
-                name = tagged_name(title, &format!("{tag}-{count}"));
+                name = local_name(title, &format!(" ({tag}-{count})"), room);
             }
             name
         })
         .collect()
 }
 
-/// `title` with ` (tag)` before the extension.
-fn tagged_name(title: &str, tag: &str) -> String {
-    match title.rsplit_once('.') {
-        Some((stem, extension)) if !stem.is_empty() => format!("{stem} ({tag}).{extension}"),
-        _ => format!("{title} ({tag})"),
-    }
+/// `title` with `suffix` before the extension, cut to `room` bytes.
+fn local_name(title: &str, suffix: &str, room: usize) -> String {
+    let (stem, extension) = match title.rfind('.') {
+        Some(dot) if dot > 0 && title.len() - dot <= MAX_EXTENSION => title.split_at(dot),
+        _ => (title, ""),
+    };
+    let end = stem.floor_char_boundary(room.saturating_sub(suffix.len() + extension.len()));
+    sanitize_filename(&format!("{}{suffix}{extension}", &stem[..end]))
 }
 
 /// The name as EDS writes it to its cache: `e_filename_make_safe` puts `_` for
@@ -631,7 +651,7 @@ mod tests {
             .map(|(key, title, _)| (*key, (*title).to_owned()))
             .collect();
         let expected: Vec<_> = files.iter().map(|(_, _, name)| *name).collect();
-        assert_eq!(local_names(&titles), expected);
+        assert_eq!(local_names("CE1", &titles), expected);
     }
 
     #[test]
@@ -661,5 +681,28 @@ mod tests {
             ("a3", "scan (a2).pdf", "scan (a2).pdf"),
             ("a-1", "scan.pdf", "scan (a1-2).pdf"),
         ]);
+    }
+
+    #[test]
+    fn a_long_name_leaves_space_for_the_uid_and_the_temporary_suffix() {
+        for (uid, title) in [
+            ("CE1", format!("{}.pdf", "\u{5831}".repeat(90))),
+            (&*"i".repeat(200), format!("{}.pdf", "x".repeat(300))),
+            ("CE1", format!("a.{}", "\u{1f600}".repeat(100))),
+        ] {
+            let names = local_names(uid, &[("a1", title.clone()), ("a2", title)]);
+            for name in &names {
+                let bytes = uid.len() + 1 + name.len() + 7;
+                assert!((250..=255).contains(&bytes), "{bytes}: {name}");
+            }
+            assert_ne!(cache_name(&names[0]), cache_name(&names[1]));
+        }
+        assert_eq!(
+            local_names(
+                &"i".repeat(231),
+                &[("a1", "long name of a file.pdf".into())]
+            ),
+            ["long name of.pdf"]
+        );
     }
 }

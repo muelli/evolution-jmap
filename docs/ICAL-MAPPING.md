@@ -342,8 +342,9 @@ RFC 8984 §4.2.7 keeps one `links` map. iCalendar splits it in three:
   Evolution displays them.
 - EDS makes the path of the cache file from the event id and `FILENAME`, with `_` for each
   unsafe or unprintable byte. If two files of an event would get one path, `FILENAME` of
-  each gets the end of its link key (`scan (a1).pdf`), and `X-JMAP-TITLE` holds the
-  sanitized `title`. The edit base keeps `X-JMAP-TITLE`, so a save does not rename the link.
+  each gets the end of its link key (`scan (a1).pdf`). A `FILENAME` that makes the path
+  component longer than 255 bytes is cut before its extension. In both cases `X-JMAP-TITLE`
+  holds the sanitized `title`. The edit base keeps `X-JMAP-TITLE`, so a save does not rename the link.
 - The mapping writes `FMTTYPE` only for a bare `type/subtype` that consists of
   RFC 6838 §4.2 restricted-name characters. It omits a type with parameters
   (`text/plain; charset=utf-8`).

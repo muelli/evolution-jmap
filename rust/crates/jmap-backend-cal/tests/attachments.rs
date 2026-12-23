@@ -621,29 +621,57 @@ fn a_title_edit_keeps_files_whose_names_eds_maps_to_one_file() {
         &[".profile", ".profile"],
         &["a\"^;:,.pdf", "a\"^;:,.pdf"],
     ] {
-        let h = Harness::start(MockServer::builder());
-        let links: serde_json::Map<_, _> = titles
-            .iter()
-            .enumerate()
-            .map(|(i, title)| {
-                (
-                    format!("a{i}"),
-                    seed_file(&h, title, format!("file {i}").as_bytes()),
-                )
-            })
-            .collect();
-        let id = seed_event_with_links(&h, links.into());
-        h.backend.refresh();
-        let cached = h.backend.cached_component_ical(id.as_str());
-        let contents: Vec<_> = (0..titles.len()).map(|i| format!("file {i}")).collect();
-        assert_eq!(local_files(&cached), contents, "{titles:?}: {cached}");
-
-        let before = h.server_events()[0].links.clone();
-        h.modify_object(&retitled(&cached)).unwrap();
-        let after = h.server_events().remove(0);
-        assert_eq!(after.title.as_deref(), Some("Moved"));
-        assert_eq!(after.links, before, "{titles:?}: {cached}");
+        a_title_edit_keeps_the_links(titles);
     }
+}
+
+/// Seeds an event with a different file for each title, changes its summary in
+/// Evolution, and checks each local file and the links on the server.
+#[track_caller]
+fn a_title_edit_keeps_the_links(titles: &[&str]) {
+    let h = Harness::start(MockServer::builder());
+    let links: serde_json::Map<_, _> = titles
+        .iter()
+        .enumerate()
+        .map(|(i, title)| {
+            (
+                format!("a{i}"),
+                seed_file(&h, title, format!("file {i}").as_bytes()),
+            )
+        })
+        .collect();
+    let id = seed_event_with_links(&h, links.into());
+    h.backend.refresh();
+    let cached = h.backend.cached_component_ical(id.as_str());
+    let contents: Vec<_> = (0..titles.len()).map(|i| format!("file {i}")).collect();
+    assert_eq!(local_files(&cached), contents, "{titles:?}: {cached}");
+
+    let before = h.server_events()[0].links.clone();
+    h.modify_object(&retitled(&cached)).unwrap();
+    let after = h.server_events().remove(0);
+    assert_eq!(after.title.as_deref(), Some("Moved"));
+    assert_eq!(after.links, before, "{titles:?}: {cached}");
+}
+
+#[test]
+fn an_attachment_with_a_long_title_does_not_stop_the_calendar() {
+    let h = Harness::start(MockServer::builder());
+    let title = format!("{}.pdf", "\u{5831}".repeat(90));
+    seed_event_with_links(&h, json!({ "a1": seed_file(&h, &title, b"report") }));
+    seed_event_with_links(&h, json!({}));
+
+    assert_eq!(h.backend.refresh_with(ptr::null_mut()), Ok(()));
+    assert_eq!(h.backend.cached_components().len(), 2);
+}
+
+#[test]
+fn a_title_edit_keeps_files_with_long_titles() {
+    let long = "\u{5831}".repeat(90);
+    let ascii = "x".repeat(255);
+    a_title_edit_keeps_the_links(&[&format!("{long}.pdf")]);
+    a_title_edit_keeps_the_links(&[&ascii]);
+    // Only the part that EDS cannot store makes these names different.
+    a_title_edit_keeps_the_links(&[&format!("{long}1.pdf"), &format!("{long}2.pdf")]);
 }
 
 #[test]
@@ -673,6 +701,7 @@ fn the_user_attaches_two_files_of_one_name_and_removes_one() {
 #[test]
 fn a_file_that_the_user_changes_in_the_cache_keeps_its_title() {
     changing_the_local_file_keeps_its_title("scan.pdf");
+    changing_the_local_file_keeps_its_title(&format!("{}.pdf", "\u{5831}".repeat(90)));
 }
 
 #[track_caller]

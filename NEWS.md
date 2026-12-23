@@ -454,6 +454,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   of the event deleted the first file on the server. Now Evolution shows such
   files with a short key in the name, for example "scan (a1).pdf", and a save
   keeps both. The names on the server stay as they are.
+- One event with an attachment whose name has more than about 240 bytes (80
+  Chinese characters) stopped the sync of its calendar. Now Evolution shows
+  such a file with a shorter name. The name on the server stays as it is.
 
 ## 0.8.1 (2026-12-05)
 
