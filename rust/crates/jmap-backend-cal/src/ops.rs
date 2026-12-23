@@ -16,6 +16,7 @@ use jmap_backend_core::error::{
 use jmap_backend_core::i18n::{translate, translate_with};
 pub use jmap_backend_core::marshal::on_conflict;
 use jmap_backend_core::marshal::{dup_string, read_string, set_out_list, set_out_string};
+use jmap_cal_sync::color::hex_color;
 use jmap_cal_sync::{Base, CalSync, Itip, SyncError, Unscheduled, Unsendable, edit_base};
 use jmap_proto::State;
 
@@ -765,6 +766,11 @@ pub fn on_source_changed(
 ) -> ColorOutcome {
     let account_id = sync.account_id().as_str();
     let calendar_id = sync.calendar_id().as_str();
+    // Evolution 3.57.1 and later store `rgb(...)`. Compare and send the `#rrggbb` form.
+    let current = current.map(hex_color);
+    let current = current.as_deref();
+    let baseline = baseline.map(hex_color);
+    let baseline = baseline.as_deref();
     if current == baseline {
         tracing::debug!(
             account_id,
@@ -778,7 +784,7 @@ pub fn on_source_changed(
     // The collection writes a server colour change to the source too.
     // If the read fails, the push below decides.
     if let Ok(server) = sync.server_color()
-        && server.as_deref() == current
+        && server.as_deref().map(hex_color).as_deref() == current
     {
         tracing::debug!(
             account_id,

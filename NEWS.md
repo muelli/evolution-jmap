@@ -22,6 +22,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - The Account Summary page of the account assistant showed no receiving
   server, user name or security for a JMAP account. Now it shows the values
   of the account.
+- A calendar colour from Evolution 3.57.1 or later went to the server as
+  `rgb(...)`. The server and other clients can refuse or not read that
+  text. Now the calendar sends the colour as `#rrggbb`.
 - After the autoresponder was turned off, the filter script of the user could
   stay inactive. With EDS 3.61.2 and later, a late reload of the account
   could reset the name of the script before Evolution stored it. Now the

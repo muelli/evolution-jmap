@@ -1699,6 +1699,81 @@ fn clearing_the_colour_is_pushed_as_none() {
     assert_eq!(ours.color, None);
 }
 
+/// Evolution 3.57.1 and later store the text of `gdk_rgba_to_string`. The
+/// server gets the `#rrggbb` form, and the new baseline has the same form.
+#[test]
+fn an_rgb_colour_of_evolution_is_pushed_as_hexadecimal() {
+    let fixture = Fixture::start();
+    let sync = fixture.sync();
+
+    let outcome = ops::on_source_changed(&sync, Some("rgb(145,65,172)"), Some("#2e8b57"));
+    assert!(
+        matches!(outcome, ops::ColorOutcome::Pushed(Some(ref c)) if c == "#9141ac"),
+        "{outcome:?}"
+    );
+
+    let calendars = fixture.client().calendars(&fixture.account_id).unwrap();
+    let ours = calendars
+        .into_iter()
+        .find(|c| c.id.as_ref() == Some(&fixture.ours))
+        .unwrap();
+    assert_eq!(ours.color.as_deref(), Some("#9141ac"));
+}
+
+/// The alpha of an `rgba()` colour has no place in `#rrggbb`, so it goes.
+#[test]
+fn an_rgba_colour_of_evolution_is_pushed_without_its_alpha() {
+    let fixture = Fixture::start();
+    let sync = fixture.sync();
+
+    let outcome = ops::on_source_changed(&sync, Some("rgba(145,65,172,0.5)"), Some("#2e8b57"));
+    assert!(
+        matches!(outcome, ops::ColorOutcome::Pushed(Some(ref c)) if c == "#9141ac"),
+        "{outcome:?}"
+    );
+}
+
+/// An `rgb()` colour and the same colour as `#rrggbb` are no change, in
+/// either the source or the baseline.
+#[test]
+fn an_rgb_colour_equal_to_the_baseline_is_a_no_op() {
+    let fixture = Fixture::start();
+    let sync = fixture.sync();
+
+    let outcome = ops::on_source_changed(&sync, Some("rgb(145,65,172)"), Some("#9141AC"));
+    assert!(
+        matches!(outcome, ops::ColorOutcome::Unchanged),
+        "{outcome:?}"
+    );
+    let outcome = ops::on_source_changed(&sync, Some("#9141ac"), Some("rgb(145, 65, 172)"));
+    assert!(
+        matches!(outcome, ops::ColorOutcome::Unchanged),
+        "{outcome:?}"
+    );
+
+    let calendars = fixture.client().calendars(&fixture.account_id).unwrap();
+    let ours = calendars
+        .into_iter()
+        .find(|c| c.id.as_ref() == Some(&fixture.ours))
+        .unwrap();
+    assert_eq!(ours.color, None, "nothing was ever sent");
+}
+
+/// The server has the colour in `#rrggbb` form: the `rgb()` text of the
+/// source is the same colour, so nothing is sent.
+#[test]
+fn an_rgb_colour_the_server_has_as_hexadecimal_is_adopted() {
+    let fixture = Fixture::start();
+    let sync = fixture.sync();
+    sync.set_color(Some("#9141ac")).unwrap();
+
+    let outcome = ops::on_source_changed(&sync, Some("rgb(145,65,172)"), Some("#2e8b57"));
+    assert!(
+        matches!(outcome, ops::ColorOutcome::Adopted(Some(ref c)) if c == "#9141ac"),
+        "{outcome:?}"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // who tells the guests
 
