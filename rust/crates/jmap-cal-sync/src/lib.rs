@@ -283,7 +283,7 @@ fn organised_here(event: &CalendarEvent, own: &[String]) -> bool {
         event
             .organizer_calendar_address
             .as_deref()
-            .is_none_or(|organizer| own.contains(&organizer.to_ascii_lowercase()))
+            .is_none_or(|organizer| own.contains(&address_key(organizer)))
     })
 }
 
@@ -296,6 +296,33 @@ pub fn without_mailto(address: &str) -> &str {
         .map_or(address, |(_, rest)| rest)
 }
 
+/// The form of a calendar address to compare: lower case, with one spelling of
+/// the percent-encoding (RFC 3986 section 6.2.2). Never store it.
+///
+/// A reserved character such as `%40` stays encoded, so it cannot become a separator.
+fn address_key(address: &str) -> String {
+    let mut key = String::with_capacity(address.len());
+    let mut rest = address.as_bytes();
+    while let Some((&byte, tail)) = rest.split_first() {
+        rest = tail;
+        let octet = (byte == b'%')
+            .then(|| tail.get(..2))
+            .flatten()
+            .and_then(|digits| std::str::from_utf8(digits).ok())
+            .and_then(|digits| u8::from_str_radix(digits, 16).ok())
+            .filter(|octet| octet.is_ascii_alphanumeric() || b"-._~".contains(octet));
+        if let Some(octet) = octet {
+            key.push(octet.to_ascii_lowercase().into());
+            rest = &tail[2..];
+        } else if byte.is_ascii() {
+            key.push(byte.to_ascii_lowercase().into());
+        } else {
+            key.push_str(&format!("%{byte:02x}"));
+        }
+    }
+    key
+}
+
 /// Whether a received `event` is an answer to an organizer that is not this account.
 ///
 /// False when `own` is empty, because the client then cannot identify the origin.
@@ -303,7 +330,7 @@ fn answers(event: &CalendarEvent, own: &[String]) -> bool {
     event
         .organizer_calendar_address
         .as_deref()
-        .is_some_and(|organizer| !own.is_empty() && !own.contains(&organizer.to_ascii_lowercase()))
+        .is_some_and(|organizer| !own.is_empty() && !own.contains(&address_key(organizer)))
 }
 
 /// The participant of `event` whose `calendarAddress` is one of `own`, with its id.
@@ -316,7 +343,7 @@ fn own_participant<'a>(event: &'a CalendarEvent, own: &[String]) -> Option<(&'a 
             participant
                 .get("calendarAddress")
                 .and_then(Value::as_str)
-                .filter(|address| own.contains(&address.to_ascii_lowercase()))
+                .filter(|address| own.contains(&address_key(address)))
                 .map(|_| (id.as_str(), participant))
         })
 }
@@ -1003,12 +1030,12 @@ impl CalSync {
         }
     }
 
-    /// The calendar addresses of this account's participant identities, in lower case.
+    /// The calendar addresses of this account's participant identities, as [`address_key`]s.
     fn own_addresses(&self) -> Result<Vec<String>, SyncError> {
         Ok(self.own_identities()?.0)
     }
 
-    /// This account's own calendar addresses, and the address of the identity
+    /// The [`address_key`]s of this account's own addresses, and the address of the identity
     /// to state as `sentBy` when a save on this account answers for a guest
     /// whose address is not among them: the default identity's, or the first
     /// identity's if none is default.
@@ -1020,7 +1047,7 @@ impl CalSync {
                 let send_to = identity.send_to.iter().flat_map(|map| map.values());
                 identity.calendar_address.iter().chain(send_to)
             })
-            .map(|address| address.to_ascii_lowercase())
+            .map(|address| address_key(address))
             .collect();
         let address_of = |identity: &ParticipantIdentity| {
             identity

@@ -1338,7 +1338,7 @@ pub(crate) fn mark_delegated_answers(
         let Some(address) = address else {
             continue;
         };
-        if own.iter().any(|mine| mine.eq_ignore_ascii_case(address)) {
+        if own.contains(&crate::address_key(address)) {
             continue;
         }
         patch.insert(sent_by_path, Value::String(acting.to_owned()));

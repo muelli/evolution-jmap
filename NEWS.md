@@ -471,6 +471,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - The calendar of an account did not connect when the login name has letters
   that are not ASCII, for example "андрей", and the server names no mail
   address for the account. Now it connects.
+- An answer to an invitation was stored as "sent by" another person when the
+  server writes the user's own address with percent-encoding in one place and
+  without it in another. Now both spellings are the same address.
 
 ## 0.8.1 (2026-12-05)
 

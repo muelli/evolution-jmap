@@ -6867,3 +6867,29 @@ fn an_identity_without_a_scheme_and_with_a_wide_character_across_byte_seven_is_r
     assert_eq!(me["participationStatus"], "accepted");
     assert_eq!(me["sentBy"], "андрей@example.org");
 }
+
+#[test]
+fn the_own_address_in_another_percent_encoding_is_not_a_delegate() {
+    for (identity, guest) in [
+        (
+            "mailto:jürgen@example.org",
+            "mailto:j%C3%BCrgen@example.org",
+        ),
+        (
+            "mailto:j%c3%bcrgen@example.org",
+            "mailto:jürgen@example.org",
+        ),
+        ("mailto:%6Flga@example.org", "mailto:olga@example.org"),
+    ] {
+        let me = accept_as(identity, guest);
+        assert_eq!(me["participationStatus"], "accepted");
+        assert_eq!(me.get("sentBy"), None, "{identity} {guest}");
+        assert_eq!(me["calendarAddress"], guest);
+    }
+}
+
+#[test]
+fn an_encoded_separator_does_not_make_a_foreign_address_the_own_one() {
+    let me = accept_as("mailto:vera@example.org", "mailto:vera%40example.org");
+    assert_eq!(me["sentBy"], "vera@example.org");
+}
