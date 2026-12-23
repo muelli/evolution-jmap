@@ -779,6 +779,8 @@ unsafe fn build_widgets(page: *mut GObject) {
             widget::PANGO_UNDERLINE_ERROR,
         );
         gtk_text_tag_table_add(gtk_text_buffer_get_tag_table(buffer), error_tag);
+        // The tag table keeps its own reference, so the tag goes with the buffer.
+        g_object_unref(error_tag.cast());
         g_signal_connect_data(
             buffer.cast(),
             c"changed".as_ptr(),
@@ -5747,6 +5749,41 @@ mod tests {
             assert_eq!(saved, GFALSE, "a save that panicked must fail");
             assert!(has_error, "a failed save must give the editor an error");
         }
+    }
+
+    /// The tag table of the buffer keeps the error tag. Before, the page kept
+    /// a second reference, and each opened account editor leaked one tag.
+    /// Needs a display; skips without one.
+    #[test]
+    fn the_error_tag_goes_with_the_page() {
+        crate::gtk_test_main::run(|| {
+            // SAFETY: no arguments. GTK stays on this thread for the whole test.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            let gtype = register_static::<FiltersPage>();
+            // SAFETY: the type is registered, and GTK runs on this thread.
+            // The weak pointer lives on this stack until the end of the test.
+            unsafe {
+                let window = gtk_window_new(0);
+                let page = g_object_new_with_properties(gtype, 0, ptr::null_mut(), ptr::null());
+                gtk_container_add(window.cast(), page.cast());
+                let mut tag: gpointer = state(page)
+                    .expect("a new page has state")
+                    .borrow()
+                    .error_tag
+                    .cast();
+                gobject_sys::g_object_add_weak_pointer(tag.cast(), &mut tag);
+                gtk_widget_destroy(window);
+                while g_main_context_iteration(ptr::null_mut(), GFALSE) != GFALSE {}
+                let leaked = !tag.is_null();
+                if leaked {
+                    gobject_sys::g_object_remove_weak_pointer(tag.cast(), &mut tag);
+                }
+                assert!(!leaked, "the error tag outlived its page");
+            }
+        });
     }
 
     /// What [`record_submit`] got: the result and whether it had an error.
