@@ -8,23 +8,6 @@
 # can: it matches only the top frame, so a race in our code below the same
 # function still shows. Never suppress a frame of this project.
 
-# GLib: G_DEFINE_QUARK reads its static quark with no lock. Every thread
-# computes the same value. GLib 2.91.0 makes the access atomic (GLib merge
-# request 5461). A library keeps the race until it is built with that header.
-race_top:_error_quark$
-# The same race in a quark that the compiler inlined into these functions:
-# CAMEL_STORE_ERROR, G_KEY_FILE_ERROR and E_CLIENT_ERROR.
-race_top:^camel_store_get_folder_sync$
-race_top:^g_key_file_get_value$
-race_top:^e_client_error_create$
-# E_CACHE_ERROR: clang inlines e_cache_error_quark (e-cache.c:83) into these
-# functions. Two caches that raise their first error at the same time race.
-race_top:^e_cache_get_object_internal$
-race_top:^e_cache_get_offline_state$
-race_top:^e_cache_initialize_sync$
-race_top:^e_cache_set_offline_state$
-race_top:^e_cache_sqlite_exec_internal$
-
 # GLib: g_once_impl writes the status with a plain store, and the g_once
 # macro reads it atomically. The mutex in g_once_impl orders the real work.
 race_top:^g_once_impl$
@@ -76,10 +59,6 @@ race_top:^get_tmp_file$
 # GLib: g_time_zone_ref, inlined here, checks the reference count with a
 # plain read before its atomic increment. The static UTC zone is never freed.
 race_top:^g_time_zone_new_utc$
-# GLib: timer_perturb is a lazy static. Every thread computes the same value.
-# GLib 2.89.4 and 2.90.0 fix it with g_once (commit bd94fb2ab). Remove the
-# entry when the CI image has GLib 2.90.0 or later.
-race_top:^g_timeout_set_expiration$
 
 # Camel: camel_db_release_cache_memory, inlined here, reads a lazy static
 # from the environment. Every thread computes the same value.
