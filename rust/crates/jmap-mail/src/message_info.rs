@@ -1131,7 +1131,7 @@ pub unsafe fn new_message_info(
             set_string(
                 info,
                 camel_message_info_set_subject,
-                message.subject.as_deref().map(isolate_if_bidi).as_deref(),
+                message.subject.as_deref().map(close_bidi).as_deref(),
             );
             set_string(
                 info,
@@ -1151,7 +1151,7 @@ pub unsafe fn new_message_info(
             set_string(
                 info,
                 camel_message_info_set_preview,
-                message.preview.as_deref().map(isolate_if_bidi).as_deref(),
+                message.preview.as_deref().map(close_bidi).as_deref(),
             );
 
             camel_message_info_set_size(info, message.size);
@@ -1482,23 +1482,46 @@ fn has_bidi_control(text: &str) -> bool {
     text.chars().any(is_bidi_control)
 }
 
-/// Wraps `text` in a directional isolate (FSI U+2068 ... PDI U+2069) if it
-/// carries a bidi control, so an unpaired override cannot reach past this
-/// text into whatever the caller shows beside it.
+/// `text` with each direction control closed at its end, so an override in it
+/// cannot reach the text that the message list shows after it.
 ///
-/// RFC 8621 lets a subject or a display name be any Unicode string, so a
-/// hostile server can send one with an override and no closing mark.
-/// Evolution's message list shows that text next to other columns in the
-/// same row. Unicode's isolate rule (TR9) stops an unpaired override at the
-/// nearest enclosing isolate, so wrapping the text in one keeps the change of
-/// direction inside it. Ordinary text has no control to contain, so it comes
-/// back unchanged.
-fn isolate_if_bidi(text: &str) -> Cow<'_, str> {
-    if has_bidi_control(text) {
-        Cow::Owned(format!("\u{2068}{text}\u{2069}"))
-    } else {
-        Cow::Borrowed(text)
+/// This adds nothing at the start: a search for the start of a subject, and
+/// Camel's threading by subject, compare the first characters.
+fn close_bidi(text: &str) -> Cow<'_, str> {
+    const PDF: char = '\u{202c}';
+    const PDI: char = '\u{2069}';
+    if !text.contains(['\u{202a}', '\u{202b}', PDF, '\u{202d}', '\u{202e}'])
+        && !text.contains(['\u{2066}', '\u{2067}', '\u{2068}', PDI])
+    {
+        return Cow::Borrowed(text);
     }
+    let mut closed = String::with_capacity(text.len() + PDI.len_utf8());
+    // The control that closes each open level.
+    let mut open = Vec::new();
+    let mut isolates = 0_usize;
+    for c in text.chars() {
+        match c {
+            '\u{202a}' | '\u{202b}' | '\u{202d}' | '\u{202e}' => open.push(PDF),
+            '\u{2066}'..='\u{2068}' => {
+                open.push(PDI);
+                isolates += 1;
+            }
+            PDF if open.last() == Some(&PDF) => {
+                open.pop();
+            }
+            PDI if isolates > 0 => {
+                // It also closes the embeddings inside the isolate (UAX 9, X6a).
+                while open.pop() == Some(PDF) {}
+                isolates -= 1;
+            }
+            // It closes nothing here, but it could close a level of the caller.
+            PDF | PDI => continue,
+            _ => {}
+        }
+        closed.push(c);
+    }
+    closed.extend(open.iter().rev());
+    Cow::Owned(closed)
 }
 
 /// A keyword, with a space, `%`, NUL, CR, LF or a bidi control character
@@ -1514,11 +1537,11 @@ fn isolate_if_bidi(text: &str) -> Cow<'_, str> {
 /// A bidi control (see [`is_bidi_control`]) is escaped for a third reason:
 /// Evolution's message list shows a user flag as a label next to the other
 /// columns in the same row, so an unpaired override in a keyword could
-/// otherwise change their reading direction, the same risk [`isolate_if_bidi`]
-/// closes for the subject and preview columns. Wrapping the keyword in an
-/// isolate instead of escaping it is not safe here: [`decode_camel_label`]
-/// must give back the exact original keyword for the diff this crate sends
-/// to the server, and the isolate marks would become part of that keyword.
+/// otherwise change their reading direction, the same risk [`close_bidi`]
+/// closes for the subject and preview columns. Closing the override instead
+/// of escaping it is not safe here: [`decode_camel_label`] must give back the
+/// exact original keyword for the diff this crate sends to the server, and
+/// the closing marks would become part of that keyword.
 /// [`decode_camel_label`] reverses this.
 fn encode_camel_label(tag: &str) -> Cow<'_, str> {
     if !tag.contains([' ', '%', '\0', '\r', '\n']) && !has_bidi_control(tag) {
@@ -1579,18 +1602,20 @@ fn decode_camel_label(tag: &str) -> Cow<'_, str> {
     Cow::Owned(String::from_utf8_lossy(&decoded).into_owned())
 }
 
-/// An addr-spec, with any `<`, `>` or `,` replaced.
+/// An addr-spec, with any `<`, `>`, `,` or bidi control replaced.
 ///
 /// `camel_internet_address_format_address` quotes a display name that
 /// contains one of these characters, but always inserts the addr-spec raw
 /// into `<%s>` with no quoting at all. A hostile server's address containing
 /// one of them would close the angle bracket early and open a second,
 /// forged address in the same From/To/Cc summary cell that filters and
-/// vfolders read. U+FFFD keeps the entry visibly broken and single, the
-/// same treatment `c_string` gives a NUL, CR or LF.
+/// vfolders read. A bidi control would show the address in another order.
+/// U+FFFD keeps the entry visibly broken and single, the same treatment
+/// `c_string` gives a NUL, CR or LF.
 fn safe_addr_spec(email: &str) -> Cow<'_, str> {
-    if email.contains(['<', '>', ',']) {
-        Cow::Owned(email.replace(['<', '>', ','], "\u{fffd}"))
+    let forbidden = |c: char| matches!(c, '<' | '>' | ',') || is_bidi_control(c);
+    if email.contains(forbidden) {
+        Cow::Owned(email.replace(forbidden, "\u{fffd}"))
     } else {
         Cow::Borrowed(email)
     }
@@ -1618,7 +1643,7 @@ fn address_list(addresses: &[EmailAddress]) -> Option<String> {
             let name = entry
                 .name
                 .as_deref()
-                .map(|name| c_string(&isolate_if_bidi(name)));
+                .map(|name| c_string(&close_bidi(name)));
             let email = c_string(&safe_addr_spec(&entry.email));
             camel_internet_address_add(
                 address.as_ptr(),

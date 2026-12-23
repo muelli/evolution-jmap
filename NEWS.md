@@ -478,6 +478,12 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   a mail domain with letters that are not ASCII, for example
   `münchen.example`. Only the `xn--` spelling worked. Now both work, as they
   do for mail.
+- A search for the start or the end of a subject, and threading by subject,
+  did not work for a subject with a direction mark, which is common in Hebrew
+  and Arabic mail. Now they do. A sender name with direction controls can no
+  longer show the sender's address in reverse order. A message that is
+  already in the local cache keeps its old subject until the cache is made
+  again.
 
 ## 0.8.1 (2026-12-05)
 

@@ -541,9 +541,8 @@ fn a_value_with_a_nul_in_it_does_not_truncate_the_row() {
 /// matching close, such as RLO (U+202E) with no later PDF. Evolution's
 /// message list shows the subject and the sender name next to other columns
 /// in the same row; an unpaired override can otherwise change the reading
-/// direction of the text beside it. This code wraps the value in a
-/// directional isolate (FSI U+2068 ... PDI U+2069) so the override cannot
-/// reach past its own column.
+/// direction of the text beside it. This code closes the override at the end
+/// of the value, so it cannot reach past its own column.
 #[test]
 fn a_bidi_override_does_not_escape_its_own_column() {
     let mut message = row("Em0012");
@@ -558,11 +557,11 @@ fn a_bidi_override_does_not_escape_its_own_column() {
     unsafe {
         assert_eq!(
             column(camel_message_info_get_subject(info)).as_deref(),
-            Some("\u{2068}Invoice \u{202e}desolc\u{202c} attached\u{2069}")
+            Some("Invoice \u{202e}desolc\u{202c} attached")
         );
         assert_eq!(
             column(camel_message_info_get_from(info)).as_deref(),
-            Some("\u{2068}Eve \u{202e}evil\u{2069} <eve@example.com>")
+            Some("Eve \u{202e}evil\u{202c} <eve@example.com>")
         );
         g_object_unref(info.cast());
     }
@@ -571,26 +570,123 @@ fn a_bidi_override_does_not_escape_its_own_column() {
 /// The server's preview snippet shows next to the subject and sender in the
 /// same message list row, the same as the two columns above. An unpaired
 /// directional override in the preview can otherwise change the reading
-/// direction of the columns beside it, so this needs the same isolate.
+/// direction of the columns beside it, so this needs the same closing mark.
 #[test]
 fn a_bidi_override_in_the_preview_does_not_escape_its_own_column() {
     let mut message = row("Em0014");
-    message.preview = Some("Click \u{202e}desolc\u{202c} here".to_owned());
+    message.preview = Some("Click \u{202e}desolc here".to_owned());
     let info = info_of(&message);
 
     // SAFETY: `info` is a live message info this test owns.
     unsafe {
         assert_eq!(
             column(camel_message_info_get_preview(info)).as_deref(),
-            Some("\u{2068}Click \u{202e}desolc\u{202c} here\u{2069}")
+            Some("Click \u{202e}desolc here\u{202c}")
         );
         g_object_unref(info.cast());
     }
 }
 
+/// The direction controls that are still open after `text` (UAX 9, X2 to X7).
+fn open_after(text: &str) -> Vec<char> {
+    let is_isolate = |c: &char| matches!(c, '\u{2066}'..='\u{2068}');
+    let mut open = Vec::new();
+    for c in text.chars() {
+        match c {
+            '\u{202a}' | '\u{202b}' | '\u{202d}' | '\u{202e}' | '\u{2066}'..='\u{2068}' => {
+                open.push(c);
+            }
+            '\u{202c}' if open.last().is_some_and(|c| !is_isolate(c)) => {
+                open.pop();
+            }
+            '\u{2069}' => {
+                if let Some(at) = open.iter().rposition(is_isolate) {
+                    open.truncate(at);
+                }
+            }
+            _ => {}
+        }
+    }
+    open
+}
+
+/// The sender chooses the display name, and the address stands after it in
+/// the same column. No control in the name may act on the address.
+#[test]
+fn a_display_name_leaves_no_direction_control_open_at_the_address() {
+    for name in [
+        "Eve\u{202e}",
+        "Eve\u{2069}\u{202e}",
+        "Eve\u{202c}\u{2069}\u{2069}\u{202e}",
+        "Eve\u{2068}",
+        "Eve\u{2067}\u{202e}\u{202c}\u{202c}",
+        "Eve\u{202b}\u{2066}\u{202e}\u{2069}",
+        "\u{202e}Eve\u{2029}\u{202e}",
+    ] {
+        let mut message = row("Em0015");
+        message.from = vec![EmailAddress::new(Some(name), "eve@example.com")];
+        let info = info_of(&message);
+        // SAFETY: `info` is a live message info this test owns.
+        let from = unsafe {
+            let from = column(camel_message_info_get_from(info)).expect("a From column");
+            g_object_unref(info.cast());
+            from
+        };
+        let (name, address) = from.split_at(from.find("eve@").expect("the address"));
+        assert!(open_after(name).is_empty(), "{from:?}");
+        assert_eq!(address, "eve@example.com>");
+    }
+}
+
+/// An address has no direction control. One in it would show the address in
+/// another order.
+#[test]
+fn a_direction_control_in_an_address_is_replaced() {
+    let mut message = row("Em0016");
+    message.from = vec![EmailAddress::new(
+        Some("Eve"),
+        "\u{202e}moc.elpmaxe@bob\u{200f}",
+    )];
+    let info = info_of(&message);
+    // SAFETY: `info` is a live message info this test owns.
+    unsafe {
+        assert_eq!(
+            column(camel_message_info_get_from(info)).as_deref(),
+            Some("Eve <\u{fffd}moc.elpmaxe@bob\u{fffd}>")
+        );
+        g_object_unref(info.cast());
+    }
+}
+
+/// Direction marks and closed isolates are normal in Hebrew and Arabic mail.
+/// Camel threads by the start of the subject, so nothing may stand before "Re:".
+#[test]
+fn right_to_left_text_with_its_marks_is_unchanged() {
+    for text in [
+        "Re: Order \u{200e}2",
+        "\u{5e9}\u{5dc}\u{5d5}\u{5dd} (C++)\u{200f}",
+        "\u{645}\u{631}\u{62d}\u{628}\u{627}\u{61c} 123",
+        "\u{5e9}\u{5dc}\u{5d5}\u{5dd} \u{2066}Evolution 3.56\u{2069}!",
+        "\u{645}\u{6cc}\u{200c}\u{62e}\u{648}\u{627}\u{647}\u{645}",
+        "\u{1f469}\u{200d}\u{1f4bb}",
+    ] {
+        let mut message = row("Em0017");
+        message.subject = Some(text.to_owned());
+        message.preview = Some(text.to_owned());
+        let info = info_of(&message);
+        // SAFETY: `info` is a live message info this test owns.
+        unsafe {
+            let subject = column(camel_message_info_get_subject(info));
+            let preview = column(camel_message_info_get_preview(info));
+            g_object_unref(info.cast());
+            assert_eq!(subject.as_deref(), Some(text));
+            assert_eq!(preview.as_deref(), Some(text));
+        }
+    }
+}
+
 /// Ordinary text has no directional control to contain, so this code leaves
-/// it untouched rather than wrapping every message in isolate marks it does
-/// not need.
+/// it untouched.
 #[test]
 fn ordinary_text_is_not_wrapped_in_an_isolate() {
     let mut message = row("Em0013");

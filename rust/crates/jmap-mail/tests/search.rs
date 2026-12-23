@@ -578,3 +578,34 @@ fn a_body_search_of_the_message_list_hides_a_message_marked_deleted() {
         g_object_unref(folder.cast());
     }
 }
+
+/// A direction mark in a subject is normal in Hebrew and Arabic mail. The row
+/// must hold the subject as it is, or the start and the end do not match.
+#[test]
+fn a_subject_with_a_direction_mark_matches_its_start_and_its_end() {
+    let account = Account::open();
+    let mut plain = message("Msg0001", MessageFlags::default());
+    plain.subject = Some("Rechnung 123".to_owned());
+    let mut marked = message("Msg0002", MessageFlags::default());
+    marked.subject = Some("Rechnung \u{200e}123".to_owned());
+
+    // SAFETY: as `folder_with_two_rows`.
+    unsafe {
+        let folder = new_folder(account.store, &mailbox());
+        let summary = camel_folder_get_folder_summary(folder);
+        apply_listing(summary, &[plain, marked]);
+        let mut error: *mut GError = ptr::null_mut();
+        camel_folder_summary_save(summary, ptr::addr_of_mut!(error));
+        assert!(error.is_null(), "saving the summary reported an error");
+
+        for expression in [
+            c"(match-all (header-starts-with \"subject\" \"Rechnung\"))",
+            c"(match-all (header-ends-with \"subject\" \"123\"))",
+        ] {
+            let mut found = search(folder, expression);
+            found.sort();
+            assert_eq!(found, ["Msg0001", "Msg0002"], "{expression:?}");
+        }
+        g_object_unref(folder.cast());
+    }
+}
