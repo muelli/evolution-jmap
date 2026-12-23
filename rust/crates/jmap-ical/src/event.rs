@@ -3490,9 +3490,22 @@ pub fn date_time_text(stamp: &PartialDateTime) -> String {
     }
 }
 
+/// Strip ASCII control characters forbidden in iCalendar parameter values
+/// (RFC 5545 Section 3.1 `CONTROL` except `CR`/`LF`, which RFC 6868 carries as
+/// `^n`, and `HTAB`, which is `WSP`). `calcard`'s parameter writer drops the
+/// same set (`0x00..=0x08`, `0x0B..=0x0C`, `0x0E..=0x1F`, `0x7F`), so removing
+/// them on read keeps import and export at a fixed point.
+fn strip_param_controls(text: &str) -> String {
+    text.chars()
+        .filter(|&ch| !ch.is_ascii_control() || matches!(ch, '\t' | '\n' | '\r'))
+        .collect()
+}
+
 pub fn param_text(value: &ICalendarParameterValue) -> String {
     match value {
-        ICalendarParameterValue::Text(text) => caret_decoded(text).trim().to_owned(),
+        ICalendarParameterValue::Text(text) => {
+            strip_param_controls(&caret_decoded(text)).trim().to_owned()
+        }
         ICalendarParameterValue::Integer(number) => number.to_string(),
         ICalendarParameterValue::Bool(true) => "TRUE".to_owned(),
         ICalendarParameterValue::Bool(false) => "FALSE".to_owned(),

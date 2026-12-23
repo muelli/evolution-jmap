@@ -813,3 +813,89 @@ fn stated_duration_enforces_u32_bounds_and_omits_zero_components() {
     let ev = ical_to_event(double_sign).expect("parse succeeds");
     assert!(ev.alerts.is_none(), "double-signed offset must be rejected");
 }
+
+#[test]
+fn tzid_with_control_chars_between_spaces_reaches_fixed_point_stability() {
+    // Minimized from fuzz_ical_roundtrip: backslash-escaped forbidden RFC 5545
+    // parameter control characters (such as `\\\x00`) pass through calcard's
+    // tokenizer and separate two spaces on pass 1, then calcard's parameter
+    // writer drops the controls and exposes the double space to
+    // normalize_keyword on pass 2.
+    let ical = concat!(
+        "BEGIN:VCALENDAR\r\n",
+        "VERSION:2.0\r\n",
+        "BEGIN:VEVENT\r\n",
+        "UID:tzid-ctrl-spaces\r\n",
+        "DTSTART;TZID=Europe/London\\A\x0b\\A\x0b\x01\x00\x00LENDAR\n",
+        "  \\\x00   0\x01\x00\x00LENDAR:20261012T093000\r\n",
+        "DURATION:PT1H\r\n",
+        "END:VEVENT\r\n",
+        "END:VCALENDAR\r\n",
+    );
+    let event1 = ical_to_event(ical).expect("Pass 1 import succeeds");
+    let ical2 = event_to_ical(&event1);
+    let event2 = ical_to_event(&ical2).expect("Pass 2 re-import succeeds");
+    let ical3 = event_to_ical(&event2);
+    let event3 = ical_to_event(&ical3).expect("Pass 3 re-import succeeds");
+
+    assert_eq!(
+        ical2, ical3,
+        "Export_2 and Export_3 must be byte-identical fixed point"
+    );
+    assert_eq!(
+        event2, event3,
+        "Event_2 and Event_3 must be identical fixed point"
+    );
+    assert_eq!(
+        event1.time_zone.as_deref(),
+        Some("Europe/LondonAALENDAR 0LENDAR")
+    );
+}
+
+#[test]
+fn param_values_with_ascii_controls_reach_fixed_point_stability() {
+    // Backslash-escaped control bytes forbidden in RFC 5545 parameter values
+    // (0x00-0x08, 0x0B-0x0C, 0x0E-0x1F, 0x7F) must not break fixed-point
+    // roundtrip when they separate spaces, pad a value, or make up the whole
+    // value.
+    let cases = [
+        concat!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:p1\r\n",
+            "DTSTART;TZID=\"Europe/London \\\x00 foo\":20261012T093000\r\n",
+            "END:VEVENT\r\nEND:VCALENDAR\r\n",
+        ),
+        concat!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:p2\r\n",
+            "DTSTART;TZID=\"\\\x00\\\x07\\\x7f\":20261012T093000\r\n",
+            "END:VEVENT\r\nEND:VCALENDAR\r\n",
+        ),
+        concat!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:p3\r\n",
+            "DTSTART:20261012T093000Z\r\n",
+            "ATTENDEE;CN=\"Alice \\\x01 Smith\":mailto:alice@example.com\r\n",
+            "END:VEVENT\r\nEND:VCALENDAR\r\n",
+        ),
+        concat!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:p4\r\n",
+            "DTSTART:20261012T093000Z\r\n",
+            "CONFERENCE;VALUE=URI;LABEL=\" \\\x0b \":https://meet.example.com/room\r\n",
+            "END:VEVENT\r\nEND:VCALENDAR\r\n",
+        ),
+    ];
+    for ical in cases {
+        let event1 = ical_to_event(ical).expect("Pass 1 import succeeds");
+        let ical2 = event_to_ical(&event1);
+        let event2 = ical_to_event(&ical2).expect("Pass 2 re-import succeeds");
+        let ical3 = event_to_ical(&event2);
+        let event3 = ical_to_event(&ical3).expect("Pass 3 re-import succeeds");
+
+        assert_eq!(
+            ical2, ical3,
+            "Export_2 and Export_3 must be byte-identical fixed point for {ical:?}"
+        );
+        assert_eq!(
+            event2, event3,
+            "Event_2 and Event_3 must be identical fixed point for {ical:?}"
+        );
+    }
+}
