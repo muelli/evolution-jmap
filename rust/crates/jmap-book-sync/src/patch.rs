@@ -95,6 +95,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use jmap_object_sync::without_unedited_text;
 use jmap_proto::contacts::{
     Address, AddressComponent, Anniversary, Calendar, ContactCard, ContactEmail, ContactPhone,
     CryptoKey, Link, Media, Name, Nickname, Note, OnlineService, OrgUnit, Organization, Relation,
@@ -128,6 +129,36 @@ const MAPPED_RELATIONS: &[(&str, RelationPredicate)] = &[
 /// Returns the patch from the server's card to the card that Evolution saved.
 /// The patch is empty when the edit changed nothing that the mapping shows.
 pub fn diff(current: &ContactCard, edited: &ContactCard) -> Map<String, Value> {
+    let patch = diff_from(current, edited);
+    if patch.is_empty() {
+        return patch;
+    }
+    match through_libebook(current) {
+        Some(shown) => without_unedited_text(patch, &diff_from(&shown, edited)),
+        None => patch,
+    }
+}
+
+/// The card with the text changes that libebook makes when the contact editor
+/// writes a field back: it trims ASCII whitespace, and each CR LF or CR is LF.
+/// Blank text stays, because an entry with no text is a removed entry.
+fn through_libebook(card: &ContactCard) -> Option<ContactCard> {
+    fn clean(value: &mut Value) {
+        match value {
+            Value::String(text) if !text.trim_ascii().is_empty() => {
+                *text = text.trim_ascii().replace("\r\n", "\n").replace('\r', "\n");
+            }
+            Value::Array(items) => items.iter_mut().for_each(clean),
+            Value::Object(members) => members.values_mut().for_each(clean),
+            _ => {}
+        }
+    }
+    let mut card = serde_json::to_value(card).ok()?;
+    clean(&mut card);
+    serde_json::from_value(card).ok()
+}
+
+fn diff_from(current: &ContactCard, edited: &ContactCard) -> Map<String, Value> {
     let current = &*with_current_vendor_names(current);
     let edited = &*with_current_vendor_names(edited);
     let mut patch = Map::new();
@@ -2431,5 +2462,19 @@ mod tests {
         assert_eq!(patch.get("onlineServices/s1"), Some(&Value::Null));
         assert_eq!(patch.get("onlineServices/s1/user"), None);
         assert_eq!(patch.get("onlineServices/s1/uri"), None);
+    }
+
+    #[test]
+    fn a_removed_note_that_is_only_a_space_is_an_edit() {
+        let card = |notes: Value| -> ContactCard {
+            serde_json::from_value(json!({"@type": "Card", "version": "1.0", "notes": notes}))
+                .unwrap()
+        };
+        let current = card(json!({"n1": {"note": "Berlin "}, "n2": {"note": " "}}));
+        let edited = card(json!({"n1": {"note": "Berlin"}}));
+        assert_eq!(
+            Value::Object(diff(&current, &edited)),
+            json!({"notes/n2": null})
+        );
     }
 }

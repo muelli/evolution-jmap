@@ -1,0 +1,120 @@
+// SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! The contact editor writes back each field that it shows. That is not an edit.
+
+use std::ffi::CString;
+
+use eds_sys::{
+    E_CONTACT_EMAIL_1, E_CONTACT_FULL_NAME, E_CONTACT_NICKNAME, E_CONTACT_NOTE, E_CONTACT_ORG,
+    E_CONTACT_ORG_UNIT, E_CONTACT_PHONE_BUSINESS, E_CONTACT_ROLE, E_CONTACT_TITLE, EContactField,
+    e_contact_get, e_contact_set,
+};
+use glib_sys::g_free;
+use jmap_backend_book::marshal;
+use jmap_proto::contacts::ContactCard;
+use jmap_vcard::{card_to_vcard, vcard_to_card};
+use serde_json::{Value, json};
+
+const FIELDS: [EContactField; 9] = [
+    E_CONTACT_FULL_NAME,
+    E_CONTACT_NICKNAME,
+    E_CONTACT_EMAIL_1,
+    E_CONTACT_PHONE_BUSINESS,
+    E_CONTACT_ORG,
+    E_CONTACT_ORG_UNIT,
+    E_CONTACT_TITLE,
+    E_CONTACT_ROLE,
+    E_CONTACT_NOTE,
+];
+
+/// A card with `text` in each text property of the editor.
+fn card_with(text: &str) -> ContactCard {
+    serde_json::from_value(json!({
+        "@type": "Card", "version": "1.0", "id": "C1", "uid": "urn:uid:1",
+        "name": {
+            "full": text, "fileAs": "Vera",
+            "components": [{ "kind": "given", "value": "Vera" }]
+        },
+        "nicknames": { "k1": { "name": text } },
+        "emails": { "e1": { "address": text } },
+        "phones": { "p1": { "number": text, "contexts": { "work": true }, "features": { "voice": true } } },
+        "organizations": { "o1": { "name": text, "units": [{ "name": text }] } },
+        "titles": {
+            "t1": { "name": text, "kind": "title" },
+            "t2": { "name": text, "kind": "role" }
+        },
+        "notes": { "n1": { "note": text } }
+    }))
+    .unwrap()
+}
+
+/// The patch after the editor wrote back each field, with `value` in `edited`.
+fn patch_of_editor(card: &ContactCard, edited: Option<(EContactField, &str)>) -> Value {
+    // SAFETY: a live contact, and each string is freed after its use.
+    let saved = unsafe {
+        let contact = marshal::contact_from_vcard(&card_to_vcard(card));
+        for field in FIELDS {
+            let shown = e_contact_get(contact, field);
+            if !shown.is_null() {
+                e_contact_set(contact, field, shown);
+                g_free(shown);
+            }
+        }
+        if let Some((field, value)) = edited {
+            let value = CString::new(value).unwrap();
+            e_contact_set(contact, field, value.as_ptr().cast());
+        }
+        let saved = marshal::vcard_from_contact(contact).unwrap();
+        marshal::contact_unref(contact);
+        saved
+    };
+    Value::Object(jmap_book_sync::patch::diff(
+        card,
+        &vcard_to_card(&saved).unwrap(),
+    ))
+}
+
+const TEXTS: [&str; 13] = [
+    "Berlin",
+    "Berlin ",
+    "\tBerlin",
+    "Berlin\n",
+    "\r\nBerlin\r\n",
+    "Berlin\u{c}",
+    "Met in\r\nBerlin",
+    "Met in\rBerlin",
+    "a\r\r\nb",
+    "a \r\n b",
+    "\u{b}Berlin\u{b}",
+    "\u{a0}Berlin\u{3000}",
+    "a, b; \\n c",
+];
+
+#[test]
+fn a_save_of_the_editor_without_an_edit_sends_nothing() {
+    for text in TEXTS {
+        assert_eq!(
+            patch_of_editor(&card_with(text), None),
+            json!({}),
+            "{text:?}"
+        );
+    }
+}
+
+#[test]
+fn an_edit_of_one_field_sends_only_that_field() {
+    for text in TEXTS {
+        let card = card_with(text);
+        for (field, value, path) in [
+            (E_CONTACT_NOTE, "Paris", "notes/n1/note"),
+            (E_CONTACT_EMAIL_1, "vera@example.org", "emails/e1/address"),
+        ] {
+            assert_eq!(
+                patch_of_editor(&card, Some((field, value))),
+                json!({ path: value }),
+                "{text:?}"
+            );
+        }
+    }
+}

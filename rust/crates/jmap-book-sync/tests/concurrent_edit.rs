@@ -14,6 +14,7 @@ use common::race::{DelayedDeliveryTransport, Gate};
 use jmap_book_sync::{Base, OnConflict, SyncError};
 use jmap_client::{Client, Credentials};
 use jmap_proto::Id;
+use jmap_vcard::{card_to_vcard, vcard_to_card};
 use serde_json::json;
 
 /// Seeds "Vera Oldenburg" and returns its id and the vCard that a load gives.
@@ -214,4 +215,27 @@ fn an_entry_that_a_remote_client_removed_stays_removed_after_a_local_edit() {
         "the phone came back"
     );
     assert_eq!(card.name.unwrap().full.as_deref(), Some("Vera Local"));
+}
+
+#[test]
+fn a_name_that_libebook_trimmed_does_not_replace_the_name_of_a_different_client() {
+    let fixture = Fixture::start();
+    let id = fixture.seed(&fixture.ours, "Vera\r\nOldenburg", "vera@example.com");
+    let loaded = fixture.sync().load_contact(id.as_str()).unwrap().vcard;
+    fixture.patch(&id, json!({"name/full": "Vera Neustadt"}));
+
+    let mut card = vcard_to_card(&loaded).unwrap();
+    card.name.as_mut().unwrap().full = Some("Vera\nOldenburg".to_owned());
+    card.emails.as_mut().unwrap().get_mut("e0").unwrap().address = "vera@example.org".to_owned();
+    fixture
+        .sync()
+        .save_contact_since(
+            base(&loaded, OnConflict::Fail),
+            &card_to_vcard(&card),
+            Some(id.as_str()),
+        )
+        .expect("no conflict");
+
+    assert_eq!(full_name(&fixture, &id), "Vera Neustadt");
+    assert_eq!(email(&fixture, &id), "vera@example.org");
 }
