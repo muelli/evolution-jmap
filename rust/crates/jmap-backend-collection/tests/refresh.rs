@@ -11,7 +11,7 @@
 
 use std::ffi::{CStr, CString};
 use std::ptr;
-use std::sync::{Condvar, Mutex, OnceLock};
+use std::sync::{Condvar, Mutex, OnceLock, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -26,8 +26,8 @@ use gio_sys::g_cancellable_is_cancelled;
 use gio_sys::{GCancellable, GTlsCertificateFlags};
 use glib_sys::{GError, GFALSE, GTRUE, gchar, gpointer};
 use gobject_sys::{
-    g_object_new, g_object_unref, g_signal_connect_data, g_signal_emit_by_name,
-    g_type_register_static_simple,
+    GObject, g_object_new, g_object_unref, g_object_weak_ref, g_signal_connect_data,
+    g_signal_emit_by_name, g_type_register_static_simple,
 };
 use jmap_backend_collection::refresh::{
     Again, authenticate_again, forget_login, login_runs, recall_login, refresh_login,
@@ -43,6 +43,52 @@ use common::with_timeout;
 /// The key is the uid, not the backend address. A later test can get a
 /// backend at the address of a freed one, and then sees its logins.
 static LOGINS: Mutex<Vec<(String, Option<String>)>> = Mutex::new(Vec::new());
+
+/// The source uid and the user name of each login whose EDS thread ended.
+static ENDED_THREADS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+static ENDED_THREADS_CHANGED: Condvar = Condvar::new();
+
+/// Records the end of the EDS thread of this login.
+///
+/// EDS frees the cancellable as the last step of the thread, after a write to
+/// the backend with no lock. A test waits for this end before the next login
+/// of the same backend can end, so the two writes do not race.
+///
+/// # Safety
+///
+/// `cancellable` must be NULL or a live `GCancellable`.
+unsafe fn note_thread_end(cancellable: *mut GCancellable, uid: &str, user: &str) {
+    if cancellable.is_null() {
+        return;
+    }
+    let login = Box::new((uid.to_owned(), user.to_owned()));
+    // SAFETY: the contract above; `thread_ended` takes the box back.
+    unsafe {
+        g_object_weak_ref(
+            cancellable.cast(),
+            Some(thread_ended),
+            Box::into_raw(login).cast(),
+        );
+    }
+}
+
+unsafe extern "C" fn thread_ended(login: gpointer, _cancellable: *mut GObject) {
+    // SAFETY: `note_thread_end` gives a boxed `(String, String)`.
+    let login = unsafe { Box::from_raw(login.cast::<(String, String)>()) };
+    ENDED_THREADS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push(*login);
+    ENDED_THREADS_CHANGED.notify_all();
+}
+
+/// Waits until the EDS thread of the login of `user` on `uid` ended.
+fn wait_thread_end(uid: &str, user: &str) {
+    let mut ended = ENDED_THREADS.lock().unwrap();
+    while !ended.iter().any(|(u, name)| u == uid && name == user) {
+        ended = ENDED_THREADS_CHANGED.wait(ended).unwrap();
+    }
+}
 
 unsafe extern "C" fn record_login(
     backend: *mut EBackend,
@@ -60,6 +106,12 @@ unsafe extern "C" fn record_login(
         .into_owned();
     let blocks = uid == BLOCKED_UID && user.as_deref() == Some(BLOCKED_USER);
     let holds = uid == HELD_UID && user.as_deref() == Some(HELD_USER);
+    // SAFETY: EDS gives a live cancellable for the call.
+    unsafe { note_thread_end(cancellable, &uid, user.as_deref().unwrap_or_default()) };
+    if uid == HELD_UID && !holds {
+        // EDS orders this login after the held one only up to the vfunc end.
+        wait_thread_end(HELD_UID, HELD_USER);
+    }
     if uid == GATED_UID {
         // SAFETY: EDS gives a live backend and cancellable, alive for the call.
         unsafe { gated_login(backend, cancellable, user.unwrap_or_default()) };
@@ -223,6 +275,30 @@ unsafe extern "C" fn first_login_marks(
     drop(gates_when(|gates| {
         gates.marked.iter().any(|user| user == "first-user")
     }));
+}
+
+/// Orders the emissions of `ESource::authenticate` of all tests.
+///
+/// The EDS registry emits the signal from one thread. Emissions in two threads
+/// race in GLib on the flags of the emission hook.
+static EMISSIONS: Mutex<()> = Mutex::new(());
+
+/// Emits `ESource::authenticate` with the user name `user`, as the registry
+/// does when the user types a password.
+///
+/// # Safety
+///
+/// `source` must be a live `ESource`.
+unsafe fn emit_authenticate(source: *mut ESource, user: &CStr) {
+    let _one = EMISSIONS.lock().unwrap_or_else(PoisonError::into_inner);
+    // SAFETY: the contract above; the signal takes `ENamedParameters`, and
+    // EDS copies them for its login thread.
+    unsafe {
+        let typed = e_named_parameters_new();
+        e_named_parameters_set(typed, c"username".as_ptr(), user.as_ptr());
+        g_signal_emit_by_name(source.cast(), c"authenticate".as_ptr(), typed);
+        e_named_parameters_free(typed);
+    }
 }
 
 /// The `username` of `credentials`.
@@ -595,13 +671,8 @@ fn a_tick_after_a_user_login_is_scheduled_and_before_it_starts_does_not_cancel_i
 
         // The user types a password. EDS schedules the login from this signal,
         // and the login waits for the lock of the held one.
-        // SAFETY: a live source; the signal takes `ENamedParameters`.
-        unsafe {
-            let typed = e_named_parameters_new();
-            e_named_parameters_set(typed, c"username".as_ptr(), c"typed-user".as_ptr());
-            g_signal_emit_by_name(account.source.cast(), c"authenticate".as_ptr(), typed);
-            e_named_parameters_free(typed);
-        }
+        // SAFETY: a live source.
+        unsafe { emit_authenticate(account.source, c"typed-user") };
         // SAFETY: a live backend.
         assert_eq!(
             unsafe { refresh_login(account.backend) },
@@ -627,6 +698,7 @@ fn a_tick_after_a_user_login_is_scheduled_and_before_it_starts_does_not_cancel_i
         );
 
         // The user login started and ended. Then a tick logs in again.
+        wait_thread_end(HELD_UID, "typed-user");
         let end = Instant::now() + Duration::from_secs(5);
         // SAFETY: a live backend.
         while unsafe { refresh_login(account.backend) } == Again::LoginRuns {
@@ -655,10 +727,7 @@ fn a_user_login_for_a_backend_that_is_gone_does_not_stop_the_ticks_of_the_next_o
             g_object_unref(account.backend.cast());
             account.backend = ptr::null_mut();
             // No backend logs in for this signal.
-            let typed = e_named_parameters_new();
-            e_named_parameters_set(typed, c"username".as_ptr(), c"typed-user".as_ptr());
-            g_signal_emit_by_name(account.source.cast(), c"authenticate".as_ptr(), typed);
-            e_named_parameters_free(typed);
+            emit_authenticate(account.source, c"typed-user");
         }
         account.backend = online_backend(account.source);
         account.remember("kept-user", E_SOURCE_AUTHENTICATION_ACCEPTED);
@@ -735,14 +804,10 @@ fn a_login_that_marks_itself_after_the_signal_and_is_then_cancelled_does_not_fre
 
         // The first login marks itself after the hook counts this signal. Then
         // EDS cancels it and schedules the user login.
-        // SAFETY: a live source; the signal takes `ENamedParameters`.
-        unsafe {
-            let typed = e_named_parameters_new();
-            e_named_parameters_set(typed, c"username".as_ptr(), c"typed-user".as_ptr());
-            g_signal_emit_by_name(account.source.cast(), c"authenticate".as_ptr(), typed);
-            e_named_parameters_free(typed);
-        }
+        // SAFETY: a live source.
+        unsafe { emit_authenticate(account.source, c"typed-user") };
         open_gate(may_end, "first-user");
+        wait_thread_end(GATED_UID, "first-user");
         let gates = gates_when(|gates| gates.entered.iter().any(|user| user == "typed-user"));
         assert_eq!(gates.ended, vec![("first-user".to_owned(), true)]);
         drop(gates);
@@ -764,6 +829,7 @@ fn a_login_that_marks_itself_after_the_signal_and_is_then_cancelled_does_not_fre
         drop(gates);
 
         // The user login started and ended. Then a tick logs in again.
+        wait_thread_end(GATED_UID, "typed-user");
         let end = Instant::now() + Duration::from_secs(5);
         // SAFETY: a live backend.
         while unsafe { refresh_login(account.backend) } == Again::LoginRuns {
