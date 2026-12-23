@@ -122,10 +122,15 @@
 //!
 //! ## A removal that the user asked for with no connection
 //!
-//! The last column. `CAMEL_MESSAGE_DELETED` alone does not destroy a message.
+//! The column after the blob id. `CAMEL_MESSAGE_DELETED` alone does not destroy a message.
 //! An "Expunge" or "Empty Trash" does. With no connection, [`crate::expunge`]
 //! records the request here ([`removal_requested`]), and a later walk sends it.
 //! An undelete takes the request back (`set_flags`).
+//!
+//! ## The mailbox a junk message came from
+//!
+//! The last column. Only a row in a Junk folder has a value, and the value
+//! goes when the row goes.
 
 use std::borrow::Cow;
 use std::ffi::CStr;
@@ -215,6 +220,9 @@ struct RowData {
     blob: Option<Box<str>>,
     /// Whether the user asked for the removal of the message with no connection.
     removal: bool,
+    /// In a Junk folder, the mailbox that the message came from. Not Junk
+    /// moves the message back there. Boxed, because few rows have one.
+    junk_origin: Option<Box<Id>>,
 }
 
 impl JmapMessageInfo {
@@ -670,6 +678,34 @@ unsafe fn set_removal(info: *mut CamelMessageInfo, removal: bool) -> bool {
         .is_some()
 }
 
+/// The mailbox that a message in a Junk folder came from, if this provider
+/// knows it.
+///
+/// # Safety
+///
+/// `info` must be NULL or point at a live `CamelMessageInfo`.
+pub unsafe fn junk_origin(info: *mut CamelMessageInfo) -> Option<Id> {
+    // SAFETY: the contract above.
+    unsafe { JmapMessageInfo::borrow(info) }?
+        .data()?
+        .junk_origin
+        .as_deref()
+        .cloned()
+}
+
+/// Records the mailbox that a message in a Junk folder came from.
+///
+/// # Safety
+///
+/// `info` must be NULL or point at a live `CamelMessageInfo`.
+pub(crate) unsafe fn set_junk_origin(info: *mut CamelMessageInfo, origin: Option<Id>) {
+    // SAFETY: the contract above.
+    if let Some(mut data) = unsafe { JmapMessageInfo::borrow(info) }.and_then(JmapMessageInfo::data)
+    {
+        data.junk_origin = origin.map(Box::new);
+    }
+}
+
 /// The append that [`crate::append`] could not send while offline, if the
 /// row carries one, or `None` if this provider did not build the row or the
 /// row has no pending append.
@@ -925,6 +961,18 @@ unsafe extern "C" fn save(
             let removal = removal_requested(info.cast_mut());
             camel_util_bdata_put_number(bdata, i64::from(removal));
         }
+
+        // SAFETY: `bdata` is the same live GString that has the columns
+        // above. An older version does not read past them.
+        unsafe {
+            match junk_origin(info.cast_mut()) {
+                Some(origin) => {
+                    camel_util_bdata_put_number(bdata, 1);
+                    camel_util_bdata_put_string(bdata, c_string(origin.as_str()).as_ptr());
+                }
+                None => camel_util_bdata_put_number(bdata, 0),
+            }
+        }
         GTRUE
     })
 }
@@ -1045,9 +1093,13 @@ unsafe extern "C" fn load(
         // wrote the blob id. A row from before this column has no data there.
         unsafe { set_server_blob_id(info, read_id_column(cursor).as_ref()) };
 
-        // SAFETY: the cursor is after all other columns. A row from before the
+        // SAFETY: the cursor is after the blob id. A row from before the
         // removal column has no data there, and 0 is the default.
         unsafe { set_removal(info, camel_util_bdata_get_number(cursor, 0) == 1) };
+
+        // SAFETY: the cursor is after all other columns. A row from before the
+        // junk columns gives `None`.
+        unsafe { set_junk_origin(info, read_id_column(cursor)) };
         GTRUE
     })
 }
@@ -1222,6 +1274,7 @@ unsafe extern "C" fn clone(
             if removal_requested(info.cast_mut()) {
                 set_removal(copy, true);
             }
+            set_junk_origin(copy, junk_origin(info.cast_mut()));
         }
         copy
     })
@@ -2512,6 +2565,57 @@ mod pending_append_tests {
             g_string_free(bdata, GTRUE);
             g_object_unref(info.cast());
         }
+    }
+
+    /// The new row has the junk origin of a row that `save` wrote. `cut` takes
+    /// the end of the stored columns away.
+    fn origin_after_a_save(origin: Option<Id>, cut: &str) -> (Option<PendingAppend>, Option<Id>) {
+        // SAFETY: NULL is a valid summary; `new_message_info` tolerates it.
+        let info = unsafe { new_message_info(ptr::null_mut(), &row("M1")) };
+        // SAFETY: as above.
+        let restored = unsafe { new_message_info(ptr::null_mut(), &row("M1")) };
+        // SAFETY: both infos are live and owned here, and the record is zeroed
+        // as Camel does it. Every string of it outlives its use.
+        unsafe {
+            set_pending_append(info, Some(PendingAppend::into_mailbox(Id::new("Drafts"))));
+            set_junk_origin(info, origin);
+            let mut record: CamelSummaryMessageRecord = std::mem::zeroed();
+            let bdata = g_string_new(ptr::null());
+            assert_ne!(
+                camel_message_info_save(info, ptr::addr_of_mut!(record), bdata),
+                GFALSE
+            );
+            let stored = CStr::from_ptr((*bdata).str).to_str().unwrap();
+            let stored = c_string(stored.strip_suffix(cut).expect("the last column"));
+            record.bdata = stored.as_ptr().cast_mut();
+            let mut cursor = record.bdata;
+            assert_ne!(
+                camel_message_info_load(restored, ptr::addr_of!(record), ptr::addr_of_mut!(cursor)),
+                GFALSE
+            );
+            let loaded = (pending_append(restored), junk_origin(restored));
+            free_saved_strings(&mut record);
+            g_string_free(bdata, GTRUE);
+            g_object_unref(restored.cast());
+            g_object_unref(info.cast());
+            loaded
+        }
+    }
+
+    #[test]
+    fn a_junk_origin_survives_a_trip_through_the_summary_database() {
+        let origin = Id::new("Projects");
+        let (_, loaded) = origin_after_a_save(Some(origin.clone()), "");
+        assert_eq!(loaded, Some(origin));
+        assert_eq!(origin_after_a_save(None, "").1, None);
+    }
+
+    /// An older version does not write the last column.
+    #[test]
+    fn a_row_stored_without_the_origin_column_loads_with_its_other_columns() {
+        let (append, origin) = origin_after_a_save(None, " 0");
+        assert_eq!(append, Some(PendingAppend::into_mailbox(Id::new("Drafts"))));
+        assert_eq!(origin, None);
     }
 
     /// Two calls never collide: `synthetic_uid`'s own randomness, not a
