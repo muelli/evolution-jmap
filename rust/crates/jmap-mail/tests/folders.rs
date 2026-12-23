@@ -347,12 +347,13 @@ fn a_disconnected_store_does_not_answer_from_the_tree_it_had() {
 /// listening a moment ago, not a port nothing ever answered. The request
 /// goes out on a pooled connection whose peer is gone. Waiting the client's
 /// default half-minute to notice that would add half a minute to the test
-/// suite.
+/// suite. The limit also covers the connect, which takes more than half a
+/// second in a ThreadSanitizer build.
 #[test]
 fn a_listing_that_fails_is_reported_rather_than_answered_empty() {
     let server = MockServer::builder().start();
     let client = Client::builder()
-        .timeout(Duration::from_millis(500))
+        .timeout(Duration::from_secs(3))
         .connect(server.origin(), Credentials::none())
         .expect("connected");
     let store = JmapStore::detached();
