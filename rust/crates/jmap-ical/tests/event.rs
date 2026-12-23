@@ -49703,3 +49703,36 @@ DTSTART:20260922T110000Z\r\nRRULE:FREQ=WEEKLY;COUNT=4\r\nEND:VEVENT\r\n",
     let ranged = OCCURRENCE_REQUEST.replace("RECURRENCE-ID:", "RECURRENCE-ID;RANGE=THISANDFUTURE:");
     assert!(jmap_ical::read_occurrences(&ranged).unwrap().is_empty());
 }
+
+#[test]
+fn a_space_from_a_paste_at_the_edge_of_an_address_keeps_the_person() {
+    for (before, after) in [
+        ("mailto:", "\u{a0}"),
+        ("mailto:\u{3000}", ""),
+        ("\u{2003}mailto:", "\u{2028}"),
+        ("", "\u{a0}"),
+        ("mailto:", "\u{85}"),
+    ] {
+        let event = ical_to_event(&format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\nBEGIN:VEVENT\r\nUID:u\r\n\
+             DTSTART:20261101T100000\r\nORGANIZER:mailto:\u{a0}olga@example.org\u{a0}\r\n\
+             ATTENDEE:{before}vera@example.org{after}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+        ))
+        .unwrap();
+        assert_eq!(
+            event.organizer_calendar_address.as_deref(),
+            Some("mailto:olga@example.org")
+        );
+        let addresses: Vec<_> = event
+            .participants
+            .iter()
+            .flatten()
+            .map(|(_, guest)| guest["calendarAddress"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            addresses,
+            ["mailto:olga@example.org", "mailto:vera@example.org"],
+            "{before:?} {after:?}"
+        );
+    }
+}

@@ -457,6 +457,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - One event with an attachment whose name has more than about 240 bytes (80
   Chinese characters) stopped the sync of its calendar. Now Evolution shows
   such a file with a shorter name. The name on the server stays as it is.
+- A guest whose pasted address had a no-break space or another Unicode space
+  at the start or the end went away on save, without a message. Now the
+  plugin removes the space, and the server gets the guest.
 
 ## 0.8.1 (2026-12-05)
 

@@ -17,6 +17,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   `FILENAME` differs from the `title` of its link. The `X-JMAP-TITLE` parameter of
   the `ATTACH` line carries it.
 
+### Fixed
+- `ical_to_event` dropped an organizer or a guest whose address has a Unicode space
+  at an edge, for example a no-break space. It now removes the space.
+
 ## [0.9.1] - 2026-12-23
 
 ### Fixed

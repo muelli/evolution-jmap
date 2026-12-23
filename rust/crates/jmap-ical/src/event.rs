@@ -1871,7 +1871,7 @@ pub fn read_alert(
     let summary = component_text(valarm, "SUMMARY").filter(|text| !text.is_empty());
     let attendees: Vec<(Option<String>, String)> = component_entries(valarm, "ATTENDEE")
         .filter_map(|line| {
-            let address = attendee_address(&entry_raw_value(line))?;
+            let address = attendee_address(&entry_address(line))?;
             Some((
                 entry_param(line, "CN").filter(|name| !name.is_empty()),
                 address,
@@ -4298,8 +4298,19 @@ const INVENTED_PARTICIPANT_KEY: &str = "p";
 /// Extract the organizer calendar address from a component (RFC 5545 §3.3.3).
 pub fn read_organizer(vevent: &ICalendarComponent) -> Option<String> {
     component_entry(vevent, "ORGANIZER")
-        .map(entry_raw_value)
+        .map(entry_address)
         .filter(|address| names_a_uri(address) && !is_data_uri(address))
+}
+
+/// The address on an `ORGANIZER` or `ATTENDEE` line, without the spaces that a
+/// paste can leave around it. No URI holds one.
+fn entry_address(line: &ICalendarEntry) -> String {
+    let value = entry_raw_value(line);
+    let value = value.trim();
+    match jmap_proto::text::split_uri(value) {
+        Some((scheme, address)) => format!("{scheme}:{}", address.trim_start()),
+        None => value.to_owned(),
+    }
 }
 
 /// The CAL-ADDRESS an `ATTENDEE` line names, or `None` for a line that names
@@ -4352,7 +4363,7 @@ pub fn read_participants(vevent: &ICalendarComponent) -> Option<BTreeMap<String,
     };
 
     if let Some(line) = component_entry(vevent, "ORGANIZER") {
-        let address = entry_raw_value(line);
+        let address = entry_address(line);
         if names_a_uri(&address) && !is_data_uri(&address) {
             let participant = entry(&mut people, address);
             named(line, participant);
@@ -4363,7 +4374,7 @@ pub fn read_participants(vevent: &ICalendarComponent) -> Option<BTreeMap<String,
         }
     }
     for line in component_entries(vevent, "ATTENDEE") {
-        let address = entry_raw_value(line);
+        let address = entry_address(line);
         let Some(address) = attendee_address(&address) else {
             continue;
         };
