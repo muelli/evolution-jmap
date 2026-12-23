@@ -577,7 +577,7 @@ unsafe fn update_sensitivity(cell: &RefCell<UiState>) {
         let ui = cell.borrow();
         // SAFETY: the view is a live child of the page.
         let selected = unsafe { selected_row(gtk_tree_view_get_selection(ui.view.cast())) };
-        let usable = ui.link.is_some() && !ui.offline && !ui.busy;
+        let usable = writable(&ui);
         (ui.view, ui.add, ui.revoke, ui.change, selected, usable)
     };
     let row_action = flag(usable && selected.is_some());
@@ -588,6 +588,12 @@ unsafe fn update_sensitivity(cell: &RefCell<UiState>) {
         gtk_widget_set_sensitive(revoke, row_action);
         gtk_widget_set_sensitive(change, row_action);
     }
+}
+
+/// True when the page can start a write: it has a link, it is online, and no
+/// other write is in flight.
+fn writable(ui: &UiState) -> bool {
+    ui.link.is_some() && !ui.offline && !ui.busy
 }
 
 /// Marks the start of a write and makes the page read-only until
@@ -1003,6 +1009,10 @@ unsafe fn act_add(page: *mut GObject) {
         if hold.disposed() {
             return;
         }
+        // The shell can go offline, or a write can start, while the dialog runs.
+        if !writable(&cell.borrow()) {
+            return;
+        }
         let Some(result) = answer else {
             return;
         };
@@ -1161,6 +1171,10 @@ unsafe fn act_change(page: *mut GObject) {
     // The shell can destroy the page while the dialog runs. Its children are
     // then gone.
     if hold.disposed() {
+        return;
+    }
+    // The shell can go offline, or a write can start, while the dialog runs.
+    if !writable(&cell.borrow()) {
         return;
     }
     let Some(result) = answer else {
@@ -2883,6 +2897,57 @@ mod tests {
             crate::gtk_test_main::run(|| {
                 if let Some(events) = destroy_during_dialog(act_change) {
                     assert_eq!(events, KEPT_UNTIL_THE_ACTION_ENDS);
+                }
+            });
+        }
+
+        /// Takes the shell offline, then answers the open grant dialog with OK.
+        unsafe extern "C" fn go_offline_then_answer_ok(page: gpointer) -> glib_sys::gboolean {
+            // SAFETY: the test passes the live page. The dialog is live inside its nested loop.
+            unsafe {
+                apply_offline_change(page.cast(), true);
+                answer_ok(ptr::null_mut())
+            }
+        }
+
+        /// Runs `act` on a loaded page while the shell goes offline under its
+        /// dialog. Returns true when a write started. `None` without a display.
+        fn write_after_offline_dialog(act: unsafe fn(*mut GObject)) -> Option<bool> {
+            // SAFETY: no arguments. GTK stays on this thread for the whole test.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return None;
+            }
+            let server = jmap_mock::MockServer::builder().start();
+            // SAFETY: the page is live until the destroy below. The idle runs
+            // inside the dialog's nested loop.
+            unsafe {
+                let page = page_with_bob_selected(&server);
+                g_idle_add(Some(go_offline_then_answer_ok), page.cast());
+                act(page.cast());
+                let busy = state(page.cast()).unwrap().borrow().busy;
+                gtk_widget_destroy(page);
+                Some(busy)
+            }
+        }
+
+        /// The shell goes offline while the Change dialog is open. OK then
+        /// writes nothing: an offline page is read-only.
+        #[test]
+        fn a_change_confirmed_after_the_shell_went_offline_writes_nothing() {
+            crate::gtk_test_main::run(|| {
+                if let Some(busy) = write_after_offline_dialog(act_change) {
+                    assert!(!busy, "the change went to the server while offline");
+                }
+            });
+        }
+
+        /// As above, for the Add dialog.
+        #[test]
+        fn an_add_confirmed_after_the_shell_went_offline_writes_nothing() {
+            crate::gtk_test_main::run(|| {
+                if let Some(busy) = write_after_offline_dialog(act_add) {
+                    assert!(!busy, "the grant went to the server while offline");
                 }
             });
         }

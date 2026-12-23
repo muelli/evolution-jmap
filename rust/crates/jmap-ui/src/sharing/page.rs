@@ -246,10 +246,16 @@ unsafe impl InterfaceImpl for PageInterface {
     }
 }
 
+/// True when the page can start a write: it has a link, it is online, and no
+/// other write is in flight.
+fn writable(ui: &UiState) -> bool {
+    ui.link.is_some() && !ui.offline && !ui.busy
+}
+
 unsafe fn update_sensitivity(cell: &RefCell<UiState>) {
     let (collection_combo, view, add, change, remove, interactive, can_add, can_edit) = {
         let ui = cell.borrow();
-        let active = !ui.busy && !ui.offline && ui.link.is_some();
+        let active = writable(&ui);
         let collection = ui
             .selected_collection
             .and_then(|idx| ui.collections.get(idx));
@@ -742,6 +748,10 @@ unsafe fn act_add(page: *mut GObject) {
         if hold.disposed() {
             return;
         }
+        // The shell can go offline, or a write can start, while the dialog runs.
+        if !writable(&cell.borrow()) {
+            return;
+        }
         let Some(result) = answer else {
             return;
         };
@@ -837,6 +847,10 @@ unsafe fn act_change(page: *mut GObject) {
     // SAFETY: page is live on the main thread.
     let answer = unsafe { ask_for_share(page, CHANGE_DIALOG_TITLE, CHANGE_CONFIRM_LABEL, &draft) };
     if hold.disposed() {
+        return;
+    }
+    // The shell can go offline, or a write can start, while the dialog runs.
+    if !writable(&cell.borrow()) {
         return;
     }
     let Some(result) = answer else {
@@ -1078,6 +1092,8 @@ mod tests {
         fn gtk_init_check(argc: *mut c_int, argv: *mut *mut *mut c_char) -> glib_sys::gboolean;
         fn gtk_widget_get_sensitive(widget: *mut GtkWidget) -> glib_sys::gboolean;
         fn gtk_widget_get_visible(widget: *mut GtkWidget) -> glib_sys::gboolean;
+        fn gtk_window_list_toplevels() -> *mut glib_sys::GList;
+        fn gtk_dialog_response(dialog: *mut GtkWidget, response: c_int);
     }
 
     fn label_text(label: *mut GtkWidget) -> String {
@@ -1515,6 +1531,101 @@ mod tests {
                 assert!(loaded, "the page did not load");
                 assert_eq!(active, 1, "\"Item to share\" is not the requested book");
                 assert!(shown, "the editor does not show the Sharing page");
+            }
+        });
+    }
+
+    /// Takes the shell offline, then answers the open share dialog with OK.
+    /// An empty person entry gets a person first.
+    unsafe extern "C" fn go_offline_then_answer_ok(page: gpointer) -> glib_sys::gboolean {
+        // SAFETY: the test passes the live page. The dialog is live inside its
+        // nested loop. The list is freed below; GTK owns the windows.
+        unsafe {
+            apply_offline_change(page.cast(), true);
+            let list = gtk_window_list_toplevels();
+            let mut node = list;
+            while !node.is_null() {
+                let window: *mut GObject = (*node).data.cast();
+                if let Some(&entry) = DIALOG_ENTRY.get(window) {
+                    if widget::get_text(entry.cast()).is_empty() {
+                        widget::set_text(entry.cast(), "P-carol");
+                    }
+                    gtk_dialog_response(window.cast(), GTK_RESPONSE_OK);
+                }
+                node = (*node).next;
+            }
+            glib_sys::g_list_free(list);
+        }
+        glib_sys::GFALSE
+    }
+
+    /// Runs `act` on a loaded page with one share selected, while the shell
+    /// goes offline under its dialog. Returns true when a write started.
+    /// `None` without a display.
+    fn write_after_offline_dialog(act: unsafe fn(*mut GObject)) -> Option<bool> {
+        // SAFETY: GTK stays on this test thread.
+        if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+            eprintln!("skipped: no display for GTK");
+            return None;
+        }
+        let server = MockServer::builder().start();
+        let account_id = server.account_id();
+        let (book_id, bob_id) = {
+            let state = server.state();
+            let mut state = state.lock().unwrap();
+            let account = state.account_mut(&account_id).unwrap();
+            let book_id = account.seed_address_book("Personal", false);
+            let bob_id = account.seed_principal(Principal::new("Bob Jones"));
+            (book_id, bob_id)
+        };
+        let client = Client::connect(server.origin(), Credentials::none()).unwrap();
+        let features = AccountFeatures::from_session(&client.session()).unwrap();
+        let link = Arc::new(AccountLink::without_refresh(client, features));
+        let loaded = io::set_share(
+            &link,
+            CollectionKind::AddressBook,
+            &book_id,
+            &bob_id,
+            GrantAccess::ReadOnly,
+        )
+        .unwrap();
+        let gtype = register_static::<SharingPage>();
+        // SAFETY: the page is live until the destroy below. The idle runs
+        // inside the dialog's nested loop.
+        unsafe {
+            let page =
+                gobject_sys::g_object_new_with_properties(gtype, 0, ptr::null_mut(), ptr::null());
+            apply_outcome(page, LoadOutcome::Loaded((link, loaded)));
+            let view = state(page).unwrap().borrow().view;
+            let path = evo_sys::gtk_tree_path_new_from_indicesv([0].as_mut_ptr(), 1);
+            evo_sys::gtk_tree_view_set_cursor(view.cast(), path, ptr::null_mut(), GFALSE);
+            evo_sys::gtk_tree_path_free(path);
+            assert!(!state(page).unwrap().borrow().offline);
+            glib_sys::g_idle_add(Some(go_offline_then_answer_ok), page.cast());
+            act(page);
+            let busy = state(page).unwrap().borrow().busy;
+            gtk_widget_destroy(page.cast());
+            Some(busy)
+        }
+    }
+
+    /// The shell goes offline while the Change dialog is open. OK then
+    /// writes nothing: an offline page is read-only.
+    #[test]
+    fn a_change_confirmed_after_the_shell_went_offline_writes_nothing() {
+        crate::gtk_test_main::run(|| {
+            if let Some(busy) = write_after_offline_dialog(act_change) {
+                assert!(!busy, "the change went to the server while offline");
+            }
+        });
+    }
+
+    /// As above, for the Add dialog.
+    #[test]
+    fn an_add_confirmed_after_the_shell_went_offline_writes_nothing() {
+        crate::gtk_test_main::run(|| {
+            if let Some(busy) = write_after_offline_dialog(act_add) {
+                assert!(!busy, "the share went to the server while offline");
             }
         });
     }
