@@ -244,6 +244,37 @@ Other JMAP and IMAP clients write some keywords under their own names. Evolution
 - Fastmail can also show a label as a folder. A message with such a label then appears in more than one folder. Evolution does not change this when you flag or label the message differently.
 - Roundcube writes junk status as `junk` and `nonjunk` tags next to `$junk` and `$notjunk`. Evolution keeps all four.
 
+## Junk mail
+
+### Mark a message as junk
+
+Select one or more messages. Open `Message`, then `Mark As`, then `Junk`, or press Ctrl+J. Evolution asks you to confirm. Then it marks each message as junk and as read, and moves it to the Junk folder of the account. A server that learns from its users, such as Stalwart, learns one time from each mark.
+
+In a shared mailbox, the message goes to the Junk folder of the account that owns it.
+
+The message stays in its folder if the account has no Junk folder, or if your rights do not let you move it. It then has only the junk mark, and you still see it in the folder.
+
+### Take a message out of junk
+
+Select the message in the Junk folder. Open `Message`, then `Mark As`, then `Not Junk`, or press Shift+Ctrl+J. Evolution takes the junk mark away and moves the message back to the folder it came from.
+
+The message goes to the Inbox in these cases:
+
+- The server or another mail program put the message in the Junk folder.
+- The folder it came from is not there anymore, or you cannot add messages to it.
+
+You can also drag a message into or out of the Junk folder. If you drag it out, the junk mark goes away, but not if you drag it into the Trash.
+
+### Choose the folders
+
+1. Open `Edit`, then `Accounts`.
+2. Select the JMAP mail account, then click `Edit`.
+3. Open the `Defaults` page.
+4. Change these settings:
+   - `Use a Real Folder for Junk`: the folder for messages that you mark as junk. By default, this setting is on, and the folder is the Junk folder of the server. If you turn the setting off, Evolution only sets the mark, and no message moves.
+   - `Restore Not-Junk to Folder`: the folder for messages that you take out of junk. By default, this setting is off, and each message goes back to the folder it came from. If you turn it on, each message goes to the folder that you choose. It has an effect only when the first setting is on.
+5. Click `OK`.
+
 ## Working offline
 
 A JMAP account works offline much like any other Evolution account.
@@ -273,7 +304,7 @@ Evolution then copies the mail of all folders before it goes offline. The first 
 
 These actions work offline. Evolution queues each one and sends it to the server once you go back online. You do not need to repeat the action yourself.
 
-- Mark a message read or unread. Flag it. Mark it junk or not junk. Add or remove a label.
+- Mark a message read or unread. Flag it. Mark it junk or not junk, which also moves it. Add or remove a label.
 - Move or copy a message to another folder.
 - Delete a message.
 - Empty the trash: right-click the trash folder, then select `Empty Trash`. `File` > `Empty Trash` needs a connection. If another program changes a message in the trash before Evolution sends this, the message stays and shows again.
