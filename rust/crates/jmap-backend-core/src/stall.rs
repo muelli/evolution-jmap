@@ -101,6 +101,9 @@ pub struct Stall {
     /// The stack of the blocked thread, innermost first. Empty when the
     /// stall ended before the watcher took a sample.
     pub frames: Vec<Frame>,
+    /// The major page faults of the loop thread in the stall. Each one waited
+    /// for a read from the disk, which points to a host that is short of memory.
+    pub major_faults: u64,
 }
 
 /// The limit in [`STALL_ENV_VAR`]: a positive number of milliseconds.
@@ -133,8 +136,9 @@ fn log_stall(stall: Stall) {
     let frames: Vec<String> = stall.frames.iter().map(Frame::to_string).collect();
     tracing::warn!(
         stall_ms = stall.duration.as_millis() as u64,
-        "main loop blocked for at least {} ms; stack of the blocked thread:\n  {}",
+        "main loop blocked for at least {} ms, {} major page faults; stack of the blocked thread:\n  {}",
         stall.duration.as_millis(),
+        stall.major_faults,
         frames.join("\n  ")
     );
 }
@@ -148,6 +152,8 @@ struct Shared {
     last_beat: AtomicU64,
     /// The number of beats so far.
     beats: AtomicU64,
+    /// The major page faults of the loop thread at the last beat.
+    major_faults: AtomicU64,
     /// One more than the beat count that the last sample belongs to; 0 for none.
     sampled: AtomicU64,
     /// The thread that runs the loop, known after the first beat.
@@ -200,6 +206,7 @@ pub unsafe fn watch(
         limit,
         last_beat: AtomicU64::new(0),
         beats: AtomicU64::new(0),
+        major_faults: AtomicU64::new(0),
         sampled: AtomicU64::new(0),
         thread: OnceLock::new(),
         stop: AtomicBool::new(false),
@@ -316,6 +323,8 @@ unsafe extern "C" fn beat(data: gpointer) -> gboolean {
     let now = shared.now();
     let previous = shared.last_beat.swap(now, Ordering::AcqRel);
     let count = shared.beats.fetch_add(1, Ordering::AcqRel);
+    let faults = thread_major_faults();
+    let previous_faults = shared.major_faults.swap(faults, Ordering::AcqRel);
     let frames = take_frames(shared.sampled.load(Ordering::Acquire) == count + 1);
     let blocked =
         Duration::from_nanos(now.saturating_sub(previous)).saturating_sub(shared.interval);
@@ -324,10 +333,25 @@ unsafe extern "C" fn beat(data: gpointer) -> gboolean {
             (shared.report)(Stall {
                 duration: blocked,
                 frames,
+                major_faults: faults.saturating_sub(previous_faults),
             })
         });
     }
     glib_sys::GTRUE
+}
+
+/// The major page faults of the calling thread so far, 0 when unknown.
+fn thread_major_faults() -> u64 {
+    // SAFETY: `rusage` holds only integers, so all zero bits are a valid value,
+    // and `getrusage` writes only to it.
+    let usage = unsafe {
+        let mut usage: libc::rusage = std::mem::zeroed();
+        if libc::getrusage(libc::RUSAGE_THREAD, &mut usage) != 0 {
+            return 0;
+        }
+        usage
+    };
+    u64::try_from(usage.ru_majflt).unwrap_or(0)
 }
 
 /// Returns the sample of the handler when `wanted`, and makes room for the next one.

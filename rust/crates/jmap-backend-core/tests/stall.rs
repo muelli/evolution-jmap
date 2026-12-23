@@ -221,3 +221,107 @@ fn the_limit_comes_from_a_number_of_milliseconds() {
     assert_eq!(stall::limit(Some("0")), None);
     assert_eq!(stall::limit(Some("fast")), None);
 }
+
+/// A mapped file page that is not in memory, so the first read of it is a major page fault.
+struct ColdPage {
+    address: *mut libc::c_void,
+    length: usize,
+}
+
+impl ColdPage {
+    /// Maps a new file on disk and drops its pages from the page cache.
+    /// `None` when the system keeps them, for example on a tmpfs.
+    fn new() -> Option<ColdPage> {
+        use std::io::Write;
+        use std::os::fd::AsRawFd;
+
+        let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("stall-cold-page-{}", std::process::id()));
+        let length = 64 * 4096;
+        let mut file = std::fs::File::create(&path).ok()?;
+        file.write_all(&vec![7u8; length]).ok()?;
+        file.sync_all().ok()?;
+        drop(file);
+        let file = std::fs::File::open(&path).ok()?;
+        let _ = std::fs::remove_file(&path);
+        // SAFETY: a new read-only shared mapping of an open file; the mapping keeps
+        // the file alive after the close. The fadvise and mincore calls only read
+        // the mapping and the page cache.
+        unsafe {
+            let address = libc::mmap(
+                std::ptr::null_mut(),
+                length,
+                libc::PROT_READ,
+                libc::MAP_SHARED,
+                file.as_raw_fd(),
+                0,
+            );
+            if address == libc::MAP_FAILED {
+                return None;
+            }
+            let page = ColdPage { address, length };
+            libc::posix_fadvise(file.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED);
+            let mut resident = vec![0u8; length / 4096];
+            if libc::mincore(address, length, resident.as_mut_ptr()) != 0
+                || resident.iter().any(|flags| flags & 1 != 0)
+            {
+                return None;
+            }
+            Some(page)
+        }
+    }
+}
+
+impl Drop for ColdPage {
+    fn drop(&mut self) {
+        // SAFETY: `new` made this mapping, and nothing uses it after the drop.
+        unsafe { libc::munmap(self.address, self.length) };
+    }
+}
+
+/// The mapping that `read_cold_page_and_block` reads.
+static COLD_PAGE: std::sync::atomic::AtomicPtr<u8> =
+    std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+
+unsafe extern "C" fn read_cold_page_and_block(_data: gpointer) -> gboolean {
+    let page = COLD_PAGE.load(std::sync::atomic::Ordering::Acquire);
+    // SAFETY: the test keeps the mapping until the loop ran this callback.
+    let _ = unsafe { std::ptr::read_volatile(page) };
+    block_the_loop();
+    GFALSE
+}
+
+/// A host that is short of memory makes the loop wait for pages from the disk.
+/// The report counts these major page faults, so a reader can tell such a
+/// stall from a stall in the code on the stack.
+#[test]
+fn a_stall_reports_the_major_page_faults_of_the_loop_thread() {
+    let Some(page) = ColdPage::new() else {
+        eprintln!("skipped: the system keeps the pages of the file in memory");
+        return;
+    };
+    let _one = one_watchdog();
+    let (context, watchdog, stalls) = watched(LIMIT);
+
+    iterate_for(context, Duration::from_millis(300));
+    add_idle(context, block_once);
+    iterate_for(context, BLOCK + Duration::from_millis(300));
+    let plain = stalls
+        .recv_timeout(Duration::from_secs(2))
+        .expect("the blocked loop is reported");
+
+    COLD_PAGE.store(page.address.cast(), std::sync::atomic::Ordering::Release);
+    add_idle(context, read_cold_page_and_block);
+    iterate_for(context, BLOCK + Duration::from_millis(300));
+    let paging = stalls
+        .recv_timeout(Duration::from_secs(2))
+        .expect("the blocked loop is reported");
+    drop(page);
+
+    assert_eq!(plain.major_faults, 0, "a sleep reads no page from the disk");
+    assert!(
+        paging.major_faults >= 1,
+        "the read of a page that is not in memory is a major fault: {paging:?}"
+    );
+    finish(context, watchdog);
+}
