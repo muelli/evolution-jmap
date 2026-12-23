@@ -230,7 +230,7 @@ The server stores a star, a label and a category as a keyword on the message, ev
 
 Other JMAP and IMAP clients write some keywords under their own names. Evolution keeps every keyword it does not recognize, so nothing is lost when you change one flag or label on a message:
 
-- Thunderbird writes a label as `$label1` to `$label5`. Evolution shows each as a label with that literal name, not as one of its own five.
+- Thunderbird writes a label as `$label1` to `$label5`. Evolution shows them as its own five labels: Important, Work, Personal, To Do, and Later. Evolution writes the same names.
 - Apple Mail writes a colored flag as `$flagged` plus one of `$mailflagbit0` to `$mailflagbit2`. Evolution shows the star and keeps the color bits as labels.
 - Fastmail writes a pinned message as `$pinned`. Evolution keeps it as a label.
 - Fastmail can also show a label as a folder. A message with such a label then appears in more than one folder. Evolution does not change this when you flag or label the message differently.

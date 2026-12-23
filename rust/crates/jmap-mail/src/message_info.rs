@@ -156,6 +156,7 @@ use jmap_proto::Id;
 use jmap_proto::mail::EmailAddress;
 
 use crate::folder_info::c_string;
+use crate::labels::{evolution_tag, keywords_for};
 
 /// The server keywords of a row, in the compact form that the row stores.
 type KeywordNames = Box<[Box<str>]>;
@@ -360,7 +361,8 @@ pub unsafe fn server_keywords(info: *mut CamelMessageInfo) -> Option<Keywords> {
 /// columns, the flags word and the user flags, because the click of the user
 /// changes those. This function is `flags_word` and `set_user_flags` in
 /// reverse, over the same bits and names. Thus an unchanged row gives the set
-/// that built it, and no change.
+/// that built it, and no change. A label gives the keyword that the server has
+/// for it (see `crate::labels`).
 ///
 /// The function reads `attachments` from the word for symmetry, but it has no
 /// effect: [`Keywords::new`] ignores it. RFC 8621 §4.1.4 makes `hasAttachment`
@@ -370,11 +372,28 @@ pub unsafe fn server_keywords(info: *mut CamelMessageInfo) -> Option<Keywords> {
 ///
 /// `info` must point at a live `CamelMessageInfo`.
 pub unsafe fn row_keywords(info: *mut CamelMessageInfo) -> Keywords {
+    // SAFETY: the contract above.
+    unsafe {
+        let flags = message_flags(camel_message_info_get_flags(info));
+        let listed = server_keywords(info).unwrap_or_default();
+        let tags: Vec<String> = user_tags(info)
+            .into_iter()
+            .flat_map(|tag| keywords_for(tag, &listed))
+            .collect();
+        Keywords::new(&flags, &tags)
+    }
+}
+
+/// The user flags of the row, as Evolution spells them.
+///
+/// # Safety
+///
+/// `info` must point at a live `CamelMessageInfo`.
+unsafe fn user_tags(info: *mut CamelMessageInfo) -> Vec<String> {
     // SAFETY: the contract above. `dup_user_flags` gives a copy that this
     // function owns and frees. Thus it is safe to read the copy without the
     // property lock of the row during the walk.
     unsafe {
-        let flags = message_flags(camel_message_info_get_flags(info));
         let user_flags = camel_message_info_dup_user_flags(info);
         let tags = (0..camel_named_flags_get_length(user_flags))
             .filter_map(|index| {
@@ -383,9 +402,9 @@ pub unsafe fn row_keywords(info: *mut CamelMessageInfo) -> Keywords {
                     decode_camel_label(&CStr::from_ptr(name).to_string_lossy()).into_owned()
                 })
             })
-            .collect::<Vec<String>>();
+            .collect();
         camel_named_flags_free(user_flags);
-        Keywords::new(&flags, &tags)
+        tags
     }
 }
 
@@ -782,6 +801,16 @@ unsafe extern "C" fn load(
             .map_or(GFALSE, |load| unsafe { load(info, record, cursor) });
         if chained == GFALSE {
             return GFALSE;
+        }
+
+        // An older version stored the labels as the server spells them.
+        //
+        // SAFETY: `info` is a live row.
+        unsafe {
+            let tags = user_tags(info);
+            if !tags.is_empty() {
+                set_user_flags(info, &tags);
+            }
         }
 
         // SAFETY: the cursor belongs to Camel and points into the `bdata` of
@@ -1376,7 +1405,8 @@ unsafe fn set_user_flags(info: *mut CamelMessageInfo, tags: &[String]) -> glib_s
     unsafe {
         let flags = camel_named_flags_new();
         for tag in tags {
-            camel_named_flags_insert(flags, c_string(&encode_camel_label(tag)).as_ptr());
+            let tag = evolution_tag(tag);
+            camel_named_flags_insert(flags, c_string(&encode_camel_label(&tag)).as_ptr());
         }
         camel_message_info_take_user_flags(info, flags)
     }

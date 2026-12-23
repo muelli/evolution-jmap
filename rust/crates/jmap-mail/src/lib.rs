@@ -162,6 +162,7 @@ pub mod expunge;
 pub mod folder;
 pub mod folder_info;
 pub mod folders;
+mod labels;
 pub mod manage;
 pub mod message;
 pub mod message_info;

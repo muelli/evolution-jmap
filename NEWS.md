@@ -484,6 +484,12 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   longer show the sender's address in reverse order. A message that is
   already in the local cache keeps its old subject until the cache is made
   again.
+- A built-in label (Important, Work, Personal, To Do, Later) and a label with
+  a non-ASCII name lost their name and colour after the next refresh, and
+  could not be removed. Now they stay. The plugin writes the built-in labels
+  as `$label1` to `$label5`, as Thunderbird and the IMAP accounts of Evolution
+  do, and shows a label that these set. Labels under the earlier names still
+  work.
 
 ## 0.8.1 (2026-12-05)
 
