@@ -189,11 +189,40 @@ impl Fanout {
 /// collection that it creates. The server can change the requested name to a
 /// blank name, and the sidebar must not show a row without text.
 pub fn shown_name(name: &str, id: &Id) -> String {
-    if name.trim().is_empty() {
-        id.to_string()
-    } else {
+    if name.contains(is_visible) {
         name.to_owned()
+    } else {
+        id.to_string()
     }
+}
+
+/// True if a reader can see `c`. The list is Unicode's
+/// `Default_Ignorable_Code_Point`, which `std` does not have, and the blank
+/// Braille pattern.
+fn is_visible(c: char) -> bool {
+    !(c.is_control()
+        || c.is_whitespace()
+        || matches!(
+            c,
+            '\u{ad}'
+                | '\u{34f}'
+                | '\u{61c}'
+                | '\u{115f}'..='\u{1160}'
+                | '\u{17b4}'..='\u{17b5}'
+                | '\u{180b}'..='\u{180f}'
+                | '\u{200b}'..='\u{200f}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2060}'..='\u{206f}'
+                | '\u{2800}'
+                | '\u{3164}'
+                | '\u{fe00}'..='\u{fe0f}'
+                | '\u{feff}'
+                | '\u{ffa0}'
+                | '\u{fff0}'..='\u{fff8}'
+                | '\u{1bca0}'..='\u{1bca3}'
+                | '\u{1d173}'..='\u{1d17a}'
+                | '\u{e0000}'..='\u{e0fff}'
+        ))
 }
 
 /// The collections of a shared account's listing that get a child, or `None`

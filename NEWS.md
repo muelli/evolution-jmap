@@ -490,6 +490,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   as `$label1` to `$label5`, as Thunderbird and the IMAP accounts of Evolution
   do, and shows a label that these set. Labels under the earlier names still
   work.
+- A calendar or address book whose name, or the name of its owner, has only
+  invisible characters showed as a row with no name or no owner. Now the row
+  shows the id in that place.
 
 ## 0.8.1 (2026-12-05)
 

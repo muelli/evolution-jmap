@@ -40,7 +40,7 @@
 use jmap_proto::Id;
 
 use crate::layout::ServiceAccount;
-use crate::resources::{Fanout, Resource};
+use crate::resources::{Fanout, Resource, shown_name};
 
 /// The Evolution backend that a child source is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -265,7 +265,11 @@ impl Child {
         let base = Self::for_resource(kind, account, resource)?;
         Some(Self {
             resource_id: kind.shared_resource_id(&account.id, &resource.id),
-            display_name: format!("{}: {}", plain(&account.name), plain(&resource.name)),
+            display_name: format!(
+                "{}: {}",
+                plain(&shown_name(&account.name, &account.id)),
+                plain(&shown_name(&resource.name, &resource.id))
+            ),
             remote_deletable: resource.deletable == Some(true),
             shareable: resource.shareable == Some(true),
             ..base
@@ -778,6 +782,44 @@ mod tests {
             ],
             "the owner comes first, and no line break or direction mark moves it"
         );
+    }
+
+    #[test]
+    fn a_shared_child_always_shows_an_owner_and_a_collection() {
+        let shown = |owner: &str, collection: &str| {
+            let owner = ServiceAccount {
+                name: owner.to_owned(),
+                ..account("A2")
+            };
+            Child::for_shared_resource(ChildKind::Calendar, &owner, &resource("C1", collection))
+                .unwrap()
+                .display_name
+        };
+        for blank in [
+            "",
+            "\u{202e}",
+            "\n",
+            "\u{ad}",
+            "\u{200b}",
+            "\u{200d}",
+            "\u{2060}",
+            "\u{2800}",
+            "\u{3000}",
+            "\u{3164}",
+            "\u{fe0f}",
+            "\u{e0041}",
+        ] {
+            assert_eq!(shown(blank, "Work"), "A2: Work", "{blank:?}");
+            assert_eq!(shown("bob", blank), "bob: C1", "{blank:?}");
+        }
+        for name in [
+            "\u{1f469}\u{200d}\u{1f4bb} team",
+            "\u{645}\u{6cc}\u{200c}\u{62e}\u{648}\u{627}\u{647}\u{645}",
+            "\u{915}\u{94d}\u{200d}\u{937}",
+            "\u{2764}\u{fe0f}",
+        ] {
+            assert_eq!(shown("bob", name), format!("bob: {name}"));
+        }
     }
 
     #[test]
