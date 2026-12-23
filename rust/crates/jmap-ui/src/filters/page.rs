@@ -3554,6 +3554,8 @@ unsafe extern "C" fn on_external_editor_poll(page: gpointer) -> gboolean {
 struct SubmitJob {
     link: Arc<AccountLink>,
     plan: SavePlan,
+    /// [`io::save`]; a test gives another function.
+    save: fn(&AccountLink, &SavePlan) -> Result<(), String>,
 }
 
 unsafe extern "C" fn drop_job(data: gpointer) {
@@ -3569,22 +3571,28 @@ unsafe extern "C" fn submit_thread(
     task_data: gpointer,
     _cancellable: *mut GCancellable,
 ) {
-    guard("JmapFiltersPage::submit_thread", (), || {
+    // A panic gives an error too. A task with no value tells the editor that
+    // the save worked.
+    let outcome = guard("JmapFiltersPage::submit_thread", None, || {
         // SAFETY: `submit` attached the job. This is a borrow; the task frees it.
         let job = unsafe { &*task_data.cast::<SubmitJob>() };
-        match io::save(&job.link, &job.plan) {
-            // SAFETY: `task` is the live task of this thread function.
-            Ok(()) => unsafe { g_task_return_boolean(task, GTRUE) },
+        Some((job.save)(&job.link, &job.plan))
+    })
+    .unwrap_or_else(|| Err(dispatch::worker_panicked_message()));
+    // SAFETY: `task` is the live task of this thread function, with no value yet.
+    unsafe {
+        match outcome {
+            Ok(()) => g_task_return_boolean(task, GTRUE),
             Err(message) => {
                 let text = cstring_lossy(&message);
-                // SAFETY: a new GError; the task gets its ownership.
-                unsafe {
-                    let error = g_error_new_literal(g_io_error_quark(), 0, text.as_ptr());
-                    g_task_return_error(task, error);
-                }
+                // The task gets the ownership of the new error.
+                g_task_return_error(
+                    task,
+                    g_error_new_literal(g_io_error_quark(), 0, text.as_ptr()),
+                );
             }
         }
-    });
+    }
 }
 
 /// `EMailConfigPage.submit`: the save button of the account editor.
@@ -3632,7 +3640,11 @@ unsafe extern "C" fn submit(
                 }
             }
             Some((Some(link), Ok(Some(plan)))) => {
-                let job = Box::new(SubmitJob { link, plan });
+                let job = Box::new(SubmitJob {
+                    link,
+                    plan,
+                    save: io::save,
+                });
                 // SAFETY: the task is live and gets the ownership of the
                 // data (drop_job). run_in_thread keeps its own reference,
                 // so this releases the local reference.
@@ -5671,6 +5683,65 @@ mod tests {
             },
             Duration::from_secs(5),
         );
+    }
+
+    fn panicking_save(_: &AccountLink, _: &SavePlan) -> Result<(), String> {
+        panic!("a bug in the save of the scripts");
+    }
+
+    /// A panic on the save thread must reach the editor as an error. A task
+    /// with no value gives FALSE and no error, and the editor reads that as
+    /// a good save.
+    #[test]
+    fn a_panic_on_the_save_thread_fails_the_save() {
+        use jmap_client::{Client, Credentials};
+
+        let server = jmap_mock::MockServer::builder().start();
+        let client = Client::connect(server.origin(), Credentials::none()).unwrap();
+        let features =
+            crate::session_cache::AccountFeatures::from_session(&client.session()).unwrap();
+        let link = Arc::new(AccountLink::without_refresh(client, features));
+        let plan = SavePlan {
+            writes: vec![io::ScriptWrite::Create {
+                key: "new".to_owned(),
+                name: "custom".to_owned(),
+                text: "keep;\n".to_owned(),
+            }],
+            destroys: Vec::new(),
+            activation: io::ActivationChange::Keep,
+            deactivate_first: false,
+            if_in_state: None,
+            baseline: io::Baseline::default(),
+        };
+        // SAFETY: a plain object stands in for the page. The test owns one
+        // reference to it and one to the task, and releases each. The test
+        // frees the error.
+        unsafe {
+            let page = g_object_new_with_properties(
+                gobject_sys::G_TYPE_OBJECT,
+                0,
+                ptr::null_mut(),
+                ptr::null(),
+            );
+            let job = Box::new(SubmitJob {
+                link,
+                plan,
+                save: panicking_save,
+            });
+            let task = g_task_new(page.cast(), ptr::null_mut(), None, ptr::null_mut());
+            gio_sys::g_task_set_task_data(task, Box::into_raw(job).cast(), Some(drop_job));
+            gio_sys::g_task_run_in_thread_sync(task, Some(submit_thread));
+            let mut error: *mut GError = ptr::null_mut();
+            let saved = g_task_propagate_boolean(task, &mut error);
+            let has_error = !error.is_null();
+            if has_error {
+                glib_sys::g_error_free(error);
+            }
+            g_object_unref(task.cast());
+            g_object_unref(page);
+            assert_eq!(saved, GFALSE, "a save that panicked must fail");
+            assert!(has_error, "a failed save must give the editor an error");
+        }
     }
 
     #[test]
