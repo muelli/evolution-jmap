@@ -170,15 +170,15 @@ pub unsafe trait Collection {
     /// resource, so it must run last.
     fn set_remote_deletable(&self, child: *mut ESource, deletable: bool);
 
-    /// The number of local creates and deletes of a collection that started
+    /// The number of local creates and deletes of a collection that ended
     /// so far (see [`crate::follow_push::Follow::local_change_mark`]). The
     /// default is 0.
     fn local_change_mark(&self) -> u64 {
         0
     }
 
-    /// Whether a local create or delete of a collection runs now or started
-    /// after `mark`. The default is false.
+    /// Whether a local create or delete of a collection runs now, ran at
+    /// `mark`, or started after `mark`. The default is false.
     fn local_change_since(&self, mark: u64) -> bool {
         let _ = mark;
         false
@@ -303,7 +303,7 @@ pub unsafe fn apply_fanout<C: Collection + ?Sized>(
 
 /// [`apply_fanout`] for a listing made after `mark` (see
 /// [`Collection::local_change_mark`]). When a local create or delete of a
-/// collection runs or started after `mark`, this removes no child: the listing
+/// collection runs, ran at `mark`, or started after `mark`, this removes no child: the listing
 /// can be older than that change. The next fan-out removes the obsolete ones.
 ///
 /// # Safety

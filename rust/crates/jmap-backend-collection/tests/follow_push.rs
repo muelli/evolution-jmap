@@ -224,3 +224,18 @@ fn a_local_change_that_runs_or_started_after_the_mark_is_seen() {
     drop(running);
     assert!(!follow.local_change_since(follow.local_change_mark()));
 }
+
+#[test]
+fn a_local_change_that_ran_at_the_mark_and_ended_before_the_check_is_seen() {
+    // A create can change the server after the listing of a fan-out that
+    // took its mark during the create. The fan-out must not remove its child.
+    let follow = Follow::default();
+    let running = follow.local_change();
+    let mark = follow.local_change_mark();
+    drop(running);
+    assert!(
+        follow.local_change_since(mark),
+        "a change that ran at the mark and ended before the check"
+    );
+    assert!(!follow.local_change_since(follow.local_change_mark()));
+}

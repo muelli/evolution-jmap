@@ -26,7 +26,7 @@
 //! the create exports it. Thus [`Follow::fire`] waits while a [`LocalChange`]
 //! is alive. The push of the local change itself then gives one fan-out after
 //! the change, which finds nothing to do. A fan-out that listed the server
-//! before a local change removes no child (see [`Follow::local_change_since`]).
+//! before or during a local change removes no child (see [`Follow::local_change_since`]).
 //!
 //! A delete from Evolution only disables the child and stores a due time. The
 //! destroy on the server comes later (see [`crate::deferred_delete`]). A
@@ -212,12 +212,16 @@ impl Follow {
     }
 
     /// A mark for [`Follow::local_change_since`]: the number of local changes
-    /// that started so far.
+    /// that ended so far.
+    ///
+    /// A change that runs at the mark is not in the count. It can change the
+    /// server after the listing, and end before the check.
     pub fn local_change_mark(&self) -> u64 {
-        self.burst().local_changes_started
+        let burst = self.burst();
+        burst.local_changes_started - burst.local_changes as u64
     }
 
-    /// Whether a local change runs now or started after `mark`.
+    /// Whether a local change runs now, ran at `mark`, or started after `mark`.
     pub fn local_change_since(&self, mark: u64) -> bool {
         let burst = self.burst();
         burst.local_changes > 0 || burst.local_changes_started != mark
