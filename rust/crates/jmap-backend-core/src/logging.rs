@@ -96,6 +96,7 @@ const OWN_CRATE_TARGETS: &[&str] = &[
     "jmap_ui",
     "jmap_vcard",
     "po_compile",
+    "sieve_rules",
 ];
 
 static INIT: OnceLock<()> = OnceLock::new();
