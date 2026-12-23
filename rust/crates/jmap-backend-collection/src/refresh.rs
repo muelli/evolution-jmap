@@ -38,7 +38,9 @@
 //! schedule a user login. The hook runs before the handler of EDS. A login
 //! that starts records that count, and a tick does nothing while the count of
 //! the signals is larger. When EDS cancels a scheduled login before the vfunc,
-//! the login that cancelled it starts and records the newer count.
+//! the login that cancelled it starts and records the newer count. A login
+//! that EDS cancels while it runs gives its count back when it ends, because
+//! the count can belong to the login that cancelled it.
 //!
 //! ## The interval
 //!
@@ -65,6 +67,7 @@ use eds_sys::{
     e_backend_schedule_authenticate, e_named_parameters_equal, e_named_parameters_free,
     e_named_parameters_new_clone, e_source_get_type, e_source_refresh_add_timeout,
 };
+use gio_sys::{GCancellable, g_cancellable_is_cancelled};
 use glib_sys::{GFALSE, GQuark, GTRUE, g_quark_from_static_string, gboolean, gpointer};
 use gobject_sys::{
     GSignalInvocationHint, GValue, GWeakRef, g_object_dup_qdata, g_object_get_qdata,
@@ -154,11 +157,32 @@ static COUNTER_CREATE: Mutex<()> = Mutex::new(());
 
 /// A login of a backend that runs now. See the module documentation.
 #[derive(Debug)]
-pub struct RunningLogin<'a>(&'a Logins);
+pub struct RunningLogin<'a> {
+    logins: &'a Logins,
+    /// The cancellable of the login, or NULL.
+    cancellable: *mut GCancellable,
+    /// `started` before and after this login recorded the count.
+    started: (u64, u64),
+}
 
 impl Drop for RunningLogin<'_> {
     fn drop(&mut self) {
-        self.0.running.fetch_sub(1, Ordering::SeqCst);
+        // SAFETY: the contract of `login_runs` keeps the cancellable alive.
+        let cancelled = !self.cancellable.is_null()
+            && unsafe { g_cancellable_is_cancelled(self.cancellable) } != GFALSE;
+        // A newer schedule cancelled this login. That login gets the count:
+        // it can be a user login that started its schedule after this mark.
+        if cancelled {
+            let (before, after) = self.started;
+            // Fails only when a newer login recorded a newer count.
+            let _ = self.logins.started.compare_exchange(
+                after,
+                before,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            );
+        }
+        self.logins.running.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -168,18 +192,33 @@ impl Drop for RunningLogin<'_> {
 /// # Safety
 ///
 /// `backend` must be a live `EBackend`, and the result must not outlive it.
-pub unsafe fn login_runs<'a>(backend: *mut EBackend) -> RunningLogin<'a> {
+/// `cancellable` must be NULL or the live cancellable of the login, alive
+/// until the result is dropped.
+pub unsafe fn login_runs<'a>(
+    backend: *mut EBackend,
+    cancellable: *mut GCancellable,
+) -> RunningLogin<'a> {
     // SAFETY: the contract above. The source of a backend does not change, and
     // the backend holds a reference to it.
     let (logins, scheduled) = unsafe { (running_logins(backend), scheduled(backend)) };
     // Before the count: a tick that sees the count also sees this login.
     logins.running.fetch_add(1, Ordering::SeqCst);
-    if let Some(scheduled) = scheduled {
-        logins
-            .started
-            .fetch_max(scheduled.load(Ordering::SeqCst), Ordering::SeqCst);
+    let started = match scheduled {
+        Some(scheduled) => {
+            let count = scheduled.load(Ordering::SeqCst);
+            let before = logins.started.fetch_max(count, Ordering::SeqCst);
+            (before, before.max(count))
+        }
+        None => {
+            let started = logins.started.load(Ordering::SeqCst);
+            (started, started)
+        }
+    };
+    RunningLogin {
+        logins,
+        cancellable,
+        started,
     }
-    RunningLogin(logins)
 }
 
 /// Whether a login of `backend` runs now (see [`login_runs`]), or a user

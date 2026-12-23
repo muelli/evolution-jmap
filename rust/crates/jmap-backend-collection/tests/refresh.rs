@@ -26,7 +26,8 @@ use gio_sys::g_cancellable_is_cancelled;
 use gio_sys::{GCancellable, GTlsCertificateFlags};
 use glib_sys::{GError, GFALSE, GTRUE, gchar, gpointer};
 use gobject_sys::{
-    g_object_new, g_object_unref, g_signal_emit_by_name, g_type_register_static_simple,
+    g_object_new, g_object_unref, g_signal_connect_data, g_signal_emit_by_name,
+    g_type_register_static_simple,
 };
 use jmap_backend_collection::refresh::{
     Again, authenticate_again, forget_login, login_runs, recall_login, refresh_login,
@@ -59,10 +60,15 @@ unsafe extern "C" fn record_login(
         .into_owned();
     let blocks = uid == BLOCKED_UID && user.as_deref() == Some(BLOCKED_USER);
     let holds = uid == HELD_UID && user.as_deref() == Some(HELD_USER);
+    if uid == GATED_UID {
+        // SAFETY: EDS gives a live backend and cancellable, alive for the call.
+        unsafe { gated_login(backend, cancellable, user.unwrap_or_default()) };
+        return E_SOURCE_AUTHENTICATION_ACCEPTED;
+    }
     // As the `authenticate_sync` of the backend does. The held login has no
     // mark: it stands for a login that EDS scheduled and did not start yet.
-    // SAFETY: EDS gives a live backend, alive for the call.
-    let _running = (!holds).then(|| unsafe { login_runs(backend) });
+    // SAFETY: EDS gives a live backend and cancellable, alive for the call.
+    let _running = (!holds).then(|| unsafe { login_runs(backend, cancellable) });
     LOGINS.lock().unwrap().push((uid, user));
     if blocks {
         // SAFETY: EDS gives a live cancellable for the call.
@@ -129,6 +135,94 @@ fn hold_login() {
     while !held.1 {
         held = HELD_CHANGED.wait(held).unwrap();
     }
+}
+
+/// The account whose logins wait at two gates: before the mark and before
+/// the end. The test opens each gate for each user.
+const GATED_UID: &str = "refresh-login-cancelled-after-mark";
+
+/// The users of the gated account that entered the vfunc, marked their login,
+/// may mark, may end, and ended (with whether EDS cancelled them).
+#[derive(Default)]
+struct Gates {
+    entered: Vec<String>,
+    marked: Vec<String>,
+    may_mark: Vec<String>,
+    may_end: Vec<String>,
+    ended: Vec<(String, bool)>,
+}
+
+static GATES: Mutex<Gates> = Mutex::new(Gates {
+    entered: Vec::new(),
+    marked: Vec::new(),
+    may_mark: Vec::new(),
+    may_end: Vec::new(),
+    ended: Vec::new(),
+});
+static GATES_CHANGED: Condvar = Condvar::new();
+
+/// Waits until `done` holds for the gates, and gives them back locked.
+fn gates_when(done: impl Fn(&Gates) -> bool) -> std::sync::MutexGuard<'static, Gates> {
+    let mut gates = GATES.lock().unwrap();
+    while !done(&gates) {
+        gates = GATES_CHANGED.wait(gates).unwrap();
+    }
+    gates
+}
+
+/// The gate before the mark.
+fn may_mark(gates: &mut Gates) -> &mut Vec<String> {
+    &mut gates.may_mark
+}
+
+/// The gate before the end.
+fn may_end(gates: &mut Gates) -> &mut Vec<String> {
+    &mut gates.may_end
+}
+
+/// Opens `gate` of the gated account for `user`.
+fn open_gate(gate: fn(&mut Gates) -> &mut Vec<String>, user: &str) {
+    gate(&mut GATES.lock().unwrap()).push(user.to_owned());
+    GATES_CHANGED.notify_all();
+}
+
+/// A login of the gated account: waits, marks itself as running, waits again.
+///
+/// # Safety
+///
+/// `backend` and `cancellable` must be live for the call.
+unsafe fn gated_login(backend: *mut EBackend, cancellable: *mut GCancellable, user: String) {
+    let mut gates = GATES.lock().unwrap();
+    gates.entered.push(user.clone());
+    GATES_CHANGED.notify_all();
+    while !gates.may_mark.contains(&user) {
+        gates = GATES_CHANGED.wait(gates).unwrap();
+    }
+    // SAFETY: the contract above.
+    let running = unsafe { login_runs(backend, cancellable) };
+    gates.marked.push(user.clone());
+    GATES_CHANGED.notify_all();
+    while !gates.may_end.contains(&user) {
+        gates = GATES_CHANGED.wait(gates).unwrap();
+    }
+    // SAFETY: the contract above.
+    let cancelled = unsafe { g_cancellable_is_cancelled(cancellable) } != GFALSE;
+    drop(running);
+    gates.ended.push((user, cancelled));
+    GATES_CHANGED.notify_all();
+}
+
+/// A handler of `ESource::authenticate` that runs after the hook and before
+/// the handler of EDS. It lets the first login mark itself in that time.
+unsafe extern "C" fn first_login_marks(
+    _source: *mut ESource,
+    _credentials: *const ENamedParameters,
+    _data: gpointer,
+) {
+    open_gate(may_mark, "first-user");
+    drop(gates_when(|gates| {
+        gates.marked.iter().any(|user| user == "first-user")
+    }));
 }
 
 /// The `username` of `credentials`.
@@ -592,5 +686,93 @@ fn a_refresh_login_with_no_accepted_login_asks_nothing() {
             account.logins_after(Duration::from_secs(5)),
             vec![Some("refresh-login-user".to_owned())]
         );
+    });
+}
+
+#[test]
+fn a_login_that_marks_itself_after_the_signal_and_is_then_cancelled_does_not_free_the_ticks() {
+    with_timeout(|| {
+        let uid = CString::new(GATED_UID).unwrap();
+        // SAFETY: a new source with no backing file and no registry. The test
+        // handler connects before the backend, so it runs before the EDS one.
+        let source = unsafe {
+            let source = e_source_new_with_uid(uid.as_ptr(), ptr::null_mut(), ptr::null_mut());
+            let handler: unsafe extern "C" fn(*mut ESource, *const ENamedParameters, gpointer) =
+                first_login_marks;
+            g_signal_connect_data(
+                source.cast(),
+                c"authenticate".as_ptr(),
+                // SAFETY: GLib calls the handler with the arguments of the
+                // signal, which are those of `first_login_marks`.
+                Some(std::mem::transmute::<
+                    unsafe extern "C" fn(*mut ESource, *const ENamedParameters, gpointer),
+                    unsafe extern "C" fn(),
+                >(handler)),
+                ptr::null_mut(),
+                None,
+                0,
+            );
+            source
+        };
+        let account = Account {
+            uid: GATED_UID.to_owned(),
+            source,
+            backend: online_backend(source),
+        };
+        account.remember("kept-user", E_SOURCE_AUTHENTICATION_ACCEPTED);
+        // SAFETY: both objects are live. The credentials are freed after the
+        // call: EDS copies them for its thread.
+        unsafe {
+            watch_refresh(account.source, account.backend);
+            let first = e_named_parameters_new();
+            e_named_parameters_set(first, c"username".as_ptr(), c"first-user".as_ptr());
+            eds_sys::e_backend_schedule_authenticate(account.backend, first);
+            e_named_parameters_free(first);
+        }
+        drop(gates_when(|gates| {
+            gates.entered.iter().any(|user| user == "first-user")
+        }));
+
+        // The first login marks itself after the hook counts this signal. Then
+        // EDS cancels it and schedules the user login.
+        // SAFETY: a live source; the signal takes `ENamedParameters`.
+        unsafe {
+            let typed = e_named_parameters_new();
+            e_named_parameters_set(typed, c"username".as_ptr(), c"typed-user".as_ptr());
+            g_signal_emit_by_name(account.source.cast(), c"authenticate".as_ptr(), typed);
+            e_named_parameters_free(typed);
+        }
+        open_gate(may_end, "first-user");
+        let gates = gates_when(|gates| gates.entered.iter().any(|user| user == "typed-user"));
+        assert_eq!(gates.ended, vec![("first-user".to_owned(), true)]);
+        drop(gates);
+
+        // The user login entered the vfunc and did not mark itself yet.
+        // SAFETY: a live backend.
+        assert_eq!(
+            unsafe { refresh_login(account.backend) },
+            Again::LoginRuns,
+            "a tick cancels the user login after a cancelled login took its count"
+        );
+
+        for gate in [may_mark, may_end] {
+            open_gate(gate, "typed-user");
+            open_gate(gate, "kept-user");
+        }
+        let gates = gates_when(|gates| gates.ended.len() == 2);
+        assert_eq!(gates.ended[1], ("typed-user".to_owned(), false));
+        drop(gates);
+
+        // The user login started and ended. Then a tick logs in again.
+        let end = Instant::now() + Duration::from_secs(5);
+        // SAFETY: a live backend.
+        while unsafe { refresh_login(account.backend) } == Again::LoginRuns {
+            assert!(
+                Instant::now() < end,
+                "the cancelled login stopped each tick"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+        drop(gates_when(|gates| gates.ended.len() == 3));
     });
 }

@@ -64,8 +64,8 @@ unsafe extern "C" fn record_login(
     cancellable: *mut GCancellable,
     _error: *mut *mut GError,
 ) -> ESourceAuthenticationResult {
-    // SAFETY: EDS gives a live backend for the call.
-    let _running = unsafe { login_runs(backend) };
+    // SAFETY: EDS gives a live backend and cancellable for the call.
+    let _running = unsafe { login_runs(backend, cancellable) };
     // SAFETY: EDS gives a live `ENamedParameters` or NULL.
     let user = unsafe { user_of(credentials) };
     let blocks = user.as_deref() == Some(TYPED_USER);

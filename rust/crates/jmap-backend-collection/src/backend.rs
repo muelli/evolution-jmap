@@ -524,8 +524,9 @@ unsafe extern "C" fn authenticate_sync(
 ) -> ESourceAuthenticationResult {
     let _ = (out_certificate_pem, out_certificate_errors);
     // The refresh tick and the push timer do not cancel this login.
-    // SAFETY: EDS gives one of its own backends, alive for the call.
-    let _running = unsafe { login_runs(backend) };
+    // SAFETY: EDS gives one of its own backends and the cancellable of the
+    // login, both alive for the call.
+    let _running = unsafe { login_runs(backend, cancellable) };
 
     let authenticate = || {
         // Before `authenticate_with` reads the account: a populate after this
