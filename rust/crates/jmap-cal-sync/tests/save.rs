@@ -6831,3 +6831,39 @@ fn the_reminder_text_of_a_moved_instance_is_kept() {
     assert!(reloaded.contains("SUMMARY:Choir practice"), "{reloaded}");
     assert!(reloaded.contains(instance_text), "{reloaded}");
 }
+
+/// Accepts an invitation of `guest` in an account that has `identity`, and
+/// returns the stored guest.
+fn accept_as(identity: &str, guest: &str) -> Value {
+    let fixture = Fixture::start();
+    {
+        let state = fixture.server.state();
+        let mut state = state.lock().unwrap();
+        state
+            .account_mut(&fixture.account_id)
+            .unwrap()
+            .seed_participant_identity("Me", identity, true);
+    }
+    let id = fixture.seed(&fixture.ours, "Offsite", "2026-01-15T09:00:00");
+    fixture.patch(
+        &id,
+        json!({"participants": {"me": {
+            "@type": "Participant",
+            "calendarAddress": guest,
+            "roles": {"attendee": true},
+            "participationStatus": "needs-action"
+        }}}),
+    );
+    let sync = fixture.sync();
+    let loaded = sync.load_component(id.as_str()).unwrap().icalendar;
+    let edited = loaded.replace("PARTSTAT=NEEDS-ACTION", "PARTSTAT=ACCEPTED");
+    sync.save_component(&edited, Some(id.as_str())).unwrap();
+    fixture.event(&id).participants.unwrap()["me"].clone()
+}
+
+#[test]
+fn an_identity_without_a_scheme_and_with_a_wide_character_across_byte_seven_is_read() {
+    let me = accept_as("андрей@example.org", "mailto:carol@example.org");
+    assert_eq!(me["participationStatus"], "accepted");
+    assert_eq!(me["sentBy"], "андрей@example.org");
+}

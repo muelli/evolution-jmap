@@ -289,12 +289,11 @@ fn organised_here(event: &CalendarEvent, own: &[String]) -> bool {
 
 /// Strips a leading `mailto:` scheme (case-insensitive), for a value that a
 /// JSCalendar member such as `sentBy` holds as a bare address (RFC 8984 §4.4.5).
-fn without_mailto(address: &str) -> &str {
-    if address.len() >= 7 && address[..7].eq_ignore_ascii_case("mailto:") {
-        &address[7..]
-    } else {
-        address
-    }
+pub fn without_mailto(address: &str) -> &str {
+    address
+        .split_at_checked("mailto:".len())
+        .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("mailto:"))
+        .map_or(address, |(_, rest)| rest)
 }
 
 /// Whether a received `event` is an answer to an organizer that is not this account.

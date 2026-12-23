@@ -145,9 +145,7 @@ impl CalSync {
 /// Without it, the lookup of a `mailto:` entry as an email address matches
 /// nobody. That is a silent wrong answer, not a visible failure.
 fn address_of(user: &str) -> &str {
-    user.split_at_checked("mailto:".len())
-        .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("mailto:"))
-        .map_or(user, |(_, address)| address)
+    crate::without_mailto(user)
 }
 
 /// Whether the server refuses directory lookups (Stalwart's default) or has none.

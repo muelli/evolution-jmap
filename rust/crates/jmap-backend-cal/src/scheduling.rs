@@ -8,7 +8,7 @@
 use std::ffi::CStr;
 
 use eds_sys::{E_CAL_OPERATION_FLAG_DISABLE_ITIP_MESSAGE, ECalOperationFlags};
-use jmap_cal_sync::{Itip, is_import};
+use jmap_cal_sync::{Itip, is_import, without_mailto};
 use jmap_proto::calendars::ParticipantIdentity;
 
 /// Static capability indicating the backend creates messages.
@@ -80,12 +80,7 @@ pub fn capabilities(inherited: Option<&str>) -> String {
 /// Strips leading `mailto:` (case-insensitive), ignores RFC 6068 query parameters,
 /// and rejects strings that are not email-shaped (such as bare login names).
 pub fn normalize_calendar_email(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    let without_scheme = if trimmed.len() >= 7 && trimmed[..7].eq_ignore_ascii_case("mailto:") {
-        &trimmed[7..]
-    } else {
-        trimmed
-    };
+    let without_scheme = without_mailto(raw.trim());
     let address = without_scheme
         .split_once('?')
         .map_or(without_scheme, |(addr, _)| addr)

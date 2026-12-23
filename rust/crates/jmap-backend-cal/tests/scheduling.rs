@@ -118,6 +118,15 @@ fn normalize_calendar_email_strips_mailto_and_rejects_non_emails() {
 }
 
 #[test]
+fn a_login_name_with_a_wide_character_across_byte_seven_is_read() {
+    assert_eq!(normalize_calendar_email("андрей"), None);
+    assert_eq!(
+        normalize_calendar_email("андрей@example.com").as_deref(),
+        Some("андрей@example.com")
+    );
+}
+
+#[test]
 fn preferred_email_address_follows_identity_then_session_then_source_order() {
     let non_default = ParticipantIdentity::new("Alias")
         .with_calendar_address("mailto:alias@example.com")

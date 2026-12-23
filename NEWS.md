@@ -468,6 +468,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   that has a space at an edge or a Windows line break, although the user did
   not change it. This replaced a change of that text by another client. Now a
   save sends only the text that the user changed.
+- The calendar of an account did not connect when the login name has letters
+  that are not ASCII, for example "андрей", and the server names no mail
+  address for the account. Now it connects.
 
 ## 0.8.1 (2026-12-05)
 
