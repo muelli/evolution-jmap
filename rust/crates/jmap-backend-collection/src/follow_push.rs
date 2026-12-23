@@ -382,6 +382,17 @@ unsafe fn pushed(backend: *mut EBackend) {
     }
 }
 
+/// The push action without a subscription, for the tests.
+///
+/// # Safety
+///
+/// `backend` must be a live `EBackend` after [`install`].
+#[cfg(feature = "testing")]
+pub unsafe fn push_for_test(backend: *mut EBackend) {
+    // SAFETY: the contract above.
+    unsafe { pushed(backend) };
+}
+
 /// Starts a timer on the default main context, the context of the populate.
 ///
 /// # Safety
