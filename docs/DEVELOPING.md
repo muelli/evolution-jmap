@@ -89,6 +89,7 @@ rust/crates/
 ├── jmap-client/                 blocking JMAP client, with server discovery
 ├── jmap-mock/                   the mock server
 ├── jmap-vcard/, jmap-ical/      vCard to JSContact, iCalendar to JSCalendar
+├── sieve-rules/                 mail filter rules to Sieve and back
 ├── jmap-backend-core/           shared EDS and GObject code (evo-sys, eds-sys)
 ├── jmap-backend-book(-module)/  address book backend, with jmap-book-sync
 ├── jmap-backend-cal(-module)/   calendar backend, with jmap-cal-sync

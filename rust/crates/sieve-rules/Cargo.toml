@@ -1,0 +1,29 @@
+# SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+[package]
+name = "sieve-rules"
+description = "Mail filter rules for a rule editor, written as Sieve scripts (RFC 5228) and read back. Checks each rule, asks for the Sieve extensions that it needs, and tells you when somebody changed the script by hand."
+repository = "https://github.com/muelli/evolution-jmap"
+readme = "README.md"
+documentation = "https://docs.rs/sieve-rules"
+keywords = ["sieve", "email", "filter", "rules", "managesieve"]
+categories = ["email"]
+# Versioned on its own, not with the plugin.
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+exclude = ["tests/package_contents.rs"]
+
+[lints]
+workspace = true
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
+# Compiles and runs the written scripts.
+sieve = { version = "0.7.3", package = "sieve-rs", default-features = false }
