@@ -69,6 +69,19 @@ fn iterate_for(context: *mut GMainContext, time: Duration) {
     }
 }
 
+/// Iterates `context` until the watchdog reports a stall. The report comes
+/// from the loop, so a fixed time is too short on a machine with a slow disk.
+fn next_stall(context: *mut GMainContext, stalls: &mpsc::Receiver<Stall>) -> Stall {
+    let end = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < end {
+        if let Ok(stall) = stalls.try_recv() {
+            return stall;
+        }
+        iterate_for(context, Duration::from_millis(10));
+    }
+    panic!("the blocked loop is not reported");
+}
+
 /// Whether a frame address is in the body of `block_the_loop`.
 fn in_block_the_loop(address: usize) -> bool {
     let start = block_the_loop as fn() as usize;
@@ -96,10 +109,7 @@ fn a_stall_over_the_limit_is_reported_with_its_duration_and_the_blocked_stack() 
     );
 
     add_idle(context, block_once);
-    iterate_for(context, BLOCK + Duration::from_millis(300));
-    let stall = stalls
-        .recv_timeout(Duration::from_secs(2))
-        .expect("the blocked loop is reported");
+    let stall = next_stall(context, stalls);
     assert!(
         stall.duration >= BLOCK - LIMIT / 2 && stall.duration < BLOCK * 3,
         "the stall lasted about {BLOCK:?}, reported {:?}",
@@ -125,6 +135,7 @@ fn a_stall_over_the_limit_is_reported_with_its_duration_and_the_blocked_stack() 
             stall.frames
         );
     }
+    iterate_for(context, Duration::from_millis(300));
     assert!(stalls.try_recv().is_err(), "one stall gives one report");
 }
 
@@ -313,17 +324,11 @@ fn a_stall_reports_the_major_page_faults_of_the_loop_thread() {
 
     iterate_for(context, Duration::from_millis(300));
     add_idle(context, block_once);
-    iterate_for(context, BLOCK + Duration::from_millis(300));
-    let plain = stalls
-        .recv_timeout(Duration::from_secs(2))
-        .expect("the blocked loop is reported");
+    let plain = next_stall(context, stalls);
 
     COLD_PAGE.store(page.address.cast(), Ordering::Release);
     add_idle(context, read_cold_page_and_block);
-    iterate_for(context, BLOCK + Duration::from_millis(300));
-    let paging = stalls
-        .recv_timeout(Duration::from_secs(2))
-        .expect("the blocked loop is reported");
+    let paging = next_stall(context, stalls);
     drop(page);
 
     assert_eq!(plain.major_faults, 0, "a sleep reads no page from the disk");
@@ -351,10 +356,7 @@ fn the_first_report_counts_no_page_fault_from_before_the_watchdog() {
     std::thread::sleep(BLOCK);
     iterate_for(context, Duration::from_millis(300));
     add_idle(context, block_once);
-    iterate_for(context, BLOCK + Duration::from_millis(300));
-    let first = stalls
-        .recv_timeout(Duration::from_secs(2))
-        .expect("the blocked loop is reported");
+    let first = next_stall(context, stalls);
 
     assert_eq!(
         first.major_faults, 0,
