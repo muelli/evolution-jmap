@@ -235,8 +235,11 @@ impl ColdPage {
         use std::io::Write;
         use std::os::fd::AsRawFd;
 
+        // Tests run in parallel threads of one process, so each page gets its own file.
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let number = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
-            .join(format!("stall-cold-page-{}", std::process::id()));
+            .join(format!("stall-cold-page-{}-{number}", std::process::id()));
         let length = 64 * 4096;
         let mut file = std::fs::File::create(&path).ok()?;
         file.write_all(&vec![7u8; length]).ok()?;
