@@ -75,6 +75,10 @@
  * in `collection-client.c`. */
 #define WAIT_SECONDS 30
 
+/* The logins of the collection after the start: the first one, and one more
+ * after the first connect of its push subscription. */
+#define COLLECTION_LOGINS 2
+
 /* How long to iterate the default main context after the credentials request,
  * to receive the result from the registry. ESource applies D-Bus changes from
  * an idle on the thread-default context of the `ESourceRegistry`. Only
@@ -250,24 +254,27 @@ run_dconf_only (const gchar *dangling_uid)
 
 /* ----------------------------------------------------------- collection-child */
 
-/* Count only an `authenticate` with a password: the registry found a stored
- * secret. After the `Method=none` login, `e_collection_backend_authenticate_children`
- * also sends one with no credentials to each child. Under load, it can arrive
- * after the connection below. */
-static void
-authenticate_cb (ESource *source,
-                 const ENamedParameters *credentials,
-                 gpointer user_data)
-{
-	guint *count = user_data;
+/* One `Authenticate` D-Bus signal: the object path of its source, and
+ * whether its credentials have a password. */
+typedef struct {
+	gchar *object_path;
+	gboolean has_password;
+} AuthenticateSignal;
 
-	if (credentials != NULL &&
-	    e_named_parameters_get (credentials, E_SOURCE_CREDENTIAL_PASSWORD) != NULL)
-		(*count)++;
+static void
+authenticate_signal_free (gpointer data)
+{
+	AuthenticateSignal *entry = data;
+
+	g_free (entry->object_path);
+	g_free (entry);
 }
 
-/* Record the object path of each source that gets the `Authenticate` D-Bus
- * signal. */
+/* Record each `Authenticate` signal in the order of arrival. The signals
+ * come in this context in bus order, so the login of the collection always
+ * comes before the answer to a request sent after it. The `authenticate`
+ * GObject signal of `ESource` does not give this order: EDS emits it in the
+ * GDBus thread (`e-source.c`, `source_dbus_authenticate_cb`). */
 static void
 authenticate_signal_cb (GDBusConnection *connection,
                         const gchar *sender_name,
@@ -277,36 +284,65 @@ authenticate_signal_cb (GDBusConnection *connection,
                         GVariant *parameters,
                         gpointer user_data)
 {
-	GHashTable *authenticated = user_data;
+	GPtrArray *signals = user_data;
+	AuthenticateSignal *entry;
+	ENamedParameters *credentials;
+	const gchar **strv = NULL;
 
-	g_hash_table_add (authenticated, g_strdup (object_path));
+	g_variant_get (parameters, "(^a&s)", &strv);
+	credentials = e_named_parameters_new_strv (strv);
+	g_free (strv);
+
+	entry = g_new0 (AuthenticateSignal, 1);
+	entry->object_path = g_strdup (object_path);
+	entry->has_password = e_named_parameters_get (credentials, E_SOURCE_CREDENTIAL_PASSWORD) != NULL;
+	e_named_parameters_free (credentials);
+
+	g_ptr_array_add (signals, entry);
 }
 
-/* Wait until `source` got its `Authenticate` signal from the login of the
- * collection. That signal cancels a pending password lookup of the source
- * (`e-server-side-source.c:346`). A request sent before it thus gets no
- * answer. */
+/* The number of signals for `object_path` from index `from` on. With
+ * `with_password`, count only the signals with a password. */
+static guint
+count_authenticate (GPtrArray *signals,
+                    guint from,
+                    const gchar *object_path,
+                    gboolean with_password)
+{
+	guint count = 0;
+	guint ii;
+
+	for (ii = from; ii < signals->len; ii++) {
+		AuthenticateSignal *entry = g_ptr_array_index (signals, ii);
+
+		if (g_strcmp0 (entry->object_path, object_path) == 0 &&
+		    (!with_password || entry->has_password))
+			count++;
+	}
+
+	return count;
+}
+
+/* Wait until the source at `object_path` got `logins` `Authenticate` signals
+ * from logins of the collection. Each such signal cancels a pending password
+ * lookup of the source (`e-server-side-source.c:346`). A request sent before
+ * it thus gets no answer. */
 static gboolean
-wait_for_authenticate (GHashTable *authenticated,
-                       ESource *source)
+wait_for_authenticate (GPtrArray *signals,
+                       const gchar *object_path,
+                       guint logins)
 {
 	gint64 deadline = g_get_monotonic_time () + WAIT_SECONDS * G_TIME_SPAN_SECOND;
-	GDBusObject *object;
 	gboolean seen;
 
-	object = e_source_ref_dbus_object (source);
-	if (!object)
-		return FALSE;
-
 	for (;;) {
-		seen = g_hash_table_contains (authenticated, g_dbus_object_get_object_path (object));
+		seen = count_authenticate (signals, 0, object_path, FALSE) >= logins;
 		if (seen || g_get_monotonic_time () >= deadline)
 			break;
 
 		g_main_context_iteration (NULL, FALSE);
 		g_usleep (10 * G_TIME_SPAN_MILLISECOND);
 	}
-	g_object_unref (object);
 
 	return seen;
 }
@@ -363,9 +399,11 @@ run_collection_child (const gchar *account_uid,
 	GList *children;
 	GError *error = NULL;
 	guint credentials_required = 0;
-	guint authenticate = 0;
 	GDBusConnection *connection;
-	GHashTable *authenticated;
+	GDBusObject *child_object;
+	gchar *child_path;
+	GPtrArray *signals;
+	guint mark;
 	guint subscription;
 
 	/* Subscribe before the registry starts. Thus no `Authenticate` signal of
@@ -373,11 +411,11 @@ run_collection_child (const gchar *account_uid,
 	connection = g_bus_get_sync (G_BUS_TYPE_SESSION, NULL, &error);
 	if (!connection)
 		return functional_fail ("session-bus", error);
-	authenticated = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
+	signals = g_ptr_array_new_with_free_func (authenticate_signal_free);
 	subscription = g_dbus_connection_signal_subscribe (
 		connection, NULL, "org.gnome.evolution.dataserver.Source", "Authenticate",
 		NULL, NULL, G_DBUS_SIGNAL_FLAGS_NONE,
-		authenticate_signal_cb, authenticated, NULL);
+		authenticate_signal_cb, signals, NULL);
 
 	registry = e_source_registry_new_sync (NULL, &error);
 	if (!registry)
@@ -409,8 +447,6 @@ run_collection_child (const gchar *account_uid,
 	/* Connect before the store below, to count its signals too. */
 	g_signal_connect (child, "credentials-required",
 			  G_CALLBACK (functional_credentials_required_cb), &credentials_required);
-	g_signal_connect (child, "authenticate",
-			  G_CALLBACK (authenticate_cb), &authenticate);
 
 	/* Report WHICH source holds the credentials of this child.
 	 * `source_credential_provider_ref_impl_for_source`
@@ -445,14 +481,28 @@ run_collection_child (const gchar *account_uid,
 	g_clear_object (&credentials_source);
 	g_object_unref (provider);
 
-	/* The login of the collection sends `authenticate` to each child, and that
-	 * cancels the password lookup of a request sent before it. Wait for it. */
-	if (!wait_for_authenticate (authenticated, child)) {
-		g_printerr ("the child got no authenticate from the collection login in %d seconds\n",
-			    WAIT_SECONDS);
+	/* Each login of the collection sends `authenticate` to each child, and
+	 * that cancels the password lookup of a request sent before it. Wait for
+	 * the first login and for the second one, which the push follower of the
+	 * collection runs after its subscription connects. */
+	child_object = e_source_ref_dbus_object (child);
+	if (!child_object) {
+		g_printerr ("the child has no D-Bus object\n");
 
 		return 1;
 	}
+	child_path = g_strdup (g_dbus_object_get_object_path (child_object));
+	g_object_unref (child_object);
+	if (!wait_for_authenticate (signals, child_path, COLLECTION_LOGINS)) {
+		g_printerr ("the child got fewer than %d authenticate signals from collection logins in %d seconds\n",
+			    COLLECTION_LOGINS, WAIT_SECONDS);
+
+		return 1;
+	}
+
+	/* A login can also send a password. Count only the signals after the
+	 * logins. */
+	mark = signals->len;
 
 	/* The path of the operator, called as
 	 * `e_backend_schedule_credentials_required()` calls it for a backend that
@@ -466,14 +516,17 @@ run_collection_child (const gchar *account_uid,
 	functional_settle (SETTLE_MILLISECONDS);
 
 	g_print ("credentials-required=%u\n", credentials_required);
-	g_print ("authenticate=%u\n", authenticate);
+	/* Count only an `authenticate` with a password: the registry found a
+	 * stored secret. */
+	g_print ("authenticate=%u\n", count_authenticate (signals, mark, child_path, TRUE));
 	observe_boolean ("done", TRUE);
 
 	g_list_free_full (children, g_object_unref);
 	g_object_unref (account);
 	g_object_unref (registry);
 	g_dbus_connection_signal_unsubscribe (connection, subscription);
-	g_hash_table_unref (authenticated);
+	g_ptr_array_unref (signals);
+	g_free (child_path);
 	g_object_unref (connection);
 
 	return 0;
