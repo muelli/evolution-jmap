@@ -2593,6 +2593,7 @@ unsafe fn rename_now(page: gpointer) {
             return refuse(cell, NO_SCRIPT_SELECTED);
         };
         let previous_name = script_name(cell, row);
+        let script_before = script_at(cell, row);
 
         // The name dialog runs a nested main loop, so it must run with no
         // borrow of the state held: the handlers it lets through take their
@@ -2608,6 +2609,11 @@ unsafe fn rename_now(page: gpointer) {
         let Some(name) = typed else {
             return;
         };
+        // An answer can reload the list during the dialog. Then `row` can
+        // hold another script.
+        if script_at(cell, row) != script_before {
+            return refuse(cell, CHANGED_DURING_DIALOG);
+        }
         if let Err(reason) = cell.borrow_mut().form.rename(row, &name) {
             return refuse(cell, reason);
         }
@@ -2783,6 +2789,15 @@ fn script_name(cell: &RefCell<UiState>, row: usize) -> String {
         .get(row)
         .map(|e| e.name.clone())
         .unwrap_or_default()
+}
+
+/// The server id and the name of the script in row `row`.
+fn script_at(cell: &RefCell<UiState>, row: usize) -> Option<(Option<jmap_proto::Id>, String)> {
+    let ui = cell.borrow();
+    ui.form
+        .entries()
+        .get(row)
+        .map(|e| (e.id.clone(), e.name.clone()))
 }
 
 /// Writes the change that a script button staged in the form at once
@@ -7780,6 +7795,16 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
         unsafe { answer_ok(data) }
     }
 
+    /// Runs the step in [`DURING_DIALOG`], then types a new name into the
+    /// name dialog and answers OK, as [`answer_rename`] does.
+    unsafe extern "C" fn run_step_then_answer_rename(data: gpointer) -> gboolean {
+        if let Some(step) = DURING_DIALOG.with(|slot| slot.borrow_mut().take()) {
+            step();
+        }
+        // SAFETY: this idle runs inside the nested loop of the dialog.
+        unsafe { answer_rename(data) }
+    }
+
     /// A rule with one condition on the subject that flags the message.
     fn flag_rule(name: &str, subject: &str) -> Rule {
         Rule {
@@ -8040,6 +8065,61 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
                     },
                     Duration::from_secs(5),
                 );
+                gtk_widget_destroy(window);
+            }
+        });
+    }
+
+    /// Another client renames the selected script, and the answer of a text
+    /// save brings that reload while the Rename dialog is open. The OK must
+    /// not rename the script that now sits at the old row. Needs a display;
+    /// skips without one.
+    #[test]
+    fn a_reload_during_the_rename_dialog_is_refused() {
+        crate::gtk_test_main::run(|| {
+            // SAFETY: no arguments. GTK stays on this thread for the whole test.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            let server = jmap_mock::MockServer::builder().start();
+            // SAFETY: as above.
+            unsafe {
+                let (window, page) = shown_page_with_one_script(&server);
+                let cell = state(page).expect("a loaded page has state");
+                let id = cell.borrow().form.entries()[0]
+                    .id
+                    .clone()
+                    .expect("a stored script has an id");
+                let reload = write_as_another_client(
+                    &server,
+                    &plan_of(
+                        vec![io::ScriptWrite::Update {
+                            id,
+                            name: "theirs".to_owned(),
+                            text: "discard;\n".to_owned(),
+                        }],
+                        Vec::new(),
+                    ),
+                );
+                let page_for_step = page as usize;
+                DURING_DIALOG.with(|slot| {
+                    *slot.borrow_mut() = Some(Box::new(move || {
+                        let cell = state(page_for_step as *mut GObject).unwrap();
+                        take_reload(&mut cell.borrow_mut(), reload, None, Vec::new());
+                        refresh(cell);
+                    }));
+                });
+                g_idle_add(Some(run_step_then_answer_rename), ptr::null_mut());
+                rename_now(page.cast());
+
+                assert_eq!(
+                    script_names(cell),
+                    vec!["theirs".to_owned()],
+                    "the rename went to the script of the other client"
+                );
+                assert_eq!(status_text(cell), translate(CHANGED_DURING_DIALOG));
+                pump_until(|| !cell.borrow().busy, Duration::from_secs(5));
                 gtk_widget_destroy(window);
             }
         });
