@@ -1255,6 +1255,12 @@ msgid "Enter a complete address, for example name@example.com."
 msgstr ""
 
 #: rust/crates/jmap-ui/src/filters/rules.rs:29
+msgid ""
+"The address contains an invisible character. Delete the address and type it "
+"again."
+msgstr ""
+
+#: rust/crates/jmap-ui/src/filters/rules.rs:29
 msgid "Discard cannot be combined with Move to, Copy to or Redirect."
 msgstr ""
 

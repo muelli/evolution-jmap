@@ -25,6 +25,8 @@ pub const BAD_SIZE_VALUE: &CStr = N_(c"Size must be a whole number of kilobytes,
 pub const SIZE_OP_MISMATCH: &CStr =
     N_(c"'More than' and 'Less than' compare the message size only.");
 pub const BAD_ADDRESS: &CStr = N_(c"Enter a complete address, for example name@example.com.");
+pub const INVISIBLE_IN_ADDRESS: &CStr =
+    N_(c"The address contains an invisible character. Delete the address and type it again.");
 pub const DISCARD_WITH_OTHER: &CStr =
     N_(c"Discard cannot be combined with Move to, Copy to or Redirect.");
 pub const BAD_RULE: &CStr = N_(c"This rule is not valid.");
@@ -53,6 +55,43 @@ pub fn describe(error: Error) -> &'static CStr {
         Error::DiscardAndDeliver => DISCARD_WITH_OTHER,
         _ => BAD_RULE,
     }
+}
+
+/// Checks the Redirect addresses that the user typed. [`Rule::validate`] accepts
+/// more, so a stored script with such an address still opens as rules.
+pub fn check_typed_addresses(rule: &Rule) -> Result<(), &'static CStr> {
+    let invisible = rule.actions.iter().any(|action| {
+        matches!(action, Action::Redirect { address, .. } if has_invisible_character(address))
+    });
+    if invisible {
+        Err(INVISIBLE_IN_ADDRESS)
+    } else {
+        Ok(())
+    }
+}
+
+/// Whether an address holds a control, format or separator character, or a space
+/// that is not U+0020.
+fn has_invisible_character(address: &str) -> bool {
+    let mut previous = '\0';
+    address.chars().any(|c| {
+        let after_ascii = previous.is_ascii();
+        previous = c;
+        match c {
+            // Persian and Indic words can contain these two joiners.
+            '\u{200c}' | '\u{200d}' => after_ascii,
+            '\u{ad}'
+            | '\u{61c}'
+            | '\u{180e}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}'
+            | '\u{feff}'
+            | '\u{fff9}'..='\u{fffb}'
+            | '\u{e0000}'..='\u{e007f}' => true,
+            _ => c.is_control() || (c.is_whitespace() && c != ' '),
+        }
+    })
 }
 
 #[cfg(test)]

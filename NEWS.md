@@ -506,6 +506,11 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - A new name for a filter script could contain a tab, a line separator or a
   control character, which a server must refuse. Now the Server Filters
   page refuses it at once and tells why.
+- The "Redirect to" address of a filter rule could contain an invisible
+  character, for example from a paste. The rule then used that wrong
+  address, so the mail could be lost if the rule kept no copy. Now the rule
+  dialog refuses such an address, and an address with nothing before or
+  after the "@".
 
 ## 0.8.1 (2026-12-05)
 

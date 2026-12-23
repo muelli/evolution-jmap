@@ -209,7 +209,7 @@ impl RuleDraft {
         Ok(())
     }
 
-    /// The rule this draft describes, or the first `Rule::validate` error.
+    /// The rule this draft describes, or the first error in it.
     /// The dialog's OK button calls this; a `RulesEditor` never holds an
     /// invalid rule.
     pub fn build(&self) -> Result<Rule, &'static CStr> {
@@ -221,6 +221,7 @@ impl RuleDraft {
             actions: self.actions.clone(),
             stop: self.stop,
         };
+        rules::check_typed_addresses(&rule)?;
         rule.validate().map_err(rules::describe)?;
         Ok(rule)
     }
@@ -235,7 +236,7 @@ impl Default for RuleDraft {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::filters::rules::Field;
+    use crate::filters::rules::{BAD_ADDRESS, Field, INVISIBLE_IN_ADDRESS};
 
     fn rule(name: &str) -> Rule {
         Rule {
@@ -503,5 +504,68 @@ mod tests {
     #[test]
     fn default_draft_matches_new() {
         assert_eq!(RuleDraft::default(), RuleDraft::new());
+    }
+
+    fn redirect_to(address: &str) -> RuleDraft {
+        let mut draft = RuleDraft::new();
+        draft.add_action(Action::Redirect {
+            address: address.to_owned(),
+            keep: false,
+        });
+        draft
+    }
+
+    #[test]
+    fn build_refuses_a_redirect_address_with_an_invisible_character() {
+        for address in [
+            "bob@example.com\u{200b}",
+            "\u{feff}bob@example.com",
+            "bob@example.com\u{a0}",
+            "bob@exam\u{ad}ple.com",
+            "bob@example.com\t",
+            "\u{202a}bob@example.com\u{202c}",
+            "bob@example.com\u{200d}",
+            "bob@example.com\u{2028}",
+            "bob\u{e0041}@example.com",
+        ] {
+            assert_eq!(
+                redirect_to(address).build(),
+                Err(INVISIBLE_IN_ADDRESS),
+                "{address:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn build_refuses_a_redirect_address_with_an_empty_side() {
+        for address in ["@", " @ ", "bob@", "@example.com"] {
+            assert_eq!(
+                redirect_to(address).build(),
+                Err(BAD_ADDRESS),
+                "{address:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn build_accepts_internationalised_redirect_addresses() {
+        for address in [
+            "jörg@bücher.example",
+            "jo\u{308}rg@example.com",
+            "用户@例え.jp",
+            "علی@نامه\u{200c}ای.example",
+        ] {
+            assert!(redirect_to(address).build().is_ok(), "{address:?}");
+        }
+    }
+
+    /// Without this, the page shows the whole script as text.
+    #[test]
+    fn a_stored_script_with_a_bad_redirect_address_still_opens_as_rules() {
+        let mut stored = rule("a");
+        stored.actions = redirect_to("bob@example.com\u{200b}").actions;
+        let format = rules::format(false);
+        let text = format.write(std::slice::from_ref(&stored)).unwrap();
+        assert_eq!(format.read(&text).unwrap(), [stored]);
     }
 }
