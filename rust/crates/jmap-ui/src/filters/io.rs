@@ -114,7 +114,7 @@ pub fn folders(link: &AccountLink) -> Result<Vec<Folder>, String> {
     let mut folders: Vec<Folder> = by_id
         .iter()
         .map(|(id, mailbox)| Folder {
-            id: id.to_string(),
+            id: Some(id.to_string()),
             name: folder_path(mailbox, &by_id),
         })
         .collect();
@@ -490,7 +490,7 @@ mod tests {
         let by_id = |id: &Id| {
             folders
                 .iter()
-                .find(|folder| folder.id == id.to_string())
+                .find(|folder| folder.id.as_deref() == Some(id.as_str()))
                 .map(|folder| folder.name.clone())
         };
         assert_eq!(by_id(&inbox).as_deref(), Some("Inbox"));
@@ -559,7 +559,7 @@ mod tests {
         for id in [first, second] {
             let folder = folders
                 .iter()
-                .find(|folder| folder.id == id.to_string())
+                .find(|folder| folder.id.as_deref() == Some(id.as_str()))
                 .expect("every mailbox is offered");
             assert!(!folder.name.is_empty());
         }

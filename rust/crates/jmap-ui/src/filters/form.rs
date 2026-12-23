@@ -19,8 +19,7 @@ use jmap_proto::{Id, State};
 use crate::filters::io::{
     ActivationChange, ActivationTarget, Baseline, Loaded, SavePlan, ScriptWrite,
 };
-use crate::filters::rules::{Folder, MANAGED_SCRIPT_NAME};
-use crate::filters::script;
+use crate::filters::rules::{self, Folder, MANAGED_SCRIPT_NAME};
 
 /// The names under which a server keeps the script of its own vacation
 /// responder: `vacation` on Stalwart up to 1.1.1, `managed` on Stalwart
@@ -117,7 +116,7 @@ pub struct FiltersForm {
     /// Every mailbox of the account, for the folder combo of the rule
     /// dialog.
     folders: Vec<Folder>,
-    /// The server's `sieveExtensions`, for `script::generate_script`/`load`
+    /// The server's `sieveExtensions`, for [`rules::format`]
     /// and the rule dialog's action gating.
     extensions: Vec<String>,
     /// The script state of the load, for the `ifInState` of the save.
@@ -278,7 +277,9 @@ impl FiltersForm {
         // (D5's header, no rules) instead of the plain starter, so it opens
         // straight into rules mode rather than as flat text with no header.
         let text = if name == MANAGED_SCRIPT_NAME {
-            script::generate_script(&[], self.has_mailboxid())
+            rules::format(self.has_mailboxid())
+                .write(&[])
+                .map_err(rules::describe)?
         } else {
             NEW_SCRIPT_TEXT.to_owned()
         };
@@ -609,7 +610,7 @@ mod tests {
     #[test]
     fn a_load_keeps_its_folders_and_the_mailboxid_extension() {
         let folders = vec![Folder {
-            id: "m1".to_owned(),
+            id: Some("m1".to_owned()),
             name: "Inbox/Invoices".to_owned(),
         }];
         let form = FiltersForm::from_loaded(Loaded {
@@ -772,12 +773,10 @@ mod tests {
             .add(crate::filters::rules::MANAGED_SCRIPT_NAME)
             .unwrap();
 
-        let expected = script::generate_script(&[], false);
+        let format = crate::filters::rules::format(false);
+        let expected = format.write(&[]).unwrap();
         assert_eq!(form.entries()[row].text, expected);
-        assert_eq!(
-            crate::filters::script::load(&expected, false),
-            Some(Vec::new())
-        );
+        assert_eq!(format.read(&expected), Ok(Vec::new()));
     }
 
     #[test]

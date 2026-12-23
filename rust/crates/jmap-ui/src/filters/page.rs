@@ -106,8 +106,7 @@ use crate::filters::form::{Buttons, FiltersForm, NO_SCRIPT_SELECTED, ScriptEntry
 use crate::filters::io::{self, ActivateOutcome, Loaded, SavePlan};
 use crate::filters::rule_dialog;
 use crate::filters::rule_form::{self, NO_RULE_SELECTED, RuleDraft, RulesEditor};
-use crate::filters::rules::{Folder, MANAGED_SCRIPT_NAME, Rule};
-use crate::filters::script;
+use crate::filters::rules::{self, Folder, MANAGED_SCRIPT_NAME, Rule};
 use crate::filters::validate;
 use crate::hold::Hold;
 #[cfg(test)]
@@ -1313,7 +1312,7 @@ unsafe fn show_selected(cell: &RefCell<UiState>) {
         let edited_as_text = entry.is_some_and(|entry| entry.edited_as_text);
         let has_mailboxid = ui.form.has_mailboxid();
         let parsed = is_managed
-            .then(|| script::load(&script_text, has_mailboxid))
+            .then(|| rules::format(has_mailboxid).read(&script_text).ok())
             .flatten();
         let can_parse = parsed.is_some();
         if can_parse && !ui.force_text {
@@ -3060,7 +3059,7 @@ unsafe fn act_rule(page: gpointer, action: RuleAction) {
 }
 
 /// Regenerates the managed script's text from the staged rules (keeping the
-/// round trip [`script::load`] relies on), writes it into the form, and
+/// round trip `Format::read` relies on), writes it into the form, and
 /// redraws every list.
 ///
 /// # Safety
@@ -3070,12 +3069,16 @@ unsafe fn write_back_rules(cell: &RefCell<UiState>) {
     let Some(row) = cell.borrow().showing else {
         return;
     };
-    let generated = {
+    let written = {
         let ui = cell.borrow();
-        let Some(rules) = &ui.rules else {
+        let Some(editor) = &ui.rules else {
             return;
         };
-        script::generate_script(rules.rules(), ui.form.has_mailboxid())
+        rules::format(ui.form.has_mailboxid()).write(editor.rules())
+    };
+    let generated = match written {
+        Ok(generated) => generated,
+        Err(error) => return refuse(cell, rules::describe(error)),
     };
     let _ = cell.borrow_mut().form.set_text(row, &generated);
     // SAFETY: the widgets are live, and no borrow is held.
@@ -7667,7 +7670,9 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
         let features =
             crate::session_cache::AccountFeatures::from_session(&client.session()).unwrap();
         let link = AccountLink::without_refresh(client, features);
-        let text = script::generate_script(&[flag_rule("first", "one")], false);
+        let text = rules::format(false)
+            .write(&[flag_rule("first", "one")])
+            .unwrap();
         let loaded = match io::activate_now(
             &link,
             &plan_of(
@@ -7788,7 +7793,9 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
             unsafe {
                 let (window, page, id) = shown_page_in_rules_mode(&server);
                 let cell = state(page).expect("a loaded page has state");
-                let theirs = script::generate_script(&[flag_rule("theirs", "two")], false);
+                let theirs = rules::format(false)
+                    .write(&[flag_rule("theirs", "two")])
+                    .unwrap();
                 let reload = write_as_another_client(
                     &server,
                     &plan_of(

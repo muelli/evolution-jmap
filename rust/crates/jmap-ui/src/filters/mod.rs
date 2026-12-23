@@ -9,9 +9,9 @@
 //!
 //! The module is divided by what each part needs to run:
 //!
-//! - [`rules`] and [`script`] are the pure model: a rule, independent of
-//!   Sieve, and the generator and parser that turn a list of rules into
-//!   managed Sieve script text and back.
+//! - [`rules`] has the format of the managed script and the messages for
+//!   invalid rules. The `sieve-rules` crate has the rules, and converts them
+//!   to Sieve and back.
 //! - [`form`] is the staged state of the page: the scripts, the edits the
 //!   user made, which buttons are usable, and what one submit writes.
 //! - [`rule_form`] is the staged state of rules mode: the managed script's
@@ -54,5 +54,4 @@ pub mod page;
 pub mod rule_dialog;
 pub mod rule_form;
 pub mod rules;
-pub mod script;
 pub mod validate;

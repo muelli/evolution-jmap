@@ -1227,33 +1227,37 @@ msgstr ""
 msgid "Select an action first."
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/rules.rs:89
+#: rust/crates/jmap-ui/src/filters/rules.rs:19
 msgid "Add at least one action."
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/rules.rs:92
+#: rust/crates/jmap-ui/src/filters/rules.rs:21
 msgid "The value cannot contain a newline, carriage return or NUL character."
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/rules.rs:95
+#: rust/crates/jmap-ui/src/filters/rules.rs:23
 msgid ""
 "A header name cannot contain a colon, space, control or non-ASCII character."
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/rules.rs:98
-msgid "Size must be a whole number of kilobytes greater than zero."
+#: rust/crates/jmap-ui/src/filters/rules.rs:24
+msgid "Size must be a whole number of kilobytes, up to 2097151."
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/rules.rs:102
+#: rust/crates/jmap-ui/src/filters/rules.rs:26
 msgid "'More than' and 'Less than' compare the message size only."
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/rules.rs:104
-msgid "The address must contain exactly one '@'."
+#: rust/crates/jmap-ui/src/filters/rules.rs:27
+msgid "Enter a complete address, for example name@example.com."
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/rules.rs:107
+#: rust/crates/jmap-ui/src/filters/rules.rs:29
 msgid "Discard cannot be combined with Move to, Copy to or Redirect."
+msgstr ""
+
+#: rust/crates/jmap-ui/src/filters/rules.rs:30
+msgid "This rule is not valid."
 msgstr ""
 
 #: rust/crates/jmap-ui/src/link.rs:56

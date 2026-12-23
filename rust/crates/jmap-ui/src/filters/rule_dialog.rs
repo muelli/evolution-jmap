@@ -205,7 +205,7 @@ impl ActionChoice {
 
     /// The Sieve extensions this action needs the server to support.
     ///
-    /// The same set `crate::filters::script` puts in the `require` line.
+    /// The same set `sieve_rules::Format` puts in the `require` line.
     /// Redirect and Discard are in the base language and need none.
     pub fn required_extensions(self) -> &'static [&'static str] {
         match self {
@@ -1815,7 +1815,7 @@ mod tests {
     #[test]
     fn every_action_round_trips_through_its_combo_item() {
         let folder = Folder {
-            id: "M1".to_owned(),
+            id: Some("M1".to_owned()),
             name: "Invoices".to_owned(),
         };
         let cases = [
@@ -1926,11 +1926,11 @@ mod tests {
     fn a_folder_the_account_still_has_finds_its_row() {
         let folders = vec![
             Folder {
-                id: "M1".to_owned(),
+                id: Some("M1".to_owned()),
                 name: "Archive".to_owned(),
             },
             Folder {
-                id: "M2".to_owned(),
+                id: Some("M2".to_owned()),
                 name: "Invoices".to_owned(),
             },
         ];
@@ -1940,11 +1940,11 @@ mod tests {
     #[test]
     fn a_folder_the_account_lost_finds_no_row() {
         let folders = vec![Folder {
-            id: "M1".to_owned(),
+            id: Some("M1".to_owned()),
             name: "Archive".to_owned(),
         }];
         let gone = Folder {
-            id: "M9".to_owned(),
+            id: Some("M9".to_owned()),
             name: "Gone".to_owned(),
         };
         assert_eq!(folder_row(&folders, &gone), None);
@@ -1982,11 +1982,11 @@ mod tests {
             }
             let folders = [
                 Folder {
-                    id: "m1".to_owned(),
+                    id: Some("m1".to_owned()),
                     name: "Inbox".to_owned(),
                 },
                 Folder {
-                    id: "m2".to_owned(),
+                    id: Some("m2".to_owned()),
                     name: "Lists".to_owned(),
                 },
             ];
