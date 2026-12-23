@@ -172,6 +172,14 @@ A contact can keep its photo on a web server instead of in the contact. The addr
 
 This keeps the owner of that web server from learning when you look at the contact.
 
+Evolution 3.59.1 and later have a new contact editor that removes such a photo each time you save the contact, for each type of account. The photo is then also gone from the server. Evolution 3.56 does not have this problem. To keep the photos, use the old contact editor:
+
+```bash
+gsettings set org.gnome.evolution.addressbook use-old-contact-editor true
+```
+
+To go back to the new editor, run `gsettings reset org.gnome.evolution.addressbook use-old-contact-editor`.
+
 ### Shared mailboxes
 
 A server can grant you access to another user's mailboxes. Evolution shows them as one extra branch per sharing user, under your own mail account, the same way it shows another user's folders over IMAP.
@@ -292,6 +300,7 @@ A few actions need the server at once. Evolution shows an "offline" message or a
 ## Known limits
 
 - Snooze works only on servers that offer the Cyrus snooze capability.
+- The contact editor of Evolution 3.59.1 and later removes a photo that is stored on a web server; see [Externally hosted contact photos](#externally-hosted-contact-photos).
 - If the server advertises an `eventSourceUrl`, mail uses JMAP Push.
   If it does not, new mail arrives at the refresh interval of the account.
 - On Cyrus, push works only with Cyrus 3.14 or newer, and only over the WebSocket. An older Cyrus blocks all other requests while push is on. Cyrus sends a change up to 60 seconds after it occurs (`jmap_pushpoll`).
