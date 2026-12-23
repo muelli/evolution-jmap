@@ -307,6 +307,22 @@ steps and checks:
 The log must show each move and each destroy. The log must show no error of
 evolution-jmap.
 
+### `mail-junk`
+
+The account has a mailbox with the `junk` role and a folder "Projects". The
+scenario does these steps and checks:
+
+1. Press Ctrl+J on a message in "Projects". The server moves the message to
+   Junk and sets `$junk`. Evolution shows it in the Junk folder.
+2. Do **Message > Mark As > Not Junk** on it in the Junk folder. The server
+   moves it back to "Projects" and sets `$notjunk`.
+3. Do the same on a message that the server filed in Junk, with no keyword.
+   The server moves it to the inbox.
+
+The log must show one update for each move, because a server trains its spam
+filter for each update. `mail-flags` has no Junk mailbox and covers the marks
+that move nothing.
+
 ### `shared-calendar-delete` and `shared-book-delete`
 
 A collection account shows a calendar (or an address book) that a different

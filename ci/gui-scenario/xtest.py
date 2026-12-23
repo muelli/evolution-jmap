@@ -38,6 +38,7 @@ def _load(name):
 # X11 keysyms (X11/keysymdef.h). GDK's own `GDK_KEY_*` constants are the
 # same values, unchanged since X11.
 XK_Control_L = 0xFFE3
+XK_j = 0x06A
 XK_z = 0x07A
 
 
