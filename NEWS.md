@@ -11,6 +11,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 `0.8.2-rc2` (2026-12-16) is the second.
 `0.8.2-rc3` (2026-12-22) is the third.
 
+- A save of an event could undo a change to a file attachment. This
+  happened when two files had names with different symbols that are not
+  ASCII, for example `★.txt` and `☀.txt`, and the user put the content of
+  one file into the other. Now the save keeps the new content.
 - The Account Summary page of the account assistant showed no receiving
   server, user name or security for a JMAP account. Now it shows the values
   of the account.

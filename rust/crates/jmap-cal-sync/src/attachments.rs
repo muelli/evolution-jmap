@@ -173,13 +173,28 @@ fn local_name(title: &str, suffix: &str, room: usize) -> String {
 /// each byte of an unsafe or unprintable character.
 ///
 /// This also replaces printable symbols that are not ASCII. That can only make
-/// two names equal that EDS keeps apart.
+/// two names equal that EDS keeps apart. Use it to choose new names.
 fn cache_name(name: &str) -> String {
+    replace_unsafe(name, |c| c.is_alphanumeric())
+}
+
+/// The name as EDS surely writes it to its cache. Use it to find files that EDS overwrote.
+///
+/// This replaces only the characters that `g_unichar_isprint` surely refuses:
+/// controls and format characters. Two names that are equal here are equal in EDS.
+fn surely_cache_name(name: &str) -> String {
+    replace_unsafe(name, |c| !c.is_control() && !is_format(c))
+}
+
+/// `name` with `_` for each byte of a character that EDS replaces.
+///
+/// `keep` tells if EDS keeps a character that is not ASCII.
+fn replace_unsafe(name: &str, keep: impl Fn(char) -> bool) -> String {
     name.chars()
         .map(|c| {
             let safe = match c.is_ascii() {
                 true => !c.is_ascii_control() && !" /'\"`&();|<>$%{}!#".contains(c),
-                false => c.is_alphanumeric(),
+                false => keep(c),
             };
             match safe {
                 true => c.to_string(),
@@ -187,6 +202,34 @@ fn cache_name(name: &str) -> String {
             }
         })
         .collect()
+}
+
+/// True for a format character (Unicode category Cf) or an unassigned character
+/// between two format characters.
+fn is_format(c: char) -> bool {
+    matches!(
+        c,
+        '\u{AD}'
+            | '\u{600}'..='\u{605}'
+            | '\u{61C}'
+            | '\u{6DD}'
+            | '\u{70F}'
+            | '\u{890}'..='\u{891}'
+            | '\u{8E2}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{FEFF}'
+            | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{110BD}'
+            | '\u{110CD}'
+            | '\u{13430}'..='\u{1343F}'
+            | '\u{1BCA0}'..='\u{1BCA3}'
+            | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0001}'
+            | '\u{E0020}'..='\u{E007F}'
+    )
 }
 
 /// Uploads inline binary attachments from `icalendar` and adds them to `event.links`
@@ -255,10 +298,10 @@ fn restore_links(
 
 /// Gives back the content of files that EDS overwrote in its cache.
 ///
-/// Up to 0.8.2-rc3, a component could have two files with one [`cache_name`].
+/// Up to 0.8.2-rc3, a component could have two files with one cache file.
 /// EDS then kept only the content of the last one, for both.
 fn restore_overwritten(edited: &mut [InlineAttachment], base: &[InlineAttachment]) {
-    let cached = |file: &InlineAttachment| file.filename.as_deref().map(cache_name);
+    let cached = |file: &InlineAttachment| file.filename.as_deref().map(surely_cache_name);
     let mut unpaired: Vec<&InlineAttachment> = base.iter().collect();
     let mut changed = Vec::new();
     for file in edited {
@@ -704,5 +747,16 @@ mod tests {
             ),
             ["long name of.pdf"]
         );
+    }
+
+    #[test]
+    fn only_names_that_eds_surely_writes_to_one_file_are_equal() {
+        let same = |a: &str, b: &str| surely_cache_name(a) == surely_cache_name(b);
+        assert!(same("a b.txt", "a_b.txt"));
+        assert!(same("a\u{200B}.txt", "a\u{2066}.txt"));
+        assert!(same("a\u{85}.txt", "a__.txt"));
+        assert!(!same("\u{2605}.txt", "\u{2600}.txt"));
+        assert!(!same("\u{E9}.txt", "\u{E8}.txt"));
+        assert!(!same("a\u{2028}.txt", "a___.txt"));
     }
 }

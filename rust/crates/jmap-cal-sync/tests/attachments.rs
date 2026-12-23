@@ -1099,3 +1099,40 @@ fn an_event_that_eds_cached_with_one_file_for_two_names_keeps_both_files() {
     assert_eq!(after.title.as_deref(), Some("Minutes v2"));
     assert_eq!(after.links, before);
 }
+
+#[test]
+fn a_file_replaced_by_a_copy_of_a_file_with_another_unsafe_name_keeps_the_new_content() {
+    let fixture = Fixture::start();
+    let (id, _) = seed_with_files(
+        &fixture,
+        "Minutes",
+        &[("a1", b"draft one", "★.txt"), ("a2", b"draft two", "☀.txt")],
+    );
+    // EDS writes these two names to two cache files, so the edit is real.
+    let line = |name: &str, key: &str, data: &str| {
+        format!("ATTACH;VALUE=BINARY;ENCODING=BASE64;FILENAME={name}.txt{key}:{data}")
+    };
+    let base = ical_with_attach_lines(
+        &id,
+        "Minutes",
+        &[
+            &line("★", ";X-JMAP-KEY=a1", DRAFT_ONE),
+            &line("☀", ";X-JMAP-KEY=a2", DRAFT_TWO),
+        ],
+    );
+    let edited = ical_with_attach_lines(
+        &id,
+        "Minutes",
+        &[&line("★", "", DRAFT_TWO), &line("☀", "", DRAFT_TWO)],
+    );
+
+    save_edit(&fixture, &id, &base, &edited);
+
+    let stored = fixture.sync().load_component(id.as_str()).unwrap();
+    let files = read_inline_attachments(&stored.icalendar).unwrap();
+    assert_eq!(files.len(), 2);
+    assert!(
+        files.iter().all(|file| file.data == b"draft two"),
+        "{files:?}"
+    );
+}
