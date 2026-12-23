@@ -325,3 +325,32 @@ fn a_stall_reports_the_major_page_faults_of_the_loop_thread() {
     );
     finish(context, watchdog);
 }
+
+/// The first report counts only the faults after the first beat. The faults
+/// of the thread before the watchdog started are not part of any stall.
+#[test]
+fn the_first_report_counts_no_page_fault_from_before_the_watchdog() {
+    let Some(page) = ColdPage::new() else {
+        eprintln!("skipped: the system keeps the pages of the file in memory");
+        return;
+    };
+    // SAFETY: `new` mapped the page, and the page lives until the drop below.
+    let _ = unsafe { std::ptr::read_volatile(page.address.cast::<u8>()) };
+    drop(page);
+    let _one = one_watchdog();
+    let (context, watchdog, stalls) = watched(LIMIT);
+
+    std::thread::sleep(BLOCK);
+    iterate_for(context, Duration::from_millis(300));
+    add_idle(context, block_once);
+    iterate_for(context, BLOCK + Duration::from_millis(300));
+    let first = stalls
+        .recv_timeout(Duration::from_secs(2))
+        .expect("the blocked loop is reported");
+
+    assert_eq!(
+        first.major_faults, 0,
+        "the read before the watchdog started is no fault of this stall: {first:?}"
+    );
+    finish(context, watchdog);
+}
