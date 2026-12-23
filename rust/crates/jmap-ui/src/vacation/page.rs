@@ -556,7 +556,9 @@ unsafe extern "C" fn submit_thread(
     task_data: gpointer,
     _cancellable: *mut GCancellable,
 ) {
-    guard("JmapVacationPage::submit_thread", (), || {
+    // A panic gives an error too. A task with no value tells the editor that
+    // the save worked.
+    let outcome = guard("JmapVacationPage::submit_thread", None, || {
         // SAFETY: `submit` attached the job. This is a borrow; the task frees it.
         let job = unsafe { &*task_data.cast::<SubmitJob>() };
         // SAFETY: the job keeps a reference to the source.
@@ -583,28 +585,32 @@ unsafe extern "C" fn submit_thread(
         {
             tracing::warn!(%reason, "the remembered filter script did not get to the registry");
         }
-        match saved {
-            // SAFETY: `task` is the live task of this thread function.
-            Ok(io::SaveOutcome::Saved | io::SaveOutcome::RestoredScript { .. }) => unsafe {
-                g_task_return_boolean(task, GTRUE)
-            },
+        Some(match saved {
+            Ok(io::SaveOutcome::Saved | io::SaveOutcome::RestoredScript { .. }) => Ok(()),
             Ok(io::SaveOutcome::ScriptGoneNotice(notice)) => {
                 if let Ok(mut lock) = job.notice.lock() {
                     *lock = Some(notice);
                 }
-                // SAFETY: `task` is the live task of this thread function.
-                unsafe { g_task_return_boolean(task, GTRUE) }
+                Ok(())
             }
+            Err(message) => Err(message),
+        })
+    })
+    .unwrap_or_else(|| Err(crate::dispatch::worker_panicked_message()));
+    // SAFETY: `task` is the live task of this thread function, with no value yet.
+    unsafe {
+        match outcome {
+            Ok(()) => g_task_return_boolean(task, GTRUE),
             Err(message) => {
                 let text = cstring_lossy(&message);
-                // SAFETY: a new GError; the task gets its ownership.
-                unsafe {
-                    let error = g_error_new_literal(g_io_error_quark(), 0, text.as_ptr());
-                    g_task_return_error(task, error);
-                }
+                // The task gets the ownership of the new error.
+                g_task_return_error(
+                    task,
+                    g_error_new_literal(g_io_error_quark(), 0, text.as_ptr()),
+                );
             }
         }
-    });
+    }
 }
 
 /// `EMailConfigPage.submit`: the save button of the account editor.
@@ -1553,6 +1559,76 @@ mod tests {
             }
             assert_eq!(status_after_a_notice(true), "before");
         });
+    }
+
+    fn panicking_write(_: &SendSource) -> Result<(), String> {
+        panic!("a bug in the write of the source");
+    }
+
+    /// A panic on the save thread must reach the editor as an error. A task
+    /// with no value gives FALSE and no error, and the editor reads that as
+    /// a good save.
+    #[test]
+    fn a_panic_on_the_save_thread_fails_the_save() {
+        use jmap_backend_core::source::OwnedSource;
+        use jmap_proto::sieve::SieveScript;
+
+        let server = MockServer::builder().sieve_vacation_script().start();
+        let client = Client::connect(server.origin(), Credentials::none()).unwrap();
+        let features = AccountFeatures::from_session(&client.session()).unwrap();
+        let link = Arc::new(AccountLink::without_refresh(client, features));
+        let account = link.features.account_id.clone();
+        let blob = {
+            let state = server.state();
+            let mut state = state.lock().unwrap();
+            let account = state.account_mut(&server.account_id()).unwrap();
+            account.add_blob("application/sieve", b"keep;\n".to_vec())
+        };
+        let script = link
+            .call(|client| {
+                client.sieve_script_create(&account, &SieveScript::new("my-rules", blob.clone()))
+            })
+            .unwrap();
+        let script_id = script.id.expect("id");
+        link.call(|client| client.sieve_script_activate(&account, &script_id))
+            .unwrap();
+
+        let scratch = OwnedSource::new("jmap-vacation-submit-panic");
+        // SAFETY: a plain object stands in for the page. The test owns one
+        // reference to it, one to the task and one to the source, and
+        // releases each. The test frees the error.
+        unsafe {
+            let page = gobject_sys::g_object_new_with_properties(
+                gobject_sys::G_TYPE_OBJECT,
+                0,
+                ptr::null_mut(),
+                ptr::null(),
+            );
+            let job = Box::new(SubmitJob {
+                link,
+                patch: serde_json::json!({"isEnabled": true, "subject": "Away"}),
+                if_in_state: None,
+                source: Some(SendSource::adopt(
+                    g_object_ref(scratch.as_ptr().cast()).cast(),
+                )),
+                notice: Arc::new(Mutex::new(None)),
+                page: WeakBackend::new(page),
+                write_source: panicking_write,
+            });
+            let task = g_task_new(page.cast(), ptr::null_mut(), None, ptr::null_mut());
+            g_task_set_task_data(task, Box::into_raw(job).cast(), Some(drop_job));
+            gio_sys::g_task_run_in_thread_sync(task, Some(submit_thread));
+            let mut error: *mut GError = ptr::null_mut();
+            let saved = g_task_propagate_boolean(task, &mut error);
+            let has_error = !error.is_null();
+            if has_error {
+                glib_sys::g_error_free(error);
+            }
+            g_object_unref(task.cast());
+            g_object_unref(page);
+            assert_eq!(saved, GFALSE, "a save that panicked must fail");
+            assert!(has_error, "a failed save must give the editor an error");
+        }
     }
 
     /// The data of each source that `record_write` gets.

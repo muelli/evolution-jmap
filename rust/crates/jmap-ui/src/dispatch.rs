@@ -35,6 +35,11 @@ use crate::link::LoadOutcome;
 const WORKER_PANICKED: &CStr =
     N_(c"An internal error stopped the request. The log has the details.");
 
+/// The user's text for a worker thread that panicked.
+pub(crate) fn worker_panicked_message() -> String {
+    translate(WORKER_PANICKED)
+}
+
 /// An answer that can also report a panic of its worker thread.
 ///
 /// With it, `finish` always runs, and a page always clears its busy state.
@@ -143,7 +148,7 @@ where
     let weak = unsafe { WeakBackend::new(object) };
     std::thread::spawn(move || {
         let answer = guard("jmap-ui worker", None, || Some(work()))
-            .unwrap_or_else(|| T::worker_panicked(translate(WORKER_PANICKED)));
+            .unwrap_or_else(|| T::worker_panicked(worker_panicked_message()));
         on_main(move || {
             weak.with_strong(|object| finish(object, answer));
         });
