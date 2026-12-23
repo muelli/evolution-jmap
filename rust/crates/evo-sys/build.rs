@@ -495,6 +495,8 @@ const ALLOWED_GTK_FUNCTIONS: &[&str] = &[
     "gtk_text_view_buffer_to_window_coords",
     "gtk_widget_get_window",
     "gdk_window_get_origin",
+    // A view on a hidden tab has no window to place the popup under.
+    "gtk_widget_get_mapped",
     // Item 171c: a plain `GTK_WINDOW_POPUP`, moved under the cursor and
     // shown or hidden as the user asks for completion. Never focused, so
     // every key still reaches the source view's own handler below.

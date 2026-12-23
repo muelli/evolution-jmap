@@ -68,8 +68,8 @@ use evo_sys::{
     gtk_text_view_set_editable, gtk_text_view_set_monospace, gtk_tree_path_free,
     gtk_tree_path_new_from_indicesv, gtk_tree_selection_set_mode, gtk_tree_view_get_selection,
     gtk_tree_view_new_with_model, gtk_tree_view_set_cursor, gtk_tree_view_set_headers_visible,
-    gtk_widget_destroy, gtk_widget_get_toplevel, gtk_widget_get_window, gtk_widget_hide,
-    gtk_widget_set_hexpand, gtk_widget_set_sensitive, gtk_widget_set_size_request,
+    gtk_widget_destroy, gtk_widget_get_mapped, gtk_widget_get_toplevel, gtk_widget_get_window,
+    gtk_widget_hide, gtk_widget_set_hexpand, gtk_widget_set_sensitive, gtk_widget_set_size_request,
     gtk_widget_set_tooltip_text, gtk_widget_set_vexpand, gtk_widget_set_visible,
     gtk_widget_show_all, gtk_window_get_type, gtk_window_move, gtk_window_new,
     gtk_window_set_accept_focus, gtk_window_set_title, gtk_window_set_transient_for,
@@ -1945,8 +1945,7 @@ unsafe fn fill_completion_list(cell: &RefCell<UiState>) {
 ///
 /// # Safety
 ///
-/// `source_view` must be realised (a live child of a mapped page): a key
-/// press cannot otherwise reach `on_source_key_press` to call this.
+/// `source_view` must be mapped. [`show_completion_for_word`] checks this.
 unsafe fn position_completion_window(
     window: *mut GtkWidget,
     source_view: *mut GtkWidget,
@@ -2006,6 +2005,11 @@ unsafe fn show_completion_for_word(cell: &RefCell<UiState>, min_chars: usize) ->
     // SAFETY: both widgets are live children of the page; no borrow of
     // `cell` is held across these calls.
     unsafe {
+        // A load can write the text while the page is on a hidden tab. The
+        // view then has no window to place the popup under.
+        if gtk_widget_get_mapped(source_view) == GFALSE {
+            return false;
+        }
         let mark = gtk_text_buffer_get_insert(buffer);
         let mut cursor = GtkTextIter::default();
         gtk_text_buffer_get_iter_at_mark(buffer, &mut cursor, mark);
@@ -4454,6 +4458,53 @@ mod tests {
                     texts,
                     vec!["elsif", "else"],
                     "typing \"el\" should auto-open the same matches an explicit trigger would"
+                );
+
+                gtk_widget_destroy(window);
+            }
+        });
+    }
+
+    /// A load writes the script text into the page while the page sits on
+    /// a hidden tab. The debounce of that write must not open the popup:
+    /// the view has no window, so the popup would show at the top left of
+    /// the screen. Needs a display; skips without one.
+    #[test]
+    fn the_debounce_does_not_open_completion_on_a_hidden_page() {
+        crate::gtk_test_main::run(|| {
+            // SAFETY: no arguments. GTK stays on this thread for the whole test.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            let gtype = register_static::<FiltersPage>();
+            // SAFETY: the type is registered; the window sinks the floating
+            // page and owns its only reference. The window is never shown.
+            unsafe {
+                let window = gtk_window_new(0);
+                let page = g_object_new_with_properties(gtype, 0, ptr::null_mut(), ptr::null());
+                gtk_container_add(window.cast(), page.cast());
+
+                let cell = state(page.cast()).expect("a freshly built page has state");
+                let buffer = cell.borrow().buffer;
+                let text = cstring_lossy("keep;\n# todo: add el");
+                let mut start = GtkTextIter::default();
+                gtk_text_buffer_get_start_iter(buffer, &mut start);
+                gtk_text_buffer_insert(buffer, &mut start, text.as_ptr(), -1);
+                assert_ne!(
+                    cell.borrow().validate_timeout,
+                    0,
+                    "the edit armed no debounce"
+                );
+
+                pump_until(
+                    || cell.borrow().validate_timeout == 0,
+                    Duration::from_secs(5),
+                );
+                let window_shows = gtk_widget_get_visible(cell.borrow().completion_window);
+                assert!(
+                    cell.borrow().completion_candidates.is_empty() && window_shows == GFALSE,
+                    "the popup opened for a page with no window"
                 );
 
                 gtk_widget_destroy(window);
