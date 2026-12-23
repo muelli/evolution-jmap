@@ -499,6 +499,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   characters, and shows the real address first when the name looks like one.
 - The `Sharing` and `Subscriptions` pages now also show the id of an address
   book, a calendar or a mail folder whose name has only invisible characters.
+- A save on the Vacation Responder page removed white space at the start
+  and end of the subject and the message, for example the indent of a
+  Japanese paragraph. This occurred also when only the check box changed.
+  Now the text stays as it is.
 
 ## 0.8.1 (2026-12-05)
 

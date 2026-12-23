@@ -122,8 +122,7 @@ fn is_calendar_date(entry: &str) -> bool {
 }
 
 fn nullable(text: &str) -> Value {
-    let text = text.trim();
-    if text.is_empty() {
+    if text.trim().is_empty() {
         Value::Null
     } else {
         Value::String(text.to_owned())
@@ -181,6 +180,19 @@ mod tests {
         let patch = form.patch().unwrap();
         assert_eq!(patch["subject"], Value::Null);
         assert_eq!(patch["textBody"], Value::Null);
+    }
+
+    #[test]
+    fn a_text_keeps_the_white_space_at_its_ends() {
+        let body = "\u{3000}休暇中です。\n\n-- \n";
+        let form = VacationForm {
+            subject: "\u{3000}休暇".to_owned(),
+            body: body.to_owned(),
+            ..VacationForm::default()
+        };
+        let patch = form.patch().unwrap();
+        assert_eq!(patch["subject"], "\u{3000}休暇");
+        assert_eq!(patch["textBody"], body);
     }
 
     /// The form refuses a range that ends before it starts. It accepts a
