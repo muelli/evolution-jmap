@@ -683,3 +683,44 @@ fn read_auth_reads_every_field_of_both_groups() {
         }
     );
 }
+
+#[test]
+fn an_internationalised_host_is_read_in_its_ascii_form() {
+    let domain = |host: &str| TestSource::new().host(host).config().map(|c| c.target);
+    for host in ["bücher.example", "BÜCHER.example.", "bücher。example"] {
+        assert_eq!(
+            domain(host),
+            Ok(ConnectTarget::Domain("xn--bcher-kva.example".into())),
+            "{host}"
+        );
+    }
+    // Camel keeps the joiner, GLib drops it and names another domain.
+    assert_eq!(
+        domain("a\u{200c}b.example"),
+        Ok(ConnectTarget::Domain("xn--ab-j1t.example".into()))
+    );
+}
+
+#[test]
+fn the_host_is_checked_after_the_conversion() {
+    // The conversion makes ASCII separators from the fullwidth ones.
+    for host in [
+        "good.example\u{ff0f}x",
+        "good.example\u{ff1a}8443",
+        "evil\u{ff20}good.example",
+        "\u{202e}good.example",
+    ] {
+        assert_eq!(
+            TestSource::new().host(host).config().unwrap_err(),
+            SourceError::InvalidHost(host.into())
+        );
+    }
+    assert_eq!(
+        TestSource::new()
+            .host("bücher.example")
+            .secure(false)
+            .config()
+            .unwrap_err(),
+        SourceError::InsecureTransport("bücher.example".into())
+    );
+}

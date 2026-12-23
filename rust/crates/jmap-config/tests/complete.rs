@@ -18,6 +18,7 @@ use jmap_collection_sync::Parts;
 use jmap_collection_sync::child_source::Connection;
 use jmap_config::account::{Account, apply};
 use jmap_config::complete::{Incomplete, check};
+use jmap_config::defaults::from_identity;
 
 /// The start account of each case: complete, and the same as in the manual
 /// test recipe.
@@ -207,4 +208,14 @@ fn the_check_and_the_registry_agree_about_the_server() {
             }
         }
     }
+}
+
+#[test]
+fn an_address_with_an_internationalised_domain_is_complete() {
+    let account = from_identity("vera@münchen.example");
+    assert_eq!(check(&account), Ok(()));
+    assert_eq!(
+        TestSource::written(&account).server(),
+        Ok(ConnectTarget::Domain("xn--mnchen-3ya.example".into()))
+    );
 }

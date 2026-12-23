@@ -114,6 +114,7 @@ use jmap_backend_core::i18n::{self, N_, translate_with};
 use jmap_backend_core::invoke::queue_in;
 use jmap_backend_core::marshal::{extension_if_present, take_string};
 use jmap_backend_core::oauth2::OAUTH2_AUTH_METHOD;
+use jmap_backend_core::source;
 use jmap_backend_core::subclass::{InterfaceDecl, InterfaceImpl, registered_type};
 use jmap_backend_core::trampoline::guard;
 use jmap_backend_core::weak::WeakBackend;
@@ -204,7 +205,7 @@ pub fn probe_host(
     if domain.is_empty() {
         return None;
     }
-    if let Some(target) = resolver.lookup_srv(domain) {
+    if let Some(target) = resolver.lookup_srv(&source::ascii_host(domain)) {
         tracing::debug!(
             domain,
             target_host = target.host,
@@ -952,6 +953,21 @@ mod tests {
         fn lookup_srv(&self, _domain: &str) -> Option<SrvTarget> {
             self.0.clone()
         }
+    }
+
+    #[test]
+    fn the_srv_lookup_gets_the_ascii_form_of_the_domain() {
+        struct AsciiOnly;
+        impl Resolver for AsciiOnly {
+            fn lookup_srv(&self, domain: &str) -> Option<SrvTarget> {
+                assert_eq!(domain, "xn--ab-j1t.example");
+                None
+            }
+        }
+        assert_eq!(
+            probe_host("vera@a\u{200c}b.example", None, &AsciiOnly).as_deref(),
+            Some("a\u{200c}b.example")
+        );
     }
 
     #[test]

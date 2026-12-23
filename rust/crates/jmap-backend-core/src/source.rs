@@ -76,6 +76,8 @@
 //! the TLS check below. The code accepts only a bare host name or an IP
 //! literal.
 
+use std::borrow::Cow;
+use std::ffi::CString;
 use std::fmt;
 use std::net::{Ipv4Addr, Ipv6Addr};
 
@@ -87,7 +89,9 @@ use eds_sys::{
     e_source_authentication_dup_user, e_source_authentication_get_port,
     e_source_resource_dup_identity, e_source_security_get_secure,
 };
-use eds_sys::{EBackend, e_backend_get_source, e_backend_get_type, e_source_get_uid};
+use eds_sys::{
+    EBackend, camel_host_idna_to_ascii, e_backend_get_source, e_backend_get_type, e_source_get_uid,
+};
 use glib_sys::GError;
 
 use crate::error::cstring_lossy;
@@ -421,6 +425,21 @@ fn websocket_enabled(value: Option<&str>) -> bool {
     )
 }
 
+/// `host` with an internationalised name in its ASCII form, as Camel converts it for mail.
+///
+/// A host that Camel cannot convert stays non-ASCII, and [`connect_target`] refuses it.
+pub fn ascii_host(host: &str) -> Cow<'_, str> {
+    if host.is_ascii() {
+        return Cow::Borrowed(host);
+    }
+    let Ok(typed) = CString::new(host) else {
+        return Cow::Borrowed(host);
+    };
+    // SAFETY: a NUL-terminated string. The result is a new string, which `take_string` frees.
+    unsafe { take_string(camel_host_idna_to_ascii(typed.as_ptr())) }
+        .map_or(Cow::Borrowed(host), Cow::Owned)
+}
+
 /// Decides the [`ConnectTarget`] for a JMAP client, and refuses the two ways
 /// an account can point it to an incorrect destination.
 ///
@@ -449,10 +468,13 @@ pub fn connect_target(
     // dotted form is a host that the server's own redirect does not
     // recognise as itself. The client withholds credentials across that
     // redirect, so the bearer token is lost.
-    let host = host.trim_end_matches('.');
-    let authority = authority(host)?;
+    let typed = host.trim_end_matches('.');
+    // Convert before the checks: IDNA makes `/` and `:` from fullwidth characters.
+    let ascii = ascii_host(typed);
+    let host = ascii.trim_end_matches('.');
+    let authority = authority(host).map_err(|_| SourceError::InvalidHost(typed.to_owned()))?;
     if !secure && !is_loopback(host) {
-        return Err(SourceError::InsecureTransport(host.to_owned()));
+        return Err(SourceError::InsecureTransport(typed.to_owned()));
     }
 
     // An IP literal is never a domain for SRV autodiscovery: there is no
@@ -566,8 +588,8 @@ fn authority(host: &str) -> Result<String, SourceError> {
 
 /// A host name and nothing else: no scheme, no port, no path, no userinfo.
 ///
-/// Deliberately stricter than RFC 1123: internationalised names get to EDS
-/// already in punycode. Any other character in a field that goes into a URL
+/// Deliberately stricter than RFC 1123: [`ascii_host`] has converted an
+/// internationalised name. Any other character in a field that goes into a URL
 /// is at best a misconfiguration.
 fn is_bare_host_name(host: &str) -> bool {
     !host.is_empty()

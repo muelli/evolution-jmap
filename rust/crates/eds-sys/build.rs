@@ -553,6 +553,7 @@ const ALLOWED_FUNCTIONS: &[&str] = &[
     "camel_network_settings_.*",
     "camel_offline_settings_.*",
     "camel_url_.*",
+    "camel_host_idna_to_ascii",
     "camel_content_type_.*",
     "camel_content_disposition_.*",
     "camel_header_address_.*",

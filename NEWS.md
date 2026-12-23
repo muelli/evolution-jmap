@@ -474,6 +474,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - An answer to an invitation was stored as "sent by" another person when the
   server writes the user's own address with percent-encoding in one place and
   without it in another. Now both spellings are the same address.
+- The account setup, the address books and the calendars refused a server or
+  a mail domain with letters that are not ASCII, for example
+  `münchen.example`. Only the `xn--` spelling worked. Now both work, as they
+  do for mail.
 
 ## 0.8.1 (2026-12-05)
 
