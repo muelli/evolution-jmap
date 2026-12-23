@@ -109,6 +109,24 @@ fn property(path: &str) -> &str {
     path.split('/').next().unwrap_or(path)
 }
 
+/// Removes from `patch` the text that only EDS changed.
+///
+/// `patch` compares the edit with the text of the server, and `from_shown` with
+/// that text as EDS gives it back. For a property where `patch` holds each entry
+/// of `from_shown`, the other entries are no edit. A different property stays whole.
+pub fn without_unedited_text(
+    mut patch: Map<String, Value>,
+    from_shown: &Map<String, Value>,
+) -> Map<String, Value> {
+    let differs: BTreeSet<&str> = from_shown
+        .iter()
+        .filter(|(path, value)| patch.get(*path) != Some(value))
+        .map(|(path, _)| property(path))
+        .collect();
+    patch.retain(|path, _| from_shown.contains_key(path) || differs.contains(property(path)));
+    patch
+}
+
 /// What a save does with a property that the user and a different client both
 /// changed after the base copy (`EConflictResolution`). A property that only one
 /// side changed is not a conflict.
@@ -355,6 +373,24 @@ mod tests {
         assert!(!overlaps("participants/annie", "participants/ann"));
         assert!(!overlaps("title", "titles"));
         assert!(!overlaps("participants/ann/name", "participants/ann/roles"));
+    }
+
+    #[test]
+    fn text_that_only_eds_changed_leaves_the_patch() {
+        let patch = |value: Value| value.as_object().cloned().unwrap();
+        assert_eq!(
+            without_unedited_text(
+                patch(json!({"title": "a", "notes/n1/note": "b", "notes/n2/note": "c"})),
+                &patch(json!({"notes/n2/note": "c"})),
+            ),
+            patch(json!({"notes/n2/note": "c"}))
+        );
+        // The two patches describe the edit of `emails` in different ways.
+        let emails = patch(json!({"emails/e1/address": "a", "emails/e2": null}));
+        assert_eq!(
+            without_unedited_text(emails.clone(), &patch(json!({"emails/e1": null}))),
+            emails
+        );
     }
 
     #[test]

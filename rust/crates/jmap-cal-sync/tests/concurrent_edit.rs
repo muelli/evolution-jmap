@@ -170,3 +170,23 @@ fn a_base_that_does_not_parse_falls_back_to_the_server_copy() {
 
     assert_eq!(fixture.event(&id).description.as_deref(), Some("new"));
 }
+
+#[test]
+fn a_title_that_libical_trimmed_does_not_replace_the_title_of_a_different_client() {
+    let fixture = Fixture::start();
+    let id = fixture.seed(&fixture.ours, "Standup ", "2026-01-15T09:00:00");
+    let loaded = fixture
+        .sync()
+        .load_component(id.as_str())
+        .unwrap()
+        .icalendar;
+    fixture.patch(&id, json!({"title": "Standup (moved)"}));
+
+    let edited = described(&loaded).replace("SUMMARY:Standup \r\n", "SUMMARY:Standup\r\n");
+    assert!(edited.contains("SUMMARY:Standup\r\n"), "{edited}");
+    save(&fixture, &id, &edited, &loaded, OnConflict::Fail).expect("no conflict");
+
+    let stored = fixture.event(&id);
+    assert_eq!(stored.title.as_deref(), Some("Standup (moved)"));
+    assert_eq!(stored.description.as_deref(), Some("new"));
+}

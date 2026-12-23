@@ -460,6 +460,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - A guest whose pasted address had a no-break space or another Unicode space
   at the start or the end went away on save, without a message. Now the
   plugin removes the space, and the server gets the guest.
+- Each save of an event also wrote a title, a description, a location or a
+  category that has a space at an edge or a Windows line break, although the
+  user did not change it. This replaced a change of that text by another
+  client. Now a save sends only the text that the user changed.
 
 ## 0.8.1 (2026-12-05)
 

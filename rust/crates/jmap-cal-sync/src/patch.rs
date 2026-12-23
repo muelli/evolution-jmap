@@ -18,6 +18,8 @@
 //!   the component reads back as `Etc/UTC`,
 //! - an `RRULE` that dropped `INTERVAL=1` does not send a rule without `interval`,
 //! - a `status` outside the closed vocabulary stays when a save does not change it.
+//! - text that libical trims or cleans, for example a title with a final space,
+//!   stays when the save gives it back in that form.
 //!
 //! Ten properties need more than the baseline, because "no difference" does not
 //! answer the full question for them:
@@ -94,6 +96,7 @@ use jmap_ical::{
     maps_locations, maps_recurrence_rule, maps_time_zone, maps_virtual_locations,
     sends_recurrence_override, time_zone_definition,
 };
+use jmap_object_sync::without_unedited_text;
 use jmap_proto::calendars::CalendarEvent;
 use serde_json::{Map, Value, json};
 
@@ -108,13 +111,77 @@ pub fn diff(current: &CalendarEvent, edited: &CalendarEvent) -> Map<String, Valu
 
 /// [`diff`] without the `timeZones` definitions.
 pub(crate) fn diff_mapped(current: &CalendarEvent, edited: &CalendarEvent) -> Map<String, Value> {
-    let mut patch = Map::new();
-
     // The baseline is what Evolution showed. If the server's event does not parse
     // back, no baseline is reliable, so send nothing.
-    let Ok(baseline) = ical_to_event(&event_to_ical(current)) else {
-        return patch;
+    let drawn = event_to_ical(current);
+    let Ok(baseline) = ical_to_event(&drawn) else {
+        return Map::new();
     };
+    let patch = diff_from(&baseline, current, edited);
+    match ical_to_event(&through_libical(&drawn)) {
+        Ok(shown) if !patch.is_empty() && shown != baseline => {
+            without_unedited_text(patch, &diff_from(&shown, current, edited))
+        }
+        _ => patch,
+    }
+}
+
+/// The document with the text changes that libical makes: it drops CR, BS and
+/// FF, trims each value, and splits a category at a comma.
+fn through_libical(drawn: &str) -> String {
+    drawn
+        .replace("\r\n ", "")
+        .split("\r\n")
+        .map(|line| {
+            let mut quoted = false;
+            let colon = line.find(|c| {
+                quoted ^= c == '"';
+                c == ':' && !quoted
+            });
+            let Some((name, value)) = colon.map(|colon| line.split_at(colon + 1)) else {
+                return line.to_owned();
+            };
+            let trimmed = |text: &str| text.trim_matches([' ', '\t', '\u{b}']).to_owned();
+            let value = without_dropped_characters(value);
+            let value = match name {
+                "CATEGORIES:" => {
+                    let tags = value.replace("\\,", ",");
+                    tags.split(',').map(trimmed).collect::<Vec<_>>().join(",")
+                }
+                _ => trimmed(&value),
+            };
+            format!("{name}{value}")
+        })
+        .collect::<Vec<_>>()
+        .join("\r\n")
+}
+
+/// An escaped TEXT value without its CR (written as `\r`), BS and FF.
+fn without_dropped_characters(value: &str) -> String {
+    let mut kept = String::with_capacity(value.len());
+    let mut chars = value.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\r' | '\u{8}' | '\u{c}' => {}
+            '\\' => match chars.next() {
+                Some('r') => {}
+                escaped => {
+                    kept.push(c);
+                    kept.extend(escaped);
+                }
+            },
+            _ => kept.push(c),
+        }
+    }
+    kept
+}
+
+fn diff_from(
+    baseline: &CalendarEvent,
+    current: &CalendarEvent,
+    edited: &CalendarEvent,
+) -> Map<String, Value> {
+    let mut patch = Map::new();
 
     // `start` is the only property that has no legal way to be absent.
     let baseline_start = baseline.start.as_deref().filter(|s| !s.is_empty());
@@ -159,9 +226,9 @@ pub(crate) fn diff_mapped(current: &CalendarEvent, edited: &CalendarEvent) -> Ma
             set(&mut patch, property, now_norm);
         }
     }
-    diff_description_type(&mut patch, &baseline, edited);
+    diff_description_type(&mut patch, baseline, edited);
 
-    diff_privacy(&mut patch, current, &baseline, edited);
+    diff_privacy(&mut patch, current, baseline, edited);
 
     // `priority` is an integer, but otherwise like `status`. Both sides drop a
     // value outside the range of RFC 8984 §4.4.1 and RFC 5545 §3.8.1.9, so a save
@@ -187,15 +254,15 @@ pub(crate) fn diff_mapped(current: &CalendarEvent, edited: &CalendarEvent) -> Ma
         );
     }
 
-    diff_locations(&mut patch, current, &baseline, edited);
-    diff_virtual_locations(&mut patch, current, &baseline, edited);
-    diff_links(&mut patch, current, &baseline, edited);
-    diff_web_page(&mut patch, current, &baseline, edited);
-    diff_keywords(&mut patch, current, &baseline, edited);
-    diff_alerts(&mut patch, current, &baseline, edited);
-    diff_recurrence(&mut patch, current, &baseline, edited);
-    diff_overrides(&mut patch, current, &baseline, edited);
-    diff_participants(&mut patch, current, &baseline, edited);
+    diff_locations(&mut patch, current, baseline, edited);
+    diff_virtual_locations(&mut patch, current, baseline, edited);
+    diff_links(&mut patch, current, baseline, edited);
+    diff_web_page(&mut patch, current, baseline, edited);
+    diff_keywords(&mut patch, current, baseline, edited);
+    diff_alerts(&mut patch, current, baseline, edited);
+    diff_recurrence(&mut patch, current, baseline, edited);
+    diff_overrides(&mut patch, current, baseline, edited);
+    diff_participants(&mut patch, current, baseline, edited);
     patch
 }
 

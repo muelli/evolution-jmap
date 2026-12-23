@@ -42,7 +42,9 @@ bis or JMAP section.
    the event of the server. That baseline is exactly what Evolution showed to
    the user. The normalisation that the mapping does therefore never shows up
    as an edit. Examples of normalisation: `UTC` is read back as `Etc/UTC`,
-   `INTERVAL=1` is dropped, and an unknown `status` is dropped.
+   `INTERVAL=1` is dropped, and an unknown `status` is dropped. libical also
+   trims text, removes CR, BS and FF from it, and splits a category at a
+   comma. A text that comes back in that form is no edit (`through_libical`).
 3. **Predicates guard properties that the mapping shows only in part.** If the
    mapping can show a property only in part, a predicate says so. The save
    then leaves that property alone. These are the predicates:
