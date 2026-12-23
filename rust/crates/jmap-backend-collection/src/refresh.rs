@@ -29,8 +29,16 @@
 //! login that the user started, for example with a new password, then gives
 //! the old credentials again. Thus `authenticate_sync` holds a
 //! [`RunningLogin`], and a tick does nothing while one is alive: the running
-//! login runs the fan-out. EDS can still start a login after the check. This
-//! module cannot see that login, because EDS has no getter for it.
+//! login runs the fan-out.
+//!
+//! A user login also has a time between its schedule and the vfunc: EDS starts
+//! a thread, and the thread waits for the lock of the login before it. EDS has
+//! no getter for a scheduled login. Thus an emission hook counts each
+//! `ESource::authenticate` of the account, which is the signal that makes EDS
+//! schedule a user login. The hook runs before the handler of EDS. A login
+//! that starts records that count, and a tick does nothing while the count of
+//! the signals is larger. When EDS cancels a scheduled login before the vfunc,
+//! the login that cancelled it starts and records the newer count.
 //!
 //! ## The interval
 //!
@@ -46,19 +54,22 @@
 //! `GWeakRef` to the backend, so a tick after the dispose of the backend finds
 //! no backend and does nothing. The timeout ends with the source.
 
+use std::ptr;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Once;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use eds_sys::{
     E_SOURCE_AUTHENTICATION_ACCEPTED, E_SOURCE_AUTHENTICATION_REJECTED, EBackend, ENamedParameters,
-    ESource, ESourceAuthenticationResult, e_backend_get_online, e_backend_schedule_authenticate,
-    e_named_parameters_equal, e_named_parameters_free, e_named_parameters_new_clone,
-    e_source_refresh_add_timeout,
+    ESource, ESourceAuthenticationResult, e_backend_get_online, e_backend_get_source,
+    e_backend_schedule_authenticate, e_named_parameters_equal, e_named_parameters_free,
+    e_named_parameters_new_clone, e_source_get_type, e_source_refresh_add_timeout,
 };
-use glib_sys::{GFALSE, GQuark, g_quark_from_static_string, gpointer};
+use glib_sys::{GFALSE, GQuark, GTRUE, g_quark_from_static_string, gboolean, gpointer};
 use gobject_sys::{
-    GWeakRef, g_object_dup_qdata, g_object_get_qdata, g_object_set_qdata, g_object_set_qdata_full,
-    g_object_unref, g_weak_ref_clear, g_weak_ref_get, g_weak_ref_init,
+    GSignalInvocationHint, GValue, GWeakRef, g_object_dup_qdata, g_object_get_qdata,
+    g_object_set_qdata, g_object_set_qdata_full, g_object_unref, g_signal_add_emission_hook,
+    g_signal_lookup, g_value_peek_pointer, g_weak_ref_clear, g_weak_ref_get, g_weak_ref_init,
 };
 use jmap_backend_core::trampoline::guard;
 
@@ -94,13 +105,25 @@ fn running_key() -> GQuark {
     unsafe { g_quark_from_static_string(c"jmap-collection-running-logins".as_ptr()) }
 }
 
-/// The number of logins of `backend` that run now. The counter ends with the
-/// backend.
+/// The logins of a backend, on its qdata. See the module documentation.
+#[derive(Debug, Default)]
+struct Logins {
+    /// The number of logins that run now.
+    running: AtomicUsize,
+    /// The count of [`Scheduled`] of the account when the last login started.
+    started: AtomicU64,
+}
+
+/// The number of `ESource::authenticate` signals of an account source, on its
+/// qdata. The count ends with the source.
+type Scheduled = AtomicU64;
+
+/// The logins of `backend`. The counters end with the backend.
 ///
 /// # Safety
 ///
 /// `backend` must be a live `EBackend`, and the result must not outlive it.
-unsafe fn running_logins<'a>(backend: *mut EBackend) -> &'a AtomicUsize {
+unsafe fn running_logins<'a>(backend: *mut EBackend) -> &'a Logins {
     // Only one thread at a time creates a counter.
     let _create = COUNTER_CREATE
         .lock()
@@ -110,17 +133,17 @@ unsafe fn running_logins<'a>(backend: *mut EBackend) -> &'a AtomicUsize {
     let found = unsafe { g_object_get_qdata(backend.cast(), running_key()) };
     if !found.is_null() {
         // SAFETY: as above.
-        return unsafe { &*found.cast::<AtomicUsize>() };
+        return unsafe { &*found.cast::<Logins>() };
     }
-    let counter = Box::into_raw(Box::new(AtomicUsize::new(0)));
-    // SAFETY: the contract above. GLib calls `free_counter` on the counter one
+    let counter = Box::into_raw(Box::<Logins>::default());
+    // SAFETY: the contract above. GLib calls `free_box` on the counter one
     // time, when the backend finalizes.
     unsafe {
         g_object_set_qdata_full(
             backend.cast(),
             running_key(),
             counter.cast(),
-            Some(free_counter),
+            Some(free_box::<Logins>),
         );
         &*counter
     }
@@ -131,11 +154,11 @@ static COUNTER_CREATE: Mutex<()> = Mutex::new(());
 
 /// A login of a backend that runs now. See the module documentation.
 #[derive(Debug)]
-pub struct RunningLogin<'a>(&'a AtomicUsize);
+pub struct RunningLogin<'a>(&'a Logins);
 
 impl Drop for RunningLogin<'_> {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
+        self.0.running.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -146,20 +169,124 @@ impl Drop for RunningLogin<'_> {
 ///
 /// `backend` must be a live `EBackend`, and the result must not outlive it.
 pub unsafe fn login_runs<'a>(backend: *mut EBackend) -> RunningLogin<'a> {
-    // SAFETY: the contract above.
-    let counter = unsafe { running_logins(backend) };
-    counter.fetch_add(1, Ordering::SeqCst);
-    RunningLogin(counter)
+    // SAFETY: the contract above. The source of a backend does not change, and
+    // the backend holds a reference to it.
+    let (logins, scheduled) = unsafe { (running_logins(backend), scheduled(backend)) };
+    // Before the count: a tick that sees the count also sees this login.
+    logins.running.fetch_add(1, Ordering::SeqCst);
+    if let Some(scheduled) = scheduled {
+        logins
+            .started
+            .fetch_max(scheduled.load(Ordering::SeqCst), Ordering::SeqCst);
+    }
+    RunningLogin(logins)
 }
 
-/// Whether a login of `backend` runs now (see [`login_runs`]).
+/// Whether a login of `backend` runs now (see [`login_runs`]), or a user
+/// login is scheduled and did not start yet.
 ///
 /// # Safety
 ///
 /// `backend` must be a live `EBackend`.
 pub unsafe fn login_running(backend: *mut EBackend) -> bool {
     // SAFETY: the contract above.
-    unsafe { running_logins(backend) }.load(Ordering::SeqCst) > 0
+    let (logins, scheduled) = unsafe { (running_logins(backend), scheduled(backend)) };
+    // The count first: a login that started after this read is then running.
+    let waits = scheduled.is_some_and(|scheduled| {
+        scheduled.load(Ordering::SeqCst) > logins.started.load(Ordering::SeqCst)
+    });
+    waits || logins.running.load(Ordering::SeqCst) > 0
+}
+
+/// The qdata key of the [`Scheduled`] count of an account source.
+fn scheduled_key() -> GQuark {
+    // SAFETY: a static NUL-terminated string. GLib interns it one time.
+    unsafe { g_quark_from_static_string(c"jmap-collection-scheduled-logins".as_ptr()) }
+}
+
+/// The [`Scheduled`] count of the source of `backend`, or `None` before
+/// [`count_user_logins`].
+///
+/// # Safety
+///
+/// `backend` must be a live `EBackend`, and the result must not outlive it.
+unsafe fn scheduled<'a>(backend: *mut EBackend) -> Option<&'a Scheduled> {
+    // SAFETY: the contract above. The backend holds its source. The qdata is a
+    // count from `count_user_logins`, freed only when the source finalizes.
+    unsafe {
+        let source = e_backend_get_source(backend);
+        if source.is_null() {
+            return None;
+        }
+        g_object_get_qdata(source.cast(), scheduled_key())
+            .cast::<Scheduled>()
+            .as_ref()
+    }
+}
+
+/// Counts the `ESource::authenticate` signals of `source`, the account source
+/// of `backend`. A signal before this call does not stop a tick.
+///
+/// # Safety
+///
+/// `source` must be a live `ESource`, the source of the live `backend`.
+unsafe fn count_user_logins(source: *mut ESource, backend: *mut EBackend) {
+    static HOOK: Once = Once::new();
+    // SAFETY: the contract above. The signal and its type are registered; the
+    // hook stays for the life of the process and needs no data. GLib calls
+    // `free_box` on the count one time, when the source finalizes.
+    let (scheduled, logins) = unsafe {
+        HOOK.call_once(|| {
+            let signal = g_signal_lookup(c"authenticate".as_ptr(), e_source_get_type());
+            if signal != 0 {
+                g_signal_add_emission_hook(signal, 0, Some(on_authenticate), ptr::null_mut(), None);
+            }
+        });
+        let create = COUNTER_CREATE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if g_object_get_qdata(source.cast(), scheduled_key()).is_null() {
+            g_object_set_qdata_full(
+                source.cast(),
+                scheduled_key(),
+                Box::into_raw(Box::<Scheduled>::default()).cast(),
+                Some(free_box::<Scheduled>),
+            );
+        }
+        let scheduled = &*g_object_get_qdata(source.cast(), scheduled_key()).cast::<Scheduled>();
+        // `running_logins` takes the same lock.
+        drop(create);
+        (scheduled, running_logins(backend))
+    };
+    // The signals before this backend are not logins of it.
+    logins
+        .started
+        .fetch_max(scheduled.load(Ordering::SeqCst), Ordering::SeqCst);
+}
+
+/// The emission hook of `ESource::authenticate`. It runs in the thread of the
+/// signal, before the handler of EDS that schedules the login.
+unsafe extern "C" fn on_authenticate(
+    _hint: *mut GSignalInvocationHint,
+    n_values: u32,
+    values: *const GValue,
+    _data: gpointer,
+) -> gboolean {
+    guard("authenticate hook", GTRUE, || {
+        if n_values == 0 || values.is_null() {
+            return GTRUE;
+        }
+        // SAFETY: GLib gives the instance first. The instance is alive for the
+        // emission. Only an account source of this module has the qdata.
+        unsafe {
+            let source = g_value_peek_pointer(values);
+            let scheduled = g_object_get_qdata(source.cast(), scheduled_key()).cast::<Scheduled>();
+            if let Some(scheduled) = scheduled.as_ref() {
+                scheduled.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        GTRUE
+    })
 }
 
 /// Logs in again with the credentials of the last accepted login of
@@ -320,6 +447,9 @@ pub unsafe fn watch_refresh(source: *mut ESource, backend: *mut EBackend) -> u32
             p: std::ptr::null_mut(),
         },
     }));
+    // SAFETY: the contract above. A login runs only after the populate that
+    // calls this function, so the count is in place before the first tick.
+    unsafe { count_user_logins(source, backend) };
     // SAFETY: the contract above. `weak` is a new, zeroed `GWeakRef`, as
     // `g_weak_ref_init` requires. EDS calls `free_weak` on it exactly one time,
     // when the timeout is removed or the source finalizes. A NULL context
@@ -380,10 +510,12 @@ unsafe extern "C" fn free_parameters(data: gpointer) {
     unsafe { e_named_parameters_free(data.cast()) }
 }
 
-/// The `GDestroyNotify` of the qdata of [`running_logins`].
-unsafe extern "C" fn free_counter(data: gpointer) {
-    // SAFETY: the counter that `running_logins` boxed. GLib calls this one time.
-    drop(unsafe { Box::from_raw(data.cast::<AtomicUsize>()) });
+/// The `GDestroyNotify` of the qdata of [`running_logins`] and
+/// [`count_user_logins`].
+unsafe extern "C" fn free_box<T>(data: gpointer) {
+    // SAFETY: a `Box<T>` that one of the two functions stored. GLib calls this
+    // one time.
+    drop(unsafe { Box::from_raw(data.cast::<T>()) });
 }
 
 /// The `GDestroyNotify` of the timeout of [`watch_refresh`].
