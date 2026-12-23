@@ -54,6 +54,7 @@ serde_json = { workspace = true }
 # Splits the External Editor command line into an argv (filters::
 # external_editor, item 180 step (d)).
 shlex = { workspace = true }
+sieve-rules = { workspace = true }
 # The local, offline syntax check in filters::validate (item 171 step (b)).
 sieve = { version = "0.7.3", package = "sieve-rs", default-features = false }
 tracing = { workspace = true }

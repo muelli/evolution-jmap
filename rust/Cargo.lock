@@ -1167,6 +1167,7 @@ dependencies = [
  "serde_json",
  "shlex 1.3.0",
  "sieve-rs",
+ "sieve-rules",
  "tracing",
 ]
 

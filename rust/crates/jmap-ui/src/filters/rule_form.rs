@@ -13,7 +13,7 @@ use std::ffi::CStr;
 
 use jmap_backend_core::i18n::N_;
 
-use crate::filters::rules::{Action, Combine, Condition, Rule};
+use crate::filters::rules::{self, Action, Combine, Condition, Rule};
 
 pub const NO_RULE_SELECTED: &CStr = N_(c"Select a rule first.");
 pub const ALREADY_FIRST: &CStr = N_(c"This rule is already first.");
@@ -30,7 +30,7 @@ pub struct RulesEditor {
 }
 
 impl RulesEditor {
-    /// Builds the editor from the rules `script::load` returned for the
+    /// Builds the editor from the rules `Format::read` returned for the
     /// managed script. Selects the first row, if there is one.
     pub fn from_rules(rules: Vec<Rule>) -> Self {
         let selected = (!rules.is_empty()).then_some(0);
@@ -41,7 +41,7 @@ impl RulesEditor {
         &self.rules
     }
 
-    /// Takes the rules back out, in order, for `script::generate_script`.
+    /// Takes the rules back out, in order, for `Format::write`.
     pub fn into_rules(self) -> Vec<Rule> {
         self.rules
     }
@@ -221,7 +221,7 @@ impl RuleDraft {
             actions: self.actions.clone(),
             stop: self.stop,
         };
-        rule.validate()?;
+        rule.validate().map_err(rules::describe)?;
         Ok(rule)
     }
 }
