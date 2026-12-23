@@ -3242,14 +3242,16 @@ unsafe fn build_name_dialog(
 /// `page` must be the live page, on the main thread.
 unsafe fn ask_for_name(page: *mut GObject, title: &'static CStr, initial: &str) -> Option<String> {
     // SAFETY: the page is live, per the contract. The dialog owns its
-    // entry, and this function destroys the dialog.
+    // entry. The hold keeps both across the nested loop, and destroys the
+    // dialog at the end.
     unsafe {
         let (dialog, entry) = build_name_dialog(page, title, initial);
+        let hold = Hold::new(dialog.cast());
         gtk_widget_show_all(dialog);
 
         let response = gtk_dialog_run(dialog.cast());
         let typed = (response == GTK_RESPONSE_OK).then(|| get_text(entry.cast()));
-        gtk_widget_destroy(dialog);
+        hold.destroy();
         typed
     }
 }
@@ -3969,6 +3971,40 @@ mod tests {
 
                 gtk_widget_destroy(dialog);
                 gtk_widget_destroy(window);
+            }
+        });
+    }
+
+    /// Something destroys the name dialog while it runs. The code then makes
+    /// no call on the freed dialog, and gives no name. Needs a display.
+    #[test]
+    fn a_name_dialog_destroyed_while_it_runs_is_not_destroyed_again() {
+        crate::gtk_test_main::run(|| {
+            // SAFETY: no arguments. GTK stays on this thread for the whole test.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            // SAFETY: a plain toplevel window stands in for the live page.
+            // The idle runs in the nested loop of the dialog. The test
+            // destroys the window below.
+            unsafe {
+                let window = gtk_window_new(0);
+                // High priority: the nested loop runs only this source, and
+                // no stray source of an earlier test.
+                glib_sys::g_idle_add_full(
+                    glib_sys::G_PRIORITY_HIGH,
+                    Some(crate::gtk_test_main::destroy_dialogs),
+                    ptr::null_mut(),
+                    None,
+                );
+                let mut typed = Some(String::from("none"));
+                let criticals = crate::gtk_test_main::criticals_from(|| {
+                    typed = ask_for_name(window.cast(), c"Test", "x");
+                });
+                gtk_widget_destroy(window);
+                assert_eq!(criticals, 0, "a call on the destroyed name dialog");
+                assert_eq!(typed, None, "a destroyed name dialog gave a name");
             }
         });
     }

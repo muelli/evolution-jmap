@@ -25,7 +25,9 @@ use eds_sys::{
 use gio_sys::g_cancellable_is_cancelled;
 use gio_sys::{GCancellable, GTlsCertificateFlags};
 use glib_sys::{GError, GFALSE, GTRUE, gchar, gpointer};
-use gobject_sys::{g_object_new, g_object_unref, g_type_register_static_simple};
+use gobject_sys::{
+    g_object_new, g_object_unref, g_signal_emit_by_name, g_type_register_static_simple,
+};
 use jmap_backend_collection::refresh::{
     Again, authenticate_again, forget_login, login_runs, recall_login, refresh_login,
     remember_login, watch_refresh,
@@ -56,10 +58,18 @@ unsafe extern "C" fn record_login(
         .to_string_lossy()
         .into_owned();
     let blocks = uid == BLOCKED_UID && user.as_deref() == Some(BLOCKED_USER);
+    let holds = uid == HELD_UID && user.as_deref() == Some(HELD_USER);
+    // As the `authenticate_sync` of the backend does. The held login has no
+    // mark: it stands for a login that EDS scheduled and did not start yet.
+    // SAFETY: EDS gives a live backend, alive for the call.
+    let _running = (!holds).then(|| unsafe { login_runs(backend) });
     LOGINS.lock().unwrap().push((uid, user));
     if blocks {
-        // SAFETY: EDS gives a live backend and a live cancellable for the call.
-        unsafe { block_login(backend, cancellable) };
+        // SAFETY: EDS gives a live cancellable for the call.
+        unsafe { block_login(cancellable) };
+    }
+    if holds {
+        hold_login();
     }
     E_SOURCE_AUTHENTICATION_ACCEPTED
 }
@@ -84,15 +94,12 @@ static BLOCKED: Mutex<Blocked> = Mutex::new(Blocked {
 });
 static BLOCKED_CHANGED: Condvar = Condvar::new();
 
-/// Marks a running login, as the `authenticate_sync` of the backend does, and
-/// waits until the test releases it.
+/// Waits until the test releases the login.
 ///
 /// # Safety
 ///
-/// `backend` must be a live `EBackend` and `cancellable` a live `GCancellable`.
-unsafe fn block_login(backend: *mut EBackend, cancellable: *mut GCancellable) {
-    // SAFETY: the contract above.
-    let _running = unsafe { login_runs(backend) };
+/// `cancellable` must be a live `GCancellable`.
+unsafe fn block_login(cancellable: *mut GCancellable) {
     let mut blocked = BLOCKED.lock().unwrap();
     blocked.started = true;
     BLOCKED_CHANGED.notify_all();
@@ -102,6 +109,26 @@ unsafe fn block_login(backend: *mut EBackend, cancellable: *mut GCancellable) {
     // SAFETY: the contract above.
     blocked.cancelled = Some(unsafe { g_cancellable_is_cancelled(cancellable) } != GFALSE);
     BLOCKED_CHANGED.notify_all();
+}
+
+/// The account and the user whose login holds the EDS login lock, with no
+/// mark, until the test releases it. A login that EDS schedules then waits
+/// before the vfunc, as in the time between its schedule and its start.
+const HELD_UID: &str = "refresh-login-scheduled";
+const HELD_USER: &str = "holding-user";
+
+/// Whether the held login started, and whether the test released it.
+static HELD: Mutex<(bool, bool)> = Mutex::new((false, false));
+static HELD_CHANGED: Condvar = Condvar::new();
+
+/// Waits until the test releases the held login. Marks no running login.
+fn hold_login() {
+    let mut held = HELD.lock().unwrap();
+    held.0 = true;
+    HELD_CHANGED.notify_all();
+    while !held.1 {
+        held = HELD_CHANGED.wait(held).unwrap();
+    }
 }
 
 /// The `username` of `credentials`.
@@ -147,6 +174,25 @@ fn recording_backend_type() -> glib_sys::GType {
     })
 }
 
+/// A new online recording backend for `source`.
+fn online_backend(source: *mut ESource) -> *mut EBackend {
+    // SAFETY: a registered `EBackend` subclass; "source" is its
+    // construct-only property, and the list ends with NULL.
+    let backend = unsafe {
+        g_object_new(
+            recording_backend_type(),
+            c"source".as_ptr(),
+            source,
+            ptr::null::<gchar>(),
+        )
+    }
+    .cast::<EBackend>();
+    assert!(!backend.is_null());
+    // SAFETY: a live backend. The test machine can have no network.
+    unsafe { e_backend_set_online(backend, GTRUE) };
+    backend
+}
+
 /// An account source and an online recording backend for it.
 struct Account {
     uid: String,
@@ -165,24 +211,10 @@ impl Account {
         let source =
             unsafe { e_source_new_with_uid(uid.as_ptr(), ptr::null_mut(), ptr::null_mut()) };
         assert!(!source.is_null());
-        // SAFETY: a registered `EBackend` subclass; "source" is its
-        // construct-only property, and the list ends with NULL.
-        let backend = unsafe {
-            g_object_new(
-                recording_backend_type(),
-                c"source".as_ptr(),
-                source,
-                ptr::null::<gchar>(),
-            )
-        }
-        .cast::<EBackend>();
-        assert!(!backend.is_null());
-        // SAFETY: a live backend. The test machine can have no network.
-        unsafe { e_backend_set_online(backend, GTRUE) };
         Account {
             uid: name.to_owned(),
             source,
-            backend,
+            backend: online_backend(source),
         }
     }
 
@@ -443,6 +475,106 @@ fn a_tick_during_a_login_does_not_cancel_it_and_a_tick_after_it_logs_in() {
         assert_eq!(
             account.logins(),
             vec![Some("typed-user".to_owned()), Some("kept-user".to_owned())]
+        );
+    });
+}
+
+#[test]
+fn a_tick_after_a_user_login_is_scheduled_and_before_it_starts_does_not_cancel_it() {
+    with_timeout(|| {
+        let account = Account::new(HELD_UID);
+        account.remember("kept-user", E_SOURCE_AUTHENTICATION_ACCEPTED);
+        // SAFETY: both objects are live. The credentials are freed after each
+        // call: EDS copies them for its thread.
+        unsafe {
+            watch_refresh(account.source, account.backend);
+            let holding = e_named_parameters_new();
+            e_named_parameters_set(holding, c"username".as_ptr(), c"holding-user".as_ptr());
+            eds_sys::e_backend_schedule_authenticate(account.backend, holding);
+            e_named_parameters_free(holding);
+        }
+        let mut held = HELD.lock().unwrap();
+        while !held.0 {
+            held = HELD_CHANGED.wait(held).unwrap();
+        }
+        drop(held);
+
+        // The user types a password. EDS schedules the login from this signal,
+        // and the login waits for the lock of the held one.
+        // SAFETY: a live source; the signal takes `ENamedParameters`.
+        unsafe {
+            let typed = e_named_parameters_new();
+            e_named_parameters_set(typed, c"username".as_ptr(), c"typed-user".as_ptr());
+            g_signal_emit_by_name(account.source.cast(), c"authenticate".as_ptr(), typed);
+            e_named_parameters_free(typed);
+        }
+        // SAFETY: a live backend.
+        assert_eq!(
+            unsafe { refresh_login(account.backend) },
+            Again::LoginRuns,
+            "a tick cancelled a user login that EDS scheduled"
+        );
+
+        let mut held = HELD.lock().unwrap();
+        held.1 = true;
+        HELD_CHANGED.notify_all();
+        drop(held);
+        let end = Instant::now() + Duration::from_secs(5);
+        while account.logins().len() < 2 && Instant::now() < end {
+            thread::sleep(Duration::from_millis(20));
+        }
+        thread::sleep(Duration::from_millis(300));
+        assert_eq!(
+            account.logins(),
+            vec![
+                Some("holding-user".to_owned()),
+                Some("typed-user".to_owned())
+            ]
+        );
+
+        // The user login started and ended. Then a tick logs in again.
+        let end = Instant::now() + Duration::from_secs(5);
+        // SAFETY: a live backend.
+        while unsafe { refresh_login(account.backend) } == Again::LoginRuns {
+            assert!(
+                Instant::now() < end,
+                "the scheduled login stopped each tick"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+        let end = Instant::now() + Duration::from_secs(5);
+        while account.logins().len() < 3 && Instant::now() < end {
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(account.logins()[2], Some("kept-user".to_owned()));
+    });
+}
+
+#[test]
+fn a_user_login_for_a_backend_that_is_gone_does_not_stop_the_ticks_of_the_next_one() {
+    with_timeout(|| {
+        let mut account = Account::new("refresh-login-next-backend");
+        // SAFETY: both objects are live. The first backend is released here,
+        // so `Drop` must not release it again.
+        unsafe {
+            watch_refresh(account.source, account.backend);
+            g_object_unref(account.backend.cast());
+            account.backend = ptr::null_mut();
+            // No backend logs in for this signal.
+            let typed = e_named_parameters_new();
+            e_named_parameters_set(typed, c"username".as_ptr(), c"typed-user".as_ptr());
+            g_signal_emit_by_name(account.source.cast(), c"authenticate".as_ptr(), typed);
+            e_named_parameters_free(typed);
+        }
+        account.backend = online_backend(account.source);
+        account.remember("kept-user", E_SOURCE_AUTHENTICATION_ACCEPTED);
+        // SAFETY: both objects are live.
+        unsafe { watch_refresh(account.source, account.backend) };
+        // SAFETY: a live backend.
+        assert_eq!(unsafe { refresh_login(account.backend) }, Again::Scheduled);
+        assert_eq!(
+            account.logins_after(Duration::from_secs(5)),
+            vec![Some("kept-user".to_owned())]
         );
     });
 }
