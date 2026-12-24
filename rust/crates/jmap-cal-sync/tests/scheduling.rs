@@ -211,6 +211,58 @@ fn deleting_one_occurrence_of_a_meeting_the_user_organises_cancels_it_also_with_
     assert_eq!(fixture.sent(), vec![cancel(IDA), cancel(VERA)]);
 }
 
+/// An occurrence that the series already excludes is no new deletion, so an edit with the flag mails nobody.
+#[test]
+fn an_edit_with_the_flag_of_a_series_with_an_old_exclusion_mails_nobody() {
+    let fixture = Fixture::start();
+    let sync = fixture.sync(true);
+    let series = daily(&meeting(&[VERA, IDA]), &["20260923T110000Z"]);
+    let saved = sync
+        .save_component_with(&series, None, Itip::Suppress)
+        .expect("the series is created");
+    sync.save_component_with(
+        &series.replace("SUMMARY:Planning", "SUMMARY:Planning again"),
+        Some(&saved.uid),
+        Itip::Suppress,
+    )
+    .expect("the edit is saved");
+    assert_eq!(fixture.sent(), Vec::<(String, String)>::new());
+}
+
+/// Returns [`meeting`] as Vera's invitation to Olga, with Olga's answer `status`.
+fn invitation(status: &str) -> String {
+    meeting(&[]).replace(
+        &format!("ORGANIZER;CN=Olga:{OLGA}\r\nATTENDEE;CN=Olga;PARTSTAT=ACCEPTED:{OLGA}"),
+        &format!("ORGANIZER:{VERA}\r\nATTENDEE;PARTSTAT={status}:{OLGA}"),
+    )
+}
+
+#[test]
+fn an_answer_to_one_occurrence_goes_into_the_override_of_that_occurrence_only() {
+    let fixture = Fixture::start();
+    let sync = fixture.sync(true);
+    let saved = sync
+        .save_component_with(
+            &daily(&invitation("NEEDS-ACTION"), &[]),
+            None,
+            Itip::Received { reply: false },
+        )
+        .expect("the guest copy is stored");
+    let occurrence = invitation("DECLINED").replace(
+        "DTSTART:20260922T110000Z\r\n",
+        "RECURRENCE-ID:20260923T110000Z\r\nDTSTART:20260923T110000Z\r\n",
+    );
+    sync.answer_occurrences(&occurrence)
+        .expect("the answer is saved")
+        .expect("the document holds only an occurrence");
+    let stored = sync.load_component(&saved.uid).unwrap().icalendar;
+    let (series_part, occurrence_part) = stored
+        .split_once("RECURRENCE-ID")
+        .unwrap_or_else(|| panic!("no override for the occurrence: {stored}"));
+    assert!(series_part.contains("PARTSTAT=NEEDS-ACTION"), "{stored}");
+    assert!(occurrence_part.contains("PARTSTAT=DECLINED"), "{stored}");
+}
+
 /// The server refuses `sendSchedulingMessages`, so the edit fails if it asks the server to send.
 #[test]
 fn a_guest_who_deletes_one_occurrence_with_the_flag_sends_no_answer() {
