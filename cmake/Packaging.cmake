@@ -328,6 +328,18 @@ if(BASH_EXECUTABLE)
 	)
 endif()
 
+# ci/apt-repo.sh keeps the site below the size limit of GitHub Pages.
+# apt-ftparchive comes from apt-utils, which not every machine has.
+find_program(APT_FTPARCHIVE_EXECUTABLE apt-ftparchive)
+find_program(GPG_EXECUTABLE gpg)
+find_program(PYTHON3_EXECUTABLE python3)
+if(BASH_EXECUTABLE AND APT_FTPARCHIVE_EXECUTABLE AND GPG_EXECUTABLE AND PYTHON3_EXECUTABLE)
+	add_test(
+		NAME apt-repo-site
+		COMMAND ${BASH_EXECUTABLE} "${CMAKE_SOURCE_DIR}/cmake/tests/check-apt-repo.sh"
+	)
+endif()
+
 # A release tag with no matching AppStream <release> entry must fail before
 # it builds anything (release.yml runs ci/check-release-metainfo.sh for this).
 find_program(PYTHON3_EXECUTABLE python3)

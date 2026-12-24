@@ -7,7 +7,7 @@
 #   SOURCE_DIR    the checkout root, which is where the CI configs live
 #
 # Only a pushed tag runs a release workflow. Thus an error shows only when a
-# release is already half-published. The five properties below do not need a
+# release is already half-published. The properties below do not need a
 # run, and an ordinary edit can silently break each one:
 #
 # 1. The release attests all that it publishes, and publishes all that it
@@ -364,7 +364,8 @@ if(NOT _apt_job MATCHES "ci/apt-wait-version\\.sh \"\\$\\{GITHUB_REF_NAME\\}\"")
 		"does not go live passes")
 endif()
 foreach(_needle "workflow_call:" "workflow_dispatch:" "APT_SIGNING_KEY:"
-		"actions/deploy-pages@" "name: github-pages" "ci/apt-repo.sh")
+		"actions/deploy-pages@" "name: github-pages" "ci/apt-repo.sh"
+		"cmake/tests/check-apt-repo.sh")
 	string(FIND "${_apt_text}" "${_needle}" _pos)
 	if(_pos EQUAL -1)
 		message(FATAL_ERROR "${APT_WORKFLOW} lacks `${_needle}`")

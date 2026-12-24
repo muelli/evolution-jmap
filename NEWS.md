@@ -24,6 +24,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   the deploy from `master` and fails if the new version does not appear.
 - The packages are compressed with xz now, not gzip: the package has
   9.3 MB, not 17.5 MB, and the debug package 30 MB, not 49 MB.
+- The `nightly` APT suite has the debug packages of the last 5 builds
+  only, so the site stays below the 1 GB limit of GitHub Pages. The
+  `nightly` release still has those of the last 15 builds.
 - The `jmap-mockd` release asset has no debug info now: 11 MB, not 50 MB.
   To rebuild it, use `cargo build --profile dist`.
 - Find in Sharing and Delegates did not show a person whom only the

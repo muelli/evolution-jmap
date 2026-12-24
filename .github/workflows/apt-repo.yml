@@ -84,6 +84,10 @@ jobs:
               done
           ls debs/stable debs/testing debs/nightly
 
+      # The CI image has no apt-utils, so the test of ci/apt-repo.sh runs here.
+      - name: Test the repository script
+        run: bash cmake/tests/check-apt-repo.sh
+
       - name: Build the signed repository
         env:
           APT_SIGNING_KEY: ${{ secrets.APT_SIGNING_KEY }}

@@ -102,8 +102,11 @@ the commit time in UTC. The version sorts above the last release and below
 the next one. A release candidate must use the version `0.8.0~rc1` in
 `CMakeLists.txt`. `cmake/tests/check-nightly-version.sh` checks the order.
 
-The repository keeps the last 30 nightly packages. Each one has a Sigstore
-attestation, like a release.
+The `nightly` release keeps the last 30 files: the package and the debug
+package of the last 15 builds. The repository has all 15 packages, but the
+debug packages of the last 5 builds only. GitHub Pages allows 1 GB for the
+site, and a debug package is 3 times as large as the package. Each package
+has a Sigstore attestation, like a release.
 
 ## Debug symbols
 
