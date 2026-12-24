@@ -79,6 +79,32 @@ pub(crate) fn keywords_for(tag: String, listed: &Keywords) -> Vec<String> {
     }
 }
 
+/// `replayed` without each keyword for a built-in label that the change from
+/// `before` to `after` removes.
+///
+/// A listing can name the label with another keyword than `before`. The
+/// removal then applies to that keyword too.
+pub(crate) fn without_removed_labels(
+    replayed: Keywords,
+    before: &Keywords,
+    after: &Keywords,
+) -> Keywords {
+    let kept = |label| after.iter().any(|name| built_in(name) == Some(label));
+    let removed: Vec<_> = before
+        .iter()
+        .filter_map(built_in)
+        .filter(|label| !kept(*label))
+        .collect();
+    if removed.is_empty() {
+        return replayed;
+    }
+    replayed
+        .iter()
+        .filter(|name| built_in(name).is_none_or(|label| !removed.contains(&label)))
+        .map(str::to_owned)
+        .collect()
+}
+
 /// The tags of the labels in Evolution's settings. Empty when Evolution's
 /// schema is not installed.
 fn label_tags() -> Vec<String> {
@@ -125,4 +151,44 @@ fn label_tags() -> Vec<String> {
 /// built-in labels can have an entry without a tag.
 fn tag_of(label: &str) -> Option<&str> {
     label.splitn(3, [':', '|']).nth(2)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn set(names: &[&str]) -> Keywords {
+        names.iter().map(|name| (*name).to_owned()).collect()
+    }
+
+    fn names(keywords: &Keywords) -> Vec<&str> {
+        keywords.iter().collect()
+    }
+
+    #[test]
+    fn a_removed_label_removes_each_keyword_for_it_in_the_listing() {
+        let replayed = set(&["$label2", "$label3", "custom"]);
+        let before = set(&["$labelwork", "$label3"]);
+        let after = set(&["$label3"]);
+        let result = without_removed_labels(replayed, &before, &after);
+        assert_eq!(names(&result), ["$label3", "custom"]);
+    }
+
+    #[test]
+    fn a_label_that_stays_under_another_keyword_is_not_removed() {
+        let replayed = set(&["$label2"]);
+        let before = set(&["$labelwork"]);
+        let after = set(&["$label2"]);
+        let result = without_removed_labels(replayed, &before, &after);
+        assert_eq!(names(&result), ["$label2"]);
+    }
+
+    #[test]
+    fn a_removed_keyword_that_is_no_label_changes_nothing_here() {
+        let replayed = set(&["custom", "$label1"]);
+        let before = set(&["other", "$label1"]);
+        let after = set(&["$label1"]);
+        let result = without_removed_labels(replayed, &before, &after);
+        assert_eq!(names(&result), ["$label1", "custom"]);
+    }
 }

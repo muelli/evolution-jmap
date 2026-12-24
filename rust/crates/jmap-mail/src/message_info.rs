@@ -156,7 +156,7 @@ use jmap_proto::Id;
 use jmap_proto::mail::EmailAddress;
 
 use crate::folder_info::c_string;
-use crate::labels::{evolution_tag, keywords_for};
+use crate::labels::{evolution_tag, keywords_for, without_removed_labels};
 
 /// The server keywords of a row, in the compact form that the row stores.
 type KeywordNames = Box<[Box<str>]>;
@@ -1274,7 +1274,15 @@ pub(crate) unsafe fn update_listed_columns(
     // from the bits that this provider does not control. `set_user_flags`
     // gives its flag set to Camel with its ownership.
     unsafe {
-        let (mut flags, tags) = listed.patched(&outstanding_change(info)).split();
+        let replayed = match outstanding_change(info) {
+            Some((before, after)) => without_removed_labels(
+                listed.patched(&KeywordChange::between(&before, &after)),
+                &before,
+                &after,
+            ),
+            None => listed.clone(),
+        };
+        let (mut flags, tags) = replayed.split();
         flags.attachments = listed_flags.attachments;
 
         let (word, labels) = without_queueing(info, || {
@@ -1300,25 +1308,25 @@ pub(crate) unsafe fn update_listed_columns(
 /// keywords that the row shows now. Thus this is the same patch that the next
 /// synchronisation sends, read as a change that is still waiting.
 ///
-/// The result is empty if Camel does not mark the row as waiting for the
-/// server. The bit decides, not the two sets. A row with no waiting change
-/// takes the full answer from the server. This is the usual case, and the only
+/// The result is the two ends of the change, or `None` if Camel does not
+/// mark the row as waiting for the server. The bit decides, not the two sets.
+/// A row with no waiting change takes the full answer from the server. This is the usual case, and the only
 /// way that a row with old data becomes correct again. If the sets differ but
 /// the bit is clear, nothing waits to send that difference.
 ///
 /// # Safety
 ///
 /// `info` must be a live message info.
-unsafe fn outstanding_change(info: *mut CamelMessageInfo) -> KeywordChange {
+unsafe fn outstanding_change(info: *mut CamelMessageInfo) -> Option<(Keywords, Keywords)> {
     // SAFETY: the contract above. Both accessors read the columns of the row.
     unsafe {
         if camel_message_info_get_folder_flagged(info) == GFALSE {
-            return KeywordChange::default();
+            return None;
         }
-        KeywordChange::between(
-            &server_keywords(info).unwrap_or_default(),
-            &row_keywords(info),
-        )
+        Some((
+            server_keywords(info).unwrap_or_default(),
+            row_keywords(info),
+        ))
     }
 }
 

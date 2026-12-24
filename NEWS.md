@@ -11,6 +11,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 `0.8.2-rc2` (2026-12-16) is the second.
 `0.8.2-rc3` (2026-12-22) is the third.
 
+- When the user removed the Work label and a refresh came before the
+  change reached the server, the label could come back. This happened when
+  the server named the label `$label2` and the message had `$labelwork`.
+  Now the removal reaches the server.
 - In the first session of a new account, drafts and sent mail stayed in
   the folders On This Computer. The account set up its Sent and Drafts
   folders only after the next start. Now the setup waits for the first

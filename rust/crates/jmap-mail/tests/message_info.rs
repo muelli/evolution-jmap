@@ -1708,3 +1708,28 @@ unsafe fn free_saved_strings(record: &mut CamelSummaryMessageRecord) {
         *field = ptr::null_mut();
     }
 }
+
+/// The user clears Work, then a listing spells Work as `$label2`, not as the
+/// `$labelwork` of the row. The removal must still reach the server.
+#[test]
+fn a_pending_removal_of_work_survives_a_listing_with_another_keyword_for_work() {
+    let mut message = row("Em0034");
+    message.tags = vec!["$labelwork".into()];
+    let info = info_of(&message);
+    // SAFETY: the row stays live until the unref. The tag is NUL-terminated.
+    unsafe {
+        let work = c"$Labelwork".as_ptr();
+        assert_ne!(camel_message_info_set_user_flag(info, work, GFALSE), GFALSE);
+        assert_ne!(camel_message_info_get_folder_flagged(info), GFALSE);
+        message.tags = vec!["$label2".into()];
+        update_message_info(info, &message);
+        let shows_work = camel_message_info_get_user_flag(info, work);
+        let before = server_keywords(info).unwrap();
+        let pending = KeywordChange::between(&before, &row_keywords(info)).patch();
+        let waits = camel_message_info_get_folder_flagged(info);
+        g_object_unref(info.cast());
+        assert_eq!(shows_work, GFALSE, "the row shows Work again");
+        assert_eq!(pending, serde_json::json!({"keywords/$label2": null}));
+        assert_ne!(waits, GFALSE, "the row no longer waits for the server");
+    }
+}
