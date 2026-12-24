@@ -11,6 +11,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 `0.8.2-rc2` (2026-12-16) is the second.
 `0.8.2-rc3` (2026-12-22) is the third.
 
+- When the server refused a share and gave a blank reason, the message
+  showed the raw error type of the server, which could reverse the text
+  after it. Now the message shows that type only as plain text, or says
+  that the server gave no reason.
 - The Delegates and Sharing lists showed two addresses that differ only
   in the spaces of a quoted part, such as `"a  b"@example.org` and
   `"a b"@example.org`, as the same address. Now an address keeps each

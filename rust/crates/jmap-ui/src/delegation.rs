@@ -15,7 +15,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use jmap_backend_core::i18n::translate_with;
+use jmap_backend_core::i18n::{translate, translate_with};
 use jmap_client::{Client, Error};
 use jmap_collection_sync::resources::{visible_address, visible_text};
 use jmap_proto::Id;
@@ -553,7 +553,9 @@ pub fn describe_share_error(error: &Error, principal_id: &Id) -> String {
         .description
         .as_deref()
         .and_then(visible_text)
-        .unwrap_or_else(|| set_error.error_type.clone());
+        .or_else(|| visible_text(&set_error.error_type))
+        // TRANSLATORS: the reason of a refused share when the server sent no readable reason.
+        .unwrap_or_else(|| translate(c"the server gave no reason."));
     // TRANSLATORS: %1$s is the principal id the share named; %2$s is the
     // reason the mail server gave.
     translate_with(
@@ -607,6 +609,21 @@ mod tests {
 
         let blank = Error::Set(SetError::new("forbidden").with_description("\u{200b}"));
         assert!(describe_share_error(&blank, &Id::new("z9")).contains(": forbidden Check"));
+    }
+
+    #[test]
+    fn describe_share_error_with_a_blank_description_shows_the_type_only_as_plain_text() {
+        let error = Error::Set(SetError::new("denied\u{202e}").with_description("\u{200b}"));
+        assert_eq!(
+            describe_share_error(&error, &Id::new("P")),
+            "the server refused to share with the id \"P\": denied Check the id, or use Find to search by name."
+        );
+
+        let nothing = Error::Set(SetError::new("\u{202e}\u{200b}").with_description("\u{2060}"));
+        assert_eq!(
+            describe_share_error(&nothing, &Id::new("P")),
+            "the server refused to share with the id \"P\": the server gave no reason. Check the id, or use Find to search by name."
+        );
     }
 
     #[test]
