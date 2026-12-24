@@ -632,8 +632,8 @@ impl CalSync {
     /// [`Itip::Received`] applies stricter rules, because the data comes from
     /// another person. The server schedules only the user's answer to an
     /// organizer that is known not to be this account. The change never sets the
-    /// organizer. A change to the guests or the organizer of a meeting that this
-    /// account organises fails with [`SyncError::OwnMeeting`].
+    /// organizer. A change to the guests or the organizer, or a removed date, of a
+    /// meeting that this account organises fails with [`SyncError::OwnMeeting`].
     pub fn save_component_with(
         &self,
         icalendar: &str,
@@ -873,7 +873,10 @@ impl CalSync {
             Itip::Received { reply } => {
                 let own = self.own_addresses()?;
                 if organised_here(&current, &own) {
-                    if patch.iter().any(|(key, value)| names_guests(key, value)) {
+                    // A removed date is also a change for each guest.
+                    if excludes_occurrences(&current, event)
+                        || patch.iter().any(|(key, value)| names_guests(key, value))
+                    {
                         return Err(SyncError::OwnMeeting);
                     }
                     false
