@@ -363,13 +363,7 @@ unsafe extern "C" fn list_existing_sync(
             error,
             |sync, error| {
                 let list = |earlier: &dyn Fn(&str) -> Option<String>| {
-                    ops::list_existing_with_earlier(
-                        sync,
-                        earlier,
-                        out_new_sync_tag,
-                        out_existing_objects,
-                        error,
-                    )
+                    ops::list_existing(sync, earlier, out_new_sync_tag, out_existing_objects, error)
                 };
                 let listed = with_cached_extra(meta_backend, cancellable, None, |cached| {
                     Some(list(&|uid| latest_version(cached, uid)))

@@ -127,7 +127,13 @@ fn list_existing_hands_back_one_node_per_card_in_this_book() {
     let mut error: *mut GError = ptr::null_mut();
 
     unsafe {
-        let ok = ops::list_existing(&fixture.sync(), &mut tag, &mut objects, &mut error);
+        let ok = ops::list_existing(
+            &fixture.sync(),
+            &|_| None,
+            &mut tag,
+            &mut objects,
+            &mut error,
+        );
 
         assert_eq!(ok, GTRUE);
         assert!(error.is_null(), "a successful call must not set an error");
@@ -156,7 +162,13 @@ fn an_empty_book_lists_as_a_null_list_with_a_sync_tag() {
 
     unsafe {
         assert_eq!(
-            ops::list_existing(&fixture.sync(), &mut tag, &mut objects, &mut error),
+            ops::list_existing(
+                &fixture.sync(),
+                &|_| None,
+                &mut tag,
+                &mut objects,
+                &mut error
+            ),
             GTRUE
         );
         assert!(objects.is_null());
@@ -174,6 +186,7 @@ fn out_parameters_the_caller_did_not_ask_for_are_skipped() {
     unsafe {
         let ok = ops::list_existing(
             &fixture.sync(),
+            &|_| None,
             ptr::null_mut(),
             ptr::null_mut(),
             &mut error,
@@ -192,7 +205,13 @@ fn list_existing_populates_requested_out_parameters_when_others_are_null() {
     let mut tag: *mut gchar = ptr::null_mut();
 
     unsafe {
-        let ok = ops::list_existing(&fixture.sync(), &mut tag, ptr::null_mut(), &mut error);
+        let ok = ops::list_existing(
+            &fixture.sync(),
+            &|_| None,
+            &mut tag,
+            ptr::null_mut(),
+            &mut error,
+        );
         assert_eq!(ok, GTRUE);
         assert!(error.is_null());
         assert!(!take_string(&mut tag).is_empty());
@@ -200,7 +219,13 @@ fn list_existing_populates_requested_out_parameters_when_others_are_null() {
 
     let mut objects: *mut GSList = ptr::null_mut();
     unsafe {
-        let ok = ops::list_existing(&fixture.sync(), ptr::null_mut(), &mut objects, &mut error);
+        let ok = ops::list_existing(
+            &fixture.sync(),
+            &|_| None,
+            ptr::null_mut(),
+            &mut objects,
+            &mut error,
+        );
         assert_eq!(ok, GTRUE);
         assert!(error.is_null());
         assert_eq!(g_slist_length(objects), 1);
@@ -744,7 +769,13 @@ fn every_listed_node_carries_its_vcard_as_the_extra() {
     let mut existing: *mut GSList = ptr::null_mut();
     let mut error: *mut GError = ptr::null_mut();
     unsafe {
-        let ok = ops::list_existing(&fixture.sync(), &mut sync_tag, &mut existing, &mut error);
+        let ok = ops::list_existing(
+            &fixture.sync(),
+            &|_| None,
+            &mut sync_tag,
+            &mut existing,
+            &mut error,
+        );
         assert_eq!(ok, GTRUE);
         let (_, revision, object) = nth_info(existing, 0);
         assert!(object.contains("FN:Vera Oldenburg"), "{object}");
@@ -1037,7 +1068,7 @@ fn ops_report_errors_when_server_connection_fails() {
         let mut objects: *mut GSList = ptr::null_mut();
         let mut tag: *mut gchar = ptr::null_mut();
         assert_eq!(
-            ops::list_existing(&sync, &mut tag, &mut objects, &mut error),
+            ops::list_existing(&sync, &|_| None, &mut tag, &mut objects, &mut error),
             GFALSE
         );
         assert!(!error.is_null());

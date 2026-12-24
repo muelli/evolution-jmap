@@ -33,35 +33,13 @@ pub enum Outcome {
 
 /// Lists all existing contacts in the address book for `list_existing_sync`.
 ///
+/// `earlier` gives the cached vCard of an id. A card that does not parse on
+/// the server keeps that vCard.
+///
 /// # Safety
 ///
 /// Out-parameters and `error` must be valid pointers per EDS vfunc contracts.
 pub unsafe fn list_existing(
-    sync: &BookSync,
-    out_new_sync_tag: *mut *mut gchar,
-    out_existing_objects: *mut *mut GSList,
-    error: *mut *mut GError,
-) -> gboolean {
-    // SAFETY: Follows the safety requirements of this function.
-    unsafe {
-        list_existing_with_earlier(
-            sync,
-            &|_| None,
-            out_new_sync_tag,
-            out_existing_objects,
-            error,
-        )
-    }
-}
-
-/// [`list_existing`], with `earlier`, the cached vCard of an id.
-///
-/// A card that does not parse on the server keeps its cached vCard.
-///
-/// # Safety
-///
-/// As [`list_existing`].
-pub unsafe fn list_existing_with_earlier(
     sync: &BookSync,
     earlier: &dyn Fn(&str) -> Option<String>,
     out_new_sync_tag: *mut *mut gchar,
