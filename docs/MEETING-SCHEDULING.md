@@ -180,9 +180,15 @@ These items come from the sources of EDS 3.52 and Evolution 3.52 (GNOME 46).
    - A component from `receive_objects` (an accepted invitation or an import)
      comes from another person. The backend marks it as received. The change
      cannot set the organizer. It cannot change the guests or the organizer of
-     a meeting that the user organizes, or delete that meeting. The save fails
-     with a permission error. While the backend is offline, `receive_objects`
-     fails.
+     a meeting that the user organizes, or delete that meeting or one of its
+     dates. The save fails with a permission error. While the backend cannot
+     connect, `receive_objects` fails.
+   - The cache keeps an event under its JMAP id, and the message names it by
+     its `UID`. Before EDS gets the message, the backend gives each event of
+     the message the id under which the cache holds it.
+   - A cancelled series, or a declined series that EDS deletes or does not
+     create: the backend removes the moved dates of that series from the
+     message. EDS removes them with the series.
    - A declined invitation: `ecmb_receive_object_sync` in EDS deletes the
      cached event, or creates nothing if the cache does not have it. Thus no
      save sends the answer. The backend first saves the invitation with the
@@ -193,12 +199,11 @@ These items come from the sources of EDS 3.52 and Evolution 3.52 (GNOME 46).
      the user's participation status into that occurrence's override of the
      series on the server, with `sendSchedulingMessages`. The series stays.
      If the calendar does not hold the series, the answer fails and nothing
-     is sent.
-   - An accepted or tentative occurrence: EDS creates it as a new event,
-     because its cache keys events by JMAP id, not by the invitation's `UID`.
-     If the calendar holds the series, the sync layer changes only the
-     user's status in that occurrence's override, as for a decline. Else it
-     creates the event as before.
+     is sent. EDS then removes that occurrence from the series in the cache,
+     so the series on the server also excludes that date.
+   - An accepted or tentative occurrence: if the cache holds the series, EDS
+     changes the occurrence in the series and saves the whole series. Else
+     EDS creates the occurrence as a new event.
    - Within that, two cases never ask the server to schedule, whatever the
      opflags say. A removal comes from a received CANCEL, to which RFC 5546
      defines no response, or from a declined invitation, whose answer went
