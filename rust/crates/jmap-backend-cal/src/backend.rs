@@ -4,7 +4,7 @@
 //! `ECalMetaBackend` subclass for JMAP calendars.
 //! Bridges EDS calendar factory requests to [`ops`] and [`connect`] operations.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{CStr, CString};
 use std::ops::Deref;
 use std::ptr;
@@ -14,36 +14,39 @@ use std::sync::{Mutex, RwLock};
 use eds_sys::{
     E_CACHE_ERROR_NOT_FOUND, E_CACHE_LOCK_WRITE, E_CACHE_UNLOCK_COMMIT,
     E_CAL_CLIENT_ERROR_OBJECT_NOT_FOUND, E_CAL_OBJ_MOD_ALL, E_CAL_OBJ_MOD_THIS,
-    E_CAL_OPERATION_FLAG_DISABLE_ITIP_MESSAGE, E_CLIENT_ERROR_REPOSITORY_OFFLINE,
-    E_SOURCE_EXTENSION_AUTHENTICATION, EBackend, ECalBackend, ECalBackendSync, ECalComponent,
-    ECalMetaBackend, ECalMetaBackendClass, ECalObjModType, ECalOperationFlags, EConflictResolution,
-    EDataCal, ENamedParameters, ESourceAuthentication, ESourceAuthenticationResult,
-    GTlsCertificateFlags, I_CAL_ATTACH_PROPERTY, I_CAL_METHOD_NONE, I_CAL_METHOD_PUBLISH,
-    I_CAL_METHOD_REQUEST, I_CAL_VCALENDAR_COMPONENT, I_CAL_VEVENT_COMPONENT, I_CAL_X_PROPERTY,
-    ICalComponent, e_backend_get_source, e_cache_error_quark, e_cache_lock, e_cache_unlock,
+    E_CAL_OPERATION_FLAG_DISABLE_ITIP_MESSAGE, E_CLIENT_ERROR_AUTHENTICATION_REQUIRED,
+    E_CLIENT_ERROR_REPOSITORY_OFFLINE, E_SOURCE_EXTENSION_AUTHENTICATION, EBackend, ECalBackend,
+    ECalBackendSync, ECalCache, ECalComponent, ECalMetaBackend, ECalMetaBackendClass,
+    ECalObjModType, ECalOperationFlags, EConflictResolution, EDataCal, ENamedParameters,
+    EOfflineState, ESourceAuthentication, ESourceAuthenticationResult, GTlsCertificateFlags,
+    I_CAL_ANY_COMPONENT, I_CAL_ANY_PROPERTY, I_CAL_ATTACH_PROPERTY, I_CAL_METHOD_NONE,
+    I_CAL_METHOD_PUBLISH, I_CAL_METHOD_REQUEST, I_CAL_RECURRENCEID_PROPERTY,
+    I_CAL_VCALENDAR_COMPONENT, I_CAL_VEVENT_COMPONENT, I_CAL_X_PROPERTY, ICalComponent,
+    e_backend_get_source, e_cache_error_quark, e_cache_lock, e_cache_unlock,
     e_cal_backend_get_registry, e_cal_backend_set_writable, e_cal_backend_sync_modify_objects,
     e_cal_backend_user_declined, e_cal_cache_get_component, e_cal_cache_get_component_extra,
-    e_cal_cache_get_components_by_uid_as_string, e_cal_client_error_create, e_cal_component_clone,
-    e_cal_component_get_as_string, e_cal_component_get_icalcomponent, e_cal_component_get_uid,
-    e_cal_component_has_attachments, e_cal_meta_backend_ensure_connected_sync,
-    e_cal_meta_backend_get_type, e_cal_meta_backend_info_free,
-    e_cal_meta_backend_inline_local_attachments_sync, e_cal_meta_backend_process_changes_sync,
-    e_cal_meta_backend_ref_cache, e_cal_meta_backend_schedule_refresh,
-    e_cal_meta_backend_store_inline_attachments_sync, e_cal_util_component_dup_x_property,
-    e_cal_util_component_set_x_property, e_cal_util_set_alarm_acknowledged, e_client_error_create,
-    e_source_authentication_dup_user, e_source_authentication_get_type,
-    e_util_free_nullable_object_slist, e_util_generate_uid, i_cal_component_as_ical_string,
-    i_cal_component_get_first_component, i_cal_component_get_first_property,
-    i_cal_component_get_method, i_cal_component_get_next_component,
-    i_cal_component_get_next_property, i_cal_component_get_uid, i_cal_component_isa,
-    i_cal_component_new_from_string, i_cal_component_remove_property, i_cal_component_set_uid,
-    i_cal_property_get_x_name, time_t,
+    e_cal_cache_get_components_by_uid_as_string, e_cal_cache_search_with_callback,
+    e_cal_client_error_create, e_cal_component_clone, e_cal_component_get_as_string,
+    e_cal_component_get_icalcomponent, e_cal_component_get_uid, e_cal_component_has_attachments,
+    e_cal_meta_backend_ensure_connected_sync, e_cal_meta_backend_get_type,
+    e_cal_meta_backend_info_free, e_cal_meta_backend_inline_local_attachments_sync,
+    e_cal_meta_backend_process_changes_sync, e_cal_meta_backend_ref_cache,
+    e_cal_meta_backend_schedule_refresh, e_cal_meta_backend_store_inline_attachments_sync,
+    e_cal_util_component_dup_x_property, e_cal_util_component_set_x_property,
+    e_cal_util_set_alarm_acknowledged, e_client_error_create, e_source_authentication_dup_user,
+    e_source_authentication_get_type, e_util_free_nullable_object_slist, e_util_generate_uid,
+    i_cal_component_as_ical_string, i_cal_component_clone, i_cal_component_get_first_component,
+    i_cal_component_get_first_property, i_cal_component_get_method,
+    i_cal_component_get_next_component, i_cal_component_get_next_property, i_cal_component_get_uid,
+    i_cal_component_isa, i_cal_component_new_from_string, i_cal_component_new_vcalendar,
+    i_cal_component_remove_property, i_cal_component_set_uid, i_cal_component_take_component,
+    i_cal_component_take_property, i_cal_property_clone, i_cal_property_get_x_name, time_t,
 };
 use gio_sys::GCancellable;
 use glib_sys::{
     GError, GFALSE, GSList, GTRUE, GType, g_clear_error, g_error_free, g_error_matches, g_free,
     g_propagate_error, g_slist_free_full, g_slist_length, g_slist_prepend, g_slist_reverse,
-    gboolean, gchar, guint16,
+    gboolean, gchar, gpointer, guint16,
 };
 use gobject_sys::{GObject, g_object_ref, g_object_unref, g_signal_connect_data};
 use jmap_backend_core::callback::gcallback;
@@ -905,15 +908,24 @@ unsafe extern "C" fn receive_objects_sync(
             else {
                 return;
             };
-            if e_cal_meta_backend_ensure_connected_sync(backend.cast(), cancellable, error)
+            let mut failure = ptr::null_mut();
+            if e_cal_meta_backend_ensure_connected_sync(backend.cast(), cancellable, &mut failure)
                 == GFALSE
             {
+                // A refused login sets no error. EDS asks for the password in the background.
+                if failure.is_null() {
+                    failure =
+                        e_client_error_create(E_CLIENT_ERROR_AUTHENTICATION_REQUIRED, ptr::null());
+                }
+                g_propagate_error(error, failure);
                 return;
             }
-            let Ok(renamed) = with_own_uids(backend.cast(), calobj, cancellable, error) else {
+            let Ok(Renamed { now, later }) =
+                with_own_uids(backend.cast(), calobj, cancellable, error)
+            else {
                 return;
             };
-            let calobj = renamed.as_ref().map_or(calobj, |text| text.as_ptr());
+            let calobj = now.as_ref().map_or(calobj, |text| text.as_ptr());
             let text = read_string(calobj).unwrap_or_default();
             let mut opflags = scheduling::received(opflags, &text);
             if scheduling::itip(opflags) == (Itip::Received { reply: true })
@@ -935,7 +947,24 @@ unsafe extern "C" fn receive_objects_sync(
                 }
                 opflags |= E_CAL_OPERATION_FLAG_DISABLE_ITIP_MESSAGE;
             }
-            parent(backend, cal, cancellable, calobj, opflags, error);
+            let Some(later) = later else {
+                parent(backend, cal, cancellable, calobj, opflags, error);
+                return;
+            };
+            let mut failure = ptr::null_mut();
+            parent(backend, cal, cancellable, calobj, opflags, &mut failure);
+            if !failure.is_null() {
+                g_propagate_error(error, failure);
+                return;
+            }
+            // Now the cache holds each new series under its JMAP id.
+            let Ok(Renamed { now, .. }) =
+                with_own_uids(backend.cast(), later.as_ptr(), cancellable, error)
+            else {
+                return;
+            };
+            let later = now.as_ref().map_or(later.as_ptr(), |text| text.as_ptr());
+            parent(backend, cal, cancellable, later, opflags, error);
         })
     }
 }
@@ -980,12 +1009,44 @@ unsafe fn declined_invitation(backend: *mut ECalBackend, calobj: *const gchar) -
 /// An error is set in the `GError **` of the caller.
 struct Failed;
 
-/// Gives the events in `calobj` a `UID` that names no other event. `None` means "no change".
+/// A received message with its own `UID`s; see [`with_own_uids`].
+struct Renamed {
+    /// The message to give to the parent first. `None` means "no change".
+    now: Option<CString>,
+    /// The moved occurrences of a new series, without new `UID`s. They go to the parent after
+    /// the series, and need [`with_own_uids`] again.
+    later: Option<CString>,
+}
+
+/// What [`with_own_uids`] found out about one event of a message.
+struct Plan {
+    /// The `UID` of the event in the message.
+    uid: String,
+    /// The `X-JMAP-UID` of an import, which names the event in place of `uid`.
+    named: Option<String>,
+    /// The cache holds the event under the `UID` that it has.
+    kept: bool,
+    /// The event has no `RECURRENCE-ID`.
+    master: bool,
+}
+
+impl Plan {
+    /// The uid that the server gives the event.
+    fn key(&self) -> &str {
+        self.named.as_deref().unwrap_or(&self.uid)
+    }
+}
+
+/// Gives the events in `calobj` the `UID` under which the cache holds them, or a `UID` that names
+/// no other event.
 ///
 /// The cache uses the JMAP id as `UID`, and a message uses the uid of the event. When both
 /// have the same text, `ecmb_receive_object_sync` changes or deletes the wrong event. It looks
 /// for each event after it saved the one before, so a new id can also match.
 /// The uid of the event stays in `X-JMAP-UID`, which the save reads first.
+///
+/// The cache gives the JMAP id of a new series only after the parent saved it. So the moved
+/// occurrences of a new series go to [`Renamed::later`].
 ///
 /// # Safety
 ///
@@ -996,18 +1057,23 @@ unsafe fn with_own_uids(
     calobj: *const gchar,
     cancellable: *mut GCancellable,
     error: *mut *mut GError,
-) -> Result<Option<CString>, Failed> {
+) -> Result<Renamed, Failed> {
+    let mut renamed = Renamed {
+        now: None,
+        later: None,
+    };
     // SAFETY: all pointers are valid by contract; each libical object is freed once.
     unsafe {
         if calobj.is_null() {
-            return Ok(None);
+            return Ok(renamed);
         }
         let top = i_cal_component_new_from_string(calobj);
         if top.is_null() {
-            return Ok(None);
+            return Ok(renamed);
         }
+        let calendar = i_cal_component_isa(top) == I_CAL_VCALENDAR_COMPONENT;
         let mut events = Vec::new();
-        if i_cal_component_isa(top) == I_CAL_VCALENDAR_COMPONENT {
+        if calendar {
             let mut event = i_cal_component_get_first_component(top, I_CAL_VEVENT_COMPONENT);
             while !event.is_null() {
                 events.push(event);
@@ -1019,25 +1085,90 @@ unsafe fn with_own_uids(
         // The text as the parent will read it, so without a broken end.
         let text = take_string(i_cal_component_as_ical_string(top)).unwrap_or_default();
         let import = jmap_cal_sync::is_import(&text);
-        // A series and its moved occurrences keep one `UID`.
-        let mut fresh = BTreeMap::new();
-        let given = events.iter().try_for_each(|&event| {
-            give_own_uid(backend, event, import, &mut fresh, cancellable, error)
-        });
+        let given = events
+            .iter()
+            .map(|&event| plan_uid(backend, event, import, cancellable, error))
+            .collect::<Result<Vec<_>, _>>()
+            .and_then(|plans| {
+                let keys = plans
+                    .iter()
+                    .filter(|plan| !plan.kept)
+                    .map(|plan| plan.key().to_owned())
+                    .collect::<BTreeSet<_>>();
+                let held = if keys.is_empty() {
+                    BTreeMap::new()
+                } else {
+                    named_in_cache(backend, &keys, cancellable, error)?
+                };
+                // A key that two events in the cache have names neither of them.
+                let held = |plan: &Plan| {
+                    held.get(plan.key())
+                        .filter(|ids| ids.len() == 1)
+                        .and_then(|ids| ids.first())
+                };
+                let new_series = plans
+                    .iter()
+                    .filter(|plan| plan.master && !plan.kept && held(plan).is_none())
+                    .map(Plan::key)
+                    .collect::<BTreeSet<_>>();
+                let later = plans
+                    .iter()
+                    .map(|plan| {
+                        calendar
+                            && !plan.master
+                            && !plan.kept
+                            && held(plan).is_none()
+                            && new_series.contains(plan.key())
+                    })
+                    .collect::<Vec<_>>();
+                // A series and its moved occurrences keep one `UID`.
+                let mut fresh = BTreeMap::new();
+                for ((&event, plan), &later) in events.iter().zip(&plans).zip(&later) {
+                    if plan.kept || later {
+                        continue;
+                    }
+                    if plan.named.is_none() {
+                        remove_jmap_uids(event);
+                        let value = cstring_lossy(&plan.uid);
+                        e_cal_util_component_set_x_property(
+                            event,
+                            X_JMAP_UID.as_ptr(),
+                            value.as_ptr(),
+                        );
+                    }
+                    let own = match held(plan) {
+                        Some(id) => cstring_lossy(id),
+                        None => fresh
+                            .entry((plan.uid.clone(), plan.named.clone()))
+                            .or_insert_with(|| {
+                                cstring_lossy(
+                                    &take_string(e_util_generate_uid()).unwrap_or_default(),
+                                )
+                            })
+                            .clone(),
+                    };
+                    i_cal_component_set_uid(event, own.as_ptr());
+                }
+                Ok(later)
+            });
         for event in events {
             g_object_unref(event.cast());
         }
-        let text = if given.is_ok() && !fresh.is_empty() {
-            take_string(i_cal_component_as_ical_string(top))
-        } else {
-            None
-        };
+        if let Ok(later) = &given {
+            if later.contains(&true) {
+                renamed.now = calendar_text(top, |index| !later[index]);
+                renamed.later = calendar_text(top, |index| later[index]);
+            } else {
+                renamed.now = take_string(i_cal_component_as_ical_string(top))
+                    .map(|text| cstring_lossy(&text));
+            }
+        }
         g_object_unref(top.cast());
-        given.map(|()| text.map(|text| cstring_lossy(&text)))
+        given.map(|_| renamed)
     }
 }
 
-/// Gives `event` a new `UID`, unless the cache holds this event under the `UID` it has.
+/// Reads the `UID` of `event`, and whether the cache holds `event` under it.
 ///
 /// `X-JMAP-UID` names the event in an `import`, which can be our own export. In a message from
 /// another person only the `UID` does.
@@ -1045,14 +1176,13 @@ unsafe fn with_own_uids(
 /// # Safety
 ///
 /// As for [`with_own_uids`]; `event` must point to a valid `ICalComponent`.
-unsafe fn give_own_uid(
+unsafe fn plan_uid(
     backend: *mut ECalMetaBackend,
     event: *mut ICalComponent,
     import: bool,
-    fresh: &mut BTreeMap<(String, Option<String>), CString>,
     cancellable: *mut GCancellable,
     error: *mut *mut GError,
-) -> Result<(), Failed> {
+) -> Result<Plan, Failed> {
     // SAFETY: all pointers are valid by contract; each parsed component is freed once.
     unsafe {
         // The parent gives a new `UID` to an event without one.
@@ -1061,7 +1191,7 @@ unsafe fn give_own_uid(
             .unwrap_or_default();
         let named = jmap_uid(event);
         let held = cached_texts(backend, &uid, cancellable, error)?;
-        let same = held.iter().any(|text| {
+        let kept = held.iter().any(|text| {
             let held = i_cal_component_new_from_string(text.as_ptr());
             if held.is_null() {
                 return false;
@@ -1071,24 +1201,147 @@ unsafe fn give_own_uid(
             g_object_unref(held.cast());
             same
         });
-        if same {
-            return Ok(());
-        }
         // The parent uses the `METHOD` of the event before that of the message.
         let method = i_cal_component_get_method(event);
         let import = import && matches!(method, I_CAL_METHOD_NONE | I_CAL_METHOD_PUBLISH);
-        let named = if import { named } else { None };
-        if named.is_none() {
-            remove_jmap_uids(event);
-            let value = cstring_lossy(&uid);
-            e_cal_util_component_set_x_property(event, X_JMAP_UID.as_ptr(), value.as_ptr());
+        let property = i_cal_component_get_first_property(event, I_CAL_RECURRENCEID_PROPERTY);
+        let master = property.is_null();
+        if !master {
+            g_object_unref(property.cast());
         }
-        let own = fresh.entry((uid, named)).or_insert_with(|| {
-            cstring_lossy(&take_string(e_util_generate_uid()).unwrap_or_default())
-        });
-        i_cal_component_set_uid(event, own.as_ptr());
-        Ok(())
+        Ok(Plan {
+            uid,
+            named: named.filter(|_| import),
+            kept,
+            master,
+        })
     }
+}
+
+/// The text of a copy of `top` with the events whose index `keep` accepts.
+///
+/// # Safety
+///
+/// `top` must point to a valid `VCALENDAR` component.
+unsafe fn calendar_text(top: *mut ICalComponent, keep: impl Fn(usize) -> bool) -> Option<CString> {
+    // SAFETY: `top` is valid by contract; each clone moves into `copy`, which is freed once.
+    unsafe {
+        let copy = i_cal_component_new_vcalendar();
+        if copy.is_null() {
+            return None;
+        }
+        let mut property = i_cal_component_get_first_property(top, I_CAL_ANY_PROPERTY);
+        while !property.is_null() {
+            i_cal_component_take_property(copy, i_cal_property_clone(property));
+            g_object_unref(property.cast());
+            property = i_cal_component_get_next_property(top, I_CAL_ANY_PROPERTY);
+        }
+        let mut index = 0;
+        let mut inner = i_cal_component_get_first_component(top, I_CAL_ANY_COMPONENT);
+        while !inner.is_null() {
+            let event = i_cal_component_isa(inner) == I_CAL_VEVENT_COMPONENT;
+            if !event || keep(index) {
+                i_cal_component_take_component(copy, i_cal_component_clone(inner));
+            }
+            index += usize::from(event);
+            g_object_unref(inner.cast());
+            inner = i_cal_component_get_next_component(top, I_CAL_ANY_COMPONENT);
+        }
+        let text = take_string(i_cal_component_as_ical_string(copy));
+        g_object_unref(copy.cast());
+        text.map(|text| cstring_lossy(&text))
+    }
+}
+
+/// The ids under which the cache holds the events whose `X-JMAP-UID` is one of `keys`.
+///
+/// # Safety
+///
+/// As for [`cached_texts`].
+unsafe fn named_in_cache(
+    meta_backend: *mut ECalMetaBackend,
+    keys: &BTreeSet<String>,
+    cancellable: *mut GCancellable,
+    error: *mut *mut GError,
+) -> Result<BTreeMap<String, BTreeSet<String>>, Failed> {
+    let mut scan = Scan {
+        keys,
+        found: Vec::new(),
+    };
+    let mut named = BTreeMap::<String, BTreeSet<String>>::new();
+    // SAFETY: `meta_backend` is valid by contract; `scan` outlives the search, and each
+    // parsed component is freed once.
+    unsafe {
+        let cache = e_cal_meta_backend_ref_cache(meta_backend);
+        if cache.is_null() {
+            return Ok(named);
+        }
+        let ok = e_cal_cache_search_with_callback(
+            cache,
+            ptr::null(),
+            Some(collect_named),
+            (&raw mut scan).cast(),
+            cancellable,
+            error,
+        );
+        g_object_unref(cache.cast());
+        if ok == GFALSE {
+            return Err(Failed);
+        }
+        for (id, text) in scan.found {
+            let held = i_cal_component_new_from_string(text.as_ptr());
+            if held.is_null() {
+                continue;
+            }
+            if let Some(uid) = jmap_uid(held).filter(|uid| keys.contains(uid)) {
+                named.entry(uid).or_default().insert(id);
+            }
+            g_object_unref(held.cast());
+        }
+    }
+    Ok(named)
+}
+
+/// The state of [`collect_named`].
+struct Scan<'a> {
+    keys: &'a BTreeSet<String>,
+    /// The id and the text of each event that can have one of `keys` in `X-JMAP-UID`.
+    found: Vec<(String, CString)>,
+}
+
+/// An `ECalCacheSearchFunc` that keeps each event whose text can name one of the keys.
+///
+/// # Safety
+///
+/// `uid` and `object` must be null or valid strings; `user_data` must point to a [`Scan`].
+unsafe extern "C" fn collect_named(
+    _cache: *mut ECalCache,
+    uid: *const gchar,
+    _rid: *const gchar,
+    _revision: *const gchar,
+    object: *const gchar,
+    _extra: *const gchar,
+    _custom_flags: u32,
+    _offline_state: EOfflineState,
+    user_data: gpointer,
+) -> gboolean {
+    guard("collect_named", GFALSE, || {
+        // SAFETY: the pointers are valid by contract, and the search holds no other `Scan`.
+        unsafe {
+            let scan = &mut *user_data.cast::<Scan>();
+            if let (Some(uid), false) = (read_string(uid), object.is_null()) {
+                let object = CStr::from_ptr(object);
+                let text = object.to_string_lossy();
+                if jmap_cal_sync::x_jmap_uid_values(&text)
+                    .into_iter()
+                    .any(|value| scan.keys.contains(&value))
+                {
+                    scan.found.push((uid, object.to_owned()));
+                }
+            }
+            GTRUE
+        }
+    })
 }
 
 /// The property that has the uid of an event when `UID` has its JMAP id.
