@@ -8,6 +8,7 @@
 mod common;
 
 use common::Fixture;
+use common::spoil::{Flaw, Spoil, spoiled_client};
 use jmap_cal_sync::{Base, Itip, OnConflict, SyncError, Unsendable};
 use jmap_mock::MockServer;
 use jmap_proto::calendars::NDay;
@@ -3996,6 +3997,33 @@ fn a_reminder_text_that_the_server_sends_only_on_request_is_shown() {
         fixture.event(&id).alerts,
         Some([("k1".to_owned(), moved)].into())
     );
+}
+
+#[test]
+fn moving_a_reminder_is_refused_when_the_server_does_not_give_its_text() {
+    // The text comes in a second get. Without it, the save replaces the whole alert, and
+    // the text of the reminder is lost.
+    let fixture = Fixture::start_with(MockServer::builder().alert_ical_only_when_named());
+    let (id, icalendar) = reminded(&fixture, json!({"k1": bring_the_cake()}));
+    let edited = icalendar.replace("TRIGGER:-PT15M", "TRIGGER:-PT1H");
+    let spoil = Spoil::default();
+    let sync = fixture.sync_with(spoiled_client(fixture.server.origin(), &spoil));
+    spoil.add(id.as_str(), Flaw::set("alerts", json!(7)).when_named());
+
+    let load = sync.load_component(id.as_str());
+    assert!(load.is_err(), "{load:?}");
+    for base in [None, Some(OnConflict::KeepLocal)] {
+        let base = base.map(|on_conflict| Base {
+            icalendar: &icalendar,
+            on_conflict,
+        });
+        let save = sync.save_component_since(base, &edited, Some(id.as_str()), Itip::Send);
+        assert!(save.is_err(), "{save:?}");
+        assert_eq!(
+            fixture.event(&id).alerts,
+            Some([("k1".to_owned(), bring_the_cake())].into())
+        );
+    }
 }
 
 #[test]

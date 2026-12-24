@@ -12,6 +12,7 @@ mod common;
 use common::Fixture;
 use common::spoil::{Flaw, Spoil, spoiled_client};
 use jmap_cal_sync::{Base, CalSync, Itip, OnConflict, SyncError};
+use jmap_mock::MockServer;
 use jmap_proto::Id;
 use serde_json::{Value, json};
 
@@ -303,4 +304,94 @@ fn a_delete_without_an_answer_about_the_event_deletes_nothing() {
 
     assert!(is_protocol_error_about(&error, &bad), "{error:?}");
     assert_eq!(fixture.event(&bad).title.as_deref(), Some("Board review"));
+}
+
+fn fixture_state(fixture: &Fixture) -> jmap_proto::State {
+    fixture
+        .client()
+        .calendar_event_state(&fixture.account_id)
+        .unwrap()
+}
+
+/// [`two_events`], each with a reminder whose text the server sends only to a get that names it.
+fn two_reminded_events() -> (Fixture, Id, Id, CalSync, Spoil) {
+    let fixture = Fixture::start_with(MockServer::builder().alert_ical_only_when_named());
+    let (good, bad, sync, spoil) = two_events(&fixture);
+    for id in [&good, &bad] {
+        fixture.patch(
+            id,
+            json!({"alerts": {"k1": {
+                "@type": "Alert",
+                "trigger": {"@type": "OffsetTrigger", "offset": "-PT15M"},
+                "action": "display",
+                "iCalendar": {
+                    "name": "valarm",
+                    "properties": [["description", {}, "text", "Bring the cake"]],
+                },
+            }}}),
+        );
+    }
+    (fixture, good, bad, sync, spoil)
+}
+
+/// Each answer that does not give the reminder texts of the event.
+fn answers_without_reminder_texts() -> [Flaw; 7] {
+    [
+        Flaw::set("alerts", json!(7)),
+        Flaw::set("alerts", Value::Null),
+        Flaw::set("alerts", json!({})),
+        Flaw::set("alerts", json!({"k1": 7})),
+        Flaw::set("recurrenceOverrides", json!("weekly")),
+        Flaw::set("id", Value::Null),
+        Flaw::leave_out(),
+    ]
+    .map(Flaw::when_named)
+}
+
+#[test]
+fn a_bad_answer_about_the_reminder_texts_counts_as_a_bad_event() {
+    for flaw in answers_without_reminder_texts() {
+        let (fixture, good, bad, sync, spoil) = two_reminded_events();
+        let cached = sync.load_component(bad.as_str()).unwrap().icalendar;
+        let earlier = |id: &str| (id == bad.as_str()).then(|| cached.clone());
+        spoil.add(bad.as_str(), flaw);
+
+        let error = sync.load_component(bad.as_str()).unwrap_err();
+        assert!(is_protocol_error_about(&error, &bad), "{error:?}");
+
+        let (tag, events) = sync.list_existing_with_earlier(&earlier).unwrap();
+        assert_eq!(events.len(), 2, "{events:?}");
+        for info in &events {
+            assert!(
+                info.icalendar.contains("DESCRIPTION:Bring the cake"),
+                "{}",
+                info.icalendar
+            );
+        }
+
+        fixture.patch(&good, json!({"title": "Standup (short)"}));
+        fixture.patch(&bad, json!({"title": "Board lunch"}));
+        let changes = sync.get_changes_with_earlier(&tag, &earlier).unwrap();
+        assert_eq!(uids(&changes.changed), [good.as_str()]);
+        assert!(changes.removed.is_empty(), "{:?}", changes.removed);
+
+        spoil.clear();
+        let again = sync.get_changes(&changes.new_state).unwrap();
+        assert_eq!(uids(&again.changed), [bad.as_str()]);
+        assert!(again.changed[0].icalendar.contains("Bring the cake"));
+    }
+}
+
+#[test]
+fn an_event_that_is_gone_at_the_reminder_get_is_removed() {
+    let (fixture, _, bad, sync, spoil) = two_reminded_events();
+    let (state, _) = sync.list_existing().unwrap();
+    fixture.patch(&bad, json!({"title": "Board lunch"}));
+    spoil.add(bad.as_str(), Flaw::not_found().when_named());
+
+    let changes = sync.get_changes(&state).unwrap();
+
+    assert!(changes.changed.is_empty(), "{:?}", changes.changed);
+    assert_eq!(changes.removed, [bad.to_string()]);
+    assert_eq!(changes.new_state, fixture_state(&fixture));
 }

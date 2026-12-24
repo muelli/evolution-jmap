@@ -3,7 +3,7 @@
 
 //! Calendar operations (draft-ietf-jmap-calendars).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::Ordering;
 
 use jmap_proto::calendars::{
@@ -14,8 +14,9 @@ use jmap_proto::calendars::{
 };
 use jmap_proto::error::SetError;
 use jmap_proto::methods::{
-    ChangesResponse, CopyRequest, CopyResponse, GetRequest, GetResponse, QueryChangesRequest,
-    QueryChangesResponse, QueryRequest, QueryResponse, SetRequest, SetResponse,
+    ChangesResponse, CopyRequest, CopyResponse, GetRequest, GetResponse, InvalidObject,
+    QueryChangesRequest, QueryChangesResponse, QueryRequest, QueryResponse, SetRequest,
+    SetResponse,
 };
 use jmap_proto::session::{CAPABILITY_CALENDARS, CAPABILITY_CORE};
 use jmap_proto::{Id, State};
@@ -133,6 +134,8 @@ impl Client {
     /// keys below such a member, such as `alerts/k1/iCalendar`. Thus a second
     /// get names `alerts` and `recurrenceOverrides` for the events that have
     /// either, and its values replace the first ones if only the texts differ.
+    /// An event for which the second get gives no usable answer goes to
+    /// [`GetResponse::invalid`], because a save could remove the texts.
     ///
     /// Each event is parsed on its own: one that does not parse or has no id
     /// goes to [`GetResponse::invalid`], and the others stay usable.
@@ -171,19 +174,50 @@ impl Client {
             Some(&["id", "alerts", "recurrenceOverrides"]),
             |event: &CalendarEvent| event.id.as_ref(),
         )?;
-        for named in named.list {
-            let Some(event) = response.list.iter_mut().find(|event| event.id == named.id) else {
+        let alerted: BTreeSet<Id> = alerted.into_iter().collect();
+        let texts: BTreeMap<&Id, &CalendarEvent> = named
+            .list
+            .iter()
+            .filter_map(|event| Some((event.id.as_ref()?, event)))
+            .collect();
+        let same_state = named.state == response.state;
+        for mut event in std::mem::take(&mut response.list) {
+            let Some(id) = event.id.clone().filter(|id| alerted.contains(id)) else {
+                response.list.push(event);
                 continue;
             };
-            if same_alerts_but_text(event.alerts.as_ref(), named.alerts.as_ref()) {
-                event.alerts = named.alerts;
+            if named.not_found.contains(&id) {
+                response.not_found.push(id);
+                continue;
+            }
+            // With the same state, an entry that is missing now is an error, not a change.
+            let texts = texts.get(&id).filter(|named| {
+                !same_state
+                    || (has_entries_of(named.alerts.as_ref(), event.alerts.as_ref())
+                        && has_entries_of(
+                            named.recurrence_overrides.as_ref(),
+                            event.recurrence_overrides.as_ref(),
+                        ))
+            });
+            let Some(texts) = texts else {
+                let bad = named.invalid.iter().find(|bad| bad.id == event.id);
+                let reason = bad.map_or("the get of its reminder texts gives none", |bad| {
+                    bad.reason.as_str()
+                });
+                tracing::warn!(id = id.as_str(), reason, "an event is left out");
+                response.invalid.push(InvalidObject::new(Some(id), reason));
+                continue;
+            };
+            if same_alerts_but_text(event.alerts.as_ref(), texts.alerts.as_ref()) {
+                event.alerts = texts.alerts.clone();
             }
             if same_overrides_but_text(
                 event.recurrence_overrides.as_ref(),
-                named.recurrence_overrides.as_ref(),
+                texts.recurrence_overrides.as_ref(),
             ) {
-                event.recurrence_overrides = named.recurrence_overrides;
+                event.recurrence_overrides = texts.recurrence_overrides.clone();
             }
+            response.list.push(event);
         }
         Ok(response)
     }
@@ -639,6 +673,18 @@ impl Client {
 struct ParticipantIdentityGetResponse {
     #[serde(default)]
     list: Vec<ParticipantIdentity>,
+}
+
+/// Whether `named` has each entry of `first`, as an object if it is one in `first`.
+fn has_entries_of(
+    named: Option<&BTreeMap<String, Value>>,
+    first: Option<&BTreeMap<String, Value>>,
+) -> bool {
+    first.into_iter().flatten().all(|(key, value)| {
+        named
+            .and_then(|named| named.get(key))
+            .is_some_and(|named| named.is_object() || !value.is_object())
+    })
 }
 
 /// Whether `named` holds the alerts of `first` and differs from it only in

@@ -44,7 +44,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   again until it reads correctly. An edit of it fails and does not
   change it on the server. The log names the property that is wrong,
   and the id if the server sent one. This also applies to an event or
-  contact that the server sends without its id.
+  contact that the server sends without its id, and to an event whose
+  reminder texts the server does not send correctly.
 - When you added a delegate by address, the address had to be the same
   as on the server, except for the case of ASCII letters. Now a
   non-ASCII letter in another case, such as `JÜRGEN` for `jürgen`, and a

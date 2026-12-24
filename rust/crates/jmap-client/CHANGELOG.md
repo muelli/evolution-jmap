@@ -27,7 +27,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - `Client::contact_get` and `Client::event_get` put an object that does not
   parse or has no `id` in `GetResponse::invalid`. Before, one such object made
-  the call fail or was in `list`.
+  the call fail or was in `list`. `event_get` also puts an event there if the
+  server gives no usable answer about the texts of its reminders.
 - `Client::event_icalendar_member` returns an error if the answer is not about
   the event. Before, it returned `None`, the same as for an event without the member.
 - `Client::unified_push` uses the WebSocket of a Cyrus server from version 3.14
