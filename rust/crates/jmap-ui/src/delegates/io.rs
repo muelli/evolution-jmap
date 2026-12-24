@@ -8,8 +8,10 @@
 //! is [`grant`] with both levels at `None`.
 
 use std::collections::BTreeMap;
+use std::ffi::CString;
 
 use jmap_backend_core::i18n::translate;
+use jmap_backend_core::marshal::take_string;
 use jmap_backend_core::source::ascii_host;
 use jmap_client::Client;
 use jmap_proto::Id;
@@ -201,37 +203,96 @@ pub fn resolve_principal(link: &AccountLink, text: &str) -> Result<Id, String> {
     if !text.contains('@') {
         return Ok(Id::new(text));
     }
-    match search(link, text)? {
-        PrincipalSearch::QueryRefused => Err(translate(
-            c"this server cannot look up an address; use Find to search for the principal",
-        )),
-        PrincipalSearch::Found(principals) => pick_by_email(principals, text),
+    let mut principals = Vec::new();
+    for query in address_queries(text) {
+        match search(link, &query)? {
+            PrincipalSearch::QueryRefused => {
+                return Err(translate(
+                    c"this server cannot look up an address; use Find to search for the principal",
+                ));
+            }
+            PrincipalSearch::Found(found) => principals.extend(found),
+        }
     }
+    pick_by_email(principals, text)
+}
+
+/// Query strings to send for an email address: the typed text first, plus the
+/// ASCII and Unicode spellings of its domain when either spells the domain
+/// differently (for example `anna@xn--bcher-kva.example` alongside
+/// `anna@bücher.example`). A directory that matches literal text only can then
+/// still find the principal regardless of which domain form it stores.
+fn address_queries(text: &str) -> Vec<String> {
+    let mut queries = vec![text.to_owned()];
+    let Some((local, domain)) = text.rsplit_once('@') else {
+        return queries;
+    };
+    let mut push_domain = |candidate: &str| {
+        if !candidate.is_empty() && !candidate.eq_ignore_ascii_case(domain) {
+            let address = format!("{local}@{candidate}");
+            if !queries.contains(&address) {
+                queries.push(address);
+            }
+        }
+    };
+    let ascii = ascii_host(domain);
+    push_domain(&ascii);
+    let has_ace_label = ascii.split('.').any(|label| {
+        label
+            .as_bytes()
+            .get(..4)
+            .is_some_and(|p| p.eq_ignore_ascii_case(b"xn--"))
+    });
+    if (!ascii.is_ascii() || has_ace_label)
+        && let Some(unicode) = unicode_host(&ascii.to_ascii_lowercase())
+        && ascii_host(&unicode).eq_ignore_ascii_case(&ascii)
+    {
+        push_domain(&unicode);
+    }
+    queries
+}
+
+/// `host` with an internationalised name in its Unicode form, as GLib decodes
+/// `xn--` labels (RFC 5890).
+fn unicode_host(host: &str) -> Option<String> {
+    let c_host = CString::new(host).ok()?;
+    // SAFETY: `c_host` is a NUL-terminated string. `g_hostname_to_unicode`
+    // returns NULL or a newly allocated GLib string that `take_string` frees.
+    unsafe { take_string(glib_sys::g_hostname_to_unicode(c_host.as_ptr())) }
 }
 
 /// Picks the one principal of `principals` whose email is the address `email`
-/// (see [`same_address`]). Fails clearly on zero or on more than one
-/// match, rather than guessing.
+/// (see [`same_address`]). Deduplicates repeated entries for the same
+/// principal id, and fails clearly on zero or on more than one distinct match,
+/// rather than guessing.
 fn pick_by_email(
     principals: Vec<jmap_proto::principals::Principal>,
     email: &str,
 ) -> Result<Id, String> {
-    let mut matches = principals.into_iter().filter(|principal| {
-        principal
+    let mut chosen: Option<jmap_proto::principals::Principal> = None;
+    for principal in principals {
+        if !principal
             .email
             .as_deref()
             .is_some_and(|e| same_address(e, email))
-    });
-    let Some(first) = matches.next() else {
+        {
+            continue;
+        }
+        if let Some(first) = &chosen {
+            if first.id.is_some() && first.id == principal.id {
+                continue;
+            }
+            return Err(translate(
+                c"more than one principal has this address; use Find to pick one",
+            ));
+        }
+        chosen = Some(principal);
+    }
+    let Some(first) = chosen else {
         return Err(translate(
             c"no principal has this address; use Find to search by name",
         ));
     };
-    if matches.next().is_some() {
-        return Err(translate(
-            c"more than one principal has this address; use Find to pick one",
-        ));
-    }
     first
         .id
         .ok_or_else(|| translate(c"the server did not send an id for this principal"))
@@ -714,5 +775,180 @@ mod tests {
         let error = resolve_principal(&link_to(&server), "bob@example.com").unwrap_err();
 
         assert!(error.contains("Find"), "{error}");
+    }
+
+    #[test]
+    fn resolve_principal_finds_unicode_domain_from_ascii_form() {
+        let server = MockServer::builder().start();
+        let id = server.with_account_mut(server.account_id(), |a| {
+            a.seed_principal(Principal::new("Anna").with_email("anna@bücher.example"))
+        });
+        let link = link_to(&server);
+
+        assert_eq!(
+            resolve_principal(&link, "anna@bücher.example"),
+            Ok(id.clone())
+        );
+        assert_eq!(
+            resolve_principal(&link, "anna@xn--bcher-kva.example"),
+            Ok(id.clone())
+        );
+        assert_eq!(
+            resolve_principal(&link, "anna@XN--BCHER-KVA.example"),
+            Ok(id)
+        );
+    }
+
+    #[test]
+    fn resolve_principal_finds_ascii_domain_from_unicode_form() {
+        let server = MockServer::builder().start();
+        let id = server.with_account_mut(server.account_id(), |a| {
+            a.seed_principal(Principal::new("Anna").with_email("anna@xn--bcher-kva.example"))
+        });
+        let link = link_to(&server);
+
+        assert_eq!(
+            resolve_principal(&link, "anna@xn--bcher-kva.example"),
+            Ok(id.clone())
+        );
+        assert_eq!(
+            resolve_principal(&link, "anna@bücher.example"),
+            Ok(id.clone())
+        );
+        assert_eq!(resolve_principal(&link, "anna@BÜCHER.example"), Ok(id));
+    }
+
+    #[test]
+    fn resolve_principal_deduplicates_same_principal_found_by_both_domain_queries() {
+        let server = MockServer::builder().start();
+        let id = server.with_account_mut(server.account_id(), |a| {
+            a.seed_principal(
+                Principal::new("Anna (anna@xn--bcher-kva.example)")
+                    .with_email("anna@bücher.example"),
+            )
+        });
+        let link = link_to(&server);
+
+        assert_eq!(
+            resolve_principal(&link, "anna@bücher.example"),
+            Ok(id.clone())
+        );
+        assert_eq!(
+            resolve_principal(&link, "anna@xn--bcher-kva.example"),
+            Ok(id)
+        );
+    }
+
+    #[test]
+    fn resolve_principal_reports_ambiguity_across_unicode_and_ascii_domains() {
+        let server = MockServer::builder().start();
+        server.with_account_mut(server.account_id(), |a| {
+            a.seed_principal(Principal::new("Anna Unicode").with_email("anna@bücher.example"));
+            a.seed_principal(Principal::new("Anna Ascii").with_email("anna@xn--bcher-kva.example"));
+        });
+        let link = link_to(&server);
+
+        for typed in ["anna@bücher.example", "anna@xn--bcher-kva.example"] {
+            let error = resolve_principal(&link, typed).unwrap_err();
+            assert!(error.contains("more than one"), "{typed}: {error}");
+        }
+    }
+
+    #[test]
+    fn resolve_principal_reports_ambiguity_for_two_unicode_matches_queried_in_ascii() {
+        let server = MockServer::builder().start();
+        server.with_account_mut(server.account_id(), |a| {
+            a.seed_principal(Principal::new("Anna One").with_email("anna@bücher.example"));
+            a.seed_principal(Principal::new("Anna Two").with_email("anna@bücher.example"));
+        });
+
+        let error = resolve_principal(&link_to(&server), "anna@xn--bcher-kva.example").unwrap_err();
+
+        assert!(error.contains("more than one"), "{error}");
+    }
+
+    #[test]
+    fn pick_by_email_deduplicates_same_id_and_keeps_ambiguity_check() {
+        let anna = Id::new("P-anna");
+        let duplicate = vec![
+            Principal::new("Anna")
+                .with_email("anna@bücher.example")
+                .with_id(anna.clone()),
+            Principal::new("Anna")
+                .with_email("anna@bücher.example")
+                .with_id(anna.clone()),
+        ];
+        assert_eq!(
+            super::pick_by_email(duplicate, "anna@xn--bcher-kva.example"),
+            Ok(anna.clone())
+        );
+
+        let distinct = vec![
+            Principal::new("Anna One")
+                .with_email("anna@bücher.example")
+                .with_id(anna),
+            Principal::new("Anna Two")
+                .with_email("anna@xn--bcher-kva.example")
+                .with_id(Id::new("P-anna-2")),
+        ];
+        let error = super::pick_by_email(distinct, "anna@bücher.example").unwrap_err();
+        assert!(error.contains("more than one"), "{error}");
+
+        let missing_ids = vec![
+            Principal::new("Anna One").with_email("anna@bücher.example"),
+            Principal::new("Anna Two").with_email("anna@bücher.example"),
+        ];
+        let error = super::pick_by_email(missing_ids, "anna@bücher.example").unwrap_err();
+        assert!(error.contains("more than one"), "{error}");
+    }
+
+    #[test]
+    fn resolve_principal_ignores_unrelated_hit_from_first_query() {
+        let server = MockServer::builder().start();
+        let anna = server.with_account_mut(server.account_id(), |a| {
+            a.seed_principal(
+                Principal::new("anna@xn--bcher-kva.example").with_email("other@example.com"),
+            );
+            a.seed_principal(Principal::new("Anna").with_email("anna@bücher.example"))
+        });
+
+        assert_eq!(
+            resolve_principal(&link_to(&server), "anna@xn--bcher-kva.example"),
+            Ok(anna)
+        );
+    }
+
+    #[test]
+    fn address_queries_adds_other_domain_spelling_only_for_idn() {
+        assert_eq!(
+            super::address_queries("bob@example.com"),
+            vec!["bob@example.com"]
+        );
+        assert_eq!(
+            super::address_queries("Bob@Example.COM"),
+            vec!["Bob@Example.COM"]
+        );
+        assert_eq!(
+            super::address_queries("anna@bücher.example"),
+            vec!["anna@bücher.example", "anna@xn--bcher-kva.example"]
+        );
+        assert_eq!(
+            super::address_queries("anna@xn--bcher-kva.example"),
+            vec!["anna@xn--bcher-kva.example", "anna@bücher.example"]
+        );
+        assert_eq!(
+            super::address_queries("anna@BÜCHER.example"),
+            vec![
+                "anna@BÜCHER.example",
+                "anna@xn--bcher-kva.example",
+                "anna@bücher.example"
+            ]
+        );
+        assert_eq!(super::address_queries("anna@"), vec!["anna@"]);
+        assert_eq!(
+            super::address_queries("anna@xn--invalid---"),
+            vec!["anna@xn--invalid---"]
+        );
+        assert_eq!(super::address_queries("anna@xn--!"), vec!["anna@xn--!"]);
     }
 }
