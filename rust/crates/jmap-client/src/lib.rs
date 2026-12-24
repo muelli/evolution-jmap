@@ -90,6 +90,7 @@ mod changes;
 mod client;
 mod concurrency;
 mod contacts;
+mod each;
 mod error;
 pub mod eventsource;
 mod host_lookup;

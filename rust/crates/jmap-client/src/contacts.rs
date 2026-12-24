@@ -120,12 +120,14 @@ impl Client {
     ///
     /// Splits requests into chunks when the ID count exceeds `maxSizeRequest` or `maxObjectsInGet`.
     /// Always executes at least one call when `ids` is empty to fetch the current state.
+    /// Each card is parsed on its own: one that does not parse goes to
+    /// [`GetResponse::invalid`], and the others stay usable.
     pub fn contact_get(
         &self,
         account_id: &Id,
         ids: &[Id],
     ) -> Result<GetResponse<ContactCard>, Error> {
-        self.get_chunked(
+        self.get_chunked_each(
             &self.contacts_using(),
             "ContactCard/get",
             account_id,

@@ -20,6 +20,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::concurrency::ConcurrencyLimiter;
+use crate::each::Each;
 use crate::error::Error;
 use crate::limits::{self, IdBudget};
 use crate::resolver::{NoSrvResolver, Resolver};
@@ -1374,6 +1375,54 @@ impl Client {
             |resp: GetResponse<T>| (resp.list, resp.not_found, Some(resp.state), resp.account_id),
             id_of,
         )
+    }
+
+    /// [`Client::get_chunked`], with each object of `list` parsed on its own.
+    ///
+    /// An object that does not parse goes to [`GetResponse::invalid`], and a
+    /// warning names its id and the reason. The other objects stay in `list`.
+    pub fn get_chunked_each<T: DeserializeOwned>(
+        &self,
+        using: &[&str],
+        method: &str,
+        account_id: &Id,
+        ids: &[Id],
+        properties: Option<&[&str]>,
+        id_of: impl Fn(&T) -> Option<&Id>,
+    ) -> Result<GetResponse<T>, Error> {
+        let response = self.chunked_get_custom(
+            using,
+            method,
+            ids,
+            |chunk| Self::get_request(account_id, chunk, properties),
+            |resp: GetResponse<Each<T>>| {
+                (resp.list, resp.not_found, Some(resp.state), resp.account_id)
+            },
+            |each: &Each<T>| match each {
+                Each::Parsed(object) => id_of(object),
+                Each::Invalid(bad) => bad.id.as_ref(),
+            },
+        )?;
+        let mut list = Vec::with_capacity(response.list.len());
+        let mut invalid = Vec::new();
+        for each in response.list {
+            match each {
+                Each::Parsed(object) => list.push(object),
+                Each::Invalid(bad) => {
+                    tracing::warn!(
+                        method,
+                        id = bad.id.as_ref().map_or("<no id>", Id::as_str),
+                        reason = bad.reason.as_str(),
+                        "an object of the answer does not parse and is left out"
+                    );
+                    invalid.push(bad);
+                }
+            }
+        }
+        let mut parsed = GetResponse::new(response.account_id, response.state, list)
+            .with_not_found(response.not_found);
+        parsed.invalid = invalid;
+        Ok(parsed)
     }
 
     /// Build a standard `GetRequest` for `account_id`, `ids`, and optional `properties`.

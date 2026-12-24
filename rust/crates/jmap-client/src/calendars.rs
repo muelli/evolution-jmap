@@ -133,12 +133,15 @@ impl Client {
     /// keys below such a member, such as `alerts/k1/iCalendar`. Thus a second
     /// get names `alerts` and `recurrenceOverrides` for the events that have
     /// either, and its values replace the first ones if only the texts differ.
+    ///
+    /// Each event is parsed on its own: one that does not parse goes to
+    /// [`GetResponse::invalid`], and the others stay usable.
     pub fn event_get(
         &self,
         account_id: &Id,
         ids: &[Id],
     ) -> Result<GetResponse<CalendarEvent>, Error> {
-        let mut response = self.get_chunked(
+        let mut response = self.get_chunked_each(
             &[CAPABILITY_CORE, CAPABILITY_CALENDARS],
             "CalendarEvent/get",
             account_id,
@@ -160,7 +163,7 @@ impl Client {
         if alerted.is_empty() {
             return Ok(response);
         }
-        let named: GetResponse<CalendarEvent> = self.get_chunked(
+        let named: GetResponse<CalendarEvent> = self.get_chunked_each(
             &[CAPABILITY_CORE, CAPABILITY_CALENDARS],
             "CalendarEvent/get",
             account_id,

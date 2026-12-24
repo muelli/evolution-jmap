@@ -70,6 +70,7 @@ impl GetRequest {
 /// `Foo/get` response (RFC 8620 §5.1).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[serde(bound(deserialize = "T: Deserialize<'de>"))]
 #[non_exhaustive]
 pub struct GetResponse<T> {
     /// The account the objects came from.
@@ -82,6 +83,32 @@ pub struct GetResponse<T> {
     /// Ids from the request `ids` that do not exist.
     #[serde(default)]
     pub not_found: Vec<Id>,
+    /// The objects of `list` that do not parse as `T`.
+    ///
+    /// Serde never fills this field. A client that parses each object on its
+    /// own puts a bad object here, so that the other objects stay usable.
+    #[serde(skip)]
+    pub invalid: Vec<InvalidObject>,
+}
+
+/// An object of a `Foo/get` answer that does not parse as its type.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct InvalidObject {
+    /// The `id` of the object, if it has one as a string.
+    pub id: Option<Id>,
+    /// Why the object does not parse. This names properties, never their values.
+    pub reason: String,
+}
+
+impl InvalidObject {
+    /// Creates the record of a bad object.
+    pub fn new(id: Option<Id>, reason: impl Into<String>) -> Self {
+        Self {
+            id,
+            reason: reason.into(),
+        }
+    }
 }
 
 impl<T> GetResponse<T> {
@@ -96,6 +123,7 @@ impl<T> GetResponse<T> {
             state: state.into(),
             list: list.into_iter().collect(),
             not_found: Vec::new(),
+            invalid: Vec::new(),
         }
     }
 
