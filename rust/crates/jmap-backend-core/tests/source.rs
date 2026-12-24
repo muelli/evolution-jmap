@@ -356,12 +356,25 @@ fn the_refusal_reaches_evolution_as_a_tls_error_not_a_generic_one() {
     }
 }
 
+/// Calls [`destination_address`] inside [`capture`].
+///
+/// A bare call can fire its trace before the capture subscriber is global.
+/// Its callsite then never reaches a capture, also in a later test.
+///
+/// # Safety
+///
+/// As for [`destination_address`].
+unsafe fn destination(source: *mut ESource) -> Option<(String, u16)> {
+    // SAFETY: a valid source, by this function's contract.
+    capture(|| unsafe { destination_address(source) }).0
+}
+
 #[test]
 fn destination_address_reads_the_explicit_host_and_port() {
     let source = TestSource::new().host("jmap.example.com").port(8443);
 
     // SAFETY: a live source, only read from.
-    let address = unsafe { destination_address(source.0.as_ptr()) };
+    let address = unsafe { destination(source.0.as_ptr()) };
 
     assert_eq!(address, Some(("jmap.example.com".into(), 8443)));
 }
@@ -374,7 +387,7 @@ fn destination_address_defaults_an_unset_port_to_443() {
     let source = TestSource::new().host("jmap.example.com");
 
     // SAFETY: as above.
-    let address = unsafe { destination_address(source.0.as_ptr()) };
+    let address = unsafe { destination(source.0.as_ptr()) };
 
     assert_eq!(address, Some(("jmap.example.com".into(), 443)));
 }
@@ -384,7 +397,7 @@ fn destination_address_is_none_without_a_host() {
     let source = TestSource::new().user("vera@example.com");
 
     // SAFETY: as above.
-    let address = unsafe { destination_address(source.0.as_ptr()) };
+    let address = unsafe { destination(source.0.as_ptr()) };
 
     assert_eq!(address, None);
 }
@@ -394,7 +407,7 @@ fn destination_address_does_not_create_an_authentication_group_it_lacks() {
     let source = TestSource::new();
 
     // SAFETY: as above.
-    let address = unsafe { destination_address(source.0.as_ptr()) };
+    let address = unsafe { destination(source.0.as_ptr()) };
 
     assert_eq!(address, None);
     assert!(
@@ -634,7 +647,7 @@ fn destination_address_on_another_thread_copies_a_host_the_main_thread_is_replac
         long_values(".example"),
         set_host,
         // SAFETY: a live source.
-        |source| unsafe { destination_address(source) }.map(|(host, _)| host),
+        |source| unsafe { destination(source) }.map(|(host, _)| host),
         &[Some("jmap.example.com".into())],
     );
 }
