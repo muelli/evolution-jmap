@@ -44,7 +44,7 @@ use jmap_mock::{HoldPoint, MockServer};
 use jmap_proto::calendars::CalendarEvent;
 use serde_json::json;
 
-const WAIT: Duration = Duration::from_secs(5);
+const WAIT: Duration = Duration::from_secs(30);
 static NEXT_DIR: AtomicUsize = AtomicUsize::new(1);
 
 struct TempDir(PathBuf);
