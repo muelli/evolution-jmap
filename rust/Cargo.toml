@@ -139,6 +139,13 @@ debug = "line-tables-only"
 strip = "none"
 incremental = false
 
+# The form of `jmap-mockd` that a release ships: the release profile without
+# its debug info. The symbols stay, so a backtrace still names the functions.
+# The modules keep `release`: their debug info goes into the dbgsym package.
+[profile.dist]
+inherits = "release"
+strip = "debuginfo"
+
 # Test binaries statically link the full EDS/GTK FFI surface per crate, so
 # unstripped they run 100-130MB each; with ~90 of them across the workspace
 # that fills a CI runner's disk (rust-lld dies with a Bus error that looks

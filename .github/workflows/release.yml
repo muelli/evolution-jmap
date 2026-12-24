@@ -99,7 +99,8 @@ jobs:
           export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
           cd rust
           export RUSTFLAGS="--remap-path-prefix=$PWD=/build --remap-path-prefix=$HOME/.cargo=/cargo"
-          cargo build --release --locked -p jmap-mock
+          # The dist profile strips the debug info (rust/Cargo.toml).
+          cargo build --profile dist --locked -p jmap-mock
 
       - name: Create dist tarball
         run: |
@@ -122,7 +123,7 @@ jobs:
       - name: Collect artifacts and checksums
         run: |
           mkdir -p dist
-          cp rust/target/release/jmap-mockd dist/
+          cp rust/target/dist/jmap-mockd dist/
           cp "evolution-jmap-${GITHUB_REF_NAME}.tar.xz" dist/
           cp deb/*.deb dist/
           # The dbgsym package: a user's crash backtrace needs it, but only

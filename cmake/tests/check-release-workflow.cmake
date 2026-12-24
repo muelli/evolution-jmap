@@ -432,6 +432,36 @@ foreach(_needle "cp deb/*.deb dist/" "cp deb/*.ddeb dist/" "ci/sbom.sh")
 	endif()
 endforeach()
 
+#
+# 8. The release ships jmap-mockd without its debug info.
+#
+# The `dist` profile of rust/Cargo.toml strips it (50 MB to about 9 MB). The
+# reproducibility check and the steps in docs/verifying-artifacts.md must
+# build the same profile, or a user who rebuilds the tag gets other bytes.
+set(_dist_users
+	"${RELEASE_WORKFLOW}" "ci/reproducible.sh" "docs/verifying-artifacts.md")
+foreach(_file IN LISTS _dist_users)
+	file(READ "${SOURCE_DIR}/${_file}" _text)
+	if(NOT _text MATCHES "cargo build --profile dist --locked -p jmap-mock"
+			OR NOT _text MATCHES "target/dist/jmap-mockd")
+		message(FATAL_ERROR
+			"${_file} does not build and use target/dist/jmap-mockd "
+			"(`cargo build --profile dist --locked -p jmap-mock`), so it is not "
+			"the binary that a release ships")
+	endif()
+	if(_text MATCHES "target/release/jmap-mockd")
+		message(FATAL_ERROR
+			"${_file} still uses target/release/jmap-mockd, the form with its "
+			"debug info, which a release does not ship")
+	endif()
+endforeach()
+file(READ "${SOURCE_DIR}/rust/Cargo.toml" _cargo_text)
+if(NOT _cargo_text MATCHES "\\[profile\\.dist\\]\ninherits = \"release\"\nstrip = \"debuginfo\"\n")
+	message(FATAL_ERROR
+		"rust/Cargo.toml has no `[profile.dist]` that inherits `release` and "
+		"strips the debug info")
+endif()
+
 list(GET _digests 0 _digest)
 list(LENGTH _attested _attested_count)
 message(STATUS "release workflow: attests and publishes ${_attested_count} path pattern(s): ${_attested}")

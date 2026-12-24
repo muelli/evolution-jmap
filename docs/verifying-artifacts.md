@@ -101,10 +101,11 @@ git checkout <tag>
 export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
 cd rust
 export RUSTFLAGS="--remap-path-prefix=$PWD=/build --remap-path-prefix=$HOME/.cargo=/cargo"
-cargo build --release --locked -p jmap-mock
-sha256sum target/release/jmap-mockd   # compare against SHA256SUMS
+cargo build --profile dist --locked -p jmap-mock
+sha256sum target/dist/jmap-mockd   # compare against SHA256SUMS
 ```
 
+The `dist` profile is the release profile without the debug info.
 `rust/rust-toolchain.toml` pins the toolchain. The committed `Cargo.lock` pins
 the dependencies.
 
