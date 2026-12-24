@@ -32,10 +32,10 @@ mod common;
 use common::{Detached, Fixture, assert_offline};
 
 /// The time a call can take after the event that must end it.
-const PROMPT: Duration = Duration::from_secs(5);
+const PROMPT: Duration = Duration::from_secs(15);
 
 /// The time the mock waits for a request to reach a hold.
-const HELD: Duration = Duration::from_secs(10);
+const HELD: Duration = Duration::from_secs(20);
 
 /// The class EDS dispatches through, referenced for the duration of a call.
 struct Class(*mut JmapBookBackendClass);

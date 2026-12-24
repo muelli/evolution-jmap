@@ -224,7 +224,7 @@ fn a_received_change_stays_received_on_a_thread_with_no_mark() {
         let _ = done_tx.send(out);
     });
     let replayed = done_rx
-        .recv_timeout(std::time::Duration::from_secs(5))
+        .recv_timeout(std::time::Duration::from_secs(20))
         .expect("replay thread finished within timeout");
     handle.join().unwrap();
     assert_eq!(

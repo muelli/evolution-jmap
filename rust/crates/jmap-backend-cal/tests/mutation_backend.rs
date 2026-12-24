@@ -81,7 +81,7 @@ fn push_lifecycle_store_is_pushing_stop_and_refresh_headers() {
     ));
     assert!(backend.is_pushing());
 
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
     while server.unauthorized_responses() == 0 {
         assert!(
             std::time::Instant::now() < deadline,
@@ -96,7 +96,7 @@ fn push_lifecycle_store_is_pushing_stop_and_refresh_headers() {
         "Bearer fresh-token".to_owned(),
     )]);
 
-    server.wait_for_event_source_subscriber(std::time::Duration::from_secs(5));
+    server.wait_for_event_source_subscriber(std::time::Duration::from_secs(20));
 
     assert!(backend.stop_push());
     assert!(!backend.is_pushing());

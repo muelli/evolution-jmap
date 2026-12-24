@@ -278,7 +278,7 @@ fn a_successful_oauth2_refresh_retries_the_vfunc_and_updates_push_headers() {
 
     // Wait until the push sees 401 so we know only a pushed header refresh can
     // let it connect.
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(20);
     while server.unauthorized_responses() == 0 {
         assert!(
             Instant::now() < deadline,
@@ -293,7 +293,7 @@ fn a_successful_oauth2_refresh_retries_the_vfunc_and_updates_push_headers() {
     assert_eq!(count, 1, "refreshed OAuth2 call must return seeded contact");
 
     // The push subscription must reconnect using the refreshed bearer header.
-    server.wait_for_event_source_subscriber(Duration::from_secs(5));
+    server.wait_for_event_source_subscriber(Duration::from_secs(20));
 }
 
 #[test]

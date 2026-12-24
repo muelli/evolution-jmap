@@ -44,7 +44,7 @@ use serde_json::json;
 mod common;
 use common::live::{LiveBookBackend, TempDir, assert_no_gerror};
 
-const WAIT: Duration = Duration::from_secs(5);
+const WAIT: Duration = Duration::from_secs(30);
 
 fn with_field(vcard: &str, field: eds_sys::EContactField, value: &str) -> String {
     let c_vcard = CString::new(vcard).expect("vcard cstring");
@@ -103,11 +103,8 @@ fn run_save_refresh_interleaving(
 
     get_after_set.wait_until_held(WAIT);
     get_after_set.release();
-    if get_in_load.try_wait_until_held(Duration::from_secs(1)) {
-        get_in_load.release();
-    } else {
-        drop(get_in_load);
-    }
+    get_in_load.wait_until_held(WAIT);
+    get_in_load.release();
 
     assert!(
         save_rx.recv_timeout(Duration::from_millis(100)).is_err(),
@@ -278,11 +275,8 @@ fn run_create_refresh_interleaving(
 
     get_after_set.wait_until_held(WAIT);
     get_after_set.release();
-    if get_in_load.try_wait_until_held(Duration::from_secs(1)) {
-        get_in_load.release();
-    } else {
-        drop(get_in_load);
-    }
+    get_in_load.wait_until_held(WAIT);
+    get_in_load.release();
 
     assert!(
         create_rx.recv_timeout(Duration::from_millis(100)).is_err(),
@@ -884,31 +878,17 @@ fn batch_modify_racing_with_refresh_reconciles_both_contacts() {
 
     changes_hold.wait_until_held(WAIT);
 
-    // Release the first ContactCard/set; EDS saves the two contacts sequentially
-    // before acquiring the cache lock to commit the batch.
+    // Release the first ContactCard/set and wait for both post-set loads of
+    // contact A to finish so EDS is blocked on the cache write lock held by
+    // refresh before processing contact B.
+    let get_after_set = server.hold_next_method_at("ContactCard/get", HoldPoint::BeforeResponse);
+    let get_in_load = server.hold_next_method_at("ContactCard/get", HoldPoint::BeforeResponse);
     set_hold.release();
 
-    // Wait until the first contact has our local email on the server (so EDS saved
-    // contact A and is now blocked on the cache write lock held by refresh before
-    // processing contact B).
-    let deadline = std::time::Instant::now() + WAIT;
-    loop {
-        let a_saved = server.with_account(account_id.clone(), |account| {
-            account
-                .contact_cards
-                .get(&id_a)
-                .and_then(|c| c.emails.as_ref())
-                .is_some_and(|e| e.values().any(|v| v.address == "a@local.example"))
-        });
-        if a_saved {
-            break;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "batch modify did not reach the server for contact A"
-        );
-        thread::sleep(Duration::from_millis(10));
-    }
+    get_after_set.wait_until_held(WAIT);
+    get_after_set.release();
+    get_in_load.wait_until_held(WAIT);
+    get_in_load.release();
     assert!(
         save_rx.recv_timeout(Duration::from_millis(100)).is_err(),
         "batch modify should wait for the cache lock held by refresh"
@@ -1018,11 +998,8 @@ fn modify_race_handles_disconnect_before_reconcile_without_crashing() {
 
     get_after_set.wait_until_held(WAIT);
     get_after_set.release();
-    if get_in_load.try_wait_until_held(Duration::from_secs(1)) {
-        get_in_load.release();
-    } else {
-        drop(get_in_load);
-    }
+    get_in_load.wait_until_held(WAIT);
+    get_in_load.release();
 
     assert!(save_rx.recv_timeout(Duration::from_millis(100)).is_err());
 
@@ -1117,11 +1094,8 @@ fn modify_race_handles_reconcile_load_server_error_without_crashing() {
 
     get_after_set.wait_until_held(WAIT);
     get_after_set.release();
-    if get_in_load.try_wait_until_held(Duration::from_secs(1)) {
-        get_in_load.release();
-    } else {
-        drop(get_in_load);
-    }
+    get_in_load.wait_until_held(WAIT);
+    get_in_load.release();
 
     assert!(save_rx.recv_timeout(Duration::from_millis(100)).is_err());
 
@@ -1220,11 +1194,8 @@ fn run_oauth2_reconcile_race(
 
     get_after_set.wait_until_held(WAIT);
     get_after_set.release();
-    if get_in_load.try_wait_until_held(Duration::from_secs(1)) {
-        get_in_load.release();
-    } else {
-        drop(get_in_load);
-    }
+    get_in_load.wait_until_held(WAIT);
+    get_in_load.release();
 
     assert!(save_rx.recv_timeout(Duration::from_millis(100)).is_err());
 

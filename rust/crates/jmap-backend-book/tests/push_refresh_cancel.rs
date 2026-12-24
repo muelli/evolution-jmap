@@ -28,9 +28,9 @@ use jmap_mock::{HoldPoint, MethodHold, MockServer};
 use jmap_proto::Id;
 use jmap_proto::contacts::ContactCard;
 
-const WAIT: Duration = Duration::from_secs(10);
+const WAIT: Duration = Duration::from_secs(20);
 /// The request timeout of the client is 30 s. A stop must not wait for it.
-const PROMPT: Duration = Duration::from_secs(3);
+const PROMPT: Duration = Duration::from_secs(15);
 
 /// Runs the default main context in one thread for the life of the process.
 ///

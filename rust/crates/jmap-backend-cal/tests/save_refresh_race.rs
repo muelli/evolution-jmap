@@ -611,11 +611,8 @@ fn run_save_refresh_interleaving(
 
     get_after_set.wait_until_held(WAIT);
     get_after_set.release();
-    if get_in_load.try_wait_until_held(Duration::from_secs(1)) {
-        get_in_load.release();
-    } else {
-        drop(get_in_load);
-    }
+    get_in_load.wait_until_held(WAIT);
+    get_in_load.release();
 
     assert!(
         save_rx.recv_timeout(Duration::from_millis(100)).is_err(),
@@ -801,11 +798,8 @@ fn run_create_refresh_interleaving(
 
     get_after_set.wait_until_held(WAIT);
     get_after_set.release();
-    if get_in_load.try_wait_until_held(Duration::from_secs(1)) {
-        get_in_load.release();
-    } else {
-        drop(get_in_load);
-    }
+    get_in_load.wait_until_held(WAIT);
+    get_in_load.release();
 
     assert!(
         create_rx.recv_timeout(Duration::from_millis(100)).is_err(),
@@ -1046,11 +1040,8 @@ fn modify_race_handles_disconnect_before_reconcile_without_crashing() {
 
     get_after_set.wait_until_held(WAIT);
     get_after_set.release();
-    if get_in_load.try_wait_until_held(Duration::from_secs(1)) {
-        get_in_load.release();
-    } else {
-        drop(get_in_load);
-    }
+    get_in_load.wait_until_held(WAIT);
+    get_in_load.release();
 
     assert!(save_rx.recv_timeout(Duration::from_millis(100)).is_err());
 
@@ -1151,11 +1142,8 @@ fn modify_race_handles_reconcile_load_server_error_without_crashing() {
 
     get_after_set.wait_until_held(WAIT);
     get_after_set.release();
-    if get_in_load.try_wait_until_held(Duration::from_secs(1)) {
-        get_in_load.release();
-    } else {
-        drop(get_in_load);
-    }
+    get_in_load.wait_until_held(WAIT);
+    get_in_load.release();
 
     assert!(save_rx.recv_timeout(Duration::from_millis(100)).is_err());
 
@@ -1251,11 +1239,8 @@ fn modify_race_refreshes_oauth2_token_when_reconcile_load_hits_401() {
 
     get_after_set.wait_until_held(WAIT);
     get_after_set.release();
-    if get_in_load.try_wait_until_held(Duration::from_secs(1)) {
-        get_in_load.release();
-    } else {
-        drop(get_in_load);
-    }
+    get_in_load.wait_until_held(WAIT);
+    get_in_load.release();
 
     assert!(save_rx.recv_timeout(Duration::from_millis(100)).is_err());
 
@@ -1364,11 +1349,8 @@ fn modify_race_survives_rejected_oauth2_refresh_on_reconcile_401() {
 
     get_after_set.wait_until_held(WAIT);
     get_after_set.release();
-    if get_in_load.try_wait_until_held(Duration::from_secs(1)) {
-        get_in_load.release();
-    } else {
-        drop(get_in_load);
-    }
+    get_in_load.wait_until_held(WAIT);
+    get_in_load.release();
 
     assert!(save_rx.recv_timeout(Duration::from_millis(100)).is_err());
 
