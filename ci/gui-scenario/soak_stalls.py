@@ -6,8 +6,9 @@ The watchdog (EVOLUTION_JMAP_STALL_MS) logs "main loop blocked for at least
 N ms" with the stack of the blocked thread. The log line starts with its UTC
 time. The kind of a stall is "paging" when the loop thread waited for a major
 page fault in the stall, "ours" when a frame below the handler is in a jmap
-module, "unknown" when the stall ended before the watchdog took the stack,
-and "other" for a stall in Evolution, GTK or another library. A paging stall
+module, and "other" for a stall in Evolution, GTK or another library. A stall
+with no stack is "uninterruptible" when the thread was in state D (a wait that
+a signal cannot break, often for the disk), else "unknown". A paging stall
 comes from a host with too little free memory, not from a defect in the code.
 
 A "stop" fault of the soak run stops the watchdog thread too. When the
@@ -21,7 +22,8 @@ import re
 
 STALL = re.compile(
     rb"(?:(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?)Z[^\n]*?)?"
-    rb"main loop blocked for at least (\d+) ms(?:, (\d+) major page faults)?;"
+    rb"main loop blocked for at least (\d+) ms(?:, (\d+) major page faults)?"
+    rb"(?:, thread state (\S)(?: \(([^)\n]*)\))?)?;"
     rb" stack of the blocked thread:\n((?:[ \t]+0x.*\n)*)"
 )
 # A stall stack starts with the signal handler of the watchdog and the libc frame below it.
@@ -32,7 +34,9 @@ SLACK_S = 2
 
 # `at` is the time of the report in seconds since the epoch, or None. `faults`
 # is the number of major page faults, or None from a watchdog that does not count them.
-Stall = collections.namedtuple("Stall", "ms kind frames at faults")
+# `state` and `wchan` are the state of the thread in a stall where the handler did
+# not run in time, from /proc, or None.
+Stall = collections.namedtuple("Stall", "ms kind frames at faults state wchan", defaults=(None, None))
 
 
 def _epoch(text):
@@ -42,18 +46,20 @@ def _epoch(text):
 def stalls(data):
     """Return a list of Stall for the reports in `data`, a log with no colour codes."""
     found = []
-    for time, ms, faults, stack in STALL.findall(data):
+    for time, ms, faults, state, wchan, stack in STALL.findall(data):
         frames = [line.strip() for line in stack.decode(errors="replace").splitlines()][HANDLER_FRAMES:]
         faults = int(faults) if faults else None
+        state = state.decode() or None
+        wchan = wchan.decode(errors="replace") or None
         if faults:
             kind = "paging"
         elif not frames:
-            kind = "unknown"
+            kind = "uninterruptible" if state == "D" else "unknown"
         elif any(OURS.search(frame) for frame in frames):
             kind = "ours"
         else:
             kind = "other"
-        found.append(Stall(int(ms), kind, frames[:8], _epoch(time.decode()) if time else None, faults))
+        found.append(Stall(int(ms), kind, frames[:8], _epoch(time.decode()) if time else None, faults, state, wchan))
     return found
 
 

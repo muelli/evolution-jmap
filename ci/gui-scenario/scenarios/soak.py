@@ -43,7 +43,8 @@ One failed reader action, for example an AT-SPI timeout while Evolution is
 busy, is a reader error in the summary and does not fail the scenario. A long stall in other code (GTK, an image
 loader) does not fail the scenario; the summary lists the longest stalls
 with their stacks. A stall in which the loop thread waited for a major page
-fault has the kind "paging" and does not fail the scenario. A growth of RSS or of the descriptor count does not
+fault has the kind "paging" and does not fail the scenario. A stall with no stack in which the
+thread was in state D (an uninterruptible wait) has the kind "uninterruptible" and does not fail the scenario. A growth of RSS or of the descriptor count does not
 fail the scenario. The summary gives the first, last and largest values.
 
 Faults: GUI_SCENARIO_SOAK_FAULTS lists faults to inject, for example
@@ -685,8 +686,9 @@ def run():
         "count": len(all_stalls),
         "max_ms": max((stall.ms for stall in all_stalls), default=0),
         "over_limit": {kind: sum(1 for stall in long_stalls if stall.kind == kind)
-                       for kind in ("ours", "other", "unknown", "stopped", "paging")},
-        "longest": [{"ms": stall.ms, "kind": stall.kind, "faults": stall.faults, "frames": stall.frames}
+                       for kind in ("ours", "other", "unknown", "uninterruptible", "stopped", "paging")},
+        "longest": [{"ms": stall.ms, "kind": stall.kind, "faults": stall.faults, "state": stall.state,
+                     "wchan": stall.wchan, "frames": stall.frames}
                     for stall in long_stalls[:10]],
     }
     summary["transport"] = transport_summary(fallbacks)

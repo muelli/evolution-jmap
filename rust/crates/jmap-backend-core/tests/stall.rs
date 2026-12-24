@@ -366,6 +366,90 @@ fn the_first_report_counts_no_page_fault_from_before_the_watchdog() {
     );
 }
 
+/// Blocks the loop with all signals held, like a thread in a wait that a
+/// signal cannot break. `release` says if the mask goes back before the return.
+#[inline(never)]
+fn block_with_signals_held(release: bool) {
+    // SAFETY: plain signal sets on this stack; the mask belongs to this thread.
+    unsafe {
+        let mut all: libc::sigset_t = std::mem::zeroed();
+        libc::sigfillset(&mut all);
+        libc::pthread_sigmask(libc::SIG_BLOCK, &all, std::ptr::null_mut());
+        std::thread::sleep(BLOCK);
+        if release {
+            libc::pthread_sigmask(libc::SIG_UNBLOCK, &all, std::ptr::null_mut());
+        }
+    }
+}
+
+/// Whether a frame address is in the body of `block_with_signals_held`.
+fn in_block_with_signals_held(address: usize) -> bool {
+    let start = block_with_signals_held as fn(bool) as usize;
+    (start..start + 512).contains(&address)
+}
+
+unsafe extern "C" fn block_and_release_late(_data: gpointer) -> gboolean {
+    block_with_signals_held(true);
+    GFALSE
+}
+
+unsafe extern "C" fn block_and_keep_signals_held(_data: gpointer) -> gboolean {
+    block_with_signals_held(false);
+    GFALSE
+}
+
+/// A thread in a long wait runs the handler only after the wait. The
+/// request stays open until the stall ends, so a late handler still gives
+/// the stack. The state of the thread comes from the time of the stall.
+#[test]
+fn a_handler_that_runs_late_in_the_stall_still_gives_the_stack() {
+    let _one = one_watchdog();
+    let watched = watched(LIMIT);
+    let context = watched.context;
+
+    iterate_for(context, Duration::from_millis(300));
+    add_idle(context, block_and_release_late);
+    let stall = next_stall(context, &watched.stalls);
+
+    assert!(
+        stall
+            .frames
+            .iter()
+            .any(|frame| in_block_with_signals_held(frame.address)),
+        "the late handler gives the stack of the stalled code: {:#?}",
+        stall.frames
+    );
+    let state = stall.thread_state.expect("the state taken in the stall");
+    assert_eq!(state.state, 'S', "the thread slept in the stall: {state:?}");
+}
+
+/// A stall that ends before the handler runs has no stack, but the state of
+/// the thread in the stall. The beat gives up the request, so the next stall
+/// gets a request and a stack of its own.
+#[test]
+fn a_stall_with_no_stack_gives_the_state_and_the_next_stall_its_own_request() {
+    let _one = one_watchdog();
+    let watched = watched(LIMIT);
+    let context = watched.context;
+
+    iterate_for(context, Duration::from_millis(300));
+    add_idle(context, block_and_keep_signals_held);
+    let held = next_stall(context, &watched.stalls);
+    add_idle(context, block_and_release_late);
+    let next = next_stall(context, &watched.stalls);
+
+    assert!(held.frames.is_empty(), "no handler ran: {:#?}", held.frames);
+    let state = held.thread_state.expect("the state taken in the stall");
+    assert_eq!(state.state, 'S', "the thread slept in the stall: {state:?}");
+    assert!(
+        next.frames
+            .iter()
+            .any(|frame| in_block_with_signals_held(frame.address)),
+        "the next stall has its own stack: {:#?}",
+        next.frames
+    );
+}
+
 /// A test that fails with a running watchdog stops it, so the next test can start one.
 #[test]
 fn a_failed_test_stops_its_watchdog() {

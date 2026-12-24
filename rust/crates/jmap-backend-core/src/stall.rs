@@ -16,6 +16,12 @@
 //! loop. The signal handler records the stack of that thread. At the next
 //! beat, the loop thread reports the stall: its duration and that stack.
 //!
+//! A thread in an uninterruptible wait, for example for the disk, runs the
+//! handler only after the wait. The request for a sample stays open until the
+//! stall ends, so such a late handler still gives a stack. When the handler
+//! does not run in 100 ms, the watcher also reads the state of the
+//! thread from `/proc`, during the stall.
+//!
 //! The frames are return addresses with the object file and the nearest
 //! dynamic symbol. Rust code in a module has few dynamic symbols. To find the
 //! function, give the offset in the object file to `addr2line`.
@@ -30,7 +36,7 @@
 
 use std::ffi::{CStr, c_int, c_void};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -45,7 +51,7 @@ pub const STALL_ENV_VAR: &str = "EVOLUTION_JMAP_STALL_MS";
 /// The most frames that one stack sample keeps.
 const MAX_FRAMES: usize = 64;
 
-/// The longest time that the watcher waits for the handler to take a sample.
+/// The time that the watcher waits for the handler before it reads the state of the thread.
 const SAMPLE_WAIT: Duration = Duration::from_millis(100);
 
 /// The states of [`SAMPLE`].
@@ -93,17 +99,40 @@ impl std::fmt::Display for Frame {
     }
 }
 
+/// The state of the blocked thread, read from `/proc` during the stall.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreadState {
+    /// The state letter of `/proc/<pid>/task/<tid>/stat`, for example `D` for
+    /// an uninterruptible wait or `S` for a sleep.
+    pub state: char,
+    /// The kernel function that the thread waits in, when the kernel tells it.
+    pub wchan: Option<String>,
+}
+
+impl std::fmt::Display for ThreadState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.state)?;
+        if let Some(wchan) = &self.wchan {
+            write!(f, " ({wchan})")?;
+        }
+        Ok(())
+    }
+}
+
 /// A time in which the main loop dispatched nothing.
 #[derive(Debug, Clone)]
 pub struct Stall {
     /// The time that the loop was blocked, at least.
     pub duration: Duration,
     /// The stack of the blocked thread, innermost first. Empty when the
-    /// stall ended before the watcher took a sample.
+    /// handler did not run before the stall ended, for example with the signal blocked.
     pub frames: Vec<Frame>,
     /// The major page faults of the loop thread in the stall. Each one waited
     /// for a read from the disk, which points to a host that is short of memory.
     pub major_faults: u64,
+    /// The state of the blocked thread when the handler did not run in
+    /// 100 ms. `None` when the handler ran in time.
+    pub thread_state: Option<ThreadState>,
 }
 
 /// The limit in [`STALL_ENV_VAR`]: a positive number of milliseconds.
@@ -134,9 +163,14 @@ pub fn start_from_env() {
 
 fn log_stall(stall: Stall) {
     let frames: Vec<String> = stall.frames.iter().map(Frame::to_string).collect();
+    let state = stall
+        .thread_state
+        .as_ref()
+        .map(|state| format!(", thread state {state}"))
+        .unwrap_or_default();
     tracing::warn!(
         stall_ms = stall.duration.as_millis() as u64,
-        "main loop blocked for at least {} ms, {} major page faults; stack of the blocked thread:\n  {}",
+        "main loop blocked for at least {} ms, {} major page faults{state}; stack of the blocked thread:\n  {}",
         stall.duration.as_millis(),
         stall.major_faults,
         frames.join("\n  ")
@@ -158,6 +192,10 @@ struct Shared {
     sampled: AtomicU64,
     /// The thread that runs the loop, known after the first beat.
     thread: OnceLock<libc::pthread_t>,
+    /// The kernel id of the thread that runs the loop, known after the first beat.
+    tid: OnceLock<libc::pid_t>,
+    /// The state that the watcher read in a stall, with the tag of [`Shared::sampled`].
+    thread_state: Mutex<Option<(u64, ThreadState)>>,
     stop: AtomicBool,
     report: Box<dyn Fn(Stall) + Send + Sync>,
 }
@@ -209,6 +247,8 @@ pub unsafe fn watch(
         major_faults: AtomicU64::new(0),
         sampled: AtomicU64::new(0),
         thread: OnceLock::new(),
+        tid: OnceLock::new(),
+        thread_state: Mutex::new(None),
         stop: AtomicBool::new(false),
         report: Box::new(report),
     });
@@ -316,16 +356,27 @@ extern "C" fn take_sample(_signal: c_int) {
 unsafe extern "C" fn beat(data: gpointer) -> gboolean {
     // SAFETY: `data` is the strong reference that `watch` gave to the source.
     let shared = unsafe { &*(data as *const Shared) };
-    // SAFETY: `pthread_self` has no preconditions.
-    shared
-        .thread
-        .get_or_init(|| unsafe { libc::pthread_self() });
+    // SAFETY: `pthread_self` and `gettid` have no preconditions.
+    let (thread, tid) = unsafe { (libc::pthread_self(), libc::gettid()) };
+    shared.thread.get_or_init(|| thread);
+    shared.tid.get_or_init(|| tid);
     let now = shared.now();
     let previous = shared.last_beat.swap(now, Ordering::AcqRel);
     let count = shared.beats.fetch_add(1, Ordering::AcqRel);
     let faults = thread_major_faults();
     let previous_faults = shared.major_faults.swap(faults, Ordering::AcqRel);
-    let frames = take_frames(shared.sampled.load(Ordering::Acquire) == count + 1);
+    // The stall ends here. A handler that runs after this line writes nothing.
+    // The handler runs on this thread, so it cannot be in the middle of a write.
+    let _ = SAMPLE.compare_exchange(REQUESTED, IDLE, Ordering::AcqRel, Ordering::Acquire);
+    let wanted = shared.sampled.load(Ordering::Acquire) == count + 1;
+    let frames = take_frames(wanted);
+    let thread_state = shared
+        .thread_state
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .take()
+        .filter(|(tag, _)| wanted && *tag == count + 1)
+        .map(|(_, state)| state);
     let blocked =
         Duration::from_nanos(now.saturating_sub(previous)).saturating_sub(shared.interval);
     if count > 0 && blocked > shared.limit {
@@ -334,6 +385,7 @@ unsafe extern "C" fn beat(data: gpointer) -> gboolean {
                 duration: blocked,
                 frames,
                 major_faults: faults.saturating_sub(previous_faults),
+                thread_state,
             })
         });
     }
@@ -440,9 +492,36 @@ fn run_watcher(shared: &Shared) {
         while SAMPLE.load(Ordering::Acquire) != TAKEN && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(1));
         }
-        // A handler that did not start in time must not write later.
-        let _ = SAMPLE.compare_exchange(REQUESTED, IDLE, Ordering::AcqRel, Ordering::Acquire);
+        // The request stays open: the next beat gives it up.
+        if SAMPLE.load(Ordering::Acquire) != TAKEN
+            && let Some(state) = shared.tid.get().and_then(|&tid| read_thread_state(tid))
+        {
+            *shared
+                .thread_state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((count + 1, state));
+        }
     }
+}
+
+/// Reads the state of the thread `tid` of this process from `/proc`.
+fn read_thread_state(tid: libc::pid_t) -> Option<ThreadState> {
+    let task = format!("/proc/self/task/{tid}");
+    let stat = std::fs::read_to_string(format!("{task}/stat")).ok()?;
+    let state = state_of_stat(&stat)?;
+    let wchan = std::fs::read_to_string(format!("{task}/wchan"))
+        .ok()
+        .map(|text| text.trim().to_owned())
+        .filter(|text| !text.is_empty() && text != "0");
+    Some(ThreadState { state, wchan })
+}
+
+/// The state letter of a `stat` line. The name of the thread is in
+/// parentheses and can hold spaces and parentheses, so the state is the
+/// first letter after the last `)`.
+fn state_of_stat(stat: &str) -> Option<char> {
+    let (_, rest) = stat.rsplit_once(')')?;
+    rest.trim_start().chars().next()
 }
 
 #[cfg(test)]
@@ -468,6 +547,28 @@ mod tests {
             symbol: None,
         };
         assert_eq!(unknown.to_string(), "0x10 ?+0x10");
+    }
+
+    #[test]
+    fn the_state_comes_after_the_last_parenthesis_of_the_name() {
+        assert_eq!(state_of_stat("42 (pool) S 1 42"), Some('S'));
+        assert_eq!(state_of_stat("42 (a) D (b)) D 1 42"), Some('D'));
+        assert_eq!(state_of_stat("42 (pool"), None);
+        assert_eq!(state_of_stat("42 (pool)"), None);
+    }
+
+    #[test]
+    fn a_thread_state_shows_its_letter_and_its_wait() {
+        let state = ThreadState {
+            state: 'D',
+            wchan: Some("folio_wait_bit_common".to_owned()),
+        };
+        assert_eq!(state.to_string(), "D (folio_wait_bit_common)");
+        let plain = ThreadState {
+            state: 'S',
+            wchan: None,
+        };
+        assert_eq!(plain.to_string(), "S");
     }
 
     #[test]

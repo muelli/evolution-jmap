@@ -67,6 +67,32 @@ class StallsTest(unittest.TestCase):
         (stall,) = soak_stalls.stalls(report(b"2026-12-22T14:21:13.9Z", b"1643"))
         self.assertIsNone(stall.faults)
 
+    def test_a_stall_with_no_stack_in_state_d_is_uninterruptible(self):
+        data = (
+            b"2026-12-24T00:26:59.0Z  WARN jmap_backend_core::stall: main loop blocked for at least 10600 ms,"
+            b" 0 major page faults, thread state D (folio_wait_bit_common); stack of the blocked thread:\n  \n"
+        )
+        (stall,) = soak_stalls.stalls(data)
+        self.assertEqual((stall.kind, stall.state, stall.wchan), ("uninterruptible", "D", "folio_wait_bit_common"))
+
+    def test_a_stall_with_no_stack_in_another_state_stays_unknown(self):
+        data = (
+            b"2026-12-24T00:26:59.0Z  WARN jmap_backend_core::stall: main loop blocked for at least 4500 ms,"
+            b" 0 major page faults, thread state S; stack of the blocked thread:\n  \n"
+        )
+        (stall,) = soak_stalls.stalls(data)
+        self.assertEqual((stall.kind, stall.state, stall.wchan), ("unknown", "S", None))
+
+    def test_a_late_stack_keeps_the_kind_of_its_frames(self):
+        data = report(b"2026-12-24T00:26:59.0Z", b"4600").replace(
+            b" ms;", b" ms, 0 major page faults, thread state D (io_schedule);")
+        (stall,) = soak_stalls.stalls(data)
+        self.assertEqual((stall.kind, stall.state), ("ours", "D"))
+
+    def test_a_report_of_an_older_watchdog_has_no_state(self):
+        (stall,) = soak_stalls.stalls(report(b"2026-12-22T14:21:13.9Z", b"1643"))
+        self.assertIsNone(stall.state)
+
     def test_a_report_with_no_time_has_none(self):
         (stall,) = soak_stalls.stalls(report(b"", b"1500"))
         self.assertIsNone(stall.at)
