@@ -10,6 +10,7 @@
 use std::collections::BTreeMap;
 
 use jmap_backend_core::i18n::translate;
+use jmap_backend_core::source::ascii_host;
 use jmap_client::Client;
 use jmap_proto::Id;
 use jmap_proto::session::{
@@ -208,8 +209,8 @@ pub fn resolve_principal(link: &AccountLink, text: &str) -> Result<Id, String> {
     }
 }
 
-/// Picks the one principal of `principals` whose email matches `email`
-/// exactly, case-insensitively. Fails clearly on zero or on more than one
+/// Picks the one principal of `principals` whose email is the address `email`
+/// (see [`same_address`]). Fails clearly on zero or on more than one
 /// match, rather than guessing.
 fn pick_by_email(
     principals: Vec<jmap_proto::principals::Principal>,
@@ -219,7 +220,7 @@ fn pick_by_email(
         principal
             .email
             .as_deref()
-            .is_some_and(|e| e.eq_ignore_ascii_case(email))
+            .is_some_and(|e| same_address(e, email))
     });
     let Some(first) = matches.next() else {
         return Err(translate(
@@ -234,6 +235,18 @@ fn pick_by_email(
     first
         .id
         .ok_or_else(|| translate(c"the server did not send an id for this principal"))
+}
+
+/// Whether `a` and `b` are the same address: the local part in any case, and
+/// the domain in its ASCII form (RFC 5890), also in any case.
+fn same_address(a: &str, b: &str) -> bool {
+    match (a.rsplit_once('@'), b.rsplit_once('@')) {
+        (Some((a_local, a_domain)), Some((b_local, b_domain))) => {
+            a_local.to_lowercase() == b_local.to_lowercase()
+                && ascii_host(a_domain).eq_ignore_ascii_case(&ascii_host(b_domain))
+        }
+        _ => a.to_lowercase() == b.to_lowercase(),
+    }
 }
 
 #[cfg(test)]
@@ -634,6 +647,39 @@ mod tests {
         let resolved = super::pick_by_email(principals, "Bob@Example.com").unwrap();
 
         assert_eq!(resolved, bob);
+    }
+
+    #[test]
+    fn pick_by_email_matches_a_non_ascii_letter_in_another_case() {
+        let anna = Id::new("P-anna");
+        let principals = vec![
+            Principal::new("Anna")
+                .with_email("jürgen@bücher.example")
+                .with_id(anna.clone()),
+        ];
+
+        let resolved = super::pick_by_email(principals, "JÜRGEN@BÜCHER.example").unwrap();
+
+        assert_eq!(resolved, anna);
+    }
+
+    #[test]
+    fn pick_by_email_matches_a_domain_in_its_ascii_form() {
+        let anna = Id::new("P-anna");
+        for (stored, typed) in [
+            ("anna@xn--bcher-kva.example", "anna@bücher.example"),
+            ("anna@bücher.example", "anna@xn--bcher-kva.example"),
+        ] {
+            let principals = vec![
+                Principal::new("Anna")
+                    .with_email(stored)
+                    .with_id(anna.clone()),
+            ];
+
+            let resolved = super::pick_by_email(principals, typed);
+
+            assert_eq!(resolved, Ok(anna.clone()), "{stored} typed as {typed}");
+        }
     }
 
     #[test]
