@@ -4,6 +4,7 @@
 //! `ECalMetaBackend` subclass for JMAP calendars.
 //! Bridges EDS calendar factory requests to [`ops`] and [`connect`] operations.
 
+use std::collections::BTreeMap;
 use std::ffi::{CStr, CString};
 use std::ops::Deref;
 use std::ptr;
@@ -11,34 +12,40 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, RwLock};
 
 use eds_sys::{
-    E_CACHE_LOCK_WRITE, E_CACHE_UNLOCK_COMMIT, E_CAL_CLIENT_ERROR_OBJECT_NOT_FOUND,
-    E_CAL_OBJ_MOD_ALL, E_CAL_OBJ_MOD_THIS, E_CAL_OPERATION_FLAG_DISABLE_ITIP_MESSAGE,
-    E_CLIENT_ERROR_REPOSITORY_OFFLINE, E_SOURCE_EXTENSION_AUTHENTICATION, EBackend, ECalBackend,
-    ECalBackendSync, ECalComponent, ECalMetaBackend, ECalMetaBackendClass, ECalObjModType,
-    ECalOperationFlags, EConflictResolution, EDataCal, ENamedParameters, ESourceAuthentication,
-    ESourceAuthenticationResult, GTlsCertificateFlags, I_CAL_ATTACH_PROPERTY, I_CAL_METHOD_REQUEST,
-    I_CAL_VCALENDAR_COMPONENT, I_CAL_VEVENT_COMPONENT, ICalComponent, e_backend_get_source,
-    e_cache_lock, e_cache_unlock, e_cal_backend_get_registry, e_cal_backend_set_writable,
-    e_cal_backend_sync_modify_objects, e_cal_backend_user_declined, e_cal_cache_get_component,
-    e_cal_cache_get_component_extra, e_cal_cache_get_components_by_uid_as_string,
-    e_cal_client_error_create, e_cal_component_clone, e_cal_component_get_as_string,
-    e_cal_component_get_icalcomponent, e_cal_component_get_uid, e_cal_component_has_attachments,
-    e_cal_meta_backend_ensure_connected_sync, e_cal_meta_backend_get_type,
-    e_cal_meta_backend_info_free, e_cal_meta_backend_inline_local_attachments_sync,
-    e_cal_meta_backend_process_changes_sync, e_cal_meta_backend_ref_cache,
-    e_cal_meta_backend_schedule_refresh, e_cal_meta_backend_store_inline_attachments_sync,
-    e_cal_util_set_alarm_acknowledged, e_client_error_create, e_source_authentication_dup_user,
-    e_source_authentication_get_type, e_util_free_nullable_object_slist,
+    E_CACHE_ERROR_NOT_FOUND, E_CACHE_LOCK_WRITE, E_CACHE_UNLOCK_COMMIT,
+    E_CAL_CLIENT_ERROR_OBJECT_NOT_FOUND, E_CAL_OBJ_MOD_ALL, E_CAL_OBJ_MOD_THIS,
+    E_CAL_OPERATION_FLAG_DISABLE_ITIP_MESSAGE, E_CLIENT_ERROR_REPOSITORY_OFFLINE,
+    E_SOURCE_EXTENSION_AUTHENTICATION, EBackend, ECalBackend, ECalBackendSync, ECalComponent,
+    ECalMetaBackend, ECalMetaBackendClass, ECalObjModType, ECalOperationFlags, EConflictResolution,
+    EDataCal, ENamedParameters, ESourceAuthentication, ESourceAuthenticationResult,
+    GTlsCertificateFlags, I_CAL_ATTACH_PROPERTY, I_CAL_METHOD_NONE, I_CAL_METHOD_PUBLISH,
+    I_CAL_METHOD_REQUEST, I_CAL_VCALENDAR_COMPONENT, I_CAL_VEVENT_COMPONENT, I_CAL_X_PROPERTY,
+    ICalComponent, e_backend_get_source, e_cache_error_quark, e_cache_lock, e_cache_unlock,
+    e_cal_backend_get_registry, e_cal_backend_set_writable, e_cal_backend_sync_modify_objects,
+    e_cal_backend_user_declined, e_cal_cache_get_component, e_cal_cache_get_component_extra,
+    e_cal_cache_get_components_by_uid_as_string, e_cal_client_error_create, e_cal_component_clone,
+    e_cal_component_get_as_string, e_cal_component_get_icalcomponent, e_cal_component_get_uid,
+    e_cal_component_has_attachments, e_cal_meta_backend_ensure_connected_sync,
+    e_cal_meta_backend_get_type, e_cal_meta_backend_info_free,
+    e_cal_meta_backend_inline_local_attachments_sync, e_cal_meta_backend_process_changes_sync,
+    e_cal_meta_backend_ref_cache, e_cal_meta_backend_schedule_refresh,
+    e_cal_meta_backend_store_inline_attachments_sync, e_cal_util_component_dup_x_property,
+    e_cal_util_component_set_x_property, e_cal_util_set_alarm_acknowledged, e_client_error_create,
+    e_source_authentication_dup_user, e_source_authentication_get_type,
+    e_util_free_nullable_object_slist, e_util_generate_uid, i_cal_component_as_ical_string,
     i_cal_component_get_first_component, i_cal_component_get_first_property,
-    i_cal_component_get_method, i_cal_component_get_next_component, i_cal_component_get_uid,
-    i_cal_component_isa, i_cal_component_new_from_string, time_t,
+    i_cal_component_get_method, i_cal_component_get_next_component,
+    i_cal_component_get_next_property, i_cal_component_get_uid, i_cal_component_isa,
+    i_cal_component_new_from_string, i_cal_component_remove_property, i_cal_component_set_uid,
+    i_cal_property_get_x_name, time_t,
 };
 use gio_sys::GCancellable;
 use glib_sys::{
-    GError, GFALSE, GSList, GTRUE, GType, g_clear_error, g_free, g_slist_free_full, g_slist_length,
-    g_slist_prepend, g_slist_reverse, gboolean, gchar, guint16,
+    GError, GFALSE, GSList, GTRUE, GType, g_clear_error, g_error_free, g_error_matches, g_free,
+    g_propagate_error, g_slist_free_full, g_slist_length, g_slist_prepend, g_slist_reverse,
+    gboolean, gchar, guint16,
 };
-use gobject_sys::{GObject, g_object_unref, g_signal_connect_data};
+use gobject_sys::{GObject, g_object_ref, g_object_unref, g_signal_connect_data};
 use jmap_backend_core::callback::gcallback;
 use jmap_backend_core::cancel::observe;
 use jmap_backend_core::error::{cstring_lossy, set_raw_gerror};
@@ -903,12 +910,19 @@ unsafe extern "C" fn receive_objects_sync(
             {
                 return;
             }
+            let Ok(renamed) = with_own_uids(backend.cast(), calobj, cancellable, error) else {
+                return;
+            };
+            let calobj = renamed.as_ref().map_or(calobj, |text| text.as_ptr());
             let text = read_string(calobj).unwrap_or_default();
             let mut opflags = scheduling::received(opflags, &text);
             if scheduling::itip(opflags) == (Itip::Received { reply: true })
                 && let Some(uid) = declined_invitation(backend.cast(), calobj)
             {
-                let cached = cached(backend.cast(), &uid, cancellable);
+                let Ok(found) = cached_texts(backend.cast(), &uid, cancellable, error) else {
+                    return;
+                };
+                let cached = !found.is_empty();
                 let answered = with_connection(
                     "receive_objects_sync",
                     backend.cast(),
@@ -963,37 +977,212 @@ unsafe fn declined_invitation(backend: *mut ECalBackend, calobj: *const gchar) -
     }
 }
 
-/// Whether the cache holds an event or an occurrence with `uid`, as `ecmb_receive_object_sync` asks.
+/// An error is set in the `GError **` of the caller.
+struct Failed;
+
+/// Gives the events in `calobj` a `UID` that names no other event. `None` means "no change".
+///
+/// The cache uses the JMAP id as `UID`, and a message uses the uid of the event. When both
+/// have the same text, `ecmb_receive_object_sync` changes or deletes the wrong event. It looks
+/// for each event after it saved the one before, so a new id can also match.
+/// The uid of the event stays in `X-JMAP-UID`, which the save reads first.
 ///
 /// # Safety
 ///
-/// `meta_backend` must point to a valid `ECalMetaBackend`.
-unsafe fn cached(
+/// `backend` must point to a valid `ECalMetaBackend`; `calobj` must be null or a valid string;
+/// `error` must be null or a valid `GError **`.
+unsafe fn with_own_uids(
+    backend: *mut ECalMetaBackend,
+    calobj: *const gchar,
+    cancellable: *mut GCancellable,
+    error: *mut *mut GError,
+) -> Result<Option<CString>, Failed> {
+    // SAFETY: all pointers are valid by contract; each libical object is freed once.
+    unsafe {
+        if calobj.is_null() {
+            return Ok(None);
+        }
+        let top = i_cal_component_new_from_string(calobj);
+        if top.is_null() {
+            return Ok(None);
+        }
+        let mut events = Vec::new();
+        if i_cal_component_isa(top) == I_CAL_VCALENDAR_COMPONENT {
+            let mut event = i_cal_component_get_first_component(top, I_CAL_VEVENT_COMPONENT);
+            while !event.is_null() {
+                events.push(event);
+                event = i_cal_component_get_next_component(top, I_CAL_VEVENT_COMPONENT);
+            }
+        } else {
+            events.push(g_object_ref(top.cast()).cast());
+        }
+        // The text as the parent will read it, so without a broken end.
+        let text = take_string(i_cal_component_as_ical_string(top)).unwrap_or_default();
+        let import = jmap_cal_sync::is_import(&text);
+        // A series and its moved occurrences keep one `UID`.
+        let mut fresh = BTreeMap::new();
+        let given = events.iter().try_for_each(|&event| {
+            give_own_uid(backend, event, import, &mut fresh, cancellable, error)
+        });
+        for event in events {
+            g_object_unref(event.cast());
+        }
+        let text = if given.is_ok() && !fresh.is_empty() {
+            take_string(i_cal_component_as_ical_string(top))
+        } else {
+            None
+        };
+        g_object_unref(top.cast());
+        given.map(|()| text.map(|text| cstring_lossy(&text)))
+    }
+}
+
+/// Gives `event` a new `UID`, unless the cache holds this event under the `UID` it has.
+///
+/// `X-JMAP-UID` names the event in an `import`, which can be our own export. In a message from
+/// another person only the `UID` does.
+///
+/// # Safety
+///
+/// As for [`with_own_uids`]; `event` must point to a valid `ICalComponent`.
+unsafe fn give_own_uid(
+    backend: *mut ECalMetaBackend,
+    event: *mut ICalComponent,
+    import: bool,
+    fresh: &mut BTreeMap<(String, Option<String>), CString>,
+    cancellable: *mut GCancellable,
+    error: *mut *mut GError,
+) -> Result<(), Failed> {
+    // SAFETY: all pointers are valid by contract; each parsed component is freed once.
+    unsafe {
+        // The parent gives a new `UID` to an event without one.
+        let uid = read_string(i_cal_component_get_uid(event))
+            .or_else(|| take_string(e_util_generate_uid()))
+            .unwrap_or_default();
+        let named = jmap_uid(event);
+        let held = cached_texts(backend, &uid, cancellable, error)?;
+        let same = held.iter().any(|text| {
+            let held = i_cal_component_new_from_string(text.as_ptr());
+            if held.is_null() {
+                return false;
+            }
+            let same = read_string(i_cal_component_get_uid(held)).as_deref() == Some(&uid)
+                && jmap_uid(held).as_ref().unwrap_or(&uid) == named.as_ref().unwrap_or(&uid);
+            g_object_unref(held.cast());
+            same
+        });
+        if same {
+            return Ok(());
+        }
+        // The parent uses the `METHOD` of the event before that of the message.
+        let method = i_cal_component_get_method(event);
+        let import = import && matches!(method, I_CAL_METHOD_NONE | I_CAL_METHOD_PUBLISH);
+        let named = if import { named } else { None };
+        if named.is_none() {
+            remove_jmap_uids(event);
+            let value = cstring_lossy(&uid);
+            e_cal_util_component_set_x_property(event, X_JMAP_UID.as_ptr(), value.as_ptr());
+        }
+        let own = fresh.entry((uid, named)).or_insert_with(|| {
+            cstring_lossy(&take_string(e_util_generate_uid()).unwrap_or_default())
+        });
+        i_cal_component_set_uid(event, own.as_ptr());
+        Ok(())
+    }
+}
+
+/// The property that has the uid of an event when `UID` has its JMAP id.
+const X_JMAP_UID: &CStr = c"X-JMAP-UID";
+
+/// The uid of the event itself, when `UID` has its JMAP id.
+///
+/// # Safety
+///
+/// `event` must point to a valid `ICalComponent`.
+unsafe fn jmap_uid(event: *mut ICalComponent) -> Option<String> {
+    // SAFETY: `event` is valid by contract; `take_string` frees the copy.
+    unsafe {
+        take_string(e_cal_util_component_dup_x_property(
+            event,
+            X_JMAP_UID.as_ptr(),
+        ))
+    }
+}
+
+/// Removes each `X-JMAP-UID` of `event`. The save reads the name in any case.
+///
+/// # Safety
+///
+/// `event` must point to a valid `ICalComponent`.
+unsafe fn remove_jmap_uids(event: *mut ICalComponent) {
+    // SAFETY: `event` is valid by contract; each property is freed once, after the walk.
+    unsafe {
+        let mut found = Vec::new();
+        let mut property = i_cal_component_get_first_property(event, I_CAL_X_PROPERTY);
+        while !property.is_null() {
+            found.push(property);
+            property = i_cal_component_get_next_property(event, I_CAL_X_PROPERTY);
+        }
+        for property in found {
+            let name = read_string(i_cal_property_get_x_name(property)).unwrap_or_default();
+            if name.eq_ignore_ascii_case("X-JMAP-UID") {
+                i_cal_component_remove_property(event, property);
+            }
+            g_object_unref(property.cast());
+        }
+    }
+}
+
+/// The events and occurrences that the cache finds for `uid`, as `ecmb_receive_object_sync` asks.
+///
+/// # Safety
+///
+/// `meta_backend` must point to a valid `ECalMetaBackend`; `error` must be null or a valid `GError **`.
+unsafe fn cached_texts(
     meta_backend: *mut ECalMetaBackend,
     uid: &str,
     cancellable: *mut GCancellable,
-) -> bool {
+    error: *mut *mut GError,
+) -> Result<Vec<CString>, Failed> {
     let Ok(uid) = CString::new(uid) else {
-        return false;
+        return Ok(Vec::new());
     };
     // SAFETY: `meta_backend` is valid by contract; the cache ref and the list are freed here.
     unsafe {
         let cache = e_cal_meta_backend_ref_cache(meta_backend);
         if cache.is_null() {
-            return false;
+            return Ok(Vec::new());
         }
         let mut found: *mut GSList = ptr::null_mut();
-        let ok = e_cal_cache_get_components_by_uid_as_string(
+        let mut failure: *mut GError = ptr::null_mut();
+        e_cal_cache_get_components_by_uid_as_string(
             cache,
             uid.as_ptr(),
             &mut found,
             cancellable,
-            ptr::null_mut(),
+            &mut failure,
         );
-        let held = ok != GFALSE && !found.is_null();
-        g_slist_free_full(found, Some(g_free));
         g_object_unref(cache.cast());
-        held
+        let mut texts = Vec::new();
+        let mut link = found;
+        while !link.is_null() {
+            texts.push(CStr::from_ptr((*link).data.cast()).to_owned());
+            link = (*link).next;
+        }
+        g_slist_free_full(found, Some(g_free));
+        if !failure.is_null() {
+            if g_error_matches(
+                failure,
+                e_cache_error_quark(),
+                E_CACHE_ERROR_NOT_FOUND as i32,
+            ) == GFALSE
+            {
+                g_propagate_error(error, failure);
+                return Err(Failed);
+            }
+            g_error_free(failure);
+        }
+        Ok(texts)
     }
 }
 

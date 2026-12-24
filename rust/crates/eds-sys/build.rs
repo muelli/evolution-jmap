@@ -378,6 +378,10 @@ const ALLOWED_FUNCTIONS: &[&str] = &[
     // reason above.
     "e_cal_util_set_alarm_acknowledged",
     "e_util_free_nullable_object_slist",
+    // Read and set the `X-JMAP-UID` of an event in a received message, and give it a new `UID`.
+    "e_cal_util_component_(dup|set)_x_property",
+    "e_util_generate_uid",
+    "e_cache_error_quark",
     // Not an EDS symbol, but each loadable EDS module must export it. The
     // signature in scope lets the compiler check the module trampoline.
     "e_module_.*",

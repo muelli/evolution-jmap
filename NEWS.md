@@ -30,6 +30,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   disappear when an event was opened or saved. Now the address and the
   rest of the line stay intact, and an unedited guest stays unchanged on
   the server.
+- A received message could change or delete the wrong meeting. This
+  happened when the uid in the message was the same as the short id that
+  the server gives to another event of yours. An import of several events
+  could also write one event over another. Now each event stays separate.
 - When the server sent one event or contact with a value of the wrong
   type, such as a negative sequence number, the whole calendar or
   address book stopped to sync, and each later refresh failed the same
