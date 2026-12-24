@@ -31,10 +31,12 @@
 #    --predicate-type https://cyclonedx.org/bom` show that.
 # 5. The release feeds the APT repository. The release creates `-rc` tags as
 #    pre-releases, because the stable suite is every release that is not a
-#    pre-release. A job calls the reusable apt-repo.yml after the release job,
-#    because a release made with GITHUB_TOKEN starts no other workflow. That
-#    workflow takes the signing key as a secret and deploys to Pages. If one
-#    link breaks, no error shows until a user runs `apt update`.
+#    pre-release. A job starts apt-repo.yml on master after the release job,
+#    because a release made with GITHUB_TOKEN starts no other workflow, and a
+#    Pages deploy from a tag run does not go live. The job then waits until
+#    the suite lists the version. apt-repo.yml takes the signing key as a
+#    secret and deploys to Pages. If one link breaks, no error shows until a
+#    user runs `apt update`.
 #    The nightly workflow feeds the nightly suite the same way. It builds in
 #    the pinned image (3 covers the digest) and passes the version override.
 #    apt-repo.yml must keep the `nightly` release out of the other suites.
@@ -328,16 +330,38 @@ if(_job_pos EQUAL -1)
 	message(FATAL_ERROR "${RELEASE_WORKFLOW} has no apt-repo job, so a release does not update the APT repository")
 endif()
 string(SUBSTRING "${_release_text}" ${_job_pos} -1 _apt_job)
-if(NOT _apt_job MATCHES "needs:[ \t]*\\[release\\]"
-		OR NOT _apt_job MATCHES "uses:[ \t]*\\./\\.github/workflows/apt-repo\\.yml")
-	message(FATAL_ERROR
-		"the apt-repo job in ${RELEASE_WORKFLOW} must `needs: [release]` and "
-		"`uses: ./.github/workflows/apt-repo.yml`")
+# A Pages deploy from a tag run logs success, but the site keeps the old
+# index. The same deploy from master goes live. Thus the release starts
+# apt-repo.yml on master (workflow_dispatch, the one event that the job
+# token may start) and waits until the suite lists the version.
+if(NOT _apt_job MATCHES "needs:[ \t]*\\[release\\]")
+	message(FATAL_ERROR "the apt-repo job in ${RELEASE_WORKFLOW} must `needs: [release]`")
 endif()
-if(NOT _release_text MATCHES "APT_SIGNING_KEY:[ \t]*\\$\\{\\{[ \t]*secrets\\.APT_SIGNING_KEY[ \t]*\\}\\}")
+if(_apt_job MATCHES "uses:[ \t]*\\./\\.github/workflows/apt-repo\\.yml")
 	message(FATAL_ERROR
-		"${RELEASE_WORKFLOW} does not pass secrets.APT_SIGNING_KEY to the "
-		"apt-repo.yml call, so the repository cannot be signed")
+		"the apt-repo job in ${RELEASE_WORKFLOW} calls apt-repo.yml in the tag "
+		"run, whose Pages deploy does not go live; start it on master instead")
+endif()
+if(NOT _apt_job MATCHES "gh workflow run apt-repo\\.yml[^\n]*--ref master")
+	message(FATAL_ERROR
+		"the apt-repo job in ${RELEASE_WORKFLOW} does not run "
+		"`gh workflow run apt-repo.yml ... --ref master`")
+endif()
+if(NOT _apt_job MATCHES "permissions:[ \t]*\n[ \t]+actions:[ \t]*write")
+	message(FATAL_ERROR
+		"the apt-repo job in ${RELEASE_WORKFLOW} needs `actions: write` to "
+		"start apt-repo.yml")
+endif()
+if(_release_text MATCHES "\npermissions:[^\n]*\n([ \t]+[^\n]*\n)*[ \t]+actions:")
+	message(FATAL_ERROR
+		"${RELEASE_WORKFLOW} gives `actions:` to every job; give it to the "
+		"apt-repo job only")
+endif()
+if(NOT _apt_job MATCHES "ci/apt-wait-version\\.sh \"\\$\\{GITHUB_REF_NAME\\}\"")
+	message(FATAL_ERROR
+		"the apt-repo job in ${RELEASE_WORKFLOW} does not wait with "
+		"`ci/apt-wait-version.sh \"${GITHUB_REF_NAME}\"`, so a deploy that "
+		"does not go live passes")
 endif()
 foreach(_needle "workflow_call:" "workflow_dispatch:" "APT_SIGNING_KEY:"
 		"actions/deploy-pages@" "name: github-pages" "ci/apt-repo.sh")
@@ -468,4 +492,4 @@ message(STATUS "release workflow: attests and publishes ${_attested_count} path 
 message(STATUS "  shared CI image pinned at @${_digest} by every config that names it")
 message(STATUS "  SBOM ${_sbom_paths} attested against ${_sbom_subjects}")
 message(STATUS "  nightly packages: ${NIGHTLY_WORKFLOW} builds in the pinned image and feeds the nightly suite")
-message(STATUS "  APT repository: release calls ${APT_WORKFLOW}; -rc tags are pre-releases")
+message(STATUS "  APT repository: release starts ${APT_WORKFLOW} on master and waits; -rc tags are pre-releases")

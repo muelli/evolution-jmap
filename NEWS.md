@@ -19,6 +19,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - `sha256sum --check SHA256SUMS` did not find the package and the debug
   package of a release candidate, because GitHub changes `~` to `.` in the
   name of a release asset. Now `SHA256SUMS` uses the asset names.
+- After a release, the APT repository could keep the old package, because
+  the GitHub Pages deploy of a tag did not go live. Now the release starts
+  the deploy from `master` and fails if the new version does not appear.
 - The `jmap-mockd` release asset has no debug info now: 11 MB, not 50 MB.
   To rebuild it, use `cargo build --profile dist`.
 - Find in Sharing and Delegates did not show a person whom only the

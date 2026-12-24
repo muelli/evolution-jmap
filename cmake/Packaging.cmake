@@ -300,6 +300,10 @@ if(BASH_EXECUTABLE)
 		COMMAND ${BASH_EXECUTABLE} "${CMAKE_SOURCE_DIR}/cmake/tests/check-nightly-version.sh"
 	)
 	add_test(
+		NAME apt-wait-version
+		COMMAND ${BASH_EXECUTABLE} "${CMAKE_SOURCE_DIR}/cmake/tests/check-apt-wait-version.sh"
+	)
+	add_test(
 		NAME release-checksums
 		COMMAND ${BASH_EXECUTABLE} "${CMAKE_SOURCE_DIR}/cmake/tests/check-release-checksums.sh"
 	)

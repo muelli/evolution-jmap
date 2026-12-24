@@ -131,7 +131,11 @@ tools need a dearmored keyring.
 The release workflow runs after each release. The nightly workflow
 (`.github/workflows/nightly-deb.yml`) runs after each push to `master`. It
 builds a package and uploads it to one rolling pre-release, tagged
-`nightly`. Both workflows then call `apt-repo.yml`. This workflow downloads
+`nightly`. The nightly workflow then calls `apt-repo.yml`. The release
+workflow starts `apt-repo.yml` on `master`, because a GitHub Pages deploy
+from a tag does not go live. Then it waits until the `Packages` file of the
+suite lists the new version, and fails if that does not happen in 40
+minutes. `apt-repo.yml` downloads
 the `.deb` and, where a release has one, the `.ddeb` file of every GitHub
 release. `ci/apt-repo.sh` puts a `.ddeb` in the pool under a `.deb` name,
 since `apt` does not look for `.ddeb`; its `Package:` field still says

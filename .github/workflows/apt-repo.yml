@@ -4,9 +4,10 @@
 # Publish the signed APT repository on GitHub Pages. The site is rebuilt from
 # every .deb of every GitHub release (ci/apt-repo.sh), so this run keeps no
 # state. The rolling `nightly` release feeds the nightly suite only.
-# release.yml and nightly-deb.yml call it as a job: a release made with
-# GITHUB_TOKEN does not start a workflow on the `release` event. See
-# docs/apt-repository.md.
+# nightly-deb.yml calls it as a job: a release made with GITHUB_TOKEN does
+# not start a workflow on the `release` event. release.yml starts it on
+# master with workflow_dispatch, because a Pages deploy from a tag run does
+# not go live. See docs/apt-repository.md.
 
 name: APT repository
 

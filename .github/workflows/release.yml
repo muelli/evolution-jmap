@@ -12,8 +12,8 @@
 # needs the Evolution/EDS headers the modules link against and dpkg-shlibdeps
 # to read the result. cmake/tests/check-release-workflow.cmake checks the
 # properties of this file that only a pushed tag would otherwise exercise.
-# A third job, apt-repo, republishes the signed APT repository
-# (docs/apt-repository.md).
+# A third job, apt-repo, starts the workflow that republishes the signed APT
+# repository on master, and waits for the result (docs/apt-repository.md).
 
 name: Release
 
@@ -173,13 +173,23 @@ jobs:
             --generate-notes "${flags[@]}"
 
   # After the release exists: the repository is rebuilt from all releases.
+  # A Pages deploy from a tag run logs success, but the site keeps the old
+  # index. The same deploy from master goes live. Thus this job starts
+  # apt-repo.yml on master. workflow_dispatch is the one event that the job
+  # token can start. Then it waits until the suite lists the new version.
   apt-repo:
     needs: [release]
+    runs-on: ubuntu-26.04
     permissions:
+      actions: write
       contents: read
-      pages: write
-      id-token: write
-      attestations: write
-    uses: ./.github/workflows/apt-repo.yml
-    secrets:
-      APT_SIGNING_KEY: ${{ secrets.APT_SIGNING_KEY }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Start the APT repository workflow on master
+        run: gh workflow run apt-repo.yml --repo "${GITHUB_REPOSITORY}" --ref master
+
+      - name: Wait until the APT repository has the release
+        run: ci/apt-wait-version.sh "${GITHUB_REF_NAME}"
