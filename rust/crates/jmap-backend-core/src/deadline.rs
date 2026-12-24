@@ -310,11 +310,12 @@ mod tests {
         let deadline =
             unsafe { DeadlineCancellable::following(parent.0, Duration::from_millis(50)) };
         let start = Instant::now();
-        while !deadline.expired() {
+        // The timer sets `expired` before it cancels, so wait for the cancel.
+        while !is_cancelled(&deadline) {
             assert!(start.elapsed() < Duration::from_secs(10), "no deadline");
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert!(is_cancelled(&deadline));
+        assert!(deadline.expired());
         // SAFETY: a live cancellable, owned by `parent`.
         assert_eq!(unsafe { g_cancellable_is_cancelled(parent.0) }, GFALSE);
     }
