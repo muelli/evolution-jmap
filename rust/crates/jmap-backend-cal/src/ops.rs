@@ -364,9 +364,10 @@ pub unsafe fn save_component(
 
     // SAFETY: the caller guarantees a valid string or NULL.
     let extra = unsafe { read_string(extra) };
-    // A create and a received change have no base.
+    // A create has no base. A received change has one only when EDS merged it into a cached copy.
     let base_icalendar = match (&existing_uid, itip) {
-        (_, Itip::Received { .. }) | (None, _) => None,
+        (None, _) => None,
+        (Some(_), Itip::Received { .. }) if stamp.is_none() => None,
         (Some(uid), _) => match edit_base::base_for(extra.as_deref(), stamp.as_deref()) {
             Ok(base) => base,
             Err(_) => {
