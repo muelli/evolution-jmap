@@ -1485,17 +1485,20 @@ const X_JMAP_UID: &CStr = c"X-JMAP-UID";
 
 /// The uid of the event itself, when `UID` has its JMAP id.
 ///
+/// libical gives an `X-` value with its TEXT escapes, and `UID` without them.
+///
 /// # Safety
 ///
 /// `event` must point to a valid `ICalComponent`.
 unsafe fn jmap_uid(event: *mut ICalComponent) -> Option<String> {
     // SAFETY: `event` is valid by contract; `take_string` frees the copy.
-    unsafe {
+    let value = unsafe {
         take_string(e_cal_util_component_dup_x_property(
             event,
             X_JMAP_UID.as_ptr(),
         ))
-    }
+    };
+    value.map(|value| jmap_cal_sync::unescaped_text(&value))
 }
 
 /// Removes each `X-JMAP-UID` of `event`. The save reads the name in any case.

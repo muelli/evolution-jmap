@@ -439,3 +439,21 @@ fn a_cancellation_of_one_date_of_an_event_that_the_user_organises_is_refused() {
     );
     assert_eq!(backend.cached_components(), before);
 }
+
+#[test]
+fn a_cancellation_with_a_backslash_or_a_line_break_in_its_uid_deletes_the_event() {
+    // The uid on the server, and as a message writes it.
+    for (uid, written) in [
+        ("a\\b@example.com", r"a\\b@example.com"),
+        ("a\nb@example.com", r"a\nb@example.com"),
+        ("a, b@example.com", r"a\, b@example.com"),
+    ] {
+        let (server, backend) = series(&[uid]);
+
+        let error = receive(&backend, &message("CANCEL", &event(written)));
+        assert_no_gerror(error, written);
+
+        assert_eq!(on_server(&server), [""; 0], "{written}");
+        assert_eq!(backend.cached_components(), BTreeMap::new(), "{written}");
+    }
+}

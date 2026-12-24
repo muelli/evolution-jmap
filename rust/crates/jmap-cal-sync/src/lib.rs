@@ -166,8 +166,8 @@ pub fn is_import(icalendar: &str) -> bool {
 
 /// The values that the `X-JMAP-UID` lines of `icalendar` can have, for a fast first search.
 ///
-/// Gives each value as written and without the TEXT escapes of RFC 5545 3.3.11.
-/// The caller confirms a match with a real parser.
+/// Gives each value as written and without the TEXT escapes of RFC 5545 3.3.11, each also
+/// without white space at its ends. The caller confirms a match with a real parser.
 pub fn x_jmap_uid_values(icalendar: &str) -> Vec<String> {
     let unfolded = icalendar
         .replace("\r\n ", "")
@@ -186,25 +186,34 @@ pub fn x_jmap_uid_values(icalendar: &str) -> Vec<String> {
             continue;
         };
         let value = value.trim_end_matches('\r');
-        let mut plain = String::with_capacity(value.len());
-        let mut chars = value.chars();
-        while let Some(c) = chars.next() {
-            match (c, chars.clone().next()) {
-                ('\\', Some('n' | 'N')) => {
-                    plain.push('\n');
-                    chars.next();
-                }
-                ('\\', Some(next @ ('\\' | ';' | ','))) => {
-                    plain.push(next);
-                    chars.next();
-                }
-                _ => plain.push(c),
+        let plain = unescaped_text(value);
+        for found in [value, &plain, value.trim(), plain.trim()] {
+            if !values.iter().any(|known| known == found) {
+                values.push(found.to_owned());
             }
         }
-        values.push(value.to_owned());
-        values.push(plain);
     }
     values
+}
+
+/// `value` without the TEXT escapes of RFC 5545 3.3.11.
+pub fn unescaped_text(value: &str) -> String {
+    let mut plain = String::with_capacity(value.len());
+    let mut chars = value.chars();
+    while let Some(c) = chars.next() {
+        match (c, chars.clone().next()) {
+            ('\\', Some('n' | 'N')) => {
+                plain.push('\n');
+                chars.next();
+            }
+            ('\\', Some(next @ ('\\' | ';' | ','))) => {
+                plain.push(next);
+                chars.next();
+            }
+            _ => plain.push(c),
+        }
+    }
+    plain
 }
 
 /// Returns `error` from a create, edit or delete as an [`Unscheduled`] refusal
@@ -1444,10 +1453,10 @@ mod tests {
     #[test]
     fn x_jmap_uid_values_reads_folded_and_escaped_lines() {
         let text = "BEGIN:VEVENT\r\nUID:CE1\r\nx-jmap-uid:a\\;b\r\n \\,c\r\nX-JMAP-UIDS:no\r\n\
-                    X-JMAP-UID;X-A=1:d\r\nSUMMARY:X-JMAP-UID:no\r\nEND:VEVENT\r\n";
+                    X-JMAP-UID;X-A=1:d\r\nSUMMARY:X-JMAP-UID:no\r\nX-JMAP-UID: e\\n\r\nEND:VEVENT\r\n";
         assert_eq!(
             x_jmap_uid_values(text),
-            [r"a\;b\,c", "a;b,c", "d", "d"].map(str::to_owned)
+            [r"a\;b\,c", "a;b,c", "d", r" e\n", " e\n", r"e\n", "e"].map(str::to_owned)
         );
     }
 
