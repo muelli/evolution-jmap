@@ -9,6 +9,8 @@
 
 mod common;
 
+use std::collections::BTreeMap;
+
 use common::Fixture;
 use common::spoil::{Flaw, Spoil, spoiled_client};
 use jmap_book_sync::{Base, BookSync, OnConflict, SyncError};
@@ -308,4 +310,45 @@ fn an_edit_writes_nothing_when_the_answer_is_not_about_the_card() {
         let error = sync.load_contact(bad.as_str()).unwrap_err();
         assert!(is_protocol_error_about(&error, &bad), "{error:?}");
     }
+}
+
+/// A retry answer with no usable `addressBookIds` does not tell that the card moved out.
+#[test]
+fn a_card_with_unknown_membership_is_kept_and_asked_for_again() {
+    for unknown in [Value::Null, json!({})] {
+        let fixture = Fixture::start();
+        let (_, bad, sync, spoil) = two_cards(&fixture);
+        let (state, _) = sync.list_existing().unwrap();
+        fixture.patch(&bad, json!({"name/full": "Ines New"}));
+        spoil.set(bad.as_str(), "uid", json!(7));
+        let tag = sync.get_changes(&state).unwrap().new_state;
+
+        spoil.set(bad.as_str(), "addressBookIds", unknown);
+        let next = sync.get_changes(&tag).unwrap();
+        spoil.clear();
+        let recovered = sync.get_changes(&next.new_state).unwrap();
+
+        assert!(next.changed.is_empty() && next.removed.is_empty());
+        assert_eq!(uids(&recovered.changed), [bad.as_str()]);
+        assert_eq!(recovered.new_state, fixture_state(&fixture));
+    }
+}
+
+fn fixture_state(fixture: &Fixture) -> jmap_proto::State {
+    fixture.client().contact_state(&fixture.account_id).unwrap()
+}
+
+#[test]
+fn a_bad_card_that_moved_to_another_book_is_removed() {
+    let fixture = Fixture::start();
+    let (_, bad, sync, spoil) = two_cards(&fixture);
+    spoil.set(bad.as_str(), "uid", json!(7));
+    let (tag, _) = sync.list_existing().unwrap();
+    fixture.set_address_book_ids(&bad, BTreeMap::from([(fixture.theirs.clone(), true)]));
+
+    spoil.clear();
+    let changes = sync.get_changes(&tag).unwrap();
+
+    assert_eq!(changes.removed, [bad.to_string()]);
+    assert_eq!(changes.new_state, fixture_state(&fixture));
 }

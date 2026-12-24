@@ -222,14 +222,21 @@ pub fn unparsed<K: ObjectKind>(
         .collect()
 }
 
-/// Whether `object` is filed in the collection `own`.
+/// Whether `object` is filed in the collection `own`, or `None` when `object` does not tell.
 ///
 /// The membership property is a set (RFC 8620 §1.5), so a present member is
 /// always `true`. A `false` entry violates this. This refuses that entry, as
 /// `jmap-mail-sync`'s `messages_since` refuses the same `mailboxIds` violation.
 /// No reading of it is safe.
-pub fn holds<K: ObjectKind>(object: &K::Object, own: &Id) -> Result<bool, jmap_client::Error> {
-    match K::membership(object).and_then(|members| members.get(own).copied()) {
+///
+/// An object is always in at least one collection (RFC 9610 §3). Thus an
+/// object with no membership at all is a bad answer, not a move out of `own`.
+pub fn holds<K: ObjectKind>(
+    object: &K::Object,
+    own: &Id,
+) -> Result<Option<bool>, jmap_client::Error> {
+    let members = K::membership(object);
+    match members.and_then(|members| members.get(own).copied()) {
         Some(false) => Err(jmap_client::Error::Protocol(format!(
             "{}/get returned {} with a false-valued {} entry for {}",
             K::TYPE,
@@ -239,8 +246,11 @@ pub fn holds<K: ObjectKind>(object: &K::Object, own: &Id) -> Result<bool, jmap_c
             K::MEMBERSHIP,
             own
         ))),
-        Some(true) => Ok(true),
-        None => Ok(false),
+        Some(true) => Ok(Some(true)),
+        None => {
+            let elsewhere = members.is_some_and(|members| members.values().any(|&member| member));
+            Ok(elsewhere.then_some(false))
+        }
     }
 }
 
@@ -330,10 +340,11 @@ fn is_id(text: &str) -> bool {
 /// reported as removed. Otherwise, Evolution continues to show it.
 /// A **created** object that is not in `own` was never in it, so it is ignored.
 ///
-/// `retry` names the objects that did not parse at an earlier refresh. They
-/// are loaded again, as updated objects. An object that does not parse is in
-/// neither list, so that Evolution keeps its cached copy. Its id goes to the
-/// `retry` of the returned tag, [`Changes::new_state`] (see [`SyncTag`]).
+/// `retry` names the objects that were bad at an earlier refresh. They are
+/// loaded again, as updated objects. An object that does not parse, or that
+/// does not tell its collections, is in neither list, so that Evolution keeps
+/// its cached copy. Its id goes to the `retry` of the returned tag,
+/// [`Changes::new_state`] (see [`SyncTag`]).
 ///
 /// [`jmap_client::Client::all_changes`] normalises the delta across pages,
 /// so no object is both a candidate and a removal. `get` loads the candidates.
@@ -369,10 +380,14 @@ where
         let response = get(&candidates)?;
         for object in &response.list {
             let id = id_of::<K>(object)?;
-            if holds::<K>(object, own)? {
-                changed.push(render(object)?);
-            } else if cached_maybe(id) {
-                removed.push(id.to_string());
+            match holds::<K>(object, own)? {
+                Some(true) => changed.push(render(object)?),
+                Some(false) if cached_maybe(id) => removed.push(id.to_string()),
+                Some(false) => {}
+                None => {
+                    tracing::warn!(id = id.as_str(), "a {} has no {}", K::NOUN, K::MEMBERSHIP);
+                    next_retry.insert(id.clone());
+                }
             }
         }
         // Destroyed between /changes and /get: report only an object that existed before.
@@ -383,7 +398,7 @@ where
                 .filter(|id| cached_maybe(id))
                 .map(Id::to_string),
         );
-        next_retry = unparsed::<K>(&candidates, &response);
+        next_retry.extend(unparsed::<K>(&candidates, &response));
     }
 
     Ok(Changes {
@@ -585,8 +600,8 @@ mod tests {
             membership: Some(BTreeMap::from([(Id::new("other"), true)])),
             ..Default::default()
         };
-        assert!(holds::<TestKind>(&in_own, &own).unwrap());
-        assert!(!holds::<TestKind>(&elsewhere, &own).unwrap());
+        assert_eq!(holds::<TestKind>(&in_own, &own).unwrap(), Some(true));
+        assert_eq!(holds::<TestKind>(&elsewhere, &own).unwrap(), Some(false));
     }
 
     #[test]
@@ -809,6 +824,61 @@ mod tests {
                 .unwrap()
                 .is_some()
         );
+    }
+
+    /// An object with no usable membership tells nothing about its collection.
+    #[test]
+    fn classify_keeps_an_object_with_unknown_membership_for_the_next_refresh() {
+        let own = Id::new("own");
+        for membership in [None, Some(BTreeMap::new())] {
+            let mut delta = ChangeSet::new(State::new("2"));
+            delta.created.insert(Id::new("created"));
+            delta.updated.insert(Id::new("updated"));
+            let objects = ["created", "retried", "updated"].map(|id| TestObject {
+                id: Some(Id::new(id)),
+                membership: membership.clone(),
+                ..Default::default()
+            });
+            let response = GetResponse::new(own.clone(), "2", objects);
+            let changes = classify::<TestKind, _, jmap_client::Error>(
+                delta,
+                &BTreeSet::from([Id::new("retried")]),
+                &own,
+                move |_ids| Ok(response),
+                |_object| Ok("rendered".to_owned()),
+            )
+            .unwrap();
+            assert!(changes.changed.is_empty(), "{:?}", changes.changed);
+            assert!(changes.removed.is_empty(), "{:?}", changes.removed);
+            assert_eq!(
+                SyncTag::parse(&changes.new_state).retry,
+                BTreeSet::from(["created", "retried", "updated"].map(Id::new))
+            );
+        }
+    }
+
+    #[test]
+    fn classify_removes_an_object_that_is_in_another_collection() {
+        let own = Id::new("own");
+        let mut delta = ChangeSet::new(State::new("2"));
+        delta.created.insert(Id::new("created"));
+        delta.updated.insert(Id::new("updated"));
+        let objects = ["created", "retried", "updated"].map(|id| TestObject {
+            id: Some(Id::new(id)),
+            membership: Some(BTreeMap::from([(Id::new("other"), true)])),
+            ..Default::default()
+        });
+        let response = GetResponse::new(own.clone(), "2", objects);
+        let changes = classify::<TestKind, _, jmap_client::Error>(
+            delta,
+            &BTreeSet::from([Id::new("retried")]),
+            &own,
+            move |_ids| Ok(response),
+            |_object| Ok("rendered".to_owned()),
+        )
+        .unwrap();
+        assert_eq!(changes.removed, ["retried", "updated"]);
+        assert_eq!(changes.new_state, State::new("2"));
     }
 
     #[test]
