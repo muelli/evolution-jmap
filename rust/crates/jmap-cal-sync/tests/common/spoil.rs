@@ -1,9 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! A transport that gives chosen objects of each `/get` answer a value of the
-//! wrong type, as a server that sends one bad object. It also records the ids
-//! that each `/get` asks for.
+//! A transport that changes chosen objects of each `/get` answer, as a server
+//! that sends one bad object. It also records the ids that each `/get` asks for.
 
 #![allow(dead_code)]
 
@@ -16,20 +15,81 @@ use jmap_client::transport::{
 use jmap_client::{Client, Credentials};
 use serde_json::Value;
 
-/// The bad values by object id, and the ids of each `/get` request.
+/// What an answer does with an object.
+#[derive(Clone)]
+enum Change {
+    Set(String, Value),
+    LeaveOut,
+    NotFound,
+    Fail,
+}
+
+/// One change to the answers about an object.
+#[derive(Clone)]
+pub struct Flaw {
+    change: Change,
+    only_named: bool,
+    left: usize,
+}
+
+impl Flaw {
+    fn new(change: Change) -> Self {
+        Self {
+            change,
+            only_named: false,
+            left: usize::MAX,
+        }
+    }
+
+    /// The property `property` has the value `value`.
+    pub fn set(property: &str, value: Value) -> Self {
+        Self::new(Change::Set(property.to_owned(), value))
+    }
+
+    /// The answer does not mention the object.
+    pub fn leave_out() -> Self {
+        Self::new(Change::LeaveOut)
+    }
+
+    /// The answer has the object in `notFound`.
+    pub fn not_found() -> Self {
+        Self::new(Change::NotFound)
+    }
+
+    /// The answer that has the object is a `serverFail` error.
+    pub fn fail() -> Self {
+        Self::new(Change::Fail)
+    }
+
+    /// Only the next answer about the object has the flaw.
+    pub fn once(mut self) -> Self {
+        self.left = 1;
+        self
+    }
+
+    /// Only a `/get` that names `properties` has the flaw.
+    pub fn when_named(mut self) -> Self {
+        self.only_named = true;
+        self
+    }
+}
+
+/// The flaws by object id, and the ids of each `/get` request.
 #[derive(Clone, Default)]
 pub struct Spoil {
-    bad: Arc<Mutex<BTreeMap<String, (String, Value)>>>,
+    bad: Arc<Mutex<BTreeMap<String, Flaw>>>,
     asked: Arc<Mutex<Vec<Vec<String>>>>,
 }
 
 impl Spoil {
     /// Gives the property `property` of the object `id` the value `value` in each answer.
     pub fn set(&self, id: &str, property: &str, value: Value) {
-        self.bad
-            .lock()
-            .unwrap()
-            .insert(id.to_owned(), (property.to_owned(), value));
+        self.add(id, Flaw::set(property, value));
+    }
+
+    /// Gives the answers about the object `id` the flaw `flaw`.
+    pub fn add(&self, id: &str, flaw: Flaw) {
+        self.bad.lock().unwrap().insert(id.to_owned(), flaw);
     }
 
     /// Lets each object through unchanged.
@@ -58,9 +118,16 @@ impl Spoil {
         }
     }
 
-    fn spoil(&self, body: &[u8]) -> Option<Vec<u8>> {
+    fn spoil(&self, request: &[u8], body: &[u8]) -> Option<Vec<u8>> {
+        let request = serde_json::from_slice::<Value>(request).ok()?;
+        let named: Vec<&Value> = request["methodCalls"]
+            .as_array()?
+            .iter()
+            .filter(|call| call[1]["properties"].is_array())
+            .map(|call| &call[2])
+            .collect();
         let mut response = serde_json::from_slice::<Value>(body).ok()?;
-        let bad = self.bad.lock().unwrap();
+        let mut bad = self.bad.lock().unwrap();
         for answer in response["methodResponses"].as_array_mut()? {
             if !answer[0]
                 .as_str()
@@ -68,11 +135,38 @@ impl Spoil {
             {
                 continue;
             }
-            for object in answer[1]["list"].as_array_mut().into_iter().flatten() {
-                let id = object["id"].as_str().unwrap_or_default().to_owned();
-                if let Some((property, value)) = bad.get(&id) {
-                    object[property.as_str()] = value.clone();
+            let is_named = named.contains(&&answer[2]);
+            let Some(list) = answer[1]["list"].as_array_mut() else {
+                continue;
+            };
+            let mut not_found = Vec::new();
+            let mut fails = false;
+            list.retain_mut(|object| {
+                let id = object["id"].clone();
+                let Some(flaw) = bad
+                    .get_mut(id.as_str().unwrap_or_default())
+                    .filter(|flaw| flaw.left > 0 && (is_named || !flaw.only_named))
+                else {
+                    return true;
+                };
+                flaw.left -= 1;
+                match &flaw.change {
+                    Change::Set(property, value) => {
+                        object[property.as_str()] = value.clone();
+                        return true;
+                    }
+                    Change::LeaveOut => {}
+                    Change::NotFound => not_found.push(id),
+                    Change::Fail => fails = true,
                 }
+                false
+            });
+            if let Some(answered) = answer[1]["notFound"].as_array_mut() {
+                answered.extend(not_found);
+            }
+            if fails {
+                answer[0] = Value::from("error");
+                answer[1] = serde_json::json!({"type": "serverFail"});
             }
         }
         serde_json::to_vec(&response).ok()
@@ -87,11 +181,12 @@ struct SpoilTransport {
 impl Transport for SpoilTransport {
     fn execute(&self, request: HttpRequest<'_>) -> Result<HttpResponse, TransportError> {
         let api_call = matches!(request.method, HttpMethod::Post);
+        let asked = request.body.unwrap_or_default();
         if api_call {
-            self.spoil.record(request.body.unwrap_or_default());
+            self.spoil.record(asked);
         }
         let mut response = self.inner.execute(request)?;
-        if api_call && let Some(body) = self.spoil.spoil(&response.body) {
+        if api_call && let Some(body) = self.spoil.spoil(asked, &response.body) {
             response.body = body;
         }
         Ok(response)

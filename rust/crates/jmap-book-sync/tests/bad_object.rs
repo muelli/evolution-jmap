@@ -10,10 +10,10 @@
 mod common;
 
 use common::Fixture;
-use common::spoil::{Spoil, spoiled_client};
-use jmap_book_sync::BookSync;
+use common::spoil::{Flaw, Spoil, spoiled_client};
+use jmap_book_sync::{Base, BookSync, OnConflict, SyncError};
 use jmap_proto::Id;
-use serde_json::json;
+use serde_json::{Value, json};
 
 /// Two cards in the book, a sync whose answers `Spoil` changes, and the spoil.
 fn two_cards(fixture: &Fixture) -> (Id, Id, BookSync, Spoil) {
@@ -235,4 +235,77 @@ fn an_edit_of_a_group_keeps_a_member_whose_card_does_not_parse() {
         .unwrap();
 
     assert_eq!(members(&fixture), before);
+}
+
+/// Whether `error` is a protocol error that names `id`.
+fn is_protocol_error_about(error: &SyncError, id: &Id) -> bool {
+    matches!(error, SyncError::Client(jmap_client::Error::Protocol(message)) if message.contains(id.as_str()))
+}
+
+#[test]
+fn a_card_with_a_null_id_does_not_stop_the_listing_and_comes_back() {
+    let fixture = Fixture::start();
+    let (good, bad, sync, spoil) = two_cards(&fixture);
+    let cached = sync.load_contact(bad.as_str()).unwrap().vcard;
+    spoil.set(bad.as_str(), "id", Value::Null);
+
+    let (_, cards) = sync.list_existing().unwrap();
+    assert_eq!(uids(&cards), [good.as_str()]);
+    let (tag, cards) = sync
+        .list_existing_with_earlier(&|id| (id == bad.as_str()).then(|| cached.clone()))
+        .unwrap();
+    let kept = cards.iter().find(|info| info.uid == bad.as_str()).unwrap();
+    assert_eq!(kept.vcard, cached);
+
+    spoil.clear();
+    let changes = sync.get_changes(&tag).unwrap();
+    assert_eq!(uids(&changes.changed), [bad.as_str()]);
+}
+
+#[test]
+fn a_card_with_a_null_id_in_a_delta_is_kept_and_asked_for_again() {
+    let fixture = Fixture::start();
+    let (good, bad, sync, spoil) = two_cards(&fixture);
+    let (state, _) = sync.list_existing().unwrap();
+    fixture.patch(&good, json!({"name/full": "Ada Reinsch-Brandt"}));
+    fixture.patch(&bad, json!({"name/full": "Ines Tollow-Weber"}));
+    spoil.set(bad.as_str(), "id", Value::Null);
+
+    let changes = sync.get_changes(&state).unwrap();
+
+    assert_eq!(uids(&changes.changed), [good.as_str()]);
+    assert!(changes.removed.is_empty(), "{:?}", changes.removed);
+    spoil.clear();
+    let again = sync.get_changes(&changes.new_state).unwrap();
+    assert_eq!(uids(&again.changed), [bad.as_str()]);
+}
+
+/// An answer that does not name the card that the save asked for is no base for a patch.
+#[test]
+fn an_edit_writes_nothing_when_the_answer_is_not_about_the_card() {
+    let fixture = Fixture::start();
+    let (good, bad, sync, spoil) = two_cards(&fixture);
+    let loaded = sync.load_contact(bad.as_str()).unwrap().vcard;
+    let edited = loaded.replace("Ines Tollow", "Ines New");
+    for flaw in [
+        Flaw::set("id", Value::Null),
+        Flaw::set("id", json!(good.as_str())),
+        Flaw::leave_out(),
+    ] {
+        spoil.add(bad.as_str(), flaw);
+        for base in [None, Some(OnConflict::KeepLocal)] {
+            let base = base.map(|on_conflict| Base {
+                vcard: &loaded,
+                on_conflict,
+            });
+            let error = sync
+                .save_contact_since(base, &edited, Some(bad.as_str()))
+                .unwrap_err();
+            assert!(is_protocol_error_about(&error, &bad), "{error:?}");
+            let name = fixture.card(&bad).name.unwrap().full;
+            assert_eq!(name.as_deref(), Some("Ines Tollow"));
+        }
+        let error = sync.load_contact(bad.as_str()).unwrap_err();
+        assert!(is_protocol_error_about(&error, &bad), "{error:?}");
+    }
 }

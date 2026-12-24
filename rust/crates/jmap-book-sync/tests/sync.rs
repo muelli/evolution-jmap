@@ -150,17 +150,16 @@ fn load_contact_reports_a_matched_card_without_an_id_as_a_protocol_violation() {
 }
 
 #[test]
-fn list_existing_reports_a_matched_card_without_an_id_as_a_protocol_violation() {
+fn list_existing_leaves_out_a_matched_card_without_an_id_and_asks_for_it_again() {
     let fixture = Fixture::start();
     let id = fixture.seed(&fixture.ours, "Vera Oldenburg", "vera@example.com");
     fixture.strip_id(&id);
 
-    let error = fixture.sync().list_existing().unwrap_err();
+    let (tag, cards) = fixture.sync().list_existing().unwrap();
 
-    assert!(
-        matches!(&error, jmap_book_sync::SyncError::Client(jmap_client::Error::Protocol(message)) if message.contains("without an id")),
-        "{error:?}"
-    );
+    assert!(cards.is_empty(), "{cards:?}");
+    let retry = jmap_object_sync::SyncTag::parse(&tag).retry;
+    assert_eq!(retry, [id].into());
 }
 
 #[test]

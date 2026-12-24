@@ -134,8 +134,8 @@ impl Client {
     /// get names `alerts` and `recurrenceOverrides` for the events that have
     /// either, and its values replace the first ones if only the texts differ.
     ///
-    /// Each event is parsed on its own: one that does not parse goes to
-    /// [`GetResponse::invalid`], and the others stay usable.
+    /// Each event is parsed on its own: one that does not parse or has no id
+    /// goes to [`GetResponse::invalid`], and the others stay usable.
     pub fn event_get(
         &self,
         account_id: &Id,
@@ -189,6 +189,9 @@ impl Client {
     }
 
     /// Fetch the `iCalendar` member of one event. Stalwart sends it only to a get that names it.
+    ///
+    /// `None` means that the event has no such member or is gone. An answer
+    /// that does not tell is an error, so that a save does not replace the member.
     pub fn event_icalendar_member(&self, account_id: &Id, id: &Id) -> Result<Option<Value>, Error> {
         let response: GetResponse<CalendarEvent> = self.get_chunked(
             &[CAPABILITY_CORE, CAPABILITY_CALENDARS],
@@ -198,11 +201,25 @@ impl Client {
             Some(&["id", "iCalendar"]),
             |event: &CalendarEvent| event.id.as_ref(),
         )?;
-        Ok(response
+        let found = response
             .list
             .into_iter()
-            .next()
-            .and_then(|mut event| event.extra.remove("iCalendar")))
+            .find(|event| event.id.as_ref() == Some(id));
+        let member = match found {
+            Some(mut event) => event.extra.remove("iCalendar"),
+            None if response.not_found.contains(id) => None,
+            None => {
+                return Err(Error::Protocol(format!(
+                    "CalendarEvent/get did not answer for {id}"
+                )));
+            }
+        };
+        match member {
+            None | Some(Value::Null | Value::Object(_)) => Ok(member),
+            Some(_) => Err(Error::Protocol(format!(
+                "CalendarEvent/get returned {id} with an iCalendar member that is not an object"
+            ))),
+        }
     }
 
     /// Fetch all calendar events in the account (`CalendarEvent/get` with `ids: null`, RFC 8620 §5.1, RFC 8984).

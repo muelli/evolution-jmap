@@ -120,8 +120,8 @@ impl Client {
     ///
     /// Splits requests into chunks when the ID count exceeds `maxSizeRequest` or `maxObjectsInGet`.
     /// Always executes at least one call when `ids` is empty to fetch the current state.
-    /// Each card is parsed on its own: one that does not parse goes to
-    /// [`GetResponse::invalid`], and the others stay usable.
+    /// Each card is parsed on its own: one that does not parse or has no id
+    /// goes to [`GetResponse::invalid`], and the others stay usable.
     pub fn contact_get(
         &self,
         account_id: &Id,

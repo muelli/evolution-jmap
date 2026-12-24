@@ -412,7 +412,7 @@ impl BookSync {
             .client
             .contact_get(&self.account_id, std::slice::from_ref(&id))?;
         let state = response.state.clone();
-        let card = jmap_object_sync::only_object::<Cards>(response)?
+        let card = jmap_object_sync::only_object::<Cards>(&id, response)?
             .ok_or_else(|| SyncError::NotFound(uid.to_owned()))?;
         Ok((card, state))
     }

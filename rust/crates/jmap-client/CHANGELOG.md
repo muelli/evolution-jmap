@@ -22,8 +22,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   default is still the built-in list of Mozilla.
   `UreqTransport::with_timeouts_and_roots` and
   `EventSourceSubscription::start_with_roots` do the same without a client.
+- `Client::get_chunked_each` is a `get_chunked` that parses each object on its own.
 
 ### Changed
+- `Client::contact_get` and `Client::event_get` put an object that does not
+  parse or has no `id` in `GetResponse::invalid`. Before, one such object made
+  the call fail or was in `list`.
+- `Client::event_icalendar_member` returns an error if the answer is not about
+  the event. Before, it returned `None`, the same as for an event without the member.
 - `Client::unified_push` uses the WebSocket of a Cyrus server from version 3.14
   on. Before, push was off for each Cyrus server. An older Cyrus holds the lock
   of the user while a push connection is open. The client never uses

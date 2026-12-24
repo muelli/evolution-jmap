@@ -70,6 +70,12 @@ pub struct ServerState {
     /// Whether `CalendarEvent/get` with `properties` null leaves out the
     /// `iCalendar` member of each event, as Stalwart does.
     pub event_ical_only_when_named: bool,
+    /// Whether `CalendarEvent/get` leaves out an id that no event can have,
+    /// instead of naming it in `notFound`, as Stalwart does.
+    pub event_get_omits_foreign_ids: bool,
+    /// Whether `CalendarEvent/get` for the `uid` of an event gives that event
+    /// under its own id, as Cyrus does.
+    pub event_get_finds_uids: bool,
     /// Optional max ids per `Email/query` page. `None` returns all ids.
     pub query_page_size: Option<u64>,
     /// Whether `Email/query` keeps returning capped non-empty pages forever.
@@ -253,6 +259,8 @@ impl ServerState {
             calendar_event_link_uses_file_uri: false,
             alert_ical_only_when_named: false,
             event_ical_only_when_named: false,
+            event_get_omits_foreign_ids: false,
+            event_get_finds_uids: false,
             query_page_size: None,
             query_never_terminates: false,
             query_hides_limit: false,

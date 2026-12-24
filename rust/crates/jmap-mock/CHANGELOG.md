@@ -12,6 +12,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Added
+- `MockServerBuilder::event_get_omits_foreign_ids`: `CalendarEvent/get` leaves
+  an id that no event can have out of the whole answer, as Stalwart does.
+- `MockServerBuilder::event_get_finds_uids`: `CalendarEvent/get` for the `uid` of
+  an event gives that event under its own id, as Cyrus does.
+
 ### Changed
 - `MockServerBuilder::query_page_size` also caps each `Principal/query` page,
   and the capped page reports its `limit`, as RFC 8620 section 5.5 states.

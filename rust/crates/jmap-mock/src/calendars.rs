@@ -82,6 +82,8 @@ pub fn calendar_event_get(
     let calendar_event_link_uses_file_uri = state.calendar_event_link_uses_file_uri;
     let hide_alert_ical = state.alert_ical_only_when_named && request.properties.is_none();
     let hide_event_ical = state.event_ical_only_when_named && request.properties.is_none();
+    let omits_foreign_ids = state.event_get_omits_foreign_ids;
+    let finds_uids = state.event_get_finds_uids;
     let account = account_mut(state, &request.account_id)?;
     let is_owner =
         caller.is_none_or(|caller| account.current_user_principal_id.as_ref() == Some(caller));
@@ -110,7 +112,11 @@ pub fn calendar_event_get(
         }
         Some(ids) => {
             for id in ids {
-                match account.calendar_events.get(id) {
+                let found = account.calendar_events.get(id).or_else(|| {
+                    let mut events = account.calendar_events.iter().map(|(_, event)| event);
+                    events.find(|event| finds_uids && event.uid.as_deref() == Some(id.as_str()))
+                });
+                match found {
                     Some(event) => {
                         if !is_owner {
                             let caller_id = caller.expect("caller is Some for non-owner");
@@ -128,6 +134,7 @@ pub fn calendar_event_get(
                         }
                         list.push(event);
                     }
+                    None if omits_foreign_ids && !is_event_id(id) => {}
                     None => not_found.push(id.clone()),
                 }
             }
@@ -169,6 +176,13 @@ pub fn calendar_event_get(
         &GetResponse::new(request.account_id, account.calendar_events.state(), list)
             .with_not_found(not_found),
     )
+}
+
+/// Whether `id` has the form of the event ids that this server gives.
+fn is_event_id(id: &Id) -> bool {
+    id.as_str()
+        .strip_prefix("CE")
+        .is_some_and(|number| number.parse::<u64>().is_ok())
 }
 
 fn readable_calendar_event(account: &AccountState, event: &CalendarEvent, caller: &Id) -> bool {

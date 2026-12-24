@@ -10,10 +10,10 @@
 mod common;
 
 use common::Fixture;
-use common::spoil::{Spoil, spoiled_client};
-use jmap_cal_sync::CalSync;
+use common::spoil::{Flaw, Spoil, spoiled_client};
+use jmap_cal_sync::{Base, CalSync, Itip, OnConflict, SyncError};
 use jmap_proto::Id;
-use serde_json::json;
+use serde_json::{Value, json};
 
 /// Two events in the calendar, a sync whose answers `Spoil` changes, and the spoil.
 fn two_events(fixture: &Fixture) -> (Id, Id, CalSync, Spoil) {
@@ -215,4 +215,92 @@ fn a_bad_event_without_a_string_id_comes_back_when_it_parses() {
     spoil.clear();
     let changes = sync.get_changes(&tag).unwrap();
     assert_eq!(uids(&changes.changed), vec![bad.as_str()]);
+}
+
+/// Whether `error` is a protocol error that names `id`.
+fn is_protocol_error_about(error: &SyncError, id: &Id) -> bool {
+    matches!(error, SyncError::Client(jmap_client::Error::Protocol(message)) if message.contains(id.as_str()))
+}
+
+#[test]
+fn an_event_with_a_null_id_does_not_stop_the_listing_and_comes_back() {
+    let fixture = Fixture::start();
+    let (good, bad, sync, spoil) = two_events(&fixture);
+    let cached = sync.load_component(bad.as_str()).unwrap().icalendar;
+    spoil.set(bad.as_str(), "id", Value::Null);
+
+    let (_, events) = sync.list_existing().unwrap();
+    assert_eq!(uids(&events), [good.as_str()]);
+    let (tag, events) = sync
+        .list_existing_with_earlier(&|id| (id == bad.as_str()).then(|| cached.clone()))
+        .unwrap();
+    let kept = events.iter().find(|info| info.uid == bad.as_str()).unwrap();
+    assert_eq!(kept.icalendar, cached);
+
+    spoil.clear();
+    let changes = sync.get_changes(&tag).unwrap();
+    assert_eq!(uids(&changes.changed), [bad.as_str()]);
+}
+
+#[test]
+fn an_event_with_a_null_id_in_a_delta_is_kept_and_asked_for_again() {
+    let fixture = Fixture::start();
+    let (good, bad, sync, spoil) = two_events(&fixture);
+    let (state, _) = sync.list_existing().unwrap();
+    fixture.patch(&good, json!({"title": "Standup (short)"}));
+    fixture.patch(&bad, json!({"title": "Board review (moved)"}));
+    spoil.set(bad.as_str(), "id", Value::Null);
+
+    let changes = sync.get_changes(&state).unwrap();
+
+    assert_eq!(uids(&changes.changed), [good.as_str()]);
+    assert!(changes.removed.is_empty(), "{:?}", changes.removed);
+    spoil.clear();
+    let again = sync.get_changes(&changes.new_state).unwrap();
+    assert_eq!(uids(&again.changed), [bad.as_str()]);
+}
+
+/// An answer that does not name the event that the save asked for is no base for a patch.
+#[test]
+fn an_edit_writes_nothing_when_the_answer_is_not_about_the_event() {
+    let fixture = Fixture::start();
+    let (good, bad, sync, spoil) = two_events(&fixture);
+    let loaded = sync.load_component(bad.as_str()).unwrap().icalendar;
+    let edited = loaded.replace("Board review", "Board lunch");
+    for flaw in [
+        Flaw::set("id", Value::Null),
+        Flaw::set("id", json!(good.as_str())),
+        Flaw::leave_out(),
+    ] {
+        spoil.add(bad.as_str(), flaw);
+        for base in [None, Some(OnConflict::KeepLocal)] {
+            let base = base.map(|on_conflict| Base {
+                icalendar: &loaded,
+                on_conflict,
+            });
+            let error = sync
+                .save_component_since(base, &edited, Some(bad.as_str()), Itip::Send)
+                .unwrap_err();
+            assert!(is_protocol_error_about(&error, &bad), "{error:?}");
+            assert_eq!(fixture.event(&bad).title.as_deref(), Some("Board review"));
+        }
+        let error = sync.load_component(bad.as_str()).unwrap_err();
+        assert!(is_protocol_error_about(&error, &bad), "{error:?}");
+    }
+}
+
+/// The delete asks who organises the meeting. No answer must not count as "somebody else".
+#[test]
+fn a_delete_without_an_answer_about_the_event_deletes_nothing() {
+    let fixture = Fixture::start();
+    let (_, bad, sync, spoil) = two_events(&fixture);
+    let sync = sync.with_server_scheduling(true);
+    spoil.add(bad.as_str(), Flaw::leave_out());
+
+    let error = sync
+        .remove_component_with(bad.as_str(), Itip::Suppress)
+        .unwrap_err();
+
+    assert!(is_protocol_error_about(&error, &bad), "{error:?}");
+    assert_eq!(fixture.event(&bad).title.as_deref(), Some("Board review"));
 }

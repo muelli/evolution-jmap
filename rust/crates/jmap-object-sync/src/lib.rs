@@ -170,29 +170,38 @@ pub fn id_of<K: ObjectKind>(object: &K::Object) -> Result<&Id, jmap_client::Erro
     })
 }
 
-/// The one object of a `/get` for one id, or `None` when the server does not have it.
+/// The object of a `/get` for only `id`, or `None` when the server does not have it.
 ///
-/// An object that does not parse is a protocol error, not a missing object.
-/// Thus a save never overwrites it on the server and never creates a copy.
+/// An answer that neither gives the object `id` nor names it as not found is a
+/// protocol error, not a missing object. Thus a save never overwrites the
+/// object on the server and never creates a copy.
 pub fn only_object<K: ObjectKind>(
+    id: &Id,
     response: GetResponse<K::Object>,
 ) -> Result<Option<K::Object>, jmap_client::Error> {
-    if let Some(object) = response.list.into_iter().next() {
-        return Ok(Some(object));
+    let found = response
+        .list
+        .into_iter()
+        .find(|object| K::id(object) == Some(id));
+    if found.is_some() {
+        return Ok(found);
     }
     match response.invalid.first() {
         Some(bad) => Err(jmap_client::Error::Protocol(format!(
-            "{}/get returned {} that does not parse, id {}: {}",
+            "{}/get for {id} returned {} that is not usable: {}",
             K::TYPE,
             K::A_NOUN,
-            bad.id.as_ref().map_or("<no id>", Id::as_str),
             bad.reason
         ))),
-        None => Ok(None),
+        None if response.not_found.contains(id) => Ok(None),
+        None => Err(jmap_client::Error::Protocol(format!(
+            "{}/get did not answer for {id}",
+            K::TYPE
+        ))),
     }
 }
 
-/// The ids of `requested` that `response` neither gives as a parsed object nor names as not found.
+/// The ids of `requested` that `response` neither gives as a usable object nor names as not found.
 ///
 /// Each object that does not parse is one of them, also one without a usable
 /// `id`: its id is the one that the answer does not account for.
@@ -780,6 +789,26 @@ mod tests {
         .unwrap();
         assert_eq!(changes.removed, ["gone"]);
         assert_eq!(changes.new_state, State::new("3"));
+    }
+
+    #[test]
+    fn only_object_accepts_no_answer_about_another_id() {
+        let asked = Id::new("asked");
+        let answer = |id: &str| {
+            let object = TestObject {
+                id: Some(Id::new(id)),
+                ..Default::default()
+            };
+            GetResponse::new(Id::new("account"), "1", [object])
+        };
+        assert!(only_object::<TestKind>(&asked, answer("other")).is_err());
+        let gone = answer("other").with_not_found([asked.clone()]);
+        assert!(only_object::<TestKind>(&asked, gone).unwrap().is_none());
+        assert!(
+            only_object::<TestKind>(&asked, answer("asked"))
+                .unwrap()
+                .is_some()
+        );
     }
 
     #[test]

@@ -18,6 +18,7 @@ exclude = [
     "mutants-equivalent.md",
     "ci/",
     "tests/package_contents.rs",
+    "tests/event_get_by_uid.rs",
     "tests/readme.rs",
     "tests/jscalendar_rfc8984_conformance.rs",
     "tests/contact_query_sorting.rs",

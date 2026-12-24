@@ -83,7 +83,7 @@ pub struct GetResponse<T> {
     /// Ids from the request `ids` that do not exist.
     #[serde(default)]
     pub not_found: Vec<Id>,
-    /// The objects of `list` that do not parse as `T`.
+    /// The objects of `list` that do not parse as `T`, or that have no `id`.
     ///
     /// Serde never fills this field. A client that parses each object on its
     /// own puts a bad object here, so that the other objects stay usable.
@@ -91,13 +91,13 @@ pub struct GetResponse<T> {
     pub invalid: Vec<InvalidObject>,
 }
 
-/// An object of a `Foo/get` answer that does not parse as its type.
+/// An object of a `Foo/get` answer that does not parse as its type or has no `id`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct InvalidObject {
     /// The `id` of the object, if it has one as a string.
     pub id: Option<Id>,
-    /// Why the object does not parse. This names properties, never their values.
+    /// Why the object is not usable. This names properties, never their values.
     pub reason: String,
 }
 

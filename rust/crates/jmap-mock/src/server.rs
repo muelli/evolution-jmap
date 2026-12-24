@@ -95,6 +95,10 @@ pub struct Faults {
     /// Leave the `iCalendar` member of each event out of a `CalendarEvent/get`
     /// that names no properties.
     pub event_ical_only_when_named: bool,
+    /// Leave an id that no event can have out of the whole `CalendarEvent/get` answer.
+    pub event_get_omits_foreign_ids: bool,
+    /// Answer a `CalendarEvent/get` for an event `uid` with the event.
+    pub event_get_finds_uids: bool,
     /// Keep paginated `Email/query` responses non-terminating.
     pub query_never_terminates: bool,
     /// Omit `limit` from capped query pages.
@@ -402,6 +406,22 @@ impl MockServerBuilder {
     /// Stalwart does. A get that names `iCalendar` returns the member.
     pub fn event_ical_only_when_named(mut self) -> Self {
         self.faults.event_ical_only_when_named = true;
+        self
+    }
+
+    /// Leave an id that no event of this server can have, such as an iCalendar
+    /// `UID`, out of the whole `CalendarEvent/get` answer, as Stalwart does.
+    /// It is not in `notFound`, against RFC 8620 section 5.1.
+    pub fn event_get_omits_foreign_ids(mut self) -> Self {
+        self.faults.event_get_omits_foreign_ids = true;
+        self
+    }
+
+    /// Answer a `CalendarEvent/get` for the `uid` of an event with that event,
+    /// as Cyrus does. The event has its own id, and `notFound` does not name
+    /// the requested one.
+    pub fn event_get_finds_uids(mut self) -> Self {
+        self.faults.event_get_finds_uids = true;
         self
     }
 
@@ -862,6 +882,8 @@ impl MockServerBuilder {
         state.calendar_event_link_uses_file_uri = self.faults.calendar_event_link_uses_file_uri;
         state.alert_ical_only_when_named = self.faults.alert_ical_only_when_named;
         state.event_ical_only_when_named = self.faults.event_ical_only_when_named;
+        state.event_get_omits_foreign_ids = self.faults.event_get_omits_foreign_ids;
+        state.event_get_finds_uids = self.faults.event_get_finds_uids;
         state.query_page_size = self.query_page_size;
         state.query_never_terminates = self.faults.query_never_terminates;
         state.query_hides_limit = self.faults.query_hides_limit;

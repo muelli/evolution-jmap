@@ -499,7 +499,7 @@ impl CalSync {
     /// identifier that it has. [`CalSync::get_changes`] reports an event that
     /// moved out as removed, so loads do not fail for it.
     ///
-    /// When no event has `uid` as its id, this loads the event of this calendar
+    /// When the server gives no event with `uid` as its id, this loads the event of this calendar
     /// with `uid` as its JSCalendar `uid`. Evolution looks up the event of an
     /// invitation mail by the iCalendar `UID` of the mail. The answer names the
     /// event by its id, and EDS keeps it under that id.
@@ -515,10 +515,12 @@ impl CalSync {
     ) -> Result<ComponentInfo, SyncError> {
         tracing::trace!(uid, "load_component_sync");
         let event = match self.fetch(uid) {
-            Err(SyncError::NotFound(_)) => {
-                let id = self
-                    .holding(uid)?
-                    .ok_or_else(|| SyncError::NotFound(uid.to_owned()))?;
+            // Stalwart and Cyrus do not name an iCalendar `UID` in `notFound`.
+            Err(
+                missing @ (SyncError::NotFound(_)
+                | SyncError::Client(jmap_client::Error::Protocol(_))),
+            ) => {
+                let id = self.holding(uid)?.ok_or(missing)?;
                 self.fetch(&id)?
             }
             fetched => fetched?,
@@ -1216,7 +1218,7 @@ impl CalSync {
             .client
             .event_get(&self.account_id, std::slice::from_ref(&id))?;
         let state = response.state.clone();
-        let event = jmap_object_sync::only_object::<Events>(response)?
+        let event = jmap_object_sync::only_object::<Events>(&id, response)?
             .ok_or_else(|| SyncError::NotFound(uid.to_owned()))?;
         Ok((event, state))
     }

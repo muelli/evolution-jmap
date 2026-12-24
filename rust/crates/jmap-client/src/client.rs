@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use jmap_proto::Id;
 use jmap_proto::error::{MethodError, RequestError, SetError};
-use jmap_proto::methods::{GetRequest, GetResponse, SetRequest, SetResponse};
+use jmap_proto::methods::{GetRequest, GetResponse, InvalidObject, SetRequest, SetResponse};
 use jmap_proto::request::{Invocation, Request};
 use jmap_proto::response::Response;
 use jmap_proto::session::{self, Session};
@@ -1379,8 +1379,8 @@ impl Client {
 
     /// [`Client::get_chunked`], with each object of `list` parsed on its own.
     ///
-    /// An object that does not parse goes to [`GetResponse::invalid`], and a
-    /// warning names its id and the reason. The other objects stay in `list`.
+    /// An object that does not parse or has no id goes to [`GetResponse::invalid`],
+    /// and a warning names its id and the reason. The other objects stay in `list`.
     pub fn get_chunked_each<T: DeserializeOwned>(
         &self,
         using: &[&str],
@@ -1406,18 +1406,21 @@ impl Client {
         let mut list = Vec::with_capacity(response.list.len());
         let mut invalid = Vec::new();
         for each in response.list {
-            match each {
-                Each::Parsed(object) => list.push(object),
-                Each::Invalid(bad) => {
-                    tracing::warn!(
-                        method,
-                        id = bad.id.as_ref().map_or("<no id>", Id::as_str),
-                        reason = bad.reason.as_str(),
-                        "an object of the answer does not parse and is left out"
-                    );
-                    invalid.push(bad);
+            let bad = match each {
+                Each::Parsed(object) if id_of(&object).is_some() => {
+                    list.push(object);
+                    continue;
                 }
-            }
+                Each::Parsed(_) => InvalidObject::new(None, "the object came without an id"),
+                Each::Invalid(bad) => bad,
+            };
+            tracing::warn!(
+                method,
+                id = bad.id.as_ref().map_or("<no id>", Id::as_str),
+                reason = bad.reason.as_str(),
+                "an object of the answer is not usable and is left out"
+            );
+            invalid.push(bad);
         }
         let mut parsed = GetResponse::new(response.account_id, response.state, list)
             .with_not_found(response.not_found);
