@@ -12,6 +12,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Changed
+- `MockServerBuilder::query_page_size` also caps each `Principal/query` page,
+  and the capped page reports its `limit`, as RFC 8620 section 5.5 states.
+  `query_hides_limit` applies to it too.
+
 ## [0.9.0] - 2026-12-22
 
 ### Changed

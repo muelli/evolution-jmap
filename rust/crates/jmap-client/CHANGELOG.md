@@ -14,6 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `Client::principal_query_page` takes a `QueryRequest` and gives the whole
+  `QueryResponse`, so a caller can see that the server has more matches.
 - `cyrus_push_is_safe` tells if a Cyrus server is new enough for push.
 - `RootCertificates` and `ClientBuilder::root_certificates` set the certificate
   authorities that a client trusts, for HTTP, EventSource and WebSocket. The

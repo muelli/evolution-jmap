@@ -47,7 +47,14 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   as on the server, except for the case of ASCII letters. Now a
   non-ASCII letter in another case, such as `JÜRGEN` for `jürgen`, and a
   domain in its ASCII form, such as `xn--bcher-kva.example` for
-  `bücher.example`, also find the delegate.
+  `bücher.example`, also find the delegate, and so does an accent that is
+  a character of its own. If the server finds people by a part of an
+  address, the page compares the address with those of all of them. Then
+  nobody gets access when two people have the address in different
+  spellings, or when that list of people is too long to check (more than
+  10,000) or not complete. A message says to pick the person with Find.
+  If the server finds only whole addresses and compares their exact case,
+  the page cannot see another spelling. The Sharing page does the same.
 - The Sharing and Subscriptions pages showed a folder, address book or
   calendar name from the server with its text direction characters, so a
   name could show part of a path in the wrong order. Now these pages remove

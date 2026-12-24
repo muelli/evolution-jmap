@@ -23,8 +23,11 @@ use jmap_proto::calendars::{Calendar, CalendarRights};
 use jmap_proto::contacts::{AddressBook, AddressBookRights};
 use jmap_proto::error::method::{FORBIDDEN, UNKNOWN_METHOD};
 use jmap_proto::mail::{Mailbox, MailboxRights, role};
+use jmap_proto::methods::QueryRequest;
 use jmap_proto::principals::{Principal, PrincipalQueryFilter};
+use jmap_proto::session::{CAPABILITY_CORE, CAPABILITY_PRINCIPALS};
 use jmap_proto::text::escape_pointer_segment;
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 /// Build the `shareWith` patch (RFC 8620 §5.3 PatchObject) that grants `rights`
@@ -531,12 +534,97 @@ pub fn search_principals(
         }
         Err(error) => return Err(error),
     };
+    let (principals, _) = directory_entries(client, account_id, &ids)?;
+    Ok(PrincipalSearch::Found(principals))
+}
+
+const PRINCIPALS: &[&str] = &[CAPABILITY_CORE, CAPABILITY_PRINCIPALS];
+
+/// The largest directory that [`every_address`] downloads.
+const MAX_DIRECTORY: u64 = 10_000;
+
+/// The id, name and address of a principal. A name or address that is not a
+/// string counts as absent, so that one bad entry does not hide the others.
+#[derive(Deserialize)]
+struct DirectoryEntry {
+    id: Id,
+    #[serde(default)]
+    name: Value,
+    #[serde(default)]
+    email: Value,
+}
+
+/// The [`DirectoryEntry`] principals for `ids`, and whether the server answered for each id.
+fn directory_entries(
+    client: &Client,
+    account_id: &Id,
+    ids: &[Id],
+) -> Result<(Vec<Principal>, bool), Error> {
     if ids.is_empty() {
-        return Ok(PrincipalSearch::Found(vec![]));
+        return Ok((vec![], true));
     }
-    Ok(PrincipalSearch::Found(
-        client.principal_get(account_id, &ids)?,
-    ))
+    let answer = client.get_chunked_each(
+        PRINCIPALS,
+        "Principal/get",
+        account_id,
+        ids,
+        Some(&["id", "name", "email"]),
+        |entry: &DirectoryEntry| Some(&entry.id),
+    )?;
+    let listed = answer.list.iter().map(|entry| &entry.id);
+    let answered: BTreeSet<&Id> = listed.chain(&answer.not_found).collect();
+    let complete = ids.iter().all(|id| answered.contains(id));
+    let principals = answer.list.into_iter().map(|entry| {
+        let mut principal =
+            Principal::new(entry.name.as_str().unwrap_or_default()).with_id(entry.id);
+        principal.email = entry.email.as_str().map(str::to_owned);
+        principal
+    });
+    Ok((principals.collect(), complete))
+}
+
+/// Every principal that the server finds by a part of an address, or `None` if
+/// the list is not complete.
+///
+/// An id without an answer from `Principal/get` makes the list not complete: it
+/// can be another spelling of the address.
+///
+/// RFC 9670 section 2.4.1 matches substrings and does not define the case. A
+/// search for `@` finds each address in any case. A server that looks up whole
+/// addresses, as Stalwart does in any case, finds nothing.
+pub fn every_address(client: &Client, account_id: &Id) -> Result<Option<Vec<Principal>>, Error> {
+    let mut ids = BTreeSet::new();
+    let mut state = None;
+    loop {
+        let request = QueryRequest::new(account_id.clone())
+            .filter(PrincipalQueryFilter::default().text("@"))
+            .position(ids.len() as i64)
+            .calculate_total();
+        let page = match client.principal_query_page(&request) {
+            Ok(page) => page,
+            Err(Error::Method(_)) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let (before, added) = (ids.len(), page.ids.len());
+        ids.extend(page.ids);
+        let count = ids.len() as u64;
+        // A repeated id or a new state means that the pages do not fit together.
+        let fits = ids.len() == before + added
+            && *state.get_or_insert_with(|| page.query_state.clone()) == page.query_state;
+        if !fits || page.total.unwrap_or(count).max(count) > MAX_DIRECTORY {
+            return Ok(None);
+        }
+        // Without a total, only an empty page is the end.
+        if page.total.map_or(added == 0, |total| count >= total) {
+            break;
+        }
+        if added == 0 {
+            return Ok(None);
+        }
+    }
+    let ids: Vec<Id> = ids.into_iter().collect();
+    let (principals, complete) = directory_entries(client, account_id, &ids)?;
+    Ok(complete.then_some(principals))
 }
 
 /// Describes a write that failed to share or delegate with `principal_id`

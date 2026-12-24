@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: evolution-jmap\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-24 01:16+0000\n"
+"POT-Creation-Date: 2026-12-24 14:36+0000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -18,7 +18,7 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 
 #. TRANSLATORS: shown when a contact could not be saved because of its picture. %1$s is the picture's size, such as "1.2 MB".
-#: rust/crates/jmap-backend-book/src/ops.rs:492
+#: rust/crates/jmap-backend-book/src/ops.rs:496
 #, c-format
 msgid ""
 "The server cannot store a contact with a picture this large (%1$s), so the "
@@ -511,20 +511,26 @@ msgstr ""
 msgid "Uses an OAuth 2.0 access token to connect to the JMAP server."
 msgstr ""
 
-#: rust/crates/jmap-ui/src/delegates/io.rs:205
+#: rust/crates/jmap-ui/src/delegates/io.rs:213
 msgid ""
 "this server cannot look up an address; use Find to search for the principal"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/delegates/io.rs:226
-msgid "no principal has this address; use Find to search by name"
+#: rust/crates/jmap-ui/src/delegates/io.rs:233
+msgid ""
+"could not check the whole directory for this address; use Find to pick the "
+"principal"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/delegates/io.rs:231
+#: rust/crates/jmap-ui/src/delegates/io.rs:311
 msgid "more than one principal has this address; use Find to pick one"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/delegates/io.rs:236
+#: rust/crates/jmap-ui/src/delegates/io.rs:318
+msgid "no principal has this address; use Find to search by name"
+msgstr ""
+
+#: rust/crates/jmap-ui/src/delegates/io.rs:323
 msgid "the server did not send an id for this principal"
 msgstr ""
 
@@ -698,11 +704,11 @@ msgid "_Cancel"
 msgstr ""
 
 #. TRANSLATORS: the reason of a refused share when the server sent no readable reason.
-#: rust/crates/jmap-ui/src/delegation.rs:558
+#: rust/crates/jmap-ui/src/delegation.rs:646
 msgid "the server gave no reason."
 msgstr ""
 
-#: rust/crates/jmap-ui/src/delegation.rs:562
+#: rust/crates/jmap-ui/src/delegation.rs:650
 #, c-format
 msgid ""
 "the server refused to share with the id \"%1$s\": %2$s Check the id, or use "

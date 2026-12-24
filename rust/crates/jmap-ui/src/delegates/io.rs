@@ -24,6 +24,7 @@ use crate::delegation::{
     PrincipalSearch,
 };
 use crate::link::{self, AccountLink};
+use crate::unicode::composed;
 
 /// What the load found: the delegates, whether the account's session offers
 /// either capability `shareWith` delegation needs, and a best-effort
@@ -197,8 +198,9 @@ pub fn search(link: &AccountLink, text: &str) -> Result<PrincipalSearch, String>
 /// (item 185(b)). The field used to take only a principal id; typing an
 /// address into it failed the write with the server's "Invalid account id".
 /// Anything with no `@` is already an id, the manual-entry fallback item 164
-/// shipped with; anything with one is looked up by [`search`] and resolved
-/// to the one principal whose email matches it exactly.
+/// shipped with; anything with one is looked up by [`search`] and in the
+/// directory ([`delegation::every_address`]), and resolved to the one principal
+/// with that address (see `same_address`). It refuses rather than guesses.
 pub fn resolve_principal(link: &AccountLink, text: &str) -> Result<Id, String> {
     if !text.contains('@') {
         return Ok(Id::new(text));
@@ -214,16 +216,39 @@ pub fn resolve_principal(link: &AccountLink, text: &str) -> Result<Id, String> {
             PrincipalSearch::Found(found) => principals.extend(found),
         }
     }
+    // A server that compares the exact case hides another spelling of the address.
+    let directory = link
+        .call(|client| {
+            match client
+                .session()
+                .resolve_primary_account(CAPABILITY_PRINCIPALS)
+            {
+                Some(account_id) => delegation::every_address(client, account_id),
+                None => Ok(None),
+            }
+        })
+        .map_err(|error| link::describe(&error))?;
+    let Some(directory) = directory else {
+        return Err(translate(
+            c"could not check the whole directory for this address; use Find to pick the principal",
+        ));
+    };
+    principals.extend(directory);
     pick_by_email(principals, text)
 }
 
-/// Query strings to send for an email address: the typed text first, plus the
+/// Query strings to send for an email address: the typed text first, then its
+/// [`composed`] form if that is different, plus the
 /// ASCII and Unicode spellings of its domain when either spells the domain
 /// differently (for example `anna@xn--bcher-kva.example` alongside
 /// `anna@bücher.example`). A directory that matches literal text only can then
 /// still find the principal regardless of which domain form it stores.
 fn address_queries(text: &str) -> Vec<String> {
     let mut queries = vec![text.to_owned()];
+    let text = composed(text);
+    if text != queries[0] {
+        queries.push(text.clone());
+    }
     let Some((local, domain)) = text.rsplit_once('@') else {
         return queries;
     };
@@ -298,24 +323,33 @@ fn pick_by_email(
         .ok_or_else(|| translate(c"the server did not send an id for this principal"))
 }
 
-/// Whether `a` and `b` are the same address: the local part in any case, and
-/// the domain in its ASCII form (RFC 5890), also in any case.
+/// `text` for a comparison that ignores the case and the encoding of accents.
+fn folded(text: &str) -> String {
+    composed(&text.to_lowercase())
+}
+
+/// Whether `a` and `b` are the same address: the [`folded`] local part, and
+/// the domain in its ASCII form (RFC 5890) in any case.
 fn same_address(a: &str, b: &str) -> bool {
     match (a.rsplit_once('@'), b.rsplit_once('@')) {
         (Some((a_local, a_domain)), Some((b_local, b_domain))) => {
-            a_local.to_lowercase() == b_local.to_lowercase()
+            folded(a_local) == folded(b_local)
                 && ascii_host(a_domain).eq_ignore_ascii_case(&ascii_host(b_domain))
         }
-        _ => a.to_lowercase() == b.to_lowercase(),
+        _ => folded(a) == folded(b),
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use jmap_client::transport::{
+        HttpRequest, HttpResponse, Transport, TransportError, UreqTransport,
+    };
     use jmap_client::{Client, Credentials};
     use jmap_mock::MockServer;
     use jmap_proto::Id;
     use jmap_proto::principals::Principal;
+    use serde_json::{Value, json};
 
     use super::{grant, load, resolve_principal, revoke, search};
     use crate::delegation::{
@@ -329,6 +363,61 @@ mod tests {
         let client = Client::connect(server.origin(), Credentials::none()).unwrap();
         let features = AccountFeatures::from_session(&client.session()).unwrap();
         AccountLink::without_refresh(client, features)
+    }
+
+    type Edit = fn(&mut Value);
+
+    /// Changes the method calls of each request and the answers to them.
+    struct Rewrite {
+        inner: UreqTransport,
+        calls: Edit,
+        answers: Edit,
+    }
+
+    impl Transport for Rewrite {
+        fn execute(&self, request: HttpRequest<'_>) -> Result<HttpResponse, TransportError> {
+            let Some(body) = request.body else {
+                return self.inner.execute(request);
+            };
+            let mut body: Value = serde_json::from_slice(body).unwrap();
+            for call in body["methodCalls"].as_array_mut().unwrap() {
+                (self.calls)(call);
+            }
+            let body = body.to_string();
+            let mut response = self.inner.execute(HttpRequest {
+                body: Some(body.as_bytes()),
+                ..request
+            })?;
+            let mut answer: Value = serde_json::from_slice(&response.body).unwrap();
+            for method in answer["methodResponses"].as_array_mut().unwrap() {
+                (self.answers)(method);
+            }
+            response.body = answer.to_string().into_bytes();
+            Ok(response)
+        }
+    }
+
+    fn rewritten_link_to(server: &MockServer, calls: Edit, answers: Edit) -> AccountLink {
+        let client = Client::builder()
+            .transport(Rewrite {
+                inner: UreqTransport::default(),
+                calls,
+                answers,
+            })
+            .connect(server.origin(), Credentials::none())
+            .unwrap();
+        let features = AccountFeatures::from_session(&client.session()).unwrap();
+        AccountLink::without_refresh(client, features)
+    }
+
+    /// Seeds one principal for each of `emails` and gives their ids.
+    fn seed(server: &MockServer, emails: &[&str]) -> Vec<Id> {
+        server.with_account_mut(server.account_id(), |a| {
+            emails
+                .iter()
+                .map(|email| a.seed_principal(Principal::new("Someone").with_email(*email)))
+                .collect()
+        })
     }
 
     #[test]
@@ -919,7 +1008,262 @@ mod tests {
     }
 
     #[test]
-    fn address_queries_adds_other_domain_spelling_only_for_idn() {
+    fn resolve_principal_finds_an_address_stored_in_another_case() {
+        for (stored, typed) in [
+            ("jürgen@example.org", "JÜRGEN@example.org"),
+            ("JÜRGEN@example.org", "jürgen@example.org"),
+            ("Bob@Example.ORG", "bob@example.org"),
+            ("jürgen@Bücher.Example", "Jürgen@xn--bcher-kva.example"),
+        ] {
+            let server = MockServer::builder().start();
+            let ids = seed(&server, &["other@example.org", stored]);
+
+            let resolved = resolve_principal(&link_to(&server), typed);
+
+            assert_eq!(resolved, Ok(ids[1].clone()), "{stored} typed as {typed}");
+        }
+    }
+
+    #[test]
+    fn resolve_principal_reports_ambiguity_for_addresses_in_another_case() {
+        for (stored, typed) in [
+            (
+                ["jürgen@bücher.example", "JÜRGEN@bücher.example"],
+                "jürgen@xn--bcher-kva.example",
+            ),
+            (["bob@example.org", "bob@Example.org"], "bob@example.org"),
+            (["bob@example.org", "BOB@example.org"], "Bob@example.org"),
+        ] {
+            let server = MockServer::builder().start();
+            seed(&server, &stored);
+
+            let error = resolve_principal(&link_to(&server), typed).unwrap_err();
+
+            assert!(error.contains("more than one"), "{typed}: {error}");
+        }
+    }
+
+    #[test]
+    fn resolve_principal_matches_an_accent_in_one_or_two_characters() {
+        let spellings = [
+            "j\u{fc}rgen@example.org",
+            "ju\u{308}rgen@example.org",
+            "JU\u{308}RGEN@example.org",
+        ];
+        for (stored, typed) in [(0, 1), (1, 0), (2, 0), (0, 2)] {
+            let server = MockServer::builder().start();
+            let ids = seed(&server, &[spellings[stored], "jurgen@example.org"]);
+            let link = link_to(&server);
+            let resolved = resolve_principal(&link, spellings[typed]);
+            assert_eq!(resolved, Ok(ids[0].clone()), "{stored} {typed}");
+
+            seed(&server, &[spellings[typed]]);
+            let error = resolve_principal(&link, spellings[typed]).unwrap_err();
+            assert!(error.contains("more than one"), "{error}");
+        }
+
+        let server = MockServer::builder().start();
+        let ids = seed(&server, &["anna@b\u{fc}cher.example"]);
+        let resolved = resolve_principal(&link_to(&server), "anna@bu\u{308}cher.example");
+        assert_eq!(resolved, Ok(ids[0].clone()));
+    }
+
+    #[test]
+    fn resolve_principal_skips_a_person_without_a_readable_address() {
+        let server = MockServer::builder().start();
+        let ids = seed(
+            &server,
+            &["bob@example.org", "list@x", "null@x", "number@x", "no@x"],
+        );
+        let link = rewritten_link_to(
+            &server,
+            |_| {},
+            |answer| {
+                if answer[0] != "Principal/get" {
+                    return;
+                }
+                for principal in answer[1]["list"].as_array_mut().unwrap() {
+                    match principal["email"].as_str().unwrap() {
+                        "list@x" => principal["email"] = json!(["bob@example.org"]),
+                        "null@x" => principal["email"] = json!(null),
+                        "number@x" => principal["email"] = json!(5),
+                        "no@x" => drop(principal.as_object_mut().unwrap().remove("email")),
+                        _ => {}
+                    }
+                }
+            },
+        );
+        assert_eq!(
+            resolve_principal(&link, "bob@example.org"),
+            Ok(ids[0].clone())
+        );
+    }
+
+    #[test]
+    fn resolve_principal_reads_the_address_of_a_person_with_an_unreadable_name() {
+        let server = MockServer::builder().start();
+        seed(&server, &["bob@example.org", "BOB@example.org"]);
+        let link = rewritten_link_to(
+            &server,
+            |_| {},
+            |answer| {
+                if answer[0] == "Principal/get" {
+                    for principal in answer[1]["list"].as_array_mut().unwrap() {
+                        principal["name"] = json!(["Bob"]);
+                    }
+                }
+            },
+        );
+        let error = resolve_principal(&link, "bob@example.org").unwrap_err();
+        assert!(error.contains("more than one"), "{error}");
+    }
+
+    #[test]
+    fn resolve_principal_reads_every_page_of_the_directory() {
+        for hides_limit in [false, true] {
+            let mut builder = MockServer::builder().query_page_size(2);
+            if hides_limit {
+                builder = builder.query_hides_limit();
+            }
+            let server = builder.start();
+            let ids = seed(
+                &server,
+                &["a@x.org", "b@x.org", "bob@x.org", "c@x.org", "ANNA@x.org"],
+            );
+            let link = link_to(&server);
+            assert_eq!(resolve_principal(&link, "anna@x.org"), Ok(ids[4].clone()));
+
+            seed(&server, &["d@x.org", "BOB@x.org"]);
+            let error = resolve_principal(&link, "bob@x.org").unwrap_err();
+            assert!(error.contains("more than one"), "{error}");
+
+            let error = resolve_principal(&link, "carl@x.org").unwrap_err();
+            assert!(error.contains("no principal"), "{error}");
+        }
+    }
+
+    #[test]
+    fn resolve_principal_refuses_when_the_directory_list_is_not_complete() {
+        let answers: [(&str, Edit); 6] = [
+            ("the total is larger than the list", |answer| {
+                if answer[0] == "Principal/query" {
+                    answer[1]["total"] = json!(3);
+                }
+            }),
+            ("the total is too large", |answer| {
+                if answer[0] == "Principal/query" {
+                    answer[1]["total"] = json!(1_000_000);
+                }
+            }),
+            ("the pages repeat and there is no total", |answer| {
+                if answer[0] == "Principal/query" {
+                    answer[1]["ids"] = json!(["P1"]);
+                    answer[1].as_object_mut().unwrap().remove("total");
+                }
+            }),
+            ("the list changes between two pages", |answer| {
+                if answer[0] == "Principal/query" {
+                    answer[1]["queryState"] = answer[1]["position"].to_string().into();
+                    answer[1].as_object_mut().unwrap().remove("total");
+                }
+            }),
+            ("an object is missing", |answer| {
+                if answer[0] == "Principal/get" {
+                    let list = answer[1]["list"].as_array_mut().unwrap();
+                    list.retain(|principal| principal["email"] != "BOB@example.org");
+                }
+            }),
+            ("an object repeats in the place of another", |answer| {
+                if answer[0] == "Principal/get" {
+                    let list = answer[1]["list"].as_array_mut().unwrap();
+                    *list = vec![list[0].clone(); list.len()];
+                }
+            }),
+        ];
+        for (reason, rewrite) in answers {
+            let server = MockServer::builder().start();
+            seed(&server, &["bob@example.org", "BOB@example.org"]);
+            let link = rewritten_link_to(&server, |_| {}, rewrite);
+
+            let error = resolve_principal(&link, "bob@example.org").unwrap_err();
+
+            assert!(error.contains("whole directory"), "{reason}: {error}");
+        }
+    }
+
+    #[test]
+    fn resolve_principal_does_not_download_a_very_large_directory() {
+        let server = MockServer::builder().start();
+        seed(&server, &["bob@example.org"]);
+        seed(&server, &["other@example.org"; 10_000]);
+
+        let error = resolve_principal(&link_to(&server), "bob@example.org").unwrap_err();
+
+        assert!(error.contains("whole directory"), "{error}");
+        let calls = server.method_calls();
+        let principal: Vec<&String> = calls.iter().filter(|c| c.starts_with("Pr")).collect();
+        assert_eq!(
+            principal,
+            ["Principal/query", "Principal/get", "Principal/query"]
+        );
+    }
+
+    #[test]
+    fn resolve_principal_refuses_when_the_server_refuses_to_list_the_directory() {
+        let server = MockServer::builder().start();
+        seed(&server, &["bob@example.org"]);
+        let link = rewritten_link_to(
+            &server,
+            |call| {
+                if call[1]["filter"]["text"] == "@" {
+                    call[1]["filter"] = json!("too short");
+                }
+            },
+            |_| {},
+        );
+
+        let error = resolve_principal(&link, "bob@example.org").unwrap_err();
+
+        assert!(error.contains("whole directory"), "{error}");
+    }
+
+    /// Stalwart finds a whole address in any case, and nothing for a part of one.
+    #[test]
+    fn resolve_principal_trusts_a_server_that_looks_up_whole_addresses() {
+        let server = MockServer::builder().start();
+        let ids = seed(&server, &["jürgen@example.org", "other@example.org"]);
+        let link = rewritten_link_to(
+            &server,
+            |call| {
+                if let Some(text) = call[1]["filter"]["text"].as_str() {
+                    let text = match text.starts_with('@') {
+                        true => "nothing".to_owned(),
+                        false => text.to_lowercase(),
+                    };
+                    call[1]["filter"]["text"] = text.into();
+                }
+            },
+            |_| {},
+        );
+
+        assert_eq!(
+            resolve_principal(&link, "JÜRGEN@example.org"),
+            Ok(ids[0].clone())
+        );
+        assert_eq!(
+            resolve_principal(&link, "ju\u{308}rgen@example.org"),
+            Ok(ids[0].clone())
+        );
+        let gets = |calls: Vec<String>| calls.iter().filter(|c| *c == "Principal/get").count();
+        assert_eq!(
+            gets(server.method_calls()),
+            2,
+            "only the match is downloaded"
+        );
+    }
+
+    #[test]
+    fn address_queries_adds_only_other_spellings() {
         assert_eq!(
             super::address_queries("bob@example.com"),
             vec!["bob@example.com"]
@@ -942,6 +1286,14 @@ mod tests {
                 "anna@BÜCHER.example",
                 "anna@xn--bcher-kva.example",
                 "anna@bücher.example"
+            ]
+        );
+        assert_eq!(
+            super::address_queries("bo\u{308}b@bu\u{308}cher.example"),
+            vec![
+                "bo\u{308}b@bu\u{308}cher.example",
+                "b\u{f6}b@b\u{fc}cher.example",
+                "b\u{f6}b@xn--bcher-kva.example"
             ]
         );
         assert_eq!(super::address_queries("anna@"), vec!["anna@"]);

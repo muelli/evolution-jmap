@@ -191,7 +191,17 @@ impl Client {
         filter: PrincipalQueryFilter,
     ) -> Result<Vec<Id>, Error> {
         let request = QueryRequest::new(account_id.clone()).filter(filter);
-        let arguments = self.single_call_expecting(USING, "Principal/query", &request, |err| {
+        Ok(self.principal_query_page(&request)?.ids)
+    }
+
+    /// As [`Self::principal_query`], with the paging arguments of `request`.
+    ///
+    /// The response has the `total` and `limit` that tell if the server has more matches.
+    pub fn principal_query_page(
+        &self,
+        request: &QueryRequest<PrincipalQueryFilter>,
+    ) -> Result<QueryResponse, Error> {
+        let arguments = self.single_call_expecting(USING, "Principal/query", request, |err| {
             matches!(
                 err,
                 Error::Method(method_error)
@@ -199,8 +209,7 @@ impl Client {
                         || method_error.error_type == jmap_proto::error::method::UNKNOWN_METHOD
             )
         })?;
-        let response: QueryResponse = serde_json::from_value(arguments)?;
-        Ok(response.ids)
+        Ok(serde_json::from_value(arguments)?)
     }
 
     /// Request incremental changes for principals (`Principal/changes`, RFC 9670 §2.2).
