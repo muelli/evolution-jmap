@@ -4518,7 +4518,8 @@ fn read_vevent(
     event.event_type = Some("Event".to_owned());
     // Top-level version is set in [`ical_to_event`] (jscalendarbis §3.1.2).
     event.version = None;
-    event.uid = text(X_JMAP_UID);
+    // libical writes this line without the escape of `;`, which then splits the value.
+    event.uid = component_entry(vevent, X_JMAP_UID).map(|entry| entry_texts(entry).join(";"));
     // Server metadata fields are not read from the document.
     event.created = None;
     event.updated = None;

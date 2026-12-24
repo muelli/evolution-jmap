@@ -20,6 +20,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ### Fixed
 - `ical_to_event` dropped an organizer or a guest whose address has a Unicode space
   at an edge, for example a no-break space. It now removes the space.
+- `ical_to_event` read a `;` without an escape in `X-JMAP-UID` as a `,`, so the event
+  got a different uid. libical writes this line without the escape.
 
 ## [0.9.1] - 2026-12-23
 
