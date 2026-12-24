@@ -295,8 +295,10 @@ pub fn visible_text(text: &str) -> Option<String> {
 /// visible.
 ///
 /// Each character stays, so two different addresses never look the same. A
-/// character that a reader cannot see shows as `[U+XXXX]`. A joiner between two
-/// visible non-ASCII characters stays, because the Persian and Indic scripts need it.
+/// character that a reader cannot see shows as `[U+XXXX]`, and a literal `[`
+/// before `U+` shows as `[U+005B]` so literal marker text cannot match an
+/// invisible character. A joiner between two visible non-ASCII characters
+/// stays, because the Persian and Indic scripts need it.
 pub fn visible_address(address: &str) -> Option<String> {
     let address = address.trim();
     if !address.contains(is_visible) {
@@ -310,7 +312,9 @@ pub fn visible_address(address: &str) -> Option<String> {
             && at > 0
             && script_letter(chars.get(at - 1))
             && script_letter(chars.get(at + 1));
-        if c == ' ' || is_visible(c) || joins_word {
+        let starts_marker =
+            c == '[' && chars.get(at + 1) == Some(&'U') && chars.get(at + 2) == Some(&'+');
+        if !starts_marker && (c == ' ' || is_visible(c) || joins_word) {
             shown.push(c);
         } else {
             shown.push_str(&format!("[U+{:04X}]", u32::from(c)));
@@ -852,6 +856,81 @@ mod tests {
         assert_eq!(
             listing, None,
             "a server failure must not be read as an empty listing"
+        );
+    }
+
+    fn decode_visible_address(shown: &str) -> String {
+        let mut decoded = String::new();
+        let mut rest = shown;
+        while !rest.is_empty() {
+            if let Some(after) = rest.strip_prefix("[U+") {
+                let end = after.find(']').expect("marker closes with ]");
+                let code =
+                    u32::from_str_radix(&after[..end], 16).expect("marker holds uppercase hex");
+                decoded.push(char::from_u32(code).expect("marker holds a valid Unicode scalar"));
+                rest = &after[end + 1..];
+            } else {
+                let c = rest.chars().next().unwrap();
+                decoded.push(c);
+                rest = &rest[c.len_utf8()..];
+            }
+        }
+        decoded
+    }
+
+    #[test]
+    fn visible_address_escapes_literal_marker_syntax_so_distinct_addresses_never_collide() {
+        let cases = [
+            "\"a\u{200b}b\"@example.org",
+            "\"a[U+200B]b\"@example.org",
+            "\"a[U+005B]U+200B]b\"@example.org",
+            "\"a[U+005B]b\"@example.org",
+            "\"a[\u{200b}]b\"@example.org",
+            "\"a[[U+200B]]b\"@example.org",
+            "\"a[U+\u{200b}]b\"@example.org",
+            "\"a[U+\"@example.org",
+            "\"a[U+005B]U+\"@example.org",
+            "\"a[u+200b]b\"@example.org",
+            "\"a[1]b\"@example.org",
+            "alice@[2001:db8::1]",
+            "a\u{202e}b@example.org",
+            "a[U+202E]b@example.org",
+            "a\u{e0061}b@example.org",
+            "a[U+E0061]b@example.org",
+            "\u{645}\u{6cc}\u{200c}\u{62e}\u{648}@example.org",
+            "\"a  b\"@example.org",
+            "\"a b\"@example.org",
+        ];
+
+        let mut outputs = std::collections::BTreeSet::new();
+        for address in cases {
+            let shown = visible_address(address).expect("address has visible characters");
+            assert_eq!(
+                decode_visible_address(&shown),
+                address,
+                "visible_address must stay invertible for {address:?} (got {shown:?})"
+            );
+            assert!(
+                outputs.insert(shown.clone()),
+                "collision on {shown:?} for {address:?}"
+            );
+        }
+
+        assert_eq!(
+            visible_address("alice@[2001:db8::1]").as_deref(),
+            Some("alice@[2001:db8::1]")
+        );
+        assert_eq!(
+            visible_address("\"a[u+200b]b\"@example.org").as_deref(),
+            Some("\"a[u+200b]b\"@example.org")
+        );
+        assert_eq!(
+            visible_address("\"a[Ua]b\"@example.org").as_deref(),
+            Some("\"a[Ua]b\"@example.org")
+        );
+        assert_eq!(
+            visible_address("\"a[+200B]b\"@example.org").as_deref(),
+            Some("\"a[+200B]b\"@example.org")
         );
     }
 }

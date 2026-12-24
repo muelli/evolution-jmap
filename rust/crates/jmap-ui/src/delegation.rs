@@ -1370,6 +1370,26 @@ mod tests {
     }
 
     #[test]
+    fn principal_label_distinguishes_literal_marker_text_from_an_invisible_character() {
+        let label = |email| principal_label("Lee", Some(email)).unwrap();
+        let invisible = label("\"a\u{200b}b\"@example.org");
+        let literal = label("\"a[U+200B]b\"@example.org");
+        assert_ne!(invisible, literal);
+        assert_eq!(invisible, "Lee <\"a[U+200B]b\"@example.org>");
+        assert_eq!(literal, "Lee <\"a[U+005B]U+200B]b\"@example.org>");
+        assert_ne!(literal, label("\"a[U+005B]U+200B]b\"@example.org"));
+        assert_ne!(
+            label("\"a[\u{200b}]b\"@example.org"),
+            label("\"a[[U+200B]]b\"@example.org")
+        );
+        assert_eq!(
+            label("alice@[2001:db8::1]"),
+            "Lee <alice@[2001:db8::1]>",
+            "ordinary square brackets stay unchanged"
+        );
+    }
+
+    #[test]
     fn principal_label_is_none_with_neither_name_nor_email() {
         assert_eq!(principal_label("", None), None);
         assert_eq!(principal_label("  ", Some("  ")), None);
