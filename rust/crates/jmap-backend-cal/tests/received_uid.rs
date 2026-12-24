@@ -238,6 +238,21 @@ fn an_exported_event_can_still_be_imported() {
 }
 
 #[test]
+fn a_message_with_the_event_of_the_cache_still_reaches_that_event() {
+    // Evolution sends this for an answer from the calendar view.
+    let (server, backend) = series(&[TEAM]);
+    let cached = exported(JMAP_ID, TEAM);
+
+    let error = receive(&backend, &message("REQUEST", &cached));
+    assert_no_gerror(error, "receive_objects REQUEST");
+    assert_eq!(on_server(&server), [TEAM]);
+
+    let error = receive(&backend, &message("CANCEL", &cached));
+    assert_no_gerror(error, "receive_objects CANCEL");
+    assert!(on_server(&server).is_empty());
+}
+
+#[test]
 fn an_invitation_to_a_new_event_still_creates_it() {
     let (server, backend) = series(&[TEAM]);
 
