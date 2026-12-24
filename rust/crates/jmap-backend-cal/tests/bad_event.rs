@@ -64,30 +64,45 @@ fn force_full_listing(backend: &LiveCalBackend) {
     unsafe { e_cal_meta_backend_set_sync_tag(backend.raw, c"not-a-state".as_ptr()) };
 }
 
+/// The cached components without their `DTSTAMP`. A refresh writes the event that parses
+/// again, and its `DTSTAMP` is the time of the refresh.
+fn cached_without_stamp(backend: &LiveCalBackend) -> BTreeMap<String, String> {
+    backend
+        .cached_components()
+        .into_iter()
+        .map(|(key, ics)| {
+            let lines = ics
+                .split("\r\n")
+                .filter(|line| !line.starts_with("DTSTAMP:"));
+            (key, lines.collect::<Vec<_>>().join("\r\n"))
+        })
+        .collect()
+}
+
 #[test]
 fn a_full_listing_keeps_the_cached_series_of_an_event_that_does_not_parse() {
     let (_server, backend, single, series, spoil) = cached_events();
-    let before = backend.cached_components();
+    let before = cached_without_stamp(&backend);
     assert_eq!(before.len(), 3, "{:?}", before.keys());
     spoil.set(series.as_str(), "sequence", json!(-1));
     force_full_listing(&backend);
 
     backend.refresh();
 
-    assert_eq!(backend.cached_components(), before);
+    assert_eq!(cached_without_stamp(&backend), before);
     assert!(before.keys().any(|key| key.starts_with(single.as_str())));
 }
 
 #[test]
 fn a_full_listing_keeps_the_cached_copy_of_a_single_event_that_does_not_parse() {
     let (_server, backend, single, _, spoil) = cached_events();
-    let before = backend.cached_components();
+    let before = cached_without_stamp(&backend);
     spoil.set(single.as_str(), "showWithoutTime", json!("yes"));
     force_full_listing(&backend);
 
     backend.refresh();
 
-    assert_eq!(backend.cached_components(), before);
+    assert_eq!(cached_without_stamp(&backend), before);
 }
 
 #[test]
