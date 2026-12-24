@@ -11,6 +11,11 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 `0.8.2-rc2` (2026-12-16) is the second.
 `0.8.2-rc3` (2026-12-22) is the third.
 
+- In the Sharing list, two folders whose names differed only by a
+  leading space (such as `Work/Old` and `Work/ Old`) or that shared the
+  same displayed path looked the same. Now segment spaces stay intact,
+  and collections of the same kind with the same shown name also show
+  their id.
 - A guest whose name ended in a backslash could lose its address or
   disappear when an event was opened or saved. Now the address and the
   rest of the line stay intact, and an unedited guest stays unchanged on

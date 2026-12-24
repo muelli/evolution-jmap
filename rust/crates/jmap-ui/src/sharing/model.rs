@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use jmap_collection_sync::resources::shown_name;
+use jmap_collection_sync::resources::{shown_name, visible_text};
 use jmap_mail_sync::folder::{FolderInfo, FolderTree};
 use jmap_proto::Id;
 use jmap_proto::calendars::{Calendar, CalendarRights};
@@ -151,7 +151,7 @@ fn mail_folder_paths(mailboxes: &[Mailbox]) -> BTreeMap<Id, String> {
     let Ok(tree) = FolderTree::from_mailboxes(mailboxes) else {
         return paths;
     };
-    let shown = |folder: &FolderInfo| shown_name(folder.display_name.trim(), &folder.id);
+    let shown = |folder: &FolderInfo| shown_name(&folder.display_name, &folder.id);
     let mut pending: Vec<(&FolderInfo, String)> = tree
         .roots()
         .iter()
@@ -195,7 +195,7 @@ pub fn build_collections(
             .as_ref()
             .and_then(|rights| rights.may_share)
             .unwrap_or(true);
-        let name = shown_name(book.name.trim(), &id);
+        let name = shown_name(&book.name, &id);
         collections.push(SharedCollection {
             kind: CollectionKind::AddressBook,
             id,
@@ -224,7 +224,7 @@ pub fn build_collections(
             .as_ref()
             .and_then(|rights| rights.may_share)
             .unwrap_or(true);
-        let name = shown_name(calendar.name.trim(), &id);
+        let name = shown_name(&calendar.name, &id);
         collections.push(SharedCollection {
             kind: CollectionKind::Calendar,
             id,
@@ -256,7 +256,7 @@ pub fn build_collections(
             .unwrap_or(true);
         let name = match paths.get(&id) {
             Some(path) => path.clone(),
-            None => shown_name(mailbox.name.trim(), &id),
+            None => shown_name(&mailbox.name, &id),
         };
         collections.push(SharedCollection {
             kind: CollectionKind::MailFolder,
@@ -267,6 +267,7 @@ pub fn build_collections(
         });
     }
 
+    disambiguate_names(&mut collections);
     collections.sort_by(|a, b| {
         a.kind
             .cmp(&b.kind)
@@ -274,6 +275,38 @@ pub fn build_collections(
             .then_with(|| a.id.cmp(&b.id))
     });
     collections
+}
+
+/// Appends each collection's id when two rows of the same kind would look
+/// identical on screen. Repeats if an appended id collides with another
+/// row's literal name.
+fn disambiguate_names(collections: &mut [SharedCollection]) {
+    let mut tagged = vec![false; collections.len()];
+    loop {
+        let mut counts: BTreeMap<(CollectionKind, String), usize> = BTreeMap::new();
+        let keys: Vec<(CollectionKind, String)> = collections
+            .iter()
+            .map(|c| {
+                let key = visible_text(&c.name).unwrap_or_else(|| c.name.clone());
+                (c.kind, key)
+            })
+            .collect();
+        for key in &keys {
+            *counts.entry(key.clone()).or_insert(0) += 1;
+        }
+        let mut changed = false;
+        for (idx, key) in keys.into_iter().enumerate() {
+            if counts[&key] > 1 && !tagged[idx] {
+                let id = collections[idx].id.clone();
+                collections[idx].name.push_str(&format!(" ({id})"));
+                tagged[idx] = true;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
 }
 
 /// Returns every distinct principal ID referenced in any collection's
@@ -376,6 +409,82 @@ mod tests {
         assert_eq!(name("M1"), Some("Work/M1"));
         assert_eq!(name("M2"), Some("Work/M2"));
         assert_eq!(name("M3"), Some("Q/Old"));
+    }
+
+    #[test]
+    fn a_child_folder_with_a_leading_space_stays_distinct_from_its_sibling() {
+        let parent = Mailbox::new("Work").with_id("P");
+        let plain = Mailbox::new("Old").with_id("A").with_parent_id("P");
+        let spaced = Mailbox::new(" Old").with_id("B").with_parent_id("P");
+        let collections = build_collections(&[], &[], &[parent, plain, spaced]);
+        let name = |id: &str| {
+            collections
+                .iter()
+                .find(|c| c.id.as_str() == id)
+                .map(|c| c.name.as_str())
+        };
+        assert_ne!(name("A"), name("B"));
+        assert_eq!(name("A"), Some("Work/Old"));
+        assert_eq!(name("B"), Some("Work/ Old"));
+    }
+
+    #[test]
+    fn two_rows_of_one_kind_with_the_same_text_show_their_ids() {
+        let parent = Mailbox::new("Work").with_id("P");
+        let child = Mailbox::new("Old").with_id("M2").with_parent_id("P");
+        let slash_root = Mailbox::new("Work/Old").with_id("M1");
+        let pre_tagged = Mailbox::new("Work/Old (M1)").with_id("M3");
+        let blank_child = Mailbox::new("\u{200b}").with_id("M4").with_parent_id("P");
+        let id_named_child = Mailbox::new("M4").with_id("M5").with_parent_id("P");
+        let trailing_space = Mailbox::new("Old ").with_id("M6").with_parent_id("P");
+        let invisible_suffix = Mailbox::new("Old\u{200b}")
+            .with_id("M7")
+            .with_parent_id("P");
+
+        let mut book = AddressBook::new("Team");
+        book.id = Some(Id::new("AB1"));
+        let mut cal_one = Calendar::new("Team");
+        cal_one.id = Some(Id::new("C1"));
+        let mut cal_two = Calendar::new("Team");
+        cal_two.id = Some(Id::new("C2"));
+
+        let collections = build_collections(
+            &[book],
+            &[cal_one, cal_two],
+            &[
+                parent,
+                child,
+                slash_root,
+                pre_tagged,
+                blank_child,
+                id_named_child,
+                trailing_space,
+                invisible_suffix,
+            ],
+        );
+        let name = |id: &str| {
+            collections
+                .iter()
+                .find(|c| c.id.as_str() == id)
+                .map(|c| c.name.as_str())
+        };
+
+        assert_eq!(name("AB1"), Some("Team"));
+        assert_eq!(name("C1"), Some("Team (C1)"));
+        assert_eq!(name("C2"), Some("Team (C2)"));
+        assert_eq!(name("M1"), Some("Work/Old (M1)"));
+        assert_eq!(name("M2"), Some("Work/Old (M2)"));
+        assert_eq!(name("M3"), Some("Work/Old (M1) (M3)"));
+        assert_eq!(name("M4"), Some("Work/M4 (M4)"));
+        assert_eq!(name("M5"), Some("Work/M4 (M5)"));
+        assert_eq!(name("M6"), Some("Work/Old  (M6)"));
+        assert_eq!(name("M7"), Some("Work/Old\u{200b} (M7)"));
+
+        let unique_labels: BTreeSet<(CollectionKind, &str)> = collections
+            .iter()
+            .map(|c| (c.kind, c.name.as_str()))
+            .collect();
+        assert_eq!(unique_labels.len(), collections.len());
     }
 
     #[test]
