@@ -10,13 +10,15 @@
 
 use std::borrow::Cow;
 use std::ptr;
+use std::sync::OnceLock;
+#[cfg(feature = "testing")]
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use gio_sys::{
-    g_settings_get_strv, g_settings_new_full, g_settings_schema_has_key,
+    GSettings, g_settings_get_strv, g_settings_new_full, g_settings_schema_has_key,
     g_settings_schema_source_get_default, g_settings_schema_source_lookup, g_settings_schema_unref,
 };
 use glib_sys::{GTRUE, g_strfreev};
-use gobject_sys::g_object_unref;
 use jmap_backend_core::marshal::read_string;
 use jmap_mail_sync::Keywords;
 
@@ -108,43 +110,88 @@ pub(crate) fn without_removed_labels(
 /// The tags of the labels in Evolution's settings. Empty when Evolution's
 /// schema is not installed.
 fn label_tags() -> Vec<String> {
+    let Some(settings) = mail_settings() else {
+        return Vec::new();
+    };
+    let mut tags = Vec::new();
+    // SAFETY: live settings with this key. The caller owns the array.
+    let labels = unsafe { g_settings_get_strv(settings, c"labels".as_ptr()) };
+    // SAFETY: a NULL-terminated array of strings, live until it is freed below.
+    unsafe {
+        let mut label = labels;
+        while !(*label).is_null() {
+            if let Some(text) = read_string(*label) {
+                tags.extend(tag_of(&text).map(str::to_owned));
+            }
+            label = label.add(1);
+        }
+    }
+    // SAFETY: this function owns the array and does not use it again.
+    unsafe { g_strfreev(labels) };
+    tags
+}
+
+/// Evolution's mail settings, made once for the process.
+///
+/// A new object for each row costs a schema lookup, and with dconf two D-Bus
+/// messages. A read from this object still gives the current value. Its change
+/// signals go to the main context of the first caller, and no code connects to them.
+fn mail_settings() -> Option<*mut GSettings> {
+    static SETTINGS: OnceLock<Option<MailSettings>> = OnceLock::new();
+    SETTINGS
+        .get_or_init(open_mail_settings)
+        .as_ref()
+        .map(|settings| settings.0)
+}
+
+/// A `GSettings` object that lives until the process ends.
+struct MailSettings(*mut GSettings);
+
+// SAFETY: a read of a key does not change the object (GLib
+// `g_settings_read_from_backend`), and the object is never freed. Each read goes
+// to the default backend, which a new object for each read used too.
+unsafe impl Send for MailSettings {}
+// SAFETY: as for `Send`. No code writes through this object.
+unsafe impl Sync for MailSettings {}
+
+/// Makes the settings object for the `labels` key, or `None` when the schema
+/// or the key is not installed.
+fn open_mail_settings() -> Option<MailSettings> {
     // SAFETY: no arguments. GLib keeps the source.
     let source = unsafe { g_settings_schema_source_get_default() };
     if source.is_null() {
-        return Vec::new();
+        return None;
     }
     // SAFETY: a live source. This function owns the schema that it returns.
     let schema = unsafe {
         g_settings_schema_source_lookup(source, c"org.gnome.evolution.mail".as_ptr(), GTRUE)
     };
     if schema.is_null() {
-        return Vec::new();
+        return None;
     }
-    let mut tags = Vec::new();
+    let mut settings = None;
     // SAFETY: a live schema.
     if unsafe { g_settings_schema_has_key(schema, c"labels".as_ptr()) } != 0 {
-        // SAFETY: a live schema. NULL selects the default backend and path.
-        let settings = unsafe { g_settings_new_full(schema, ptr::null_mut(), ptr::null()) };
-        // SAFETY: live settings with this key. The caller owns the array.
-        let labels = unsafe { g_settings_get_strv(settings, c"labels".as_ptr()) };
-        // SAFETY: a NULL-terminated array of strings, live until it is freed below.
-        unsafe {
-            let mut label = labels;
-            while !(*label).is_null() {
-                if let Some(text) = read_string(*label) {
-                    tags.extend(tag_of(&text).map(str::to_owned));
-                }
-                label = label.add(1);
-            }
-        }
-        // SAFETY: this function owns the array and does not use it again.
-        unsafe { g_strfreev(labels) };
-        // SAFETY: this function owns the settings and does not use them again.
-        unsafe { g_object_unref(settings.cast()) };
+        // SAFETY: a live schema. NULL selects the default backend and path. The
+        // object keeps its own reference to the schema.
+        let made = unsafe { g_settings_new_full(schema, ptr::null_mut(), ptr::null()) };
+        #[cfg(feature = "testing")]
+        SETTINGS_MADE.fetch_add(1, Ordering::Relaxed);
+        settings = Some(MailSettings(made));
     }
     // SAFETY: this function owns the schema and does not use it again.
     unsafe { g_settings_schema_unref(schema) };
-    tags
+    settings
+}
+
+/// The count of the `GSettings` objects that this module made.
+#[cfg(feature = "testing")]
+static SETTINGS_MADE: AtomicUsize = AtomicUsize::new(0);
+
+/// The count of the `GSettings` objects that this module made. Only for tests.
+#[cfg(feature = "testing")]
+pub fn settings_made() -> usize {
+    SETTINGS_MADE.load(Ordering::Relaxed)
 }
 
 /// The tag in one entry of the setting, `<name>:<colour>|<tag>`. Only the

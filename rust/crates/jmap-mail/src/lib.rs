@@ -190,6 +190,9 @@ pub mod synchronize;
 pub mod transfer;
 pub mod transport;
 
+#[cfg(feature = "testing")]
+pub use labels::settings_made as label_settings_made;
+
 // Test binaries initialise the parent classes before their tests start threads.
 #[cfg(feature = "testing")]
 jmap_backend_core::initialise_parents_before_main!(

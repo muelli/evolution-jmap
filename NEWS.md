@@ -11,6 +11,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 `0.8.2-rc2` (2026-12-16) is the second.
 `0.8.2-rc3` (2026-12-22) is the third.
 
+- A folder with many messages that carry a label with a non-ASCII name
+  opened slowly: each message made a new settings object to find the
+  tag of the label. Now the provider makes that object once.
 - When the server refused a share and gave a blank reason, the message
   showed the raw error type of the server, which could reverse the text
   after it. Now the message shows that type only as plain text, or says
