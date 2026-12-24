@@ -421,3 +421,20 @@ fn a_cancellation_of_a_new_series_with_a_moved_date_changes_nothing() {
     assert_eq!(on_server(&server), [""; 0]);
     assert_eq!(backend.cached_components(), BTreeMap::new());
 }
+
+#[test]
+fn a_cancellation_of_one_date_of_an_event_that_the_user_organises_is_refused() {
+    let (server, backend) = series_by(&[TEAM], true);
+    let before = backend.cached_components();
+
+    let cancel = occurrence(TEAM, "20261116T090000", "20261116T090000");
+    let error = receive(&backend, &message("CANCEL", &cancel));
+    assert_client_error(error, E_CLIENT_ERROR_PERMISSION_DENIED);
+
+    let overrides = overrides(&server, TEAM);
+    assert!(
+        !overrides.contains_key("2026-11-16T09:00:00"),
+        "{overrides:?}"
+    );
+    assert_eq!(backend.cached_components(), before);
+}
