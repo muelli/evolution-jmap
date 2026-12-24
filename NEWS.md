@@ -55,6 +55,13 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   10,000) or not complete. A message says to pick the person with Find.
   If the server finds only whole addresses and compares their exact case,
   the page cannot see another spelling. The Sharing page does the same.
+- When you looked for an address with Find on the Delegates or Sharing
+  page, a server that compares the exact case showed only one of two
+  people whose addresses differ in case. Now Find also compares the
+  address with those of all people that the server finds by a part of an
+  address. A message says when the list is not complete. Two people with
+  the same name and address also show their ids, and a character that you
+  cannot see in an address shows as its code.
 - The Sharing and Subscriptions pages showed a folder, address book or
   calendar name from the server with its text direction characters, so a
   name could show part of a path in the wrong order. Now these pages remove

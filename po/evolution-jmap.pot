@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: evolution-jmap\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-24 14:36+0000\n"
+"POT-Creation-Date: 2026-12-24 14:38+0000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -511,26 +511,26 @@ msgstr ""
 msgid "Uses an OAuth 2.0 access token to connect to the JMAP server."
 msgstr ""
 
-#: rust/crates/jmap-ui/src/delegates/io.rs:213
+#: rust/crates/jmap-ui/src/delegates/io.rs:266
 msgid ""
 "this server cannot look up an address; use Find to search for the principal"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/delegates/io.rs:233
+#: rust/crates/jmap-ui/src/delegates/io.rs:269
 msgid ""
 "could not check the whole directory for this address; use Find to pick the "
 "principal"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/delegates/io.rs:311
+#: rust/crates/jmap-ui/src/delegates/io.rs:346
 msgid "more than one principal has this address; use Find to pick one"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/delegates/io.rs:318
+#: rust/crates/jmap-ui/src/delegates/io.rs:353
 msgid "no principal has this address; use Find to search by name"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/delegates/io.rs:323
+#: rust/crates/jmap-ui/src/delegates/io.rs:358
 msgid "the server did not send an id for this principal"
 msgstr ""
 
@@ -697,18 +697,18 @@ msgstr ""
 #: rust/crates/jmap-ui/src/delegates/page.rs:717
 #: rust/crates/jmap-ui/src/filters/page.rs:3210
 #: rust/crates/jmap-ui/src/filters/rule_dialog.rs:459
-#: rust/crates/jmap-ui/src/person_picker.rs:151
+#: rust/crates/jmap-ui/src/person_picker.rs:157
 #: rust/crates/jmap-ui/src/send_later/extension.rs:795
 #: rust/crates/jmap-ui/src/sharing/page.rs:565
 msgid "_Cancel"
 msgstr ""
 
 #. TRANSLATORS: the reason of a refused share when the server sent no readable reason.
-#: rust/crates/jmap-ui/src/delegation.rs:646
+#: rust/crates/jmap-ui/src/delegation.rs:664
 msgid "the server gave no reason."
 msgstr ""
 
-#: rust/crates/jmap-ui/src/delegation.rs:650
+#: rust/crates/jmap-ui/src/delegation.rs:668
 #, c-format
 msgid ""
 "the server refused to share with the id \"%1$s\": %2$s Check the id, or use "
@@ -1016,7 +1016,7 @@ msgstr ""
 
 #: rust/crates/jmap-ui/src/filters/page.rs:722
 #: rust/crates/jmap-ui/src/filters/page.rs:829
-#: rust/crates/jmap-ui/src/person_picker.rs:76
+#: rust/crates/jmap-ui/src/person_picker.rs:79
 msgid "Name"
 msgstr ""
 
@@ -1326,30 +1326,36 @@ msgstr ""
 msgid "the session document names no usable mail account"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/person_picker.rs:73
+#: rust/crates/jmap-ui/src/person_picker.rs:76
 msgid "_Search:"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/person_picker.rs:74
+#: rust/crates/jmap-ui/src/person_picker.rs:77
 msgid "Search"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/person_picker.rs:75
+#: rust/crates/jmap-ui/src/person_picker.rs:78
 msgid "Se_lect"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/person_picker.rs:77
+#: rust/crates/jmap-ui/src/person_picker.rs:80
 msgid "Email"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/person_picker.rs:78
+#: rust/crates/jmap-ui/src/person_picker.rs:81
 msgid "Searching…"
 msgstr ""
 
 #. TRANSLATORS: %1$s is the reason the mail server gave.
-#: rust/crates/jmap-ui/src/person_picker.rs:80
+#: rust/crates/jmap-ui/src/person_picker.rs:83
 #, c-format
 msgid "The search failed: %1$s"
+msgstr ""
+
+#: rust/crates/jmap-ui/src/person_picker.rs:86
+msgid ""
+"The list is not complete. Other people can match too, even with the same "
+"address."
 msgstr ""
 
 #: rust/crates/jmap-ui/src/send_later/extension.rs:93

@@ -243,7 +243,7 @@ fn search_principals_finds_a_matching_principal_by_text() {
             assert_eq!(principals[0].id.as_ref(), Some(&bob));
             assert_eq!(principals[0].email.as_deref(), Some("bob@example.com"));
         }
-        PrincipalSearch::QueryRefused => panic!("expected a match, got QueryRefused"),
+        other => panic!("expected a match, got {other:?}"),
     }
 }
 

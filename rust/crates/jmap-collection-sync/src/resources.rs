@@ -243,7 +243,7 @@ pub fn tell_names_apart<T, K: Ord>(
 ///
 /// Only for a comparison. It also drops the joiners and variation selectors
 /// that change the look of some scripts and emoji.
-fn look(name: &str) -> String {
+pub fn look(name: &str) -> String {
     let spaced: String = name
         .chars()
         .map(|c| if is_blank(c) { ' ' } else { c })

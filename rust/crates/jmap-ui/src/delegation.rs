@@ -504,6 +504,8 @@ pub enum PrincipalSearch {
     /// The server answered `Principal/query`; these principals matched
     /// `text` (possibly none).
     Found(Vec<Principal>),
+    /// As `Found`, but the server has or can have more matches.
+    FoundPart(Vec<Principal>),
     /// The server refuses `Principal/query` (Stalwart's default directory
     /// policy). The caller should fall back to a manual principal-id field.
     QueryRefused,
@@ -524,8 +526,11 @@ pub fn search_principals(
     account_id: &Id,
     text: &str,
 ) -> Result<PrincipalSearch, Error> {
-    let ids = match client.principal_query(account_id, PrincipalQueryFilter::default().text(text)) {
-        Ok(ids) => ids,
+    let request = QueryRequest::new(account_id.clone())
+        .filter(PrincipalQueryFilter::default().text(text))
+        .calculate_total();
+    let page = match client.principal_query_page(&request) {
+        Ok(page) => page,
         Err(Error::Method(method_error))
             if method_error.error_type == FORBIDDEN
                 || method_error.error_type == UNKNOWN_METHOD =>
@@ -534,8 +539,21 @@ pub fn search_principals(
         }
         Err(error) => return Err(error),
     };
-    let (principals, _) = directory_entries(client, account_id, &ids)?;
-    Ok(PrincipalSearch::Found(principals))
+    let count = page.ids.len();
+    let last_page = match page.total {
+        Some(total) => count as u64 >= total,
+        None if count == 0 => true,
+        // Without a total, only an empty page is the end.
+        None => client
+            .principal_query_page(&request.position(count as i64))
+            .is_ok_and(|next| next.ids.is_empty()),
+    };
+    let (principals, complete) = directory_entries(client, account_id, &page.ids)?;
+    Ok(if last_page && complete {
+        PrincipalSearch::Found(principals)
+    } else {
+        PrincipalSearch::FoundPart(principals)
+    })
 }
 
 const PRINCIPALS: &[&str] = &[CAPABILITY_CORE, CAPABILITY_PRINCIPALS];

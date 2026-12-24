@@ -32,7 +32,9 @@ use jmap_backend_core::i18n::{N_, translate, translate_static, translate_with};
 use jmap_backend_core::object_data::ObjectData;
 use jmap_backend_core::trampoline::guard;
 use jmap_backend_core::weak::WeakBackend;
+use jmap_collection_sync::resources::{look, tell_names_apart, visible_address, visible_text};
 use jmap_proto::Id;
+use jmap_proto::principals::Principal;
 
 use crate::delegates::io;
 use crate::delegation::PrincipalSearch;
@@ -40,7 +42,8 @@ use crate::dispatch;
 use crate::hold::Hold;
 use crate::link::AccountLink;
 use crate::status_bar::{StatusBar, StatusKind};
-use crate::tree_list::{add_text_column, append_text_row, selected_row};
+use crate::tree_list::{add_ellipsized_column, append_text_row, selected_row};
+use crate::unicode::composed;
 use crate::widget;
 
 /// The texts that name the person in the words of the page that opens the
@@ -78,6 +81,9 @@ const EMAIL_COLUMN_TITLE: &CStr = N_(c"Email");
 const SEARCHING: &CStr = N_(c"Searching…");
 // TRANSLATORS: %1$s is the reason the mail server gave.
 const SEARCH_FAILED: &CStr = N_(c"The search failed: %1$s");
+
+const NOT_COMPLETE: &CStr =
+    N_(c"The list is not complete. Other people can match too, even with the same address.");
 
 /// The state of one picker dialog, as qdata of that dialog.
 struct PickerState {
@@ -187,8 +193,10 @@ pub(crate) unsafe fn build(
         g_object_unref(store.cast());
         gtk_tree_view_set_headers_visible(view.cast(), GTRUE);
         widget::set_accessible_name(view.cast(), &translate(texts.title));
-        add_text_column(view, NAME_COLUMN_TITLE, COLUMN_NAME, true);
-        add_text_column(view, EMAIL_COLUMN_TITLE, COLUMN_EMAIL, true);
+        // The id that tells two people apart is at the end of the name.
+        let middle = Some(widget::PANGO_ELLIPSIZE_MIDDLE);
+        add_ellipsized_column(view, NAME_COLUMN_TITLE, COLUMN_NAME, middle);
+        add_ellipsized_column(view, EMAIL_COLUMN_TITLE, COLUMN_EMAIL, middle);
         let selection = gtk_tree_view_get_selection(view.cast());
         gtk_tree_selection_set_mode(selection, GTK_SELECTION_BROWSE);
         gtk_container_add(scroller.cast(), view);
@@ -330,6 +338,7 @@ unsafe fn trigger_search(dialog: *mut GObject) {
         let ui = cell.borrow();
         // SAFETY: the search entry is a live child of the picker.
         let text = unsafe { widget::get_text(ui.search_entry.cast()) };
+        let text = text.trim().to_owned();
         (
             ui.link.clone(),
             text,
@@ -368,10 +377,39 @@ unsafe extern "C" fn on_search(_emitter: *mut GObject, dialog: gpointer) {
     });
 }
 
-/// Applies the result of a search: the matches in the list, or a status that
-/// tells why there are none. The search entry and button stay insensitive
-/// only when the server refuses the search, because a new search gets the
-/// same answer.
+/// One row of the result list.
+struct Person {
+    id: Id,
+    name: String,
+    email: String,
+}
+
+/// The rows for `principals`. Two rows that look the same show their ids.
+fn people(principals: &[Principal]) -> Vec<Person> {
+    let mut people: Vec<Person> = principals
+        .iter()
+        .filter_map(|principal| {
+            Some(Person {
+                id: principal.id.clone()?,
+                name: visible_text(&principal.name).unwrap_or_default(),
+                email: principal
+                    .email
+                    .as_deref()
+                    .and_then(visible_address)
+                    .unwrap_or_default(),
+            })
+        })
+        .collect();
+    tell_names_apart(&mut people, composed, |person| {
+        (composed(&look(&person.email)), &person.id, &mut person.name)
+    });
+    people
+}
+
+/// Applies the result of a search: the matches in the list, and a status that
+/// tells why there are none or that there can be more. The search entry and
+/// button stay insensitive only when the server refuses the search, because a
+/// new search gets the same answer.
 ///
 /// # Safety
 ///
@@ -391,28 +429,31 @@ pub(crate) unsafe fn apply_outcome(dialog: *mut GObject, outcome: Result<Princip
             ui.texts,
         )
     };
-    // SAFETY: the store is a live child of the picker. No borrow of `cell`
-    // is held across this call.
-    unsafe { gtk_list_store_clear(store) };
-    cell.borrow_mut().principals.clear();
+    let people = match &outcome {
+        Ok(PrincipalSearch::Found(found) | PrincipalSearch::FoundPart(found)) => people(found),
+        _ => vec![],
+    };
+    // SAFETY: the store is a live child of the picker, with two string
+    // columns. No borrow of `cell` is held across these calls.
+    unsafe {
+        gtk_list_store_clear(store);
+        for person in &people {
+            append_text_row(store, [&person.name, &person.email]);
+        }
+    }
+    let nobody = people.is_empty();
+    cell.borrow_mut().principals = people.into_iter().map(|person| person.id).collect();
     let (text, kind, refused) = match outcome {
-        Ok(PrincipalSearch::Found(principals)) => {
-            for principal in principals {
-                let Some(id) = principal.id.clone() else {
-                    continue;
-                };
-                let email = principal.email.as_deref().unwrap_or("");
-                // SAFETY: the store is a live child of the picker, with two
-                // string columns.
-                unsafe { append_text_row(store, [&principal.name, email]) };
-                cell.borrow_mut().principals.push(id);
+        Ok(PrincipalSearch::Found(_)) if nobody => {
+            (translate(texts.no_results), StatusKind::Info, false)
+        }
+        Ok(PrincipalSearch::Found(_)) => (String::new(), StatusKind::Info, false),
+        Ok(PrincipalSearch::FoundPart(_)) => {
+            let mut text = translate(NOT_COMPLETE);
+            if nobody {
+                text = format!("{} {text}", translate(texts.no_results));
             }
-            let text = if cell.borrow().principals.is_empty() {
-                translate(texts.no_results)
-            } else {
-                String::new()
-            };
-            (text, StatusKind::Info, false)
+            (text, StatusKind::Warning, false)
         }
         // The server will not answer the next search either, so this locks
         // the search controls the way being offline locks a page.
@@ -489,16 +530,16 @@ mod tests {
 
     use std::ffi::c_void;
 
-    use evo_sys::GtkTreeSelection;
+    use evo_sys::{GtkMessageType, GtkTreeSelection};
     use glib_sys::{
         G_SOURCE_CONTINUE, G_SOURCE_REMOVE, GList, g_idle_add, g_list_free, g_source_remove,
         gboolean,
     };
     use jmap_client::{Client, Credentials};
     use jmap_mock::MockServer;
-    use jmap_proto::principals::Principal;
 
     use super::*;
+    use crate::delegates::io::tests::{link_to, rewritten_link_to, seed};
     use crate::session_cache::AccountFeatures;
 
     unsafe extern "C" {
@@ -509,10 +550,28 @@ mod tests {
         fn gtk_window_new(kind: c_int) -> *mut GtkWidget;
         fn gtk_button_clicked(button: *mut GtkWidget);
         fn gtk_dialog_response(dialog: *mut GtkWidget, response: c_int);
+        fn gtk_tree_model_get_iter_first(
+            model: *mut GtkTreeModel,
+            iter: *mut GtkTreeIter,
+        ) -> gboolean;
+        fn gtk_tree_model_iter_next(model: *mut GtkTreeModel, iter: *mut GtkTreeIter) -> gboolean;
+        fn gtk_tree_model_get_value(
+            model: *mut GtkTreeModel,
+            iter: *mut GtkTreeIter,
+            column: c_int,
+            value: *mut gobject_sys::GValue,
+        );
         fn gtk_window_list_toplevels() -> *mut GList;
         fn gtk_tree_path_new_first() -> *mut c_void;
         fn gtk_tree_path_free(path: *mut c_void);
         fn gtk_tree_selection_select_path(selection: *mut GtkTreeSelection, path: *mut c_void);
+    }
+
+    /// The layout of `gtktreemodel.h`.
+    #[repr(C)]
+    struct GtkTreeIter {
+        stamp: c_int,
+        user_data: [gpointer; 3],
     }
 
     // Not wrapped in `N_`: these are test fixtures, not real UI text, and
@@ -642,6 +701,240 @@ mod tests {
                     translate(TEST_NO_RESULTS),
                     "the no-results text did not reach the bar"
                 );
+                gtk_widget_destroy(picker);
+                gtk_widget_destroy(parent);
+            }
+        });
+    }
+
+    /// Finds `text` in a new picker. Gives the shown rows, the status and its kind.
+    unsafe fn find(link: AccountLink, text: &str) -> (Vec<[String; 2]>, String, GtkMessageType) {
+        // SAFETY: GTK is initialized on this thread, per the contract. The
+        // picker and its store are live until the destroy below.
+        unsafe {
+            let parent = gtk_dialog_new();
+            let picker = build(parent, Arc::new(link), &TEST_TEXTS, text.to_owned());
+            let (status, search_entry, _) = search_widgets(picker);
+            assert!(crate::gtk_test_main::pump_until(|| {
+                gtk_widget_get_sensitive(search_entry) != GFALSE
+            }));
+            let store = PICKER_STATE.get(picker.cast()).unwrap().borrow().store;
+            let mut rows = Vec::new();
+            let mut iter: GtkTreeIter = std::mem::zeroed();
+            let mut more = gtk_tree_model_get_iter_first(store.cast(), &mut iter);
+            while more != GFALSE {
+                rows.push([COLUMN_NAME, COLUMN_EMAIL].map(|column| {
+                    let mut value: gobject_sys::GValue = std::mem::zeroed();
+                    gtk_tree_model_get_value(store.cast(), &mut iter, column, &mut value);
+                    let text = CStr::from_ptr(gobject_sys::g_value_get_string(&value));
+                    let text = text.to_str().unwrap().to_owned();
+                    gobject_sys::g_value_unset(&mut value);
+                    text
+                }));
+                more = gtk_tree_model_iter_next(store.cast(), &mut iter);
+            }
+            let shown = label_text(status.label());
+            let kind = gtk_info_bar_get_message_type(status.bar().cast());
+            gtk_widget_destroy(picker);
+            gtk_widget_destroy(parent);
+            (rows, shown, kind)
+        }
+    }
+
+    /// Runs `body` on the GTK thread, or not at all with no display.
+    fn with_display(body: impl FnOnce() + Send + 'static) {
+        crate::gtk_test_main::run(|| {
+            // SAFETY: GTK stays on this thread.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            body();
+        });
+    }
+
+    #[test]
+    fn find_shows_every_spelling_of_an_address() {
+        with_display(|| {
+            for typed in ["bob@example.org", "BOB@example.org", "bob@"] {
+                let server = MockServer::builder().start();
+                seed(
+                    &server,
+                    &["bob@example.org", "BOB@example.org", "carl@x.org"],
+                );
+                // SAFETY: GTK is initialized on this thread.
+                let (mut rows, status, _) = unsafe { find(link_to(&server), typed) };
+                rows.sort();
+                assert_eq!(
+                    rows,
+                    [
+                        ["Someone", "BOB@example.org"],
+                        ["Someone", "bob@example.org"]
+                    ],
+                    "{typed}"
+                );
+                assert_eq!(status, "", "{typed}");
+            }
+        });
+    }
+
+    #[test]
+    fn find_tells_that_the_server_sent_only_a_part_of_the_matches() {
+        with_display(|| {
+            for hides_limit in [false, true] {
+                let mut builder = MockServer::builder().query_page_size(2);
+                if hides_limit {
+                    builder = builder.query_hides_limit();
+                }
+                let server = builder.start();
+                seed(&server, &["a@x.org", "b@x.org"]);
+                // SAFETY: GTK is initialized on this thread.
+                let (rows, status, _) = unsafe { find(link_to(&server), "Someone") };
+                assert_eq!((rows.len(), status.as_str()), (2, ""));
+
+                seed(&server, &["c@x.org"]);
+                // SAFETY: as above.
+                let (rows, status, kind) = unsafe { find(link_to(&server), "Someone") };
+                assert_eq!(rows.len(), 2);
+                assert!(status.contains("not complete"), "{status:?}");
+                assert_eq!(kind, GTK_MESSAGE_WARNING);
+            }
+        });
+    }
+
+    #[test]
+    fn find_tells_that_an_address_can_have_another_spelling() {
+        with_display(|| {
+            let server = MockServer::builder().start();
+            seed(&server, &["bob@example.org", "BOB@example.org"]);
+            let link = rewritten_link_to(
+                &server,
+                |call| {
+                    if call[1]["filter"]["text"] == "@" {
+                        call[1]["filter"] = serde_json::json!("too short");
+                    }
+                },
+                |_| {},
+            );
+            // SAFETY: GTK is initialized on this thread.
+            let (rows, status, kind) = unsafe { find(link, "bob@example.org") };
+            assert_eq!(rows, [["Someone", "bob@example.org"]]);
+            assert!(status.contains("not complete"), "{status:?}");
+            assert_eq!(kind, GTK_MESSAGE_WARNING);
+
+            let link = rewritten_link_to(
+                &server,
+                |call| {
+                    if call[1]["filter"]["text"] == "@" {
+                        call[1]["filter"] = serde_json::json!("too short");
+                    }
+                },
+                |_| {},
+            );
+            // SAFETY: as above.
+            let (rows, status, _) = unsafe { find(link, "nobody@example.org") };
+            assert_eq!(rows.len(), 0);
+            assert!(status.contains("not complete"), "{status:?}");
+            let nobody = translate(TEST_NO_RESULTS);
+            assert!(status.contains(&nobody), "{status:?}");
+        });
+    }
+
+    #[test]
+    fn find_shows_the_ids_of_two_people_who_look_the_same() {
+        with_display(|| {
+            let server = MockServer::builder().start();
+            let ids = server.with_account_mut(server.account_id(), |account| {
+                [
+                    ("Bob", "bob@x.org"),
+                    ("B\u{200b}ob", "bob@x.org"),
+                    ("Bob", "bob@y.org"),
+                    ("Bob", "bob@\u{200b}y.org"),
+                ]
+                .map(|(name, email)| account.seed_principal(Principal::new(name).with_email(email)))
+            });
+            // SAFETY: GTK is initialized on this thread.
+            let (rows, ..) = unsafe { find(link_to(&server), "ob") };
+            let [first, second, ..] = ids.map(|id| format!("Bob ({id})"));
+            assert_eq!(
+                rows,
+                [
+                    [first.as_str(), "bob@x.org"],
+                    [second.as_str(), "bob@x.org"],
+                    ["Bob", "bob@y.org"],
+                    ["Bob", "bob@[U+200B]y.org"],
+                ]
+            );
+        });
+    }
+
+    #[test]
+    fn find_shows_the_ids_of_two_addresses_that_look_the_same() {
+        with_display(|| {
+            let server = MockServer::builder().start();
+            let ids = seed(
+                &server,
+                &[
+                    "\u{f6}\u{f6}@x.org",
+                    "\u{f6}\u{200d}\u{f6}@x.org",
+                    "o@x.org",
+                ],
+            );
+            // SAFETY: GTK is initialized on this thread.
+            let (rows, ..) = unsafe { find(link_to(&server), "Someone") };
+            let names: Vec<String> = rows.into_iter().map(|[name, _]| name).collect();
+            assert_eq!(
+                names,
+                [
+                    format!("Someone ({})", ids[0]),
+                    format!("Someone ({})", ids[1]),
+                    "Someone".to_owned()
+                ]
+            );
+        });
+    }
+
+    #[test]
+    fn find_ignores_spaces_around_the_text() {
+        with_display(|| {
+            let server = MockServer::builder().start();
+            seed(&server, &["bob@x.org"]);
+            // SAFETY: GTK is initialized on this thread.
+            let (rows, ..) = unsafe { find(link_to(&server), " bob@x.org ") };
+            assert_eq!(rows.len(), 1);
+        });
+    }
+
+    #[test]
+    fn a_long_name_and_address_keep_their_ends() {
+        unsafe extern "C" {
+            fn gtk_cell_layout_get_cells(
+                cell_layout: *mut evo_sys::GtkTreeViewColumn,
+            ) -> *mut GList;
+        }
+        crate::gtk_test_main::run(|| {
+            // SAFETY: the picker is live until destroyed below.
+            let Some((parent, picker)) = (unsafe { picker_for_test() }) else {
+                return;
+            };
+            // SAFETY: as above. The caller owns the list of the cells.
+            unsafe {
+                let view = PICKER_STATE.get(picker.cast()).unwrap().borrow().view;
+                for column in [COLUMN_NAME, COLUMN_EMAIL] {
+                    let cells = gtk_cell_layout_get_cells(evo_sys::gtk_tree_view_get_column(
+                        view.cast(),
+                        column,
+                    ));
+                    let mut ellipsize: c_int = -1;
+                    gobject_sys::g_object_get(
+                        (*cells).data.cast(),
+                        c"ellipsize".as_ptr(),
+                        &mut ellipsize as *mut c_int,
+                        ptr::null::<c_char>(),
+                    );
+                    g_list_free(cells);
+                    assert_eq!(ellipsize, 2, "PANGO_ELLIPSIZE_MIDDLE");
+                }
                 gtk_widget_destroy(picker);
                 gtk_widget_destroy(parent);
             }

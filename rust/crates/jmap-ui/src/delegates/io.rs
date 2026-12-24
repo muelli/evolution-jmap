@@ -7,7 +7,7 @@
 //! both delegation levels for one principal, then lists again. [`revoke`]
 //! is [`grant`] with both levels at `None`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::CString;
 
 use jmap_backend_core::i18n::translate;
@@ -180,6 +180,7 @@ pub fn revoke(link: &AccountLink, principal_id: &Id) -> Result<Loaded, String> {
 /// resolves for `urn:ietf:params:jmap:principals`). A session with no such
 /// account answers the same `QueryRefused` fallback as a server that
 /// refuses the query, so the dialog always has one fallback to show.
+/// A text with `@` also finds the address in another spelling.
 pub fn search(link: &AccountLink, text: &str) -> Result<PrincipalSearch, String> {
     link.call(|client| {
         let session = client.session();
@@ -189,52 +190,86 @@ pub fn search(link: &AccountLink, text: &str) -> Result<PrincipalSearch, String>
         else {
             return Ok(PrincipalSearch::QueryRefused);
         };
-        delegation::search_principals(client, &account_id, text)
+        if text.contains('@') {
+            search_address(client, &account_id, text)
+        } else {
+            delegation::search_principals(client, &account_id, text)
+        }
     })
     .map_err(|error| link::describe(&error))
+}
+
+/// The principals that the server finds for `text`, a part of an address or a
+/// whole one, and those of the directory that match it in another spelling.
+///
+/// A server that compares the exact case finds only one spelling.
+fn search_address(
+    client: &Client,
+    account_id: &Id,
+    text: &str,
+) -> Result<PrincipalSearch, jmap_client::Error> {
+    let mut found = Vec::new();
+    let mut complete = true;
+    for query in address_queries(text) {
+        match delegation::search_principals(client, account_id, &query)? {
+            PrincipalSearch::QueryRefused => return Ok(PrincipalSearch::QueryRefused),
+            PrincipalSearch::Found(principals) => found.extend(principals),
+            PrincipalSearch::FoundPart(principals) => {
+                complete = false;
+                found.extend(principals);
+            }
+        }
+    }
+    match delegation::every_address(client, account_id) {
+        // After a 401, the caller gets a new token and tries again.
+        Err(error)
+            if found.is_empty()
+                || matches!(error, jmap_client::Error::Http { status: 401, .. }) =>
+        {
+            return Err(error);
+        }
+        Err(_) | Ok(None) => complete = false,
+        Ok(Some(directory)) => {
+            // A directory with entries has each match, also those that a search left out.
+            complete |= !directory.is_empty();
+            let part = folded(text);
+            found.extend(directory.into_iter().filter(|principal| {
+                let email = principal.email.as_deref().unwrap_or_default();
+                same_address(email, text)
+                    || folded(email).contains(&part)
+                    || folded(&principal.name).contains(&part)
+            }));
+        }
+    }
+    let mut seen = BTreeSet::new();
+    found.retain(|principal| seen.insert(principal.id.clone()));
+    Ok(if complete {
+        PrincipalSearch::Found(found)
+    } else {
+        PrincipalSearch::FoundPart(found)
+    })
 }
 
 /// Resolves what the Add dialog's principal field holds to a principal id
 /// (item 185(b)). The field used to take only a principal id; typing an
 /// address into it failed the write with the server's "Invalid account id".
 /// Anything with no `@` is already an id, the manual-entry fallback item 164
-/// shipped with; anything with one is looked up by [`search`] and in the
-/// directory ([`delegation::every_address`]), and resolved to the one principal
-/// with that address (see `same_address`). It refuses rather than guesses.
+/// shipped with; anything with one is looked up by [`search`] and resolved to
+/// the one principal with that address (see `same_address`). It refuses rather
+/// than guesses.
 pub fn resolve_principal(link: &AccountLink, text: &str) -> Result<Id, String> {
     if !text.contains('@') {
         return Ok(Id::new(text));
     }
-    let mut principals = Vec::new();
-    for query in address_queries(text) {
-        match search(link, &query)? {
-            PrincipalSearch::QueryRefused => {
-                return Err(translate(
-                    c"this server cannot look up an address; use Find to search for the principal",
-                ));
-            }
-            PrincipalSearch::Found(found) => principals.extend(found),
-        }
-    }
-    // A server that compares the exact case hides another spelling of the address.
-    let directory = link
-        .call(|client| {
-            match client
-                .session()
-                .resolve_primary_account(CAPABILITY_PRINCIPALS)
-            {
-                Some(account_id) => delegation::every_address(client, account_id),
-                None => Ok(None),
-            }
-        })
-        .map_err(|error| link::describe(&error))?;
-    let Some(directory) = directory else {
-        return Err(translate(
+    match search(link, text)? {
+        PrincipalSearch::QueryRefused => Err(translate(
+            c"this server cannot look up an address; use Find to search for the principal",
+        )),
+        PrincipalSearch::FoundPart(_) => Err(translate(
             c"could not check the whole directory for this address; use Find to pick the principal",
-        ));
-    };
-    principals.extend(directory);
-    pick_by_email(principals, text)
+        )),
+        PrincipalSearch::Found(principals) => pick_by_email(principals, text),
+    }
 }
 
 /// Query strings to send for an email address: the typed text first, then its
@@ -341,7 +376,7 @@ fn same_address(a: &str, b: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use jmap_client::transport::{
         HttpRequest, HttpResponse, Transport, TransportError, UreqTransport,
     };
@@ -359,13 +394,13 @@ mod tests {
     use crate::link::AccountLink;
     use crate::session_cache::AccountFeatures;
 
-    fn link_to(server: &MockServer) -> AccountLink {
+    pub(crate) fn link_to(server: &MockServer) -> AccountLink {
         let client = Client::connect(server.origin(), Credentials::none()).unwrap();
         let features = AccountFeatures::from_session(&client.session()).unwrap();
         AccountLink::without_refresh(client, features)
     }
 
-    type Edit = fn(&mut Value);
+    pub(crate) type Edit = fn(&mut Value);
 
     /// Changes the method calls of each request and the answers to them.
     struct Rewrite {
@@ -382,6 +417,14 @@ mod tests {
             let mut body: Value = serde_json::from_slice(body).unwrap();
             for call in body["methodCalls"].as_array_mut().unwrap() {
                 (self.calls)(call);
+                if call[0] == "expired token" {
+                    return Ok(HttpResponse {
+                        status: 401,
+                        content_type: None,
+                        body: vec![],
+                        final_url: request.url.to_owned(),
+                    });
+                }
             }
             let body = body.to_string();
             let mut response = self.inner.execute(HttpRequest {
@@ -397,7 +440,11 @@ mod tests {
         }
     }
 
-    fn rewritten_link_to(server: &MockServer, calls: Edit, answers: Edit) -> AccountLink {
+    pub(crate) fn rewritten_link_to(
+        server: &MockServer,
+        calls: Edit,
+        answers: Edit,
+    ) -> AccountLink {
         let client = Client::builder()
             .transport(Rewrite {
                 inner: UreqTransport::default(),
@@ -411,7 +458,7 @@ mod tests {
     }
 
     /// Seeds one principal for each of `emails` and gives their ids.
-    fn seed(server: &MockServer, emails: &[&str]) -> Vec<Id> {
+    pub(crate) fn seed(server: &MockServer, emails: &[&str]) -> Vec<Id> {
         server.with_account_mut(server.account_id(), |a| {
             emails
                 .iter()
@@ -1260,6 +1307,100 @@ mod tests {
             2,
             "only the match is downloaded"
         );
+    }
+
+    #[test]
+    fn resolve_principal_refuses_a_part_of_the_matches_for_a_whole_address() {
+        let server = MockServer::builder().start();
+        seed(&server, &["bob@example.org"]);
+        let link = rewritten_link_to(
+            &server,
+            |call| {
+                if call[1]["filter"]["text"] == "@" {
+                    call[1]["filter"]["text"] = "nothing".into();
+                }
+            },
+            |answer| {
+                if answer[1]["total"] == 1 {
+                    answer[1]["total"] = json!(2);
+                }
+            },
+        );
+        let error = resolve_principal(&link, "bob@example.org").unwrap_err();
+        assert!(error.contains("whole directory"), "{error}");
+    }
+
+    #[test]
+    fn search_tells_a_part_of_the_matches_from_all_of_them() {
+        let no_total: Edit = |answer| {
+            answer[1].as_object_mut().unwrap().remove("total");
+        };
+        let no_carl: Edit = |answer| {
+            if answer[0] == "Principal/get" {
+                let list = answer[1]["list"].as_array_mut().unwrap();
+                list.retain(|principal| principal["email"] != "carl@x.org");
+            }
+        };
+        let emails = ["anna@x.org", "carl@x.org", "dora@x.org"];
+        for (answers, people, all) in [
+            (no_total, 0, true),
+            (no_total, 2, true),
+            (no_total, 3, false),
+            (no_carl, 1, true),
+            (no_carl, 2, false),
+        ] {
+            let server = MockServer::builder().query_page_size(2).start();
+            seed(&server, &emails[..people]);
+            let link = rewritten_link_to(&server, |_| {}, answers);
+            let found = search(&link, "Someone").unwrap();
+            assert_eq!(matches!(found, PrincipalSearch::Found(_)), all, "{found:?}");
+        }
+    }
+
+    #[test]
+    fn search_shows_the_found_people_when_the_directory_read_fails() {
+        let bad_get: Edit = |call| {
+            if call[1]["ids"].as_array().is_some_and(|ids| ids.len() == 2) {
+                call[1]["accountId"] = "wrong".into();
+            }
+        };
+        let no_token: Edit = |call| {
+            if call[1]["ids"].as_array().is_some_and(|ids| ids.len() == 2) {
+                call[0] = "expired token".into();
+            }
+        };
+        let server = MockServer::builder().start();
+        seed(&server, &["bob@x.org", "carl@x.org"]);
+        let link = rewritten_link_to(&server, bad_get, |_| {});
+
+        let found = search(&link, "bob@x.org").unwrap();
+        let PrincipalSearch::FoundPart(people) = found else {
+            panic!("the directory is not complete: {found:?}");
+        };
+        assert_eq!(people.len(), 1);
+        let error = resolve_principal(&link, "bob@x.org").unwrap_err();
+        assert!(error.contains("whole directory"), "{error}");
+
+        search(&link, "nobody@x.org").expect_err("nobody was found");
+        let link = rewritten_link_to(&server, no_token, |_| {});
+        search(&link, "bob@x.org").expect_err("the caller must get a new token");
+    }
+
+    #[test]
+    fn search_for_an_address_lists_each_match_of_the_directory_once() {
+        let server = MockServer::builder().query_page_size(1).start();
+        let mut ids = seed(&server, &["bob@x.org", "notbob@x.org", "carl@x.org"]);
+        ids[2] = server.with_account_mut(server.account_id(), |account| {
+            account.seed_principal(Principal::new("BOB@x.org").with_email("mallory@y.org"))
+        });
+
+        let found = search(&link_to(&server), "bob@x.org").unwrap();
+
+        let PrincipalSearch::Found(principals) = found else {
+            panic!("the directory is complete: {found:?}");
+        };
+        let found: Vec<Id> = principals.into_iter().filter_map(|p| p.id).collect();
+        assert_eq!(found, ids);
     }
 
     #[test]
