@@ -233,11 +233,16 @@ fn search_address(
             // A directory with entries has each match, also those that a search left out.
             complete |= !directory.is_empty();
             let part = folded(text);
+            // The text filter of RFC 9670 section 2.4.1 also looks in the description.
             found.extend(directory.into_iter().filter(|principal| {
                 let email = principal.email.as_deref().unwrap_or_default();
+                let description = principal.description.as_deref().unwrap_or_default();
                 same_address(email, text)
-                    || folded(email).contains(&part)
+                    || spellings(email)
+                        .iter()
+                        .any(|email| folded(email).contains(&part))
                     || folded(&principal.name).contains(&part)
+                    || folded(description).contains(&part)
             }));
         }
     }
@@ -310,6 +315,20 @@ fn address_queries(text: &str) -> Vec<String> {
         push_domain(&unicode);
     }
     queries
+}
+
+/// `address` as stored, and with its domain in the ASCII and the Unicode form
+/// (RFC 5890), so that a part of the address in either form matches.
+fn spellings(address: &str) -> Vec<String> {
+    let mut spellings = vec![address.to_owned()];
+    if let Some((local, domain)) = address.rsplit_once('@') {
+        let ascii = ascii_host(domain).to_ascii_lowercase();
+        if let Some(unicode) = unicode_host(&ascii) {
+            spellings.push(format!("{local}@{unicode}"));
+        }
+        spellings.push(format!("{local}@{ascii}"));
+    }
+    spellings
 }
 
 /// `host` with an internationalised name in its Unicode form, as GLib decodes
@@ -1401,6 +1420,55 @@ pub(crate) mod tests {
         };
         let found: Vec<Id> = principals.into_iter().filter_map(|p| p.id).collect();
         assert_eq!(found, ids);
+    }
+
+    /// The ids of the people that [`search`] finds for `text`, and whether the list is complete.
+    fn search_ids(link: &AccountLink, text: &str) -> (Vec<Id>, bool) {
+        let (principals, all) = match search(link, text).unwrap() {
+            PrincipalSearch::Found(principals) => (principals, true),
+            PrincipalSearch::FoundPart(principals) => (principals, false),
+            PrincipalSearch::QueryRefused => panic!("the mock answers the query"),
+        };
+        let mut ids: Vec<Id> = principals.into_iter().filter_map(|p| p.id).collect();
+        ids.sort();
+        (ids, all)
+    }
+
+    #[test]
+    fn search_for_an_address_finds_a_person_whom_only_the_description_matches() {
+        let server = MockServer::builder().query_page_size(2).start();
+        let mut ids = seed(&server, &["anna@x.org", "bob@x.org"]);
+        ids.push(server.with_account_mut(server.account_id(), |account| {
+            let carl = Principal::new("Carl").with_email("carl@y.org");
+            account.seed_principal(carl.with_description("Also at carl@x.org"))
+        }));
+        ids.sort();
+
+        assert_eq!(search_ids(&link_to(&server), "@x.org"), (ids, true));
+    }
+
+    #[test]
+    fn search_for_a_part_of_an_address_finds_the_other_spelling_of_the_domain() {
+        let server = MockServer::builder().start();
+        let ids = seed(
+            &server,
+            &[
+                "ANNA@xn--bcher-kva.example",
+                "bert@b\u{fc}cher.example",
+                "carl@x.org",
+            ],
+        );
+        let link = link_to(&server);
+
+        for typed in ["anna@b\u{fc}cher", "Anna@bu\u{308}cher.ex", "@B\u{dc}CHER"] {
+            let (found, all) = search_ids(&link, typed);
+            assert!(found.contains(&ids[0]) && all, "{typed}: {found:?}");
+        }
+        for typed in ["BERT@xn--bcher-kva", "@xn--bcher-kva.example"] {
+            let (found, all) = search_ids(&link, typed);
+            assert!(found.contains(&ids[1]) && all, "{typed}: {found:?}");
+        }
+        assert_eq!(search_ids(&link, "@b\u{fc}ch").0.len(), 2);
     }
 
     #[test]

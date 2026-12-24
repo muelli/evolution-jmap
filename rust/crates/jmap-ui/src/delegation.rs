@@ -561,8 +561,8 @@ const PRINCIPALS: &[&str] = &[CAPABILITY_CORE, CAPABILITY_PRINCIPALS];
 /// The largest directory that [`every_address`] downloads.
 const MAX_DIRECTORY: u64 = 10_000;
 
-/// The id, name and address of a principal. A name or address that is not a
-/// string counts as absent, so that one bad entry does not hide the others.
+/// The id, name, address and description of a principal. A value that is not
+/// a string counts as absent, so that one bad entry does not hide the others.
 #[derive(Deserialize)]
 struct DirectoryEntry {
     id: Id,
@@ -570,6 +570,8 @@ struct DirectoryEntry {
     name: Value,
     #[serde(default)]
     email: Value,
+    #[serde(default)]
+    description: Value,
 }
 
 /// The [`DirectoryEntry`] principals for `ids`, and whether the server answered for each id.
@@ -586,7 +588,7 @@ fn directory_entries(
         "Principal/get",
         account_id,
         ids,
-        Some(&["id", "name", "email"]),
+        Some(&["id", "name", "email", "description"]),
         |entry: &DirectoryEntry| Some(&entry.id),
     )?;
     let listed = answer.list.iter().map(|entry| &entry.id);
@@ -596,6 +598,7 @@ fn directory_entries(
         let mut principal =
             Principal::new(entry.name.as_str().unwrap_or_default()).with_id(entry.id);
         principal.email = entry.email.as_str().map(str::to_owned);
+        principal.description = entry.description.as_str().map(str::to_owned);
         principal
     });
     Ok((principals.collect(), complete))
