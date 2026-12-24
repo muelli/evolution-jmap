@@ -71,6 +71,17 @@ unsafe impl Sync for LiveCalBackend {}
 
 impl LiveCalBackend {
     pub fn new(server: &MockServer, calendar_id: &jmap_proto::Id) -> Self {
+        let client = Client::connect(server.origin(), Credentials::none()).expect("client connect");
+        let sync = jmap_cal_sync::CalSync::new(client, server.account_id(), calendar_id.clone());
+        Self::with_connection(server, Some(sync))
+    }
+
+    /// A backend that has no connection. It logs in with no credentials when it needs one.
+    pub fn without_connection(server: &MockServer) -> Self {
+        Self::with_connection(server, None)
+    }
+
+    fn with_connection(server: &MockServer, sync: Option<jmap_cal_sync::CalSync>) -> Self {
         init_gio_defaults();
         run_main_loop();
         let dir = TempDir::new("cal-live-backend");
@@ -115,12 +126,11 @@ impl LiveCalBackend {
         assert_no_gerror(error, "e_cal_cache_new");
         assert!(!cache.is_null(), "e_cal_cache_new returned NULL");
 
-        let client = Client::connect(server.origin(), Credentials::none()).expect("client connect");
-        let sync = jmap_cal_sync::CalSync::new(client, server.account_id(), calendar_id.clone());
-
         unsafe {
             e_cal_meta_backend_set_cache(raw, cache);
-            (*raw.cast::<JmapCalBackend>()).store_connection(sync);
+            if let Some(sync) = sync {
+                (*raw.cast::<JmapCalBackend>()).store_connection(sync);
+            }
             e_cal_backend_set_writable(raw.cast::<ECalBackend>(), GTRUE);
             e_cal_meta_backend_set_ever_connected(raw, GTRUE);
             e_cal_meta_backend_set_connected_writable(raw, GTRUE);

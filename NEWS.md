@@ -34,6 +34,13 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   happened when the uid in the message was the same as the short id that
   the server gives to another event of yours. An import of several events
   could also write one event over another. Now each event stays separate.
+- A received cancellation or a changed time for one meeting date failed
+  with "Object not found" or "no master instance". This happened for
+  each meeting that the calendar already had. A new meeting series with
+  one moved date also lost that date. Now the calendar finds the meeting
+  by its uid.
+- When the server refused the login, a received invitation showed as
+  accepted, but the calendar did not get it. Now Evolution shows an error.
 - When the server sent one event or contact with a value of the wrong
   type, such as a negative sequence number, the whole calendar or
   address book stopped to sync, and each later refresh failed the same
