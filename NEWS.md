@@ -52,9 +52,18 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   with "Object not found" or "no master instance". This happened for
   each meeting that the calendar already had. A new meeting series with
   one moved date also lost that date. Now the calendar finds the meeting
-  by its uid.
-- When the server refused the login, a received invitation showed as
-  accepted, but the calendar did not get it. Now Evolution shows an error.
+  by its uid, also a uid with a backslash, a comma or a line break. A
+  cancelled or declined series with a moved date no longer gives an error.
+- A received change or cancellation of one meeting date could put back an
+  older title or time on the server, when another client had changed the
+  meeting after the last refresh. Now only the received change goes to
+  the server.
+- A received cancellation of one date of a meeting that you organize
+  removed that date for each guest, and nobody told them. Now Evolution
+  refuses it, as it does for the whole meeting.
+- When the calendar could not connect to the server, a received
+  invitation showed as accepted, but the calendar did not get it. Now
+  Evolution shows an error.
 - When the server sent one event or contact with a value of the wrong
   type, such as a negative sequence number, the whole calendar or
   address book stopped to sync, and each later refresh failed the same
