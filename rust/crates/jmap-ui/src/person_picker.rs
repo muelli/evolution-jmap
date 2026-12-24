@@ -473,18 +473,22 @@ struct Person {
 }
 
 /// The rows for `principals`. Two rows that look the same show their ids.
+/// A row with no readable name and address shows its id as the name.
 fn people(principals: &[Principal]) -> Vec<Person> {
     let mut people: Vec<Person> = principals
         .iter()
         .filter_map(|principal| {
+            let id = principal.id.clone()?;
+            let email = principal.email.as_deref().and_then(visible_address);
+            let name = match visible_text(&principal.name) {
+                Some(name) => name,
+                None if email.is_none() => id.to_string(),
+                None => String::new(),
+            };
             Some(Person {
-                id: principal.id.clone()?,
-                name: visible_text(&principal.name).unwrap_or_default(),
-                email: principal
-                    .email
-                    .as_deref()
-                    .and_then(visible_address)
-                    .unwrap_or_default(),
+                id,
+                name,
+                email: email.unwrap_or_default(),
             })
         })
         .collect();
@@ -990,6 +994,62 @@ mod tests {
             // SAFETY: GTK is initialized on this thread.
             let (rows, ..) = unsafe { find(link_to(&server), " bob@x.org ") };
             assert_eq!(rows.len(), 1);
+        });
+    }
+
+    #[test]
+    fn find_shows_the_id_of_a_person_with_no_readable_name_and_address() {
+        with_display(|| {
+            let server = MockServer::builder().start();
+            let ids = seed(&server, &["a@x.org", "b@x.org", "c@x.org"]);
+            let link = rewritten_link_to(
+                &server,
+                |_| {},
+                |answer| {
+                    if answer[0] != "Principal/get" {
+                        return;
+                    }
+                    for principal in answer[1]["list"].as_array_mut().unwrap() {
+                        match principal["email"].as_str() {
+                            Some("b@x.org") => {
+                                principal["name"] = serde_json::json!("\u{200b}");
+                                principal["email"] = serde_json::json!(null);
+                            }
+                            Some("c@x.org") => {
+                                principal["name"] = serde_json::json!(["C"]);
+                                principal["email"] = serde_json::json!(" ");
+                            }
+                            _ => {}
+                        }
+                    }
+                },
+            );
+            // SAFETY: GTK is initialized on this thread.
+            let (rows, ..) = unsafe { find(link, "Someone") };
+            assert_eq!(
+                rows,
+                [
+                    ["Someone".to_owned(), "a@x.org".to_owned()],
+                    [ids[1].to_string(), String::new()],
+                    [ids[2].to_string(), String::new()],
+                ]
+            );
+
+            let link = rewritten_link_to(
+                &server,
+                |_| {},
+                |answer| {
+                    if answer[0] == "Principal/get" {
+                        let list = answer[1]["list"].as_array_mut().unwrap();
+                        list.retain(|principal| principal["email"] == "b@x.org");
+                        list[0]["name"] = serde_json::json!("");
+                        list[0]["email"] = serde_json::json!("\u{2060}");
+                    }
+                },
+            );
+            // SAFETY: as above.
+            let (rows, ..) = unsafe { find(link, "Someone") };
+            assert_eq!(rows, [[ids[1].to_string(), String::new()]]);
         });
     }
 

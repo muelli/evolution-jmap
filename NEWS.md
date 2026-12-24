@@ -16,6 +16,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   international domain (such as `xn--bcher-kva` for `bücher`), when you
   typed a part of an address. It also gave no notice that people were
   missing. Now Find shows these people.
+- Find showed a blank row for a person with no readable name and
+  address. Now the row shows the id of the person.
 - In the Sharing list, two folders whose names differed only by a
   leading space (such as `Work/Old` and `Work/ Old`) or that shared the
   same displayed path looked the same. Now segment spaces stay intact,
