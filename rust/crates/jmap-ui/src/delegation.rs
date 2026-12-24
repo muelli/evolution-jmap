@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use jmap_backend_core::i18n::translate_with;
 use jmap_client::{Client, Error};
-use jmap_collection_sync::resources::visible_text;
+use jmap_collection_sync::resources::{visible_address, visible_text};
 use jmap_proto::Id;
 use jmap_proto::calendars::{Calendar, CalendarRights};
 use jmap_proto::contacts::{AddressBook, AddressBookRights};
@@ -465,7 +465,7 @@ pub fn account_delegates(client: &Client, account_id: &Id) -> Result<Vec<Delegat
 /// A person can choose their own name (RFC 9670 §6.1), so a name that looks
 /// like an address goes after the real address.
 pub fn principal_label(name: &str, email: Option<&str>) -> Option<String> {
-    match (visible_text(name), email.and_then(visible_text)) {
+    match (visible_text(name), email.and_then(visible_address)) {
         (Some(name), Some(email)) if name == email => Some(email),
         (Some(name), Some(email)) if name.contains(['@', '<']) => Some(format!("{email} ({name})")),
         (Some(name), Some(email)) => Some(format!("{name} <{email}>")),
@@ -1197,6 +1197,50 @@ mod tests {
                 Some("bob@example.com".to_owned())
             );
         }
+    }
+
+    #[test]
+    fn principal_label_keeps_each_space_of_a_quoted_local_part() {
+        let label = |email| principal_label("Lee", Some(email));
+        assert_eq!(
+            label("\"a  b\"@example.org").as_deref(),
+            Some("Lee <\"a  b\"@example.org>")
+        );
+        assert_eq!(
+            label("\"a b\"@example.org").as_deref(),
+            Some("Lee <\"a b\"@example.org>")
+        );
+        assert_eq!(
+            label(" lee@example.org\n").as_deref(),
+            Some("Lee <lee@example.org>")
+        );
+    }
+
+    #[test]
+    fn principal_label_marks_an_invisible_character_in_the_address() {
+        let label = |email| principal_label("Lee", Some(email)).unwrap();
+        assert_eq!(
+            label("al\u{200b}ice@example.org"),
+            "Lee <al[U+200B]ice@example.org>"
+        );
+        assert_eq!(
+            label("lee@exam\u{202e}gro.elp"),
+            "Lee <lee@exam[U+202E]gro.elp>"
+        );
+        assert_eq!(
+            label("a\u{3000}b@example.org"),
+            "Lee <a[U+3000]b@example.org>"
+        );
+        assert_eq!(
+            label("al\u{200d}ice@example.org"),
+            "Lee <al[U+200D]ice@example.org>"
+        );
+        let persian = "\u{645}\u{6cc}\u{200c}\u{62e}\u{648}@example.org";
+        assert_eq!(
+            label(persian),
+            format!("Lee <{persian}>"),
+            "a joiner inside a word stays"
+        );
     }
 
     #[test]

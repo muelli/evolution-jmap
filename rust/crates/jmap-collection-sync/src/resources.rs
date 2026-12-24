@@ -226,6 +226,34 @@ pub fn visible_text(text: &str) -> Option<String> {
     (!line.is_empty()).then_some(line)
 }
 
+/// `address` from another person for display, or `None` if nothing in it is
+/// visible.
+///
+/// Each character stays, so two different addresses never look the same. A
+/// character that a reader cannot see shows as `[U+XXXX]`. A joiner between two
+/// visible non-ASCII characters stays, because the Persian and Indic scripts need it.
+pub fn visible_address(address: &str) -> Option<String> {
+    let address = address.trim();
+    if !address.contains(is_visible) {
+        return None;
+    }
+    let chars: Vec<char> = address.chars().collect();
+    let script_letter = |at: Option<&char>| at.is_some_and(|&c| !c.is_ascii() && is_visible(c));
+    let mut shown = String::with_capacity(address.len());
+    for (at, &c) in chars.iter().enumerate() {
+        let joins_word = matches!(c, '\u{200c}' | '\u{200d}')
+            && at > 0
+            && script_letter(chars.get(at - 1))
+            && script_letter(chars.get(at + 1));
+        if c == ' ' || is_visible(c) || joins_word {
+            shown.push(c);
+        } else {
+            shown.push_str(&format!("[U+{:04X}]", u32::from(c)));
+        }
+    }
+    Some(shown)
+}
+
 /// True if a reader can see `c`. The list is Unicode's
 /// `Default_Ignorable_Code_Point`, which `std` does not have, and the blank
 /// Braille pattern.

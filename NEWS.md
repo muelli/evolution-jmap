@@ -11,6 +11,11 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 `0.8.2-rc2` (2026-12-16) is the second.
 `0.8.2-rc3` (2026-12-22) is the third.
 
+- The Delegates and Sharing lists showed two addresses that differ only
+  in the spaces of a quoted part, such as `"a  b"@example.org` and
+  `"a b"@example.org`, as the same address. Now an address keeps each
+  space, and a character that you cannot see shows as its code, for
+  example `[U+200B]`.
 - In the Sharing list, a subfolder whose name has nothing visible showed
   only the name of its parent and a slash. Two such subfolders looked the
   same. Now each part of the path shows the folder id when its name has
