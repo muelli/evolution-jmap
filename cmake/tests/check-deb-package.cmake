@@ -70,6 +70,29 @@ endif()
 list(GET _debs 0 _deb)
 
 #
+# Compression. xz makes the package and the dbgsym package about 40 % smaller
+# than the CPack default, gzip. The APT repository has a size limit.
+#
+find_program(AR_EXECUTABLE ar REQUIRED)
+file(GLOB _all_packages "${STAGE_DIR}/*.deb" "${STAGE_DIR}/*.ddeb")
+foreach(_package IN LISTS _all_packages)
+	execute_process(
+		COMMAND ${AR_EXECUTABLE} t "${_package}"
+		OUTPUT_VARIABLE _members
+		RESULT_VARIABLE _result
+	)
+	string(REPLACE "\n" ";" _members "${_members}")
+	list(REMOVE_ITEM _members "")
+	if(NOT _result EQUAL 0
+			OR NOT _members STREQUAL "debian-binary;control.tar.xz;data.tar.xz")
+		message(FATAL_ERROR
+			"${_package} has the members `${_members}`, not "
+			"`debian-binary;control.tar.xz;data.tar.xz`: set "
+			"CPACK_DEBIAN_COMPRESSION_TYPE to xz")
+	endif()
+endforeach()
+
+#
 # Contents.
 #
 execute_process(

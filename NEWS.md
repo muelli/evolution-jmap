@@ -22,6 +22,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - After a release, the APT repository could keep the old package, because
   the GitHub Pages deploy of a tag did not go live. Now the release starts
   the deploy from `master` and fails if the new version does not appear.
+- The packages are compressed with xz now, not gzip: the package has
+  9.3 MB, not 17.5 MB, and the debug package 30 MB, not 49 MB.
 - The `jmap-mockd` release asset has no debug info now: 11 MB, not 50 MB.
   To rebuild it, use `cargo build --profile dist`.
 - Find in Sharing and Delegates did not show a person whom only the

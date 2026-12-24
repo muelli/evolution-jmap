@@ -46,6 +46,12 @@ set(CPACK_DEBIAN_PACKAGE_SECTION "gnome")
 set(CPACK_DEBIAN_PACKAGE_PRIORITY "optional")
 set(CPACK_DEBIAN_PACKAGE_HOMEPAGE "${CPACK_PACKAGE_HOMEPAGE_URL}")
 
+# xz makes the package and the dbgsym package about 40 % smaller than the
+# default, gzip. CPack has no setting for the xz level and uses level 6.
+# One thread keeps the output the same on each machine.
+set(CPACK_DEBIAN_COMPRESSION_TYPE "xz")
+set(CPACK_THREADS 1)
+
 # Calculate the dependencies, do not write them by hand. The address book and
 # calendar factories, Camel, the registry and the Evolution shell dlopen these
 # modules. A library that is missing at runtime thus causes no clear error: the
