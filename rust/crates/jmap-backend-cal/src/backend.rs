@@ -19,30 +19,34 @@ use eds_sys::{
     ECalBackendSync, ECalCache, ECalComponent, ECalMetaBackend, ECalMetaBackendClass,
     ECalObjModType, ECalOperationFlags, EConflictResolution, EDataCal, ENamedParameters,
     EOfflineState, ESourceAuthentication, ESourceAuthenticationResult, GTlsCertificateFlags,
-    I_CAL_ANY_COMPONENT, I_CAL_ANY_PROPERTY, I_CAL_ATTACH_PROPERTY, I_CAL_METHOD_NONE,
-    I_CAL_METHOD_PUBLISH, I_CAL_METHOD_REQUEST, I_CAL_RECURRENCEID_PROPERTY,
-    I_CAL_VCALENDAR_COMPONENT, I_CAL_VEVENT_COMPONENT, I_CAL_X_PROPERTY, ICalComponent,
-    e_backend_get_source, e_cache_error_quark, e_cache_lock, e_cache_unlock,
-    e_cal_backend_get_registry, e_cal_backend_set_writable, e_cal_backend_sync_modify_objects,
-    e_cal_backend_user_declined, e_cal_cache_get_component, e_cal_cache_get_component_extra,
-    e_cal_cache_get_components_by_uid_as_string, e_cal_cache_search_with_callback,
-    e_cal_client_error_create, e_cal_component_clone, e_cal_component_get_as_string,
-    e_cal_component_get_icalcomponent, e_cal_component_get_uid, e_cal_component_has_attachments,
-    e_cal_meta_backend_ensure_connected_sync, e_cal_meta_backend_get_type,
-    e_cal_meta_backend_info_free, e_cal_meta_backend_inline_local_attachments_sync,
-    e_cal_meta_backend_process_changes_sync, e_cal_meta_backend_ref_cache,
-    e_cal_meta_backend_schedule_refresh, e_cal_meta_backend_store_inline_attachments_sync,
-    e_cal_util_component_dup_x_property, e_cal_util_component_set_x_property,
-    e_cal_util_set_alarm_acknowledged, e_client_error_create, e_source_authentication_dup_user,
-    e_source_authentication_get_type, e_util_free_nullable_object_slist, e_util_generate_uid,
-    i_cal_component_as_ical_string, i_cal_component_clone, i_cal_component_get_first_component,
-    i_cal_component_get_first_property, i_cal_component_get_method,
-    i_cal_component_get_next_component, i_cal_component_get_next_property, i_cal_component_get_uid,
-    i_cal_component_isa, i_cal_component_new_from_string, i_cal_component_new_vcalendar,
+    I_CAL_ANY_COMPONENT, I_CAL_ANY_PROPERTY, I_CAL_ATTACH_PROPERTY, I_CAL_METHOD_CANCEL,
+    I_CAL_METHOD_NONE, I_CAL_METHOD_PUBLISH, I_CAL_METHOD_REPLY, I_CAL_METHOD_REQUEST,
+    I_CAL_RECURRENCEID_PROPERTY, I_CAL_VCALENDAR_COMPONENT, I_CAL_VEVENT_COMPONENT,
+    I_CAL_X_PROPERTY, ICalComponent, e_backend_get_source, e_cache_error_quark, e_cache_lock,
+    e_cache_unlock, e_cal_backend_get_registry, e_cal_backend_set_writable,
+    e_cal_backend_sync_modify_objects, e_cal_backend_user_declined, e_cal_cache_get_component,
+    e_cal_cache_get_component_extra, e_cal_cache_get_components_by_uid_as_string,
+    e_cal_cache_search_with_callback, e_cal_client_error_create, e_cal_component_clone,
+    e_cal_component_get_as_string, e_cal_component_get_icalcomponent, e_cal_component_get_uid,
+    e_cal_component_has_attachments, e_cal_meta_backend_ensure_connected_sync,
+    e_cal_meta_backend_get_type, e_cal_meta_backend_info_free,
+    e_cal_meta_backend_inline_local_attachments_sync, e_cal_meta_backend_process_changes_sync,
+    e_cal_meta_backend_ref_cache, e_cal_meta_backend_schedule_refresh,
+    e_cal_meta_backend_store_inline_attachments_sync, e_cal_util_component_dup_x_property,
+    e_cal_util_component_set_x_property, e_cal_util_set_alarm_acknowledged, e_client_error_create,
+    e_source_authentication_dup_user, e_source_authentication_get_type,
+    e_util_free_nullable_object_slist, e_util_generate_uid, i_cal_component_as_ical_string,
+    i_cal_component_clone, i_cal_component_get_first_component, i_cal_component_get_first_property,
+    i_cal_component_get_method, i_cal_component_get_next_component,
+    i_cal_component_get_next_property, i_cal_component_get_uid, i_cal_component_isa,
+    i_cal_component_new_from_string, i_cal_component_new_vcalendar,
     i_cal_component_remove_property, i_cal_component_set_uid, i_cal_component_take_component,
     i_cal_component_take_property, i_cal_property_clone, i_cal_property_get_x_name, time_t,
 };
-use gio_sys::GCancellable;
+use gio_sys::{
+    GCancellable, g_settings_get_boolean, g_settings_new_full, g_settings_schema_has_key,
+    g_settings_schema_source_get_default, g_settings_schema_source_lookup, g_settings_schema_unref,
+};
 use glib_sys::{
     GError, GFALSE, GSList, GTRUE, GType, g_clear_error, g_error_free, g_error_matches, g_free,
     g_propagate_error, g_slist_free_full, g_slist_length, g_slist_prepend, g_slist_reverse,
@@ -920,6 +924,10 @@ unsafe extern "C" fn receive_objects_sync(
                 g_propagate_error(error, failure);
                 return;
             }
+            let Ok(kept) = without_moved_dates(backend.cast(), calobj, cancellable, error) else {
+                return;
+            };
+            let calobj = kept.as_ref().map_or(calobj, |text| text.as_ptr());
             let Ok(Renamed { now, later }) =
                 with_own_uids(backend.cast(), calobj, cancellable, error)
             else {
@@ -1003,6 +1011,132 @@ unsafe fn declined_invitation(backend: *mut ECalBackend, calobj: *const gchar) -
         }
         g_object_unref(top.cast());
         uid
+    }
+}
+
+/// Leaves out the moved dates of each series that `calobj` cancels or declines.
+///
+/// `ecmb_receive_object_sync` deletes a cancelled series with its moved dates, and does not create
+/// a declined series. A moved date after it then fails with "Object not found" or "no series".
+/// Gives `None` when the message keeps all its events.
+///
+/// # Safety
+///
+/// As for [`with_own_uids`].
+unsafe fn without_moved_dates(
+    backend: *mut ECalMetaBackend,
+    calobj: *const gchar,
+    cancellable: *mut GCancellable,
+    error: *mut *mut GError,
+) -> Result<Option<CString>, Failed> {
+    // SAFETY: all pointers are valid by contract; each libical and GSettings object is freed once.
+    unsafe {
+        if calobj.is_null() {
+            return Ok(None);
+        }
+        let top = i_cal_component_new_from_string(calobj);
+        if top.is_null() {
+            return Ok(None);
+        }
+        if i_cal_component_isa(top) != I_CAL_VCALENDAR_COMPONENT {
+            g_object_unref(top.cast());
+            return Ok(None);
+        }
+        // The parent uses `PUBLISH` for a message without `METHOD`.
+        let top_method = match i_cal_component_get_method(top) {
+            I_CAL_METHOD_NONE => I_CAL_METHOD_PUBLISH,
+            method => method,
+        };
+        let registry = e_cal_backend_get_registry(backend.cast());
+        let mut events = Vec::new();
+        let mut event = i_cal_component_get_first_component(top, I_CAL_VEVENT_COMPONENT);
+        while !event.is_null() {
+            let uid = read_string(i_cal_component_get_uid(event));
+            let property = i_cal_component_get_first_property(event, I_CAL_RECURRENCEID_PROPERTY);
+            let master = property.is_null();
+            if !master {
+                g_object_unref(property.cast());
+            }
+            let method = match i_cal_component_get_method(event) {
+                I_CAL_METHOD_NONE => top_method,
+                method => method,
+            };
+            let declined = master
+                && matches!(
+                    method,
+                    I_CAL_METHOD_PUBLISH | I_CAL_METHOD_REQUEST | I_CAL_METHOD_REPLY
+                )
+                && !registry.is_null()
+                && e_cal_backend_user_declined(registry, event) != GFALSE;
+            let cancelled = master && method == I_CAL_METHOD_CANCEL;
+            events.push((uid, master, cancelled, declined));
+            g_object_unref(event.cast());
+            event = i_cal_component_get_next_component(top, I_CAL_VEVENT_COMPONENT);
+        }
+        let mut removed = BTreeSet::new();
+        let mut failed = false;
+        for (uid, _, cancelled, declined) in &events {
+            let Some(uid) = uid else { continue };
+            // A declined series stays in the cache when the user wants to keep it.
+            let gone = *cancelled
+                || (*declined
+                    && (delete_on_decline() || {
+                        let held =
+                            cached_texts(backend, uid, cancellable, error).and_then(|found| {
+                                if !found.is_empty() {
+                                    return Ok(true);
+                                }
+                                let keys = BTreeSet::from([uid.clone()]);
+                                named_in_cache(backend, &keys, cancellable, error)
+                                    .map(|named| !named.is_empty())
+                            });
+                        failed |= held.is_err();
+                        !held.unwrap_or(true)
+                    }));
+            if gone {
+                removed.insert(uid.clone());
+            }
+        }
+        let keep = events
+            .iter()
+            .map(|(uid, master, _, _)| {
+                *master || uid.as_ref().is_none_or(|uid| !removed.contains(uid))
+            })
+            .collect::<Vec<_>>();
+        let text = (!failed && keep.contains(&false))
+            .then(|| calendar_text(top, |index| keep[index]))
+            .flatten();
+        g_object_unref(top.cast());
+        if failed {
+            return Err(Failed);
+        }
+        Ok(text)
+    }
+}
+
+/// The EDS setting that deletes a declined meeting from the calendar. Its default is on.
+fn delete_on_decline() -> bool {
+    const SCHEMA: &CStr = c"org.gnome.evolution-data-server.calendar";
+    const KEY: &CStr = c"delete-meeting-on-decline";
+    // SAFETY: GLib keeps the source; this function owns the schema and the settings, and frees
+    // each once. `g_settings_new` aborts on a missing schema, so a lookup comes first.
+    unsafe {
+        let source = g_settings_schema_source_get_default();
+        if source.is_null() {
+            return true;
+        }
+        let schema = g_settings_schema_source_lookup(source, SCHEMA.as_ptr(), GTRUE);
+        if schema.is_null() {
+            return true;
+        }
+        let mut delete = true;
+        if g_settings_schema_has_key(schema, KEY.as_ptr()) != GFALSE {
+            let settings = g_settings_new_full(schema, ptr::null_mut(), ptr::null());
+            delete = g_settings_get_boolean(settings, KEY.as_ptr()) != GFALSE;
+            g_object_unref(settings.cast());
+        }
+        g_settings_schema_unref(schema);
+        delete
     }
 }
 
