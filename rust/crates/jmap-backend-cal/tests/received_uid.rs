@@ -11,7 +11,7 @@ use std::ptr;
 
 use eds_sys::{
     E_CAL_CLIENT_ERROR_OBJECT_NOT_FOUND, E_CAL_OPERATION_FLAG_NONE,
-    E_CLIENT_ERROR_AUTHENTICATION_REQUIRED, E_CLIENT_ERROR_PERMISSION_DENIED, ECalBackendSync,
+    E_CLIENT_ERROR_PERMISSION_DENIED, E_CLIENT_ERROR_REPOSITORY_OFFLINE, ECalBackendSync,
     ECalBackendSyncClass, e_cal_client_error_quark, e_client_error_quark,
 };
 use glib_sys::{GError, g_error_free};
@@ -390,12 +390,13 @@ fn a_new_series_with_a_moved_occurrence_keeps_the_occurrence() {
 }
 
 #[test]
-fn a_refused_login_fails_the_receive() {
+fn a_failed_connection_fails_the_receive() {
+    // EDS gives no reason, so the error does not tell one.
     let server = MockServer::builder().basic_auth("vera", "hunter2").start();
     let backend = LiveCalBackend::without_connection(&server);
 
     let error = receive(&backend, &message("REQUEST", &event("new@example.com")));
-    assert_client_error(error, E_CLIENT_ERROR_AUTHENTICATION_REQUIRED);
+    assert_client_error(error, E_CLIENT_ERROR_REPOSITORY_OFFLINE);
 }
 
 #[test]
