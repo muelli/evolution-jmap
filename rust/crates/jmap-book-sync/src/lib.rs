@@ -193,8 +193,11 @@ impl BookSync {
         tracing::trace!(existing_uid, vcard, "vCard text from EDS");
         let mut card = vcard_to_card(vcard)?;
         tracing::trace!(card = ?card, "vCard text parsed as a ContactCard");
-        resolve_member_uids(&self.client, &self.account_id, &mut card);
         let Some(uid) = existing_uid else {
+            let members = member_keys(&card);
+            let uids = MemberUids::look_up(&self.client, &self.account_id, &members)?;
+            refuse_any_of(&uids.unparsed, &members)?;
+            uids.rekey(&mut card);
             card.id = None;
             if card.uid.as_deref().is_none_or(is_eds_local_uid) {
                 card.uid = Some(new_uid());
@@ -255,26 +258,26 @@ impl BookSync {
         // property), so diffing against the raw copy would read every
         // untouched `blobId` photo as edited.
         let resolved = resolve_inline_photos(&self.client, &self.account_id, &current)?;
-        let mut patch = match base {
-            Some(base) => {
-                let base_card = vcard_to_card(base.vcard).map(|mut base_card| {
-                    resolve_member_uids(&self.client, &self.account_id, &mut base_card);
-                    base_card
-                });
-                jmap_object_sync::patch_since::<Cards>(
-                    base_card,
-                    base.on_conflict,
-                    &resolved,
-                    card,
-                    uid,
-                )
-                .map_err(|_| SyncError::OutOfSync(uid.to_owned()))?
-            }
-            None => {
-                let mut card = card.clone();
-                keep_unshown_members(&self.client, &self.account_id, &current, &mut card)?;
-                patch::diff(&resolved, &card)
-            }
+        let mut card = card.clone();
+        let mut base_card = base.map(|base| vcard_to_card(base.vcard));
+        let parsed_base = base_card.as_mut().and_then(|parsed| parsed.as_mut().ok());
+        merge_members(
+            &self.client,
+            &self.account_id,
+            &current,
+            parsed_base,
+            &mut card,
+        )?;
+        let mut patch = match (base, base_card) {
+            (Some(base), Some(base_card)) => jmap_object_sync::patch_since::<Cards>(
+                base_card,
+                base.on_conflict,
+                &resolved,
+                &card,
+                uid,
+            )
+            .map_err(|_| SyncError::OutOfSync(uid.to_owned()))?,
+            _ => patch::diff(&resolved, &card),
         };
         patch::remove_old_vendor_names(&mut patch, &current);
         Ok((patch, state, current))
@@ -447,7 +450,7 @@ fn is_eds_local_uid(uid: &str) -> bool {
 ///
 /// RFC 9553 says the server sets this value when a create omits it. A server
 /// is not required to, and at least one real server never does (see
-/// `resolve_member_uids`'s need for it): without a `uid`, a card can never be
+/// [`MemberUids`]'s need for it): without a `uid`, a card can never be
 /// named as a group member, since `ContactCard/set` keys `members` by `uid`.
 /// Setting it here makes every create self-sufficient instead of depending on
 /// server behaviour this project cannot control.
@@ -645,7 +648,7 @@ fn resolve_inline_photos(
 ///
 /// `ContactCard/set` keys `members` by a member's JSContact `uid` (RFC 9553
 /// section 2.1.8), but a vCard `UID` line, and so `X-EVOLUTION-DEST-CONTACT-UID`
-/// (see [`resolve_member_uids`]), names the JMAP id instead: [`card_to_vcard`]
+/// (see [`MemberUids`]), names the JMAP id instead: [`card_to_vcard`]
 /// writes the id there, not the `uid`. This looks each member's id up by its
 /// `uid` so the rendered vCard can point EDS at the right cached contact.
 ///
@@ -686,7 +689,7 @@ fn resolve_member_ids(
 }
 
 /// Rewrites `VENDOR_MEMBER_DETAILS`'s keys with `map` (old key to new key), the
-/// same key change [`resolve_member_ids`]/[`resolve_member_uids`] give
+/// same key change [`resolve_member_ids`]/[`MemberUids::rekey`] give
 /// `members`. A member detail with no entry in `map` is dropped: it names a
 /// member that just left `members` for the same reason (see each caller).
 fn rekey_member_details(card: &mut ContactCard, map: &BTreeMap<String, String>) {
@@ -709,104 +712,220 @@ fn rekey_member_details(card: &mut ContactCard, map: &BTreeMap<String, String>) 
     }
 }
 
-/// Give a group card's `members` the server's JSContact `uid` for each member,
-/// the other direction of [`resolve_member_ids`].
-///
-/// `card` comes straight from [`vcard_to_card`], so its `members` are keyed by
-/// the JMAP id that `X-EVOLUTION-DEST-CONTACT-UID` names. RFC 9553 keys
-/// `members` by the `uid` of each member card, so this looks each member's
-/// `uid` up by its id before the save sends the card or a patch.
-///
-/// A member id the server no longer holds, or whose card has no `uid` at all,
-/// is dropped: there is no `uid` to send for it either way.
-///
-/// A key that cannot be a JMAP id (RFC 8620 section 1.2) is a `uid` already,
-/// for example the `urn:uuid:` URI of an imported vCard 4.0 `MEMBER` line.
-/// It stays as it is.
-fn resolve_member_uids(client: &Client, account_id: &Id, card: &mut ContactCard) {
+/// The members that the vCard of a group card names. Another card has none.
+fn member_keys(card: &ContactCard) -> BTreeSet<String> {
     if !states_group_kind(card.kind.as_deref()) {
-        return;
+        return BTreeSet::new();
     }
-    let Some(members) = card.members.take() else {
-        return;
-    };
-    let mut resolved = BTreeMap::new();
-    let mut id_to_uid = BTreeMap::new();
-    let mut ids = Vec::new();
-    for (key, active) in &members {
-        if is_jmap_id(key) {
-            ids.push(Id::from(key.as_str()));
-        } else {
-            id_to_uid.insert(key.clone(), key.clone());
-            resolved.insert(key.clone(), *active);
+    card.members
+        .iter()
+        .flatten()
+        .map(|(key, _)| key.clone())
+        .collect()
+}
+
+/// The server's JSContact `uid` for each member that a vCard names, the other
+/// direction of [`resolve_member_ids`].
+///
+/// A card from [`vcard_to_card`] has its `members` keyed by the JMAP id that
+/// `X-EVOLUTION-DEST-CONTACT-UID` names. RFC 9553 keys `members` by the `uid`
+/// of each member card.
+#[derive(Default)]
+struct MemberUids {
+    by_key: BTreeMap<String, String>,
+    /// The members whose card the server has, but did not give in a usable form.
+    unparsed: BTreeSet<Id>,
+    /// The members whose card came without a `uid`.
+    without_uid: BTreeSet<Id>,
+}
+
+impl MemberUids {
+    /// Looks up the card of each member in `keys`.
+    ///
+    /// A key that cannot be a JMAP id (RFC 8620 section 1.2) is a `uid` already,
+    /// for example the `urn:uuid:` URI of an imported vCard 4.0 `MEMBER` line.
+    /// A member that the server no longer has is in no field.
+    fn look_up(
+        client: &Client,
+        account_id: &Id,
+        keys: &BTreeSet<String>,
+    ) -> Result<Self, SyncError> {
+        let (ids, uids): (Vec<&String>, Vec<&String>) =
+            keys.iter().partition(|key| is_jmap_id(key));
+        let mut found = Self {
+            by_key: uids
+                .into_iter()
+                .map(|uid| (uid.clone(), uid.clone()))
+                .collect(),
+            ..Self::default()
+        };
+        if ids.is_empty() {
+            return Ok(found);
         }
+        let ids: Vec<Id> = ids.into_iter().map(|id| Id::from(id.as_str())).collect();
+        let response = client.contact_get(account_id, &ids)?;
+        found.unparsed = jmap_object_sync::unparsed::<Cards>(&ids, &response);
+        for card in response.list {
+            let Some(id) = card.id else {
+                continue;
+            };
+            match card.uid.filter(|uid| !uid.is_empty()) {
+                Some(uid) => {
+                    found.by_key.insert(id.to_string(), uid);
+                }
+                None => {
+                    found.without_uid.insert(id);
+                }
+            }
+        }
+        Ok(found)
     }
-    let found = if ids.is_empty() {
-        Vec::new()
-    } else {
-        client
-            .contact_get(account_id, &ids)
-            .map(|response| response.list)
-            .unwrap_or_default()
+
+    /// The `uid`s of the members in `keys` that have one.
+    fn of(&self, keys: &BTreeSet<String>) -> BTreeSet<&String> {
+        keys.iter().filter_map(|key| self.by_key.get(key)).collect()
+    }
+
+    /// Keys the members of `card` by `uid`. A member with no known `uid` is dropped.
+    fn rekey(&self, card: &mut ContactCard) {
+        if !states_group_kind(card.kind.as_deref()) {
+            return;
+        }
+        let members = card.members.take().into_iter().flatten();
+        let members: BTreeMap<String, bool> = members
+            .filter_map(|(key, active)| Some((self.by_key.get(&key)?.clone(), active)))
+            .collect();
+        card.members = (!members.is_empty()).then_some(members);
+        rekey_member_details(card, &self.by_key);
+    }
+}
+
+/// Refuses the save if `keys` names a member in `unknown`, so that no wrong list is written.
+fn refuse_any_of(unknown: &BTreeSet<Id>, keys: &BTreeSet<String>) -> Result<(), SyncError> {
+    match unknown.iter().find(|id| keys.contains(id.as_str())) {
+        Some(id) => Err(SyncError::protocol(format!(
+            "ContactCard/get gave no usable card for {id}, a member of the contact list"
+        ))),
+        None => Ok(()),
+    }
+}
+
+/// Gives `card`, the edited copy of `current`, the `members` to store.
+///
+/// With `base`, only the members that differ between `base` and `card` change.
+/// Each other member stays, also one whose card does not parse now. `base` gets
+/// the members of `current` that its vCard could not show, so that they are not
+/// a change of another client.
+///
+/// If the server does not give the `uid` of a member that the user removed, the
+/// save is refused: nothing tells which entry of `members` to remove. The same
+/// applies to a `uid` that a kept member has too. An added card with that `uid`
+/// is the same contact in another address book, so the member stays.
+fn merge_members(
+    client: &Client,
+    account_id: &Id,
+    current: &ContactCard,
+    base: Option<&mut ContactCard>,
+    card: &mut ContactCard,
+) -> Result<(), SyncError> {
+    let after = member_keys(card);
+    let before = base.as_deref().map(member_keys);
+    let keys: BTreeSet<String> = before.iter().flatten().chain(&after).cloned().collect();
+    let uids = MemberUids::look_up(client, account_id, &keys)?;
+    uids.rekey(card);
+    let is_group = states_group_kind(card.kind.as_deref());
+    let (Some(base), Some(before)) = (base, before) else {
+        if is_group {
+            let kept = keep_unshown_members(client, account_id, current, card, &uids)?;
+            let added = uids.unparsed.difference(&kept).cloned().collect();
+            refuse_any_of(&added, &after)?;
+        }
+        return Ok(());
     };
-    for stored in found {
-        let Some(id) = stored.id.as_ref() else {
-            continue;
-        };
-        let Some(active) = members.get(id.as_str()) else {
-            continue;
-        };
-        let Some(member_uid) = stored.uid else {
-            continue;
-        };
-        id_to_uid.insert(id.to_string(), member_uid.clone());
-        resolved.insert(member_uid, *active);
+    uids.rekey(base);
+    if !is_group {
+        return Ok(());
     }
-    card.members = (!resolved.is_empty()).then_some(resolved);
-    rekey_member_details(card, &id_to_uid);
+    // Nothing to merge. This saves a query for each hidden member.
+    if before == after {
+        base.members.clone_from(&current.members);
+        card.members.clone_from(&current.members);
+        return Ok(());
+    }
+    let removed = before.difference(&after).cloned().collect();
+    let added = after.difference(&before).cloned().collect();
+    refuse_any_of(&uids.unparsed, &removed)?;
+    refuse_any_of(&uids.without_uid, &removed)?;
+    refuse_any_of(&uids.unparsed, &added)?;
+    keep_unshown_members(client, account_id, current, base, &uids)?;
+    let removed = uids.of(&removed);
+    let kept = before.intersection(&after).cloned().collect();
+    if let Some(uid) = removed.intersection(&uids.of(&kept)).next() {
+        return Err(SyncError::protocol(format!(
+            "ContactCard/get gave the uid {uid} for a removed and for a kept member"
+        )));
+    }
+    let mut members = current.members.clone().unwrap_or_default();
+    members.retain(|uid, _| !removed.contains(uid));
+    for uid in uids.of(&added) {
+        members.insert(uid.clone(), true);
+    }
+    card.members = (!members.is_empty()).then_some(members);
+    Ok(())
 }
 
 /// Add to `card` each member of `current` that names no card on the server,
-/// or only a card that does not parse.
+/// or only a card that is not usable. `uids` is the lookup for `card`.
 ///
 /// [`resolve_member_ids`] drops such a member, so the vCard that EDS saves
-/// cannot hold it. A save with no base copy then keeps it on the server.
-/// A failed lookup also keeps the member. A cancelled lookup is an error.
+/// cannot hold it. A failed lookup also keeps the member. A cancelled lookup
+/// is an error.
+///
+/// Returns the ids without a known `uid` in `uids` that belong to a kept member.
 fn keep_unshown_members(
     client: &Client,
     account_id: &Id,
     current: &ContactCard,
     card: &mut ContactCard,
-) -> Result<(), SyncError> {
-    if !states_group_kind(card.kind.as_deref()) {
-        return Ok(());
-    }
+    uids: &MemberUids,
+) -> Result<BTreeSet<Id>, SyncError> {
+    let mut unknown = BTreeSet::new();
     for (uid, &active) in current.members.iter().flatten() {
         if !states_member(uid, active) || card.members.as_ref().is_some_and(|m| m.contains_key(uid))
         {
             continue;
         }
         let filter = jmap_proto::contacts::ContactCardQueryFilter::default().uid(uid.clone());
-        let shown = match client.contact_query_every_id(account_id, filter) {
-            Ok(ids) if ids.is_empty() => false,
-            // A card that does not parse is not shown either.
-            Ok(ids) => match client.contact_get(account_id, &ids) {
-                Ok(found) => !found.list.is_empty(),
+        let ids = match client.contact_query_every_id(account_id, filter) {
+            Ok(ids) => ids,
+            Err(jmap_client::Error::Cancelled) => return Err(jmap_client::Error::Cancelled.into()),
+            Err(_) => Vec::new(),
+        };
+        // The next answer can be good, but the first one decided what `card` holds.
+        let known_bad = ids
+            .iter()
+            .filter(|id| uids.unparsed.contains(id) || uids.without_uid.contains(id));
+        let known_bad: BTreeSet<Id> = known_bad.cloned().collect();
+        let shown = !ids.is_empty()
+            && known_bad.is_empty()
+            && match client.contact_get(account_id, &ids) {
+                Ok(found) => found
+                    .list
+                    .iter()
+                    .any(|card| card.uid.as_deref().is_some_and(|uid| !uid.is_empty())),
                 Err(jmap_client::Error::Cancelled) => {
                     return Err(jmap_client::Error::Cancelled.into());
                 }
                 Err(_) => false,
-            },
-            Err(jmap_client::Error::Cancelled) => return Err(jmap_client::Error::Cancelled.into()),
-            Err(_) => false,
-        };
+            };
         if !shown {
+            unknown.extend(known_bad);
             card.members
                 .get_or_insert_with(BTreeMap::new)
                 .insert(uid.clone(), true);
         }
     }
-    Ok(())
+    Ok(unknown)
 }
 
 /// Whether `key` has the syntax of a JMAP id (RFC 8620 section 1.2).

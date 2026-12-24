@@ -1538,7 +1538,7 @@ fn vcard4_group_kind_and_members_import_and_reload_as_contact_list() {
     let fixture = Fixture::start();
     let sync = fixture.sync();
 
-    // Seed a member contact on the mock so BookSync::resolve_member_uids can
+    // Seed a member contact on the mock so the member lookup of BookSync can
     // map the member reference onto its server JSContact uid.
     let member_vcard = concat!(
         "BEGIN:VCARD\r\n",

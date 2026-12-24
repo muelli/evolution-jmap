@@ -5,7 +5,7 @@
 //! a real JMAP server.
 //!
 //! `tests/contact_groups.rs` proves this path against `jmap-mockd`, including the
-//! id-vs-uid member key rewrite `resolve_member_uids`/`resolve_member_ids` do
+//! id-vs-uid member key rewrite `MemberUids`/`resolve_member_ids` do
 //! (`src/lib.rs`). This test confirms a real server accepts the same `members`
 //! shape on create, add, remove and rename, through the public vCard-only API
 //! only (`BookSync::save_contact`/`load_contact`), the same way

@@ -9,12 +9,13 @@
 
 mod common;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use common::Fixture;
 use common::spoil::{Flaw, Spoil, spoiled_client};
-use jmap_book_sync::{Base, BookSync, OnConflict, SyncError};
+use jmap_book_sync::{Base, BookSync, ContactInfo, OnConflict, SyncError};
 use jmap_proto::Id;
+use jmap_proto::contacts::{ContactCard, Name};
 use serde_json::{Value, json};
 
 /// Two cards in the book, a sync whose answers `Spoil` changes, and the spoil.
@@ -351,4 +352,240 @@ fn a_bad_card_that_moved_to_another_book_is_removed() {
 
     assert_eq!(changes.removed, [bad.to_string()]);
     assert_eq!(changes.new_state, fixture_state(&fixture));
+}
+
+/// Creates a contact list with `members` through `sync`.
+fn book_club(sync: &BookSync, members: &[&Id]) -> ContactInfo {
+    let mut group = ContactCard::new()
+        .with_kind(jmap_vcard::GROUP_KIND)
+        .with_name(Name::new("Book Club"));
+    group.members = Some(members.iter().map(|id| (id.to_string(), true)).collect());
+    sync.save_contact(&jmap_vcard::card_to_vcard(&group), None)
+        .unwrap()
+}
+
+/// The `uid`s of the members that the server stores for `group`.
+fn stored_members(fixture: &Fixture, group: &ContactInfo) -> BTreeSet<String> {
+    let stored = fixture.card(&Id::from(group.uid.as_str()));
+    stored.members.unwrap_or_default().into_keys().collect()
+}
+
+/// `vcard` without the line of the member `id`.
+fn without_member(vcard: &str, id: &Id) -> String {
+    let named = format!("CONTACT-UID={id}:");
+    assert!(vcard.contains(&named), "{vcard}");
+    vcard
+        .lines()
+        .filter(|line| !line.contains(&named))
+        .map(|line| format!("{line}\r\n"))
+        .collect()
+}
+
+/// Each answer that does not give the `uid` of a member card.
+fn answers_without_a_uid() -> [Flaw; 5] {
+    [
+        Flaw::set("uid", json!(7)),
+        Flaw::set("uid", Value::Null),
+        Flaw::set("id", Value::Null),
+        Flaw::set("name", json!("Ines")),
+        Flaw::leave_out(),
+    ]
+}
+
+#[test]
+fn removing_a_member_keeps_the_member_whose_card_is_bad() {
+    for flaw in answers_without_a_uid() {
+        for on_conflict in [
+            OnConflict::KeepLocal,
+            OnConflict::KeepServer,
+            OnConflict::Fail,
+        ] {
+            let fixture = Fixture::start();
+            let (good, bad, sync, spoil) = two_cards(&fixture);
+            let group = book_club(&sync, &[&good, &bad]);
+            let kept = fixture.card(&bad).uid.unwrap();
+            let edited = without_member(&group.vcard, &good);
+            spoil.add(bad.as_str(), flaw.clone());
+
+            let base = Base {
+                vcard: &group.vcard,
+                on_conflict,
+            };
+            sync.save_contact_since(Some(base), &edited, Some(&group.uid))
+                .unwrap();
+
+            assert_eq!(stored_members(&fixture, &group), [kept].into());
+        }
+    }
+}
+
+/// The save cannot tell which `uid` to remove, so it must not guess.
+#[test]
+fn removing_the_member_whose_card_is_bad_is_refused() {
+    for flaw in answers_without_a_uid() {
+        let fixture = Fixture::start();
+        let (good, bad, sync, spoil) = two_cards(&fixture);
+        let group = book_club(&sync, &[&good, &bad]);
+        let before = stored_members(&fixture, &group);
+        let edited = without_member(&group.vcard, &bad).replace("Book Club", "Team");
+        spoil.add(bad.as_str(), flaw);
+
+        let base = Base {
+            vcard: &group.vcard,
+            on_conflict: OnConflict::KeepLocal,
+        };
+        let error = sync
+            .save_contact_since(Some(base), &edited, Some(&group.uid))
+            .unwrap_err();
+
+        assert!(is_protocol_error_about(&error, &bad), "{error:?}");
+        assert_eq!(stored_members(&fixture, &group), before);
+        let stored = fixture.card(&Id::from(group.uid.as_str()));
+        assert_eq!(stored.name.unwrap().full.as_deref(), Some("Book Club"));
+    }
+}
+
+#[test]
+fn removing_a_member_is_refused_when_a_kept_member_has_the_same_uid() {
+    let fixture = Fixture::start();
+    let (good, bad, sync, spoil) = two_cards(&fixture);
+    let group = book_club(&sync, &[&good, &bad]);
+    let before = stored_members(&fixture, &group);
+    let kept = fixture.card(&good).uid.unwrap();
+    spoil.set(bad.as_str(), "uid", json!(kept));
+
+    for removed in [&good, &bad] {
+        let base = Base {
+            vcard: &group.vcard,
+            on_conflict: OnConflict::KeepLocal,
+        };
+        let edited = without_member(&group.vcard, removed);
+        let result = sync.save_contact_since(Some(base), &edited, Some(&group.uid));
+
+        assert!(result.is_err(), "{result:?}");
+        assert_eq!(stored_members(&fixture, &group), before);
+    }
+}
+
+/// The same contact can be in two address books, as two cards with one `uid`.
+#[test]
+fn replacing_a_member_by_a_card_with_the_same_uid_changes_no_member() {
+    let fixture = Fixture::start();
+    let (good, twin, sync, spoil) = two_cards(&fixture);
+    let group = book_club(&sync, &[&good]);
+    let before = stored_members(&fixture, &group);
+    let uid = fixture.card(&good).uid.unwrap();
+    spoil.set(twin.as_str(), "uid", json!(uid));
+
+    let base = Base {
+        vcard: &group.vcard,
+        on_conflict: OnConflict::Fail,
+    };
+    let edited = group.vcard.replace(good.as_str(), twin.as_str());
+    assert_ne!(edited, group.vcard);
+    sync.save_contact_since(Some(base), &edited, Some(&group.uid))
+        .unwrap();
+
+    assert_eq!(stored_members(&fixture, &group), before);
+}
+
+/// With no base copy, a missing line can also mean that the vCard could not show the member.
+#[test]
+fn a_member_that_the_vcard_does_not_name_stays_when_its_card_has_no_uid() {
+    let fixture = Fixture::start();
+    let (good, bad, sync, spoil) = two_cards(&fixture);
+    let group = book_club(&sync, &[&good, &bad]);
+    let before = stored_members(&fixture, &group);
+    spoil.set(bad.as_str(), "uid", Value::Null);
+
+    sync.save_contact(&without_member(&group.vcard, &bad), Some(&group.uid))
+        .unwrap();
+
+    assert_eq!(stored_members(&fixture, &group), before);
+}
+
+/// The card can be good again when the save looks up what the vCard did not show.
+#[test]
+fn a_member_whose_card_is_bad_for_one_answer_stays_without_a_base() {
+    let fixture = Fixture::start();
+    let (good, bad, sync, spoil) = two_cards(&fixture);
+    let group = book_club(&sync, &[&good, &bad]);
+    let before = stored_members(&fixture, &group);
+    spoil.add(bad.as_str(), Flaw::set("uid", json!(7)).once());
+
+    sync.save_contact(
+        &group.vcard.replace("Book Club", "Reading Circle"),
+        Some(&group.uid),
+    )
+    .unwrap();
+
+    assert_eq!(stored_members(&fixture, &group), before);
+}
+
+#[test]
+fn a_card_with_no_uid_in_the_answer_stays_a_member_without_a_base() {
+    let fixture = Fixture::start();
+    let (good, bad, sync, spoil) = two_cards(&fixture);
+    let group = book_club(&sync, &[&good, &bad]);
+    let before = stored_members(&fixture, &group);
+    spoil.set(bad.as_str(), "uid", Value::Null);
+
+    sync.save_contact(
+        &group.vcard.replace("Book Club", "Reading Circle"),
+        Some(&group.uid),
+    )
+    .unwrap();
+
+    assert_eq!(stored_members(&fixture, &group), before);
+}
+
+#[test]
+fn a_failed_lookup_of_the_members_refuses_the_edit() {
+    let fixture = Fixture::start();
+    let (good, bad, sync, spoil) = two_cards(&fixture);
+    let group = book_club(&sync, &[&good, &bad]);
+    let before = stored_members(&fixture, &group);
+    let renamed = group.vcard.replace("Book Club", "Reading Circle");
+    for (base, edited) in [
+        (None, renamed),
+        (
+            Some(OnConflict::KeepLocal),
+            without_member(&group.vcard, &good),
+        ),
+    ] {
+        spoil.add(bad.as_str(), Flaw::fail().once());
+        let base = base.map(|on_conflict| Base {
+            vcard: &group.vcard,
+            on_conflict,
+        });
+
+        let result = sync.save_contact_since(base, &edited, Some(&group.uid));
+
+        assert!(result.is_err(), "{result:?}");
+        assert_eq!(stored_members(&fixture, &group), before);
+    }
+}
+
+#[test]
+fn adding_a_member_whose_card_does_not_parse_is_refused() {
+    let fixture = Fixture::start();
+    let (good, bad, sync, spoil) = two_cards(&fixture);
+    let alone = book_club(&sync, &[&good]);
+    let both = book_club(&sync, &[&good, &bad]);
+    let before = stored_members(&fixture, &alone);
+    spoil.set(bad.as_str(), "uid", json!(7));
+
+    for base in [None, Some(OnConflict::KeepLocal)] {
+        let base = base.map(|on_conflict| Base {
+            vcard: &alone.vcard,
+            on_conflict,
+        });
+        let error = sync
+            .save_contact_since(base, &both.vcard, Some(&alone.uid))
+            .unwrap_err();
+        assert!(is_protocol_error_about(&error, &bad), "{error:?}");
+        assert_eq!(stored_members(&fixture, &alone), before);
+    }
+    let error = sync.save_contact(&both.vcard, None).unwrap_err();
+    assert!(is_protocol_error_about(&error, &bad), "{error:?}");
 }

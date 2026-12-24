@@ -6,7 +6,7 @@
 //!
 //! `ContactCard/set` keys `members` by a member's JSContact `uid`, but EDS
 //! names a member by the JMAP id its own vCard `UID` line carries (see
-//! `jmap_book_sync::resolve_member_uids` and `resolve_member_ids`). These
+//! `jmap_book_sync::MemberUids` and `resolve_member_ids`). These
 //! tests go through both: the vCard that `save_contact` takes names members by
 //! id, and the server state that `fixture.card` reads back names them by uid.
 
@@ -15,6 +15,7 @@ mod common;
 use std::collections::BTreeSet;
 
 use common::Fixture;
+use jmap_book_sync::{Base, OnConflict};
 use jmap_proto::Id;
 use jmap_proto::contacts::{ContactCard, Name};
 use jmap_vcard::{
@@ -433,4 +434,119 @@ fn a_member_whose_id_has_a_dash_is_sent_by_its_uid() {
         .unwrap();
     let stored = fixture.card(&Id::from(created.uid.as_str()));
     assert_eq!(member_keys(&stored), [uid].into());
+}
+
+/// A save with a base copy removes only the member that the user removed: not
+/// one that names no card, and not one that another client added.
+#[test]
+fn removing_a_member_keeps_the_members_that_the_user_did_not_see() {
+    let fixture = Fixture::start_with(jmap_mock::MockServer::builder().contact_members_any_uid());
+    let sync = fixture.sync();
+    let seed = |name: &str| {
+        let id = fixture.seed(&fixture.ours, name, "someone@example.com");
+        let uid = fixture.card(&id).uid.unwrap();
+        (id.to_string(), uid)
+    };
+    let (gone, _) = seed("Vera Oldenburg");
+    let (stays, stays_uid) = seed("Alex Bauer");
+    let (_, remote_uid) = seed("Ines Tollow");
+    let created = sync
+        .save_contact(&group_vcard("Book Club", &[&gone, &stays]), None)
+        .unwrap();
+    let id = Id::from(created.uid.as_str());
+    fixture.patch(&id, json!({"members/mailto:club@example.com": true}));
+    let shown = sync.load_contact(&created.uid).unwrap().vcard;
+    let base = |on_conflict| {
+        Some(Base {
+            vcard: &shown,
+            on_conflict,
+        })
+    };
+
+    // The member with no card is not a change of another client.
+    sync.save_contact_since(
+        base(OnConflict::Fail),
+        &group_vcard("Book Club", &[&stays]),
+        Some(&created.uid),
+    )
+    .unwrap();
+    let hidden = "mailto:club@example.com".to_owned();
+    assert_eq!(
+        member_keys(&fixture.card(&id)),
+        [stays_uid.clone(), hidden.clone()].into()
+    );
+
+    fixture.patch(&id, json!({format!("members/{remote_uid}"): true}));
+    sync.save_contact_since(
+        base(OnConflict::KeepLocal),
+        &group_vcard("Book Club", &[&gone]),
+        Some(&created.uid),
+    )
+    .unwrap();
+    assert_eq!(
+        member_keys(&fixture.card(&id)),
+        [remote_uid, hidden].into(),
+        "the user removed only {stays_uid}"
+    );
+}
+
+/// A change of the members on both sides follows the conflict choice.
+#[test]
+fn a_member_that_another_client_added_makes_a_conflict() {
+    let fixture = Fixture::start();
+    let sync = fixture.sync();
+    let one = fixture.seed(&fixture.ours, "Vera Oldenburg", "vera@example.com");
+    let two = fixture.seed(&fixture.ours, "Alex Bauer", "alex@example.com");
+    let two_uid = fixture.card(&two).uid.unwrap();
+    let created = sync
+        .save_contact(&group_vcard("Book Club", &[one.as_str()]), None)
+        .unwrap();
+    let id = Id::from(created.uid.as_str());
+    fixture.patch(&id, json!({format!("members/{two_uid}"): true}));
+    let before = member_keys(&fixture.card(&id));
+
+    let edited = group_vcard("Book Club", &[]);
+    let save = |on_conflict| {
+        let base = Base {
+            vcard: &created.vcard,
+            on_conflict,
+        };
+        sync.save_contact_since(Some(base), &edited, Some(&created.uid))
+    };
+
+    let refused = save(OnConflict::Fail);
+    assert!(
+        matches!(refused, Err(jmap_book_sync::SyncError::OutOfSync(_))),
+        "{refused:?}"
+    );
+    save(OnConflict::KeepServer).unwrap();
+    assert_eq!(member_keys(&fixture.card(&id)), before);
+}
+
+/// A new name is no change of the members, so a member of another client is no conflict.
+#[test]
+fn a_new_name_keeps_a_member_that_another_client_added() {
+    let fixture = Fixture::start();
+    let sync = fixture.sync();
+    let one = fixture.seed(&fixture.ours, "Vera Oldenburg", "vera@example.com");
+    let two = fixture.seed(&fixture.ours, "Alex Bauer", "alex@example.com");
+    let two_uid = fixture.card(&two).uid.unwrap();
+    let created = sync
+        .save_contact(&group_vcard("Book Club", &[one.as_str()]), None)
+        .unwrap();
+    let id = Id::from(created.uid.as_str());
+    fixture.patch(&id, json!({format!("members/{two_uid}"): true}));
+    let before = member_keys(&fixture.card(&id));
+
+    let base = Base {
+        vcard: &created.vcard,
+        on_conflict: OnConflict::Fail,
+    };
+    let edited = created.vcard.replace("Book Club", "Reading Circle");
+    sync.save_contact_since(Some(base), &edited, Some(&created.uid))
+        .unwrap();
+
+    let stored = fixture.card(&id);
+    assert_eq!(member_keys(&stored), before);
+    assert_eq!(stored.name.unwrap().full.as_deref(), Some("Reading Circle"));
 }

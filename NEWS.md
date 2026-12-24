@@ -48,6 +48,11 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   reminder texts the server does not send correctly. Evolution also
   keeps its copy of an event or contact that the server sends without
   its calendar or address book.
+- When the server sent a member of a contact list with a wrong value, a
+  save of the list could remove that member. Now, when Evolution still
+  has the version of the list that you edited, the save removes only
+  the members that you removed. If the server does not tell which entry
+  to remove, this save fails and changes nothing.
 - When you added a delegate by address, the address had to be the same
   as on the server, except for the case of ASCII letters. Now a
   non-ASCII letter in another case, such as `JÜRGEN` for `jürgen`, and a
