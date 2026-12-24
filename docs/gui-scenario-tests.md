@@ -197,9 +197,12 @@ SOAK_LOAD_PY=/path/to/soak-load.py \
 
 At each interval, the scenario records the RSS and the open descriptors of
 each Evolution process, and the stalls from the log. At the end, it stops the
-load, quits Evolution and compares the cached folders of the special roles
-with the server. It fails when Evolution ends early, when a stall in jmap
-code is longer than 1 second, or when the cache does not match. The results
+load and opens three folders without a role, the address book and the
+calendars. It compares the ids of the contacts and events in the caches with
+the server. Then it quits Evolution and compares the cached folders of the
+special roles and the three other folders with the server. It fails when
+Evolution ends early, when a stall in jmap code is longer than 1 second, or
+when a cache does not match. The results
 are `soak-samples.csv` and `soak-summary.json` in the `soak` output
 directory. The header of `ci/soak.sh` lists all settings.
 

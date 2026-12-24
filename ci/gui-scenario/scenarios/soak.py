@@ -16,11 +16,17 @@ and the free disk space of XDG_CACHE_HOME (a shared runner can fill the
 disk with another lane's build; GUI_SCENARIO_SOAK_DISK_FREE_MIN_KIB marks
 that as a likely cause, separate from a product defect, when the run ends
 with the floor already reached). It writes the samples to soak-samples.csv.
-At the end, it stops the load,
-lets Evolution sync, and quits Evolution through File/Quit. Then the cached
-rows of each folder that it read must match the server: the same ids, the
-same seen and flagged flags, and the same counts. The verdict is in
-soak-summary.json.
+The account also has a collection with the address books and calendars of
+the server. At the start, the reader opens the Contacts view with the
+address book of the server and the Calendar view, so that both backends
+stay open for the run. At the end, it stops the load, subscribes some
+folders without a role (OTHER_FOLDERS) on the server and opens them, then
+opens the Contacts view and the Calendar view,
+and lets Evolution sync. The cache of each address book and calendar must
+then have the ids of the server (soak_end_check.py). Evolution quits through
+File/Quit. Then the cached rows of each folder that it read must match the
+server: the same ids, the same seen and flagged flags, and the same counts.
+The verdict is in soak-summary.json.
 
 The relay of run.sh --live counts the requests per transport in
 transport.json. The summary copies these counts: the API requests over
@@ -64,6 +70,7 @@ Settings, from the environment:
 """
 
 import csv
+import glob
 import json
 import os
 import random
@@ -85,21 +92,27 @@ from scenario import (
     LIVE_USER,
     Jmap,
     ScenarioFailure,
+    SOURCES,
     authenticate,
+    authentication_request,
     main,
     menu_item,
     message_list,
     say,
     screenshot,
     select_folder,
+    select_source,
     wait_for,
+    write_collection_account,
     write_standalone_mail_account,
 )
 from soak_disk import disk_free_kib, low_disk_hint
+from soak_end_check import child_sources, object_check, other_folders
 from soak_reader import Reader
 from soak_stalls import planned, stalls, stop_windows
 
 ACCOUNT = "JMAP soak"
+COLLECTION = "JMAP soak collection"
 KEY = "soak"
 SOURCE_UID = f"{KEY}-mail"
 DURATION = float(os.environ.get("GUI_SCENARIO_SOAK_DURATION") or "86400")
@@ -114,6 +127,10 @@ SEED = int(os.environ.get("GUI_SCENARIO_SEED") or random.SystemRandom().randrang
 ROLES = ("inbox", "drafts", "sent", "trash", "junk")
 # The seconds between two reader actions.
 READ_PAUSE = 20.0
+# The number of folders without a role that the end check opens and compares.
+OTHER_FOLDERS = 3
+# The seconds that the end check waits for the caches of contacts and events.
+OBJECT_WAIT = 300
 PAGE = 256
 EVOLUTION_LOG = os.path.join(ARTIFACTS, "evolution.log")
 SERVICE_LOG = os.path.join(ARTIFACTS, "dbus.log")
@@ -248,6 +265,7 @@ def setup():
     if not os.path.isfile(LOAD):
         raise ScenarioFailure(f"no load generator at GUI_SCENARIO_SOAK_LOAD={LOAD!r}")
     write_standalone_mail_account(ACCOUNT, key=KEY, user=LIVE_USER)
+    write_collection_account(COLLECTION, user=LIVE_USER)
     say(f"setup: account sources written for {LIVE_USER}")
 
 
@@ -314,9 +332,8 @@ def mailbox_names(jmap):
     return {box["role"]: box["name"] for box in found if box.get("role") in ROLES}
 
 
-def server_rows(jmap, role):
-    """Return {id: (seen, flagged)} of the mailbox with `role`."""
-    mailbox = jmap.mailbox_id(role)
+def server_rows(jmap, mailbox):
+    """Return {id: (seen, flagged)} of the mailbox with the id `mailbox`."""
     ids = []
     while True:
         page = jmap.call(
@@ -391,6 +408,58 @@ def open_folder(name, tries=3):
             if attempt == tries - 1:
                 raise
             say(f"the folder tree lost {name!r}; select it again")
+
+
+def authenticate_all(titles, timeout=300):
+    """Answer the password dialogs `titles` in the order in which Evolution shows them."""
+    pending = list(titles)
+    deadline = time.monotonic() + timeout
+    while pending:
+        if time.monotonic() > deadline:
+            raise ScenarioFailure(f"no password dialog {pending} after {timeout} s")
+        for title in [title for title in pending if authentication_request(title) is not None]:
+            authenticate(LIVE_PASSWORD, remember=True, title=title)
+            pending.remove(title)
+        time.sleep(1)
+
+
+def open_objects(books):
+    """Open the Contacts view with each address book in `books`, then the Calendar and Mail views.
+
+    The Calendar view opens each selected calendar, and a new calendar is selected.
+    """
+    menu_item("View/Window/Contacts")
+    for book in books:
+        select_source(book)
+    menu_item("View/Window/Calendar")
+    time.sleep(5)
+    menu_item("View/Window/Mail")
+
+
+def child_source_paths():
+    """Return the source files; EDS keeps the children of a collection in a subdirectory of the cache."""
+    cache = os.path.join(os.environ["XDG_CACHE_HOME"], "evolution", "sources")
+    return (glob.glob(os.path.join(SOURCES, "*.source"))
+            + glob.glob(os.path.join(cache, "**", "*.source"), recursive=True))
+
+
+def check_objects(jmap):
+    """Compare the contacts and events of the server with the caches; wait up to OBJECT_WAIT s.
+
+    The load uses one account on Stalwart for mail, contacts and calendars,
+    so the calls go to the mail account. Return (problems, counts).
+    """
+    cache = os.path.join(os.environ["XDG_CACHE_HOME"], "evolution")
+    deadline = time.monotonic() + OBJECT_WAIT
+    while True:
+        sources = child_sources(child_source_paths())
+        problems, counts = [], {}
+        for kind, directory in (("contacts", "addressbook"), ("events", "calendar")):
+            found, counts[kind] = object_check(jmap.call, kind, sources, os.path.join(cache, directory))
+            problems.extend(found)
+        if not problems or time.monotonic() > deadline:
+            return problems, counts
+        time.sleep(10)
 
 
 def read_once(rng, folders):
@@ -480,9 +549,12 @@ def run():
     say(f"folders to read: {names}")
     evolution_tail, service_tail = LogTail(EVOLUTION_LOG), LogTail(SERVICE_LOG)
 
-    authenticate(LIVE_PASSWORD, remember=True)
+    authenticate_all(("Mail authentication request", "Authentication request"))
     open_folder(names["inbox"])
     wait_quiet(evolution_tail)
+    books = [book["name"] for book in jmap.call("AddressBook/get", {"properties": ["name"]})["list"]]
+    open_objects(books)
+    open_folder(names["inbox"])
     watched = evolution_pid()
     if watched is None:
         raise ScenarioFailure("no Evolution process of this session")
@@ -567,10 +639,22 @@ def run():
     }
     if not problems:
         say("load ended: the reader opens each folder once more, then File/Quit")
-        for role in ROLES:
-            if role in names:
-                open_folder(names[role])
-                wait_quiet(evolution_tail)
+        others = other_folders(rng, jmap.call("Mailbox/get", {"properties": ["name", "role", "parentId"]})["list"],
+                               OTHER_FOLDERS)
+        compared = [(role, jmap.mailbox_id(role), names[role]) for role in ROLES if role in names]
+        compared += [(f"other {name!r}", mailbox, name) for mailbox, name in others]
+        # The load makes mailboxes that are not subscribed, and Evolution does not show them.
+        for mailbox, _ in others:
+            jmap.call("Mailbox/set", {"update": {mailbox: {"isSubscribed": True}}})
+        for _, _, name in compared:
+            open_folder(name)
+            wait_quiet(evolution_tail)
+        books = [book["name"] for book in jmap.call("AddressBook/get", {"properties": ["name"]})["list"]]
+        open_objects(books)
+        found, counts = check_objects(jmap)
+        problems.extend(found)
+        summary["end_check"] = {"folders": [label for label, _, _ in compared], **counts}
+        say(f"cache: contacts and events {counts}, {'OK' if not found else 'MISMATCH'}")
         screenshot("before-quit")
         menu_item("File/Quit")
         wait_for(lambda: evolution_pid() is None, "Evolution quits", timeout=300)
@@ -582,13 +666,11 @@ def run():
         try:
             folders = [row[0] for row in database.execute("SELECT folder_name FROM folders")]
             say(f"cache: folders {folders}")
-            for role in ROLES:
-                if role not in names:
-                    continue
-                expected = server_rows(jmap, role)
-                found = compare(role, expected, cache_rows(database, names[role]))
+            for label, mailbox, name in compared:
+                expected = server_rows(jmap, mailbox)
+                found = compare(label, expected, cache_rows(database, name))
                 problems.extend(found)
-                say(f"cache: {role} has {len(expected)} rows on the server, {'OK' if not found else 'MISMATCH'}")
+                say(f"cache: {label} has {len(expected)} rows on the server, {'OK' if not found else 'MISMATCH'}")
         finally:
             database.close()
 
