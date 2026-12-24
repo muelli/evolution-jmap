@@ -4,12 +4,16 @@
 # ThreadSanitizer suppressions for ci/thread-check-eds.sh.
 #
 # Each entry is a race inside GLib, Camel, EDS or the C library, not in this
-# project's code. Each entry has a one-line reason. Use race_top where you
+# project's code. Each entry has a one-line reason. Each group of entries
+# has one line that ci/suppression_check.py reads: "fixed-in:" and the
+# library and the first version with the fix, or "not-fixed:" and the
+# library and the version that was last checked. Use race_top where you
 # can: it matches only the top frame, so a race in our code below the same
 # function still shows. Never suppress a frame of this project.
 
 # GLib: g_once_impl writes the status with a plain store, and the g_once
 # macro reads it atomically. The mutex in g_once_impl orders the real work.
+# not-fixed: glib 2.91.1
 race_top:^g_once_impl$
 
 # GLib: a static GRWLock, GPrivate or GRecMutex makes its pthread object
@@ -19,12 +23,14 @@ race_top:^g_once_impl$
 # as a write. A failed compare-and-exchange only reads, so the report is false.
 # A GLib patch takes the pointer from the compare-and-exchange; remove these
 # three entries when the image has a GLib with that change.
+# not-fixed: glib 2.91.1
 race_top:^g_rw_lock_reader_lock$
 
 # GLib: a GClosure keeps its flags in bit fields of one int. Writers change
 # them with compare-and-exchange. During an emission, closure_invoke_notifiers
 # and G_CCLOSURE_SWAP_DATA read them with plain loads. A GLib patch makes these
 # reads atomic; remove these entries when the image has a GLib with it.
+# not-fixed: glib 2.91.1
 race_top:^g_closure_
 race_top:^closure_invoke_notifiers$
 
@@ -32,41 +38,50 @@ race_top:^closure_invoke_notifiers$
 # type data pointer and a flag in a bit field of the type node. Other threads
 # read both with no lock. Two GLib patches make these accesses atomic; remove
 # this entry when the image has a GLib with both.
+# not-fixed: glib 2.91.1
 race_top:^type_data_make_W$
 
 # GLib: g_object_base_class_init sets a bit in the flags of the parent class
 # under the class init lock. g_object_new_internal reads other bits of the same
 # word with no lock. A GLib patch makes every access to these flags atomic;
 # remove this entry when the image has a GLib with that change.
+# not-fixed: glib 2.91.1
 race_top:^g_object_base_class_init$
 
 # GLib: GAtomicArray puts an old buffer on a free list under its lock, and a
 # reader can still read it. The reader then sees a changed array pointer and
 # reads again. A GLib patch never writes or reuses an old buffer; remove this
 # entry when the image has a GLib with that change.
+# not-fixed: glib 2.91.1
 race_top:^freelist_free$
 
 # GLib: the same lazy pthread object as g_rw_lock_reader_lock.
+# not-fixed: glib 2.91.1
 race_top:^g_private_get$
 
 # GLib: the same lazy pthread object as g_rw_lock_reader_lock.
+# not-fixed: glib 2.91.1
 race_top:^g_rec_mutex_lock$
 
 # GLib: get_tmp_file increments a static counter with no lock. The counter
 # only seeds the name, and a name that exists already gives a retry.
+# not-fixed: glib 2.91.1
 race_top:^get_tmp_file$
 
 # GLib: g_time_zone_ref, inlined here, checks the reference count with a
 # plain read before its atomic increment. The static UTC zone is never freed.
+# not-fixed: glib 2.91.1
 race_top:^g_time_zone_new_utc$
 
 # Camel: camel_db_release_cache_memory, inlined here, reads a lazy static
 # from the environment. Every thread computes the same value.
+# not-fixed: eds 3.56.2
 race_top:^camel_db_create_folders_table$
 
 # Camel: camel_pstring_free reads the pool pointer with no lock, also for a
 # NULL or empty string. The first camel_pstring_add makes the pool under the
 # pool lock on another thread. The race is real, and only EDS can fix it.
+# not-fixed: eds 3.56.2
 race_top:^camel_pstring_free$
 
 # Camel: cfs_schedule_info_release_timer reads CAMEL_FREE_INFOS into the
@@ -74,41 +89,50 @@ race_top:^camel_pstring_free$
 # lock of its own summary only. Every thread computes the same value.
 # EDS master removed the statics (fd3d27647, M!308, in no release yet).
 # Remove the entry when the CI image has an EDS with that commit.
+# not-fixed: eds 3.56.2
 race_top:^cfs_schedule_info_release_timer$
 
 # Camel: camel_folder_summary_save reads the dirty flag before it takes the
 # summary lock. A flag set after that read gets its save at the next save.
+# not-fixed: eds 3.56.2
 race_top:^camel_folder_summary_save$
 
 # EDS: e_get_user_config_dir and e_server_side_source_get_user_dir (inlined
 # here) publish a lazy static string with no lock. The tests make sources on
 # parallel threads. The registry service makes them on its main thread.
+# not-fixed: eds 3.56.2
 race:^e_get_user_config_dir$
 race:^e_server_side_source_init$
 
 # EDS: e_get_user_cache_dir publishes a lazy static string with no lock. The
 # tests make backends on parallel threads. A factory makes its first backend
 # after its main thread has read the directory.
+# not-fixed: eds 3.56.2
 race:^e_get_user_cache_dir$
 # EDS: the online flag of a backend is a plain gboolean with no lock. The
 # main thread sets it, and the refresh thread of the meta backend reads it.
+# not-fixed: eds 3.56.2
 race_top:^e_backend_set_online$
 # EDS: the connection status of a source is a plain enum with no lock. The
 # refresh thread of the meta backend sets it, and e_backend_set_online on
 # another thread reads it. This project never reads or sets it.
+# not-fixed: eds 3.56.2
 race_top:^e_source_get_connection_status$
 race_top:^e_source_set_connection_status$
 # EDS: e_cache_change_revision calls gmtime, which returns a static buffer.
 # Each cache holds only its own lock. The race is real. EDS merge request 322
 # formats the time with GDateTime; remove the entry when CI has that fix.
+# not-fixed: eds 3.56.2
 race:^e_cache_change_revision$
 # EDS: e_source_registry_debug_enabled (inlined into the print function)
 # reads ESR_DEBUG into a lazy static with no lock. Every thread computes the
 # same value.
+# not-fixed: eds 3.56.2
 race_top:^e_source_registry_debug_print$
 
 # libical: loading a builtin zone frees and replaces its location under the
 # builtin lock. This lookup reads every location with no lock. The race is
 # real. libical fixed it on the 4.0 branch (bd6607e6, 5785b11b, in no release
 # yet). Remove the entry when the CI libical has both fixes.
+# not-fixed: libical 3.0.20
 race:^icaltimezone_get_builtin_timezone$

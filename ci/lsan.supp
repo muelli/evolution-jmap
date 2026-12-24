@@ -3,8 +3,12 @@
 #
 # LeakSanitizer suppressions for ci/leak-check.sh.
 #
-# Each entry names a function of GLib or EDS, never a function of this
-# project. Give the reason for each entry.
+# Each entry names a function of a library (GLib, EDS, fontconfig), never a
+# function of this project. Give the reason for each entry. Give each group
+# of entries one line that ci/suppression_check.py reads: "fixed-in:" and the
+# library and the first version with the fix, or "not-fixed:" and the library
+# and the version that was last checked. A new entry needs the maintainer's
+# approval.
 
 # A real EDS leak, in EDS 3.56 and EDS master. The dispose of an
 # ESourceRegistry frees the main context of its manager thread first. Then it
@@ -16,13 +20,17 @@
 # EDS CI suppresses the same leak as a GLib leak (async_initable_init_first).
 # A fix for EDS is proposed: dispatch that main context after the ESource
 # objects go. Remove the entry when the CI image has an EDS with the fix.
+# not-fixed: eds 3.56.2
 # The real frame is source_registry_object_manager_thread. That function is
 # not exported, so the symbolizer names the nearest exported symbol instead.
 leak:e_source_registry_set_default_for_extension_name
 
-# EDS 3.52 computes this directory name once, without a lock. Two threads
-# that call it at the same time both allocate the name, and one copy leaks.
-# The backend tests construct ESourceServerSide objects in parallel threads.
+# EDS 3.56 and EDS master compute this directory name once, without a lock.
+# Two threads that call it at the same time both allocate the name, and one
+# copy leaks. The backend tests construct ESourceServerSide objects in
+# parallel threads. A fix for EDS is proposed: publish the name with
+# g_once_init_enter and g_once_init_leave.
+# not-fixed: eds 3.56.2
 leak:e_server_side_source_get_user_dir
 
 # False positive in fontconfig, the same stack as upstream issue
@@ -36,4 +44,6 @@ leak:e_server_side_source_get_user_dir
 # exported, so the symbolizer names the nearest exported symbol instead:
 # FcPatternRemove in the Ubuntu 26.04 package (2.17.1-3ubuntu1). The
 # FcPattern struct comes from FcPatternCreate, so a real leak still shows.
+# The upstream issue is open.
+# not-fixed: fontconfig 2.17.1
 leak:FcPatternRemove

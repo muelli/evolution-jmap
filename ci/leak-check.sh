@@ -23,8 +23,14 @@
 #   With arguments, the script checks only the given packages, for example
 #   jmap-mail.
 #
-# ci/lsan.supp holds the suppressions. Add an entry there only for a one-time
-# allocation of GLib or EDS, never for an allocation that this project owns.
+# ci/lsan.supp holds the suppressions. An entry there is only for a report
+# inside a library that this project cannot fix: a real leak of the library,
+# or a false positive of LeakSanitizer. Never add an entry for an allocation
+# that this project owns. A new entry needs the maintainer's approval.
+# Before the tests, ci/suppression_check.py compares the version line of each
+# entry with the installed library. After the tests, it lists the entries
+# that matched nothing. Some reports do not come in every run, so that list
+# is for information only.
 
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -67,7 +73,18 @@ export RUSTFLAGS="-Zsanitizer=leak"
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$PWD/build/leak-check-target}
 export LSAN_OPTIONS="suppressions=$PWD/ci/lsan.supp:print_suppressions=1:allow_addr2line=1"
 
+echo "== suppression versions =="
+python3 ci/suppression_check.py versions ci/lsan.supp
+
+mkdir -p build
+log=$PWD/build/leak-check.log
+
 echo "== LeakSanitizer: ${packages[*]} =="
-cd rust
-cargo "+$toolchain" test --locked --target "$host" --no-fail-fast "${package_args[@]}"
+status=0
+(cd rust && cargo "+$toolchain" test --locked --target "$host" --no-fail-fast "${package_args[@]}") 2>&1 \
+    | tee "$log" || status=$?
+python3 ci/suppression_check.py unused ci/lsan.supp "$log"
+if [ "$status" -ne 0 ]; then
+    exit "$status"
+fi
 echo "== no leaks in ${packages[*]} =="
