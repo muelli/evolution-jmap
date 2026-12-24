@@ -8,6 +8,7 @@
 
 pub mod faults;
 pub mod race;
+pub mod spoil;
 
 use std::collections::BTreeMap;
 

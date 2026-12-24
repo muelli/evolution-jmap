@@ -1,0 +1,179 @@
+// SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! One card that does not parse must not stop the sync of the address book.
+//! The sync skips it, asks for it again at each refresh until it parses, keeps
+//! the cached copy, and refuses an edit of it.
+//!
+//! `jmap-cal-sync` has the same cases in `tests/bad_object.rs`.
+
+mod common;
+
+use common::Fixture;
+use common::spoil::{Spoil, spoiled_client};
+use jmap_book_sync::BookSync;
+use jmap_proto::Id;
+use serde_json::json;
+
+/// Two cards in the book, a sync whose answers `Spoil` changes, and the spoil.
+fn two_cards(fixture: &Fixture) -> (Id, Id, BookSync, Spoil) {
+    let good = fixture.seed(&fixture.ours, "Ada Reinsch", "ada@example.com");
+    let bad = fixture.seed(&fixture.ours, "Ines Tollow", "ines@example.com");
+    let spoil = Spoil::default();
+    let sync = fixture.sync_with(spoiled_client(fixture.server.origin(), &spoil));
+    (good, bad, sync, spoil)
+}
+
+fn uids(changed: &[jmap_book_sync::ContactInfo]) -> Vec<&str> {
+    let mut uids: Vec<&str> = changed.iter().map(|info| info.uid.as_str()).collect();
+    uids.sort_unstable();
+    uids
+}
+
+#[test]
+fn a_bad_card_does_not_stop_the_first_sync() {
+    let fixture = Fixture::start();
+    let (good, bad, sync, spoil) = two_cards(&fixture);
+    spoil.set(bad.as_str(), "uid", json!(7));
+
+    let (_, cards) = sync.list_existing().unwrap();
+
+    assert_eq!(uids(&cards), vec![good.as_str()]);
+}
+
+#[test]
+fn a_bad_card_of_the_first_sync_comes_back_when_it_parses() {
+    let fixture = Fixture::start();
+    let (_, bad, sync, spoil) = two_cards(&fixture);
+    spoil.set(bad.as_str(), "uid", json!(7));
+    let (tag, _) = sync.list_existing().unwrap();
+
+    spoil.clear();
+    let changes = sync.get_changes(&tag).unwrap();
+
+    assert_eq!(uids(&changes.changed), vec![bad.as_str()]);
+    assert!(changes.removed.is_empty(), "{:?}", changes.removed);
+    let quiet = sync.get_changes(&changes.new_state).unwrap();
+    assert!(quiet.changed.is_empty() && quiet.removed.is_empty());
+    assert_eq!(quiet.new_state, changes.new_state);
+}
+
+#[test]
+fn a_bad_card_in_a_delta_does_not_stop_the_others_and_is_not_removed() {
+    let fixture = Fixture::start();
+    let (good, bad, sync, spoil) = two_cards(&fixture);
+    let (state, _) = sync.list_existing().unwrap();
+    fixture.patch(&good, json!({"name/full": "Ada Reinsch-Brandt"}));
+    fixture.patch(&bad, json!({"name/full": "Ines Tollow-Weber"}));
+    spoil.set(bad.as_str(), "uid", json!(7));
+
+    let changes = sync.get_changes(&state).unwrap();
+
+    assert_eq!(uids(&changes.changed), vec![good.as_str()]);
+    assert!(changes.removed.is_empty(), "{:?}", changes.removed);
+
+    spoil.clear();
+    let again = sync.get_changes(&changes.new_state).unwrap();
+    assert_eq!(uids(&again.changed), vec![bad.as_str()]);
+    assert!(again.changed[0].vcard.contains("FN:Ines Tollow-Weber"));
+}
+
+#[test]
+fn a_delta_with_only_a_bad_card_succeeds() {
+    let fixture = Fixture::start();
+    let (_, bad, sync, spoil) = two_cards(&fixture);
+    let (state, _) = sync.list_existing().unwrap();
+    fixture.patch(&bad, json!({"name/full": "Ines Tollow-Weber"}));
+    spoil.set(bad.as_str(), "uid", json!(7));
+
+    let changes = sync.get_changes(&state).unwrap();
+
+    assert!(changes.changed.is_empty() && changes.removed.is_empty());
+    assert_ne!(changes.new_state, state);
+}
+
+#[test]
+fn a_bad_card_that_stays_bad_is_asked_again_alone() {
+    let fixture = Fixture::start();
+    let (_, bad, sync, spoil) = two_cards(&fixture);
+    spoil.set(bad.as_str(), "uid", json!(7));
+    let (tag, _) = sync.list_existing().unwrap();
+    spoil.take_asked();
+
+    let first = sync.get_changes(&tag).unwrap();
+    let second = sync.get_changes(&first.new_state).unwrap();
+
+    assert!(first.changed.is_empty() && second.changed.is_empty());
+    assert!(first.removed.is_empty() && second.removed.is_empty());
+    let asked: Vec<Vec<String>> = spoil
+        .take_asked()
+        .into_iter()
+        .filter(|ids| !ids.is_empty())
+        .collect();
+    assert_eq!(
+        asked,
+        vec![vec![bad.to_string()], vec![bad.to_string()]],
+        "each refresh asks again for the bad card, and only for it"
+    );
+}
+
+#[test]
+fn a_bad_card_destroyed_later_is_reported_as_removed() {
+    let fixture = Fixture::start();
+    let (_, bad, sync, spoil) = two_cards(&fixture);
+    spoil.set(bad.as_str(), "uid", json!(7));
+    let (tag, _) = sync.list_existing().unwrap();
+    let quiet_tag = sync.get_changes(&tag).unwrap().new_state;
+
+    fixture
+        .client()
+        .contact_destroy(&fixture.account_id, &bad)
+        .unwrap();
+    let changes = sync.get_changes(&quiet_tag).unwrap();
+
+    assert_eq!(changes.removed, vec![bad.to_string()]);
+    let quiet = sync.get_changes(&changes.new_state).unwrap();
+    assert!(quiet.changed.is_empty() && quiet.removed.is_empty());
+}
+
+#[test]
+fn the_full_listing_keeps_the_cached_copy_of_a_bad_card() {
+    let fixture = Fixture::start();
+    let (good, bad, sync, spoil) = two_cards(&fixture);
+    let cached = sync.load_contact(bad.as_str()).unwrap().vcard;
+    spoil.set(bad.as_str(), "uid", json!(7));
+
+    let (_, cards) = sync
+        .list_existing_with_earlier(&|id| (id == bad.as_str()).then(|| cached.clone()))
+        .unwrap();
+
+    assert_eq!(uids(&cards), {
+        let mut both = vec![good.as_str(), bad.as_str()];
+        both.sort_unstable();
+        both
+    });
+    let kept = cards.iter().find(|info| info.uid == bad.as_str()).unwrap();
+    assert_eq!(kept.vcard, cached);
+    assert_eq!(kept.revision, jmap_object_sync::revision_of(&cached));
+}
+
+#[test]
+fn an_edit_of_a_bad_card_fails_and_leaves_the_server_copy() {
+    let fixture = Fixture::start();
+    let (_, bad, sync, spoil) = two_cards(&fixture);
+    let edited = sync
+        .load_contact(bad.as_str())
+        .unwrap()
+        .vcard
+        .replace("FN:Ines Tollow", "FN:Ines Tollow-Weber");
+    spoil.set(bad.as_str(), "uid", json!(7));
+
+    let error = sync.save_contact(&edited, Some(bad.as_str()));
+
+    assert!(
+        matches!(&error, Err(jmap_book_sync::SyncError::Client(jmap_client::Error::Protocol(message))) if message.contains(bad.as_str())),
+        "{error:?}"
+    );
+    let name = fixture.card(&bad).name.and_then(|name| name.full);
+    assert_eq!(name.as_deref(), Some("Ines Tollow"));
+}

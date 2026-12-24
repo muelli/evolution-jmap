@@ -42,6 +42,32 @@ pub unsafe fn list_existing(
     out_existing_objects: *mut *mut GSList,
     error: *mut *mut GError,
 ) -> gboolean {
+    // SAFETY: Follows the safety requirements of this function.
+    unsafe {
+        list_existing_with_earlier(
+            sync,
+            &|_| None,
+            out_new_sync_tag,
+            out_existing_objects,
+            error,
+        )
+    }
+}
+
+/// [`list_existing`], with `earlier`, the cached vCard of an id.
+///
+/// A card that does not parse on the server keeps its cached vCard.
+///
+/// # Safety
+///
+/// As [`list_existing`].
+pub unsafe fn list_existing_with_earlier(
+    sync: &BookSync,
+    earlier: &dyn Fn(&str) -> Option<String>,
+    out_new_sync_tag: *mut *mut gchar,
+    out_existing_objects: *mut *mut GSList,
+    error: *mut *mut GError,
+) -> gboolean {
     let account_id = sync.account_id().as_str();
     let address_book_id = sync.address_book_id().as_str();
     tracing::trace!(account_id, address_book_id, "list_existing vfunc entered");
@@ -50,7 +76,7 @@ pub unsafe fn list_existing(
         address_book_id,
         "listing existing address book contacts"
     );
-    let (state, contacts) = match sync.list_existing() {
+    let (state, contacts) = match sync.list_existing_with_earlier(earlier) {
         Ok(listed) => listed,
         Err(failure) => {
             tracing::debug!(

@@ -24,9 +24,9 @@ use std::collections::BTreeMap;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use jmap_client::{ChangeSet, Client, expect_updated};
-use jmap_object_sync::{ObjectKind, revision_of};
+use jmap_object_sync::{ObjectKind, SyncTag, revision_of};
 use jmap_proto::contacts::{ContactCard, ContactCardQueryFilter, Name, name_component_kind};
-use jmap_proto::methods::SetRequest;
+use jmap_proto::methods::{InvalidObject, SetRequest};
 use jmap_proto::{Id, State};
 use jmap_vcard::contact::{old_vendor_name, with_current_vendor_names};
 use jmap_vcard::{
@@ -125,18 +125,34 @@ impl BookSync {
     /// Reading the state first costs one more round trip, but the only risk
     /// of an earlier state is a repeated, harmless lookup on the next delta.
     pub fn list_existing(&self) -> Result<(State, Vec<ContactInfo>), SyncError> {
+        self.list_existing_with_earlier(&|_| None)
+    }
+
+    /// [`BookSync::list_existing`], with `earlier`, the vCard that EDS shows now for an id.
+    ///
+    /// A card that does not parse is not in the list, unless `earlier` has a
+    /// vCard for it: then the list has that vCard, so EDS keeps it. The
+    /// returned tag names the card, so that the next delta asks for it again.
+    pub fn list_existing_with_earlier(
+        &self,
+        earlier: &dyn Fn(&str) -> Option<String>,
+    ) -> Result<(State, Vec<ContactInfo>), SyncError> {
         let state = self.client.contact_state(&self.account_id)?;
         let ids = self.client.contact_query_every_id(
             &self.account_id,
             ContactCardQueryFilter::in_address_book(self.address_book_id.clone()),
         )?;
         let response = self.client.contact_get(&self.account_id, &ids)?;
-        let contacts = response
+        let mut contacts = response
             .list
             .iter()
             .map(|card| ContactInfo::render(&self.client, &self.account_id, card))
             .collect::<Result<Vec<_>, _>>()?;
-        Ok((state, contacts))
+        contacts.extend(kept_copies(&response.invalid, earlier));
+        Ok((
+            SyncTag::listed(state, &response.invalid).to_state(),
+            contacts,
+        ))
     }
 
     /// One card by identifier (`load_contact_sync`).
@@ -367,17 +383,20 @@ impl BookSync {
         if self.client.is_session_stale() {
             self.client.refresh_session()?;
         }
+        let tag = SyncTag::parse(since);
         self.classify(
             self.client
-                .all_changes(&self.account_id, "ContactCard", since)?,
+                .all_changes(&self.account_id, "ContactCard", &tag.state)?,
+            &tag,
         )
     }
 
     /// Turn a raw `/changes` delta into the two lists that the meta backend uses
     /// (see [`jmap_object_sync::classify`]).
-    fn classify(&self, delta: ChangeSet) -> Result<Changes, SyncError> {
+    fn classify(&self, delta: ChangeSet, tag: &SyncTag) -> Result<Changes, SyncError> {
         jmap_object_sync::classify::<Cards, _, _>(
             delta,
+            &tag.retry,
             &self.address_book_id,
             |ids| self.client.contact_get(&self.account_id, ids),
             |card| ContactInfo::render(&self.client, &self.account_id, card),
@@ -395,13 +414,29 @@ impl BookSync {
             .client
             .contact_get(&self.account_id, std::slice::from_ref(&id))?;
         let state = response.state.clone();
-        let card = response
-            .list
-            .into_iter()
-            .next()
+        let card = jmap_object_sync::only_object::<Cards>(response)?
             .ok_or_else(|| SyncError::NotFound(uid.to_owned()))?;
         Ok((card, state))
     }
+}
+
+/// The vCards that `earlier` has for the cards in `invalid`, as EDS shows them now.
+fn kept_copies(
+    invalid: &[InvalidObject],
+    earlier: &dyn Fn(&str) -> Option<String>,
+) -> Vec<ContactInfo> {
+    invalid
+        .iter()
+        .filter_map(|bad| bad.id.as_ref())
+        .filter_map(|id| {
+            let vcard = earlier(id.as_str())?;
+            Some(ContactInfo {
+                uid: id.to_string(),
+                revision: revision_of(&vcard),
+                vcard,
+            })
+        })
+        .collect()
 }
 
 /// A `UID` that EDS gives a new contact: `e_util_generate_uid()` (40 hex digits)

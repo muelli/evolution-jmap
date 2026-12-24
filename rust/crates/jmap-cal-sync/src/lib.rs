@@ -33,12 +33,12 @@ use jmap_ical::{
     creation_metadata, event_to_ical_with_attachments, ical_to_event, maps_recurrence_rule,
     maps_time_zone, prune_time_zones, read_occurrences, unstateable_until,
 };
-use jmap_object_sync::{ObjectKind, revision_of};
+use jmap_object_sync::{ObjectKind, SyncTag, revision_of};
 use jmap_proto::calendars::{
     CalendarEvent, CalendarEventQueryFilter, CalendarEventSetRequest, ParticipantIdentity,
     RecurrenceRule, calendar_event_set_error,
 };
-use jmap_proto::methods::SetRequest;
+use jmap_proto::methods::{InvalidObject, SetRequest};
 use jmap_proto::{Id, State};
 use serde_json::{Map, Value};
 
@@ -468,6 +468,10 @@ impl CalSync {
     }
 
     /// [`CalSync::list_existing`], with `earlier`, the component that EDS shows now for an id.
+    ///
+    /// An event that does not parse is not in the list, unless `earlier` has a
+    /// component for it: then the list has that component, so EDS keeps it.
+    /// The returned tag names the event, so that the next delta asks for it again.
     pub fn list_existing_with_earlier(
         &self,
         earlier: &dyn Fn(&str) -> Option<String>,
@@ -478,12 +482,13 @@ impl CalSync {
             CalendarEventQueryFilter::in_calendar(self.calendar_id.clone()),
         )?;
         let response = self.client.event_get(&self.account_id, &ids)?;
-        let events = response
+        let mut events = response
             .list
             .iter()
             .map(|event| self.render_since(event, earlier))
             .collect::<Result<Vec<_>, _>>()?;
-        Ok((state, events))
+        events.extend(kept_copies(&response.invalid, earlier));
+        Ok((SyncTag::listed(state, &response.invalid).to_state(), events))
     }
 
     /// Returns one event by identifier (`load_component_sync`).
@@ -1172,9 +1177,11 @@ impl CalSync {
         if self.client.is_session_stale() {
             self.client.refresh_session()?;
         }
+        let tag = SyncTag::parse(since);
         self.classify(
             self.client
-                .all_changes(&self.account_id, "CalendarEvent", since)?,
+                .all_changes(&self.account_id, "CalendarEvent", &tag.state)?,
+            &tag,
             earlier,
         )
     }
@@ -1184,10 +1191,12 @@ impl CalSync {
     fn classify(
         &self,
         delta: ChangeSet,
+        tag: &SyncTag,
         earlier: &dyn Fn(&str) -> Option<String>,
     ) -> Result<Changes, SyncError> {
         jmap_object_sync::classify::<Events, _, _>(
             delta,
+            &tag.retry,
             &self.calendar_id,
             |ids| self.client.event_get(&self.account_id, ids),
             |event| self.render_since(event, earlier),
@@ -1205,13 +1214,29 @@ impl CalSync {
             .client
             .event_get(&self.account_id, std::slice::from_ref(&id))?;
         let state = response.state.clone();
-        let event = response
-            .list
-            .into_iter()
-            .next()
+        let event = jmap_object_sync::only_object::<Events>(response)?
             .ok_or_else(|| SyncError::NotFound(uid.to_owned()))?;
         Ok((event, state))
     }
+}
+
+/// The components that `earlier` has for the events in `invalid`, as EDS shows them now.
+fn kept_copies(
+    invalid: &[InvalidObject],
+    earlier: &dyn Fn(&str) -> Option<String>,
+) -> Vec<ComponentInfo> {
+    invalid
+        .iter()
+        .filter_map(|bad| bad.id.as_ref())
+        .filter_map(|id| {
+            let icalendar = earlier(id.as_str())?;
+            Some(ComponentInfo {
+                uid: id.to_string(),
+                revision: revision_of(&icalendar),
+                icalendar,
+            })
+        })
+        .collect()
 }
 
 /// Why a create was refused because of its recurrence.

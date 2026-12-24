@@ -20,6 +20,13 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   disappear when an event was opened or saved. Now the address and the
   rest of the line stay intact, and an unedited guest stays unchanged on
   the server.
+- When the server sent one event or contact with a value of the wrong
+  type, such as a negative sequence number, the whole calendar or
+  address book stopped to sync, and each later refresh failed the same
+  way. Now the other events and contacts sync. Evolution keeps the copy
+  that it already has of the bad one, and each refresh asks for it again
+  until it reads correctly. An edit of it fails and does not change it on
+  the server. The log names its id and the property that is wrong.
 - When you added a delegate by address, the address had to be the same
   as on the server, except for the case of ASCII letters. Now a
   non-ASCII letter in another case, such as `JÜRGEN` for `jürgen`, and a

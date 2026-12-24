@@ -362,8 +362,19 @@ unsafe extern "C" fn list_existing_sync(
             cancellable,
             error,
             |sync, error| {
-                let listed =
-                    ops::list_existing(sync, out_new_sync_tag, out_existing_objects, error);
+                let list = |earlier: &dyn Fn(&str) -> Option<String>| {
+                    ops::list_existing_with_earlier(
+                        sync,
+                        earlier,
+                        out_new_sync_tag,
+                        out_existing_objects,
+                        error,
+                    )
+                };
+                let listed = with_cached_extra(meta_backend, cancellable, None, |cached| {
+                    Some(list(&|uid| latest_version(cached, uid)))
+                })
+                .unwrap_or_else(|| list(&|_| None));
                 if listed != GFALSE {
                     if let Some(backend) = instance(meta_backend) {
                         backend.refresh_generation.fetch_add(1, Ordering::AcqRel);
@@ -1152,6 +1163,13 @@ unsafe fn keep_cached_versions(
             marshal::keep_versions(list, cached);
         });
     }
+}
+
+/// The newest server version that the cached extra of `uid` keeps.
+fn latest_version(cached: &dyn Fn(*const gchar) -> Option<String>, uid: &str) -> Option<String> {
+    let uid = CString::new(uid).ok()?;
+    let extra = cached(uid.as_ptr())?;
+    edit_base::versions_of(&extra).into_iter().next()
 }
 
 /// Calls `f` with a lookup of the cached extra by UID, or returns `fallback`
