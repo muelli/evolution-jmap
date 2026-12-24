@@ -300,6 +300,10 @@ if(BASH_EXECUTABLE)
 		COMMAND ${BASH_EXECUTABLE} "${CMAKE_SOURCE_DIR}/cmake/tests/check-nightly-version.sh"
 	)
 	add_test(
+		NAME release-checksums
+		COMMAND ${BASH_EXECUTABLE} "${CMAKE_SOURCE_DIR}/cmake/tests/check-release-checksums.sh"
+	)
+	add_test(
 		NAME flatpak-commit
 		COMMAND ${BASH_EXECUTABLE} "${CMAKE_SOURCE_DIR}/cmake/tests/check-flatpak-commit.sh"
 	)

@@ -135,7 +135,9 @@ jobs:
           # unchanged — attested set stays == published set.
           export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
           ci/sbom.sh deb/*.deb deb/deb-dependencies.json "dist/evolution-jmap-${GITHUB_REF_NAME}.cdx.json"
-          (cd dist && sha256sum * > SHA256SUMS)
+          # GitHub changes "~" to "." in asset names. This gives each file
+          # its asset name first, so `sha256sum --check` finds the download.
+          ci/release-checksums.sh dist
           cat dist/SHA256SUMS
 
       # dist/* on both this step and `gh release create` below, so the set that

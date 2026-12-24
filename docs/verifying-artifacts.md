@@ -7,6 +7,10 @@ Each GitHub release has four artifacts and a `SHA256SUMS` file:
 - `evolution-jmap_<version>_<arch>.deb`: the backends
 - `evolution-jmap-<tag>.cdx.json`: the SBOM
 
+GitHub changes `~` to `.` in the name of a release asset. The package of a
+release candidate thus has the name `evolution-jmap_0.8.2.rc4_amd64.deb`, not
+`evolution-jmap_0.8.2~rc4_amd64.deb`. `SHA256SUMS` uses the asset names.
+
 The release workflow (`.github/workflows/release.yml`) attests and uploads
 the same directory, `dist/*`. Every published file therefore has provenance in
 the public [Rekor](https://docs.sigstore.dev/logging/overview/) transparency

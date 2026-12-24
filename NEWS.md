@@ -16,6 +16,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   Evolution's invitation writer can send) came back from the server as a
   timed event at midnight instead of all-day. It now stays all-day and
   keeps the same end date.
+- `sha256sum --check SHA256SUMS` did not find the package and the debug
+  package of a release candidate, because GitHub changes `~` to `.` in the
+  name of a release asset. Now `SHA256SUMS` uses the asset names.
 - Find in Sharing and Delegates did not show a person whom only the
   description matched, or whose address used the other spelling of an
   international domain (such as `xn--bcher-kva` for `bücher`), when you

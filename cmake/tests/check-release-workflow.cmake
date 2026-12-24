@@ -404,6 +404,34 @@ if(NOT _apt_repo_sh_text MATCHES "\\*\\.ddeb")
 		"dbgsym package into the pool")
 endif()
 
+#
+# 7. SHA256SUMS names each file by its asset name.
+#
+# GitHub changes "~" to "." in an asset name, so the package of a release
+# candidate downloads under another name. ci/release-checksums.sh renames the
+# files and writes SHA256SUMS (cmake/tests/check-release-checksums.sh). It
+# must run after the last file lands in dist/, and nothing else may write
+# SHA256SUMS.
+string(FIND "${_release_text}" "ci/release-checksums.sh dist" _checksums_pos)
+if(_checksums_pos EQUAL -1)
+	message(FATAL_ERROR
+		"${RELEASE_WORKFLOW} does not run `ci/release-checksums.sh dist`, so "
+		"SHA256SUMS can name a package with a \"~\" that no download has")
+endif()
+if(_release_text MATCHES "sha256sum[^\n]*>[ \t]*[^\n]*SHA256SUMS")
+	message(FATAL_ERROR
+		"${RELEASE_WORKFLOW} writes SHA256SUMS itself; leave that to "
+		"ci/release-checksums.sh")
+endif()
+foreach(_needle "cp deb/*.deb dist/" "cp deb/*.ddeb dist/" "ci/sbom.sh")
+	string(FIND "${_release_text}" "${_needle}" _needle_pos)
+	if(_needle_pos EQUAL -1 OR _needle_pos GREATER _checksums_pos)
+		message(FATAL_ERROR
+			"${RELEASE_WORKFLOW} must run `${_needle}` before "
+			"ci/release-checksums.sh, or SHA256SUMS misses that file")
+	endif()
+endforeach()
+
 list(GET _digests 0 _digest)
 list(LENGTH _attested _attested_count)
 message(STATUS "release workflow: attests and publishes ${_attested_count} path pattern(s): ${_attested}")
