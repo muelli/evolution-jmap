@@ -436,7 +436,7 @@ parameter (RFC 8607 §4.2). For `blobId` file attachments, `title` round-trips t
 | `kind`: `individual`, `group`, `resource`, `location` | `CUTYPE`: `INDIVIDUAL`, `GROUP`, `RESOURCE`, `ROOM` |
 | `participationStatus`: `needs-action`, `accepted`, `declined`, `tentative`, `delegated` | `PARTSTAT`: same words, upper case |
 | `expectReply: true` | `RSVP=TRUE` |
-| `name` (not empty) | `CN` |
+| `name` (not empty) | `CN` (trailing backslashes trimmed so libical keeps the closing quote and delimiter; an unedited guest stays unchanged on save) |
 | `sentBy`: one email address | `SENT-BY="mailto:<address>"`, percent-encoded (RFC 6068 §2) |
 | `delegatedFrom`, `delegatedTo`, `memberOf`: URI sets (or RFC 8984 1.0 participant ids resolved via `participants`) | `DELEGATED-FROM`, `DELEGATED-TO`, `MEMBER`: quoted comma-separated URI lists on `ATTENDEE` in sorted order (RFC 5545 §3.2.4, §3.2.5, §3.2.11) |
 

@@ -11,6 +11,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 `0.8.2-rc2` (2026-12-16) is the second.
 `0.8.2-rc3` (2026-12-22) is the third.
 
+- A guest whose name ended in a backslash could lose its address or
+  disappear when an event was opened or saved. Now the address and the
+  rest of the line stay intact, and an unedited guest stays unchanged on
+  the server.
 - When you added a delegate by address, the address had to be the same
   as on the server, except for the case of ASCII letters. Now a
   non-ASCII letter in another case, such as `JÜRGEN` for `jürgen`, and a

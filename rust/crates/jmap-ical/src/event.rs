@@ -848,7 +848,7 @@ pub fn drawn_alert(key: &str, alert: &Value, summary: Option<&str>) -> Option<Co
     }
     for (name, address) in &lines.attendees {
         let mut line = make_uri_entry("ATTENDEE", address);
-        if let Some(name) = name {
+        if let Some(name) = name.and_then(safe_param_name) {
             line = line.with_named_param("CN", name);
         }
         valarm = valarm.with(line);
@@ -1646,16 +1646,32 @@ pub fn names_a_uri(value: &str) -> bool {
             .any(|c| c.is_whitespace() || c.is_control() || c == '\\')
 }
 
+/// Trim a display name for an iCalendar parameter (`CN` or `LABEL`) so it
+/// never ends in a backslash.
+///
+/// Both `libical` and `calcard` treat a trailing backslash in a parameter value
+/// as an escape of the closing quote or the delimiter that follows it, which
+/// drops the address and parameters of an `ORGANIZER`, `ATTENDEE`, or
+/// `CONFERENCE` line. Stripping trailing backslashes and exposed whitespace or
+/// ASCII controls keeps the line valid through `libical`, and keeps an
+/// unedited entry unchanged on save because the baseline is drawn the same way.
+fn safe_param_name(name: &str) -> Option<&str> {
+    let name = name
+        .trim()
+        .trim_end_matches(|c: char| c == '\\' || c.is_whitespace() || c.is_ascii_control());
+    (!name.is_empty()).then_some(name)
+}
+
 /// The `name` an object states, or `None` where it has none to put in a `CN` or
 /// a `LABEL`.
 ///
 /// A name that is empty counts as none: RFC 8984 §4.2.6 defaults a
 /// VirtualLocation's to the empty string, and a parameter carrying it would say
 /// the place is named nothing, where leaving it off says only that the value
-/// speaks for itself.
+/// speaks for itself. Trailing backslashes are trimmed so `libical` does not
+/// swallow the closing quote or following delimiter.
 pub fn stated_name(value: &Value) -> Option<&str> {
-    let name = value.get("name")?.as_str()?.trim();
-    (!name.is_empty()).then_some(name)
+    safe_param_name(value.get("name")?.as_str()?)
 }
 
 /// Whether a participant states this RFC 8984 §4.4.6 role. The values of a set
@@ -3220,8 +3236,9 @@ pub const MAX_DEPTH: usize = 32;
 /// envelope boundaries and component nesting depth limits.
 pub fn parse_ical(text: &str) -> Result<ICalendar, ICalError> {
     check_structure(text)?;
+    let prepared = repair_param_backslashes(text);
 
-    let mut parser = Parser::new(text);
+    let mut parser = Parser::new(&prepared);
     let mut calendar = match parser.entry() {
         Entry::ICalendar(calendar) => calendar,
         _ => return Err(ICalError::NotACalendar),
@@ -3242,9 +3259,256 @@ pub fn parse_ical(text: &str) -> Result<ICalendar, ICalError> {
         return Err(ICalError::NotACalendar);
     }
     check_depth(components)?;
-    restore_raw_rrules(text, &mut calendar);
+    restore_raw_rrules(&prepared, &mut calendar);
 
     Ok(calendar)
+}
+
+/// Escape trailing backslashes in iCalendar parameter values for `calcard` and
+/// recover `ORGANIZER`/`ATTENDEE` lines whose first `;` was turned into `:` by
+/// `libical` after a quoted parameter ending in `\"`.
+///
+/// RFC 5545 Section 3.1 defines no backslash escape inside parameter values,
+/// so an odd run of backslashes directly before a closing quote or unquoted
+/// parameter delimiter is literal text. Doubling the final backslash keeps
+/// `calcard` from swallowing the delimiter and preserves the literal character.
+fn repair_param_backslashes(text: &str) -> std::borrow::Cow<'_, str> {
+    use std::borrow::Cow;
+
+    if !text.contains('\\') {
+        return Cow::Borrowed(text);
+    }
+    let bytes = text.as_bytes();
+    let mut out: Option<String> = None;
+    let mut pos = 0;
+
+    while pos < bytes.len() {
+        let line_start = pos;
+        let line_end;
+        let eol_end;
+        loop {
+            match bytes[pos..].iter().position(|&b| b == b'\n') {
+                Some(off) => {
+                    let idx = pos + off;
+                    let next = idx + 1;
+                    if bytes.get(next).is_some_and(|&b| b == b' ' || b == b'\t') {
+                        pos = next + 1;
+                        continue;
+                    }
+                    line_end = if idx > line_start && bytes[idx - 1] == b'\r' {
+                        idx - 1
+                    } else {
+                        idx
+                    };
+                    eol_end = next;
+                    pos = next;
+                    break;
+                }
+                None => {
+                    line_end = bytes.len();
+                    eol_end = bytes.len();
+                    pos = bytes.len();
+                    break;
+                }
+            }
+        }
+
+        let raw_line = &text[line_start..line_end];
+        if !raw_line.contains('\\') {
+            if let Some(buf) = &mut out {
+                buf.push_str(&text[line_start..eol_end]);
+            }
+            continue;
+        }
+
+        let unfolded = unfold_logical_line(raw_line);
+        if let Some(repaired) = repair_line_param_backslashes(&unfolded) {
+            let buf = out.get_or_insert_with(|| {
+                let mut s = String::with_capacity(text.len() + 16);
+                s.push_str(&text[..line_start]);
+                s
+            });
+            buf.push_str(&repaired);
+            buf.push_str(&text[line_end..eol_end]);
+        } else if let Some(buf) = &mut out {
+            buf.push_str(&text[line_start..eol_end]);
+        }
+    }
+
+    match out {
+        Some(buf) => Cow::Owned(buf),
+        None => Cow::Borrowed(text),
+    }
+}
+
+fn unfold_logical_line(raw: &str) -> std::borrow::Cow<'_, str> {
+    use std::borrow::Cow;
+
+    if !raw.contains('\n') {
+        return Cow::Borrowed(raw);
+    }
+    let mut out = String::with_capacity(raw.len());
+    let mut lines = raw.split('\n');
+    if let Some(first) = lines.next() {
+        out.push_str(first.trim_end_matches('\r'));
+    }
+    for cont in lines {
+        let cont = cont.trim_end_matches('\r');
+        out.push_str(cont.strip_prefix([' ', '\t']).unwrap_or(cont));
+    }
+    Cow::Owned(out)
+}
+
+/// Recover an `ORGANIZER` or `ATTENDEE` line that `libical` damaged when a
+/// quoted parameter ended in `\"`, turning the first `;` into `:`.
+fn recover_libical_damaged_guest_line(line: &str) -> Option<String> {
+    let (prop, rest) = line.split_once(':')?;
+    let is_attendee = prop.eq_ignore_ascii_case("ATTENDEE");
+    if !is_attendee && !prop.eq_ignore_ascii_case("ORGANIZER") {
+        return None;
+    }
+    let (params, value) = split_unquoted_colon(rest)?;
+    if !has_valid_params_with_quoted_trailing_backslash(params) {
+        return None;
+    }
+    let addr = value.trim();
+    let valid_addr =
+        (names_a_uri(addr) && !is_data_uri(addr)) || (is_attendee && is_email_address(addr));
+    if !valid_addr {
+        return None;
+    }
+    Some(format!("{prop};{rest}"))
+}
+
+/// Return true if `params` is a valid `;`-separated list of `NAME=VALUE`
+/// parameter assignments containing at least one quoted value that ends in `\`.
+fn has_valid_params_with_quoted_trailing_backslash(params: &str) -> bool {
+    if params.is_empty() {
+        return false;
+    }
+    let mut saw_quoted_trailing_backslash = false;
+    let mut in_quotes = false;
+    let mut seg_start = 0;
+    let bytes = params.as_bytes();
+    let mut segments = Vec::new();
+    for (idx, &b) in bytes.iter().enumerate() {
+        match b {
+            b'"' => in_quotes = !in_quotes,
+            b';' if !in_quotes => {
+                segments.push(&params[seg_start..idx]);
+                seg_start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    if in_quotes {
+        return false;
+    }
+    segments.push(&params[seg_start..]);
+
+    for seg in segments {
+        let Some((name, val)) = seg.split_once('=') else {
+            return false;
+        };
+        if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+            return false;
+        }
+        let mut quoted = false;
+        let mut prev_bs = false;
+        for b in val.bytes() {
+            if b == b'"' {
+                if quoted && prev_bs {
+                    saw_quoted_trailing_backslash = true;
+                }
+                quoted = !quoted;
+                prev_bs = false;
+            } else {
+                prev_bs = b == b'\\';
+            }
+        }
+        if quoted {
+            return false;
+        }
+    }
+    saw_quoted_trailing_backslash
+}
+
+fn repair_line_param_backslashes(line: &str) -> Option<String> {
+    use std::borrow::Cow;
+
+    let candidate = match recover_libical_damaged_guest_line(line) {
+        Some(fixed) => Cow::Owned(fixed),
+        None => Cow::Borrowed(line),
+    };
+    let Some((header, value)) = split_unquoted_colon(&candidate) else {
+        return match candidate {
+            Cow::Owned(fixed) => Some(fixed),
+            Cow::Borrowed(_) => None,
+        };
+    };
+    let Some(semi) = header.find(';') else {
+        return match candidate {
+            Cow::Owned(fixed) => Some(fixed),
+            Cow::Borrowed(_) => None,
+        };
+    };
+    let params = &header[semi + 1..];
+    if !params.contains('\\') {
+        return match candidate {
+            Cow::Owned(fixed) => Some(fixed),
+            Cow::Borrowed(_) => None,
+        };
+    }
+
+    let mut fixed_header = String::with_capacity(header.len() + 4);
+    fixed_header.push_str(&header[..=semi]);
+    let mut in_quotes = false;
+    let mut bs_run = 0usize;
+    let mut changed = false;
+    for ch in params.chars() {
+        match ch {
+            '"' => {
+                if in_quotes && bs_run % 2 == 1 {
+                    fixed_header.push('\\');
+                    changed = true;
+                }
+                in_quotes = !in_quotes;
+                bs_run = 0;
+                fixed_header.push('"');
+            }
+            ';' | ',' if !in_quotes => {
+                if bs_run % 2 == 1 {
+                    fixed_header.push('\\');
+                    changed = true;
+                }
+                bs_run = 0;
+                fixed_header.push(ch);
+            }
+            '\\' => {
+                bs_run += 1;
+                fixed_header.push('\\');
+            }
+            _ => {
+                bs_run = 0;
+                fixed_header.push(ch);
+            }
+        }
+    }
+    if !in_quotes && bs_run % 2 == 1 {
+        fixed_header.push('\\');
+        changed = true;
+    }
+
+    if changed {
+        fixed_header.push(':');
+        fixed_header.push_str(value);
+        Some(fixed_header)
+    } else {
+        match candidate {
+            Cow::Owned(fixed) => Some(fixed),
+            Cow::Borrowed(_) => None,
+        }
+    }
 }
 
 /// Replace `calcard`'s parsed `RRULE` entries with their raw unfolded text so
