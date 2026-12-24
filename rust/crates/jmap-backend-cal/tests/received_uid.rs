@@ -498,3 +498,103 @@ fn a_cancellation_of_one_date_keeps_a_newer_title_on_the_server() {
         json!({ "excluded": true })
     );
 }
+
+#[test]
+fn an_invitation_with_the_uid_of_an_event_changes_that_event_in_the_cache() {
+    let (server, backend) = series(&[TEAM]);
+
+    let update = new_series(TEAM).replace("SUMMARY:Meeting", "SUMMARY:Lunch");
+    let error = receive(&backend, &message("REQUEST", &update));
+    assert_no_gerror(error, "receive_objects REQUEST");
+
+    assert_eq!(on_server(&server), [TEAM]);
+    assert_eq!(title(&server, TEAM).as_deref(), Some("Lunch"));
+    let after = backend.cached_components();
+    assert_eq!(after.len(), 2, "{after:?}");
+    let master = &after[&format!("{JMAP_ID} ")];
+    assert!(master.contains("SUMMARY:Lunch"), "{master}");
+}
+
+#[test]
+fn an_invitation_whose_uid_two_cached_events_have_changes_neither() {
+    let (server, backend) = series(&[TEAM, TEAM]);
+    let before = backend.cached_components();
+
+    // The server refuses a third event with that uid.
+    let error = receive(&backend, &message("REQUEST", &event(TEAM)));
+    assert!(!error.is_null(), "expected the refusal of the server");
+    // SAFETY: `error` is an owned `GError`, freed once.
+    unsafe { g_error_free(error) };
+
+    assert_eq!(backend.cached_components(), before);
+    let meeting = Some("Meeting".to_owned());
+    assert_eq!(titles_on(&server), [meeting.clone(), meeting]);
+}
+
+fn titles_on(server: &MockServer) -> Vec<Option<String>> {
+    let state = server.state();
+    let state = state.lock().unwrap();
+    let account = state.account(&server.account_id()).unwrap();
+    account
+        .calendar_events
+        .iter()
+        .map(|(_, event)| event.title.clone())
+        .collect()
+}
+
+#[test]
+fn an_invitation_with_the_jmap_id_of_one_event_and_the_uid_of_another_changes_the_other() {
+    // The first event gets the id `CE1`, which the second one has as its uid.
+    let (server, backend) = series(&[TEAM, JMAP_ID]);
+
+    let error = receive(&backend, &message("REQUEST", &event(JMAP_ID)));
+    assert_no_gerror(error, "receive_objects REQUEST");
+
+    assert_eq!(on_server(&server), [JMAP_ID, TEAM]);
+    assert_eq!(title(&server, JMAP_ID).as_deref(), Some("Lunch"));
+    assert_eq!(title(&server, TEAM).as_deref(), Some("Meeting"));
+}
+
+#[test]
+fn a_new_series_with_its_moved_date_first_keeps_the_moved_date() {
+    let (server, backend) = series(&[]);
+
+    let events = occurrence("new@example.com", "20261109T090000", "20261109T140000")
+        + &new_series("new@example.com");
+    let error = receive(&backend, &message("REQUEST", &events));
+    assert_no_gerror(error, "receive_objects REQUEST");
+
+    assert_eq!(on_server(&server), ["new@example.com"]);
+    let overrides = overrides(&server, "new@example.com");
+    assert_eq!(
+        overrides["2026-11-09T09:00:00"]["start"],
+        json!("2026-11-09T14:00:00")
+    );
+    assert_eq!(backend.cached_components().len(), 2);
+}
+
+#[test]
+fn a_new_series_in_a_time_zone_keeps_its_moved_date() {
+    let (server, backend) = series(&[]);
+
+    let zoned = |text: String| {
+        text.replace("DTSTART:", "DTSTART;TZID=Europe/Berlin:")
+            .replace("RECURRENCE-ID:", "RECURRENCE-ID;TZID=Europe/Berlin:")
+    };
+    let events = zoned(new_series("new@example.com"))
+        + &zoned(occurrence(
+            "new@example.com",
+            "20261109T090000",
+            "20261109T140000",
+        ));
+    let error = receive(&backend, &message("REQUEST", &events));
+    assert_no_gerror(error, "receive_objects REQUEST");
+
+    assert_eq!(on_server(&server), ["new@example.com"]);
+    let overrides = overrides(&server, "new@example.com");
+    assert_eq!(
+        overrides["2026-11-09T09:00:00"]["start"],
+        json!("2026-11-09T14:00:00")
+    );
+    assert_eq!(backend.cached_components().len(), 2);
+}

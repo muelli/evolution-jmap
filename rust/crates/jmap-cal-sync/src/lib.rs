@@ -1140,10 +1140,14 @@ impl CalSync {
     ///
     /// Only this calendar: this calendar does not edit an event in a different
     /// calendar. Thus the create continues, and the server decides.
+    /// A `uid` that two events have names neither of them, so the create also continues.
     fn holding(&self, uid: &str) -> Result<Option<String>, SyncError> {
         let filter = CalendarEventQueryFilter::in_calendar(self.calendar_id.clone()).uid(uid);
         let ids = self.client.event_query(&self.account_id, filter)?.ids;
-        Ok(ids.into_iter().next().map(|id| id.to_string()))
+        Ok(match ids.as_slice() {
+            [id] => Some(id.to_string()),
+            _ => None,
+        })
     }
 
     /// Destroys an event (`remove_component_sync`).
