@@ -760,7 +760,8 @@ fn initial_setup_waits_for_the_connection_that_is_being_made() {
 }
 
 /// The connection that is being made fails, as after a cancelled password
-/// question. The initial setup must then return with an error, not wait.
+/// question. The initial setup must wait until that attempt ends and then
+/// return with an error.
 #[test]
 fn initial_setup_returns_when_the_connection_that_is_being_made_fails() {
     let server = MockServer::builder().start();
@@ -783,20 +784,52 @@ fn initial_setup_returns_when_the_connection_that_is_being_made_fails() {
     accepted
         .recv_timeout(Duration::from_secs(10))
         .expect("the connect reached the proxy");
+    // SAFETY: a live service.
+    let status = unsafe { camel_service_get_connection_status(account.store.cast()) };
+    assert_eq!(status, CAMEL_SERVICE_CONNECTING);
 
-    let opener = {
-        let open = Arc::clone(&open);
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(300));
+    let (started_tx, started_rx) = mpsc::channel();
+    let (done_tx, done_rx) = mpsc::channel();
+    let setup_store = SendStore(account.store);
+    let setup = std::thread::spawn(move || {
+        let store = setup_store;
+        let _ = started_tx.send(());
+        let _ = done_tx.send(initial_setup(store.0));
+    });
+    started_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the setup thread started");
+
+    // Keep the proxy closed while verifying that initial setup waits for the
+    // in-progress connection instead of failing immediately.
+    let early_result = match done_rx.recv_timeout(Duration::from_millis(300)) {
+        Ok(result) => Some(result),
+        Err(mpsc::RecvTimeoutError::Timeout) => None,
+        Err(mpsc::RecvTimeoutError::Disconnected) => {
             open.store(true, Ordering::SeqCst);
-        })
+            let _ = setup.join();
+            let _ = connect.join();
+            panic!("the setup thread ended without sending a result");
+        }
     };
-    let started = Instant::now();
-    let paths = initial_setup(account.store);
-    opener.join().unwrap();
+
+    let released = Instant::now();
+    open.store(true, Ordering::SeqCst);
+    let paths = match &early_result {
+        Some(result) => result.clone(),
+        None => done_rx
+            .recv_timeout(Duration::from_secs(30))
+            .expect("initial setup returned after the connection failed"),
+    };
+    let after_release = released.elapsed();
+    setup.join().unwrap();
     connect.join().unwrap();
 
+    assert!(
+        early_result.is_none(),
+        "initial setup returned before the in-progress connection ended: {early_result:?}"
+    );
     assert!(paths.is_err(), "a failed connection set up {paths:?}");
-    assert!(started.elapsed() < Duration::from_secs(30));
+    assert!(after_release < Duration::from_secs(30));
     assert!(!account.jmap().is_connected());
 }
