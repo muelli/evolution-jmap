@@ -12,6 +12,11 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 `0.8.2-rc3` (2026-12-22) is the third.
 `0.8.2-rc4` (2026-12-24) is the fourth.
 
+- Find in Sharing and Delegates did not show a person whom only the
+  description matched, or whose address used the other spelling of an
+  international domain (such as `xn--bcher-kva` for `bücher`), when you
+  typed a part of an address. It also gave no notice that people were
+  missing. Now Find shows these people.
 - In the Sharing list, two folders whose names differed only by a
   leading space (such as `Work/Old` and `Work/ Old`) or that shared the
   same displayed path looked the same. Now segment spaces stay intact,
