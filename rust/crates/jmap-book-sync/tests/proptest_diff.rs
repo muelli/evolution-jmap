@@ -208,8 +208,15 @@ fn entry_sets<T: Clone + std::fmt::Debug>(
         })
 }
 
+/// A text that the contact editor writes back unchanged: no space at either end.
+/// The diff does not send a change of the outer spaces of such a field (see `through_libebook`).
+const EDITOR_WORDS: &str = "[a-zA-Z]([a-zA-Z ]{0,10}[a-zA-Z])?";
+
+/// A note that the contact editor writes back unchanged (see [`EDITOR_WORDS`]).
+const EDITOR_NOTE: &str = "[a-zA-Z0-9.,]([a-zA-Z0-9 .,]{0,18}[a-zA-Z0-9.,])?";
+
 fn arb_nickname() -> impl Strategy<Value = Nickname> {
-    "[a-zA-Z ]{1,12}".prop_map(|name| {
+    EDITOR_WORDS.prop_map(|name| {
         let mut v = Nickname::default();
         v.name = name;
         v
@@ -217,7 +224,7 @@ fn arb_nickname() -> impl Strategy<Value = Nickname> {
 }
 
 fn arb_nickname_pair() -> impl Strategy<Value = (Nickname, Nickname)> {
-    (arb_nickname(), "[a-zA-Z ]{1,12}").prop_map(|(old, name)| {
+    (arb_nickname(), EDITOR_WORDS).prop_map(|(old, name)| {
         let new = {
             let mut v = old.clone();
             v.name = name;
@@ -236,7 +243,7 @@ fn card_with_nicknames(map: BTreeMap<String, Nickname>) -> ContactCard {
 }
 
 fn arb_note() -> impl Strategy<Value = Note> {
-    "[a-zA-Z0-9 .,]{1,20}".prop_map(|note| {
+    EDITOR_NOTE.prop_map(|note| {
         let mut v = Note::default();
         v.note = note;
         v
@@ -244,7 +251,7 @@ fn arb_note() -> impl Strategy<Value = Note> {
 }
 
 fn arb_note_pair() -> impl Strategy<Value = (Note, Note)> {
-    (arb_note(), "[a-zA-Z0-9 .,]{1,20}").prop_map(|(old, note)| {
+    (arb_note(), EDITOR_NOTE).prop_map(|(old, note)| {
         let new = {
             let mut v = old.clone();
             v.note = note;
@@ -270,7 +277,7 @@ fn arb_title_kind() -> impl Strategy<Value = Option<String>> {
 }
 
 fn arb_title() -> impl Strategy<Value = Title> {
-    ("[a-zA-Z ]{1,12}", arb_title_kind()).prop_map(|(name, kind)| {
+    (EDITOR_WORDS, arb_title_kind()).prop_map(|(name, kind)| {
         let mut title = Title::default();
         title.name = name;
         title.kind = kind;
@@ -279,7 +286,7 @@ fn arb_title() -> impl Strategy<Value = Title> {
 }
 
 fn arb_title_pair() -> impl Strategy<Value = (Title, Title)> {
-    (arb_title(), "[a-zA-Z ]{1,12}", arb_title_kind()).prop_map(|(old, name, kind)| {
+    (arb_title(), EDITOR_WORDS, arb_title_kind()).prop_map(|(old, name, kind)| {
         let new = {
             let mut title = old.clone();
             title.name = name;
