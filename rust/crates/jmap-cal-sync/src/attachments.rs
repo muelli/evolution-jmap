@@ -286,9 +286,16 @@ fn restore_links(
         }) {
             file.key = Some(stored.key.clone());
             file.title = stored.title.clone();
-        } else if let Some(shown) = changed.iter().find(|shown| shown.filename == file.filename) {
+        } else {
             // The user opened the file and saved it in the cache of EDS.
-            file.title = shown.title.clone();
+            // The cache name tells which file it was, so it keeps that key.
+            let mut same = changed
+                .iter()
+                .filter(|shown| shown.filename == file.filename);
+            if let Some(shown) = same.next() {
+                file.key = shown.key.clone().filter(|_| same.next().is_none());
+                file.title = shown.title.clone();
+            }
         }
     }
 }

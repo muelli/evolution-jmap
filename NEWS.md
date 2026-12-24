@@ -29,6 +29,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - When you removed one of two equal files from an event, and another
   client had replaced the other file, the save could delete the new file.
   Now the save removes only the file that you removed.
+- When you removed one file of an event and wrote its content into
+  another file of the event in the Evolution cache, and another client
+  had deleted the removed file, the save could delete both files. Now
+  the changed file replaces the file that you changed.
 - When you removed a file that another client had copied and renamed, the
   save did not see the conflict and removed the copy. Now it follows the
   conflict setting of the calendar.

@@ -8,7 +8,9 @@
 //! 1. Find what the server now has for each base file. The link key comes
 //!    first. But another client can also write the links again with other keys,
 //!    so a key whose link is now a different base file proves nothing.
-//! 2. Find the base file of each edited file. The rest are new files.
+//! 2. Find the base file of each edited file. The rest are new files. An edited
+//!    file with the key of a base file and other content replaces that file. It
+//!    is new, also when its content is equal to a different base file.
 //! 3. Remove a server file only if the user removed its base file and no other
 //!    client changed it. If another client changed it, it is a conflict.
 //!
@@ -63,9 +65,11 @@ pub(crate) fn plan(
     received: bool,
 ) -> Plan {
     let shown = base.unwrap_or_default();
-    let (mut kept, rest) = keep_by_key(shown, edited);
+    let (mut kept, rest, replaced) = keep_by_key(shown, edited);
     let (now, mut free) = pair_server(shown, &kept, server, has_link);
-    let new = keep_by_content(shown, &now, edited, rest, &mut kept);
+    let mut new = keep_by_content(shown, &now, edited, rest, &mut kept);
+    new.extend(replaced);
+    new.sort_unstable();
 
     // A new file can be on the server already: another client made the same change.
     let mut in_conflict = vec![false; server.len()];
@@ -180,21 +184,28 @@ fn pair_server(
     (now, free)
 }
 
-/// Step 2 for the files with a key. Returns which base files the user kept, and
-/// the positions of the other edited files.
-fn keep_by_key(base: &[InlineAttachment], edited: &[InlineAttachment]) -> (Vec<bool>, Vec<usize>) {
+/// Step 2 for the files with a key. Returns which base files the user kept, the
+/// positions of the edited files that replace a base file, and the rest.
+fn keep_by_key(
+    base: &[InlineAttachment],
+    edited: &[InlineAttachment],
+) -> (Vec<bool>, Vec<usize>, Vec<usize>) {
     let mut kept = vec![false; base.len()];
-    let mut rest = Vec::new();
+    let (mut rest, mut replaced) = (Vec::new(), Vec::new());
     for (at, file) in edited.iter().enumerate() {
-        let same = (0..base.len()).find(|&b| {
-            !kept[b] && file.key.is_some() && base[b].key == file.key && same_file(&base[b], file)
-        });
-        match same {
-            Some(b) => kept[b] = true,
-            None => rest.push(at),
+        let with_key: Vec<usize> = (0..base.len())
+            .filter(|&b| file.key.is_some() && base[b].key == file.key)
+            .collect();
+        match with_key
+            .iter()
+            .find(|&&b| !kept[b] && same_file(&base[b], file))
+        {
+            Some(&b) => kept[b] = true,
+            None if with_key.is_empty() => rest.push(at),
+            None => replaced.push(at),
         }
     }
-    (kept, rest)
+    (kept, rest, replaced)
 }
 
 /// Step 2 for the files in `rest`. Returns the positions of the new files.
@@ -327,6 +338,15 @@ mod tests {
         check(&[X1], &[("", "scan", "own")], &[new], &[], &["a1"], 1);
         check(&[X1], &[X1, ("", "plan", "Z")], &[X1, Z2], &[], &[], 0);
         check(&[X1], &[X1, X2], &[X1], &[], &[], 1);
+    }
+
+    #[test]
+    fn an_edited_file_with_the_key_of_a_base_file_replaces_that_file() {
+        let (y2, replaced) = (("a2", "scan", "Y"), ("a1", "scan", "Y"));
+        check(&[X1, y2], &[replaced], &[X1], &["a1"], &[], 1);
+        let (own, new) = (("a1", "scan", "own"), ("a1", "scan", "new"));
+        check(&[X1], &[own], &[new], &[], &["a1"], 1);
+        check(&[X1], &[replaced], &[replaced], &[], &[], 0);
     }
 
     #[test]

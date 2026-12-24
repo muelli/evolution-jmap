@@ -1249,3 +1249,33 @@ fn the_kept_duplicate_of_a_removed_file_keeps_the_new_content_of_another_client(
     assert_eq!(links.get("a1"), Some(&new), "{links:?}");
     assert!(!links.contains_key("a2"), "{links:?}");
 }
+
+#[test]
+fn a_changed_cache_file_with_the_content_of_a_removed_file_is_not_that_file() {
+    let h = Harness::start(MockServer::builder());
+    let id = seed_event_with_links(
+        &h,
+        json!({
+            "a1": seed_file(&h, "scan.pdf", b"first"),
+            "a2": seed_file(&h, "scan.pdf", b"second")
+        }),
+    );
+    h.backend.refresh();
+    let cached = h.backend.cached_component_ical(id.as_str());
+    let edited = without_file(&cached, "second");
+    assert_eq!(local_files(&edited), ["first"]);
+    let shown = std::fs::read_dir(h.cache_dir.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| std::fs::read(path).is_ok_and(|data| data == b"first"))
+        .unwrap();
+    std::fs::write(shown, b"second").unwrap();
+    assert_eq!(local_files(&edited), ["second"]);
+    patch_links(&h, &id, json!({ "links/a2": null }));
+
+    let cached = h.modify_object(&retitled(&edited)).unwrap();
+
+    let file = |content: &str| ("scan.pdf".to_owned(), content.to_owned());
+    assert_eq!(server_files(&h), [file("second")]);
+    assert_eq!(local_files(&cached), ["second"]);
+}
