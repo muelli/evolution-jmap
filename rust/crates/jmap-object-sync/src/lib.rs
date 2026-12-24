@@ -268,7 +268,9 @@ pub struct SyncTag {
     pub retry: BTreeSet<Id>,
 }
 
-/// The start of a tag with ids to ask for again. A JMAP state does not start like this.
+/// The start of a tag with ids to ask for again.
+///
+/// A server state that starts like this gets the mark and an empty id list, so it reads back unchanged.
 const RETRY_MARK: &str = "jmap-retry=";
 
 impl SyncTag {
@@ -287,6 +289,9 @@ impl SyncTag {
             .strip_prefix(RETRY_MARK)
             .and_then(|rest| rest.split_once(';'))
             .and_then(|(ids, state)| {
+                if ids.is_empty() {
+                    return Some((BTreeSet::new(), state));
+                }
                 let ids: Option<BTreeSet<Id>> = ids
                     .split(',')
                     .map(|id| is_id(id).then(|| Id::from(id)))
@@ -302,7 +307,8 @@ impl SyncTag {
         }
     }
 
-    /// The text for EDS. With no object to ask for again, this is the plain state.
+    /// The text for EDS. With no object to ask for again, this is the plain state,
+    /// unless the state starts with the mark of a tag.
     ///
     /// An id that does not have the form of a JMAP id is left out, because the
     /// tag cannot hold it. A server that sends such an id violates RFC 8620.
@@ -313,7 +319,7 @@ impl SyncTag {
             .map(Id::as_str)
             .filter(|id| is_id(id))
             .collect();
-        if ids.is_empty() {
+        if ids.is_empty() && !self.state.as_str().starts_with(RETRY_MARK) {
             return self.state.clone();
         }
         State::from(format!(
@@ -707,14 +713,35 @@ mod tests {
         assert_eq!(only_bad.to_state(), State::new("s"));
     }
 
+    /// A server state that starts like a tag reads back as that state (RFC 8620 section 5.1).
+    #[test]
+    fn a_server_state_that_looks_like_a_tag_reads_back() {
+        for text in [
+            "jmap-retry=C1;42",
+            "jmap-retry=;s",
+            "jmap-retry=",
+            "jmap-retry=a b;s",
+        ] {
+            let tag = SyncTag::new(State::new(text));
+            assert_eq!(SyncTag::parse(&tag.to_state()), tag, "{text}");
+            let with_ids = SyncTag {
+                state: State::new(text),
+                retry: BTreeSet::from([Id::new("a"), Id::new("a b")]),
+            };
+            let back = SyncTag::parse(&with_ids.to_state());
+            assert_eq!(back.state, with_ids.state, "{text}");
+            assert_eq!(back.retry, BTreeSet::from([Id::new("a")]), "{text}");
+            let only_bad = SyncTag {
+                state: State::new(text),
+                retry: BTreeSet::from([Id::new("a b")]),
+            };
+            assert_eq!(SyncTag::parse(&only_bad.to_state()), tag, "{text}");
+        }
+    }
+
     #[test]
     fn a_tag_with_a_wrong_id_list_is_a_plain_state() {
-        for text in [
-            "jmap-retry=;s",
-            "jmap-retry=a b;s",
-            "jmap-retry=a",
-            "jmap-retry=a,,b;s",
-        ] {
+        for text in ["jmap-retry=a b;s", "jmap-retry=a", "jmap-retry=a,,b;s"] {
             assert_eq!(SyncTag::parse(&State::new(text)).state, State::new(text));
         }
     }
