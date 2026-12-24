@@ -12,6 +12,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 `0.8.2-rc3` (2026-12-22) is the third.
 `0.8.2-rc4` (2026-12-24) is the fourth.
 
+- An all-day repeating invitation whose `UNTIL` carried a UTC time (as
+  Evolution's invitation writer can send) came back from the server as a
+  timed event at midnight instead of all-day. It now stays all-day and
+  keeps the same end date.
 - Find in Sharing and Delegates did not show a person whom only the
   description matched, or whose address used the other spelling of an
   international domain (such as `xn--bcher-kva` for `bücher`), when you

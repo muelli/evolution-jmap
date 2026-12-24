@@ -293,3 +293,72 @@ fn receive_objects_with_disable_itip_message_suppresses_the_reply() {
         outbox(&server)
     );
 }
+
+#[test]
+fn receive_objects_keeps_all_day_series_with_utc_until_all_day() {
+    let (server, calendar) = server_with_calendar();
+    let backend = LiveCalBackend::new(&server, &calendar);
+    enable_server_scheduling(&backend, &server, &calendar);
+
+    let all_day_request = format!(
+        "BEGIN:VCALENDAR\r\n\
+         VERSION:2.0\r\n\
+         PRODID:-//Test//EN\r\n\
+         METHOD:REQUEST\r\n\
+         BEGIN:VEVENT\r\n\
+         UID:allday-utc-until@example.com\r\n\
+         DTSTAMP:20261201T000000Z\r\n\
+         DTSTART;VALUE=DATE:20261207\r\n\
+         DTEND;VALUE=DATE:20261208\r\n\
+         SUMMARY:All-day series\r\n\
+         RRULE:FREQ=DAILY;UNTIL=20261209T230000Z\r\n\
+         ORGANIZER;CN=Vera:{VERA}\r\n\
+         ATTENDEE;PARTSTAT=ACCEPTED;CN=Olga:{OLGA}\r\n\
+         END:VEVENT\r\n\
+         END:VCALENDAR\r\n"
+    );
+    let error = receive_objects(
+        backend.raw,
+        &all_day_request,
+        E_CAL_OPERATION_FLAG_DISABLE_ITIP_MESSAGE,
+    );
+    assert_no_gerror(error, "receive_objects all-day UTC UNTIL");
+
+    {
+        let state = server.state();
+        let state = state.lock().expect("mock state lock");
+        let (_, stored) = state
+            .account(&server.account_id())
+            .unwrap()
+            .calendar_events
+            .iter()
+            .find(|(_, ev)| ev.uid.as_deref() == Some("allday-utc-until@example.com"))
+            .expect("all-day event stored on server");
+        assert_eq!(stored.show_without_time, Some(true));
+        assert_eq!(stored.time_zone, None);
+        assert_eq!(
+            stored
+                .recurrence_rule
+                .as_ref()
+                .and_then(|rule| rule.until.as_deref()),
+            Some("2026-12-09T00:00:00")
+        );
+    }
+
+    backend.refresh();
+    let cached = backend.cached_components();
+    assert_eq!(cached.len(), 1);
+    let reloaded = cached.values().next().expect("one cached component");
+    assert!(
+        reloaded.contains("DTSTART;VALUE=DATE:20261207"),
+        "reloaded component must stay all-day: {reloaded}"
+    );
+    assert!(
+        reloaded.contains("RRULE:FREQ=DAILY;UNTIL=20261209"),
+        "reloaded RRULE must carry DATE UNTIL: {reloaded}"
+    );
+    assert!(
+        !reloaded.contains("UNTIL=20261209T"),
+        "reloaded RRULE must not carry a time in UNTIL: {reloaded}"
+    );
+}

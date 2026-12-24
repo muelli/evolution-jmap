@@ -849,6 +849,10 @@ time) uses the offset before the change (RFC 5545 §3.3.5).
   value with the IANA zone data for the zone name.
 - If the zone is UTC or the event floats, the mapping uses the digits as they
   are.
+- When `DTSTART` is a `DATE` (all-day) and `UNTIL` carries a time of day (UTC
+  or local, against RFC 5545 §3.3.10, as Evolution's iTIP writer can emit), the
+  mapping keeps the date of `UNTIL` at midnight (`T00:00:00`). This matches how
+  libical expands the series and keeps `showWithoutTime` on re-export.
 - A local value (no `Z`) on a zoned rule stays as it is. Versions before 0.8.2
   wrote this form.
 - If the zone has a `VTIMEZONE` that `zone.rs` cannot evaluate, or has no
@@ -1288,6 +1292,7 @@ The mapping drops this iCalendar data on read:
 | Evolution | Writes `CLASS` on every save | The mapping always writes `CLASS:PUBLIC` (section 3.3) |
 | Evolution | Can drop `X-JMAP-KEY` when it rewrites `LOCATION` | The mapping takes the location key from the event of the server (section 3.4) |
 | Evolution | Stores attachments as `file:` URIs and strips `X-JMAP-KEY` and `FMTTYPE` on cache round-trip | Inlined via `e_cal_meta_backend_inline_local_attachments_sync` on save, uploaded as JMAP blobs, stored back with `e_cal_meta_backend_store_inline_attachments_sync` on read, and matched by bytes and filename on subsequent saves (section 3.6) |
+| Evolution | iTIP writer emits a UTC `DATE-TIME` `UNTIL` next to `DTSTART;VALUE=DATE` | `ical_to_event` keeps the date of `UNTIL` at midnight so the series stays all-day and matches libical's expansion (section 5) |
 | Outlook / Exchange | Windows zone names in `TZID` | The mapping translates them through the `VTIMEZONE` of the document (section 4.1) |
 
 ---

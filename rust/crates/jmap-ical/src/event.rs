@@ -4506,9 +4506,10 @@ fn read_vevent(
         name: time_zone.as_deref(),
         observances: definition.map(|zone| zone.observances.as_slice()),
     });
+    let as_a_date = show_without_time == Some(true);
     // Keep only the first readable RRULE (jscalendarbis §3.3.3).
     let rule: Option<RecurrenceRule> = component_entries(vevent, "RRULE")
-        .filter_map(|property| rrule_to_rule(&entry_raw_value(property), ends))
+        .filter_map(|property| rrule_to_rule_in(&entry_raw_value(property), ends, as_a_date))
         .next();
 
     let mut event = CalendarEvent::default();
@@ -6295,9 +6296,23 @@ pub fn weekday_token(day: &str) -> Option<&'static str> {
 /// Converts UTC values to local time using the provided zone or offset.
 /// Preserves unparseable values verbatim to prevent unbounded recurrence.
 pub fn read_until(value: &str, ends: Ends) -> String {
+    read_until_in(value, ends, false)
+}
+
+/// Like [`read_until`], keeping only the calendar date at midnight when the
+/// event's `DTSTART` is a `DATE` (all-day).
+///
+/// RFC 5545 §3.3.10 requires `UNTIL` to be a `DATE` beside a `DATE` `DTSTART`,
+/// but some producers (such as Evolution's iTIP writer) emit a UTC `DATE-TIME`.
+/// libical expands such a rule by the date of `UNTIL` alone, so truncating to
+/// midnight keeps the same occurrences and preserves `showWithoutTime` on write.
+fn read_until_in(value: &str, ends: Ends, as_a_date: bool) -> String {
     let Some(local) = to_local_date_time(value) else {
         return value.to_owned();
     };
+    if as_a_date {
+        return format!("{}T00:00:00", &local[..10]);
+    }
     if !value.ends_with(['Z', 'z']) {
         return local;
     }
@@ -6368,6 +6383,10 @@ pub enum Ends<'a> {
 
 /// Parse an `RRULE` string into a JSCalendar `RecurrenceRule`.
 pub fn rrule_to_rule(value: &str, ends: Ends) -> Option<RecurrenceRule> {
+    rrule_to_rule_in(value, ends, false)
+}
+
+fn rrule_to_rule_in(value: &str, ends: Ends, as_a_date: bool) -> Option<RecurrenceRule> {
     let mut rule = RecurrenceRule::default();
     for part in value.split(';') {
         let Some((key, value)) = part.split_once('=') else {
@@ -6377,7 +6396,7 @@ pub fn rrule_to_rule(value: &str, ends: Ends) -> Option<RecurrenceRule> {
             "FREQ" => rule.frequency = value.to_ascii_lowercase(),
             "INTERVAL" => rule.interval = Some(to_positive_u32(value)),
             "COUNT" => rule.count = Some(to_positive_u32(value)),
-            "UNTIL" => rule.until = Some(read_until(value, ends)),
+            "UNTIL" => rule.until = Some(read_until_in(value, ends, as_a_date)),
             "BYDAY" => rule.by_day = Some(value.split(',').map(to_nday).collect()),
             "BYMONTHDAY" => {
                 rule.by_month_day = Some(value.split(',').map(to_month_day).collect());

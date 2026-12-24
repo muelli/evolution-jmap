@@ -22,6 +22,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   at an edge, for example a no-break space. It now removes the space.
 - `ical_to_event` read a `;` without an escape in `X-JMAP-UID` as a `,`, so the event
   got a different uid. libical writes this line without the escape.
+- `ical_to_event` kept the time of day on a `DATE-TIME` `UNTIL` next to a `DATE`
+  `DTSTART` (which Evolution's iTIP writer can emit), causing `event_to_ical` to
+  re-export the all-day series as timed. It now keeps the date of `UNTIL` at midnight,
+  matching libical's expansion and preserving `showWithoutTime`.
 
 ## [0.9.1] - 2026-12-23
 

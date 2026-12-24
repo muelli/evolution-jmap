@@ -7,7 +7,7 @@
 //! the `VTIMEZONE` of the document first, then the IANA name.
 
 use jmap_ical::event::{Ends, Zoned, rrule_to_rule, rule_to_rrule};
-use jmap_ical::{event_to_ical, ical_to_event};
+use jmap_ical::{event_to_ical, ical_to_event, maps_recurrence_rule};
 use jmap_proto::calendars::{CalendarEvent, RecurrenceRule};
 
 fn weekly_until(until: &str) -> RecurrenceRule {
@@ -109,4 +109,113 @@ fn an_exported_zoned_event_has_a_utc_until_and_reads_back_the_same() {
         back.recurrence_rule.and_then(|rule| rule.until).as_deref(),
         Some("2026-08-06T23:59:59")
     );
+}
+
+#[test]
+fn an_all_day_series_with_a_date_time_until_stays_all_day_on_round_trip() {
+    // Evolution's iTIP writer can emit a DATE DTSTART with a UTC DATE-TIME UNTIL
+    // (against RFC 5545 §3.3.10). libical expands such a rule by the date of
+    // UNTIL alone, independent of TZ or default time zone:
+    //   20261209T230000Z -> 20261207, 20261208, 20261209 (same as UNTIL=20261209)
+    //   20261210T050000Z -> 20261207..=20261210 (same as UNTIL=20261210)
+    //   20261209T235959  -> 20261207, 20261208, 20261209 (same as UNTIL=20261209)
+    for (wire_until, expected_jmap_until, expected_ical_until) in [
+        ("20261209T230000Z", "2026-12-09T00:00:00", "20261209"),
+        ("20261209T000000Z", "2026-12-09T00:00:00", "20261209"),
+        ("20261210T050000Z", "2026-12-10T00:00:00", "20261210"),
+        ("20261209T235959", "2026-12-09T00:00:00", "20261209"),
+        ("20261209t230000z", "2026-12-09T00:00:00", "20261209"),
+        ("20261210", "2026-12-10T00:00:00", "20261210"),
+    ] {
+        let ics = format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n\
+             BEGIN:VEVENT\r\nUID:allday-until-{wire_until}\r\n\
+             DTSTAMP:20261201T000000Z\r\n\
+             DTSTART;VALUE=DATE:20261207\r\n\
+             DTEND;VALUE=DATE:20261208\r\n\
+             SUMMARY:Offsite\r\n\
+             RRULE:FREQ=DAILY;UNTIL={wire_until}\r\n\
+             END:VEVENT\r\nEND:VCALENDAR\r\n"
+        );
+        let event = ical_to_event(&ics).expect("parses");
+        assert_eq!(event.show_without_time, Some(true), "{wire_until}");
+        assert_eq!(event.time_zone, None, "{wire_until}");
+        assert_eq!(
+            event
+                .recurrence_rule
+                .as_ref()
+                .and_then(|rule| rule.until.as_deref()),
+            Some(expected_jmap_until),
+            "{wire_until}"
+        );
+
+        let out = event_to_ical(&event);
+        assert!(
+            out.contains("DTSTART;VALUE=DATE:20261207\r\n"),
+            "{wire_until}: {out}"
+        );
+        assert!(out.contains("DURATION:P1D\r\n"), "{wire_until}: {out}");
+        assert!(
+            out.contains(&format!("RRULE:FREQ=DAILY;UNTIL={expected_ical_until}\r\n")),
+            "{wire_until}: {out}"
+        );
+        assert_eq!(ical_to_event(&out).expect("round-trip parses"), event);
+    }
+}
+
+#[test]
+fn an_all_day_series_with_vtimezone_and_override_stays_all_day() {
+    let ics = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n\
+               BEGIN:VTIMEZONE\r\nTZID:Europe/Berlin\r\n\
+               BEGIN:STANDARD\r\nDTSTART:19701025T030000\r\n\
+               TZOFFSETFROM:+0200\r\nTZOFFSETTO:+0100\r\n\
+               END:STANDARD\r\nEND:VTIMEZONE\r\n\
+               BEGIN:VEVENT\r\nUID:allday-override\r\n\
+               DTSTAMP:20261201T000000Z\r\n\
+               DTSTART;VALUE=DATE:20261207\r\nDTEND;VALUE=DATE:20261208\r\n\
+               SUMMARY:Conference\r\n\
+               RRULE:FREQ=DAILY;UNTIL=20261209T230000Z\r\n\
+               END:VEVENT\r\n\
+               BEGIN:VEVENT\r\nUID:allday-override\r\n\
+               DTSTAMP:20261201T000000Z\r\n\
+               RECURRENCE-ID;VALUE=DATE:20261208\r\n\
+               DTSTART;VALUE=DATE:20261208\r\nDTEND;VALUE=DATE:20261209\r\n\
+               SUMMARY:Keynote day\r\n\
+               END:VEVENT\r\nEND:VCALENDAR\r\n";
+
+    let event = ical_to_event(ics).expect("parses");
+    assert_eq!(event.show_without_time, Some(true));
+    assert_eq!(
+        event
+            .recurrence_rule
+            .as_ref()
+            .and_then(|rule| rule.until.as_deref()),
+        Some("2026-12-09T00:00:00")
+    );
+
+    let out = event_to_ical(&event);
+    assert!(out.contains("DTSTART;VALUE=DATE:20261207\r\n"), "{out}");
+    assert!(out.contains("RRULE:FREQ=DAILY;UNTIL=20261209\r\n"), "{out}");
+    assert!(
+        out.contains("RECURRENCE-ID;VALUE=DATE:20261208\r\n"),
+        "{out}"
+    );
+}
+
+#[test]
+fn an_all_day_series_keeps_a_malformed_until_unwritable() {
+    for bad_until in ["whenever", "20260230T230000Z", "20261209T990000Z"] {
+        let ics = format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n\
+             BEGIN:VEVENT\r\nUID:allday-bad\r\nDTSTAMP:20261201T000000Z\r\n\
+             DTSTART;VALUE=DATE:20261207\r\nDTEND;VALUE=DATE:20261208\r\n\
+             RRULE:FREQ=DAILY;UNTIL={bad_until}\r\n\
+             END:VEVENT\r\nEND:VCALENDAR\r\n"
+        );
+        let event = ical_to_event(&ics).expect("parses");
+        let rule = event.recurrence_rule.as_ref().expect("rule preserved");
+        assert!(!maps_recurrence_rule(rule), "{bad_until}: {rule:?}");
+        let out = event_to_ical(&event);
+        assert!(!out.contains("RRULE:"), "{bad_until}: {out}");
+    }
 }
