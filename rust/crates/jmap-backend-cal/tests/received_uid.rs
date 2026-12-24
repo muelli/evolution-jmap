@@ -457,3 +457,44 @@ fn a_cancellation_with_a_backslash_or_a_line_break_in_its_uid_deletes_the_event(
         assert_eq!(backend.cached_components(), BTreeMap::new(), "{written}");
     }
 }
+
+/// Sets the title of the event `uid` on the server, as another client does.
+fn retitle(server: &MockServer, uid: &str, title: &str) {
+    server.with_account_mut(server.account_id(), |account| {
+        let id = account
+            .calendar_events
+            .iter()
+            .find(|(_, event)| event.uid.as_deref() == Some(uid))
+            .map(|(id, _)| id.clone())
+            .expect("the event is on the server");
+        account.calendar_events.get_mut(&id).unwrap().title = Some(title.to_owned());
+    });
+}
+
+fn title(server: &MockServer, uid: &str) -> Option<String> {
+    let state = server.state();
+    let state = state.lock().unwrap();
+    let account = state.account(&server.account_id()).unwrap();
+    account
+        .calendar_events
+        .iter()
+        .find(|(_, event)| event.uid.as_deref() == Some(uid))
+        .and_then(|(_, event)| event.title.clone())
+}
+
+#[test]
+fn a_cancellation_of_one_date_keeps_a_newer_title_on_the_server() {
+    let (server, backend) = series(&[TEAM]);
+    retitle(&server, TEAM, "Planning");
+
+    let cancel = occurrence(TEAM, "20261116T090000", "20261116T090000");
+    let error = receive(&backend, &message("CANCEL", &cancel));
+    assert_no_gerror(error, "receive_objects CANCEL");
+
+    assert_eq!(title(&server, TEAM).as_deref(), Some("Planning"));
+    let overrides = overrides(&server, TEAM);
+    assert_eq!(
+        overrides["2026-11-16T09:00:00"],
+        json!({ "excluded": true })
+    );
+}
