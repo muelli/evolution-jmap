@@ -10,6 +10,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 `0.8.2-rc1` (2026-12-13) is the first release candidate for 0.8.2.
 `0.8.2-rc2` (2026-12-16) is the second.
 `0.8.2-rc3` (2026-12-22) is the third.
+`0.8.2-rc4` (2026-12-24) is the fourth.
 
 - In the Sharing list, two folders whose names differed only by a
   leading space (such as `Work/Old` and `Work/ Old`) or that shared the
