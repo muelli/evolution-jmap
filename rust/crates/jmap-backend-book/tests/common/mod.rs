@@ -7,6 +7,7 @@
 #![allow(dead_code)]
 
 pub mod live;
+pub mod spoil;
 
 use eds_sys::{EBookMetaBackend, e_client_error_quark};
 use glib_sys::GError;
