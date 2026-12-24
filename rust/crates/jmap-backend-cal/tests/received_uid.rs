@@ -397,3 +397,27 @@ fn a_refused_login_fails_the_receive() {
     let error = receive(&backend, &message("REQUEST", &event("new@example.com")));
     assert_client_error(error, E_CLIENT_ERROR_AUTHENTICATION_REQUIRED);
 }
+
+#[test]
+fn a_cancellation_of_a_series_with_a_moved_date_deletes_the_series() {
+    let (server, backend) = series(&[TEAM]);
+
+    let events = new_series(TEAM) + &occurrence(TEAM, "20261109T090000", "20261109T140000");
+    let error = receive(&backend, &message("CANCEL", &events));
+    assert_no_gerror(error, "receive_objects CANCEL");
+
+    assert_eq!(on_server(&server), [""; 0]);
+    assert_eq!(backend.cached_components(), BTreeMap::new());
+}
+
+#[test]
+fn a_cancellation_of_a_new_series_with_a_moved_date_changes_nothing() {
+    let (server, backend) = series(&[]);
+
+    let events = new_series("new@example.com")
+        + &occurrence("new@example.com", "20261109T090000", "20261109T140000");
+    assert_not_found(receive(&backend, &message("CANCEL", &events)));
+
+    assert_eq!(on_server(&server), [""; 0]);
+    assert_eq!(backend.cached_components(), BTreeMap::new());
+}
