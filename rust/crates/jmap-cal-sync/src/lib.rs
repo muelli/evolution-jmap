@@ -164,6 +164,49 @@ pub fn is_import(icalendar: &str) -> bool {
     }
 }
 
+/// The values that the `X-JMAP-UID` lines of `icalendar` can have, for a fast first search.
+///
+/// Gives each value as written and without the TEXT escapes of RFC 5545 3.3.11.
+/// The caller confirms a match with a real parser.
+pub fn x_jmap_uid_values(icalendar: &str) -> Vec<String> {
+    let unfolded = icalendar
+        .replace("\r\n ", "")
+        .replace("\r\n\t", "")
+        .replace("\n ", "")
+        .replace("\n\t", "");
+    let mut values = Vec::new();
+    for line in unfolded.lines() {
+        let Some((name, rest)) = line.split_at_checked("X-JMAP-UID".len()) else {
+            continue;
+        };
+        if !name.eq_ignore_ascii_case("X-JMAP-UID") || !rest.starts_with([':', ';']) {
+            continue;
+        }
+        let Some((_, value)) = rest.split_once(':') else {
+            continue;
+        };
+        let value = value.trim_end_matches('\r');
+        let mut plain = String::with_capacity(value.len());
+        let mut chars = value.chars();
+        while let Some(c) = chars.next() {
+            match (c, chars.clone().next()) {
+                ('\\', Some('n' | 'N')) => {
+                    plain.push('\n');
+                    chars.next();
+                }
+                ('\\', Some(next @ ('\\' | ';' | ','))) => {
+                    plain.push(next);
+                    chars.next();
+                }
+                _ => plain.push(c),
+            }
+        }
+        values.push(value.to_owned());
+        values.push(plain);
+    }
+    values
+}
+
 /// Returns `error` from a create, edit or delete as an [`Unscheduled`] refusal
 /// when the call asked the server to schedule, or as
 /// [`SyncError::TooManyParticipants`] when the server refused `participants`
@@ -1393,6 +1436,16 @@ mod tests {
             &own
         ));
         assert!(!answers(&organised_by(None), &own));
+    }
+
+    #[test]
+    fn x_jmap_uid_values_reads_folded_and_escaped_lines() {
+        let text = "BEGIN:VEVENT\r\nUID:CE1\r\nx-jmap-uid:a\\;b\r\n \\,c\r\nX-JMAP-UIDS:no\r\n\
+                    X-JMAP-UID;X-A=1:d\r\nSUMMARY:X-JMAP-UID:no\r\nEND:VEVENT\r\n";
+        assert_eq!(
+            x_jmap_uid_values(text),
+            [r"a\;b\,c", "a;b,c", "d", "d"].map(str::to_owned)
+        );
     }
 
     #[test]

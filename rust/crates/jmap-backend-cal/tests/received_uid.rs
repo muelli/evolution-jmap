@@ -10,8 +10,9 @@ use std::ffi::CString;
 use std::ptr;
 
 use eds_sys::{
-    E_CAL_CLIENT_ERROR_OBJECT_NOT_FOUND, E_CAL_OPERATION_FLAG_NONE, ECalBackendSync,
-    ECalBackendSyncClass, e_cal_client_error_quark,
+    E_CAL_CLIENT_ERROR_OBJECT_NOT_FOUND, E_CAL_OPERATION_FLAG_NONE,
+    E_CLIENT_ERROR_AUTHENTICATION_REQUIRED, E_CLIENT_ERROR_PERMISSION_DENIED, ECalBackendSync,
+    ECalBackendSyncClass, e_cal_client_error_quark, e_client_error_quark,
 };
 use glib_sys::{GError, g_error_free};
 use gobject_sys::g_type_class_peek;
@@ -29,6 +30,11 @@ const TEAM: &str = "team@example.com";
 
 /// A server with one weekly event for each uid. One occurrence of each is moved.
 fn series(uids: &[&str]) -> (MockServer, LiveCalBackend) {
+    series_by(uids, false)
+}
+
+/// As [`series`]; `organised` tells if the user organises the events.
+fn series_by(uids: &[&str], organised: bool) -> (MockServer, LiveCalBackend) {
     let server = MockServer::builder().start();
     let calendar: Id = server.with_account_mut(server.account_id(), |account| {
         let calendar = account.seed_calendar("Work", true);
@@ -38,8 +44,11 @@ fn series(uids: &[&str]) -> (MockServer, LiveCalBackend) {
                     .with_recurrence_rule(RecurrenceRule::new("weekly"));
             event.uid = Some((*uid).to_owned());
             // The backend refuses to delete an event that the user organises.
-            event.is_origin = Some(false);
-            event.organizer_calendar_address = Some("mailto:vera@example.com".to_owned());
+            // The mock server sets `isOrigin` for an event without an organizer.
+            event.is_origin = Some(organised);
+            if !organised {
+                event.organizer_calendar_address = Some("mailto:vera@example.com".to_owned());
+            }
             event.recurrence_overrides = Some(BTreeMap::from([(
                 "2026-11-09T09:00:00".to_owned(),
                 json!({ "start": "2026-11-09T14:00:00" }),
@@ -71,6 +80,22 @@ fn event(uid: &str) -> String {
 /// An event as Evolution exports it: `id` is its JMAP id.
 fn exported(id: &str, uid: &str) -> String {
     event(id).replace("SUMMARY", &format!("X-JMAP-UID:{uid}\r\nSUMMARY"))
+}
+
+/// One occurrence of the weekly series `uid`, which starts at `start`.
+fn occurrence(uid: &str, recurrence_id: &str, start: &str) -> String {
+    format!(
+        "BEGIN:VEVENT\r\nUID:{uid}\r\nRECURRENCE-ID:{recurrence_id}\r\nDTSTAMP:20261101T080000Z\r\n\
+         DTSTART:{start}\r\nDURATION:PT1H\r\nSUMMARY:Meeting\r\nEND:VEVENT\r\n"
+    )
+}
+
+/// A new weekly series `uid`.
+fn new_series(uid: &str) -> String {
+    format!(
+        "BEGIN:VEVENT\r\nUID:{uid}\r\nDTSTAMP:20261101T080000Z\r\nDTSTART:20261102T090000\r\n\
+         DURATION:PT1H\r\nRRULE:FREQ=WEEKLY\r\nSUMMARY:Meeting\r\nEND:VEVENT\r\n"
+    )
 }
 
 fn message(method: &str, events: &str) -> String {
@@ -112,6 +137,30 @@ fn assert_not_found(error: *mut GError) {
             )
         );
     }
+}
+
+#[track_caller]
+fn assert_client_error(error: *mut GError, code: u32) {
+    assert!(!error.is_null(), "expected an error");
+    // SAFETY: `error` is an owned `GError`, freed once.
+    unsafe {
+        let seen = ((*error).domain, (*error).code);
+        g_error_free(error);
+        assert_eq!(seen, (e_client_error_quark(), code as i32));
+    }
+}
+
+/// The overrides of the event `uid` on the server.
+fn overrides(server: &MockServer, uid: &str) -> BTreeMap<String, serde_json::Value> {
+    let state = server.state();
+    let state = state.lock().unwrap();
+    let account = state.account(&server.account_id()).unwrap();
+    let (_, event) = account
+        .calendar_events
+        .iter()
+        .find(|(_, event)| event.uid.as_deref() == Some(uid))
+        .expect("the event is on the server");
+    event.recurrence_overrides.clone().unwrap_or_default()
 }
 
 fn on_server(server: &MockServer) -> Vec<String> {
@@ -260,4 +309,91 @@ fn an_invitation_to_a_new_event_still_creates_it() {
     assert_no_gerror(error, "receive_objects REQUEST");
 
     assert_eq!(on_server(&server), ["new@example.com", TEAM]);
+}
+
+#[test]
+fn a_cancellation_with_the_uid_of_an_event_deletes_it() {
+    let (server, backend) = series(&[TEAM]);
+
+    let error = receive(&backend, &message("CANCEL", &event(TEAM)));
+    assert_no_gerror(error, "receive_objects CANCEL");
+
+    assert_eq!(on_server(&server), [""; 0]);
+    assert_eq!(backend.cached_components(), BTreeMap::new());
+}
+
+#[test]
+fn a_cancellation_of_one_occurrence_removes_only_that_occurrence() {
+    let (server, backend) = series(&[TEAM]);
+
+    let cancel = occurrence(TEAM, "20261116T090000", "20261116T090000");
+    let error = receive(&backend, &message("CANCEL", &cancel));
+    assert_no_gerror(error, "receive_objects CANCEL");
+
+    assert_eq!(on_server(&server), [TEAM]);
+    let overrides = overrides(&server, TEAM);
+    assert_eq!(
+        overrides["2026-11-16T09:00:00"],
+        json!({ "excluded": true })
+    );
+    assert!(
+        overrides.contains_key("2026-11-09T09:00:00"),
+        "{overrides:?}"
+    );
+}
+
+#[test]
+fn a_moved_occurrence_with_the_uid_of_an_event_moves_it() {
+    let (server, backend) = series(&[TEAM]);
+
+    let moved = occurrence(TEAM, "20261123T090000", "20261123T160000");
+    let error = receive(&backend, &message("REQUEST", &moved));
+    assert_no_gerror(error, "receive_objects REQUEST");
+
+    assert_eq!(on_server(&server), [TEAM]);
+    let overrides = overrides(&server, TEAM);
+    assert_eq!(
+        overrides["2026-11-23T09:00:00"]["start"],
+        json!("2026-11-23T16:00:00")
+    );
+    assert_eq!(backend.cached_components().len(), 3);
+}
+
+#[test]
+fn a_cancellation_of_an_event_that_the_user_organises_is_refused_as_such() {
+    let (server, backend) = series_by(&[TEAM], true);
+    let before = backend.cached_components();
+
+    let error = receive(&backend, &message("CANCEL", &event(TEAM)));
+    assert_client_error(error, E_CLIENT_ERROR_PERMISSION_DENIED);
+
+    assert_eq!(on_server(&server), [TEAM]);
+    assert_eq!(backend.cached_components(), before);
+}
+
+#[test]
+fn a_new_series_with_a_moved_occurrence_keeps_the_occurrence() {
+    let (server, backend) = series(&[]);
+
+    let events = new_series("new@example.com")
+        + &occurrence("new@example.com", "20261109T090000", "20261109T140000");
+    let error = receive(&backend, &message("REQUEST", &events));
+    assert_no_gerror(error, "receive_objects REQUEST");
+
+    assert_eq!(on_server(&server), ["new@example.com"]);
+    let overrides = overrides(&server, "new@example.com");
+    assert_eq!(
+        overrides["2026-11-09T09:00:00"]["start"],
+        json!("2026-11-09T14:00:00")
+    );
+    assert_eq!(backend.cached_components().len(), 2);
+}
+
+#[test]
+fn a_refused_login_fails_the_receive() {
+    let server = MockServer::builder().basic_auth("vera", "hunter2").start();
+    let backend = LiveCalBackend::without_connection(&server);
+
+    let error = receive(&backend, &message("REQUEST", &event("new@example.com")));
+    assert_client_error(error, E_CLIENT_ERROR_AUTHENTICATION_REQUIRED);
 }
