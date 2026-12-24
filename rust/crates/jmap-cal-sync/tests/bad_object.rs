@@ -195,3 +195,24 @@ fn the_get_answer_names_the_bad_property_without_its_value() {
     assert!(reason.contains("sequence"), "{reason}");
     assert!(!reason.contains("Alice"), "{reason}");
 }
+
+#[test]
+fn a_bad_event_without_a_string_id_comes_back_when_it_parses() {
+    let fixture = Fixture::start();
+    let (good, bad, sync, spoil) = two_events(&fixture);
+    let cached = sync.load_component(bad.as_str()).unwrap().icalendar;
+    spoil.set(bad.as_str(), "id", json!(7));
+
+    let (tag, events) = sync
+        .list_existing_with_earlier(&|id| (id == bad.as_str()).then(|| cached.clone()))
+        .unwrap();
+
+    assert_eq!(uids(&events), {
+        let mut both = vec![good.as_str(), bad.as_str()];
+        both.sort_unstable();
+        both
+    });
+    spoil.clear();
+    let changes = sync.get_changes(&tag).unwrap();
+    assert_eq!(uids(&changes.changed), vec![bad.as_str()]);
+}

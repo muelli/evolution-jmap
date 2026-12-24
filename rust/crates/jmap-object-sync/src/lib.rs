@@ -16,7 +16,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Display;
 
 use jmap_client::ChangeSet;
-use jmap_proto::methods::{GetResponse, InvalidObject};
+use jmap_proto::methods::GetResponse;
+#[cfg(test)]
+use jmap_proto::methods::InvalidObject;
 use jmap_proto::{Id, State};
 use serde_json::{Map, Value};
 
@@ -190,6 +192,27 @@ pub fn only_object<K: ObjectKind>(
     }
 }
 
+/// The ids of `requested` that `response` neither gives as a parsed object nor names as not found.
+///
+/// Each object that does not parse is one of them, also one without a usable
+/// `id`: its id is the one that the answer does not account for.
+pub fn unparsed<K: ObjectKind>(
+    requested: &[Id],
+    response: &GetResponse<K::Object>,
+) -> BTreeSet<Id> {
+    let answered: BTreeSet<&Id> = response
+        .list
+        .iter()
+        .filter_map(K::id)
+        .chain(&response.not_found)
+        .collect();
+    requested
+        .iter()
+        .filter(|id| !answered.contains(id))
+        .cloned()
+        .collect()
+}
+
 /// Whether `object` is filed in the collection `own`.
 ///
 /// The membership property is a set (RFC 8620 §1.5), so a present member is
@@ -235,14 +258,6 @@ impl SyncTag {
         Self {
             state,
             retry: BTreeSet::new(),
-        }
-    }
-
-    /// The tag of a full listing at `state`, with the bad objects of the listing to ask for again.
-    pub fn listed(state: State, invalid: &[InvalidObject]) -> Self {
-        Self {
-            state,
-            retry: invalid.iter().filter_map(|bad| bad.id.clone()).collect(),
         }
     }
 
@@ -359,7 +374,7 @@ where
                 .filter(|id| cached_maybe(id))
                 .map(Id::to_string),
         );
-        next_retry.extend(response.invalid.iter().filter_map(|bad| bad.id.clone()));
+        next_retry = unparsed::<K>(&candidates, &response);
     }
 
     Ok(Changes {
@@ -699,6 +714,27 @@ mod tests {
         assert!(changes.changed.is_empty() && changes.removed.is_empty());
         let tag = SyncTag::parse(&changes.new_state);
         assert_eq!(tag.state, State::new("2"));
+        assert_eq!(tag.retry, BTreeSet::from([Id::new("bad")]));
+    }
+
+    /// A bad object without a usable id still goes to the tag, by the id that it was asked by.
+    #[test]
+    fn classify_keeps_a_bad_object_without_an_id_by_the_asked_id() {
+        let own = Id::new("own");
+        let mut delta = ChangeSet::new(State::new("2"));
+        delta.updated.insert(Id::new("bad"));
+        let mut response = GetResponse::<TestObject>::new(own.clone(), "2", []);
+        response.invalid = vec![InvalidObject::new(None, "property")];
+        let changes = classify::<TestKind, _, jmap_client::Error>(
+            delta,
+            &BTreeSet::new(),
+            &own,
+            move |_ids| Ok(response),
+            |_object| Ok("rendered".to_owned()),
+        )
+        .unwrap();
+        assert!(changes.changed.is_empty() && changes.removed.is_empty());
+        let tag = SyncTag::parse(&changes.new_state);
         assert_eq!(tag.retry, BTreeSet::from([Id::new("bad")]));
     }
 

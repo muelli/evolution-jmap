@@ -26,7 +26,7 @@ pub mod error;
 pub mod freebusy;
 pub mod patch;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use jmap_client::{ChangeSet, Client, expect_updated};
 use jmap_ical::{
@@ -38,7 +38,7 @@ use jmap_proto::calendars::{
     CalendarEvent, CalendarEventQueryFilter, CalendarEventSetRequest, ParticipantIdentity,
     RecurrenceRule, calendar_event_set_error,
 };
-use jmap_proto::methods::{InvalidObject, SetRequest};
+use jmap_proto::methods::SetRequest;
 use jmap_proto::{Id, State};
 use serde_json::{Map, Value};
 
@@ -487,8 +487,9 @@ impl CalSync {
             .iter()
             .map(|event| self.render_since(event, earlier))
             .collect::<Result<Vec<_>, _>>()?;
-        events.extend(kept_copies(&response.invalid, earlier));
-        Ok((SyncTag::listed(state, &response.invalid).to_state(), events))
+        let retry = jmap_object_sync::unparsed::<Events>(&ids, &response);
+        events.extend(kept_copies(&retry, earlier));
+        Ok((SyncTag { state, retry }.to_state(), events))
     }
 
     /// Returns one event by identifier (`load_component_sync`).
@@ -1220,14 +1221,13 @@ impl CalSync {
     }
 }
 
-/// The components that `earlier` has for the events in `invalid`, as EDS shows them now.
+/// The components that `earlier` has for the events in `unparsed`, as EDS shows them now.
 fn kept_copies(
-    invalid: &[InvalidObject],
+    unparsed: &BTreeSet<Id>,
     earlier: &dyn Fn(&str) -> Option<String>,
 ) -> Vec<ComponentInfo> {
-    invalid
+    unparsed
         .iter()
-        .filter_map(|bad| bad.id.as_ref())
         .filter_map(|id| {
             let icalendar = earlier(id.as_str())?;
             Some(ComponentInfo {

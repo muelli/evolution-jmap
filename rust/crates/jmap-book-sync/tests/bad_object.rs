@@ -177,3 +177,62 @@ fn an_edit_of_a_bad_card_fails_and_leaves_the_server_copy() {
     let name = fixture.card(&bad).name.and_then(|name| name.full);
     assert_eq!(name.as_deref(), Some("Ines Tollow"));
 }
+
+#[test]
+fn a_bad_card_without_a_string_id_comes_back_when_it_parses() {
+    let fixture = Fixture::start();
+    let (good, bad, sync, spoil) = two_cards(&fixture);
+    let cached = sync.load_contact(bad.as_str()).unwrap().vcard;
+    spoil.set(bad.as_str(), "id", json!(7));
+
+    let (tag, cards) = sync
+        .list_existing_with_earlier(&|id| (id == bad.as_str()).then(|| cached.clone()))
+        .unwrap();
+
+    assert_eq!(uids(&cards), {
+        let mut both = vec![good.as_str(), bad.as_str()];
+        both.sort_unstable();
+        both
+    });
+    spoil.clear();
+    let changes = sync.get_changes(&tag).unwrap();
+    assert_eq!(uids(&changes.changed), vec![bad.as_str()]);
+}
+
+/// A group edit must not drop a member whose card does not parse.
+#[test]
+fn an_edit_of_a_group_keeps_a_member_whose_card_does_not_parse() {
+    let fixture = Fixture::start();
+    let (good, bad, sync, spoil) = two_cards(&fixture);
+    let group = jmap_proto::contacts::ContactCard::new()
+        .with_kind(jmap_vcard::GROUP_KIND)
+        .with_name(jmap_proto::contacts::Name::new("Book Club"));
+    let mut group = group;
+    group.members = Some(
+        [good.to_string(), bad.to_string()]
+            .into_iter()
+            .map(|id| (id, true))
+            .collect(),
+    );
+    let created = sync
+        .save_contact(&jmap_vcard::card_to_vcard(&group), None)
+        .unwrap();
+    let members = |fixture: &Fixture| -> Vec<String> {
+        let stored = fixture.card(&Id::from(created.uid.as_str()));
+        stored
+            .members
+            .into_iter()
+            .flatten()
+            .map(|(uid, _)| uid)
+            .collect()
+    };
+    let before = members(&fixture);
+    assert_eq!(before.len(), 2, "{before:?}");
+    spoil.set(bad.as_str(), "uid", json!(7));
+
+    let renamed = created.vcard.replace("Book Club", "Reading Circle");
+    sync.save_contact(&renamed, Some(created.uid.as_str()))
+        .unwrap();
+
+    assert_eq!(members(&fixture), before);
+}

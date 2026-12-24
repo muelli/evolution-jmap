@@ -19,14 +19,14 @@
 pub mod error;
 pub mod patch;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use jmap_client::{ChangeSet, Client, expect_updated};
 use jmap_object_sync::{ObjectKind, SyncTag, revision_of};
 use jmap_proto::contacts::{ContactCard, ContactCardQueryFilter, Name, name_component_kind};
-use jmap_proto::methods::{InvalidObject, SetRequest};
+use jmap_proto::methods::SetRequest;
 use jmap_proto::{Id, State};
 use jmap_vcard::contact::{old_vendor_name, with_current_vendor_names};
 use jmap_vcard::{
@@ -148,11 +148,9 @@ impl BookSync {
             .iter()
             .map(|card| ContactInfo::render(&self.client, &self.account_id, card))
             .collect::<Result<Vec<_>, _>>()?;
-        contacts.extend(kept_copies(&response.invalid, earlier));
-        Ok((
-            SyncTag::listed(state, &response.invalid).to_state(),
-            contacts,
-        ))
+        let retry = jmap_object_sync::unparsed::<Cards>(&ids, &response);
+        contacts.extend(kept_copies(&retry, earlier));
+        Ok((SyncTag { state, retry }.to_state(), contacts))
     }
 
     /// One card by identifier (`load_contact_sync`).
@@ -420,14 +418,13 @@ impl BookSync {
     }
 }
 
-/// The vCards that `earlier` has for the cards in `invalid`, as EDS shows them now.
+/// The vCards that `earlier` has for the cards in `unparsed`, as EDS shows them now.
 fn kept_copies(
-    invalid: &[InvalidObject],
+    unparsed: &BTreeSet<Id>,
     earlier: &dyn Fn(&str) -> Option<String>,
 ) -> Vec<ContactInfo> {
-    invalid
+    unparsed
         .iter()
-        .filter_map(|bad| bad.id.as_ref())
         .filter_map(|id| {
             let vcard = earlier(id.as_str())?;
             Some(ContactInfo {
@@ -769,7 +766,8 @@ fn resolve_member_uids(client: &Client, account_id: &Id, card: &mut ContactCard)
     rekey_member_details(card, &id_to_uid);
 }
 
-/// Add to `card` each member of `current` that names no card on the server.
+/// Add to `card` each member of `current` that names no card on the server,
+/// or only a card that does not parse.
 ///
 /// [`resolve_member_ids`] drops such a member, so the vCard that EDS saves
 /// cannot hold it. A save with no base copy then keeps it on the server.
@@ -790,7 +788,15 @@ fn keep_unshown_members(
         }
         let filter = jmap_proto::contacts::ContactCardQueryFilter::default().uid(uid.clone());
         let shown = match client.contact_query_every_id(account_id, filter) {
-            Ok(ids) => !ids.is_empty(),
+            Ok(ids) if ids.is_empty() => false,
+            // A card that does not parse is not shown either.
+            Ok(ids) => match client.contact_get(account_id, &ids) {
+                Ok(found) => !found.list.is_empty(),
+                Err(jmap_client::Error::Cancelled) => {
+                    return Err(jmap_client::Error::Cancelled.into());
+                }
+                Err(_) => false,
+            },
             Err(jmap_client::Error::Cancelled) => return Err(jmap_client::Error::Cancelled.into()),
             Err(_) => false,
         };
