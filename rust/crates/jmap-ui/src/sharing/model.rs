@@ -145,19 +145,21 @@ impl SharedCollection {
 }
 
 /// The folder paths of `mailboxes`, as `Parent/Child`; empty if the list does not form a tree.
+/// Each part of a path is the shown name of its own folder.
 fn mail_folder_paths(mailboxes: &[Mailbox]) -> BTreeMap<Id, String> {
     let mut paths = BTreeMap::new();
     let Ok(tree) = FolderTree::from_mailboxes(mailboxes) else {
         return paths;
     };
+    let shown = |folder: &FolderInfo| shown_name(folder.display_name.trim(), &folder.id);
     let mut pending: Vec<(&FolderInfo, String)> = tree
         .roots()
         .iter()
-        .map(|folder| (folder, folder.display_name.clone()))
+        .map(|folder| (folder, shown(folder)))
         .collect();
     while let Some((folder, path)) = pending.pop() {
         for child in &folder.children {
-            pending.push((child, format!("{path}/{}", child.display_name)));
+            pending.push((child, format!("{path}/{}", shown(child))));
         }
         paths.insert(folder.id.clone(), path);
     }
@@ -253,7 +255,7 @@ pub fn build_collections(
             .and_then(|rights| rights.may_share)
             .unwrap_or(true);
         let name = match paths.get(&id) {
-            Some(path) => shown_name(path.trim(), &id),
+            Some(path) => path.clone(),
             None => shown_name(mailbox.name.trim(), &id),
         };
         collections.push(SharedCollection {
@@ -354,6 +356,26 @@ mod tests {
             assert_eq!(collections[0].name, "AB1", "{name:?}");
             assert_eq!(collections[1].name, "M1", "{name:?}");
         }
+    }
+
+    #[test]
+    fn a_child_folder_with_nothing_visible_in_its_name_shows_its_own_id() {
+        let parent = Mailbox::new("Work").with_id("P");
+        let first = Mailbox::new("\u{200b}").with_id("M1").with_parent_id("P");
+        let second = Mailbox::new("\u{202e}").with_id("M2").with_parent_id("P");
+        let blank_parent = Mailbox::new("\u{2800}").with_id("Q");
+        let child = Mailbox::new("Old").with_id("M3").with_parent_id("Q");
+        let collections =
+            build_collections(&[], &[], &[parent, first, second, blank_parent, child]);
+        let name = |id: &str| {
+            collections
+                .iter()
+                .find(|c| c.id.as_str() == id)
+                .map(|c| c.name.as_str())
+        };
+        assert_eq!(name("M1"), Some("Work/M1"));
+        assert_eq!(name("M2"), Some("Work/M2"));
+        assert_eq!(name("M3"), Some("Q/Old"));
     }
 
     #[test]

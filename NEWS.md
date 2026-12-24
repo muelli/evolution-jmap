@@ -11,6 +11,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 `0.8.2-rc2` (2026-12-16) is the second.
 `0.8.2-rc3` (2026-12-22) is the third.
 
+- In the Sharing list, a subfolder whose name has nothing visible showed
+  only the name of its parent and a slash. Two such subfolders looked the
+  same. Now each part of the path shows the folder id when its name has
+  nothing visible.
 - When the user removed the Work label and a refresh came before the
   change reached the server, the label could come back. This happened when
   the server named the label `$label2` and the message had `$labelwork`.
