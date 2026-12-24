@@ -527,6 +527,40 @@ mod tests {
             "bob@example.com\u{200d}",
             "bob@example.com\u{2028}",
             "bob\u{e0041}@example.com",
+            "bob@example.com\u{3164}",
+            "bob\u{34f}@example.com",
+            "bob@example.com\u{fe0f}",
+            "bob\u{2800}@example.com",
+            "bob\u{115f}@example.com",
+            "bob\u{ffa0}@example.com",
+            "bob\u{180b}@example.com",
+            "bob\u{e0100}@example.com",
+        ] {
+            assert_eq!(
+                redirect_to(address).build(),
+                Err(INVISIBLE_IN_ADDRESS),
+                "{address:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn build_refuses_a_redirect_address_with_a_joiner_outside_a_word() {
+        for address in [
+            "josé\u{200d}@example.org",
+            "josé\u{200c}@example.org",
+            "josé@\u{200d}bücher.example",
+            "josé@\u{200c}bücher.example",
+            "\u{200d}علی@example.com",
+            "\u{200c}علی@example.com",
+            "bob@café\u{200d}",
+            "علی@نامه‌ای\u{200c}",
+            "علی@نامه\u{200c}.example",
+            "علی@.\u{200c}example",
+            "علی@نامه\u{200c}\u{200c}ای.example",
+            "علی@نامه\u{200c}\u{200d}ای.example",
+            "علی\u{200d}bob@example.com",
+            "علی@نامه\u{200c}\u{3002}example",
         ] {
             assert_eq!(
                 redirect_to(address).build(),
@@ -554,6 +588,9 @@ mod tests {
             "jo\u{308}rg@example.com",
             "用户@例え.jp",
             "علی@نامه\u{200c}ای.example",
+            "می\u{200c}خواهم@example.com",
+            "क\u{94d}\u{200d}ष@example.com",
+            "র\u{200d}\u{9cd}য@example.com",
         ] {
             assert!(redirect_to(address).build().is_ok(), "{address:?}");
         }
@@ -562,10 +599,18 @@ mod tests {
     /// Without this, the page shows the whole script as text.
     #[test]
     fn a_stored_script_with_a_bad_redirect_address_still_opens_as_rules() {
-        let mut stored = rule("a");
-        stored.actions = redirect_to("bob@example.com\u{200b}").actions;
         let format = rules::format(false);
-        let text = format.write(std::slice::from_ref(&stored)).unwrap();
-        assert_eq!(format.read(&text).unwrap(), [stored]);
+        for address in [
+            "bob@example.com\u{200b}",
+            "josé\u{200d}@example.org",
+            "bob@example.com\u{3164}",
+            "bob\u{34f}@example.com",
+            "bob@example.com\u{fe0f}",
+        ] {
+            let mut stored = rule("a");
+            stored.actions = redirect_to(address).actions;
+            let text = format.write(std::slice::from_ref(&stored)).unwrap();
+            assert_eq!(format.read(&text).unwrap(), [stored], "{address:?}");
+        }
     }
 }

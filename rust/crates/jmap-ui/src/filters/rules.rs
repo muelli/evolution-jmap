@@ -70,28 +70,80 @@ pub fn check_typed_addresses(rule: &Rule) -> Result<(), &'static CStr> {
     }
 }
 
-/// Whether an address holds a control, format or separator character, or a space
-/// that is not U+0020.
+/// Whether an address holds a control, format, default-ignorable or separator
+/// character, or a space that is not U+0020.
 fn has_invisible_character(address: &str) -> bool {
-    let mut previous = '\0';
-    address.chars().any(|c| {
-        let after_ascii = previous.is_ascii();
-        previous = c;
-        match c {
-            // Persian and Indic words can contain these two joiners.
-            '\u{200c}' | '\u{200d}' => after_ascii,
-            '\u{ad}'
-            | '\u{61c}'
-            | '\u{180e}'
-            | '\u{200b}'..='\u{200f}'
-            | '\u{202a}'..='\u{202e}'
-            | '\u{2060}'..='\u{206f}'
-            | '\u{feff}'
-            | '\u{fff9}'..='\u{fffb}'
-            | '\u{e0000}'..='\u{e007f}' => true,
-            _ => c.is_control() || (c.is_whitespace() && c != ' '),
+    let mut chars = address.chars().peekable();
+    let mut previous = None;
+    while let Some(c) = chars.next() {
+        let next = chars.peek().copied();
+        let bad = match c {
+            // Persian and Indic words can contain these two joiners inside a word.
+            '\u{200c}' | '\u{200d}' => {
+                !(previous.is_some_and(is_joiner_neighbor) && next.is_some_and(is_joiner_neighbor))
+            }
+            _ => is_always_invisible(c),
+        };
+        if bad {
+            return true;
         }
-    })
+        previous = Some(c);
+    }
+    false
+}
+
+/// Whether `c` is always treated as invisible in a typed redirect address.
+///
+/// Covers controls, non-ASCII whitespace, Unicode's `Default_Ignorable_Code_Point`
+/// (except U+200C and U+200D, handled by context), interlinear annotation controls,
+/// and the blank Braille pattern. ASCII space (U+0020) is left to `sieve-rules`
+/// so a plain space still reports `BAD_ADDRESS`.
+fn is_always_invisible(c: char) -> bool {
+    c.is_control()
+        || (c.is_whitespace() && c != ' ')
+        || matches!(
+            c,
+            '\u{ad}'
+                | '\u{34f}'
+                | '\u{61c}'
+                | '\u{115f}'..='\u{1160}'
+                | '\u{17b4}'..='\u{17b5}'
+                | '\u{180b}'..='\u{180f}'
+                | '\u{200b}'
+                | '\u{200e}'..='\u{200f}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2060}'..='\u{206f}'
+                | '\u{2800}'
+                | '\u{3164}'
+                | '\u{fe00}'..='\u{fe0f}'
+                | '\u{feff}'
+                | '\u{ffa0}'
+                | '\u{fff0}'..='\u{fffb}'
+                | '\u{1bca0}'..='\u{1bca3}'
+                | '\u{1d173}'..='\u{1d17a}'
+                | '\u{e0000}'..='\u{e0fff}'
+        )
+}
+
+/// Whether `c` can sit directly next to U+200C or U+200D inside a non-ASCII word.
+///
+/// Rejects ASCII (including `@`, `.`, and ASCII letters), other joiners,
+/// invisible characters, and non-ASCII address separators and punctuation.
+fn is_joiner_neighbor(c: char) -> bool {
+    !c.is_ascii()
+        && !is_always_invisible(c)
+        && !matches!(
+            c,
+            // General Punctuation block (includes U+200C, U+200D, dashes, quotes).
+            '\u{2000}'..='\u{206f}'
+                // CJK symbols and punctuation (includes U+3002 ideographic full stop).
+                | '\u{3000}'..='\u{303f}'
+                // Fullwidth and halfwidth punctuation/separators (includes U+FF0E, U+FF20, U+FF61).
+                | '\u{ff00}'..='\u{ff0f}'
+                | '\u{ff1a}'..='\u{ff20}'
+                | '\u{ff3b}'..='\u{ff40}'
+                | '\u{ff5b}'..='\u{ff65}'
+        )
 }
 
 #[cfg(test)]

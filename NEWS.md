@@ -535,8 +535,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - The "Redirect to" address of a filter rule could contain an invisible
   character, for example from a paste. The rule then used that wrong
   address, so the mail could be lost if the rule kept no copy. Now the rule
-  dialog refuses such an address, and an address with nothing before or
-  after the "@".
+  dialog refuses such an address.
 - A save on the Vacation Responder page sent all fields again. This cut a
   message that contains a NUL character, and it moved a start or end time to
   midnight. Now a save sends only the fields that you changed.
