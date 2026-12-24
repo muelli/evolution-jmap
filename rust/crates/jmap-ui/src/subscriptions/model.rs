@@ -3,7 +3,7 @@
 
 //! The rows of the Subscriptions page, with no GTK or network calls.
 
-use jmap_collection_sync::resources::shown_name;
+use jmap_collection_sync::resources::shown_plain_name;
 use jmap_proto::Id;
 use jmap_proto::calendars::Calendar;
 use jmap_proto::contacts::AddressBook;
@@ -70,7 +70,7 @@ fn row(
     is_subscribed: Option<bool>,
 ) -> Option<(u32, Subscription)> {
     let id = id?.clone();
-    let name = shown_name(name, &id);
+    let name = shown_plain_name(name, &id);
     Some((
         sort_order.unwrap_or(0),
         Subscription {
@@ -147,6 +147,16 @@ mod tests {
             let rows = build_subscriptions(&[book("B1", name, None, None)], &[]);
             assert_eq!(rows[0].name, "B1", "{name:?}");
         }
+    }
+
+    #[test]
+    fn a_bidi_control_in_a_name_does_not_reach_the_row() {
+        let rows = build_subscriptions(
+            &[book("B1", "Bo\u{202e}ok", None, None)],
+            &[calendar("C1", "\u{2067}Team\u{2069}\n", None)],
+        );
+        let names: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, ["Book", "Team"]);
     }
 
     #[test]

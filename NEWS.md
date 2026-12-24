@@ -42,6 +42,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   non-ASCII letter in another case, such as `JÜRGEN` for `jürgen`, and a
   domain in its ASCII form, such as `xn--bcher-kva.example` for
   `bücher.example`, also find the delegate.
+- The Sharing and Subscriptions pages showed a folder, address book or
+  calendar name from the server with its text direction characters, so a
+  name could show part of a path in the wrong order. Now these pages remove
+  them, as the folder list in the sidebar does.
 - A folder with many messages that carry a label with a non-ASCII name
   opened slowly: each message made a new settings object to find the
   tag of the label. Now the provider makes that object once.

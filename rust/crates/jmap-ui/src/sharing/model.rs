@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use jmap_collection_sync::resources::{shown_name, visible_text};
+use jmap_collection_sync::resources::{shown_plain_name, visible_text};
 use jmap_mail_sync::folder::{FolderInfo, FolderTree};
 use jmap_proto::Id;
 use jmap_proto::calendars::{Calendar, CalendarRights};
@@ -151,7 +151,7 @@ fn mail_folder_paths(mailboxes: &[Mailbox]) -> BTreeMap<Id, String> {
     let Ok(tree) = FolderTree::from_mailboxes(mailboxes) else {
         return paths;
     };
-    let shown = |folder: &FolderInfo| shown_name(&folder.display_name, &folder.id);
+    let shown = |folder: &FolderInfo| shown_plain_name(&folder.display_name, &folder.id);
     let mut pending: Vec<(&FolderInfo, String)> = tree
         .roots()
         .iter()
@@ -195,7 +195,7 @@ pub fn build_collections(
             .as_ref()
             .and_then(|rights| rights.may_share)
             .unwrap_or(true);
-        let name = shown_name(&book.name, &id);
+        let name = shown_plain_name(&book.name, &id);
         collections.push(SharedCollection {
             kind: CollectionKind::AddressBook,
             id,
@@ -224,7 +224,7 @@ pub fn build_collections(
             .as_ref()
             .and_then(|rights| rights.may_share)
             .unwrap_or(true);
-        let name = shown_name(&calendar.name, &id);
+        let name = shown_plain_name(&calendar.name, &id);
         collections.push(SharedCollection {
             kind: CollectionKind::Calendar,
             id,
@@ -256,7 +256,7 @@ pub fn build_collections(
             .unwrap_or(true);
         let name = match paths.get(&id) {
             Some(path) => path.clone(),
-            None => shown_name(&mailbox.name, &id),
+            None => shown_plain_name(&mailbox.name, &id),
         };
         collections.push(SharedCollection {
             kind: CollectionKind::MailFolder,
@@ -485,6 +485,29 @@ mod tests {
             .map(|c| (c.kind, c.name.as_str()))
             .collect();
         assert_eq!(unique_labels.len(), collections.len());
+    }
+
+    #[test]
+    fn a_bidi_control_in_a_name_does_not_reach_the_shown_name() {
+        let mut book = AddressBook::new("Bo\u{202e}ok");
+        book.id = Some(Id::new("AB1"));
+        let mut calendar = Calendar::new("\u{2067}Team\u{2069}");
+        calendar.id = Some(Id::new("C1"));
+        let parent = Mailbox::new("Work\u{202e}").with_id("P");
+        let child = Mailbox::new("Old\u{200f}\nNew")
+            .with_id("M1")
+            .with_parent_id("P");
+        let collections = build_collections(&[book], &[calendar], &[parent, child]);
+        let name = |id: &str| {
+            collections
+                .iter()
+                .find(|c| c.id.as_str() == id)
+                .map(|c| c.name.as_str())
+        };
+        assert_eq!(name("AB1"), Some("Book"));
+        assert_eq!(name("C1"), Some("Team"));
+        assert_eq!(name("P"), Some("Work"));
+        assert_eq!(name("M1"), Some("Work/OldNew"));
     }
 
     #[test]

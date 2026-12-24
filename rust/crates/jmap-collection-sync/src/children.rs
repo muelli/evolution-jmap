@@ -40,7 +40,7 @@
 use jmap_proto::Id;
 
 use crate::layout::ServiceAccount;
-use crate::resources::{Fanout, Resource, shown_name};
+use crate::resources::{Fanout, Resource, shown_plain_name};
 
 /// The Evolution backend that a child source is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -267,8 +267,8 @@ impl Child {
             resource_id: kind.shared_resource_id(&account.id, &resource.id),
             display_name: format!(
                 "{}: {}",
-                plain(&shown_name(&account.name, &account.id)),
-                plain(&shown_name(&resource.name, &resource.id))
+                shown_plain_name(&account.name, &account.id),
+                shown_plain_name(&resource.name, &resource.id)
             ),
             remote_deletable: resource.deletable == Some(true),
             shareable: resource.shareable == Some(true),

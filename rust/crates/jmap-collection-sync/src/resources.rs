@@ -196,6 +196,12 @@ pub fn shown_name(name: &str, id: &Id) -> String {
     }
 }
 
+/// [`shown_name`] without the characters that change the order of the text
+/// or start a new line. A name from the server goes through this before a label shows it.
+pub fn shown_plain_name(name: &str, id: &Id) -> String {
+    plain(&shown_name(name, id))
+}
+
 /// `text` from another person as one line for display, or `None` if nothing in
 /// it is visible.
 ///
