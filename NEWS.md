@@ -22,6 +22,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - When you removed a file that another client had copied and renamed, the
   save did not see the conflict and removed the copy. Now it follows the
   conflict setting of the calendar.
+- A save of a contact could overwrite the address that another client had
+  changed, because the contact editor removes spaces at the start and the
+  end of the address text. Now this is not an edit. The same applies to
+  line ends in names and addresses.
 - A guest whose name ended in a backslash could lose its address or
   disappear when an event was opened or saved. Now the address and the
   rest of the line stay intact, and an unedited guest stays unchanged on

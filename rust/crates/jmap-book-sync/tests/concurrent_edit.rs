@@ -239,3 +239,35 @@ fn a_name_that_libebook_trimmed_does_not_replace_the_name_of_a_different_client(
     assert_eq!(full_name(&fixture, &id), "Vera Neustadt");
     assert_eq!(email(&fixture, &id), "vera@example.org");
 }
+
+#[test]
+fn a_label_that_eds_only_trimmed_keeps_the_edit_of_another_client() {
+    let f = Fixture::start();
+    let (id, _) = loaded(&f);
+    f.patch(
+        &id,
+        json!({"addresses": {"a1": {
+            "contexts": {"work": true},
+            "full": "Berlin ",
+            "components": [{"kind": "locality", "value": "Berlin"}]
+        }}}),
+    );
+    let original = f.sync().load_contact(id.as_str()).unwrap().vcard;
+    assert!(original.contains("Berlin "), "{original}");
+    let edited = original
+        .replace("Berlin ", "Berlin")
+        .replace("vera@example.com", "vera@example.org");
+    f.patch(&id, json!({"addresses/a1/full": "Paris"}));
+
+    f.sync()
+        .save_contact_since(
+            base(&original, OnConflict::KeepLocal),
+            &edited,
+            Some(id.as_str()),
+        )
+        .unwrap();
+
+    assert_eq!(email(&f, &id), "vera@example.org");
+    let address = f.card(&id).addresses.unwrap().remove("a1").unwrap();
+    assert_eq!(address.full.as_deref(), Some("Paris"));
+}
