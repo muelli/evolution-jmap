@@ -765,7 +765,8 @@ fn photo(media: &Media) -> Option<Photo<'_>> {
 
 /// Whether two media entries render to the same `PHOTO` line.
 ///
-/// Compare rendered forms so base64 padding and media-type case do not create false edits.
+/// Compare rendered forms so base64 padding, media-type case, and known
+/// subtype aliases (such as `jpg` and `jpeg`) do not create false edits.
 /// Equal bytes with no media type on one side are the same photo.
 /// The contact editor of Evolution 3.57 and later drops the type of an unchanged photo.
 pub fn same_photo(one: &Media, other: &Media) -> bool {
@@ -787,12 +788,38 @@ pub fn same_photo(one: &Media, other: &Media) -> bool {
         ) => {
             ours == theirs
                 && match (one, other) {
-                    (Some(one), Some(other)) => one.eq_ignore_ascii_case(other),
+                    (Some(one), Some(other)) => same_image_subtype(one, other),
                     _ => true,
                 }
         }
         _ => false,
     }
+}
+
+/// Canonical subtype name for comparing image media-type aliases.
+fn canonical_image_subtype(subtype: &str) -> &str {
+    if subtype.eq_ignore_ascii_case("jpg") || subtype.eq_ignore_ascii_case("pjpeg") {
+        "jpeg"
+    } else if subtype.eq_ignore_ascii_case("x-png") {
+        "png"
+    } else if subtype.eq_ignore_ascii_case("tif") {
+        "tiff"
+    } else if subtype.eq_ignore_ascii_case("svg") {
+        "svg+xml"
+    } else if subtype.eq_ignore_ascii_case("x-bmp") || subtype.eq_ignore_ascii_case("x-ms-bmp") {
+        "bmp"
+    } else if subtype.eq_ignore_ascii_case("x-icon")
+        || subtype.eq_ignore_ascii_case("vnd.microsoft.icon")
+    {
+        "ico"
+    } else {
+        subtype
+    }
+}
+
+/// Whether two `image/*` subtypes name the same image format.
+fn same_image_subtype(one: &str, other: &str) -> bool {
+    canonical_image_subtype(one).eq_ignore_ascii_case(canonical_image_subtype(other))
 }
 
 /// What a `PHOTO` line states: the bytes, or where to fetch them.

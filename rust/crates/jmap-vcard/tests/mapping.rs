@@ -2777,6 +2777,56 @@ fn a_photo_eds_holds_no_media_type_for_takes_the_type_of_its_image_bytes() {
 }
 
 #[test]
+fn same_photo_treats_known_image_subtype_aliases_as_equal() {
+    let inline = |media_type: &str, payload: &str| {
+        let mut media = Media::default();
+        media.kind = Some("photo".to_owned());
+        media.media_type = Some(media_type.to_owned());
+        media.uri = Some(format!("data:{media_type};base64,{payload}"));
+        media
+    };
+
+    for (left, right) in [
+        ("image/jpg", "image/jpeg"),
+        ("IMAGE/JPG", "image/jpeg"),
+        ("image/pjpeg", "image/jpeg"),
+        ("image/x-png", "image/png"),
+        ("image/tif", "image/tiff"),
+        ("image/svg", "image/svg+xml"),
+        ("image/x-bmp", "image/bmp"),
+        ("image/x-ms-bmp", "image/bmp"),
+        ("image/x-icon", "image/ico"),
+        ("image/vnd.microsoft.icon", "image/ico"),
+    ] {
+        let a = inline(left, PAYLOAD);
+        let b = inline(right, PAYLOAD);
+        assert!(same_photo(&a, &b), "{left} vs {right}");
+        assert!(same_photo(&b, &a), "{right} vs {left}");
+
+        // Equal aliases still detect changed bytes.
+        let different_bytes = inline(right, "d29ybGQ=");
+        assert!(
+            !same_photo(&a, &different_bytes),
+            "{left} vs {right} with different bytes"
+        );
+    }
+
+    // Distinct image formats remain distinct even with equal bytes.
+    for (left, right) in [
+        ("image/jpg", "image/png"),
+        ("image/pjpeg", "image/gif"),
+        ("image/x-png", "image/jpeg"),
+        ("image/tif", "image/png"),
+        ("image/svg", "image/webp"),
+    ] {
+        let a = inline(left, PAYLOAD);
+        let b = inline(right, PAYLOAD);
+        assert!(!same_photo(&a, &b), "{left} vs {right}");
+        assert!(!same_photo(&b, &a), "{right} vs {left}");
+    }
+}
+
+#[test]
 fn reads_a_reference_photo_line_back_as_the_uri_it_names() {
     let media = photo_line("PHOTO;VALUE=uri:https://vera.example/me.png");
     assert_eq!(media.kind.as_deref(), Some("photo"));

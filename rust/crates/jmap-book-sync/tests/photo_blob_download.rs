@@ -178,3 +178,81 @@ fn a_blob_id_photo_nobody_touched_keeps_its_blob_id_on_save() {
         media["m"]
     );
 }
+
+#[test]
+fn an_unchanged_blob_photo_with_an_alias_type_keeps_its_blob_id_when_editor_drops_type() {
+    use jmap_book_sync::{Base, OnConflict};
+
+    let cases: &[(&[u8], &str)] = &[
+        (b"\xff\xd8\xff\xe0\0\x10JFIF\0", "image/jpeg"),
+        (b"\xff\xd8\xff\xe0\0\x10JFIF\0", "image/jpg"),
+        (b"\xff\xd8\xff\xe0\0\x10JFIF\0", "image/pjpeg"),
+        (b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR", "image/png"),
+        (b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR", "image/x-png"),
+    ];
+
+    for &(bytes, mime) in cases {
+        let f = Fixture::start();
+        let id = seed_blob_photo(&f, bytes, mime);
+        let original = f.card(&id).media.unwrap();
+        let base = f.sync().load_contact(id.as_str()).unwrap().vcard;
+        let edited = base.replace("Vera", "Viola").replace(
+            &format!("TYPE={}", &mime[6..]),
+            "TYPE=\"X-EVOLUTION-UNKNOWN\"",
+        );
+        assert!(edited.contains("X-EVOLUTION-UNKNOWN"), "{base}");
+
+        f.sync()
+            .save_contact_since(
+                Some(Base {
+                    vcard: &base,
+                    on_conflict: OnConflict::KeepLocal,
+                }),
+                &edited,
+                Some(id.as_str()),
+            )
+            .unwrap();
+        assert_eq!(f.card(&id).media.unwrap(), original, "with base: {mime}");
+
+        // Direct save without a base must also preserve the blob and type.
+        let edited_again = edited.replace("Viola", "Valerie");
+        f.sync()
+            .save_contact(&edited_again, Some(id.as_str()))
+            .unwrap();
+        assert_eq!(f.card(&id).media.unwrap(), original, "without base: {mime}");
+    }
+}
+
+#[test]
+fn a_replaced_jpeg_photo_with_unknown_type_uploads_a_new_blob() {
+    use jmap_book_sync::{Base, OnConflict};
+
+    let f = Fixture::start();
+    let old_bytes = b"\xff\xd8\xff\xe0\0\x10JFIF\0old";
+    let new_bytes = b"\xff\xd8\xff\xe0\0\x10JFIF\0new";
+    let id = seed_blob_photo(&f, old_bytes, "image/jpg");
+    let original_blob_id = f.card(&id).media.unwrap()["m"].blob_id.clone().unwrap();
+    let base = f.sync().load_contact(id.as_str()).unwrap().vcard;
+    let old_b64 = base64::engine::general_purpose::STANDARD.encode(old_bytes);
+    let new_b64 = base64::engine::general_purpose::STANDARD.encode(new_bytes);
+    let edited = base
+        .replace("TYPE=jpg", "TYPE=\"X-EVOLUTION-UNKNOWN\"")
+        .replace(&old_b64, &new_b64);
+    assert!(edited.contains(&new_b64), "{edited}");
+
+    f.sync()
+        .save_contact_since(
+            Some(Base {
+                vcard: &base,
+                on_conflict: OnConflict::KeepLocal,
+            }),
+            &edited,
+            Some(id.as_str()),
+        )
+        .unwrap();
+
+    let updated = f.card(&id).media.unwrap();
+    let new_blob_id = updated["m"].blob_id.clone().expect("uploaded blobId");
+    assert_ne!(new_blob_id, original_blob_id);
+    assert_eq!(updated["m"].media_type.as_deref(), Some("image/jpeg"));
+}
