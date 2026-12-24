@@ -3,10 +3,12 @@
 
 //! The rows of the Subscriptions page, with no GTK or network calls.
 
-use jmap_collection_sync::resources::shown_plain_name;
+use jmap_collection_sync::resources::{shown_plain_name, tell_names_apart};
 use jmap_proto::Id;
 use jmap_proto::calendars::Calendar;
 use jmap_proto::contacts::AddressBook;
+
+use crate::unicode::composed;
 
 /// The kind of collection in one row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -20,7 +22,8 @@ pub enum CollectionKind {
 pub struct Subscription {
     pub kind: CollectionKind,
     pub id: Id,
-    /// The name to show. The id when the server gives no name.
+    /// The name to show. The id when the server gives no name, and with the id
+    /// when another row looks the same.
     pub name: String,
     /// `isSubscribed`. An absent value is `true`, as the fan-out reads it.
     pub shown: bool,
@@ -59,7 +62,11 @@ pub fn build_subscriptions(
             .then_with(|| left.name.cmp(&right.name))
             .then_with(|| left.id.as_str().cmp(right.id.as_str()))
     });
-    rows.into_iter().map(|(_, row)| row).collect()
+    let mut rows: Vec<Subscription> = rows.into_iter().map(|(_, row)| row).collect();
+    tell_names_apart(&mut rows, composed, |row| {
+        (row.kind, &row.id, &mut row.name)
+    });
+    rows
 }
 
 fn row(
@@ -157,6 +164,45 @@ mod tests {
         );
         let names: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();
         assert_eq!(names, ["Book", "Team"]);
+    }
+
+    #[test]
+    fn rows_of_one_kind_that_look_alike_show_their_ids() {
+        let rows = build_subscriptions(
+            &[
+                book("A", "Team", None, None),
+                book("B", "Te\u{202e}am", None, None),
+                book("C", "Team\u{200d}", None, None),
+                book("D", "Team (A)", None, None),
+                book("E", "Other", None, None),
+            ],
+            &[calendar("F", "Team", None)],
+        );
+        let name = |id: &str| {
+            rows.iter()
+                .find(|row| row.id.as_str() == id)
+                .map(|row| row.name.as_str())
+        };
+        assert_eq!(name("A"), Some("Team (A)"));
+        assert_eq!(name("B"), Some("Team (B)"));
+        assert_eq!(name("C"), Some("Team\u{200d} (C)"));
+        assert_eq!(name("D"), Some("Team (A) (D)"));
+        assert_eq!(name("E"), Some("Other"));
+        assert_eq!(name("F"), Some("Team"), "the label names the kind");
+    }
+
+    #[test]
+    fn rows_with_an_accent_in_one_or_two_characters_show_their_ids() {
+        let rows = build_subscriptions(
+            &[],
+            &[
+                calendar("A", "Caf\u{e9}", None),
+                calendar("B", "Cafe\u{301}", None),
+            ],
+        );
+        let mut names: Vec<&str> = rows.iter().map(|row| row.name.as_str()).collect();
+        names.sort_unstable();
+        assert_eq!(names, ["Cafe\u{301} (B)", "Caf\u{e9} (A)"]);
     }
 
     #[test]

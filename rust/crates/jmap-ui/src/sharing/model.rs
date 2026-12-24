@@ -5,12 +5,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use jmap_collection_sync::resources::{shown_plain_name, visible_text};
+use jmap_collection_sync::resources::{shown_plain_name, tell_names_apart};
 use jmap_mail_sync::folder::{FolderInfo, FolderTree};
 use jmap_proto::Id;
 use jmap_proto::calendars::{Calendar, CalendarRights};
 use jmap_proto::contacts::{AddressBook, AddressBookRights};
 use jmap_proto::mail::{Mailbox, MailboxRights};
+
+use crate::unicode::composed;
 
 use crate::delegation::{AddressBookDelegationLevel, CalendarDelegationLevel, MailDelegationLevel};
 
@@ -267,7 +269,7 @@ pub fn build_collections(
         });
     }
 
-    disambiguate_names(&mut collections);
+    tell_names_apart(&mut collections, composed, |c| (c.kind, &c.id, &mut c.name));
     collections.sort_by(|a, b| {
         a.kind
             .cmp(&b.kind)
@@ -275,38 +277,6 @@ pub fn build_collections(
             .then_with(|| a.id.cmp(&b.id))
     });
     collections
-}
-
-/// Appends each collection's id when two rows of the same kind would look
-/// identical on screen. Repeats if an appended id collides with another
-/// row's literal name.
-fn disambiguate_names(collections: &mut [SharedCollection]) {
-    let mut tagged = vec![false; collections.len()];
-    loop {
-        let mut counts: BTreeMap<(CollectionKind, String), usize> = BTreeMap::new();
-        let keys: Vec<(CollectionKind, String)> = collections
-            .iter()
-            .map(|c| {
-                let key = visible_text(&c.name).unwrap_or_else(|| c.name.clone());
-                (c.kind, key)
-            })
-            .collect();
-        for key in &keys {
-            *counts.entry(key.clone()).or_insert(0) += 1;
-        }
-        let mut changed = false;
-        for (idx, key) in keys.into_iter().enumerate() {
-            if counts[&key] > 1 && !tagged[idx] {
-                let id = collections[idx].id.clone();
-                collections[idx].name.push_str(&format!(" ({id})"));
-                tagged[idx] = true;
-                changed = true;
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
 }
 
 /// Returns every distinct principal ID referenced in any collection's
@@ -485,6 +455,72 @@ mod tests {
             .map(|c| (c.kind, c.name.as_str()))
             .collect();
         assert_eq!(unique_labels.len(), collections.len());
+    }
+
+    #[test]
+    fn folders_that_differ_only_by_an_invisible_character_show_their_ids() {
+        for invisible in [
+            "\u{200d}",
+            "\u{200c}",
+            "\u{34f}",
+            "\u{fe0f}",
+            "\u{180e}",
+            "\u{1d173}",
+            "\u{e0061}",
+        ] {
+            for name in [format!("Work{invisible}"), format!("Wo{invisible}rk")] {
+                let rows = build_collections(
+                    &[],
+                    &[],
+                    &[
+                        Mailbox::new("Work").with_id("A"),
+                        Mailbox::new(&name).with_id("B"),
+                    ],
+                );
+                let shown: Vec<&str> = rows.iter().map(|row| row.name.as_str()).collect();
+                assert_eq!(shown, ["Work (A)", &format!("{name} (B)")], "{name:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn folders_with_an_accent_in_one_or_two_characters_show_their_ids() {
+        for name in ["Cafe\u{301}", "Cafe\u{200d}\u{301}"] {
+            let rows = build_collections(
+                &[],
+                &[],
+                &[
+                    Mailbox::new("Caf\u{e9}").with_id("A"),
+                    Mailbox::new(name).with_id("B"),
+                    Mailbox::new("Cafe").with_id("C"),
+                ],
+            );
+            let mut shown: Vec<&str> = rows.iter().map(|row| row.name.as_str()).collect();
+            shown.sort_unstable();
+            let mut expected = ["Cafe", "Caf\u{e9} (A)", &format!("{name} (B)")];
+            expected.sort_unstable();
+            assert_eq!(shown, expected, "{name:?}");
+        }
+    }
+
+    #[test]
+    fn a_joiner_in_a_unique_name_stays_and_adds_no_id() {
+        for name in [
+            "\u{1f469}\u{200d}\u{1f4bb} team",
+            "\u{645}\u{6cc}\u{200c}\u{62e}\u{648}\u{627}\u{647}\u{645}",
+            "\u{2764}\u{fe0f}",
+        ] {
+            let rows = build_collections(
+                &[],
+                &[],
+                &[
+                    Mailbox::new(name).with_id("A"),
+                    Mailbox::new("Work").with_id("B"),
+                ],
+            );
+            let row = rows.iter().find(|row| row.id.as_str() == "A").unwrap();
+            assert_eq!(row.name, name);
+        }
     }
 
     #[test]

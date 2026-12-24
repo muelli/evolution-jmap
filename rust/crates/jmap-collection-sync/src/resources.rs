@@ -43,6 +43,8 @@
 //!   collection in `[Resource] Identity`. Without an id, there is nothing to
 //!   write there, and the child would use the account's default collection.
 
+use std::collections::BTreeMap;
+
 use jmap_client::Client;
 use jmap_proto::Id;
 use jmap_proto::calendars::{Calendar, CalendarRights};
@@ -202,6 +204,67 @@ pub fn shown_plain_name(name: &str, id: &Id) -> String {
     plain(&shown_name(name, id))
 }
 
+/// Appends its id to each name that looks the same as another name of the same kind.
+///
+/// `row` gives the kind, the id and the shown name of a row. `composed` gives
+/// the canonical composition of a text (Unicode NFC), which `std` does not have.
+/// It repeats while a longer name looks the same as a name that has no id yet.
+pub fn tell_names_apart<T, K: Ord>(
+    rows: &mut [T],
+    composed: impl Fn(&str) -> String,
+    row: impl Fn(&mut T) -> (K, &Id, &mut String),
+) {
+    let mut has_id = vec![false; rows.len()];
+    loop {
+        let mut alike: BTreeMap<(K, String), Vec<usize>> = BTreeMap::new();
+        for (index, item) in rows.iter_mut().enumerate() {
+            let (kind, _, name) = row(item);
+            alike
+                .entry((kind, composed(&look(name))))
+                .or_default()
+                .push(index);
+        }
+        let mut changed = false;
+        for index in alike.into_values().filter(|same| same.len() > 1).flatten() {
+            if !std::mem::replace(&mut has_id[index], true) {
+                let (_, id, name) = row(&mut rows[index]);
+                let id = visible_address(id.as_str()).unwrap_or_default();
+                name.push_str(&format!(" ({id})"));
+                changed = true;
+            }
+        }
+        if !changed {
+            return;
+        }
+    }
+}
+
+/// What a reader sees of `name`: its visible characters, with one space for each gap.
+///
+/// Only for a comparison. It also drops the joiners and variation selectors
+/// that change the look of some scripts and emoji.
+fn look(name: &str) -> String {
+    let spaced: String = name
+        .chars()
+        .map(|c| if is_blank(c) { ' ' } else { c })
+        .filter(|&c| c == ' ' || is_visible(c))
+        .collect();
+    spaced
+        .split(' ')
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// True if `c` shows as a gap: white space, a filler letter or the blank Braille pattern.
+fn is_blank(c: char) -> bool {
+    c.is_whitespace()
+        || matches!(
+            c,
+            '\u{115f}' | '\u{1160}' | '\u{2800}' | '\u{3164}' | '\u{ffa0}'
+        )
+}
+
 /// `text` from another person as one line for display, or `None` if nothing in
 /// it is visible.
 ///
@@ -218,11 +281,7 @@ pub fn visible_text(text: &str) -> Option<String> {
             '\u{e0000}'..='\u{e007f}' => has_flag,
             _ => true,
         })
-        .map(|c| match c {
-            '\u{115f}' | '\u{1160}' | '\u{2800}' | '\u{3164}' | '\u{ffa0}' => ' ',
-            c if c.is_whitespace() => ' ',
-            c => c,
-        })
+        .map(|c| if is_blank(c) { ' ' } else { c })
         .collect();
     let line = plain(&spaced)
         .split(' ')
@@ -482,6 +541,55 @@ mod tests {
             .into_iter()
             .map(|resource| resource.name)
             .collect()
+    }
+
+    /// The names of `rows`, each an id and a name, after [`tell_names_apart`].
+    fn told_apart(rows: &[(&str, &str)]) -> Vec<String> {
+        let mut rows: Vec<(Id, String)> = rows
+            .iter()
+            .map(|(id, name)| (Id::new(*id), (*name).to_owned()))
+            .collect();
+        tell_names_apart(&mut rows, str::to_owned, |(id, name)| ((), id, name));
+        rows.into_iter().map(|(_, name)| name).collect()
+    }
+
+    #[test]
+    fn each_of_three_names_that_look_alike_gets_its_id() {
+        assert_eq!(
+            told_apart(&[
+                ("A", "Team"),
+                ("B", "Te\u{200c}am"),
+                ("C", " Team\u{3164}"),
+                ("D", "Teams"),
+            ]),
+            ["Team (A)", "Te\u{200c}am (B)", " Team\u{3164} (C)", "Teams"]
+        );
+    }
+
+    #[test]
+    fn a_name_that_looks_like_an_added_id_gets_its_own_id() {
+        assert_eq!(
+            told_apart(&[
+                ("A", "Team"),
+                ("B", "Team"),
+                ("C", "Team\u{a0}(A)\u{200d}"),
+                ("D", "Team (A) (C)"),
+            ]),
+            [
+                "Team (A)",
+                "Team (B)",
+                "Team\u{a0}(A)\u{200d} (C)",
+                "Team (A) (C) (D)"
+            ]
+        );
+    }
+
+    #[test]
+    fn an_added_id_shows_its_invisible_characters() {
+        assert_eq!(
+            told_apart(&[("A", "Team"), ("A\u{202e}", "Team")]),
+            ["Team (A)", "Team (A[U+202E])"]
+        );
     }
 
     #[test]

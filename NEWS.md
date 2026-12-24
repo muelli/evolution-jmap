@@ -14,8 +14,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - In the Sharing list, two folders whose names differed only by a
   leading space (such as `Work/Old` and `Work/ Old`) or that shared the
   same displayed path looked the same. Now segment spaces stay intact,
-  and collections of the same kind with the same shown name also show
-  their id.
+  and collections of the same kind whose names look the same also show
+  their id. This includes names that differ only by a character that does
+  not show, such as a zero-width joiner, or by an accent that is a
+  character of its own. The Subscriptions page does the same.
 - When you removed one of two equal files from an event, and another
   client had replaced the other file, the save could delete the new file.
   Now the save removes only the file that you removed.
