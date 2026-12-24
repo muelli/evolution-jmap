@@ -68,8 +68,8 @@
 //!
 //! ## The seventh vfunc: one call, answered from the same tree
 //!
-//! The Evolution account wizard calls `initial_setup_sync` only after the
-//! first successful connection of a new account. `CAMEL_STORE_SUPPORTS_INITIAL_SETUP`
+//! Evolution calls `initial_setup_sync` when a new account goes online. The
+//! connection can still be in progress then. `CAMEL_STORE_SUPPORTS_INITIAL_SETUP`
 //! enables the call. The `instance_init` of [`crate::store`] sets this flag
 //! together with the vfunc pointer that this module installs. The answer is
 //! not a folder. It is two entries of a `GHashTable` that Evolution saves on
@@ -601,8 +601,10 @@ unsafe extern "C" fn get_junk_folder_sync(
 /// keys, `g_free` as both destroy functions). This function fills it and
 /// builds nothing that Camel keeps.
 ///
-/// The function sets `error` if the store has no connection, if the listing
-/// fails, or if [`guard_bool`] catches a panic. A role that no mailbox has is
+/// If the store is online but has no connection, the function connects first.
+/// `camel_service_connect_sync` joins a connection attempt that already runs.
+/// The function sets `error` if it has no connection and no cached listing,
+/// if the listing fails, or if [`guard_bool`] catches a panic. A role that no mailbox has is
 /// not a failure, as it is for [`open_by_role`]. The module documentation
 /// gives the contract for this.
 unsafe extern "C" fn initial_setup_sync(
@@ -623,6 +625,10 @@ unsafe extern "C" fn initial_setup_sync(
             let Some(instance) = JmapStore::borrow(store) else {
                 return fail_bool(error, &StoreError::Disconnected, StoreError::to_gerror);
             };
+            // Evolution calls this while the first connection of a new account
+            // can still run. Join that attempt, or the account keeps local
+            // Sent and Drafts folders.
+            reconnect_if_dropped(store, instance, cancellable, error);
 
             let tree = match tree_holding(instance, |tree| {
                 tree.role(FolderRole::Sent).is_some() && tree.role(FolderRole::Drafts).is_some()
@@ -746,7 +752,7 @@ unsafe fn open_by_role(
     }
 }
 
-/// Connects the store again before it opens a folder, if the store has no
+/// Connects the store before it opens a folder or reads the roles, if the store has no
 /// connection and the session and the store are online. Always returns true:
 /// a failed connection attempt falls through to the caller's own
 /// `tree_holding`/`JmapStore::folders` lookup, which serves the last cached
@@ -784,7 +790,7 @@ unsafe fn reconnect_if_dropped(
             .is_some_and(|session| camel_session_get_online(session.as_ptr()) != GFALSE)
             && camel_offline_store_get_online(store.cast::<CamelOfflineStore>()) != GFALSE;
         if online {
-            tracing::debug!("connecting the store again to open a folder");
+            tracing::debug!("connecting the store before it reads the folder tree");
             if camel_service_connect_sync(service, cancellable, error) == GFALSE {
                 tracing::debug!("reconnect failed, falling back to the cached folder tree");
                 g_clear_error(error);

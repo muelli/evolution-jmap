@@ -20,15 +20,20 @@ use common::Account;
 use common::race::StorePtr;
 use common::signals::Context;
 use eds_sys::{
-    CAMEL_NETWORK_SECURITY_METHOD_NONE, CAMEL_SERVICE_CONNECTED, CamelFolder, CamelNetworkSettings,
-    CamelOfflineStore, CamelService, camel_network_settings_set_host,
-    camel_network_settings_set_port, camel_network_settings_set_security_method,
-    camel_offline_store_set_online_sync, camel_service_connect_sync, camel_service_disconnect,
-    camel_service_disconnect_sync, camel_service_get_connection_status, camel_service_ref_session,
-    camel_service_ref_settings, camel_session_set_online, camel_store_get_folder_sync,
-    camel_store_get_inbox_folder_sync,
+    CAMEL_NETWORK_SECURITY_METHOD_NONE, CAMEL_SERVICE_CONNECTED, CAMEL_SERVICE_CONNECTING,
+    CAMEL_STORE_SETUP_DRAFTS_FOLDER, CAMEL_STORE_SETUP_SENT_FOLDER, CamelFolder,
+    CamelNetworkSettings, CamelOfflineStore, CamelService, CamelStore,
+    camel_network_settings_set_host, camel_network_settings_set_port,
+    camel_network_settings_set_security_method, camel_offline_store_set_online_sync,
+    camel_service_connect_sync, camel_service_disconnect, camel_service_disconnect_sync,
+    camel_service_get_connection_status, camel_service_ref_session, camel_service_ref_settings,
+    camel_session_set_online, camel_store_get_folder_sync, camel_store_get_inbox_folder_sync,
+    camel_store_initial_setup_sync,
 };
-use glib_sys::{G_PRIORITY_DEFAULT, GError, GFALSE, GTRUE, g_error_free};
+use glib_sys::{
+    G_PRIORITY_DEFAULT, GError, GFALSE, GHashTable, GTRUE, g_error_free, g_hash_table_destroy,
+    g_hash_table_lookup,
+};
 use gobject_sys::{GObject, g_object_unref};
 use jmap_backend_core::source::ConnectTarget;
 use jmap_client::Credentials;
@@ -38,7 +43,9 @@ use jmap_mail::server::ServerConfig;
 use jmap_mail::service::authenticate;
 use jmap_mock::MockServer;
 use jmap_proto::mail::role;
+use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 use std::time::Instant;
 
 /// Points `service`'s settings at `127.0.0.1:port` with no security, and
@@ -601,4 +608,195 @@ fn a_disk_tree_read_during_a_connect_is_not_the_listing_of_the_connection() {
         paths.contains(&"Fresh"),
         "the listing of the new connection is the disk tree: {paths:?}"
     );
+}
+
+/// A mock with Sent and Drafts, and an account that points at `port`.
+fn account_with_sent_and_drafts(server: &MockServer, port: u16) -> Account {
+    let account_id = server.account_id();
+    {
+        let state = server.state();
+        let mut state = state.lock().unwrap();
+        let account = state.account_mut(&account_id).unwrap();
+        account.seed_mailbox("Inbox", Some(role::INBOX));
+        account.seed_mailbox("Sent", Some(role::SENT));
+        account.seed_mailbox("Drafts", Some(role::DRAFTS));
+    }
+    let account = Account::open();
+    set_host_port(account.store.cast::<CamelService>(), port);
+    account
+}
+
+/// Runs `camel_store_initial_setup_sync` on `store`. Returns the saved Sent
+/// and Drafts paths, or the error message.
+fn initial_setup(store: *mut CamelStore) -> Result<(Option<String>, Option<String>), String> {
+    let mut save: *mut GHashTable = ptr::null_mut();
+    let mut error: *mut GError = ptr::null_mut();
+    // SAFETY: a live store; both out-parameters are writable and NULL. A
+    // value of the table is a NUL-terminated string that the table owns.
+    unsafe {
+        if camel_store_initial_setup_sync(store, &mut save, ptr::null_mut(), &mut error) == GFALSE {
+            return Err(message(error));
+        }
+        let get = |key: &CStr| {
+            if save.is_null() {
+                return None;
+            }
+            let value = g_hash_table_lookup(save, key.as_ptr().cast());
+            (!value.is_null()).then(|| CStr::from_ptr(value.cast()).to_string_lossy().into_owned())
+        };
+        let paths = (
+            get(CAMEL_STORE_SETUP_SENT_FOLDER),
+            get(CAMEL_STORE_SETUP_DRAFTS_FOLDER),
+        );
+        if !save.is_null() {
+            g_hash_table_destroy(save);
+        }
+        Ok(paths)
+    }
+}
+
+/// Evolution runs the initial setup of a new account when the store is
+/// online, also if no connection is made yet. The setup must connect, or
+/// the account keeps the local Sent and Drafts folders.
+#[test]
+fn initial_setup_connects_an_online_store_that_has_no_connection() {
+    let server = MockServer::builder().start();
+    let port = server.origin().rsplit(':').next().unwrap().parse().unwrap();
+    let account = account_with_sent_and_drafts(&server, port);
+    assert!(!account.jmap().is_connected());
+
+    let paths = initial_setup(account.store);
+
+    assert_eq!(
+        paths,
+        Ok((Some("Sent".to_owned()), Some("Drafts".to_owned())))
+    );
+    assert!(account.jmap().is_connected());
+}
+
+/// A TCP proxy to `target` that holds each connection until `open` is set.
+/// Sends one message on `accepted` for each connection it accepts.
+fn gated_proxy(target: u16, open: Arc<AtomicBool>, accepted: mpsc::Sender<()>) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for client in listener.incoming() {
+            let Ok(client) = client else { return };
+            let _ = accepted.send(());
+            let open = Arc::clone(&open);
+            std::thread::spawn(move || {
+                while !open.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                let Ok(upstream) = TcpStream::connect(("127.0.0.1", target)) else {
+                    return;
+                };
+                let (mut client_in, mut upstream_out) =
+                    (client.try_clone().unwrap(), upstream.try_clone().unwrap());
+                std::thread::spawn(move || {
+                    let _ = std::io::copy(&mut client_in, &mut upstream_out);
+                    let _ = upstream_out.shutdown(std::net::Shutdown::Write);
+                });
+                let (mut upstream_in, mut client_out) = (upstream, client);
+                let _ = std::io::copy(&mut upstream_in, &mut client_out);
+                let _ = client_out.shutdown(std::net::Shutdown::Write);
+            });
+        }
+    });
+    port
+}
+
+/// A store pointer that a connect thread can take.
+struct SendStore(*mut CamelStore);
+
+// SAFETY: Camel services are thread-safe, and the test joins the thread
+// before it drops the store.
+unsafe impl Send for SendStore {}
+
+/// `camel_offline_store_set_online_sync` returns while the connection is
+/// still being made, and then Evolution runs the initial setup. The setup
+/// must wait for that connection, not fail at once.
+#[test]
+fn initial_setup_waits_for_the_connection_that_is_being_made() {
+    let server = MockServer::builder().start();
+    let target = server.origin().rsplit(':').next().unwrap().parse().unwrap();
+    let open = Arc::new(AtomicBool::new(false));
+    let (accepted_tx, accepted) = mpsc::channel();
+    let port = gated_proxy(target, Arc::clone(&open), accepted_tx);
+    let account = account_with_sent_and_drafts(&server, port);
+
+    let store = SendStore(account.store);
+    let connect = std::thread::spawn(move || {
+        let store = store;
+        let mut error: *mut GError = ptr::null_mut();
+        // SAFETY: the store stays alive until this thread is joined.
+        let connected =
+            unsafe { camel_service_connect_sync(store.0.cast(), ptr::null_mut(), &mut error) };
+        (connected, message(error))
+    });
+    accepted
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the connect reached the proxy");
+    // SAFETY: a live service.
+    let status = unsafe { camel_service_get_connection_status(account.store.cast()) };
+    assert_eq!(status, CAMEL_SERVICE_CONNECTING);
+
+    let opener = {
+        let open = Arc::clone(&open);
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            open.store(true, Ordering::SeqCst);
+        })
+    };
+    let paths = initial_setup(account.store);
+    opener.join().unwrap();
+    let (connected, connect_error) = connect.join().unwrap();
+
+    assert_eq!(connected, GTRUE, "connect: {connect_error}");
+    assert_eq!(
+        paths,
+        Ok((Some("Sent".to_owned()), Some("Drafts".to_owned())))
+    );
+}
+
+/// The connection that is being made fails, as after a cancelled password
+/// question. The initial setup must then return with an error, not wait.
+#[test]
+fn initial_setup_returns_when_the_connection_that_is_being_made_fails() {
+    let server = MockServer::builder().start();
+    let dead = TcpListener::bind("127.0.0.1:0").unwrap();
+    let dead_port = dead.local_addr().unwrap().port();
+    drop(dead);
+    let open = Arc::new(AtomicBool::new(false));
+    let (accepted_tx, accepted) = mpsc::channel();
+    let port = gated_proxy(dead_port, Arc::clone(&open), accepted_tx);
+    let account = account_with_sent_and_drafts(&server, port);
+
+    let store = SendStore(account.store);
+    let connect = std::thread::spawn(move || {
+        let store = store;
+        let mut error: *mut GError = ptr::null_mut();
+        // SAFETY: the store stays alive until this thread is joined.
+        unsafe { camel_service_connect_sync(store.0.cast(), ptr::null_mut(), &mut error) };
+        message(error);
+    });
+    accepted
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the connect reached the proxy");
+
+    let opener = {
+        let open = Arc::clone(&open);
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            open.store(true, Ordering::SeqCst);
+        })
+    };
+    let started = Instant::now();
+    let paths = initial_setup(account.store);
+    opener.join().unwrap();
+    connect.join().unwrap();
+
+    assert!(paths.is_err(), "a failed connection set up {paths:?}");
+    assert!(started.elapsed() < Duration::from_secs(30));
+    assert!(!account.jmap().is_connected());
 }

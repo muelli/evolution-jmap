@@ -11,6 +11,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 `0.8.2-rc2` (2026-12-16) is the second.
 `0.8.2-rc3` (2026-12-22) is the third.
 
+- In the first session of a new account, drafts and sent mail stayed in
+  the folders On This Computer. The account set up its Sent and Drafts
+  folders only after the next start. Now the setup waits for the first
+  connection and uses the folders of the server.
 - A save of a contact did not send a correction to an address when the
   correction only removed a space at the start or end of a part, for
   example `Berlin ` to `Berlin`. Now the save sends the correction.
