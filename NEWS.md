@@ -62,6 +62,11 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   address. A message says when the list is not complete. Two people with
   the same name and address also show their ids, and a character that you
   cannot see in an address shows as its code.
+- When you picked a person with Find whose id looks like an address, the
+  Delegates and Sharing pages looked up the id as an address. Then
+  nobody could get access, or another person with that address got it.
+  Now the picked person gets access. The dialog shows the name and
+  address of the picked person until you change the text.
 - The Sharing and Subscriptions pages showed a folder, address book or
   calendar name from the server with its text direction characters, so a
   name could show part of a path in the wrong order. Now these pages remove

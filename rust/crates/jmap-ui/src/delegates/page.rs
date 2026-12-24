@@ -203,6 +203,8 @@ fn combo_index_of<T: Copy + PartialEq>(items: &[T], value: T) -> c_int {
 /// the row's levels.
 struct GrantDraft {
     principal: String,
+    /// The principal that the user picked with Find.
+    picked: Option<Id>,
     principal_editable: bool,
     calendar: CalendarDelegationLevel,
     book: AddressBookDelegationLevel,
@@ -215,6 +217,7 @@ impl GrantDraft {
     fn new_delegate() -> Self {
         GrantDraft {
             principal: String::new(),
+            picked: None,
             principal_editable: true,
             calendar: CalendarDelegationLevel::None,
             book: AddressBookDelegationLevel::None,
@@ -232,6 +235,7 @@ impl GrantDraft {
     ) -> Self {
         GrantDraft {
             principal: principal_display.to_owned(),
+            picked: None,
             principal_editable: false,
             calendar,
             book,
@@ -742,6 +746,7 @@ unsafe fn build_add_dialog(
 
         let find = gtk_button_new_with_mnemonic(translate_static(FIND_LABEL));
         gtk_box_pack_start(principal_row.cast(), find, GFALSE, GFALSE, 0);
+        gtk_box_pack_start(content.cast(), principal_row, GFALSE, GFALSE, 0);
         if !draft.principal_editable {
             // Change (193(a)): the principal is fixed, so the entry neither
             // takes input nor offers Find to replace it.
@@ -753,12 +758,17 @@ unsafe fn build_add_dialog(
             // (`fill_list`), so `None` here only happens in a test building
             // this dialog on a bare page; disable Find rather than wire a
             // click that can never answer.
-            person_picker::connect_find(dialog, find, principal_entry, link, &PICKER_TEXTS);
+            person_picker::connect_find(
+                dialog,
+                find,
+                principal_entry,
+                content,
+                link,
+                &PICKER_TEXTS,
+            );
         } else {
             gtk_widget_set_sensitive(find, GFALSE);
         }
-
-        gtk_box_pack_start(content.cast(), principal_row, GFALSE, GFALSE, 0);
 
         let calendar_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
         let calendar_label = gtk_label_new_with_mnemonic(translate_static(CALENDAR_LEVEL_LABEL));
@@ -948,6 +958,7 @@ unsafe fn ask_for_grant(
                     .unwrap_or(MailDelegationLevel::None);
                 GrantDraft {
                     principal,
+                    picked: person_picker::picked(entry),
                     principal_editable: draft.principal_editable,
                     calendar,
                     book,
@@ -1021,7 +1032,10 @@ unsafe fn act_add(page: *mut GObject) {
         unsafe { begin_write(cell) };
         tracing::trace!(action = "grant", "delegates: action started");
         let work = move || {
-            let principal_id = io::resolve_principal(&link, &result.principal)?;
+            let principal_id = match result.picked {
+                Some(id) => id,
+                None => io::resolve_principal(&link, &result.principal)?,
+            };
             io::grant(
                 &link,
                 &principal_id,
@@ -2934,6 +2948,56 @@ mod tests {
                 gtk_widget_destroy(page);
                 Some(busy)
             }
+        }
+
+        /// Picks a person whose id looks like an address, then answers OK.
+        unsafe extern "C" fn pick_then_answer_ok(_data: gpointer) -> glib_sys::gboolean {
+            // SAFETY: the dialog is live on this thread, inside the nested
+            // main loop this idle runs in. The list is freed below.
+            unsafe {
+                let list = gtk_window_list_toplevels();
+                let mut node = list;
+                while !node.is_null() {
+                    let window: *mut GObject = (*node).data.cast();
+                    if let Some(&(entry, calendar, ..)) = ADD_FIELDS.get(window) {
+                        person_picker::write_pick(entry, Id::new("bob@example.org"), "Bob");
+                        gtk_combo_box_set_active(calendar.cast(), 1);
+                        gtk_dialog_response(window.cast(), GTK_RESPONSE_OK);
+                    }
+                    node = (*node).next;
+                }
+                g_list_free(list);
+            }
+            G_SOURCE_REMOVE
+        }
+
+        #[test]
+        fn a_picked_person_gets_access_by_an_id_that_looks_like_an_address() {
+            crate::gtk_test_main::run(|| {
+                // SAFETY: no arguments. GTK stays on this thread for the whole test.
+                if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                    eprintln!("skipped: no display for GTK");
+                    return;
+                }
+                let server = jmap_mock::MockServer::builder().start();
+                server.with_account_mut(server.account_id(), |a| a.seed_calendar("Work", false));
+                // SAFETY: the page is live until the destroy below.
+                unsafe {
+                    let page = page_with_bob_selected(&server);
+                    g_idle_add(Some(pick_then_answer_ok), ptr::null_mut());
+                    act_add(page.cast());
+                    let cell = state(page.cast()).unwrap();
+                    assert!(crate::gtk_test_main::pump_until(|| !cell.borrow().busy));
+                    let shared: Vec<Id> = cell
+                        .borrow()
+                        .delegates
+                        .iter()
+                        .map(|delegate| delegate.principal_id.clone())
+                        .collect();
+                    gtk_widget_destroy(page);
+                    assert_eq!(shared, [Id::new("bob@example.org")]);
+                }
+            });
         }
 
         /// The shell goes offline while the Change dialog is open. OK then

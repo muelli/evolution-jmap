@@ -14,20 +14,22 @@ use std::ptr;
 use std::sync::Arc;
 
 use evo_sys::{
-    GTK_ORIENTATION_HORIZONTAL, GTK_ORIENTATION_VERTICAL, GTK_RESPONSE_CANCEL, GTK_RESPONSE_OK,
-    GTK_SELECTION_BROWSE, GtkListStore, GtkTreeModel, GtkWidget, GtkWindow, gtk_box_new,
-    gtk_box_pack_start, gtk_button_new_with_mnemonic, gtk_container_add,
+    ATK_ROLE_STATUSBAR, GTK_ORIENTATION_HORIZONTAL, GTK_ORIENTATION_VERTICAL, GTK_RESPONSE_CANCEL,
+    GTK_RESPONSE_OK, GTK_SELECTION_BROWSE, GtkListStore, GtkTreeModel, GtkWidget, GtkWindow,
+    gtk_box_new, gtk_box_pack_start, gtk_button_new_with_mnemonic, gtk_container_add,
     gtk_container_set_border_width, gtk_dialog_add_button, gtk_dialog_get_content_area,
-    gtk_dialog_new, gtk_dialog_run, gtk_dialog_set_default_response, gtk_entry_new,
-    gtk_label_new_with_mnemonic, gtk_label_set_mnemonic_widget, gtk_list_store_clear,
-    gtk_list_store_newv, gtk_scrolled_window_new, gtk_tree_selection_set_mode,
-    gtk_tree_view_get_selection, gtk_tree_view_new_with_model, gtk_tree_view_set_headers_visible,
-    gtk_widget_set_hexpand, gtk_widget_set_sensitive, gtk_widget_set_size_request,
-    gtk_widget_show_all, gtk_window_set_title, gtk_window_set_transient_for,
+    gtk_dialog_new, gtk_dialog_run, gtk_dialog_set_default_response, gtk_entry_new, gtk_label_new,
+    gtk_label_new_with_mnemonic, gtk_label_set_mnemonic_widget, gtk_label_set_text,
+    gtk_label_set_xalign, gtk_list_store_clear, gtk_list_store_newv, gtk_scrolled_window_new,
+    gtk_tree_selection_set_mode, gtk_tree_view_get_selection, gtk_tree_view_new_with_model,
+    gtk_tree_view_set_headers_visible, gtk_widget_set_hexpand, gtk_widget_set_sensitive,
+    gtk_widget_set_size_request, gtk_widget_set_visible, gtk_widget_show_all, gtk_window_set_title,
+    gtk_window_set_transient_for,
 };
 use glib_sys::{GFALSE, GTRUE, gpointer};
 use gobject_sys::{G_TYPE_STRING, GObject, g_object_unref, g_signal_connect_data};
 use jmap_backend_core::callback::gcallback;
+use jmap_backend_core::error::cstring_lossy;
 use jmap_backend_core::i18n::{N_, translate, translate_static, translate_with};
 use jmap_backend_core::object_data::ObjectData;
 use jmap_backend_core::trampoline::guard;
@@ -37,7 +39,7 @@ use jmap_proto::Id;
 use jmap_proto::principals::Principal;
 
 use crate::delegates::io;
-use crate::delegation::PrincipalSearch;
+use crate::delegation::{PrincipalSearch, principal_label};
 use crate::dispatch;
 use crate::hold::Hold;
 use crate::link::AccountLink;
@@ -60,6 +62,9 @@ pub struct PickerTexts {
 /// The link, the person entry and the texts, on the dialog with the Find button.
 const BROWSE_STATE: ObjectData<(Arc<AccountLink>, *mut GtkWidget, &'static PickerTexts)> =
     ObjectData::new(c"jmap-person-picker-browse-state");
+/// The label that names the picked person, and the id of that person, on the person entry.
+const PICKED: ObjectData<(*mut GtkWidget, RefCell<Option<Id>>)> =
+    ObjectData::new(c"jmap-person-picker-picked");
 const PICKER_STATE: ObjectData<RefCell<PickerState>> = ObjectData::new(c"jmap-person-picker-state");
 
 /// `GtkScrolledWindow` scrollbar policies (`gtkscrolledwindow.h`).
@@ -85,6 +90,9 @@ const SEARCH_FAILED: &CStr = N_(c"The search failed: %1$s");
 const NOT_COMPLETE: &CStr =
     N_(c"The list is not complete. Other people can match too, even with the same address.");
 
+// TRANSLATORS: %1$s is the name and the address of a person.
+const PICKED_WITH_FIND: &CStr = N_(c"Picked with Find: %1$s");
+
 /// The state of one picker dialog, as qdata of that dialog.
 struct PickerState {
     link: Arc<AccountLink>,
@@ -95,27 +103,46 @@ struct PickerState {
     search_entry: *mut GtkWidget,
     search_button: *mut GtkWidget,
     pick: *mut GtkWidget,
-    /// The principal id of each row of the store, in row order.
-    principals: Vec<Id>,
+    /// The person of each row of the store, in row order.
+    people: Vec<Person>,
 }
 
 /// Connects the Find button `find` of `dialog` to the picker. A choice in the
-/// picker writes the id of the chosen principal into `entry`.
+/// picker writes the id of the chosen principal into `entry`. A new label at
+/// the end of `content` names that person until the text of `entry` changes.
 ///
 /// # Safety
 ///
-/// `dialog`, `find` and `entry` must be live, on the main thread. `find` and
-/// `entry` must be children of `dialog`.
+/// `dialog`, `find`, `entry` and `content`, a `GtkBox`, must be live, on the
+/// main thread, and the last three must be children of `dialog`.
 pub unsafe fn connect_find(
     dialog: *mut GtkWidget,
     find: *mut GtkWidget,
     entry: *mut GtkWidget,
+    content: *mut GtkWidget,
     link: Arc<AccountLink>,
     texts: &'static PickerTexts,
 ) {
-    // SAFETY: `dialog` and `find` are live, per the contract. The qdata and the
-    // connection end with the dialog, and the button is a child of the dialog.
+    // SAFETY: the widgets are live, per the contract. The qdata and the
+    // connections end with the dialog, which holds the other widgets.
     unsafe {
+        let note = gtk_label_new(ptr::null());
+        gtk_label_set_xalign(note.cast(), 0.0);
+        widget::set_bool_named(note.cast(), c"wrap", true);
+        widget::set_enum_named(note.cast(), c"wrap-mode", widget::PANGO_WRAP_WORD_CHAR);
+        widget::set_bool_named(note.cast(), c"no-show-all", true);
+        // A screen reader reads a new text of a status bar.
+        widget::set_accessible_role(note.cast(), ATK_ROLE_STATUSBAR);
+        gtk_box_pack_start(content.cast(), note, GFALSE, GFALSE, 0);
+        PICKED.set(entry.cast(), (note, RefCell::new(None)));
+        g_signal_connect_data(
+            entry.cast(),
+            c"changed".as_ptr(),
+            gcallback(on_person_changed as unsafe extern "C" fn(*mut GObject, gpointer)),
+            ptr::null_mut(),
+            None,
+            0,
+        );
         BROWSE_STATE.set(dialog.cast(), (link, entry, texts));
         g_signal_connect_data(
             find.cast(),
@@ -212,7 +239,7 @@ pub(crate) unsafe fn build(
                 search_entry,
                 search_button,
                 pick,
-                principals: Vec::new(),
+                people: Vec::new(),
             }),
         );
         g_signal_connect_data(
@@ -249,8 +276,8 @@ pub(crate) unsafe fn build(
     }
 }
 
-/// Opens the picker, modal over `parent_dialog`, and returns the id of the
-/// chosen principal. `None` on Cancel, a closed dialog, or no selection.
+/// Opens the picker, modal over `parent_dialog`, and returns the
+/// chosen person. `None` on Cancel, a closed dialog, or no selection.
 ///
 /// # Safety
 ///
@@ -260,7 +287,7 @@ unsafe fn ask_for_principal(
     link: Arc<AccountLink>,
     texts: &'static PickerTexts,
     initial_query: String,
-) -> Option<Id> {
+) -> Option<Person> {
     // SAFETY: `parent_dialog` is live, per the contract. This function owns
     // the picker dialog and destroys it before it returns.
     unsafe {
@@ -274,7 +301,7 @@ unsafe fn ask_for_principal(
             .and_then(|cell| {
                 let ui = cell.borrow();
                 let selection = gtk_tree_view_get_selection(ui.view.cast());
-                selected_row(selection).and_then(|row| ui.principals.get(row).cloned())
+                selected_row(selection).and_then(|row| ui.people.get(row).cloned())
             });
         hold.destroy();
         result
@@ -314,12 +341,72 @@ fn browse_now(dialog: *mut GObject) {
     let chosen =
         unsafe { ask_for_principal(dialog.cast::<GtkWidget>(), link, texts, initial_query) };
     // The picker runs a main loop, so the dialog can close before the choice.
-    if let Some(principal_id) = chosen {
+    if let Some(Person { id, name, email }) = chosen {
+        let who = principal_label(&name, Some(&email)).unwrap_or_else(|| id.to_string());
         entry.with_strong(|entry| {
             // SAFETY: `with_strong` gives the entry only before its dispose.
-            unsafe { widget::set_text(entry.cast(), principal_id.as_str()) }
+            unsafe { write_pick(entry.cast(), id, &who) }
         });
     }
+}
+
+/// Writes the picked `principal` into `entry`, keeps it for [`picked`] and
+/// shows `who` it is.
+///
+/// # Safety
+///
+/// `entry` must be a live `GtkEntry` from [`connect_find`], on the main thread.
+pub(crate) unsafe fn write_pick(entry: *mut GtkWidget, principal: Id, who: &str) {
+    // SAFETY: the entry is live, per the contract.
+    unsafe {
+        widget::set_text(entry.cast(), principal.as_str());
+        keep_pick(entry.cast(), Some((principal, who)));
+    }
+}
+
+/// Keeps `pick` for `entry` and shows its name, or drops the old one.
+///
+/// # Safety
+///
+/// `entry` must be a live `GtkEntry`, on the main thread.
+unsafe fn keep_pick(entry: *mut GObject, pick: Option<(Id, &str)>) {
+    // SAFETY: the entry is live, per the contract. The label is a child of the same dialog.
+    unsafe {
+        let Some((note, picked)) = PICKED.get(entry) else {
+            return;
+        };
+        let text = pick
+            .as_ref()
+            .map(|(_, who)| translate_with(PICKED_WITH_FIND, &[who]))
+            .unwrap_or_default();
+        gtk_label_set_text(note.cast(), cstring_lossy(&text).as_ptr());
+        gtk_widget_set_visible(*note, widget::flag(pick.is_some()));
+        *picked.borrow_mut() = pick.map(|(id, _)| id);
+    }
+}
+
+/// The `changed` handler of the person entry: a typed text is not a pick.
+///
+/// # Safety
+///
+/// The GLib signal system calls this on the live entry.
+unsafe extern "C" fn on_person_changed(entry: *mut GObject, _data: gpointer) {
+    guard("JmapPersonPicker::person-changed", (), || {
+        // SAFETY: the entry is live, because it just emitted.
+        unsafe { keep_pick(entry, None) };
+    });
+}
+
+/// The principal that the user picked for `entry`, if the text did not change since.
+///
+/// An id can look like an address, so the text alone does not tell a pick.
+///
+/// # Safety
+///
+/// `entry` must be a live `GtkEntry`, on the main thread.
+pub(crate) unsafe fn picked(entry: *mut GtkWidget) -> Option<Id> {
+    // SAFETY: the entry is live, per the contract.
+    unsafe { PICKED.get(entry.cast()) }.and_then(|(_, picked)| picked.borrow().clone())
 }
 
 /// Runs [`io::search`] on a worker thread for the picker's current search
@@ -378,6 +465,7 @@ unsafe extern "C" fn on_search(_emitter: *mut GObject, dialog: gpointer) {
 }
 
 /// One row of the result list.
+#[derive(Clone)]
 struct Person {
     id: Id,
     name: String,
@@ -442,7 +530,7 @@ pub(crate) unsafe fn apply_outcome(dialog: *mut GObject, outcome: Result<Princip
         }
     }
     let nobody = people.is_empty();
-    cell.borrow_mut().principals = people.into_iter().map(|person| person.id).collect();
+    cell.borrow_mut().people = people;
     let (text, kind, refused) = match outcome {
         Ok(PrincipalSearch::Found(_)) if nobody => {
             (translate(texts.no_results), StatusKind::Info, false)
@@ -967,6 +1055,7 @@ mod tests {
             let mut bob = Principal::default();
             bob.id = Some(Id::new("P-bob"));
             bob.name = "Bob".to_owned();
+            bob.email = Some("bob@\u{200b}x.org".to_owned());
             apply_outcome(picker.cast(), Ok(PrincipalSearch::Found(vec![bob])));
             let view = PICKER_STATE
                 .get(picker.cast())
@@ -979,6 +1068,17 @@ mod tests {
             gtk_dialog_response(picker, GTK_RESPONSE_OK);
         }
         G_SOURCE_REMOVE
+    }
+
+    /// The shown text that names the picked person.
+    unsafe fn pick_note(entry: *mut GtkWidget) -> String {
+        // SAFETY: the entry and its label are live, per the test.
+        unsafe {
+            let (note, _) = PICKED.get(entry.cast()).unwrap();
+            let text = label_text(*note);
+            assert_eq!(gtk_widget_get_visible(*note) != GFALSE, !text.is_empty());
+            text
+        }
     }
 
     /// A click on Find opens the picker. The person that the user selects
@@ -1003,7 +1103,9 @@ mod tests {
                 let area = gtk_dialog_get_content_area(dialog.cast());
                 gtk_container_add(area.cast(), find);
                 gtk_container_add(area.cast(), entry);
-                connect_find(dialog, find, entry, link, &TEST_TEXTS);
+                connect_find(dialog, find, entry, area, link, &TEST_TEXTS);
+                gtk_widget_show_all(area);
+                let note_at_start = pick_note(entry);
                 ANSWERED.store(false, Ordering::SeqCst);
                 let source = g_idle_add(Some(select_the_only_match), ptr::null_mut());
                 gtk_button_clicked(find);
@@ -1013,9 +1115,22 @@ mod tests {
                     g_source_remove(source);
                 }
                 let text = widget::get_text(entry.cast());
+                let pick = picked(entry);
+                let note = pick_note(entry);
+                widget::set_text(entry.cast(), "");
+                widget::set_text(entry.cast(), "P-bob");
+                let typed = (picked(entry), pick_note(entry));
+                write_pick(entry, Id::new("P-bob"), "Bob");
+                let picked_again = (picked(entry), pick_note(entry));
                 gtk_widget_destroy(dialog);
                 assert!(filled, "the entry stayed empty after the choice");
                 assert_eq!(text, "P-bob");
+                assert_eq!(note_at_start, "");
+                assert_eq!(pick, Some(Id::new("P-bob")));
+                assert_eq!(note, "Picked with Find: Bob <bob@[U+200B]x.org>");
+                assert_eq!(typed, (None, String::new()), "the user typed the text");
+                assert_eq!(picked_again.0, Some(Id::new("P-bob")));
+                assert_eq!(picked_again.1, "Picked with Find: Bob");
             }
         });
     }
@@ -1093,13 +1208,13 @@ mod tests {
                 let link = Arc::new(AccountLink::without_refresh(client, features));
                 let parent = gtk_window_new(0);
                 g_idle_add(Some(crate::gtk_test_main::destroy_dialogs), ptr::null_mut());
-                let mut chosen = Some(Id::new("P-none"));
+                let mut chosen = people(&[Principal::new("Bob").with_id("P-none")]).pop();
                 let criticals = crate::gtk_test_main::criticals_from(|| {
                     chosen = ask_for_principal(parent, link, &TEST_TEXTS, String::new());
                 });
                 gtk_widget_destroy(parent);
                 assert_eq!(criticals, 0, "a call on the destroyed picker");
-                assert_eq!(chosen, None, "a destroyed picker gave a choice");
+                assert!(chosen.is_none(), "a destroyed picker gave a choice");
             }
         });
     }
@@ -1128,7 +1243,7 @@ mod tests {
                 let area = gtk_dialog_get_content_area(dialog.cast());
                 gtk_container_add(area.cast(), find);
                 gtk_container_add(area.cast(), entry);
-                connect_find(dialog, find, entry, link, &TEST_TEXTS);
+                connect_find(dialog, find, entry, area, link, &TEST_TEXTS);
                 FIND_DIALOG.store(dialog, Ordering::SeqCst);
                 ANSWERED.store(false, Ordering::SeqCst);
                 let source = g_idle_add(Some(close_the_dialog_then_select), ptr::null_mut());
@@ -1219,7 +1334,7 @@ mod tests {
                 let area = gtk_dialog_get_content_area(dialog.cast());
                 gtk_container_add(area.cast(), find);
                 gtk_container_add(area.cast(), entry);
-                connect_find(dialog, find, entry, link, &TEST_TEXTS);
+                connect_find(dialog, find, entry, area, link, &TEST_TEXTS);
                 *SEEDED.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 let source = g_idle_add(Some(capture_seeded_search_result), ptr::null_mut());
                 gtk_button_clicked(find);

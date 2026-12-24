@@ -167,6 +167,8 @@ fn grant_combo_index(access: GrantAccess) -> c_int {
 
 struct ShareDraft {
     person: String,
+    /// The principal that the user picked with Find.
+    picked: Option<Id>,
     person_editable: bool,
     access: GrantAccess,
 }
@@ -589,15 +591,15 @@ unsafe fn build_share_dialog(
 
         let find = gtk_button_new_with_mnemonic(translate_static(FIND_LABEL));
         gtk_box_pack_start(person_row.cast(), find, GFALSE, GFALSE, 0);
+        gtk_box_pack_start(content.cast(), person_row, GFALSE, GFALSE, 0);
         if !draft.person_editable {
             gtk_widget_set_sensitive(person_entry, GFALSE);
             gtk_widget_set_sensitive(find, GFALSE);
         } else if let Some(link) = state(page).and_then(|cell| cell.borrow().link.clone()) {
-            person_picker::connect_find(dialog, find, person_entry, link, &PICKER_TEXTS);
+            person_picker::connect_find(dialog, find, person_entry, content, link, &PICKER_TEXTS);
         } else {
             gtk_widget_set_sensitive(find, GFALSE);
         }
-        gtk_box_pack_start(content.cast(), person_row, GFALSE, GFALSE, 0);
 
         let access_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
         let access_label = gtk_label_new_with_mnemonic(translate_static(ACCESS_LABEL));
@@ -662,6 +664,7 @@ unsafe fn ask_for_share(
             .filter(|person| !person.is_empty())
             .map(|person| ShareDraft {
                 person,
+                picked: person_picker::picked(person_entry),
                 person_editable: draft.person_editable,
                 access: grant_access_at(gtk_combo_box_get_active(access_combo.cast())),
             });
@@ -740,6 +743,7 @@ unsafe fn act_add(page: *mut GObject) {
         };
         let draft = ShareDraft {
             person: String::new(),
+            picked: None,
             person_editable: true,
             access: GrantAccess::ReadOnly,
         };
@@ -761,7 +765,10 @@ unsafe fn act_add(page: *mut GObject) {
         unsafe { update_sensitivity(cell) };
         tracing::trace!(action = "add", "sharing: action started");
         let preferred = key.clone();
-        let work = move || io::add_share(&link, key.kind, &key.id, &result.person, result.access);
+        let work = move || match &result.picked {
+            Some(id) => io::set_share(&link, key.kind, &key.id, id, result.access),
+            None => io::add_share(&link, key.kind, &key.id, &result.person, result.access),
+        };
         let finish = move |page: *mut GObject, outcome: Result<Loaded, String>| {
             // SAFETY: page is live via dispatch::spawn_for.
             unsafe { apply_write_outcome(page, outcome, preferred, ADD_FAILED, "add") };
@@ -842,6 +849,7 @@ unsafe fn act_change(page: *mut GObject) {
     };
     let draft = ShareDraft {
         person: person_display,
+        picked: None,
         person_editable: false,
         access,
     };
@@ -1230,6 +1238,7 @@ mod tests {
                 );
                 let add_draft = ShareDraft {
                     person: String::new(),
+                    picked: None,
                     person_editable: true,
                     access: GrantAccess::ReadOnly,
                 };
@@ -1251,6 +1260,7 @@ mod tests {
 
                 let change_draft = ShareDraft {
                     person: "Bob <bob@example.com>".to_string(),
+                    picked: None,
                     person_editable: false,
                     access: GrantAccess::ReadWrite,
                 };
@@ -1574,6 +1584,24 @@ mod tests {
             return None;
         }
         let server = MockServer::builder().start();
+        // SAFETY: the page is live until the destroy below. The idle runs
+        // inside the dialog's nested loop.
+        unsafe {
+            let page = page_with_a_share_selected(&server);
+            glib_sys::g_idle_add(Some(idle), page.cast());
+            act(page);
+            let busy = state(page).unwrap().borrow().busy;
+            gtk_widget_destroy(page.cast());
+            Some(busy)
+        }
+    }
+
+    /// A loaded page on an address book with one share, which is selected.
+    ///
+    /// # Safety
+    ///
+    /// Call on the GTK thread, after `gtk_init_check`. The caller destroys the page.
+    unsafe fn page_with_a_share_selected(server: &MockServer) -> *mut GObject {
         let account_id = server.account_id();
         let (book_id, bob_id) = {
             let state = server.state();
@@ -1595,8 +1623,7 @@ mod tests {
         )
         .unwrap();
         let gtype = register_static::<SharingPage>();
-        // SAFETY: the page is live until the destroy below. The idle runs
-        // inside the dialog's nested loop.
+        // SAFETY: the page is new, and GTK is initialized, per the contract.
         unsafe {
             let page =
                 gobject_sys::g_object_new_with_properties(gtype, 0, ptr::null_mut(), ptr::null());
@@ -1606,12 +1633,55 @@ mod tests {
             evo_sys::gtk_tree_view_set_cursor(view.cast(), path, ptr::null_mut(), GFALSE);
             evo_sys::gtk_tree_path_free(path);
             assert!(!state(page).unwrap().borrow().offline);
-            glib_sys::g_idle_add(Some(idle), page.cast());
-            act(page);
-            let busy = state(page).unwrap().borrow().busy;
-            gtk_widget_destroy(page.cast());
-            Some(busy)
+            page
         }
+    }
+
+    /// Picks a person whose id looks like an address, then answers OK.
+    unsafe extern "C" fn pick_then_answer_ok(_data: gpointer) -> glib_sys::gboolean {
+        // SAFETY: the dialog is live inside its nested loop. The list is freed
+        // below; GTK owns the windows.
+        unsafe {
+            let list = gtk_window_list_toplevels();
+            let mut node = list;
+            while !node.is_null() {
+                let window: *mut GObject = (*node).data.cast();
+                if let Some(&entry) = DIALOG_ENTRY.get(window) {
+                    person_picker::write_pick(entry, Id::new("bob@example.org"), "Bob");
+                    gtk_dialog_response(window.cast(), GTK_RESPONSE_OK);
+                }
+                node = (*node).next;
+            }
+            glib_sys::g_list_free(list);
+        }
+        glib_sys::GFALSE
+    }
+
+    #[test]
+    fn a_picked_person_gets_access_by_an_id_that_looks_like_an_address() {
+        crate::gtk_test_main::run(|| {
+            // SAFETY: GTK stays on this test thread.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            let server = MockServer::builder().start();
+            // SAFETY: the page is live until the destroy below.
+            unsafe {
+                let page = page_with_a_share_selected(&server);
+                glib_sys::g_idle_add(Some(pick_then_answer_ok), ptr::null_mut());
+                act_add(page);
+                let cell = state(page).unwrap();
+                assert!(pump_until(|| !cell.borrow().busy));
+                let shared = cell.borrow().collections[0]
+                    .shares
+                    .iter()
+                    .any(|share| share.principal_id.as_str() == "bob@example.org");
+                let status = label_text(cell.borrow().status.label());
+                gtk_widget_destroy(page.cast());
+                assert!(shared, "{status}");
+            }
+        });
     }
 
     /// The shell goes offline while the Change dialog is open. OK then

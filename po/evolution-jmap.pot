@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: evolution-jmap\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-24 14:38+0000\n"
+"POT-Creation-Date: 2026-12-24 14:39+0000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -662,44 +662,44 @@ msgid ""
 "directly."
 msgstr ""
 
-#: rust/crates/jmap-ui/src/delegates/page.rs:333
+#: rust/crates/jmap-ui/src/delegates/page.rs:337
 msgid "Delegates"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/delegates/page.rs:397
-#: rust/crates/jmap-ui/src/delegates/page.rs:408
-#: rust/crates/jmap-ui/src/delegates/page.rs:417
+#: rust/crates/jmap-ui/src/delegates/page.rs:401
+#: rust/crates/jmap-ui/src/delegates/page.rs:412
+#: rust/crates/jmap-ui/src/delegates/page.rs:421
 msgid "No access"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/delegates/page.rs:398
+#: rust/crates/jmap-ui/src/delegates/page.rs:402
 #: rust/crates/jmap-ui/src/sharing/page.rs:138
 msgid "Free/busy only"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/delegates/page.rs:399
-#: rust/crates/jmap-ui/src/delegates/page.rs:409
-#: rust/crates/jmap-ui/src/delegates/page.rs:418
+#: rust/crates/jmap-ui/src/delegates/page.rs:403
+#: rust/crates/jmap-ui/src/delegates/page.rs:413
+#: rust/crates/jmap-ui/src/delegates/page.rs:422
 msgid "Reviewer"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/delegates/page.rs:400
-#: rust/crates/jmap-ui/src/delegates/page.rs:410
-#: rust/crates/jmap-ui/src/delegates/page.rs:419
+#: rust/crates/jmap-ui/src/delegates/page.rs:404
+#: rust/crates/jmap-ui/src/delegates/page.rs:414
+#: rust/crates/jmap-ui/src/delegates/page.rs:423
 msgid "Author"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/delegates/page.rs:401
-#: rust/crates/jmap-ui/src/delegates/page.rs:420
+#: rust/crates/jmap-ui/src/delegates/page.rs:405
+#: rust/crates/jmap-ui/src/delegates/page.rs:424
 msgid "Editor"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/delegates/page.rs:717
+#: rust/crates/jmap-ui/src/delegates/page.rs:721
 #: rust/crates/jmap-ui/src/filters/page.rs:3210
 #: rust/crates/jmap-ui/src/filters/rule_dialog.rs:459
-#: rust/crates/jmap-ui/src/person_picker.rs:157
+#: rust/crates/jmap-ui/src/person_picker.rs:184
 #: rust/crates/jmap-ui/src/send_later/extension.rs:795
-#: rust/crates/jmap-ui/src/sharing/page.rs:565
+#: rust/crates/jmap-ui/src/sharing/page.rs:567
 msgid "_Cancel"
 msgstr ""
 
@@ -1016,7 +1016,7 @@ msgstr ""
 
 #: rust/crates/jmap-ui/src/filters/page.rs:722
 #: rust/crates/jmap-ui/src/filters/page.rs:829
-#: rust/crates/jmap-ui/src/person_picker.rs:79
+#: rust/crates/jmap-ui/src/person_picker.rs:84
 msgid "Name"
 msgstr ""
 
@@ -1326,36 +1326,42 @@ msgstr ""
 msgid "the session document names no usable mail account"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/person_picker.rs:76
+#: rust/crates/jmap-ui/src/person_picker.rs:81
 msgid "_Search:"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/person_picker.rs:77
+#: rust/crates/jmap-ui/src/person_picker.rs:82
 msgid "Search"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/person_picker.rs:78
+#: rust/crates/jmap-ui/src/person_picker.rs:83
 msgid "Se_lect"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/person_picker.rs:80
+#: rust/crates/jmap-ui/src/person_picker.rs:85
 msgid "Email"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/person_picker.rs:81
+#: rust/crates/jmap-ui/src/person_picker.rs:86
 msgid "Searching…"
 msgstr ""
 
 #. TRANSLATORS: %1$s is the reason the mail server gave.
-#: rust/crates/jmap-ui/src/person_picker.rs:83
+#: rust/crates/jmap-ui/src/person_picker.rs:88
 #, c-format
 msgid "The search failed: %1$s"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/person_picker.rs:86
+#: rust/crates/jmap-ui/src/person_picker.rs:91
 msgid ""
 "The list is not complete. Other people can match too, even with the same "
 "address."
+msgstr ""
+
+#. TRANSLATORS: %1$s is the name and the address of a person.
+#: rust/crates/jmap-ui/src/person_picker.rs:94
+#, c-format
+msgid "Picked with Find: %1$s"
 msgstr ""
 
 #: rust/crates/jmap-ui/src/send_later/extension.rs:93
@@ -1624,7 +1630,7 @@ msgstr ""
 msgid "Custom"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/sharing/page.rs:242
+#: rust/crates/jmap-ui/src/sharing/page.rs:244
 msgid "Sharing"
 msgstr ""
 
