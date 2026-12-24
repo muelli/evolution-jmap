@@ -1218,3 +1218,34 @@ fn live_stalwart_attach_through_eds_and_read_from_second_client() {
         stored_after_remove.links
     );
 }
+
+#[test]
+fn the_kept_duplicate_of_a_removed_file_keeps_the_new_content_of_another_client() {
+    let h = Harness::start(MockServer::builder());
+    let id = seed_event_with_links(
+        &h,
+        json!({
+            "a1": seed_file(&h, "scan.pdf", b"first"),
+            "a2": seed_file(&h, "scan.pdf", b"first")
+        }),
+    );
+    h.backend.refresh();
+    let cached = h.backend.cached_component_ical(id.as_str());
+    assert_eq!(local_files(&cached), ["first", "first"]);
+    let new = seed_file(&h, "scan.pdf", b"second");
+    patch_links(&h, &id, json!({"links/a1": new}));
+
+    let edited: String = cached
+        .replace("\r\n ", "")
+        .replace("\n ", "")
+        .lines()
+        .filter(|line| !line.starts_with("ATTACH") || !line.contains("(a2)"))
+        .map(|line| format!("{line}\r\n"))
+        .collect();
+    assert_eq!(local_files(&edited), ["first"], "{cached}");
+    h.modify_object(&edited).unwrap();
+
+    let links = h.server_events().remove(0).links.unwrap_or_default();
+    assert_eq!(links.get("a1"), Some(&new), "{links:?}");
+    assert!(!links.contains_key("a2"), "{links:?}");
+}

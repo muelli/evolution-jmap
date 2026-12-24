@@ -23,6 +23,7 @@
 pub mod attachments;
 pub mod color;
 pub mod error;
+mod file_merge;
 pub mod freebusy;
 pub mod patch;
 

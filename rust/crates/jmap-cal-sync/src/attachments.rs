@@ -20,6 +20,7 @@ use jmap_proto::calendars::CalendarEvent;
 use jmap_proto::text::escape_pointer_segment;
 use serde_json::{Map, Value, json};
 
+use crate::file_merge::{Plan, plan};
 use crate::{Base, OnConflict, SyncError};
 
 /// Link relation for file attachments (RFC 8984 section 4.2.7 / IANA Link Relations).
@@ -254,11 +255,6 @@ pub fn upload_for_create(
     Ok(())
 }
 
-/// The sanitized title of a link on the server.
-fn title_of(stored: &ResolvedAttachment) -> &str {
-    stored.title.as_deref().unwrap_or(&stored.filename)
-}
-
 /// Gives each unchanged file the link key and the title that EDS dropped, and
 /// a file with new content its title.
 fn restore_links(
@@ -278,11 +274,12 @@ fn restore_links(
         .iter_mut()
         .filter(|file| file.key.is_none() && file.title.is_none())
     {
-        if let Some(shown) = base
+        let mut same = base
             .iter()
-            .find(|shown| shown.data == file.data && shown.filename == file.filename)
-        {
-            file.key = shown.key.clone();
+            .filter(|shown| shown.data == file.data && shown.filename == file.filename);
+        if let Some(shown) = same.next() {
+            // With two such files, nobody can tell which one this is.
+            file.key = shown.key.clone().filter(|_| same.next().is_none());
             file.title = shown.title.clone();
         } else if let Some(stored) = server.iter().find(|stored| {
             stored.data == file.data && Some(&stored.filename) == file.filename.as_ref()
@@ -325,59 +322,11 @@ fn restore_overwritten(edited: &mut [InlineAttachment], base: &[InlineAttachment
     }
 }
 
-/// The files of the base, each one taken by at most one file of the server or
-/// of the edited copy.
-struct BaseFiles<'a> {
-    files: &'a [InlineAttachment],
-    taken: Vec<bool>,
-}
-
-impl<'a> BaseFiles<'a> {
-    fn new(files: Option<&'a [InlineAttachment]>) -> Self {
-        let files = files.unwrap_or_default();
-        Self {
-            files,
-            taken: vec![false; files.len()],
-        }
-    }
-
-    /// Takes the first free base file that `matches` accepts.
-    fn take_first(&mut self, matches: impl Fn(&InlineAttachment) -> bool) -> bool {
-        let found = (0..self.files.len()).find(|&at| !self.taken[at] && matches(&self.files[at]));
-        if let Some(at) = found {
-            self.taken[at] = true;
-        }
-        found.is_some()
-    }
-
-    /// Takes a free base file with this link key, content and title.
-    fn take_keyed(&mut self, key: &str, data: &[u8], name: &str) -> bool {
-        self.take_first(|b| {
-            b.key.as_deref() == Some(key) && b.data == data && b.effective_filename() == name
-        })
-    }
-
-    /// Takes a free base file with this content and title, with any link key.
-    fn take(&mut self, data: &[u8], name: &str) -> bool {
-        self.take_first(|b| b.data == data && b.effective_filename() == name)
-    }
-
-    /// The link keys of the base files that nothing took.
-    fn untaken_keys(&self) -> BTreeSet<&'a str> {
-        self.files
-            .iter()
-            .zip(&self.taken)
-            .filter(|(_, taken)| !**taken)
-            .filter_map(|(file, _)| file.key.as_deref())
-            .collect()
-    }
-}
-
 /// Computes `links` patch entries for added and removed file attachments on an edit.
 ///
-/// Matches unchanged attachments by `(key, data, title)` first, then by
-/// `(data, title)`. The base gives the key and the title, because EDS strips `X-JMAP-KEY` and `FMTTYPE` when
-/// converting inline attachments to local cache files and back.
+/// The `file_merge` module has the rule. The base gives the key and the title, because EDS
+/// strips `X-JMAP-KEY` and `FMTTYPE` when it converts inline attachments to
+/// local cache files and back.
 ///
 /// With no base, a server file that `edited_icalendar` does not hold goes only
 /// when `received` is true. A received copy is the whole event of the
@@ -415,99 +364,19 @@ pub fn patch_attachments(
     restore_overwritten(&mut edited_inline, shown);
     restore_links(&mut edited_inline, shown, &server_blobs);
 
-    let mut matched_server = vec![false; server_blobs.len()];
-    let mut matched_edited = vec![false; edited_inline.len()];
-
-    // Pass 1: exact key + data + effective filename.
-    for (ei, att) in edited_inline.iter().enumerate() {
-        let Some(key) = att.key.as_deref() else {
-            continue;
-        };
-        let att_name = att.effective_filename();
-        if let Some((si, _)) = server_blobs.iter().enumerate().find(|(si, sb)| {
-            !matched_server[*si] && sb.key == key && sb.data == att.data && title_of(sb) == att_name
-        }) {
-            matched_server[si] = true;
-            matched_edited[ei] = true;
-        }
-    }
-
-    // Pass 2: data + effective filename (handles EDS stripping X-JMAP-KEY).
-    for (ei, att) in edited_inline.iter().enumerate() {
-        if matched_edited[ei] {
-            continue;
-        }
-        let att_name = att.effective_filename();
-        if let Some((si, _)) = server_blobs.iter().enumerate().find(|(si, sb)| {
-            !matched_server[*si] && sb.data == att.data && title_of(sb) == att_name
-        }) {
-            matched_server[si] = true;
-            matched_edited[ei] = true;
-        }
-    }
-
-    // Each base file pairs with at most one server file. A pair with the same
-    // link key comes first, so a copy of another client keeps its own link.
-    let mut bases = BaseFiles::new(base_inline.as_deref());
-    let keyed_server: Vec<bool> = server_blobs
-        .iter()
-        .map(|sb| bases.take_keyed(&sb.key, &sb.data, title_of(sb)))
-        .collect();
-    let gone_edited: Vec<bool> = edited_inline
-        .iter()
-        .enumerate()
-        .map(|(ei, att)| match (matched_edited[ei], att.key.as_deref()) {
-            (false, Some(key)) => bases.take_keyed(key, &att.data, &att.effective_filename()),
-            _ => false,
-        })
-        .collect();
-    for (si, sb) in server_blobs.iter().enumerate() {
-        if matched_server[si] && !keyed_server[si] {
-            bases.take(&sb.data, title_of(sb));
-        }
-    }
-
-    // Removals: unmatched server files that a base file of their own shows the
-    // user. A file that another client added, replaced or renamed after base stays.
-    let mut to_remove: Vec<String> = Vec::new();
-    for (si, sb) in server_blobs.iter().enumerate() {
-        if matched_server[si] {
-            continue;
-        }
-        let shown = match &base_inline {
-            None => received,
-            Some(_) => keyed_server[si] || bases.take(&sb.data, title_of(sb)),
-        };
-        if shown {
-            to_remove.push(sb.key.clone());
-        }
-    }
-
-    let mut to_add: Vec<&InlineAttachment> = Vec::new();
-    for (ei, att) in edited_inline.iter().enumerate() {
-        if matched_edited[ei] || gone_edited[ei] {
-            continue;
-        }
-        // A file in base that the server no longer holds: another client removed it.
-        if !bases.take(&att.data, &att.effective_filename()) {
-            to_add.push(att);
-        }
-    }
-
-    // A base file that is not in the edited copy and not unchanged on the
-    // server: the user removed it. A server file under its key that the loops
-    // above kept is a replacement or a rename by a different client.
-    let removed_keys = bases.untaken_keys();
-    let changed_elsewhere: Vec<String> = server_blobs
-        .iter()
-        .enumerate()
-        .filter(|(si, sb)| {
-            !matched_server[*si]
-                && !to_remove.contains(&sb.key)
-                && removed_keys.contains(sb.key.as_str())
-        })
-        .map(|(_, sb)| sb.key.clone())
-        .collect();
+    let has_link = |key: &str| current.links.iter().flatten().any(|(own, _)| own == key);
+    let Plan {
+        remove: mut to_remove,
+        conflicts: changed_elsewhere,
+        add,
+    } = plan(
+        base_inline.as_deref(),
+        &edited_inline,
+        &server_blobs,
+        has_link,
+        received,
+    );
+    let to_add: Vec<&InlineAttachment> = add.iter().map(|&at| &edited_inline[at]).collect();
     if !changed_elsewhere.is_empty() {
         let on_conflict = base.map(|base| base.on_conflict).unwrap_or_default();
         tracing::info!(uid, ?changed_elsewhere, ?on_conflict, "event file conflict");

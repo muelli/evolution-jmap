@@ -16,6 +16,12 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   same displayed path looked the same. Now segment spaces stay intact,
   and collections of the same kind with the same shown name also show
   their id.
+- When you removed one of two equal files from an event, and another
+  client had replaced the other file, the save could delete the new file.
+  Now the save removes only the file that you removed.
+- When you removed a file that another client had copied and renamed, the
+  save did not see the conflict and removed the copy. Now it follows the
+  conflict setting of the calendar.
 - A guest whose name ended in a backslash could lose its address or
   disappear when an event was opened or saved. Now the address and the
   rest of the line stay intact, and an unedited guest stays unchanged on

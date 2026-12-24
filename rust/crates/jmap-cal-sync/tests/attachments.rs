@@ -1158,3 +1158,30 @@ fn the_user_removes_a_file_and_the_copy_that_another_client_added_first_stays() 
         "new@example.org"
     );
 }
+
+#[test]
+fn fail_refuses_the_removal_of_a_file_that_another_client_copied_and_renamed() {
+    let f = Fixture::start();
+    let (id, base) = seed_with_attachment(&f, "Minutes", b"draft one");
+    let mut copy = f.event(&id).links.unwrap()["a1"].clone();
+    copy["cid"] = json!("other@example.org");
+    f.patch(
+        &id,
+        json!({"links/a0": copy, "links/a1/title": "revised.txt"}),
+    );
+    let result = f.sync().save_component_since(
+        Some(Base {
+            icalendar: &base,
+            on_conflict: OnConflict::Fail,
+        }),
+        &ical_without_attach(id.as_str(), "Minutes"),
+        Some(id.as_str()),
+        Itip::Send,
+    );
+    assert!(
+        matches!(result, Err(SyncError::OutOfSync(_))),
+        "{result:?} {:?}",
+        link_keys(&f, &id)
+    );
+    assert_eq!(link_keys(&f, &id), ["a0", "a1"]);
+}
