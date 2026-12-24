@@ -2545,4 +2545,24 @@ mod tests {
             json!({"notes/n2": null})
         );
     }
+
+    /// The input of a random test: libebook trims these fields, so only a space at an end is not an edit.
+    #[test]
+    fn a_removed_space_at_an_end_of_a_title_nickname_or_note_is_not_sent() {
+        let card = |text: &str| -> ContactCard {
+            serde_json::from_value(json!({
+                "@type": "Card", "version": "1.0",
+                "titles": {"m0": {"name": text, "kind": "title"}},
+                "nicknames": {"k1": {"name": text}},
+                "notes": {"n1": {"note": text}}
+            }))
+            .unwrap()
+        };
+        assert_eq!(Value::Object(diff(&card("f "), &card("f"))), json!({}));
+        assert_eq!(Value::Object(diff(&card(" B"), &card("B"))), json!({}));
+        assert_eq!(
+            Value::Object(diff(&card("f "), &card("g"))),
+            json!({"titles/m0/name": "g", "nicknames/k1/name": "g", "notes/n1/note": "g"})
+        );
+    }
 }
