@@ -561,6 +561,15 @@ mod tests {
             "علی@نامه\u{200c}\u{200d}ای.example",
             "علی\u{200d}bob@example.com",
             "علی@نامه\u{200c}\u{3002}example",
+            "علي\u{200d}،محمد@example.org",
+            "علي،\u{200d}محمد@example.org",
+            "علي\u{200c}،محمد@example.org",
+            "علي\u{200d}؛محمد@example.org",
+            "علي\u{200d}؟محمد@example.org",
+            "क\u{200d}।ख@example.org",
+            "علی\u{200d}١@example.org",
+            "👩\u{200d}💻@example.org",
+            "علی\u{200d}«محمد»@example.org",
         ] {
             assert_eq!(
                 redirect_to(address).build(),
@@ -591,6 +600,9 @@ mod tests {
             "می\u{200c}خواهم@example.com",
             "क\u{94d}\u{200d}ष@example.com",
             "র\u{200d}\u{9cd}য@example.com",
+            "س\u{64e}\u{200c}لام@example.com",
+            "क\u{93e}\u{200c}क@example.com",
+            "ആന\u{d4d}\u{200d}റണി@example.com",
         ] {
             assert!(redirect_to(address).build().is_ok(), "{address:?}");
         }
@@ -603,6 +615,7 @@ mod tests {
         for address in [
             "bob@example.com\u{200b}",
             "josé\u{200d}@example.org",
+            "علي\u{200d}،محمد@example.org",
             "bob@example.com\u{3164}",
             "bob\u{34f}@example.com",
             "bob@example.com\u{fe0f}",

@@ -127,23 +127,30 @@ fn is_always_invisible(c: char) -> bool {
 
 /// Whether `c` can sit directly next to U+200C or U+200D inside a non-ASCII word.
 ///
+/// Requires a non-ASCII Unicode letter (`L*`) or combining mark (`M*`) that is
+/// not an always-invisible character (such as a variation selector or U+034F).
 /// Rejects ASCII (including `@`, `.`, and ASCII letters), other joiners,
-/// invisible characters, and non-ASCII address separators and punctuation.
+/// digits, symbols, separators, and punctuation across all scripts.
 fn is_joiner_neighbor(c: char) -> bool {
-    !c.is_ascii()
-        && !is_always_invisible(c)
-        && !matches!(
-            c,
-            // General Punctuation block (includes U+200C, U+200D, dashes, quotes).
-            '\u{2000}'..='\u{206f}'
-                // CJK symbols and punctuation (includes U+3002 ideographic full stop).
-                | '\u{3000}'..='\u{303f}'
-                // Fullwidth and halfwidth punctuation/separators (includes U+FF0E, U+FF20, U+FF61).
-                | '\u{ff00}'..='\u{ff0f}'
-                | '\u{ff1a}'..='\u{ff20}'
-                | '\u{ff3b}'..='\u{ff40}'
-                | '\u{ff5b}'..='\u{ff65}'
-        )
+    !c.is_ascii() && !is_always_invisible(c) && is_letter_or_mark(c)
+}
+
+/// Whether `c` has Unicode general category Letter (`L*`) or Mark (`M*`).
+fn is_letter_or_mark(c: char) -> bool {
+    // SAFETY: `char` is a valid Unicode scalar value; `g_unichar_type` is a
+    // pure lookup over GLib's static Unicode tables.
+    let category = unsafe { glib_sys::g_unichar_type(u32::from(c)) };
+    matches!(
+        category,
+        glib_sys::G_UNICODE_LOWERCASE_LETTER
+            | glib_sys::G_UNICODE_MODIFIER_LETTER
+            | glib_sys::G_UNICODE_OTHER_LETTER
+            | glib_sys::G_UNICODE_TITLECASE_LETTER
+            | glib_sys::G_UNICODE_UPPERCASE_LETTER
+            | glib_sys::G_UNICODE_SPACING_MARK
+            | glib_sys::G_UNICODE_ENCLOSING_MARK
+            | glib_sys::G_UNICODE_NON_SPACING_MARK
+    )
 }
 
 #[cfg(test)]
@@ -191,5 +198,41 @@ mod tests {
         .map(describe)
         .into();
         assert_eq!(messages.len(), 8);
+    }
+
+    #[test]
+    fn joiner_neighbors_require_non_ascii_letters_or_combining_marks() {
+        for allowed in [
+            'ي',        // Arabic letter (Lo)
+            'é',        // Latin lowercase letter (Ll)
+            'Ö',        // Latin uppercase letter (Lu)
+            'ǅ',        // Latin titlecase letter (Lt)
+            'ـ',        // Arabic tatweel (Lm)
+            '\u{94d}',  // Devanagari virama (Mn)
+            '\u{93e}',  // Devanagari vowel sign aa (Mc)
+            '\u{20dd}', // Combining enclosing circle (Me)
+        ] {
+            assert!(is_joiner_neighbor(allowed), "{allowed:?}");
+        }
+
+        for refused in [
+            'a',        // ASCII letter
+            '@',        // ASCII punctuation
+            '،',        // Arabic comma (Po)
+            '؛',        // Arabic semicolon (Po)
+            '؟',        // Arabic question mark (Po)
+            '।',        // Devanagari danda (Po)
+            '。',       // Ideographic full stop (Po)
+            '«',        // Left guillemet (Pi)
+            '١',        // Arabic-Indic digit one (Nd)
+            '👩',       // Emoji symbol (So)
+            '\u{200c}', // ZWNJ (Cf)
+            '\u{200d}', // ZWJ (Cf)
+            '\u{34f}',  // Combining grapheme joiner (Mn, always invisible)
+            '\u{fe0f}', // Variation selector-16 (Mn, always invisible)
+            '\u{a0}',   // Non-breaking space (Zs)
+        ] {
+            assert!(!is_joiner_neighbor(refused), "{refused:?}");
+        }
     }
 }
