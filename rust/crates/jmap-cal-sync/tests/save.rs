@@ -5378,6 +5378,44 @@ fn a_delegated_save_states_who_actually_answered_for_the_guest() {
     assert_eq!(carol["sentBy"], json!("bob@example.org"));
 }
 
+/// The delegate named as `sentBy` is the default identity, also when another
+/// identity comes first.
+#[test]
+fn a_delegated_save_names_the_default_identity_as_sent_by() {
+    let fixture = Fixture::start();
+    {
+        let state = fixture.server.state();
+        let mut state = state.lock().unwrap();
+        let account = state.account_mut(&fixture.account_id).unwrap();
+        account.seed_participant_identity("Bob", "mailto:bob@example.org", false);
+        account.seed_participant_identity("Dave", "mailto:dave@example.org", true);
+    }
+    let id = fixture.seed(&fixture.ours, "Offsite", "2026-01-15T09:00:00");
+    fixture.patch(
+        &id,
+        json!({
+            "participants": {
+                "carol": {
+                    "@type": "Participant",
+                    "name": "Carol Example",
+                    "sendTo": {"imip": "mailto:carol@example.org"},
+                    "roles": {"attendee": true},
+                    "participationStatus": "needs-action"
+                }
+            }
+        }),
+    );
+
+    let sync = fixture.sync();
+    let loaded = sync.load_component(id.as_str()).unwrap().icalendar;
+    let edited = loaded.replace("PARTSTAT=NEEDS-ACTION", "PARTSTAT=ACCEPTED");
+    sync.save_component(&edited, Some(id.as_str())).unwrap();
+
+    let stored = fixture.event(&id);
+    let carol = &stored.participants.expect("participants")["carol"];
+    assert_eq!(carol["sentBy"], json!("dave@example.org"));
+}
+
 #[test]
 fn a_save_of_the_accounts_own_status_states_no_sent_by() {
     // The common case: the account answers for itself, so no delegate acted.

@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Tests `CalSync::set_color` against the mock server: the full calendar-colour
-//! write-back, without the vfunc and diff bookkeeping.
+//! Tests `CalSync::set_color` and `CalSync::server_color` against the mock
+//! server: the full calendar-colour write-back and read, without the vfunc and
+//! diff bookkeeping.
 
 mod common;
 
@@ -24,6 +25,17 @@ fn set_color_reaches_the_server() {
         .find(|c| c.id.as_ref() == Some(&fixture.ours))
         .unwrap();
     assert_eq!(ours.color.as_deref(), Some("#00ff00"));
+}
+
+#[test]
+fn server_color_reads_the_colour_of_this_calendar() {
+    let fixture = Fixture::start();
+    let sync = fixture.sync();
+    assert_eq!(sync.server_color().unwrap(), None);
+
+    let _ = capture(|| sync.set_color(Some("#00ff00")).unwrap());
+
+    assert_eq!(sync.server_color().unwrap().as_deref(), Some("#00ff00"));
 }
 
 #[test]
