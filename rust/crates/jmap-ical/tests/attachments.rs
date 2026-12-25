@@ -6,8 +6,8 @@
 use std::collections::BTreeMap;
 
 use jmap_ical::{
-    InlineAttachment, ResolvedAttachment, event_to_ical_with_attachments, ical_to_event,
-    read_inline_attachments,
+    DEFAULT_FILENAME, InlineAttachment, ResolvedAttachment, event_to_ical_with_attachments,
+    ical_to_event, read_inline_attachments, sanitize_filename,
 };
 use jmap_proto::calendars::CalendarEvent;
 use serde_json::json;
@@ -215,4 +215,23 @@ fn a_title_that_differs_from_the_filename_round_trips() {
     assert_eq!(back[0].filename.as_deref(), Some("scan (a2).pdf"));
     assert_eq!(back[0].title.as_deref(), Some("scan.pdf"));
     assert_eq!(back[0].effective_filename(), "scan.pdf");
+}
+
+#[test]
+fn a_filename_keeps_only_its_last_part_and_never_names_a_directory() {
+    for (raw, safe) in [
+        ("C:\\Users\\a\\report.pdf", "report.pdf"),
+        ("dir/sub\\scan.pdf", "scan.pdf"),
+        ("  notes.txt \t", "notes.txt"),
+        ("..", DEFAULT_FILENAME),
+        ("a/..", DEFAULT_FILENAME),
+        (".", DEFAULT_FILENAME),
+        ("", DEFAULT_FILENAME),
+        ("   ", DEFAULT_FILENAME),
+        ("folder/", DEFAULT_FILENAME),
+        (". \u{7}.", ". ."),
+        ("\u{0}..\u{1f}", DEFAULT_FILENAME),
+    ] {
+        assert_eq!(sanitize_filename(raw), safe, "{raw:?}");
+    }
 }
