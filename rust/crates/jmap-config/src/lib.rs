@@ -62,6 +62,9 @@
 //! - [`pending_delete`] is the storage for the due time of a deferred
 //!   collection delete: the `[JMAP Pending Delete]` extension. The registry
 //!   writes it, and Evolution reads it to offer an undo.
+//! - [`server_name`] is the storage for the name that the server gave a child
+//!   at the last fan-out: the `[JMAP Server Name]` extension. A different
+//!   display name is the name of the user, and the fan-out keeps it.
 //! - [`config_lookup`] is the `EConfigLookupWorker` behind the "Look Up
 //!   Account Details" step of the assistant.
 //! - [`source_config`] contains the two `ESourceConfigBackend` subclasses that
@@ -152,6 +155,7 @@ pub mod oauth2_service;
 pub mod oauth2_setup;
 pub mod pending_delete;
 pub mod registry_version;
+pub mod server_name;
 pub mod share_rights;
 pub mod source_config;
 pub mod wizard_ticks;
@@ -164,4 +168,5 @@ jmap_backend_core::initialise_parents_before_main!(
     oauth2::Extension,
     oauth2_service::Service,
     pending_delete::Extension,
+    server_name::Extension,
 );

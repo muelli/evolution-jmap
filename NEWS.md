@@ -29,6 +29,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   client had added could be deleted. Now each reminder is saved on its own.
 - The deletion of an occurrence was not saved, with no error, when you
   had answered a different occurrence of the same meeting. Now it is saved.
+- A new name that you gave a calendar or an address book of a JMAP account
+  went back to the server name at the next refresh or push. Now your name
+  stays. The new name stays on your computer; other clients still show
+  the server name.
 - A message that you saved offline, for example a draft, was lost when
   you moved it after the reconnect but before it was sent to the server.
   Now the move sends the message first.
