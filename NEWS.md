@@ -733,6 +733,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   example a new name, sent the photo to the server again with no image type.
   Now an unchanged photo is not sent. A new PNG, JPEG, GIF or WebP photo
   gets its image type.
+- When the Contacts view was open, an address book could stop all its
+  updates from the server, with no error. This occurred when a change from
+  the server arrived while the view showed an earlier change. Now the
+  address book refresh and the view do not wait for each other.
 
 ## 0.8.1 (2026-12-05)
 
