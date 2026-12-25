@@ -589,3 +589,40 @@ fn adding_a_member_whose_card_does_not_parse_is_refused() {
     let error = sync.save_contact(&both.vcard, None).unwrap_err();
     assert!(is_protocol_error_about(&error, &bad), "{error:?}");
 }
+
+/// A rename keeps the stored name and address of a member whose card does
+/// not give its `uid`, not only the membership. With a base and without one.
+#[test]
+fn a_rename_keeps_the_details_of_a_member_whose_card_is_bad() {
+    for with_base in [false, true] {
+        for (n, flaw) in answers_without_a_uid().into_iter().enumerate() {
+            let fixture = Fixture::start();
+            let (_, bad, sync, spoil) = two_cards(&fixture);
+            let text = format!(
+                "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Club\r\nX-EVOLUTION-LIST:TRUE\r\n\
+                 EMAIL;X-EVOLUTION-DEST-CONTACT-UID={bad};X-EVOLUTION-DEST-NAME=\"Ines\":\
+                 Ines <ines@example.com>\r\nEND:VCARD\r\n"
+            );
+            let group = sync.save_contact(&text, None).unwrap();
+            let id = Id::from(group.uid.as_str());
+            let key = jmap_vcard::VENDOR_MEMBER_DETAILS;
+            let before = fixture.card(&id);
+            assert!(before.extra.contains_key(key), "{before:?}");
+            spoil.add(bad.as_str(), flaw);
+
+            let renamed = group.vcard.replace("Club", "Team");
+            let base = with_base.then_some(Base {
+                vcard: &group.vcard,
+                on_conflict: OnConflict::KeepLocal,
+            });
+            sync.save_contact_since(base, &renamed, Some(&group.uid))
+                .unwrap();
+
+            let after = fixture.card(&id);
+            let case = format!("flaw {n}, base {with_base}");
+            assert_eq!(after.name.unwrap().full.as_deref(), Some("Team"), "{case}");
+            assert_eq!(after.members, before.members, "{case}");
+            assert_eq!(after.extra.get(key), before.extra.get(key), "{case}");
+        }
+    }
+}

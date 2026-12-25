@@ -836,7 +836,9 @@ fn merge_members(
     let is_group = states_group_kind(card.kind.as_deref());
     let (Some(base), Some(before)) = (base, before) else {
         if is_group {
+            let shown = member_keys(card);
             let kept = keep_unshown_members(client, account_id, current, card, &uids)?;
+            keep_unshown_details(current, card, &shown);
             let added = uids.unparsed.difference(&kept).cloned().collect();
             refuse_any_of(&added, &after)?;
         }
@@ -872,6 +874,35 @@ fn merge_members(
     }
     card.members = (!members.is_empty()).then_some(members);
     Ok(())
+}
+
+/// Gives each member of `card` that is not in `shown` its member details from
+/// `current`. The vCard cannot show such a member, so it has no details of its own.
+fn keep_unshown_details(current: &ContactCard, card: &mut ContactCard, shown: &BTreeSet<String>) {
+    let Some(stored) = current
+        .extra
+        .get(VENDOR_MEMBER_DETAILS)
+        .and_then(Value::as_object)
+    else {
+        return;
+    };
+    let unshown = card.members.iter().flatten().map(|(uid, _)| uid);
+    let kept: Map<String, Value> = unshown
+        .filter(|uid| !shown.contains(*uid))
+        .filter_map(|uid| Some((uid.clone(), stored.get(uid)?.clone())))
+        .collect();
+    if kept.is_empty() {
+        return;
+    }
+    let details = card
+        .extra
+        .entry(VENDOR_MEMBER_DETAILS.to_owned())
+        .or_insert_with(|| Value::Object(Map::new()));
+    if let Some(details) = details.as_object_mut() {
+        for (uid, detail) in kept {
+            details.entry(uid).or_insert(detail);
+        }
+    }
 }
 
 /// Add to `card` each member of `current` that names no card on the server,
