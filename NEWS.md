@@ -15,6 +15,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - A very large `COUNT` or `BYDAY` number in the time zone rule of an
   invitation no longer overflows. Before, the time of the event could be
   wrong by the offset of that rule.
+- An appointment that was in two calendars, or that another client had
+  moved to a different calendar, was deleted from every calendar when
+  you deleted it in one. Now it stays in the other calendar.
 - When you deleted an appointment that another client had deleted
   already, Evolution showed an error and kept the appointment. Offline,
   such a deletion stopped the upload of all later changes of the
