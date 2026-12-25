@@ -112,6 +112,17 @@ impl Client {
                 transfer.email_id
             ))
         })?;
+        // A move destroys a source that is in no other mailbox. Without
+        // `mailboxIds`, that choice cannot be made, so nothing is changed.
+        if transfer.delete_original
+            && transfer.from_mailbox_id.is_some()
+            && source.mailbox_ids.is_none()
+        {
+            return Err(Error::Protocol(format!(
+                "Email/get returned {} without mailboxIds",
+                transfer.email_id
+            )));
+        }
 
         let (destination_blob_id, path) = self.copy_or_fallback_blob(
             &transfer.from_account_id,

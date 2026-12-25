@@ -36,6 +36,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of the user while a push connection is open. The client never uses
   EventSource push on Cyrus.
 
+### Fixed
+- `Client::transfer_email_between_accounts` with `delete_original` and a
+  `from_mailbox_id` returns an error and changes nothing if the server gives
+  the source without `mailboxIds`. Before, it destroyed the source, also when
+  the source was in other mailboxes.
+
 ## [0.9.0] - 2026-12-22
 
 ### Changed
