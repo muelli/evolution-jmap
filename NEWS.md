@@ -12,6 +12,18 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 `0.8.2-rc3` (2026-12-22) is the third.
 `0.8.2-rc4` (2026-12-24) is the fourth.
 
+- When you pressed OK in the Change dialog of the Sharing page with no
+  change, a share for free/busy only became full read access, and a share
+  for your own events only became access to all events. Now an unchanged
+  choice keeps the share as it is.
+- When you added a delegate who had access already, for example to one
+  address book from the Sharing page, each kind that you left at "No
+  access" lost that access. Now Add changes only the kinds that you give
+  access.
+- When the Subscriptions page changed a calendar or address book but
+  could not read the list again, it said that the change failed and showed
+  the old value. Now it shows the new value and says that only the read
+  failed.
 - A settings page showed the reason of a server error as the server sent
   it. A character in it that changes the text direction could reorder the
   message. Now each page removes such characters, as the Sharing page did.
