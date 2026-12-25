@@ -1655,7 +1655,7 @@ pub fn names_a_uri(value: &str) -> bool {
 /// `CONFERENCE` line. Stripping trailing backslashes and exposed whitespace or
 /// ASCII controls keeps the line valid through `libical`, and keeps an
 /// unedited entry unchanged on save because the baseline is drawn the same way.
-fn safe_param_name(name: &str) -> Option<&str> {
+pub fn safe_param_name(name: &str) -> Option<&str> {
     let name = name
         .trim()
         .trim_end_matches(|c: char| c == '\\' || c.is_whitespace() || c.is_ascii_control());
