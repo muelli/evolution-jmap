@@ -933,4 +933,67 @@ mod tests {
             Some("\"a[+200B]b\"@example.org")
         );
     }
+    #[test]
+    fn visible_text_keeps_the_text_that_a_reader_sees() {
+        assert_eq!(
+            visible_text("Alice Liddell").as_deref(),
+            Some("Alice Liddell")
+        );
+    }
+
+    #[test]
+    fn visible_text_of_only_invisible_characters_is_none() {
+        assert_eq!(visible_text(""), None);
+        assert_eq!(visible_text("\u{200b}\u{feff}\u{ad}"), None);
+        assert_eq!(visible_text("\u{3164} \u{2800}"), None);
+    }
+
+    #[test]
+    fn visible_text_drops_the_invisible_characters_inside_a_word() {
+        assert_eq!(
+            visible_text("Al\u{ad}i\u{200b}c\u{2060}e\u{feff}").as_deref(),
+            Some("Alice")
+        );
+    }
+
+    /// Tag characters spell the region of a flag. With no flag, they only hide text.
+    #[test]
+    fn visible_text_keeps_tag_characters_only_after_a_flag() {
+        assert_eq!(
+            visible_text("Bob\u{e0041}\u{e007f}").as_deref(),
+            Some("Bob")
+        );
+        let scotland = "\u{1f3f4}\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f}";
+        assert_eq!(visible_text(scotland).as_deref(), Some(scotland));
+    }
+
+    /// The Persian script needs a joiner between two of its letters.
+    #[test]
+    fn visible_address_keeps_a_joiner_between_two_letters_of_a_script() {
+        let address = "\u{645}\u{200c}\u{6cc}@example.org";
+        assert_eq!(visible_address(address).as_deref(), Some(address));
+    }
+
+    /// A joiner beside an ASCII character, or at the start, joins no script letters.
+    #[test]
+    fn visible_address_marks_a_joiner_that_is_not_between_two_script_letters() {
+        for (address, shown) in [
+            (
+                "b\u{200c}\u{6cc}@example.org",
+                "b[U+200C]\u{6cc}@example.org",
+            ),
+            (
+                "\u{6cc}\u{200c}b@example.org",
+                "\u{6cc}[U+200C]b@example.org",
+            ),
+            ("b\u{200d}c@example.org", "b[U+200D]c@example.org"),
+            ("\u{200c}\u{6cc}@example.org", "[U+200C]\u{6cc}@example.org"),
+        ] {
+            assert_eq!(
+                visible_address(address).as_deref(),
+                Some(shown),
+                "{address:?}"
+            );
+        }
+    }
 }
