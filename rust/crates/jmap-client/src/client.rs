@@ -1609,6 +1609,7 @@ impl Client {
         let url = crate::eventsource::expand_url(template, types, false, 0);
         let headers = self
             .authorization_header()
+            .filter(|_| crate::url::may_carry_push_credentials(&self.session_url, &url))
             .map(|auth| vec![("Authorization".to_string(), auth)])
             .unwrap_or_default();
         let cancel = crate::transport::CancelFlag::default();

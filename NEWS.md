@@ -12,6 +12,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 `0.8.2-rc3` (2026-12-22) is the third.
 `0.8.2-rc4` (2026-12-24) is the fourth.
 
+- The connection for live updates sent your password or token to the
+  address that the server named for it, also when that address was on
+  another server. Now it sends them only to the address of your account,
+  as the other requests do.
 - A message that you saved offline, for example a draft, was lost when
   you moved it after the reconnect but before it was sent to the server.
   Now the move sends the message first.

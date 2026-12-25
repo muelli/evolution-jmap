@@ -614,7 +614,8 @@ impl WebSocketConnection {
 
         // Determine if credentials may be attached to the upgrade request.
         let http_equivalent = to_http_equivalent_url(&url);
-        let may_carry = crate::url::may_carry_credentials(client.session_url(), &http_equivalent);
+        let may_carry =
+            crate::url::may_carry_push_credentials(client.session_url(), &http_equivalent);
 
         let auth_header = if may_carry {
             client.authorization_header()
@@ -1724,7 +1725,8 @@ impl WebSocketPushSubscription {
             .map_err(|e| Error::Transport(format!("invalid websocket uri: {e}")))?;
 
         let http_equivalent = to_http_equivalent_url(&url);
-        let may_carry = crate::url::may_carry_credentials(client.session_url(), &http_equivalent);
+        let may_carry =
+            crate::url::may_carry_push_credentials(client.session_url(), &http_equivalent);
 
         let mut headers = Vec::new();
         if may_carry && let Some(auth) = client.authorization_header() {

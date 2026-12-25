@@ -229,7 +229,7 @@ impl WsTransportInner {
             .unwrap_or_else(PoisonError::into_inner)
             .session_url
             .clone();
-        if crate::url::may_carry_credentials(&session_url, target_http_url) {
+        if crate::url::may_carry_push_credentials(&session_url, target_http_url) {
             self.authorization
                 .read()
                 .unwrap_or_else(PoisonError::into_inner)

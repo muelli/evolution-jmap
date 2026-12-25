@@ -264,6 +264,16 @@ pub(crate) fn may_carry_credentials(session_url: &str, endpoint: &str) -> bool {
         || (!on_tls(session_url) && same_origin(session_url, endpoint))
 }
 
+/// Whether a push endpoint may receive the credentials of `session_url`.
+///
+/// The endpoint must also be on the origin of `session_url`, as for the API calls.
+/// A loopback endpoint of a loopback `session_url` may use another port.
+pub(crate) fn may_carry_push_credentials(session_url: &str, endpoint: &str) -> bool {
+    may_carry_credentials(session_url, endpoint)
+        && (same_origin(session_url, endpoint)
+            || (is_loopback(session_url) && is_loopback(endpoint)))
+}
+
 #[cfg(any(test, feature = "transport-ureq"))]
 /// Whether `url` starts with an RFC 3986 URI scheme (`ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ) ":"`).
 fn has_uri_scheme(url: &str) -> bool {
@@ -327,8 +337,8 @@ mod tests {
 
     use super::{
         downgrades, encode_template_value, has_userinfo, is_loopback, may_carry_credentials,
-        origin, origin_of, rebase_origin, redact_url, resolve_redirect, same_origin,
-        split_http_scheme,
+        may_carry_push_credentials, origin, origin_of, rebase_origin, redact_url, resolve_redirect,
+        same_origin, split_http_scheme,
     };
 
     #[test]
@@ -357,6 +367,35 @@ mod tests {
         ] {
             assert!(!is_loopback(url), "{url} should not be loopback");
         }
+    }
+
+    #[test]
+    fn push_credentials_stay_on_the_session_origin() {
+        let session = "https://mail.example.org/.well-known/jmap";
+        assert!(may_carry_push_credentials(
+            session,
+            "https://mail.example.org:443/events"
+        ));
+        assert!(may_carry_push_credentials(
+            session,
+            "https://MAIL.example.org./ws"
+        ));
+        for endpoint in [
+            "https://other.example.net/events",
+            "https://mail.example.org:8443/events",
+            "http://mail.example.org/events",
+            "http://127.0.0.1:8080/events",
+        ] {
+            assert!(!may_carry_push_credentials(session, endpoint), "{endpoint}");
+        }
+        assert!(may_carry_push_credentials(
+            "http://127.0.0.1:8080",
+            "http://localhost:9000/ws"
+        ));
+        assert!(!may_carry_push_credentials(
+            "http://127.0.0.1:8080",
+            "https://other.example.net/ws"
+        ));
     }
 
     #[test]
