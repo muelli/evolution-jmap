@@ -65,7 +65,8 @@
 //!   empty patch and deletes what was not shown. Thus, if a server override fails
 //!   [`sends_recurrence_override`], the save does not touch the property. The
 //!   same applies when an override from the *save* holds a value that the save
-//!   cannot send, as for the series' `timeZone`.
+//!   cannot send, as for the series' `timeZone`. Otherwise the save patches
+//!   each changed instance under its own key. See `diff_overrides`.
 //! - **`timeZones` is not compared: the save only adds to it.** The map defines the
 //!   identifiers that the event uses. A server entry can hold a `url`, a
 //!   `validUntil` or `aliases`, and a `VTIMEZONE` has no space for them. Thus the
@@ -106,7 +107,7 @@ use serde_json::{Map, Value, json};
 /// can see.
 pub fn diff(current: &CalendarEvent, edited: &CalendarEvent) -> Map<String, Value> {
     let mut patch = diff_mapped(current, edited);
-    diff_time_zones(&mut patch, current, edited);
+    complete(&mut patch, current, edited);
     patch
 }
 
@@ -359,20 +360,35 @@ pub(crate) fn diff_time_zones(
     edited: &CalendarEvent,
 ) {
     let mut wanted: BTreeMap<String, Value> = BTreeMap::new();
-    for property in ["timeZone", "recurrenceOverrides"] {
-        let Some(value) = patch.get(property) else {
-            continue;
-        };
+    for property in ["timeZone", OVERRIDES] {
+        // The entries of the property: the property itself, or one entry for
+        // each instance.
+        let paths: Vec<String> = patch
+            .keys()
+            .filter(|path| {
+                path.as_str() == property
+                    || (property == OVERRIDES && path.starts_with(&format!("{OVERRIDES}/")))
+            })
+            .cloned()
+            .collect();
         // The zone of the series, or the zone of each override. `timeZone` is a
-        // string and `recurrenceOverrides` is a map of patches, so the shape tells
-        // them apart. A `null` removes the property and names no zone.
-        let named: BTreeSet<String> = match value.as_object() {
-            Some(overrides) => overrides
-                .values()
-                .filter_map(|instance| custom_zone(instance.get("timeZone")))
-                .collect(),
-            None => custom_zone(Some(value)).into_iter().collect(),
-        };
+        // string, an instance is a patch object, and `recurrenceOverrides` is a
+        // map of them, so the shape tells them apart. A `null` names no zone.
+        let named: BTreeSet<String> = paths
+            .iter()
+            .filter_map(|path| patch.get(path))
+            .flat_map(|value| match value.as_object() {
+                Some(_) if property == "timeZone" => Vec::new(),
+                Some(object) if object.values().all(Value::is_object) && !object.is_empty() => {
+                    object
+                        .values()
+                        .filter_map(|instance| custom_zone(instance.get("timeZone")))
+                        .collect()
+                }
+                Some(instance) => custom_zone(instance.get("timeZone")).into_iter().collect(),
+                None => custom_zone(Some(value)).into_iter().collect(),
+            })
+            .collect();
         // The document defines each identifier that it lets into the patch, so
         // these lookups succeed. If one fails, remove the property from the
         // patch, as for a zone that the document cannot name. A reference to no
@@ -381,7 +397,9 @@ pub(crate) fn diff_time_zones(
             .iter()
             .any(|tzid| time_zone_definition(edited, tzid).is_none())
         {
-            patch.remove(property);
+            for path in paths {
+                patch.remove(&path);
+            }
             continue;
         }
         for tzid in named {
@@ -1126,14 +1144,16 @@ fn diff_recurrence(
     );
 }
 
-/// Replaces the separately named instances whole or not at all. The function
+/// Patches the separately named instances one instance at a time. The function
 /// does not touch them when either side holds an override that the component
 /// cannot carry.
 ///
 /// The main use is the deletion of one occurrence of a recurring event. It reaches
 /// EDS as an `EXDATE` on the component and must reach the server as an `excluded`
-/// override. The removal of that line is a restore: `"recurrenceOverrides": null`,
-/// because the removal of a property restores its default (no named instances).
+/// override. Each changed instance gets the entry `recurrenceOverrides/<id>`, so
+/// an instance that only a different client changed keeps its value. The removal
+/// of that line is a restore: the entry is `null`. [`complete`] joins the entries
+/// when the server's event has no instances.
 fn diff_overrides(
     patch: &mut Map<String, Value>,
     current: &CalendarEvent,
@@ -1164,19 +1184,88 @@ fn diff_overrides(
         return;
     }
     let edited_overrides = overrides_to_send(current, edited);
-    if non_empty_map(baseline.recurrence_overrides.as_ref())
-        == non_empty_map(edited_overrides.as_ref())
-    {
-        return;
+    let was = non_empty_map(baseline.recurrence_overrides.as_ref());
+    let now = non_empty_map(edited_overrides.as_ref());
+    let keys: BTreeSet<&String> = was
+        .into_iter()
+        .chain(now)
+        .flat_map(BTreeMap::keys)
+        .collect();
+    for key in keys {
+        let before = was.and_then(|map| map.get(key));
+        let after = now.and_then(|map| map.get(key));
+        if before != after {
+            patch.insert(
+                format!("{OVERRIDES}/{}", escaped(key)),
+                after.cloned().unwrap_or(Value::Null),
+            );
+        }
     }
-    patch.insert(
-        "recurrenceOverrides".to_owned(),
-        match non_empty_map(edited_overrides.as_ref()) {
-            // Serialising a map of JSON objects cannot fail.
-            Some(overrides) => serde_json::to_value(overrides).unwrap_or(Value::Null),
-            None => Value::Null,
-        },
-    );
+}
+
+const OVERRIDES: &str = "recurrenceOverrides";
+
+/// Makes the patch of [`diff_mapped`] ready to send: one entry for the
+/// `recurrenceOverrides` of an event that has none, and the zone definitions.
+pub(crate) fn complete(
+    patch: &mut Map<String, Value>,
+    current: &CalendarEvent,
+    edited: &CalendarEvent,
+) {
+    match &current.recurrence_overrides {
+        None => whole_overrides(patch),
+        Some(held) => no_overrides_left(patch, held),
+    }
+    diff_time_zones(patch, current, edited);
+}
+
+/// Replaces the entries that remove each instance of the server with one
+/// `"recurrenceOverrides": null`, the default (no named instances).
+fn no_overrides_left(patch: &mut Map<String, Value>, held: &BTreeMap<String, Value>) {
+    let paths: Vec<String> = held
+        .keys()
+        .map(|key| format!("{OVERRIDES}/{}", escaped(key)))
+        .collect();
+    let prefix = format!("{OVERRIDES}/");
+    let only_removals = patch
+        .iter()
+        .filter(|(path, _)| path.starts_with(&prefix))
+        .all(|(path, value)| value.is_null() && paths.contains(path));
+    if !paths.is_empty()
+        && only_removals
+        && paths
+            .iter()
+            .all(|path| patch.get(path) == Some(&Value::Null))
+    {
+        for path in &paths {
+            patch.remove(path);
+        }
+        patch.insert(OVERRIDES.to_owned(), Value::Null);
+    }
+}
+
+/// Joins the entries for single instances into one `recurrenceOverrides` entry.
+///
+/// RFC 8620 §5.3: the parent of a patch path must exist. An event with no
+/// instances has no instance to remove, so a `null` entry is dropped.
+fn whole_overrides(patch: &mut Map<String, Value>) {
+    let prefix = format!("{OVERRIDES}/");
+    let keys: Vec<String> = patch
+        .keys()
+        .filter(|path| path.starts_with(&prefix))
+        .cloned()
+        .collect();
+    let mut instances = Map::new();
+    for path in keys {
+        let value = patch.remove(&path).unwrap_or(Value::Null);
+        if !value.is_null() {
+            let key = path[prefix.len()..].replace("~1", "/").replace("~0", "~");
+            instances.insert(key, value);
+        }
+    }
+    if !instances.is_empty() {
+        patch.insert(OVERRIDES.to_owned(), Value::Object(instances));
+    }
 }
 
 /// The overrides of the save, without the `CLASS:PUBLIC` that the editor writes
@@ -1449,7 +1538,7 @@ pub(crate) fn conflict_unit(path: &str, value: &Value, event: &CalendarEvent) ->
             }
             unit
         }
-        "locations" | "virtualLocations" | "links" => path.to_owned(),
+        "locations" | "virtualLocations" | "links" | OVERRIDES => path.to_owned(),
         _ => property.to_owned(),
     }
 }
@@ -1626,5 +1715,50 @@ mod tests {
     fn a_pin_that_names_no_position_is_compared_as_text() {
         assert!(same_pin(Some("geo:a,b"), Some("geo:a,b")));
         assert!(!same_pin(Some("geo:a,b"), Some("geo:a,c")));
+    }
+
+    #[test]
+    fn an_empty_map_of_instances_gets_no_null_from_a_patch_without_instances() {
+        let mut patch = Map::from_iter([("title".to_owned(), json!("a"))]);
+        no_overrides_left(&mut patch, &BTreeMap::new());
+        assert_eq!(patch, Map::from_iter([("title".to_owned(), json!("a"))]));
+    }
+
+    #[test]
+    fn the_removal_of_each_instance_of_the_server_is_one_null() {
+        let held = BTreeMap::from([
+            ("2026-01-16T09:00:00".to_owned(), json!({"excluded": true})),
+            ("2026-01-17T09:00:00".to_owned(), json!({"title": "b"})),
+        ]);
+        let mut both = Map::from_iter([
+            (format!("{OVERRIDES}/2026-01-16T09:00:00"), Value::Null),
+            (format!("{OVERRIDES}/2026-01-17T09:00:00"), Value::Null),
+        ]);
+        no_overrides_left(&mut both, &held);
+        assert_eq!(both, Map::from_iter([(OVERRIDES.to_owned(), Value::Null)]));
+        // One instance stays on the server, so each removal stays an entry.
+        let mut one = Map::from_iter([(format!("{OVERRIDES}/2026-01-16T09:00:00"), Value::Null)]);
+        no_overrides_left(&mut one, &held);
+        assert_eq!(one.len(), 1);
+        assert!(one.contains_key(&format!("{OVERRIDES}/2026-01-16T09:00:00")));
+    }
+
+    #[test]
+    fn instances_of_an_event_with_no_instances_are_one_entry() {
+        let mut patch = Map::from_iter([
+            (
+                format!("{OVERRIDES}/2026-01-16T09:00:00"),
+                json!({"excluded": true}),
+            ),
+            (format!("{OVERRIDES}/a~1b~0c"), Value::Null),
+        ]);
+        whole_overrides(&mut patch);
+        assert_eq!(
+            patch,
+            Map::from_iter([(
+                OVERRIDES.to_owned(),
+                json!({"2026-01-16T09:00:00": {"excluded": true}})
+            )])
+        );
     }
 }

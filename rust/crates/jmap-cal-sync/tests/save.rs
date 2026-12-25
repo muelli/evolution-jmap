@@ -2411,9 +2411,10 @@ fn an_occurrence_in_another_room_survives_an_edit_to_another_occurrence() {
         Some(
             [
                 ("2026-01-16T09:00:00".to_owned(), json!({"excluded": true})),
+                // The save does not send an instance that it did not change.
                 (
                     "2026-01-20T09:00:00".to_owned(),
-                    json!({"locations": {"l1": {"@type": "Location", "name": "Room B"}}}),
+                    json!({"locations/l1/name": "Room B"}),
                 )
             ]
             .into()

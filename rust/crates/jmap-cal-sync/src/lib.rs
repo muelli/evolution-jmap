@@ -102,7 +102,7 @@ impl ObjectKind for Events {
     }
 
     fn complete(patch: &mut Map<String, Value>, current: &CalendarEvent, edited: &CalendarEvent) {
-        patch::diff_time_zones(patch, current, edited);
+        patch::complete(patch, current, edited);
     }
 
     /// A guest is a unit of its own, named by address, because the server sets
