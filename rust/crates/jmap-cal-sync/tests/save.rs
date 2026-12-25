@@ -7104,3 +7104,38 @@ fn deleting_an_occurrence_works_beside_an_answer_for_one_occurrence() {
         Some(&json!({"participants/g1/participationStatus": "accepted"})),
     );
 }
+
+#[test]
+fn the_first_deleted_occurrence_is_sent_as_a_map_and_the_second_as_an_entry() {
+    let fixture = Fixture::start();
+    let id = seed_daily(&fixture);
+    let current = fixture.event(&id);
+    assert_eq!(current.recurrence_overrides, None);
+    let mut edited = current.clone();
+    edited.recurrence_overrides =
+        Some([("2026-01-16T09:00:00".to_owned(), json!({"excluded": true}))].into());
+
+    // RFC 8620 section 5.3: the parent of a patch path must exist.
+    let first = jmap_cal_sync::patch::diff(&current, &edited);
+    assert_eq!(
+        first.get("recurrenceOverrides"),
+        Some(&json!({"2026-01-16T09:00:00": {"excluded": true}})),
+        "{first:?}"
+    );
+    assert_eq!(first.len(), 1, "{first:?}");
+
+    let mut twice = edited.clone();
+    twice
+        .recurrence_overrides
+        .as_mut()
+        .unwrap()
+        .insert("2026-01-17T09:00:00".to_owned(), json!({"excluded": true}));
+    let second = jmap_cal_sync::patch::diff(&edited, &twice);
+    assert_eq!(
+        second,
+        serde_json::Map::from_iter([(
+            "recurrenceOverrides/2026-01-17T09:00:00".to_owned(),
+            json!({"excluded": true})
+        )])
+    );
+}
