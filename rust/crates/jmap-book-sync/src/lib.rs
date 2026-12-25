@@ -656,7 +656,10 @@ fn resolve_inline_photos(
 /// was deleted, or it was never a card) is dropped: there is no id to give EDS
 /// for it. A later save keeps it on the server (see [`keep_unshown_members`]).
 ///
-/// A cancelled lookup is an error, so that a stopped sync does not drop a member.
+/// A failed lookup is an error, so that the listing does not hide a member.
+/// EDS stores a listing that succeeds and does not ask again for a card that
+/// did not change. Only a lasting refusal (see [`is_lasting_refusal`]) drops
+/// the member, so that the other cards still arrive.
 fn resolve_member_ids(
     client: &Client,
     account_id: &Id,
@@ -675,8 +678,8 @@ fn resolve_member_ids(
         let filter = jmap_proto::contacts::ContactCardQueryFilter::default().uid(uid.clone());
         let ids = match client.contact_query_every_id(account_id, filter) {
             Ok(ids) => ids,
-            Err(jmap_client::Error::Cancelled) => return Err(jmap_client::Error::Cancelled.into()),
-            Err(_) => continue,
+            Err(error) if is_lasting_refusal(&error) => continue,
+            Err(error) => return Err(error.into()),
         };
         if let Some(id) = ids.into_iter().next() {
             uid_to_id.insert(uid, id.to_string());
@@ -686,6 +689,20 @@ fn resolve_member_ids(
     card.members = (!resolved.is_empty()).then_some(resolved);
     rekey_member_details(&mut card, &uid_to_id);
     Ok(card)
+}
+
+/// True for a method error that the server gives again for the same query
+/// (RFC 8620 section 3.6.2, RFC 8620 section 5.5 for `unsupportedFilter`).
+fn is_lasting_refusal(error: &jmap_client::Error) -> bool {
+    use jmap_proto::error::method::{
+        FORBIDDEN, INVALID_ARGUMENTS, UNKNOWN_METHOD, UNSUPPORTED_FILTER,
+    };
+    matches!(
+        error,
+        jmap_client::Error::Method(error)
+            if [UNSUPPORTED_FILTER, INVALID_ARGUMENTS, UNKNOWN_METHOD, FORBIDDEN]
+                .contains(&error.error_type.as_str())
+    )
 }
 
 /// Rewrites `VENDOR_MEMBER_DETAILS`'s keys with `map` (old key to new key), the
