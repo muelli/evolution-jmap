@@ -930,6 +930,50 @@ fn a_read_over_http_while_websocket_is_down_moves_to_the_websocket_when_it_retur
 }
 
 #[test]
+fn a_write_over_http_while_websocket_is_down_stays_on_http_when_it_returns() {
+    let server = MockServer::builder().with_websocket().start();
+    let account_id = server.account_id();
+    let client = Client::builder()
+        .timeout(Duration::from_secs(8))
+        .websocket_config(fast_ws_config())
+        .connect(server.origin(), Credentials::none())
+        .expect("connect");
+    let mut sub = client.unified_push(&["Mailbox"]).expect("push");
+    server.wait_for_websocket_push_subscriber(Duration::from_secs(2));
+    take_websocket_down(&server, &client);
+
+    // The server creates the mailbox, but its HTTP answer waits.
+    let hold = server.hold_next_method_at("Mailbox/set", jmap_mock::HoldPoint::BeforeResponse);
+    let result = thread::scope(|scope| {
+        scope.spawn(|| {
+            hold.wait_until_held(Duration::from_secs(2));
+            server.set_websocket_upgrade_fault(None);
+            assert!(
+                wait_until(Duration::from_secs(2), || {
+                    client.transport_mode() == TransportMode::WebSocket
+                }),
+                "the WebSocket must come back"
+            );
+            // A client that sends the write again does it in this time.
+            thread::sleep(Duration::from_millis(300));
+            hold.release();
+        });
+        client.mailbox_create(&account_id, &Mailbox::new("Once"))
+    });
+
+    result.expect("the HTTP answer of the write must arrive");
+    let named_once = client
+        .mailbox_get(&account_id)
+        .expect("mailboxes")
+        .list
+        .iter()
+        .filter(|mailbox| mailbox.name == "Once")
+        .count();
+    assert_eq!(named_once, 1, "the write went again over the WebSocket");
+    sub.stop();
+}
+
+#[test]
 fn a_read_that_fails_while_websocket_is_down_logs_at_debug() {
     let server = MockServer::builder().with_websocket().start();
     let account_id = server.account_id();
