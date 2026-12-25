@@ -217,6 +217,7 @@ use jmap_backend_core::trampoline::guard_bool;
 use jmap_mail_sync::{Filing, KeywordChange, OtherAccount};
 use jmap_proto::Id;
 
+use crate::append::replay_append;
 use crate::changes::Changes;
 use crate::connect::StoreError;
 use crate::folder::{JmapFolder, folder_type, parent_store};
@@ -342,6 +343,24 @@ unsafe extern "C" fn transfer_messages_to_sync(
                 let Some(uid) = uid else {
                     continue;
                 };
+                // A row that waits for its own upload names no message on the
+                // server yet. Send the upload first, and file the new message.
+                let uploaded = match replay_append(source, summary, uid) {
+                    Ok(Some(new_uid)) => {
+                        camel_folder_summary_remove_uid(summary, uid.as_ptr());
+                        if let (Ok(old), Ok(new)) = (uid.to_str(), new_uid.to_str()) {
+                            changes.remove(old);
+                            changes.add(new);
+                        }
+                        Some(new_uid)
+                    }
+                    Ok(None) => None,
+                    Err(problem) => {
+                        failure.get_or_insert(problem);
+                        continue;
+                    }
+                };
+                let uid = uploaded.as_deref().unwrap_or(uid);
                 let filed = file_message(source, summary, uid, &filing, moving);
                 // A message that is not on the server is also not in this
                 // folder, for a copy and for a move. A queued filing stays in
