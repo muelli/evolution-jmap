@@ -22,6 +22,11 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   address that the server named for it, also when that address was on
   another server. Now it sends them only to the address of your account,
   as the other requests do.
+- When you deleted one occurrence of a repeating event, a change that
+  another client had made to a different occurrence was undone, or your
+  deletion was dropped. Now each occurrence is saved on its own.
+- The deletion of an occurrence was not saved, with no error, when you
+  had answered a different occurrence of the same meeting. Now it is saved.
 - A message that you saved offline, for example a draft, was lost when
   you moved it after the reconnect but before it was sent to the server.
   Now the move sends the message first.
