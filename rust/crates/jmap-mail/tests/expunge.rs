@@ -49,6 +49,7 @@ use std::ffi::CString;
 use std::ptr;
 
 use common::Account;
+use common::array::StringArray;
 use common::signals::{Context, emissions, watch};
 use common::sync_against;
 use eds_sys::compat::{summary_dup_uids, summary_free_uids};
@@ -56,10 +57,11 @@ use eds_sys::{
     CAMEL_MESSAGE_DELETED, CamelFolder, CamelFolderClass, camel_folder_expunge_sync,
     camel_folder_get_folder_summary, camel_folder_get_message_count,
     camel_folder_refresh_info_sync, camel_folder_summary_get, camel_folder_synchronize_sync,
-    camel_message_info_get_flags, camel_message_info_set_flags,
+    camel_folder_transfer_messages_to_sync, camel_message_info_get_flags,
+    camel_message_info_set_flags,
 };
 use gio_sys::{G_IO_ERROR_CANCELLED, g_cancellable_cancel, g_cancellable_new, g_io_error_quark};
-use glib_sys::{GError, GFALSE};
+use glib_sys::{GError, GFALSE, GTRUE};
 use gobject_sys::{g_object_unref, g_type_class_ref, g_type_class_unref};
 use jmap_client::{Client, Credentials};
 use jmap_mail::folder::folder_type;
@@ -95,6 +97,7 @@ struct Fixture {
     /// account. A dropped account leaves the folder pointing at nothing.
     _account: Account,
     inbox: *mut CamelFolder,
+    inbox_id: Id,
     archive_id: Id,
     /// The mailbox with the `trash` role, if the account has one.
     trash_id: Option<Id>,
@@ -115,7 +118,7 @@ impl Fixture {
     fn seeded(with_trash: bool) -> Self {
         let server = MockServer::builder().start();
         let account_id = server.account_id();
-        let (archive_id, trash_id, uids) = {
+        let (inbox_id, archive_id, trash_id, uids) = {
             let state = server.state();
             let mut state = state.lock().unwrap();
             let account = state.account_mut(&account_id).unwrap();
@@ -134,7 +137,7 @@ impl Fixture {
                     ))
                 })
                 .collect();
-            (archive_id, trash_id, uids)
+            (inbox_id, archive_id, trash_id, uids)
         };
 
         let account = Account::open();
@@ -157,10 +160,15 @@ impl Fixture {
             server,
             _account: account,
             inbox,
+            inbox_id,
             archive_id,
             trash_id,
             uids,
         }
+    }
+
+    fn inbox_id(&self) -> &Id {
+        &self.inbox_id
     }
 
     fn trash_id(&self) -> &Id {
@@ -811,6 +819,49 @@ fn expunging_the_trash_removes_every_message_in_it() {
     assert!(
         fixture.holds(fixture.uid()),
         "mail outside the trash is not touched"
+    );
+}
+
+#[test]
+fn an_emptied_trash_keeps_a_message_whose_move_out_of_it_waits() {
+    // The user moves a message out of the trash while offline, and empties
+    // the trash after the reconnect but before the queued move is sent.
+    let fixture = Fixture::with_trash();
+    let rescued = fixture.seed_into_trash("Rescued");
+    let trash = fixture.open_trash();
+    assert!(fixture._account.jmap().drop_connection());
+    let uids = StringArray::of(&[rescued.as_str()]);
+    let mut error: *mut GError = ptr::null_mut();
+    // SAFETY: two live folders of ours, a uid array that outlives the call,
+    // no out-parameter for the new uids, and a writable error that is NULL.
+    let queued = unsafe {
+        camel_folder_transfer_messages_to_sync(
+            trash.0,
+            uids.as_ptr(),
+            fixture.inbox,
+            GTRUE,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            &mut error,
+        )
+    };
+    Expunged::new(queued, error).expect_ok();
+    fixture.reconnect();
+
+    expunge_of(trash.0).expect_ok();
+
+    assert!(
+        fixture.holds(&rescued),
+        "Empty Trash destroyed a message whose move out of the trash still waits"
+    );
+    synchronize_of(trash.0, false).expect_ok();
+    assert_eq!(
+        fixture
+            .mailboxes_on_server(&rescued)
+            .keys()
+            .collect::<Vec<_>>(),
+        vec![fixture.inbox_id()],
+        "the queued move did not land after the emptied trash"
     );
 }
 
