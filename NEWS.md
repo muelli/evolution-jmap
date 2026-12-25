@@ -12,6 +12,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 `0.8.2-rc3` (2026-12-22) is the third.
 `0.8.2-rc4` (2026-12-24) is the fourth.
 
+- An appointment that was in two calendars, or that another client had
+  moved to a different calendar, was deleted from every calendar when
+  you deleted it in one. Now it stays in the other calendar.
 - When you deleted an appointment that another client had deleted
   already, Evolution showed an error and kept the appointment. Offline,
   such a deletion stopped the upload of all later changes of the

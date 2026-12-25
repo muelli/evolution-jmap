@@ -340,3 +340,80 @@ fn removing_an_event_that_is_already_gone_succeeds() {
         .remove_component_with(id.as_str(), jmap_cal_sync::Itip::Suppress)
         .unwrap();
 }
+
+/// A delete in one calendar takes the event out of that calendar only. The
+/// other calendar keeps it.
+#[test]
+fn removing_an_event_that_is_also_in_another_calendar_keeps_it_there() {
+    let fixture = Fixture::start();
+    let id = fixture.seed(&fixture.ours, "Standup", "2026-01-15T09:00:00");
+    fixture.patch(
+        &id,
+        json!({"calendarIds": {fixture.ours.to_string(): true, fixture.theirs.to_string(): true}}),
+    );
+    let sync = fixture.sync();
+
+    sync.remove_component(id.as_str()).unwrap();
+
+    assert_eq!(
+        fixture.event(&id).calendar_ids,
+        Some(BTreeMap::from([(fixture.theirs.clone(), true)])),
+        "the delete in one calendar destroyed the event in the other"
+    );
+    assert!(sync.list_existing().unwrap().1.is_empty());
+}
+
+/// Another client moved the event to a different calendar before the delete
+/// arrived. The delete must not destroy it there.
+#[test]
+fn removing_an_event_that_another_client_moved_keeps_it() {
+    let fixture = Fixture::start();
+    let id = fixture.seed(&fixture.ours, "Standup", "2026-01-15T09:00:00");
+    let sync = fixture.sync();
+    fixture.patch(
+        &id,
+        json!({"calendarIds": {fixture.theirs.to_string(): true}}),
+    );
+
+    let asked = fixture.server.method_calls().len();
+    sync.remove_component(id.as_str()).unwrap();
+    let calls = fixture.server.method_calls().split_off(asked);
+
+    assert_eq!(
+        fixture.event(&id).calendar_ids,
+        Some(BTreeMap::from([(fixture.theirs.clone(), true)])),
+        "the delete destroyed an event of another calendar"
+    );
+    assert!(
+        !calls.iter().any(|call| call == "CalendarEvent/set"),
+        "the event is not in this calendar, so nothing is written: {calls:?}"
+    );
+}
+
+/// A `false` entry names no calendar that holds the event (RFC 8620 1.5 has
+/// only `true` values). The delete destroys the event.
+#[test]
+fn removing_an_event_whose_other_calendar_entry_is_false_destroys_it() {
+    let fixture = Fixture::start();
+    let id = fixture.seed(&fixture.ours, "Standup", "2026-01-15T09:00:00");
+    fixture.set_calendar_ids(
+        &id,
+        BTreeMap::from([
+            (fixture.ours.clone(), true),
+            (fixture.theirs.clone(), false),
+        ]),
+    );
+    let sync = fixture.sync();
+
+    sync.remove_component(id.as_str()).unwrap();
+
+    assert!(
+        fixture
+            .client()
+            .event_get(&fixture.account_id, std::slice::from_ref(&id))
+            .unwrap()
+            .list
+            .is_empty(),
+        "the event is still on the server"
+    );
+}

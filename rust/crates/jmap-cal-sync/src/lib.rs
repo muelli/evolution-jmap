@@ -1188,6 +1188,9 @@ impl CalSync {
             schedule,
             "removing calendar event"
         );
+        if let Some(left) = self.leave_other_calendars(uid) {
+            return left;
+        }
         match self
             .client
             .event_destroy_with_scheduling(&self.account_id, &Id::from(uid), schedule)
@@ -1218,6 +1221,39 @@ impl CalSync {
                 Err(refused(error, schedule, None, None))
             }
         }
+    }
+
+    /// Takes the event `uid` out of this calendar only, when another calendar
+    /// also holds it. `None` when no other calendar holds it, or when the read
+    /// fails: then the caller destroys the event.
+    fn leave_other_calendars(&self, uid: &str) -> Option<Result<(), SyncError>> {
+        let event = self.fetch(uid).ok()?;
+        let calendar_ids = event.calendar_ids.as_ref()?;
+        if !calendar_ids
+            .iter()
+            .any(|(id, &held)| held && *id != self.calendar_id)
+        {
+            return None;
+        }
+        // Another client moved the event: it is not in this calendar now.
+        if calendar_ids.get(&self.calendar_id) != Some(&true) {
+            return Some(Ok(()));
+        }
+        let patch = serde_json::json!({ format!("calendarIds/{}", self.calendar_id): null });
+        Some(
+            self.client
+                .event_update(&self.account_id, &Id::from(uid), patch)
+                .map_err(|error| {
+                    tracing::warn!(
+                        account_id = self.account_id.as_str(),
+                        calendar_id = self.calendar_id.as_str(),
+                        uid,
+                        %error,
+                        "taking the event out of this calendar failed"
+                    );
+                    SyncError::from(error)
+                }),
+        )
     }
 
     /// Whether this account organises the event `uid`. False when the server does not have it.
