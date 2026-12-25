@@ -765,9 +765,11 @@ fn an_added_member_that_names_no_card_stays_with_its_name_and_address() {
 
 /// An added member that names no card and has no address cannot stay in the
 /// list in any form. The save fails and the list on the server stays the same.
+/// With no base, such a line can be an old member: see
+/// `a_rename_with_no_base_keeps_a_member_with_no_address_whose_card_was_deleted`.
 #[test]
 fn an_added_member_with_no_card_and_no_address_refuses_the_save() {
-    for case in ["create", "no base", "base"] {
+    for case in ["create", "base"] {
         let fixture = Fixture::start();
         let sync = fixture.sync();
         let vera = fixture.seed(&fixture.ours, "Vera Oldenburg", "vera@example.com");
@@ -841,4 +843,30 @@ fn an_added_member_with_the_address_of_a_bare_member_adds_no_second_entry() {
             "{case}"
         );
     }
+}
+
+/// With no base, a vCard line can be an old member whose card another client
+/// deleted after the last load. A rename keeps that member, also when it has
+/// no address, and does not fail.
+#[test]
+fn a_rename_with_no_base_keeps_a_member_with_no_address_whose_card_was_deleted() {
+    let fixture = Fixture::start_with(jmap_mock::MockServer::builder().contact_members_any_uid());
+    let sync = fixture.sync();
+    let vera = fixture.seed(&fixture.ours, "Vera Oldenburg", "vera@example.com");
+    let vera_uid = fixture.card(&vera).uid.unwrap();
+    let created = sync
+        .save_contact(&group_vcard("Club", &[vera.as_str()]), None)
+        .unwrap();
+    let shown = sync.load_contact(&created.uid).unwrap().vcard;
+    fixture
+        .client()
+        .contact_destroy(&fixture.account_id, &vera)
+        .unwrap();
+
+    sync.save_contact(&shown.replace("Club", "Team"), Some(&created.uid))
+        .unwrap();
+
+    let stored = fixture.card(&Id::from(created.uid.as_str()));
+    assert_eq!(member_keys(&stored), [vera_uid].into());
+    assert_eq!(stored.name.unwrap().full.as_deref(), Some("Team"));
 }

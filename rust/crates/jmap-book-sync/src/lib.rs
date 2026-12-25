@@ -200,7 +200,8 @@ impl BookSync {
             refuse_any_of(&uids.unparsed, &members)?;
             let details = member_details(&card);
             uids.rekey(&mut card);
-            keep_as_bare_members(None, &mut card, &details, &uids.unresolved(&members))?;
+            let unresolved = uids.unresolved(&members);
+            keep_as_bare_members(None, &mut card, &details, &unresolved, true)?;
             card.id = None;
             if card.uid.as_deref().is_none_or(is_eds_local_uid) {
                 card.uid = Some(new_uid());
@@ -887,7 +888,8 @@ fn merge_members(
             refuse_any_of(&added, &after)?;
             let mut unresolved = uids.unresolved(&after);
             unresolved.retain(|key| !kept.contains(&Id::from(key.as_str())));
-            keep_as_bare_members(Some(current), card, &details, &unresolved)?;
+            // The vCard can name an old member, so a missing address is no refusal.
+            keep_as_bare_members(Some(current), card, &details, &unresolved, false)?;
         }
         return Ok(());
     };
@@ -933,7 +935,7 @@ fn merge_members(
     let shown = member_keys(card);
     card.members = (!members.is_empty()).then_some(members);
     keep_unshown_details(current, card, &shown);
-    keep_as_bare_members(Some(current), card, &details, &unresolved)
+    keep_as_bare_members(Some(current), card, &details, &unresolved, true)
 }
 
 /// The member details of `card`, keyed as its `members` are.
@@ -949,14 +951,16 @@ fn member_details(card: &ContactCard) -> Map<String, Value> {
 /// address from `details`. `members` cannot hold such a member: no card with a
 /// `uid` names it (RFC 9553 section 2.1.8).
 ///
-/// A member with no address is refused, because a bare member needs one. A
-/// member whose details a member of `current` in `card` has is not added again.
+/// A bare member needs an address. A member with no address refuses the save
+/// if `refuse` is set, and else is not added. A member whose details a member
+/// of `current` in `card` has is not added again.
 /// The same applies to an address that a bare member of `card` has.
 fn keep_as_bare_members(
     current: Option<&ContactCard>,
     card: &mut ContactCard,
     details: &Map<String, Value>,
     keys: &BTreeSet<String>,
+    refuse: bool,
 ) -> Result<(), SyncError> {
     if keys.is_empty() {
         return Ok(());
@@ -974,6 +978,9 @@ fn keep_as_bare_members(
     for key in keys {
         let detail = details.get(key);
         let Some(email) = detail.and_then(|d| d.get("email")).and_then(Value::as_str) else {
+            if !refuse {
+                continue;
+            }
             return Err(SyncError::protocol(format!(
                 "the contact list member {key} names no card on the server and has no address"
             )));
