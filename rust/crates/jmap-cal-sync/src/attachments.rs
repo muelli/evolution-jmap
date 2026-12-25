@@ -677,4 +677,133 @@ mod tests {
         assert!(!same("\u{E9}.txt", "\u{E8}.txt"));
         assert!(!same("a\u{2028}.txt", "a___.txt"));
     }
+
+    fn file(key: Option<&str>, name: &str, title: Option<&str>, data: &str) -> InlineAttachment {
+        let mut file = InlineAttachment::new(data.as_bytes().to_vec());
+        file.key = key.map(str::to_owned);
+        file.filename = Some(name.to_owned());
+        file.title = title.map(str::to_owned);
+        file
+    }
+
+    fn stored(key: &str, name: &str, data: &str) -> ResolvedAttachment {
+        let mut file = ResolvedAttachment::new(key, name, data.as_bytes().to_vec());
+        file.title = Some(format!("title of {key}"));
+        file
+    }
+
+    fn keys(files: &[InlineAttachment]) -> Vec<Option<&str>> {
+        files.iter().map(|file| file.key.as_deref()).collect()
+    }
+
+    #[test]
+    fn an_unchanged_file_gets_back_the_key_and_the_title_of_its_base_file() {
+        let base = [
+            file(Some("a1"), "x.pdf", Some("Report"), "A"),
+            file(Some("a2"), "x.pdf", None, "B"),
+            file(Some("a3"), "y.pdf", None, "A"),
+        ];
+        let mut edited = [
+            file(None, "x.pdf", None, "A"),
+            file(Some("k9"), "x.pdf", None, "B"),
+        ];
+        restore_links(&mut edited, &base, &[]);
+        assert_eq!(keys(&edited), [Some("a1"), Some("k9")]);
+        assert_eq!(edited[0].title.as_deref(), Some("Report"));
+    }
+
+    #[test]
+    fn a_file_with_new_content_keeps_the_key_of_the_base_file_of_its_name() {
+        // `x.pdf` has new content. `y.pdf` holds the old content under an other name.
+        let base = [
+            file(Some("a1"), "x.pdf", Some("Report"), "A"),
+            file(Some("a2"), "y.pdf", None, "B"),
+        ];
+        let mut edited = [file(None, "x.pdf", None, "B")];
+        restore_links(&mut edited, &base, &[]);
+        assert_eq!(keys(&edited), [Some("a1")]);
+        assert_eq!(edited[0].title.as_deref(), Some("Report"));
+
+        let base = [file(Some("a1"), "x.pdf", None, "A")];
+        let mut edited = [
+            file(None, "x.pdf", None, "B"),
+            file(None, "z.pdf", None, "A"),
+        ];
+        restore_links(&mut edited, &base, &[]);
+        assert_eq!(keys(&edited), [Some("a1"), None]);
+    }
+
+    #[test]
+    fn a_file_that_is_not_in_the_base_gets_the_key_of_the_same_server_file() {
+        let server = [stored("s1", "y.pdf", "A"), stored("s2", "x.pdf", "A")];
+        let mut edited = [
+            file(None, "x.pdf", None, "A"),
+            file(None, "x.pdf", None, "C"),
+        ];
+        restore_links(&mut edited, &[], &server);
+        assert_eq!(keys(&edited), [Some("s2"), None]);
+        assert_eq!(edited[0].title.as_deref(), Some("title of s2"));
+    }
+
+    #[test]
+    fn a_file_that_eds_overwrote_with_a_file_of_the_same_cache_name_gets_its_content_back() {
+        let base = [
+            file(None, "a b.txt", None, "X"),
+            file(None, "a_b.txt", None, "Y"),
+        ];
+        let mut edited = [
+            file(None, "a b.txt", None, "Y"),
+            file(None, "a_b.txt", None, "Y"),
+        ];
+        restore_overwritten(&mut edited, &base);
+        assert_eq!(edited[0].data, b"X");
+        assert_eq!(edited[1].data, b"Y");
+    }
+
+    #[test]
+    fn a_name_starting_with_a_dot_or_with_a_long_last_part_has_no_extension() {
+        assert_eq!(local_name(".bashrc", " (a1)", 100), ".bashrc (a1)");
+        assert_eq!(local_name("notes.pdf", " (a1)", 100), "notes (a1).pdf");
+        let long = format!("{}.{}", "s".repeat(10), "e".repeat(29));
+        assert_eq!(local_name(&long, " (a1)", 100), format!("{long} (a1)"));
+    }
+
+    #[test]
+    fn only_an_upload_refused_for_its_size_is_too_large() {
+        use jmap_client::{Credentials, Error};
+        use jmap_proto::error::RequestError;
+
+        let server = jmap_mock::MockServer::builder().start();
+        let client = Client::connect(server.origin(), Credentials::none()).unwrap();
+        let problem = |error_type: &str, limit: &str| -> RequestError {
+            serde_json::from_value(json!({ "type": error_type, "status": 400, "limit": limit }))
+                .unwrap()
+        };
+        let too_large = |error: Error| {
+            matches!(
+                map_upload_error(error, "f.pdf", 7, &client),
+                SyncError::AttachmentTooLarge { size: 7, .. }
+            )
+        };
+        let limit = "urn:ietf:params:jmap:error:limit";
+        assert!(too_large(Error::Http {
+            status: 413,
+            problem: None
+        }));
+        assert!(too_large(Error::Http {
+            status: 400,
+            problem: Some(problem(limit, "maxSizeUpload")),
+        }));
+        assert!(!too_large(Error::Http {
+            status: 400,
+            problem: Some(problem(limit, "maxCallsInRequest")),
+        }));
+        assert!(!too_large(Error::Http {
+            status: 400,
+            problem: Some(problem(
+                "urn:ietf:params:jmap:error:notJSON",
+                "maxSizeUpload"
+            )),
+        }));
+    }
 }

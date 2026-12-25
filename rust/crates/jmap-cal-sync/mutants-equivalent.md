@@ -19,14 +19,16 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 ## `src/attachments.rs`
 
-These mutants are not equivalent. No test catches them because the mock
-server has no way to answer an upload with these errors.
+These mutants time out; they do not survive. Each one makes a loop in the
+choice of a file name or a link key run for a very long time or never end, so
+the test that reaches it hangs.
 
-- `:323:9`: delete the match arm `Http { status: 413, .. }` in
-  `map_upload_error`. The mock refuses an upload over its limit with HTTP 400
-  and a `limit` problem, never with HTTP 413.
-- `:331:14` and `:332:13`: replace the match guard of the HTTP 400 arm with
-  `true`, or its `&&` with `||`. The mock gives HTTP 400 for an upload only
-  with the `maxSizeUpload` problem, so the guard is always true in a test.
-  A mock option that refuses an upload with another status or problem
-  closes these three.
+- `:154:19`: delete `!` in `local_names`. Each new name is free, so the
+  loop continues.
+- `:165:5`, `:179:5`, `:194:5`: `local_name`, `cache_name` or
+  `replace_unsafe` gives a fixed name. Each next name is taken, so
+  `while !taken.insert(..)` never ends.
+- `:197:25`: delete `!` in `replace_unsafe`. Almost each ASCII character
+  becomes `_`, so most next names are taken too.
+- `:535:15`: replace `+=` with `*=` in `alloc_link_key`. The index stays 1,
+  so the loop never finds a free key when `a1` is taken.

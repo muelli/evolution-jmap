@@ -570,6 +570,28 @@ fn a_file_the_user_removed_is_removed_on_the_server() {
     );
 }
 
+#[test]
+fn a_file_that_another_client_put_under_a_new_key_is_removed_when_the_user_removes_it() {
+    let fixture = Fixture::start();
+    let (id, base) = seed_with_attachment(&fixture, "Minutes", b"draft one");
+
+    // Another client keeps the file, but under a new link key.
+    let links = fixture.event(&id).links.expect("the seeded file");
+    fixture.patch(&id, json!({ "links": { "b7": links["a1"].clone() } }));
+
+    save_edit(
+        &fixture,
+        &id,
+        &base,
+        &ical_without_attach(id.as_str(), "Minutes"),
+    );
+
+    assert!(
+        link_keys(&fixture, &id).is_empty(),
+        "the file that the user removed must go also under its new key"
+    );
+}
+
 const DRAFT_ONE: &str = "ZHJhZnQgb25l";
 const DRAFT_TWO: &str = "ZHJhZnQgdHdv";
 
