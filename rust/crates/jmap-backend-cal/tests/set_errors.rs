@@ -447,20 +447,13 @@ fn a_server_set_error_on_remove_fails_and_leaves_the_server_unchanged() {
 }
 
 #[test]
-fn removing_an_unknown_event_reports_the_server_not_found_set_error() {
+fn removing_an_event_that_is_gone_already_succeeds() {
     let fixture = Fixture::start();
     let mut backend = Detached::with_sync(fixture.sync());
 
     let (ok, error) = remove_component(backend.as_ptr(), "no-such-event");
 
-    assert_eq!(ok, GFALSE, "removing an unknown event must return FALSE");
-    // SAFETY: `remove_component` returned FALSE and transferred ownership of `error`.
-    let (domain, code, message) = unsafe { take_gerror(error) };
-    // SAFETY: quark lookup has no preconditions.
-    assert_eq!(domain, unsafe { e_client_error_quark() }, "error domain");
-    assert_eq!(code, E_CLIENT_ERROR_OTHER_ERROR as i32, "error code");
-    assert!(
-        message.contains("notFound"),
-        "expected notFound SetError in GError message, got: {message}"
-    );
+    // RFC 8620 5.3: `notFound` means the event is gone, as the user wanted.
+    assert_eq!(ok, GTRUE, "the removal of a gone event must succeed");
+    assert!(error.is_null(), "a successful removal sets no error");
 }

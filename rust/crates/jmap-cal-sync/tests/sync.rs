@@ -309,5 +309,34 @@ fn remove_component_destroys_the_event() {
     sync.remove_component(id.as_str()).unwrap();
 
     assert!(sync.list_existing().unwrap().1.is_empty());
-    assert!(sync.remove_component(id.as_str()).is_err(), "already gone");
+    assert!(
+        fixture
+            .client()
+            .event_get(&fixture.account_id, std::slice::from_ref(&id))
+            .unwrap()
+            .list
+            .is_empty(),
+        "the event is still on the server"
+    );
+}
+
+/// RFC 8620 5.3: a destroy of an event that another client deleted gets
+/// `notFound`. The event is gone, as the user wanted. An error here stops
+/// the offline upload of EDS, which skips only OBJECT_NOT_FOUND.
+#[test]
+fn removing_an_event_that_is_already_gone_succeeds() {
+    let fixture = Fixture::start();
+    let id = fixture.seed(&fixture.ours, "Standup", "2026-01-15T09:00:00");
+    let sync = fixture.sync();
+    fixture
+        .client()
+        .event_destroy(&fixture.account_id, &id)
+        .unwrap();
+
+    sync.remove_component(id.as_str()).unwrap();
+    sync.remove_component_with(id.as_str(), jmap_cal_sync::Itip::Suppress)
+        .unwrap();
+    sync.with_server_scheduling(true)
+        .remove_component_with(id.as_str(), jmap_cal_sync::Itip::Suppress)
+        .unwrap();
 }

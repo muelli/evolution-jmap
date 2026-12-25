@@ -1188,20 +1188,36 @@ impl CalSync {
             schedule,
             "removing calendar event"
         );
-        if let Err(error) =
-            self.client
-                .event_destroy_with_scheduling(&self.account_id, &Id::from(uid), schedule)
+        match self
+            .client
+            .event_destroy_with_scheduling(&self.account_id, &Id::from(uid), schedule)
         {
-            tracing::warn!(
-                account_id,
-                calendar_id,
-                uid,
-                %error,
-                "calendar event destroy failed"
-            );
-            return Err(refused(error, schedule, None, None));
+            Ok(()) => Ok(()),
+            // RFC 8620 5.3: the event is gone already, as the user wanted. A
+            // local iCalendar UID of an event that the server holds stays an error.
+            Err(jmap_client::Error::Set(refusal))
+                if refusal.error_type == jmap_proto::error::set::NOT_FOUND
+                    && matches!(self.holding(uid), Ok(None)) =>
+            {
+                tracing::debug!(
+                    account_id,
+                    calendar_id,
+                    uid,
+                    "calendar event was gone already"
+                );
+                Ok(())
+            }
+            Err(error) => {
+                tracing::warn!(
+                    account_id,
+                    calendar_id,
+                    uid,
+                    %error,
+                    "calendar event destroy failed"
+                );
+                Err(refused(error, schedule, None, None))
+            }
         }
-        Ok(())
     }
 
     /// Whether this account organises the event `uid`. False when the server does not have it.
