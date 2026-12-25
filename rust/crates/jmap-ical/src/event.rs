@@ -5632,6 +5632,75 @@ pub fn stated_duration(value: &str) -> Option<String> {
     Some(out)
 }
 
+/// Tells whether the series in `text` states its end with `DTEND`, `duration`
+/// after its start on the wall clock.
+///
+/// Evolution's editor replaces `DURATION` with `DTEND`. libical adds the length
+/// on the wall clock. Across a change of the clock, [`ical_to_event`] reads that
+/// end in exact time (RFC 5545 §3.8.5.3), so the `duration` differs although the
+/// user changed no time. Compare with this to keep the length of the server.
+pub fn ends_after_on_the_wall_clock(text: &str, duration: &str) -> bool {
+    let Ok(calendar) = parse_ical(text) else {
+        return false;
+    };
+    let vevents: Vec<&ICalendarComponent> = calendar
+        .components
+        .iter()
+        .filter(|child| child.component_type.as_str().eq_ignore_ascii_case("VEVENT"))
+        .collect();
+    let Some(series) = vevents
+        .iter()
+        .find(|vevent| component_entry(vevent, RECURRENCE_ID).is_none())
+        .or_else(|| vevents.first())
+    else {
+        return false;
+    };
+    if component_entry(series, "DURATION").is_some() {
+        return false;
+    }
+    let (Some(start), Some(end)) = (
+        component_entry(series, "DTSTART"),
+        component_entry(series, "DTEND"),
+    ) else {
+        return false;
+    };
+    let zone = |entry| entry_param(entry, "TZID").map(|tzid| tzid.to_ascii_lowercase());
+    if zone(start) != zone(end) {
+        return false;
+    }
+    let span = instant(&entry_raw_value(end))
+        .zip(instant(&entry_raw_value(start)))
+        .and_then(|(end, start)| end.checked_sub(start));
+    span.is_some() && span == wall_clock_seconds(duration)
+}
+
+/// The seconds of a duration with a day of 24 hours and a week of 7 days.
+fn wall_clock_seconds(duration: &str) -> Option<i64> {
+    let normalized = stated_duration(duration)?;
+    let mut total: i64 = 0;
+    let mut digits = String::new();
+    for c in normalized.chars().skip(1) {
+        let unit = match c {
+            '0'..='9' => {
+                digits.push(c);
+                continue;
+            }
+            'T' => continue,
+            'W' => 604_800,
+            'D' => 86_400,
+            'H' => 3_600,
+            // `stated_duration` puts no `M` before the `T`: RFC 8984 has no months.
+            'M' => 60,
+            'S' => 1,
+            _ => return None,
+        };
+        let count: i64 = digits.parse().ok()?;
+        total = total.checked_add(count.checked_mul(unit)?)?;
+        digits.clear();
+    }
+    Some(total)
+}
+
 /// How long a period lasts, as a JSCalendar Duration, given its two halves.
 ///
 /// RFC 5545 §3.3.9 spells a period either way: `19960403T020000Z/PT3H` or

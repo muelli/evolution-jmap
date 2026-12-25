@@ -16,6 +16,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - `InlineAttachment` and `ResolvedAttachment` have a `title` field for a file whose
   `FILENAME` differs from the `title` of its link. The `X-JMAP-TITLE` parameter of
   the `ATTACH` line carries it.
+- `ends_after_on_the_wall_clock` tells whether the `DTEND` of a series is a given
+  duration after its `DTSTART` on the wall clock. libical adds a duration this way
+  when Evolution replaces `DURATION` with `DTEND`. Across a change of the clock,
+  `ical_to_event` reads that end as a different, exact duration.
 
 ### Fixed
 - `ical_to_event` dropped an organizer or a guest whose address has a Unicode space
