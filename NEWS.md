@@ -12,6 +12,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 `0.8.2-rc3` (2026-12-22) is the third.
 `0.8.2-rc4` (2026-12-24) is the fourth.
 
+- A settings page showed the reason of a server error as the server sent
+  it. A character in it that changes the text direction could reorder the
+  message. Now each page removes such characters, as the Sharing page did.
 - The OAuth sign-in accepted a provider that named a plain-http address
   for its tokens, so a token could go over the network unencrypted. Now
   the sign-in refuses such a provider with an error message.
