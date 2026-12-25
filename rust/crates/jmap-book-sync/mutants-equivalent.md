@@ -56,7 +56,7 @@ surviving mutant, so none needs a new test.
   mutant never makes; it hits its own, longer, internal wait instead of
   failing fast, and the mutant run's 36 s budget expires first. The mutant is
   still caught in effect, only more slowly than a plain assertion failure.
-- `crates/jmap-book-sync/src/patch.rs:1721:27`: delete `!` in `free_key`'s
+- `crates/jmap-book-sync/src/patch.rs:1785:27`: delete `!` in `free_key`'s
   `.find(|candidate| !taken.contains(candidate))`. `(2..)` is an unbounded
   range; deleting the `!` makes `find` search forever for a candidate that
   the finite `taken` set does contain, once none of `taken`'s entries happen
@@ -65,7 +65,7 @@ surviving mutant, so none needs a new test.
   `free_key` tests (`free_key_keeps_the_wanted_key_when_nothing_holds_it`,
   `free_key_counts_up_past_every_variant_already_taken`) already prove the
   real function terminates and picks the right key.
-- `crates/jmap-book-sync/src/patch.rs:1202:5`: replace the whole body of
+- `crates/jmap-book-sync/src/patch.rs:1302:5`: replace the whole body of
   `rekey_crypto_keys` with a one-entry constant map. The same shape as the
   `patch_for` entry above: some existing certificate test waits for a
   reconciliation this mutant never produces, and hits its own longer
