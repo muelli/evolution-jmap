@@ -881,11 +881,12 @@ fn diff_emails(
     current: Option<&BTreeMap<String, ContactEmail>>,
     edited: Option<&BTreeMap<String, ContactEmail>>,
 ) {
+    let edited = rekey_by_value(current, edited, states_email, |email| &email.address);
     diff_entries(
         patch,
         "emails",
         current,
-        edited,
+        edited.as_ref(),
         states_email,
         |patch, path, old, new| {
             if old.address != new.address {
@@ -918,11 +919,12 @@ fn diff_phones(
     current: Option<&BTreeMap<String, ContactPhone>>,
     edited: Option<&BTreeMap<String, ContactPhone>>,
 ) {
+    let edited = rekey_by_value(current, edited, states_phone, |phone| &phone.number);
     diff_entries(
         patch,
         "phones",
         current,
-        edited,
+        edited.as_ref(),
         states_phone,
         |patch, path, old, new| {
             if old.number != new.number {
@@ -1489,6 +1491,68 @@ fn rekey_keyless<T: Clone>(
                 None => key.clone(),
             },
         };
+        rekeyed.insert(key, entry.clone());
+    }
+    Some(rekeyed)
+}
+
+/// Returns the edited entries under the server keys of the entries with the same value.
+///
+/// The contact editor writes each `EMAIL` and `TEL` line again without its
+/// `X-JMAP-KEY`, so the reader numbers the lines in their order. Without this
+/// step, the save removes the server entry and adds a new one. Then the parts
+/// that the line cannot show, for example a label, go away.
+///
+/// An entry keeps its own key when the visible server entry under it has the same
+/// value. Otherwise it takes the key of a free visible server entry with the same
+/// value. Each other entry keeps its own key, or gets a free key when a paired
+/// entry took it.
+fn rekey_by_value<T: Clone>(
+    current: Option<&BTreeMap<String, T>>,
+    edited: Option<&BTreeMap<String, T>>,
+    is_visible: impl Fn(&T) -> bool,
+    value: impl Fn(&T) -> &str,
+) -> Option<BTreeMap<String, T>> {
+    let edited = edited?;
+    let Some(current) = current else {
+        return Some(edited.clone());
+    };
+    let same = |key: &String, entry: &T| {
+        current
+            .get(key)
+            .is_some_and(|old| is_visible(old) && value(old) == value(entry))
+    };
+    let mut paired: BTreeMap<&String, &String> = edited
+        .iter()
+        .filter(|(key, entry)| same(key, entry))
+        .map(|(key, _)| (key, key))
+        .collect();
+    for (key, entry) in edited {
+        if paired.contains_key(key) {
+            continue;
+        }
+        let free = current.iter().find(|(server_key, old)| {
+            is_visible(old)
+                && value(old) == value(entry)
+                && !paired.values().any(|taken| taken == server_key)
+        });
+        if let Some((server_key, _)) = free {
+            paired.insert(key, server_key);
+        }
+    }
+
+    let mut rekeyed: BTreeMap<String, T> = paired
+        .iter()
+        .map(|(key, server_key)| ((*server_key).clone(), edited[*key].clone()))
+        .collect();
+    let mut taken: BTreeSet<String> = current.keys().cloned().collect();
+    taken.extend(rekeyed.keys().cloned());
+    for (key, entry) in edited.iter().filter(|(key, _)| !paired.contains_key(key)) {
+        let key = match rekeyed.contains_key(key) {
+            true => free_key(key, &taken),
+            false => key.clone(),
+        };
+        taken.insert(key.clone());
         rekeyed.insert(key, entry.clone());
     }
     Some(rekeyed)
@@ -2521,6 +2585,56 @@ mod tests {
         );
 
         assert_eq!(rekeyed, Some(edited));
+    }
+
+    fn entries(pairs: &[(&str, (bool, &str))]) -> BTreeMap<String, (bool, String)> {
+        pairs
+            .iter()
+            .map(|(key, (visible, value))| ((*key).to_owned(), (*visible, (*value).to_owned())))
+            .collect()
+    }
+
+    /// An entry whose own key went to a paired entry gets a free key. It does
+    /// not replace the paired entry.
+    #[test]
+    fn rekey_by_value_gives_a_free_key_when_a_paired_entry_took_the_own_key() {
+        let current = entries(&[("e1", (true, "a")), ("e2", (true, "b"))]);
+        let edited = entries(&[("e1", (true, "b")), ("e2", (true, "x"))]);
+
+        let rekeyed = rekey_by_value(Some(&current), Some(&edited), |e| e.0, |e| &e.1);
+
+        assert_eq!(
+            rekeyed,
+            Some(entries(&[("e2", (true, "b")), ("e2-2", (true, "x"))]))
+        );
+    }
+
+    /// Two edited entries with the same value do not pair with one server entry,
+    /// and neither pairs with a hidden entry.
+    #[test]
+    fn rekey_by_value_pairs_each_visible_server_entry_once() {
+        let current = entries(&[("e1", (true, "a")), ("h", (false, "b"))]);
+        let edited = entries(&[
+            ("e1", (true, "a")),
+            ("e2", (true, "a")),
+            ("e3", (true, "b")),
+        ]);
+
+        let rekeyed = rekey_by_value(Some(&current), Some(&edited), |e| e.0, |e| &e.1);
+
+        assert_eq!(rekeyed, Some(edited));
+    }
+
+    /// The reader can give a line the key of a hidden entry. Such a line pairs
+    /// with the visible entry of the same value, so the save keeps that entry.
+    #[test]
+    fn rekey_by_value_does_not_keep_the_key_of_a_hidden_entry() {
+        let current = entries(&[("e1", (false, "b")), ("e2", (true, "b"))]);
+        let edited = entries(&[("e1", (true, "b"))]);
+
+        let rekeyed = rekey_by_value(Some(&current), Some(&edited), |e| e.0, |e| &e.1);
+
+        assert_eq!(rekeyed, Some(entries(&[("e2", (true, "b"))])));
     }
 
     /// Each unit with no name goes back after the named unit it followed, in
