@@ -865,6 +865,11 @@ unsafe fn act_change(page: *mut GObject) {
     let Some(result) = answer else {
         return;
     };
+    // The dialog shows free/busy, write-own and other rights as one of two
+    // choices. An unchanged choice keeps the rights on the server.
+    if result.access == access {
+        return;
+    }
     cell.borrow_mut().busy = true;
     // SAFETY: widgets are live.
     unsafe { update_sensitivity(cell) };
@@ -1733,6 +1738,104 @@ mod tests {
                 assert_eq!(criticals, 0, "a call on the destroyed dialog");
                 assert!(!busy, "the share went to the server with no answer");
             }
+        });
+    }
+
+    /// Answers each open share dialog with OK and changes nothing.
+    unsafe extern "C" fn answer_ok(_data: gpointer) -> glib_sys::gboolean {
+        // SAFETY: the dialog is live inside its nested loop. The list is freed
+        // below; GTK owns the windows.
+        unsafe {
+            let list = gtk_window_list_toplevels();
+            let mut node = list;
+            while !node.is_null() {
+                let window: *mut GObject = (*node).data.cast();
+                if DIALOG_ENTRY.get(window).is_some() {
+                    gtk_dialog_response(window.cast(), GTK_RESPONSE_OK);
+                }
+                node = (*node).next;
+            }
+            glib_sys::g_list_free(list);
+        }
+        glib_sys::GFALSE
+    }
+
+    /// A share for free/busy only shows as read-only in the Change dialog.
+    /// OK with no change of the choice must not give full read access.
+    #[test]
+    fn an_unchanged_change_keeps_a_share_for_free_busy_only() {
+        crate::gtk_test_main::run(|| {
+            // SAFETY: GTK stays on this test thread.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            let server = MockServer::builder().start();
+            let account_id = server.account_id();
+            let (calendar_id, bob_id) = {
+                let state = server.state();
+                let mut state = state.lock().unwrap();
+                let account = state.account_mut(&account_id).unwrap();
+                let calendar_id = account.seed_calendar("Work", false);
+                let bob_id = account.seed_principal(Principal::new("Bob Jones"));
+                (calendar_id, bob_id)
+            };
+            let client = Client::connect(server.origin(), Credentials::none()).unwrap();
+            client
+                .calendar_update(
+                    &account_id,
+                    &calendar_id,
+                    serde_json::json!({
+                        format!("shareWith/{}", bob_id.as_str()): {"mayReadFreeBusy": true}
+                    }),
+                )
+                .unwrap();
+            let features = AccountFeatures::from_session(&client.session()).unwrap();
+            let link = Arc::new(AccountLink::without_refresh(client, features));
+            let loaded = io::load(&link).unwrap();
+            let shown_access = |loaded: &Loaded| {
+                loaded
+                    .collections
+                    .iter()
+                    .find(|collection| collection.id == calendar_id)
+                    .and_then(|collection| collection.shares.first())
+                    .map(|share| share.access)
+            };
+            assert_eq!(shown_access(&loaded), Some(ShareAccess::FreeBusyOnly));
+            let index = loaded
+                .collections
+                .iter()
+                .position(|collection| collection.id == calendar_id)
+                .unwrap();
+            let gtype = register_static::<SharingPage>();
+            // SAFETY: the page is live until the destroy below. The idle runs
+            // inside the dialog's nested loop.
+            unsafe {
+                let page = gobject_sys::g_object_new_with_properties(
+                    gtype,
+                    0,
+                    ptr::null_mut(),
+                    ptr::null(),
+                );
+                apply_outcome(page, LoadOutcome::Loaded((link.clone(), loaded)));
+                let combo = state(page).unwrap().borrow().collection_combo;
+                gtk_combo_box_set_active(combo.cast(), c_int::try_from(index).unwrap());
+                let view = state(page).unwrap().borrow().view;
+                let path = evo_sys::gtk_tree_path_new_from_indicesv([0].as_mut_ptr(), 1);
+                evo_sys::gtk_tree_view_set_cursor(view.cast(), path, ptr::null_mut(), GFALSE);
+                evo_sys::gtk_tree_path_free(path);
+                glib_sys::g_idle_add(Some(answer_ok), ptr::null_mut());
+                act_change(page);
+                let cell = state(page).unwrap();
+                assert!(pump_until(|| !cell.borrow().busy));
+                gtk_widget_destroy(page.cast());
+            }
+            let after = io::load(&link).unwrap();
+            assert_eq!(
+                shown_access(&after),
+                Some(ShareAccess::FreeBusyOnly),
+                "an OK with no change gave the person more access"
+            );
         });
     }
 
