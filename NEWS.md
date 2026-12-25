@@ -31,6 +31,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   a change to or from summer time, the save also changed the length of
   the event by one hour. For a repeating event, this changed each
   occurrence. Now the length stays the same.
+- On the Server Filters page, a change to a rule could delete the rules
+  that another device had added. This happened after the page went from
+  offline to online, or after it loaded the rules again after a save.
+  Now the page starts from the rules on the server.
 - The deletion of an occurrence was not saved, with no error, when you
   had answered a different occurrence of the same meeting. Now it is saved.
 - A new name that you gave a calendar or an address book of a JMAP account
