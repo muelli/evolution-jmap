@@ -2356,6 +2356,20 @@ fn normalize_vcard_dates(vcard: &str) -> String {
                 out.push_str(logical_ending);
                 continue;
             }
+            if (prop_name.eq_ignore_ascii_case("PHOTO") || prop_name.eq_ignore_ascii_case("KEY"))
+                && states_base64_encoding(header)
+            {
+                let compact: String = value.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+                if !compact.is_empty() && decoded(&compact).is_some() {
+                    out.push_str(&without_encoding_param(header));
+                    out.push(';');
+                    out.push_str(X_JMAP_INLINE);
+                    out.push_str("=B64:");
+                    out.push_str(&compact);
+                    out.push_str(logical_ending);
+                    continue;
+                }
+            }
             if prop_name.eq_ignore_ascii_case("PHOTO") && states_base64_encoding(header) {
                 out.push_str(header);
                 out.push(';');
@@ -2405,6 +2419,33 @@ fn normalize_vcard_dates(vcard: &str) -> String {
         }
     }
     out
+}
+
+/// The property header with its `ENCODING` parameter removed.
+fn without_encoding_param(header: &str) -> String {
+    header
+        .split(';')
+        .enumerate()
+        .filter(|(index, param)| {
+            *index == 0
+                || !param
+                    .split_once('=')
+                    .is_some_and(|(name, _)| name.trim().eq_ignore_ascii_case("ENCODING"))
+        })
+        .map(|(_, param)| param)
+        .collect::<Vec<_>>()
+        .join(";")
+}
+
+/// The inline bytes of a `PHOTO` or `KEY` line that states `X-JMAP-INLINE`.
+///
+/// The value `B64` marks base64 text that this crate decodes, so `calcard` cannot read the bytes as a URI.
+fn inline_bytes(entry: &VCardEntry, raw_text: String) -> Vec<u8> {
+    let b64 = entry_param(entry, X_JMAP_INLINE).is_some_and(|v| v.eq_ignore_ascii_case("B64"));
+    if b64 && let Some(bytes) = decoded(&raw_text) {
+        return bytes;
+    }
+    entry_binary(entry).map_or_else(|| raw_text.into_bytes(), <[u8]>::to_vec)
 }
 
 /// Whether a property header states `ENCODING=b` (vCard 3.0) or
@@ -3464,8 +3505,7 @@ fn read_photo(entry: &VCardEntry) -> Option<Media> {
     }
 
     let (bytes, stated_media_type) = if inline {
-        let bytes = entry_binary(entry).map_or_else(|| raw_text.into_bytes(), <[u8]>::to_vec);
-        (bytes, None)
+        (inline_bytes(entry, raw_text), None)
     } else if strip_prefix_ci(&raw_text, DATA_SCHEME).is_some() {
         if let Some(parsed) = data_uri(&raw_text) {
             let stated = parsed
@@ -3669,7 +3709,7 @@ fn read_crypto_key(entry: &VCardEntry) -> Option<CryptoKey> {
         .or_else(|| entry_binary_content_type(entry).map(str::to_owned));
 
     if inline {
-        let bytes = entry_binary(entry).map_or_else(|| raw_text.into_bytes(), <[u8]>::to_vec);
+        let bytes = inline_bytes(entry, raw_text);
         if bytes.is_empty() {
             return None;
         }
