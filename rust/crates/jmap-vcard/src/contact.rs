@@ -3220,7 +3220,7 @@ fn emit_group_entries(card: &ContactCard, entries: &mut Vec<VCardEntry>) {
             ));
         }
         let value = match (name, email) {
-            (Some(n), Some(e)) => format!("{n} <{e}>"),
+            (Some(n), Some(e)) => destination_text(n, e),
             (None, Some(e)) => e.to_owned(),
             _ => member_uid.clone(),
         };
@@ -3263,7 +3263,7 @@ fn emit_group_entries(card: &ContactCard, entries: &mut Vec<VCardEntry>) {
                 param_value_text(email),
             ));
             let value = match name {
-                Some(n) => format!("{n} <{email}>"),
+                Some(n) => destination_text(n, email),
                 None => email.to_owned(),
             };
             entries.push(
@@ -3353,6 +3353,19 @@ fn read_group_email_entry(
         bare.insert("email".to_owned(), Value::String(email));
         bare_members.push(Value::Object(bare));
     }
+}
+
+/// Returns the `EMAIL` value of a list member, as `e_destination_get_address` writes it.
+///
+/// EDS reads the value as an address list and takes the first address. Thus a
+/// name with a special character of RFC 5322 §3.2.3 is a quoted string.
+fn destination_text(name: &str, email: &str) -> String {
+    const SPECIALS: &str = "()<>[]:;@\\,.\"";
+    if !name.contains(|c| SPECIALS.contains(c)) {
+        return format!("{name} <{email}>");
+    }
+    let quoted = name.replace('\\', "\\\\").replace('"', "\\\"");
+    format!("\"{quoted}\" <{email}>")
 }
 
 /// Extract display name and email from an EDS destination `EMAIL` value.

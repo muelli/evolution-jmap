@@ -53,3 +53,60 @@ fn an_x_evolution_member_line_on_an_individual_is_not_a_member() {
     assert_eq!(card.kind, None);
     assert_eq!(card.members, None);
 }
+
+/// The text value of each `EMAIL` line, with the vCard escapes undone.
+fn email_values(vcard: &str) -> Vec<String> {
+    vcard
+        .replace("\r\n ", "")
+        .split("\r\n")
+        .filter(|line| line.starts_with("EMAIL"))
+        .map(|line| {
+            let (_, value) = line.rsplit_once(':').expect("a value");
+            let mut text = String::new();
+            let mut chars = value.chars();
+            while let Some(c) = chars.next() {
+                match (c, c == '\\') {
+                    (_, true) => text.extend(chars.next()),
+                    (c, false) => text.push(c),
+                }
+            }
+            text
+        })
+        .collect()
+}
+
+/// EDS reads the value of a list line as an address list
+/// (`camel_address_unformat`) and takes the first address. A name with a
+/// comma or a quote mark must thus be a quoted phrase (RFC 5322 §3.2.4).
+#[test]
+fn a_member_name_with_a_comma_or_a_quote_mark_is_a_quoted_phrase() {
+    let card: jmap_proto::contacts::ContactCard = serde_json::from_value(serde_json::json!({
+        "@type": "Card",
+        "version": "1.0",
+        "kind": "group",
+        "name": {"full": "Team"},
+        "members": {"urn:uuid:m1": true, "urn:uuid:m2": true},
+        "muelli.github.io:memberDetails": {
+            "urn:uuid:m1": {"name": "Doe, Jane", "email": "jane@example.com"},
+            "urn:uuid:m2": {"name": "Pat Example", "email": "pat@example.com"}
+        },
+        "muelli.github.io:bareMembers": [
+            {"name": "Roe, \"Rick\" <boss@example.com>", "email": "rick@example.com"}
+        ]
+    }))
+    .expect("a card");
+
+    let vcard = jmap_vcard::card_to_vcard(&card);
+
+    let mut values = email_values(&vcard);
+    values.sort();
+    assert_eq!(
+        values,
+        [
+            r#""Doe, Jane" <jane@example.com>"#,
+            r#""Roe, \"Rick\" <boss@example.com>" <rick@example.com>"#,
+            "Pat Example <pat@example.com>",
+        ],
+        "{vcard}"
+    );
+}
