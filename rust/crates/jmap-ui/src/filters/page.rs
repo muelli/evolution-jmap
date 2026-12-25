@@ -1318,7 +1318,12 @@ unsafe fn show_selected(cell: &RefCell<UiState>) {
             .flatten();
         let can_parse = parsed.is_some();
         if can_parse && !ui.force_text {
-            if ui.rules.is_none() {
+            // A reload can bring rules of another client into the same row.
+            let stale = ui
+                .rules
+                .as_ref()
+                .is_none_or(|editor| Some(editor.rules()) != parsed.as_deref());
+            if stale {
                 ui.rules = parsed.map(RulesEditor::from_rules);
             }
         } else {
@@ -6085,6 +6090,82 @@ mod tests {
         });
     }
 
+    /// The page shows the cached rules offline, and the server holds a rule
+    /// that another client added later. After the shell goes online, a rule
+    /// action must start from the rules of the server. Needs a display; skips
+    /// without one.
+    #[test]
+    fn a_rule_action_after_going_online_keeps_the_rule_of_another_client() {
+        use crate::gtk_test_main::pump_until;
+        use crate::link::ShellOffline;
+
+        crate::gtk_test_main::run(|| {
+            // SAFETY: no arguments. GTK stays on this thread for the whole test.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            let server = jmap_mock::MockServer::builder().start();
+            let both = [flag_rule("first", "one"), flag_rule("theirs", "two")];
+            write_as_another_client(
+                &server,
+                &plan_of(
+                    vec![io::ScriptWrite::Create {
+                        key: "new".to_owned(),
+                        name: MANAGED_SCRIPT_NAME.to_owned(),
+                        text: rules::format(false).write(&both).unwrap(),
+                    }],
+                    Vec::new(),
+                ),
+            );
+            let dir = TempDir::new("cold-offline-rules-then-online");
+            let uid = "token:filters-cold-offline-rules";
+            cache::save(
+                &dir.0,
+                uid,
+                &[cache::CachedScript {
+                    name: MANAGED_SCRIPT_NAME.to_owned(),
+                    text: rules::format(false).write(&both[..1]).unwrap(),
+                    active: false,
+                }],
+            )
+            .unwrap();
+            // SAFETY: the page is live until `gtk_widget_destroy` below.
+            unsafe {
+                let (window, page, _cache) = shown_page_for(&server, uid, &dir);
+                let cell = state(page).unwrap();
+                let shell = ShellOffline::set(true);
+                start_load(page);
+                assert!(pump_until(|| status_text(cell) == translate(OFFLINE)));
+                assert!(
+                    cell.borrow().rules.is_some(),
+                    "the cached rules are not shown"
+                );
+
+                drop(shell);
+                let _shell = ShellOffline::set(false);
+                apply_offline_change(page, false);
+                assert!(pump_until(|| cell.borrow().link.is_some()));
+                let rules_view = cell.borrow().rules_view;
+                let path = gtk_tree_path_new_from_indicesv([0].as_mut_ptr(), 1);
+                gtk_tree_view_set_cursor(rules_view.cast(), path, ptr::null_mut(), GFALSE);
+                gtk_tree_path_free(path);
+
+                act_rule(page.cast(), RuleAction::Disable);
+
+                let mut expected = both.clone();
+                expected[0].enabled = false;
+                let text = cell.borrow().form.entries()[0].text.clone();
+                gtk_widget_destroy(window);
+                assert_eq!(
+                    text,
+                    rules::format(false).write(&expected).unwrap(),
+                    "the rule action wrote the cached rules"
+                );
+            }
+        });
+    }
+
     /// A load that ends after the shell went offline gives a locked page.
     /// Before, the page was usable and a save gave a network error.
     #[test]
@@ -8110,6 +8191,58 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
                 );
                 assert_eq!(status_text(cell), translate(CHANGED_DURING_DIALOG));
                 gtk_widget_destroy(window);
+            }
+        });
+    }
+
+    /// Another client adds a rule to the managed script, and the answer of a
+    /// text save brings that reload. A later rule action must start from the
+    /// new rules, not write the old ones over them. Needs a display; skips
+    /// without one.
+    #[test]
+    fn a_rule_action_after_a_reload_keeps_the_rule_of_another_client() {
+        crate::gtk_test_main::run(|| {
+            // SAFETY: no arguments. GTK stays on this thread for the whole test.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            let server = jmap_mock::MockServer::builder().start();
+            // SAFETY: as above.
+            unsafe {
+                let (window, page, id) = shown_page_in_rules_mode(&server);
+                let cell = state(page).expect("a loaded page has state");
+                let both = [flag_rule("first", "one"), flag_rule("theirs", "two")];
+                let reload = write_as_another_client(
+                    &server,
+                    &plan_of(
+                        vec![io::ScriptWrite::Update {
+                            id,
+                            name: MANAGED_SCRIPT_NAME.to_owned(),
+                            text: rules::format(false).write(&both).unwrap(),
+                        }],
+                        Vec::new(),
+                    ),
+                );
+                let name = Some(MANAGED_SCRIPT_NAME.to_owned());
+                take_reload(&mut cell.borrow_mut(), reload, name, Vec::new());
+                refresh(cell);
+                let rules_view = cell.borrow().rules_view;
+                let path = gtk_tree_path_new_from_indicesv([0].as_mut_ptr(), 1);
+                gtk_tree_view_set_cursor(rules_view.cast(), path, ptr::null_mut(), GFALSE);
+                gtk_tree_path_free(path);
+
+                act_rule(page.cast(), RuleAction::Disable);
+
+                let mut expected = both.clone();
+                expected[0].enabled = false;
+                let text = cell.borrow().form.entries()[0].text.clone();
+                gtk_widget_destroy(window);
+                assert_eq!(
+                    text,
+                    rules::format(false).write(&expected).unwrap(),
+                    "the rule action wrote the rules from before the reload"
+                );
             }
         });
     }
