@@ -24,6 +24,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   could not read the list again, it said that the change failed and showed
   the old value. Now it shows the new value and says that only the read
   failed.
+- A contact photo or key in a vCard 3.0 file whose bytes start with
+  "data:" lost its bytes. Only the text after the first comma was kept.
+  Now the bytes stay as they are.
 - A settings page showed the reason of a server error as the server sent
   it. A character in it that changes the text direction could reorder the
   message. Now each page removes such characters, as the Sharing page did.
