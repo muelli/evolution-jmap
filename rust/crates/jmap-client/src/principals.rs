@@ -84,12 +84,14 @@ impl Client {
         Ok(fetched)
     }
 
-    /// Fetch a single principal by ID via `Principal/get`.
+    /// Fetch the principal `id` via `Principal/get`, never an object with an other id.
     fn fetch_principal(&self, account_id: &Id, id: &Id) -> Option<Principal> {
         let request = GetRequest::ids(account_id.clone(), [id.clone()]);
         let args = self.single_call(USING, "Principal/get", &request).ok()?;
         let resp = serde_json::from_value::<GetResponse<Principal>>(args).ok()?;
-        resp.list.into_iter().next()
+        resp.list
+            .into_iter()
+            .find(|principal| principal.id.as_ref() == Some(id))
     }
 
     /// Fetch the current user's principal object (RFC 9670 Section 2).

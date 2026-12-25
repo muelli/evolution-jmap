@@ -321,11 +321,23 @@ impl Client {
     }
 
     /// Fetch a single Sieve script by ID (`SieveScript/get`, RFC 9661 §2.3).
+    ///
+    /// An answer that neither gives the script `id` nor names it as not found is a protocol error.
     pub fn sieve_script_get(&self, account_id: &Id, id: &Id) -> Result<Option<SieveScript>, Error> {
         let request = GetRequest::ids(account_id.clone(), [id.clone()]);
         let arguments = self.single_call(USING, "SieveScript/get", &request)?;
         let response: GetResponse<SieveScript> = serde_json::from_value(arguments)?;
-        Ok(response.list.into_iter().next())
+        let found = response
+            .list
+            .into_iter()
+            .find(|script| script.id.as_ref() == Some(id));
+        match found {
+            Some(script) => Ok(Some(script)),
+            None if response.not_found.contains(id) => Ok(None),
+            None => Err(Error::Protocol(format!(
+                "SieveScript/get did not answer for {id}"
+            ))),
+        }
     }
 
     /// Return the currently active Sieve script for an account, if any (RFC 9661 §2.1, §2.5).
