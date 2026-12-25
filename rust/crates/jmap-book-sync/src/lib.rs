@@ -877,7 +877,9 @@ fn merge_members(
     refuse_any_of(&uids.unparsed, &removed)?;
     refuse_any_of(&uids.without_uid, &removed)?;
     refuse_any_of(&uids.unparsed, &added)?;
+    let shown_in_base = member_keys(base);
     keep_unshown_members(client, account_id, current, base, &uids)?;
+    keep_unshown_details(current, base, &shown_in_base);
     let removed = uids.of(&removed);
     let kept = before.intersection(&after).cloned().collect();
     if let Some(uid) = removed.intersection(&uids.of(&kept)).next() {
@@ -890,7 +892,9 @@ fn merge_members(
     for uid in uids.of(&added) {
         members.insert(uid.clone(), true);
     }
+    let shown = member_keys(card);
     card.members = (!members.is_empty()).then_some(members);
+    keep_unshown_details(current, card, &shown);
     Ok(())
 }
 

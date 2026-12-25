@@ -111,6 +111,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   deleted the card of that member, the save reported success, but the
   member stayed on the server. Now the save removes it, if exactly one
   member without a card has the same name and address.
+- When another client added a member without a card to a contact list,
+  with a name and an address, a removal of an other member in Evolution
+  lost that name and address, or failed as a conflict. Now the save
+  keeps them.
 - When you added a delegate by address, the address had to be the same
   as on the server, except for the case of ASCII letters. Now a
   non-ASCII letter in another case, such as `JÜRGEN` for `jürgen`, and a

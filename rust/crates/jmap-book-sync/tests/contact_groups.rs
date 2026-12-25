@@ -602,3 +602,108 @@ fn removing_a_member_whose_card_was_deleted_removes_it() {
     let keys: BTreeSet<&String> = details.into_iter().flat_map(|d| d.keys()).collect();
     assert_eq!(keys, [&alex_uid].into());
 }
+
+/// Another client adds a member that names no card, with a name and an
+/// address. The vCard cannot show that member. A removal of an other member
+/// keeps its name and address, and is no conflict.
+#[test]
+fn removing_a_member_keeps_the_details_of_a_member_that_the_vcard_cannot_show() {
+    for on_conflict in [OnConflict::Fail, OnConflict::KeepLocal] {
+        let fixture =
+            Fixture::start_with(jmap_mock::MockServer::builder().contact_members_any_uid());
+        let sync = fixture.sync();
+        let vera = fixture.seed(&fixture.ours, "Vera Oldenburg", "vera@example.com");
+        let vera_entry = (&vera, "Vera Oldenburg", "vera@example.com");
+        let created = sync
+            .save_contact(&list_with_details("Club", &[vera_entry]), None)
+            .unwrap();
+        let id = Id::from(created.uid.as_str());
+        let hidden = "urn:uuid:9d3c1f52-7a40-4b0e-9a8e-2f6b1c0d4e09";
+        let detail = json!({ "name": "Ines Tollow", "email": "ines@example.com" });
+        fixture.patch(
+            &id,
+            json!({
+                format!("members/{hidden}"): true,
+                format!("{VENDOR_MEMBER_DETAILS}/{hidden}"): detail,
+            }),
+        );
+        let shown = sync.load_contact(&created.uid).unwrap().vcard;
+
+        let base = Base {
+            vcard: &shown,
+            on_conflict,
+        };
+        let edited = list_with_details("Club", &[]);
+        sync.save_contact_since(Some(base), &edited, Some(&created.uid))
+            .unwrap();
+
+        let stored = fixture.card(&id);
+        let case = format!("{on_conflict:?}");
+        assert_eq!(member_keys(&stored), [hidden.to_owned()].into(), "{case}");
+        assert_eq!(
+            stored.extra.get(VENDOR_MEMBER_DETAILS),
+            Some(&json!({ hidden: detail })),
+            "{case}"
+        );
+    }
+}
+
+/// The removal of a member whose card was deleted keeps each other member that
+/// names no card. If two such members have the same name and address, both stay.
+#[test]
+fn removing_a_member_whose_card_was_deleted_keeps_the_other_members_without_a_card() {
+    for twin in [false, true] {
+        let fixture =
+            Fixture::start_with(jmap_mock::MockServer::builder().contact_members_any_uid());
+        let sync = fixture.sync();
+        let vera = fixture.seed(&fixture.ours, "Vera Oldenburg", "vera@example.com");
+        let vera_uid = fixture.card(&vera).uid.unwrap();
+        let vera_entry = (&vera, "Vera Oldenburg", "vera@example.com");
+        let created = sync
+            .save_contact(&list_with_details("Club", &[vera_entry]), None)
+            .unwrap();
+        let id = Id::from(created.uid.as_str());
+        let detail = |name: &str, email: &str| json!({ "name": name, "email": email });
+        let other = if twin {
+            detail("Vera Oldenburg", "vera@example.com")
+        } else {
+            detail("Ines Tollow", "ines@example.com")
+        };
+        let hidden = "urn:uuid:9d3c1f52-7a40-4b0e-9a8e-2f6b1c0d4e09";
+        let path = format!("{VENDOR_MEMBER_DETAILS}/{hidden}");
+        fixture.patch(
+            &id,
+            json!({ format!("members/{hidden}"): true, path: other }),
+        );
+        let shown = sync.load_contact(&created.uid).unwrap().vcard;
+        fixture
+            .client()
+            .contact_destroy(&fixture.account_id, &vera)
+            .unwrap();
+
+        let base = Base {
+            vcard: &shown,
+            on_conflict: OnConflict::Fail,
+        };
+        sync.save_contact_since(
+            Some(base),
+            &list_with_details("Club", &[]),
+            Some(&created.uid),
+        )
+        .unwrap();
+
+        let stored = fixture.card(&id);
+        let expected: BTreeSet<String> = if twin {
+            [vera_uid, hidden.to_owned()].into()
+        } else {
+            [hidden.to_owned()].into()
+        };
+        assert_eq!(member_keys(&stored), expected, "twin {twin}");
+        let details = stored.extra.get(VENDOR_MEMBER_DETAILS);
+        assert_eq!(
+            details.and_then(|d| d.get(hidden)),
+            Some(&other),
+            "twin {twin}"
+        );
+    }
+}
