@@ -3269,9 +3269,9 @@ pub fn parse_ical(text: &str) -> Result<ICalendar, ICalError> {
 /// `libical` after a quoted parameter ending in `\"`.
 ///
 /// RFC 5545 Section 3.1 defines no backslash escape inside parameter values,
-/// so an odd run of backslashes directly before a closing quote or unquoted
-/// parameter delimiter is literal text. Doubling the final backslash keeps
-/// `calcard` from swallowing the delimiter and preserves the literal character.
+/// so a run of backslashes directly before a closing quote or unquoted
+/// parameter delimiter is literal text. `calcard` reads `\\` as one backslash, so
+/// each backslash of such a run is doubled. This crate never writes such a run.
 fn repair_param_backslashes(text: &str) -> std::borrow::Cow<'_, str> {
     use std::borrow::Cow;
 
@@ -3468,19 +3468,15 @@ fn repair_line_param_backslashes(line: &str) -> Option<String> {
     for ch in params.chars() {
         match ch {
             '"' => {
-                if in_quotes && bs_run % 2 == 1 {
-                    fixed_header.push('\\');
-                    changed = true;
+                if in_quotes {
+                    changed |= double_run(&mut fixed_header, bs_run);
                 }
                 in_quotes = !in_quotes;
                 bs_run = 0;
                 fixed_header.push('"');
             }
             ';' | ',' if !in_quotes => {
-                if bs_run % 2 == 1 {
-                    fixed_header.push('\\');
-                    changed = true;
-                }
+                changed |= double_run(&mut fixed_header, bs_run);
                 bs_run = 0;
                 fixed_header.push(ch);
             }
@@ -3494,9 +3490,8 @@ fn repair_line_param_backslashes(line: &str) -> Option<String> {
             }
         }
     }
-    if !in_quotes && bs_run % 2 == 1 {
-        fixed_header.push('\\');
-        changed = true;
+    if !in_quotes {
+        changed |= double_run(&mut fixed_header, bs_run);
     }
 
     if changed {
@@ -3509,6 +3504,13 @@ fn repair_line_param_backslashes(line: &str) -> Option<String> {
             Cow::Borrowed(_) => None,
         }
     }
+}
+
+/// Add `run` backslashes after a run of `run` literal backslashes, so that
+/// `calcard` reads each of them back. Gives whether it added any.
+fn double_run(out: &mut String, run: usize) -> bool {
+    out.extend(std::iter::repeat_n('\\', run));
+    run > 0
 }
 
 /// Replace `calcard`'s parsed `RRULE` entries with their raw unfolded text so
