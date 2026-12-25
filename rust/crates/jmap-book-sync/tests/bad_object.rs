@@ -667,3 +667,33 @@ fn an_added_member_whose_card_has_no_uid_stays_with_its_name_and_address() {
         );
     }
 }
+
+/// Another client added a member whose card now gives no `uid`, and the user
+/// adds the same card. It stays one member, with no bare copy of it.
+#[test]
+fn adding_a_member_that_another_client_added_keeps_one_entry_when_its_card_has_no_uid() {
+    let fixture = Fixture::start();
+    let (good, bad, sync, spoil) = two_cards(&fixture);
+    let good_uid = fixture.card(&good).uid.unwrap();
+    let bad_uid = fixture.card(&bad).uid.unwrap();
+    let group = book_club(&sync, &[&good]);
+    let id = Id::from(group.uid.as_str());
+    fixture.patch(&id, json!({ format!("members/{bad_uid}"): true }));
+    spoil.set(bad.as_str(), "uid", Value::Null);
+    let line = format!(
+        "EMAIL;X-EVOLUTION-DEST-CONTACT-UID={bad};X-EVOLUTION-DEST-NAME=\"Ines Tollow\":\
+         Ines Tollow <ines@example.com>\r\nEND:VCARD"
+    );
+    let edited = group.vcard.replace("END:VCARD", &line);
+
+    let base = Base {
+        vcard: &group.vcard,
+        on_conflict: OnConflict::Fail,
+    };
+    sync.save_contact_since(Some(base), &edited, Some(&group.uid))
+        .unwrap();
+
+    let stored = fixture.card(&id);
+    assert_eq!(stored_members(&fixture, &group), [good_uid, bad_uid].into());
+    assert_eq!(stored.extra.get(jmap_vcard::VENDOR_BARE_MEMBERS), None);
+}

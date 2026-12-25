@@ -15,6 +15,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - A contact list could lose a member from its view after a network or
   server failure during a refresh, until the list changed on the server.
   Now such a refresh fails and the next refresh shows the member.
+- A contact added to a contact list was lost with no message when the
+  server had no card for it, for example a contact of a local address
+  book. Now it stays in the list with its name and address. A contact
+  with no address gives an error message.
 - A guest name in an invitation that ended in two or more backslashes
   lost half of them. Now each backslash stays.
 - A change to one reminder could change the recipient name of a mail
