@@ -124,3 +124,21 @@ fn expect_destroyed_returns_protocol_error_when_omitted() {
         other => panic!("expected Error::Protocol, got {other:?}"),
     }
 }
+
+#[test]
+fn an_update_of_another_id_is_no_success_for_the_asked_id() {
+    let mut response = SetResponse::<()>::new("acc1", "state1");
+    response.updated = Some(BTreeMap::from([(Id::new("other"), None)]));
+
+    let err = expect_updated(&response, &Id::new("item1")).expect_err("item1 was not updated");
+    assert!(matches!(err, Error::Protocol(_)), "got {err:?}");
+}
+
+#[test]
+fn a_destruction_of_another_id_is_no_success_for_the_asked_id() {
+    let mut response = SetResponse::<()>::new("acc1", "state1");
+    response.destroyed = Some(vec![Id::new("other")]);
+
+    let err = expect_destroyed(&response, &Id::new("item1")).expect_err("item1 was not destroyed");
+    assert!(matches!(err, Error::Protocol(_)), "got {err:?}");
+}
