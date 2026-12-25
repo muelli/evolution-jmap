@@ -417,21 +417,16 @@ fn a_server_set_error_on_remove_fails_and_leaves_the_server_unchanged() {
     );
 }
 
+/// The server answers `notFound` for a card that is gone already. That is the
+/// result that the user wanted, so EDS removes the contact and an offline
+/// upload goes on with the next change.
 #[test]
-fn removing_an_unknown_contact_reports_the_server_not_found_set_error() {
+fn removing_a_contact_that_the_server_does_not_have_succeeds() {
     let fixture = Fixture::start();
     let mut backend = Detached::with_sync(fixture.sync());
 
     let (ok, error) = remove_contact(backend.as_ptr(), "no-such-contact");
 
-    assert_eq!(ok, GFALSE, "removing an unknown contact must return FALSE");
-    // SAFETY: `remove_contact` returned FALSE and transferred ownership of `error`.
-    let (domain, code, message) = unsafe { take_gerror(error) };
-    // SAFETY: quark lookup has no preconditions.
-    assert_eq!(domain, unsafe { e_client_error_quark() }, "error domain");
-    assert_eq!(code, E_CLIENT_ERROR_OTHER_ERROR as i32, "error code");
-    assert!(
-        message.contains("notFound"),
-        "expected notFound SetError in GError message, got: {message}"
-    );
+    assert_eq!(ok, GTRUE, "a contact that is gone already is removed");
+    assert!(error.is_null());
 }

@@ -269,5 +269,23 @@ fn remove_contact_destroys_the_card() {
     sync.remove_contact(id.as_str()).unwrap();
 
     assert!(sync.list_existing().unwrap().1.is_empty());
-    assert!(sync.remove_contact(id.as_str()).is_err(), "already gone");
+}
+
+/// A card that another client destroyed, or an offline removal that EDS sends
+/// again after a lost answer, gives `notFound` (RFC 8620 §5.3). The card is
+/// gone, as the user wanted. An error would keep the contact in Evolution, and
+/// offline it would stop the upload of each later change.
+#[test]
+fn removing_a_card_that_is_already_gone_succeeds() {
+    let fixture = Fixture::start();
+    let id = fixture.seed(&fixture.ours, "Vera Oldenburg", "vera@example.com");
+    let sync = fixture.sync();
+    fixture
+        .client()
+        .contact_destroy(&fixture.account_id, &id)
+        .unwrap();
+
+    sync.remove_contact(id.as_str()).unwrap();
+
+    assert!(sync.list_existing().unwrap().1.is_empty());
 }

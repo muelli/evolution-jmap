@@ -361,20 +361,34 @@ impl BookSync {
         let account_id = self.account_id().to_string();
         let address_book_id = self.address_book_id().to_string();
         tracing::debug!(account_id, address_book_id, uid, "removing contact card");
-        if let Err(error) = self
+        match self
             .client
             .contact_destroy(&self.account_id, &Id::from(uid))
         {
-            tracing::warn!(
-                account_id,
-                address_book_id,
-                uid,
-                %error,
-                "contact card destroy failed"
-            );
-            return Err(error.into());
+            Ok(()) => Ok(()),
+            // RFC 8620 §5.3: the card is gone already, as the user wanted.
+            Err(jmap_client::Error::Set(refusal))
+                if refusal.error_type == jmap_proto::error::set::NOT_FOUND =>
+            {
+                tracing::debug!(
+                    account_id,
+                    address_book_id,
+                    uid,
+                    "contact card was gone already"
+                );
+                Ok(())
+            }
+            Err(error) => {
+                tracing::warn!(
+                    account_id,
+                    address_book_id,
+                    uid,
+                    %error,
+                    "contact card destroy failed"
+                );
+                Err(error.into())
+            }
         }
-        Ok(())
     }
 
     /// What changed since `since` (`get_changes_sync`).
