@@ -894,6 +894,7 @@ fn merge_members(
         return Ok(());
     };
     if is_group {
+        rebase_bare_members(current, base, card);
         let removed: BTreeSet<String> = before.difference(&after).cloned().collect();
         let deleted = uids.deleted(&removed);
         let known: BTreeSet<&String> = uids.by_key.values().collect();
@@ -1001,6 +1002,65 @@ fn keep_as_bare_members(
             .insert(VENDOR_BARE_MEMBERS.to_owned(), Value::Array(bare));
     }
     Ok(())
+}
+
+/// Gives `base` and `card` the changes of another client to the bare members.
+///
+/// The save writes the bare members whole, because a bare member has no key.
+/// A bare member of `current` with an address that `base` does not have is
+/// added. A bare member of `base` with an address that `current` does not have
+/// is removed, and one that only `current` changed gets the value of `current`.
+/// A bare member that the user changed keeps the change of the user.
+fn rebase_bare_members(current: &ContactCard, base: &mut ContactCard, card: &mut ContactCard) {
+    let list = |card: &ContactCard| {
+        card.extra
+            .get(VENDOR_BARE_MEMBERS)
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+    };
+    let email = |item: &Value| item.get("email").and_then(Value::as_str).map(str::to_owned);
+    let has = |items: &[Value], wanted: &Option<String>| {
+        wanted.is_some() && items.iter().any(|item| email(item) == *wanted)
+    };
+    let theirs = list(&with_current_vendor_names(current));
+    let (mut old, mut ours) = (list(base), list(card));
+    let gone: Vec<Value> = old
+        .iter()
+        .filter(|item| email(item).is_some() && !has(&theirs, &email(item)))
+        .cloned()
+        .collect();
+    old.retain(|item| !gone.contains(item));
+    ours.retain(|item| !gone.contains(item));
+    for item in &theirs {
+        let address = email(item);
+        let Some(was) = old
+            .iter_mut()
+            .find(|was| address.is_some() && email(was) == address)
+        else {
+            continue;
+        };
+        if let Some(shown) = ours.iter_mut().find(|shown| **shown == *was) {
+            shown.clone_from(item);
+            was.clone_from(item);
+        }
+    }
+    for item in theirs {
+        let address = email(&item);
+        if address.is_none() || has(&old, &address) || has(&ours, &address) {
+            continue;
+        }
+        old.push(item.clone());
+        ours.push(item);
+    }
+    for (card, items) in [(base, old), (card, ours)] {
+        if items.is_empty() {
+            card.extra.remove(VENDOR_BARE_MEMBERS);
+        } else {
+            card.extra
+                .insert(VENDOR_BARE_MEMBERS.to_owned(), Value::Array(items));
+        }
+    }
 }
 
 /// Gives each member of `card` that is not in `shown` its member details from
