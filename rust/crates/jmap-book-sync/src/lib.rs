@@ -781,6 +781,17 @@ impl MemberUids {
         Ok(found)
     }
 
+    /// The keys in `keys` that name no card on the server.
+    fn deleted(&self, keys: &BTreeSet<String>) -> BTreeSet<String> {
+        let unknown = |key: &&String| {
+            let id = Id::from(key.as_str());
+            !self.by_key.contains_key(*key)
+                && !self.unparsed.contains(&id)
+                && !self.without_uid.contains(&id)
+        };
+        keys.iter().filter(unknown).cloned().collect()
+    }
+
     /// The `uid`s of the members in `keys` that have one.
     fn of(&self, keys: &BTreeSet<String>) -> BTreeSet<&String> {
         keys.iter().filter_map(|key| self.by_key.get(key)).collect()
@@ -831,7 +842,7 @@ fn merge_members(
     let after = member_keys(card);
     let before = base.as_deref().map(member_keys);
     let keys: BTreeSet<String> = before.iter().flatten().chain(&after).cloned().collect();
-    let uids = MemberUids::look_up(client, account_id, &keys)?;
+    let mut uids = MemberUids::look_up(client, account_id, &keys)?;
     uids.rekey(card);
     let is_group = states_group_kind(card.kind.as_deref());
     let (Some(base), Some(before)) = (base, before) else {
@@ -844,6 +855,13 @@ fn merge_members(
         }
         return Ok(());
     };
+    if is_group {
+        let removed: BTreeSet<String> = before.difference(&after).cloned().collect();
+        let deleted = uids.deleted(&removed);
+        let known: BTreeSet<&String> = uids.by_key.values().collect();
+        let found = uids_of_deleted(client, account_id, current, base, &deleted, &known)?;
+        uids.by_key.extend(found);
+    }
     uids.rekey(base);
     if !is_group {
         return Ok(());
@@ -903,6 +921,57 @@ fn keep_unshown_details(current: &ContactCard, card: &mut ContactCard, shown: &B
             details.entry(uid).or_insert(detail);
         }
     }
+}
+
+/// The `uid` of each member in `deleted` (keys of `base` whose card the server
+/// no longer has), found by its member details in `current`.
+///
+/// Only a member of `current` that names no card on the server and has the same
+/// details as the key in `base` matches. A `uid` in `known` has a card. A key with
+/// no match, or with two, has no entry.
+fn uids_of_deleted(
+    client: &Client,
+    account_id: &Id,
+    current: &ContactCard,
+    base: &ContactCard,
+    deleted: &BTreeSet<String>,
+    known: &BTreeSet<&String>,
+) -> Result<BTreeMap<String, String>, SyncError> {
+    let details_of = |card: &ContactCard| {
+        card.extra
+            .get(VENDOR_MEMBER_DETAILS)
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default()
+    };
+    let (shown, stored) = (details_of(base), details_of(current));
+    let mut found = BTreeMap::new();
+    for key in deleted {
+        let Some(detail) = shown.get(key) else {
+            continue;
+        };
+        let mut matches = Vec::new();
+        for (uid, &active) in current.members.iter().flatten() {
+            if !states_member(uid, active) || known.contains(uid) || stored.get(uid) != Some(detail)
+            {
+                continue;
+            }
+            let filter = jmap_proto::contacts::ContactCardQueryFilter::default().uid(uid.clone());
+            match client.contact_query_every_id(account_id, filter) {
+                Ok(ids) if ids.is_empty() => matches.push(uid),
+                Ok(_) => {}
+                Err(jmap_client::Error::Cancelled) => {
+                    return Err(jmap_client::Error::Cancelled.into());
+                }
+                // A member that the query does not find can be the removed one.
+                Err(_) => matches.push(uid),
+            }
+        }
+        if let [uid] = matches[..] {
+            found.insert(key.clone(), uid.clone());
+        }
+    }
+    Ok(found)
 }
 
 /// Add to `card` each member of `current` that names no card on the server,

@@ -550,3 +550,55 @@ fn a_new_name_keeps_a_member_that_another_client_added() {
     assert_eq!(member_keys(&stored), before);
     assert_eq!(stored.name.unwrap().full.as_deref(), Some("Reading Circle"));
 }
+
+/// The vCard of a contact list whose members have a name and an address.
+fn list_with_details(name: &str, members: &[(&Id, &str, &str)]) -> String {
+    let mut text = format!("BEGIN:VCARD\r\nVERSION:3.0\r\nFN:{name}\r\nX-EVOLUTION-LIST:TRUE\r\n");
+    for (id, member, address) in members {
+        text.push_str(&format!(
+            "EMAIL;X-EVOLUTION-DEST-CONTACT-UID={id};X-EVOLUTION-DEST-NAME=\"{member}\":\
+             {member} <{address}>\r\n"
+        ));
+    }
+    text.push_str("END:VCARD\r\n");
+    text
+}
+
+/// A member that the user removed after another client deleted its card
+/// goes away on the server too, with its name and address.
+#[test]
+fn removing_a_member_whose_card_was_deleted_removes_it() {
+    let fixture = Fixture::start_with(jmap_mock::MockServer::builder().contact_members_any_uid());
+    let sync = fixture.sync();
+    let vera = fixture.seed(&fixture.ours, "Vera Oldenburg", "vera@example.com");
+    let alex = fixture.seed(&fixture.ours, "Alex Bauer", "alex@example.com");
+    let alex_uid = fixture.card(&alex).uid.unwrap();
+    let vera_entry = (&vera, "Vera Oldenburg", "vera@example.com");
+    let alex_entry = (&alex, "Alex Bauer", "alex@example.com");
+    let created = sync
+        .save_contact(&list_with_details("Club", &[vera_entry, alex_entry]), None)
+        .unwrap();
+    let id = Id::from(created.uid.as_str());
+    let shown = sync.load_contact(&created.uid).unwrap().vcard;
+    fixture
+        .client()
+        .contact_destroy(&fixture.account_id, &vera)
+        .unwrap();
+
+    let base = Base {
+        vcard: &shown,
+        on_conflict: OnConflict::Fail,
+    };
+    let edited = list_with_details("Club", &[alex_entry]);
+    sync.save_contact_since(Some(base), &edited, Some(&created.uid))
+        .unwrap();
+
+    let stored = fixture.card(&id);
+    assert_eq!(member_keys(&stored), [alex_uid.clone()].into());
+    let details = stored
+        .extra
+        .get(VENDOR_MEMBER_DETAILS)
+        .and_then(|d| d.as_object());
+    let keys: BTreeSet<&String> = details.into_iter().flat_map(|d| d.keys()).collect();
+    assert_eq!(keys, [&alex_uid].into());
+}
