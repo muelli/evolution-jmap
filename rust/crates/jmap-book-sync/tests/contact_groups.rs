@@ -787,3 +787,58 @@ fn an_added_member_with_no_card_and_no_address_refuses_the_save() {
         assert_eq!(fixture.card(&id), before, "{case}");
     }
 }
+
+/// A rename with no base, after another client deleted the card of a member,
+/// keeps that member once. The vCard still names the old id, so the member is
+/// also an unknown card, but its name and address are already stored.
+#[test]
+fn a_rename_with_no_base_keeps_a_member_whose_card_was_deleted_once() {
+    let fixture = Fixture::start_with(jmap_mock::MockServer::builder().contact_members_any_uid());
+    let sync = fixture.sync();
+    let vera = fixture.seed(&fixture.ours, "Vera Oldenburg", "vera@example.com");
+    let vera_uid = fixture.card(&vera).uid.unwrap();
+    let vera_entry = (&vera, "Vera Oldenburg", "vera@example.com");
+    let created = sync
+        .save_contact(&list_with_details("Club", &[vera_entry]), None)
+        .unwrap();
+    fixture
+        .client()
+        .contact_destroy(&fixture.account_id, &vera)
+        .unwrap();
+
+    sync.save_contact(
+        &list_with_details("Team", &[vera_entry]),
+        Some(&created.uid),
+    )
+    .unwrap();
+
+    let stored = fixture.card(&Id::from(created.uid.as_str()));
+    assert_eq!(member_keys(&stored), [vera_uid].into());
+    assert_eq!(stored.extra.get(VENDOR_BARE_MEMBERS), None);
+}
+
+/// An added member that names no card, with the address of a bare member of
+/// the list, does not add that address a second time.
+#[test]
+fn an_added_member_with_the_address_of_a_bare_member_adds_no_second_entry() {
+    for case in ["create", "no base", "base"] {
+        let fixture = Fixture::start();
+        let sync = fixture.sync();
+        let bare = "EMAIL;X-EVOLUTION-DEST-EMAIL=ines@example.com:ines@example.com\r\nEND:VCARD";
+        let list = list_with_details("Club", &[]).replace("END:VCARD", bare);
+        let created = sync.save_contact(&list, None).unwrap();
+        let shown = sync.load_contact(&created.uid).unwrap().vcard;
+        let local = Id::from(LOCAL_ID);
+        let local_entry = (&local, "Ines Tollow", "ines@example.com");
+        let edited = list_with_details("Club", &[local_entry]).replace("END:VCARD", bare);
+
+        let saved = save_as(&sync, case, &created.uid, &shown, &edited).unwrap();
+
+        let stored = fixture.card(&Id::from(saved.uid.as_str()));
+        assert_eq!(
+            stored.extra.get(VENDOR_BARE_MEMBERS),
+            Some(&json!([{ "email": "ines@example.com" }])),
+            "{case}"
+        );
+    }
+}
