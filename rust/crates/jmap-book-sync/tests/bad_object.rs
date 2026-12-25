@@ -626,3 +626,44 @@ fn a_rename_keeps_the_details_of_a_member_whose_card_is_bad() {
         }
     }
 }
+
+/// An added member whose card gives no `uid` stays in the list with its name
+/// and address only: `members` has no key for it. On create, and on an edit
+/// with a base and without one.
+#[test]
+fn an_added_member_whose_card_has_no_uid_stays_with_its_name_and_address() {
+    for case in ["create", "no base", "base"] {
+        let fixture = Fixture::start();
+        let (good, bad, sync, spoil) = two_cards(&fixture);
+        let good_uid = fixture.card(&good).uid.unwrap();
+        let group = book_club(&sync, &[&good]);
+        spoil.set(bad.as_str(), "uid", Value::Null);
+        let line = format!(
+            "EMAIL;X-EVOLUTION-DEST-CONTACT-UID={bad};X-EVOLUTION-DEST-NAME=\"Ines Tollow\":\
+             Ines Tollow <ines@example.com>\r\nEND:VCARD"
+        );
+        let edited = group.vcard.replace("END:VCARD", &line);
+
+        let saved = match case {
+            "create" => sync.save_contact(&edited, None),
+            "no base" => sync.save_contact(&edited, Some(&group.uid)),
+            _ => {
+                let base = Base {
+                    vcard: &group.vcard,
+                    on_conflict: OnConflict::Fail,
+                };
+                sync.save_contact_since(Some(base), &edited, Some(&group.uid))
+            }
+        }
+        .unwrap();
+
+        let stored = fixture.card(&Id::from(saved.uid.as_str()));
+        let members: BTreeSet<String> = stored.members.unwrap_or_default().into_keys().collect();
+        assert_eq!(members, [good_uid].into(), "{case}");
+        assert_eq!(
+            stored.extra.get(jmap_vcard::VENDOR_BARE_MEMBERS),
+            Some(&json!([{ "name": "Ines Tollow", "email": "ines@example.com" }])),
+            "{case}"
+        );
+    }
+}
