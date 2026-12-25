@@ -25,6 +25,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   server had no card for it, for example a contact of a local address
   book. Now it stays in the list with its name and address. A contact
   with no address gives an error message.
+- An edit of a contact list could remove an address that another
+  program had added to the list, or bring back an address that another
+  program had removed. Now the edit changes only the addresses that you
+  changed.
 - A guest name in an invitation that ended in two or more backslashes
   lost half of them. Now each backslash stays.
 - A change to one reminder could change the recipient name of a mail

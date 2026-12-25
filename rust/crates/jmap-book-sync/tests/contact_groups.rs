@@ -870,3 +870,69 @@ fn a_rename_with_no_base_keeps_a_member_with_no_address_whose_card_was_deleted()
     assert_eq!(member_keys(&stored), [vera_uid].into());
     assert_eq!(stored.name.unwrap().full.as_deref(), Some("Team"));
 }
+
+/// A save with a base changes only the bare members that the user changed.
+/// A bare member that another client added after the base stays, and one that
+/// another client removed does not come back, and a new name from another
+/// client stays. The server has no key for a bare
+/// member, so the save writes the whole list.
+#[test]
+fn a_save_with_a_base_keeps_the_bare_members_that_another_client_changed() {
+    let added_lines = [
+        // A contact of a local address book.
+        format!(
+            "EMAIL;X-EVOLUTION-DEST-CONTACT-UID={LOCAL_ID};X-EVOLUTION-DEST-NAME=\"Ines Tollow\":\
+             Ines Tollow <ines@example.com>\r\n"
+        ),
+        // An address that the user typed.
+        "EMAIL;X-EVOLUTION-DEST-NAME=\"Ines Tollow\";X-EVOLUTION-DEST-EMAIL=ines@example.com:\
+         Ines Tollow <ines@example.com>\r\n"
+            .to_owned(),
+    ];
+    for on_conflict in [
+        OnConflict::KeepLocal,
+        OnConflict::KeepServer,
+        OnConflict::Fail,
+    ] {
+        for added in &added_lines {
+            let fixture = Fixture::start();
+            let sync = fixture.sync();
+            let vera = fixture.seed(&fixture.ours, "Vera Oldenburg", "vera@example.com");
+            let vera_uid = fixture.card(&vera).uid.unwrap();
+            let zeno = "EMAIL;X-EVOLUTION-DEST-EMAIL=zeno@example.com:zeno@example.com\r\n";
+            let olaf = "EMAIL;X-EVOLUTION-DEST-EMAIL=olaf@example.com:olaf@example.com\r\n";
+            let vera_entry = (&vera, "Vera Oldenburg", "vera@example.com");
+            let list = list_with_details("Club", &[vera_entry])
+                .replace("END:VCARD", &format!("{zeno}{olaf}END:VCARD"));
+            let created = sync.save_contact(&list, None).unwrap();
+            let id = Id::from(created.uid.as_str());
+            let shown = sync.load_contact(&created.uid).unwrap().vcard;
+            assert!(shown.contains("zeno@example.com"), "{shown}");
+            let theirs = json!([
+                { "name": "Olaf Tern", "email": "olaf@example.com" },
+                { "name": "Yara Brook", "email": "yara@example.com" },
+            ]);
+            fixture.patch(&id, json!({ VENDOR_BARE_MEMBERS: theirs }));
+            let edited = shown.replace("END:VCARD", &format!("{added}END:VCARD"));
+
+            let base = Base {
+                vcard: &shown,
+                on_conflict,
+            };
+            sync.save_contact_since(Some(base), &edited, Some(&created.uid))
+                .unwrap_or_else(|error| panic!("{on_conflict:?}: {error}"));
+
+            let stored = fixture.card(&id);
+            assert_eq!(member_keys(&stored), [vera_uid].into(), "{on_conflict:?}");
+            assert_eq!(
+                stored.extra.get(VENDOR_BARE_MEMBERS),
+                Some(&json!([
+                    { "name": "Olaf Tern", "email": "olaf@example.com" },
+                    { "name": "Yara Brook", "email": "yara@example.com" },
+                    { "name": "Ines Tollow", "email": "ines@example.com" },
+                ])),
+                "{on_conflict:?}, {added}"
+            );
+        }
+    }
+}
