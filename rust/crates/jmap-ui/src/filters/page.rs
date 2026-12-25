@@ -6455,6 +6455,115 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
         });
     }
 
+    /// The answer of an old Check arrives after the answer of a newer Check.
+    /// The status keeps the newer answer. Needs a display; skips without one.
+    #[test]
+    fn the_answer_of_an_old_check_does_not_replace_a_newer_one() {
+        use jmap_client::{Client, Credentials};
+        use jmap_mock::{HoldPoint, MockServer};
+
+        const TRIGGER_TEXT: &str = "keep;\n# trigger-long-error\n";
+
+        crate::gtk_test_main::run(|| {
+            // SAFETY: no arguments. GTK stays on this thread for the whole test.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            let server = MockServer::builder().sieve_validate_long_error().start();
+            let client = Client::connect(server.origin(), Credentials::none()).unwrap();
+            let features =
+                crate::session_cache::AccountFeatures::from_session(&client.session()).unwrap();
+            let link = AccountLink::without_refresh(client, features);
+            let loaded = match io::activate_now(
+                &link,
+                &SavePlan {
+                    writes: vec![io::ScriptWrite::Create {
+                        key: "new".to_owned(),
+                        name: "custom".to_owned(),
+                        text: "keep;\n".to_owned(),
+                    }],
+                    destroys: Vec::new(),
+                    activation: io::ActivationChange::Keep,
+                    deactivate_first: false,
+                    if_in_state: None,
+                    baseline: io::Baseline::default(),
+                },
+            )
+            .unwrap()
+            {
+                ActivateOutcome::Reloaded(loaded) => loaded,
+                ActivateOutcome::WrittenReloadFailed(reason) => {
+                    panic!("seeding the script failed: {reason}")
+                }
+            };
+
+            let gtype = register_static::<FiltersPage>();
+            // SAFETY: the type is registered; `instance_init` runs `build_widgets`.
+            unsafe {
+                let window = gtk_window_new(0);
+                let page = g_object_new_with_properties(gtype, 0, ptr::null_mut(), ptr::null());
+                gtk_container_add(window.cast(), page.cast());
+                gtk_widget_show_all(window);
+                apply_outcome(page, LoadOutcome::Loaded((Arc::new(link), loaded)), None);
+                let cell = state(page.cast()).expect("a loaded page has state");
+                let buffer = cell.borrow().buffer;
+                let status = cell.borrow().status;
+                let view = cell.borrow().view;
+                let path = gtk_tree_path_new_from_indicesv([0].as_mut_ptr(), 1);
+                gtk_tree_view_set_cursor(view.cast(), path, ptr::null_mut(), GFALSE);
+                gtk_tree_path_free(path);
+                let shown =
+                    || read_string(gtk_label_get_text(status.label().cast())).unwrap_or_default();
+                let mut end = GtkTextIter::default();
+                gtk_text_buffer_get_end_iter(buffer, &mut end);
+                let added = cstring_lossy("# trigger-long-error\n");
+                gtk_text_buffer_insert(buffer, &mut end, added.as_ptr(), -1);
+                assert_eq!(get_text(buffer.cast()), TRIGGER_TEXT);
+                // The debounce save of the edit is refused. Wait for its end.
+                pump_until(|| cell.borrow().saving_text, Duration::from_secs(5));
+                pump_until(|| !cell.borrow().saving_text, Duration::from_secs(5));
+
+                // The first Check gets its refusal, but the answer waits.
+                let hold =
+                    server.hold_next_method_at("SieveScript/validate", HoldPoint::BeforeResponse);
+                on_check(ptr::null_mut(), page.cast());
+                hold.wait_until_held(Duration::from_secs(10));
+
+                // The user makes the script valid and checks again.
+                let mut start = GtkTextIter::default();
+                let mut end = GtkTextIter::default();
+                evo_sys::gtk_text_buffer_get_start_iter(buffer, &mut start);
+                gtk_text_buffer_get_end_iter(buffer, &mut end);
+                evo_sys::gtk_text_buffer_delete(buffer, &mut start, &mut end);
+                gtk_text_buffer_get_end_iter(buffer, &mut end);
+                let valid = cstring_lossy("keep;\n");
+                gtk_text_buffer_insert(buffer, &mut end, valid.as_ptr(), -1);
+                on_check(ptr::null_mut(), page.cast());
+                pump_until(
+                    || shown() == translate(SCRIPT_VALID),
+                    Duration::from_secs(5),
+                );
+                assert_eq!(shown(), translate(SCRIPT_VALID));
+
+                // The old answer arrives now.
+                hold.release();
+                let deadline = Instant::now() + Duration::from_millis(1500);
+                while Instant::now() < deadline {
+                    glib_sys::g_main_context_iteration(ptr::null_mut(), GFALSE);
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                pump_until(|| !cell.borrow().saving_text, Duration::from_secs(5));
+                assert_eq!(
+                    shown(),
+                    translate(SCRIPT_VALID),
+                    "the answer of the old Check replaced the newer one"
+                );
+                gtk_widget_destroy(window);
+            }
+        });
+    }
+
     /// A Check click inside the debounce window (item 192 R7) must not lose
     /// the edit it preempts. `on_check` cancels the pending debounce timer
     /// before it fires; this verifies the save it would have made still
