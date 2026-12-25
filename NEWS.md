@@ -15,6 +15,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - A settings page showed the reason of a server error as the server sent
   it. A character in it that changes the text direction could reorder the
   message. Now each page removes such characters, as the Sharing page did.
+- When you saved a contact in the contact editor, each email address and
+  phone number was deleted on the server and added again. Its label and
+  the details that only other clients show were lost, and a label could
+  move to a different address. Now the save keeps each entry.
 - The OAuth sign-in accepted a provider that named a plain-http address
   for its tokens, so a token could go over the network unencrypted. Now
   the sign-in refuses such a provider with an error message.
