@@ -12,6 +12,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 `0.8.2-rc3` (2026-12-22) is the third.
 `0.8.2-rc4` (2026-12-24) is the fourth.
 
+- A contact photo or key in a vCard 3.0 file whose bytes start with
+  "data:" lost its bytes. Only the text after the first comma was kept.
+  Now the bytes stay as they are.
 - A settings page showed the reason of a server error as the server sent
   it. A character in it that changes the text direction could reorder the
   message. Now each page removes such characters, as the Sharing page did.
