@@ -15,6 +15,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - When you deleted one occurrence of a repeating event, a change that
   another client had made to a different occurrence was undone, or your
   deletion was dropped. Now each occurrence is saved on its own.
+- When you changed one reminder of an event, a reminder that another
+  client had added could be deleted. Now each reminder is saved on its own.
 - The deletion of an occurrence was not saved, with no error, when you
   had answered a different occurrence of the same meeting. Now it is saved.
 - A message that you saved offline, for example a draft, was lost when
