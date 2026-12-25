@@ -860,7 +860,18 @@ fn stream_events(
         if let Some(value) = trimmed.strip_prefix("event:") {
             event = value.trim().to_owned();
         } else if let Some(value) = trimmed.strip_prefix("data:") {
-            data = value.trim().to_owned();
+            // The data lines of one frame join with LF (HTML Living Standard, 9.2.6).
+            let value = value.strip_prefix(' ').unwrap_or(value);
+            if data.len() + value.len() + 1 > MAX_LINE_BYTES {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("eventsource frame data longer than {MAX_LINE_BYTES} bytes"),
+                ));
+            }
+            if !data.is_empty() {
+                data.push('\n');
+            }
+            data.push_str(value);
         } else if let Some(value) = trimmed.strip_prefix("id:") {
             let val = value.trim();
             if val.is_empty() {
@@ -2064,6 +2075,26 @@ mod tests {
         let (sender_err, _) = mpsc::channel();
         let err = parse_stream(Cursor::new(&overlong[..]), &CancelFlag::new(), &sender_err)
             .expect_err("overlong stream line is rejected");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn a_state_change_over_two_data_lines_is_delivered_whole() {
+        let raw = b"event: state\r\ndata: {\"@type\":\"StateChange\",\r\ndata: \"changed\":{\"a1\":{\"Mailbox\":\"3\"}}}\r\n\r\n";
+        let (sender, receiver) = mpsc::channel();
+        parse_stream(Cursor::new(&raw[..]), &CancelFlag::new(), &sender)
+            .expect("parse_stream parses the frame");
+        let item = receiver.try_recv().expect("received state change item");
+        assert_eq!(item, EventSourceItem::State(changed("a1", "Mailbox", "3")));
+    }
+
+    #[test]
+    fn the_data_lines_of_one_frame_have_the_line_limit_together() {
+        let half = format!("data: {}\n", "x".repeat(MAX_LINE_BYTES / 2));
+        let raw = format!("event: state\n{half}{half}{half}\n");
+        let (sender, _receiver) = mpsc::channel();
+        let err = parse_stream(Cursor::new(raw.as_bytes()), &CancelFlag::new(), &sender)
+            .expect_err("a frame past the limit is refused");
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
     }
 

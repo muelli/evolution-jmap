@@ -12,6 +12,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 `0.8.2-rc3` (2026-12-22) is the third.
 `0.8.2-rc4` (2026-12-24) is the fourth.
 
+- A live update that the server sent over more than one line was lost,
+  so a change showed only after the next refresh. Now the client joins
+  the lines.
 - The connection for live updates sent your password or token to the
   address that the server named for it, also when that address was on
   another server. Now it sends them only to the address of your account,
