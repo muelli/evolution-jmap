@@ -95,9 +95,9 @@ use jmap_ical::event::{
     uses_default_alerts,
 };
 use jmap_ical::{
-    description_content_type, event_to_ical, ical_to_event, maps_keyword, maps_locations,
-    maps_recurrence_rule, maps_time_zone, maps_virtual_locations, sends_recurrence_override,
-    time_zone_definition,
+    description_content_type, ends_after_on_the_wall_clock, event_to_ical, ical_to_event,
+    maps_keyword, maps_locations, maps_recurrence_rule, maps_time_zone, maps_virtual_locations,
+    sends_recurrence_override, time_zone_definition,
 };
 use jmap_object_sync::without_unedited_text;
 use jmap_proto::calendars::CalendarEvent;
@@ -110,6 +110,30 @@ pub fn diff(current: &CalendarEvent, edited: &CalendarEvent) -> Map<String, Valu
     let mut patch = diff_mapped(current, edited);
     complete(&mut patch, current, edited);
     patch
+}
+
+/// The edited event with the `duration` of an earlier copy that the text only
+/// restates.
+///
+/// Evolution writes the length as a `DTEND` on the wall clock. Across a change of
+/// the clock, that end reads as another `duration`, and the save would change
+/// the length of each occurrence. Give the copies in order: the base first, then
+/// the server's event.
+pub(crate) fn with_restated_length(
+    edited: &CalendarEvent,
+    icalendar: &str,
+    earlier: [Option<&CalendarEvent>; 2],
+) -> Option<CalendarEvent> {
+    let length = earlier
+        .into_iter()
+        .flatten()
+        .filter_map(|copy| copy.duration.as_deref())
+        .find(|length| ends_after_on_the_wall_clock(icalendar, length))?;
+    (edited.duration.as_deref() != Some(length)).then(|| {
+        let mut restated = edited.clone();
+        restated.duration = Some(length.to_owned());
+        restated
+    })
 }
 
 /// [`diff`] without the `timeZones` definitions.
