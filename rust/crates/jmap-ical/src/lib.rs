@@ -74,11 +74,11 @@ pub use attachments::{
 pub use error::ICalError;
 pub use event::{
     MAPPED_PROPERTIES, MAX_DEPTH, OVERRIDE_PROPERTIES, WINDOWS_TIME_ZONES, creation_metadata,
-    defines_time_zone, description_content_type, event_to_ical, event_to_ical_with_all_attachments,
-    event_to_ical_with_attachments, ical_to_event, maps_alerts, maps_keyword, maps_locations,
-    maps_recurrence_override, maps_recurrence_rule, maps_time_zone, maps_virtual_locations,
-    names_time_zone, prune_time_zones, read_occurrences, read_occurrences_in,
-    resolve_canonical_time_zone, scheduling_ical, sends_recurrence_override,
+    defines_time_zone, description_content_type, ends_after_on_the_wall_clock, event_to_ical,
+    event_to_ical_with_all_attachments, event_to_ical_with_attachments, ical_to_event, maps_alerts,
+    maps_keyword, maps_locations, maps_recurrence_override, maps_recurrence_rule, maps_time_zone,
+    maps_virtual_locations, names_time_zone, prune_time_zones, read_occurrences,
+    read_occurrences_in, resolve_canonical_time_zone, scheduling_ical, sends_recurrence_override,
     strip_unmapped_time_zones, time_zone_definition, unique_tzid_to_iana, unstateable_until,
     windows_time_zone_to_iana,
 };

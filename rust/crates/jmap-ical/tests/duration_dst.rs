@@ -6,7 +6,7 @@
 //! the document's `VTIMEZONE` definitions (RFC 8984 Section 1.4.6; RFC 5545
 //! Sections 3.3.5, 3.6.5, and 3.8.2.2).
 
-use jmap_ical::{event_to_ical, ical_to_event};
+use jmap_ical::{ends_after_on_the_wall_clock, event_to_ical, ical_to_event};
 use serde_json::json;
 
 const BERLIN_VTIMEZONE: &str = "BEGIN:VTIMEZONE\r\n\
@@ -395,4 +395,102 @@ fn missing_vtimezone_falls_back_to_wall_clock_duration() {
     );
     let event = ical_to_event(&ics).unwrap();
     assert_eq!(event.duration.as_deref(), Some("PT3H"));
+}
+
+#[test]
+fn an_end_on_the_wall_clock_matches_the_nominal_length_that_libical_added() {
+    let ics = calendar(
+        BERLIN_VTIMEZONE,
+        "DTSTART;TZID=Europe/Berlin:20260328T120000\r\n\
+         DTEND;TZID=Europe/Berlin:20260329T133015\r\n",
+    );
+    assert_eq!(
+        ical_to_event(&ics).unwrap().duration.as_deref(),
+        Some("PT24H30M15S")
+    );
+
+    for length in ["P1DT1H30M15S", "PT25H30M15S", "P0W1DT90M15S", "PT91815S"] {
+        assert!(ends_after_on_the_wall_clock(&ics, length), "{length}");
+    }
+    for length in [
+        "PT24H30M15S",
+        "P1DT1H30M",
+        "P1W",
+        "P1D",
+        "PT0S",
+        "1D",
+        "P1DT1H30M15X",
+    ] {
+        assert!(!ends_after_on_the_wall_clock(&ics, length), "{length}");
+    }
+}
+
+#[test]
+fn an_end_on_the_wall_clock_needs_the_zone_of_the_start_and_no_stated_duration() {
+    let in_two_zones = calendar(
+        &format!("{BERLIN_VTIMEZONE}{NEW_YORK_VTIMEZONE}"),
+        "DTSTART;TZID=Europe/Berlin:20260328T120000\r\n\
+         DTEND;TZID=America/New_York:20260329T120000\r\n",
+    );
+    assert!(!ends_after_on_the_wall_clock(&in_two_zones, "P1D"));
+
+    let same_zone_in_other_case = calendar(
+        BERLIN_VTIMEZONE,
+        "DTSTART;TZID=Europe/Berlin:20260328T120000\r\n\
+         DTEND;TZID=europe/berlin:20260329T120000\r\n",
+    );
+    assert!(ends_after_on_the_wall_clock(
+        &same_zone_in_other_case,
+        "P1D"
+    ));
+
+    let stated = calendar(
+        BERLIN_VTIMEZONE,
+        "DTSTART;TZID=Europe/Berlin:20260328T120000\r\n\
+         DURATION:PT23H\r\n\
+         DTEND;TZID=Europe/Berlin:20260329T120000\r\n",
+    );
+    assert!(!ends_after_on_the_wall_clock(&stated, "P1D"));
+
+    let no_end = calendar(
+        BERLIN_VTIMEZONE,
+        "DTSTART;TZID=Europe/Berlin:20260328T120000\r\n",
+    );
+    assert!(!ends_after_on_the_wall_clock(&no_end, "P1D"));
+    assert!(!ends_after_on_the_wall_clock("not a calendar", "P1D"));
+}
+
+#[test]
+fn an_end_on_the_wall_clock_is_read_from_the_series_not_from_an_occurrence() {
+    let ics = calendar(
+        BERLIN_VTIMEZONE,
+        "DTSTART;TZID=Europe/Berlin:20260328T120000\r\n\
+         DTEND;TZID=Europe/Berlin:20260329T120000\r\n\
+         RRULE:FREQ=WEEKLY;COUNT=4\r\n",
+    )
+    .replacen(
+        "BEGIN:VEVENT",
+        "BEGIN:VEVENT\r\n\
+         UID:evt-1\r\n\
+         RECURRENCE-ID;TZID=Europe/Berlin:20260404T120000\r\n\
+         DTSTART;TZID=Europe/Berlin:20260404T120000\r\n\
+         DTEND;TZID=Europe/Berlin:20260406T120000\r\n\
+         END:VEVENT\r\n\
+         BEGIN:VEVENT",
+        1,
+    );
+    assert!(ends_after_on_the_wall_clock(&ics, "P1D"));
+    assert!(!ends_after_on_the_wall_clock(&ics, "P2D"));
+}
+
+#[test]
+fn an_end_on_the_wall_clock_counts_a_week_as_seven_days() {
+    let ics = calendar(
+        BERLIN_VTIMEZONE,
+        "DTSTART;TZID=Europe/Berlin:20260325T120000\r\n\
+         DTEND;TZID=Europe/Berlin:20260401T120000\r\n",
+    );
+    assert!(ends_after_on_the_wall_clock(&ics, "P1W"));
+    assert!(ends_after_on_the_wall_clock(&ics, "P7D"));
+    assert!(!ends_after_on_the_wall_clock(&ics, "P6D"));
 }
