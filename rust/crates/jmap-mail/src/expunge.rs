@@ -62,8 +62,8 @@
 //! [`crate::transfer`] also sets this mark, to hide the source row of a
 //! queued move while it waits for its own walk. Such a row still has a
 //! [`crate::message_info::pending_filing`]; this walk's work list skips it,
-//! so "Expunge" or "Empty Trash" never destroys a message that is only
-//! mid-move.
+//! also in the trash, so "Expunge" or "Empty Trash" never destroys a message
+//! that is only mid-move.
 
 use std::ffi::{CStr, CString};
 
@@ -265,7 +265,8 @@ pub(crate) unsafe fn expunge_folder(
     }
 }
 
-/// Returns the uid of each row, and if this walk must expunge the row.
+/// Returns the uid of each row that this walk can touch, and if the user
+/// marked the row deleted.
 ///
 /// This walks the full summary, not the changed list (the module docs tell
 /// why). It copies the uids before the walk, because the walk removes rows from
@@ -289,7 +290,8 @@ unsafe fn rows(summary: *mut CamelFolderSummary) -> Vec<(CString, bool)> {
                 if uid.is_null() {
                     return None;
                 }
-                Some((CStr::from_ptr(uid).to_owned(), should_expunge(summary, uid)))
+                let deleted = user_deletion(summary, uid)?;
+                Some((CStr::from_ptr(uid).to_owned(), deleted))
             })
             .collect();
         summary_free_uids(rows);
@@ -297,31 +299,29 @@ unsafe fn rows(summary: *mut CamelFolderSummary) -> Vec<(CString, bool)> {
     }
 }
 
-/// Tells if the row for `uid` is a user deletion this walk must write.
+/// Tells if the row for `uid` is a user deletion, or `None` if this walk must
+/// not touch the row.
 ///
-/// A row with a pending filing is `CAMEL_MESSAGE_DELETED` for a different
-/// reason (the module doc's "A row that is `CAMEL_MESSAGE_DELETED` for a
-/// different reason"): it is only hidden while it waits for its own move or
-/// copy to land, and this walk must leave it alone.
+/// A row with a pending filing waits for its own move or copy to land. Its
+/// `CAMEL_MESSAGE_DELETED` only hides it (the module doc tells why). "Empty
+/// Trash" must not destroy it either, so the walk leaves it alone.
 ///
-/// A concurrent refresh can remove a row after the uid array is copied. Such a
-/// row is not deleted, so the walk does not touch it.
+/// A concurrent refresh can remove a row after the uid array is copied. The
+/// walk does not touch such a row.
 ///
 /// # Safety
 ///
 /// `summary` must point at a live `CamelFolderSummary` and `uid` be
 /// NUL-terminated.
-unsafe fn should_expunge(summary: *mut CamelFolderSummary, uid: *const gchar) -> bool {
+unsafe fn user_deletion(summary: *mut CamelFolderSummary, uid: *const gchar) -> Option<bool> {
     // SAFETY: the contract above. `summary_get` returns a reference that this
     // function owns. The drop of `info` at the end of the scope releases it.
     unsafe {
-        let Some(info) = Owned::from_raw(camel_folder_summary_get(summary, uid)) else {
-            return false;
-        };
+        let info = Owned::from_raw(camel_folder_summary_get(summary, uid))?;
         if pending_filing(info.as_ptr()).is_some() {
-            return false;
+            return None;
         }
-        camel_message_info_get_flags(info.as_ptr()) & CAMEL_MESSAGE_DELETED != 0
+        Some(camel_message_info_get_flags(info.as_ptr()) & CAMEL_MESSAGE_DELETED != 0)
     }
 }
 

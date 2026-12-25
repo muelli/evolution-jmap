@@ -12,6 +12,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 `0.8.2-rc3` (2026-12-22) is the third.
 `0.8.2-rc4` (2026-12-24) is the fourth.
 
+- Empty Trash could delete a message for good that you had moved out of
+  the Trash while offline, when the move was not yet on the server. Now
+  the message stays and the move reaches the server.
 - A contact list could lose a member from its view after a network or
   server failure during a refresh, until the list changed on the server.
   Now such a refresh fails and the next refresh shows the member.
