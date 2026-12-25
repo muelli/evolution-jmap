@@ -24,15 +24,14 @@ use glib_sys::{GTRUE, g_variant_get_string, g_variant_unref};
 use gobject_sys::g_object_unref;
 use jmap_backend_core::marshal::read_string;
 
-/// The external editor command to run, or [`EditorCommand::Default`] to
-/// hand the file to the desktop's default handler for text instead of
-/// spawning a configured command.
+/// The external editor command to run, or [`EditorCommand::Default`] when
+/// no command is configured. The page refuses to edit then.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EditorCommand {
     /// Run this command line.
     Command(String),
-    /// No command configured anywhere: open the file with the desktop's
-    /// default handler for text.
+    /// No command is configured anywhere. The page shows an error, because
+    /// the default handler of the desktop gives no child process to watch.
     Default,
 }
 

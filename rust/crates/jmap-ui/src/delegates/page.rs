@@ -7,18 +7,14 @@
 //! structural decision. Read that file first: it explains the parent
 //! choice, the qdata state box and the asynchronous load.
 //!
-//! This first slice (ROADMAP item 164) lists the delegates
-//! [`crate::delegation::account_delegates`] already finds in the account's
-//! own calendars and address books, one row each, with the calendar and
-//! address book level named in its own column, a Revoke button that clears
-//! both levels for the selected row, and an Add button that opens a dialog
-//! asking for a principal id and the two levels to grant it. `submit` still
-//! always succeeds without a server call: Revoke and Add write at once, on
-//! their own click, the same way the Server Filters page's "Check" button
-//! does. The principal id is manual entry only; the `Principal/query`
-//! picker (`crate::delegation::search_principals`) stays a later claim.
+//! The page lists the delegates that [`crate::delegation::list_delegates`]
+//! finds in the account's own calendars, address books and mail folders. Each
+//! row shows the calendar, address book and mail level in its own column.
+//! Add, Change and Revoke write at once, on their own click. `submit` always
+//! succeeds with no server call. The Add dialog finds a person with
+//! `Principal/query` through the `person_picker` module, or takes a typed id.
 //!
-//! The list is a `GtkTreeView` over a `GtkListStore` of three text columns,
+//! The list is a `GtkTreeView` over a `GtkListStore` of four text columns,
 //! the same construction as [`crate::filters::page`]: rows go in through
 //! `gtk_list_store_insert_with_valuesv`, so this file never allocates a
 //! `GtkTreeIter`. The selection is read back as a `GtkTreePath`, the same
