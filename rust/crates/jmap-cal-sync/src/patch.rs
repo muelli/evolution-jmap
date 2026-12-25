@@ -63,10 +63,10 @@
 //!   set of reminders, place or guest list (only when the instance's lines state
 //!   them whole). An override that only a bare `RDATE` can show comes back as the
 //!   empty patch and deletes what was not shown. Thus, if a server override fails
-//!   [`sends_recurrence_override`], the save does not touch the property. The
+//!   [`sends_recurrence_override`], the save does not touch that instance. The
 //!   same applies when an override from the *save* holds a value that the save
-//!   cannot send, as for the series' `timeZone`. Otherwise the save patches
-//!   each changed instance under its own key. See `diff_overrides`.
+//!   cannot send, as for the series' `timeZone`. The save patches each other
+//!   changed instance under its own key. See `diff_overrides`.
 //! - **`timeZones` is not compared: the save only adds to it.** The map defines the
 //!   identifiers that the event uses. A server entry can hold a `url`, a
 //!   `validUntil` or `aliases`, and a `VTIMEZONE` has no space for them. Thus the
@@ -1145,8 +1145,7 @@ fn diff_recurrence(
 }
 
 /// Patches the separately named instances one instance at a time. The function
-/// does not touch them when either side holds an override that the component
-/// cannot carry.
+/// does not touch an instance that the component cannot carry on either side.
 ///
 /// The main use is the deletion of one occurrence of a recurring event. It reaches
 /// EDS as an `EXDATE` on the component and must reach the server as an `excluded`
@@ -1165,8 +1164,8 @@ fn diff_overrides(
     //
     // Check the save's overrides too, for the same reason as the series'
     // `timeZone`. An instance states its zone with a `TZID`, which RFC 8984 §1.4.8
-    // does not always accept as a name. The save replaces this property whole, so
-    // one entry that the server can refuse costs all edits in the save.
+    // does not always accept as a name. The save skips such an instance, so that
+    // the server does not refuse the whole save.
     //
     // Use [`sends_recurrence_override`], not `maps_recurrence_override`, because
     // this save *can* send a zone definition: [`diff_time_zones`] adds a
@@ -1174,15 +1173,17 @@ fn diff_overrides(
     // accepts an instance in a zone that the document defines. Each side uses its
     // own definitions (the server's for its overrides, the document's for the
     // save's), so each answer is about the correct event.
-    if [current, edited].iter().any(|event| {
-        event
-            .recurrence_overrides
-            .iter()
-            .flatten()
-            .any(|(id, override_patch)| !sends_recurrence_override(event, id, override_patch))
-    }) {
-        return;
-    }
+    let blocked: BTreeSet<&String> = [current, edited]
+        .into_iter()
+        .flat_map(|event| {
+            event
+                .recurrence_overrides
+                .iter()
+                .flatten()
+                .filter(|(id, instance)| !sends_recurrence_override(event, id, instance))
+                .map(|(id, _)| id)
+        })
+        .collect();
     let edited_overrides = overrides_to_send(current, edited);
     let was = non_empty_map(baseline.recurrence_overrides.as_ref());
     let now = non_empty_map(edited_overrides.as_ref());
@@ -1191,7 +1192,7 @@ fn diff_overrides(
         .chain(now)
         .flat_map(BTreeMap::keys)
         .collect();
-    for key in keys {
+    for key in keys.into_iter().filter(|key| !blocked.contains(key)) {
         let before = was.and_then(|map| map.get(key));
         let after = now.and_then(|map| map.get(key));
         if before != after {

@@ -1102,10 +1102,9 @@ fn a_length_the_component_could_not_state_survives_a_save() {
 
 #[test]
 fn an_occurrence_whose_length_the_component_could_not_state_is_left_alone() {
-    // The same rule one level down, where the save replaces the property whole and does
-    // not patch it key by key. An override that the component cannot describe reads back
-    // as the empty patch. So to write the map deletes the server's length. For the same
-    // reason, a rule with a `byDay` leaves `recurrenceRule` unchanged.
+    // The same rule one level down. An override that the component cannot describe reads
+    // back as the empty patch, so to write it deletes the server's length. The save patches
+    // each other occurrence on its own key.
     let fixture = Fixture::start();
     let id = seed_daily(&fixture);
     fixture.patch(
@@ -1124,10 +1123,13 @@ fn an_occurrence_whose_length_the_component_could_not_state_is_left_alone() {
     assert_eq!(
         fixture.event(&id).recurrence_overrides,
         Some(
-            [(
-                "2026-01-20T09:00:00".to_owned(),
-                json!({"duration": "-PT1H"})
-            )]
+            [
+                ("2026-01-16T09:00:00".to_owned(), json!({"excluded": true})),
+                (
+                    "2026-01-20T09:00:00".to_owned(),
+                    json!({"duration": "-PT1H"})
+                )
+            ]
             .into()
         ),
         "the occurrence the mapping saw in part must not be rewritten from that view",
@@ -7020,5 +7022,47 @@ fn a_new_name_of_the_mail_reminder_recipient_is_saved() {
     assert_eq!(
         alerts["k1"]["iCalendar"]["properties"][0],
         json!(["attendee", {"cn": "Robert"}, "cal-address", "mailto:bob@example.org"])
+    );
+}
+
+#[test]
+fn deleting_an_occurrence_works_beside_an_answer_for_one_occurrence() {
+    let fixture = Fixture::start();
+    let id = seed_daily(&fixture);
+    fixture.patch(
+        &id,
+        json!({
+            "participants": {
+                "g1": {
+                    "@type": "Participant",
+                    "calendarAddress": "mailto:ann@example.com",
+                    "roles": {"owner": true, "attendee": true},
+                    "participationStatus": "needs-action",
+                },
+            },
+            "recurrenceOverrides": {
+                "2026-01-20T09:00:00": {"participants/g1/participationStatus": "accepted"},
+            },
+        }),
+    );
+    let sync = fixture.sync();
+
+    let icalendar = sync.load_component(id.as_str()).unwrap().icalendar;
+    let edited = icalendar.replacen(
+        "END:VEVENT\r\n",
+        "EXDATE:20260116T090000Z\r\nEND:VEVENT\r\n",
+        1,
+    );
+    sync.save_component(&edited, Some(id.as_str())).unwrap();
+
+    let overrides = fixture.event(&id).recurrence_overrides.unwrap_or_default();
+    assert_eq!(
+        overrides.get("2026-01-16T09:00:00"),
+        Some(&json!({"excluded": true})),
+        "the deletion is lost: {overrides:?}"
+    );
+    assert_eq!(
+        overrides.get("2026-01-20T09:00:00"),
+        Some(&json!({"participants/g1/participationStatus": "accepted"})),
     );
 }
