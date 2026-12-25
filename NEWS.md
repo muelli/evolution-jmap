@@ -12,6 +12,11 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 `0.8.2-rc3` (2026-12-22) is the third.
 `0.8.2-rc4` (2026-12-24) is the fourth.
 
+- When you deleted one occurrence of a repeating event, a change that
+  another client had made to a different occurrence was undone, or your
+  deletion was dropped. Now each occurrence is saved on its own.
+- The deletion of an occurrence was not saved, with no error, when you
+  had answered a different occurrence of the same meeting. Now it is saved.
 - A message that you saved offline, for example a draft, was lost when
   you moved it after the reconnect but before it was sent to the server.
   Now the move sends the message first.
