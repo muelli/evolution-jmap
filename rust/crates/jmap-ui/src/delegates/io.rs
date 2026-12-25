@@ -122,6 +122,45 @@ pub fn grant(
     address_book_level: AddressBookDelegationLevel,
     mail_level: MailDelegationLevel,
 ) -> Result<Loaded, String> {
+    write_levels(
+        link,
+        principal_id,
+        calendar_level,
+        address_book_level,
+        mail_level,
+        false,
+    )
+}
+
+/// [`grant`] for a new delegate: a kind at `None` keeps the shares that the
+/// person has already, for example from the Sharing page.
+pub fn add(
+    link: &AccountLink,
+    principal_id: &Id,
+    calendar_level: CalendarDelegationLevel,
+    address_book_level: AddressBookDelegationLevel,
+    mail_level: MailDelegationLevel,
+) -> Result<Loaded, String> {
+    write_levels(
+        link,
+        principal_id,
+        calendar_level,
+        address_book_level,
+        mail_level,
+        true,
+    )
+}
+
+/// The body of [`grant`] and [`add`]. With `keep_none`, a kind at `None`
+/// gets no write.
+fn write_levels(
+    link: &AccountLink,
+    principal_id: &Id,
+    calendar_level: CalendarDelegationLevel,
+    address_book_level: AddressBookDelegationLevel,
+    mail_level: MailDelegationLevel,
+    keep_none: bool,
+) -> Result<Loaded, String> {
     link.call(|client| {
         let session = client.session();
         let calendars_account = session
@@ -131,7 +170,10 @@ pub fn grant(
             .resolve_primary_account(CAPABILITY_CONTACTS)
             .cloned();
         let mail_account = session.resolve_primary_account(CAPABILITY_MAIL).cloned();
-        if let Some(account_id) = &calendars_account {
+        let write_calendars = !keep_none || calendar_level != CalendarDelegationLevel::None;
+        let write_books = !keep_none || address_book_level != AddressBookDelegationLevel::None;
+        let write_mail = !keep_none || mail_level != MailDelegationLevel::None;
+        if let Some(account_id) = calendars_account.as_ref().filter(|_| write_calendars) {
             delegation::commit_calendar_delegation(
                 client,
                 account_id,
@@ -139,7 +181,7 @@ pub fn grant(
                 calendar_level,
             )?;
         }
-        if let Some(account_id) = &contacts_account {
+        if let Some(account_id) = contacts_account.as_ref().filter(|_| write_books) {
             delegation::commit_address_book_delegation(
                 client,
                 account_id,
@@ -147,7 +189,7 @@ pub fn grant(
                 address_book_level,
             )?;
         }
-        if let Some(account_id) = &mail_account {
+        if let Some(account_id) = mail_account.as_ref().filter(|_| write_mail) {
             delegation::commit_mail_delegation(client, account_id, principal_id, mail_level)?;
         }
         let offered =

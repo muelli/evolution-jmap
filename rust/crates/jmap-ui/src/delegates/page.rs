@@ -1032,7 +1032,7 @@ unsafe fn act_add(page: *mut GObject) {
                 Some(id) => id,
                 None => io::resolve_principal(&link, &result.principal)?,
             };
-            io::grant(
+            io::add(
                 &link,
                 &principal_id,
                 result.calendar,
@@ -3029,6 +3029,88 @@ mod tests {
                 if let Some(busy) = busy {
                     assert_eq!(criticals, 0, "a call on the destroyed dialog");
                     assert!(!busy, "the grant went to the server with no answer");
+                }
+            });
+        }
+
+        /// Picks the person whose boxed id is `data`, gives calendar access
+        /// only, then answers OK.
+        unsafe extern "C" fn pick_for_calendar_then_answer_ok(
+            data: gpointer,
+        ) -> glib_sys::gboolean {
+            // SAFETY: the test boxed the id for this one idle. The dialog is
+            // live inside its nested loop. The list is freed below.
+            unsafe {
+                let picked = Box::from_raw(data.cast::<Id>());
+                let list = gtk_window_list_toplevels();
+                let mut node = list;
+                while !node.is_null() {
+                    let window: *mut GObject = (*node).data.cast();
+                    if let Some(&(entry, calendar, ..)) = ADD_FIELDS.get(window) {
+                        person_picker::write_pick(entry, (*picked).clone(), "Bob");
+                        gtk_combo_box_set_active(calendar.cast(), 1);
+                        gtk_dialog_response(window.cast(), GTK_RESPONSE_OK);
+                    }
+                    node = (*node).next;
+                }
+                g_list_free(list);
+            }
+            G_SOURCE_REMOVE
+        }
+
+        /// The Sharing tab gave Bob one address book. Add of Bob with
+        /// calendar access only must keep that address book share.
+        #[test]
+        fn an_add_with_no_access_for_a_kind_keeps_the_shares_of_that_kind() {
+            crate::gtk_test_main::run(|| {
+                // SAFETY: no arguments. GTK stays on this thread for the whole test.
+                if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                    eprintln!("skipped: no display for GTK");
+                    return;
+                }
+                let server = jmap_mock::MockServer::builder().start();
+                let account_id = server.account_id();
+                let (book_id, bob_id) = server.with_account_mut(account_id.clone(), |a| {
+                    a.seed_calendar("Work", false);
+                    let book_id = a.seed_address_book("Personal", false);
+                    let bob_id = a.seed_principal(jmap_proto::principals::Principal::new("Bob"));
+                    (book_id, bob_id)
+                });
+                // SAFETY: the page is live until the destroy below.
+                unsafe {
+                    let page = page_with_bob_selected(&server);
+                    let link = state(page.cast()).unwrap().borrow().link.clone().unwrap();
+                    link.call(|client| {
+                        client.address_book_update(
+                            &account_id,
+                            &book_id,
+                            serde_json::json!({
+                                format!("shareWith/{}", bob_id.as_str()): {"mayRead": true}
+                            }),
+                        )
+                    })
+                    .unwrap();
+                    let picked = Box::into_raw(Box::new(bob_id.clone()));
+                    g_idle_add(Some(pick_for_calendar_then_answer_ok), picked.cast());
+                    act_add(page.cast());
+                    let cell = state(page.cast()).unwrap();
+                    assert!(crate::gtk_test_main::pump_until(|| !cell.borrow().busy));
+                    let label = cell.borrow().status.label();
+                    let status =
+                        read_string(evo_sys::gtk_label_get_text(label.cast())).unwrap_or_default();
+                    gtk_widget_destroy(page);
+                    let after = io::load(&link).unwrap();
+                    let bob = after
+                        .delegates
+                        .iter()
+                        .find(|delegate| delegate.principal_id == bob_id)
+                        .unwrap_or_else(|| panic!("Bob is gone: {status}"));
+                    assert_eq!(bob.calendar_level, CalendarDelegationLevel::FreeBusyOnly);
+                    assert_eq!(
+                        bob.address_book_level,
+                        AddressBookDelegationLevel::Reviewer,
+                        "the Add removed the address book share"
+                    );
                 }
             });
         }
