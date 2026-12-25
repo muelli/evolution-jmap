@@ -98,6 +98,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   has the version of the list that you edited, the save removes only
   the members that you removed. If the server does not tell which entry
   to remove, this save fails and changes nothing.
+- When the server sent a member card of a contact list with a wrong
+  value, a save of the list without its old version kept the member but
+  lost the name and address that the list stored for it. Now the save
+  keeps them too.
 - When you added a delegate by address, the address had to be the same
   as on the server, except for the case of ASCII letters. Now a
   non-ASCII letter in another case, such as `JÜRGEN` for `jürgen`, and a
