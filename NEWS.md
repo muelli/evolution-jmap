@@ -15,6 +15,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - A settings page showed the reason of a server error as the server sent
   it. A character in it that changes the text direction could reorder the
   message. Now each page removes such characters, as the Sharing page did.
+- When you deleted a contact that another client had deleted already,
+  Evolution showed an error and kept the contact. Offline, such a
+  deletion stopped the upload of all later changes of the address book.
+  Now the deletion succeeds.
 - A contact list member whose name had a comma, for example "Doe, Jane",
   got mail at a wrong address, because Evolution read the name as a
   second address. Now the name is put in quotation marks.
