@@ -215,3 +215,21 @@ fn an_edit_and_a_delete_by_uid_are_refused_when_the_get_is_silent_about_the_uid(
         assert_eq!(stored.title.as_deref(), Some("Filed invitation"));
     }
 }
+
+/// A delete by a local iCalendar UID gets `notFound`, but the server holds an
+/// event with that UID under its own id. The delete is not done, so it must
+/// not look done.
+#[test]
+fn a_delete_by_the_uid_of_an_event_the_server_holds_is_not_reported_as_done() {
+    let fixture = Fixture::start();
+    let id = file_invitation(&fixture, &fixture.ours, "appointment-bbbb@localhost");
+    let sync = fixture.sync();
+
+    let removed = sync.remove_component("appointment-bbbb@localhost");
+
+    assert!(removed.is_err(), "{removed:?}");
+    assert_eq!(
+        fixture.event(&id).title.as_deref(),
+        Some("Filed invitation")
+    );
+}
