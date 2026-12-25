@@ -30,7 +30,8 @@ use jmap_proto::methods::SetRequest;
 use jmap_proto::{Id, State};
 use jmap_vcard::contact::{old_vendor_name, with_current_vendor_names};
 use jmap_vcard::{
-    VENDOR_MEMBER_DETAILS, card_to_vcard, states_group_kind, states_member, vcard_to_card,
+    VENDOR_BARE_MEMBERS, VENDOR_MEMBER_DETAILS, card_to_vcard, states_group_kind, states_member,
+    vcard_to_card,
 };
 use serde_json::{Map, Value};
 
@@ -197,7 +198,9 @@ impl BookSync {
             let members = member_keys(&card);
             let uids = MemberUids::look_up(&self.client, &self.account_id, &members)?;
             refuse_any_of(&uids.unparsed, &members)?;
+            let details = member_details(&card);
             uids.rekey(&mut card);
+            keep_as_bare_members(None, &mut card, &details, &uids.unresolved(&members))?;
             card.id = None;
             if card.uid.as_deref().is_none_or(is_eds_local_uid) {
                 card.uid = Some(new_uid());
@@ -809,6 +812,15 @@ impl MemberUids {
         keys.iter().filter(unknown).cloned().collect()
     }
 
+    /// The keys in `keys` that name no card with a `uid`: the server has no such
+    /// card, or a usable card with no `uid`.
+    fn unresolved(&self, keys: &BTreeSet<String>) -> BTreeSet<String> {
+        let resolved = |key: &&String| {
+            self.by_key.contains_key(*key) || self.unparsed.contains(&Id::from(key.as_str()))
+        };
+        keys.iter().filter(|key| !resolved(key)).cloned().collect()
+    }
+
     /// The `uid`s of the members in `keys` that have one.
     fn of(&self, keys: &BTreeSet<String>) -> BTreeSet<&String> {
         keys.iter().filter_map(|key| self.by_key.get(key)).collect()
@@ -849,6 +861,9 @@ fn refuse_any_of(unknown: &BTreeSet<Id>, keys: &BTreeSet<String>) -> Result<(), 
 /// save is refused: nothing tells which entry of `members` to remove. The same
 /// applies to a `uid` that a kept member has too. An added card with that `uid`
 /// is the same contact in another address book, so the member stays.
+///
+/// An added member that names no card with a `uid` becomes a bare member with
+/// its name and address (see [`keep_as_bare_members`]).
 fn merge_members(
     client: &Client,
     account_id: &Id,
@@ -860,6 +875,7 @@ fn merge_members(
     let before = base.as_deref().map(member_keys);
     let keys: BTreeSet<String> = before.iter().flatten().chain(&after).cloned().collect();
     let mut uids = MemberUids::look_up(client, account_id, &keys)?;
+    let details = member_details(card);
     uids.rekey(card);
     let is_group = states_group_kind(card.kind.as_deref());
     let (Some(base), Some(before)) = (base, before) else {
@@ -869,6 +885,9 @@ fn merge_members(
             keep_unshown_details(current, card, &shown);
             let added = uids.unparsed.difference(&kept).cloned().collect();
             refuse_any_of(&added, &after)?;
+            let mut unresolved = uids.unresolved(&after);
+            unresolved.retain(|key| !kept.contains(&Id::from(key.as_str())));
+            keep_as_bare_members(Some(current), card, &details, &unresolved)?;
         }
         return Ok(());
     };
@@ -895,8 +914,10 @@ fn merge_members(
     refuse_any_of(&uids.without_uid, &removed)?;
     refuse_any_of(&uids.unparsed, &added)?;
     let shown_in_base = member_keys(base);
-    keep_unshown_members(client, account_id, current, base, &uids)?;
+    let kept = keep_unshown_members(client, account_id, current, base, &uids)?;
     keep_unshown_details(current, base, &shown_in_base);
+    let mut unresolved = uids.unresolved(&added);
+    unresolved.retain(|key| !kept.contains(&Id::from(key.as_str())));
     let removed = uids.of(&removed);
     let kept = before.intersection(&after).cloned().collect();
     if let Some(uid) = removed.intersection(&uids.of(&kept)).next() {
@@ -912,6 +933,66 @@ fn merge_members(
     let shown = member_keys(card);
     card.members = (!members.is_empty()).then_some(members);
     keep_unshown_details(current, card, &shown);
+    keep_as_bare_members(Some(current), card, &details, &unresolved)
+}
+
+/// The member details of `card`, keyed as its `members` are.
+fn member_details(card: &ContactCard) -> Map<String, Value> {
+    card.extra
+        .get(VENDOR_MEMBER_DETAILS)
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// Adds each member in `keys` to the bare members of `card`, with its name and
+/// address from `details`. `members` cannot hold such a member: no card with a
+/// `uid` names it (RFC 9553 section 2.1.8).
+///
+/// A member with no address is refused, because a bare member needs one. A
+/// member whose details a member of `current` in `card` has is not added again.
+/// The same applies to an address that a bare member of `card` has.
+fn keep_as_bare_members(
+    current: Option<&ContactCard>,
+    card: &mut ContactCard,
+    details: &Map<String, Value>,
+    keys: &BTreeSet<String>,
+) -> Result<(), SyncError> {
+    if keys.is_empty() {
+        return Ok(());
+    }
+    let stored = current.map(member_details).unwrap_or_default();
+    let members = card.members.iter().flatten();
+    let taken: Vec<&Value> = members.filter_map(|(uid, _)| stored.get(uid)).collect();
+    let mut bare = card
+        .extra
+        .get(VENDOR_BARE_MEMBERS)
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let count = bare.len();
+    for key in keys {
+        let detail = details.get(key);
+        let Some(email) = detail.and_then(|d| d.get("email")).and_then(Value::as_str) else {
+            return Err(SyncError::protocol(format!(
+                "the contact list member {key} names no card on the server and has no address"
+            )));
+        };
+        let has_email = |item: &Value| item.get("email").and_then(Value::as_str) == Some(email);
+        if detail.is_some_and(|d| taken.contains(&d)) || bare.iter().any(has_email) {
+            continue;
+        }
+        let mut entry = Map::new();
+        if let Some(name) = detail.and_then(|d| d.get("name")) {
+            entry.insert("name".to_owned(), name.clone());
+        }
+        entry.insert("email".to_owned(), Value::String(email.to_owned()));
+        bare.push(Value::Object(entry));
+    }
+    if bare.len() > count {
+        card.extra
+            .insert(VENDOR_BARE_MEMBERS.to_owned(), Value::Array(bare));
+    }
     Ok(())
 }
 
@@ -958,14 +1039,7 @@ fn uids_of_deleted(
     deleted: &BTreeSet<String>,
     known: &BTreeSet<&String>,
 ) -> Result<BTreeMap<String, String>, SyncError> {
-    let details_of = |card: &ContactCard| {
-        card.extra
-            .get(VENDOR_MEMBER_DETAILS)
-            .and_then(Value::as_object)
-            .cloned()
-            .unwrap_or_default()
-    };
-    let (shown, stored) = (details_of(base), details_of(current));
+    let (shown, stored) = (member_details(base), member_details(current));
     let mut found = BTreeMap::new();
     for key in deleted {
         let Some(detail) = shown.get(key) else {

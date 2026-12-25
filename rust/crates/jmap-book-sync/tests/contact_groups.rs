@@ -707,3 +707,83 @@ fn removing_a_member_whose_card_was_deleted_keeps_the_other_members_without_a_ca
         );
     }
 }
+
+/// The id of a contact in a local address book. The server has no card with it.
+const LOCAL_ID: &str = "pas-id-5F3A9C2E00000001";
+
+/// Saves `edited`, an edit of the list `created` whose vCard is `shown`, the
+/// way `case` names: as a new list, or as an edit with or without a base.
+fn save_as(
+    sync: &jmap_book_sync::BookSync,
+    case: &str,
+    created: &str,
+    shown: &str,
+    edited: &str,
+) -> Result<jmap_book_sync::ContactInfo, jmap_book_sync::SyncError> {
+    match case {
+        "create" => sync.save_contact(edited, None),
+        "no base" => sync.save_contact(edited, Some(created)),
+        _ => {
+            let base = Base {
+                vcard: shown,
+                on_conflict: OnConflict::Fail,
+            };
+            sync.save_contact_since(Some(base), edited, Some(created))
+        }
+    }
+}
+
+/// An added member whose card the server does not know (a contact of a
+/// local address book) stays in the list with its name and address only.
+#[test]
+fn an_added_member_that_names_no_card_stays_with_its_name_and_address() {
+    for case in ["create", "no base", "base"] {
+        let fixture = Fixture::start();
+        let sync = fixture.sync();
+        let vera = fixture.seed(&fixture.ours, "Vera Oldenburg", "vera@example.com");
+        let vera_uid = fixture.card(&vera).uid.unwrap();
+        let vera_entry = (&vera, "Vera Oldenburg", "vera@example.com");
+        let created = sync
+            .save_contact(&list_with_details("Club", &[vera_entry]), None)
+            .unwrap();
+        let shown = sync.load_contact(&created.uid).unwrap().vcard;
+        let local = Id::from(LOCAL_ID);
+        let local_entry = (&local, "Ines Tollow", "ines@example.com");
+        let edited = list_with_details("Club", &[vera_entry, local_entry]);
+
+        let saved = save_as(&sync, case, &created.uid, &shown, &edited).unwrap();
+
+        let stored = fixture.card(&Id::from(saved.uid.as_str()));
+        assert_eq!(member_keys(&stored), [vera_uid].into(), "{case}");
+        assert_eq!(
+            stored.extra.get(VENDOR_BARE_MEMBERS),
+            Some(&json!([{ "name": "Ines Tollow", "email": "ines@example.com" }])),
+            "{case}"
+        );
+    }
+}
+
+/// An added member that names no card and has no address cannot stay in the
+/// list in any form. The save fails and the list on the server stays the same.
+#[test]
+fn an_added_member_with_no_card_and_no_address_refuses_the_save() {
+    for case in ["create", "no base", "base"] {
+        let fixture = Fixture::start();
+        let sync = fixture.sync();
+        let vera = fixture.seed(&fixture.ours, "Vera Oldenburg", "vera@example.com");
+        let vera_entry = (&vera, "Vera Oldenburg", "vera@example.com");
+        let created = sync
+            .save_contact(&list_with_details("Club", &[vera_entry]), None)
+            .unwrap();
+        let id = Id::from(created.uid.as_str());
+        let before = fixture.card(&id);
+        let shown = sync.load_contact(&created.uid).unwrap().vcard;
+        let line = format!("EMAIL;X-EVOLUTION-DEST-CONTACT-UID={LOCAL_ID}:{LOCAL_ID}\r\nEND:VCARD");
+        let edited = list_with_details("Club", &[vera_entry]).replace("END:VCARD", &line);
+
+        let error = save_as(&sync, case, &created.uid, &shown, &edited).unwrap_err();
+
+        assert!(error.to_string().contains(LOCAL_ID), "{case}: {error}");
+        assert_eq!(fixture.card(&id), before, "{case}");
+    }
+}
