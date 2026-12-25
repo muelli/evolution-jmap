@@ -468,7 +468,14 @@ pub fn account_delegates(client: &Client, account_id: &Id) -> Result<Vec<Delegat
 /// A person can choose their own name (RFC 9670 §6.1), so a name that looks
 /// like an address goes after the real address.
 pub fn principal_label(name: &str, email: Option<&str>) -> Option<String> {
-    match (visible_text(name), email.and_then(visible_address)) {
+    shown_label(visible_text(name), email.and_then(visible_address))
+}
+
+/// The label of [`principal_label`] from a name and an address that are already
+/// in their shown form. An empty part counts as no part.
+pub(crate) fn shown_label(name: Option<String>, email: Option<String>) -> Option<String> {
+    let name = name.filter(|name| !name.is_empty());
+    match (name, email.filter(|email| !email.is_empty())) {
         (Some(name), Some(email)) if name == email => Some(email),
         (Some(name), Some(email)) if name.contains(['@', '<']) => Some(format!("{email} ({name})")),
         (Some(name), Some(email)) => Some(format!("{name} <{email}>")),

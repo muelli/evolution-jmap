@@ -39,7 +39,7 @@ use jmap_proto::Id;
 use jmap_proto::principals::Principal;
 
 use crate::delegates::io;
-use crate::delegation::{PrincipalSearch, principal_label};
+use crate::delegation::{PrincipalSearch, shown_label};
 use crate::dispatch;
 use crate::hold::Hold;
 use crate::link::AccountLink;
@@ -341,13 +341,19 @@ fn browse_now(dialog: *mut GObject) {
     let chosen =
         unsafe { ask_for_principal(dialog.cast::<GtkWidget>(), link, texts, initial_query) };
     // The picker runs a main loop, so the dialog can close before the choice.
-    if let Some(Person { id, name, email }) = chosen {
-        let who = principal_label(&name, Some(&email)).unwrap_or_else(|| id.to_string());
+    if let Some(person) = chosen {
+        let who = pick_label(&person);
         entry.with_strong(|entry| {
             // SAFETY: `with_strong` gives the entry only before its dispose.
-            unsafe { write_pick(entry.cast(), id, &who) }
+            unsafe { write_pick(entry.cast(), person.id, &who) }
         });
     }
+}
+
+/// The text that names the picked `person` below the entry.
+fn pick_label(person: &Person) -> String {
+    shown_label(Some(person.name.clone()), Some(person.email.clone()))
+        .unwrap_or_else(|| person.id.to_string())
 }
 
 /// Writes the picked `principal` into `entry`, keeps it for [`picked`] and
@@ -1128,6 +1134,25 @@ mod tests {
             gtk_dialog_response(picker, GTK_RESPONSE_OK);
         }
         G_SOURCE_REMOVE
+    }
+
+    /// The row of the picker shows the address in its escaped form. The
+    /// note of the pick shows that same form, not a second escape of it.
+    #[test]
+    fn the_pick_label_shows_the_address_as_the_row_shows_it() {
+        let mut bob = Principal::default();
+        bob.id = Some(Id::new("P-bob"));
+        bob.name = "Bob".to_owned();
+        bob.email = Some("bob@\u{200b}x.org".to_owned());
+        let mut literal = bob.clone();
+        literal.id = Some(Id::new("P-lit"));
+        literal.email = Some("bob@[U+200B]x.org".to_owned());
+        let rows = people(&[bob, literal]);
+        let labels: Vec<String> = rows.iter().map(pick_label).collect();
+        assert_eq!(rows[0].email, "bob@[U+200B]x.org");
+        assert_eq!(labels[0], format!("{} <{}>", rows[0].name, rows[0].email));
+        assert_eq!(labels[1], format!("{} <{}>", rows[1].name, rows[1].email));
+        assert_ne!(labels[0], labels[1]);
     }
 
     /// The shown text that names the picked person.
