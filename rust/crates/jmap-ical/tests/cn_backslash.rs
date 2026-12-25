@@ -237,3 +237,19 @@ fn non_guest_properties_with_cn_like_text_are_not_rewritten() {
         Some("CN=\"Smith, Alice\\\":mailto:alice@example.org")
     );
 }
+
+#[test]
+fn import_keeps_every_literal_backslash_at_the_end_of_a_quoted_cn() {
+    for n in 1..=4 {
+        let name = format!("Bob{}", "\\".repeat(n));
+        let ics = meeting(&format!(
+            "ATTENDEE;CN=\"{name}\":mailto:bob@example.org\r\n"
+        ));
+        let event = ical_to_event(&ics).unwrap();
+        assert_eq!(
+            by_address(&event)["mailto:bob@example.org"]["name"],
+            name,
+            "{n} backslashes"
+        );
+    }
+}

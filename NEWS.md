@@ -12,6 +12,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 `0.8.2-rc3` (2026-12-22) is the third.
 `0.8.2-rc4` (2026-12-24) is the fourth.
 
+- A guest name in an invitation that ended in two or more backslashes
+  lost half of them. Now each backslash stays.
 - An all-day repeating invitation whose `UNTIL` carried a UTC time (as
   Evolution's invitation writer can send) came back from the server as a
   timed event at midnight instead of all-day. It now stays all-day and
