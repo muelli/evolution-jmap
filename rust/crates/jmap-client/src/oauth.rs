@@ -105,17 +105,19 @@ impl AuthorizationServer {
         }
 
         Ok(Self {
-            issuer,
             authorization_endpoint: endpoint(
+                &issuer,
                 "authorization_endpoint",
                 document.authorization_endpoint,
             )?,
-            token_endpoint: endpoint("token_endpoint", document.token_endpoint)?,
+            token_endpoint: endpoint(&issuer, "token_endpoint", document.token_endpoint)?,
             registration_endpoint: endpoint(
+                &issuer,
                 "registration_endpoint",
                 document.registration_endpoint,
             )?,
             device_authorization_endpoint: endpoint(
+                &issuer,
                 "device_authorization_endpoint",
                 document.device_authorization_endpoint,
             )?,
@@ -125,6 +127,7 @@ impl AuthorizationServer {
                 .grant_types_supported
                 .unwrap_or_else(|| DEFAULT_GRANT_TYPES.map(str::to_owned).to_vec()),
             code_challenge_methods_supported: document.code_challenge_methods_supported,
+            issuer,
         })
     }
 
@@ -632,13 +635,21 @@ fn well_known_for(issuer: &str) -> Result<(String, String), Error> {
 }
 
 /// Validate that an endpoint URL is absolute and uses `http://` or `https://`.
-fn endpoint(name: &str, value: Option<String>) -> Result<Option<String>, Error> {
+///
+/// The endpoint must use TLS or a loopback host, or be on the plain-http origin of `issuer`.
+fn endpoint(issuer: &str, name: &str, value: Option<String>) -> Result<Option<String>, Error> {
     let Some(value) = value else {
         return Ok(None);
     };
     if crate::url::split_http_scheme(&value).is_none() {
         return Err(Error::Protocol(format!(
             "{name} is {value}, which is not an absolute http(s) URL"
+        )));
+    }
+    if !crate::url::may_carry_credentials(issuer, &value) {
+        return Err(Error::Protocol(format!(
+            "{name} of {issuer} is {}, which is not on TLS",
+            crate::url::redact_url(&value)
         )));
     }
     Ok(Some(value))
@@ -747,6 +758,32 @@ mod tests {
             matches!(&error, Error::Protocol(message) if message.contains("token_endpoint")),
             "got {error:?}"
         );
+    }
+
+    #[test]
+    fn a_plain_http_endpoint_of_a_tls_issuer_is_refused() {
+        for name in [
+            "token_endpoint",
+            "registration_endpoint",
+            "device_authorization_endpoint",
+        ] {
+            let body = format!(
+                r#"{{"issuer": "https://jmap.example.com", "{name}": "http://jmap.example.com/x"}}"#
+            );
+            let error = document(&body).expect_err("a plain-http endpoint");
+            assert!(
+                matches!(&error, Error::Protocol(message) if message.contains(name)),
+                "got {error:?}"
+            );
+        }
+        let loopback = r#"{"issuer": "https://jmap.example.com",
+            "token_endpoint": "http://127.0.0.1:8080/token"}"#;
+        assert!(document(loopback).is_ok());
+        let plain = AuthorizationServer::parse(
+            "http://jmap.example.com",
+            br#"{"issuer": "http://jmap.example.com", "token_endpoint": "http://jmap.example.com/t"}"#,
+        );
+        assert!(plain.is_ok(), "the plain origin the user named: {plain:?}");
     }
 
     #[test]

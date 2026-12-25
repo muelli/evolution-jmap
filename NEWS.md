@@ -12,6 +12,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 `0.8.2-rc3` (2026-12-22) is the third.
 `0.8.2-rc4` (2026-12-24) is the fourth.
 
+- The OAuth sign-in accepted a provider that named a plain-http address
+  for its tokens, so a token could go over the network unencrypted. Now
+  the sign-in refuses such a provider with an error message.
 - A live update that the server sent over more than one line was lost,
   so a change showed only after the next refresh. Now the client joins
   the lines.
