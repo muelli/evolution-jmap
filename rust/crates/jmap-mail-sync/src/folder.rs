@@ -1458,7 +1458,17 @@ mod tests {
         child_unsubscribed[0].name = "Plans".to_owned();
         child_unsubscribed[2].is_subscribed = Some(false);
 
-        for after in [child_renamed_too, new_child, child_gone, child_unsubscribed] {
+        let mut child_role_changed = before.to_vec();
+        child_role_changed[0].name = "Plans".to_owned();
+        child_role_changed[2].role = Some("archive".to_owned());
+
+        for after in [
+            child_renamed_too,
+            new_child,
+            child_gone,
+            child_unsubscribed,
+            child_role_changed,
+        ] {
             let after = FolderTree::from_mailboxes(&after).unwrap();
             assert_eq!(
                 tree.change_to(&after),

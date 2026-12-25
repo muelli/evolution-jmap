@@ -336,6 +336,8 @@ mod tests {
             "2026-01-15T09:3x:00Z",
             "2026-01-15T09:30:00+0X:00",
             "2026-01-15T09:30:00+1",
+            // An offset without a colon has four digits.
+            "2026-01-15T09:30:00+123",
             // Fields that are numbers, but not valid dates or times.
             "2026-00-15T09:30:00Z",
             "2026-13-15T09:30:00Z",
