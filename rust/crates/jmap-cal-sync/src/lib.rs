@@ -842,6 +842,9 @@ impl CalSync {
         let (current, state) = self.fetch_with_state(uid)?;
         // With no base, the lines on the server are unknown.
         let kept_from = base.and_then(|base| ical_to_event(base.icalendar).ok());
+        let restated =
+            patch::with_restated_length(event, icalendar, [kept_from.as_ref(), Some(&current)]);
+        let event = restated.as_ref().unwrap_or(event);
         let lines_now = self.lines_after_save(uid, base, kept_from.as_ref(), event)?;
         let kept = match (&lines_now, &kept_from) {
             (Some((lines, _)), _) => Kept::Held(lines),

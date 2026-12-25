@@ -89,6 +89,85 @@ fn a_new_event_that_states_its_end_rather_than_its_length_still_has_one() {
 }
 
 #[test]
+fn a_rename_keeps_a_nominal_day_that_evolution_rewrites_as_an_end_across_a_clock_change() {
+    // Evolution's editor replaces DURATION with DTEND on each save. Across the start of
+    // summer time, one nominal day ends 23 hours later. A rename sent `PT23H`, so every
+    // later weekly occurrence lost an hour.
+    let fixture = Fixture::start();
+    let id = seed_day_before_the_clock_change(&fixture);
+    let sync = fixture.sync();
+
+    let icalendar = sync.load_component(id.as_str()).unwrap().icalendar;
+    let edited = as_evolution_writes_it(&icalendar, "20260329T120000", "Retreat in the hills");
+    sync.save_component(&edited, Some(id.as_str())).unwrap();
+
+    let stored = fixture.event(&id);
+    assert_eq!(stored.title.as_deref(), Some("Retreat in the hills"));
+    assert_eq!(stored.duration.as_deref(), Some("P1D"));
+}
+
+/// A weekly event of one nominal day that starts on the day before summer time.
+fn seed_day_before_the_clock_change(fixture: &Fixture) -> jmap_proto::Id {
+    let id = fixture.seed(&fixture.ours, "Retreat", "2026-03-28T12:00:00");
+    fixture.patch(
+        &id,
+        json!({"timeZone": "Europe/Berlin", "duration": "P1D", "recurrenceRule": {"@type": "RecurrenceRule", "frequency": "weekly", "count": 4}}),
+    );
+    id
+}
+
+/// The text as Evolution's editor saves it: a `DTEND` for the `DURATION`, the given
+/// title, and the definition of the zone that the backend adds.
+fn as_evolution_writes_it(icalendar: &str, end: &str, title: &str) -> String {
+    assert!(icalendar.contains("\r\nDURATION:P1D\r\n"), "{icalendar}");
+    icalendar
+        .replace(
+            "\r\nDURATION:P1D\r\n",
+            &format!("\r\nDTEND;TZID=Europe/Berlin:{end}\r\n"),
+        )
+        .replace("SUMMARY:Retreat", &format!("SUMMARY:{title}"))
+        .replacen("BEGIN:VEVENT", &format!("{BERLIN}BEGIN:VEVENT"), 1)
+}
+
+#[test]
+fn a_new_end_across_a_clock_change_still_reaches_the_server() {
+    let fixture = Fixture::start();
+    let id = seed_day_before_the_clock_change(&fixture);
+    let sync = fixture.sync();
+
+    let icalendar = sync.load_component(id.as_str()).unwrap().icalendar;
+    let edited = as_evolution_writes_it(&icalendar, "20260329T140000", "Retreat");
+    sync.save_component(&edited, Some(id.as_str())).unwrap();
+
+    assert_eq!(fixture.event(&id).duration.as_deref(), Some("PT25H"));
+}
+
+#[test]
+fn a_rename_since_a_base_keeps_a_length_that_a_different_client_changed() {
+    let fixture = Fixture::start();
+    let id = seed_day_before_the_clock_change(&fixture);
+    let sync = fixture.sync();
+    let base = sync.load_component(id.as_str()).unwrap().icalendar;
+    fixture.patch(&id, json!({"duration": "P2D"}));
+
+    let edited = as_evolution_writes_it(&base, "20260329T120000", "Retreat in the hills");
+    sync.save_component_since(
+        Some(Base {
+            icalendar: &base,
+            on_conflict: OnConflict::KeepLocal,
+        }),
+        &edited,
+        Some(id.as_str()),
+        Itip::Send,
+    )
+    .unwrap();
+
+    let stored = fixture.event(&id);
+    assert_eq!(stored.title.as_deref(), Some("Retreat in the hills"));
+    assert_eq!(stored.duration.as_deref(), Some("P2D"));
+}
+
+#[test]
 fn a_new_all_day_event_reaches_the_server_as_one() {
     // Evolution writes an all-day appointment as DTSTART and DTEND DATE values. Without
     // showWithoutTime, the server and every client that reads it saw a midnight
