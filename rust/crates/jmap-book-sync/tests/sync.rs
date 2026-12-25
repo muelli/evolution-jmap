@@ -6,9 +6,13 @@
 mod common;
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::thread;
 
 use common::Fixture;
+use common::race::{DelayedDeliveryTransport, Gate};
 use jmap_book_sync::SyncError;
+use jmap_client::{Client, Credentials};
 use jmap_mock::MockServer;
 use serde_json::json;
 
@@ -269,6 +273,98 @@ fn remove_contact_destroys_the_card() {
     sync.remove_contact(id.as_str()).unwrap();
 
     assert!(sync.list_existing().unwrap().1.is_empty());
+    let left = fixture
+        .client()
+        .contact_get(&fixture.account_id, std::slice::from_ref(&id))
+        .unwrap();
+    assert!(left.list.is_empty(), "the card is still on the server");
+}
+
+/// Another client destroys the card after the removal read it. The destroy then
+/// gets `notFound`, and the removal still succeeds.
+#[test]
+fn removing_a_card_that_another_client_destroys_during_the_removal_succeeds() {
+    let fixture = Fixture::start();
+    let id = fixture.seed(&fixture.ours, "Vera Oldenburg", "vera@example.com");
+    let gate = Arc::new(Gate::default());
+    let gated = Client::builder()
+        .transport(DelayedDeliveryTransport::new(
+            Arc::clone(&gate),
+            "ContactCard/get",
+        ))
+        .connect(fixture.server.origin(), Credentials::none())
+        .unwrap();
+    let sync = fixture.sync_with(gated);
+    let uid = id.to_string();
+    let removal = thread::spawn(move || sync.remove_contact(&uid));
+
+    gate.wait_for_start();
+    fixture
+        .client()
+        .contact_destroy(&fixture.account_id, &id)
+        .unwrap();
+    gate.release();
+
+    removal.join().unwrap().unwrap();
+}
+
+/// A card can be in more than one address book (RFC 9610 section 2). A removal
+/// in this book takes the card out of this book only.
+#[test]
+fn removing_a_card_that_is_also_in_another_book_keeps_it_there() {
+    let fixture = Fixture::start();
+    let id = fixture.seed(&fixture.ours, "Vera Oldenburg", "vera@example.com");
+    let other_book = format!("addressBookIds/{}", fixture.theirs);
+    fixture.patch(&id, json!({ other_book: true }));
+    let sync = fixture.sync();
+
+    sync.remove_contact(id.as_str()).unwrap();
+
+    let books = fixture.card(&id).address_book_ids.expect("address books");
+    assert_eq!(books, BTreeMap::from([(fixture.theirs.clone(), true)]));
+}
+
+/// Only a `true` value puts the card in a book (RFC 9610 section 2).
+#[test]
+fn removing_a_card_whose_other_book_is_false_destroys_it() {
+    let fixture = Fixture::start();
+    let id = fixture.seed(&fixture.ours, "Vera Oldenburg", "vera@example.com");
+    fixture.set_address_book_ids(
+        &id,
+        BTreeMap::from([
+            (fixture.ours.clone(), true),
+            (fixture.theirs.clone(), false),
+        ]),
+    );
+    let sync = fixture.sync();
+
+    sync.remove_contact(id.as_str()).unwrap();
+
+    let left = fixture
+        .client()
+        .contact_get(&fixture.account_id, std::slice::from_ref(&id))
+        .unwrap();
+    assert!(left.list.is_empty(), "the card is still on the server");
+}
+
+/// Another client moved the card to a different book. The removal from this
+/// book does not destroy it there.
+#[test]
+fn removing_a_card_that_another_client_moved_to_another_book_keeps_it() {
+    let fixture = Fixture::start();
+    let id = fixture.seed(&fixture.ours, "Vera Oldenburg", "vera@example.com");
+    let sync = fixture.sync();
+    let (ours, theirs) = (fixture.ours.to_string(), fixture.theirs.to_string());
+    fixture.patch(
+        &id,
+        json!({ format!("addressBookIds/{theirs}"): true,
+                            format!("addressBookIds/{ours}"): null }),
+    );
+
+    sync.remove_contact(id.as_str()).unwrap();
+
+    let books = fixture.card(&id).address_book_ids.expect("address books");
+    assert_eq!(books, BTreeMap::from([(fixture.theirs.clone(), true)]));
 }
 
 /// A card that another client destroyed, or an offline removal that EDS sends

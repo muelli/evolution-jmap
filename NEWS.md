@@ -15,6 +15,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - A settings page showed the reason of a server error as the server sent
   it. A character in it that changes the text direction could reorder the
   message. Now each page removes such characters, as the Sharing page did.
+- A contact that was in two address books, or that another client had
+  moved to a different address book, was deleted from every address book
+  when you deleted it in one. Now it stays in the other address book.
 - When you deleted a contact that another client had deleted already,
   Evolution showed an error and kept the contact. Offline, such a
   deletion stopped the upload of all later changes of the address book.
