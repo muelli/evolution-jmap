@@ -7,14 +7,14 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 ## `src/lib.rs`
 
-- `crates/jmap-book-sync/src/lib.rs:405:36`: replace `|` with `^` in `new_uid`
+- `crates/jmap-book-sync/src/lib.rs:464:36`: replace `|` with `^` in `new_uid`
   (the version byte, `(octets[6] & 0x0f) | 0x40`). The `& 0x0f` already clears
   the top nibble to zero, so `| 0x40` and `^ 0x40` write the same bits. No
   input can tell the two apart.
-- `crates/jmap-book-sync/src/lib.rs:406:36`: replace `|` with `^` in `new_uid`
+- `crates/jmap-book-sync/src/lib.rs:465:36`: replace `|` with `^` in `new_uid`
   (the variant byte, `(octets[8] & 0x3f) | 0x80`), for the same reason: the
   `& 0x3f` clears the top two bits first.
-- `crates/jmap-book-sync/src/lib.rs:500:24`: replace `&&` with `||` in
+- `crates/jmap-book-sync/src/lib.rs:596:24`: replace `&&` with `||` in
   `derive_file_as`'s full-name fallback,
   `(!first.is_empty() && !rest.is_empty()).then(...)`. By the time this line
   runs, `full` was trimmed and then split on the first whitespace character.
@@ -24,7 +24,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   character, so it cannot trim to empty either. Both operands are always
   true whenever this line runs, so `&&` and `||` agree on every reachable
   input.
-- `crates/jmap-book-sync/src/lib.rs:749:21`: replace `<` with `<=` in
+- `crates/jmap-book-sync/src/lib.rs:1272:21`: replace `<` with `<=` in
   `decode_data_uri`, `header.len() < BASE64_MARKER.len()`. The only input
   the two conditions disagree on is `header.len() == BASE64_MARKER.len()`
   (the header is exactly `;base64`, case insensitive). There `media_type`
@@ -34,21 +34,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 ## `src/patch.rs` (re-run after mapping-fidelity growth)
 
-- `crates/jmap-book-sync/src/patch.rs:144:52`: replace `&&` with `||` in
-  `diff`'s group-email guard,
-  `!states_group_kind(current.kind) && !states_group_kind(edited.kind)`.
-  A save never changes a card's `kind`: the Contact Editor and the Contact
-  List Editor are separate dialogs bound to separate EDS contact types, and
-  a round trip always sends back the `kind` the card already had. So
-  `current.kind` and `edited.kind` always agree on "is a group" whenever
-  this line runs, and `&&`/`||` of two equal-valued negated terms agree on
-  every reachable input.
-- `crates/jmap-book-sync/src/patch.rs:1051:52`: replace `||` with `&&` in
-  `diff_list_show_addresses`'s list guard,
-  `!states_group_kind(current.kind) || !states_group_kind(edited.kind)`. Same
-  reasoning as the `diff` entry above: `current.kind` and `edited.kind`
-  always agree, so the two negated terms always agree too.
-- `crates/jmap-book-sync/src/patch.rs:648:21`: replace match guard
+- `crates/jmap-book-sync/src/patch.rs:746:21`: replace match guard
   `!value.is_null()` with `true` in `diff_file_as`. This guard's arm
   (`current.name` is `None`) is reachable only through the earlier
   `None => { let Some(wanted) = wanted else { return; }; ... }` branch of
@@ -70,7 +56,7 @@ surviving mutant, so none needs a new test.
   mutant never makes; it hits its own, longer, internal wait instead of
   failing fast, and the mutant run's 36 s budget expires first. The mutant is
   still caught in effect, only more slowly than a plain assertion failure.
-- `crates/jmap-book-sync/src/patch.rs:1623:27`: delete `!` in `free_key`'s
+- `crates/jmap-book-sync/src/patch.rs:1721:27`: delete `!` in `free_key`'s
   `.find(|candidate| !taken.contains(candidate))`. `(2..)` is an unbounded
   range; deleting the `!` makes `find` search forever for a candidate that
   the finite `taken` set does contain, once none of `taken`'s entries happen
@@ -99,3 +85,15 @@ The 3 timeouts make the vendor property retry loop endless: the match guards
 in `save_contact_since` and `write_update` replaced with `true`, and
 `drop_refused_vendor_extras` replaced with `true`. A test that saves a refused
 card then never returns, so a hang catches each of them.
+
+## Re-run of 2026-12-24 (`a0e8408a`)
+
+7 missed, 4 timeouts. Each one is in the lists above, with line numbers of
+2026-12-25. Two older entries were wrong and are now tested:
+
+- `diff_from`, `&&` to `||`, and `diff_list_show_addresses`, `||` to `&&`. The
+  two kinds can differ: another client can make a card a group while Evolution
+  still shows a person. Then the edit must not write the person addresses or
+  the list flag into the group. The tests are
+  `a_person_edit_over_a_card_that_became_a_group_keeps_the_group_addresses`
+  and `a_person_edit_over_a_card_that_became_a_group_keeps_the_list_flag`.

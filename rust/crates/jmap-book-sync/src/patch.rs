@@ -2602,4 +2602,50 @@ mod tests {
             json!({"titles/m0/name": "g", "nicknames/k1/name": "g", "notes/n1/note": "g"})
         );
     }
+
+    /// Another client made the card a group while Evolution still shows a
+    /// person. The stale person edit must not write its addresses into the group.
+    #[test]
+    fn a_person_edit_over_a_card_that_became_a_group_keeps_the_group_addresses() {
+        let current = json!({
+            "@type": "Card", "version": "1.0", "kind": "group",
+            "emails": {"e1": {"address": "team@example.com"}},
+        });
+        let edited = json!({
+            "@type": "Card", "version": "1.0",
+            "emails": {"e1": {"address": "alex@example.com"}},
+        });
+        let patch = card_patch(current.clone(), edited.clone());
+        assert!(
+            patch
+                .as_object()
+                .unwrap()
+                .keys()
+                .all(|key| !key.starts_with("emails")),
+            "{patch}"
+        );
+        let patch = card_patch(edited, current);
+        assert!(
+            patch
+                .as_object()
+                .unwrap()
+                .keys()
+                .all(|key| !key.starts_with("emails")),
+            "{patch}"
+        );
+    }
+
+    /// The same change of kind: a person edit must not clear the list flag.
+    #[test]
+    fn a_person_edit_over_a_card_that_became_a_group_keeps_the_list_flag() {
+        let current = json!({
+            "@type": "Card", "version": "1.0", "kind": "group",
+            VENDOR_LIST_SHOW_ADDRESSES: true,
+        });
+        let edited = json!({"@type": "Card", "version": "1.0"});
+        let patch = card_patch(current.clone(), edited.clone());
+        assert!(patch.get(VENDOR_LIST_SHOW_ADDRESSES).is_none(), "{patch}");
+        let patch = card_patch(edited, current);
+        assert!(patch.get(VENDOR_LIST_SHOW_ADDRESSES).is_none(), "{patch}");
+    }
 }
