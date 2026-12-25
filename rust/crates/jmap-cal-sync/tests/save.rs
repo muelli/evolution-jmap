@@ -4175,6 +4175,40 @@ fn a_reminder_removed_beside_one_the_component_could_not_show_is_removed_alone()
 }
 
 #[test]
+fn an_unchanged_reminder_beside_one_the_component_could_not_show_is_not_sent() {
+    // The shown form of a dismissed reminder has no fraction of a second, so to
+    // send it back unchanged would cut the instant that the server holds.
+    let fixture = Fixture::start();
+    let mut dismissed = quarter_of_an_hour_before();
+    dismissed["trigger"]["offset"] = json!("-PT30M");
+    dismissed["acknowledged"] = json!("2026-01-15T08:30:00.250Z");
+    let (id, icalendar) = reminded(
+        &fixture,
+        json!({"k1": quarter_of_an_hour_before(), "k2": by_text_message(), "k3": dismissed}),
+    );
+
+    let edited = icalendar.replace("TRIGGER:-PT15M", "TRIGGER:-PT1H");
+    fixture
+        .sync()
+        .save_component(&edited, Some(id.as_str()))
+        .unwrap();
+
+    let mut moved = quarter_of_an_hour_before();
+    moved["trigger"]["offset"] = json!("-PT1H");
+    assert_eq!(
+        fixture.event(&id).alerts,
+        Some(
+            [
+                ("k1".to_owned(), moved),
+                ("k2".to_owned(), by_text_message()),
+                ("k3".to_owned(), dismissed),
+            ]
+            .into()
+        )
+    );
+}
+
+#[test]
 fn a_new_reminder_does_not_take_the_key_of_one_the_component_could_not_show() {
     // Evolution's editor writes a new reminder with no UID, so the reader gives it
     // the first free positional key, which can be the key of a hidden reminder.

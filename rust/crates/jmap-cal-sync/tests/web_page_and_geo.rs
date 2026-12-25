@@ -373,3 +373,77 @@ fn a_pin_that_evolution_writes_again_in_its_own_format_is_not_a_move() {
     expected["name"] = json!("Room 43");
     assert_eq!(fixture.event(&id).locations.unwrap()["srv1"], expected);
 }
+
+#[test]
+fn a_web_page_edit_patches_the_web_page_and_not_a_link_before_it() {
+    // The server entry is the link with the shown address, not the first link.
+    let fixture = Fixture::start();
+    let (id, icalendar) = seeded(
+        &fixture,
+        Value::Null,
+        json!({"a": agenda(), "l1": web_page("https://example.com/old")}),
+    );
+
+    let edited = icalendar.replace(
+        "URL;X-JMAP-KEY=l1:https://example.com/old\r\n",
+        "URL;X-JMAP-KEY=l1:https://example.com/new\r\n",
+    );
+    save(&fixture, &id, &icalendar, &edited);
+
+    assert_eq!(
+        fixture.event(&id).links,
+        Some(
+            [
+                ("a".to_owned(), agenda()),
+                ("l1".to_owned(), web_page("https://example.com/new")),
+            ]
+            .into()
+        )
+    );
+}
+
+#[test]
+fn a_new_web_page_under_the_key_of_a_hidden_link_gets_a_free_key() {
+    // A `file:` link is not shown, and the reader names the new `URL` line `k1`.
+    let fixture = Fixture::start();
+    let hidden = json!({"@type": "Link", "href": "file:///tmp/agenda.pdf"});
+    let (id, icalendar) = seeded(&fixture, Value::Null, json!({"k1": hidden.clone()}));
+    assert!(!icalendar.contains("file:"), "{icalendar}");
+
+    let edited = with_line(&icalendar, "URL:https://example.com/page");
+    save(&fixture, &id, &icalendar, &edited);
+
+    assert_eq!(
+        fixture.event(&id).links,
+        Some(
+            [
+                ("k1".to_owned(), hidden),
+                (
+                    "url1".to_owned(),
+                    json!({"@type": "Link", "href": "https://example.com/page", "rel": "describedby"})
+                ),
+            ]
+            .into()
+        )
+    );
+}
+
+#[test]
+fn a_web_page_edit_over_a_file_with_the_same_address_changes_nothing() {
+    let fixture = Fixture::start();
+    let stored = json!({
+        "@type": "Link",
+        "href": "https://example.com/old",
+        "rel": "describedby",
+        "blobId": "B1",
+    });
+    let (id, icalendar) = seeded(&fixture, Value::Null, json!({"l1": stored.clone()}));
+
+    let edited = icalendar.replace("https://example.com/old", "https://example.com/new");
+    save(&fixture, &id, &icalendar, &edited);
+
+    assert_eq!(
+        fixture.event(&id).links,
+        Some([("l1".to_owned(), stored)].into())
+    );
+}

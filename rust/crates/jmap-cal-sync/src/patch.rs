@@ -1587,3 +1587,44 @@ fn is_drawn(entry: &Value) -> bool {
     );
     !drawn_passthrough(&probe).is_empty()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn libical_trims_each_value_after_the_first_colon_outside_quotes() {
+        assert_eq!(through_libical("LOCATION: Room 42 "), "LOCATION:Room 42");
+        assert_eq!(
+            through_libical("LOCATION;ALTREP=\"http://x.example/\":  Room 42 "),
+            "LOCATION;ALTREP=\"http://x.example/\":Room 42"
+        );
+    }
+
+    #[test]
+    fn libical_splits_a_category_at_an_escaped_comma_and_trims_each_part() {
+        assert_eq!(through_libical("CATEGORIES:a\\, b, c "), "CATEGORIES:a,b,c");
+    }
+
+    #[test]
+    fn libical_drops_carriage_return_backspace_and_form_feed() {
+        assert_eq!(through_libical("SUMMARY:a\u{8}b\u{c}c\rd"), "SUMMARY:abcd");
+        assert_eq!(through_libical("SUMMARY:a\\rb\\nc"), "SUMMARY:ab\\nc");
+    }
+
+    #[test]
+    fn a_pin_moved_only_in_longitude_is_a_move() {
+        assert!(!same_pin(Some("geo:52.1,13.1"), Some("geo:52.1,13.2")));
+        assert!(!same_pin(Some("geo:52.1,13.1"), Some("geo:52.2,13.1")));
+        assert!(same_pin(
+            Some("geo:52.1234567,13"),
+            Some("geo:52.123457,13.000000")
+        ));
+    }
+
+    #[test]
+    fn a_pin_that_names_no_position_is_compared_as_text() {
+        assert!(same_pin(Some("geo:a,b"), Some("geo:a,b")));
+        assert!(!same_pin(Some("geo:a,b"), Some("geo:a,c")));
+    }
+}
