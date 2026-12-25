@@ -12,6 +12,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 `0.8.2-rc3` (2026-12-22) is the third.
 `0.8.2-rc4` (2026-12-24) is the fourth.
 
+- A message that you saved offline, for example a draft, was lost when
+  you moved it after the reconnect but before it was sent to the server.
+  Now the move sends the message first.
 - Empty Trash could delete a message for good that you had moved out of
   the Trash while offline, when the move was not yet on the server. Now
   the message stays and the move reaches the server.

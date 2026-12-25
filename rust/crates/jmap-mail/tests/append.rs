@@ -70,6 +70,7 @@ use std::ffi::{CStr, CString};
 use std::ptr;
 
 use common::Account;
+use common::array::StringArray;
 use eds_sys::compat::{folder_dup_uids, folder_free_uids};
 use eds_sys::{
     CAMEL_FOLDER_ERROR_INSUFFICIENT_PERMISSION, CAMEL_FOLDER_ERROR_INVALID, CAMEL_MESSAGE_FLAGGED,
@@ -923,6 +924,82 @@ fn a_queued_append_lands_once_the_store_reconnects() {
     assert!(message.flags.seen, "the landed append lost its read flag");
     assert!(message.flags.flagged, "the landed append lost its star");
     assert_eq!(message.tags, vec!["Work".to_owned()]);
+}
+
+#[test]
+fn a_move_of_a_queued_append_after_the_reconnect_keeps_the_message() {
+    // The user saves a draft while offline, comes back online, and moves the
+    // draft before the reconnect walk has sent it.
+    let fixture = Fixture::start();
+    let projects_id = {
+        let account_id = fixture.server.account_id();
+        let state = fixture.server.state();
+        let mut state = state.lock().unwrap();
+        state
+            .account_mut(&account_id)
+            .unwrap()
+            .seed_mailbox("Projects", None)
+    };
+    fixture.account.jmap().drop_connection();
+    let row = Row::blank().flags(CAMEL_MESSAGE_SEEN);
+    let appended = fixture.append_straight(&Message::parsed(MESSAGE), row.0);
+    appended.expect_ok();
+    let local_uid = appended.reported().expect("a queued append reports a uid");
+    let client =
+        Client::connect(fixture.server.origin(), Credentials::none()).expect("connected again");
+    fixture
+        .account
+        .connect(MailSync::new(client, fixture.server.account_id()));
+    let projects = open(&fixture.account, "Projects");
+
+    let uids = StringArray::of(&[local_uid.as_str()]);
+    let mut error: *mut GError = ptr::null_mut();
+    // SAFETY: referencing the class runs class_init, which installs the
+    // vfunc. Both folders are instances of that class, the uid array outlives
+    // the call, and the error is writable and currently NULL.
+    let ok = unsafe {
+        let class = g_type_class_ref(folder_type()).cast::<CamelFolderClass>();
+        let vfunc = (*class)
+            .transfer_messages_to_sync
+            .expect("the folder cannot transfer messages");
+        let ok = vfunc(
+            fixture.archive,
+            uids.as_ptr(),
+            projects,
+            gboolean::from(true),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            &mut error,
+        );
+        g_type_class_unref(class.cast());
+        ok
+    };
+    // Report the failure, if any, before the check of the server.
+    let moved = Appended::new(ok, ptr::null_mut(), error);
+    let (ok, error) = fixture.synchronize();
+    // SAFETY: NULL or a GError this test owns.
+    unsafe {
+        if !error.is_null() {
+            glib_sys::g_error_free(error);
+        }
+    }
+    assert!(ok, "the synchronise after the move failed");
+
+    let client =
+        Client::connect(fixture.server.origin(), Credentials::none()).expect("connected again");
+    let sync = MailSync::new(client, fixture.server.account_id());
+    let (_, in_projects) = sync.messages(&projects_id).expect("the mailbox lists");
+    let in_archive = fixture.listing();
+    // SAFETY: the reference `camel_store_get_folder_sync` handed over.
+    unsafe { g_object_unref(projects.cast()) };
+    assert_eq!(
+        in_projects.len() + in_archive.len(),
+        1,
+        "the draft that waited for its upload is lost (move: {})",
+        moved.message()
+    );
+    moved.expect_ok();
+    assert_eq!(in_projects.len(), 1, "the draft did not move");
 }
 
 #[test]
