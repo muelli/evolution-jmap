@@ -41,7 +41,7 @@ use crate::link::LoadOutcome;
 use crate::link::{self, AccountLink, SendSource};
 use crate::page_load::{self, LoadWait, LoadedPage, ShellChange};
 use crate::status_bar::{StatusBar, StatusKind};
-use crate::subscriptions::io::{self, Loaded};
+use crate::subscriptions::io::{self, Loaded, Written};
 use crate::subscriptions::model::{CollectionKind, Subscription};
 use crate::widget;
 
@@ -60,6 +60,9 @@ const OFFLINE: &CStr = N_(c"You are offline. Subscriptions cannot be read until 
 const LOAD_FAILED: &CStr = N_(c"Subscriptions could not be read: %1$s");
 // TRANSLATORS: %1$s is the reason the server gave.
 const WRITE_FAILED: &CStr = N_(c"The subscription could not be changed: %1$s");
+// TRANSLATORS: %1$s is the reason the server gave.
+const WRITTEN_RELOAD_FAILED: &CStr =
+    N_(c"The subscription is changed, but the list could not be read again: %1$s");
 const INTRO: &CStr = N_(c"Show these address books and calendars in Evolution:");
 // TRANSLATORS: %1$s is the name of an address book.
 const BOOK_ITEM_FORMAT: &CStr = N_(c"Address Book: %1$s");
@@ -320,10 +323,11 @@ unsafe extern "C" fn on_toggled(check: *mut GObject, page: gpointer) {
         // SAFETY: the widgets are live; no borrow is held.
         unsafe { update_sensitivity(cell) };
         tracing::trace!(id = row.id.as_str(), shown, "subscriptions: write started");
+        let written = row.clone();
         let work = move || io::set_shown(&link, row.kind, &row.id, shown);
-        let finish = move |page: *mut GObject, outcome: Result<Loaded, String>| {
+        let finish = move |page: *mut GObject, outcome: Result<Written, String>| {
             // SAFETY: `spawn_for` gives the live page, on the main loop.
-            unsafe { apply_write_outcome(page, outcome) };
+            unsafe { apply_write_outcome(page, outcome, &written, shown) };
         };
         // SAFETY: the page is live.
         unsafe { dispatch::spawn_for(page.cast(), work, finish) };
@@ -332,18 +336,35 @@ unsafe extern "C" fn on_toggled(check: *mut GObject, page: gpointer) {
 
 /// Shows the list after a write. On success, also refreshes the account, so
 /// that the sidebar follows. On failure, the boxes go back to the last list.
+/// When only the read of the list fails, `row` keeps the written `shown`.
 ///
 /// # Safety
 ///
 /// `page` must be a live `JmapSubscriptionsPage`, on the main loop.
-unsafe fn apply_write_outcome(page: *mut GObject, outcome: Result<Loaded, String>) {
+unsafe fn apply_write_outcome(
+    page: *mut GObject,
+    outcome: Result<Written, String>,
+    row: &Subscription,
+    shown: bool,
+) {
     // SAFETY: the page is live, per the contract.
     let Some(cell) = (unsafe { state(page) }) else {
         return;
     };
     cell.borrow_mut().busy = false;
+    let mut reload_failure = None;
     let (collections, failure) = match outcome {
-        Ok(loaded) => (loaded.collections, None),
+        Ok(Written::Reloaded(loaded)) => (loaded.collections, None),
+        Ok(Written::ReloadFailed(message)) => {
+            let mut collections = cell.borrow().collections.clone();
+            for entry in &mut collections {
+                if entry.kind == row.kind && entry.id == row.id {
+                    entry.shown = shown;
+                }
+            }
+            reload_failure = Some(message);
+            (collections, None)
+        }
         Err(message) => (cell.borrow().collections.clone(), Some(message)),
     };
     tracing::trace!(failed = failure.is_some(), "subscriptions: write done");
@@ -360,6 +381,12 @@ unsafe fn apply_write_outcome(page: *mut GObject, outcome: Result<Loaded, String
                 StatusKind::Error,
             ),
             None => {
+                if let Some(message) = reload_failure {
+                    status.set(
+                        &translate_with(WRITTEN_RELOAD_FAILED, &[&message]),
+                        StatusKind::Warning,
+                    );
+                }
                 if let Some(uid) = uid {
                     refresh_account(&uid);
                 }
@@ -719,6 +746,78 @@ mod tests {
                 ]
             );
             let _ = book;
+            // SAFETY: the reference of `new_page`.
+            unsafe { g_object_unref(page) };
+        });
+    }
+
+    /// The write reaches the server, but the read of the list after it
+    /// fails. The box keeps the new value, and the page says that the write
+    /// is done.
+    #[test]
+    fn a_write_whose_reload_fails_keeps_the_new_value() {
+        crate::gtk_test_main::run(|| {
+            // SAFETY: NULL argc/argv is allowed.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipping: no display");
+                return;
+            }
+            let server = MockServer::builder().start();
+            let account_id = server.account_id();
+            let book = {
+                let state = server.state();
+                let mut state = state.lock().unwrap();
+                let account = state.account_mut(&account_id).unwrap();
+                account.seed_address_book("Team", false)
+            };
+            let link = link_to(&server);
+            let loaded = io::load(&link).unwrap();
+            let page = new_page();
+            // SAFETY: the page is live, on this test's main loop.
+            unsafe {
+                page_load::apply_outcome::<SubscriptionsPage>(
+                    page,
+                    LoadOutcome::Loaded((Arc::clone(&link), loaded)),
+                    &None,
+                );
+            }
+            server.fail_next_method_with_status("AddressBook/get", 500);
+
+            // SAFETY: the page and its box are live.
+            unsafe {
+                let list = state(page).unwrap().borrow().list;
+                widget::set_bool(check_boxes(list)[0].cast(), false);
+            }
+            pump_until(|| {
+                // SAFETY: the page is live.
+                !unsafe { state(page) }.unwrap().borrow().busy
+            });
+            let on_server = link
+                .client
+                .address_books(&account_id)
+                .unwrap()
+                .into_iter()
+                .find(|b| b.id.as_ref() == Some(&book))
+                .unwrap()
+                .is_subscribed;
+            assert_eq!(on_server, Some(false), "the write did not reach the server");
+            // SAFETY: the page is live.
+            let status = unsafe { state(page) }.unwrap().borrow().status;
+            // SAFETY: the bar is live.
+            let text = unsafe {
+                CStr::from_ptr(gtk_label_get_text(status.label().cast()))
+                    .to_string_lossy()
+                    .into_owned()
+            };
+            assert_eq!(
+                rows(page),
+                vec![("Address Book: Team".to_owned(), false, true)],
+                "the box went back to a value that the server no longer has; status: {text}"
+            );
+            assert!(
+                !text.starts_with("The subscription could not be changed:"),
+                "{text}"
+            );
             // SAFETY: the reference of `new_page`.
             unsafe { g_object_unref(page) };
         });
