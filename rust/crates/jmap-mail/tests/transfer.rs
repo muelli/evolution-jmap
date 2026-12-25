@@ -1016,6 +1016,37 @@ fn a_move_into_the_folder_the_message_is_already_in_is_not_a_request() {
         vec![fixture.uid().to_string()],
         "a message that went nowhere was taken out of its folder"
     );
+    assert_eq!(
+        fixture.flags_of(fixture.inbox, fixture.uid()) & CAMEL_MESSAGE_DELETED,
+        0,
+        "a message that went nowhere was hidden"
+    );
+    assert!(
+        filing_of(fixture.inbox, fixture.uid()).is_none(),
+        "a message that went nowhere waits for a filing"
+    );
+}
+
+/// The same move with a connection: no request, and the row stays.
+#[test]
+fn a_move_into_the_folder_the_message_is_already_in_online_is_not_a_request() {
+    let fixture = Fixture::start();
+    let sets = common::calls_of(&fixture.server, "Email/set");
+
+    fixture
+        .transfer_straight(fixture.inbox, fixture.inbox, &[fixture.uid()], true)
+        .expect_ok();
+
+    assert_eq!(
+        listed(fixture.inbox),
+        vec![fixture.uid().to_string()],
+        "a message that went nowhere was taken out of its folder"
+    );
+    assert_eq!(
+        common::calls_of(&fixture.server, "Email/set"),
+        sets,
+        "a move that goes nowhere sent a request"
+    );
 }
 
 /// A transfer of an empty selection asks the server nothing, the same way a
