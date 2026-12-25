@@ -253,3 +253,129 @@ fn import_keeps_every_literal_backslash_at_the_end_of_a_quoted_cn() {
         );
     }
 }
+
+#[test]
+fn export_tzid_ending_in_backslash_reaches_fixed_point() {
+    for tz in ["\\", "Europe/Berlin\\", "Foo\\ ", "Foo\\\u{0007}"] {
+        let mut event = CalendarEvent::default();
+        event.id = Some("bs-tz-1".into());
+        event.start = Some("2026-01-15T13:00:00".into());
+        event.time_zone = Some(tz.into());
+
+        let ics1 = event_to_ical(&event);
+        let parsed1 = ical_to_event(&ics1).expect("first parse succeeds");
+        let ics2 = event_to_ical(&parsed1);
+        let parsed2 = ical_to_event(&ics2).expect("second parse succeeds");
+        let ics3 = event_to_ical(&parsed2);
+        assert_eq!(ics2, ics3, "ics oscillated for tz={tz:?}");
+        assert_eq!(parsed1, parsed2, "event oscillated for tz={tz:?}");
+    }
+
+    let custom: CalendarEvent = serde_json::from_value(json!({
+        "@type": "Event",
+        "id": "bs-tz-custom",
+        "start": "2026-01-15T13:00:00",
+        "timeZone": "/custom\\",
+        "timeZones": {
+            "/custom\\": {
+                "@type": "TimeZone",
+                "tzId": "/custom\\",
+                "standard": [{
+                    "@type": "TimeZoneRule",
+                    "start": "1970-01-01T00:00:00",
+                    "offsetFrom": "+01:00",
+                    "offsetTo": "+01:00"
+                }]
+            }
+        }
+    }))
+    .unwrap();
+    assert!(!jmap_ical::defines_time_zone(&custom, "/custom\\"));
+    assert!(!jmap_ical::maps_time_zone(&custom));
+    let ics1 = event_to_ical(&custom);
+    assert!(
+        !ics1.contains("BEGIN:VTIMEZONE"),
+        "orphaned VTIMEZONE must not be emitted:\n{ics1}"
+    );
+    let parsed1 = ical_to_event(&ics1).unwrap();
+    let ics2 = event_to_ical(&parsed1);
+    let parsed2 = ical_to_event(&ics2).unwrap();
+    assert_eq!(ics1, ics2);
+    assert_eq!(parsed1, parsed2);
+}
+
+#[test]
+fn export_alarm_fmttype_and_invalid_jmap_keys_ending_in_backslash_reach_fixed_point() {
+    let event: CalendarEvent = serde_json::from_value(json!({
+        "@type": "Event",
+        "id": "bs-params-1",
+        "start": "2026-01-15T13:00:00",
+        "timeZone": "Etc/UTC",
+        "alerts": {
+            "a1": {
+                "@type": "Alert",
+                "trigger": {
+                    "@type": "OffsetTrigger",
+                    "offset": "-PT10M"
+                },
+                "action": "display",
+                "iCalendar": {
+                    "@type": "ICalComponent",
+                    "name": "valarm",
+                    "properties": [
+                        ["action", {}, "text", "AUDIO"],
+                        ["attach", {"fmttype": "audio/wav\\"}, "uri", "https://example.org/bell.wav"]
+                    ]
+                }
+            }
+        },
+        "locations": {
+            "loc\\": {
+                "@type": "Location",
+                "name": "Room 1",
+                "coordinates": "geo:52.5,13.4"
+            }
+        },
+        "virtualLocations": {
+            "v1\\": {
+                "@type": "VirtualLocation",
+                "name": "Call",
+                "uri": "https://meet.example.org/1"
+            }
+        },
+        "links": {
+            "k1\\": {
+                "@type": "Link",
+                "href": "https://example.org/doc.pdf"
+            },
+            "i1\\": {
+                "@type": "Link",
+                "rel": "icon",
+                "href": "https://example.org/icon.png"
+            },
+            "u1\\": {
+                "@type": "Link",
+                "rel": "describedby",
+                "href": "https://example.org/page"
+            }
+        }
+    }))
+    .unwrap();
+
+    let ics1 = event_to_ical(&event);
+    let unfolded = unfold(&ics1);
+    assert!(
+        !unfolded.contains("X-JMAP-KEY="),
+        "invalid X-JMAP-KEY must not be written:\n{unfolded}"
+    );
+    assert!(
+        unfolded.contains("ATTACH;FMTTYPE=audio/wav:https://example.org/bell.wav\r\n"),
+        "alarm FMTTYPE must strip trailing backslash:\n{unfolded}"
+    );
+    let parsed1 = ical_to_event(&ics1).unwrap();
+    let ics2 = event_to_ical(&parsed1);
+    let parsed2 = ical_to_event(&ics2).unwrap();
+    let ics3 = event_to_ical(&parsed2);
+    assert_eq!(ics2, ics3);
+    assert_eq!(parsed1, parsed2);
+}

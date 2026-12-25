@@ -855,7 +855,7 @@ pub fn drawn_alert(key: &str, alert: &Value, summary: Option<&str>) -> Option<Co
     }
     if let Some((media_type, uri)) = lines.attach {
         let mut line = make_uri_entry("ATTACH", uri);
-        if let Some(media_type) = media_type {
+        if let Some(media_type) = media_type.and_then(safe_param_name) {
             line = line.with_named_param("FMTTYPE", media_type);
         }
         valarm = valarm.with(line);
@@ -1249,7 +1249,7 @@ pub fn drawn_conference(key: &str, location: &Value) -> Option<ICalendarEntry> {
             .with_named_param("VALUE", "URI")
             .with_named_params("FEATURE", joining_features(location))
             .with_named_params("LABEL", stated_name(location))
-            .with_named_param(X_JMAP_KEY, key),
+            .with_named_params(X_JMAP_KEY, safe_jmap_key(key)),
     )
 }
 
@@ -1331,14 +1331,14 @@ fn drawn_link_with_url(key: &str, link: &Value, allow_url: bool) -> Option<ICale
                 .with_named_param("VALUE", "URI")
                 .with_named_params("DISPLAY", link_displays(link))
                 .with_named_params("FMTTYPE", media_type(link))
-                .with_named_param(X_JMAP_KEY, key),
+                .with_named_params(X_JMAP_KEY, safe_jmap_key(key)),
         );
     }
     if allow_url && rel == Some(DESCRIBEDBY_REL) {
         // RFC 5545 §3.8.4.6 defines no FMTTYPE, SIZE or DISPLAY parameters on
         // `URL`, and draft-ietf-calext-jscalendar-icalendar §3.4 chooses `URL`
         // only when no `URL` is set in the component yet.
-        return Some(make_uri_entry("URL", href).with_named_param(X_JMAP_KEY, key));
+        return Some(make_uri_entry("URL", href).with_named_params(X_JMAP_KEY, safe_jmap_key(key)));
     }
     // No `VALUE`: RFC 5545 §3.8.1.1 already makes `URI` the default value type
     // of an `ATTACH`, and nothing in its grammar demands the parameter be
@@ -1349,7 +1349,7 @@ fn drawn_link_with_url(key: &str, link: &Value, allow_url: bool) -> Option<ICale
         make_uri_entry("ATTACH", href)
             .with_named_params("FMTTYPE", media_type(link))
             .with_named_params("SIZE", stated_size(link))
-            .with_named_param(X_JMAP_KEY, key),
+            .with_named_params(X_JMAP_KEY, safe_jmap_key(key)),
     )
 }
 
@@ -1646,20 +1646,28 @@ pub fn names_a_uri(value: &str) -> bool {
             .any(|c| c.is_whitespace() || c.is_control() || c == '\\')
 }
 
-/// Trim a display name for an iCalendar parameter (`CN` or `LABEL`) so it
-/// never ends in a backslash.
+/// Trim a text value for an iCalendar parameter (`CN`, `LABEL`, `TZID`, or
+/// `FMTTYPE`) so it never ends in a backslash.
 ///
 /// Both `libical` and `calcard` treat a trailing backslash in a parameter value
 /// as an escape of the closing quote or the delimiter that follows it, which
 /// drops the address and parameters of an `ORGANIZER`, `ATTENDEE`, or
-/// `CONFERENCE` line. Stripping trailing backslashes and exposed whitespace or
-/// ASCII controls keeps the line valid through `libical`, and keeps an
-/// unedited entry unchanged on save because the baseline is drawn the same way.
+/// `CONFERENCE` line, and `repair_param_backslashes` doubles trailing
+/// backslash runs on import. Stripping trailing backslashes and exposed
+/// whitespace or ASCII controls keeps the line valid through `libical`, keeps
+/// round trips at a fixed point, and keeps an unedited entry unchanged on save
+/// because the baseline is drawn the same way.
 pub fn safe_param_name(name: &str) -> Option<&str> {
     let name = name
         .trim()
         .trim_end_matches(|c: char| c == '\\' || c.is_whitespace() || c.is_ascii_control());
     (!name.is_empty()).then_some(name)
+}
+
+/// Returns `key` unchanged when it is safe to write on an `X-JMAP-KEY`
+/// parameter without trimming. Trimming an identifier could alias another key.
+fn safe_jmap_key(key: &str) -> Option<&str> {
+    (safe_param_name(key) == Some(key)).then_some(key)
 }
 
 /// The `name` an object states, or `None` where it has none to put in a `CN` or
@@ -2447,7 +2455,11 @@ fn drawn_time_zones(
         )
         .flatten()
     {
-        if names_time_zone(tzid) || is_utc(tzid) || !seen.insert(tzid) {
+        if names_time_zone(tzid)
+            || is_utc(tzid)
+            || safe_param_name(tzid) != Some(tzid)
+            || !seen.insert(tzid)
+        {
             continue;
         }
         if let Some(vtimezone) =
@@ -2488,6 +2500,7 @@ pub fn maps_time_zone(event: &CalendarEvent) -> bool {
 /// Returns whether `event` defines custom timezone `tzid` with valid VTIMEZONE components.
 pub fn defines_time_zone(event: &CalendarEvent, tzid: &str) -> bool {
     tzid.starts_with('/')
+        && safe_param_name(tzid) == Some(tzid)
         && event
             .time_zones
             .as_ref()
@@ -2766,7 +2779,8 @@ fn vevent_of_with_attachments(
 
     // Emit LOCATION with X-JMAP-KEY parameter.
     if let Some((key, name)) = drawn_place(event) {
-        vevent = vevent.with(make_entry("LOCATION", name).with_named_param(X_JMAP_KEY, key));
+        vevent = vevent
+            .with(make_entry("LOCATION", name).with_named_params(X_JMAP_KEY, safe_jmap_key(key)));
     }
 
     // Emit GEO for the main or first place whose coordinates are a `geo:` URI
@@ -2775,7 +2789,7 @@ fn vevent_of_with_attachments(
         let entry = ICalendarEntry::new(ICalendarProperty::Geo)
             .with_value(ICalendarValue::Text(latitude.to_owned()))
             .with_value(ICalendarValue::Text(longitude.to_owned()))
-            .with_named_param(X_JMAP_KEY, key);
+            .with_named_params(X_JMAP_KEY, safe_jmap_key(key));
         vevent = vevent.with(entry);
     }
 
@@ -3056,6 +3070,7 @@ fn modified_instance(event: &CalendarEvent, id: &str, patch: &Value) -> Option<C
 pub fn dated(name: &str, values: &[String], as_a_date: bool, zone: Option<&str>) -> ICalendarEntry {
     let prop = ICalendarProperty::parse(name.as_bytes())
         .unwrap_or_else(|| ICalendarProperty::Other(name.to_ascii_uppercase()));
+    let zone = zone.and_then(safe_param_name);
     match (as_a_date, zone) {
         // A DATE value, RFC 5545 §3.6.1's other form of an event. The parameter
         // is required: these properties are DATE-TIME by default, and libical
