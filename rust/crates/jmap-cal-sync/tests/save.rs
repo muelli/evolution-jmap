@@ -7101,3 +7101,43 @@ fn the_first_deleted_occurrence_is_sent_as_a_map_and_the_second_as_an_entry() {
         )])
     );
 }
+
+#[test]
+fn reminders_are_sent_as_a_map_to_an_event_with_none_and_by_key_to_one_with_some() {
+    let fixture = Fixture::start();
+    let id = fixture.seed(&fixture.ours, "Standup", "2026-01-15T09:00:00");
+    let current = fixture.event(&id);
+    assert_eq!(current.alerts, None);
+    let mut edited = current.clone();
+    edited.alerts = Some([("k1".to_owned(), quarter_of_an_hour_before())].into());
+
+    // RFC 8620 section 5.3: the parent of a patch path must exist.
+    let first = jmap_cal_sync::patch::diff(&current, &edited);
+    assert_eq!(
+        first,
+        serde_json::Map::from_iter([(
+            "alerts".to_owned(),
+            json!({"k1": quarter_of_an_hour_before()})
+        )])
+    );
+
+    let mut two = edited.clone();
+    two.alerts
+        .as_mut()
+        .unwrap()
+        .insert("k2".to_owned(), by_mail());
+    let second = jmap_cal_sync::patch::diff(&edited, &two);
+    assert_eq!(
+        second,
+        serde_json::Map::from_iter([("alerts/k2".to_owned(), by_mail())])
+    );
+
+    // The removal of each reminder is the default, no reminders.
+    let mut none = two.clone();
+    none.alerts = None;
+    let cleared = jmap_cal_sync::patch::diff(&two, &none);
+    assert_eq!(
+        cleared,
+        serde_json::Map::from_iter([("alerts".to_owned(), serde_json::Value::Null)])
+    );
+}

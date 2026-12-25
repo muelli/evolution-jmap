@@ -409,3 +409,41 @@ fn keep_server_keeps_the_occurrence_of_a_different_client_and_still_deletes_the_
         "{overrides:?}"
     );
 }
+
+fn reminder(offset: &str) -> Value {
+    json!({
+        "@type": "Alert",
+        "trigger": {"@type": "OffsetTrigger", "offset": offset},
+        "action": "display",
+    })
+}
+
+#[test]
+fn a_reminder_that_a_different_client_added_stays_when_the_user_changes_a_different_one() {
+    for on_conflict in [OnConflict::KeepLocal, OnConflict::Fail] {
+        let fixture = Fixture::start();
+        let id = fixture.seed(&fixture.ours, "Standup", "2026-01-15T09:00:00");
+        fixture.patch(&id, json!({"alerts": {"k1": reminder("-PT15M")}}));
+        let loaded = fixture
+            .sync()
+            .load_component(id.as_str())
+            .unwrap()
+            .icalendar;
+        fixture.patch(&id, json!({"alerts/k2": reminder("-PT2H")}));
+
+        let edited = loaded.replace("TRIGGER:-PT15M", "TRIGGER:-PT1H");
+        assert_ne!(edited, loaded);
+        save(&fixture, &id, &edited, &loaded, on_conflict).unwrap();
+
+        let alerts = fixture.event(&id).alerts.unwrap_or_default();
+        assert_eq!(
+            alerts["k1"]["trigger"]["offset"], "-PT1H",
+            "{on_conflict:?}"
+        );
+        assert_eq!(
+            alerts.get("k2"),
+            Some(&reminder("-PT2H")),
+            "{on_conflict:?}: the reminder of a different client is lost: {alerts:?}"
+        );
+    }
+}

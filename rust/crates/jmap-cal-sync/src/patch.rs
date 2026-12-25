@@ -43,11 +43,12 @@
 //!   whole. A tag that the `CATEGORIES` line cannot carry was not shown, so the save
 //!   copies it into the new set. This keeps the rule "the user does not delete an
 //!   entry that was not shown". See `diff_keywords`.
-//! - **`alerts` is a map that the save replaces whole, and a second property
-//!   controls if clients read it.** A `VALARM` here cannot show a reminder at an
-//!   absolute time or a reminder that sends mail. When RFC 8984 §4.5.1's
-//!   `useDefaultAlerts` is true, clients ignore the property. In both cases the
-//!   reminders were not shown, so the save does not write them. See `diff_alerts`.
+//! - **`alerts` is a map that the save patches by key, and a second property
+//!   controls if clients read it.** A `VALARM` here cannot show each reminder,
+//!   for example one with a member that this mapping does not draw. When
+//!   RFC 8984 §4.5.1's `useDefaultAlerts` is true, clients ignore the property.
+//!   In both cases the reminders were not shown, so the save does not write them.
+//!   See `diff_alerts`.
 //! - **`recurrenceRule` is one property, not a merge point** (jscalendarbis
 //!   §3.3.3: singular, not RFC 8984's plural `recurrenceRules` array). This crate
 //!   cannot write a rule with `rscale` as an `RRULE`, so a patch would narrow the
@@ -94,9 +95,9 @@ use jmap_ical::event::{
     uses_default_alerts,
 };
 use jmap_ical::{
-    description_content_type, event_to_ical, ical_to_event, maps_alerts, maps_keyword,
-    maps_locations, maps_recurrence_rule, maps_time_zone, maps_virtual_locations,
-    sends_recurrence_override, time_zone_definition,
+    description_content_type, event_to_ical, ical_to_event, maps_keyword, maps_locations,
+    maps_recurrence_rule, maps_time_zone, maps_virtual_locations, sends_recurrence_override,
+    time_zone_definition,
 };
 use jmap_object_sync::without_unedited_text;
 use jmap_proto::calendars::CalendarEvent;
@@ -914,23 +915,20 @@ fn diff_keywords(
     );
 }
 
-/// Replaces the reminders of the event whole, like [`diff_keywords`], when the
-/// document showed all of them; else patches each shown reminder by its key, like
-/// [`diff_locations`].
+/// Patches each shown reminder by its key, like [`diff_locations`].
 ///
 /// A `VALARM` states all the content of an RFC 8984 Alert that this mapping
 /// carries (its action, its trigger and the lines of its `iCalendar` member). Thus
-/// no entry has data to keep. To clear the reminders, the patch sends
-/// `"alerts": null`, which is RFC 8984 §4.5.2's default of no reminders.
+/// a changed reminder goes whole as `alerts/<key>`. A reminder that only a
+/// different client changed keeps its value. When the save removes each reminder,
+/// the patch sends `"alerts": null`, which is RFC 8984 §4.5.2's default of no
+/// reminders (see [`complete`]).
 ///
-/// The function asks [`maps_alerts`] about the server's event, not only about its
-/// map. Some alerts were not shown (one with a member this mapping does not draw,
-/// one acknowledged at no UTC time), and a replacement would delete them. Then
-/// each shown reminder that changed is sent as `alerts/<key>`, and a reminder that
-/// was not shown is never touched. When `useDefaultAlerts` is true, clients ignore
-/// the property, so nothing is worth writing. The *edited* side needs no check:
-/// each of its alerts comes from a `VALARM` that this crate writes again, key
-/// included.
+/// Some alerts were not shown (one with a member this mapping does not draw, one
+/// acknowledged at no UTC time). A reminder that was not shown is never touched.
+/// When `useDefaultAlerts` is true, clients ignore the property, so nothing is
+/// worth writing. The *edited* side needs no check: each of its alerts comes from
+/// a `VALARM` that this crate writes again, key included.
 ///
 /// This applies to the series only. An instance that the user edits alone states
 /// its own `VALARM`s, and the override from [`diff_overrides`] carries them. The
@@ -950,38 +948,21 @@ fn diff_alerts(
     if non_empty_map(baseline.alerts.as_ref()) == non_empty_map(edited_alerts.as_ref()) {
         return;
     }
-    if maps_alerts(current) {
-        patch.insert(
-            "alerts".to_owned(),
-            match non_empty_map(edited_alerts.as_ref()) {
-                Some(alerts) => Value::Object(
-                    alerts
-                        .iter()
-                        .map(|(key, alert)| {
-                            (key.clone(), kept_alert(key, alert, current, baseline))
-                        })
-                        .collect(),
-                ),
-                None => Value::Null,
-            },
-        );
-        return;
-    }
-    // A reminder that was not shown is on the server, so `alerts` is not null and
-    // a patch by key (RFC 8620 §5.3) can reach into it.
-    let Some(server) = current.alerts.as_ref() else {
-        return;
-    };
+    // A reminder that was not shown stays on the server. Each other reminder is
+    // patched by key (RFC 8620 §5.3); [`complete`] joins the entries when the
+    // server's event has no reminders.
+    let server = current.alerts.as_ref();
     let hidden = |key: &str| {
         server
-            .get(key)
+            .and_then(|server| server.get(key))
             .is_some_and(|alert| drawn_alert(key, alert, None).is_none())
     };
     let shown = baseline.alerts.clone().unwrap_or_default();
     let mut wanted = edited_alerts.unwrap_or_default();
     // A new reminder under the key of a hidden one gets a free key of its own.
     let taken: BTreeSet<String> = server
-        .keys()
+        .into_iter()
+        .flat_map(BTreeMap::keys)
         .chain(shown.keys())
         .chain(wanted.keys())
         .cloned()
@@ -1003,12 +984,12 @@ fn diff_alerts(
             (was, now) if was == now => {}
             (_, Some(alert)) => {
                 patch.insert(
-                    format!("alerts/{key}"),
+                    format!("{ALERTS}/{}", escaped(key)),
                     kept_alert(key, alert, current, baseline),
                 );
             }
             (Some(_), None) => {
-                patch.insert(format!("alerts/{key}"), Value::Null);
+                patch.insert(format!("{ALERTS}/{}", escaped(key)), Value::Null);
             }
             (None, None) => {}
         }
@@ -1213,21 +1194,28 @@ pub(crate) fn complete(
     current: &CalendarEvent,
     edited: &CalendarEvent,
 ) {
-    match &current.recurrence_overrides {
-        None => whole_overrides(patch),
-        Some(held) => no_overrides_left(patch, held),
+    for (property, held) in [
+        (OVERRIDES, &current.recurrence_overrides),
+        (ALERTS, &current.alerts),
+    ] {
+        match held {
+            None => whole_map(patch, property),
+            Some(held) => no_entries_left(patch, property, held),
+        }
     }
     diff_time_zones(patch, current, edited);
 }
 
-/// Replaces the entries that remove each instance of the server with one
-/// `"recurrenceOverrides": null`, the default (no named instances).
-fn no_overrides_left(patch: &mut Map<String, Value>, held: &BTreeMap<String, Value>) {
+const ALERTS: &str = "alerts";
+
+/// Replaces the entries that remove each server entry of the map `property`
+/// with one `null` for the property, its default (an empty map).
+fn no_entries_left(patch: &mut Map<String, Value>, property: &str, held: &BTreeMap<String, Value>) {
     let paths: Vec<String> = held
         .keys()
-        .map(|key| format!("{OVERRIDES}/{}", escaped(key)))
+        .map(|key| format!("{property}/{}", escaped(key)))
         .collect();
-    let prefix = format!("{OVERRIDES}/");
+    let prefix = format!("{property}/");
     let only_removals = patch
         .iter()
         .filter(|(path, _)| path.starts_with(&prefix))
@@ -1241,31 +1229,31 @@ fn no_overrides_left(patch: &mut Map<String, Value>, held: &BTreeMap<String, Val
         for path in &paths {
             patch.remove(path);
         }
-        patch.insert(OVERRIDES.to_owned(), Value::Null);
+        patch.insert(property.to_owned(), Value::Null);
     }
 }
 
-/// Joins the entries for single instances into one `recurrenceOverrides` entry.
+/// Joins the entries for single members of the map `property` into one entry.
 ///
-/// RFC 8620 §5.3: the parent of a patch path must exist. An event with no
-/// instances has no instance to remove, so a `null` entry is dropped.
-fn whole_overrides(patch: &mut Map<String, Value>) {
-    let prefix = format!("{OVERRIDES}/");
+/// RFC 8620 §5.3: the parent of a patch path must exist. A server event with no
+/// map has no member to remove, so a `null` entry is dropped.
+fn whole_map(patch: &mut Map<String, Value>, property: &str) {
+    let prefix = format!("{property}/");
     let keys: Vec<String> = patch
         .keys()
         .filter(|path| path.starts_with(&prefix))
         .cloned()
         .collect();
-    let mut instances = Map::new();
+    let mut members = Map::new();
     for path in keys {
         let value = patch.remove(&path).unwrap_or(Value::Null);
         if !value.is_null() {
             let key = path[prefix.len()..].replace("~1", "/").replace("~0", "~");
-            instances.insert(key, value);
+            members.insert(key, value);
         }
     }
-    if !instances.is_empty() {
-        patch.insert(OVERRIDES.to_owned(), Value::Object(instances));
+    if !members.is_empty() {
+        patch.insert(property.to_owned(), Value::Object(members));
     }
 }
 
@@ -1539,7 +1527,7 @@ pub(crate) fn conflict_unit(path: &str, value: &Value, event: &CalendarEvent) ->
             }
             unit
         }
-        "locations" | "virtualLocations" | "links" | OVERRIDES => path.to_owned(),
+        "locations" | "virtualLocations" | "links" | ALERTS | OVERRIDES => path.to_owned(),
         _ => property.to_owned(),
     }
 }
@@ -1721,7 +1709,7 @@ mod tests {
     #[test]
     fn an_empty_map_of_instances_gets_no_null_from_a_patch_without_instances() {
         let mut patch = Map::from_iter([("title".to_owned(), json!("a"))]);
-        no_overrides_left(&mut patch, &BTreeMap::new());
+        no_entries_left(&mut patch, OVERRIDES, &BTreeMap::new());
         assert_eq!(patch, Map::from_iter([("title".to_owned(), json!("a"))]));
     }
 
@@ -1735,11 +1723,11 @@ mod tests {
             (format!("{OVERRIDES}/2026-01-16T09:00:00"), Value::Null),
             (format!("{OVERRIDES}/2026-01-17T09:00:00"), Value::Null),
         ]);
-        no_overrides_left(&mut both, &held);
+        no_entries_left(&mut both, OVERRIDES, &held);
         assert_eq!(both, Map::from_iter([(OVERRIDES.to_owned(), Value::Null)]));
         // One instance stays on the server, so each removal stays an entry.
         let mut one = Map::from_iter([(format!("{OVERRIDES}/2026-01-16T09:00:00"), Value::Null)]);
-        no_overrides_left(&mut one, &held);
+        no_entries_left(&mut one, OVERRIDES, &held);
         assert_eq!(one.len(), 1);
         assert!(one.contains_key(&format!("{OVERRIDES}/2026-01-16T09:00:00")));
     }
@@ -1753,7 +1741,7 @@ mod tests {
             ),
             (format!("{OVERRIDES}/a~1b~0c"), Value::Null),
         ]);
-        whole_overrides(&mut patch);
+        whole_map(&mut patch, OVERRIDES);
         assert_eq!(
             patch,
             Map::from_iter([(
