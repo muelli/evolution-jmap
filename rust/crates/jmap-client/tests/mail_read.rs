@@ -349,6 +349,20 @@ fn email_query_filters_the_fields_the_mock_used_to_ignore() {
         subjects(EmailQueryFilter::default().max_size(threshold)),
         vec!["Short note"]
     );
+
+    // RFC 8621 4.4.1: the size must be at least `minSize` and less than `maxSize`.
+    assert_eq!(
+        subjects(EmailQueryFilter::default().min_size(long_size)),
+        vec!["Longer report"]
+    );
+    assert_eq!(
+        subjects(EmailQueryFilter::default().max_size(short_size)),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        subjects(EmailQueryFilter::default().max_size(short_size + 1)),
+        vec!["Short note"]
+    );
 }
 
 /// The state probe: `Email/get` naming no ids at all, which is how a client
