@@ -56,12 +56,12 @@ use eds_sys::{
     E_CONTACT_VIDEO_URL, EBackend, EBookBackend, EBookBackendSync, EBookMetaBackend,
     EBookMetaBackendClass, ECache, EConflictResolution, EContact, EContactField, ENamedParameters,
     ESourceAuthenticationResult, GTlsCertificateFlags, e_backend_get_online, e_backend_get_source,
-    e_book_backend_get_registry, e_book_backend_notify_remove, e_book_backend_notify_update,
-    e_book_backend_schedule_custom_operation, e_book_backend_set_writable,
-    e_book_cache_get_contact_extra, e_book_cache_put_contact, e_book_cache_remove_contact,
-    e_book_meta_backend_get_type, e_book_meta_backend_ref_cache, e_book_meta_backend_refresh_sync,
-    e_cache_get_filename, e_cache_lock, e_cache_unlock, e_client_error_create,
-    e_contact_field_name, e_contact_get_const,
+    e_book_backend_get_registry, e_book_backend_notify_complete, e_book_backend_notify_remove,
+    e_book_backend_notify_update, e_book_backend_schedule_custom_operation,
+    e_book_backend_set_writable, e_book_cache_get_contact, e_book_cache_get_contact_extra,
+    e_book_cache_put_contact, e_book_cache_remove_contact, e_book_meta_backend_get_type,
+    e_book_meta_backend_ref_cache, e_book_meta_backend_refresh_sync, e_cache_get_filename,
+    e_cache_lock, e_cache_unlock, e_client_error_create, e_contact_field_name, e_contact_get_const,
 };
 use gio_sys::{GCancellable, g_cancellable_cancel, g_cancellable_is_cancelled, g_cancellable_new};
 use glib_sys::{
@@ -92,6 +92,7 @@ use jmap_client::Credentials;
 
 use crate::capabilities;
 use crate::connect::{self, ACCEPTED_AUTH_RESULT, write_auth_result};
+use crate::held_updates;
 use crate::marshal;
 use crate::ops::{self, Outcome};
 
@@ -215,6 +216,8 @@ unsafe impl ObjectSubclass for JmapBookBackend {
         vfuncs.parent_class.modify_contacts_sync = Some(modify_contacts_sync);
         // Override EBookBackendClass::impl_get_backend_property for supported-fields and required-fields.
         vfuncs.parent_class.parent_class.impl_get_backend_property = Some(get_backend_property);
+        // Hold the view updates of a refresh until EDS releases the cache.
+        vfuncs.parent_class.parent_class.impl_notify_update = Some(notify_update);
         // Override EBackendClass::get_destination_address using account authentication host.
         vfuncs
             .parent_class
@@ -239,6 +242,20 @@ unsafe impl ObjectSubclass for JmapBookBackend {
                 gcallback(
                     online_changed
                         as unsafe extern "C" fn(*mut EBackend, *mut GParamSpec, gpointer),
+                ),
+                ptr::null_mut(),
+                None,
+                0,
+            );
+        }
+        // SAFETY: a live instance and a handler with the signature of `refresh-completed`.
+        // GObject removes the handler when it finalizes the instance.
+        unsafe {
+            g_signal_connect_data(
+                instance.cast(),
+                c"refresh-completed".as_ptr(),
+                gcallback(
+                    refresh_completed as unsafe extern "C" fn(*mut EBookMetaBackend, gpointer),
                 ),
                 ptr::null_mut(),
                 None,
@@ -396,6 +413,8 @@ unsafe extern "C" fn get_changes_sync(
     cancellable: *mut GCancellable,
     error: *mut *mut GError,
 ) -> gboolean {
+    // EDS calls this with the cache write lock held, and holds it until the refresh ends.
+    held_updates::start(meta_backend as usize);
     let mut list_instead = false;
     // SAFETY: as `connect_sync`.
     unsafe {
@@ -1067,6 +1086,85 @@ unsafe extern "C" fn refresh_after_main_loop(
             }
             g_clear_error(&mut error);
         }
+    });
+}
+
+/// Holds a view update of a refresh, or sends it to the views now.
+///
+/// # Safety
+///
+/// `backend` must be a live instance of this type, and `contact` a live contact.
+unsafe extern "C" fn notify_update(backend: *mut EBookBackend, contact: *const EContact) {
+    guard("notify_update", (), || {
+        // SAFETY: a live contact, by the contract of this function.
+        let uid =
+            unsafe { read_string(e_contact_get_const(contact.cast_mut(), E_CONTACT_UID).cast()) };
+        if uid.is_some_and(|uid| held_updates::hold(backend as usize, &uid)) {
+            return;
+        }
+        // SAFETY: the contract of this function.
+        unsafe { send_update(backend, contact) };
+    });
+}
+
+/// Sends `contact` to the views of `backend` with the update of the parent class.
+///
+/// # Safety
+///
+/// `backend` must be a live instance of this type, and `contact` a live contact.
+unsafe fn send_update(backend: *mut EBookBackend, contact: *const EContact) {
+    if let Some(parent) =
+        parent_class().and_then(|class| class.parent_class.parent_class.impl_notify_update)
+    {
+        // SAFETY: the contract of this function.
+        unsafe { parent(backend, contact) };
+    }
+}
+
+/// Sends the view updates that the refresh held, now that EDS released the cache.
+///
+/// Each update sends the contact that the cache has now. A contact that the
+/// refresh removed after its update has no update.
+///
+/// # Safety
+///
+/// `meta_backend` must be a live instance of this type.
+unsafe extern "C" fn refresh_completed(meta_backend: *mut EBookMetaBackend, _user_data: gpointer) {
+    guard("refresh_completed", (), || {
+        let uids = held_updates::take(meta_backend as usize);
+        if uids.is_empty() {
+            return;
+        }
+        let backend = meta_backend.cast::<EBookBackend>();
+        // SAFETY: a live backend; the call gives a new reference or NULL.
+        let Some(cache) = (unsafe { Owned::from_raw(e_book_meta_backend_ref_cache(meta_backend)) })
+        else {
+            return;
+        };
+        for uid in uids {
+            let uid = cstring_lossy(&uid);
+            let mut contact: *mut EContact = ptr::null_mut();
+            let mut error: *mut GError = ptr::null_mut();
+            // SAFETY: a live cache and out-parameters; a found contact is a new reference.
+            unsafe {
+                e_book_cache_get_contact(
+                    cache.as_ptr(),
+                    uid.as_ptr(),
+                    GFALSE,
+                    &mut contact,
+                    ptr::null_mut(),
+                    &mut error,
+                );
+                g_clear_error(&mut error);
+                if !contact.is_null() {
+                    send_update(backend, contact);
+                    g_object_unref(contact.cast());
+                }
+            }
+        }
+        // Send the queued changes now, so that the main loop does not send them in the next refresh.
+        // SAFETY: a live backend.
+        unsafe { e_book_backend_notify_complete(backend) };
     });
 }
 
