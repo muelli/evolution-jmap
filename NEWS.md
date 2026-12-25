@@ -44,6 +44,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   deletion was dropped. Now each occurrence is saved on its own.
 - When you changed one reminder of an event, a reminder that another
   client had added could be deleted. Now each reminder is saved on its own.
+- When you changed only the title or another detail of an event across
+  a change to or from summer time, the save also changed the length of
+  the event by one hour. For a repeating event, this changed each
+  occurrence. Now the length stays the same.
 - The deletion of an occurrence was not saved, with no error, when you
   had answered a different occurrence of the same meeting. Now it is saved.
 - A new name that you gave a calendar or an address book of a JMAP account
