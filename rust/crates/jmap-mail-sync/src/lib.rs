@@ -937,6 +937,13 @@ impl MailSync {
             )?
             .pop()
             .ok_or_else(|| SyncError::NoSuchMessage(uid.clone()))?;
+        // A move destroys an original that is in no other mailbox. Without
+        // `mailboxIds`, that choice cannot be made, so nothing is changed.
+        if filing.out_of_mailbox().is_some() && original.mailbox_ids.is_none() {
+            return Err(SyncError::protocol(format!(
+                "Email/get returned {uid} without mailboxIds"
+            )));
+        }
 
         let mut copy = Email::new()
             .with_id(uid.clone())

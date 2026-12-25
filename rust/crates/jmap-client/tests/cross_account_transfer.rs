@@ -5,6 +5,11 @@
 //! and `Email/import` (RFC 8621 Section 4.8), including fallback, failure
 //! isolation, `maxSizeUpload`, and wire byte savings.
 
+use std::time::Duration;
+
+use jmap_blocking::transport::{
+    HttpRequest, HttpResponse, Transport, TransportError, UreqTransport,
+};
 use jmap_blocking::{
     BlobTransferPath, CancelFlag, Client, Credentials, CrossAccountEmailTransfer, Error,
 };
@@ -319,6 +324,78 @@ fn cross_account_move_only_unfiles_when_source_is_in_multiple_mailboxes() {
     let mailboxes = remaining[0].mailbox_ids.as_ref().unwrap();
     assert!(!mailboxes.contains_key(&fixture.own_inbox));
     assert_eq!(mailboxes.get(&fixture.own_archive), Some(&true));
+}
+
+/// Each `Email/get` answer loses `mailboxIds`, as from a faulty server.
+struct WithoutMailboxIds(UreqTransport);
+
+impl Transport for WithoutMailboxIds {
+    fn execute(&self, request: HttpRequest<'_>) -> Result<HttpResponse, TransportError> {
+        let mut response = self.0.execute(request)?;
+        if let Ok(mut body) = serde_json::from_slice::<serde_json::Value>(&response.body) {
+            let calls = body
+                .get_mut("methodResponses")
+                .and_then(|v| v.as_array_mut());
+            for call in calls.into_iter().flatten() {
+                if call[0] != "Email/get" {
+                    continue;
+                }
+                for email in call[1]["list"].as_array_mut().into_iter().flatten() {
+                    if let Some(email) = email.as_object_mut() {
+                        email.remove("mailboxIds");
+                    }
+                }
+            }
+            response.body = serde_json::to_vec(&body).expect("JSON serialises");
+        }
+        Ok(response)
+    }
+}
+
+#[test]
+fn cross_account_move_without_the_source_mailboxes_destroys_nothing() {
+    let fixture = setup_two_accounts(MockServer::builder(), "Multi-mailbox message");
+    let client = Client::connect(fixture.server.origin(), Credentials::none()).unwrap();
+    client
+        .email_update(
+            &fixture.own_account,
+            &fixture.email_id,
+            serde_json::json!({
+                format!("mailboxIds/{}", fixture.own_archive): true
+            }),
+        )
+        .expect("add second mailbox");
+    let faulty = Client::builder()
+        .transport(WithoutMailboxIds(UreqTransport::new(Duration::from_secs(
+            10,
+        ))))
+        .connect(fixture.server.origin(), Credentials::none())
+        .unwrap();
+
+    let moved = faulty.transfer_email_between_accounts(&CrossAccountEmailTransfer {
+        from_account_id: fixture.own_account.clone(),
+        to_account_id: fixture.shared_account.clone(),
+        email_id: fixture.email_id.clone(),
+        from_mailbox_id: Some(fixture.own_inbox.clone()),
+        to_mailbox_id: fixture.shared_inbox.clone(),
+        keywords: None,
+        received_at: None,
+        delete_original: true,
+    });
+
+    let remaining = client
+        .email_get(
+            &fixture.own_account,
+            std::slice::from_ref(&fixture.email_id),
+            Some(&["id", "mailboxIds"]),
+        )
+        .unwrap();
+    assert_eq!(
+        remaining.len(),
+        1,
+        "the move destroyed the message in Archive ({:?})",
+        moved.map(|outcome| outcome.source_removed)
+    );
 }
 
 #[test]
