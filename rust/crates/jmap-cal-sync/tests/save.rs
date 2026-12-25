@@ -6921,3 +6921,69 @@ fn an_encoded_separator_does_not_make_a_foreign_address_the_own_one() {
     let me = accept_as("mailto:vera@example.org", "mailto:vera%40example.org");
     assert_eq!(me["sentBy"], "vera@example.org");
 }
+
+#[test]
+fn a_new_trigger_keeps_the_name_of_the_mail_reminder_recipient() {
+    let f = Fixture::start();
+    let mail = json!({
+        "@type": "Alert", "action": "email",
+        "trigger": {"@type": "OffsetTrigger", "offset": "-PT15M"},
+        "iCalendar": {"@type": "ICalComponent", "name": "valarm", "properties": [
+            ["attendee", {"cn": "Bob\\"}, "cal-address", "mailto:bob@example.org"],
+            ["summary", {}, "text", "Soon"]
+        ]}
+    });
+    let (id, base) = reminded(&f, json!({"k1": mail}));
+    let edited = base.replace("TRIGGER:-PT15M", "TRIGGER:-PT1H");
+    assert_ne!(edited, base);
+    f.sync().save_component(&edited, Some(id.as_str())).unwrap();
+    let alerts = f.event(&id).alerts.unwrap();
+    assert_eq!(alerts["k1"]["trigger"]["offset"], "-PT1H");
+    assert_eq!(
+        alerts["k1"]["iCalendar"]["properties"][0],
+        mail["iCalendar"]["properties"][0]
+    );
+}
+
+#[test]
+fn a_new_trigger_on_one_reminder_keeps_the_other_reminder_as_the_server_has_it() {
+    let f = Fixture::start();
+    let other = json!({
+        "@type": "Alert", "action": "email",
+        "trigger": {"@type": "OffsetTrigger", "offset": "-PT30M"},
+        "acknowledged": "2026-01-15T08:30:00.250Z",
+        "iCalendar": {"@type": "ICalComponent", "name": "valarm", "properties": [
+            ["attendee", {"cn": "Ann\\\\"}, "cal-address", "mailto:ann@example.org"],
+            ["summary", {}, "text", "Later"]
+        ]}
+    });
+    let (id, base) = reminded(&f, json!({"k1": quarter_of_an_hour_before(), "k2": other}));
+    let edited = base.replace("TRIGGER:-PT15M", "TRIGGER:-PT1H");
+    assert_ne!(edited, base);
+    f.sync().save_component(&edited, Some(id.as_str())).unwrap();
+    let alerts = f.event(&id).alerts.unwrap();
+    assert_eq!(alerts["k1"]["trigger"]["offset"], "-PT1H");
+    assert_eq!(alerts["k2"], other);
+}
+
+#[test]
+fn a_new_name_of_the_mail_reminder_recipient_is_saved() {
+    let f = Fixture::start();
+    let mail = json!({
+        "@type": "Alert", "action": "email",
+        "trigger": {"@type": "OffsetTrigger", "offset": "-PT15M"},
+        "iCalendar": {"@type": "ICalComponent", "name": "valarm", "properties": [
+            ["attendee", {"cn": "Bob\\"}, "cal-address", "mailto:bob@example.org"],
+            ["summary", {}, "text", "Soon"]
+        ]}
+    });
+    let (id, base) = reminded(&f, json!({"k1": mail}));
+    let edited = base.replace("CN=Bob", "CN=Robert");
+    assert_ne!(edited, base);
+    f.sync().save_component(&edited, Some(id.as_str())).unwrap();
+    let alerts = f.event(&id).alerts.unwrap();
+    assert_eq!(
+        alerts["k1"]["iCalendar"]["properties"][0],
+        json!(["attendee", {"cn": "Robert"}, "cal-address", "mailto:bob@example.org"])
+    );
+}

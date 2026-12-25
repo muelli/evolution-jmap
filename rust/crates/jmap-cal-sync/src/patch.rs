@@ -89,7 +89,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use jmap_ical::event::{
     AlarmLines, DESCRIBEDBY_REL, OWNER_ROLE, PARTICIPANT_ROLES, alarm_lines, calendar_address,
-    drawn_alert, drawn_passthrough, geo_uri_position, known_privacy, uses_default_alerts,
+    drawn_alert, drawn_passthrough, geo_uri_position, known_privacy, safe_param_name,
+    uses_default_alerts,
 };
 use jmap_ical::{
     description_content_type, event_to_ical, ical_to_event, maps_alerts, maps_keyword,
@@ -935,9 +936,14 @@ fn diff_alerts(
         patch.insert(
             "alerts".to_owned(),
             match non_empty_map(edited_alerts.as_ref()) {
-                // Serialising a map from this crate's reader cannot fail: each
-                // alert holds objects of strings.
-                Some(alerts) => serde_json::to_value(alerts).unwrap_or(Value::Null),
+                Some(alerts) => Value::Object(
+                    alerts
+                        .iter()
+                        .map(|(key, alert)| {
+                            (key.clone(), kept_alert(key, alert, current, baseline))
+                        })
+                        .collect(),
+                ),
                 None => Value::Null,
             },
         );
@@ -978,7 +984,10 @@ fn diff_alerts(
         match (shown.get(key), wanted.get(key)) {
             (was, now) if was == now => {}
             (_, Some(alert)) => {
-                patch.insert(format!("alerts/{key}"), alert.clone());
+                patch.insert(
+                    format!("alerts/{key}"),
+                    kept_alert(key, alert, current, baseline),
+                );
             }
             (Some(_), None) => {
                 patch.insert(format!("alerts/{key}"), Value::Null);
@@ -986,6 +995,69 @@ fn diff_alerts(
             (None, None) => {}
         }
     }
+}
+
+/// The edited reminder `key`, with the server's text where the shown text is the same.
+///
+/// A `VALARM` shows a recipient name without its final backslashes, so a reminder
+/// that goes back whole must not use the shown form. An unchanged reminder goes
+/// back as the server has it. A changed reminder keeps each server recipient line
+/// whose address and shown name did not change.
+fn kept_alert(
+    key: &str,
+    edited: &Value,
+    current: &CalendarEvent,
+    baseline: &CalendarEvent,
+) -> Value {
+    let Some(server) = current.alerts.as_ref().and_then(|alerts| alerts.get(key)) else {
+        return edited.clone();
+    };
+    if baseline.alerts.as_ref().and_then(|alerts| alerts.get(key)) == Some(edited) {
+        return server.clone();
+    }
+    let mut kept = edited.clone();
+    let mut unused: Vec<&Value> = alarm_properties(server)
+        .into_iter()
+        .flatten()
+        .filter(|line| recipient(line).is_some())
+        .collect();
+    if let Some(lines) = kept
+        .pointer_mut("/iCalendar/properties")
+        .and_then(Value::as_array_mut)
+    {
+        for line in lines.iter_mut() {
+            let Some((name, address)) = recipient(line) else {
+                continue;
+            };
+            let same = unused.iter().position(|server_line| {
+                recipient(server_line).is_some_and(|(server_name, server_address)| {
+                    server_address == address && server_name.and_then(safe_param_name) == name
+                })
+            });
+            if let Some(index) = same {
+                *line = unused.remove(index).clone();
+            }
+        }
+    }
+    kept
+}
+
+/// The `iCalendar` lines of an Alert.
+fn alarm_properties(alert: &Value) -> Option<&Vec<Value>> {
+    alert.pointer("/iCalendar/properties")?.as_array()
+}
+
+/// The `CN` and the address of an `ATTENDEE` line of an Alert, or `None` for
+/// another line.
+fn recipient(line: &Value) -> Option<(Option<&str>, &str)> {
+    let [name, params, _, value] = line.as_array()?.as_slice() else {
+        return None;
+    };
+    if !name.as_str()?.eq_ignore_ascii_case("attendee") {
+        return None;
+    }
+    let cn = params.get("cn").and_then(Value::as_str);
+    Some((cn, value.as_str()?))
 }
 
 /// The edited reminders without a reminder text that is the title before the edit.
