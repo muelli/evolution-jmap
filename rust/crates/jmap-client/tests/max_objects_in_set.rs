@@ -3,8 +3,8 @@
 
 //! Tests for splitting `/set` method calls across `maxObjectsInSet` (RFC 8620 Section 2).
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use jmap_blocking::transport::{
     HttpRequest, HttpResponse, Transport, TransportError, UreqTransport,
@@ -26,6 +26,7 @@ struct LimitingTransport {
     inner: Arc<UreqTransport>,
     max_objects_in_set: u64,
     api_requests: Arc<AtomicUsize>,
+    if_in_states: Arc<Mutex<Vec<Value>>>,
 }
 
 impl LimitingTransport {
@@ -34,7 +35,13 @@ impl LimitingTransport {
             inner: Arc::new(UreqTransport::default()),
             max_objects_in_set,
             api_requests: Arc::new(AtomicUsize::new(0)),
+            if_in_states: Arc::default(),
         }
+    }
+
+    /// The `ifInState` of each `/set` call sent so far, `null` when absent.
+    fn sent_if_in_states(&self) -> Vec<Value> {
+        self.if_in_states.lock().unwrap().clone()
     }
 
     fn requests(&self) -> usize {
@@ -48,6 +55,7 @@ impl Transport for LimitingTransport {
         if is_jmap {
             self.api_requests.fetch_add(1, Ordering::SeqCst);
             assert_chunk_limits(&request, self.max_objects_in_set);
+            record_if_in_states(&request, &self.if_in_states);
         }
 
         let response = self.inner.execute(request)?;
@@ -71,6 +79,18 @@ impl Transport for LimitingTransport {
         }
 
         Ok(response)
+    }
+}
+
+fn record_if_in_states(request: &HttpRequest<'_>, sent: &Mutex<Vec<Value>>) {
+    let Some(body) = request.body else { return };
+    let Ok(doc) = serde_json::from_slice::<Value>(body) else {
+        return;
+    };
+    for call in doc["methodCalls"].as_array().into_iter().flatten() {
+        if call[0].as_str().is_some_and(|name| name.ends_with("/set")) {
+            sent.lock().unwrap().push(call[1]["ifInState"].clone());
+        }
     }
 }
 
@@ -395,11 +415,23 @@ fn if_in_state_advances_across_chunks() {
     let response = client.event_set(&request).unwrap();
 
     assert_eq!(response.created.as_ref().map_or(0, |m| m.len()), 4);
-    assert_eq!(response.old_state, Some(initial_state));
+    assert_eq!(response.old_state.as_ref(), Some(&initial_state));
     assert!(response.new_state.is_some());
 
     let calls = transport.requests() - before;
     assert_eq!(calls, 2, "4 creates with limit 2 split into 2 calls");
+
+    let sent = transport.sent_if_in_states();
+    let [first, second] = &sent[sent.len() - 2..] else {
+        unreachable!()
+    };
+    assert_eq!(first.as_str(), Some(initial_state.as_str()));
+    let second = second.as_str().expect("the second chunk is guarded too");
+    assert_ne!(
+        second,
+        initial_state.as_str(),
+        "the guard follows the first chunk"
+    );
 }
 
 #[test]
