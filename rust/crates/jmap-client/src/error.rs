@@ -33,6 +33,8 @@ pub enum Error {
     /// Valid JSON that violates the protocol, such as a missing response for a call ID.
     Protocol(String),
     /// The operation was cancelled via [`crate::transport::CancelFlag`].
+    ///
+    /// A request that was sent before the cancel can still take effect on the server.
     Cancelled,
     /// Payload exceeds `maxSizeUpload` (RFC 8620 Section 6.1).
     ///
@@ -109,6 +111,7 @@ pub enum Error {
     /// A later chunk of a split `/set` failed after the server applied earlier chunks.
     ///
     /// `committed` holds the merged results of the applied chunks. Do not send those objects again.
+    /// After a transport error, the server can also have applied the chunk that failed.
     SetPartiallyApplied {
         /// The merged results of the chunks that the server applied.
         committed: Box<jmap_proto::methods::SetResponse<serde_json::Value>>,

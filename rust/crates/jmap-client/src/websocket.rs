@@ -1103,7 +1103,7 @@ impl WebSocketConnection {
             if let Err(e) = sent {
                 self.pending.lock().unwrap().remove(&id);
                 self.closed.store(true, Ordering::Release);
-                // A cancel stops the write before the frame is whole: the server cannot run it.
+                // A cancel can also stop the flush after the whole frame went out, so the server can run it.
                 if cancel.as_ref().is_some_and(CancelFlag::is_cancelled) {
                     return Err(SendRequestError::Other(Error::Cancelled));
                 }
