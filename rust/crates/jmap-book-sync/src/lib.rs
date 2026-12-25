@@ -356,11 +356,40 @@ impl BookSync {
         }
     }
 
-    /// Destroy a card (`remove_contact_sync`).
+    /// Removes a card from this address book (`remove_contact_sync`).
+    ///
+    /// A card that is also in a different address book (RFC 9610 section 2), or
+    /// that another client moved there, stays in that book.
     pub fn remove_contact(&self, uid: &str) -> Result<(), SyncError> {
         let account_id = self.account_id().to_string();
         let address_book_id = self.address_book_id().to_string();
         tracing::debug!(account_id, address_book_id, uid, "removing contact card");
+        // On a failed read the destroy decides: a card that does not parse can still go.
+        let books = self
+            .fetch(uid)
+            .map(|card| card.address_book_ids.unwrap_or_default())
+            .unwrap_or_default();
+        let in_book = |book: &Id| books.get(book) == Some(&true);
+        if books
+            .keys()
+            .any(|book| *book != self.address_book_id && in_book(book))
+        {
+            let book = jmap_proto::text::escape_pointer_segment(self.address_book_id.as_str());
+            let patch = serde_json::json!({ format!("addressBookIds/{book}"): null });
+            return self
+                .client
+                .contact_update(&self.account_id, &Id::from(uid), patch)
+                .map_err(|error| {
+                    tracing::warn!(
+                        account_id,
+                        address_book_id,
+                        uid,
+                        %error,
+                        "taking the contact card out of the address book failed"
+                    );
+                    error.into()
+                });
+        }
         match self
             .client
             .contact_destroy(&self.account_id, &Id::from(uid))

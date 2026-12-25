@@ -12,6 +12,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 `0.8.2-rc3` (2026-12-22) is the third.
 `0.8.2-rc4` (2026-12-24) is the fourth.
 
+- A contact that was in two address books, or that another client had
+  moved to a different address book, was deleted from every address book
+  when you deleted it in one. Now it stays in the other address book.
 - When you deleted a contact that another client had deleted already,
   Evolution showed an error and kept the contact. Offline, such a
   deletion stopped the upload of all later changes of the address book.
