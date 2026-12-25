@@ -12,6 +12,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 `0.8.2-rc3` (2026-12-22) is the third.
 `0.8.2-rc4` (2026-12-24) is the fourth.
 
+- A contact list member whose name had a comma, for example "Doe, Jane",
+  got mail at a wrong address, because Evolution read the name as a
+  second address. Now the name is put in quotation marks.
 - When you saved a contact in the contact editor, each email address and
   phone number was deleted on the server and added again. Its label and
   the details that only other clients show were lost, and a label could
