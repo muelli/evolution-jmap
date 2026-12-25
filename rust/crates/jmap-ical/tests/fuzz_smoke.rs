@@ -899,3 +899,174 @@ fn param_values_with_ascii_controls_reach_fixed_point_stability() {
         );
     }
 }
+
+#[test]
+fn vtimezone_malformed_rrule_parts_reach_fixed_point_stability() {
+    // Minimized from fuzz_ical_roundtrip: a custom VTIMEZONE observance with a
+    // malformed, unknown, duplicate, or unemittable RRULE part (such as
+    // `BYMONTH03` missing `=`) caused zone::offset_at to refuse the zone on
+    // pass 1 (keeping UNTIL with trailing `Z`), while read_observance dropped
+    // the bad part and emitted a clean VTIMEZONE that zone::offset_at accepted
+    // on pass 2 (converting UNTIL to local time without `Z`).
+    let bad_daylight_rules = [
+        "FREQ=YEARLY;BYMONTH03;BYDAY=2SU",
+        "FREQ=YEARLY;BYMONTH=3;BYDAY=2SU;X-FOO=1",
+        "FREQ=YEARLY;BYMONTH=bad;BYMONTH=3;BYDAY=2SU",
+        "FREQ=YEARLY;RSCALE=GREGORIAN;BYMONTH=3;BYDAY=2SU",
+        "FREQ=YEARLY;SKIP=OMIT;BYMONTH=3;BYDAY=2SU",
+    ];
+    for bad_rule in bad_daylight_rules {
+        let ical = format!(
+            "BEGIN:VCALENDAR\r\n\
+             VERSION:2.0\r\n\
+             PRODID:-//Test//EN\r\n\
+             BEGIN:VTIMEZONE\r\n\
+             TZID:/example.org/Custom_Eastern\r\n\
+             BEGIN:STANDARD\r\n\
+             DTSTART:19701101T020000\r\n\
+             RRULE:FREQ=YEARLY;BYMONTH=11;BYDAY=1SU\r\n\
+             TZOFFSETFROM:-0400\r\n\
+             TZOFFSETTO:-0500\r\n\
+             TZNAME:EST\r\n\
+             END:STANDARD\r\n\
+             BEGIN:DAYLIGHT\r\n\
+             DTSTART:19700308T020000\r\n\
+             RRULE:{bad_rule}\r\n\
+             TZOFFSETFROM:-0500\r\n\
+             TZOFFSETTO:-0400\r\n\
+             TZNAME:EDT\r\n\
+             END:DAYLIGHT\r\n\
+             END:VTIMEZONE\r\n\
+             BEGIN:VEVENT\r\n\
+             UID:custom-tz-malformed-rrule\r\n\
+             DTSTART;TZID=/example.org/Custom_Eastern:20261015T140000\r\n\
+             RRULE:FREQ=WEEKLY;BYDAY=MO;UNTIL=20261221T093000Z\r\n\
+             END:VEVENT\r\n\
+             END:VCALENDAR\r\n"
+        );
+        let event1 = ical_to_event(&ical).expect("Pass 1 import succeeds");
+        assert_eq!(
+            event1.time_zones, None,
+            "malformed observance RRULE {bad_rule} must drop the VTIMEZONE definition"
+        );
+        let ical2 = event_to_ical(&event1);
+        let event2 = ical_to_event(&ical2).expect("Pass 2 re-import succeeds");
+        let ical3 = event_to_ical(&event2);
+        let event3 = ical_to_event(&ical3).expect("Pass 3 re-import succeeds");
+
+        assert_eq!(
+            ical2, ical3,
+            "Export_2 and Export_3 must be byte-identical fixed point for {bad_rule}"
+        );
+        assert_eq!(
+            event2, event3,
+            "Event_2 and Event_3 must be identical fixed point for {bad_rule}"
+        );
+    }
+}
+
+#[test]
+fn duplicate_vtimezone_with_same_tzid_reaches_fixed_point_stability() {
+    // First VTIMEZONE is valid, second has an unparseable observance rule.
+    // stated_zones and read_time_zones must pick the same VTIMEZONE component.
+    let ical = "BEGIN:VCALENDAR\r\n\
+        VERSION:2.0\r\n\
+        PRODID:-//Test//EN\r\n\
+        BEGIN:VTIMEZONE\r\n\
+        TZID:/example.org/Dup_Zone\r\n\
+        BEGIN:STANDARD\r\n\
+        DTSTART:19701101T020000\r\n\
+        RRULE:FREQ=YEARLY;BYMONTH=11;BYDAY=1SU\r\n\
+        TZOFFSETFROM:-0400\r\n\
+        TZOFFSETTO:-0500\r\n\
+        END:STANDARD\r\n\
+        END:VTIMEZONE\r\n\
+        BEGIN:VTIMEZONE\r\n\
+        TZID:/example.org/Dup_Zone\r\n\
+        BEGIN:STANDARD\r\n\
+        DTSTART:19701101T020000\r\n\
+        RRULE:FREQ=MONTHLY;BYDAY=1SU\r\n\
+        TZOFFSETFROM:-0400\r\n\
+        TZOFFSETTO:-0500\r\n\
+        END:STANDARD\r\n\
+        END:VTIMEZONE\r\n\
+        BEGIN:VEVENT\r\n\
+        UID:dup-vtimezone\r\n\
+        DTSTART;TZID=/example.org/Dup_Zone:20261015T140000\r\n\
+        RRULE:FREQ=WEEKLY;UNTIL=20261221T093000Z\r\n\
+        END:VEVENT\r\n\
+        END:VCALENDAR\r\n";
+
+    let event1 = ical_to_event(ical).expect("Pass 1 import succeeds");
+    let ical2 = event_to_ical(&event1);
+    let event2 = ical_to_event(&ical2).expect("Pass 2 re-import succeeds");
+    let ical3 = event_to_ical(&event2);
+    let event3 = ical_to_event(&ical3).expect("Pass 3 re-import succeeds");
+
+    assert_eq!(
+        ical2, ical3,
+        "Export_2 and Export_3 must be byte-identical fixed point"
+    );
+    assert_eq!(
+        event2, event3,
+        "Event_2 and Event_3 must be identical fixed point"
+    );
+}
+
+#[test]
+fn vtimezone_observance_local_until_across_year_boundary_matches_utc_until() {
+    // An observance with positive TZOFFSETFROM (+0500) and a local UNTIL on
+    // Jan 1 (2025-01-01T02:00:00) converts on export to UTC Dec 31 of the
+    // previous year (2024-12-31T21:00:00Z). Re-importing the UTC UNTIL must
+    // still include the 2025-01-01T01:00:00 local transition.
+    let ical = "BEGIN:VCALENDAR\r\n\
+        VERSION:2.0\r\n\
+        PRODID:-//Test//EN\r\n\
+        BEGIN:VTIMEZONE\r\n\
+        TZID:/example.org/Year_Boundary\r\n\
+        BEGIN:STANDARD\r\n\
+        DTSTART:19700601T000000\r\n\
+        RRULE:FREQ=YEARLY;BYMONTH=6;BYMONTHDAY=1\r\n\
+        TZOFFSETFROM:+0600\r\n\
+        TZOFFSETTO:+0500\r\n\
+        END:STANDARD\r\n\
+        BEGIN:DAYLIGHT\r\n\
+        DTSTART:19700101T010000\r\n\
+        RRULE:FREQ=YEARLY;UNTIL=20250101T020000\r\n\
+        TZOFFSETFROM:+0500\r\n\
+        TZOFFSETTO:+0600\r\n\
+        END:DAYLIGHT\r\n\
+        END:VTIMEZONE\r\n\
+        BEGIN:VEVENT\r\n\
+        UID:year-boundary-until\r\n\
+        DTSTART;TZID=/example.org/Year_Boundary:20250301T120000\r\n\
+        RRULE:FREQ=DAILY;UNTIL=20250310T120000Z\r\n\
+        END:VEVENT\r\n\
+        END:VCALENDAR\r\n";
+
+    let event1 = ical_to_event(ical).expect("Pass 1 import succeeds");
+    assert_eq!(
+        event1
+            .recurrence_rule
+            .as_ref()
+            .and_then(|r| r.until.as_deref()),
+        Some("2025-03-10T18:00:00"),
+        "Pass 1 must apply DAYLIGHT (+0600) from the 2025-01-01 transition"
+    );
+    let ical2 = event_to_ical(&event1);
+    assert!(
+        ical2.contains("UNTIL=20241231T210000Z"),
+        "Pass 2 exports observance UNTIL in UTC: {ical2}"
+    );
+    let parsed2 = jmap_ical::event::parse_ical(&ical2).expect("parse pass 2");
+    let observances2: Vec<_> = parsed2
+        .components
+        .iter()
+        .filter(|c| matches!(c.component_type.as_str(), "STANDARD" | "DAYLIGHT"))
+        .collect();
+    assert_eq!(
+        jmap_ical::event::zone_offset_at(&observances2, "2025-03-10T12:00:00"),
+        Some(6 * 3600),
+        "Pass 2 UTC UNTIL on 2024-12-31Z must still include the 2025-01-01 local transition"
+    );
+}

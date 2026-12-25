@@ -4171,27 +4171,31 @@ struct Zone<'a> {
 
 /// Every `VTIMEZONE` the document carries, by the `TZID` that refers to it.
 fn stated_zones<'a>(components: &'a [ICalendarComponent]) -> Zones<'a> {
-    components
-        .iter()
-        .filter(|child| {
-            child
-                .component_type
-                .as_str()
-                .eq_ignore_ascii_case("VTIMEZONE")
-        })
-        .filter_map(|vtimezone| {
-            let tzid = component_text(vtimezone, "TZID")?;
+    let mut zones = BTreeMap::new();
+    for vtimezone in components.iter().filter(|child| {
+        child
+            .component_type
+            .as_str()
+            .eq_ignore_ascii_case("VTIMEZONE")
+    }) {
+        let Some(tzid) = component_text(vtimezone, "TZID") else {
+            continue;
+        };
+        // Keep the first VTIMEZONE for each TZID so stated_zones and
+        // read_time_zones always inspect the same component.
+        zones.entry(tzid).or_insert_with_key(|tzid| {
             let name = component_text(vtimezone, X_LIC_LOCATION)
-                .filter(|location| !names_time_zone(&tzid) && names_time_zone(location))
-                .or_else(|| resolve_canonical_time_zone(&tzid).map(str::to_owned));
+                .filter(|location| !names_time_zone(tzid) && names_time_zone(location))
+                .or_else(|| resolve_canonical_time_zone(tzid).map(str::to_owned));
             let observances: Vec<&'a ICalendarComponent> = vtimezone
                 .component_ids
                 .iter()
                 .filter_map(|id| components.get(*id as usize))
                 .collect();
-            Some((tzid, Zone { name, observances }))
-        })
-        .collect()
+            Zone { name, observances }
+        });
+    }
+    zones
 }
 
 /// The definitions of the zones the event refers to, as the RFC 8984 §4.7.2
@@ -4408,11 +4412,18 @@ pub fn read_observance(component: &ICalendarComponent) -> Option<Value> {
 
     let rules = component_entries(component, "RRULE")
         .map(|property| {
+            let raw = entry_raw_value(property);
+            // Half a zone is a different zone: refuse any observance RRULE with
+            // malformed, unknown, duplicate, or unemittable parts (such as
+            // RSCALE or SKIP) rather than silently dropping them on write.
+            if !observance_rrule_parts_valid(&raw) {
+                return None;
+            }
             // Not a zone but the offset beside it: an observance dates itself in
             // the zone it is defining rather than in one it refers to, so a UTC
             // `UNTIL` here converts with nothing but arithmetic: see
             // [`Ends::At`].
-            let recurrence = rrule_to_rule(&entry_raw_value(property), Ends::At(&offset_from))?;
+            let recurrence = rrule_to_rule(&raw, Ends::At(&offset_from))?;
             // A rule that survives this but not the trip back: an end this
             // could not restate, a month `month_token` will not write: costs
             // the whole definition, and does so at [`read_time_zones`], which
@@ -4469,6 +4480,39 @@ pub fn read_observance(component: &ICalendarComponent) -> Option<Value> {
         rule.insert("names".to_owned(), Value::Object(names));
     }
     Some(Value::Object(rule))
+}
+
+/// Returns whether every non-empty part in a `VTIMEZONE` observance `RRULE` is
+/// a single, non-duplicate, emittable RFC 5545 rule part.
+fn observance_rrule_parts_valid(raw: &str) -> bool {
+    let mut seen = BTreeSet::new();
+    for part in raw.split(';').filter(|part| !part.is_empty()) {
+        let Some((key, _)) = part.split_once('=') else {
+            return false;
+        };
+        let key = key.to_ascii_uppercase();
+        if !matches!(
+            key.as_str(),
+            "FREQ"
+                | "INTERVAL"
+                | "COUNT"
+                | "UNTIL"
+                | "BYDAY"
+                | "BYMONTHDAY"
+                | "BYYEARDAY"
+                | "BYWEEKNO"
+                | "BYMONTH"
+                | "BYSECOND"
+                | "BYMINUTE"
+                | "BYHOUR"
+                | "BYSETPOS"
+                | "WKST"
+        ) || !seen.insert(key)
+        {
+            return false;
+        }
+    }
+    true
 }
 
 /// Return the `TimeZoneId` for a `TZID`.

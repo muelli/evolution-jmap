@@ -13,7 +13,7 @@ use calcard::icalendar::ICalendarComponent;
 
 use crate::event::{
     WEEKDAYS, component_entries, component_text, days_from_civil, days_in_month, entry_param,
-    entry_raw_value, offset_seconds, to_local_date_time, value_text_str,
+    entry_raw_value, moved, offset_seconds, to_local_date_time, value_text_str,
 };
 
 /// Time and offset for a timezone transition: `(timestamp, offset)`.
@@ -36,7 +36,12 @@ pub(crate) fn offset_at(observances: &[&ICalendarComponent], utc: &str) -> Optio
         }
         let from = offset_seconds(&component_text(observance, "TZOFFSETFROM")?)?;
         let to = offset_seconds(&component_text(observance, "TZOFFSETTO")?)?;
-        for onset in onsets(observance, from, year)? {
+        let local_year = moved(utc, from)
+            .as_deref()
+            .and_then(parts)
+            .map(|(y, ..)| y)
+            .unwrap_or(year + from.signum());
+        for onset in onsets(observance, from, local_year)? {
             if onset <= target && in_force.is_none_or(|(latest, _)| onset > latest) {
                 in_force = Some((onset, to));
             }
@@ -99,13 +104,21 @@ fn rule_onsets(rule: &str, start: &str, from: i64, year: i64) -> Option<Vec<i64>
             "COUNT" => count = Some(value.parse::<i64>().ok()?),
             "UNTIL" => {
                 let local = to_local_date_time(value)?;
-                until_year = Some(parts(&local)?.0);
                 // RFC 5545 Section 3.6.5 states UNTIL as a UTC instant with Z.
                 // Values without Z are local times with offset applied.
-                until = Some(match value.ends_with(['Z', 'z']) {
-                    true => seconds_at(&local)?,
-                    false => seconds_at(&local)? - from,
-                });
+                let (utc_seconds, local_year) = match value.ends_with(['Z', 'z']) {
+                    true => {
+                        let year = moved(&local, from)
+                            .as_deref()
+                            .and_then(parts)
+                            .map(|(y, ..)| y)
+                            .unwrap_or(parts(&local)?.0 + from.signum());
+                        (seconds_at(&local)?, year)
+                    }
+                    false => (seconds_at(&local)? - from, parts(&local)?.0),
+                };
+                until_year = Some(local_year);
+                until = Some(utc_seconds);
             }
             "BYMONTH" => by_month = Some(value.parse::<i64>().ok()?),
             "BYMONTHDAY" => by_month_day = Some(value),
