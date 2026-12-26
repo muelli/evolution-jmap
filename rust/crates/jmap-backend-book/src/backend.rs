@@ -53,16 +53,17 @@ use eds_sys::{
     E_CONTACT_PHONE_OTHER_FAX, E_CONTACT_PHONE_PAGER, E_CONTACT_PHONE_PRIMARY,
     E_CONTACT_PHONE_RADIO, E_CONTACT_PHONE_TELEX, E_CONTACT_PHONE_TTYTDD, E_CONTACT_PHOTO,
     E_CONTACT_ROLE, E_CONTACT_SPOUSE, E_CONTACT_TEL, E_CONTACT_TITLE, E_CONTACT_UID,
-    E_CONTACT_VIDEO_URL, EBackend, EBookBackend, EBookBackendSync, EBookMetaBackend,
-    EBookMetaBackendClass, ECache, EConflictResolution, EContact, EContactField, ENamedParameters,
-    ESourceAuthenticationResult, GTlsCertificateFlags, e_backend_get_online, e_backend_get_source,
-    e_book_backend_get_registry, e_book_backend_notify_complete, e_book_backend_notify_remove,
-    e_book_backend_notify_update, e_book_backend_schedule_custom_operation,
-    e_book_backend_set_writable, e_book_cache_get_contact, e_book_cache_get_contact_extra,
-    e_book_cache_put_contact, e_book_cache_remove_contact, e_book_meta_backend_get_type,
-    e_book_meta_backend_ref_cache, e_book_meta_backend_refresh_sync,
-    e_book_meta_backend_set_sync_tag, e_cache_get_filename, e_cache_lock, e_cache_unlock,
-    e_client_error_create, e_contact_field_name, e_contact_get_const,
+    E_CONTACT_VIDEO_URL, E_OFFLINE_STATE_LOCALLY_DELETED, EBackend, EBookBackend, EBookBackendSync,
+    EBookMetaBackend, EBookMetaBackendClass, ECache, EConflictResolution, EContact, EContactField,
+    ENamedParameters, ESourceAuthenticationResult, GTlsCertificateFlags, e_backend_get_online,
+    e_backend_get_source, e_book_backend_get_registry, e_book_backend_notify_complete,
+    e_book_backend_notify_error, e_book_backend_notify_remove, e_book_backend_notify_update,
+    e_book_backend_schedule_custom_operation, e_book_backend_set_writable,
+    e_book_cache_get_contact, e_book_cache_get_contact_extra, e_book_cache_put_contact,
+    e_book_cache_remove_contact, e_book_meta_backend_get_type, e_book_meta_backend_ref_cache,
+    e_book_meta_backend_refresh_sync, e_book_meta_backend_set_sync_tag, e_cache_get_filename,
+    e_cache_get_offline_state, e_cache_lock, e_cache_unlock, e_client_error_create,
+    e_contact_field_name, e_contact_get_const,
 };
 use gio_sys::{GCancellable, g_cancellable_cancel, g_cancellable_is_cancelled, g_cancellable_new};
 use glib_sys::{
@@ -546,20 +547,82 @@ unsafe extern "C" fn remove_contact_sync(
     _conflict_resolution: EConflictResolution,
     uid: *const gchar,
     _extra: *const gchar,
-    _object: *const gchar,
+    object: *const gchar,
     _opflags: guint32,
     cancellable: *mut GCancellable,
     error: *mut *mut GError,
 ) -> gboolean {
     // SAFETY: as `connect_sync`.
     unsafe {
-        with_connection(
+        let mut refused = None;
+        let removed = with_connection(
             "remove_contact_sync",
             meta_backend,
             cancellable,
             error,
-            |sync, error| ops::remove_contact(sync, uid, error),
-        )
+            |sync, error| ops::remove_contact(sync, uid, &mut refused, error),
+        );
+        // EDS stops the upload of the offline changes at a refusal, and then asks for no changes.
+        if let Some(reason) = refused
+            && removed == GFALSE
+            && guard("restore_refused_removal", false, || {
+                restore_refused_removal(meta_backend, uid, object, &reason, cancellable)
+            })
+        {
+            g_clear_error(error);
+            return GTRUE;
+        }
+        removed
+    }
+}
+
+/// Puts the server copy of a contact back into the cache after the server
+/// refused to delete it, and tells the user.
+///
+/// Does nothing and returns false unless the deletion waited in the cache for
+/// this upload. Then `object` is the deleted contact.
+///
+/// # Safety
+///
+/// All pointers must satisfy the contract of `remove_contact_sync`.
+unsafe fn restore_refused_removal(
+    meta_backend: *mut EBookMetaBackend,
+    uid: *const gchar,
+    object: *const gchar,
+    reason: &str,
+    cancellable: *mut GCancellable,
+) -> bool {
+    // SAFETY: a live backend and valid or NULL strings, by the contract of this
+    // function. `cache` and `contact` are references that this function owns.
+    unsafe {
+        let Some(uid_text) = read_string(uid) else {
+            return false;
+        };
+        let Some(cache) = Owned::from_raw(e_book_meta_backend_ref_cache(meta_backend)) else {
+            return false;
+        };
+        let state =
+            e_cache_get_offline_state(cache.as_ptr().cast(), uid, cancellable, ptr::null_mut());
+        if state != E_OFFLINE_STATE_LOCALLY_DELETED {
+            return false;
+        }
+        reconcile_contacts(
+            meta_backend,
+            std::slice::from_ref(&uid_text),
+            ptr::null_mut(),
+            cancellable,
+        );
+        let contact = read_string(object)
+            .and_then(|vcard| Owned::from_raw(marshal::contact_from_vcard(&vcard)));
+        let name = contact
+            .and_then(|contact| {
+                read_string(e_contact_get_const(contact.as_ptr(), E_CONTACT_FULL_NAME).cast())
+            })
+            .filter(|name| !name.is_empty())
+            .unwrap_or(uid_text);
+        let message = cstring_lossy(&ops::removal_refused(&name, reason));
+        e_book_backend_notify_error(meta_backend.cast(), message.as_ptr());
+        true
     }
 }
 
@@ -747,10 +810,26 @@ unsafe fn reconcile_saved_contacts(
                 cursor = cursor.add(1);
             }
         }
-        if uids.is_empty() {
-            return;
-        }
+        reconcile_contacts(meta_backend, &uids, out_contacts, cancellable);
+    }
+}
 
+/// Puts the server copy of each contact in `uids` into the cache, the views and `out_contacts`.
+///
+/// # Safety
+///
+/// As [`reconcile_saved_contacts`].
+unsafe fn reconcile_contacts(
+    meta_backend: *mut EBookMetaBackend,
+    uids: &[String],
+    out_contacts: *mut *mut GSList,
+    cancellable: *mut GCancellable,
+) {
+    if uids.is_empty() {
+        return;
+    }
+    // SAFETY: All EDS/GLib calls operate on valid pointers checked non-NULL before use.
+    unsafe {
         let cache = e_book_meta_backend_ref_cache(meta_backend);
         if cache.is_null() {
             return;
@@ -762,7 +841,7 @@ unsafe fn reconcile_saved_contacts(
         let mut failed = false;
 
         e_cache_lock(cache.cast(), E_CACHE_LOCK_WRITE);
-        for uid in &uids {
+        for uid in uids {
             match load_contact_for_reconcile(meta_backend, uid, cancellable) {
                 Ok(Some(info)) => {
                     let Ok(c_uid) = CString::new(uid.as_str()) else {

@@ -431,7 +431,7 @@ fn save_load_and_remove_contact_trace_structured_fields() {
     );
 
     let (_, captured_remove) = capture(|| {
-        let result = unsafe { ops::remove_contact(&sync, new_uid, &mut error) };
+        let result = unsafe { ops::remove_contact(&sync, new_uid, &mut None, &mut error) };
         assert_eq!(result, GTRUE);
     });
 
@@ -679,7 +679,7 @@ fn remove_contact_traces_the_uid_at_entry() {
     let mut error = ptr::null_mut();
 
     let (_, captured) = capture(|| {
-        let _ = unsafe { ops::remove_contact(&sync, uid.as_ptr(), &mut error) };
+        let _ = unsafe { ops::remove_contact(&sync, uid.as_ptr(), &mut None, &mut error) };
     });
 
     unsafe {

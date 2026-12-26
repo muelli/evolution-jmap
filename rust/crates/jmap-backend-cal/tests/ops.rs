@@ -642,7 +642,13 @@ fn removing_a_component_destroys_it_on_the_server() {
     let mut error: *mut GError = ptr::null_mut();
     unsafe {
         assert_eq!(
-            ops::remove_component(&fixture.sync(), uid.as_ptr(), Itip::Send, &mut error),
+            ops::remove_component(
+                &fixture.sync(),
+                uid.as_ptr(),
+                Itip::Send,
+                &mut None,
+                &mut error
+            ),
             GTRUE
         );
         assert!(error.is_null());
@@ -656,7 +662,13 @@ fn removing_nothing_is_an_invalid_argument_not_a_null_dereference() {
     let mut error: *mut GError = ptr::null_mut();
 
     unsafe {
-        let ok = ops::remove_component(&fixture.sync(), ptr::null(), Itip::Send, &mut error);
+        let ok = ops::remove_component(
+            &fixture.sync(),
+            ptr::null(),
+            Itip::Send,
+            &mut None,
+            &mut error,
+        );
         assert_eq!(ok, GFALSE);
         assert_error(
             &mut error,
@@ -1939,7 +1951,7 @@ fn an_organisers_removal_cancels_with_or_without_the_flag() {
     // SAFETY: a NUL-terminated uid and a valid error out-parameter.
     unsafe {
         assert_eq!(
-            ops::remove_component(&sync, quiet.as_ptr(), Itip::Suppress, &mut error),
+            ops::remove_component(&sync, quiet.as_ptr(), Itip::Suppress, &mut None, &mut error),
             GTRUE
         );
     }
@@ -1949,7 +1961,7 @@ fn an_organisers_removal_cancels_with_or_without_the_flag() {
     // SAFETY: as above.
     unsafe {
         assert_eq!(
-            ops::remove_component(&sync, loud.as_ptr(), Itip::Send, &mut error),
+            ops::remove_component(&sync, loud.as_ptr(), Itip::Send, &mut None, &mut error),
             GTRUE
         );
     }
@@ -2018,7 +2030,7 @@ fn a_guests_removal_with_the_flag_sends_no_answer() {
     // SAFETY: a NUL-terminated uid and a valid error out-parameter.
     unsafe {
         assert_eq!(
-            ops::remove_component(&sync, uid.as_ptr(), Itip::Suppress, &mut error),
+            ops::remove_component(&sync, uid.as_ptr(), Itip::Suppress, &mut None, &mut error),
             GTRUE
         );
     }
@@ -2249,7 +2261,13 @@ fn removing_nothing_is_an_invalid_argument_not_a_panic() {
     let mut error: *mut GError = ptr::null_mut();
 
     unsafe {
-        let ok = ops::remove_component(&fixture.sync(), ptr::null(), Itip::Suppress, &mut error);
+        let ok = ops::remove_component(
+            &fixture.sync(),
+            ptr::null(),
+            Itip::Suppress,
+            &mut None,
+            &mut error,
+        );
         assert_eq!(ok, GFALSE);
         assert_error(
             &mut error,
@@ -2447,7 +2465,7 @@ fn ops_report_errors_when_server_connection_fails() {
 
         // 5. remove_component fails
         assert_eq!(
-            ops::remove_component(&sync, uid.as_ptr(), Itip::Suppress, &mut error),
+            ops::remove_component(&sync, uid.as_ptr(), Itip::Suppress, &mut None, &mut error),
             GFALSE
         );
         assert!(!error.is_null());

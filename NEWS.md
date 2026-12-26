@@ -23,6 +23,11 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   Evolution had too many files open. Now it waits for the next try. After
   a crash during the upload, the local entry could stay in the folder next
   to the uploaded message for good. Now the next refresh removes it.
+- When you deleted a contact or an event offline and the server refused
+  the deletion, the upload stopped there each time. Your later changes did
+  not go to the server, and changes from the server did not arrive. Now the
+  contact or event comes back, a message gives the reason of the server,
+  and the other changes go on.
 - When you moved a message into another account while another program filed
   it into a second folder, the move deleted the message in the second folder
   too. Now the message stays in the second folder.

@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: evolution-jmap\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-25 17:02+0000\n"
+"POT-Creation-Date: 2026-12-26 20:39+0000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -17,23 +17,35 @@ msgstr ""
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 
+#. TRANSLATORS: shown when a contact that the user deleted offline is back in the address book. %1$s is the name of the contact and %2$s is the reason from the server.
+#: rust/crates/jmap-backend-book/src/ops.rs:490
+#, c-format
+msgid "The server did not delete the contact “%1$s”: %2$s"
+msgstr ""
+
 #. TRANSLATORS: shown when a contact could not be saved because of its picture. %1$s is the picture's size, such as "1.2 MB".
-#: rust/crates/jmap-backend-book/src/ops.rs:496
+#: rust/crates/jmap-backend-book/src/ops.rs:512
 #, c-format
 msgid ""
 "The server cannot store a contact with a picture this large (%1$s), so the "
 "contact was not saved. Choose a smaller picture and save it again."
 msgstr ""
 
+#. TRANSLATORS: shown when an event that the user deleted offline is back in the calendar. %1$s is the title of the event and %2$s is the reason from the server.
+#: rust/crates/jmap-backend-cal/src/ops.rs:551
+#, c-format
+msgid "The server did not delete the event “%1$s”: %2$s"
+msgstr ""
+
 #. TRANSLATORS: shown when an invitation or import tries to change a meeting that the user organizes.
-#: rust/crates/jmap-backend-cal/src/ops.rs:563
+#: rust/crates/jmap-backend-cal/src/ops.rs:581
 msgid ""
 "You organize this meeting. A received invitation or an import cannot change "
 "its guests or its organizer, or delete it."
 msgstr ""
 
 #. TRANSLATORS: shown when a calendar event has more participants than the server allows. %1$s is the participant count, %2$s is the server's limit.
-#: rust/crates/jmap-backend-cal/src/ops.rs:588
+#: rust/crates/jmap-backend-cal/src/ops.rs:606
 #, c-format
 msgid ""
 "This event has %1$s participants. The server allows at most %2$s, so the "
@@ -41,7 +53,7 @@ msgid ""
 msgstr ""
 
 #. TRANSLATORS: shown when a calendar event has more participants than the server allows. %1$s is the participant count.
-#: rust/crates/jmap-backend-cal/src/ops.rs:594
+#: rust/crates/jmap-backend-cal/src/ops.rs:612
 #, c-format
 msgid ""
 "This event has %1$s participants, more than the server allows, so the event "
@@ -49,7 +61,7 @@ msgid ""
 msgstr ""
 
 #. TRANSLATORS: shown when a file attached to a calendar event exceeds the server upload limit. %1$s is the filename, %2$s is the file size in bytes, and %3$s is the server limit in bytes.
-#: rust/crates/jmap-backend-cal/src/ops.rs:608
+#: rust/crates/jmap-backend-cal/src/ops.rs:626
 #, c-format
 msgid ""
 "The attachment \"%1$s\" (%2$s bytes) exceeds the server upload limit (%3$s "
@@ -57,7 +69,7 @@ msgid ""
 msgstr ""
 
 #. TRANSLATORS: shown when a file attached to a calendar event exceeds the server upload limit. %1$s is the filename and %2$s is the file size in bytes.
-#: rust/crates/jmap-backend-cal/src/ops.rs:614
+#: rust/crates/jmap-backend-cal/src/ops.rs:632
 #, c-format
 msgid ""
 "The attachment \"%1$s\" (%2$s bytes) exceeds the server upload limit, so the "
@@ -65,14 +77,14 @@ msgid ""
 msgstr ""
 
 #. TRANSLATORS: shown when the server refused to send a meeting's invitations.
-#: rust/crates/jmap-backend-cal/src/ops.rs:625
+#: rust/crates/jmap-backend-cal/src/ops.rs:643
 msgid ""
 "The server cannot send meeting invitations to every guest, so the change was "
 "not saved. Check that each guest has a valid email address."
 msgstr ""
 
 #. TRANSLATORS: shown when the server refused to send a meeting's invitations. %1$s is a comma-separated list of guest addresses.
-#: rust/crates/jmap-backend-cal/src/ops.rs:629
+#: rust/crates/jmap-backend-cal/src/ops.rs:647
 #, c-format
 msgid ""
 "The server cannot send meeting invitations to every guest, so the change was "
@@ -80,14 +92,14 @@ msgid ""
 msgstr ""
 
 #. TRANSLATORS: shown when the server does not send meeting invitations.
-#: rust/crates/jmap-backend-cal/src/ops.rs:634
+#: rust/crates/jmap-backend-cal/src/ops.rs:652
 msgid ""
 "This server cannot send meeting invitations, so the change was not saved. To "
 "save it, choose not to send the invitations."
 msgstr ""
 
 #. TRANSLATORS: shown when a new recurring appointment could not be saved.
-#: rust/crates/jmap-backend-cal/src/ops.rs:644
+#: rust/crates/jmap-backend-cal/src/ops.rs:662
 #, c-format
 msgid ""
 "This event repeats until %1$s, and the time zone it is in, %2$s, is not "
@@ -97,7 +109,7 @@ msgid ""
 msgstr ""
 
 #. TRANSLATORS: shown when a new recurring appointment could not be saved.
-#: rust/crates/jmap-backend-cal/src/ops.rs:649
+#: rust/crates/jmap-backend-cal/src/ops.rs:667
 msgid ""
 "This event repeats in a way that cannot be stored on the server, so it was "
 "not created. Stating the recurrence as a repeat count is the spelling that "
@@ -511,26 +523,26 @@ msgstr ""
 msgid "Uses an OAuth 2.0 access token to connect to the JMAP server."
 msgstr ""
 
-#: rust/crates/jmap-ui/src/delegates/io.rs:313
+#: rust/crates/jmap-ui/src/delegates/io.rs:326
 msgid ""
 "this server cannot look up an address; use Find to search for the principal"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/delegates/io.rs:316
+#: rust/crates/jmap-ui/src/delegates/io.rs:329
 msgid ""
 "could not check the whole directory for this address; use Find to pick the "
 "principal"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/delegates/io.rs:407
+#: rust/crates/jmap-ui/src/delegates/io.rs:420
 msgid "more than one principal has this address; use Find to pick one"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/delegates/io.rs:414
+#: rust/crates/jmap-ui/src/delegates/io.rs:427
 msgid "no principal has this address; use Find to search by name"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/delegates/io.rs:419
+#: rust/crates/jmap-ui/src/delegates/io.rs:432
 msgid "the server did not send an id for this principal"
 msgstr ""
 
@@ -695,7 +707,7 @@ msgid "Editor"
 msgstr ""
 
 #: rust/crates/jmap-ui/src/delegates/page.rs:717
-#: rust/crates/jmap-ui/src/filters/page.rs:3210
+#: rust/crates/jmap-ui/src/filters/page.rs:3215
 #: rust/crates/jmap-ui/src/filters/rule_dialog.rs:459
 #: rust/crates/jmap-ui/src/person_picker.rs:184
 #: rust/crates/jmap-ui/src/send_later/extension.rs:795
@@ -1057,7 +1069,7 @@ msgstr ""
 msgid "Disa_ble"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/page.rs:3213
+#: rust/crates/jmap-ui/src/filters/page.rs:3218
 #: rust/crates/jmap-ui/src/filters/rule_dialog.rs:462
 msgid "_OK"
 msgstr ""

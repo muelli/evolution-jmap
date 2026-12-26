@@ -474,7 +474,8 @@ fn save_load_and_remove_component_trace_structured_fields() {
     );
 
     let (_, captured_remove) = capture(|| {
-        let result = unsafe { ops::remove_component(&sync, new_uid, Itip::Send, &mut error) };
+        let result =
+            unsafe { ops::remove_component(&sync, new_uid, Itip::Send, &mut None, &mut error) };
         assert_eq!(result, GTRUE);
     });
 
@@ -749,7 +750,9 @@ fn remove_component_traces_the_uid_at_entry() {
     let mut error = ptr::null_mut();
 
     let (_, captured) = capture(|| {
-        let _ = unsafe { ops::remove_component(&sync, uid.as_ptr(), Itip::Send, &mut error) };
+        let _ = unsafe {
+            ops::remove_component(&sync, uid.as_ptr(), Itip::Send, &mut None, &mut error)
+        };
     });
 
     unsafe {

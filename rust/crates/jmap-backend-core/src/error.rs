@@ -31,6 +31,7 @@ use eds_sys::{
 };
 use glib_sys::{GError, GFALSE, GQuark, g_error_new_literal, g_quark_from_static_string, gboolean};
 use jmap_client::Error;
+use jmap_proto::error::{method, set};
 
 /// Error domain for failures of this code, not of the server or the
 /// protocol. Now, only a caught panic uses it. It is separate from
@@ -205,6 +206,38 @@ pub unsafe fn fail_invalid(error: *mut *mut GError, message: &str) -> gboolean {
     GFALSE
 }
 
+/// Why the server refused this one change, if a later try gets the same answer.
+///
+/// `None` for a failure that can go away (no connection, a rate limit, a busy
+/// server), and for `notFound`, which each backend treats on its own.
+pub fn refusal(err: &Error) -> Option<&str> {
+    let (error_type, description) = match err {
+        Error::Set(refused)
+            if !err.is_rate_limited()
+                && !matches!(
+                    refused.error_type.as_str(),
+                    set::NOT_FOUND
+                        | set::STATE_MISMATCH
+                        | method::SERVER_FAIL
+                        | method::SERVER_UNAVAILABLE
+                        | method::SERVER_PARTIAL_FAIL
+                ) =>
+        {
+            (&refused.error_type, &refused.description)
+        }
+        Error::Method(refused)
+            if matches!(
+                refused.error_type.as_str(),
+                method::FORBIDDEN | method::ACCOUNT_READ_ONLY
+            ) =>
+        {
+            (&refused.error_type, &refused.description)
+        }
+        _ => return None,
+    };
+    Some(description.as_deref().unwrap_or(error_type))
+}
+
 fn client_error_code(err: &Error) -> EClientError {
     match err {
         Error::Transport(_) => E_CLIENT_ERROR_REPOSITORY_OFFLINE,
@@ -290,6 +323,44 @@ mod tests {
                 );
                 glib_sys::g_error_free(error);
             }
+        }
+    }
+
+    #[test]
+    fn a_refusal_is_only_an_answer_that_a_later_try_gets_again() {
+        let set = |error_type: &str| Error::Set(jmap_proto::error::SetError::new(error_type));
+        let method =
+            |error_type: &str| Error::Method(jmap_proto::error::MethodError::new(error_type));
+
+        for error in [
+            set("forbidden"),
+            method("forbidden"),
+            method("accountReadOnly"),
+        ] {
+            assert!(refusal(&error).is_some(), "{error}");
+        }
+        assert_eq!(refusal(&set("vendorLock")), Some("vendorLock"));
+        let described = jmap_proto::error::SetError::new("forbidden").with_description("locked");
+        assert_eq!(refusal(&Error::Set(described)), Some("locked"));
+
+        for error in [
+            set("notFound"),
+            set("rateLimit"),
+            set("limit"),
+            set("stateMismatch"),
+            set("serverFail"),
+            set("serverUnavailable"),
+            set("serverPartialFail"),
+            method("stateMismatch"),
+            method("serverFail"),
+            method("invalidArguments"),
+            Error::Transport("reset".into()),
+            Error::Http {
+                status: 503,
+                problem: None,
+            },
+        ] {
+            assert_eq!(refusal(&error), None, "{error}");
         }
     }
 

@@ -10,7 +10,8 @@ use eds_sys::{
 };
 use glib_sys::{GError, GFALSE, GSList, GTRUE, gboolean, gchar};
 use jmap_backend_core::error::{
-    cstring_lossy, fail_bool, fail_invalid, invalid_arg_gerror, out_of_sync_gerror, set_raw_gerror,
+    cstring_lossy, fail_bool, fail_invalid, invalid_arg_gerror, out_of_sync_gerror, refusal,
+    set_raw_gerror,
 };
 use jmap_backend_core::i18n::translate_with;
 pub use jmap_backend_core::marshal::on_conflict;
@@ -417,12 +418,15 @@ pub unsafe fn save_contact(
 
 /// Destroys a contact for `remove_contact_sync`.
 ///
+/// `refused` gets the reason if the server refused the removal and a later try cannot succeed.
+///
 /// # Safety
 ///
 /// As [`list_existing`], and `uid` must be NULL or a valid NUL-terminated string.
 pub unsafe fn remove_contact(
     sync: &BookSync,
     uid: *const gchar,
+    refused: &mut Option<String>,
     error: *mut *mut GError,
 ) -> gboolean {
     let account_id = sync.account_id().as_str();
@@ -470,10 +474,22 @@ pub unsafe fn remove_contact(
                 ?failure,
                 "removing contact failed"
             );
+            if let SyncError::Client(failure) = &failure {
+                *refused = refusal(failure).map(str::to_owned);
+            }
             // SAFETY: `error` is NULL or a valid `GError **`, by this function's contract.
             unsafe { fail_bool(error, &failure, to_gerror) }
         }
     }
+}
+
+/// The message for a deletion made offline that the server refused with `reason`.
+pub(crate) fn removal_refused(name: &str, reason: &str) -> String {
+    translate_with(
+        // TRANSLATORS: shown when a contact that the user deleted offline is back in the address book. %1$s is the name of the contact and %2$s is the reason from the server.
+        c"The server did not delete the contact “%1$s”: %2$s",
+        &[name, reason],
+    )
 }
 
 /// Allocates a `GError` for `failure`, mapping `NotFound` to `E_BOOK_CLIENT_ERROR_CONTACT_NOT_FOUND`.
