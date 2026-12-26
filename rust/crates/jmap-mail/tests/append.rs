@@ -67,7 +67,7 @@ mod common;
 
 use std::collections::BTreeMap;
 use std::ffi::{CStr, CString};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::ptr;
 
 use common::Account;
@@ -1488,6 +1488,102 @@ fn a_queued_append_whose_bytes_are_gone_leaves_at_the_next_refresh() {
     );
 }
 
+/// The stored bytes of a queued append, made to fail each read for a time.
+struct UnreadableEntry {
+    entry: PathBuf,
+    aside: PathBuf,
+}
+
+impl UnreadableEntry {
+    fn make(fixture: &Fixture, local_uid: &str) -> Self {
+        let store = Path::new(&fixture.account.cache_dir()).join("pending-append");
+        let entry = std::fs::read_dir(store)
+            .expect("the store of the queued appends")
+            .map(|bucket| bucket.expect("a bucket").path().join(local_uid))
+            .find(|path| path.exists())
+            .expect("the stored bytes");
+        let aside = entry.with_extension("aside");
+        std::fs::rename(&entry, &aside).expect("the entry moves aside");
+        // A link to itself fails to open with ELOOP, also for root.
+        std::os::unix::fs::symlink(&entry, &entry).expect("a link to itself");
+        Self { entry, aside }
+    }
+
+    fn restore(self) {
+        std::fs::remove_file(&self.entry).expect("the link goes");
+        std::fs::rename(&self.aside, &self.entry).expect("the entry moves back");
+    }
+}
+
+/// The user moves a queued message, with a connection, while its bytes do not
+/// read. The server does not know the local uid, so the filing must wait.
+#[test]
+fn a_move_of_a_queued_append_whose_bytes_do_not_read_waits_for_the_upload() {
+    let fixture = Fixture::start();
+    let projects_id = {
+        let account_id = fixture.server.account_id();
+        let state = fixture.server.state();
+        let mut state = state.lock().unwrap();
+        state
+            .account_mut(&account_id)
+            .unwrap()
+            .seed_mailbox("Projects", None)
+    };
+    fixture.account.jmap().drop_connection();
+    let appended = fixture.append_straight(&Message::parsed(MESSAGE), ptr::null_mut());
+    appended.expect_ok();
+    let local_uid = appended.reported().expect("a queued append reports a uid");
+    let entry = UnreadableEntry::make(&fixture, &local_uid);
+    fixture.reconnect();
+    let projects = open(&fixture.account, "Projects");
+
+    let uids = StringArray::of(&[local_uid.as_str()]);
+    let mut error: *mut GError = ptr::null_mut();
+    // SAFETY: two live folders of the class, a uid array that outlives the
+    // call, and an error that is writable and currently NULL.
+    let ok = unsafe {
+        let class = g_type_class_ref(folder_type()).cast::<CamelFolderClass>();
+        let vfunc = (*class)
+            .transfer_messages_to_sync
+            .expect("the folder cannot transfer messages");
+        let ok = vfunc(
+            fixture.archive,
+            uids.as_ptr(),
+            projects,
+            gboolean::from(true),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            &mut error,
+        );
+        g_type_class_unref(class.cast());
+        ok
+    };
+    Appended::new(ok, ptr::null_mut(), error).expect_ok();
+    assert_eq!(
+        fixture.pending_append(&local_uid),
+        Some(fixture.archive_id.clone()),
+        "the move dropped the queued message"
+    );
+    let (ok, error) = fixture.synchronize();
+    assert!(ok && error.is_null(), "the synchronise failed");
+    assert_eq!(
+        fixture.pending_append(&local_uid),
+        Some(fixture.archive_id.clone()),
+        "a synchronise dropped the queued message"
+    );
+
+    entry.restore();
+    let (ok, error) = fixture.synchronize();
+    assert!(ok && error.is_null(), "the synchronise failed");
+    let client =
+        Client::connect(fixture.server.origin(), Credentials::none()).expect("connected again");
+    let sync = MailSync::new(client, fixture.server.account_id());
+    let (_, landed) = sync.messages(&projects_id).expect("the mailbox lists");
+    assert_eq!(landed.len(), 1, "the message is not in the destination");
+    // SAFETY: the reference that `open` gave this test.
+    unsafe { g_object_unref(projects.cast()) };
+}
+
 /// A failed read, for example with no free file descriptor, does not mean that
 /// the bytes are gone. They are the only copy of the message.
 #[test]
@@ -1499,16 +1595,7 @@ fn a_queued_append_whose_bytes_do_not_read_once_lands_at_the_next_synchronise() 
     let appended = fixture.append_straight(&Message::parsed(MESSAGE), ptr::null_mut());
     appended.expect_ok();
     let local_uid = appended.reported().expect("a queued append reports a uid");
-    let store = Path::new(&fixture.account.cache_dir()).join("pending-append");
-    let entry = std::fs::read_dir(store)
-        .expect("the store of the queued appends")
-        .map(|bucket| bucket.expect("a bucket").path().join(&local_uid))
-        .find(|path| path.exists())
-        .expect("the stored bytes");
-    let aside = entry.with_extension("aside");
-    std::fs::rename(&entry, &aside).expect("the entry moves aside");
-    // A link to itself fails to open with ELOOP, also for root.
-    std::os::unix::fs::symlink(&entry, &entry).expect("a link to itself");
+    let entry = UnreadableEntry::make(&fixture, &local_uid);
     fixture.reconnect();
 
     let (ok, error) = fixture.synchronize();
@@ -1519,8 +1606,7 @@ fn a_queued_append_whose_bytes_do_not_read_once_lands_at_the_next_synchronise() 
         "a failed read dropped the queued message"
     );
 
-    std::fs::remove_file(&entry).expect("the link goes");
-    std::fs::rename(&aside, &entry).expect("the entry moves back");
+    entry.restore();
     let (ok, error) = fixture.synchronize();
     assert!(ok && error.is_null(), "the second synchronise failed");
     let landed = fixture.only();

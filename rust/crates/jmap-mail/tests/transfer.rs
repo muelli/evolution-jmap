@@ -389,6 +389,21 @@ impl Fixture {
         Transferred::new(ok, transferred, error)
     }
 
+    /// The mailboxes of the one message that the fixture did not seed.
+    fn mailboxes_of_the_upload(&self) -> BTreeMap<Id, bool> {
+        let state = self.server.state();
+        let state = state.lock().unwrap();
+        let account = state.account(&self.server.account_id()).unwrap();
+        let uploads: Vec<_> = account
+            .emails
+            .iter()
+            .filter(|(id, _)| !self.uids.contains(id))
+            .map(|(_, email)| email.mailbox_ids.clone().unwrap_or_default())
+            .collect();
+        assert_eq!(uploads.len(), 1, "one uploaded message");
+        uploads.into_iter().next().unwrap()
+    }
+
     /// The mailboxes the server has the message in now.
     fn mailboxes_on_server(&self, uid: &Id) -> BTreeMap<Id, bool> {
         let account_id = self.server.account_id();
@@ -1627,6 +1642,62 @@ fn an_offline_move_of_an_unsent_append_into_a_shared_mailbox_is_refused() {
     );
     // SAFETY: the reference that `open` gave this test.
     unsafe { g_object_unref(shared.cast()) };
+}
+
+/// The user saves a message while offline and moves it before the reconnect.
+/// The uid of its row is a local one, so the upload must land first. A filing
+/// with the local uid is lost, and the hidden row then goes into the trash.
+#[test]
+fn a_message_saved_and_moved_offline_lands_in_the_destination() {
+    let fixture = Fixture::start();
+    {
+        let state = fixture.server.state();
+        let mut state = state.lock().unwrap();
+        let account = state.account_mut(&fixture.server.account_id()).unwrap();
+        account.seed_mailbox("Trash", Some(role::TRASH));
+    }
+    assert!(fixture.account.jmap().drop_connection());
+    let appended = fixture.append_offline(fixture.inbox);
+    fixture
+        .transfer_straight(fixture.inbox, fixture.archive, &[&appended], true)
+        .expect_ok();
+
+    fixture.reconnect();
+    fixture.synchronize(fixture.inbox).expect_ok();
+
+    assert_eq!(
+        fixture.mailboxes_of_the_upload(),
+        BTreeMap::from([(fixture.archive_id.clone(), true)]),
+        "the moved message is not in the destination"
+    );
+    assert_eq!(
+        listed(fixture.inbox),
+        vec![fixture.uid().to_string()],
+        "the moved message still has a row in the source folder"
+    );
+}
+
+/// As above, for a copy: the message is in the two folders.
+#[test]
+fn a_message_saved_and_copied_offline_lands_in_both_folders() {
+    let fixture = Fixture::start();
+    assert!(fixture.account.jmap().drop_connection());
+    let appended = fixture.append_offline(fixture.inbox);
+    fixture
+        .transfer_straight(fixture.inbox, fixture.archive, &[&appended], false)
+        .expect_ok();
+
+    fixture.reconnect();
+    fixture.synchronize(fixture.inbox).expect_ok();
+
+    assert_eq!(
+        fixture.mailboxes_of_the_upload(),
+        BTreeMap::from([
+            (fixture.inbox_id.clone(), true),
+            (fixture.archive_id.clone(), true)
+        ]),
+        "the copied message is not in the two folders"
+    );
 }
 
 /// ROADMAP item 181(a): a refusal that no retry can fix must roll the
