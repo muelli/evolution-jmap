@@ -215,6 +215,17 @@ impl Fixture {
         mark_deleted_in(self.inbox, uid);
     }
 
+    /// Destroys a message on the server, as another client does.
+    fn destroy_elsewhere(&self, uid: &Id) {
+        let account_id = self.server.account_id();
+        let state = self.server.state();
+        let mut state = state.lock().unwrap();
+        let account = state.account_mut(&account_id).unwrap();
+        account
+            .emails
+            .transaction(|transaction| assert!(transaction.destroy(uid)));
+    }
+
     /// Calls the vfunc through Camel's own wrapper. Evolution's "Expunge"
     /// command calls this wrapper.
     fn expunge(&self) -> Expunged {
@@ -588,15 +599,7 @@ fn a_message_another_client_destroyed_takes_its_row_with_it() {
     // error here would alert the user about a message that does not exist.
     let fixture = Fixture::start();
     fixture.mark_deleted(fixture.uid());
-    {
-        let account_id = fixture.server.account_id();
-        let state = fixture.server.state();
-        let mut state = state.lock().unwrap();
-        let account = state.account_mut(&account_id).unwrap();
-        account
-            .emails
-            .transaction(|transaction| assert!(transaction.destroy(fixture.uid())));
-    }
+    fixture.destroy_elsewhere(fixture.uid());
 
     fixture.expunge().expect_ok();
 
@@ -656,6 +659,48 @@ fn a_row_that_a_notfound_answer_expunged_comes_back_after_a_kill() {
         listed(inbox.0).contains(&fixture.uid().to_string()),
         "the server still lists the message, but its row stayed away"
     );
+}
+
+/// The expunge took the state of the folder. A start with no connection must
+/// still show the rows that are on disk.
+#[test]
+fn a_folder_opens_offline_after_a_notfound_answer_to_an_expunge() {
+    let fixture = Fixture::start();
+    save_summary(fixture.inbox);
+    fixture.destroy_elsewhere(fixture.uid());
+    fixture.mark_deleted(fixture.uid());
+    fixture.expunge().expect_ok();
+    save_summary(fixture.inbox);
+
+    let restarted = Account::open_at(fixture._account.directory());
+    restarted.set_online(false);
+    let inbox = Opened(open(&restarted, "Inbox"));
+    assert_eq!(listed(inbox.0), [fixture.second().to_string()]);
+}
+
+/// The same with a connection, and a server that refuses the listing. The
+/// folder still has no state, so the next refresh lists it in full.
+#[test]
+fn a_folder_opens_after_a_notfound_answer_when_the_server_refuses_the_listing() {
+    let fixture = Fixture::start();
+    save_summary(fixture.inbox);
+    fixture.destroy_elsewhere(fixture.uid());
+    fixture.mark_deleted(fixture.uid());
+    fixture.expunge().expect_ok();
+    save_summary(fixture.inbox);
+
+    let restarted = Account::open_at(fixture._account.directory());
+    restarted.connect(common::sync_against(&fixture.server));
+    fixture
+        .server
+        .fail_next_method_with_status("Email/query", 400);
+    let inbox = Opened(open(&restarted, "Inbox"));
+    assert_eq!(listed(inbox.0), [fixture.second().to_string()]);
+
+    let listings = common::calls_of(&fixture.server, "Email/query");
+    refresh(inbox.0);
+    assert_eq!(listed(inbox.0), [fixture.second().to_string()]);
+    assert!(common::calls_of(&fixture.server, "Email/query") > listings);
 }
 
 #[test]

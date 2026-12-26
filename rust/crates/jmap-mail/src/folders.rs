@@ -114,7 +114,7 @@ use crate::folder::new_folder;
 use crate::folder_info::{FolderInfoChain, c_string};
 use crate::refresh::refresh_info_sync;
 use crate::store::JmapStore;
-use crate::summary::summary_state;
+use crate::summary::{summary_rows, summary_state};
 
 /// The part of the store's folder tree that one `get_folder_info_sync` call
 /// asks for.
@@ -492,16 +492,22 @@ unsafe extern "C" fn get_folder_sync(
                 return ptr::null_mut();
             };
 
-            // A summary with no state (a new account, or a folder not opened
-            // before) is empty. Refresh the folder on the first open, so that
+            // A summary with no state is new, or its state was removed
+            // (`forget_saved_state`). Refresh the folder at the open, so that
             // the first view shows messages.
             let summary = camel_folder_get_folder_summary(folder.as_ptr());
             if summary_state(summary).is_none() {
                 let ok = refresh_info_sync(folder.as_ptr(), cancellable, error);
                 if ok == GFALSE {
-                    // `folder` drops here and releases the reference from
-                    // `new_folder`.
-                    return ptr::null_mut();
+                    if summary_rows(summary) == 0 {
+                        // `folder` drops here and releases the reference from
+                        // `new_folder`.
+                        return ptr::null_mut();
+                    }
+                    // The rows of an earlier listing open without a
+                    // connection. The next refresh lists the folder in full.
+                    tracing::debug!("the first refresh failed, opening the folder from the cache");
+                    g_clear_error(error);
                 }
             }
 
