@@ -1,0 +1,54 @@
+# SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Weekly build and tests against evolution-data-server and Evolution master
+# (docs/eds-version-matrix.md), so a break with the next GNOME release shows
+# before that release. Dispatch by hand with: gh workflow run eds-master.yml
+
+name: EDS and Evolution master (weekly)
+
+on:
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ci/eds-master.sh
+      - .github/workflows/eds-master.yml
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  eds-master:
+    runs-on: ubuntu-26.04
+    container: docker.io/library/fedora@sha256:6c75d5bf57cb0fa5aa4b92c6a83c86c791644496d9ac230de7711f5b8ec3b898
+    timeout-minutes: 120
+    steps:
+      - run: dnf -y install git python3
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable --profile minimal
+      - run: echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: eds-master
+          workspaces: rust
+      - name: Build EDS and Evolution master, then run the build and the tests
+        shell: bash
+        run: |
+          set -o pipefail
+          ci/eds-master.sh 2>&1 | tee "$RUNNER_TEMP/test.log"
+      - name: Report the failed tests
+        if: failure()
+        run: python3 ci/annotate_test_failures.py "$RUNNER_TEMP/test.log"
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: eds-master-log
+          path: ${{ runner.temp }}/test.log

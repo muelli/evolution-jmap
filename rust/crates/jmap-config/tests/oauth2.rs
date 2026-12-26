@@ -952,7 +952,7 @@ fn the_class_behind_the_group_is_the_one_this_eds_owns_it_with() {
 fn what_this_crate_writes_is_what_upstreams_own_service_reads() {
     let source = TestSource::new().written(&config());
     // SAFETY: a live source with the group that `written` created.
-    let extension = unsafe { e_source_get_extension(source.0, EXTENSION_NAME.as_ptr()) };
+    let extension = unsafe { e_source_get_extension(source.0.as_ptr(), EXTENSION_NAME.as_ptr()) };
 
     // SAFETY: a live `ESourceOAuth2Client` (the type that the test above
     // asserts). Each `dup_` returns a newly allocated string or NULL.

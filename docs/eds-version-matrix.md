@@ -8,7 +8,7 @@ find a renamed symbol, a changed signature or a different layout in another
 release. The matrix turns such a drift on a newer EDS into a failing CI job.
 Without the matrix, the drift causes a segfault on the machine of a user.
 
-## The two legs
+## The legs
 
 - **Pinned 3.56**: the `build` job in `.github/workflows/ci.yml`.
   `ci/install-deps.sh` installs the EDS 3.56 headers of Ubuntu 26.04.
@@ -27,6 +27,14 @@ Without the matrix, the drift causes a segfault on the machine of a user.
   `.github/workflows/eds-runtime-nightly.yml` runs the same steps each night
   on `master`, without `continue-on-error`: a failure there shows as a red
   run, with the failed tests as annotations of the job.
+
+- **EDS and Evolution master**: `.github/workflows/eds-master.yml`. It runs
+  each Monday, on `workflow_dispatch`, and on a pull request that changes the
+  job. It runs `ci/eds-master.sh` in the same pinned Fedora container. The
+  script builds `evolution-data-server` and Evolution from their `master`
+  branches into `/opt/gnome-master`, then runs `ci/eds-matrix.sh` against
+  them. The log shows the commit of each `master` branch. A failure shows a
+  change of the next GNOME release before that release.
 
 A digest pins the container. A move to a newer EDS is therefore an explicit
 change to `ci.yml` and to `eds-runtime-nightly.yml`. A test (`ci/test_workflows.py`)
@@ -287,6 +295,14 @@ EDS master also prefers the collection source in
 replace the `follow_oauth2` binding in `jmap_backend_collection::child_added`.
 The gate declines if the host and user of a child are set and differ from
 the host and user of the collection.
+
+## Local attachments on EDS 3.64
+
+EDS 3.64 (I#672) inlines a `file:` attachment only from the cache directory
+of the calendar backend. It changes each other `file:` URI to `xfile:`.
+Evolution copies each attachment to that directory (the local attachment
+store) before it saves a component. Thus a test that attaches a local file
+must write the file below the cache directory of the backend.
 
 ## What this does not catch
 

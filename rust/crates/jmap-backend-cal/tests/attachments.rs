@@ -43,7 +43,6 @@ struct Harness {
     calendar: Id,
     backend: LiveCalBackend,
     cache_dir: TempDir,
-    files_dir: TempDir,
 }
 
 impl Harness {
@@ -55,7 +54,6 @@ impl Harness {
         });
         let backend = LiveCalBackend::new(&server, &calendar);
         let cache_dir = TempDir::new("cal-attach-cache");
-        let files_dir = TempDir::new("cal-attach-files");
         let c_cache_dir = CString::new(cache_dir.path().to_str().unwrap()).unwrap();
         // SAFETY: `backend.raw` is a live `ECalBackend`.
         unsafe {
@@ -66,12 +64,15 @@ impl Harness {
             calendar,
             backend,
             cache_dir,
-            files_dir,
         }
     }
 
+    /// Writes a file to the local attachment store, as Evolution does before a save.
+    /// EDS 3.64 does not read a `file:` attachment from another folder.
     fn write_local_file(&self, name: &str, contents: &[u8]) -> (PathBuf, String) {
-        let path = self.files_dir.path().join(name);
+        let store = self.cache_dir.path().join("local");
+        std::fs::create_dir_all(&store).expect("create the local attachment store");
+        let path = store.join(name);
         std::fs::write(&path, contents).expect("write local attachment file");
         let uri = format!("file://{}", path.to_str().unwrap());
         (path, uri)
@@ -1091,9 +1092,10 @@ fn live_stalwart_attach_through_eds_and_read_from_second_client() {
         "live-c2",
     );
 
-    let files_dir = TempDir::new("live-attach-src");
     let payload = b"%PDF-1.7\nLive EDS attachment test\x00\xfe\xff\n".to_vec();
-    let local_path = files_dir.path().join("stalwart-live.pdf");
+    let store = client1.cache_dir.path().join("local");
+    std::fs::create_dir_all(&store).unwrap();
+    let local_path = store.join("stalwart-live.pdf");
     std::fs::write(&local_path, &payload).unwrap();
     let file_uri = format!("file://{}", local_path.to_str().unwrap());
 
