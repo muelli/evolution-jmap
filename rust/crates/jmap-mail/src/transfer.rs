@@ -131,8 +131,8 @@
 //! client destroyed. But a hostile or merely buggy server can answer
 //! `notFound` for an id it still lists everywhere else, and this code cannot
 //! tell that apart from a genuine deletion. Removing the row is still
-//! right for the genuine case, so it also forgets the folder's recorded
-//! state ([`crate::summary::clear_summary_state`]): the next refresh lists
+//! right for the genuine case, so it first forgets the folder's recorded
+//! state, in memory and on disk (`forget_saved_state`): the next refresh lists
 //! the mailbox in full rather than asking `Email/changes` since a state the
 //! refusal never moved, and a server that still lists the message brings the
 //! row back then.
@@ -225,6 +225,7 @@ use crate::message_info::{
     pending_append, pending_filing, row_keywords, server_keywords, set_pending_filing,
     swap_pending_filing,
 };
+use crate::refresh::forget_saved_state;
 use crate::summary::remove_settled_row;
 use crate::synchronize::push_row;
 
@@ -391,19 +392,17 @@ unsafe extern "C" fn transfer_messages_to_sync(
                     arrivals.add(text);
                 }
                 if leaves {
+                    // No listing confirms a notFound refusal. With no state,
+                    // the next refresh lists in full, and a server that still
+                    // lists the message brings the row back. The state leaves
+                    // the disk before the row, for a crash between the two.
+                    if matches!(filed, Err(StoreError::NoMessage(_))) {
+                        forget_saved_state(summary);
+                    }
                     if remove_settled_row(summary, uid)
                         && let Ok(text) = uid.to_str()
                     {
                         changes.remove(text);
-                    }
-                    // A notFound refusal removes this row on this folder's own
-                    // say-so, not on a listing. Forgetting the recorded state
-                    // makes the next refresh list in full instead of asking
-                    // `Email/changes` since a state this refusal never moved,
-                    // so a server that still lists the message brings the row
-                    // back.
-                    if matches!(filed, Err(StoreError::NoMessage(_))) {
-                        crate::summary::clear_summary_state(summary);
                     }
                 }
                 match filed {

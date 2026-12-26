@@ -274,7 +274,8 @@ pub(crate) unsafe extern "C" fn refresh_info_sync(
     }
 }
 
-/// Removes the state from the summary on disk before a refresh writes rows.
+/// Removes the state from the summary on disk before a refresh writes rows,
+/// or before a transfer removes a row that the server can still list.
 ///
 /// Camel can save the summary while a refresh applies rows, and it writes the
 /// rows before the state. A crash can thus leave new rows with an old state.
@@ -285,7 +286,7 @@ pub(crate) unsafe extern "C" fn refresh_info_sync(
 /// # Safety
 ///
 /// `summary` must point at a live `CamelFolderSummary`.
-unsafe fn forget_saved_state(summary: *mut CamelFolderSummary) {
+pub(crate) unsafe fn forget_saved_state(summary: *mut CamelFolderSummary) {
     // SAFETY: the contract above. The save takes the summary lock itself.
     unsafe {
         if summary_state(summary).is_none() {
