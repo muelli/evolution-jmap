@@ -13,6 +13,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 `0.8.2-rc4` (2026-12-24) is the fourth.
 `0.8.2-rc5` (2026-12-26) is the fifth.
 
+- When you deleted an event while another program added it to a second
+  calendar, the event was deleted from both calendars. Now it stays in the
+  second calendar.
 - A contact or an event that has a NUL character in a text on the server
   could not be changed: each save failed with the message that it changed
   on the server. Now the save works.
