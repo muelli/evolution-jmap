@@ -23,6 +23,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   Evolution had too many files open. Now it waits for the next try. After
   a crash during the upload, the local entry could stay in the folder next
   to the uploaded message for good. Now the next refresh removes it.
+- When you changed the server of an account, a change that still waited for
+  the old server could go to a different message on the new server. An
+  expunge could delete that message. Now such a change is dropped. A message
+  that waits for its upload stays, and goes to the new server.
 - When you moved a message into another account while another program filed
   it into a second folder, the move deleted the message in the second folder
   too. Now the message stays in the second folder.

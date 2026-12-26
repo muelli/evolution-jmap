@@ -87,6 +87,7 @@ use crate::changes::Changes;
 use crate::connect::StoreError;
 use crate::folder::{JmapFolder, parent_store};
 use crate::message_info::pending_filing;
+use crate::refresh::{Origin, settle_origin};
 use crate::summary::remove_settled_row;
 
 /// Installs the folder's expunge vfunc on a class whose first member is a
@@ -168,6 +169,10 @@ pub(crate) unsafe fn expunge_folder(
     if summary.is_null() {
         // SAFETY: as above.
         return Err(StoreError::NoFolder(unsafe { name_of(folder) }));
+    }
+    // SAFETY: as above, and the live summary of the folder.
+    if matches!(unsafe { settle_origin(folder, summary) }, Origin::Unsettled) {
+        return Ok(());
     }
     // Clone the mailbox and its owner. A borrow would stay alive across all
     // requests of the walk, and the store below is borrowed from the same

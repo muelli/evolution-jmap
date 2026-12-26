@@ -225,7 +225,7 @@ use crate::message_info::{
     pending_append, pending_filing, row_keywords, server_keywords, set_pending_filing,
     swap_pending_filing,
 };
-use crate::refresh::forget_saved_state;
+use crate::refresh::{Origin, forget_saved_state, settle_origin};
 use crate::summary::remove_settled_row;
 use crate::synchronize::push_row;
 
@@ -332,6 +332,17 @@ unsafe extern "C" fn transfer_messages_to_sync(
             // twice, but not two folders of one mailbox.
             if filing.is_empty() {
                 return GTRUE;
+            }
+
+            // The uids of the caller are from before the change of server.
+            if !matches!(settle_origin(source, summary), Origin::Same) {
+                let uid = uids.iter().flatten().next();
+                let uid = uid.map(|uid| uid.to_string_lossy().into_owned());
+                return fail_bool(
+                    error,
+                    &StoreError::NoMessage(uid.unwrap_or_default()),
+                    StoreError::to_gerror,
+                );
             }
 
             let mut changes = Changes::new();

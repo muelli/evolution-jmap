@@ -49,8 +49,8 @@ use gobject_sys::{
 use jmap_mail::folder::new_folder;
 use jmap_mail::message_info::{message_info_type, server_keywords, server_thread_id};
 use jmap_mail::summary::{
-    adopt_origin, apply_delta, apply_listing, set_summary_state, summary_origin, summary_state,
-    summary_type,
+    Adopted, adopt_origin, apply_delta, apply_listing, set_summary_state, summary_origin,
+    summary_state, summary_type,
 };
 use jmap_mail_sync::{FolderInfo, Keywords, MessageFlags, MessageSummary};
 use jmap_proto::{Id, State};
@@ -1135,11 +1135,20 @@ fn a_different_origin_removes_the_rows_and_the_state() {
         set_summary_state(summary, State::new("EmailState3"));
 
         let adopted = adopt_origin(summary, "https://old.example/jmap A1");
-        assert!(adopted.is_empty(), "the first origin removed rows");
+        assert!(
+            matches!(adopted, Adopted::Same),
+            "the first origin removed rows"
+        );
         assert_eq!(uids(summary).len(), 2);
-        assert!(adopt_origin(summary, "https://old.example/jmap A1").is_empty());
+        assert!(matches!(
+            adopt_origin(summary, "https://old.example/jmap A1"),
+            Adopted::Same
+        ));
 
-        let replaced = adopt_origin(summary, "https://new.example/jmap A1");
+        let Adopted::Replaced(replaced) = adopt_origin(summary, "https://new.example/jmap A1")
+        else {
+            panic!("the new origin replaced no rows");
+        };
         assert!(uids(summary).is_empty(), "rows of the old origin stayed");
         assert_eq!(replaced.removed().len(), 2);
         assert_eq!(summary_state(summary), None, "the old state stayed");
@@ -1211,7 +1220,10 @@ fn a_first_origin_marks_the_summary_for_a_save() {
         set_summary_state(summary, State::new("EmailState3"));
         mark_saved(summary);
 
-        assert!(adopt_origin(summary, "https://old.example/jmap A1").is_empty());
+        assert!(matches!(
+            adopt_origin(summary, "https://old.example/jmap A1"),
+            Adopted::Same
+        ));
         assert!(is_dirty(summary), "the first origin is not saved");
 
         mark_saved(summary);
@@ -1234,7 +1246,10 @@ fn the_known_origin_does_not_mark_the_summary_for_a_save() {
         adopt_origin(summary, "https://old.example/jmap A1");
         mark_saved(summary);
 
-        assert!(adopt_origin(summary, "https://old.example/jmap A1").is_empty());
+        assert!(matches!(
+            adopt_origin(summary, "https://old.example/jmap A1"),
+            Adopted::Same
+        ));
         assert!(!is_dirty(summary), "the known origin marked a change");
         g_object_unref(folder.cast());
     }
