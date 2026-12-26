@@ -139,6 +139,113 @@ pub fn diff(current: &ContactCard, edited: &ContactCard) -> Map<String, Value> {
     )
 }
 
+/// [`diff`] with an entry for each changed email and phone, also where [`diff`]
+/// replaces the whole map.
+///
+/// A save with a base copy compares the edits entry by entry. Thus, a removal
+/// of each email does not remove an email that another client added.
+/// [`complete_entries`] joins the entries again where the patch needs it.
+pub(crate) fn diff_by_entry(current: &ContactCard, edited: &ContactCard) -> Map<String, Value> {
+    let mut patch = diff(current, edited);
+    split_whole_map(&mut patch, "emails", current.emails.as_ref());
+    split_whole_map(&mut patch, "phones", current.phones.as_ref());
+    patch
+}
+
+/// Replaces a `property` entry of `patch` with one entry for each key.
+///
+/// A `null` removes each entry of `held`, the map of the server copy.
+fn split_whole_map<T>(
+    patch: &mut Map<String, Value>,
+    property: &str,
+    held: Option<&BTreeMap<String, T>>,
+) {
+    match patch.remove(property) {
+        Some(Value::Null) => {
+            for key in held.into_iter().flat_map(BTreeMap::keys) {
+                patch.insert(format!("{property}/{}", escape(key)), Value::Null);
+            }
+        }
+        Some(Value::Object(entries)) => {
+            for (key, entry) in entries {
+                patch.insert(format!("{property}/{}", escape(&key)), entry);
+            }
+        }
+        Some(other) => {
+            patch.insert(property.to_owned(), other);
+        }
+        None => {}
+    }
+}
+
+/// Makes the entries of [`diff_by_entry`] for `emails` and `phones` a valid patch of `current`.
+///
+/// RFC 8620 §5.3: the parent of a patch path must exist. A card with no entries
+/// gets the whole map. A patch that removes each entry removes the map.
+pub(crate) fn complete_entries(
+    patch: &mut Map<String, Value>,
+    current: &ContactCard,
+    edited: &ContactCard,
+) {
+    join_entries(
+        patch,
+        "emails",
+        current.emails.as_ref(),
+        edited.emails.as_ref(),
+    );
+    join_entries(
+        patch,
+        "phones",
+        current.phones.as_ref(),
+        edited.phones.as_ref(),
+    );
+}
+
+fn join_entries<T>(
+    patch: &mut Map<String, Value>,
+    property: &str,
+    held: Option<&BTreeMap<String, T>>,
+    edited: Option<&BTreeMap<String, T>>,
+) {
+    let prefix = format!("{property}/");
+    let paths: Vec<String> = patch
+        .keys()
+        .filter(|path| path.starts_with(&prefix))
+        .cloned()
+        .collect();
+    if paths.is_empty() {
+        return;
+    }
+    let held = held.filter(|held| !held.is_empty());
+    let Some(held) = held else {
+        // No parent on the server: send the added entries as the whole map.
+        let mut entries = Map::new();
+        for key in edited.into_iter().flat_map(BTreeMap::keys) {
+            if let Some(entry) = patch.remove(&format!("{prefix}{}", escape(key)))
+                && !entry.is_null()
+            {
+                entries.insert(key.clone(), entry);
+            }
+        }
+        for path in &paths {
+            patch.remove(path);
+        }
+        if !entries.is_empty() {
+            patch.insert(property.to_owned(), Value::Object(entries));
+        }
+        return;
+    };
+    let removes_each = held
+        .keys()
+        .all(|key| patch.get(&format!("{prefix}{}", escape(key))) == Some(&Value::Null));
+    if removes_each && paths.iter().all(|path| patch[path].is_null()) {
+        for path in &paths {
+            patch.remove(path);
+        }
+        patch.insert(property.to_owned(), Value::Null);
+    }
+}
+
 /// The card with the text changes that EDS makes without an edit.
 ///
 /// The vCard changes each CR LF or CR to LF. When the contact editor writes a
@@ -931,6 +1038,48 @@ pub(crate) fn rekey_to_base(base: &ContactCard, card: &mut ContactCard) {
         states_phone,
         |phone| &phone.number,
     );
+}
+
+/// Gives each email and phone that the user added a key that the server copy does not use.
+///
+/// An added entry is one with no key in `base`. Another client can add an entry
+/// with the same key, so a change of that entry replaces the other entry.
+pub(crate) fn rekey_added(base: &ContactCard, server: &ContactCard, card: &mut ContactCard) {
+    rekey_new_keys(
+        base.emails.as_ref(),
+        server.emails.as_ref(),
+        card.emails.as_mut(),
+    );
+    rekey_new_keys(
+        base.phones.as_ref(),
+        server.phones.as_ref(),
+        card.phones.as_mut(),
+    );
+}
+
+fn rekey_new_keys<T>(
+    base: Option<&BTreeMap<String, T>>,
+    server: Option<&BTreeMap<String, T>>,
+    edited: Option<&mut BTreeMap<String, T>>,
+) {
+    let (Some(server), Some(edited)) = (server, edited) else {
+        return;
+    };
+    let in_base = |key: &String| base.is_some_and(|base| base.contains_key(key));
+    let clashing: Vec<String> = edited
+        .keys()
+        .filter(|key| !in_base(key) && server.contains_key(*key))
+        .cloned()
+        .collect();
+    let mut taken: BTreeSet<String> = server.keys().chain(edited.keys()).cloned().collect();
+    taken.extend(base.into_iter().flat_map(BTreeMap::keys).cloned());
+    for key in clashing {
+        let free = free_key(&key, &taken);
+        taken.insert(free.clone());
+        if let Some(entry) = edited.remove(&key) {
+            edited.insert(free, entry);
+        }
+    }
 }
 
 /// Returns the part of a card that the patch entry `path` changes, for the
@@ -2794,5 +2943,24 @@ mod tests {
         assert!(patch.get(VENDOR_LIST_SHOW_ADDRESSES).is_none(), "{patch}");
         let patch = card_patch(edited, current);
         assert!(patch.get(VENDOR_LIST_SHOW_ADDRESSES).is_none(), "{patch}");
+    }
+
+    /// RFC 8620 §5.3: a card with no phones gets the whole map, not a path with no parent.
+    #[test]
+    fn the_entries_of_a_map_that_the_server_does_not_have_join_into_the_whole_map() {
+        let current = card(json!({"@type": "Card", "version": "1.0", "uid": "u"}));
+        let edited = card(json!({
+            "@type": "Card", "version": "1.0", "uid": "u",
+            "phones": {"p1": {"number": "+41 44 111 11 11"}}
+        }));
+
+        let mut patch = diff_by_entry(&current, &edited);
+        assert!(patch.contains_key("phones/p1"), "{patch:?}");
+        complete_entries(&mut patch, &current, &edited);
+
+        assert_eq!(
+            Value::Object(patch),
+            json!({"phones": {"p1": {"number": "+41 44 111 11 11"}}})
+        );
     }
 }

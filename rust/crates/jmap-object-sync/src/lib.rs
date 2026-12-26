@@ -100,7 +100,7 @@ fn units<K: ObjectKind + ?Sized>(patch: &Map<String, Value>, object: &K::Object)
 }
 
 /// Whether one unit holds the other: they are equal, or one is a pointer prefix of the other.
-fn overlaps(a: &str, b: &str) -> bool {
+pub fn overlaps(a: &str, b: &str) -> bool {
     let (short, long) = if a.len() <= b.len() { (a, b) } else { (b, a) };
     long.strip_prefix(short)
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))

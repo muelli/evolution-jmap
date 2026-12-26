@@ -24,7 +24,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use jmap_client::{ChangeSet, Client, expect_updated};
-use jmap_object_sync::{ObjectKind, SyncTag, revision_of};
+use jmap_object_sync::{ObjectKind, SyncTag, overlaps, revision_of};
 use jmap_proto::contacts::{ContactCard, ContactCardQueryFilter, Name, name_component_kind};
 use jmap_proto::methods::SetRequest;
 use jmap_proto::{Id, State};
@@ -86,8 +86,39 @@ impl ObjectKind for Cards {
         patch::diff(current, edited)
     }
 
+    fn diff_properties(current: &ContactCard, edited: &ContactCard) -> Map<String, Value> {
+        patch::diff_by_entry(current, edited)
+    }
+
+    fn complete(patch: &mut Map<String, Value>, current: &ContactCard, edited: &ContactCard) {
+        patch::complete_entries(patch, current, edited);
+    }
+
     fn unit(path: &str, _value: &Value, _card: &ContactCard) -> String {
         patch::conflict_unit(path)
+    }
+
+    /// The conflicts of the entries before [`ObjectKind::complete`] joins them.
+    ///
+    /// A joined `emails: null` covers each email, also one that only another client removed.
+    fn conflicts(
+        base: &ContactCard,
+        current: &ContactCard,
+        edited: &ContactCard,
+    ) -> BTreeSet<String> {
+        let units = |patch: Map<String, Value>| -> Vec<String> {
+            patch
+                .keys()
+                .map(|path| patch::conflict_unit(path))
+                .collect()
+        };
+        let remote = units(Self::diff_properties(current, base));
+        let touched = units(Self::diff_properties(base, edited));
+        units(Self::diff_properties(current, edited))
+            .into_iter()
+            .filter(|unit| touched.iter().any(|mine| overlaps(mine, unit)))
+            .filter(|unit| remote.iter().any(|theirs| overlaps(theirs, unit)))
+            .collect()
     }
 }
 
@@ -280,6 +311,7 @@ impl BookSync {
             // Give the base the server keys first, so that an edit uses the keys of another client.
             patch::rekey_to_base(&resolved, base_card);
             patch::rekey_to_base(base_card, &mut card);
+            patch::rekey_added(base_card, &resolved, &mut card);
         }
         let mut patch = match (base, base_card) {
             (Some(base), Some(base_card)) => jmap_object_sync::patch_since::<Cards>(
