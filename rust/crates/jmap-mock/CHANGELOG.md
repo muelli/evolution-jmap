@@ -23,6 +23,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   larger upload gets HTTP 413 with no problem details, as from a reverse proxy.
 - `ServerState::refused_recipients`: a submission to these addresses is created,
   and its `deliveryStatus` has `delivered: "no"` for them, as on Stalwart.
+- `MockServerBuilder::submission_checks_mail_from` and the `jmap-mockd` option
+  `--submission-checks-mail-from`: `EmailSubmission/set` refuses an envelope
+  `mailFrom` that is not the address of the identity, as Stalwart does.
+- `MockServerBuilder::reject_mail_from` and the `jmap-mockd` option
+  `--reject-mail-from`: `EmailSubmission/set` refuses every envelope sender as
+  `forbiddenMailFrom` with the given SMTP reply.
 
 ### Changed
 - `EmailSubmission/set` with `onSuccessUpdateEmail` also gives the answer of the

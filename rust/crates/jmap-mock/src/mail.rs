@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use base64::Engine;
 use jmap_proto::error::{self, MethodError, SetError};
+use jmap_proto::mail::email_submission_set_error;
 use jmap_proto::mail::{
     DeliveryStatus, Email, EmailAddress, EmailBodyPart, EmailBodyValue, EmailHeader,
     EmailImportRequest, EmailImportResponse, EmailParseRequest, EmailQueryFilter, EmailSubmission,
@@ -2091,6 +2092,8 @@ pub fn email_submission_set(
 ) -> Result<Value, MethodError> {
     let request: EmailSubmissionSetRequest = parse_arguments(arguments)?;
     let terse_submission_create = state.terse_submission_create;
+    let checks_mail_from = state.submission_checks_mail_from;
+    let reject_mail_from = state.reject_mail_from.clone();
     let max_delayed_send = state.max_delayed_send;
     let update_fault = match &request.on_success_update_email {
         Some(_) => state.fail_next_submission_update.take(),
@@ -2128,11 +2131,33 @@ pub fn email_submission_set(
             }
         }
 
-        if !account.identities.contains(&submission.identity_id) {
+        let Some(identity) = account.identities.get(&submission.identity_id) else {
             not_created.insert(
                 creation_id,
                 SetError::new(error::set::INVALID_PROPERTIES)
                     .with_description("identityId does not exist"),
+            );
+            continue;
+        };
+        if checks_mail_from
+            && let Some(envelope) = &submission.envelope
+            && !envelope
+                .mail_from
+                .email
+                .eq_ignore_ascii_case(&identity.email)
+        {
+            not_created.insert(
+                creation_id,
+                SetError::new(email_submission_set_error::FORBIDDEN_FROM)
+                    .with_description("Envelope mailFrom does not match identity email address."),
+            );
+            continue;
+        }
+        if let Some(reply) = &reject_mail_from {
+            not_created.insert(
+                creation_id,
+                SetError::new(email_submission_set_error::FORBIDDEN_MAIL_FROM)
+                    .with_description(format!("Server rejected MAIL-FROM: {reply}")),
             );
             continue;
         }

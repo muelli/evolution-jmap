@@ -119,6 +119,12 @@ pub struct ServerState {
     pub reject_download_accept_json: bool,
     /// Whether `EmailSubmission/set` create omits echoed `identityId` and `emailId`.
     pub terse_submission_create: bool,
+    /// Whether `EmailSubmission/set` create refuses an envelope `mailFrom` that
+    /// is not the address of the identity as `forbiddenFrom`.
+    pub submission_checks_mail_from: bool,
+    /// SMTP reply with which `EmailSubmission/set` create refuses each envelope
+    /// sender as `forbiddenMailFrom`.
+    pub reject_mail_from: Option<String>,
     /// Whether `ContactCard/set` create keeps only `id` in `created`.
     pub terse_contact_create: bool,
     /// Optional largest `ContactCard` create payload in JSON octets.
@@ -297,6 +303,8 @@ impl ServerState {
             download_via_redirect_to: None,
             reject_download_accept_json: false,
             terse_submission_create: false,
+            submission_checks_mail_from: false,
+            reject_mail_from: None,
             terse_contact_create: false,
             max_contact_size: None,
             new_collections_default_unsubscribed: false,

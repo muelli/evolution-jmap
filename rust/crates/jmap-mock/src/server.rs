@@ -111,6 +111,11 @@ pub struct Faults {
     pub reject_download_accept_json: bool,
     /// Return terse `EmailSubmission/set` creates without `identityId` or `emailId`.
     pub terse_submission_create: bool,
+    /// Refuse a submission whose envelope `mailFrom` is not the address of its
+    /// identity as `forbiddenFrom`.
+    pub submission_checks_mail_from: bool,
+    /// Refuse every submission as `forbiddenMailFrom` with this SMTP reply.
+    pub reject_mail_from: Option<String>,
     /// Return terse `ContactCard/set` creates with only `id` in `created`.
     pub terse_contact_create: bool,
     /// Default new `AddressBook` and `Calendar` objects to `isSubscribed: false`.
@@ -646,6 +651,21 @@ impl MockServerBuilder {
         self
     }
 
+    /// Refuse a submission whose envelope `mailFrom` is not the address of its
+    /// identity as `forbiddenFrom`, like Stalwart.
+    pub fn submission_checks_mail_from(mut self) -> Self {
+        self.faults.submission_checks_mail_from = true;
+        self
+    }
+
+    /// Refuse every submission as `forbiddenMailFrom`, like Stalwart when its
+    /// SMTP policy refuses the envelope sender. `reply` is the SMTP reply in
+    /// the description of the error.
+    pub fn reject_mail_from(mut self, reply: impl Into<String>) -> Self {
+        self.faults.reject_mail_from = Some(reply.into());
+        self
+    }
+
     /// Return terse `ContactCard/set` creates with only `id` in `created`.
     pub fn terse_contact_create(mut self) -> Self {
         self.faults.terse_contact_create = true;
@@ -909,6 +929,8 @@ impl MockServerBuilder {
         state.reject_download_accept_json = self.faults.reject_download_accept_json;
         state.mappers = self.mappers.clone();
         state.terse_submission_create = self.faults.terse_submission_create;
+        state.submission_checks_mail_from = self.faults.submission_checks_mail_from;
+        state.reject_mail_from = self.faults.reject_mail_from.clone();
         state.terse_contact_create = self.faults.terse_contact_create;
         state.max_contact_size = self.max_contact_size;
         state.new_collections_default_unsubscribed =

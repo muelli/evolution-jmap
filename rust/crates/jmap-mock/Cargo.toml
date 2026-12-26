@@ -31,6 +31,7 @@ exclude = [
     "tests/email_copy.rs",
     "tests/websocket.rs",
     "tests/email_set_faults.rs",
+    "tests/submission_refusals.rs",
 ]
 
 [lints]

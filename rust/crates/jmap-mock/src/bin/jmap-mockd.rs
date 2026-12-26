@@ -367,6 +367,12 @@ struct ObjectFaults {
     /// Leave identityId and emailId out of submissions
     #[arg(long)]
     terse_submission_create: bool,
+    /// Refuse a mailFrom that is not the identity's address
+    #[arg(long)]
+    submission_checks_mail_from: bool,
+    /// Refuse every submission as forbiddenMailFrom
+    #[arg(long, value_name = "REPLY")]
+    reject_mail_from: Option<String>,
     /// Give contact photos a local file: URI
     #[arg(long)]
     contact_photo_uses_file_uri: bool,
@@ -605,6 +611,7 @@ fn main() {
             mailbox_get_omits_unnamed_share_with,
             mailbox_get_refuses_all_over_limit,
             terse_submission_create,
+            submission_checks_mail_from,
             contact_photo_uses_file_uri,
             contact_photo_data_uri_as_blob_id,
             contact_create_omits_uid,
@@ -620,6 +627,7 @@ fn main() {
             sieve_validate_long_error,
         ]
     );
+    builder_values!(builder, objects, [reject_mail_from]);
     for scenario in hostile {
         builder = builder.hostile(scenario);
     }
