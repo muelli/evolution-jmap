@@ -297,6 +297,9 @@ impl Client {
     /// keeps the email. On `stateMismatch` this reads again, at most
     /// [`SOURCE_READS`] reads in total; after the last one, it gives the
     /// error and destroys nothing.
+    ///
+    /// When the server refuses to take the source out of `from_mailbox_id`,
+    /// this reads again, and gives the refusal if the mailboxes are the same.
     fn remove_transfer_source(
         &self,
         from_account_id: &Id,
@@ -318,10 +321,10 @@ impl Client {
             if mailboxes.get(from_mb) != Some(&true) {
                 return Ok(());
             }
-            let result = if mailboxes
+            let unfiled = mailboxes
                 .iter()
-                .any(|(mb_id, &present)| present && mb_id != from_mb)
-            {
+                .any(|(mb_id, &present)| present && mb_id != from_mb);
+            let result = if unfiled {
                 let pointer = format!("mailboxIds/{from_mb}");
                 self.email_update(from_account_id, email_id, json!({ pointer: Value::Null }))
             } else {
@@ -344,6 +347,26 @@ impl Client {
                     mailboxes = source.mailbox_ids.ok_or_else(|| {
                         Error::Protocol(format!("Email/get returned {email_id} without mailboxIds"))
                     })?;
+                    state = read_state;
+                }
+                // The server refuses an update that leaves the source in no
+                // mailbox (RFC 8621 Section 4.6). Another client can have
+                // taken it out of the other mailbox, so read again.
+                Err(Error::Set(refusal)) if unfiled && reads < SOURCE_READS => {
+                    reads += 1;
+                    let (source, read_state) =
+                        self.transfer_source(from_account_id, email_id, &["id", "mailboxIds"])?;
+                    let Some(source) = source else {
+                        return Ok(());
+                    };
+                    let now = source.mailbox_ids.ok_or_else(|| {
+                        Error::Protocol(format!("Email/get returned {email_id} without mailboxIds"))
+                    })?;
+                    // The same mailboxes: the refusal has a different cause.
+                    if now == mailboxes {
+                        return Err(Error::Set(refusal));
+                    }
+                    mailboxes = now;
                     state = read_state;
                 }
                 other => return other,
