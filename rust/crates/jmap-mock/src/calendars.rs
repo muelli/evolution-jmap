@@ -217,6 +217,29 @@ fn rewrite_event_link_href_to_file_scheme(event: &mut CalendarEvent) {
     }
 }
 
+/// Refuses an event with no calendar or with a calendar that does not exist.
+fn in_known_calendars(
+    event: &CalendarEvent,
+    calendars: &crate::state::Store<jmap_proto::calendars::Calendar>,
+) -> Result<(), SetError> {
+    let Some(calendar_ids) = event
+        .calendar_ids
+        .as_ref()
+        .filter(|calendar_ids| !calendar_ids.is_empty())
+    else {
+        return Err(SetError::new(error::set::INVALID_PROPERTIES)
+            .with_description("calendarIds must name at least one calendar"));
+    };
+    if let Some(unknown) = calendar_ids
+        .keys()
+        .find(|calendar_id| !calendars.contains(calendar_id))
+    {
+        return Err(SetError::new(error::set::INVALID_PROPERTIES)
+            .with_description(format!("calendar {unknown} does not exist")));
+    }
+    Ok(())
+}
+
 /// JSCalendarbis and draft-ietf-jmap-calendars-28 require `version == "2.0"`.
 fn version_is_2_0(event: &CalendarEvent) -> Result<(), SetError> {
     if event.version.as_deref() != Some("2.0") {
@@ -577,21 +600,7 @@ pub fn calendar_event_set(
         calendar_events,
         request,
         |id, event| {
-            let Some(calendar_ids) = event
-                .calendar_ids
-                .as_ref()
-                .filter(|calendar_ids| !calendar_ids.is_empty())
-            else {
-                return Err(SetError::new(error::set::INVALID_PROPERTIES)
-                    .with_description("calendarIds must name at least one calendar"));
-            };
-            if let Some(unknown) = calendar_ids
-                .keys()
-                .find(|calendar_id| !calendars.contains(calendar_id))
-            {
-                return Err(SetError::new(error::set::INVALID_PROPERTIES)
-                    .with_description(format!("calendar {unknown} does not exist")));
-            }
+            in_known_calendars(event, calendars)?;
             if event.start.is_none() {
                 return Err(SetError::new(error::set::INVALID_PROPERTIES)
                     .with_description("start is required"));
@@ -615,6 +624,8 @@ pub fn calendar_event_set(
             Ok(())
         },
         |_id, _before, patched| {
+            // RFC 8984 has an event in at least one calendar at all times.
+            in_known_calendars(patched, calendars)?;
             version_is_2_0(patched)?;
             validate_participant_limit(patched, max_participants)?;
             schedulable(patched, &own_addresses, send_scheduling_messages)
