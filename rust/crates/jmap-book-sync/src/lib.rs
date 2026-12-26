@@ -571,7 +571,8 @@ impl ContactInfo {
         let card = resolve_inline_photos(client, account_id, card)?;
         let card = resolve_member_ids(client, account_id, &card)?;
         let card = default_file_as(&card);
-        let vcard = card_to_vcard(&card);
+        // EDS keeps C strings, so a NUL becomes U+FFFD there. The revision must hash that same text.
+        let vcard = card_to_vcard(&card).replace('\0', "\u{fffd}");
         tracing::trace!(uid = uid.as_str(), vcard = %vcard, "vCard text for EDS");
         Ok(Self {
             revision: revision_of(&vcard),

@@ -905,6 +905,54 @@ fn a_stamp_that_the_extra_no_longer_keeps_is_out_of_sync() {
     assert!(stored.contains("vera@remote.example"), "{stored}");
 }
 
+/// A NUL in a server card must not put each later edit of the contact out of sync.
+#[test]
+fn an_edit_of_a_contact_with_a_nul_from_the_server_is_not_out_of_sync() {
+    let fixture = Fixture::start();
+    let id = fixture.seed(&fixture.ours, "Vera\u{0}Oldenburg", "vera@example.com");
+    let sync = fixture.sync();
+    let uid = CString::new(id.as_str()).unwrap();
+    let mut contact: *mut EContact = ptr::null_mut();
+    let mut extra: *mut gchar = ptr::null_mut();
+    let mut error: *mut GError = ptr::null_mut();
+    let (copy, extra) = unsafe {
+        let ok = ops::load_contact(
+            &sync,
+            uid.as_ptr(),
+            ptr::null(),
+            &mut contact,
+            &mut extra,
+            &mut error,
+        );
+        assert_eq!(ok, GTRUE);
+        let copy = marshal::vcard_from_contact(contact).unwrap();
+        marshal::contact_unref(contact);
+        (copy, take_string(&mut extra))
+    };
+
+    let edited = copy.replace("vera@example.com", "vera@local.example");
+    assert_ne!(edited, copy);
+    let (ok, error, _) = save_edit(&sync, &edited, &extra, E_CONFLICT_RESOLUTION_FAIL);
+
+    assert!(error.is_null(), "the edit failed: {}", unsafe {
+        CStr::from_ptr((*error).message).to_string_lossy()
+    });
+    assert_eq!(ok, GTRUE);
+    let stored = sync.load_contact(id.as_str()).unwrap().vcard;
+    assert!(stored.contains("vera@local.example"), "{stored}");
+    let card = fixture
+        .client()
+        .contact_get(&fixture.account_id, std::slice::from_ref(&id))
+        .unwrap()
+        .list
+        .remove(0);
+    assert_eq!(
+        card.name.and_then(|name| name.full).as_deref(),
+        Some("Vera\u{0}Oldenburg"),
+        "the edit changed the name that the user did not edit"
+    );
+}
+
 #[test]
 fn keep_server_keeps_the_remote_value_of_a_property_both_sides_changed() {
     let fixture = Fixture::start();
