@@ -22,6 +22,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - When you deleted a contact while another program put it into a second
   address book, the contact was deleted from both address books. Now it
   stays in the second address book.
+- When you expunged a message from a folder while another program put it
+  into a second folder, the message was deleted from both folders. Now it
+  stays in the second folder.
 - A contact or an event that has a NUL character in a text on the server
   could not be changed: each save failed with the message that it changed
   on the server. Now the save works.
