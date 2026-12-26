@@ -13,7 +13,8 @@ use eds_sys::{
     E_CONFLICT_RESOLUTION_USE_NEWER, E_CONFLICT_RESOLUTION_WRITE_COPY, ECalComponent,
     ECalMetaBackendInfo, EConflictResolution, ICalComponent, e_cal_client_error_quark,
     e_cal_component_get_icalcomponent, e_cal_component_new_from_string,
-    e_cal_meta_backend_info_free, e_client_error_quark, i_cal_component_set_uid,
+    e_cal_meta_backend_info_free, e_client_error_quark, i_cal_component_as_ical_string,
+    i_cal_component_set_uid,
 };
 use glib_sys::{
     GError, GFALSE, GSList, GTRUE, g_error_free, g_free, g_slist_free, g_slist_free_full,
@@ -1060,6 +1061,66 @@ fn an_edit_with_its_extra_keeps_a_remote_edit_of_another_property() {
         edit_base::versions_of(&new_extra),
         [stored, extra],
         "the new extra is not the stored iCalendar, then the base"
+    );
+}
+
+/// A NUL in a server event must not put each later edit of the event out of sync.
+#[test]
+fn an_edit_of_an_event_with_a_nul_from_the_server_is_not_out_of_sync() {
+    let fixture = Fixture::start();
+    let id = fixture.seed(&fixture.ours, "Stand\u{0}up", "2026-01-15T09:00:00");
+    let sync = fixture.sync();
+    let uid = CString::new(id.as_str()).unwrap();
+    let mut component: *mut ICalComponent = ptr::null_mut();
+    let mut extra: *mut gchar = ptr::null_mut();
+    let mut error: *mut GError = ptr::null_mut();
+    let (copy, extra) = unsafe {
+        let ok = ops::load_component(
+            &sync,
+            uid.as_ptr(),
+            ptr::null(),
+            &mut component,
+            &mut extra,
+            &mut error,
+        );
+        assert_eq!(ok, GTRUE);
+        let text = i_cal_component_as_ical_string(component);
+        let copy = CStr::from_ptr(text).to_string_lossy().into_owned();
+        g_free(text.cast());
+        g_object_unref(component.cast());
+        (copy, take_string(&mut extra))
+    };
+
+    let edited = master(&copy).replace("END:VEVENT", "LOCATION:Room 2\r\nEND:VEVENT");
+    let (ok, error, _) = save_edit(
+        &sync,
+        &edited,
+        &extra,
+        E_CONFLICT_RESOLUTION_FAIL,
+        Itip::Send,
+    );
+
+    assert!(error.is_null(), "the edit failed: {}", unsafe {
+        CStr::from_ptr((*error).message).to_string_lossy()
+    });
+    assert_eq!(ok, GTRUE);
+    let event = fixture
+        .client()
+        .event_get(&fixture.account_id, std::slice::from_ref(&id))
+        .unwrap()
+        .list
+        .remove(0);
+    assert_eq!(
+        event.title.as_deref(),
+        Some("Stand\u{0}up"),
+        "the edit changed the title that the user did not edit"
+    );
+    assert!(
+        sync.load_component(id.as_str())
+            .unwrap()
+            .icalendar
+            .contains("Room 2"),
+        "the edit did not reach the server"
     );
 }
 
