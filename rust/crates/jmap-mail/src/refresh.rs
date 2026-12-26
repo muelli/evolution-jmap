@@ -97,8 +97,8 @@ use crate::changes::Changes;
 use crate::connect::StoreError;
 use crate::folder::{JmapFolder, parent_store};
 use crate::summary::{
-    adopt_origin, apply_delta, apply_listed_rows, clear_summary_state, listed_row,
-    set_summary_state, summary_rows, summary_state,
+    Loaded, adopt_origin, apply_delta, apply_listed_rows, clear_summary_state, listed_row,
+    load_missed_rows, set_summary_state, summary_rows, summary_state,
 };
 
 /// Installs the folder's own vfuncs on a class whose first member is a
@@ -156,6 +156,18 @@ pub(crate) unsafe extern "C" fn refresh_info_sync(
             let Some(store) = parent_store(folder) else {
                 return fail_bool(error, &StoreError::Disconnected, StoreError::to_gerror);
             };
+
+            // The stored state can be older than rows that a refresh added
+            // while the load failed, so the folder lists in full.
+            let loaded = load_missed_rows(summary);
+            if !matches!(loaded, Loaded::Before) {
+                forget_saved_state(summary);
+            }
+            if let Loaded::Now(rows) = &loaded
+                && !rows.is_empty()
+            {
+                camel_folder_changed(folder, rows.as_ptr());
+            }
 
             // Rows and cached bodies from a different server or account have
             // ids that can name different messages here. Drop them first, so
@@ -238,7 +250,10 @@ pub(crate) unsafe extern "C" fn refresh_info_sync(
             //
             // A row whose delete failed on disk is still in the folder. With no
             // state, the next refresh lists the mailbox in full and removes it.
-            if changes.kept().is_empty() {
+            // The same is true for rows that did not load.
+            if matches!(loaded, Loaded::No) {
+                tracing::warn!("the next refresh loads the rows again and lists the mailbox");
+            } else if changes.kept().is_empty() {
                 set_summary_state(summary, state);
             } else {
                 tracing::warn!(

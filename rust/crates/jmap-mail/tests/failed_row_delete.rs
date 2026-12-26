@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! A refresh, an expunge or a move whose delete of a row fails on disk.
+//! A refresh, an expunge or a move whose delete of a row fails on disk, and a
+//! folder whose rows do not load from the disk.
 //!
 //! Camel removes a row from memory first and then from its database. The delete
 //! on disk can fail, for example when another connection holds the write lock
@@ -26,10 +27,10 @@ use eds_sys::{
     CamelDataWrapper, CamelFolder, CamelFolderClass, camel_data_wrapper_construct_from_data_sync,
     camel_folder_expunge_sync, camel_folder_get_folder_summary, camel_folder_info_free,
     camel_folder_refresh_info_sync, camel_folder_summary_check_uid, camel_folder_summary_get,
-    camel_folder_synchronize_sync, camel_folder_transfer_messages_to_sync,
-    camel_message_info_get_folder_flagged, camel_message_info_ref_summary,
-    camel_message_info_set_flags, camel_mime_message_new, camel_store_get_folder_info_sync,
-    camel_store_get_folder_sync,
+    camel_folder_summary_get_unread_count, camel_folder_synchronize_sync,
+    camel_folder_transfer_messages_to_sync, camel_message_info_get_folder_flagged,
+    camel_message_info_ref_summary, camel_message_info_set_flags, camel_mime_message_new,
+    camel_store_get_folder_info_sync, camel_store_get_folder_sync,
 };
 use glib_sys::{GError, GFALSE, GTRUE, g_free, gchar, gssize};
 use gobject_sys::{g_object_unref, g_type_class_ref, g_type_class_unref};
@@ -314,6 +315,129 @@ fn a_row_that_does_not_load_and_whose_delete_failed_leaves_at_the_next_refresh()
     // SAFETY: the reference `open` gave.
     unsafe { g_object_unref(folder.cast()) };
     assert_eq!(uids.len(), 1, "{gone} came back after a restart: {uids:?}");
+}
+
+#[test]
+fn a_summary_that_did_not_load_loads_at_the_next_refresh() {
+    failed_load(Repaired::BeforeRefresh);
+}
+
+#[test]
+fn a_summary_that_does_not_load_at_the_refresh_leaves_no_row_after_a_restart() {
+    failed_load(Repaired::BeforeRestart);
+}
+
+#[test]
+fn a_summary_that_loads_after_a_second_failure_lists_in_full() {
+    failed_load(Repaired::InSession);
+}
+
+/// When the rows can be read again.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Repaired {
+    BeforeRefresh,
+    /// After one refresh that could not read them, in the same session.
+    InSession,
+    /// As [`Repaired::InSession`], but only after the session.
+    BeforeRestart,
+}
+
+/// Opens a folder whose rows cannot be read, while another client destroys a
+/// message. The delta names a row that is only on disk. If the refresh stores
+/// the new state, no later delta names that row again.
+fn failed_load(repaired: Repaired) {
+    let server = MockServer::builder().start();
+    let _no_push = server.hold_event_source();
+    let inbox = {
+        let state = server.state();
+        let mut state = state.lock().unwrap();
+        let account = state.account_mut(&server.account_id()).unwrap();
+        let inbox = account.seed_mailbox("Inbox", Some(role::INBOX));
+        account.seed_email(seed(&inbox, "First"));
+        account.seed_email(seed(&inbox, "Second"));
+        inbox
+    };
+    let scratch = std::env::temp_dir().join(format!(
+        "jmap-failed-summary-load-{}-{repaired:?}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&scratch);
+    let account = Account::open_at(scratch.clone()).keep_directory();
+    connect(&account, &server);
+    list_folders(&account);
+    let folder = open(&account, "Inbox");
+    refresh(folder);
+    let mut left = listed(folder);
+    let gone = left.pop().expect("the folder listed nothing");
+    // SAFETY: the reference `open` gave.
+    unsafe { g_object_unref(folder.cast()) };
+    let db = Path::new(&account.cache_dir()).join("folders.db");
+    drop(account);
+
+    // The read of the uids fails at the open.
+    sql(&db, "ALTER TABLE Inbox RENAME COLUMN flags TO away");
+    let account = Account::open_at(scratch.clone()).keep_directory();
+    connect(&account, &server);
+    list_folders(&account);
+    let folder = open(&account, "Inbox");
+    assert!(listed(folder).is_empty(), "the fixture broke no load");
+    if repaired == Repaired::BeforeRefresh {
+        sql(&db, "ALTER TABLE Inbox RENAME COLUMN away TO flags");
+    }
+    {
+        let state = server.state();
+        let mut state = state.lock().unwrap();
+        let account = state.account_mut(&server.account_id()).unwrap();
+        assert!(account.destroy_email(&Id::new(gone.clone())));
+    }
+    refresh(folder);
+    assert_eq!(listed(folder), left, "after the refresh");
+    if repaired == Repaired::BeforeRefresh {
+        assert_eq!(unread(folder), 1, "the unread count after the refresh");
+    }
+    if repaired == Repaired::InSession {
+        // A message that arrives and leaves after the state on disk. A delta
+        // from that state need not name it (RFC 8620 §5.2).
+        let third = {
+            let state = server.state();
+            let mut state = state.lock().unwrap();
+            let account = state.account_mut(&server.account_id()).unwrap();
+            account.deliver_email(seed(&inbox, "Third"))
+        };
+        refresh(folder);
+        assert!(listed(folder).contains(&third.to_string()));
+        sql(&db, "ALTER TABLE Inbox RENAME COLUMN away TO flags");
+        {
+            let state = server.state();
+            let mut state = state.lock().unwrap();
+            let account = state.account_mut(&server.account_id()).unwrap();
+            assert!(account.destroy_email(&third));
+        }
+        refresh(folder);
+        assert_eq!(listed(folder), left, "after the rows loaded");
+    }
+    if repaired == Repaired::BeforeRestart {
+        sql(&db, "ALTER TABLE Inbox RENAME COLUMN away TO flags");
+    }
+    // SAFETY: the reference `open` gave.
+    unsafe { g_object_unref(folder.cast()) };
+    drop(account);
+
+    let account = Account::open_at(scratch);
+    connect(&account, &server);
+    list_folders(&account);
+    let folder = open(&account, "Inbox");
+    refresh(folder);
+    let uids = listed(folder);
+    assert_eq!(unread(folder), 1, "the unread count after a restart");
+    // SAFETY: the reference `open` gave.
+    unsafe { g_object_unref(folder.cast()) };
+    assert_eq!(uids, left, "{gone} came back after a restart");
+}
+
+fn unread(folder: *mut CamelFolder) -> u32 {
+    // SAFETY: a live folder with a summary.
+    unsafe { camel_folder_summary_get_unread_count(camel_folder_get_folder_summary(folder)) }
 }
 
 /// Appends a message to `folder` while the store has no connection, and
