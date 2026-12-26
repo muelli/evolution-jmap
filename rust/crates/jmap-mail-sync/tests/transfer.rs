@@ -613,3 +613,101 @@ fn an_original_that_changes_after_each_read_fails_the_move_and_stays() {
         "a move that failed destroyed the original"
     );
 }
+
+/// The same as with `Email/copy`, on the path of a server that refuses it:
+/// another client files the original into a second mailbox during the import.
+#[test]
+fn a_mailbox_another_client_adds_during_the_import_keeps_the_original() {
+    let accounts = Accounts::started_with(
+        MockServer::builder().refuse_email_copy("accountNotSupportedByMethod"),
+    );
+    let own_archive = accounts.fixture.seed_mailbox("Archive", None);
+    let hold = accounts
+        .fixture
+        .server
+        .hold_next_method_at("Email/import", HoldPoint::BeforeResponse);
+
+    thread::scope(|scope| {
+        let moved = scope.spawn(|| accounts.move_to_shared());
+        hold.wait_until_held(Duration::from_secs(5));
+        accounts.fixture.edit(|account| {
+            account.emails.transaction(|txn| {
+                let mut email = txn.get(&accounts.uid).expect("the original").clone();
+                email
+                    .mailbox_ids
+                    .get_or_insert_default()
+                    .insert(own_archive.clone(), true);
+                txn.update(&accounts.uid, email);
+            });
+        });
+        hold.release();
+        moved.join().unwrap();
+    });
+
+    let left = accounts.fixture.edit(|account| {
+        account
+            .emails
+            .get(&accounts.uid)
+            .and_then(|email| email.mailbox_ids.clone())
+    });
+    assert_eq!(
+        left.map(|ids| ids.into_keys().collect::<Vec<_>>()),
+        Some(vec![own_archive]),
+        "the move destroyed a message that another client filed into Archive"
+    );
+}
+
+/// The same on the path of a server that refuses `Email/copy`. The first
+/// read is that of the refused copy.
+#[test]
+fn an_imported_original_that_changes_after_each_read_fails_the_move_and_stays() {
+    let accounts = Accounts::started_with(
+        MockServer::builder().refuse_email_copy("accountNotSupportedByMethod"),
+    );
+    let holds = [1, 2, 3, 4].map(|_| {
+        accounts
+            .fixture
+            .server
+            .hold_next_method_at("Email/get", HoldPoint::BeforeResponse)
+    });
+
+    let moved = thread::scope(|scope| {
+        let filing = Filing::moved(accounts.own_inbox.clone(), accounts.shared_archive.clone())
+            .into_other_account(OtherAccount::Shared(accounts.shared.clone()));
+        let sync = accounts.fixture.sync();
+        let (account_id, uid) = (&accounts.fixture.account_id, &accounts.uid);
+        let moved = scope.spawn(move || sync.transfer_as(account_id, uid, &filing));
+        for (count, hold) in holds.into_iter().enumerate() {
+            hold.wait_until_held(Duration::from_secs(5));
+            accounts.fixture.edit(|account| {
+                account.emails.transaction(|txn| {
+                    let mut email = txn.get(&accounts.uid).expect("the original").clone();
+                    email
+                        .keywords
+                        .get_or_insert_default()
+                        .insert(format!("$change{count}"), true);
+                    txn.update(&accounts.uid, email);
+                });
+            });
+            hold.release();
+        }
+        moved.join().unwrap()
+    });
+
+    let error = moved.expect_err("a move that sees a change after each read must fail");
+    assert!(
+        matches!(&error, SyncError::Client(client) if client.is_state_mismatch()),
+        "{error:?}"
+    );
+    let left = accounts.fixture.edit(|account| {
+        account
+            .emails
+            .get(&accounts.uid)
+            .and_then(|email| email.mailbox_ids.clone())
+    });
+    assert_eq!(
+        left.map(|ids| ids.into_keys().collect::<Vec<_>>()),
+        Some(vec![accounts.own_inbox.clone()]),
+        "a move that failed destroyed the original"
+    );
+}
