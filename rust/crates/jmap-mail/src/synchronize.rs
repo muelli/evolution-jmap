@@ -195,6 +195,29 @@ unsafe extern "C" fn synchronize_sync(
                     }
                     Ok(()) => {}
                 }
+                // The upload goes first: until it lands, the uid of the row names
+                // no message, so nothing can file it. The new row takes the
+                // pending filing over.
+                let mut landed = None;
+                match replay_append(folder, summary, &uid) {
+                    Ok(Some(new_uid)) => {
+                        // SAFETY: a live summary and a NUL-terminated uid.
+                        if remove_settled_row(summary, &uid)
+                            && let Ok(old_text) = uid.to_str()
+                        {
+                            changes.remove(old_text);
+                        }
+                        if let Ok(new_text) = new_uid.to_str() {
+                            changes.add(new_text);
+                        }
+                        landed = Some(new_uid);
+                    }
+                    Ok(None) => {}
+                    Err(problem) => {
+                        failure.get_or_insert(problem);
+                    }
+                }
+                let uid = landed.unwrap_or(uid);
                 // A pending filing (`crate::transfer`'s own offline queue)
                 // shares this walk and this work list: Camel marks a row
                 // `CAMEL_MESSAGE_FOLDER_FLAGGED` for either reason, and a row
@@ -213,27 +236,6 @@ unsafe extern "C" fn synchronize_sync(
                 }
                 if let Some(problem) = replay.failure {
                     failure.get_or_insert(problem);
-                }
-                // A pending append (`crate::append`'s own offline queue)
-                // shares this same walk and work list: the uid this row
-                // carries while the append is unsent is `push_row`'s one
-                // outright skip above.
-                match replay_append(folder, summary, &uid) {
-                    Ok(Some(new_uid)) => {
-                        // SAFETY: a live summary and a NUL-terminated uid.
-                        if remove_settled_row(summary, &uid)
-                            && let Ok(old_text) = uid.to_str()
-                        {
-                            changes.remove(old_text);
-                        }
-                        if let Ok(new_text) = new_uid.to_str() {
-                            changes.add(new_text);
-                        }
-                    }
-                    Ok(None) => {}
-                    Err(problem) => {
-                        failure.get_or_insert(problem);
-                    }
                 }
             }
 

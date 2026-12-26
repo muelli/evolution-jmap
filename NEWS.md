@@ -13,6 +13,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 `0.8.2-rc4` (2026-12-24) is the fourth.
 `0.8.2-rc5` (2026-12-26) is the fifth.
 
+- When you saved a message into a folder while offline, and moved it to
+  another folder before the reconnect, the message went into the Trash. Now
+  it goes into the folder that you moved it to. A copy made while offline
+  was missing in the second folder; now it is there.
 - A message that you put into a folder while offline was lost when its
   local copy could not be read at the reconnect, for example because
   Evolution had too many files open. Now it waits for the next try. After
