@@ -16,8 +16,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - When you saved a message into a folder while offline, and moved it to
   another folder before the reconnect, the message went into the Trash. Now
   it goes into the folder that you moved it to. A copy made while offline
-  was missing in the second folder; now it is there. Until the message is on
-  the server, a second move or copy of it gives an error.
+  was missing in the second folder; now it is there. While you are offline,
+  a second move or copy of that message gives an error until the first one
+  is on the server. Before, the second one replaced the first.
 - A message that you put into a folder while offline was lost when its
   local copy could not be read at the reconnect, for example because
   Evolution had too many files open. Now it waits for the next try. After
