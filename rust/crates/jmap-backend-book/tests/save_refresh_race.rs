@@ -1560,3 +1560,150 @@ fn a_failed_reconcile_load_still_lets_a_later_refresh_bring_the_remote_edit() {
         "the cache must not keep the copy of the save after a failed reconcile"
     );
 }
+
+#[test]
+fn a_relist_that_fails_after_the_listing_is_tried_again() {
+    let server = MockServer::builder().start();
+    let account_id = server.account_id();
+    let (book_id, contact_id) = server.with_account_mut(account_id.clone(), |account| {
+        let book = account.seed_address_book("Personal", true);
+        let id = account.contact_cards.alloc_id();
+        let mut card = ContactCard::simple(book.clone(), "Failed Reconcile", "f@example.com");
+        card.id = Some(id.clone());
+        card.uid = Some(format!("urn:example:card:{}", id.as_str()));
+        account.contact_cards.seed_with_id(id.clone(), card);
+        (book, id)
+    });
+
+    let backend = Arc::new(LiveBookBackend::new(&server, &book_id));
+    backend.refresh();
+    let v2_vcard = with_field(
+        &backend.cached_contact_vcard(contact_id.as_str()),
+        E_CONTACT_EMAIL_1,
+        "f@local.example",
+    );
+
+    let set_hold = server.hold_next_method("ContactCard/set");
+    let save_backend = Arc::clone(&backend);
+    let (save_tx, save_rx) = mpsc::channel();
+    let save_thread = thread::spawn(move || {
+        // SAFETY: keeps the GObject alive for the worker call.
+        unsafe { g_object_ref(save_backend.raw.cast()) };
+        let result = save_backend.modify_contact(&v2_vcard);
+        // SAFETY: releases the reference acquired above.
+        unsafe { g_object_unref(save_backend.raw.cast()) };
+        save_tx.send(result).expect("send save result");
+    });
+    set_hold.wait_until_held(WAIT);
+
+    let changes_hold = server.hold_next_method("ContactCard/changes");
+    let refresh_backend = Arc::clone(&backend);
+    let (refresh_tx, refresh_rx) = mpsc::channel();
+    let refresh_thread = thread::spawn(move || {
+        // SAFETY: keeps the GObject alive for the worker call.
+        unsafe { g_object_ref(refresh_backend.raw.cast()) };
+        refresh_backend.refresh();
+        // SAFETY: releases the reference acquired above.
+        unsafe { g_object_unref(refresh_backend.raw.cast()) };
+        refresh_tx.send(()).expect("send refresh result");
+    });
+    changes_hold.wait_until_held(WAIT);
+
+    let get_after_set = server.hold_next_method_at("ContactCard/get", HoldPoint::BeforeResponse);
+    let get_in_load = server.hold_next_method_at("ContactCard/get", HoldPoint::BeforeResponse);
+    set_hold.release();
+    get_after_set.wait_until_held(WAIT);
+    get_after_set.release();
+    get_in_load.wait_until_held(WAIT);
+    get_in_load.release();
+    assert!(save_rx.recv_timeout(Duration::from_millis(100)).is_err());
+
+    Client::connect(server.origin(), Credentials::none())
+        .expect("connect third-party")
+        .contact_update(
+            &account_id,
+            &contact_id,
+            json!({"notes": {"n1": {"note": "Remote v3 during the save"}}}),
+        )
+        .expect("third-party edit");
+
+    // The refresh reads v3. Then the reload of the reconcile fails once.
+    let refresh_get_hold = server.hold_next_method_at("ContactCard/get", HoldPoint::BeforeResponse);
+    changes_hold.release();
+    refresh_get_hold.wait_until_held(WAIT);
+    server.fail_next_method_with_status("ContactCard/get", 500);
+    refresh_get_hold.release();
+
+    refresh_rx.recv_timeout(WAIT).expect("refresh finishes");
+    save_rx
+        .recv_timeout(WAIT)
+        .expect("save finishes")
+        .expect("the save itself succeeded");
+    save_thread.join().expect("save thread joins");
+    refresh_thread.join().expect("refresh thread joins");
+
+    // Another connection holds the write lock: the relist lists, then its cache writes fail.
+    let locker = WriteLock::take(&backend.cache_dir().join("contacts.db"));
+    let failed = backend.refresh_with(ptr::null_mut());
+    assert!(
+        failed.is_err(),
+        "the refresh under the lock must fail: {failed:?}"
+    );
+    drop(locker);
+    backend.refresh();
+    let (email, note) = backend.cached_contact_fields(contact_id.as_str());
+    assert_eq!(email.as_deref(), Some("f@local.example"));
+    assert_eq!(
+        note.as_deref(),
+        Some("Remote v3 during the save"),
+        "the cache must not keep the copy of the save after a failed reconcile"
+    );
+}
+
+#[link(name = "sqlite3")]
+unsafe extern "C" {
+    fn sqlite3_open(filename: *const c_char, db: *mut *mut std::ffi::c_void) -> c_int;
+    fn sqlite3_exec(
+        db: *mut std::ffi::c_void,
+        sql: *const c_char,
+        callback: *const std::ffi::c_void,
+        arg: *mut std::ffi::c_void,
+        errmsg: *mut *mut c_char,
+    ) -> c_int;
+    fn sqlite3_close(db: *mut std::ffi::c_void) -> c_int;
+}
+
+/// A second SQLite connection that holds the write lock of a file until the drop.
+struct WriteLock(*mut std::ffi::c_void);
+
+impl WriteLock {
+    fn take(path: &std::path::Path) -> Self {
+        let path = CString::new(path.to_str().expect("utf8 path")).expect("cstring path");
+        let mut db = ptr::null_mut();
+        // SAFETY: valid NUL-terminated path and a writable out-parameter.
+        assert_eq!(
+            unsafe { sqlite3_open(path.as_ptr(), &mut db) },
+            0,
+            "sqlite3_open"
+        );
+        // SAFETY: `db` is open; the SQL is NUL-terminated; no callback.
+        let rc = unsafe {
+            sqlite3_exec(
+                db,
+                c"BEGIN IMMEDIATE".as_ptr(),
+                ptr::null(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+            )
+        };
+        assert_eq!(rc, 0, "BEGIN IMMEDIATE");
+        Self(db)
+    }
+}
+
+impl Drop for WriteLock {
+    fn drop(&mut self) {
+        // SAFETY: `self.0` is open; closing it also rolls back the transaction.
+        unsafe { sqlite3_close(self.0) };
+    }
+}

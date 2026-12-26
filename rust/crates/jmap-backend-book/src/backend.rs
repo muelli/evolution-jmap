@@ -60,8 +60,9 @@ use eds_sys::{
     e_book_backend_notify_update, e_book_backend_schedule_custom_operation,
     e_book_backend_set_writable, e_book_cache_get_contact, e_book_cache_get_contact_extra,
     e_book_cache_put_contact, e_book_cache_remove_contact, e_book_meta_backend_get_type,
-    e_book_meta_backend_ref_cache, e_book_meta_backend_refresh_sync, e_cache_get_filename,
-    e_cache_lock, e_cache_unlock, e_client_error_create, e_contact_field_name, e_contact_get_const,
+    e_book_meta_backend_ref_cache, e_book_meta_backend_refresh_sync,
+    e_book_meta_backend_set_sync_tag, e_cache_get_filename, e_cache_lock, e_cache_unlock,
+    e_client_error_create, e_contact_field_name, e_contact_get_const,
 };
 use gio_sys::{GCancellable, g_cancellable_cancel, g_cancellable_is_cancelled, g_cancellable_new};
 use glib_sys::{
@@ -107,9 +108,6 @@ pub struct JmapBookBackend {
     refresh_queued: AtomicBool,
     /// Monotonic counter incremented whenever a refresh fetches server state.
     refresh_generation: AtomicU64,
-    /// Whether the next refresh must list the whole address book, because a
-    /// reconcile could not write the server copy of a contact into the cache.
-    relist: AtomicBool,
     /// The cancellable of the push refreshes in the queue and in work.
     refresh_cancel: Slot<Mutex<Option<RefreshCancel>>>,
 }
@@ -418,64 +416,56 @@ unsafe extern "C" fn get_changes_sync(
 ) -> gboolean {
     // EDS calls this with the cache write lock held, and holds it until the refresh ends.
     held_updates::start(meta_backend as usize);
+    let mut list_instead = false;
     // SAFETY: as `connect_sync`.
     unsafe {
-        let relist = instance(meta_backend)
-            .is_some_and(|backend| backend.relist.swap(false, Ordering::AcqRel));
-        let mut list_instead = relist;
-        let reported = if relist {
-            tracing::debug!("a reconcile failed; listing the address book instead of the changes");
-            GTRUE
-        } else {
-            with_connection(
-                "get_changes_sync",
-                meta_backend,
-                cancellable,
-                error,
-                |sync, error| {
-                    list_instead = false;
-                    match ops::get_changes(
-                        sync,
-                        last_sync_tag,
-                        out_new_sync_tag,
-                        out_repeat,
-                        out_created_objects,
-                        out_modified_objects,
-                        out_removed_objects,
-                        error,
-                    ) {
-                        Outcome::Reported => {
-                            if let Some(backend) = instance(meta_backend) {
-                                backend.refresh_generation.fetch_add(1, Ordering::AcqRel);
-                            }
-                            if !out_modified_objects.is_null() && !(*out_modified_objects).is_null()
-                            {
-                                let list = *out_modified_objects;
-                                *out_modified_objects =
-                                    with_cached_extra(meta_backend, cancellable, list, |cached| {
-                                        let list = marshal::drop_cached(list, cached);
-                                        marshal::keep_versions(list, cached);
-                                        list
-                                    });
-                            }
-                            GTRUE
+        let reported = with_connection(
+            "get_changes_sync",
+            meta_backend,
+            cancellable,
+            error,
+            |sync, error| {
+                list_instead = false;
+                match ops::get_changes(
+                    sync,
+                    last_sync_tag,
+                    out_new_sync_tag,
+                    out_repeat,
+                    out_created_objects,
+                    out_modified_objects,
+                    out_removed_objects,
+                    error,
+                ) {
+                    Outcome::Reported => {
+                        if let Some(backend) = instance(meta_backend) {
+                            backend.refresh_generation.fetch_add(1, Ordering::AcqRel);
                         }
-                        Outcome::Failed => GFALSE,
-                        Outcome::ListInstead => {
-                            list_instead = true;
-                            GTRUE
+                        if !out_modified_objects.is_null() && !(*out_modified_objects).is_null() {
+                            let list = *out_modified_objects;
+                            *out_modified_objects =
+                                with_cached_extra(meta_backend, cancellable, list, |cached| {
+                                    let list = marshal::drop_cached(list, cached);
+                                    marshal::keep_versions(list, cached);
+                                    list
+                                });
                         }
+                        GTRUE
                     }
-                },
-            )
-        };
+                    Outcome::Failed => GFALSE,
+                    Outcome::ListInstead => {
+                        list_instead = true;
+                        GTRUE
+                    }
+                }
+            },
+        );
         if !list_instead {
             return reported;
         }
         // The parent lists the address book when the changes cannot be calculated.
         // It takes the connect lock of EDS. A sign-in holds that lock and waits for
         // the session lock, so chain up only after `with_connection` released it.
-        let listed = match parent_class().and_then(|class| class.get_changes_sync) {
+        match parent_class().and_then(|class| class.get_changes_sync) {
             Some(chain_up) => chain_up(
                 meta_backend,
                 last_sync_tag,
@@ -489,14 +479,7 @@ unsafe extern "C" fn get_changes_sync(
                 error,
             ),
             None => fail_offline(error),
-        };
-        if relist
-            && listed == GFALSE
-            && let Some(backend) = instance(meta_backend)
-        {
-            backend.relist.store(true, Ordering::Release);
         }
-        listed
     }
 }
 
@@ -860,10 +843,12 @@ unsafe fn reconcile_saved_contacts(
                 }
             }
         }
-        e_cache_unlock(cache.cast(), E_CACHE_UNLOCK_COMMIT);
-        if failed && let Some(backend) = instance(meta_backend) {
-            backend.relist.store(true, Ordering::Release);
+        if failed {
+            // No sync tag makes the next refresh list the whole address book.
+            // Clear it under the lock, so that a refresh in work cannot store a tag after it.
+            e_book_meta_backend_set_sync_tag(meta_backend, ptr::null());
         }
+        e_cache_unlock(cache.cast(), E_CACHE_UNLOCK_COMMIT);
 
         for (uid, contact) in updated {
             e_book_backend_notify_update(meta_backend.cast(), contact);
