@@ -35,7 +35,9 @@ use eds_sys::{
     CamelDataCache, camel_data_cache_get, camel_data_cache_new, camel_data_cache_remove,
     camel_data_cache_set_expire_enabled,
 };
-use gio_sys::{g_io_stream_close, g_io_stream_get_input_stream};
+use gio_sys::{
+    G_IO_ERROR_NOT_FOUND, g_io_error_quark, g_io_stream_close, g_io_stream_get_input_stream,
+};
 use glib_sys::{GError, GFALSE, g_clear_error};
 use jmap_backend_core::owned::Owned;
 use jmap_backend_core::trampoline::log_critical;
@@ -67,6 +69,11 @@ pub struct PendingAppendCache {
 unsafe impl Send for PendingAppendCache {}
 // SAFETY: as for `Send` above.
 unsafe impl Sync for PendingAppendCache {}
+
+/// The entry of a queued append exists, but it did not read. It holds the
+/// reason.
+#[derive(Debug)]
+pub struct Unreadable(pub String);
 
 impl PendingAppendCache {
     /// Opens (and creates) the store under `directory`, or returns `None`.
@@ -125,10 +132,14 @@ impl PendingAppendCache {
         write_entry(&cache, PENDING_APPEND, &key, source, uid)
     }
 
-    /// The bytes stored under `uid`, or `None` if there are none, or if they
-    /// cannot be read.
-    pub fn load(&self, uid: &str) -> Option<Vec<u8>> {
-        let key = self.key(uid)?;
+    /// The bytes stored under `uid`, or `None` if there are none.
+    ///
+    /// An empty entry counts as none, because `store` writes all or nothing.
+    /// An entry that does not read is [`Unreadable`]: a later try can work.
+    pub fn load(&self, uid: &str) -> Result<Option<Vec<u8>>, Unreadable> {
+        let Some(key) = self.key(uid) else {
+            return Ok(None);
+        };
         let cache = self.lock();
 
         let mut error: *mut GError = ptr::null_mut();
@@ -144,11 +155,21 @@ impl PendingAppendCache {
                 &mut error,
             ))
         }) else {
-            // A miss (no file) is the usual result before an upload
-            // succeeds, so no log. The GError must still be cleared.
-            // SAFETY: as above.
-            unsafe { g_clear_error(&mut error) };
-            return None;
+            // SAFETY: `error` is NULL or the owned GError of the failed call,
+            // cleared once after its last use.
+            return unsafe {
+                // The only error of Camel's own here is an empty entry.
+                let gone = error.as_ref().is_some_and(|error| {
+                    error.domain != g_io_error_quark() || error.code == G_IO_ERROR_NOT_FOUND
+                });
+                let detail = describe(error);
+                g_clear_error(&mut error);
+                if gone {
+                    Ok(None)
+                } else {
+                    Err(Unreadable(detail))
+                }
+            };
         };
         // SAFETY: as above.
         unsafe { g_clear_error(&mut error) };
@@ -164,6 +185,8 @@ impl PendingAppendCache {
         }
 
         source
+            .map(Some)
+            .ok_or_else(|| Unreadable("the read stopped before the end".to_owned()))
     }
 
     /// Removes the entry for `uid`, once the upload it held has either
