@@ -36,6 +36,9 @@
 //! failure for one message tells nothing about the next message.
 //!
 //! A message that another client destroyed is not a failure. Its row is removed.
+//! A server can also answer `notFound` for a message that it still lists. Thus
+//! the walk first forgets the state of the folder (`forget_saved_state`). The
+//! next refresh lists the mailbox in full and brings such a row back.
 //!
 //! ## Row removal
 //!
@@ -87,7 +90,7 @@ use crate::changes::Changes;
 use crate::connect::StoreError;
 use crate::folder::{JmapFolder, parent_store};
 use crate::message_info::pending_filing;
-use crate::refresh::{Origin, settle_origin};
+use crate::refresh::{Origin, forget_saved_state, settle_origin};
 use crate::summary::remove_settled_row;
 
 /// Installs the folder's expunge vfunc on a class whose first member is a
@@ -245,7 +248,15 @@ pub(crate) unsafe fn expunge_folder(
             // In both cases the folder does not contain it, so remove the row.
             Ok(()) | Err(StoreError::NoMessage(_)) => {
                 // SAFETY: a live summary and a NUL-terminated uid.
-                if unsafe { remove_settled_row(summary, &uid) } {
+                let removed = unsafe {
+                    // The state leaves the disk before the row, for a crash
+                    // between the two.
+                    if gone.is_err() {
+                        forget_saved_state(summary);
+                    }
+                    remove_settled_row(summary, &uid)
+                };
+                if removed {
                     changes.remove(text);
                 }
             }
