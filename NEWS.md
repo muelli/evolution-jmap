@@ -12,6 +12,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 `0.8.2-rc3` (2026-12-22) is the third.
 `0.8.2-rc4` (2026-12-24) is the fourth.
 
+- A very large `COUNT` or `BYDAY` number in the time zone rule of an
+  invitation no longer overflows. Before, the time of the event could be
+  wrong by the offset of that rule.
 - When you pressed OK in the Change dialog of the Sharing page with no
   change, a share for free/busy only became full read access, and a share
   for your own events only became access to all events. Now an unchanged

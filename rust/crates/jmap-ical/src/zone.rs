@@ -142,7 +142,8 @@ fn rule_onsets(rule: &str, start: &str, from: i64, year: i64) -> Option<Vec<i64>
     // The frequency is yearly, so COUNT and UNTIL limit years directly.
     let last = [
         Some(year),
-        count.map(|count| start_year + count - 1),
+        // COUNT comes from the sender: the sum must not overflow.
+        count.map(|count| start_year.saturating_add(count - 1)),
         until_year,
     ]
     .into_iter()
@@ -244,10 +245,21 @@ impl Day {
             false => length + 1 + day,
         };
         let day = match self {
-            Self::Nth(nth, wanted) => match nth.signum() {
-                1 => 1 + (wanted - weekday(year, month, 1)).rem_euclid(7) + 7 * (nth - 1),
-                _ => length - (weekday(year, month, length) - wanted).rem_euclid(7) + 7 * (nth + 1),
-            },
+            // The sender controls `nth`: a week offset that overflows is a day that never falls.
+            Self::Nth(nth, wanted) => {
+                let first = match nth.signum() {
+                    1 => 1 + (wanted - weekday(year, month, 1)).rem_euclid(7),
+                    _ => length - (weekday(year, month, length) - wanted).rem_euclid(7),
+                };
+                let weeks = nth - nth.signum();
+                match weeks
+                    .checked_mul(7)
+                    .and_then(|days| first.checked_add(days))
+                {
+                    Some(day) => day,
+                    None => return Falls::Never,
+                }
+            }
             Self::WeekdayAmong(wanted, dates) => {
                 let mut days = dates.iter().map(|date| of_month(*date)).filter(|day| {
                     (1..=length).contains(day) && weekday(year, month, *day) == *wanted
