@@ -41,6 +41,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `from_mailbox_id` returns an error and changes nothing if the server gives
   the source without `mailboxIds`. Before, it destroyed the source, also when
   the source was in other mailboxes.
+- `Client::transfer_email_between_accounts` with `delete_original` destroys
+  the source with `ifInState` of its read (RFC 8620 Section 5.3). If an email
+  of the source account changes after the read, the client reads again. After
+  three reads it returns the `stateMismatch` error and keeps the source.
+  Before, it destroyed the source also when another client had put it into a
+  second mailbox after the read.
 
 ## [0.9.0] - 2026-12-22
 
