@@ -1443,3 +1443,102 @@ fn changes_keep_a_remote_edit_that_follows_an_own_save() {
         vec![event_id.as_str().to_owned()]
     );
 }
+
+#[test]
+fn a_failed_reconcile_load_still_lets_a_later_refresh_bring_the_remote_edit() {
+    let server = MockServer::builder().start();
+    let account_id = server.account_id();
+    let (calendar_id, event_id) = server.with_account_mut(account_id.clone(), |account| {
+        let cal = account.seed_calendar("Personal", true);
+        let id = account.calendar_events.alloc_id();
+        let mut ev = CalendarEvent::simple(
+            cal.clone(),
+            "Failed Reconcile",
+            "2026-01-23T10:00:00",
+            "PT1H",
+        );
+        ev.id = Some(id.clone());
+        ev.uid = Some(id.to_string());
+        account.calendar_events.seed_with_id(id.clone(), ev);
+        (cal, id)
+    });
+
+    let backend = Arc::new(LiveCalBackend::new(&server, &calendar_id));
+    backend.refresh();
+    let v1_ical = backend.cached_component_ical(event_id.as_str());
+    let v2_ical = v1_ical.replace("SUMMARY:Failed Reconcile", "SUMMARY:Failed Reconcile (v2)");
+
+    let set_hold = server.hold_next_method("CalendarEvent/set");
+    let save_backend = Arc::clone(&backend);
+    let (save_tx, save_rx) = mpsc::channel();
+    let save_thread = thread::spawn(move || {
+        // SAFETY: keeps the GObject alive for the worker call.
+        unsafe { g_object_ref(save_backend.raw.cast()) };
+        let result = save_backend.modify_event(&v2_ical);
+        // SAFETY: releases the reference acquired above.
+        unsafe { g_object_unref(save_backend.raw.cast()) };
+        save_tx.send(result).expect("send save result");
+    });
+
+    set_hold.wait_until_held(WAIT);
+
+    let changes_hold = server.hold_next_method("CalendarEvent/changes");
+    let refresh_backend = Arc::clone(&backend);
+    let (refresh_tx, refresh_rx) = mpsc::channel();
+    let refresh_thread = thread::spawn(move || {
+        // SAFETY: keeps the GObject alive for the worker call.
+        unsafe { g_object_ref(refresh_backend.raw.cast()) };
+        refresh_backend.refresh();
+        // SAFETY: releases the reference acquired above.
+        unsafe { g_object_unref(refresh_backend.raw.cast()) };
+        refresh_tx.send(()).expect("send refresh result");
+    });
+
+    changes_hold.wait_until_held(WAIT);
+
+    let get_after_set = server.hold_next_method_at("CalendarEvent/get", HoldPoint::BeforeResponse);
+    let get_in_load = server.hold_next_method_at("CalendarEvent/get", HoldPoint::BeforeResponse);
+    set_hold.release();
+
+    get_after_set.wait_until_held(WAIT);
+    get_after_set.release();
+    get_in_load.wait_until_held(WAIT);
+    get_in_load.release();
+
+    assert!(save_rx.recv_timeout(Duration::from_millis(100)).is_err());
+
+    Client::connect(server.origin(), Credentials::none())
+        .expect("connect third-party")
+        .event_update(
+            &account_id,
+            &event_id,
+            json!({"description": "Remote v3 during the save"}),
+        )
+        .expect("third-party edit");
+
+    // The refresh reads v3. Then the reload of the reconcile fails once.
+    let refresh_get_hold =
+        server.hold_next_method_at("CalendarEvent/get", HoldPoint::BeforeResponse);
+    changes_hold.release();
+
+    refresh_get_hold.wait_until_held(WAIT);
+    server.fail_next_method_with_status("CalendarEvent/get", 500);
+    refresh_get_hold.release();
+
+    refresh_rx.recv_timeout(WAIT).expect("refresh finishes");
+    let save_result = save_rx
+        .recv_timeout(WAIT)
+        .expect("save finishes")
+        .expect("save itself succeeded before reconcile error");
+    assert!(save_result.is_some());
+    save_thread.join().expect("save thread joins");
+    refresh_thread.join().expect("refresh thread joins");
+
+    backend.refresh();
+    let ical = backend.cached_component_ical(event_id.as_str());
+    assert!(ical.contains("SUMMARY:Failed Reconcile (v2)"), "{ical}");
+    assert!(
+        ical.contains("Remote v3 during the save"),
+        "the cache must not keep the copy of the save after a failed reconcile: {ical}"
+    );
+}
