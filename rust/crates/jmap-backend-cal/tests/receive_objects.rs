@@ -7,25 +7,30 @@
 //! Covers offline failure (`ensure_connected_sync`), plain `PUBLISH` and
 //! no-`METHOD` imports (must not send scheduling mail), accepted `REQUEST`
 //! invitations (must reply only to the organizer), and `DISABLE_ITIP_MESSAGE`
-//! suppression.
+//! suppression. An accept while a refresh stores the server copy gives one event.
 
 use std::ffi::CString;
 use std::ptr;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
 
 use eds_sys::{
-    E_CAL_OPERATION_FLAG_DISABLE_ITIP_MESSAGE, E_CAL_OPERATION_FLAG_NONE,
+    E_CACHE_EXCLUDE_DELETED, E_CAL_OPERATION_FLAG_DISABLE_ITIP_MESSAGE, E_CAL_OPERATION_FLAG_NONE,
     E_SOURCE_EXTENSION_AUTHENTICATION, E_SOURCE_EXTENSION_CALENDAR, E_SOURCE_EXTENSION_SECURITY,
-    EBackend, ECalBackend, ECalBackendSync, ECalMetaBackend, ECalOperationFlags,
-    I_CAL_VEVENT_COMPONENT, e_backend_set_online, e_cal_backend_set_writable, e_cal_cache_new,
-    e_cal_meta_backend_set_cache, e_source_authentication_set_host,
-    e_source_authentication_set_port, e_source_get_extension, e_source_security_set_secure,
+    EBackend, ECache, ECalBackend, ECalBackendSync, ECalMetaBackend, ECalOperationFlags,
+    I_CAL_VEVENT_COMPONENT, e_backend_set_online, e_cache_get_count, e_cal_backend_set_writable,
+    e_cal_cache_new, e_cal_meta_backend_refresh_sync, e_cal_meta_backend_set_cache,
+    e_source_authentication_set_host, e_source_authentication_set_port, e_source_get_extension,
+    e_source_security_set_secure,
 };
 use glib_sys::{GError, GFALSE, GTRUE, g_error_free};
 use gobject_sys::{g_object_new, g_object_unref, g_type_class_peek};
 use jmap_backend_cal::backend::{JmapCalBackend, JmapCalBackendClass};
 use jmap_backend_core::source::OwnedSource;
 use jmap_backend_core::subclass::register_static;
-use jmap_cal_sync::CalSync;
+use jmap_cal_sync::{CalSync, Itip};
+use jmap_client::transport::{HttpRequest, HttpResponse, Transport, TransportError, UreqTransport};
 use jmap_client::{Client, Credentials};
 use jmap_mock::MockServer;
 use jmap_proto::Id;
@@ -360,5 +365,140 @@ fn receive_objects_keeps_all_day_series_with_utc_until_all_day() {
     assert!(
         !reloaded.contains("UNTIL=20261209T"),
         "reloaded RRULE must not carry a time in UNTIL: {reloaded}"
+    );
+}
+
+/// A step that the test runs once inside the window.
+type Hook = Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>;
+
+/// Runs `hook` once, before the first `CalendarEvent` call after `armed` is set.
+struct BeforeEventCall {
+    inner: UreqTransport,
+    armed: Arc<AtomicBool>,
+    hook: Hook,
+}
+
+impl Transport for BeforeEventCall {
+    fn execute(&self, request: HttpRequest<'_>) -> Result<HttpResponse, TransportError> {
+        let event_call = request
+            .body
+            .is_some_and(|body| String::from_utf8_lossy(body).contains("\"CalendarEvent/"));
+        if event_call && self.armed.swap(false, Ordering::SeqCst) {
+            let hook = self.hook.lock().unwrap().take();
+            if let Some(hook) = hook {
+                hook();
+            }
+        }
+        self.inner.execute(request)
+    }
+}
+
+/// The server delivers an invitation to the calendar of a guest. The guest
+/// accepts it from the mail before the cache has the server copy. A refresh
+/// stores the server copy after the backend read the cache and before the
+/// save. The calendar must still hold one event, on the server and in the cache.
+#[test]
+fn an_invitation_accepted_while_a_refresh_stores_the_server_copy_gives_one_event() {
+    const UID: &str = "refresh-window@example.com";
+    let (server, calendar) = server_with_calendar();
+    let armed = Arc::new(AtomicBool::new(false));
+    let hook: Hook = Arc::new(Mutex::new(None));
+    let client = Client::builder()
+        .transport(BeforeEventCall {
+            inner: UreqTransport::default(),
+            armed: Arc::clone(&armed),
+            hook: Arc::clone(&hook),
+        })
+        .connect(server.origin(), Credentials::none())
+        .expect("client connect");
+    let backend = LiveCalBackend::new(&server, &calendar);
+    let sync =
+        CalSync::new(client, server.account_id(), calendar.clone()).with_server_scheduling(true);
+    // SAFETY: `backend.raw` is a live `JmapCalBackend`.
+    unsafe { (*backend.raw.cast::<JmapCalBackend>()).store_connection(sync) };
+    backend.refresh();
+    assert!(backend.cached_components().is_empty());
+
+    // The copy that the server delivers: the guest has not answered yet.
+    let delivered = request_invitation(UID).replace(
+        &format!("PARTSTAT=ACCEPTED;CN=Olga:{OLGA}"),
+        &format!("PARTSTAT=NEEDS-ACTION;CN=Olga:{OLGA}"),
+    );
+    let seeder = Client::connect(server.origin(), Credentials::none()).expect("client connect");
+    CalSync::new(seeder, server.account_id(), calendar.clone())
+        .save_component_with(&delivered, None, Itip::Received { reply: false })
+        .expect("the server copy is stored");
+
+    let raw = backend.raw as usize;
+    let cache = backend.cache as usize;
+    let in_window = Arc::new(AtomicUsize::new(usize::MAX));
+    let seen = Arc::clone(&in_window);
+    *hook.lock().unwrap() = Some(Box::new(move || {
+        let refresh = thread::spawn(move || {
+            let mut error: *mut GError = ptr::null_mut();
+            // SAFETY: the test keeps the backend and its cache alive until the receive returns.
+            unsafe {
+                let ok = e_cal_meta_backend_refresh_sync(
+                    raw as *mut ECalMetaBackend,
+                    ptr::null_mut(),
+                    &mut error,
+                );
+                assert_no_gerror(error, "refresh in the window");
+                assert_eq!(ok, GTRUE, "refresh in the window failed");
+                e_cache_get_count(
+                    cache as *mut ECache,
+                    E_CACHE_EXCLUDE_DELETED,
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                )
+            }
+        });
+        let count = refresh.join().expect("the refresh thread");
+        seen.store(count as usize, Ordering::SeqCst);
+    }));
+    armed.store(true, Ordering::SeqCst);
+
+    let error = receive_objects(
+        backend.raw,
+        &request_invitation(UID),
+        E_CAL_OPERATION_FLAG_NONE,
+    );
+    assert_no_gerror(error, "receive_objects REQUEST");
+    assert_eq!(
+        in_window.load(Ordering::SeqCst),
+        1,
+        "the refresh in the window did not store the server copy"
+    );
+
+    let on_server = event_uids_on_server(&server)
+        .into_iter()
+        .filter(|uid| uid == UID)
+        .count();
+    assert_eq!(on_server, 1, "the server holds the event more than once");
+    let cached = backend.cached_components();
+    assert_eq!(
+        cached.len(),
+        1,
+        "the cache holds more than one event: {cached:?}"
+    );
+    let text = cached
+        .values()
+        .next()
+        .expect("one cached event")
+        .replace("\r\n ", "")
+        .replace("\n ", "");
+    let olga = text
+        .lines()
+        .find(|line| line.starts_with("ATTENDEE") && line.ends_with(OLGA))
+        .expect("the guest is in the cached event");
+    assert!(
+        olga.contains("PARTSTAT=ACCEPTED"),
+        "the cache lost the answer: {text}"
+    );
+    backend.refresh();
+    assert_eq!(
+        backend.cached_components().len(),
+        1,
+        "a second refresh adds an event"
     );
 }
