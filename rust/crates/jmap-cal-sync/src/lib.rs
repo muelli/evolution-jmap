@@ -1227,21 +1227,26 @@ impl CalSync {
     /// also holds it. `None` when no other calendar holds it, or when the read
     /// fails: then the caller destroys the event.
     fn leave_other_calendars(&self, uid: &str) -> Option<Result<(), SyncError>> {
-        match self.leave_other_calendars_once(uid)? {
+        let event = self.fetch(uid).ok()?;
+        match self.leave_calendar_of(uid, &event)? {
             // Another client took the event out of the other calendar after
             // the read, so the patch left it in no calendar. Read again.
             Err(SyncError::Client(jmap_client::Error::Set(refusal)))
                 if refusal.error_type == jmap_proto::error::set::INVALID_PROPERTIES =>
             {
-                self.leave_other_calendars_once(uid)
+                match self.fetch(uid) {
+                    Ok(event) => self.leave_calendar_of(uid, &event),
+                    Err(SyncError::NotFound(_)) => None,
+                    // The other calendar can still hold the event: keep the refusal.
+                    Err(_) => Some(Err(SyncError::Client(jmap_client::Error::Set(refusal)))),
+                }
             }
             result => Some(result),
         }
     }
 
-    /// One read and one patch of [`CalSync::leave_other_calendars`].
-    fn leave_other_calendars_once(&self, uid: &str) -> Option<Result<(), SyncError>> {
-        let event = self.fetch(uid).ok()?;
+    /// One patch of [`CalSync::leave_other_calendars`], from the read `event`.
+    fn leave_calendar_of(&self, uid: &str, event: &CalendarEvent) -> Option<Result<(), SyncError>> {
         let calendar_ids = event.calendar_ids.as_ref()?;
         if !calendar_ids
             .iter()

@@ -427,6 +427,57 @@ fn removing_an_event_that_another_client_takes_out_of_the_other_calendar_destroy
     );
 }
 
+/// The server refuses the patch for another reason, and the
+/// second read fails. The event stays in the other calendar.
+#[test]
+fn a_failed_read_after_another_refusal_keeps_the_event_in_the_other_calendar() {
+    let fixture = Fixture::start();
+    let id = fixture.seed(&fixture.ours, "Standup", "2026-01-15T09:00:00");
+    fixture.patch(
+        &id,
+        json!({
+            "calendarIds": {fixture.ours.to_string(): true, fixture.theirs.to_string(): true},
+            "participants": {"p0": {
+                "@type": "Participant",
+                "name": "Guest",
+                "calendarAddress": "mailto:guest@example.com",
+                "roles": {"attendee": true},
+            }},
+        }),
+    );
+    fixture
+        .server
+        .state()
+        .lock()
+        .unwrap()
+        .calendar_max_participants_per_event = Some(0);
+    let sync = fixture.sync();
+
+    let hold = fixture.server.hold_next_method("CalendarEvent/set");
+    let removed = std::thread::scope(|scope| {
+        let remove = scope.spawn(|| sync.remove_component(id.as_str()));
+        hold.wait_until_held(std::time::Duration::from_secs(10));
+        fixture
+            .server
+            .fail_next_method_with_status("CalendarEvent/get", 500);
+        hold.release();
+        remove.join().unwrap()
+    });
+
+    assert!(removed.is_err(), "the delete must report the refusal");
+    // The old code leaves the simulated failure unused: read twice.
+    let get = || {
+        fixture
+            .client()
+            .event_get(&fixture.account_id, std::slice::from_ref(&id))
+    };
+    let left = get().or_else(|_| get()).unwrap().list;
+    assert!(
+        !left.is_empty(),
+        "the event was destroyed, but the other calendar still held it"
+    );
+}
+
 /// A `false` entry names no calendar that holds the event (RFC 8620 1.5 has
 /// only `true` values). The delete destroys the event.
 #[test]
