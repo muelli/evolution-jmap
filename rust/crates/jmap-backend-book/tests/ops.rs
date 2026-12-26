@@ -463,7 +463,7 @@ fn removing_a_contact_destroys_it_on_the_server() {
     let mut error: *mut GError = ptr::null_mut();
     unsafe {
         assert_eq!(
-            ops::remove_contact(&fixture.sync(), uid.as_ptr(), &mut error),
+            ops::remove_contact(&fixture.sync(), uid.as_ptr(), &mut None, &mut error),
             GTRUE
         );
         assert!(error.is_null());
@@ -477,7 +477,7 @@ fn removing_nothing_is_an_invalid_argument_not_a_null_dereference() {
     let mut error: *mut GError = ptr::null_mut();
 
     unsafe {
-        let ok = ops::remove_contact(&fixture.sync(), ptr::null(), &mut error);
+        let ok = ops::remove_contact(&fixture.sync(), ptr::null(), &mut None, &mut error);
         assert_eq!(ok, GFALSE);
         assert_error(
             &mut error,
@@ -1175,7 +1175,10 @@ fn ops_report_errors_when_server_connection_fails() {
         glib_sys::g_clear_error(&mut error);
 
         // 5. remove_contact fails
-        assert_eq!(ops::remove_contact(&sync, uid.as_ptr(), &mut error), GFALSE);
+        assert_eq!(
+            ops::remove_contact(&sync, uid.as_ptr(), &mut None, &mut error),
+            GFALSE
+        );
         assert!(!error.is_null());
         glib_sys::g_clear_error(&mut error);
 

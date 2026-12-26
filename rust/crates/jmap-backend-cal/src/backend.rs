@@ -15,19 +15,21 @@ use eds_sys::{
     E_CACHE_ERROR_NOT_FOUND, E_CACHE_LOCK_WRITE, E_CACHE_UNLOCK_COMMIT,
     E_CAL_CLIENT_ERROR_OBJECT_NOT_FOUND, E_CAL_OBJ_MOD_ALL, E_CAL_OBJ_MOD_THIS,
     E_CAL_OPERATION_FLAG_DISABLE_ITIP_MESSAGE, E_CLIENT_ERROR_REPOSITORY_OFFLINE,
-    E_SOURCE_EXTENSION_AUTHENTICATION, EBackend, ECalBackend, ECalBackendSync, ECalCache,
-    ECalComponent, ECalMetaBackend, ECalMetaBackendClass, ECalObjModType, ECalOperationFlags,
-    EConflictResolution, EDataCal, ENamedParameters, EOfflineState, ESourceAuthentication,
-    ESourceAuthenticationResult, GTlsCertificateFlags, I_CAL_ANY_COMPONENT, I_CAL_ANY_PROPERTY,
-    I_CAL_ATTACH_PROPERTY, I_CAL_METHOD_CANCEL, I_CAL_METHOD_NONE, I_CAL_METHOD_PUBLISH,
-    I_CAL_METHOD_REPLY, I_CAL_METHOD_REQUEST, I_CAL_RECURRENCEID_PROPERTY,
-    I_CAL_VCALENDAR_COMPONENT, I_CAL_VEVENT_COMPONENT, I_CAL_X_PROPERTY, ICalComponent,
-    e_backend_get_source, e_cache_error_quark, e_cache_lock, e_cache_unlock,
-    e_cal_backend_get_registry, e_cal_backend_set_writable, e_cal_backend_sync_modify_objects,
-    e_cal_backend_user_declined, e_cal_cache_get_component, e_cal_cache_get_component_extra,
-    e_cal_cache_get_components_by_uid_as_string, e_cal_cache_search_with_callback,
-    e_cal_client_error_create, e_cal_component_clone, e_cal_component_get_as_string,
-    e_cal_component_get_icalcomponent, e_cal_component_get_uid, e_cal_component_has_attachments,
+    E_OFFLINE_STATE_LOCALLY_DELETED, E_SOURCE_EXTENSION_AUTHENTICATION, EBackend, ECalBackend,
+    ECalBackendSync, ECalCache, ECalComponent, ECalMetaBackend, ECalMetaBackendClass,
+    ECalObjModType, ECalOperationFlags, EConflictResolution, EDataCal, ENamedParameters,
+    EOfflineState, ESourceAuthentication, ESourceAuthenticationResult, GTlsCertificateFlags,
+    I_CAL_ANY_COMPONENT, I_CAL_ANY_PROPERTY, I_CAL_ATTACH_PROPERTY, I_CAL_METHOD_CANCEL,
+    I_CAL_METHOD_NONE, I_CAL_METHOD_PUBLISH, I_CAL_METHOD_REPLY, I_CAL_METHOD_REQUEST,
+    I_CAL_RECURRENCEID_PROPERTY, I_CAL_VCALENDAR_COMPONENT, I_CAL_VEVENT_COMPONENT,
+    I_CAL_X_PROPERTY, ICalComponent, e_backend_get_source, e_cache_error_quark, e_cache_lock,
+    e_cache_unlock, e_cal_backend_get_registry, e_cal_backend_notify_error,
+    e_cal_backend_set_writable, e_cal_backend_sync_modify_objects, e_cal_backend_user_declined,
+    e_cal_cache_get_component, e_cal_cache_get_component_as_string,
+    e_cal_cache_get_component_extra, e_cal_cache_get_components_by_uid_as_string,
+    e_cal_cache_get_offline_state, e_cal_cache_search_with_callback, e_cal_client_error_create,
+    e_cal_component_clone, e_cal_component_get_as_string, e_cal_component_get_icalcomponent,
+    e_cal_component_get_uid, e_cal_component_has_attachments,
     e_cal_meta_backend_ensure_connected_sync, e_cal_meta_backend_get_type,
     e_cal_meta_backend_info_free, e_cal_meta_backend_inline_local_attachments_sync,
     e_cal_meta_backend_process_changes_sync, e_cal_meta_backend_ref_cache,
@@ -38,8 +40,8 @@ use eds_sys::{
     e_util_free_nullable_object_slist, e_util_generate_uid, i_cal_component_as_ical_string,
     i_cal_component_clone, i_cal_component_get_first_component, i_cal_component_get_first_property,
     i_cal_component_get_method, i_cal_component_get_next_component,
-    i_cal_component_get_next_property, i_cal_component_get_uid, i_cal_component_isa,
-    i_cal_component_new_from_string, i_cal_component_new_vcalendar,
+    i_cal_component_get_next_property, i_cal_component_get_summary, i_cal_component_get_uid,
+    i_cal_component_isa, i_cal_component_new_from_string, i_cal_component_new_vcalendar,
     i_cal_component_remove_property, i_cal_component_set_uid, i_cal_component_take_component,
     i_cal_component_take_property, i_cal_property_clone, i_cal_property_get_x_name, time_t,
 };
@@ -62,6 +64,7 @@ use jmap_backend_core::instance::zeroed_box;
 use jmap_backend_core::marshal::{dup_string, extension_if_present, read_string, take_string};
 pub use jmap_backend_core::meta::MetaState;
 use jmap_backend_core::oauth2::{access_token, source_uses_oauth2};
+use jmap_backend_core::owned::Owned;
 use jmap_backend_core::poison::{read, write};
 use jmap_backend_core::push::{self, PushRefresh};
 use jmap_backend_core::retry::retry_on_authentication_failure;
@@ -705,20 +708,97 @@ unsafe extern "C" fn remove_component_sync(
     _conflict_resolution: EConflictResolution,
     uid: *const gchar,
     _extra: *const gchar,
-    _object: *const gchar,
+    object: *const gchar,
     opflags: ECalOperationFlags,
     cancellable: *mut GCancellable,
     error: *mut *mut GError,
 ) -> gboolean {
     // SAFETY: Follows safety requirements of connect_sync.
     unsafe {
-        with_connection(
+        let mut refused = None;
+        let removed = with_connection(
             "remove_component_sync",
             meta_backend,
             cancellable,
             error,
-            |sync, error| ops::remove_component(sync, uid, scheduling::itip(opflags), error),
-        )
+            |sync, error| {
+                ops::remove_component(sync, uid, scheduling::itip(opflags), &mut refused, error)
+            },
+        );
+        // EDS stops the upload of the offline changes at a refusal, and then asks for no changes.
+        if let Some(reason) = refused
+            && removed == GFALSE
+            && guard("restore_refused_removal", false, || {
+                restore_refused_removal(meta_backend, uid, object, &reason, cancellable)
+            })
+        {
+            g_clear_error(error);
+            return GTRUE;
+        }
+        removed
+    }
+}
+
+/// Puts the server copy of an event back into the cache after the server
+/// refused to delete it, and tells the user.
+///
+/// Does nothing and returns false unless the deletion waited in the cache for
+/// this upload. Then `object` is the deleted event.
+///
+/// # Safety
+///
+/// All pointers must satisfy the contract of `remove_component_sync`.
+unsafe fn restore_refused_removal(
+    meta_backend: *mut ECalMetaBackend,
+    uid: *const gchar,
+    object: *const gchar,
+    reason: &str,
+    cancellable: *mut GCancellable,
+) -> bool {
+    // SAFETY: a live backend and valid or NULL strings, by the contract of this
+    // function. `cache` and `component` are references that this function owns.
+    unsafe {
+        let Some(uid_text) = read_string(uid) else {
+            return false;
+        };
+        let Some(cache) = Owned::from_raw(e_cal_meta_backend_ref_cache(meta_backend)) else {
+            return false;
+        };
+        let state = e_cal_cache_get_offline_state(
+            cache.as_ptr(),
+            uid,
+            ptr::null(),
+            cancellable,
+            ptr::null_mut(),
+        );
+        if state != E_OFFLINE_STATE_LOCALLY_DELETED {
+            return false;
+        }
+        reconcile_components(
+            meta_backend,
+            std::slice::from_ref(&uid_text),
+            ptr::null_mut(),
+            cancellable,
+        );
+        // `object` can be a changed occurrence, so take the title of the series from the cache.
+        let mut cached: *mut gchar = ptr::null_mut();
+        e_cal_cache_get_component_as_string(
+            cache.as_ptr(),
+            uid,
+            ptr::null(),
+            &mut cached,
+            cancellable,
+            ptr::null_mut(),
+        );
+        let title = take_string(cached)
+            .or_else(|| read_string(object))
+            .and_then(|ical| Owned::from_raw(marshal::component_from_ical(&ical)))
+            .and_then(|component| read_string(i_cal_component_get_summary(component.as_ptr())))
+            .filter(|title| !title.is_empty())
+            .unwrap_or(uid_text);
+        let message = cstring_lossy(&ops::removal_refused(&title, reason));
+        e_cal_backend_notify_error(meta_backend.cast(), message.as_ptr());
+        true
     }
 }
 
@@ -1756,10 +1836,26 @@ unsafe fn reconcile_saved_components(
                 link = (*link).next;
             }
         }
-        if uids.is_empty() {
-            return;
-        }
+        reconcile_components(meta_backend, &uids, new_components, cancellable);
+    }
+}
 
+/// Puts the server copy of each event in `uids` into the cache, the views and `new_components`.
+///
+/// # Safety
+///
+/// As [`reconcile_saved_components`].
+unsafe fn reconcile_components(
+    meta_backend: *mut ECalMetaBackend,
+    uids: &[String],
+    new_components: *mut *mut GSList,
+    cancellable: *mut GCancellable,
+) {
+    if uids.is_empty() {
+        return;
+    }
+    // SAFETY: All EDS/GLib calls operate on valid pointers checked non-NULL before use.
+    unsafe {
         let cache = e_cal_meta_backend_ref_cache(meta_backend);
         if cache.is_null() {
             return;
@@ -1771,7 +1867,7 @@ unsafe fn reconcile_saved_components(
         let mut failed = false;
 
         e_cache_lock(cache.cast(), E_CACHE_LOCK_WRITE);
-        for uid in &uids {
+        for uid in uids {
             match load_component_for_reconcile(meta_backend, uid, cancellable) {
                 Ok(Some(info)) => modified_infos.push(info),
                 Ok(None) => removed_uids.push(uid.clone()),

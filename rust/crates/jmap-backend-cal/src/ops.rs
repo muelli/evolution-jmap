@@ -11,7 +11,8 @@ use eds_sys::{
 };
 use glib_sys::{GError, GFALSE, GSList, GTRUE, gboolean, gchar};
 use jmap_backend_core::error::{
-    cstring_lossy, fail_bool, fail_invalid, invalid_arg_gerror, out_of_sync_gerror, set_raw_gerror,
+    cstring_lossy, fail_bool, fail_invalid, invalid_arg_gerror, out_of_sync_gerror,
+    refusal as refused_by_server, set_raw_gerror,
 };
 use jmap_backend_core::i18n::{translate, translate_with};
 pub use jmap_backend_core::marshal::on_conflict;
@@ -435,6 +436,8 @@ pub unsafe fn save_component(
 
 /// Destroys a component for `remove_component_sync`.
 ///
+/// `refused` gets the reason if the server refused the removal and a later try cannot succeed.
+///
 /// # Safety
 ///
 /// Follows safety requirements of [`list_existing`]. `uid` must be null or point to a valid NUL-terminated string.
@@ -442,6 +445,7 @@ pub unsafe fn remove_component(
     sync: &CalSync,
     uid: *const gchar,
     itip: Itip,
+    refused: &mut Option<String>,
     error: *mut *mut GError,
 ) -> gboolean {
     let account_id = sync.account_id().as_str();
@@ -490,6 +494,11 @@ pub unsafe fn remove_component(
                 ?failure,
                 "removing component failed"
             );
+            *refused = match &failure {
+                SyncError::Client(failure) => refused_by_server(failure).map(str::to_owned),
+                SyncError::Unscheduled(reason) => Some(unscheduled(reason)),
+                _ => None,
+            };
             // SAFETY: `error` is NULL or a valid `GError **`, by this function's contract.
             unsafe { fail_bool(error, &failure, to_gerror) }
         }
@@ -533,6 +542,15 @@ pub unsafe fn answer(
         // SAFETY: `error` is NULL or a valid `GError **`, by this function's contract.
         Err(failure) => unsafe { fail_bool(error, &failure, to_gerror) },
     }
+}
+
+/// The message for a deletion made offline that the server refused with `reason`.
+pub(crate) fn removal_refused(title: &str, reason: &str) -> String {
+    translate_with(
+        // TRANSLATORS: shown when an event that the user deleted offline is back in the calendar. %1$s is the title of the event and %2$s is the reason from the server.
+        c"The server did not delete the event “%1$s”: %2$s",
+        &[title, reason],
+    )
 }
 
 /// Allocates a `GError` for `failure`, mapping `NotFound` to `E_CAL_CLIENT_ERROR_OBJECT_NOT_FOUND`.
