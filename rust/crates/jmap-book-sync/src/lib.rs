@@ -276,7 +276,9 @@ impl BookSync {
             parsed_base,
             &mut card,
         )?;
-        if let Some(Ok(base_card)) = &base_card {
+        if let Some(Ok(base_card)) = &mut base_card {
+            // Give the base the server keys first, so that an edit uses the keys of another client.
+            patch::rekey_to_base(&resolved, base_card);
             patch::rekey_to_base(base_card, &mut card);
         }
         let mut patch = match (base, base_card) {
