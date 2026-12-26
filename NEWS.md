@@ -13,6 +13,11 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 `0.8.2-rc4` (2026-12-24) is the fourth.
 `0.8.2-rc5` (2026-12-26) is the fifth.
 
+- A message that you put into a folder while offline was lost when its
+  local copy could not be read at the reconnect, for example because
+  Evolution had too many files open. Now it waits for the next try. After
+  a crash during the upload, the local entry could stay in the folder next
+  to the uploaded message for good. Now the next refresh removes it.
 - When you moved a message into another account while another program filed
   it into a second folder, the move deleted the message in the second folder
   too. Now the message stays in the second folder.

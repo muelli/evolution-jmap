@@ -67,6 +67,7 @@ mod common;
 
 use std::collections::BTreeMap;
 use std::ffi::{CStr, CString};
+use std::path::Path;
 use std::ptr;
 
 use common::Account;
@@ -333,6 +334,14 @@ impl Fixture {
             ok
         };
         (ok != GFALSE, error)
+    }
+
+    /// Connects the store again after `drop_connection`.
+    fn reconnect(&self) {
+        let client =
+            Client::connect(self.server.origin(), Credentials::none()).expect("connected again");
+        self.account
+            .connect(MailSync::new(client, self.server.account_id()));
     }
 
     /// Removes the mailbox the way another client would.
@@ -1452,6 +1461,70 @@ fn a_queued_append_whose_bytes_are_gone_gives_up_without_failing_the_synchronise
         vec![local_uid],
         "the row itself stays in the folder under its synthetic uid"
     );
+}
+
+/// A crash after the upload can leave the local row on disk with no bytes. No
+/// delta names the local uid, so only a full listing removes the row.
+#[test]
+fn a_queued_append_whose_bytes_are_gone_leaves_at_the_next_refresh() {
+    let fixture = Fixture::start();
+    fixture.refresh();
+    fixture.account.jmap().drop_connection();
+
+    let appended = fixture.append_straight(&Message::parsed(MESSAGE), ptr::null_mut());
+    appended.expect_ok();
+    let local_uid = appended.reported().expect("a queued append reports a uid");
+    fixture.lose_pending_append_bytes(&local_uid);
+    fixture.reconnect();
+
+    let (ok, error) = fixture.synchronize();
+    assert!(ok && error.is_null(), "the synchronise failed");
+    fixture.refresh();
+
+    assert_eq!(
+        listed(fixture.archive),
+        Vec::<String>::new(),
+        "the row with no message stays after a refresh"
+    );
+}
+
+/// A failed read, for example with no free file descriptor, does not mean that
+/// the bytes are gone. They are the only copy of the message.
+#[test]
+fn a_queued_append_whose_bytes_do_not_read_once_lands_at_the_next_synchronise() {
+    let fixture = Fixture::start();
+    fixture.refresh();
+    fixture.account.jmap().drop_connection();
+
+    let appended = fixture.append_straight(&Message::parsed(MESSAGE), ptr::null_mut());
+    appended.expect_ok();
+    let local_uid = appended.reported().expect("a queued append reports a uid");
+    let store = Path::new(&fixture.account.cache_dir()).join("pending-append");
+    let entry = std::fs::read_dir(store)
+        .expect("the store of the queued appends")
+        .map(|bucket| bucket.expect("a bucket").path().join(&local_uid))
+        .find(|path| path.exists())
+        .expect("the stored bytes");
+    let aside = entry.with_extension("aside");
+    std::fs::rename(&entry, &aside).expect("the entry moves aside");
+    // A link to itself fails to open with ELOOP, also for root.
+    std::os::unix::fs::symlink(&entry, &entry).expect("a link to itself");
+    fixture.reconnect();
+
+    let (ok, error) = fixture.synchronize();
+    assert!(ok && error.is_null(), "the synchronise failed");
+    assert_eq!(
+        fixture.pending_append(&local_uid),
+        Some(fixture.archive_id.clone()),
+        "a failed read dropped the queued message"
+    );
+
+    std::fs::remove_file(&entry).expect("the link goes");
+    std::fs::rename(&aside, &entry).expect("the entry moves back");
+    let (ok, error) = fixture.synchronize();
+    assert!(ok && error.is_null(), "the second synchronise failed");
+    let landed = fixture.only();
+    assert_eq!(listed(fixture.archive), vec![landed.uid.to_string()]);
 }
 
 /// `message_info::report`'s out-parameter is documented optional: a caller
