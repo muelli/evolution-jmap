@@ -19,6 +19,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - When you deleted an event while another program added it to a second
   calendar, the event was deleted from both calendars. Now it stays in the
   second calendar.
+- When you deleted a contact while another program put it into a second
+  address book, the contact was deleted from both address books. Now it
+  stays in the second address book.
 - A contact or an event that has a NUL character in a text on the server
   could not be changed: each save failed with the message that it changed
   on the server. Now the save works.
