@@ -35,9 +35,9 @@ pub mod transport;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Mutex, PoisonError};
 
-use jmap_client::Client;
+use jmap_client::{Client, expect_destroyed};
 use jmap_proto::mail::{Email, EmailImport, EmailQueryFilter, EmailSubmissionQueryFilter, Mailbox};
-use jmap_proto::methods::{Comparator, Filter, QueryRequest, QueryResponse};
+use jmap_proto::methods::{Comparator, Filter, QueryRequest, QueryResponse, SetRequest};
 use jmap_proto::session::{CAPABILITY_CORE, CAPABILITY_MAIL};
 use jmap_proto::{Id, State, UtcDate};
 
@@ -928,15 +928,11 @@ impl MailSync {
             )
         };
 
-        let original = self
-            .client
-            .email_get(
-                account,
-                std::slice::from_ref(uid),
-                Some(&["id", "keywords", "receivedAt", "mailboxIds"]),
-            )?
-            .pop()
-            .ok_or_else(|| SyncError::NoSuchMessage(uid.clone()))?;
+        let (original, state) = self.email_with_state_as(
+            account,
+            uid,
+            &["id", "keywords", "receivedAt", "mailboxIds"],
+        )?;
         // A move destroys an original that is in no other mailbox. Without
         // `mailboxIds`, that choice cannot be made, so nothing is changed.
         if filing.out_of_mailbox().is_some() && original.mailbox_ids.is_none() {
@@ -944,6 +940,10 @@ impl MailSync {
                 "Email/get returned {uid} without mailboxIds"
             )));
         }
+        let filed = filing
+            .out_of_mailbox()
+            .map(|_| filed_mailboxes(uid, &original))
+            .transpose()?;
 
         let mut copy = Email::new()
             .with_id(uid.clone())
@@ -984,26 +984,66 @@ impl MailSync {
             }
         };
 
-        if let Some(out_of) = filing.out_of_mailbox() {
-            let elsewhere = original
-                .mailbox_ids
-                .as_ref()
-                .is_some_and(|ids| ids.keys().any(|id| id != out_of));
-            let removed = match elsewhere {
-                true => self
-                    .client
-                    .email_update(account, uid, mailboxes::out_of(out_of)),
-                false => self.client.email_destroy(account, uid),
+        if let (Some(out_of), Some(filed)) = (filing.out_of_mailbox(), filed) {
+            self.remove_original_as(account, uid, out_of, filed, state)?;
+        }
+        Ok(Some(arrived))
+    }
+
+    /// Takes the original of a move out of `out_of`. `filed` and `state` are
+    /// the mailboxes of the original and the `Email` state of one read.
+    ///
+    /// An original in no other mailbox is destroyed with `ifInState` of the
+    /// read (RFC 8620 5.3). Thus a mailbox that another client adds after the
+    /// read keeps the message. On `stateMismatch` this reads again, at most
+    /// [`DESTROY_TRIES`] reads in total; after the last one, it gives the
+    /// error and destroys nothing.
+    fn remove_original_as(
+        &self,
+        account: &Id,
+        uid: &Id,
+        out_of: &Id,
+        mut filed: BTreeSet<Id>,
+        mut state: State,
+    ) -> Result<(), SyncError> {
+        let mut reads = 1;
+        loop {
+            // Another client took the original out of the mailbox first.
+            if !filed.contains(out_of) {
+                return Ok(());
+            }
+            let removed = if filed.iter().any(|id| id != out_of) {
+                self.client
+                    .email_update(account, uid, mailboxes::out_of(out_of))
+            } else {
+                let request = SetRequest::<Email>::new(account.clone())
+                    .destroy(uid.clone())
+                    .if_in_state(state.clone());
+                self.client
+                    .email_set(&request)
+                    .and_then(|response| expect_destroyed(&response, uid))
             };
             match removed {
-                Ok(()) => {}
+                Ok(()) => return Ok(()),
                 // Another client removed the original first: the move is done.
                 Err(jmap_client::Error::Set(error))
-                    if error.error_type == jmap_proto::error::set::NOT_FOUND => {}
+                    if error.error_type == jmap_proto::error::set::NOT_FOUND =>
+                {
+                    return Ok(());
+                }
+                // A message changed after the read. The original can be in a
+                // second mailbox now, so read again.
+                Err(error) if error.is_state_mismatch() && reads < DESTROY_TRIES => {
+                    reads += 1;
+                    (filed, state) = match self.message_mailboxes_with_state_as(account, uid) {
+                        Ok(read) => read,
+                        Err(SyncError::NoSuchMessage(_)) => return Ok(()),
+                        Err(error) => return Err(error),
+                    };
+                }
                 Err(error) => return Err(error.into()),
             }
         }
-        Ok(Some(arrived))
     }
 
     /// The answer to an `alreadyExists` refusal of `Email/copy`: the account
@@ -1201,29 +1241,42 @@ impl MailSync {
     /// this function refuses it, as `identity_for` refuses an identity without
     /// an id. It does not count the value as membership or as absence.
     fn message_mailboxes_as(&self, account: &Id, uid: &Id) -> Result<BTreeSet<Id>, SyncError> {
-        let found = self.client.email_get(
+        self.message_mailboxes_with_state_as(account, uid)
+            .map(|(filed, _)| filed)
+    }
+
+    /// [`MailSync::message_mailboxes_as`] with the `Email` state of the read.
+    fn message_mailboxes_with_state_as(
+        &self,
+        account: &Id,
+        uid: &Id,
+    ) -> Result<(BTreeSet<Id>, State), SyncError> {
+        let (email, state) = self.email_with_state_as(account, uid, &[mailboxes::MAILBOX_IDS])?;
+        Ok((filed_mailboxes(uid, &email)?, state))
+    }
+
+    /// Reads the message `uid` with `properties`, and the `Email` state of
+    /// the read. One id is one request, so the state is that of this read.
+    fn email_with_state_as(
+        &self,
+        account: &Id,
+        uid: &Id,
+        properties: &[&str],
+    ) -> Result<(Email, State), SyncError> {
+        let response = self.client.get_chunked(
+            &[CAPABILITY_CORE, CAPABILITY_MAIL],
+            "Email/get",
             account,
             std::slice::from_ref(uid),
-            Some(&[mailboxes::MAILBOX_IDS]),
+            Some(properties),
+            |email: &Email| email.id.as_ref(),
         )?;
-        let email = found
+        let email = response
+            .list
             .into_iter()
             .find(|email| email.id.as_ref() == Some(uid))
             .ok_or_else(|| SyncError::NoSuchMessage(uid.clone()))?;
-        email
-            .mailbox_ids
-            .unwrap_or_default()
-            .into_iter()
-            .map(|(id, filed)| {
-                if filed {
-                    Ok(id)
-                } else {
-                    Err(SyncError::protocol(format!(
-                        "Email/get returned {uid} with a false-valued mailboxIds entry for {id}"
-                    )))
-                }
-            })
-            .collect()
+        Ok((email, response.state))
     }
 
     /// Puts a message that the caller holds into a mailbox
@@ -2151,6 +2204,31 @@ fn message_id_of(source: &[u8]) -> Option<String> {
 /// The maximum number of ids in one `Email/get` from this client, for all
 /// server limits.
 const MAX_OBJECTS_PER_GET: usize = 500;
+
+/// The reads of a move for the original: at most this many `Email/get`
+/// calls before a destroy that keeps failing on `stateMismatch` gives its
+/// error. The `Email` state changes with each new message in the
+/// account, so a busy account can miss more than once.
+const DESTROY_TRIES: u32 = 3;
+
+/// The mailboxes of `email` (`uid`). A false-valued `mailboxIds` entry is a
+/// protocol violation (RFC 8621 4.1.1), and no write is safe to select from it.
+fn filed_mailboxes(uid: &Id, email: &Email) -> Result<BTreeSet<Id>, SyncError> {
+    email
+        .mailbox_ids
+        .iter()
+        .flatten()
+        .map(|(id, filed)| {
+            if *filed {
+                Ok(id.clone())
+            } else {
+                Err(SyncError::protocol(format!(
+                    "Email/get returned {uid} with a false-valued mailboxIds entry for {id}"
+                )))
+            }
+        })
+        .collect()
+}
 
 #[cfg(test)]
 mod tests {
