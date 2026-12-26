@@ -449,11 +449,10 @@ unsafe extern "C" fn get_changes_sync(
     error: *mut *mut GError,
 ) -> gboolean {
     // SAFETY: Follows safety requirements of connect_sync.
-    let relist = unsafe { instance(meta_backend) }
-        .is_some_and(|backend| backend.relist.swap(false, Ordering::AcqRel));
-    let mut list_instead = relist;
-    // SAFETY: Follows safety requirements of connect_sync.
     unsafe {
+        let relist = instance(meta_backend)
+            .is_some_and(|backend| backend.relist.swap(false, Ordering::AcqRel));
+        let mut list_instead = relist;
         let reported = if relist {
             tracing::debug!("a reconcile failed; listing the calendar instead of the changes");
             GTRUE
