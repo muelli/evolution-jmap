@@ -390,6 +390,43 @@ fn removing_an_event_that_another_client_moved_keeps_it() {
     );
 }
 
+/// Another client takes the event out of the other calendar after the read
+/// and before the patch. The server refuses an event with no calendar, so the
+/// delete reads again and destroys the event.
+#[test]
+fn removing_an_event_that_another_client_takes_out_of_the_other_calendar_destroys_it() {
+    let fixture = Fixture::start();
+    let id = fixture.seed(&fixture.ours, "Standup", "2026-01-15T09:00:00");
+    fixture.patch(
+        &id,
+        json!({"calendarIds": {fixture.ours.to_string(): true, fixture.theirs.to_string(): true}}),
+    );
+    let sync = fixture.sync();
+
+    let hold = fixture.server.hold_next_method("CalendarEvent/set");
+    let removed = std::thread::scope(|scope| {
+        let remove = scope.spawn(|| sync.remove_component(id.as_str()));
+        hold.wait_until_held(std::time::Duration::from_secs(10));
+        fixture.patch(
+            &id,
+            json!({ format!("calendarIds/{}", fixture.theirs): null }),
+        );
+        hold.release();
+        remove.join().unwrap()
+    });
+
+    removed.expect("the delete must succeed");
+    assert!(
+        fixture
+            .client()
+            .event_get(&fixture.account_id, std::slice::from_ref(&id))
+            .unwrap()
+            .list
+            .is_empty(),
+        "the event is still on the server"
+    );
+}
+
 /// A `false` entry names no calendar that holds the event (RFC 8620 1.5 has
 /// only `true` values). The delete destroys the event.
 #[test]
