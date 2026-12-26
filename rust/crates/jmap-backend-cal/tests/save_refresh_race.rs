@@ -302,6 +302,27 @@ impl LiveCalBackend {
         }
     }
 
+    /// Runs one refresh; gives the error text of a failure.
+    fn try_refresh(&self) -> Result<(), String> {
+        let mut error: *mut GError = ptr::null_mut();
+        // SAFETY: live backend and writable error out-parameter.
+        let ok = unsafe { e_cal_meta_backend_refresh_sync(self.raw, ptr::null_mut(), &mut error) };
+        if error.is_null() {
+            return if ok == GTRUE {
+                Ok(())
+            } else {
+                Err("no error set".to_owned())
+            };
+        }
+        // SAFETY: EDS sets a valid GError with a NUL-terminated message.
+        let message = unsafe { CStr::from_ptr((*error).message) }
+            .to_string_lossy()
+            .into_owned();
+        // SAFETY: the error is ours to free.
+        unsafe { g_error_free(error) };
+        Err(message)
+    }
+
     fn refresh(&self) {
         let mut error: *mut GError = ptr::null_mut();
         let ok = unsafe { e_cal_meta_backend_refresh_sync(self.raw, ptr::null_mut(), &mut error) };
@@ -1541,4 +1562,159 @@ fn a_failed_reconcile_load_still_lets_a_later_refresh_bring_the_remote_edit() {
         ical.contains("Remote v3 during the save"),
         "the cache must not keep the copy of the save after a failed reconcile: {ical}"
     );
+}
+
+#[test]
+fn a_relist_that_fails_after_the_listing_is_tried_again() {
+    let server = MockServer::builder().start();
+    let account_id = server.account_id();
+    let (calendar_id, event_id) = server.with_account_mut(account_id.clone(), |account| {
+        let cal = account.seed_calendar("Personal", true);
+        let id = account.calendar_events.alloc_id();
+        let mut ev = CalendarEvent::simple(
+            cal.clone(),
+            "Failed Reconcile",
+            "2026-01-23T10:00:00",
+            "PT1H",
+        );
+        ev.id = Some(id.clone());
+        ev.uid = Some(id.to_string());
+        account.calendar_events.seed_with_id(id.clone(), ev);
+        (cal, id)
+    });
+
+    let backend = Arc::new(LiveCalBackend::new(&server, &calendar_id));
+    backend.refresh();
+    let v1_ical = backend.cached_component_ical(event_id.as_str());
+    let v2_ical = v1_ical.replace("SUMMARY:Failed Reconcile", "SUMMARY:Failed Reconcile (v2)");
+
+    let set_hold = server.hold_next_method("CalendarEvent/set");
+    let save_backend = Arc::clone(&backend);
+    let (save_tx, save_rx) = mpsc::channel();
+    let save_thread = thread::spawn(move || {
+        // SAFETY: keeps the GObject alive for the worker call.
+        unsafe { g_object_ref(save_backend.raw.cast()) };
+        let result = save_backend.modify_event(&v2_ical);
+        // SAFETY: releases the reference acquired above.
+        unsafe { g_object_unref(save_backend.raw.cast()) };
+        save_tx.send(result).expect("send save result");
+    });
+
+    set_hold.wait_until_held(WAIT);
+
+    let changes_hold = server.hold_next_method("CalendarEvent/changes");
+    let refresh_backend = Arc::clone(&backend);
+    let (refresh_tx, refresh_rx) = mpsc::channel();
+    let refresh_thread = thread::spawn(move || {
+        // SAFETY: keeps the GObject alive for the worker call.
+        unsafe { g_object_ref(refresh_backend.raw.cast()) };
+        refresh_backend.refresh();
+        // SAFETY: releases the reference acquired above.
+        unsafe { g_object_unref(refresh_backend.raw.cast()) };
+        refresh_tx.send(()).expect("send refresh result");
+    });
+
+    changes_hold.wait_until_held(WAIT);
+
+    let get_after_set = server.hold_next_method_at("CalendarEvent/get", HoldPoint::BeforeResponse);
+    let get_in_load = server.hold_next_method_at("CalendarEvent/get", HoldPoint::BeforeResponse);
+    set_hold.release();
+
+    get_after_set.wait_until_held(WAIT);
+    get_after_set.release();
+    get_in_load.wait_until_held(WAIT);
+    get_in_load.release();
+
+    assert!(save_rx.recv_timeout(Duration::from_millis(100)).is_err());
+
+    Client::connect(server.origin(), Credentials::none())
+        .expect("connect third-party")
+        .event_update(
+            &account_id,
+            &event_id,
+            json!({"description": "Remote v3 during the save"}),
+        )
+        .expect("third-party edit");
+
+    // The refresh reads v3. Then the reload of the reconcile fails once.
+    let refresh_get_hold =
+        server.hold_next_method_at("CalendarEvent/get", HoldPoint::BeforeResponse);
+    changes_hold.release();
+
+    refresh_get_hold.wait_until_held(WAIT);
+    server.fail_next_method_with_status("CalendarEvent/get", 500);
+    refresh_get_hold.release();
+
+    refresh_rx.recv_timeout(WAIT).expect("refresh finishes");
+    let save_result = save_rx
+        .recv_timeout(WAIT)
+        .expect("save finishes")
+        .expect("save itself succeeded before reconcile error");
+    assert!(save_result.is_some());
+    save_thread.join().expect("save thread joins");
+    refresh_thread.join().expect("refresh thread joins");
+
+    // Another connection holds the write lock: the relist lists, then its cache writes fail.
+    let locker = WriteLock::take(&backend._dir.0.join("cache.db"));
+    let failed = backend.try_refresh();
+    assert!(
+        failed.is_err(),
+        "the refresh under the lock must fail: {failed:?}"
+    );
+    drop(locker);
+    backend.refresh();
+    let ical = backend.cached_component_ical(event_id.as_str());
+    assert!(ical.contains("SUMMARY:Failed Reconcile (v2)"), "{ical}");
+    assert!(
+        ical.contains("Remote v3 during the save"),
+        "the cache must not keep the copy of the save after a failed reconcile: {ical}"
+    );
+}
+
+#[link(name = "sqlite3")]
+unsafe extern "C" {
+    fn sqlite3_open(filename: *const c_char, db: *mut *mut std::ffi::c_void) -> c_int;
+    fn sqlite3_exec(
+        db: *mut std::ffi::c_void,
+        sql: *const c_char,
+        callback: *const std::ffi::c_void,
+        arg: *mut std::ffi::c_void,
+        errmsg: *mut *mut c_char,
+    ) -> c_int;
+    fn sqlite3_close(db: *mut std::ffi::c_void) -> c_int;
+}
+
+/// A second SQLite connection that holds the write lock of a file until the drop.
+struct WriteLock(*mut std::ffi::c_void);
+
+impl WriteLock {
+    fn take(path: &std::path::Path) -> Self {
+        let path = CString::new(path.to_str().expect("utf8 path")).expect("cstring path");
+        let mut db = ptr::null_mut();
+        // SAFETY: valid NUL-terminated path and a writable out-parameter.
+        assert_eq!(
+            unsafe { sqlite3_open(path.as_ptr(), &mut db) },
+            0,
+            "sqlite3_open"
+        );
+        // SAFETY: `db` is open; the SQL is NUL-terminated; no callback.
+        let rc = unsafe {
+            sqlite3_exec(
+                db,
+                c"BEGIN IMMEDIATE".as_ptr(),
+                ptr::null(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+            )
+        };
+        assert_eq!(rc, 0, "BEGIN IMMEDIATE");
+        Self(db)
+    }
+}
+
+impl Drop for WriteLock {
+    fn drop(&mut self) {
+        // SAFETY: `self.0` is open; closing it also rolls back the transaction.
+        unsafe { sqlite3_close(self.0) };
+    }
 }
