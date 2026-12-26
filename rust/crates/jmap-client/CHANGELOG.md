@@ -47,6 +47,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   three reads it returns the `stateMismatch` error and keeps the source.
   Before, it destroyed the source also when another client had put it into a
   second mailbox after the read.
+- `Client::transfer_email_between_accounts` with `delete_original` reads the
+  source again when the server refuses to take it out of `from_mailbox_id`.
+  If another client took the source out of its other mailbox, the client
+  destroys the source. Before, the transfer failed after the import and the
+  email was in the two accounts.
 
 ## [0.9.0] - 2026-12-22
 

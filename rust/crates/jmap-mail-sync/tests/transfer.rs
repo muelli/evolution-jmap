@@ -718,6 +718,122 @@ fn a_mailbox_another_client_adds_during_the_import_keeps_the_original() {
     );
 }
 
+/// The same as with `Email/copy`, on the path of a server that refuses it:
+/// another client takes the original out of its second mailbox during the
+/// import. The move reads again and destroys the original.
+#[test]
+fn an_original_another_client_takes_out_of_its_other_mailbox_during_the_import_is_destroyed() {
+    let accounts = Accounts::started_with(
+        MockServer::builder().refuse_email_copy("accountNotSupportedByMethod"),
+    );
+    let own_archive = accounts.fixture.seed_mailbox("Archive", None);
+    accounts.fixture.edit(|account| {
+        account
+            .emails
+            .get_mut(&accounts.uid)
+            .expect("the seeded message")
+            .mailbox_ids = Some(
+            [
+                (accounts.own_inbox.clone(), true),
+                (own_archive.clone(), true),
+            ]
+            .into_iter()
+            .collect(),
+        );
+    });
+    let hold = accounts
+        .fixture
+        .server
+        .hold_next_method_at("Email/import", HoldPoint::BeforeResponse);
+
+    let moved = thread::scope(|scope| {
+        let filing = Filing::moved(accounts.own_inbox.clone(), accounts.shared_archive.clone())
+            .into_other_account(OtherAccount::Shared(accounts.shared.clone()));
+        let sync = accounts.fixture.sync();
+        let (account_id, uid) = (&accounts.fixture.account_id, &accounts.uid);
+        let moved = scope.spawn(move || sync.transfer_as(account_id, uid, &filing));
+        hold.wait_until_held(Duration::from_secs(5));
+        accounts.fixture.edit(|account| {
+            account.emails.transaction(|txn| {
+                let mut email = txn.get(&accounts.uid).expect("the original").clone();
+                email
+                    .mailbox_ids
+                    .get_or_insert_default()
+                    .remove(&own_archive);
+                txn.update(&accounts.uid, email);
+            });
+        });
+        hold.release();
+        moved.join().unwrap()
+    });
+
+    let calls = accounts.calls();
+    let arrived = moved.unwrap_or_else(|error| {
+        panic!("the move left the message in the two accounts: {error}; calls: {calls:?}")
+    });
+    assert!(
+        !accounts.own_has(&accounts.uid),
+        "the move removes the original; calls: {calls:?}"
+    );
+    assert!(
+        accounts.shared_email(&arrived).is_some(),
+        "the copy is there"
+    );
+}
+
+/// On the path of a server that refuses `Email/copy`: a refused update of an
+/// original whose mailboxes did not change fails the move with that refusal,
+/// and the original stays in its two mailboxes.
+#[test]
+fn a_refused_update_of_an_imported_original_in_two_mailboxes_fails_the_move() {
+    let accounts = Accounts::started_with(
+        MockServer::builder().refuse_email_copy("accountNotSupportedByMethod"),
+    );
+    let own_archive = accounts.fixture.seed_mailbox("Archive", None);
+    let both = [
+        (accounts.own_inbox.clone(), true),
+        (own_archive.clone(), true),
+    ];
+    accounts.fixture.edit(|account| {
+        account
+            .emails
+            .get_mut(&accounts.uid)
+            .expect("the seeded message")
+            .mailbox_ids = Some(both.iter().cloned().collect());
+    });
+    accounts
+        .fixture
+        .server
+        .fail_next_email_set_update(accounts.uid.clone(), jmap_proto::error::set::FORBIDDEN);
+
+    let filing = Filing::moved(accounts.own_inbox.clone(), accounts.shared_archive.clone())
+        .into_other_account(OtherAccount::Shared(accounts.shared.clone()));
+    let error = accounts
+        .fixture
+        .sync()
+        .transfer_as(&accounts.fixture.account_id, &accounts.uid, &filing)
+        .expect_err("a forbidden update of the original must fail the move");
+
+    let calls = accounts.calls();
+    assert!(
+        error
+            .to_string()
+            .contains(jmap_proto::error::set::FORBIDDEN),
+        "the error is the refusal of the server, not {error}; calls: {calls:?}"
+    );
+    let left = accounts.fixture.edit(|account| {
+        account
+            .emails
+            .get(&accounts.uid)
+            .and_then(|email| email.mailbox_ids.clone())
+    });
+    assert_eq!(
+        left,
+        Some(both.into_iter().collect()),
+        "the original is still in its two mailboxes; calls: {calls:?}"
+    );
+}
+
 /// The same on the path of a server that refuses `Email/copy`. The first
 /// read is that of the refused copy.
 #[test]
