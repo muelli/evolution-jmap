@@ -62,6 +62,8 @@ use crate::folder_info::c_string;
 /// The uids one listing moved, owned until Camel has been shown them.
 pub struct Changes {
     info: *mut CamelFolderChangeInfo,
+    /// The uids whose row stays because Camel could not delete it on disk.
+    kept: Vec<String>,
 }
 
 impl Changes {
@@ -70,7 +72,10 @@ impl Changes {
         // SAFETY: no arguments; the allocation is owned by this value from here
         // until `drop`.
         let info = unsafe { camel_folder_change_info_new() };
-        Self { info }
+        Self {
+            info,
+            kept: Vec::new(),
+        }
     }
 
     /// Records a uid that was not in the folder before.
@@ -95,6 +100,16 @@ impl Changes {
     pub fn remove(&mut self, uid: &str) {
         // SAFETY: as above.
         unsafe { camel_folder_change_info_remove_uid(self.info, c_string(uid).as_ptr()) };
+    }
+
+    /// Records a uid whose row must go but stays, because its delete on disk failed.
+    pub fn keep(&mut self, uid: &str) {
+        self.kept.push(uid.to_owned());
+    }
+
+    /// The uids of [`Changes::keep`]. A refresh with one stores no state.
+    pub fn kept(&self) -> &[String] {
+        &self.kept
     }
 
     /// Records a uid whose row is still there and reads differently.

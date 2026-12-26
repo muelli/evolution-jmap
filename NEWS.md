@@ -12,6 +12,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 `0.8.2-rc3` (2026-12-22) is the third.
 `0.8.2-rc4` (2026-12-24) is the fourth.
 
+- A message that was removed on the server came back after a restart
+  when the local mail cache could not delete it, for example while
+  another program held the cache open. Now the next refresh removes it.
 - A change of the access of a delegate on the Delegates page also wrote
   the two other kinds of access, as they were when the page opened. A
   share that you made on the Sharing page after that was lost. Now only
