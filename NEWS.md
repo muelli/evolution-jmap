@@ -12,6 +12,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 `0.8.2-rc3` (2026-12-22) is the third.
 `0.8.2-rc4` (2026-12-24) is the fourth.
 
+- A contact or an event that has a NUL character in a text on the server
+  could not be changed: each save failed with the message that it changed
+  on the server. Now the save works.
 - A change of the access of a delegate on the Delegates page also wrote
   the two other kinds of access, as they were when the page opened. A
   share that you made on the Sharing page after that was lost. Now only
