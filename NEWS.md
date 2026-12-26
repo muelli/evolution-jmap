@@ -49,6 +49,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - When the server said that a message you expunged does not exist, but
   still listed it, the message stayed away from the folder for good. Now
   the next refresh shows it again.
+- After a crash during a refresh, or after you expunged or moved a message
+  that was already gone on the server, a restart without a connection could
+  not open the folder. Now the folder opens with the messages in the cache.
 - A contact or an event that has a NUL character in a text on the server
   could not be changed: each save failed with the message that it changed
   on the server. Now the save works.
