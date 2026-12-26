@@ -407,3 +407,87 @@ fn the_removal_of_a_phone_keeps_the_phones_of_a_remote_client() {
         assert_eq!(numbers, ["+41 44 333 33 33"], "editor: {as_the_editor}");
     }
 }
+
+#[test]
+fn a_removal_holds_when_another_client_gave_the_emails_new_keys() {
+    for as_the_editor in [false, true] {
+        let fixture = Fixture::start();
+        let id = fixture.seed(&fixture.ours, "Vera Oldenburg", "vera@example.com");
+        fixture.patch(
+            &id,
+            json!({"emails": {
+                "e1": {"address": "vera@example.com"},
+                "e2": {"address": "old@example.com"}
+            }}),
+        );
+        let loaded = fixture.sync().load_contact(id.as_str()).unwrap().vcard;
+        // Another client writes the same two addresses under new keys.
+        fixture.patch(
+            &id,
+            json!({"emails": {
+                "k1": {"address": "vera@example.com"},
+                "k2": {"address": "old@example.com"}
+            }}),
+        );
+
+        let edited = without_line(&loaded, "old@example.com", as_the_editor);
+        fixture
+            .sync()
+            .save_contact_since(
+                base(&loaded, OnConflict::KeepLocal),
+                &edited,
+                Some(id.as_str()),
+            )
+            .unwrap();
+
+        assert_eq!(
+            addresses(&fixture, &id),
+            ["vera@example.com"],
+            "editor: {as_the_editor}"
+        );
+    }
+}
+
+#[test]
+fn an_address_edit_replaces_when_another_client_gave_the_emails_new_keys() {
+    for as_the_editor in [false, true] {
+        let fixture = Fixture::start();
+        let id = fixture.seed(&fixture.ours, "Vera Oldenburg", "vera@example.com");
+        fixture.patch(
+            &id,
+            json!({"emails": {
+                "e1": {"address": "vera@example.com"},
+                "e2": {"address": "old@example.com"}
+            }}),
+        );
+        let loaded = fixture.sync().load_contact(id.as_str()).unwrap().vcard;
+        fixture.patch(
+            &id,
+            json!({"emails": {
+                "k1": {"address": "vera@example.com"},
+                "k2": {"address": "old@example.com"}
+            }}),
+        );
+
+        let edited = loaded.replace("old@example.com", "fresh@example.com");
+        let edited = if as_the_editor {
+            without_line(&edited, "\u{0}", true)
+        } else {
+            edited
+        };
+        fixture
+            .sync()
+            .save_contact_since(
+                base(&loaded, OnConflict::KeepLocal),
+                &edited,
+                Some(id.as_str()),
+            )
+            .unwrap();
+
+        assert_eq!(
+            addresses(&fixture, &id),
+            ["fresh@example.com", "vera@example.com"],
+            "editor: {as_the_editor}"
+        );
+    }
+}
