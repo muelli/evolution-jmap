@@ -16,6 +16,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   the two other kinds of access, as they were when the page opened. A
   share that you made on the Sharing page after that was lost. Now only
   the access that you change is written.
+- A message that you undeleted while Evolution expunged the folder was
+  deleted on the server all the same. Now it stays.
 - A very large `COUNT` or `BYDAY` number in the time zone rule of an
   invitation no longer overflows. Before, the time of the event could be
   wrong by the offset of that rule.

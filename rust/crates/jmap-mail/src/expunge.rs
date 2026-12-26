@@ -220,11 +220,16 @@ pub(crate) unsafe fn expunge_folder(
 
     let mut changes = Changes::new();
     let mut failure = None;
-    for (uid, _) in work {
+    for (uid, expunge) in work {
         // A uid that is not valid UTF-8 cannot go to the server. Its row stays
         // marked deleted, because this function removes a row only after the
         // server write.
         let Ok(text) = uid.to_str() else { continue };
+        // The user can undelete or move a row during an earlier request.
+        // SAFETY: a live summary and a NUL-terminated uid.
+        if expunge && unsafe { user_deletion(summary, uid.as_ptr()) } != Some(true) {
+            continue;
+        }
         let gone = match &move_into {
             Some(trash) => store.trash_message(&Id::new(text), &mailbox, trash, owner.as_ref()),
             None => store.expunge_message(&Id::new(text), &mailbox, owner.as_ref()),
