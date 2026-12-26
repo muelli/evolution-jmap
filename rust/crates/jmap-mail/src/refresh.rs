@@ -290,7 +290,7 @@ pub(crate) unsafe extern "C" fn refresh_info_sync(
 }
 
 /// Removes the state from the summary on disk before a refresh writes rows,
-/// or before a transfer removes a row that the server can still list.
+/// or before a transfer or an expunge removes a row that the server can still list.
 ///
 /// Camel can save the summary while a refresh applies rows, and it writes the
 /// rows before the state. A crash can thus leave new rows with an old state.

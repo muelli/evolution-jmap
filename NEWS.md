@@ -29,6 +29,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   folder stayed empty, and a message that was deleted on the server in
   that time came back later and stayed. Now the next refresh reads the
   cache again.
+- When the server said that a message you expunged does not exist, but
+  still listed it, the message stayed away from the folder for good. Now
+  the next refresh shows it again.
 - A contact or an event that has a NUL character in a text on the server
   could not be changed: each save failed with the message that it changed
   on the server. Now the save works.

@@ -45,7 +45,9 @@
 mod common;
 
 use std::collections::BTreeMap;
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
+use std::path::PathBuf;
+use std::process::Command;
 use std::ptr;
 
 use common::Account;
@@ -56,9 +58,9 @@ use eds_sys::compat::{summary_dup_uids, summary_free_uids};
 use eds_sys::{
     CAMEL_MESSAGE_DELETED, CamelFolder, CamelFolderClass, camel_folder_expunge_sync,
     camel_folder_get_folder_summary, camel_folder_get_message_count,
-    camel_folder_refresh_info_sync, camel_folder_summary_get, camel_folder_synchronize_sync,
-    camel_folder_transfer_messages_to_sync, camel_message_info_get_flags,
-    camel_message_info_set_flags,
+    camel_folder_refresh_info_sync, camel_folder_summary_get, camel_folder_summary_save,
+    camel_folder_synchronize_sync, camel_folder_transfer_messages_to_sync,
+    camel_message_info_get_flags, camel_message_info_set_flags,
 };
 use gio_sys::{G_IO_ERROR_CANCELLED, g_cancellable_cancel, g_cancellable_new, g_io_error_quark};
 use glib_sys::{GError, GFALSE, GTRUE};
@@ -67,7 +69,7 @@ use jmap_client::{Client, Credentials};
 use jmap_mail::folder::folder_type;
 use jmap_mail::store::JmapStore;
 use jmap_mail_sync::{KeywordChange, Keywords, MailSync};
-use jmap_mock::{EmailSeed, MockServer};
+use jmap_mock::{EmailSeed, MockServer, MockServerBuilder};
 use jmap_proto::Id;
 use jmap_proto::mail::role;
 
@@ -107,16 +109,16 @@ struct Fixture {
 impl Fixture {
     /// An account with no trash mailbox: an expunge destroys.
     fn start() -> Self {
-        Self::seeded(false)
+        Self::seeded(false, MockServer::builder())
     }
 
     /// An account with a `trash` role mailbox: a delete moves into it.
     fn with_trash() -> Self {
-        Self::seeded(true)
+        Self::seeded(true, MockServer::builder())
     }
 
-    fn seeded(with_trash: bool) -> Self {
-        let server = MockServer::builder().start();
+    fn seeded(with_trash: bool, server: MockServerBuilder) -> Self {
+        let server = server.start();
         let account_id = server.account_id();
         let (inbox_id, archive_id, trash_id, uids) = {
             let state = server.state();
@@ -380,6 +382,40 @@ fn synchronize_of(folder: *mut CamelFolder, expunge: bool) -> Expunged {
     Expunged::new(ok, error)
 }
 
+fn refresh(folder: *mut CamelFolder) {
+    let mut error: *mut GError = ptr::null_mut();
+    // SAFETY: a live folder of ours, and an out-parameter that is writable
+    // and currently NULL.
+    let refreshed = unsafe { camel_folder_refresh_info_sync(folder, ptr::null_mut(), &mut error) };
+    assert_ne!(refreshed, GFALSE, "the folder would not refresh");
+}
+
+/// Writes the summary to disk.
+fn save_summary(folder: *mut CamelFolder) {
+    let mut error: *mut GError = ptr::null_mut();
+    // SAFETY: as above. The folder has a summary for all of its life.
+    let saved =
+        unsafe { camel_folder_summary_save(camel_folder_get_folder_summary(folder), &mut error) };
+    assert_ne!(saved, GFALSE, "the summary would not save");
+}
+
+/// The uids of the rows in the folder.
+fn listed(folder: *mut CamelFolder) -> Vec<String> {
+    // SAFETY: a live folder of ours. The caller of `summary_dup_uids` owns the
+    // array, and each slot is a NUL-terminated string.
+    unsafe {
+        let rows = summary_dup_uids(camel_folder_get_folder_summary(folder));
+        let uids = (0..(*rows).len)
+            .map(|index| {
+                let uid = (*rows).pdata.add(index as usize).read();
+                CStr::from_ptr(uid.cast()).to_string_lossy().into_owned()
+            })
+            .collect();
+        summary_free_uids(rows);
+        uids
+    }
+}
+
 fn rows_of(folder: *mut CamelFolder) -> u32 {
     // SAFETY: a live folder with a summary on it.
     unsafe { camel_folder_get_message_count(folder) as u32 }
@@ -568,6 +604,57 @@ fn a_message_another_client_destroyed_takes_its_row_with_it() {
         fixture.rows(),
         1,
         "the row of a message that is already gone should go too"
+    );
+}
+
+/// A server can answer `notFound` for a message that it still lists. The next
+/// refresh then brings the row back.
+#[test]
+fn a_row_that_a_notfound_answer_expunged_comes_back_at_the_next_refresh() {
+    let server = MockServer::builder().email_update_always_not_found();
+    let fixture = Fixture::seeded(true, server);
+    fixture.mark_deleted(fixture.uid());
+
+    fixture.expunge().expect_ok();
+    assert_eq!(fixture.rows(), 1);
+
+    refresh(fixture.inbox);
+    assert!(
+        listed(fixture.inbox).contains(&fixture.uid().to_string()),
+        "the server still lists the message, but its row stayed away"
+    );
+}
+
+/// The same, with a kill after the expunge. A copy of the directory is what
+/// the disk holds at the kill.
+#[test]
+fn a_row_that_a_notfound_answer_expunged_comes_back_after_a_kill() {
+    let server = MockServer::builder().email_update_always_not_found();
+    let fixture = Fixture::seeded(true, server);
+    save_summary(fixture.inbox);
+    fixture.mark_deleted(fixture.uid());
+
+    fixture.expunge().expect_ok();
+    let mut killed = fixture._account.directory().into_os_string();
+    killed.push("-killed");
+    let killed = PathBuf::from(killed);
+    let _ = std::fs::remove_dir_all(&killed);
+    let copied = Command::new("cp")
+        .arg("-a")
+        .arg(fixture._account.directory())
+        .arg(&killed)
+        .status()
+        .expect("cp starts");
+    assert!(copied.success());
+
+    let restarted = Account::open_at(killed);
+    let client = Client::connect(fixture.server.origin(), Credentials::none()).expect("connected");
+    restarted.connect(MailSync::new(client, fixture.server.account_id()));
+    let inbox = Opened(open(&restarted, "Inbox"));
+    refresh(inbox.0);
+    assert!(
+        listed(inbox.0).contains(&fixture.uid().to_string()),
+        "the server still lists the message, but its row stayed away"
     );
 }
 
