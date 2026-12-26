@@ -707,10 +707,10 @@ fn derive_file_as(name: &Name) -> Option<String> {
 /// Real Stalwart refuses a whole card over 512 KiB (see the comment on
 /// [`is_refused_for_size`]'s own test), so a photo past this size could never
 /// round-trip as inline base64 in a card anyway.
+const MAX_INLINE_PHOTO_BYTES: u64 = 512 * 1024;
+
 /// The reads of [`BookSync::remove_contact`]: the first, and one more after a `stateMismatch`.
 const REMOVE_TRIES: u32 = 2;
-
-const MAX_INLINE_PHOTO_BYTES: u64 = 512 * 1024;
 
 /// Give EDS an inline photo for each `photo` media entry that names a `blob_id`
 /// (RFC 9610 section 2), downloading its bytes through `client`.
