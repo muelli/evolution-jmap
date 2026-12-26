@@ -107,6 +107,9 @@ pub struct JmapBookBackend {
     refresh_queued: AtomicBool,
     /// Monotonic counter incremented whenever a refresh fetches server state.
     refresh_generation: AtomicU64,
+    /// Whether the next refresh must list the whole address book, because a
+    /// reconcile could not write the server copy of a contact into the cache.
+    relist: AtomicBool,
     /// The cancellable of the push refreshes in the queue and in work.
     refresh_cancel: Slot<Mutex<Option<RefreshCancel>>>,
 }
@@ -415,56 +418,65 @@ unsafe extern "C" fn get_changes_sync(
 ) -> gboolean {
     // EDS calls this with the cache write lock held, and holds it until the refresh ends.
     held_updates::start(meta_backend as usize);
-    let mut list_instead = false;
+    // SAFETY: as `connect_sync`.
+    let relist = unsafe { instance(meta_backend) }
+        .is_some_and(|backend| backend.relist.swap(false, Ordering::AcqRel));
+    let mut list_instead = relist;
     // SAFETY: as `connect_sync`.
     unsafe {
-        let reported = with_connection(
-            "get_changes_sync",
-            meta_backend,
-            cancellable,
-            error,
-            |sync, error| {
-                list_instead = false;
-                match ops::get_changes(
-                    sync,
-                    last_sync_tag,
-                    out_new_sync_tag,
-                    out_repeat,
-                    out_created_objects,
-                    out_modified_objects,
-                    out_removed_objects,
-                    error,
-                ) {
-                    Outcome::Reported => {
-                        if let Some(backend) = instance(meta_backend) {
-                            backend.refresh_generation.fetch_add(1, Ordering::AcqRel);
+        let reported = if relist {
+            tracing::debug!("a reconcile failed; listing the address book instead of the changes");
+            GTRUE
+        } else {
+            with_connection(
+                "get_changes_sync",
+                meta_backend,
+                cancellable,
+                error,
+                |sync, error| {
+                    list_instead = false;
+                    match ops::get_changes(
+                        sync,
+                        last_sync_tag,
+                        out_new_sync_tag,
+                        out_repeat,
+                        out_created_objects,
+                        out_modified_objects,
+                        out_removed_objects,
+                        error,
+                    ) {
+                        Outcome::Reported => {
+                            if let Some(backend) = instance(meta_backend) {
+                                backend.refresh_generation.fetch_add(1, Ordering::AcqRel);
+                            }
+                            if !out_modified_objects.is_null() && !(*out_modified_objects).is_null()
+                            {
+                                let list = *out_modified_objects;
+                                *out_modified_objects =
+                                    with_cached_extra(meta_backend, cancellable, list, |cached| {
+                                        let list = marshal::drop_cached(list, cached);
+                                        marshal::keep_versions(list, cached);
+                                        list
+                                    });
+                            }
+                            GTRUE
                         }
-                        if !out_modified_objects.is_null() && !(*out_modified_objects).is_null() {
-                            let list = *out_modified_objects;
-                            *out_modified_objects =
-                                with_cached_extra(meta_backend, cancellable, list, |cached| {
-                                    let list = marshal::drop_cached(list, cached);
-                                    marshal::keep_versions(list, cached);
-                                    list
-                                });
+                        Outcome::Failed => GFALSE,
+                        Outcome::ListInstead => {
+                            list_instead = true;
+                            GTRUE
                         }
-                        GTRUE
                     }
-                    Outcome::Failed => GFALSE,
-                    Outcome::ListInstead => {
-                        list_instead = true;
-                        GTRUE
-                    }
-                }
-            },
-        );
+                },
+            )
+        };
         if !list_instead {
             return reported;
         }
         // The parent lists the address book when the changes cannot be calculated.
         // It takes the connect lock of EDS. A sign-in holds that lock and waits for
         // the session lock, so chain up only after `with_connection` released it.
-        match parent_class().and_then(|class| class.get_changes_sync) {
+        let listed = match parent_class().and_then(|class| class.get_changes_sync) {
             Some(chain_up) => chain_up(
                 meta_backend,
                 last_sync_tag,
@@ -478,7 +490,14 @@ unsafe extern "C" fn get_changes_sync(
                 error,
             ),
             None => fail_offline(error),
+        };
+        if relist
+            && listed == GFALSE
+            && let Some(backend) = instance(meta_backend)
+        {
+            backend.relist.store(true, Ordering::Release);
         }
+        listed
     }
 }
 
@@ -757,6 +776,8 @@ unsafe fn reconcile_saved_contacts(
 
         let mut updated: Vec<(String, *mut EContact)> = Vec::new();
         let mut removed: Vec<String> = Vec::new();
+        // The refresh already stored a newer sync tag, so its changes do not name a failed contact again.
+        let mut failed = false;
 
         e_cache_lock(cache.cast(), E_CACHE_LOCK_WRITE);
         for uid in &uids {
@@ -784,6 +805,7 @@ unsafe fn reconcile_saved_contacts(
                     let merged_extra = edit_base::extra(&info.vcard, current_extra.as_deref());
                     let contact = marshal::contact_from_vcard(&marshal::stamped(&info));
                     if contact.is_null() {
+                        failed = true;
                         continue;
                     }
                     let c_extra = cstring_lossy(&merged_extra);
@@ -799,6 +821,11 @@ unsafe fn reconcile_saved_contacts(
                     {
                         updated.push((uid.clone(), contact));
                     } else {
+                        tracing::warn!(
+                            uid = uid.as_str(),
+                            "could not write the reconciled contact"
+                        );
+                        failed = true;
                         marshal::contact_unref(contact);
                     }
                 }
@@ -816,6 +843,12 @@ unsafe fn reconcile_saved_contacts(
                     ) != GFALSE
                     {
                         removed.push(uid.clone());
+                    } else {
+                        tracing::warn!(
+                            uid = uid.as_str(),
+                            "could not remove the reconciled contact"
+                        );
+                        failed = true;
                     }
                 }
                 Err(message) => {
@@ -824,10 +857,14 @@ unsafe fn reconcile_saved_contacts(
                         error = message.as_str(),
                         "could not reconcile contact after concurrent refresh"
                     );
+                    failed = true;
                 }
             }
         }
         e_cache_unlock(cache.cast(), E_CACHE_UNLOCK_COMMIT);
+        if failed && let Some(backend) = instance(meta_backend) {
+            backend.relist.store(true, Ordering::Release);
+        }
 
         for (uid, contact) in updated {
             e_book_backend_notify_update(meta_backend.cast(), contact);
