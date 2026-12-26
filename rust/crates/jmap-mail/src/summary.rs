@@ -113,7 +113,7 @@ use eds_sys::{
     camel_folder_summary_add, camel_folder_summary_check_uid, camel_folder_summary_count,
     camel_folder_summary_get, camel_folder_summary_get_type, camel_folder_summary_load,
     camel_folder_summary_lock, camel_folder_summary_remove_uid, camel_folder_summary_touch,
-    camel_folder_summary_unlock, camel_folder_take_folder_summary,
+    camel_folder_summary_unlock, camel_folder_take_folder_summary, camel_message_info_clone,
     camel_message_info_get_folder_flagged, camel_message_info_set_folder_flagged,
     camel_util_bdata_get_number, camel_util_bdata_get_string, camel_util_bdata_put_number,
     camel_util_bdata_put_string,
@@ -984,9 +984,12 @@ pub(crate) unsafe fn remove_settled_row(summary: *mut CamelFolderSummary, uid: &
 /// Removes the row of `uid`, in memory and on disk. Returns whether the row went.
 ///
 /// Camel removes the row from memory first, and then from its database. When
-/// the delete on disk fails, the function puts the row back in memory. Else a
-/// later save stores a state that is newer than the row on disk, and the next
-/// start loads a row that no delta names again.
+/// the delete on disk fails, the function puts a copy of the row back in
+/// memory. Else a later save stores a state that is newer than the row on disk,
+/// and the next start loads a row that no delta names again. The copy is
+/// necessary because the removal unlinks the row from the summary, and a row
+/// with no summary changes no count. A row that does not load stays, because
+/// nothing could go back after a failed delete.
 ///
 /// The add marks the row as waiting for the server, so the function sets the
 /// mark back to its value before the removal.
@@ -998,18 +1001,18 @@ unsafe fn remove_uid(summary: *mut CamelFolderSummary, uid: *const gchar) -> boo
     // SAFETY: the contract above. `Owned` keeps a reference to the row past
     // its removal, and `camel_folder_summary_add` takes its own reference.
     unsafe {
-        let row = Owned::from_raw(camel_folder_summary_get(summary, uid));
-        let queued = row
-            .as_ref()
-            .map(|row| camel_message_info_get_folder_flagged(row.as_ptr()));
+        let Some(row) = Owned::from_raw(camel_folder_summary_get(summary, uid)) else {
+            return false;
+        };
+        let queued = camel_message_info_get_folder_flagged(row.as_ptr());
         if camel_folder_summary_remove_uid(summary, uid) != GFALSE {
             return true;
         }
-        if let (Some(row), Some(queued)) = (row, queued)
-            && camel_folder_summary_check_uid(summary, uid) == GFALSE
+        if camel_folder_summary_check_uid(summary, uid) == GFALSE
+            && let Some(copy) = Owned::from_raw(camel_message_info_clone(row.as_ptr(), summary))
         {
-            camel_folder_summary_add(summary, row.as_ptr(), GTRUE);
-            camel_message_info_set_folder_flagged(row.as_ptr(), queued);
+            camel_folder_summary_add(summary, copy.as_ptr(), GTRUE);
+            camel_message_info_set_folder_flagged(copy.as_ptr(), queued);
         }
         false
     }
