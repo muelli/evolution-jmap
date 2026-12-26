@@ -97,7 +97,7 @@ use crate::changes::Changes;
 use crate::connect::StoreError;
 use crate::folder::{JmapFolder, parent_store};
 use crate::summary::{
-    Loaded, adopt_origin, apply_delta, apply_listed_rows, clear_summary_state, listed_row,
+    Adopted, Loaded, adopt_origin, apply_delta, apply_listed_rows, clear_summary_state, listed_row,
     load_missed_rows, set_summary_state, summary_rows, summary_state,
 };
 
@@ -169,22 +169,15 @@ pub(crate) unsafe extern "C" fn refresh_info_sync(
                 camel_folder_changed(folder, rows.as_ptr());
             }
 
-            // Rows and cached bodies from a different server or account have
-            // ids that can name different messages here. Drop them first, so
-            // that the summary has no state and the folder lists in full.
-            if let Some(origin) = store.origin() {
-                if let Some(cache) = JmapFolder::borrow(folder).and_then(JmapFolder::cache) {
-                    cache.adopt_origin(&origin);
-                }
-                let dropped = adopt_origin(summary, &origin);
-                if !dropped.is_empty() {
-                    camel_folder_changed(folder, dropped.as_ptr());
-                }
-            }
+            // With rows from another server gone, the summary has no state and
+            // the folder lists in full.
+            let origin = settle_origin(folder, summary);
 
             // Send the changes that wait on rows first, as IMAPX does. The
             // listing then already holds them.
-            crate::synchronize::push_queued_keywords(folder, summary);
+            if !matches!(origin, Origin::Unsettled) {
+                crate::synchronize::push_queued_keywords(folder, summary);
+            }
 
             // The question this folder is in a position to ask. A summary that
             // remembers a state can ask what changed since it; one that does
@@ -286,6 +279,49 @@ pub(crate) unsafe extern "C" fn refresh_info_sync(
             }
             GTRUE
         })
+    }
+}
+
+/// Whether the rows of a folder belong to the connected account.
+pub(crate) enum Origin {
+    /// They did before the call, or the store has no connection.
+    Same,
+    /// They did not. The old rows are gone, and a uid from before the call
+    /// names nothing.
+    Changed,
+    /// They do not, and some rows are still there.
+    Unsettled,
+}
+
+/// Drops the rows and the cached bodies from a different server or account.
+///
+/// Their ids can name different messages on this server. So call this before
+/// any request that takes an id from a row, not only before a listing.
+///
+/// # Safety
+///
+/// `folder` must point at a live `CamelFolder`, and `summary` at its summary.
+pub(crate) unsafe fn settle_origin(
+    folder: *mut CamelFolder,
+    summary: *mut CamelFolderSummary,
+) -> Origin {
+    // SAFETY: the contract above. The folder keeps its store alive.
+    unsafe {
+        let Some(origin) = parent_store(folder).and_then(|store| store.origin()) else {
+            return Origin::Same;
+        };
+        if let Some(cache) = JmapFolder::borrow(folder).and_then(JmapFolder::cache) {
+            cache.adopt_origin(&origin);
+        }
+        let (dropped, settled) = match adopt_origin(summary, &origin) {
+            Adopted::Same => return Origin::Same,
+            Adopted::Replaced(dropped) => (dropped, Origin::Changed),
+            Adopted::Refused(dropped) => (dropped, Origin::Unsettled),
+        };
+        if !dropped.is_empty() {
+            camel_folder_changed(folder, dropped.as_ptr());
+        }
+        settled
     }
 }
 

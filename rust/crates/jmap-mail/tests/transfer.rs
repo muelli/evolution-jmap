@@ -542,6 +542,15 @@ impl Fixture {
             .connect(MailSync::new(client, self.server.account_id()));
     }
 
+    /// Stops the server while the store stays connected to it, so each
+    /// request fails in the transport.
+    fn stop_server(&mut self) {
+        drop(std::mem::replace(
+            &mut self.server,
+            MockServer::builder().start(),
+        ));
+    }
+
     /// Through Camel's own wrapper, the way the refresh timer and a push
     /// notification both reach a folder.
     fn refresh(&self, folder: *mut CamelFolder) {
@@ -1378,24 +1387,19 @@ fn is_marked(folder: *mut CamelFolder, uid: &Id) -> bool {
 /// needed a restart to lose that transient bit; this test does not restart,
 /// so it reads the one mark `replay_filing` actually owns instead.
 ///
-/// `doomed` stands in for the real server's address while it cannot be
-/// reached: `account` connects to it successfully (so this looks like an
-/// ordinary reconnect, not `Disconnected`), and then `doomed` stops
-/// listening, so the next request against it fails at the transport level.
+/// The account reconnects to the server first, so this is not
+/// `Disconnected`. Then the server stops, so the next request fails at the
+/// transport level.
 #[test]
 fn a_transport_failure_restores_the_filing_mark() {
-    let fixture = Fixture::start();
+    let mut fixture = Fixture::start();
     assert!(fixture.account.jmap().drop_connection());
     fixture
         .transfer_straight(fixture.inbox, fixture.archive, &[fixture.uid()], true)
         .expect_ok();
 
-    let doomed = MockServer::builder().start();
-    let client = Client::connect(doomed.origin(), Credentials::none()).expect("connected");
-    fixture
-        .account
-        .connect(MailSync::new(client, fixture.server.account_id()));
-    drop(doomed);
+    fixture.reconnect();
+    fixture.stop_server();
 
     let synced = fixture.synchronize(fixture.inbox);
     assert!(
@@ -1427,18 +1431,14 @@ fn a_transport_failure_restores_the_filing_mark() {
 /// cannot otherwise observe a queued filing through JMAP at that point).
 #[test]
 fn a_transport_failure_traces_the_kept_filing() {
-    let fixture = Fixture::start();
+    let mut fixture = Fixture::start();
     assert!(fixture.account.jmap().drop_connection());
     fixture
         .transfer_straight(fixture.inbox, fixture.archive, &[fixture.uid()], true)
         .expect_ok();
 
-    let doomed = MockServer::builder().start();
-    let client = Client::connect(doomed.origin(), Credentials::none()).expect("connected");
-    fixture
-        .account
-        .connect(MailSync::new(client, fixture.server.account_id()));
-    drop(doomed);
+    fixture.reconnect();
+    fixture.stop_server();
 
     let (synced, logs) = capture(|| fixture.synchronize(fixture.inbox));
     assert!(
