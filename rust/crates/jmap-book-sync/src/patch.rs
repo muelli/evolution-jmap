@@ -914,6 +914,39 @@ fn diff_emails(
     );
 }
 
+/// Puts each edited email and phone under the key of the `base` entry with the same value.
+///
+/// The edit and the server copy then name an entry with the same key, also when
+/// the contact editor numbered the lines again. See [`rekey_by_value`].
+pub(crate) fn rekey_to_base(base: &ContactCard, card: &mut ContactCard) {
+    card.emails = rekey_by_value(
+        base.emails.as_ref(),
+        card.emails.as_ref(),
+        states_email,
+        |email| &email.address,
+    );
+    card.phones = rekey_by_value(
+        base.phones.as_ref(),
+        card.phones.as_ref(),
+        states_phone,
+        |phone| &phone.number,
+    );
+}
+
+/// Returns the part of a card that the patch entry `path` changes, for the
+/// conflict check of a save with a base copy.
+///
+/// An entry of `emails` or `phones` is its own unit, so that changes of two
+/// different entries do not conflict. Every other property is one unit.
+pub(crate) fn conflict_unit(path: &str) -> String {
+    let mut segments = path.splitn(3, '/');
+    let property = segments.next().unwrap_or(path);
+    match (property, segments.next()) {
+        ("emails" | "phones", Some(key)) => format!("{property}/{key}"),
+        _ => property.to_owned(),
+    }
+}
+
 fn diff_phones(
     patch: &mut Map<String, Value>,
     current: Option<&BTreeMap<String, ContactPhone>>,

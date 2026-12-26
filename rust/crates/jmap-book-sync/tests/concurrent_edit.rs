@@ -271,3 +271,139 @@ fn a_label_that_eds_only_trimmed_keeps_the_edit_of_another_client() {
     let address = f.card(&id).addresses.unwrap().remove("a1").unwrap();
     assert_eq!(address.full.as_deref(), Some("Paris"));
 }
+
+/// Removes each line that holds `text`, and the `X-JMAP-KEY` parameter of each
+/// `EMAIL` and `TEL` line when `as_the_editor` is true. The contact editor writes
+/// these lines again without the key.
+fn without_line(vcard: &str, text: &str, as_the_editor: bool) -> String {
+    vcard
+        .split("\r\n")
+        .filter(|line| !line.contains(text))
+        .map(|line| match line.split_once(':') {
+            Some((head, value))
+                if as_the_editor && (head.contains("EMAIL") || head.contains("TEL")) =>
+            {
+                let head: Vec<&str> = head
+                    .split(';')
+                    .filter(|param| !param.starts_with("X-JMAP-KEY="))
+                    .collect();
+                format!("{}:{value}", head.join(";"))
+            }
+            _ => line.to_owned(),
+        })
+        .collect::<Vec<_>>()
+        .join("\r\n")
+}
+
+fn addresses(fixture: &Fixture, id: &Id) -> Vec<String> {
+    let mut found: Vec<String> = fixture
+        .card(id)
+        .emails
+        .unwrap_or_default()
+        .into_values()
+        .map(|email| email.address)
+        .collect();
+    found.sort();
+    found
+}
+
+#[test]
+fn an_email_that_a_remote_client_added_survives_the_removal_of_another_email() {
+    for as_the_editor in [false, true] {
+        let fixture = Fixture::start();
+        let id = fixture.seed(&fixture.ours, "Vera Oldenburg", "vera@example.com");
+        fixture.patch(&id, json!({"emails/e1": {"address": "old@example.com"}}));
+        let loaded = fixture.sync().load_contact(id.as_str()).unwrap().vcard;
+        fixture.patch(&id, json!({"emails/e2": {"address": "new@example.com"}}));
+
+        let edited = without_line(&loaded, "old@example.com", as_the_editor);
+        fixture
+            .sync()
+            .save_contact_since(
+                base(&loaded, OnConflict::KeepLocal),
+                &edited,
+                Some(id.as_str()),
+            )
+            .unwrap();
+
+        assert_eq!(
+            addresses(&fixture, &id),
+            ["new@example.com", "vera@example.com"],
+            "editor: {as_the_editor}"
+        );
+    }
+}
+
+#[test]
+fn the_removal_of_an_email_does_not_take_the_address_of_an_email_that_a_remote_client_removed() {
+    for as_the_editor in [false, true] {
+        let fixture = Fixture::start();
+        let id = fixture.seed(&fixture.ours, "Vera Oldenburg", "vera@example.com");
+        fixture.patch(
+            &id,
+            json!({"emails": {
+                "e1": {"address": "vera@example.com"},
+                "e2": {"address": "gone@example.com"}
+            }}),
+        );
+        let loaded = fixture.sync().load_contact(id.as_str()).unwrap().vcard;
+        fixture.patch(&id, json!({"emails/e2": null}));
+
+        // The editor gives the one line left the key `e1`.
+        let edited = without_line(&loaded, "vera@example.com", as_the_editor);
+        fixture
+            .sync()
+            .save_contact_since(
+                base(&loaded, OnConflict::KeepLocal),
+                &edited,
+                Some(id.as_str()),
+            )
+            .unwrap();
+
+        assert_eq!(
+            addresses(&fixture, &id),
+            Vec::<String>::new(),
+            "editor: {as_the_editor}"
+        );
+    }
+}
+
+#[test]
+fn the_removal_of_a_phone_keeps_the_phones_of_a_remote_client() {
+    for as_the_editor in [false, true] {
+        let fixture = Fixture::start();
+        let id = fixture.seed(&fixture.ours, "Vera Oldenburg", "vera@example.com");
+        fixture.patch(
+            &id,
+            json!({"phones": {
+                "p1": {"number": "+41 44 111 11 11"},
+                "p2": {"number": "+41 44 222 22 22"}
+            }}),
+        );
+        let loaded = fixture.sync().load_contact(id.as_str()).unwrap().vcard;
+        fixture.patch(
+            &id,
+            json!({"phones/p2": null, "phones/p3": {"number": "+41 44 333 33 33"}}),
+        );
+
+        let edited = without_line(&loaded, "111 11 11", as_the_editor);
+        fixture
+            .sync()
+            .save_contact_since(
+                base(&loaded, OnConflict::KeepLocal),
+                &edited,
+                Some(id.as_str()),
+            )
+            .unwrap();
+
+        let mut numbers: Vec<String> = fixture
+            .card(&id)
+            .phones
+            .unwrap_or_default()
+            .into_values()
+            .map(|phone| phone.number)
+            .collect();
+        numbers.sort();
+        assert_eq!(numbers, ["+41 44 333 33 33"], "editor: {as_the_editor}");
+    }
+}
