@@ -16,6 +16,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - When you moved a message into another account while another program filed
   it into a second folder, the move deleted the message in the second folder
   too. Now the message stays in the second folder.
+- When you moved a message that was in two folders into another account
+  while another program took it out of the second folder, the move failed
+  and the message was in the two accounts. Now the move removes the original.
 - When you deleted an event while another program added it to a second
   calendar, the event was deleted from both calendars. Now it stays in the
   second calendar.
