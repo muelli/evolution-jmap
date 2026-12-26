@@ -85,6 +85,10 @@ impl ObjectKind for Cards {
     fn diff(current: &ContactCard, edited: &ContactCard) -> Map<String, Value> {
         patch::diff(current, edited)
     }
+
+    fn unit(path: &str, _value: &Value, _card: &ContactCard) -> String {
+        patch::conflict_unit(path)
+    }
 }
 
 /// Synchronises one JMAP address book.
@@ -272,6 +276,9 @@ impl BookSync {
             parsed_base,
             &mut card,
         )?;
+        if let Some(Ok(base_card)) = &base_card {
+            patch::rekey_to_base(base_card, &mut card);
+        }
         let mut patch = match (base, base_card) {
             (Some(base), Some(base_card)) => jmap_object_sync::patch_since::<Cards>(
                 base_card,
