@@ -998,6 +998,10 @@ impl MailSync {
     /// read keeps the message. On `stateMismatch` this reads again, at most
     /// [`DESTROY_TRIES`] reads in total; after the last one, it gives the
     /// error and destroys nothing.
+    ///
+    /// An original in a second mailbox only leaves `out_of`. When the server
+    /// refuses that update, this reads again, and gives the refusal if the
+    /// mailboxes are the same.
     fn remove_original_as(
         &self,
         account: &Id,
@@ -1012,7 +1016,8 @@ impl MailSync {
             if !filed.contains(out_of) {
                 return Ok(());
             }
-            let removed = if filed.iter().any(|id| id != out_of) {
+            let patched = filed.iter().any(|id| id != out_of);
+            let removed = if patched {
                 self.client
                     .email_update(account, uid, mailboxes::out_of(out_of))
             } else {
@@ -1040,6 +1045,23 @@ impl MailSync {
                         Err(SyncError::NoSuchMessage(_)) => return Ok(()),
                         Err(error) => return Err(error),
                     };
+                }
+                // The server refuses an update that leaves the original in no
+                // mailbox (RFC 8621 4.6). Another client can have taken it out
+                // of the other mailbox, so read again.
+                Err(jmap_client::Error::Set(refusal)) if patched && reads < DESTROY_TRIES => {
+                    reads += 1;
+                    let (now, read_state) = match self.message_mailboxes_with_state_as(account, uid)
+                    {
+                        Ok(read) => read,
+                        Err(SyncError::NoSuchMessage(_)) => return Ok(()),
+                        Err(error) => return Err(error),
+                    };
+                    // The same mailboxes: the refusal has a different cause.
+                    if now == filed {
+                        return Err(jmap_client::Error::Set(refusal).into());
+                    }
+                    (filed, state) = (now, read_state);
                 }
                 Err(error) => return Err(error.into()),
             }

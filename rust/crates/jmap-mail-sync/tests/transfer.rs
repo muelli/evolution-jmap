@@ -509,6 +509,67 @@ fn a_mailbox_another_client_adds_during_the_copy_keeps_the_original() {
     );
 }
 
+/// Another client takes the original out of its second mailbox while the
+/// copy runs. The server refuses an update that leaves the original in no
+/// mailbox, so the move reads again and destroys the original.
+#[test]
+fn an_original_another_client_takes_out_of_its_other_mailbox_during_the_copy_is_destroyed() {
+    let accounts = Accounts::start();
+    let own_archive = accounts.fixture.seed_mailbox("Archive", None);
+    accounts.fixture.edit(|account| {
+        account
+            .emails
+            .get_mut(&accounts.uid)
+            .expect("the seeded message")
+            .mailbox_ids = Some(
+            [
+                (accounts.own_inbox.clone(), true),
+                (own_archive.clone(), true),
+            ]
+            .into_iter()
+            .collect(),
+        );
+    });
+    let hold = accounts
+        .fixture
+        .server
+        .hold_next_method_at("Email/copy", HoldPoint::BeforeResponse);
+
+    let moved = thread::scope(|scope| {
+        let filing = Filing::moved(accounts.own_inbox.clone(), accounts.shared_archive.clone())
+            .into_other_account(OtherAccount::Shared(accounts.shared.clone()));
+        let sync = accounts.fixture.sync();
+        let (account_id, uid) = (&accounts.fixture.account_id, &accounts.uid);
+        let moved = scope.spawn(move || sync.transfer_as(account_id, uid, &filing));
+        hold.wait_until_held(Duration::from_secs(5));
+        accounts.fixture.edit(|account| {
+            account.emails.transaction(|txn| {
+                let mut email = txn.get(&accounts.uid).expect("the original").clone();
+                email
+                    .mailbox_ids
+                    .get_or_insert_default()
+                    .remove(&own_archive);
+                txn.update(&accounts.uid, email);
+            });
+        });
+        hold.release();
+        moved.join().unwrap()
+    });
+
+    let calls = accounts.calls();
+    let arrived = moved.unwrap_or_else(|error| {
+        panic!("the move left the message in the two accounts: {error}; calls: {calls:?}")
+    });
+    assert!(
+        !accounts.own_has(&accounts.uid),
+        "the move removes the original; calls: {calls:?}"
+    );
+    assert!(
+        accounts.shared_email(&arrived).is_some(),
+        "the copy is there"
+    );
+}
+
 /// Another client changes a different message while the copy runs. The
 /// destroy of the original meets a new state, reads again, and then moves.
 #[test]
