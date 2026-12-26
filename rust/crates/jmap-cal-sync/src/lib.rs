@@ -1438,7 +1438,9 @@ impl ComponentInfo {
         let uid = jmap_object_sync::id_of::<Events>(event)?.to_string();
         let resolved = attachments::download_attachments(client, account_id, event)?;
         let render = |event: &CalendarEvent| {
-            let icalendar = event_to_ical_with_attachments(event, &resolved);
+            // EDS keeps C strings, so a NUL becomes U+FFFD there. The revision must hash that same text.
+            let icalendar =
+                event_to_ical_with_attachments(event, &resolved).replace('\0', "\u{fffd}");
             tracing::trace!(uid = uid.as_str(), icalendar = %icalendar, "iCalendar text for EDS");
             Self {
                 revision: revision_of(&icalendar),
