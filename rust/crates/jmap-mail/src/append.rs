@@ -422,6 +422,9 @@ pub(crate) unsafe fn replay_append(
         set_server_keywords(copy.as_ptr(), keywords);
         clear_pending_write(copy.as_ptr());
         camel_folder_summary_add(summary, copy.as_ptr(), GTRUE);
+        // The caller removes the local row. If its delete on disk fails, the
+        // row stays, and a listing removes only a row with no pending append.
+        set_pending_append(info.as_ptr(), None);
     }
     cache.remove(text);
     Ok(Some(new_cstring))

@@ -113,11 +113,10 @@ use eds_sys::compat::{summary_dup_changed, summary_free_uids};
 use eds_sys::{
     CamelFolder, CamelFolderClass, CamelFolderSummary, CamelOfflineStore, camel_folder_changed,
     camel_folder_get_folder_summary, camel_folder_get_full_name, camel_folder_get_parent_store,
-    camel_folder_summary_get, camel_folder_summary_lock, camel_folder_summary_remove_uid,
-    camel_folder_summary_save, camel_folder_summary_unlock,
-    camel_message_info_get_folder_flagged_stamp, camel_message_info_property_lock,
-    camel_message_info_property_unlock, camel_message_info_set_folder_flagged,
-    camel_offline_store_get_online,
+    camel_folder_summary_get, camel_folder_summary_lock, camel_folder_summary_save,
+    camel_folder_summary_unlock, camel_message_info_get_folder_flagged_stamp,
+    camel_message_info_property_lock, camel_message_info_property_unlock,
+    camel_message_info_set_folder_flagged, camel_offline_store_get_online,
 };
 use gio_sys::GCancellable;
 use glib_sys::{GError, GFALSE, GTRUE, g_clear_error, gboolean, gchar};
@@ -137,6 +136,7 @@ use crate::folder::{JmapFolder, parent_store};
 use crate::message_info::{
     pending_append, pending_filing, row_keywords, server_keywords, set_server_keywords,
 };
+use crate::summary::remove_settled_row;
 use crate::transfer::replay_filing;
 
 /// Installs the write vfunc of the folder on a class whose first member is a
@@ -204,12 +204,12 @@ unsafe extern "C" fn synchronize_sync(
                 // server refuses for good takes its own destination row away
                 // and still reports the reason.
                 let replay = replay_filing(folder, summary, &uid);
-                if replay.remove {
-                    // SAFETY: a live summary and a uid it holds a row for.
-                    camel_folder_summary_remove_uid(summary, uid.as_ptr());
-                    if let Ok(text) = uid.to_str() {
-                        changes.remove(text);
-                    }
+                // SAFETY: a live summary and a NUL-terminated uid.
+                if replay.remove
+                    && remove_settled_row(summary, &uid)
+                    && let Ok(text) = uid.to_str()
+                {
+                    changes.remove(text);
                 }
                 if let Some(problem) = replay.failure {
                     failure.get_or_insert(problem);
@@ -220,9 +220,10 @@ unsafe extern "C" fn synchronize_sync(
                 // outright skip above.
                 match replay_append(folder, summary, &uid) {
                     Ok(Some(new_uid)) => {
-                        // SAFETY: a live summary and a uid it holds a row for.
-                        camel_folder_summary_remove_uid(summary, uid.as_ptr());
-                        if let Ok(old_text) = uid.to_str() {
+                        // SAFETY: a live summary and a NUL-terminated uid.
+                        if remove_settled_row(summary, &uid)
+                            && let Ok(old_text) = uid.to_str()
+                        {
                             changes.remove(old_text);
                         }
                         if let Ok(new_text) = new_uid.to_str() {

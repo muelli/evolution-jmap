@@ -178,7 +178,7 @@
 //! to this vfunc (it uses `append_message_sync`). It locks nothing on the source
 //! before it calls this vfunc.
 //!
-//! Without its own lock, the `camel_folder_summary_remove_uid` call below can
+//! Without its own lock, the removal of the source row below can
 //! occur during an unrelated refresh of the *source* folder's summary. That
 //! refresh can have a listing from before this `Email/set`, which correctly names
 //! the message. If the refresh applies that listing after the removal, the row
@@ -194,9 +194,9 @@ use eds_sys::{
     CamelFolderSummary, CamelMessageInfo, camel_folder_changed, camel_folder_get_folder_summary,
     camel_folder_get_full_name, camel_folder_get_parent_store, camel_folder_lock,
     camel_folder_summary_add, camel_folder_summary_check_uid, camel_folder_summary_get,
-    camel_folder_summary_lock, camel_folder_summary_remove_uid, camel_folder_summary_save,
-    camel_folder_summary_touch, camel_folder_summary_unlock, camel_folder_unlock,
-    camel_message_info_clone, camel_message_info_property_lock, camel_message_info_property_unlock,
+    camel_folder_summary_lock, camel_folder_summary_save, camel_folder_summary_touch,
+    camel_folder_summary_unlock, camel_folder_unlock, camel_message_info_clone,
+    camel_message_info_property_lock, camel_message_info_property_unlock,
     camel_message_info_set_dirty, camel_message_info_set_flags,
     camel_message_info_set_folder_flagged, camel_store_get_folder_sync,
 };
@@ -225,6 +225,7 @@ use crate::message_info::{
     pending_append, pending_filing, row_keywords, server_keywords, set_pending_filing,
     swap_pending_filing,
 };
+use crate::summary::remove_settled_row;
 use crate::synchronize::push_row;
 
 /// Installs the filing vfunc of the folder on a class whose first member is a
@@ -347,9 +348,13 @@ unsafe extern "C" fn transfer_messages_to_sync(
                 // server yet. Send the upload first, and file the new message.
                 let uploaded = match replay_append(source, summary, uid) {
                     Ok(Some(new_uid)) => {
-                        camel_folder_summary_remove_uid(summary, uid.as_ptr());
-                        if let (Ok(old), Ok(new)) = (uid.to_str(), new_uid.to_str()) {
+                        let removed = remove_settled_row(summary, uid);
+                        if let Ok(old) = uid.to_str()
+                            && removed
+                        {
                             changes.remove(old);
+                        }
+                        if let Ok(new) = new_uid.to_str() {
                             changes.add(new);
                         }
                         Some(new_uid)
@@ -386,8 +391,9 @@ unsafe extern "C" fn transfer_messages_to_sync(
                     arrivals.add(text);
                 }
                 if leaves {
-                    camel_folder_summary_remove_uid(summary, uid.as_ptr());
-                    if let Ok(text) = uid.to_str() {
+                    if remove_settled_row(summary, uid)
+                        && let Ok(text) = uid.to_str()
+                    {
                         changes.remove(text);
                     }
                     // A notFound refusal removes this row on this folder's own
