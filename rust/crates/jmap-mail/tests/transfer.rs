@@ -1702,6 +1702,75 @@ fn a_message_saved_and_copied_offline_lands_in_both_folders() {
     );
 }
 
+/// A queued message has a filing of its own, and the user files it again
+/// before a reconnect. The row holds one filing and the first destination has
+/// no row, so the second filing is refused and the first one still lands.
+#[test]
+fn a_second_offline_filing_of_an_unsent_append_keeps_the_first() {
+    for moves in [true, false] {
+        let fixture = Fixture::start();
+        let projects = open(&fixture.account, "Projects");
+        assert!(fixture.account.jmap().drop_connection());
+        let appended = fixture.append_offline(fixture.inbox);
+        fixture
+            .transfer_straight(fixture.inbox, fixture.archive, &[&appended], false)
+            .expect_ok();
+
+        let second = fixture.transfer_straight(fixture.inbox, projects, &[&appended], moves);
+
+        assert!(!second.ok, "the second filing replaced the first one");
+        drop(second);
+        fixture.reconnect();
+        fixture.synchronize(fixture.inbox).expect_ok();
+        assert_eq!(
+            fixture.mailboxes_of_the_upload(),
+            BTreeMap::from([
+                (fixture.inbox_id.clone(), true),
+                (fixture.archive_id.clone(), true)
+            ]),
+            "the first copy is missing (second filing moves: {moves})"
+        );
+        // SAFETY: the reference that `open` gave this test.
+        unsafe { g_object_unref(projects.cast()) };
+    }
+}
+
+/// As above, but the second filing has a connection, so it uploads the
+/// message itself. The first filing must go out before the row can leave.
+#[test]
+fn a_filing_after_the_reconnect_sends_the_queued_copy_of_an_append_first() {
+    for moves in [true, false] {
+        let fixture = Fixture::start();
+        let projects = open(&fixture.account, "Projects");
+        assert!(fixture.account.jmap().drop_connection());
+        let appended = fixture.append_offline(fixture.inbox);
+        fixture
+            .transfer_straight(fixture.inbox, fixture.archive, &[&appended], false)
+            .expect_ok();
+        fixture.reconnect();
+
+        fixture
+            .transfer_straight(fixture.inbox, projects, &[&appended], moves)
+            .expect_ok();
+        fixture.synchronize(fixture.inbox).expect_ok();
+
+        let mut expected = BTreeMap::from([
+            (fixture.archive_id.clone(), true),
+            (fixture.projects_id.clone(), true),
+        ]);
+        if !moves {
+            expected.insert(fixture.inbox_id.clone(), true);
+        }
+        assert_eq!(
+            fixture.mailboxes_of_the_upload(),
+            expected,
+            "the first copy is missing (second filing moves: {moves})"
+        );
+        // SAFETY: the reference that `open` gave this test.
+        unsafe { g_object_unref(projects.cast()) };
+    }
+}
+
 /// ROADMAP item 181(a): a refusal that no retry can fix must roll the
 /// queued filing back, and show the reason the server gave.
 ///
