@@ -1552,8 +1552,38 @@ mod tests {
         });
     }
 
+    /// Returns the first combo box under `container`, or null.
+    ///
+    /// # Safety
+    ///
+    /// `container` must be a live `GtkContainer`, on the GTK thread.
+    unsafe fn first_combo(container: *mut GtkWidget) -> *mut GtkWidget {
+        // SAFETY: per the contract. The list is freed before the return.
+        unsafe {
+            let list = evo_sys::gtk_container_get_children(container.cast());
+            let mut found: *mut GtkWidget = ptr::null_mut();
+            let mut node = list;
+            while !node.is_null() && found.is_null() {
+                let child: *mut GtkWidget = (*node).data.cast();
+                let instance = child.cast::<GTypeInstance>();
+                if g_type_check_instance_is_a(instance, evo_sys::gtk_combo_box_get_type()) != GFALSE
+                {
+                    found = child;
+                } else if g_type_check_instance_is_a(instance, evo_sys::gtk_container_get_type())
+                    != GFALSE
+                {
+                    found = first_combo(child);
+                }
+                node = (*node).next;
+            }
+            glib_sys::g_list_free(list);
+            found
+        }
+    }
+
     /// Takes the shell offline, then answers the open share dialog with OK.
-    /// An empty person entry gets a person first.
+    /// An empty person entry gets a person first. The access changes to
+    /// read and write, so that the Change dialog has a change to write.
     unsafe extern "C" fn go_offline_then_answer_ok(page: gpointer) -> glib_sys::gboolean {
         // SAFETY: the test passes the live page. The dialog is live inside its
         // nested loop. The list is freed below; GTK owns the windows.
@@ -1567,6 +1597,13 @@ mod tests {
                     if widget::get_text(entry.cast()).is_empty() {
                         widget::set_text(entry.cast(), "P-carol");
                     }
+                    let content = gtk_dialog_get_content_area(window.cast());
+                    let access = first_combo(content);
+                    assert!(!access.is_null(), "the share dialog has no access choice");
+                    gtk_combo_box_set_active(
+                        access.cast(),
+                        grant_combo_index(GrantAccess::ReadWrite),
+                    );
                     gtk_dialog_response(window.cast(), GTK_RESPONSE_OK);
                 }
                 node = (*node).next;
