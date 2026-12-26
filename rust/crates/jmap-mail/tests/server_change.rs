@@ -236,6 +236,8 @@ fn cached_files(directory: &std::path::Path) -> usize {
 #[test]
 fn a_session_whose_api_url_spelling_changes_keeps_the_rows_and_the_cache() {
     let (server, uid) = server_with("Kept", "a body that stays cached");
+    // A push connect refreshes the folder, and a save adds a journal file for a moment.
+    let _no_push = server.hold_event_source();
 
     let account = Account::open();
     account.connect(sync_against(&server));
