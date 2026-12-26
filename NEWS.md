@@ -13,6 +13,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 `0.8.2-rc4` (2026-12-24) is the fourth.
 `0.8.2-rc5` (2026-12-26) is the fifth.
 
+- When you moved a message into another account while another program filed
+  it into a second folder, the move deleted the message in the second folder
+  too. Now the message stays in the second folder.
 - When you deleted an event while another program added it to a second
   calendar, the event was deleted from both calendars. Now it stays in the
   second calendar.
