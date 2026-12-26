@@ -23,7 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use jmap_client::{ChangeSet, Client, expect_updated};
+use jmap_client::{ChangeSet, Client, expect_destroyed, expect_updated};
 use jmap_object_sync::{ObjectKind, SyncTag, overlaps, revision_of};
 use jmap_proto::contacts::{ContactCard, ContactCardQueryFilter, Name, name_component_kind};
 use jmap_proto::methods::SetRequest;
@@ -400,63 +400,84 @@ impl BookSync {
     /// Removes a card from this address book (`remove_contact_sync`).
     ///
     /// A card that is also in a different address book (RFC 9610 section 2), or
-    /// that another client moved there, stays in that book.
+    /// that another client moved there, stays in that book. The destroy carries
+    /// `ifInState` of the read (RFC 8620 section 5.3), so a book that another
+    /// client adds after the read is not lost: the removal reads again.
     pub fn remove_contact(&self, uid: &str) -> Result<(), SyncError> {
         let account_id = self.account_id().to_string();
         let address_book_id = self.address_book_id().to_string();
         tracing::debug!(account_id, address_book_id, uid, "removing contact card");
-        // On a failed read the destroy decides: a card that does not parse can still go.
-        let books = self
-            .fetch(uid)
-            .map(|card| card.address_book_ids.unwrap_or_default())
-            .unwrap_or_default();
-        let in_book = |book: &Id| books.get(book) == Some(&true);
-        if books
-            .keys()
-            .any(|book| *book != self.address_book_id && in_book(book))
-        {
-            let book = jmap_proto::text::escape_pointer_segment(self.address_book_id.as_str());
-            let patch = serde_json::json!({ format!("addressBookIds/{book}"): null });
-            return self
+        let id = Id::from(uid);
+        let mut tries = 0;
+        loop {
+            tries += 1;
+            // On a failed read the destroy decides with no condition: a card that does not parse can still go.
+            let (books, state) = match self.fetch_with_state(uid) {
+                Ok((card, state)) => (card.address_book_ids.unwrap_or_default(), Some(state)),
+                Err(_) => (BTreeMap::new(), None),
+            };
+            let in_book = |book: &Id| books.get(book) == Some(&true);
+            if books
+                .keys()
+                .any(|book| *book != self.address_book_id && in_book(book))
+            {
+                let book = jmap_proto::text::escape_pointer_segment(self.address_book_id.as_str());
+                let patch = serde_json::json!({ format!("addressBookIds/{book}"): null });
+                return self
+                    .client
+                    .contact_update(&self.account_id, &id, patch)
+                    .map_err(|error| {
+                        tracing::warn!(
+                            account_id,
+                            address_book_id,
+                            uid,
+                            %error,
+                            "taking the contact card out of the address book failed"
+                        );
+                        error.into()
+                    });
+            }
+            let mut request =
+                SetRequest::<ContactCard>::new(self.account_id.clone()).destroy(id.clone());
+            if let Some(state) = state {
+                request = request.if_in_state(state);
+            }
+            match self
                 .client
-                .contact_update(&self.account_id, &Id::from(uid), patch)
-                .map_err(|error| {
+                .contact_set(&request)
+                .and_then(|response| expect_destroyed(&response, &id))
+            {
+                Ok(()) => return Ok(()),
+                // RFC 8620 §5.3: the card is gone already, as the user wanted.
+                Err(jmap_client::Error::Set(refusal))
+                    if refusal.error_type == jmap_proto::error::set::NOT_FOUND =>
+                {
+                    tracing::debug!(
+                        account_id,
+                        address_book_id,
+                        uid,
+                        "contact card was gone already"
+                    );
+                    return Ok(());
+                }
+                Err(error) if error.is_state_mismatch() && tries < REMOVE_TRIES => {
+                    tracing::debug!(
+                        account_id,
+                        address_book_id,
+                        uid,
+                        "a card changed after the read, reading the contact card again"
+                    );
+                }
+                Err(error) => {
                     tracing::warn!(
                         account_id,
                         address_book_id,
                         uid,
                         %error,
-                        "taking the contact card out of the address book failed"
+                        "contact card destroy failed"
                     );
-                    error.into()
-                });
-        }
-        match self
-            .client
-            .contact_destroy(&self.account_id, &Id::from(uid))
-        {
-            Ok(()) => Ok(()),
-            // RFC 8620 §5.3: the card is gone already, as the user wanted.
-            Err(jmap_client::Error::Set(refusal))
-                if refusal.error_type == jmap_proto::error::set::NOT_FOUND =>
-            {
-                tracing::debug!(
-                    account_id,
-                    address_book_id,
-                    uid,
-                    "contact card was gone already"
-                );
-                Ok(())
-            }
-            Err(error) => {
-                tracing::warn!(
-                    account_id,
-                    address_book_id,
-                    uid,
-                    %error,
-                    "contact card destroy failed"
-                );
-                Err(error.into())
+                    return Err(error.into());
+                }
             }
         }
     }
@@ -686,6 +707,9 @@ fn derive_file_as(name: &Name) -> Option<String> {
 /// Real Stalwart refuses a whole card over 512 KiB (see the comment on
 /// [`is_refused_for_size`]'s own test), so a photo past this size could never
 /// round-trip as inline base64 in a card anyway.
+/// The reads of [`BookSync::remove_contact`]: the first, and one more after a `stateMismatch`.
+const REMOVE_TRIES: u32 = 2;
+
 const MAX_INLINE_PHOTO_BYTES: u64 = 512 * 1024;
 
 /// Give EDS an inline photo for each `photo` media entry that names a `blob_id`
