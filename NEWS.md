@@ -28,6 +28,11 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   already, Evolution showed an error and kept the appointment. Offline,
   such a deletion stopped the upload of all later changes of the
   calendar. Now the deletion succeeds.
+- When you removed an email address or a phone number of a contact
+  offline, and another device had changed the addresses or numbers of that
+  contact, the save could remove the address that the other device added,
+  or give the removed line the address that the other device removed. Now
+  the save removes only the line that you removed.
 - When you pressed OK in the Change dialog of the Sharing page with no
   change, a share for free/busy only became full read access, and a share
   for your own events only became access to all events. Now an unchanged
