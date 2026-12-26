@@ -27,8 +27,9 @@ use eds_sys::{
     camel_folder_expunge_sync, camel_folder_get_folder_summary, camel_folder_info_free,
     camel_folder_refresh_info_sync, camel_folder_summary_check_uid, camel_folder_summary_get,
     camel_folder_synchronize_sync, camel_folder_transfer_messages_to_sync,
-    camel_message_info_get_folder_flagged, camel_message_info_set_flags, camel_mime_message_new,
-    camel_store_get_folder_info_sync, camel_store_get_folder_sync,
+    camel_message_info_get_folder_flagged, camel_message_info_ref_summary,
+    camel_message_info_set_flags, camel_mime_message_new, camel_store_get_folder_info_sync,
+    camel_store_get_folder_sync,
 };
 use glib_sys::{GError, GFALSE, GTRUE, g_free, gchar, gssize};
 use gobject_sys::{g_object_unref, g_type_class_ref, g_type_class_unref};
@@ -198,6 +199,10 @@ fn failed_delete(action: Action) {
         );
         let row = camel_folder_summary_get(summary, key.as_ptr());
         assert!(!row.is_null(), "no row for {gone}");
+        // A row that is not linked to the summary changes no count when the user reads it.
+        let owner = camel_message_info_ref_summary(row);
+        assert!(!owner.is_null(), "the kept row has no summary");
+        g_object_unref(owner.cast());
         if matches!(action, Action::Delta | Action::Listing) {
             assert_eq!(
                 camel_message_info_get_folder_flagged(row),
@@ -235,6 +240,80 @@ fn failed_delete(action: Action) {
         _ => 1,
     };
     assert_eq!(uids.len(), left, "{uids:?}");
+}
+
+/// A row that is not in memory, and whose read and delete both fail. Nothing
+/// can go back after the delete, so the refresh must not take the uid away.
+#[test]
+fn a_row_that_does_not_load_and_whose_delete_failed_leaves_at_the_next_refresh() {
+    let server = MockServer::builder().start();
+    let _no_push = server.hold_event_source();
+    {
+        let state = server.state();
+        let mut state = state.lock().unwrap();
+        let account = state.account_mut(&server.account_id()).unwrap();
+        let inbox = account.seed_mailbox("Inbox", Some(role::INBOX));
+        account.seed_email(seed(&inbox, "First"));
+        account.seed_email(seed(&inbox, "Second"));
+    }
+    let scratch = std::env::temp_dir().join(format!(
+        "jmap-failed-row-delete-{}-unloaded",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&scratch);
+    let account = Account::open_at(scratch.clone()).keep_directory();
+    connect(&account, &server);
+    list_folders(&account);
+    let folder = open(&account, "Inbox");
+    refresh(folder);
+    let gone = listed(folder).pop().expect("the folder listed nothing");
+    // SAFETY: the reference `open` gave.
+    unsafe { g_object_unref(folder.cast()) };
+    drop(account);
+
+    // A new start loads the uids, but no row.
+    let account = Account::open_at(scratch.clone()).keep_directory();
+    connect(&account, &server);
+    list_folders(&account);
+    let folder = open(&account, "Inbox");
+    {
+        let state = server.state();
+        let mut state = state.lock().unwrap();
+        let account = state.account_mut(&server.account_id()).unwrap();
+        assert!(account.destroy_email(&Id::new(gone.clone())));
+    }
+    let db = Path::new(&account.cache_dir()).join("folders.db");
+    sql(&db, "ALTER TABLE Inbox RENAME TO away");
+    let mut error: *mut GError = ptr::null_mut();
+    // SAFETY: a live folder of ours, and a writable, NULL out-parameter. The
+    // refresh can fail here: only the rows matter.
+    unsafe { camel_folder_refresh_info_sync(folder, ptr::null_mut(), &mut error) };
+    sql(&db, "ALTER TABLE away RENAME TO Inbox");
+    let key = CString::new(gone.as_str()).expect("a uid with no NUL");
+    // SAFETY: a live folder with a summary, and a uid alive across the call.
+    let kept = unsafe {
+        camel_folder_summary_check_uid(camel_folder_get_folder_summary(folder), key.as_ptr())
+    };
+    assert_ne!(kept, GFALSE, "the uid of a row still on disk left memory");
+
+    refresh(folder);
+    assert!(
+        !listed(folder).contains(&gone),
+        "{gone} stays after the next refresh"
+    );
+    // SAFETY: the reference `open` gave.
+    unsafe { g_object_unref(folder.cast()) };
+    drop(account);
+
+    let account = Account::open_at(scratch);
+    connect(&account, &server);
+    list_folders(&account);
+    let folder = open(&account, "Inbox");
+    refresh(folder);
+    let uids = listed(folder);
+    // SAFETY: the reference `open` gave.
+    unsafe { g_object_unref(folder.cast()) };
+    assert_eq!(uids.len(), 1, "{gone} came back after a restart: {uids:?}");
 }
 
 /// Appends a message to `folder` while the store has no connection, and
