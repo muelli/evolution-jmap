@@ -10,7 +10,8 @@
 //! wrong match causes a refusal. The important case is an account with
 //! several addresses, where the message must use the correct one.
 
-use jmap_mail_sync::SyncError;
+use jmap_mail_sync::identity::{Choice, Sender};
+use jmap_mail_sync::{MailSync, SyncError};
 use jmap_proto::Id;
 use jmap_proto::mail::Identity;
 
@@ -32,13 +33,11 @@ impl Fixture {
     }
 }
 
-/// The refused address. Panics with the result if it is not a refusal.
-fn refusal(result: Result<Id, SyncError>) -> String {
-    match result {
-        Err(SyncError::NoIdentity(address)) => address,
-        Err(other) => panic!("expected no identity, got {other:?}"),
-        Ok(id) => panic!("expected no identity, got {id}"),
-    }
+/// The identity that covers `address`, or `None`.
+fn covering(sync: &MailSync, address: &str) -> Option<Id> {
+    let sender = sync.sender_for(address, None).expect("an identity to try");
+    assert_eq!(sender.mail_from, address, "the sender address changed");
+    sender.matched.then_some(sender.identity)
 }
 
 #[test]
@@ -51,25 +50,106 @@ fn the_address_the_message_is_sent_from_picks_the_identity_that_has_it() {
     // gives it to the transport as the envelope sender. The submission must
     // name the identity for that address, not the first identity.
     assert_eq!(
-        fixture.sync().identity_for("alice@example.net").unwrap(),
+        covering(&fixture.sync(), "alice@example.net").unwrap(),
         home
     );
     assert_eq!(
-        fixture.sync().identity_for("alice@example.com").unwrap(),
+        covering(&fixture.sync(), "alice@example.com").unwrap(),
         work
     );
 }
 
 #[test]
-fn an_address_the_account_has_no_identity_for_is_refused() {
+fn an_address_that_no_identity_covers_is_left_to_the_server() {
+    let fixture = Fixture::start();
+    let alice = fixture.seed_identity("Alice", "alice@example.com");
+    fixture.seed_identity("Carol", "carol@example.com");
+
+    // The server can permit an address that no identity names. The address does
+    // not change, because the user did not choose a different one.
+    assert_eq!(
+        fixture.sync().sender_for("bob@example.com", None).unwrap(),
+        Sender {
+            identity: alice,
+            mail_from: "bob@example.com".to_owned(),
+            matched: false,
+        }
+    );
+}
+
+fn carol_for(address: &str) -> Choice {
+    Choice {
+        address: address.to_owned(),
+        identity: "Carol@example.com".to_owned(),
+    }
+}
+
+#[test]
+fn a_chosen_identity_gives_its_own_address_as_the_envelope_sender() {
     let fixture = Fixture::start();
     fixture.seed_identity("Alice", "alice@example.com");
+    let carol = fixture.seed_identity("Carol", "carol@example.com");
 
-    // A specific error, not a client error: the account and the connection are
-    // correct. The message for the user must name the address.
     assert_eq!(
-        refusal(fixture.sync().identity_for("bob@example.com")),
-        "bob@example.com"
+        fixture
+            .sync()
+            .sender_for("bob@example.com", Some(&carol_for("bob@example.com")))
+            .unwrap(),
+        Sender {
+            identity: carol,
+            mail_from: "carol@example.com".to_owned(),
+            matched: false,
+        }
+    );
+}
+
+#[test]
+fn a_choice_for_another_address_or_a_removed_identity_changes_nothing() {
+    let fixture = Fixture::start();
+    let alice = fixture.seed_identity("Alice", "alice@example.com");
+    let unchanged = Sender {
+        identity: alice.clone(),
+        mail_from: "bob@example.com".to_owned(),
+        matched: false,
+    };
+
+    // No identity has the address of Carol.
+    let removed = carol_for("bob@example.com");
+    assert_eq!(
+        fixture
+            .sync()
+            .sender_for("bob@example.com", Some(&removed))
+            .unwrap(),
+        unchanged
+    );
+
+    fixture.seed_identity("Carol", "carol@example.com");
+    let other = carol_for("dave@example.com");
+    assert_eq!(
+        fixture
+            .sync()
+            .sender_for("bob@example.com", Some(&other))
+            .unwrap(),
+        unchanged
+    );
+}
+
+#[test]
+fn an_identity_that_covers_the_address_wins_over_a_choice() {
+    let fixture = Fixture::start();
+    fixture.seed_identity("Carol", "carol@example.com");
+    let bob = fixture.seed_identity("Bob", "bob@example.com");
+
+    assert_eq!(
+        fixture
+            .sync()
+            .sender_for("bob@example.com", Some(&carol_for("bob@example.com")))
+            .unwrap(),
+        Sender {
+            identity: bob,
+            mail_from: "bob@example.com".to_owned(),
+            matched: true,
+        }
     );
 }
 
@@ -77,10 +157,10 @@ fn an_address_the_account_has_no_identity_for_is_refused() {
 fn an_account_with_no_identities_at_all_is_refused() {
     let fixture = Fixture::start();
 
-    assert_eq!(
-        refusal(fixture.sync().identity_for("alice@example.com")),
-        "alice@example.com"
-    );
+    assert!(matches!(
+        fixture.sync().sender_for("alice@example.com", None),
+        Err(SyncError::NoIdentity)
+    ));
 }
 
 #[test]
@@ -91,11 +171,8 @@ fn a_wildcard_identity_covers_any_address_in_its_domain() {
     // RFC 8621 §6: a local part of only `*` permits any address in that domain.
     // Servers that host a domain often publish one such identity. A comparison
     // of the full string prevents all sends from such an account.
-    assert_eq!(
-        fixture.sync().identity_for("alice@example.com").unwrap(),
-        any
-    );
-    assert_eq!(fixture.sync().identity_for("bob@example.com").unwrap(), any);
+    assert_eq!(covering(&fixture.sync(), "alice@example.com").unwrap(), any);
+    assert_eq!(covering(&fixture.sync(), "bob@example.com").unwrap(), any);
 }
 
 #[test]
@@ -103,16 +180,10 @@ fn a_wildcard_identity_covers_only_its_own_domain() {
     let fixture = Fixture::start();
     fixture.seed_identity("Example", "*@example.com");
 
-    assert_eq!(
-        refusal(fixture.sync().identity_for("alice@example.net")),
-        "alice@example.net"
-    );
+    assert_eq!(covering(&fixture.sync(), "alice@example.net"), None);
     // A domain that only ends with the same text is a different domain. The
     // full label must match, else `example.com` also permits `notexample.com`.
-    assert_eq!(
-        refusal(fixture.sync().identity_for("alice@notexample.com")),
-        "alice@notexample.com"
-    );
+    assert_eq!(covering(&fixture.sync(), "alice@notexample.com"), None);
 }
 
 #[test]
@@ -123,10 +194,7 @@ fn an_identity_whose_local_part_only_begins_with_a_star_is_not_a_wildcard() {
     // The RFC wildcard is a local part of only the character `*`.
     // `*alice@example.com` is an address with an unusual local part. As a
     // wildcard, it sends the mail of Bob through the identity of Alice.
-    assert_eq!(
-        refusal(fixture.sync().identity_for("bob@example.com")),
-        "bob@example.com"
-    );
+    assert_eq!(covering(&fixture.sync(), "bob@example.com"), None);
 }
 
 #[test]
@@ -140,7 +208,7 @@ fn an_identity_that_has_the_address_outright_beats_one_that_matches_by_domain() 
     // signature, and the server writes `From` from it. The wildcard is the
     // fallback for all other addresses.
     assert_eq!(
-        fixture.sync().identity_for("alice@example.com").unwrap(),
+        covering(&fixture.sync(), "alice@example.com").unwrap(),
         alice
     );
 }
@@ -154,7 +222,7 @@ fn the_first_of_two_identities_with_the_same_address_wins() {
     // The two are equal here, but the result must always be the same. Else,
     // each retry of one message can get a different signature.
     assert_eq!(
-        fixture.sync().identity_for("alice@example.com").unwrap(),
+        covering(&fixture.sync(), "alice@example.com").unwrap(),
         first
     );
 }
@@ -171,10 +239,10 @@ fn an_address_that_differs_only_in_case_is_the_same_address() {
     // `From` against the identity. Thus a permissive match can only cause a
     // refusal, never mail sent as a different person.
     assert_eq!(
-        fixture.sync().identity_for("alice@example.com").unwrap(),
+        covering(&fixture.sync(), "alice@example.com").unwrap(),
         alice
     );
-    assert_eq!(fixture.sync().identity_for("BOB@example.com").unwrap(), any);
+    assert_eq!(covering(&fixture.sync(), "BOB@example.com").unwrap(), any);
 }
 
 #[test]
@@ -184,7 +252,7 @@ fn a_matched_identity_with_no_id_is_a_protocol_violation() {
 
     let error = fixture
         .sync()
-        .identity_for("alice@example.com")
+        .sender_for("alice@example.com", None)
         .expect_err("an identity with no id cannot be named in a submission");
 
     match error {

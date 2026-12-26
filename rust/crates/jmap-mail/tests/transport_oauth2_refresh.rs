@@ -292,7 +292,7 @@ impl Fixture {
             [EnvelopeAddress::new("bob@example.com")],
         );
         transport
-            .send_message(MESSAGE.to_vec(), envelope)
+            .send_message(MESSAGE.to_vec(), envelope, None)
             .map(|_| ())
     }
 }

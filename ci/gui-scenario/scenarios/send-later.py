@@ -8,9 +8,11 @@
    closes, and the Sent folder shows the message. While the upload runs,
    the headers of the composer are locked, as for Send.
 2. A second account sends as an address that the server has no identity
-   for. Send Later refuses with a dialog, as Send does. The server gets no
-   submission and no message. The composer stays open, and its headers are
-   unlocked again.
+   for. Send Later asks which identity to try, as Send does. After Cancel, the
+   server has no submission and no message. The composer stays open, and its
+   headers are not locked.
+3. The same again with the identity of Alice. The server holds the message
+   with Alice as the envelope sender and the From header of the user.
 
 The mock offers FUTURERELEASE with a maxDelayedSend of one day. Both accounts
 use the same mock account, which has only the identity alice@example.com.
@@ -20,16 +22,13 @@ in flight when the scenario reads the composer.
 
 import time
 
+import send_identity
 from scenario import (
     Jmap,
     ScenarioFailure,
-    click_button,
-    descendants,
-    evolution,
     expect_log,
     expect_no_errors,
     find,
-    is_showing,
     labelled_field,
     main,
     menu_item,
@@ -50,7 +49,7 @@ ALICE = "alice@example.com"
 MALLORY = "mallory@example.com"
 RECIPIENT = "bob@example.com"
 SCHEDULED = "Scheduled hello"
-REFUSED = "Not my address"
+UNLISTED = "Not my address"
 ONE_HOUR = 3600
 # The mock has a fixed clock: its sendAt is this time plus the HOLDFOR value.
 MOCK_NOW = "2026-01-01T00:00:00Z"
@@ -111,14 +110,6 @@ def utc_seconds(stamp):
     return time.mktime(time.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ")) - time.timezone
 
 
-def alert_with(prefix):
-    """Return the showing alert of Evolution with a label that starts with `prefix`, or None."""
-    for node in descendants(evolution(), "alert", max_depth=2):
-        if is_showing(node) and find(node, "label", prefix=prefix):
-            return node
-    return None
-
-
 def run():
     server = Jmap()
     alice_identity = server.identities()[ALICE]["id"]
@@ -176,32 +167,36 @@ def run():
     screenshot("sent-after-send-later")
 
     # 2. A sender that the server has no identity for.
-    title = compose(OTHER, REFUSED)
+    title = compose(OTHER, UNLISTED)
     sender = find(window(title), "combo box", prefix="Mallory")
     if sender is None:
         raise ScenarioFailure(f"the composer of {OTHER!r} does not send as Mallory")
     before = len(server.submissions())
     menu_item("File/Send Later/In One Hour", title)
-    alert = wait_for(
-        lambda: alert_with("The message could not be scheduled"), "the refusal dialog"
-    )
-    text = " ".join(label.name or "" for label in descendants(alert, "label"))
-    if f"cannot send mail as {MALLORY}" not in text:
-        raise ScenarioFailure(f"the refusal does not name the sender: {text!r}")
-    say(f"refusal: {text.strip()!r}")
-    screenshot("send-later-refused")
-    click_button(alert, "Close")
-    wait_for(lambda: alert_with("The message could not be scheduled") is None, "the dialog closes")
+    send_identity.answer(send_identity.question("send-later-choose-an-identity"), "Cancel")
     if len(server.submissions()) != before:
-        raise ScenarioFailure("the server got a submission for the refused sender")
-    if REFUSED in server.emails():
-        raise ScenarioFailure(f"the server got the message {REFUSED!r}")
+        raise ScenarioFailure("the server got a submission after Cancel")
+    if UNLISTED in server.emails():
+        raise ScenarioFailure(f"the server got the message {UNLISTED!r}")
     if window(title) is None:
-        raise ScenarioFailure("the composer closed after the refusal")
+        raise ScenarioFailure("the composer closed after Cancel")
     if not is_sensitive(to_field(title)):
-        raise ScenarioFailure("the To field stays locked after the refusal")
+        raise ScenarioFailure("the To field is locked after Cancel")
     say("server: no submission and no message; the composer stays open and unlocked")
-    screenshot("composer-after-refusal")
+    screenshot("composer-after-cancel")
+
+    # 3. The same message with the identity of Alice.
+    menu_item("File/Send Later/In One Hour", title)
+    send_identity.answer(
+        send_identity.question("send-later-choose-again"), send_identity.SEND
+    )
+    submission = wait_for(
+        lambda: (submissions_of(server, UNLISTED) or [None])[0], f"a submission of {UNLISTED!r}"
+    )
+    if submission.get("undoStatus") != "pending":
+        raise ScenarioFailure(f"the server does not hold the message: {submission}")
+    send_identity.expect_sent_as_mallory(server, UNLISTED, submission)
+    wait_for(lambda: window(title) is None, "the composer closes")
     expect_no_errors()
 
 
@@ -211,6 +206,7 @@ main(
     mock_args=(
         "--max-delayed-send",
         "86400",
+        "--submission-checks-mail-from",
         "--delay-method",
         f"Email/import:{IMPORT_DELAY_MS}",
     ),

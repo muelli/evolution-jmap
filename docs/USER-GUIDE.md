@@ -147,6 +147,19 @@ Use `Edit in External Editor` to edit the script text in another program. Evolut
 
 `Activate`, `Deactivate`, `Rename`, `Add` and `Remove` take effect at once. You do not need to click `OK` in the account editor for these. `Activate` first checks the script and refuses a broken one. A script's text saves on its own soon after you stop typing, once it parses. `OK` still saves anything not yet sent; `Cancel` cannot undo a change already sent.
 
+### Sending from an address without an identity
+
+A JMAP server has a list of identities: the addresses that your account can send from. If the From address of a message is not in that list, Evolution asks before it sends the message. This applies to `Send` and to `Send Later`.
+
+The dialog offers the identities of the account:
+
+- `Try to Send` sends the message with the identity that you choose. The From address of the message does not change. Delivery failure reports go to the address of the identity.
+- `Cancel` leaves the message unsent in the composer.
+
+The server decides if it accepts the message. If it refuses, Evolution shows the error of the server.
+
+Evolution does not ask when it cannot read the identities, for example when you are offline and did not connect before. It then sends the message with the first identity of the account and does not change any address.
+
 ### Scheduled send
 
 In the composer, open `File`, then `Send Later`. The menu offers these presets:

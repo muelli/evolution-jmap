@@ -50,7 +50,7 @@
 //! [`JmapTransport::send_message`] below joins the two: it does the
 //! account-side operations of a send under one hold of the connection.
 //!
-//! [`MailSync::identity_for`]: jmap_mail_sync::MailSync::identity_for
+//! [`MailSync::sender_for`]: jmap_mail_sync::MailSync::sender_for
 //! [`MailSync::outgoing_mailboxes`]: jmap_mail_sync::MailSync::outgoing_mailboxes
 //! [`MailSync::send_message`]: jmap_mail_sync::MailSync::send_message
 
@@ -72,6 +72,7 @@ use jmap_backend_core::poison::{read, write};
 use jmap_backend_core::retry::retry_once_after;
 use jmap_backend_core::subclass::{ObjectSubclass, register_static};
 use jmap_client::Credentials;
+use jmap_mail_sync::identity::Choice;
 use jmap_mail_sync::{EarlierSend, MailSync, Outgoing, Refusals, SyncError};
 use jmap_proto::Id;
 use jmap_proto::mail::Envelope;
@@ -195,27 +196,33 @@ impl JmapTransport {
     /// **The identity first, then the mailboxes.** Both are round trips before
     /// the upload, so a failure of either costs nothing.
     ///
-    /// The order only selects the message the user gets when both fail. "This
-    /// account cannot send as that address" names a choice the user can change
-    /// in the composer.
-    pub fn send_message(&self, source: Vec<u8>, envelope: Envelope) -> Result<Sent, StoreError> {
+    /// `choice` is the identity that the user chose for a sender address that
+    /// no identity covers. With it, the envelope sender is the address of that
+    /// identity. Without it, the address stays and the server answers.
+    pub fn send_message(
+        &self,
+        source: Vec<u8>,
+        mut envelope: Envelope,
+        choice: Option<&Choice>,
+    ) -> Result<Sent, StoreError> {
         let connection = self.connection().ok_or(StoreError::Disconnected)?;
         let connection = read(connection);
         let sync = connection.as_ref().ok_or(StoreError::Disconnected)?;
 
         tracing::debug!(size = source.len(), "sending message");
 
-        let identity = match retry_once_after(
-            || sync.identity_for(&envelope.mail_from.email),
+        let sender = match retry_once_after(
+            || sync.sender_for(&envelope.mail_from.email, choice),
             SyncError::is_unauthorized,
             || self.refresh_credentials(sync),
         ) {
-            Ok(identity) => identity,
+            Ok(sender) => sender,
             Err(failure) => {
                 tracing::debug!(?failure, "looking up sender identity failed");
                 return Err(failure.into());
             }
         };
+        envelope.mail_from.email = sender.mail_from;
         let mailboxes = match retry_once_after(
             || sync.outgoing_mailboxes(),
             SyncError::is_unauthorized,
@@ -229,7 +236,7 @@ impl JmapTransport {
         };
         let outgoing = Outgoing {
             source,
-            identity,
+            identity: sender.identity,
             envelope: Some(envelope),
             staging: mailboxes.staging.clone(),
             destination: mailboxes.destination.clone(),
@@ -300,6 +307,14 @@ impl JmapTransport {
             Ok(submitted) => submitted,
             Err(failure) => {
                 tracing::debug!(?failure, "submitting staged message failed");
+                // The server can refuse this message at each try from the
+                // Outbox. Do not leave a draft each time.
+                if !sender.matched
+                    && matches!(failure, SyncError::Client(jmap_client::Error::Set(_)))
+                    && let Err(kept) = sync.discard_staged_message(&uid)
+                {
+                    tracing::warn!(%kept, "the refused message stays in the staging mailbox");
+                }
                 return Err(failure.into());
             }
         };

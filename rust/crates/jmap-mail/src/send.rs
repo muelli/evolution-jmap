@@ -31,6 +31,14 @@
 //! list is a handful of strings, and writing the message out allocates the
 //! whole of it.
 //!
+//! ## The chosen identity
+//!
+//! The composer lets the user choose an identity when none covers the sender
+//! address, and puts the choice in a header of the message. `ChoiceHeader`
+//! takes the header out before the message is written, so no recipient gets it.
+//! It puts the header back if the send fails: Evolution can then save the same
+//! object to the Outbox and try again with the same choice.
+//!
 //! ## `out_sent_message_saved`
 //!
 //! Camel's one out-parameter besides the error, and it is not decoration: it
@@ -63,14 +71,17 @@ use std::ffi::c_int;
 
 use eds_sys::{
     CAMEL_SERVICE_ERROR_INVALID, CamelAddress, CamelMimeMessage, CamelService, CamelTransport,
-    CamelTransportClass, camel_service_error_quark,
+    CamelTransportClass, camel_medium_get_header, camel_medium_remove_header,
+    camel_medium_set_header, camel_service_error_quark,
 };
 use gio_sys::GCancellable;
 use glib_sys::{GError, GFALSE, GTRUE, gboolean};
 use jmap_backend_core::cancel::observe;
-use jmap_backend_core::error::{fail_bool, set_raw_gerror};
+use jmap_backend_core::error::{cstring_lossy, fail_bool, set_raw_gerror};
 use jmap_backend_core::i18n::translate_with;
+use jmap_backend_core::marshal::read_string;
 use jmap_backend_core::trampoline::guard_bool;
+use jmap_mail_sync::identity::{CHOICE_HEADER, Choice};
 
 use crate::connect::StoreError;
 use crate::envelope::{EnvelopeError, read_envelope};
@@ -129,7 +140,10 @@ unsafe extern "C" fn send_to_sync(
                 Err(refusal) => return unsendable(error, &refusal),
             };
 
-            // SAFETY: the message is live, by this block's contract.
+            // SAFETY: the message is live, by this block's contract, and it
+            // outlives this guard.
+            let choice = ChoiceHeader::take(message);
+            // SAFETY: as above.
             let source = match write_message(message) {
                 Ok(source) => source,
                 Err(failure) => return unwritable(error, failure),
@@ -142,8 +156,9 @@ unsafe extern "C" fn send_to_sync(
                 return fail_bool(error, &StoreError::Disconnected, StoreError::to_gerror);
             };
 
-            match transport.send_message(source, envelope) {
+            match transport.send_message(source, envelope, choice.choice().as_ref()) {
                 Ok(sent) => {
+                    choice.forget();
                     // SAFETY: NULL or writable, as above.
                     report_saved(out_sent_message_saved, sent.saved);
                     if !sent.refused.is_empty() {
@@ -163,6 +178,60 @@ unsafe extern "C" fn send_to_sync(
                 Err(problem) => fail_bool(error, &problem, StoreError::to_gerror),
             }
         })
+    }
+}
+
+/// The [`CHOICE_HEADER`] of a message while a send writes the message. A drop
+/// puts the header back.
+struct ChoiceHeader {
+    message: *mut CamelMimeMessage,
+    value: Option<String>,
+}
+
+impl ChoiceHeader {
+    /// Takes the header out of `message`.
+    ///
+    /// # Safety
+    ///
+    /// `message` must be NULL, or a live message for as long as the result exists.
+    unsafe fn take(message: *mut CamelMimeMessage) -> Self {
+        if message.is_null() {
+            return Self {
+                message,
+                value: None,
+            };
+        }
+        let name = cstring_lossy(CHOICE_HEADER);
+        // SAFETY: the contract above. The value is copied before the removal
+        // frees it.
+        let value = unsafe {
+            let value = read_string(camel_medium_get_header(message.cast(), name.as_ptr()));
+            camel_medium_remove_header(message.cast(), name.as_ptr());
+            value
+        };
+        Self { message, value }
+    }
+
+    fn choice(&self) -> Option<Choice> {
+        Choice::from_header(self.value.as_deref()?)
+    }
+
+    /// Leaves the header out of the message for good.
+    fn forget(mut self) {
+        self.value = None;
+    }
+}
+
+impl Drop for ChoiceHeader {
+    fn drop(&mut self) {
+        if let Some(value) = &self.value {
+            let (name, value) = (cstring_lossy(CHOICE_HEADER), cstring_lossy(value));
+            // SAFETY: the message is live, by the contract of `take`, and the
+            // call copies both strings.
+            unsafe {
+                camel_medium_set_header(self.message.cast(), name.as_ptr(), value.as_ptr());
+            }
+        }
     }
 }
 

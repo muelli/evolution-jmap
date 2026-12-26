@@ -37,26 +37,21 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use eds_sys::{
-    CamelAddress, CamelInternetAddress, CamelMedium, CamelMimeMessage,
-    E_SOURCE_EXTENSION_MAIL_SUBMISSION, E_SOURCE_EXTENSION_MAIL_TRANSPORT, EExtension, ESource,
-    ESourceBackend, ESourceMailSubmission, ESourceRegistry, camel_address_decode,
-    camel_address_length, camel_internet_address_get, camel_internet_address_new,
-    camel_medium_dup_headers, camel_medium_get_header, camel_medium_remove_header,
-    camel_mime_message_get_from, camel_mime_message_get_recipients, camel_name_value_array_free,
-    camel_name_value_array_get, camel_name_value_array_get_length, e_extension_get_extensible,
-    e_source_backend_dup_backend_name, e_source_dup_parent,
-    e_source_mail_submission_dup_transport_uid, e_source_registry_ref_source,
+    CamelAddress, CamelInternetAddress, CamelMedium, CamelMimeMessage, EExtension,
+    camel_address_decode, camel_address_length, camel_internet_address_get,
+    camel_internet_address_new, camel_medium_dup_headers, camel_medium_get_header,
+    camel_medium_remove_header, camel_mime_message_get_from, camel_mime_message_get_recipients,
+    camel_name_value_array_free, camel_name_value_array_get, camel_name_value_array_get_length,
+    e_extension_get_extensible,
 };
 use evo_sys::{
-    E_COMPOSER_HEADER_FROM, EActivity, EHTMLEditor, EMsgComposer, GTK_BUTTONS_CLOSE,
-    GTK_DIALOG_DESTROY_WITH_PARENT, GTK_DIALOG_MODAL, GTK_MESSAGE_ERROR, GTK_RESPONSE_CANCEL,
-    GTK_RESPONSE_CLOSE, GTK_RESPONSE_OK, GtkWidget, GtkWindow, e_activity_set_cancellable,
-    e_activity_set_text, e_composer_header_get_registry, e_composer_header_table_dup_identity_uid,
-    e_composer_header_table_get_header, e_date_edit_get_entry, e_date_edit_get_time,
-    e_date_edit_new, e_date_edit_set_show_time, e_date_edit_set_time, e_html_editor_get_ui_manager,
-    e_html_editor_new_activity, e_msg_composer_get_editor, e_msg_composer_get_header_table,
-    e_msg_composer_get_message, e_msg_composer_get_message_finish, e_msg_composer_get_type,
-    gtk_combo_box_get_type, gtk_container_add, gtk_container_get_children,
+    EActivity, EHTMLEditor, EMsgComposer, GTK_BUTTONS_CLOSE, GTK_DIALOG_DESTROY_WITH_PARENT,
+    GTK_DIALOG_MODAL, GTK_MESSAGE_ERROR, GTK_RESPONSE_CANCEL, GTK_RESPONSE_CLOSE, GTK_RESPONSE_OK,
+    GtkWidget, GtkWindow, e_activity_set_cancellable, e_activity_set_text, e_date_edit_get_entry,
+    e_date_edit_get_time, e_date_edit_new, e_date_edit_set_show_time, e_date_edit_set_time,
+    e_html_editor_get_ui_manager, e_html_editor_new_activity, e_msg_composer_get_editor,
+    e_msg_composer_get_header_table, e_msg_composer_get_message, e_msg_composer_get_message_finish,
+    e_msg_composer_get_type, gtk_combo_box_get_type, gtk_container_add, gtk_container_get_children,
     gtk_container_set_border_width, gtk_dialog_add_button, gtk_dialog_get_content_area,
     gtk_dialog_new, gtk_dialog_run, gtk_dialog_set_default_response,
     gtk_entry_set_activates_default, gtk_message_dialog_new, gtk_widget_destroy,
@@ -68,25 +63,27 @@ use evo_sys::{
     e_ui_manager_add_actions_with_eui_data, e_ui_manager_get_action_group, g_action_get_name,
 };
 use gio_sys::GAsyncResult;
-use glib_sys::{GError, GFALSE, GList, GTRUE, GType, g_error_free, g_free, g_list_free, gpointer};
+use glib_sys::{GError, GFALSE, GList, GTRUE, GType, g_error_free, g_list_free, gpointer};
 use gobject_sys::{
     GObject, GParamSpec, GTypeInstance, g_object_unref, g_signal_connect_data,
     g_type_check_instance_is_a,
 };
-use jmap_backend_core::BACKEND_NAME;
 use jmap_backend_core::callback::gcallback;
 use jmap_backend_core::extension::{Extension, ExtensionObject};
 use jmap_backend_core::i18n::{N_, translate, translate_static, translate_with};
-use jmap_backend_core::marshal::{extension_if_present, read_string, take_string};
+use jmap_backend_core::marshal::read_string;
 use jmap_backend_core::mime::write_message;
 use jmap_backend_core::object_data::ObjectData;
 use jmap_backend_core::trampoline::guard;
 use jmap_backend_core::weak::WeakBackend;
-use jmap_proto::mail::{Envelope, EnvelopeAddress};
+use jmap_mail_sync::identity::{self, CHOICE_HEADER};
+use jmap_proto::mail::{Envelope, EnvelopeAddress, Identity};
 
 use crate::dispatch;
 use crate::hold::Hold;
 use crate::link::{self, AccountLink, SendSource};
+use crate::send_identity::account::jmap_connect_source;
+use crate::send_identity::{self, Settled};
 use crate::send_later::schedule::{self, Preset};
 use crate::send_later::submit::{self, Scheduled};
 use crate::widget;
@@ -512,9 +509,15 @@ unsafe fn set_action_sensitive(action: MenuAction, sensitive: bool) {
 ///
 /// `composer` must be a live decorated composer.
 unsafe fn gate(composer: *mut GObject) {
-    // Level 1 is synchronous. On `None`, it has already refused the menu.
+    // The identities of the previous account do not apply.
+    // SAFETY: the composer is live, and `gate` runs on the main loop.
+    unsafe { send_identity::extension::forget(composer) };
+
+    // Level 1 is synchronous.
     // SAFETY: the composer is live and decorated, and `gate` runs on the main loop.
     let Some(connect_source) = (unsafe { jmap_connect_source(composer) }) else {
+        // SAFETY: as above.
+        unsafe { refuse_menu(composer, NOT_JMAP) };
         return;
     };
 
@@ -559,7 +562,11 @@ unsafe fn gate(composer: *mut GObject) {
         // and releases it immediately after this call.
         let outcome = unsafe { link::connect_account(source.as_ptr()) };
         drop(source);
-        outcome
+        // Get the identities now, so that Send does not wait for them.
+        outcome.map(|link| {
+            let identities = send_identity::extension::identities_of(&link).ok();
+            (link, identities)
+        })
     };
     let finish = move |composer: *mut GObject, outcome| {
         // SAFETY: `with_strong` gives back the live composer.
@@ -567,106 +574,6 @@ unsafe fn gate(composer: *mut GObject) {
     };
     // SAFETY: the contract of this function makes the composer live.
     unsafe { dispatch::spawn_for(composer, work, finish) };
-}
-
-/// Level 1: the source to connect as, if the From identity sends through a
-/// JMAP transport. The result is an owned reference to the collection of the
-/// transport, or to the transport if it has no collection. On `None`, this
-/// function has already refused the menu.
-///
-/// # Safety
-///
-/// `composer` must be a live decorated composer, on the main loop.
-unsafe fn jmap_connect_source(composer: *mut GObject) -> Option<*mut ESource> {
-    // SAFETY: the composer is live. The code releases each reference that it
-    // takes, except the reference for the caller. The registry, the header,
-    // and the table belong to the composer (borrowed).
-    unsafe {
-        let table = e_msg_composer_get_header_table(composer.cast());
-        let from_header = e_composer_header_table_get_header(table, E_COMPOSER_HEADER_FROM);
-        let registry = if from_header.is_null() {
-            ptr::null_mut()
-        } else {
-            e_composer_header_get_registry(from_header)
-        };
-        let identity_uid = {
-            // The alias out-parameters tell which alias the From line shows.
-            // The gate needs only the account.
-            let raw =
-                e_composer_header_table_dup_identity_uid(table, ptr::null_mut(), ptr::null_mut());
-            let uid = read_string(raw);
-            g_free(raw.cast());
-            uid
-        };
-        let (Some(identity_uid), false) = (identity_uid, registry.is_null()) else {
-            refuse_menu(composer, NOT_JMAP);
-            return None;
-        };
-
-        let identity_uid = CString::new(identity_uid).unwrap_or_default();
-        let identity = e_source_registry_ref_source(registry, identity_uid.as_ptr());
-        let transport = transport_of(registry, identity);
-        if !identity.is_null() {
-            g_object_unref(identity.cast());
-        }
-        let Some(transport) = transport else {
-            refuse_menu(composer, NOT_JMAP);
-            return None;
-        };
-
-        let is_jmap =
-            extension_if_present::<ESourceBackend>(transport, E_SOURCE_EXTENSION_MAIL_TRANSPORT)
-                .and_then(|backend| take_string(e_source_backend_dup_backend_name(backend)))
-                .as_deref()
-                == BACKEND_NAME.to_str().ok();
-        if !is_jmap {
-            g_object_unref(transport.cast());
-            refuse_menu(composer, NOT_JMAP);
-            return None;
-        }
-
-        // The connection configuration is on the collection, if one exists.
-        let parent = take_string(e_source_dup_parent(transport))
-            .and_then(|uid| CString::new(uid).ok())
-            .map(|uid| e_source_registry_ref_source(registry, uid.as_ptr()))
-            .filter(|source| !source.is_null());
-        Some(match parent {
-            Some(parent) => {
-                g_object_unref(transport.cast());
-                parent
-            }
-            None => transport,
-        })
-    }
-}
-
-/// The transport source of the identity, as an owned reference: the
-/// `[Mail Submission] TransportUid` step of the evolution-ews chain.
-///
-/// # Safety
-///
-/// `registry` must be a live registry; `identity` must be NULL or a live
-/// source.
-unsafe fn transport_of(
-    registry: *mut ESourceRegistry,
-    identity: *mut ESource,
-) -> Option<*mut ESource> {
-    if identity.is_null() {
-        return None;
-    }
-    // SAFETY: the identity source is live, and the extension belongs to it.
-    // The copy of the string belongs to this function.
-    let transport_uid = unsafe {
-        extension_if_present::<ESourceMailSubmission>(identity, E_SOURCE_EXTENSION_MAIL_SUBMISSION)
-            .and_then(|submission| {
-                take_string(e_source_mail_submission_dup_transport_uid(submission))
-            })
-    }?;
-    let transport_uid = CString::new(transport_uid).ok()?;
-    // SAFETY: the contract makes the registry live; the caller owns the
-    // reference.
-    let transport = unsafe { e_source_registry_ref_source(registry, transport_uid.as_ptr()) };
-    (!transport.is_null()).then_some(transport)
 }
 
 /// Sets the sensitivity of the submenu and of each of its items. Under
@@ -717,7 +624,7 @@ unsafe fn group_action(action_group: MenuActionGroup, name: &CStr) -> MenuAction
 unsafe fn apply_gate(
     composer: *mut GObject,
     generation: u64,
-    outcome: Result<AccountLink, String>,
+    outcome: Result<(AccountLink, Option<Vec<Identity>>), String>,
 ) {
     // SAFETY: the composer is live and decorated, on the main loop, per the contract.
     let Some(state) = (unsafe { state(composer) }) else {
@@ -728,10 +635,16 @@ unsafe fn apply_gate(
         return;
     }
     tracing::trace!(
-        max_hold = ?outcome.as_ref().ok().and_then(|link| link.features.max_hold),
+        max_hold = ?outcome.as_ref().ok().and_then(|(link, _)| link.features.max_hold),
         error = ?outcome.as_ref().err(),
         "send-later gate: level 2 answered"
     );
+    let outcome = outcome.map(|(link, identities)| {
+        let link = Arc::new(link);
+        // SAFETY: the composer is live, on the main loop, per the contract.
+        unsafe { send_identity::extension::learn(composer, &link, identities) };
+        link
+    });
     match outcome {
         Ok(link) if link.features.max_hold.is_some() => {
             // SAFETY: the action lives as long as the composer.
@@ -739,7 +652,7 @@ unsafe fn apply_gate(
                 set_menu_sensitive(state.menu_action, state.action_group, true);
                 set_tooltip(state.menu_action, translate(OFFERED));
             }
-            state.link = Some(Arc::new(link));
+            state.link = Some(link);
         }
         Ok(_) => {
             // SAFETY: as above.
@@ -1039,6 +952,8 @@ fn chosen(name: Option<&str>) -> Option<Choice> {
 struct PendingSchedule {
     link: Arc<AccountLink>,
     hold: u64,
+    /// The identity that the user chose, if no identity covers the sender.
+    choice: Option<identity::Choice>,
     /// Cleared when the composer closes during the build.
     open: WeakBackend,
 }
@@ -1090,6 +1005,26 @@ unsafe fn schedule_hold(composer: *mut GObject, hold: u64) {
         unsafe { refuse_scheduled(composer, translate(TOO_FAR)) };
         return;
     }
+    // Ask as Send does, before the composer locks.
+    // SAFETY: the contract of this function makes the composer live. The hold
+    // keeps it, because the shell can destroy it while the dialog runs.
+    let (settled, closed) = unsafe {
+        let hold = Hold::new(composer);
+        let settled = send_identity::extension::settle(composer);
+        if settled == Settled::Cancelled
+            && let Some(state) = state(composer)
+        {
+            state.borrow_mut().in_flight = false;
+        }
+        (settled, hold.disposed())
+    };
+    let Settled::Proceed(choice) = settled else {
+        return;
+    };
+    if closed {
+        return;
+    }
+
     // SAFETY: the contract of this function makes the composer live.
     unsafe {
         let busy = Busy::start(composer);
@@ -1100,7 +1035,12 @@ unsafe fn schedule_hold(composer: *mut GObject, hold: u64) {
 
     // SAFETY: the contract of this function makes the composer live.
     let open = unsafe { WeakBackend::new(composer) };
-    let pending = Box::new(PendingSchedule { link, hold, open });
+    let pending = Box::new(PendingSchedule {
+        link,
+        hold,
+        choice,
+        open,
+    });
     // SAFETY: the composer is live. The box goes through GIO to `got_message`,
     // which takes it back one time only.
     unsafe {
@@ -1185,8 +1125,13 @@ unsafe extern "C" fn got_message(
             }
         };
 
-        let PendingSchedule { link, hold, open } = *pending;
-        let work = move || submit::schedule_send(&link, bytes, envelope, hold);
+        let PendingSchedule {
+            link,
+            hold,
+            choice,
+            open,
+        } = *pending;
+        let work = move || submit::schedule_send(&link, bytes, envelope, choice.as_ref(), hold);
         let finish = move |composer: *mut GObject, outcome: Result<Scheduled, String>| match outcome
         {
             Ok(Scheduled { send_at, refused }) => {
@@ -1220,7 +1165,8 @@ unsafe extern "C" fn got_message(
 }
 
 /// Removes the `X-Evolution-*` bookkeeping headers (identity, transport, Fcc)
-/// that the composer writes into the message. The server must not get them.
+/// that the composer writes into the message, and [`CHOICE_HEADER`]. The server
+/// must not get them.
 ///
 /// # Safety
 ///
@@ -1241,7 +1187,8 @@ unsafe fn strip_evolution_headers(message: *mut CamelMimeMessage) {
             let mut value: *const std::ffi::c_char = ptr::null();
             if camel_name_value_array_get(headers, index, &mut name, &mut value) != GFALSE
                 && let Some(name) = read_string(name)
-                && name.to_ascii_lowercase().starts_with("x-evolution")
+                && (name.to_ascii_lowercase().starts_with("x-evolution")
+                    || name.eq_ignore_ascii_case(CHOICE_HEADER))
                 && let Ok(name) = CString::new(name)
             {
                 doomed.push(name);

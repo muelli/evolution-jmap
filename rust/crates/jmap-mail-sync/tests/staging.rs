@@ -138,7 +138,7 @@ fn the_mailboxes_are_read_from_the_account_at_every_send() {
     assert!(!before.saves_sent_copy);
 
     // A different client (or the user in a different window) adds a Sent
-    // mailbox. No cache keeps the tree, as for [`MailSync::identity_for`]: an
+    // mailbox. No cache keeps the tree, as for [`MailSync::sender_for`]: an
     // old listing can file sent mail in a deleted mailbox, or not find a new
     // mailbox.
     let sent = fixture.seed_mailbox("Sent", Some("sent"));

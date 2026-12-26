@@ -126,7 +126,7 @@ fn a_send_whose_submission_answer_is_lost_goes_out_once() {
     let transport = JmapTransport::detached();
     transport.install_connection(setup.sync());
     let sent = transport
-        .send_message(MESSAGE.to_vec(), envelope())
+        .send_message(MESSAGE.to_vec(), envelope(), None)
         .unwrap_or_else(|error| panic!("the second send failed: {error:?}"));
 
     assert_eq!(setup.submissions(), 1, "the message went out two times");
@@ -152,7 +152,7 @@ fn a_different_message_of_the_same_size_still_goes_out() {
     let transport = JmapTransport::detached();
     transport.install_connection(setup.sync());
     transport
-        .send_message(OTHER.to_vec(), envelope())
+        .send_message(OTHER.to_vec(), envelope(), None)
         .unwrap_or_else(|error| panic!("the send failed: {error:?}"));
 
     assert_eq!(setup.submissions(), 2, "the other message did not go out");
@@ -179,7 +179,7 @@ fn a_canceled_earlier_submission_does_not_count_as_sent() {
     let transport = JmapTransport::detached();
     transport.install_connection(setup.sync());
     transport
-        .send_message(MESSAGE.to_vec(), envelope())
+        .send_message(MESSAGE.to_vec(), envelope(), None)
         .unwrap_or_else(|error| panic!("the second send failed: {error:?}"));
 
     assert_eq!(setup.submissions(), 2, "the message did not go out again");
@@ -201,7 +201,7 @@ fn a_sent_message_that_was_not_filed_is_filed_by_the_next_try() {
     let transport = JmapTransport::detached();
     transport.install_connection(setup.sync());
     let sent = transport
-        .send_message(MESSAGE.to_vec(), envelope())
+        .send_message(MESSAGE.to_vec(), envelope(), None)
         .unwrap_or_else(|error| panic!("the second send failed: {error:?}"));
 
     assert_eq!(setup.submissions(), 1, "the message went out two times");
@@ -235,7 +235,7 @@ fn a_sent_message_that_the_server_still_does_not_file_leaves_the_copy_to_evoluti
     let transport = JmapTransport::detached();
     transport.install_connection(setup.sync());
     let sent = transport
-        .send_message(MESSAGE.to_vec(), envelope())
+        .send_message(MESSAGE.to_vec(), envelope(), None)
         .unwrap_or_else(|error| panic!("the second send failed: {error:?}"));
 
     assert_eq!(setup.submissions(), 1, "the message went out two times");
@@ -275,7 +275,7 @@ fn a_sent_message_that_the_user_archived_does_not_go_out_again() {
     let transport = JmapTransport::detached();
     transport.install_connection(setup.sync());
     let sent = transport
-        .send_message(MESSAGE.to_vec(), envelope())
+        .send_message(MESSAGE.to_vec(), envelope(), None)
         .unwrap_or_else(|error| panic!("the second send failed: {error:?}"));
 
     assert_eq!(setup.submissions(), 1, "the message went out two times");
@@ -305,7 +305,7 @@ fn a_sent_message_whose_draft_the_user_deleted_does_not_go_out_again() {
     let transport = JmapTransport::detached();
     transport.install_connection(setup.sync());
     let sent = transport
-        .send_message(MESSAGE.to_vec(), envelope())
+        .send_message(MESSAGE.to_vec(), envelope(), None)
         .unwrap_or_else(|error| panic!("the second send failed: {error:?}"));
 
     assert_eq!(setup.submissions(), 1, "the message went out two times");
@@ -337,7 +337,7 @@ fn an_unsent_copy_in_another_folder_does_not_stop_the_send() {
     let transport = JmapTransport::detached();
     transport.install_connection(setup.sync());
     let sent = transport
-        .send_message(MESSAGE.to_vec(), envelope())
+        .send_message(MESSAGE.to_vec(), envelope(), None)
         .unwrap_or_else(|error| panic!("the send failed: {error:?}"));
 
     assert_eq!(setup.submissions(), 1, "the message did not go out");
@@ -360,7 +360,7 @@ fn a_redirect_to_a_second_address_of_the_same_length_goes_out() {
             [EnvelopeAddress::new(recipient)],
         );
         transport
-            .send_message(source, envelope)
+            .send_message(source, envelope, None)
             .unwrap_or_else(|error| panic!("the redirect failed: {error:?}"));
     }
 
@@ -381,7 +381,7 @@ fn a_sent_message_that_does_not_read_fails_the_next_try() {
 
     let transport = JmapTransport::detached();
     transport.install_connection(setup.sync());
-    let sent = transport.send_message(MESSAGE.to_vec(), envelope());
+    let sent = transport.send_message(MESSAGE.to_vec(), envelope(), None);
     assert!(sent.is_err(), "the message is reported as sent");
     assert_eq!(setup.submissions(), 1, "the message went out two times");
 
@@ -389,7 +389,7 @@ fn a_sent_message_that_does_not_read_fails_the_next_try() {
         .server
         .with_account_mut(setup.account_id.clone(), |account| account.blobs = blobs);
     transport
-        .send_message(MESSAGE.to_vec(), envelope())
+        .send_message(MESSAGE.to_vec(), envelope(), None)
         .unwrap_or_else(|error| panic!("the third send failed: {error:?}"));
     assert_eq!(setup.submissions(), 1, "the message went out two times");
 }
@@ -420,7 +420,7 @@ One o'clock at the usual place.\r\n";
     let transport = JmapTransport::detached();
     transport.install_connection(setup.sync());
     transport
-        .send_message(again.to_vec(), envelope())
+        .send_message(again.to_vec(), envelope(), None)
         .unwrap_or_else(|error| panic!("the second send failed: {error:?}"));
 
     assert_eq!(setup.submissions(), 1, "the message went out two times");

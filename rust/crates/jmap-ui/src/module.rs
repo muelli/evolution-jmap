@@ -17,8 +17,8 @@ use jmap_backend_core::module;
 use jmap_backend_core::subclass::register_dynamic;
 
 use crate::{
-    delegates, external_photo, filters, open_folder, send_later, share_menu, sharing, snooze,
-    subscriptions, undo_delete, vacation, version_mix,
+    delegates, external_photo, filters, open_folder, send_identity, send_later, share_menu,
+    sharing, snooze, subscriptions, undo_delete, vacation, version_mix,
 };
 
 /// Register the types of this crate against `type_module`.
@@ -48,6 +48,7 @@ pub unsafe fn load(type_module: *mut GTypeModule) {
             register_dynamic::<subscriptions::page::SubscriptionsPage>(type_module);
             register_dynamic::<subscriptions::extension::JmapSubscriptionsExtension>(type_module);
             register_dynamic::<share_menu::shell_ext::JmapShareMenuShellExtension>(type_module);
+            register_dynamic::<send_identity::extension::JmapSendIdentityExtension>(type_module);
             register_dynamic::<send_later::extension::JmapSendLaterExtension>(type_module);
             register_dynamic::<snooze::reader_ext::JmapSnoozeReaderExtension>(type_module);
             register_dynamic::<undo_delete::shell_ext::JmapUndoDeleteShellExtension>(type_module);
@@ -58,7 +59,7 @@ pub unsafe fn load(type_module: *mut GTypeModule) {
             );
         }
         tracing::trace!(
-            "jmap-ui loaded: vacation, server filters, delegates, scheduled send, snooze, undo of a delete and the address book external photo placeholder registered"
+            "jmap-ui loaded: vacation, server filters, delegates, sender identity, scheduled send, snooze, undo of a delete and the address book external photo placeholder registered"
         );
     });
 }

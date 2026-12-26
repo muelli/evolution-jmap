@@ -28,13 +28,13 @@ pub enum SyncError {
     /// The layer above maps it to the store code `NO_FOLDER`, not to a service
     /// error for a broken account.
     NoSuchFolder(jmap_proto::Id),
-    /// The account has no identity for the sender address of a message, so it
-    /// cannot submit the message.
+    /// The server lists no identity for the account. RFC 8621 §7 has no
+    /// submission without one, so the send cannot start.
     ///
-    /// This is not a client error: the connection is good and the server got
-    /// no request. It holds the address, not an id, because the user selected
-    /// the address in the composer and must change it.
-    NoIdentity(String),
+    /// This is not a client error: the connection is good. An address that no
+    /// identity covers is not this error: see
+    /// [`sender_for`](crate::identity::sender_for).
+    NoIdentity,
     /// The account has no mailbox for an outgoing message: no Drafts and no
     /// Sent.
     ///
@@ -75,8 +75,8 @@ impl std::fmt::Display for SyncError {
             Self::NoSuchFolder(id) => {
                 write!(f, "the account no longer holds the mailbox {id}")
             }
-            Self::NoIdentity(address) => {
-                write!(f, "the account cannot send mail as {address}")
+            Self::NoIdentity => {
+                f.write_str("the server lists no identity for the account, so it cannot send mail")
             }
             Self::NoOutgoingFolder => {
                 f.write_str("the account has no Drafts or Sent folder to send a message from")
@@ -94,7 +94,7 @@ impl std::error::Error for SyncError {
             Self::Client(error) => Some(error),
             Self::NoSuchMessage(_)
             | Self::NoSuchFolder(_)
-            | Self::NoIdentity(_)
+            | Self::NoIdentity
             | Self::NoOutgoingFolder
             | Self::NobodyReached(_) => None,
         }

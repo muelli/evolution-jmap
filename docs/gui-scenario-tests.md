@@ -468,9 +468,12 @@ The scenario does these steps and checks:
    The message must be in Sent and must not be a draft. The composer closes,
    and the Sent folder of the account shows the message.
 2. In the second account, write a message and do the same. A dialog tells
-   that the account cannot send mail as `mallory@example.com`. The server
-   must have no new submission and no copy of the message. The composer
-   stays open.
+   that the server lists no identity for `mallory@example.com`, and offers
+   the identity of Alice. Click **Cancel**. The server must have no new
+   submission and no copy of the message. The composer stays open.
+3. Do the same again and click **Try to Send**. The server must hold the
+   message with the address of Alice as the envelope sender. The From header
+   must stay `mallory@example.com`.
 
 The log must show no error of evolution-jmap.
 
@@ -481,6 +484,33 @@ a `jmap-mockd` that has it.
 
 The mock has a fixed clock. Thus the scenario compares `sendAt` with the
 time of the mock, not with the local time.
+
+### `send-other-identity`
+
+One standalone mail account that sends as `mallory@example.com`. The server has
+an identity for `alice@example.com` only. The mock runs with
+`--submission-checks-mail-from`: like Stalwart, it refuses an envelope sender
+that is not the address of the identity. The scenario does these steps and
+checks:
+
+1. Write a message and do **File > Send**. A dialog tells that the server lists
+   no identity for the address, and offers the identity of Alice. Click
+   **Cancel**. The server must have no submission and no copy of the message.
+   The composer stays open.
+2. Do **File > Send** again and click **Try to Send**. The envelope sender must
+   be Alice, and the From header must stay `mallory@example.com`. The message
+   on the server must not have the header `X-JMAP-Identity`. The composer
+   closes.
+
+The log must show no error of evolution-jmap.
+
+### `send-refused`
+
+The same account. The mock runs with `--reject-mail-from`, so it refuses each
+submission as `forbiddenMailFrom`. Send a message with the identity of Alice.
+Evolution must show the type and the description of the error of the server.
+Click **Continue Editing**. The composer must be open, and no copy of the
+message must stay on the server.
 
 ### `snooze`
 

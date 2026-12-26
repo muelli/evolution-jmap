@@ -120,6 +120,15 @@ $ export JMAP_LIVE_SERVER_RECIPIENT_PASSWORD='<a different password>'
 
 If these variables are not set, those tests are skipped.
 
+One test sends from an address that no identity of the write account covers. It
+prints the answer of the server, first with that address as the envelope sender,
+then with the address of an identity. Name the address, and run the test with
+`--nocapture` to read the answers:
+
+```console
+$ export JMAP_LIVE_SERVER_UNLISTED_ADDRESS=other@agent-livewrite.net
+```
+
 ## 3b. (optional) Enable the quota test
 
 The quota tests need a disk quota for each account on the write-test account.

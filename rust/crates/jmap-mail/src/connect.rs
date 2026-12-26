@@ -164,14 +164,13 @@ pub enum StoreError {
     /// is then in the two accounts. The string and the code are as for
     /// [`Self::NoPermission`].
     NoRemovePermission(String),
-    /// A send uses a from address for which the account has no identity.
+    /// The server lists no identity for the account, so a send is not possible.
     ///
     /// The code is `CAMEL_SERVICE_ERROR_INVALID`, as for the refusals of
     /// [`crate::envelope`], and intentionally not `UNAVAILABLE`. The account
     /// and the connection are correct, and the send fails the same way on a
-    /// working server. Only a send from an address of the account fixes it,
-    /// never a retry.
-    NoIdentity(String),
+    /// working server.
+    NoIdentity,
     /// A send needs a mailbox for the outgoing message, and the account has no
     /// such mailbox.
     ///
@@ -235,10 +234,7 @@ impl From<SyncError> for StoreError {
             // now. In both cases the store tells Camel that a listed folder is
             // missing. A caller in C reads only that part.
             SyncError::NoSuchFolder(id) => Self::NoFolder(id.as_str().to_owned()),
-            // An address that the account cannot send from is a message for the
-            // user with that address, not a server failure. It stays unchanged
-            // up to the `GError`.
-            SyncError::NoIdentity(address) => Self::NoIdentity(address),
+            SyncError::NoIdentity => Self::NoIdentity,
             // This account cannot send at all, not only from one address. The
             // variant holds no data in either crate, because the missing mailbox
             // does not exist and thus has no id or path.
@@ -297,11 +293,10 @@ impl fmt::Display for StoreError {
                 c"you do not have permission to move messages out of %1$s",
                 &[name.as_str()],
             )),
-            Self::NoIdentity(address) => f.write_str(&translate_with(
-                // TRANSLATORS: %1$s is the email address the message was to be
-                // sent from.
-                c"this account cannot send mail as %1$s",
-                &[address.as_str()],
+            Self::NoIdentity => f.write_str(&translate(
+                // TRANSLATORS: an identity is an address that the mail server
+                // lets the account send from.
+                c"the server lists no identity for this account, so it cannot send mail",
             )),
             Self::NoOutgoingFolder => f.write_str(&translate(
                 c"this account has no Drafts or Sent folder to send a message from",

@@ -35,8 +35,9 @@
 //! a sent message that never appears in Sent.
 
 use jmap_backend_core::i18n::{translate, translate_with};
-use jmap_mail_sync::Refusals;
+use jmap_mail_sync::identity::{Choice, sender_for};
 use jmap_mail_sync::send::{file_sent, take_back};
+use jmap_mail_sync::{Refusals, SyncError};
 use jmap_proto::mail::{EmailImport, Envelope, Schedule, keyword, role};
 
 use crate::link::AccountLink;
@@ -52,10 +53,13 @@ pub struct Scheduled {
 
 /// Tells the server to hold the message for `hold` seconds and then send it.
 /// If the server refuses each recipient, the message stays in Drafts.
+/// `choice` is the identity that the user chose for a sender that no identity
+/// covers.
 pub fn schedule_send(
     link: &AccountLink,
     message: Vec<u8>,
-    envelope: Envelope,
+    mut envelope: Envelope,
+    choice: Option<&Choice>,
     hold: u64,
 ) -> Result<Scheduled, String> {
     let account_id = &link.features.account_id;
@@ -76,11 +80,18 @@ pub fn schedule_send(
     let identities = link
         .call(|client| client.identities(account_id))
         .map_err(|error| crate::link::describe(&error))?;
-    let sender = envelope.mail_from.email.as_str();
-    // Select the identity as Send does, and refuse as Send does.
-    let identity_id = jmap_mail_sync::identity::best_match(&identities, sender)
-        .and_then(|identity| identity.id.clone())
-        .ok_or_else(|| translate_with(c"this account cannot send mail as %1$s", &[sender]))?;
+    // Select the identity as Send does.
+    let sender =
+        sender_for(&identities, &envelope.mail_from.email, choice).map_err(
+            |error| match error {
+                SyncError::Client(error) => crate::link::describe(&error),
+                _ => translate(
+                    c"the server lists no identity for this account, so it cannot send mail",
+                ),
+            },
+        )?;
+    let identity_id = sender.identity;
+    envelope.mail_from.email = sender.mail_from;
 
     let upload = link
         .call(|client| client.upload_blob(account_id, "message/rfc822", &message))
@@ -128,7 +139,7 @@ pub fn schedule_send(
                 Some(on_success.clone()),
             )
         })
-        .map_err(|error| crate::link::describe(&error))?;
+        .map_err(|error| crate::link::describe_submission(&error))?;
     let refused = link
         .call(|client| {
             let submission = &submitted.submission;

@@ -352,7 +352,9 @@ fn transport_send_message_traces_structured_fields() {
     );
 
     let (_, logs) = capture(|| {
-        let sent = transport.send_message(raw, envelope).expect("send_message");
+        let sent = transport
+            .send_message(raw, envelope, None)
+            .expect("send_message");
         assert!(!sent.uid.as_str().is_empty());
     });
 
@@ -405,7 +407,7 @@ fn send_message_identity_error_traces_failure_field() {
     );
 
     let (_, logs) = capture(|| {
-        let result = transport.send_message(raw, envelope);
+        let result = transport.send_message(raw, envelope, None);
         assert!(result.is_err());
     });
 

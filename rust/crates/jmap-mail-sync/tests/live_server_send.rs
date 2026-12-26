@@ -9,7 +9,7 @@
 //! `jmap-client/tests/live_server.rs` tests `Client::send_email` (`Email/set`
 //! and `EmailSubmission/set`) with delivery to a second account. It does not
 //! test `MailSync::send_message`: the upload, staging and submission through
-//! `import_message`, the identity lookup of `MailSync::identity_for`, and the
+//! `import_message`, the identity lookup of `MailSync::sender_for`, and the
 //! Drafts and Sent selection of `MailSync::outgoing_mailboxes`.
 //! `jmap-mail-sync/tests/send.rs` tests these against `jmap-mock` only. This
 //! file is their live-server counterpart, with the same two-account setup as
@@ -50,33 +50,20 @@
 use std::env;
 use std::time::Duration;
 
+use jmap_mail_sync::identity::Choice;
 use jmap_mail_sync::{EarlierSend, Filing, FolderRole, MailSync, Outgoing, Refusals, SyncError};
 use jmap_proto::mail::{Envelope, EnvelopeAddress};
 use jmap_proto::session::CAPABILITY_MAIL;
 use jmap_test_support::{connect_for_write, connect_recipient, unique_suffix};
 
-/// Finds the sending identity ID for `sender_email`.
+/// The sending identity for `sender_email`.
 ///
-/// On conforming servers, `MailSync::identity_for` resolves the identity directly.
-/// On Cyrus default-domain accounts (Finding 3), `Identity/get` returns an empty
-/// string for `email`, so `identity_for` fails. We fall back to matching by identity
-/// ID or selecting the single provisioned account identity.
+/// On Cyrus default-domain accounts, `Identity/get` returns an empty string for
+/// `email`. No identity covers the address then, and this is the first one.
 fn resolve_sender_identity(sync: &MailSync, sender_email: &str) -> jmap_proto::Id {
-    sync.identity_for(sender_email).unwrap_or_else(|_| {
-        let identities = sync
-            .client()
-            .identities(sync.account_id())
-            .expect("fetching identities must succeed");
-        identities
-            .iter()
-            .find(|id| {
-                id.email.is_empty()
-                    && (id.id.as_ref().map(|i| i.as_str()) == Some(sender_email)
-                        || identities.len() == 1)
-            })
-            .and_then(|id| id.id.clone())
-            .unwrap_or_else(|| panic!("no sending identity found for {sender_email}"))
-    })
+    sync.sender_for(sender_email, None)
+        .expect("the write-test account needs an identity")
+        .identity
 }
 
 /// Sends a message from the write-test account to the recipient account and
@@ -515,4 +502,66 @@ fn a_message_that_the_real_server_sends_to_nobody_stays_a_draft() {
     let row = rows.iter().find(|row| row.uid == uid).expect("the message");
     assert!(row.flags.draft, "an unsent message is not a draft");
     assert_eq!(next_try.expect("found"), Some(EarlierSend::Staged(uid)));
+}
+
+/// Sends from an address that no identity of the account covers, with and
+/// without a chosen identity. Prints the answers of the server: RFC 8621 lets
+/// the server accept or refuse each one.
+///
+/// `JMAP_LIVE_SERVER_UNLISTED_ADDRESS` is that address.
+#[test]
+#[ignore = "needs a real JMAP server; see docs/manual-test-live-server.md"]
+fn an_address_without_an_identity_gets_the_answer_of_the_real_server() {
+    let Ok(address) = env::var("JMAP_LIVE_SERVER_UNLISTED_ADDRESS") else {
+        eprintln!("JMAP_LIVE_SERVER_UNLISTED_ADDRESS not set; skipping");
+        return;
+    };
+    let client = connect_for_write().expect("the write-test account");
+    let recipient = env::var("JMAP_LIVE_SERVER_RECIPIENT_USER").expect("a recipient");
+    let account = client
+        .primary_account(CAPABILITY_MAIL)
+        .expect("the write-test account needs the mail capability");
+    let sync = MailSync::new(client, account);
+    let mailboxes = sync.outgoing_mailboxes().expect("somewhere to stage");
+    let own = env::var("JMAP_LIVE_SERVER_WRITE_USER").unwrap();
+    let choice = Choice {
+        address: address.clone(),
+        identity: own.clone(),
+    };
+
+    for choice in [None, Some(&choice)] {
+        let sender = sync.sender_for(&address, choice).expect("an identity");
+        assert!(!sender.matched, "an identity covers {address}");
+        let expected = if choice.is_some() { &own } else { &address };
+        assert_eq!(&sender.mail_from, expected);
+        let subject = format!("agent-unlisted-{}", unique_suffix());
+        let outgoing = Outgoing {
+            source: format!(
+                "From: {address}\r\nTo: {recipient}\r\nSubject: {subject}\r\n\
+                 Message-ID: <{subject}@agent-livewrite.net>\r\n\
+                 Date: Thu, 15 Jan 2026 09:30:00 +0000\r\n\r\nHello.\r\n"
+            )
+            .into_bytes(),
+            identity: sender.identity,
+            envelope: Some(Envelope::new(
+                EnvelopeAddress::new(sender.mail_from.clone()),
+                [EnvelopeAddress::new(recipient.clone())],
+            )),
+            staging: mailboxes.staging.clone(),
+            destination: mailboxes.destination.clone(),
+        };
+        let uid = sync.stage_outgoing_message(&outgoing).expect("the import");
+        let answer = sync.submit_staged_message(&uid, &outgoing);
+        println!(
+            "From {address}, mailFrom {}: {}",
+            sender.mail_from,
+            match &answer {
+                Ok(_) => "accepted".to_owned(),
+                Err(refusal) => refusal.to_string(),
+            }
+        );
+        if answer.is_err() {
+            sync.discard_staged_message(&uid).expect("the cleanup");
+        }
+    }
 }

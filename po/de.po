@@ -456,13 +456,54 @@ msgstr "Nachricht existiert nicht: %1$s"
 msgid "you do not have permission to add messages to %1$s"
 msgstr ""
 
-#. TRANSLATORS: %1$s is the email address the message was to be
-#. sent from.
-#: rust/crates/jmap-mail/src/connect.rs:283
-#: rust/crates/jmap-ui/src/send_later/submit.rs:72
+#: rust/crates/jmap-mail/src/connect.rs
+#: rust/crates/jmap-ui/src/send_later/submit.rs
+msgid "the server lists no identity for this account, so it cannot send mail"
+msgstr "der Server führt keine Identität für dieses Konto, daher kann es keine E-Mails versenden"
+
+#. TRANSLATORS: %1$s is the type of the refusal, an English keyword
+#. such as "forbiddenFrom". %2$s is the reason the mail server gave.
+#: rust/crates/jmap-ui/src/link.rs
 #, c-format
-msgid "this account cannot send mail as %1$s"
-msgstr "dieses Konto kann keine E-Mails als %1$s versenden"
+msgid "the server refused the message: %1$s (%2$s)"
+msgstr "der Server hat die Nachricht abgelehnt: %1$s (%2$s)"
+
+#. TRANSLATORS: an identity is an address that the mail server lets the account
+#. send from.
+#: rust/crates/jmap-ui/src/send_identity/dialog.rs
+msgid "Choose an Identity"
+msgstr "Identität auswählen"
+
+#: rust/crates/jmap-ui/src/send_identity/dialog.rs
+msgid "Checking which addresses this account can send from…"
+msgstr "Es wird geprüft, von welchen Adressen dieses Konto senden kann …"
+
+#. TRANSLATORS: %1$s is the email address in the From line of the message.
+#: rust/crates/jmap-ui/src/send_identity/dialog.rs
+#, c-format
+msgid "The server lists no identity for %1$s."
+msgstr "Der Server führt keine Identität für %1$s."
+
+#. TRANSLATORS: %1$s is the email address in the From line of the message.
+#: rust/crates/jmap-ui/src/send_identity/dialog.rs
+#, c-format
+msgid ""
+"You can try to send the message with one of the identities of this account. "
+"The message still says that it is from %1$s. Delivery failure reports go to "
+"the address of the chosen identity. The server can refuse the message."
+msgstr ""
+"Sie können versuchen, die Nachricht mit einer der Identitäten dieses Kontos "
+"zu senden. Als Absender steht in der Nachricht weiterhin %1$s. "
+"Unzustellbarkeitsmeldungen gehen an die Adresse der gewählten Identität. Der "
+"Server kann die Nachricht ablehnen."
+
+#: rust/crates/jmap-ui/src/send_identity/dialog.rs
+msgid "_Identity:"
+msgstr "_Identität:"
+
+#: rust/crates/jmap-ui/src/send_identity/dialog.rs
+msgid "_Try to Send"
+msgstr "_Senden versuchen"
 
 #: rust/crates/jmap-mail/src/connect.rs:287
 msgid "this account has no Drafts or Sent folder to send a message from"

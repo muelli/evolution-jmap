@@ -1763,7 +1763,7 @@ impl MailSync {
     ///
     /// RFC 8621 §4.1.1 sets each `mailboxIds` value to `true`. A `false` value
     /// is a protocol violation, and no write is safe to select from it. Thus
-    /// this function refuses it, as `identity_for` refuses an identity without
+    /// this function refuses it, as `sender_for` refuses an identity without
     /// an id. It does not count the value as membership or as absence.
     fn message_mailboxes_with_state_as(
         &self,
@@ -2305,18 +2305,25 @@ impl MailSync {
         Ok(filed || is_filed)
     }
 
-    /// The identity for a message sent from `address`. A `CamelTransport`
-    /// needs it to fill in [`Outgoing::identity`].
+    /// Removes `uid` from the account after the server refused its submission.
+    ///
+    /// The caller keeps the message. Without this, each new try of a message in
+    /// the Outbox leaves one more draft.
+    pub fn discard_staged_message(&self, uid: &Id) -> Result<(), SyncError> {
+        Ok(self.client.email_destroy(&self.account_id, uid)?)
+    }
+
+    /// The identity and the envelope sender for a message sent from `address`.
+    /// A `CamelTransport` needs them to fill in [`Outgoing`].
     ///
     /// `address` is an addr-spec, as in `Envelope::mail_from` and in the Camel
-    /// `from` argument: no display name and no angle brackets. `crate::identity`
-    /// selects the identity that covers it, including the domain wildcard of
-    /// RFC 8621 §6.
+    /// `from` argument: no display name and no angle brackets.
+    /// [`identity::sender_for`] selects the identity.
     ///
     /// **Use the envelope sender, not the `From` header.** The two can be
     /// different. The envelope sender is the account that the user selected in
     /// the composer. A `From` header can be a list address or a second author.
-    /// RFC 8621 §7 makes the server compare the header with the identity. This
+    /// RFC 8621 §7 lets the server compare the header with the identity. This
     /// side cannot do that check. A disagreement gives the server refusal and
     /// its reason.
     ///
@@ -2324,21 +2331,13 @@ impl MailSync {
     /// The user can change identities from a different client, and a send is
     /// not frequent. A cache can then submit through a removed identity, or
     /// not find a new identity.
-    ///
-    /// If no identity covers the address, this function gives
-    /// [`SyncError::NoIdentity`]. It does not use the first identity of the
-    /// account, because the message would then go out under a different name.
-    pub fn identity_for(&self, address: &str) -> Result<Id, SyncError> {
+    pub fn sender_for(
+        &self,
+        address: &str,
+        choice: Option<&identity::Choice>,
+    ) -> Result<identity::Sender, SyncError> {
         let identities = self.client.identities(&self.account_id)?;
-        let found = identity::best_match(&identities, address)
-            .ok_or_else(|| SyncError::NoIdentity(address.to_owned()))?;
-        // RFC 8620 §5.1 gives each `/get` record an id. A submission cannot
-        // name an identity without an id, so report the violation.
-        found.id.clone().ok_or_else(|| {
-            SyncError::protocol(format!(
-                "Identity/get returned an identity for {address} without an id"
-            ))
-        })
+        identity::sender_for(&identities, address, choice)
     }
 
     /// The two mailboxes for an outgoing message. A `CamelTransport` needs them
@@ -2348,7 +2347,7 @@ impl MailSync {
     /// mailbox. This function adds the round trip: one `Mailbox/get` for each
     /// send, with no cache.
     ///
-    /// The reason is the same as for [`MailSync::identity_for`]. A cached
+    /// The reason is the same as for [`MailSync::sender_for`]. A cached
     /// folder tree can stage a message in a mailbox that a different client
     /// deleted, or not find a new Sent folder. A send is not frequent, and it
     /// already includes an upload.

@@ -155,6 +155,10 @@ const ALLOWED_FUNCTIONS: &[&str] = &[
     // The identity the From line shows. This crate re-reads it on every
     // `notify::identity-uid` signal.
     "e_composer_header_table_dup_identity_uid",
+    // The address the From line shows when the user typed one over the
+    // address of the identity.
+    "e_composer_header_table_get_from_address",
+    "e_composer_from_header_get_override_visible",
     // The snooze surfaces. For the shell view: its GType and the name check
     // for "is this the mail view".
     "e_shell_view_get_type",
@@ -343,6 +347,9 @@ const ALLOWED_GTK_FUNCTIONS: &[&str] = &[
     // teardown. This also closes a scheduled composer window on success.
     "gtk_message_dialog_new",
     "gtk_dialog_run",
+    // The sender dialog closes itself when the server lists the address.
+    "gtk_dialog_response",
+    "gtk_widget_grab_focus",
     "gtk_widget_destroy",
     // The account editor pages' status bar. A page packs its label into the
     // content area, adds its own close button rather than the bar's built-in
@@ -712,6 +719,7 @@ const BLOCKED_EVO_TYPES: &[&str] = &[
     // type) stays generatable.
     "_?EComposerHeader",
     "_?EComposerHeader(Class|Private)",
+    "_?EComposerFromHeader[A-Za-z]*",
     // Spelled exactly, so `EActivityState` stays generatable.
     "_?EActivity",
     "_?EActivity(Class|Private)",
@@ -794,6 +802,7 @@ const EVO_HANDLES: &[&str] = &[
     "EHTMLEditor",
     "EComposerHeaderTable",
     "EComposerHeader",
+    "EComposerFromHeader",
     // The activity of the editor, reached only as a pointer.
     "EActivity",
     // The snooze surfaces: the shell singleton, its view chain, the

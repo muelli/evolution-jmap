@@ -79,7 +79,7 @@ impl Setup {
 
     fn send(&self) -> bool {
         self.transport
-            .send_message(MESSAGE.to_vec(), envelope())
+            .send_message(MESSAGE.to_vec(), envelope(), None)
             .is_ok()
     }
 

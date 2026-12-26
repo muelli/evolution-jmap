@@ -27,9 +27,8 @@
 //! ## What is not sent
 //!
 //! Four refusals never reach the wire: an envelope with no sender or no
-//! recipients, a transport with no connection, an address with no identity on
-//! the account, and an account with no mailbox to stage an outgoing message
-//! in. The tests below check both the error code Camel gets and that the
+//! recipients, a transport with no connection, an account with no identity at
+//! all, and an account with no mailbox to stage an outgoing message in. The tests below check both the error code Camel gets and that the
 //! account stays unchanged. A refusal must not import the message first; an
 //! imported draft would remain after a send the user was told did not happen.
 //!
@@ -52,6 +51,7 @@ use glib_sys::{GError, GFALSE, GTRUE, g_clear_error, gboolean, gssize};
 use gobject_sys::{g_object_unref, g_type_class_ref, g_type_class_unref};
 use jmap_client::{Client, Credentials};
 use jmap_mail::transport::transport_type;
+use jmap_mail_sync::identity::{CHOICE_HEADER, Choice};
 use jmap_mail_sync::{MailSync, MessageSummary};
 use jmap_mock::{MockServer, SubmissionUpdateFault};
 use jmap_proto::Id;
@@ -77,7 +77,10 @@ struct Fixture {
 
 impl Fixture {
     fn start() -> Self {
-        let server = MockServer::builder().start();
+        Self::on(MockServer::builder().start())
+    }
+
+    fn on(server: MockServer) -> Self {
         let account_id = server.account_id();
         Self {
             server,
@@ -620,38 +623,155 @@ fn a_null_transport_instance_is_not_connected() {
     unsafe { g_clear_error(&mut error) };
 }
 
-#[test]
-fn an_address_the_account_cannot_send_as_is_refused_before_the_upload() {
-    let fixture = Fixture::start();
+/// The header value of a user who chose the identity of Alice for `address`.
+fn alice_for(address: &str) -> String {
+    Choice {
+        address: address.to_owned(),
+        identity: "alice@example.com".to_owned(),
+    }
+    .to_header()
+}
+
+/// A message `From: mallory@example.net`, with the header of the composer if
+/// there is a choice.
+fn from_mallory(choice: Option<&str>) -> Message {
+    let header = choice.map_or_else(String::new, |value| format!("{CHOICE_HEADER}: {value}\r\n"));
+    let text = String::from_utf8(MESSAGE.to_vec())
+        .unwrap()
+        .replace("Alice <alice@example.com>", "Mallory <mallory@example.net>");
+    Message::parsed(format!("{header}{text}").as_bytes())
+}
+
+/// An account that can send only as the address of its identity, as on
+/// Stalwart. The result has the staging mailbox too.
+fn strict_account() -> (Fixture, Id) {
+    let fixture = Fixture::on(MockServer::builder().submission_checks_mail_from().start());
     let drafts = fixture.seed_mailbox("Drafts", Some("drafts"));
     fixture.seed_mailbox("Sent", Some("sent"));
     fixture.seed_identity("Alice", "alice@example.com");
-    let transport = fixture.transport();
+    (fixture, drafts)
+}
 
-    let outcome = send(
-        &transport,
-        &Message::parsed(MESSAGE),
+fn send_from_mallory(transport: &Transport, message: &Message) -> Outcome {
+    send(
+        transport,
+        message,
         &Addresses::of(&[("Mallory", "mallory@example.net")]),
         &Addresses::of(&[("Bob", "bob@example.com")]),
-    );
+    )
+}
 
-    assert!(!outcome.sent, "the account sent as an address it has not");
+/// The provider does not decide for the server. The address of the user stays
+/// in the envelope.
+#[test]
+fn an_address_without_an_identity_is_sent_when_the_server_accepts_it() {
+    let fixture = Fixture::start();
+    fixture.seed_mailbox("Drafts", Some("drafts"));
+    fixture.seed_mailbox("Sent", Some("sent"));
+    let identity = fixture.seed_identity("Alice", "alice@example.com");
+    let transport = fixture.transport();
+
+    let outcome = send_from_mallory(&transport, &from_mallory(None));
+
+    assert!(outcome.sent, "the send failed: {:?}", outcome.message());
+    let (_, identity_id, envelope) = fixture.only_submission();
+    assert_eq!(identity_id, identity);
+    assert_eq!(envelope.mail_from.email, "mallory@example.net");
+}
+
+#[test]
+fn the_refusal_of_the_server_is_shown_with_its_type_and_description() {
+    let (fixture, drafts) = strict_account();
+    let transport = fixture.transport();
+
+    let outcome = send_from_mallory(&transport, &from_mallory(None));
+
+    assert!(!outcome.sent);
     assert_eq!(
         outcome.failure(),
         Some((service_domain(), CAMEL_SERVICE_ERROR_INVALID as i32))
     );
     let message = outcome.message().unwrap_or_default();
     assert!(
-        message.contains("mallory@example.net"),
-        "the refusal does not name the address: {message}"
+        message.contains("forbiddenFrom")
+            && message.contains("Envelope mailFrom does not match identity email address."),
+        "not the words of the server: {message}"
     );
-    // The refusal happens before the upload (the request whose body is the
-    // whole message), and before the message enters the account at all.
-    assert!(
-        fixture.listing(&drafts).is_empty(),
-        "a refused send left a draft behind"
-    );
+    // The Outbox tries again. A draft for each try would fill the account.
+    assert!(fixture.listing(&drafts).is_empty(), "a draft stays");
     assert!(fixture.outbox_is_empty());
+}
+
+#[test]
+fn a_chosen_identity_is_the_envelope_sender_and_from_stays() {
+    let (fixture, _) = strict_account();
+    let transport = fixture.transport();
+    let message = from_mallory(Some(&alice_for("mallory@example.net")));
+
+    let outcome = send_from_mallory(&transport, &message);
+
+    assert!(outcome.sent, "the send failed: {:?}", outcome.message());
+    let (email, _, envelope) = fixture.only_submission();
+    assert_eq!(envelope.mail_from.email, "alice@example.com");
+    let source = fixture.sync().message_source(&email).expect("the message");
+    let source = String::from_utf8(source).unwrap();
+    assert!(
+        source.contains("From: Mallory <mallory@example.net>"),
+        "{source}"
+    );
+    assert!(
+        !source.contains(CHOICE_HEADER),
+        "the recipient gets the choice: {source}"
+    );
+}
+
+#[test]
+fn a_choice_for_a_different_address_does_not_count() {
+    let (fixture, _) = strict_account();
+    let transport = fixture.transport();
+    let message = from_mallory(Some(&alice_for("eve@example.net")));
+
+    let outcome = send_from_mallory(&transport, &message);
+
+    assert!(!outcome.sent);
+    assert!(fixture.outbox_is_empty());
+}
+
+/// Evolution saves the same message object to the Outbox after a failure, and
+/// sends it later.
+#[test]
+fn a_failed_send_keeps_the_choice_for_the_next_try() {
+    let fixture = Fixture::start();
+    // No mailbox to stage in, so the send fails.
+    fixture.seed_identity("Alice", "alice@example.com");
+    let transport = fixture.transport();
+    let message = from_mallory(Some(&alice_for("mallory@example.net")));
+
+    assert!(!send_from_mallory(&transport, &message).sent);
+
+    fixture.seed_mailbox("Drafts", Some("drafts"));
+    let outcome = send_from_mallory(&transport, &message);
+    assert!(outcome.sent, "the send failed: {:?}", outcome.message());
+    let (_, _, envelope) = fixture.only_submission();
+    assert_eq!(envelope.mail_from.email, "alice@example.com");
+}
+
+#[test]
+fn an_account_without_identities_is_refused_before_the_upload() {
+    let fixture = Fixture::start();
+    let drafts = fixture.seed_mailbox("Drafts", Some("drafts"));
+    let transport = fixture.transport();
+
+    let outcome = send_from_mallory(&transport, &from_mallory(None));
+
+    assert!(!outcome.sent);
+    assert_eq!(
+        outcome.failure(),
+        Some((service_domain(), CAMEL_SERVICE_ERROR_INVALID as i32))
+    );
+    let message = outcome.message().unwrap_or_default();
+    assert!(message.contains("no identity"), "{message}");
+    assert!(fixture.listing(&drafts).is_empty());
 }
 
 #[test]

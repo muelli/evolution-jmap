@@ -252,7 +252,7 @@ fn a_false_valued_mailbox_entry_is_refused_rather_than_guessed_at() {
     // - As membership, the entry turns a message in one mailbox into an update
     //   that leaves it in no mailbox, which a conforming server refuses.
     // - Ignored, the entry can cause destruction of a copy.
-    // Thus the code refuses it at the start, as `identity_for` refuses an
+    // Thus the code refuses it at the start, as `sender_for` refuses an
     // identity without an id.
     let fixture = Fixture::start();
     let inbox = fixture.seed_mailbox("Inbox", None);

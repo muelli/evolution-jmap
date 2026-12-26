@@ -421,6 +421,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   folders, if the first move had reached the server and only one of the two
   folders was synchronized. Now the second move starts from the folder that
   the message is in.
+- A message from an address that the server lists no identity for was
+  refused by Evolution itself. Now Evolution asks which identity of the
+  account to try, for Send and for Send Later. The From address stays as you
+  wrote it. If the server refuses the message, Evolution shows its error.
 
 ## 0.8.2 (2026-12-28)
 

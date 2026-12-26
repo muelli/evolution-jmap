@@ -43,6 +43,7 @@
  * switch, and the async pair that builds the final CamelMimeMessage. All of
  * them opaque handles (GtkWindow/GObject subclasses); see build.rs. */
 #include <composer/e-msg-composer.h>
+#include <composer/e-composer-from-header.h>
 
 /* The mail window and the detached message window, for jmap-ui's snooze: the
  * two extensibles (EShellView, gated to the view named "mail", and

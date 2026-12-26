@@ -92,6 +92,23 @@ pub fn describe(error: &jmap_client::Error) -> String {
     }
 }
 
+/// [`describe`] for a refused message. The type of the refusal is in the text
+/// too, because the administrator of the server needs it.
+pub fn describe_submission(error: &jmap_client::Error) -> String {
+    if let jmap_client::Error::Set(refusal) = error
+        && let Some(error_type) = visible_text(&refusal.error_type)
+        && let Some(description) = refusal.description.as_deref().and_then(visible_text)
+    {
+        return translate_with(
+            // TRANSLATORS: %1$s is the type of the refusal, an English keyword
+            // such as "forbiddenFrom". %2$s is the reason the mail server gave.
+            c"the server refused the message: %1$s (%2$s)",
+            &[&error_type, &description],
+        );
+    }
+    describe(error)
+}
+
 /// The reason to show when the server sent no visible text.
 pub(crate) fn no_reason() -> String {
     // TRANSLATORS: the reason of a refused request when the server sent no readable reason.

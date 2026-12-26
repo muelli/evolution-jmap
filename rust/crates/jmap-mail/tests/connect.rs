@@ -404,14 +404,11 @@ fn each_failure_carries_the_camel_service_error_code_evolution_routes_on() {
             }),
             CAMEL_SERVICE_ERROR_INVALID,
         ),
-        // An address the account has no identity for. `INVALID`, not
-        // `UNAVAILABLE`: the account works, the server is there, and the send
-        // would fail the same way every time. `UNAVAILABLE` asks Evolution to
-        // retry, which cannot help here.
-        (
-            StoreError::NoIdentity("alice@example.com".to_owned()),
-            CAMEL_SERVICE_ERROR_INVALID,
-        ),
+        // An account without identities. `INVALID`, not `UNAVAILABLE`: the
+        // account works, the server is there, and the send would fail the same
+        // way every time. `UNAVAILABLE` asks Evolution to retry, which cannot
+        // help here.
+        (StoreError::NoIdentity, CAMEL_SERVICE_ERROR_INVALID),
         // The account cannot prove who it is, the same as a wrong password.
         // `CANT_AUTHENTICATE`, not the generic `INVALID`, reports this.
         (
@@ -483,22 +480,16 @@ fn a_sync_layers_missing_message_stays_a_missing_message() {
     }
 }
 
-/// The same crate boundary again, for the address the account cannot send as.
+/// The same crate boundary again, for an account without identities.
 ///
 /// Flattened into a client error, it would reach Evolution as a server that
-/// said no. That is the one thing it is not: the server was never asked.
-///
-/// The address survives the boundary, because it is the whole fact the user
-/// has to act on.
+/// said no to the message. The server never got it.
 #[test]
 fn a_sync_layers_missing_identity_stays_a_missing_identity() {
-    let error = StoreError::from(SyncError::NoIdentity("alice@example.com".to_owned()));
+    let error = StoreError::from(SyncError::NoIdentity);
 
-    match &error {
-        StoreError::NoIdentity(address) => assert_eq!(address, "alice@example.com"),
-        other => panic!("expected a missing identity, got {other}"),
-    }
-    assert!(error.to_string().contains("alice@example.com"), "{error}");
+    assert!(matches!(error, StoreError::NoIdentity), "{error}");
+    assert!(error.to_string().contains("no identity"), "{error}");
 }
 
 /// The one failure that is not Camel's to classify: the user pressed Stop.

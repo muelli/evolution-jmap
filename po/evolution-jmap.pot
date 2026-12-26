@@ -190,10 +190,10 @@ msgstr ""
 
 #: rust/crates/jmap-backend-core/src/oauth2.rs:736
 #: rust/crates/jmap-backend-core/src/oauth2.rs:917
-#: rust/crates/jmap-ui/src/link.rs:570 rust/crates/jmap-ui/src/link.rs:575
-#: rust/crates/jmap-ui/src/send_later/extension.rs:1143
-#: rust/crates/jmap-ui/src/send_later/extension.rs:1146
-#: rust/crates/jmap-ui/src/send_later/extension.rs:1168
+#: rust/crates/jmap-ui/src/link.rs:587 rust/crates/jmap-ui/src/link.rs:592
+#: rust/crates/jmap-ui/src/send_later/extension.rs:1083
+#: rust/crates/jmap-ui/src/send_later/extension.rs:1086
+#: rust/crates/jmap-ui/src/send_later/extension.rs:1108
 msgid "no further detail was given"
 msgstr ""
 
@@ -209,7 +209,7 @@ msgstr ""
 
 #. TRANSLATORS: the OAuth 2.0 service of the account gave no access token before the time limit.
 #: rust/crates/jmap-backend-core/src/oauth2.rs:884
-#: rust/crates/jmap-mail/src/oauth2.rs:138 rust/crates/jmap-ui/src/link.rs:487
+#: rust/crates/jmap-mail/src/oauth2.rs:138 rust/crates/jmap-ui/src/link.rs:504
 msgid "the sign-in service did not answer in time"
 msgstr ""
 
@@ -471,69 +471,68 @@ msgstr ""
 #. TRANSLATORS: shown when the server did not recognise this
 #. connection as authenticated at all, rather than rejecting a
 #. specific password.
-#: rust/crates/jmap-mail/src/connect.rs:265
+#: rust/crates/jmap-mail/src/connect.rs:261
 msgid "the server did not accept the account's credentials"
 msgstr ""
 
 #. TRANSLATORS: shown when Camel asks a JMAP store to do
 #. something that needs a connection it does not currently have.
-#: rust/crates/jmap-mail/src/connect.rs:272
+#: rust/crates/jmap-mail/src/connect.rs:268
 msgid "not connected to the JMAP server"
 msgstr ""
 
 #. TRANSLATORS: %1$s is the folder path Camel asked for.
-#: rust/crates/jmap-mail/src/connect.rs:276
+#: rust/crates/jmap-mail/src/connect.rs:272
 #, c-format
 msgid "no such folder: %1$s"
 msgstr ""
 
 #. TRANSLATORS: %1$s is a JMAP mailbox role such as "inbox" or
 #. "trash", not translated: it is a protocol keyword, not prose.
-#: rust/crates/jmap-mail/src/connect.rs:282
+#: rust/crates/jmap-mail/src/connect.rs:278
 #, c-format
 msgid "no mailbox of this account has the %1$s role"
 msgstr ""
 
 #. TRANSLATORS: %1$s is the message id Camel asked for.
-#: rust/crates/jmap-mail/src/connect.rs:287
+#: rust/crates/jmap-mail/src/connect.rs:283
 #, c-format
 msgid "no such message: %1$s"
 msgstr ""
 
 #. TRANSLATORS: %1$s is the folder's display name.
-#: rust/crates/jmap-mail/src/connect.rs:292
+#: rust/crates/jmap-mail/src/connect.rs:288
 #, c-format
 msgid "you do not have permission to add messages to %1$s"
 msgstr ""
 
 #. TRANSLATORS: %1$s is the folder's display name.
-#: rust/crates/jmap-mail/src/connect.rs:297
+#: rust/crates/jmap-mail/src/connect.rs:293
 #, c-format
 msgid "you do not have permission to move messages out of %1$s"
 msgstr ""
 
-#. TRANSLATORS: %1$s is the email address the message was to be
-#. sent from.
-#: rust/crates/jmap-mail/src/connect.rs:303
-#: rust/crates/jmap-ui/src/send_later/submit.rs:83
-#, c-format
-msgid "this account cannot send mail as %1$s"
+#. TRANSLATORS: an identity is an address that the mail server
+#. lets the account send from.
+#: rust/crates/jmap-mail/src/connect.rs:299
+#: rust/crates/jmap-ui/src/send_later/submit.rs:89
+msgid "the server lists no identity for this account, so it cannot send mail"
 msgstr ""
 
-#: rust/crates/jmap-mail/src/connect.rs:307
+#: rust/crates/jmap-mail/src/connect.rs:302
 msgid "this account has no Drafts or Sent folder to send a message from"
 msgstr ""
 
 #. TRANSLATORS: %1$s is a list with one line for each recipient: the address and the reply of the server.
-#: rust/crates/jmap-mail/src/connect.rs:311
-#: rust/crates/jmap-ui/src/send_later/submit.rs:147
+#: rust/crates/jmap-mail/src/connect.rs:306
+#: rust/crates/jmap-ui/src/send_later/submit.rs:158
 #, c-format
 msgid ""
 "the server refused all recipients, and the message was not sent:\n"
 "%1$s"
 msgstr ""
 
-#: rust/crates/jmap-mail/src/connect.rs:317
+#: rust/crates/jmap-mail/src/connect.rs:312
 msgid "the message is too large for the server"
 msgstr ""
 
@@ -614,7 +613,7 @@ msgid "Uses an OAuth 2.0 access token to connect to the JMAP server."
 msgstr ""
 
 #. TRANSLATORS: %1$s is a list with one line for each recipient: the address and the reply of the server.
-#: rust/crates/jmap-mail/src/send.rs:155
+#: rust/crates/jmap-mail/src/send.rs:170
 #, c-format
 msgid ""
 "The message was sent, but the server refused these recipients:\n"
@@ -808,14 +807,16 @@ msgstr ""
 #: rust/crates/jmap-ui/src/filters/page.rs:3324
 #: rust/crates/jmap-ui/src/filters/rule_dialog.rs:459
 #: rust/crates/jmap-ui/src/person_picker.rs:187
-#: rust/crates/jmap-ui/src/send_later/extension.rs:853
+#: rust/crates/jmap-ui/src/send_identity/dialog.rs:155
+#: rust/crates/jmap-ui/src/send_later/extension.rs:766
 #: rust/crates/jmap-ui/src/sharing/page.rs:568
 msgid "_Cancel"
 msgstr ""
 
 #. TRANSLATORS: the reason of a refused share when the server sent no readable reason.
 #. TRANSLATORS: the reason of a refused request when the server sent no readable reason.
-#: rust/crates/jmap-ui/src/delegation.rs:677 rust/crates/jmap-ui/src/link.rs:98
+#: rust/crates/jmap-ui/src/delegation.rs:677
+#: rust/crates/jmap-ui/src/link.rs:115
 msgid "the server gave no reason."
 msgstr ""
 
@@ -1441,19 +1442,26 @@ msgid ""
 "were not sent there: check the account's host setting"
 msgstr ""
 
+#. TRANSLATORS: %1$s is the type of the refusal, an English keyword
+#. such as "forbiddenFrom". %2$s is the reason the mail server gave.
+#: rust/crates/jmap-ui/src/link.rs:105
+#, c-format
+msgid "the server refused the message: %1$s (%2$s)"
+msgstr ""
+
 #. TRANSLATORS: %1$s is the number of seconds to wait; %2$s is what the mail server said.
-#: rust/crates/jmap-ui/src/link.rs:111
+#: rust/crates/jmap-ui/src/link.rs:128
 #, c-format
 msgid "the server is busy. Wait %1$s seconds, then try again: %2$s"
 msgstr ""
 
 #. TRANSLATORS: %1$s is what the mail server said.
-#: rust/crates/jmap-ui/src/link.rs:116
+#: rust/crates/jmap-ui/src/link.rs:133
 #, c-format
 msgid "the server is busy. Try again later: %1$s"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/link.rs:498
+#: rust/crates/jmap-ui/src/link.rs:515
 msgid "the session document names no usable mail account"
 msgstr ""
 
@@ -1499,41 +1507,73 @@ msgstr ""
 msgid "Picked with Find: %1$s"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/send_later/extension.rs:96
+#. TRANSLATORS: an identity is an address that the mail server lets the account
+#. send from.
+#: rust/crates/jmap-ui/src/send_identity/dialog.rs:42
+msgid "Choose an Identity"
+msgstr ""
+
+#: rust/crates/jmap-ui/src/send_identity/dialog.rs:43
+msgid "Checking which addresses this account can send from…"
+msgstr ""
+
+#. TRANSLATORS: %1$s is the email address in the From line of the message.
+#: rust/crates/jmap-ui/src/send_identity/dialog.rs:45
+#, c-format
+msgid "The server lists no identity for %1$s."
+msgstr ""
+
+#: rust/crates/jmap-ui/src/send_identity/dialog.rs:48
+#, c-format
+msgid ""
+"You can try to send the message with one of the identities of this account. "
+"The message still says that it is from %1$s. Delivery failure reports go to "
+"the address of the chosen identity. The server can refuse the message."
+msgstr ""
+
+#: rust/crates/jmap-ui/src/send_identity/dialog.rs:50
+msgid "_Identity:"
+msgstr ""
+
+#: rust/crates/jmap-ui/src/send_identity/dialog.rs:51
+msgid "_Try to Send"
+msgstr ""
+
+#: rust/crates/jmap-ui/src/send_later/extension.rs:93
 msgid "Checking whether the sending account offers scheduled send…"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/send_later/extension.rs:97
+#: rust/crates/jmap-ui/src/send_later/extension.rs:94
 msgid "The selected sending account is not a JMAP account."
 msgstr ""
 
-#: rust/crates/jmap-ui/src/send_later/extension.rs:98
+#: rust/crates/jmap-ui/src/send_later/extension.rs:95
 msgid "The account’s server does not offer scheduled send."
 msgstr ""
 
-#: rust/crates/jmap-ui/src/send_later/extension.rs:99
+#: rust/crates/jmap-ui/src/send_later/extension.rs:96
 msgid "You are offline. A message cannot be scheduled until you reconnect."
 msgstr ""
 
 #. TRANSLATORS: %1$s is the reason the mail server gave.
-#: rust/crates/jmap-ui/src/send_later/extension.rs:101
+#: rust/crates/jmap-ui/src/send_later/extension.rs:98
 #: rust/crates/jmap-ui/src/snooze/action.rs:67
 #, c-format
 msgid "The account’s server could not be asked: %1$s"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/send_later/extension.rs:102
+#: rust/crates/jmap-ui/src/send_later/extension.rs:99
 msgid "The server holds the message and sends it at the chosen time."
 msgstr ""
 
-#: rust/crates/jmap-ui/src/send_later/extension.rs:105
+#: rust/crates/jmap-ui/src/send_later/extension.rs:102
 #, c-format
 msgid ""
 "The message could not be scheduled: %1$s (a copy may remain in the server’s "
 "Drafts folder)"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/send_later/extension.rs:109
+#: rust/crates/jmap-ui/src/send_later/extension.rs:106
 #, c-format
 msgid ""
 "The server sends the message at the chosen time, but it refused these "
@@ -1541,52 +1581,52 @@ msgid ""
 "%1$s"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/send_later/extension.rs:110
+#: rust/crates/jmap-ui/src/send_later/extension.rs:107
 msgid "The message names no recipients."
 msgstr ""
 
-#: rust/crates/jmap-ui/src/send_later/extension.rs:111
+#: rust/crates/jmap-ui/src/send_later/extension.rs:108
 msgid "The message has no From address."
 msgstr ""
 
-#: rust/crates/jmap-ui/src/send_later/extension.rs:112
+#: rust/crates/jmap-ui/src/send_later/extension.rs:109
 msgid "The chosen time is further ahead than the server accepts."
 msgstr ""
 
-#: rust/crates/jmap-ui/src/send_later/extension.rs:113
+#: rust/crates/jmap-ui/src/send_later/extension.rs:110
 #: rust/crates/jmap-ui/src/snooze/action.rs:72
 msgid "The local calendar could not name the chosen time."
 msgstr ""
 
-#: rust/crates/jmap-ui/src/send_later/extension.rs:114
+#: rust/crates/jmap-ui/src/send_later/extension.rs:111
 msgid "That time has already passed. Choose one in the future."
 msgstr ""
 
-#: rust/crates/jmap-ui/src/send_later/extension.rs:115
+#: rust/crates/jmap-ui/src/send_later/extension.rs:112
 msgid "Send time"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/send_later/extension.rs:116
+#: rust/crates/jmap-ui/src/send_later/extension.rs:113
 msgid "Scheduling the message…"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/send_later/extension.rs:302
+#: rust/crates/jmap-ui/src/send_later/extension.rs:299
 msgid "Send _Later"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/send_later/extension.rs:321
+#: rust/crates/jmap-ui/src/send_later/extension.rs:318
 msgid "_Custom Time…"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/send_later/extension.rs:323
+#: rust/crates/jmap-ui/src/send_later/extension.rs:320
 msgid "…"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/send_later/extension.rs:849
+#: rust/crates/jmap-ui/src/send_later/extension.rs:762
 msgid "Send Later"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/send_later/extension.rs:858
+#: rust/crates/jmap-ui/src/send_later/extension.rs:771
 msgid "_Send Later"
 msgstr ""
 
@@ -1612,11 +1652,11 @@ msgstr ""
 msgid "%1$s, %2$s"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/send_later/submit.rs:74
+#: rust/crates/jmap-ui/src/send_later/submit.rs:78
 msgid "the server has no Drafts mailbox to stage the message in"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/send_later/submit.rs:96
+#: rust/crates/jmap-ui/src/send_later/submit.rs:107
 msgid "the server imported the message without naming its id"
 msgstr ""
 

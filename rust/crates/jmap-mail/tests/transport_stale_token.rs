@@ -74,7 +74,7 @@ impl Fixture {
 
     fn send(&self, transport: &JmapTransport) -> Result<(), jmap_mail::connect::StoreError> {
         transport
-            .send_message(MESSAGE.to_vec(), self.envelope())
+            .send_message(MESSAGE.to_vec(), self.envelope(), None)
             .map(|_| ())
     }
 }
