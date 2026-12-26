@@ -1,3 +1,191 @@
+evolution-jmap (0.8.2~rc5) unstable; urgency=medium
+
+  * Fifth release candidate for 0.8.2.
+  * A contact or an event that has a NUL character in a text on the server
+    could not be changed: each save failed with the message that it changed
+    on the server. Now the save works.
+  * A message that was removed on the server, or that you deleted or moved,
+    came back after a restart when the local mail cache could not delete it,
+    for example while another program held the cache open. A message that
+    you put into a folder while offline showed twice after the upload in the
+    same case. Now the next refresh removes the extra copy.
+  * A change of the access of a delegate on the Delegates page also wrote
+    the two other kinds of access, as they were when the page opened. A
+    share that you made on the Sharing page after that was lost. Now only
+    the access that you change is written.
+  * A message that you undeleted while Evolution expunged the folder was
+    deleted on the server all the same. Now it stays.
+  * When you saved a contact or an event during a refresh and the server did
+    not answer the read after the save, Evolution kept the copy of your
+    save. A change by another client to that contact or event did not show
+    until it changed again. Now the next refresh reads the whole address
+    book or calendar.
+  * A very large `COUNT` or `BYDAY` number in the time zone rule of an
+    invitation no longer overflows. Before, the time of the event could be
+    wrong by the offset of that rule.
+  * An appointment that was in two calendars, or that another client had
+    moved to a different calendar, was deleted from every calendar when you
+    deleted it in one. Now it stays in the other calendar.
+  * When you deleted an appointment that another client had deleted already,
+    Evolution showed an error and kept the appointment. Offline, such a
+    deletion stopped the upload of all later changes of the calendar. Now
+    the deletion succeeds.
+  * When you removed an email address or a phone number of a contact
+    offline, and another device had changed the addresses or numbers of that
+    contact, the save could remove the address that the other device added,
+    or give the removed line the address that the other device removed. Now
+    the save removes only the line that you removed.
+  * When you removed all email addresses or all phone numbers of a contact
+    offline, the save also removed an address or number that another device
+    had added. When you added the first number and another device had also
+    added one, your number could replace the other number. Now the save
+    keeps the entries of the other device.
+  * When you pressed OK in the Change dialog of the Sharing page with no
+    change, a share for free/busy only became full read access, and a share
+    for your own events only became access to all events. Now an unchanged
+    choice keeps the share as it is.
+  * When you added a delegate who had access already, for example to one
+    address book from the Sharing page, each kind that you left at "No
+    access" lost that access. Now Add changes only the kinds that you give
+    access.
+  * When the Subscriptions page changed a calendar or address book but could
+    not read the list again, it said that the change failed and showed the
+    old value. Now it shows the new value and says that only the read
+    failed.
+  * A contact photo or key in a vCard 3.0 file whose bytes start with
+    "data:" lost its bytes. Only the text after the first comma was kept.
+    Now the bytes stay as they are.
+  * A settings page showed the reason of a server error as the server sent
+    it. A character in it that changes the text direction could reorder the
+    message. Now each page removes such characters, as the Sharing page did.
+  * A contact that was in two address books, or that another client had
+    moved to a different address book, was deleted from every address book
+    when you deleted it in one. Now it stays in the other address book.
+  * When you deleted a contact that another client had deleted already,
+    Evolution showed an error and kept the contact. Offline, such a deletion
+    stopped the upload of all later changes of the address book. Now the
+    deletion succeeds.
+  * A contact list member whose name had a comma, for example "Doe, Jane",
+    got mail at a wrong address, because Evolution read the name as a second
+    address. Now the name is put in quotation marks.
+  * When you saved a contact in the contact editor, each email address and
+    phone number was deleted on the server and added again. Its label and
+    the details that only other clients show were lost, and a label could
+    move to a different address. Now the save keeps each entry.
+  * The OAuth sign-in accepted a provider that named a plain-http address
+    for its tokens, so a token could go over the network unencrypted. Now
+    the sign-in refuses such a provider with an error message.
+  * A live update that the server sent over more than one line was lost, so
+    a change showed only after the next refresh. Now the client joins the
+    lines.
+  * The connection for live updates sent your password or token to the
+    address that the server named for it, also when that address was on
+    another server. Now it sends them only to the address of your account,
+    as the other requests do.
+  * When you deleted one occurrence of a repeating event, a change that
+    another client had made to a different occurrence was undone, or your
+    deletion was dropped. Now each occurrence is saved on its own.
+  * When you changed one reminder of an event, a reminder that another
+    client had added could be deleted. Now each reminder is saved on its
+    own.
+  * When you changed only the title or another detail of an event across a
+    change to or from summer time, the save also changed the length of the
+    event by one hour. For a repeating event, this changed each occurrence.
+    Now the length stays the same.
+  * On the Server Filters page, a change to a rule could delete the rules
+    that another device had added. This happened after the page went from
+    offline to online, or after it loaded the rules again after a save. Now
+    the page starts from the rules on the server.
+  * The deletion of an occurrence was not saved, with no error, when you had
+    answered a different occurrence of the same meeting. Now it is saved.
+  * A new name that you gave a calendar or an address book of a JMAP account
+    went back to the server name at the next refresh or push. Now your name
+    stays. The new name stays on your computer; other clients still show the
+    server name.
+  * A message that you saved offline, for example a draft, was lost when you
+    moved it after the reconnect but before it was sent to the server. Now
+    the move sends the message first.
+  * Empty Trash could delete a message for good that you had moved out of
+    the Trash while offline, when the move was not yet on the server. Now
+    the message stays and the move reaches the server.
+  * A contact list could lose a member from its view after a network or
+    server failure during a refresh, until the list changed on the server.
+    Now such a refresh fails and the next refresh shows the member.
+  * A contact added to a contact list was lost with no message when the
+    server had no card for it, for example a contact of a local address
+    book. Now it stays in the list with its name and address. A contact with
+    no address gives an error message.
+  * An edit of a contact list could remove an address that another program
+    had added to the list, or bring back an address that another program had
+    removed. Now the edit changes only the addresses that you changed.
+  * A guest name in an invitation that ended in two or more backslashes lost
+    half of them. Now each backslash stays.
+  * A change to one reminder could change the recipient name of a mail
+    reminder that ended in a backslash, or other details of the other
+    reminders of the event. Now the server keeps them as they were.
+  * An all-day repeating invitation whose `UNTIL` carried a UTC time (as
+    Evolution's invitation writer can send) came back from the server as a
+    timed event at midnight instead of all-day. It now stays all-day and
+    keeps the same end date.
+  * `sha256sum --check SHA256SUMS` did not find the package and the debug
+    package of a release candidate, because GitHub changes `~` to `.` in the
+    name of a release asset. Now `SHA256SUMS` uses the asset names.
+  * After a release, the APT repository could keep the old package, because
+    the GitHub Pages deploy of a tag did not go live. Now the release starts
+    the deploy from `master` and fails if the new version does not appear.
+  * The packages are compressed with xz now, not gzip: the package has 9.3
+    MB, not 17.5 MB, and the debug package 30 MB, not 49 MB.
+  * The `nightly` APT suite has the debug packages of the last 5 builds
+    only, so the site stays below the 1 GB limit of GitHub Pages. The
+    `nightly` release still has those of the last 15 builds.
+  * The `jmap-mockd` release asset has no debug info now: 11 MB, not 50 MB.
+    To rebuild it, use `cargo build --profile dist`.
+  * Find in Sharing and Delegates did not show a person whom only the
+    description matched, or whose address used the other spelling of an
+    international domain (such as `xn--bcher-kva` for `bücher`), when you
+    typed a part of an address. It also gave no notice that people were
+    missing. Now Find shows these people.
+  * Find showed a blank row for a person with no readable name and address.
+    Now the row shows the id of the person.
+  * When you removed one file of an event and wrote its content into another
+    file of the event in the Evolution cache, and another client had deleted
+    the removed file, the save could delete both files. Now the changed file
+    replaces the file that you changed.
+  * A received cancellation or a changed time for one meeting date failed
+    with "Object not found" or "no master instance". This happened for each
+    meeting that the calendar already had. A new meeting series with one
+    moved date also lost that date. Now the calendar finds the meeting by
+    its uid, also a uid with a backslash, a comma or a line break. A
+    cancelled or declined series with a moved date no longer gives an error.
+  * A received change or cancellation of one meeting date could put back an
+    older title or time on the server, when another client had changed the
+    meeting after the last refresh. Now only the received change goes to the
+    server.
+  * A received cancellation of one date of a meeting that you organize
+    removed that date for each guest, and nobody told them. Now Evolution
+    refuses it, as it does for the whole meeting.
+  * When the calendar could not connect to the server, a received invitation
+    showed as accepted, but the calendar did not get it. Now Evolution shows
+    an error.
+  * When the server sent a member card of a contact list with a wrong value,
+    a save of the list without its old version kept the member but lost the
+    name and address that the list stored for it. Now the save keeps them
+    too.
+  * When you removed a member from a contact list after another client
+    deleted the card of that member, the save reported success, but the
+    member stayed on the server. Now the save removes it, if exactly one
+    member without a card has the same name and address.
+  * When another client added a member without a card to a contact list,
+    with a name and an address, a removal of an other member in Evolution
+    lost that name and address, or failed as a conflict. Now the save keeps
+    them.
+  * When the Contacts view was open, an address book could stop all its
+    updates from the server, with no error. This occurred when a change from
+    the server arrived while the view showed an earlier change. Now the
+    address book refresh and the view do not wait for each other.
+
+ -- Tobias Mueller <muelli@cryptobitch.de>  Sat, 26 Dec 2026 13:21:18 +0000
+
 evolution-jmap (0.8.2~rc4) unstable; urgency=medium
 
   * Fourth release candidate for 0.8.2.
