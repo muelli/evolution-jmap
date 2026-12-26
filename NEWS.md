@@ -33,6 +33,11 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   contact, the save could remove the address that the other device added,
   or give the removed line the address that the other device removed. Now
   the save removes only the line that you removed.
+- When you removed all email addresses or all phone numbers of a contact
+  offline, the save also removed an address or number that another device
+  had added. When you added the first number and another device had also
+  added one, your number could replace the other number. Now the save keeps
+  the entries of the other device.
 - When you pressed OK in the Change dialog of the Sharing page with no
   change, a share for free/busy only became full read access, and a share
   for your own events only became access to all events. Now an unchanged
