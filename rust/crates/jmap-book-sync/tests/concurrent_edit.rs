@@ -504,6 +504,81 @@ fn numbers(fixture: &Fixture, id: &Id) -> Vec<String> {
     found
 }
 
+fn phones_with_new_keys(fixture: &Fixture, id: &Id) -> String {
+    fixture.patch(
+        id,
+        json!({"phones": {
+            "p1": {"number": "+41 44 111 11 11"},
+            "p2": {"number": "+41 44 222 22 22"}
+        }}),
+    );
+    let loaded = fixture.sync().load_contact(id.as_str()).unwrap().vcard;
+    // Another client writes the same two numbers under new keys.
+    fixture.patch(
+        id,
+        json!({"phones": {
+            "k1": {"number": "+41 44 111 11 11"},
+            "k2": {"number": "+41 44 222 22 22"}
+        }}),
+    );
+    loaded
+}
+
+#[test]
+fn a_phone_removal_holds_when_another_client_gave_the_phones_new_keys() {
+    for as_the_editor in [false, true] {
+        let fixture = Fixture::start();
+        let id = fixture.seed(&fixture.ours, "Vera Oldenburg", "vera@example.com");
+        let loaded = phones_with_new_keys(&fixture, &id);
+
+        let edited = without_line(&loaded, "222 22 22", as_the_editor);
+        fixture
+            .sync()
+            .save_contact_since(
+                base(&loaded, OnConflict::KeepLocal),
+                &edited,
+                Some(id.as_str()),
+            )
+            .unwrap();
+
+        assert_eq!(
+            numbers(&fixture, &id),
+            ["+41 44 111 11 11"],
+            "editor: {as_the_editor}"
+        );
+    }
+}
+
+#[test]
+fn a_phone_edit_replaces_when_another_client_gave_the_phones_new_keys() {
+    for as_the_editor in [false, true] {
+        let fixture = Fixture::start();
+        let id = fixture.seed(&fixture.ours, "Vera Oldenburg", "vera@example.com");
+        let loaded = phones_with_new_keys(&fixture, &id);
+
+        let edited = loaded.replace("222 22 22", "999 99 99");
+        let edited = if as_the_editor {
+            without_line(&edited, "\u{0}", true)
+        } else {
+            edited
+        };
+        fixture
+            .sync()
+            .save_contact_since(
+                base(&loaded, OnConflict::KeepLocal),
+                &edited,
+                Some(id.as_str()),
+            )
+            .unwrap();
+
+        assert_eq!(
+            numbers(&fixture, &id),
+            ["+41 44 111 11 11", "+41 44 999 99 99"],
+            "editor: {as_the_editor}"
+        );
+    }
+}
+
 #[test]
 fn the_removal_of_each_email_keeps_an_email_that_a_remote_client_added() {
     for on_conflict in [
