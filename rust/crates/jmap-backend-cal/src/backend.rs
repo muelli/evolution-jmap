@@ -31,14 +31,15 @@ use eds_sys::{
     e_cal_meta_backend_ensure_connected_sync, e_cal_meta_backend_get_type,
     e_cal_meta_backend_info_free, e_cal_meta_backend_inline_local_attachments_sync,
     e_cal_meta_backend_process_changes_sync, e_cal_meta_backend_ref_cache,
-    e_cal_meta_backend_schedule_refresh, e_cal_meta_backend_store_inline_attachments_sync,
-    e_cal_util_component_dup_x_property, e_cal_util_component_set_x_property,
-    e_cal_util_set_alarm_acknowledged, e_client_error_create, e_source_authentication_dup_user,
-    e_source_authentication_get_type, e_util_free_nullable_object_slist, e_util_generate_uid,
-    i_cal_component_as_ical_string, i_cal_component_clone, i_cal_component_get_first_component,
-    i_cal_component_get_first_property, i_cal_component_get_method,
-    i_cal_component_get_next_component, i_cal_component_get_next_property, i_cal_component_get_uid,
-    i_cal_component_isa, i_cal_component_new_from_string, i_cal_component_new_vcalendar,
+    e_cal_meta_backend_schedule_refresh, e_cal_meta_backend_set_sync_tag,
+    e_cal_meta_backend_store_inline_attachments_sync, e_cal_util_component_dup_x_property,
+    e_cal_util_component_set_x_property, e_cal_util_set_alarm_acknowledged, e_client_error_create,
+    e_source_authentication_dup_user, e_source_authentication_get_type,
+    e_util_free_nullable_object_slist, e_util_generate_uid, i_cal_component_as_ical_string,
+    i_cal_component_clone, i_cal_component_get_first_component, i_cal_component_get_first_property,
+    i_cal_component_get_method, i_cal_component_get_next_component,
+    i_cal_component_get_next_property, i_cal_component_get_uid, i_cal_component_isa,
+    i_cal_component_new_from_string, i_cal_component_new_vcalendar,
     i_cal_component_remove_property, i_cal_component_set_uid, i_cal_component_take_component,
     i_cal_component_take_property, i_cal_property_clone, i_cal_property_get_x_name, time_t,
 };
@@ -92,9 +93,6 @@ pub struct JmapCalBackend {
     cal_email_address: Slot<RwLock<Option<String>>>,
     /// Monotonic counter incremented whenever a refresh fetches server state.
     refresh_generation: AtomicU64,
-    /// Whether the next refresh must list the whole calendar, because a
-    /// reconcile could not write the server copy of an event into the cache.
-    relist: AtomicBool,
     /// Whether a push arrived that no `get_changes_sync` call has started after.
     push_pending: AtomicBool,
 }
@@ -448,79 +446,71 @@ unsafe extern "C" fn get_changes_sync(
     cancellable: *mut GCancellable,
     error: *mut *mut GError,
 ) -> gboolean {
+    let mut list_instead = false;
     // SAFETY: Follows safety requirements of connect_sync.
     unsafe {
-        let relist = instance(meta_backend)
-            .is_some_and(|backend| backend.relist.swap(false, Ordering::AcqRel));
-        let mut list_instead = relist;
-        let reported = if relist {
-            tracing::debug!("a reconcile failed; listing the calendar instead of the changes");
-            GTRUE
-        } else {
-            with_connection(
-                "get_changes_sync",
-                meta_backend,
-                cancellable,
-                error,
-                |sync, error| {
-                    list_instead = false;
-                    // The request that follows gets the changes of each push up
-                    // to now. Clear the flag here, not on vfunc entry: a session
-                    // lost before this point must leave a pending push pending.
-                    if let Some(backend) = instance(meta_backend) {
-                        backend.push_pending.store(false, Ordering::Release);
-                    }
-                    let changes = |earlier: &dyn Fn(&str) -> Option<String>| {
-                        ops::get_changes(
-                            sync,
-                            earlier,
-                            last_sync_tag,
-                            is_repeat,
-                            out_new_sync_tag,
-                            out_repeat,
-                            out_created_objects,
-                            out_modified_objects,
-                            out_removed_objects,
-                            error,
-                        )
-                    };
-                    let outcome = with_cached_extra(meta_backend, cancellable, None, |cached| {
-                        Some(changes(&|uid| latest_version(cached, uid)))
-                    })
-                    .unwrap_or_else(|| changes(&|_| None));
-                    match outcome {
-                        Outcome::Reported => {
-                            if let Some(backend) = instance(meta_backend) {
-                                backend.refresh_generation.fetch_add(1, Ordering::AcqRel);
-                            }
-                            if !out_modified_objects.is_null() && !(*out_modified_objects).is_null()
-                            {
-                                let list = *out_modified_objects;
-                                *out_modified_objects =
-                                    with_cached_extra(meta_backend, cancellable, list, |cached| {
-                                        let list = marshal::drop_cached(list, cached);
-                                        marshal::keep_versions(list, cached);
-                                        list
-                                    });
-                            }
-                            GTRUE
+        let reported = with_connection(
+            "get_changes_sync",
+            meta_backend,
+            cancellable,
+            error,
+            |sync, error| {
+                list_instead = false;
+                // The request that follows gets the changes of each push up
+                // to now. Clear the flag here, not on vfunc entry: a session
+                // lost before this point must leave a pending push pending.
+                if let Some(backend) = instance(meta_backend) {
+                    backend.push_pending.store(false, Ordering::Release);
+                }
+                let changes = |earlier: &dyn Fn(&str) -> Option<String>| {
+                    ops::get_changes(
+                        sync,
+                        earlier,
+                        last_sync_tag,
+                        is_repeat,
+                        out_new_sync_tag,
+                        out_repeat,
+                        out_created_objects,
+                        out_modified_objects,
+                        out_removed_objects,
+                        error,
+                    )
+                };
+                let outcome = with_cached_extra(meta_backend, cancellable, None, |cached| {
+                    Some(changes(&|uid| latest_version(cached, uid)))
+                })
+                .unwrap_or_else(|| changes(&|_| None));
+                match outcome {
+                    Outcome::Reported => {
+                        if let Some(backend) = instance(meta_backend) {
+                            backend.refresh_generation.fetch_add(1, Ordering::AcqRel);
                         }
-                        Outcome::Failed => GFALSE,
-                        Outcome::ListInstead => {
-                            list_instead = true;
-                            GTRUE
+                        if !out_modified_objects.is_null() && !(*out_modified_objects).is_null() {
+                            let list = *out_modified_objects;
+                            *out_modified_objects =
+                                with_cached_extra(meta_backend, cancellable, list, |cached| {
+                                    let list = marshal::drop_cached(list, cached);
+                                    marshal::keep_versions(list, cached);
+                                    list
+                                });
                         }
+                        GTRUE
                     }
-                },
-            )
-        };
+                    Outcome::Failed => GFALSE,
+                    Outcome::ListInstead => {
+                        list_instead = true;
+                        GTRUE
+                    }
+                }
+            },
+        );
         if !list_instead {
             return reported;
         }
         // The parent lists the calendar when the changes cannot be calculated.
         // It takes the connect lock of EDS. A sign-in holds that lock and waits for
         // the session lock, so chain up only after `with_connection` released it.
-        let listed = match parent_class().and_then(|class| class.get_changes_sync) {
+        match parent_class().and_then(|class| class.get_changes_sync) {
             Some(chain_up) => chain_up(
                 meta_backend,
                 last_sync_tag,
@@ -534,14 +524,7 @@ unsafe extern "C" fn get_changes_sync(
                 error,
             ),
             None => fail_offline(error),
-        };
-        if relist
-            && listed == GFALSE
-            && let Some(backend) = instance(meta_backend)
-        {
-            backend.relist.store(true, Ordering::Release);
         }
-        listed
     }
 }
 
@@ -1840,10 +1823,12 @@ unsafe fn reconcile_saved_components(
             g_slist_free_full(modified_list, Some(e_cal_meta_backend_info_free));
             g_slist_free_full(removed_list, Some(e_cal_meta_backend_info_free));
         }
-        e_cache_unlock(cache.cast(), E_CACHE_UNLOCK_COMMIT);
-        if failed && let Some(backend) = instance(meta_backend) {
-            backend.relist.store(true, Ordering::Release);
+        if failed {
+            // No sync tag makes the next refresh list the whole calendar.
+            // Clear it under the lock, so that a refresh in work cannot store a tag after it.
+            e_cal_meta_backend_set_sync_tag(meta_backend, ptr::null());
         }
+        e_cache_unlock(cache.cast(), E_CACHE_UNLOCK_COMMIT);
 
         if !new_components.is_null() && !modified_infos.is_empty() {
             let mut link = *new_components;
