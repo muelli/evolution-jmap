@@ -119,7 +119,8 @@ use eds_sys::{
     camel_util_bdata_put_string,
 };
 use glib_sys::{
-    GError, GFALSE, GTRUE, GType, g_free, g_string_free, g_string_new, gboolean, gchar,
+    GError, GFALSE, GTRUE, GType, g_clear_error, g_free, g_string_free, g_string_new, gboolean,
+    gchar,
 };
 use gobject_sys::g_object_new;
 use jmap_backend_core::instance::Slot;
@@ -156,6 +157,8 @@ pub struct Recorded {
     state: Option<State>,
     /// The server and account that gave the rows (see [`adopt_origin`]).
     origin: Option<String>,
+    /// Whether the last load of the rows from the disk failed (see [`load_missed_rows`]).
+    not_loaded: bool,
 }
 
 /// The instance struct: the summary of Camel, plus the one fact about its rows
@@ -670,7 +673,8 @@ pub fn summary_type() -> GType {
 ///
 /// The construction is the same as in `camel_folder_summary_new` (the folder is
 /// a construct-only property), but this function does not call it, because
-/// this folder needs the subclass above. A load error is ignored.
+/// this folder needs the subclass above. A failed load is recorded, and the
+/// next refresh loads again (`load_missed_rows`).
 ///
 /// # Safety
 ///
@@ -688,12 +692,110 @@ pub unsafe fn attach_summary(folder: *mut CamelFolder) {
             ptr::null::<gchar>(),
         )
         .cast::<CamelFolderSummary>();
-        let mut error: *mut GError = ptr::null_mut();
-        camel_folder_summary_load(summary, ptr::addr_of_mut!(error));
-        if !error.is_null() {
-            glib_sys::g_error_free(error);
-        }
+        load_rows(summary);
         camel_folder_take_folder_summary(folder, summary);
+    }
+}
+
+/// Loads the stored rows of `summary`, and records whether that failed.
+/// Returns whether the load worked.
+///
+/// # Safety
+///
+/// `summary` must point at a live summary of this type.
+unsafe fn load_rows(summary: *mut CamelFolderSummary) -> bool {
+    let mut error: *mut GError = ptr::null_mut();
+    // SAFETY: the contract above, and an out-parameter that is writable and
+    // NULL. The error is copied into the log and then freed.
+    let loaded = unsafe {
+        let loaded = camel_folder_summary_load(summary, &mut error) != GFALSE && error.is_null();
+        if !loaded {
+            tracing::warn!(
+                error = %crate::cache::describe(error),
+                "could not load the rows of a folder from the cache"
+            );
+        }
+        g_clear_error(&mut error);
+        loaded
+    };
+    // SAFETY: the contract above.
+    if let Some(slot) = unsafe { JmapSummary::borrow(summary) }.and_then(|s| s.state.get()) {
+        slot.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .not_loaded = !loaded;
+    }
+    loaded
+}
+
+/// The result of [`load_missed_rows`].
+pub(crate) enum Loaded {
+    /// The rows were loaded before.
+    Before,
+    /// This call loaded the rows, and these are new in memory.
+    Now(Changes),
+    /// The rows are still only on the disk.
+    No,
+}
+
+/// Loads the rows again if their last load failed.
+///
+/// A summary with no rows and a stored state looks like an empty mailbox. A
+/// delta from that state then removes no row that is only on the disk, and
+/// the next start shows it for good.
+///
+/// # Safety
+///
+/// `summary` must point at a live `CamelFolderSummary`.
+pub(crate) unsafe fn load_missed_rows(summary: *mut CamelFolderSummary) -> Loaded {
+    // SAFETY: the contract above, and `borrow` checks the type.
+    let missed = unsafe { JmapSummary::borrow(summary) }
+        .and_then(|s| s.state.get())
+        .is_some_and(|slot| {
+            slot.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .not_loaded
+        });
+    if !missed {
+        return Loaded::Before;
+    }
+    // SAFETY: the contract above. The summary lock is recursive.
+    unsafe {
+        camel_folder_summary_lock(summary);
+        let before = row_uids(summary);
+        let loaded = load_rows(summary);
+        let after = row_uids(summary);
+        camel_folder_summary_unlock(summary);
+        if !loaded {
+            return Loaded::No;
+        }
+        let mut changes = Changes::new();
+        for uid in after.difference(&before) {
+            changes.add(uid);
+        }
+        Loaded::Now(changes)
+    }
+}
+
+/// The uids of the rows of `summary`.
+///
+/// # Safety
+///
+/// `summary` must point at a live `CamelFolderSummary`.
+unsafe fn row_uids(summary: *mut CamelFolderSummary) -> BTreeSet<String> {
+    // SAFETY: `summary_dup_uids` gives an array that this function owns, and
+    // each string in it lives as long as the array.
+    unsafe {
+        let array = summary_dup_uids(summary);
+        if array.is_null() {
+            return BTreeSet::new();
+        }
+        let uids = (0..(*array).len)
+            .map(|index| (*array).pdata.add(index as usize).read().cast::<gchar>())
+            .filter(|uid| !uid.is_null())
+            .map(|uid| CStr::from_ptr(uid).to_string_lossy().into_owned())
+            .collect();
+        summary_free_uids(array);
+        uids
     }
 }
 

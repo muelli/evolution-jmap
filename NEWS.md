@@ -25,6 +25,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - When you expunged a message from a folder while another program put it
   into a second folder, the message was deleted from both folders. Now it
   stays in the second folder.
+- When the local mail cache could not be read as a folder opened, the
+  folder stayed empty, and a message that was deleted on the server in
+  that time came back later and stayed. Now the next refresh reads the
+  cache again.
 - A contact or an event that has a NUL character in a text on the server
   could not be changed: each save failed with the message that it changed
   on the server. Now the save works.
