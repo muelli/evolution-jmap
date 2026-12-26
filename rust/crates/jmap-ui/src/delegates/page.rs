@@ -1194,13 +1194,15 @@ unsafe fn act_change(page: *mut GObject) {
     // SAFETY: the widgets are live, and no borrow of `cell` is held.
     unsafe { begin_write(cell) };
     tracing::trace!(action = "change", "delegates: action started");
+    // Write only the kinds that the user changed. The levels of the dialog
+    // come from the last load, and another page can have changed the others.
     let work = move || {
-        io::grant(
+        io::change(
             &link,
             &principal_id,
-            result.calendar,
-            result.book,
-            result.mail,
+            Some(result.calendar).filter(|level| *level != calendar),
+            Some(result.book).filter(|level| *level != book),
+            Some(result.mail).filter(|level| *level != mail),
         )
     };
     let finish = |page: *mut GObject, outcome: Result<Loaded, String>| {
@@ -3110,6 +3112,104 @@ mod tests {
                         bob.address_book_level,
                         AddressBookDelegationLevel::Reviewer,
                         "the Add removed the address book share"
+                    );
+                }
+            });
+        }
+
+        /// Answers the Change dialog with free/busy calendar access, the
+        /// other two kinds as they are.
+        unsafe extern "C" fn change_calendar_then_answer_ok(_data: gpointer) -> glib_sys::gboolean {
+            // SAFETY: the dialog is live inside its nested loop. The list is
+            // freed below.
+            unsafe {
+                let list = gtk_window_list_toplevels();
+                let mut node = list;
+                while !node.is_null() {
+                    let window: *mut GObject = (*node).data.cast();
+                    if let Some(&(_, calendar, ..)) = ADD_FIELDS.get(window) {
+                        gtk_combo_box_set_active(calendar.cast(), 1);
+                        gtk_dialog_response(window.cast(), GTK_RESPONSE_OK);
+                    }
+                    node = (*node).next;
+                }
+                g_list_free(list);
+            }
+            G_SOURCE_REMOVE
+        }
+
+        /// The Sharing tab gave Bob an address book after the page loaded.
+        /// A Change of his calendar access only must keep that share.
+        #[test]
+        fn a_change_of_one_kind_keeps_a_share_of_another_kind_made_after_the_load() {
+            use jmap_client::{Client, Credentials};
+
+            crate::gtk_test_main::run(|| {
+                // SAFETY: no arguments. GTK stays on this thread for the whole test.
+                if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                    eprintln!("skipped: no display for GTK");
+                    return;
+                }
+                let server = jmap_mock::MockServer::builder().start();
+                let account_id = server.account_id();
+                let (book_id, bob_id) = server.with_account_mut(account_id.clone(), |a| {
+                    a.seed_calendar("Work", false);
+                    let book_id = a.seed_address_book("Personal", false);
+                    let bob_id = a.seed_principal(jmap_proto::principals::Principal::new("Bob"));
+                    (book_id, bob_id)
+                });
+                let client = Client::connect(server.origin(), Credentials::none()).unwrap();
+                let features =
+                    crate::session_cache::AccountFeatures::from_session(&client.session()).unwrap();
+                let link = Arc::new(AccountLink::without_refresh(client, features));
+                let loaded = io::add(
+                    &link,
+                    &bob_id,
+                    CalendarDelegationLevel::Reviewer,
+                    AddressBookDelegationLevel::None,
+                    crate::delegation::MailDelegationLevel::None,
+                )
+                .unwrap();
+                // SAFETY: GTK is initialized on this thread. The page is live
+                // until the destroy below.
+                unsafe {
+                    let page = gtk_scrolled_window_new(ptr::null_mut(), ptr::null_mut());
+                    build_widgets(page.cast());
+                    apply_outcome(
+                        page.cast(),
+                        LoadOutcome::Loaded((Arc::clone(&link), loaded)),
+                    );
+                    let view = state(page.cast()).unwrap().borrow().view;
+                    let path = evo_sys::gtk_tree_path_new_from_indicesv([0].as_mut_ptr(), 1);
+                    evo_sys::gtk_tree_view_set_cursor(view.cast(), path, ptr::null_mut(), GFALSE);
+                    evo_sys::gtk_tree_path_free(path);
+                    // The Sharing tab, after the load of this page.
+                    link.call(|client| {
+                        client.address_book_update(
+                            &account_id,
+                            &book_id,
+                            serde_json::json!({
+                                format!("shareWith/{}", bob_id.as_str()): {"mayRead": true}
+                            }),
+                        )
+                    })
+                    .unwrap();
+                    g_idle_add(Some(change_calendar_then_answer_ok), ptr::null_mut());
+                    act_change(page.cast());
+                    let cell = state(page.cast()).unwrap();
+                    assert!(crate::gtk_test_main::pump_until(|| !cell.borrow().busy));
+                    gtk_widget_destroy(page);
+                    let after = io::load(&link).unwrap();
+                    let bob = after
+                        .delegates
+                        .iter()
+                        .find(|delegate| delegate.principal_id == bob_id)
+                        .expect("Bob is gone");
+                    assert_eq!(bob.calendar_level, CalendarDelegationLevel::FreeBusyOnly);
+                    assert_eq!(
+                        bob.address_book_level,
+                        AddressBookDelegationLevel::Reviewer,
+                        "the Change removed the address book share"
                     );
                 }
             });

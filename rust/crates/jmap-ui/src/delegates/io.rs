@@ -125,10 +125,27 @@ pub fn grant(
     write_levels(
         link,
         principal_id,
+        Some(calendar_level),
+        Some(address_book_level),
+        Some(mail_level),
+    )
+}
+
+/// [`grant`] for the kinds that are `Some`. A kind at `None` gets no write and
+/// keeps the shares of the person, also a share made after the page loaded.
+pub fn change(
+    link: &AccountLink,
+    principal_id: &Id,
+    calendar_level: Option<CalendarDelegationLevel>,
+    address_book_level: Option<AddressBookDelegationLevel>,
+    mail_level: Option<MailDelegationLevel>,
+) -> Result<Loaded, String> {
+    write_levels(
+        link,
+        principal_id,
         calendar_level,
         address_book_level,
         mail_level,
-        false,
     )
 }
 
@@ -144,22 +161,19 @@ pub fn add(
     write_levels(
         link,
         principal_id,
-        calendar_level,
-        address_book_level,
-        mail_level,
-        true,
+        Some(calendar_level).filter(|level| *level != CalendarDelegationLevel::None),
+        Some(address_book_level).filter(|level| *level != AddressBookDelegationLevel::None),
+        Some(mail_level).filter(|level| *level != MailDelegationLevel::None),
     )
 }
 
-/// The body of [`grant`] and [`add`]. With `keep_none`, a kind at `None`
-/// gets no write.
+/// The body of [`grant`], [`change`] and [`add`]. A kind at `None` gets no write.
 fn write_levels(
     link: &AccountLink,
     principal_id: &Id,
-    calendar_level: CalendarDelegationLevel,
-    address_book_level: AddressBookDelegationLevel,
-    mail_level: MailDelegationLevel,
-    keep_none: bool,
+    calendar_level: Option<CalendarDelegationLevel>,
+    address_book_level: Option<AddressBookDelegationLevel>,
+    mail_level: Option<MailDelegationLevel>,
 ) -> Result<Loaded, String> {
     link.call(|client| {
         let session = client.session();
@@ -170,10 +184,7 @@ fn write_levels(
             .resolve_primary_account(CAPABILITY_CONTACTS)
             .cloned();
         let mail_account = session.resolve_primary_account(CAPABILITY_MAIL).cloned();
-        let write_calendars = !keep_none || calendar_level != CalendarDelegationLevel::None;
-        let write_books = !keep_none || address_book_level != AddressBookDelegationLevel::None;
-        let write_mail = !keep_none || mail_level != MailDelegationLevel::None;
-        if let Some(account_id) = calendars_account.as_ref().filter(|_| write_calendars) {
+        if let (Some(account_id), Some(calendar_level)) = (&calendars_account, calendar_level) {
             delegation::commit_calendar_delegation(
                 client,
                 account_id,
@@ -181,7 +192,9 @@ fn write_levels(
                 calendar_level,
             )?;
         }
-        if let Some(account_id) = contacts_account.as_ref().filter(|_| write_books) {
+        if let (Some(account_id), Some(address_book_level)) =
+            (&contacts_account, address_book_level)
+        {
             delegation::commit_address_book_delegation(
                 client,
                 account_id,
@@ -189,7 +202,7 @@ fn write_levels(
                 address_book_level,
             )?;
         }
-        if let Some(account_id) = mail_account.as_ref().filter(|_| write_mail) {
+        if let (Some(account_id), Some(mail_level)) = (&mail_account, mail_level) {
             delegation::commit_mail_delegation(client, account_id, principal_id, mail_level)?;
         }
         let offered =

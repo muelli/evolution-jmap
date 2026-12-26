@@ -12,6 +12,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 `0.8.2-rc3` (2026-12-22) is the third.
 `0.8.2-rc4` (2026-12-24) is the fourth.
 
+- A change of the access of a delegate on the Delegates page also wrote
+  the two other kinds of access, as they were when the page opened. A
+  share that you made on the Sharing page after that was lost. Now only
+  the access that you change is written.
 - A very large `COUNT` or `BYDAY` number in the time zone rule of an
   invitation no longer overflows. Before, the time of the event could be
   wrong by the offset of that rule.
