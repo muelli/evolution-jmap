@@ -8,7 +8,9 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use jmap_client::{Client, ClientBuilder, Credentials, Error as ClientError};
+use jmap_client::jmap_proto::principals::PrincipalQueryFilter;
+use jmap_client::jmap_proto::session::CAPABILITY_PRINCIPALS;
+use jmap_client::{Client, ClientBuilder, Credentials, Error as ClientError, Id};
 
 /// Returns a value unique to this run, so that an object from a different run
 /// cannot match.
@@ -109,6 +111,33 @@ pub fn connect_owner() -> Option<(Client, String)> {
 /// As [`connect_recipient`], and also returns the account's user name.
 pub fn connect_recipient_with_user() -> Option<(Client, String)> {
     LiveAccount::recipient().map(|account| (account.connect(), account.user))
+}
+
+/// The principal id of `recipient`, as the owner names it in a `shareWith`.
+///
+/// `Principal/query` by email comes first. Stalwart refuses it by default
+/// (`allowDirectoryQueries`), and a Cyrus default-domain account has no email,
+/// so the fallback is the recipient's own `currentUserPrincipalId` (RFC 9670 Section 2).
+pub fn recipient_principal_id(
+    owner: &Client,
+    owner_account_id: &Id,
+    recipient: &Client,
+    recipient_address: &str,
+) -> Option<Id> {
+    owner
+        .principal_query(
+            owner_account_id,
+            PrincipalQueryFilter::email(recipient_address),
+        )
+        .ok()
+        .and_then(|ids| ids.into_iter().next())
+        .or_else(|| {
+            let account_id = recipient.primary_account(CAPABILITY_PRINCIPALS).ok()?;
+            recipient
+                .current_user_principal_id(&account_id)
+                .ok()
+                .flatten()
+        })
 }
 
 /// Returns true if the server refused a method or a `/set` entry because the

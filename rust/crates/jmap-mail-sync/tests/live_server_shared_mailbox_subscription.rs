@@ -17,9 +17,10 @@
 //! ```
 
 use jmap_proto::mail::Mailbox;
-use jmap_proto::principals::PrincipalQueryFilter;
 use jmap_proto::session::{CAPABILITY_MAIL, CAPABILITY_PRINCIPALS};
-use jmap_test_support::{connect_owner, connect_recipient_with_user, unique_suffix};
+use jmap_test_support::{
+    connect_owner, connect_recipient_with_user, recipient_principal_id, unique_suffix,
+};
 use serde_json::json;
 
 /// A grantee's own `isSubscribed` write on a shared mailbox must not reach
@@ -55,14 +56,9 @@ fn a_grantees_is_subscribed_change_leaves_the_owners_own_flag_alone() {
         .primary_account(CAPABILITY_MAIL)
         .expect("the write-test account needs the mail capability");
 
-    let recipient_principal_id = owner
-        .principal_query(
-            &owner_account_id,
-            PrincipalQueryFilter::email(&recipient_address),
-        )
-        .ok()
-        .and_then(|ids| ids.into_iter().next())
-        .expect("the owner cannot resolve the recipient's principal id by email");
+    let recipient_principal_id =
+        recipient_principal_id(&owner, &owner_account_id, &recipient, &recipient_address)
+            .expect("the owner cannot resolve the recipient's principal id");
 
     let suffix = unique_suffix();
     let mailbox = owner
