@@ -1771,6 +1771,133 @@ fn a_filing_after_the_reconnect_sends_the_queued_copy_of_an_append_first() {
     }
 }
 
+/// Saves a message while offline and copies it into the archive. At the
+/// reconnect the upload lands, but the server fails at the copy. Gives back
+/// the uid of the uploaded message.
+fn upload_with_an_unsent_copy(fixture: &Fixture) -> Id {
+    assert!(fixture.account.jmap().drop_connection());
+    let appended = fixture.append_offline(fixture.inbox);
+    fixture
+        .transfer_straight(fixture.inbox, fixture.archive, &[&appended], false)
+        .expect_ok();
+    fixture.reconnect();
+    fixture
+        .server
+        .fail_next_method_with_status("Email/set", 500);
+    assert!(
+        !fixture.synchronize(fixture.inbox).ok,
+        "the copy must fail after the upload"
+    );
+    let landed = listed(fixture.inbox)
+        .into_iter()
+        .find(|uid| uid != fixture.uid().as_str())
+        .expect("the uploaded message has no row");
+    assert_ne!(landed, appended.to_string(), "the upload did not land");
+    Id::new(&landed)
+}
+
+/// The upload landed and its queued copy did not. Only the row in the first
+/// folder carries that copy, so a second offline filing must not replace it.
+#[test]
+fn a_second_offline_filing_after_the_upload_keeps_the_first() {
+    for moves in [true, false] {
+        let fixture = Fixture::start();
+        let projects = open(&fixture.account, "Projects");
+        let landed = upload_with_an_unsent_copy(&fixture);
+        assert!(fixture.account.jmap().drop_connection());
+
+        let second = fixture.transfer_straight(fixture.inbox, projects, &[&landed], moves);
+
+        assert!(!second.ok, "the second filing replaced the first one");
+        drop(second);
+        fixture.reconnect();
+        fixture.synchronize(fixture.inbox).expect_ok();
+        assert_eq!(
+            fixture.mailboxes_of_the_upload(),
+            BTreeMap::from([
+                (fixture.inbox_id.clone(), true),
+                (fixture.archive_id.clone(), true)
+            ]),
+            "the first copy is missing (second filing moves: {moves})"
+        );
+        // SAFETY: the reference that `open` gave this test.
+        unsafe { g_object_unref(projects.cast()) };
+    }
+}
+
+/// As above, but the second filing has a connection: the first copy goes out
+/// before the second filing.
+#[test]
+fn a_second_filing_after_the_upload_sends_the_waiting_copy_first() {
+    for moves in [true, false] {
+        let fixture = Fixture::start();
+        let projects = open(&fixture.account, "Projects");
+        let landed = upload_with_an_unsent_copy(&fixture);
+
+        fixture
+            .transfer_straight(fixture.inbox, projects, &[&landed], moves)
+            .expect_ok();
+        fixture.synchronize(fixture.inbox).expect_ok();
+
+        let mut expected = BTreeMap::from([
+            (fixture.archive_id.clone(), true),
+            (fixture.projects_id.clone(), true),
+        ]);
+        if !moves {
+            expected.insert(fixture.inbox_id.clone(), true);
+        }
+        assert_eq!(
+            fixture.mailboxes_of_the_upload(),
+            expected,
+            "the first copy is missing (second filing moves: {moves})"
+        );
+        // SAFETY: the reference that `open` gave this test.
+        unsafe { g_object_unref(projects.cast()) };
+    }
+}
+
+/// The same copy again asks for nothing new, so it is not refused.
+#[test]
+fn the_same_offline_copy_after_the_upload_is_not_refused() {
+    let fixture = Fixture::start();
+    let landed = upload_with_an_unsent_copy(&fixture);
+    assert!(fixture.account.jmap().drop_connection());
+
+    fixture
+        .transfer_straight(fixture.inbox, fixture.archive, &[&landed], false)
+        .expect_ok();
+    assert_eq!(listed(fixture.archive), vec![landed.to_string()]);
+}
+
+/// A message that is on the server has a row in the first destination, and
+/// that row carries the first copy. A second offline copy is thus queued.
+#[test]
+fn two_offline_copies_of_a_message_on_the_server_both_land() {
+    let fixture = Fixture::start();
+    let projects = open(&fixture.account, "Projects");
+    assert!(fixture.account.jmap().drop_connection());
+    for destination in [fixture.archive, projects] {
+        fixture
+            .transfer_straight(fixture.inbox, destination, &[fixture.uid()], false)
+            .expect_ok();
+    }
+    fixture.reconnect();
+    for folder in [fixture.inbox, fixture.archive, projects] {
+        fixture.synchronize(folder).expect_ok();
+    }
+
+    assert_eq!(
+        fixture.mailboxes_on_server(fixture.uid()),
+        BTreeMap::from([
+            (fixture.inbox_id.clone(), true),
+            (fixture.archive_id.clone(), true),
+            (fixture.projects_id.clone(), true)
+        ])
+    );
+    // SAFETY: the reference that `open` gave this test.
+    unsafe { g_object_unref(projects.cast()) };
+}
+
 /// ROADMAP item 181(a): a refusal that no retry can fix must roll the
 /// queued filing back, and show the reason the server gave.
 ///
