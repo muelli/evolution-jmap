@@ -71,7 +71,7 @@ use eds_sys::compat::{summary_dup_uids, summary_free_uids};
 use eds_sys::{
     CAMEL_MESSAGE_DELETED, CamelFolder, CamelFolderClass, CamelFolderSummary, camel_folder_changed,
     camel_folder_get_folder_summary, camel_folder_get_full_name, camel_folder_summary_get,
-    camel_folder_summary_remove_uid, camel_message_info_get_flags,
+    camel_message_info_get_flags,
 };
 use gio_sys::GCancellable;
 use glib_sys::{GError, GFALSE, GTRUE, gboolean, gchar};
@@ -87,6 +87,7 @@ use crate::changes::Changes;
 use crate::connect::StoreError;
 use crate::folder::{JmapFolder, parent_store};
 use crate::message_info::pending_filing;
+use crate::summary::remove_settled_row;
 
 /// Installs the folder's expunge vfunc on a class whose first member is a
 /// `CamelFolderClass`.
@@ -238,9 +239,10 @@ pub(crate) unsafe fn expunge_folder(
             // The message left this mailbox, or the account has no such message.
             // In both cases the folder does not contain it, so remove the row.
             Ok(()) | Err(StoreError::NoMessage(_)) => {
-                // SAFETY: a live summary and a uid it holds a row for.
-                unsafe { camel_folder_summary_remove_uid(summary, uid.as_ptr()) };
-                changes.remove(text);
+                // SAFETY: a live summary and a NUL-terminated uid.
+                if unsafe { remove_settled_row(summary, &uid) } {
+                    changes.remove(text);
+                }
             }
             // Offline: there is no connection to write the removal to. The row
             // stays marked deleted, the same durable local record that made

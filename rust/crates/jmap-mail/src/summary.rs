@@ -953,6 +953,34 @@ unsafe fn remove_absent(
     }
 }
 
+/// Removes the row of `uid` after a change that the server or the user made
+/// final. Returns whether the row went.
+///
+/// When the delete on disk fails, the row stays, and the summary forgets its
+/// state. No delta names a row that only this client has, so the next refresh
+/// lists the mailbox in full and removes the row then.
+///
+/// # Safety
+///
+/// `summary` must be live.
+pub(crate) unsafe fn remove_settled_row(summary: *mut CamelFolderSummary, uid: &CStr) -> bool {
+    // SAFETY: the contract above. The lock is recursive, so the caller can
+    // hold it already. A row that is not in memory is gone already.
+    unsafe {
+        camel_folder_summary_lock(summary);
+        let removed = camel_folder_summary_check_uid(summary, uid.as_ptr()) == GFALSE
+            || remove_uid(summary, uid.as_ptr());
+        camel_folder_summary_unlock(summary);
+        if !removed {
+            tracing::warn!(
+                "could not remove a row from the cache, the next refresh lists the mailbox"
+            );
+            clear_summary_state(summary);
+        }
+        removed
+    }
+}
+
 /// Removes the row of `uid`, in memory and on disk. Returns whether the row went.
 ///
 /// Camel removes the row from memory first, and then from its database. When

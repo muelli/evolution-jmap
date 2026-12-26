@@ -1,11 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! A refresh whose delete of a row fails on disk.
+//! A refresh, an expunge or a move whose delete of a row fails on disk.
 //!
 //! Camel removes a row from memory first and then from its database. The delete
 //! on disk can fail, for example when another connection holds the write lock
-//! for longer than Camel waits. If the refresh then stores its new state, the
+//! for longer than Camel waits. If the folder then stores a newer state, the
 //! next start loads the row again, and no delta from that state names the
 //! message. The message stays for good. A trigger makes the delete fail here,
 //! because Camel waits about 15 s for each locked statement.
@@ -18,17 +18,22 @@ use std::process::Command;
 use std::ptr;
 
 use common::Account;
+use common::array::StringArray;
 use common::signals::uid_list;
 use eds_sys::compat::{folder_dup_uids, folder_free_uids};
 use eds_sys::{
-    CAMEL_STORE_FOLDER_INFO_REFRESH, CAMEL_STORE_FOLDER_NONE, CamelFolder,
-    camel_folder_get_folder_summary, camel_folder_info_free, camel_folder_refresh_info_sync,
-    camel_folder_summary_get, camel_message_info_get_folder_flagged,
+    CAMEL_MESSAGE_DELETED, CAMEL_STORE_FOLDER_INFO_REFRESH, CAMEL_STORE_FOLDER_NONE,
+    CamelDataWrapper, CamelFolder, CamelFolderClass, camel_data_wrapper_construct_from_data_sync,
+    camel_folder_expunge_sync, camel_folder_get_folder_summary, camel_folder_info_free,
+    camel_folder_refresh_info_sync, camel_folder_summary_check_uid, camel_folder_summary_get,
+    camel_folder_synchronize_sync, camel_folder_transfer_messages_to_sync,
+    camel_message_info_get_folder_flagged, camel_message_info_set_flags, camel_mime_message_new,
     camel_store_get_folder_info_sync, camel_store_get_folder_sync,
 };
-use glib_sys::{GError, GFALSE};
-use gobject_sys::g_object_unref;
+use glib_sys::{GError, GFALSE, GTRUE, g_free, gchar, gssize};
+use gobject_sys::{g_object_unref, g_type_class_ref, g_type_class_unref};
 use jmap_client::{Client, Credentials};
+use jmap_mail::folder::folder_type;
 use jmap_mail::summary::set_summary_state;
 use jmap_mail_sync::MailSync;
 use jmap_mock::{EmailSeed, MockServer};
@@ -37,17 +42,47 @@ use jmap_proto::{Id, State};
 
 #[test]
 fn a_row_whose_delete_failed_in_a_delta_leaves_at_the_next_refresh_and_after_a_restart() {
-    failed_delete(false);
+    failed_delete(Action::Delta);
 }
 
 #[test]
 fn a_row_whose_delete_failed_in_a_listing_leaves_at_the_next_refresh_and_after_a_restart() {
-    failed_delete(true);
+    failed_delete(Action::Listing);
 }
 
-/// With `relist`, the server refuses the state of the folder, so the refresh
-/// lists the mailbox in full instead of a delta.
-fn failed_delete(relist: bool) {
+#[test]
+fn a_row_whose_delete_failed_in_an_expunge_leaves_at_the_next_refresh_and_after_a_restart() {
+    failed_delete(Action::Expunge);
+}
+
+#[test]
+fn a_local_row_whose_delete_failed_after_its_append_landed_leaves_at_the_next_refresh() {
+    failed_delete(Action::Append);
+}
+
+#[test]
+fn a_row_whose_delete_failed_in_a_move_leaves_at_the_next_refresh_and_after_a_restart() {
+    failed_delete(Action::Move);
+}
+
+/// The change that removes a row while the delete on disk fails.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Action {
+    /// Another client destroys the message, and a delta removes the row.
+    Delta,
+    /// As [`Action::Delta`], but the server refuses the state of the folder,
+    /// so the refresh lists the mailbox in full.
+    Listing,
+    /// The user deletes the message and expunges the folder, which has no trash.
+    Expunge,
+    /// The user moves the message into another folder.
+    Move,
+    /// The user appends a message offline. At the reconnect, the append lands,
+    /// and the local row of the queued append must go.
+    Append,
+}
+
+fn failed_delete(action: Action) {
     let server = MockServer::builder().start();
     // A push connect refreshes the open folders at a time the test does not control.
     let _no_push = server.hold_event_source();
@@ -56,11 +91,12 @@ fn failed_delete(relist: bool) {
         let mut state = state.lock().unwrap();
         let account = state.account_mut(&server.account_id()).unwrap();
         let inbox = account.seed_mailbox("Inbox", Some(role::INBOX));
+        account.seed_mailbox("Archive", None);
         account.seed_email(seed(&inbox, "First"));
         account.seed_email(seed(&inbox, "Second"));
     }
     let scratch = std::env::temp_dir().join(format!(
-        "jmap-failed-row-delete-{}-{relist}",
+        "jmap-failed-row-delete-{}-{action:?}",
         std::process::id()
     ));
     let _ = std::fs::remove_dir_all(&scratch);
@@ -70,46 +106,105 @@ fn failed_delete(relist: bool) {
     list_folders(&account);
     let folder = open(&account, "Inbox");
     refresh(folder);
-    let gone = listed(folder).pop().expect("the folder listed nothing");
-    {
+    let mut gone = listed(folder).pop().expect("the folder listed nothing");
+    if action == Action::Append {
+        assert!(account.jmap().drop_connection());
+        gone = append_offline(folder);
+        connect(&account, &server);
+    }
+    let key = CString::new(gone.as_str()).expect("a uid with no NUL");
+    if matches!(action, Action::Delta | Action::Listing) {
         let state = server.state();
         let mut state = state.lock().unwrap();
         let account = state.account_mut(&server.account_id()).unwrap();
         assert!(account.destroy_email(&Id::new(gone.clone())));
     }
 
-    // The delta removes the row, and the delete on disk fails.
+    // The action removes the row, and the delete on disk fails.
     let db = Path::new(&account.cache_dir()).join("folders.db");
     sql(
         &db,
         "CREATE TRIGGER refuse BEFORE DELETE ON Inbox \
          BEGIN SELECT RAISE(ABORT, 'the disk refuses'); END",
     );
-    if relist {
-        // SAFETY: a live folder with a summary of ours.
-        unsafe {
-            set_summary_state(
-                camel_folder_get_folder_summary(folder),
-                State::new("a state from some other server"),
-            );
+    match action {
+        Action::Delta => refresh(folder),
+        Action::Listing => {
+            // SAFETY: a live folder with a summary of ours.
+            unsafe {
+                set_summary_state(
+                    camel_folder_get_folder_summary(folder),
+                    State::new("a state from some other server"),
+                );
+            }
+            refresh(folder);
+        }
+        Action::Expunge => {
+            // SAFETY: a live folder with a summary of ours, a uid alive across
+            // the calls, and a row reference that is released.
+            unsafe {
+                let row =
+                    camel_folder_summary_get(camel_folder_get_folder_summary(folder), key.as_ptr());
+                assert!(!row.is_null(), "no row for {gone}");
+                camel_message_info_set_flags(row, CAMEL_MESSAGE_DELETED, CAMEL_MESSAGE_DELETED);
+                g_object_unref(row.cast());
+            }
+            let mut error: *mut GError = ptr::null_mut();
+            // SAFETY: a live folder of ours, and a writable, NULL out-parameter.
+            let ok = unsafe { camel_folder_expunge_sync(folder, ptr::null_mut(), &mut error) };
+            assert_ne!(ok, GFALSE, "the expunge failed: {}", message(error));
+        }
+        Action::Move => {
+            let archive = open(&account, "Archive");
+            let uids = StringArray::of(&[gone.as_str()]);
+            let mut error: *mut GError = ptr::null_mut();
+            // SAFETY: two live folders of ours, a uid array that outlives the
+            // call, no out-parameter for the new uids, and a writable error
+            // that is NULL.
+            let ok = unsafe {
+                camel_folder_transfer_messages_to_sync(
+                    folder,
+                    uids.as_ptr(),
+                    archive,
+                    GTRUE,
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                    &mut error,
+                )
+            };
+            assert_ne!(ok, GFALSE, "the move failed: {}", message(error));
+            // SAFETY: the reference `open` gave.
+            unsafe { g_object_unref(archive.cast()) };
+        }
+        Action::Append => {
+            let mut error: *mut GError = ptr::null_mut();
+            // SAFETY: a live folder of ours, and a writable, NULL out-parameter.
+            let ok = unsafe {
+                camel_folder_synchronize_sync(folder, GFALSE, ptr::null_mut(), &mut error)
+            };
+            assert_ne!(ok, GFALSE, "the synchronize failed: {}", message(error));
         }
     }
-    refresh(folder);
     sql(&db, "DROP TRIGGER refuse");
-    let key = CString::new(gone.as_str()).expect("a uid with no NUL");
     // SAFETY: a live folder with a summary of ours, and a uid alive across the
     // calls. The row reference that `camel_folder_summary_get` gives is released.
     unsafe {
-        let row = camel_folder_summary_get(camel_folder_get_folder_summary(folder), key.as_ptr());
-        assert!(
-            !row.is_null(),
+        let summary = camel_folder_get_folder_summary(folder);
+        // `camel_folder_summary_get` reads a row from the disk when memory has none.
+        assert_ne!(
+            camel_folder_summary_check_uid(summary, key.as_ptr()),
+            GFALSE,
             "the row whose delete failed left the folder"
         );
-        assert_eq!(
-            camel_message_info_get_folder_flagged(row),
-            GFALSE,
-            "the row whose delete failed waits to go to the server"
-        );
+        let row = camel_folder_summary_get(summary, key.as_ptr());
+        assert!(!row.is_null(), "no row for {gone}");
+        if matches!(action, Action::Delta | Action::Listing) {
+            assert_eq!(
+                camel_message_info_get_folder_flagged(row),
+                GFALSE,
+                "the row whose delete failed waits to go to the server"
+            );
+        }
         g_object_unref(row.cast());
     }
 
@@ -117,7 +212,7 @@ fn failed_delete(relist: bool) {
     let uids = listed(folder);
     assert!(
         !uids.contains(&gone),
-        "the destroyed message {gone} stays after the next refresh: {uids:?}"
+        "the message {gone} stays after the next refresh: {uids:?}"
     );
     // SAFETY: the reference `open` gave.
     unsafe { g_object_unref(folder.cast()) };
@@ -133,9 +228,61 @@ fn failed_delete(relist: bool) {
     unsafe { g_object_unref(folder.cast()) };
     assert!(
         !uids.contains(&gone),
-        "the destroyed message {gone} came back after a restart: {uids:?}"
+        "the message {gone} came back after a restart: {uids:?}"
     );
-    assert_eq!(uids.len(), 1, "{uids:?}");
+    let left = match action {
+        Action::Append => 3,
+        _ => 1,
+    };
+    assert_eq!(uids.len(), left, "{uids:?}");
+}
+
+/// Appends a message to `folder` while the store has no connection, and
+/// returns the uid of the local row.
+fn append_offline(folder: *mut CamelFolder) -> String {
+    const MESSAGE: &[u8] = b"From: Alice <alice@example.com>\r\n\
+To: Bob <bob@example.com>\r\n\
+Subject: Draft\r\n\
+Message-ID: <draft@example.com>\r\n\
+Date: Thu, 15 Jan 2026 09:30:00 +0000\r\n\
+\r\n\
+A draft.\r\n";
+    let mut uid: *mut gchar = ptr::null_mut();
+    let mut error: *mut GError = ptr::null_mut();
+    // SAFETY: a fresh message that this function owns, a live buffer of the
+    // length given, and out-parameters that are writable and NULL. The class
+    // reference runs class_init, which installs the vfunc; the wrapper would
+    // try to connect first and fail. The uid is freed after the copy.
+    unsafe {
+        let mime = camel_mime_message_new();
+        let parsed = camel_data_wrapper_construct_from_data_sync(
+            mime.cast::<CamelDataWrapper>(),
+            MESSAGE.as_ptr().cast(),
+            MESSAGE.len() as gssize,
+            ptr::null_mut(),
+            &mut error,
+        );
+        assert_ne!(parsed, GFALSE, "the message would not parse");
+        let class = g_type_class_ref(folder_type()).cast::<CamelFolderClass>();
+        let append = (*class)
+            .append_message_sync
+            .expect("the folder cannot append messages");
+        let ok = append(
+            folder,
+            mime,
+            ptr::null_mut(),
+            &mut uid,
+            ptr::null_mut(),
+            &mut error,
+        );
+        g_type_class_unref(class.cast());
+        g_object_unref(mime.cast());
+        assert_ne!(ok, GFALSE, "the offline append failed: {}", message(error));
+        assert!(!uid.is_null(), "the offline append gave no uid");
+        let text = CStr::from_ptr(uid).to_string_lossy().into_owned();
+        g_free(uid.cast());
+        text
+    }
 }
 
 /// Runs `statement` on `db` through a second connection, as another process would.

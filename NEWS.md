@@ -15,6 +15,1650 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - A contact or an event that has a NUL character in a text on the server
   could not be changed: each save failed with the message that it changed
   on the server. Now the save works.
-- A message that was removed on the server came back after a restart
-  when the local mail cache could not delete it, for example while
-  another program held the cache open. Now the next refresh removes it.
+- A message that was removed on the server, or that you deleted or moved,
+  came back after a restart when the local mail cache could not delete
+  it, for example while another program held the cache open. A message
+  that you put into a folder while offline showed twice after the upload
+  in the same case. Now the next refresh removes the extra copy.
+- A change of the access of a delegate on the Delegates page also wrote
+  the two other kinds of access, as they were when the page opened. A
+  share that you made on the Sharing page after that was lost. Now only
+  the access that you change is written.
+- A message that you undeleted while Evolution expunged the folder was
+  deleted on the server all the same. Now it stays.
+- When you saved a contact or an event during a refresh and the server
+  did not answer the read after the save, Evolution kept the copy of your
+  save. A change by another client to that contact or event did not show
+  until it changed again. Now the next refresh reads the whole address
+  book or calendar.
+- A very large `COUNT` or `BYDAY` number in the time zone rule of an
+  invitation no longer overflows. Before, the time of the event could be
+  wrong by the offset of that rule.
+- An appointment that was in two calendars, or that another client had
+  moved to a different calendar, was deleted from every calendar when
+  you deleted it in one. Now it stays in the other calendar.
+- When you deleted an appointment that another client had deleted
+  already, Evolution showed an error and kept the appointment. Offline,
+  such a deletion stopped the upload of all later changes of the
+  calendar. Now the deletion succeeds.
+- When you removed an email address or a phone number of a contact
+  offline, and another device had changed the addresses or numbers of that
+  contact, the save could remove the address that the other device added,
+  or give the removed line the address that the other device removed. Now
+  the save removes only the line that you removed.
+- When you removed all email addresses or all phone numbers of a contact
+  offline, the save also removed an address or number that another device
+  had added. When you added the first number and another device had also
+  added one, your number could replace the other number. Now the save keeps
+  the entries of the other device.
+- When you pressed OK in the Change dialog of the Sharing page with no
+  change, a share for free/busy only became full read access, and a share
+  for your own events only became access to all events. Now an unchanged
+  choice keeps the share as it is.
+- When you added a delegate who had access already, for example to one
+  address book from the Sharing page, each kind that you left at "No
+  access" lost that access. Now Add changes only the kinds that you give
+  access.
+- When the Subscriptions page changed a calendar or address book but
+  could not read the list again, it said that the change failed and showed
+  the old value. Now it shows the new value and says that only the read
+  failed.
+- A contact photo or key in a vCard 3.0 file whose bytes start with
+  "data:" lost its bytes. Only the text after the first comma was kept.
+  Now the bytes stay as they are.
+- A settings page showed the reason of a server error as the server sent
+  it. A character in it that changes the text direction could reorder the
+  message. Now each page removes such characters, as the Sharing page did.
+- A contact that was in two address books, or that another client had
+  moved to a different address book, was deleted from every address book
+  when you deleted it in one. Now it stays in the other address book.
+- When you deleted a contact that another client had deleted already,
+  Evolution showed an error and kept the contact. Offline, such a
+  deletion stopped the upload of all later changes of the address book.
+  Now the deletion succeeds.
+- A contact list member whose name had a comma, for example "Doe, Jane",
+  got mail at a wrong address, because Evolution read the name as a
+  second address. Now the name is put in quotation marks.
+- When you saved a contact in the contact editor, each email address and
+  phone number was deleted on the server and added again. Its label and
+  the details that only other clients show were lost, and a label could
+  move to a different address. Now the save keeps each entry.
+- The OAuth sign-in accepted a provider that named a plain-http address
+  for its tokens, so a token could go over the network unencrypted. Now
+  the sign-in refuses such a provider with an error message.
+- A live update that the server sent over more than one line was lost,
+  so a change showed only after the next refresh. Now the client joins
+  the lines.
+- The connection for live updates sent your password or token to the
+  address that the server named for it, also when that address was on
+  another server. Now it sends them only to the address of your account,
+  as the other requests do.
+- When you deleted one occurrence of a repeating event, a change that
+  another client had made to a different occurrence was undone, or your
+  deletion was dropped. Now each occurrence is saved on its own.
+- When you changed one reminder of an event, a reminder that another
+  client had added could be deleted. Now each reminder is saved on its own.
+- When you changed only the title or another detail of an event across
+  a change to or from summer time, the save also changed the length of
+  the event by one hour. For a repeating event, this changed each
+  occurrence. Now the length stays the same.
+- On the Server Filters page, a change to a rule could delete the rules
+  that another device had added. This happened after the page went from
+  offline to online, or after it loaded the rules again after a save.
+  Now the page starts from the rules on the server.
+- The deletion of an occurrence was not saved, with no error, when you
+  had answered a different occurrence of the same meeting. Now it is saved.
+- A new name that you gave a calendar or an address book of a JMAP account
+  went back to the server name at the next refresh or push. Now your name
+  stays. The new name stays on your computer; other clients still show
+  the server name.
+- A message that you saved offline, for example a draft, was lost when
+  you moved it after the reconnect but before it was sent to the server.
+  Now the move sends the message first.
+- Empty Trash could delete a message for good that you had moved out of
+  the Trash while offline, when the move was not yet on the server. Now
+  the message stays and the move reaches the server.
+- A contact list could lose a member from its view after a network or
+  server failure during a refresh, until the list changed on the server.
+  Now such a refresh fails and the next refresh shows the member.
+- A contact added to a contact list was lost with no message when the
+  server had no card for it, for example a contact of a local address
+  book. Now it stays in the list with its name and address. A contact
+  with no address gives an error message.
+- An edit of a contact list could remove an address that another
+  program had added to the list, or bring back an address that another
+  program had removed. Now the edit changes only the addresses that you
+  changed.
+- A guest name in an invitation that ended in two or more backslashes
+  lost half of them. Now each backslash stays.
+- A change to one reminder could change the recipient name of a mail
+  reminder that ended in a backslash, or other details of the other
+  reminders of the event. Now the server keeps them as they were.
+- An all-day repeating invitation whose `UNTIL` carried a UTC time (as
+  Evolution's invitation writer can send) came back from the server as a
+  timed event at midnight instead of all-day. It now stays all-day and
+  keeps the same end date.
+- `sha256sum --check SHA256SUMS` did not find the package and the debug
+  package of a release candidate, because GitHub changes `~` to `.` in the
+  name of a release asset. Now `SHA256SUMS` uses the asset names.
+- After a release, the APT repository could keep the old package, because
+  the GitHub Pages deploy of a tag did not go live. Now the release starts
+  the deploy from `master` and fails if the new version does not appear.
+- The packages are compressed with xz now, not gzip: the package has
+  9.3 MB, not 17.5 MB, and the debug package 30 MB, not 49 MB.
+- The `nightly` APT suite has the debug packages of the last 5 builds
+  only, so the site stays below the 1 GB limit of GitHub Pages. The
+  `nightly` release still has those of the last 15 builds.
+- The `jmap-mockd` release asset has no debug info now: 11 MB, not 50 MB.
+  To rebuild it, use `cargo build --profile dist`.
+- Find in Sharing and Delegates did not show a person whom only the
+  description matched, or whose address used the other spelling of an
+  international domain (such as `xn--bcher-kva` for `bücher`), when you
+  typed a part of an address. It also gave no notice that people were
+  missing. Now Find shows these people.
+- Find showed a blank row for a person with no readable name and
+  address. Now the row shows the id of the person.
+- In the Sharing list, two folders whose names differed only by a
+  leading space (such as `Work/Old` and `Work/ Old`) or that shared the
+  same displayed path looked the same. Now segment spaces stay intact,
+  and collections of the same kind whose names look the same also show
+  their id. This includes names that differ only by a character that does
+  not show, such as a zero-width joiner, or by an accent that is a
+  character of its own. The Subscriptions page does the same.
+- When you removed one of two equal files from an event, and another
+  client had replaced the other file, the save could delete the new file.
+  Now the save removes only the file that you removed.
+- When you removed one file of an event and wrote its content into
+  another file of the event in the Evolution cache, and another client
+  had deleted the removed file, the save could delete both files. Now
+  the changed file replaces the file that you changed.
+- When you removed a file that another client had copied and renamed, the
+  save did not see the conflict and removed the copy. Now it follows the
+  conflict setting of the calendar.
+- A save of a contact could overwrite the address that another client had
+  changed, because the contact editor removes spaces at the start and the
+  end of the address text. Now this is not an edit. The same applies to
+  line ends in names and addresses.
+- A guest whose name ended in a backslash could lose its address or
+  disappear when an event was opened or saved. Now the address and the
+  rest of the line stay intact, and an unedited guest stays unchanged on
+  the server.
+- A received message could change or delete the wrong meeting. This
+  happened when the uid in the message was the same as the short id that
+  the server gives to another event of yours. An import of several events
+  could also write one event over another. Now each event stays separate.
+- A received cancellation or a changed time for one meeting date failed
+  with "Object not found" or "no master instance". This happened for
+  each meeting that the calendar already had. A new meeting series with
+  one moved date also lost that date. Now the calendar finds the meeting
+  by its uid, also a uid with a backslash, a comma or a line break. A
+  cancelled or declined series with a moved date no longer gives an error.
+- A received change or cancellation of one meeting date could put back an
+  older title or time on the server, when another client had changed the
+  meeting after the last refresh. Now only the received change goes to
+  the server.
+- A received cancellation of one date of a meeting that you organize
+  removed that date for each guest, and nobody told them. Now Evolution
+  refuses it, as it does for the whole meeting.
+- When the calendar could not connect to the server, a received
+  invitation showed as accepted, but the calendar did not get it. Now
+  Evolution shows an error.
+- When the server sent one event or contact with a value of the wrong
+  type, such as a negative sequence number, the whole calendar or
+  address book stopped to sync, and each later refresh failed the same
+  way. Now the other events and contacts sync. Evolution keeps the copy
+  that it already has of the bad one, and each refresh asks for it
+  again until it reads correctly. An edit of it fails and does not
+  change it on the server. The log names the property that is wrong,
+  and the id if the server sent one. This also applies to an event or
+  contact that the server sends without its id, and to an event whose
+  reminder texts the server does not send correctly. Evolution also
+  keeps its copy of an event or contact that the server sends without
+  its calendar or address book.
+- When the server sent a member of a contact list with a wrong value, a
+  save of the list could remove that member. Now, when Evolution still
+  has the version of the list that you edited, the save removes only
+  the members that you removed. If the server does not tell which entry
+  to remove, this save fails and changes nothing.
+- When the server sent a member card of a contact list with a wrong
+  value, a save of the list without its old version kept the member but
+  lost the name and address that the list stored for it. Now the save
+  keeps them too.
+- When you removed a member from a contact list after another client
+  deleted the card of that member, the save reported success, but the
+  member stayed on the server. Now the save removes it, if exactly one
+  member without a card has the same name and address.
+- When another client added a member without a card to a contact list,
+  with a name and an address, a removal of an other member in Evolution
+  lost that name and address, or failed as a conflict. Now the save
+  keeps them.
+- When you added a delegate by address, the address had to be the same
+  as on the server, except for the case of ASCII letters. Now a
+  non-ASCII letter in another case, such as `JÜRGEN` for `jürgen`, and a
+  domain in its ASCII form, such as `xn--bcher-kva.example` for
+  `bücher.example`, also find the delegate, and so does an accent that is
+  a character of its own. If the server finds people by a part of an
+  address, the page compares the address with those of all of them. Then
+  nobody gets access when two people have the address in different
+  spellings, or when that list of people is too long to check (more than
+  10,000) or not complete. A message says to pick the person with Find.
+  If the server finds only whole addresses and compares their exact case,
+  the page cannot see another spelling. The Sharing page does the same.
+- When you looked for an address with Find on the Delegates or Sharing
+  page, a server that compares the exact case showed only one of two
+  people whose addresses differ in case. Now Find also compares the
+  address with those of all people that the server finds by a part of an
+  address. A message says when the list is not complete. Two people with
+  the same name and address also show their ids, and a character that you
+  cannot see in an address shows as its code.
+- When you picked a person with Find whose id looks like an address, the
+  Delegates and Sharing pages looked up the id as an address. Then
+  nobody could get access, or another person with that address got it.
+  Now the picked person gets access. The dialog shows the name and
+  address of the picked person until you change the text.
+- The Sharing and Subscriptions pages showed a folder, address book or
+  calendar name from the server with its text direction characters, so a
+  name could show part of a path in the wrong order. Now these pages remove
+  them, as the folder list in the sidebar does.
+- A folder with many messages that carry a label with a non-ASCII name
+  opened slowly: each message made a new settings object to find the
+  tag of the label. Now the provider makes that object once.
+- When the server refused a share and gave a blank reason, the message
+  showed the raw error type of the server, which could reverse the text
+  after it. Now the message shows that type only as plain text, or says
+  that the server gave no reason.
+- The Delegates and Sharing lists showed two addresses that differ only
+  in the spaces of a quoted part, such as `"a  b"@example.org` and
+  `"a b"@example.org`, as the same address. Now an address keeps each
+  space, and a character that you cannot see shows as its code, for
+  example `[U+200B]`.
+- In the Sharing list, a subfolder whose name has nothing visible showed
+  only the name of its parent and a slash. Two such subfolders looked the
+  same. Now each part of the path shows the folder id when its name has
+  nothing visible.
+- When the user removed the Work label and a refresh came before the
+  change reached the server, the label could come back. This happened when
+  the server named the label `$label2` and the message had `$labelwork`.
+  Now the removal reaches the server.
+- In the first session of a new account, drafts and sent mail stayed in
+  the folders On This Computer. The account set up its Sent and Drafts
+  folders only after the next start. Now the setup waits for the first
+  connection and uses the folders of the server.
+- A save of a contact did not send a correction to an address when the
+  correction only removed a space at the start or end of a part, for
+  example `Berlin ` to `Berlin`. Now the save sends the correction.
+- When another client added a second copy of a file to an event, and the
+  user then removed the file in Evolution, the save could remove the copy
+  of the other client and keep the old file. Now the save removes the file
+  that the user saw.
+- A save of an event could undo a change to a file attachment. This
+  happened when two files had names with different symbols that are not
+  ASCII, for example `★.txt` and `☀.txt`, and the user put the content of
+  one file into the other. Now the save keeps the new content.
+- The Account Summary page of the account assistant showed no receiving
+  server, user name or security for a JMAP account. Now it shows the values
+  of the account.
+- A calendar colour from Evolution 3.57.1 or later went to the server as
+  `rgb(...)`. The server and other clients can refuse or not read that
+  text. Now the calendar sends the colour as `#rrggbb`.
+- After the autoresponder was turned off, the filter script of the user could
+  stay inactive. With EDS 3.61.2 and later, a late reload of the account
+  could reset the name of the script before Evolution stored it. Now the
+  page stores the name after the save and checks that the stored copy has
+  it.
+- The hourly refresh of an account, or a push of a calendar or address book
+  change, cancelled a login that ran. A password that the user just typed
+  then went away, and the account logged in with the old one. Now the
+  refresh and the push wait until the login ends.
+- A new, renamed, recoloured or deleted calendar or address book from
+  another client showed in Evolution only after a manual refresh or the
+  refresh interval of the account. Now the account follows push: the change
+  shows a few seconds after the server reports it.
+- An own address book or calendar that has "subscribed" off on the server
+  did not show in Evolution, and Evolution had no way to show it. The new
+  `Subscriptions` page in the account settings lists each address book and
+  calendar with a check box that shows or hides it.
+- The license is now AGPL-3.0-or-later. Releases up to and including
+  0.8.2-rc1 stay under GPL-3.0-or-later.
+- On Stalwart, a comment or a vendor `X-` line of an event went away from
+  Evolution after a save or a refresh, but stayed on the server. Now
+  Evolution keeps showing it while the event on the server does not change.
+- A save in a shared or delegated calendar that changed a guest's RSVP (a
+  guest who is not one of the account's own addresses) did not say who
+  actually answered. Now it states the account's own address as the guest's
+  "sent by", so the organizer can tell a delegate's answer from the guest's
+  own.
+- An event that Evolution exported or forwarded had no `SEQUENCE`, so
+  another calendar read it as revision 0. Now the event has the revision
+  that the server holds.
+- An OAuth 2.0 sign-in service that sent a byte now and then could hold a
+  connect of an account with no end. Now the token fetch stops after 10
+  minutes, and the account shows "the sign-in service did not answer in
+  time".
+- A SIP address and a Twitter handle of a contact did not show in Evolution,
+  and Evolution did not send them to the server. Now they show in the "SIP
+  Address" section and in the instant messaging list, and an edit reaches
+  the server. A SIP address goes to the server as a `sip:` URI.
+- A change of the "Hide addresses" box of an existing contact list did not
+  reach the server. Now it does.
+- Each save of a contact list failed on a server that refuses the vendor
+  properties of this backend, for example Stalwart 1.2.1. Now the save is
+  sent again without them. The list and its contact members reach the
+  server. Such a server does not store the "Hide addresses" box or a member
+  with no contact.
+- Non-standard `X-` calendar property names containing characters outside
+  RFC 5545 `x-name` syntax (such as quotes, spaces, dots, or line breaks)
+  could break iCalendar round-trips or inject extra lines on export. The
+  iCalendar passthrough now keeps only valid RFC 5545 `X-` property names.
+- A save of an existing contact did not send two edits: the home or work
+  type of a web address, and an added, changed or removed scheduling address
+  (`CALADRURI`). Now it sends them. A type or member that vCard cannot show
+  stays on the server.
+- The APT repository now also carries an `evolution-jmap-dbgsym` package for
+  each release from 0.8.2 on. It has the debug info a crash backtrace needs.
+- With Evolution Data Server 3.60, an edit of a contact removed its
+  scheduling addresses from the server. Now they stay. The local copy keeps
+  them on an `X-EVOLUTION-CALADRURI` line, the name that EDS uses in vCard 3.0.
+- A certificate or PGP key that the user added to or removed from an
+  existing contact on the Certificates tab did not reach the server. Now it
+  does. The other keys of the contact keep their order and their data.
+- A contact photo that the server stores as a blob with an upper-case media
+  type, for example `IMAGE/JPEG`, now shows in Evolution. Before, it stayed
+  hidden.
+- A change to the description of an event with an HTML description kept
+  the HTML type on the server, so other clients showed the new plain text as
+  HTML. Now the type follows the edit.
+- A change to "Web Page" or "GEO Location" of an existing event did not
+  reach the server. Now a save adds, changes and removes the web page link
+  and the coordinates of the place. All other data of the link and the place
+  stays.
+- A change to "File under" of an existing contact did not reach the server.
+  Now it does. A File under value that Evolution makes from the name stays
+  local, and a save of a contact with no name no longer adds one.
+- Each JMAP API method response was deep-copied before decoding, adding
+  temporary memory allocations and heap fragmentation when opening large
+  folders. The client now moves each matched method response directly out of
+  the parsed envelope without copying it.
+- An organizer who also attends a meeting could not change their own answer,
+  type or reply request in Evolution: the save did not send the change. It
+  now reaches the server.
+- A contact whose name the user cleared lost the name parts that Evolution
+  does not show, for example the separator between the name components. An
+  edit of a contact list lost the fields of each member entry that Evolution
+  does not show, and the entries it cannot show. Now the save keeps them.
+- An event whose only place the user removed kept its pointer to the main
+  place (`mainLocationId`) on the server. A strict server refused the save,
+  and other servers stored a pointer to no place. Now the save removes the
+  pointer with the place.
+- A save of a meeting after a different client changed it compared the
+  guest list as one value. Thus an edit of one guest reverted the answer of
+  another guest, deleted a guest that the other client added, or failed as a
+  conflict. The same applied to conferences and links. Now the save compares
+  each guest (by address), conference and link on its own, and only an edit
+  of the same entry on both sides is a conflict. A file that the user removed
+  while a different client replaced or renamed it now follows the conflict
+  choice too; before, the server copy always stayed.
+- Calendar reminders that send an email or play a sound were lost on import
+  and on save, and the event editor did not offer them. A server event with a
+  display reminder and an email reminder (common from Google) also kept every
+  reminder change of the user from the server. Now both kinds go to the server
+  and come back, with the subject, the recipients and the sound. A reminder
+  that cannot be shown is kept on the server when another reminder changes.
+- Folded vCard lines could be corrupted on import or round-trip when a
+  continuation line started with a date, photo, or certificate property name,
+  when a partial date value was folded across lines, or when an unquoted
+  parameter value folded inside repeated tabs or spaces. Quoted-printable
+  vCard 2.1 notes with embedded date-like lines could also fail to decode.
+  Now the vCard importer unfolds non-quoted-printable continuation lines
+  before preprocessing and skips quoted-printable continuation bodies so
+  contact notes, dates, and parameters round-trip cleanly.
+- With Evolution Data Server 3.60, a vCard 4.0 contact (for example from an
+  imported `.vcf` file, or a new contact) lost data on the way to the server:
+  the country code, coordinates and time zone of an address, the service and
+  user name of an instant messaging address, and relations with more than one
+  type. The book backend now reads a vCard 4.0 contact as vCard 4.0. EDS 3.60
+  still drops the country code (`CC`) of an address when Evolution changes the
+  contact.
+- A contact whose photo or logo pointed to a local file that does not exist
+  (for example from an old phone export) was not saved at all: Evolution
+  showed "Error opening file". Now the contact is saved without that photo,
+  and the log has a warning.
+- Contacts with multiple scheduling addresses (`CALADRURI`) were exported in
+  key order instead of preference rank, and scheduling URIs with leading or
+  trailing whitespace or carriage returns were emitted to Evolution. Now the
+  contact mapping sorts `CALADRURI` lines by `(pref, key)` and skips
+  unroundtrippable scheduling URIs in both directions so preferred addresses
+  appear first and server entries stay intact.
+- A reminder of one moved or changed occurrence of a repeating event lost its
+  own text: it showed the text of the series reminder. Now the text reaches the
+  server and comes back.
+- Importing `.ics` files or invitations dropped attendee delegation and group
+  membership (`DELEGATED-FROM`, `DELEGATED-TO`, `MEMBER`), `FILENAME` on URI
+  `ATTACH` links, lowercase `z` UTC `DTSTART` markers, and multi-valued
+  `DISPLAY` parameters on `IMAGE` links. Now the calendar mapping preserves
+  attendee delegation and group membership in both directions, imports URI
+  `ATTACH` `FILENAME` into `Link.title`, reads lowercase `z` on `DTSTART` as
+  `Etc/UTC`, and round-trips multi-valued `IMAGE` `DISPLAY` sets.
+- The Google Meet link of an event from Google Calendar
+  (`X-GOOGLE-CONFERENCE`) was lost on import. Now it is a virtual location on
+  the server, and an export writes it back as `CONFERENCE` and as
+  `X-GOOGLE-CONFERENCE`.
+- A recurring event in a named time zone had its `RRULE` `UNTIL` in local
+  time on export (`UNTIL=20260806T235959`). RFC 5545 requires a UTC instant
+  there, and other calendar programs can end the series at the wrong time.
+  Now the calendar mapping writes the UTC instant with the IANA zone data, and
+  reads such a value back when a document has no `VTIMEZONE`.
+- Recurring events with per-occurrence participant overrides (such as
+  single-occurrence RSVPs with server keys or `sendTo`), rich or multi-entry
+  location overrides (such as locations carrying a `description`), or
+  `mainLocationId` overrides were hidden in Evolution and shown as plain
+  `RDATE` occurrences. Now the calendar mapping renders those occurrences as
+  detached `VEVENT`s with their overridden `ATTENDEE`, `ORGANIZER`, `LOCATION`,
+  and `GEO` lines while keeping whole-map save guards intact so unrelated
+  series edits preserve the server's `recurrenceOverrides`.
+- Importing `.ics` files or invitations with HTML or styled descriptions in
+  `X-ALT-DESC` (Evolution and Outlook) or RFC 9073 `STYLED-DESCRIPTION`
+  (`VALUE=TEXT`) dropped the rich body and its `descriptionContentType`. Now
+  the calendar mapping reads both into `description` and
+  `descriptionContentType` on import and create, and writes `X-ALT-DESC`
+  alongside `DESCRIPTION` for non-plain `text/*` event descriptions so
+  Evolution renders HTML event previews.
+- A custom label on an address, an email address, a phone number, a link, a
+  calendar, an online service or a date (an Apple `X-ABLabel`) reached the
+  server but was not written back to Evolution. An export or a new cache lost
+  it. Now each label comes back as an Apple `itemN.X-ABLabel` group.
+- Importing a calendar file lost the text of each reminder: the reminder
+  showed the event title instead. A reminder with a text that came from
+  another CalDAV client was not shown in Evolution at all. Now the text
+  reaches the server and comes back, and such reminders show and can be
+  edited.
+- Importing vCard 4.0 `.vcf` files dropped `RELATED` entries keyed by a URI
+  (such as `urn:uuid:...` or `mailto:...`) and lost extra relation types when
+  a `RELATED` line carried multiple `TYPE` values. Now the contact mapping
+  imports valid `RELATED` URI keys and multi-valued `TYPE` parameters into
+  `relatedTo`, while keeping URI keys out of Evolution's plain-name relation
+  fields and preserving them on the server across edits.
+- With EDS 3.60, importing a vCard 4.0 `.vcf` file into a JMAP address book
+  lost relations such as children and parents. EDS renames `RELATED` to
+  `X-EVOLUTION-RELATED`, and the contact mapping did not read that name. Now
+  every relation reaches the server.
+- With EDS 3.60, a vCard 4.0 contact group imported into a JMAP address book
+  reached the server with no members. EDS renames `MEMBER` to
+  `X-EVOLUTION-MEMBER`, and a member named by a `urn:uuid:` URI was dropped
+  on the save. Now every member reaches the server and stays through edits.
+- A save of a contact list in Evolution could delete the email addresses of
+  the group itself on the server. Evolution shows only the members of a list,
+  so now the save keeps the group addresses.
+- Importing vCard 4.0 `.vcf` files dropped `CC`, `GEO`, and `TZ` parameters on
+  `ADR` lines. Now the contact mapping imports valid ISO 3166-1 alpha-2 `CC`
+  codes into `countryCode`, RFC 5870 `geo:` URIs into `coordinates`, and IANA
+  time zone names into `timeZone`, while keeping vCard 3.0 output clean for
+  Evolution and preserving those fields on the server across edits.
+- An edit of an event in Evolution could delete a file attachment on the
+  server. This happened to a second copy of a file that another client
+  attached, and to a file that Evolution could not download when it loaded the
+  event. Now the save removes only the files that the user saw and removed.
+- Events with multiple locations and a `mainLocationId` ignored
+  `mainLocationId` and showed the alphabetically first location and `GEO`
+  coordinates in Evolution. Now the calendar mapping prefers the
+  `mainLocationId` entry (including on detached recurrence instances) before
+  falling back to key order, while keeping all server locations and
+  `mainLocationId` intact on unrelated edits.
+- Importing vCard 4.0 `.vcf` files dropped `KIND:group` contact groups and
+  their `MEMBER` entries, dropped `IMPP` handles for unslotted services (such
+  as Telegram, Signal, or Mastodon) along with `SERVICE-TYPE` and `USERNAME`
+  parameters, collapsed numeric `PREF=1..100` ranks to `1`, and ignored `PREF`
+  on `URL`. Now the contact mapping imports vCard 4.0 groups and members,
+  preserves unslotted `IMPP` services and their `SERVICE-TYPE` and `USERNAME`
+  metadata, preserves numeric `PREF=1..100` ranks across properties including
+  `URL`, and orders exported links by preference rank so the preferred address
+  and home page land first in Evolution.
+- Importing a `.vcf` file with partial birthdays or anniversaries (such as
+  yearless `--05-20`, `--0520`, or Apple `X-APPLE-OMIT-YEAR` birthdays,
+  year-month `1984-05`, or bare year `1984`) or a vCard 4.0 `DEATHDATE`
+  silently dropped those dates. Now the contact mapping imports RFC 6350/9555
+  partial dates into JSContact `PartialDate` entries and imports `DEATHDATE`
+  as `kind: "death"`, while keeping them hidden from EDS 3.56 so unrelated
+  edits preserve them on the server without date clamping.
+- An event with two owners (RFC 8984 allows more than one) shows the second
+  owner in Evolution as a plain attendee. A role change of that attendee in
+  Evolution removed the owner role on the server. Now the save keeps it.
+- Clearing the last Spouse, Manager, or Assistant field of a contact in
+  Evolution removed every related person on the server, also the ones that
+  Evolution cannot show (an entry keyed by a contact `uid`, or a relation value
+  other than `true`). Now the save removes only the relations that the vCard
+  showed.
+- Contact phone numbers saved in Evolution's TTY, Car, ISDN, Callback, Company,
+  Radio, Telex, or Assistant Phone slots lost their phone type on round-trip
+  and came back as plain Other Phone, and vCard 4.0 `text`, `textphone`, and
+  `main-number` (or `PRIMARY`) phone types were dropped on import. Now the
+  contact mapping carries all eight RFC 9553 phone features (mapping `textphone`
+  to Evolution's TTY slot) and Evolution's seven specialized phone slots across
+  display, create, import, and edit saves.
+- Contact X.509 certificates and OpenPGP public keys (`KEY`) were dropped when
+  creating a contact with certificates or importing a `.vcf` file, and
+  `cryptoKeys` stored on the server did not appear in Evolution's Certificates
+  tab. Now the contact mapping carries inline X.509 and PGP keys and remote key
+  URIs between `KEY` and JSContact `cryptoKeys` on display, create, and import.
+- A save in Evolution of an event with a vendor `privacy` value (one that
+  iCalendar `CLASS` cannot show) replaced that value with `public` on the
+  server, because Evolution writes `CLASS:PUBLIC` on each save. Now the save
+  keeps the server value unless you choose Private or Confidential.
+- Importing a recurring `.ics` event or invitation with a non-Gregorian calendar
+  scale (`RSCALE`), a non-default skip mode (`SKIP`), a malformed or zero
+  `COUNT`/`INTERVAL`, or a malformed `UNTIL` silently dropped those parts,
+  turning non-Gregorian series into Gregorian ones and finite series into
+  unbounded ones. Now the calendar mapping preserves `RSCALE` and `SKIP`, keeps
+  malformed `UNTIL` values verbatim without dropping trailing rule parts, and
+  refuses unsupported or non-positive recurrence rules cleanly instead of
+  storing a corrupted series.
+- Importing an `.ics` file or invitation with a custom `VTIMEZONE` whose
+  daylight-saving or standard-time transitions were listed as `RDATE` dates
+  silently dropped those transitions on the server, and `recurrenceOverrides`
+  on a server's custom `TimeZoneRule` were omitted when rendering `VTIMEZONE`
+  for Evolution. Now the calendar mapping preserves observance `RDATE`
+  transitions both ways through `TimeZoneRule.recurrenceOverrides` (and refuses
+  malformed `RDATE` definitions instead of storing a partial time zone).
+- Calendar events from a server or another client whose timestamps included
+  fractional seconds (such as `start`, `created`, `updated`, `RRULE` `until`,
+  or reminder triggers and dismissals) lost their start time, recurrence rule,
+  or reminders in Evolution, and reminder edits were blocked. Now the calendar
+  mapping truncates valid fractional seconds to whole seconds for display while
+  preserving the server's timestamps on unrelated edits.
+- Importing a recurring event or invitation whose skipped dates (`EXDATE`),
+  extra dates (`RDATE`), or modified occurrences (`RECURRENCE-ID`) were written
+  in UTC or a different time zone from the series stored those overrides under
+  the wrong local time, so excluded occurrences still appeared and edited
+  occurrences failed to match. Now the calendar mapping converts those
+  timestamps into the series time zone using the document's `VTIMEZONE` rules.
+- Saving an event that crosses a daylight-saving time change could shorten or
+  lengthen it by an hour on the server, even when you only edited the title or
+  notes, and importing an `.ics` file whose start and end used different time
+  zones computed the wrong length. Now the calendar mapping computes the exact
+  elapsed duration from the start and end time zone offsets.
+- Relationships between events (`RELATED-TO`) were lost when you imported an
+  `.ics` file or received an invitation. Now they are sent to the server as
+  `relatedTo` on the event, and `relatedTo` entries from the server are kept on
+  the calendar component in Evolution.
+- The web address of an event (`URL`) was lost when you imported an `.ics` file
+  or received an invitation. Now it is sent to the server as a link on the event
+  (`rel: "describedby"`), and a link of that kind from the server shows as the
+  event's URL in Evolution.
+- The first open of a large mail folder used more memory than needed, and
+  Evolution kept much of it after the open. The folder list now converts each
+  batch of messages from the server before it fetches the next one. For an
+  inbox of 20,000 messages, the peak memory of the open is about 16 MB lower,
+  and about 12 MB less stays in use after it. The folder now also makes the
+  row of each message when its batch arrives. This keeps about 10 MB less in
+  use after the open of the same inbox. A full reload of a folder, for
+  example after many changes on the server, now uses the same method.
+- When you redirected a message and chose *Send Later*, the scheduled send
+  used the original sender and recipients of the message, not your address
+  and the addresses you typed. Now a scheduled redirect goes to the
+  recipients of the redirect only, as *Send* does.
+- The position of an event (`GEO`) was lost when you imported an `.ics` file
+  or received an invitation. Now it is sent to the server as the coordinates
+  of the event's place, and coordinates from the server show in Evolution.
+- Files that you attached to a calendar event in Evolution were silently
+  dropped on save, and binary attachments on incoming invitations were lost.
+  Now the calendar backend uploads attached files as JMAP blobs, keeps them
+  across edits, removes them when you delete them, fails clearly if a file
+  exceeds the server upload limit, and downloads blob attachments from the
+  server so Evolution shows them.
+- After you saved an event, the calendar views drew it again a moment
+  later, when the server reported the save back. A double-click on the
+  event at that moment could get lost. Now the views draw a saved event
+  only once.
+- After you saved a contact, the address book sent it to the open views
+  again a moment later, when the server reported the save back. Now a
+  saved contact goes to the views only once.
+- An invitation in the mail view did not find the copy that the server had
+  already put in a calendar. The view then offered the default calendar,
+  and Accept could put a second copy there. For an invitation in the
+  shared Inbox of a colleague, the answer went to your own calendar, not
+  to the calendar of the colleague. Now the view finds the copy, and the
+  answer goes to the calendar that holds it.
+- When you deleted one occurrence of a recurring meeting that you organize,
+  the guests got no cancellation, also after "Delete and Send Notice". Now
+  the server sends each guest the cancellation of that occurrence.
+- On a Cyrus server, an answer to one occurrence of a recurring meeting
+  failed when the series had no changed occurrences yet. Cyrus refused the
+  change as an invalid patch, and the organizer got no reply. Now the
+  answer is sent in a form that each server accepts.
+- An open mail folder uses less memory. Each read message used about 540
+  bytes more than an unread one, for the copy of its server keywords. Now
+  the difference is about 20 bytes. For a folder of 20,000 read messages,
+  this is about 11 MB less.
+- Each message of an open mail folder uses about 180 bytes less memory.
+  The provider kept its own columns of a message in four separate blocks.
+  Now it keeps them in one block. For a folder of 20,000 messages, this is
+  about 3.7 MB less.
+- A message that you moved to another folder while offline could stay in
+  its first folder on the server. This occurred when the folder refreshed
+  after the account went online and before Evolution sent the move, and
+  Evolution then saved the folder or closed. Now the move stays queued
+  until the server has it.
+- A search for text in the message body (for example "Body contains") of a
+  JMAP folder opened each message of the folder and downloaded it. In a
+  large folder this took a long time. Now the server does the search.
+- A calendar colour that you changed again quickly, while the calendar
+  still sent the colour before it, did not go to the server. Now the
+  calendar sends the last colour that you chose.
+- When you declined one occurrence of a recurring meeting in the mail, the
+  organizer did not get your answer. When you accepted one occurrence, the
+  server sent your answer for all occurrences. Now the server sends the
+  answer for that occurrence only. The other occurrences keep your earlier
+  answer.
+- The `Sharing` page of the account editor shows an error in a coloured
+  bar with an icon, not as plain text. A failed share has a close button,
+  so you can read the rest of the page while it shows. Being offline or
+  a failed load still locks the page, so these have no close button.
+- The `Delegates` page of the account editor shows its status the same
+  way: a coloured bar with an icon, and a close button on a failed grant,
+  revoke or change.
+- The `Vacation Responder` page of the account editor shows its status
+  the same way: a coloured bar with an icon. Being offline or a failed
+  load locks the page, so these have no close button.
+- The `Server Filters` page of the account editor shows its status the
+  same way: a coloured bar with an icon, and a close button on a failed
+  script write or a Check that found a problem.
+- Sharing with or delegating to an id the server does not know now names
+  that id in the error, and tells you to check it or use Find. Before,
+  the server's own text did not always name the id or say what to do.
+- The `Find` dialog that the `Delegates` and `Sharing` pages open shows
+  its status the same way: a coloured bar with an icon. A search that
+  fails has a close button, so you can try again; a server that does not
+  support directory search locks the search field and button, so this has
+  none.
+- A server restart during the very first WebSocket connect of a session
+  used to turn off WebSocket for the rest of that session. Now the
+  account retries the WebSocket connection with backoff, the same way it
+  already did after a later drop.
+- Importing a `.vcf` file with an Apple custom label (`X-ABLabel`) on a
+  calendar URL, scheduling address, or instant-messaging handle dropped the
+  label, and a custom label on a date (`X-ABDATE`) corrupted the date's kind
+  into free text that a server could refuse or strip, losing the date's
+  name. Now the contact mapping carries custom labels on every property that
+  has one, and keeps a date's custom label as extra data alongside a valid
+  kind instead of replacing it.
+- Importing an `.ics` file or invitation dropped the event's own `CREATED`
+  and `SEQUENCE`, so the server stamped the import time as the event's
+  creation and started its revision count over at 0. Now a create sends the
+  values the document states.
+- Saving or importing a meeting with more guests than the server allows
+  (`maxParticipantsPerEvent`) failed with the server's raw error, so a large
+  invitation could not be saved, and a title change to an existing oversized
+  meeting failed the same way. Now Evolution shows an error that states how
+  many guests the event has, the server's limit, and that the server
+  administrator can raise it.
+- Importing an `.ics` file or invitation dropped a guest whose `ATTENDEE`
+  line gave a plain email address with no `mailto:`. Now the calendar
+  mapping reads such a line as if it had said `mailto:`, so the guest stays
+  on the list.
+- Importing an `.ics` file or invitation dropped `COMMENT` lines and
+  unrecognized vendor properties (such as Outlook `X-MICROSOFT-CDO-*` or
+  Apple `X-APPLE-*`). Now the calendar mapping keeps them and sends them
+  back on export, instead of losing them silently.
+- The add-on had no AppStream metadata, so software centers such as GNOME
+  Software and KDE Discover could not list it. Now the `.deb` and the
+  `.rpm` each ship one.
+- An address book or a calendar that another user shared with you while
+  Evolution ran appeared only after a restart. Now it appears at the next
+  refresh of the account (60 minutes if not set), and a withdrawn share
+  goes away at the same time. No password prompt shows for this refresh.
+- A long error or warning message on an account editor page (Sharing,
+  Delegates, Filters or Vacation) could clip inside the page's own frame
+  once the window was already open. Now the window grows to show the whole
+  message.
+- A status message on an account editor page could leave a thin stray line
+  where a shorter, earlier message used to end. Now the page always
+  repaints in full when the message changes.
+- A share also shows sooner: when an address book or a calendar of the
+  account gets the changed session state of the server in a response (on a
+  sync or a save), the account looks for new shared accounts at once, also
+  without a password prompt.
+- The context menu of an address book, a calendar or a mail folder of a JMAP
+  account has a new item, "Share…". It opens the account editor on the
+  Sharing page, with that address book, calendar or mail folder selected in
+  "Item to share". The item shows only for an address book, a calendar or a
+  mail folder that the account owns and that the server lets you share.
+- The `.deb` package now ships with the modules stripped, and a separate
+  `evolution-jmap-dbgsym` package carries their debug info. Installing it
+  lets a crash backtrace show function names and lines.
+- A contact with an Apple-style label or formatted address on its own, with
+  no property left to label (for example after the labelled field was
+  cleared), used to lose that text on a save or export. Now it stays.
+- Like the `.deb`, the RPM package now ships with the modules stripped, and a
+  separate `evolution-jmap-debuginfo` package carries their debug info.
+- The Flatpak extension now ships its modules without debug info, about
+  40 MB smaller per module. The separate extension
+  `org.gnome.Evolution.Extension.evolution_jmap.Debug` carries the debug
+  info. With it installed, gdb in the sandbox shows source files and lines.
+- The user guide has a new section, "Report a crash". It tells how to
+  install the debug package of each channel and how to get a backtrace.
+- The log filter name of the JMAP client code is now `jmap_blocking`. It was
+  `jmap_client`. Change a filter such as
+  `EVOLUTION_JMAP_LOG=warn,jmap_client=trace` to
+  `EVOLUTION_JMAP_LOG=warn,jmap_blocking=trace`.
+- A JMAP server with a certificate from a private certificate authority (CA)
+  did not work, also when that CA was installed on the computer. Now the
+  plugin trusts the CAs that are installed on the computer, as the IMAP and
+  CalDAV accounts of Evolution do.
+- An event with two different attachments of the same name, or of names such
+  as "a b.pdf" and "a_b.pdf", showed the second file for both. The next save
+  of the event deleted the first file on the server. Now Evolution shows such
+  files with a short key in the name, for example "scan (a1).pdf", and a save
+  keeps both. The names on the server stay as they are.
+- One event with an attachment whose name has more than about 240 bytes (80
+  Chinese characters) stopped the sync of its calendar. Now Evolution shows
+  such a file with a shorter name. The name on the server stays as it is.
+- A guest whose pasted address had a no-break space or another Unicode space
+  at the start or the end went away on save, without a message. Now the
+  plugin removes the space, and the server gets the guest.
+- Each save of an event also wrote a title, a description, a location or a
+  category that has a space at an edge or a Windows line break, although the
+  user did not change it. This replaced a change of that text by another
+  client. Now a save sends only the text that the user changed.
+- Each save in the contact editor also wrote a name, a note or another text
+  that has a space at an edge or a Windows line break, although the user did
+  not change it. This replaced a change of that text by another client. Now a
+  save sends only the text that the user changed.
+- The calendar of an account did not connect when the login name has letters
+  that are not ASCII, for example "андрей", and the server names no mail
+  address for the account. Now it connects.
+- An answer to an invitation was stored as "sent by" another person when the
+  server writes the user's own address with percent-encoding in one place and
+  without it in another. Now both spellings are the same address.
+- The account setup, the address books and the calendars refused a server or
+  a mail domain with letters that are not ASCII, for example
+  `münchen.example`. Only the `xn--` spelling worked. Now both work, as they
+  do for mail.
+- A search for the start or the end of a subject, and threading by subject,
+  did not work for a subject with a direction mark, which is common in Hebrew
+  and Arabic mail. Now they do. A sender name with direction controls can no
+  longer show the sender's address in reverse order. A message that is
+  already in the local cache keeps its old subject until the cache is made
+  again.
+- A built-in label (Important, Work, Personal, To Do, Later) and a label with
+  a non-ASCII name lost their name and colour after the next refresh, and
+  could not be removed. Now they stay. The plugin writes the built-in labels
+  as `$label1` to `$label5`, as Thunderbird and the IMAP accounts of Evolution
+  do, and shows a label that these set. Labels under the earlier names still
+  work.
+- A calendar or address book whose name, or the name of its owner, has only
+  invisible characters showed as a row with no name or no owner. Now the row
+  shows the id in that place.
+- In the `Sharing` and `Delegates` lists, a person could hide or reverse their
+  address with special characters in their own name, or push it out of the
+  column with a name that looks like an address. Now the list removes such
+  characters, and shows the real address first when the name looks like one.
+- The `Sharing` and `Subscriptions` pages now also show the id of an address
+  book, a calendar or a mail folder whose name has only invisible characters.
+- A save on the Vacation Responder page removed white space at the start
+  and end of the subject and the message, for example the indent of a
+  Japanese paragraph. This occurred also when only the check box changed.
+  Now the text stays as it is.
+- A new name for a filter script could contain a tab, a line separator or a
+  control character, which a server must refuse. Now the Server Filters
+  page refuses it at once and tells why.
+- The "Redirect to" address of a filter rule could contain an invisible
+  character, for example from a paste. The rule then used that wrong
+  address, so the mail could be lost if the rule kept no copy. Now the rule
+  dialog refuses such an address.
+- A save on the Vacation Responder page sent all fields again. This cut a
+  message that contains a NUL character, and it moved a start or end time to
+  midnight. Now a save sends only the fields that you changed.
+- With Evolution 3.57 and later, a change to a contact with a photo, for
+  example a new name, sent the photo to the server again with no image type.
+  Now an unchanged photo is not sent. A new PNG, JPEG, GIF or WebP photo
+  gets its image type.
+- When the Contacts view was open, an address book could stop all its
+  updates from the server, with no error. This occurred when a change from
+  the server arrived while the view showed an earlier change. Now the
+  address book refresh and the view do not wait for each other.
+
+## 0.8.1 (2026-12-05)
+
+- When the server cannot be reached, for example because the network is
+  down, a calendar or an address book now goes offline. Then it keeps the
+  events and contacts that you save and sends them when the server is
+  reachable again. Before, each save failed with an error until the
+  network was back, and the change was lost. The save that finds the
+  server unreachable still shows an error.
+- With an OAuth 2.0 sign-in, an account settings page, a send or a mail
+  operation could wait with no end when the sign-in service of the account
+  sent its answer very slowly. Now the wait ends after 60 seconds, and the
+  page shows that the sign-in service did not answer in time.
+- An address book could stay busy for up to 30 seconds after the account
+  went offline, when a change from the server arrived at that moment and
+  the server did not answer. Now the address book goes offline at once.
+- A save to an address book or a calendar could wait about one second
+  when the account renewed its sign-in token while the account went
+  offline or connected again.
+- A calendar colour that you changed while the calendar had no connection
+  to the server, for example offline or before the first sign-in, did not
+  go to the server. Now the calendar sends it when it connects again.
+- An address book or a calendar could stop to synchronize until the next
+  start of its service. This occurred when the account signed in again
+  while a refresh read the full list from the server, which it does when
+  the server cannot give the changes since the last refresh.
+- When you declined a meeting invitation in the mail, the organizer did
+  not get your answer if the invitation was not yet in your calendar.
+  Now the server sends the answer, and the meeting does not stay in your
+  calendar.
+- "Delete and Send Notice" on a meeting that you organize did not tell
+  the guests. Now the server sends them the cancellation. As with a
+  CalDAV calendar, every delete of a meeting that you organize does this.
+- A screen reader could hang Evolution when it opened a dialog of this
+  plugin from a menu or a button: `Send Later` > `Custom Time…`, `Add` or
+  `Change` on the `Delegates`, `Sharing` and `Server Filters` pages, and
+  `Find…` in the delegate dialog. The first key press in the dialog
+  stopped Evolution. Now the dialog opens after the screen reader's
+  request has finished.
+- The `Sharing` page of the account editor can share a mail folder with
+  a person. Select the folder in the `Item to share` list. `Read and
+  write` lets the person add, remove and mark messages in the folder.
+  The page shows mail folders only when the server can share them.
+- A first contact sync that Evolution stops no longer stores a contact
+  list without its members or a contact without its photo. Before, a
+  stop during these lookups left the list empty and the photo absent
+  until the contact changed on the server. Evolution stops the first
+  sign-in of a new account, so a new account could show this.
+- Name parts that Evolution adds to a contact go to the server in the
+  order of the vCard name: family name, given name, additional names,
+  prefix, suffix. Before, the prefix came first and the family name
+  after the additional names, against RFC 9555.
+- A contact web page marked as work or home keeps that mark. Before, an
+  imported vCard lost the mark on the server, and the vCard that
+  Evolution got from the server did not have it.
+- A chat address from a vCard 4.0 `IMPP` line keeps its work or home
+  context and its preferred flag. Before, the `TYPE` and `PREF` were
+  lost, and Evolution showed a work chat address as a home one.
+- An account with more mail folders than the server sends in one answer
+  (500 on Stalwart) shows all its folders. Before, the server refused the
+  folder list, and the account showed no folders.
+- The WebSocket connection stays open when the Evolution process is
+  stopped and continued (SIGSTOP and SIGCONT). Before, Linux interrupted
+  the wait for data, and the connection was dropped and opened again.
+- When a delegate answers a meeting for a guest, the server and the
+  organizer see who answered. Before, the `SENT-BY` of the attendee was
+  lost, and the reply looked as if the guest had answered.
+- You can give an event its own colour in the event editor. The colour
+  goes to the server. A colour that another client sets shows in the
+  calendar if it is a CSS colour name. One occurrence of a recurring
+  event can have its own colour.
+- One occurrence of a recurring event can have its own location and
+  attendees. Before, the occurrence showed the location and attendees of
+  the series, and a change to them in Evolution was not saved.
+- A change on the server that arrives while a calendar refreshes shows
+  at once. Before, the calendar could ignore the notification, and the
+  change showed only after the next change or the next timed refresh
+  (60 minutes by default).
+- A message, contact or event that a server deletes and then stores again
+  under the same id is read again at the next refresh. Before, Evolution
+  kept the old copy when the delete and the new copy came in different
+  pages of changes.
+- A contact imported from a vCard file keeps the vCard `UID` as its
+  JSContact `uid` on the server. Before, the `UID` was dropped and the
+  server copy got a new `uid`, against RFC 9555. A contact created in
+  Evolution still gets a new `uid`.
+- A late error answer for a WebSocket request that timed out no longer
+  fails the next request. Before, an error that named no request went
+  to the one request still waiting, also when it was for another one.
+- A push connection without WebSocket to a server whose name does not
+  resolve in time tries again after the connect timeout. Before, a slow
+  name lookup could stop push for as long as the system resolver waited.
+- A WebSocket connect to a server whose name does not resolve in time
+  gives up after the connect timeout, and a stopped operation stops it.
+  Before, a slow name lookup could hold all requests of the account
+  for as long as the system resolver waited.
+- A WebSocket request that gets no answer in time fails alone. Before,
+  its timeout closed the WebSocket, and each other request in flight
+  failed with no word on whether the server ran it.
+- Two requests at the same time both succeed when the server changes
+  its session state between them. Before, the older answer could fail
+  with "session state regressed".
+- A server that sends a flood of small WebSocket messages no longer
+  blocks the requests of the account, and the memory use stays low.
+  Before, a request could wait as long as the flood lasted, and the
+  memory use grew.
+- A request over the WebSocket to a server that reads it slowly fails
+  at the request timeout, and a stopped operation stops it. Before, a
+  large request could hold all requests of the account with no time
+  limit.
+- A large attachment on a slow line can be sent and opened. The upload
+  or download of a file stops when no data moves for 30 seconds. Before,
+  each transfer stopped after 30 seconds in total, also when it made
+  progress.
+- A request that a server redirects slowly from one address to the next
+  stops after the timeout for the whole request. Before, each redirect
+  got the full timeout again, so one request could take minutes.
+- A server with no WebSocket push that sends the head of its push
+  answer slowly gets a new push connection after the head timeout.
+  Before, push could stop with no message and no new try.
+- A server that sends its WebSocket answer slowly gives up the WebSocket
+  after the connect timeout, and the requests go over HTTP. A stopped
+  operation also stops the WebSocket connect. Before, a slow answer could
+  hold all requests of the account for minutes.
+- A contact picture whose bytes read as text that starts like a link,
+  for example `A:`, stays on the contact. Before, it was lost when
+  Evolution read the contact back.
+- The dialog for a filter rule keeps its width when you choose a
+  condition or an action. Before, for example, the Header condition made
+  the dialog wider.
+- After a package upgrade, Evolution shows a bar when the background
+  services still run a different version of the JMAP modules. The bar
+  gives the versions and the steps to restart the services. Before, only
+  the log told it.
+- After a package upgrade, a process that still runs the old modules
+  writes one warning to the log: the module file was replaced after the
+  process loaded it. Before, nothing told that the background services of
+  Evolution kept the old version until the next login.
+- A new or renamed folder in a mailbox that another user shares with you
+  shows when two checks of the folder list run at the same time. Before,
+  the folder could stay hidden until the next folder change.
+- You can delete an address book or a calendar that the server no longer
+  has. Before, for example after a delete whose answer was lost, each
+  later delete failed and showed the address book or calendar again,
+  until the next start or a refresh of the list.
+- A change on the server in the moment when Evolution connects shows at
+  once. Before, a change in the short time before the push connection was
+  ready could wait for the next change or the next scheduled check.
+- A change on the server just before push connects is now shown also
+  when push uses EventSource: on a server with no WebSocket push, and
+  while the WebSocket is down. Evolution refreshes one time when the
+  EventSource stream connects. Before, such a change waited for the next
+  change or the next periodic refresh.
+- While Send Later sends a message to the server, the message window is
+  locked, as it is for Send. Before, you could edit the message in this
+  time, and the server got the message without the edit.
+- Send Later shows no error dialog after you close the message window.
+  Before, when the message could not be prepared, an error dialog with
+  no parent window could show after the window had closed. The log keeps
+  the error.
+- When the account wizard stops a lookup, for example when you close the
+  wizard, the lookup of the `_jmap._tcp` DNS record ends at once. Before, a
+  slow DNS server could keep it busy for up to 75 seconds.
+- The Snooze menu shows the state of the account whose folder you have
+  open. Before, when the server of a different account could not be
+  asked, the menu went off with the error of that account.
+- The Sharing, Delegates and Filters pages, and the snooze and send-later
+  actions, show an error when an internal error stops a request. Before,
+  the page stayed locked until you closed it.
+- On the Filters page, a click on Check does not open the list of
+  completion suggestions. Before, a click soon after you typed could open it.
+- The folder list comes from the server when Evolution connects while it
+  reads the folder list from the disk cache. Before, the old list from the
+  disk could stay until the next folder refresh.
+- A calendar keeps its colour when you change the account settings while
+  Evolution adds a new calendar from the server. Before, the new calendar
+  could get a second colour.
+- Mail works on a server that has principals but no mail folder sharing,
+  for example Cyrus 3.13. Before, the server refused the folder list,
+  because Evolution asked for the share list of each folder. No folder
+  showed. Now Evolution asks again without the share list.
+- In the collection account wizard, you can turn the JMAP account on
+  again after you turned on Mail Receive or Mail Send. Before, when the
+  lookup found only one JMAP result, for example on a server with no
+  OAuth 2.0, the JMAP result went off with no check box to turn it on
+  again.
+- The folder that you have open stays selected when a different client
+  renames it. Before, Evolution selected the next folder in the tree and
+  showed its messages.
+- An account that you take offline while it connects stays offline.
+  Before, a connect that was almost complete when you chose Work Offline
+  could still keep its connection and its push stream open after the
+  disconnect.
+- A message no longer fails to open with "Failed to retrieve message"
+  after Evolution downloaded nothing for some time. Before, Evolution sent
+  a download on an old idle connection, however long it was idle. If the
+  server or a device in the network had dropped that connection without a
+  close, the download waited 30 seconds and failed. Now Evolution opens a
+  new connection after 15 seconds of idle time. The fix is in `ureq` 3.4;
+  a build needs that version or a later one.
+- The folder that you have open stays selected when a different client
+  renames a folder that you are not subscribed to. Before, Evolution built
+  the full folder tree of the account again and lost the selection. A
+  server creates a folder as unsubscribed when the client does not say
+  otherwise, so this happened often with some other mail clients.
+- A read that Evolution sends over HTTP while its WebSocket is down no
+  longer waits for the 30 second timeout when the WebSocket comes back.
+  The read goes again over the new WebSocket at once. A read that fails
+  while the WebSocket is down logs at the `debug` level, not as a warning.
+- After a server restart, Evolution uses the WebSocket again for its
+  requests. Before, if the server refused one WebSocket connection, for
+  example while it restarted, Evolution sent every request over plain
+  HTTP until you closed Evolution. Now Evolution tries the WebSocket again
+  after a short time. The log has one `info` line when it changes to HTTP
+  and one when the WebSocket works again.
+- A second "Look Up Account Details" in the collection account wizard no
+  longer reads the settings of the wizard from a background thread. Before,
+  a change of the account in the wizard during the lookup could crash
+  Evolution.
+- The Server Filters, Vacation Responder, Delegates and Sharing pages of
+  the account editor now follow a change of the network state around their
+  load. A page that you open while Evolution is offline loads its data
+  when Evolution is online again. Before, it showed "You are offline"
+  until you closed the editor. A page whose load ends after Evolution
+  went offline is now read-only. Before, it was editable and a save gave
+  a network error.
+- A mail push no longer gets lost when the system cannot start a thread.
+  Before, if the refresh thread did not start, a push that arrived at the
+  same time was dropped, and the folder showed the change only at the next
+  periodic refresh.
+- A move or a copy of a message between your own folders and the folders
+  of a shared account now works, and the server copies the message.
+  Before, the server refused the move, or the message went into a folder
+  of the wrong account. If the server cannot copy between the accounts,
+  Evolution downloads the message and uploads it again. A move that you
+  make while offline shows in the destination folder after Evolution is
+  online again.
+- Mail, contacts and calendars now get push notifications on the
+  WebSocket that their requests use. Before, each account opened a second
+  WebSocket only for push. When the WebSocket drops, push continues over
+  EventSource until the WebSocket connects again.
+- A mail account no longer stays "not connected" after you save it in the
+  account editor. Before, if Evolution connected the account again while
+  the disconnect of the save still ran, the disconnect could remove the
+  new connection. Each folder refresh and each send then failed until the
+  next disconnect.
+- If you correct the server of an account while its first login still
+  runs, a later correction now starts a new login again. Before, the
+  first login, with the old server, could mark the new server as working.
+  Then no edit of the account started a new login until you turned the
+  account off and on.
+- A message no longer goes out two times when the connection drops just
+  after the server sent it. Before, Evolution kept the message in the
+  Outbox and sent it again. Now the send first looks on the server for a
+  submission of the same message.
+- When you turn off the automatic replies, the filter script that was
+  active before is active again, also after you closed and opened the
+  account editor. Before, the account did not keep the name of that
+  script, so no filter script was active after the automatic replies.
+- On the Filters page, a rule dialog or a name dialog no longer works on
+  old data. Before, if a save answered while the dialog was open and the
+  script had changed on the server, OK wrote the old rule over the new one
+  or did nothing. Now the page tells you to try again. Also, a save no
+  longer starts while a dialog is open.
+- "Edit in External Editor" on the Filters page now saves into the script
+  that you opened. Before, if you removed a script above it while the
+  editor was open, the text of the editor went into a different script.
+- A message that you save or move into a mail folder while offline no
+  longer shows two times on the server. Before, if the connection dropped
+  just after the upload, the next synchronization uploaded the message
+  again. Now it first looks for the message on the server.
+- After the push connection to the server drops and connects again, mail,
+  contacts and calendars now look for changes at once. Before, a change
+  made on the server during the interruption showed only after the next
+  change or the next scheduled refresh.
+- An OAuth 2.0 sign-in now works through each sign-in address that the
+  dialog made, not only the newest one. Before, if you clicked "Open in
+  browser" or "Copy URL" again and then signed in through the earlier
+  page, the server refused the sign-in and the dialog opened again.
+- The Filters page no longer loses text that you type while it saves the
+  script. Before, the answer of the save put the saved text back in the
+  editor and moved the cursor to the end.
+- The Delegates page stays locked while it writes a change, also when the
+  network drops and returns during the write.
+- The Filters page stays locked while Activate, Deactivate, Rename, Add or
+  Remove writes to the server, also when the network drops and returns.
+  Before, you could type or select another script during the write, and
+  the answer of the write removed that text.
+- The collection account wizard now shows only the parts that it makes.
+  While a JMAP result is ticked, the other Collection results, such as
+  CalDAV, and the Mail Receive and Mail Send groups are not ticked. The
+  account is JMAP only, so these parts had no effect. To use one of them
+  instead, tick it, and the wizard unticks the JMAP results.
+- A reminder at a fixed time, such as an absolute reminder from Apple or
+  Google Calendar or from an imported event, now stays on a JMAP event.
+  Evolution shows it on the Reminders page of the event editor and keeps it
+  when you save. Before, Evolution did not show the reminder and a save was
+  refused. The event editor of Evolution 3.56 cannot make such a reminder.
+- A JMAP account now has a `Sharing` page in its account settings. Use it
+  to share an address book or a calendar with another person, read-only
+  or read and write, and to change or stop a share. Refer to "Sharing
+  address books and calendars" in the user guide.
+- A JMAP calendar now gives Evolution the email address of the account,
+  from the identity of the account on the server. Evolution uses it to
+  find you in the attendees of a meeting, also offline. The event editor
+  also no longer offers alarm types, alarm repeats and "this and prior"
+  changes that a JMAP calendar cannot keep.
+- Mail changes are now safe when Evolution crashes or is killed. A draft
+  that you save offline, and a flag change or a move that you make
+  offline, still reach the server after the next start. Before, such a
+  change could be lost if Evolution stopped within a few seconds.
+- A crash during a folder refresh no longer leaves messages in the list
+  that the server deleted. A crash after a folder refresh no longer makes
+  the next start list the whole mailbox again.
+- A save of a contact or an event that comes at the same time as a
+  refresh no longer replaces a newer change from another client in the
+  local copy.
+- File > New > Collection Account now finds a JMAP server that signs in
+  with a password only and has no OAuth 2.0 metadata. It offers a JMAP
+  account with a password. Before, the wizard said "Found no candidates"
+  for such a server.
+- Each module now holds its version: the package version and the git
+  commit. `strings <module> | grep evolution-jmap` shows it. Each process
+  also logs it at the `info` level when it loads a module, also with the
+  default log level. Before, only the package manager knew the version,
+  and that was wrong for a module that you built yourself.
+- A JMAP mail account now has the option "Synchronize remote mail
+  locally in all folders" on its Receiving Options page, as IMAP and EWS
+  accounts have. With the option on, Evolution copies the mail of all
+  folders to your computer before it goes offline, also of folders that
+  you never opened. Before, a message that you never opened could not
+  open offline.
+- The folder option "Copy folder content locally for offline operation"
+  now works for a JMAP folder. The folder keeps the option after it closes
+  and after a restart, and Evolution copies the folder before it goes
+  offline, also when the folder is not open. Before, the option was lost
+  when the folder closed, and Evolution did not ask to synchronize.
+- A new calendar of a JMAP account that has no colour on the server now
+  gets a colour that no other calendar, task list or memo list uses, from
+  the palette that Evolution offers. Before, all such calendars showed the
+  same blue. The colour stays on your computer. A colour from the server
+  always wins.
+- A change to a calendar that is not a colour change, for example a
+  rename, no longer sends the local colour to the server. Before, the
+  first such change wrote the colour that Evolution showed, also when the
+  server had no colour for the calendar.
+- A colour change of a calendar on the server, for example from another
+  client, no longer goes back to the server. Before, Evolution showed the
+  new colour and then sent the same colour back with a second write.
+- A JMAP account from File > New > Collection Account now also gets
+  mail. Before, the wizard made only the address book and the calendar,
+  with no mail account, no transport and no identity. This applies to the
+  OAuth 2.0 and the password result. If you made an account this way,
+  remove it and make it again, or add the mail part with File > New >
+  Mail Account.
+- A JMAP collection account no longer changes the server settings of
+  its IMAP, SMTP, CalDAV or CardDAV children. Before, a ticked IMAP or
+  SMTP result in the collection wizard got the JMAP server, port and
+  sign-in method, and mail failed with "authentication failed".
+- When the collection wizard also finds IMAP and SMTP for the server and
+  the JMAP result is ticked, the mail of the account is now JMAP. Before,
+  the ticked IMAP and SMTP results wrote over the JMAP mail account and
+  transport. To use IMAP and SMTP instead, untick the JMAP result.
+- A save on the Server Filters page that turns a Sieve script on or off
+  now relies on the script state of the server alone. Stalwart 1.2.1 and
+  Cyrus change that state when the active script changes. With Stalwart
+  before 1.2.1, a save can again undo an activation change that another
+  client made after the page loaded. Update Stalwart to 1.2.1 or later.
+- New `EVOLUTION_JMAP_STALL_MS` setting for test runs: each main loop
+  stall over that many milliseconds goes to the log, with the stack of
+  the blocked thread.
+- When another client renames or moves a mail folder, the folder tree now
+  changes only the row of that folder and its subfolders. The folder that
+  you have open stays selected. Before, Evolution built the full folder
+  tree of the account again, and the open folder was no longer selected.
+- You can close the account editor while it saves the Vacation page. Before,
+  Evolution could crash when that save could not restore your Sieve script.
+- A bare `EVOLUTION_JMAP_LOG=trace` now raises only this project's own
+  modules. Before, it also raised the network and TLS libraries this
+  project uses, and one of them logged a WebSocket upgrade request in
+  full, with your sign-in token, at that level. See "Logs and debug
+  output" in the user guide.
+- Each line in the journal now shows the details of the event in its text,
+  for example the method, the call id and the error of a JMAP call that
+  failed. Before, `journalctl` showed only "JMAP method call failed".
+- A JMAP account now sends every request over the RFC 8887 WebSocket
+  channel, not only push notifications, when the server offers it. This
+  can lower the time a mail, contacts or calendar change takes to reach
+  the server, and the number of connections Evolution keeps open. Set
+  `EVOLUTION_JMAP_WEBSOCKET=0` to turn this off for troubleshooting; see
+  "Logs and debug output" in the user guide.
+- Debug logs no longer show a password in the server address or the query
+  of an event stream address. A server address with a user name and a
+  password in it is now refused. Enter them in the account instead.
+- For developers: the `jmap-proto` crate has one `ParseRequest` and one
+  `ParseResponse<T>` in `methods` for `/parse`. `ContactCardParseRequest`,
+  `CalendarEventParseRequest` and the three `*ParseResponse` names are now
+  type aliases of them. Code that uses these names still compiles; a
+  trait implemented for both request names now conflicts.
+- A change on a calendar could wait for the next change or the next timed
+  refresh when it arrived at the same moment as a new sign-in. Now the
+  calendar tries again at once.
+
+## 0.8.0 (2026-12-01)
+
+- Ubuntu 26.04 (Evolution and Evolution Data Server 3.56) is now the
+  minimum. Ubuntu 24.04 and other platforms with an older Evolution are no
+  longer supported, and the code for Evolution before 3.55 is removed.
+- You can now install the package from a signed APT repository at
+  <https://muelli.github.io/evolution-jmap/>. It has the suites `stable`
+  (final releases), `testing` (also release candidates) and `nightly`
+  (each commit on `master`). Refer to `docs/apt-repository.md` for the
+  install steps. The repository does not offer releases before 0.8.0:
+  they are built for Ubuntu 24.04 and cannot install on 26.04.
+- A click on a message is no longer lost when it comes while the add-on
+  writes the keywords of that message or replays a queued move to the
+  server. Before, the next folder listing could replace your change with
+  the keywords of the server.
+- A folder-tree cache that two refreshes wrote at the same time could end
+  up corrupt, and an offline start then showed no folders. Each write now
+  has its own temporary file, and an older listing no longer replaces a
+  newer one.
+- JMAP Push is more robust. A token refresh that comes while push starts
+  or connects now reaches the new push connection. A server that accepts a
+  push connection and ends it at once no longer gets a new connection
+  every half second. Going offline no longer waits up to 30 seconds for a
+  push connection to an unreachable server. A push refresh pass no longer
+  loses its folder changes when the account is closed during the pass.
+- OAuth 2.0 sign-in now works on Stalwart 1.2.1. Each authorization
+  request now has a random `state`, and Stalwart 1.2.1 refuses a request
+  without one. The add-on accepts an authorization code only with the
+  `state` that it sent for the account (RFC 6749, section 10.12). This
+  stops a forged redirect from connecting your account to a different
+  account on the server.
+- "Look Up Account Details" now also offers a password account when the
+  server offers OAuth 2.0. The OAuth 2.0 account stays the default choice.
+  Before, the lookup offered only OAuth 2.0 on such a server.
+- A new collection account stays a JMAP account when the server also
+  serves CalDAV and CardDAV, for example Stalwart. Before, the account
+  wizard also turned on the CalDAV/CardDAV result and wrote it over the
+  JMAP result. The account then became a WebDAV account and asked for a
+  password, also when you picked OAuth 2.0.
+- An empty OAuth 2.0 access token is now refused. Before, each request
+  sent an empty bearer token and the refresh reported success.
+- The Delegates and Vacation pages no longer touch freed widgets when you
+  close the window while the page, or one of its Add and Change dialogs,
+  is open.
+- Turning off the Vacation Responder now restores the Sieve script you
+  had active before you turned it on. Before, turning the responder on
+  deactivated your own script, and turning it off left none active.
+- The Mail Filters page also protects Stalwart 1.2.1's own
+  vacation-management script, named `managed`, from an activation change.
+- A mailbox you are no longer shared with could make the whole folder
+  listing fail with an error, instead of just disappearing from the
+  list. The client now drops it; a push notice or a Send/Receive updates
+  the list in moments, otherwise the periodic refresh catches it within
+  ten minutes.
+- Fixed a rare crash when resolving a built-in calendar time zone, found
+  with AddressSanitizer.
+- A flag change made in Work Offline now reaches the server at the next
+  folder refresh after Work Online. Before, it could wait until you
+  changed another flag in that folder.
+- On an account that also shows shared mailboxes, a new folder (for
+  example Snoozed after the first snooze) no longer moves the selection to
+  another folder. Before, the add-on could confuse a shared mailbox with
+  one of your own and reload the full folder tree.
+- Cancel now stops a request to a slow server at once. Before, it could
+  wait until the connection timed out. A push connection to a server that
+  does not answer also closes at once now.
+
+### Known issues
+
+- Double-clicking a contact card can lose the click during an address
+  book refresh (upstream Evolution bug, evolution#3436).
+- Snoozing a message needs a server that supports the snooze capability.
+- The Delegates page shows a raw account id, instead of a name, for a
+  delegate when the server has directory lookups turned off.
+
+## 0.7.2 (2026-11-24)
+
+- The Delegates page's Mail column, and granting, changing or revoking a
+  mailbox-level delegate, now work against Stalwart. The gap was
+  server-side: unlike Calendar/get and AddressBook/get, Stalwart's
+  Mailbox/get leaves out a mailbox's sharing information unless a caller
+  names it explicitly, so the page always read a real mail share as
+  empty; the client now asks for it by name whenever the server offers
+  sharing. A mail share still applies to the whole Inbox subtree, not
+  one mailbox at a time.
+- Activating or deactivating a Sieve script from another client is no
+  longer silently undone by your own next save. Stalwart does not change
+  a script's reported state for an activation-only change, so a save
+  that also flips activation now compares against what was last loaded
+  instead of trusting the server's unchanged state.
+- Snoozing a message could leave the Snoozed folder unlisted after the
+  first snooze on an account, because the folder refresh read from a
+  second, internal counter that could look older than the listing
+  already held. Fixed.
+- The Send Later menu items could still be used offline, or on a server
+  without scheduled send, because Evolution 3.55 and later keeps a
+  main-menu submenu sensitive regardless of its own action's state. Each
+  item is now gated directly.
+- The "Edit in External Editor" button on the Server Filters page no
+  longer sits below the visible area of a small account editor window.
+
+### Known issues
+
+- Double-clicking a contact card can lose the click during an address
+  book refresh (upstream Evolution bug, evolution#3436).
+- Some strings are not yet translated into German.
+- Snoozing a message needs a server that supports the snooze capability.
+- The Delegates page shows a raw account id, instead of a name, for a
+  delegate when the server has directory lookups turned off.
+- A mailbox another user has unshared with you can stay in the folder
+  list until the next periodic refresh, up to ten minutes later.
+- Turning on the Vacation Responder on a server that allows only one
+  active Sieve script at a time deactivates your own filter script, and
+  turning Vacation off again does not restore it.
+
+## 0.7.1 (2026-11-23)
+
+- Shared mailboxes: a mailbox another user shares with you now appears in
+  the folder tree under a "Shared" folder, with one heading per owner.
+  Reading, searching, moving, copying, deleting, expunging, subscribing,
+  creating, renaming and deleting folders, and saving a message into such
+  a mailbox all go to the owner's account, and a message deleted there
+  lands in the owner's Trash. A read-only share is shown read-only. Shared
+  folders show even when their owner has not subscribed to them. Marking a
+  message seen or applying a label in a shared mailbox now updates the
+  owner's message, not a different message of the same id in your own
+  account; a mailbox that refuses the change keeps the mark local instead
+  of erroring. The user guide lists the limits, including the shared
+  read/unread flag.
+- A new Delegates page in the account editor shows who may access your
+  calendars and address books, and lets you grant or revoke access by
+  level (Reviewer, Author, Editor, and free/busy only for calendars). A
+  delegate can be typed as an email address, or picked with Find on a
+  server that offers principal search. The page is read-only while
+  offline.
+- The Server Filters page became a real Sieve editor: syntax highlighting,
+  a local syntax check that underlines the offending line and explains it
+  in a tooltip, and word completion (Ctrl+Space, or automatically while
+  typing, with no duplicate entry for a command that shares its own
+  extension's name, and no reopening the list right after Tab accepts a
+  word). Activate, Deactivate, Rename, Add and Remove, and the script
+  text itself once it validates, are now written to the server at once
+  instead of only on the account editor's OK, and an edit made while a
+  background check is still running is no longer lost. An "Edit in
+  External Editor" button opens the script in the editor configured for
+  Evolution's External Editor plugin, or in $VISUAL or $EDITOR if none is
+  configured. The page is read-only while offline and still shows the
+  last loaded scripts when opened offline. A script the server holds that
+  this page cannot interpret is refused safely instead of aborting
+  Evolution. Tab now moves focus out of the editor.
+- Offline mail changes are queued and replayed: a message moved or copied
+  while offline shows in its new folder at once and disappears from the
+  old one, survives quitting and restarting Evolution, and reaches the
+  server when you are back online. Moving a message again before the first
+  move has landed, copying and then moving, and moving a message with an
+  unsaved flag change all queue correctly. A message saved while offline
+  (for example a draft) is kept in a store that never expires and uploaded
+  on reconnect. A queued change the server refuses for good is undone and
+  the reason shown; a transport failure keeps it queued for the next
+  attempt. See "Working offline" in the user guide.
+- Push notifications now use the JMAP WebSocket channel (RFC 8887) when
+  the server offers push over it, and fall back to the EventSource channel
+  otherwise.
+- The Vacation Responder page is read-only while offline, Tab leaves its
+  message body instead of inserting a tab character, and its date fields
+  work with a screen reader.
+- Snoozing a message on a server that creates the Snoozed mailbox on first
+  use now refreshes the folder list so the new folder shows.
+- A tunnelled, self-hosted account's "rebase URLs" setting now also
+  applies to its address books, calendars and mail, which used to try the
+  real host the tunnel hides. Credentials are now also sent to a server
+  configured with a plain http address on the same origin, such as a local
+  tunnel.
+- Cyrus IMAP interoperability: deleting a calendar works despite Cyrus's
+  non-standard argument name, push stays off because Cyrus's push channel
+  blocks every other request, and a server that answers an anonymous
+  request with success instead of 401 no longer discards a valid OAuth 2.0
+  refresh token.
+- The client now respects the server's limits on concurrent requests and
+  uploads, and refreshes a stale session before a sync pass instead of
+  working from one the server no longer recognises.
+- Mail cache fixes: "View Source" and header fetches could show a
+  truncated message from a cache entry cut short by a crash, or a
+  partially written one on evolution-data-server 3.52 to 3.61; both now
+  fall back to the complete copy. A message whose server id starts with a
+  dash was never cached; it is now. The folder-tree cache is written with
+  private permissions.
+- Labels: a keyword containing a space, a percent sign or a control
+  character now round-trips exactly between the server and Evolution's
+  labels instead of being split or lost. The user guide documents which
+  labels and categories Thunderbird, Apple Mail, Fastmail and Roundcube
+  share with Evolution.
+- A mailbox whose name contains a line break can now be opened, and two
+  mailboxes with empty or colliding names no longer merge into one folder.
+- Push and refresh robustness: push no longer silently stops for an
+  account after the system refuses to start a worker thread; a disconnect
+  no longer waits on a slow server's folder listing; a late folder-listing
+  answer can no longer overwrite a newer one; a message the server refused
+  to update but still lists comes back on the next refresh.
+- Calendar events with ten or more participants, unusual time zone names
+  or odd whitespace no longer change on every sync round trip. A calendar
+  event with a date far in the past or future no longer risks a crash
+  from an internal overflow.
+- Hardening against hostile input: control characters in an envelope
+  address, a cross-origin redirect of a POST, server ids containing a
+  slash, file: and data: URIs in calendar locations and attachments, a
+  carriage return in a filter rule, a bidirectional override in a label,
+  and a folder list thousands of siblings wide are all refused, escaped or
+  capped before they reach Evolution.
+- Fixed memory leaks in the client's session refresh and in the collection
+  backend's source loading.
+- Build and packaging: GtkSourceView 4 is a new build and runtime
+  dependency (for the Sieve editor); the Flatpak extension builds it in.
+  The mock server gained conformance checks for RFC 8984, 9610, 9661 and
+  9670 and the JMAP calendars draft (see its own changelog). The release
+  pipeline's own build image was missing the GtkSourceView 4 headers,
+  which held up this release by one point version; it now carries them.
+
+### Known issues
+
+- Double-clicking a contact card can lose the click during an address
+  book refresh (upstream Evolution bug, evolution#3436).
+- On Stalwart 1.1.1, activating or deactivating a Sieve script from
+  another client does not change the state JMAP reports, so the Server
+  Filters page can silently undo that change on its next save. Reload
+  the page after a change made elsewhere.
+- Some strings are not yet translated into German.
+- Snoozing a message needs a server that supports the snooze capability.
+- The Delegates page shows a raw account id, instead of a name, for a
+  delegate when the server has directory lookups turned off.
+- A mailbox another user has unshared with you can stay in the folder
+  list until the next periodic refresh, up to ten minutes later.
+- Turning on the Vacation Responder on a server that allows only one
+  active Sieve script at a time deactivates your own filter script, and
+  turning Vacation off again does not restore it.
+- The "Edit in External Editor" button on the Server Filters page can
+  sit below the visible area of a small account editor window.
+
+## 0.6.6 (2026-11-05)
+
+- Fixed a security hole in the address book preview's "Load image" button
+  for a contact's externally hosted photo: a contact could carry a forged
+  button that fetched a URL of the sender's choosing when clicked, because
+  the button always used the same fixed, guessable identifier. The button
+  now gets a fresh, unguessable one on every render, so a forged button
+  cannot be reached this way. This affects every release from 0.6.0 to
+  0.6.5; upgrading is recommended.
+- Removed the mail view's own "Load image" placeholder for a vCard photo
+  attached to a message: it had the same forgeable-button flaw, reachable
+  from a plain HTML message with no vCard attachment at all. It was never
+  released. Evolution's own "Load remote content" setting already covers
+  the mail case, so no replacement was added.
+- The folder tree, and messages already read, now still show after
+  starting Evolution with no network, or after restarting it offline.
+- Deleting a message, emptying Trash, and expunging a folder now succeed
+  while offline; the change reaches the server once you reconnect.
+- The Vacation Responder, Server Filters, and Send Later pages now say
+  "offline" right away, instead of waiting for a connection attempt to
+  time out.
+- A reconnect that keeps failing no longer loops forever: Evolution now
+  falls back to the cached folder tree instead.
+- "Download messages for offline use" and "Copy folder content locally"
+  no longer redownload every message each time; only messages not
+  already cached are fetched.
+- Fixed a message that could disappear and reappear on every refresh
+  when its own id needed sanitizing.
+- Fixed marking a message Junk, and another client marking it Not Junk at
+  nearly the same time, leaving both labels on the message.
+- A contact synced from the server now gets a usable "File under" name by
+  default, so Evolution's contact editor can save further edits to it
+  (it used to refuse to enable Save while that field stayed blank).
+- Fixed a calendar invitation or contact URL (ATTACH, IMAGE, CONFERENCE,
+  ATTENDEE, ORGANIZER) gaining stray backslashes before a ';' or ','.
+- Deleting a calendar or address book now also deletes its events or
+  contacts, instead of leaving them behind on the server.
+- Fixed a contact or calendar event from the server with a NUL byte in a
+  field being saved as a truncated, malformed vCard or iCalendar document;
+  the NUL byte is now replaced with a visible placeholder character
+  instead.
+- Hardened against a malicious or buggy server: a crafted address can no
+  longer forge a second, fake address in the message list by breaking
+  out of its angle brackets; a stray CR or LF in a subject or address is
+  now replaced instead of planting a forged extra line; and a bidi
+  override character in a subject or sender name can no longer change
+  the reading direction of the columns beside it.
+- Many small accessibility and keyboard fixes across the Server Filters
+  page, its rule dialog, Vacation Responder, Send Later, snooze, and the
+  undo-delete notice: fixed keyboard shortcuts that clashed with each
+  other, made Enter confirm dialogs that used to ignore it, gave screen
+  readers names for fields and buttons that had none and spoken
+  announcements for status changes, and made every control reachable
+  with the keyboard alone. Dialog spacing, capitalization, and ellipses
+  now follow GNOME's own style consistently.
+
+## 0.6.5 (2026-11-01)
+
+- The Server Filters page no longer scrolls sideways. A long error message
+  or a long Sieve line now wraps instead of making the page wider than the
+  window.
+- A rate-limited request now shows a plain sentence that tells you how long
+  to wait. Before, it showed a raw technical message.
+- Contact groups (mailing lists) from the server now show their name and
+  members correctly in the Contact List Editor.
+- Fixed a contact id that could clash with the server's own id on some
+  servers, including Stalwart 1.0. The clash could make a new contact
+  invisible to a group or to later changes.
+- Fixed a new contact or calendar event that could stay invisible until a
+  full resync, when another program on the same account made a change at
+  nearly the same time.
+- Saving the Vacation Responder, a Server Filters script, a contact, or a
+  calendar event no longer risks silently overwriting a change another
+  program made at the same time. The save now detects the conflict and
+  handles it the normal way.
+- Fixed two fast clicks on a snooze option, or on Send Later, sending the
+  action twice.
+- Fixed a crash that could happen when the composer, the Server Filters
+  page, or the Undo notice was closed while one of its own dialogs was
+  still open.
+- Fixed a fetched contact photo that could briefly show in the wrong
+  contact.
+- Hardened the JMAP client against a hostile or broken server. It now
+  rejects a response it did not ask for, a duplicate or out-of-order
+  response, a replayed response, and a session state that goes backward.
+  It no longer sends your credentials to a server response that redirects
+  to another origin.
+
+## 0.6.1 (2026-10-31)
+
+- Added a `Server Filters` page to the account editor for servers that
+  support JMAP Sieve filters. It lists and manages filter scripts, and
+  offers a rules list for one managed script so most users never need
+  to write Sieve by hand. If another program changes the filters while
+  the page is open, the page does not overwrite that change.
+- This release replaces 0.6.0, whose release build failed before
+  publishing. See the `v0.6.1` tag message for detail.
+
+## 0.6.0 (2026-10-30)
+
+- Calendars and address books that another user shares are now shown
+  as additional collections, so they can be browsed and, with the
+  right permissions, edited. Deleting a shared calendar or address
+  book now acts on the correct account and is only offered when the
+  user actually has permission to remove it.
+- An address book or calendar without write access now opens
+  read-only, so Evolution greys out editing instead of letting a save
+  fail afterwards.
+- A shared calendar or address book's display name can no longer be
+  set by its owner to hide who shared it: the name is now always
+  "owner: collection name".
+- The server now sends meeting invitations, updates and cancellations
+  itself. A clear error is shown when the server cannot do this for
+  one of the guests, and Evolution's own "do not send invitation"
+  option still suppresses a single change. A plain import or backup
+  restore of a meeting no longer mails its organizer by mistake, and
+  neither does removing an invitation that was already cancelled.
+- Dismissing a calendar reminder is now sent to the server, so the
+  same reminder does not fire again on your other devices.
+- Editing a contact or event that was changed elsewhere at the same
+  time now follows Evolution's own conflict choice (keep mine, keep
+  the server's, or fail) instead of silently overwriting the other
+  change.
+- An "Undo" notice now appears after deleting a calendar or address
+  book collection.
+- Contact photos are now uploaded and downloaded through the server's
+  blob storage, handling larger images without encoding them inline.
+  You are told when a photo is too large for the server to store.
+- Added a "Load image" option for an externally hosted (http or
+  https) contact photo in the address book preview: a placeholder and
+  the URL are shown instead of loading the image automatically, and
+  the photo is fetched only on request.
+- Snooze is now reachable by right-clicking a message's body, not
+  only through its menu button, including in a detached message
+  window. Fixed the "Next Monday Morning" snooze preset landing on
+  the wrong day.
+- Fixed newly created mail folders becoming invisible on servers that
+  default new folders to unsubscribed.
+- Fixed a deadlock that could freeze Evolution while an address book
+  refreshed in the background.
+- Fixed a pushed folder change (for example, creating the Snoozed
+  folder) sometimes jumping the mail view to a different account.
+- Deleting a message now moves it to Trash as usual; it is only
+  permanently removed when Trash is emptied.
+- Fixed Send Later sometimes choosing the wrong outgoing identity.
+- Large batches of changes that exceed a server's per-request limit
+  are now split automatically instead of failing outright.
+- Server rate-limit responses are now retried automatically with a
+  backoff, without duplicating any writes.
+- The JMAP client now refuses a server redirect that would drop the
+  connection from https to http, so credentials are never sent over a
+  plain connection.
+- Updated the bundled TLS library (rustls-webpki, webpki-roots) to
+  close two published security advisories (RUSTSEC-2026-0381 and
+  RUSTSEC-2026-0382).
+- Updated the German translation (fully translated, no missing or
+  fuzzy strings).
+
+## 0.5.0 (2026-10-15)
+
+- Fixed a brand-new account silently signing in twice on its first
+  connect to the server, caused by its own setup accidentally
+  triggering a second sign-in.
+- Editing a JMAP account's server address now triggers a fresh sign-in
+  instead of needing Evolution restarted to take effect.
+- Fixed an endless chain of sign-in prompts when an account's server
+  address ends in a trailing dot (for example api.fastmail.com.). The
+  dot names the same server and is now treated that way, sign-in
+  credentials survive the server's redirect, and a redirect that
+  cannot carry them is reported as a clear connection error instead
+  of yet another consent window.
+- A redirect to a malformed address from the server is now reported
+  as an error instead of crashing the connection attempt.
+- A new account's Sent and Drafts folders are now configured
+  automatically from the server's own folder roles, the same way
+  Inbox, Trash and Junk already were.
+- Searching a folder's message bodies is now answered by the server,
+  on evolution-data-server 3.58 and newer, instead of silently
+  finding nothing.
+- A mail, address book or calendar account whose saved sync state the
+  server no longer recognises (for example after the server was
+  restored from backup) now resynchronises automatically instead of
+  getting stuck until its local cache is deleted by hand.
+- On evolution-data-server 3.62 and newer, the mail cache is now
+  written atomically, protecting it against corruption if Evolution
+  is interrupted mid-write.
+- On evolution-data-server 3.63.1 and newer, OAuth 2.0 account setup
+  uses evolution-data-server's own OAuth2Dynamic support instead of
+  this project's own implementation. There is no migration: an
+  existing account using the old method needs to be set up again
+  after upgrading to such a build.
+- A round of interoperability fixes against real JMAP servers (tested
+  against Stalwart): folder creation, calendar participants and
+  notifications, and shared-resource ownership now tolerate several
+  real-server quirks that used to produce spurious errors.
+- Setting up or reconnecting several JMAP accounts at once no longer
+  lets one slow or unreachable server's address lookup delay the
+  others.
+- Added a German translation.
+- Updated the bundled TLS library (rustls) to close four published
+  security advisories (RUSTSEC-2026-0346 through RUSTSEC-2026-0349).
+- Mail, contacts and calendars have all been verified against a real
+  JMAP server at real-world scale (up to 10,000 messages, 5,000
+  contacts and 3,000 calendar events, including through
+  evolution-data-server itself), with no correctness problems found.
