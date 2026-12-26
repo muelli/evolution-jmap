@@ -35,9 +35,9 @@ pub mod transport;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Mutex, PoisonError};
 
-use jmap_client::Client;
+use jmap_client::{Client, expect_destroyed};
 use jmap_proto::mail::{Email, EmailImport, EmailQueryFilter, EmailSubmissionQueryFilter, Mailbox};
-use jmap_proto::methods::{Comparator, Filter, QueryRequest, QueryResponse};
+use jmap_proto::methods::{Comparator, Filter, QueryRequest, QueryResponse, SetRequest};
 use jmap_proto::session::{CAPABILITY_CORE, CAPABILITY_MAIL};
 use jmap_proto::{Id, State, UtcDate};
 
@@ -1065,14 +1065,14 @@ impl MailSync {
     /// A uid that the account does not hold gives [`SyncError::NoSuchMessage`],
     /// as in all other writes here.
     ///
-    /// This function does not use `ifInState`, for the reason that
-    /// [`MailSync::set_keywords`] gives. Also, the relevant state is the
-    /// membership of the message, and no JMAP condition can express it. The
-    /// read makes the race window smaller, but does not remove it. If a
-    /// different client files this message into a second mailbox between the
-    /// read and the destroy, the message is lost. All unconditional `Email/set`
-    /// writes have this window. To close it, the server must supply a "destroy
-    /// if in no other mailbox" operation, and JMAP has none.
+    /// The destroy carries `ifInState` with the `Email` state of the read (RFC
+    /// 8620 §5.3). If a different client files this message into a second
+    /// mailbox after the read, the server refuses the destroy with
+    /// `stateMismatch` and changes nothing. The expunge then reads again and
+    /// selects the write again. A change to any other message also causes a
+    /// mismatch, so a busy account can need more than one read. After three
+    /// reads the expunge gives the mismatch as its error, and the message
+    /// stays.
     pub fn expunge_message(&self, uid: &Id, mailbox: &Id) -> Result<(), SyncError> {
         self.expunge_message_as(&self.account_id, uid, mailbox)
     }
@@ -1096,50 +1096,73 @@ impl MailSync {
         let account_id = account.to_string();
         let message_uid = uid.to_string();
         let mailbox_id = mailbox.to_string();
-        let filed_in = self.message_mailboxes_as(account, uid).map_err(|error| {
-            tracing::warn!(account_id, uid = message_uid, mailbox_id, %error, "message expunge failed");
-            error
-        })?;
-        if !filed_in.contains(mailbox) {
-            return Ok(());
-        }
-        tracing::debug!(
-            account_id,
-            uid = message_uid,
-            mailbox_id,
-            "expunging message"
-        );
-        if filed_in.len() > 1 {
-            return self
-                .update_email_as(account, uid, mailboxes::out_of(mailbox))
+        let mut tries = 0;
+        loop {
+            tries += 1;
+            let (filed_in, state) = self
+                .message_mailboxes_with_state_as(account, uid)
                 .map_err(|error| {
                     tracing::warn!(account_id, uid = message_uid, mailbox_id, %error, "message expunge failed");
                     error
-                });
-        }
-        self.client
-            .email_destroy(account, uid)
-            .map_err(|error| match &error {
-                jmap_client::Error::Set(set_error)
-                    if set_error.error_type == jmap_proto::error::set::NOT_FOUND =>
-                {
-                    SyncError::NoSuchMessage(uid.clone())
+                })?;
+            if !filed_in.contains(mailbox) {
+                return Ok(());
+            }
+            tracing::debug!(
+                account_id,
+                uid = message_uid,
+                mailbox_id,
+                "expunging message"
+            );
+            if filed_in.len() > 1 {
+                return self
+                    .update_email_as(account, uid, mailboxes::out_of(mailbox))
+                    .map_err(|error| {
+                        tracing::warn!(account_id, uid = message_uid, mailbox_id, %error, "message expunge failed");
+                        error
+                    });
+            }
+            let request = SetRequest::<Email>::new(account.clone())
+                .destroy(uid.clone())
+                .if_in_state(state);
+            let outcome = self
+                .client
+                .email_set(&request)
+                .and_then(|response| expect_destroyed(&response, uid));
+            match outcome {
+                Ok(()) => return Ok(()),
+                Err(error) if error.is_state_mismatch() && tries < EXPUNGE_TRIES => {
+                    tracing::debug!(
+                        account_id,
+                        uid = message_uid,
+                        mailbox_id,
+                        "an email changed after the read, reading the message again"
+                    );
                 }
-                _ => SyncError::Client(error),
-            })
-            .map_err(|error| {
-                tracing::warn!(account_id, uid = message_uid, mailbox_id, %error, "message expunge failed");
-                error
-            })
+                Err(error) => {
+                    let error = match error {
+                        jmap_client::Error::Set(set_error)
+                            if set_error.error_type == jmap_proto::error::set::NOT_FOUND =>
+                        {
+                            SyncError::NoSuchMessage(uid.clone())
+                        }
+                        error => SyncError::Client(error),
+                    };
+                    tracing::warn!(account_id, uid = message_uid, mailbox_id, %error, "message expunge failed");
+                    return Err(error);
+                }
+            }
+        }
     }
 
     /// Removes one message from a mailbox and keeps it in `trash` if no other
     /// mailbox holds it (a delete outside the trash).
     ///
     /// IMAPX with a real trash folder does the same: a deleted message moves to
-    /// the trash, and only an expunge of the trash destroys it. The read and
-    /// the race window are the same as in [`MailSync::expunge_message`]. A
-    /// message that is not in `mailbox` is left as it is.
+    /// the trash, and only an expunge of the trash destroys it. The read is the
+    /// same as in [`MailSync::expunge_message`]. The write is a patch and not a
+    /// destroy, so a mailbox that a different client adds after the read stays.
+    /// A message that is not in `mailbox` is left as it is.
     pub fn trash_message(&self, uid: &Id, mailbox: &Id, trash: &Id) -> Result<(), SyncError> {
         self.trash_message_as(&self.account_id, uid, mailbox, trash)
     }
@@ -1201,12 +1224,29 @@ impl MailSync {
     /// this function refuses it, as `identity_for` refuses an identity without
     /// an id. It does not count the value as membership or as absence.
     fn message_mailboxes_as(&self, account: &Id, uid: &Id) -> Result<BTreeSet<Id>, SyncError> {
-        let found = self.client.email_get(
+        self.message_mailboxes_with_state_as(account, uid)
+            .map(|(filed_in, _)| filed_in)
+    }
+
+    /// [`Self::message_mailboxes_as`], with the `Email` state of the read.
+    ///
+    /// One id is one chunk, so the state is the state of this read.
+    fn message_mailboxes_with_state_as(
+        &self,
+        account: &Id,
+        uid: &Id,
+    ) -> Result<(BTreeSet<Id>, State), SyncError> {
+        let found = self.client.get_chunked(
+            &[CAPABILITY_CORE, CAPABILITY_MAIL],
+            "Email/get",
             account,
             std::slice::from_ref(uid),
             Some(&[mailboxes::MAILBOX_IDS]),
+            |email: &Email| email.id.as_ref(),
         )?;
+        let state = found.state;
         let email = found
+            .list
             .into_iter()
             .find(|email| email.id.as_ref() == Some(uid))
             .ok_or_else(|| SyncError::NoSuchMessage(uid.clone()))?;
@@ -1223,7 +1263,8 @@ impl MailSync {
                     )))
                 }
             })
-            .collect()
+            .collect::<Result<BTreeSet<Id>, SyncError>>()
+            .map(|filed_in| (filed_in, state))
     }
 
     /// Puts a message that the caller holds into a mailbox
@@ -2100,6 +2141,10 @@ fn folder_error(mailbox: &Id, error: jmap_client::Error) -> SyncError {
 fn catch_up_limit(held: usize, objects_in_get: usize) -> usize {
     held.max(objects_in_get)
 }
+
+/// The reads of [`MailSync::expunge_message_as`]: the first, and two more after a `stateMismatch`.
+/// The `Email` state changes with each new message, so a busy account can miss once.
+const EXPUNGE_TRIES: u32 = 3;
 
 /// The media type of an uploaded message. RFC 2046 §5.2.1 defines it for an
 /// encapsulated RFC 5322 message.
