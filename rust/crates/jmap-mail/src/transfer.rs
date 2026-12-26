@@ -152,7 +152,7 @@
 //! (`hold_filing`). The destination folder gets no row, because the message
 //! has no id in that account yet, and no filing joins such a filing. A
 //! second filing of a row that holds one is refused until the first one is
-//! sent (`send_held_first`).
+//! sent (`send_waiting_first`).
 //!
 //! The steps of the transfer are not one transaction. If the connection
 //! drops after the copy and before the removal of the original, the next
@@ -366,8 +366,15 @@ unsafe extern "C" fn transfer_messages_to_sync(
                         continue;
                     }
                 };
+                let landed_now = uploaded.is_some();
                 let uid = uploaded.as_deref().unwrap_or(uid);
-                let filed = file_message(source, summary, uid, &filing, moving);
+                let filed = match landed_now {
+                    // Only this row carries a filing queued before the upload.
+                    // A move takes the row away, so that filing goes first.
+                    true => send_waiting_first(source, summary, uid, |_| true),
+                    false => Ok(()),
+                }
+                .and_then(|()| file_message(source, summary, uid, &filing, moving));
                 // A message that is not on the server is also not in this
                 // folder, for a copy and for a move. A queued filing stays in
                 // this folder until `synchronize_sync`'s walk confirms it:
@@ -543,8 +550,9 @@ unsafe fn file_message(
     // SAFETY: the contract above. `push_row` has the same contract for this pair.
     unsafe {
         let crosses = filing.other_account().is_some();
+        let held = |waiting: &Filing| waiting.other_account().is_some();
         if crosses {
-            send_held_first(folder, summary, uid)?;
+            send_waiting_first(folder, summary, uid, held)?;
         }
         // A transfer into a different account copies the keywords that the
         // server has, so a copy settles the row too.
@@ -559,17 +567,24 @@ unsafe fn file_message(
         };
         let store = parent_store(folder).ok_or(StoreError::Disconnected)?;
         let owner = JmapFolder::borrow(folder).and_then(JmapFolder::owner);
+        // The server does not have such a message yet, so no request can name
+        // it. The filing is queued or refused, as with no connection.
+        let unsent = waits_for_upload(summary, uid);
         let filed = match crosses {
-            true => match store.transfer_between_accounts(&Id::new(text), owner, filing) {
-                Ok(arrived) => Filed::Transferred(arrived),
-                Err(StoreError::Disconnected) => hold_filing(folder, summary, uid, filing)?,
-                Err(other) => return Err(other),
-            },
+            true => {
+                let sent = match unsent {
+                    true => Err(StoreError::Disconnected),
+                    false => store.transfer_between_accounts(&Id::new(text), owner, filing),
+                };
+                match sent {
+                    Ok(arrived) => Filed::Transferred(arrived),
+                    Err(StoreError::Disconnected) => hold_filing(folder, summary, uid, filing)?,
+                    Err(other) => return Err(other),
+                }
+            }
             false => {
-                send_held_first(folder, summary, uid)?;
-                let sent = match waits_for_upload(summary, uid) {
-                    // The server does not have the message yet. The filing
-                    // waits on the row until the upload lands.
+                send_waiting_first(folder, summary, uid, held)?;
+                let sent = match unsent {
                     true => Err(StoreError::Disconnected),
                     false => store.file_message(&Id::new(text), owner, filing),
                 };
@@ -604,29 +619,31 @@ unsafe fn waits_for_upload(summary: *mut CamelFolderSummary, uid: &CStr) -> bool
     }
 }
 
-/// Sends a filing into a different account that the row still holds, before
-/// a new filing of the same row.
+/// Sends the filing that the row still holds, before a new filing of the same
+/// row. `only_here` tells if no other row carries that filing.
 ///
-/// Only the row carries such a filing ([`Filed::Held`]). A new filing writes
-/// over it, and a move takes the row away, so the held one goes first. While
-/// the store has no connection, the new filing is refused.
+/// Two filings are only on this row: one into a different account
+/// ([`Filed::Held`]), and one queued before the upload of the message. A new
+/// filing writes over it, and a move takes the row away, so the waiting one
+/// goes first. While the store has no connection, the new filing is refused.
 ///
-/// A held move that lands takes the message out of this account. The new
+/// A waiting move that lands takes the message out of this mailbox. The new
 /// filing then has no message, and the caller removes the row.
 ///
 /// # Safety
 ///
 /// `folder` must point at a live `JmapFolder` and `summary` at its summary.
-unsafe fn send_held_first(
+unsafe fn send_waiting_first(
     folder: *mut CamelFolder,
     summary: *mut CamelFolderSummary,
     uid: &CStr,
+    only_here: impl Fn(&Filing) -> bool,
 ) -> Result<(), StoreError> {
     // SAFETY: the contract above. `Owned` releases the reference of the row.
     let holds = || unsafe {
         Owned::from_raw(camel_folder_summary_get(summary, uid.as_ptr()))
             .and_then(|info| pending_filing(info.as_ptr()))
-            .is_some_and(|waiting| waiting.other_account().is_some())
+            .is_some_and(|waiting| only_here(&waiting))
     };
     if !holds() {
         return Ok(());
@@ -712,6 +729,9 @@ unsafe fn hold_filing(
 /// first filing started on (named by [`Filing::out_of_mailbox`] for a move,
 /// [`Filing::copy_source`] for a copy) gets the combined filing instead.
 ///
+/// A row that waits for its own upload takes one filing. A second, different
+/// one is refused, because no destination row carries the first.
+///
 /// `held_over` is [`file_message`]'s own settle failure, carried here so a
 /// rechain can refuse it before it rewrites the other row: see
 /// [`file_message`]'s doc comment for why.
@@ -733,7 +753,17 @@ unsafe fn queue_filing(
         return Ok(Filed::NoOp);
     };
     // SAFETY: `info` is a live row for as long as this function holds it.
-    let waiting = unsafe { pending_filing(info.as_ptr()) };
+    let (waiting, unsent) = unsafe {
+        (
+            pending_filing(info.as_ptr()),
+            pending_append(info.as_ptr()).is_some(),
+        )
+    };
+    // The first destination of an unsent append has no row, so only this row
+    // carries the first filing. A second one must not write over it.
+    if unsent && waiting.as_ref().is_some_and(|first| first != filing) {
+        return Err(StoreError::Disconnected);
+    }
     if let Some(waiting) = waiting
         // SAFETY: `folder` is a live folder by the contract above.
         && unsafe { arrived_here(folder, &waiting) }
