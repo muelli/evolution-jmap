@@ -29,7 +29,7 @@ pub mod patch;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use jmap_client::{ChangeSet, Client, expect_updated};
+use jmap_client::{ChangeSet, Client, expect_destroyed, expect_updated};
 use jmap_ical::{
     creation_metadata, event_to_ical_with_attachments, ical_to_event, maps_recurrence_rule,
     maps_time_zone, prune_time_zones, read_occurrences, unstateable_until,
@@ -1166,13 +1166,37 @@ impl CalSync {
     /// sends no CANCEL itself. RFC 5546 3.2.5 requires the CANCEL, and the EDS
     /// CalDAV backend also sends it (`Schedule-Reply`, RFC 6638 8.1, is for guests).
     pub fn remove_component_with(&self, uid: &str, itip: Itip) -> Result<(), SyncError> {
+        self.remove_read(uid, itip, true)
+    }
+
+    /// One try of [`CalSync::remove_component_with`]: read the event, then destroy it
+    /// with `ifInState` of the read (RFC 8620 5.3). On `stateMismatch` with `retry`, read again.
+    ///
+    /// The condition keeps an event that another client adds to a second calendar after the read.
+    fn remove_read(&self, uid: &str, itip: Itip, retry: bool) -> Result<(), SyncError> {
+        let received = matches!(itip, Itip::Received { .. });
+        let read = match self.fetch_with_state(uid) {
+            Ok(read) => Some(read),
+            Err(SyncError::NotFound(_)) if !received => None,
+            Err(error) if received || (itip == Itip::Suppress && self.server_schedules) => {
+                return Err(error);
+            }
+            // As before the condition: an event that does not read is destroyed with no condition.
+            Err(_) => None,
+        };
         let schedule = match itip {
-            Itip::Suppress if self.server_schedules => self.organises(uid)?,
+            Itip::Suppress if self.server_schedules => match &read {
+                Some((event, _)) => self.organises_event(event)?,
+                None => false,
+            },
             // A received CANCEL (RFC 5546 has no answer to it) or a declined
             // invitation, whose answer the calendar backend sent before.
             Itip::Received { .. } => {
                 let own = self.own_addresses()?;
-                if organised_here(&self.fetch(uid)?, &own) {
+                if read
+                    .as_ref()
+                    .is_some_and(|(event, _)| organised_here(event, &own))
+                {
                     return Err(SyncError::OwnMeeting);
                 }
                 false
@@ -1188,14 +1212,22 @@ impl CalSync {
             schedule,
             "removing calendar event"
         );
-        if let Some(left) = self.leave_other_calendars(uid) {
-            return left;
+        let mut set =
+            SetRequest::<CalendarEvent>::new(self.account_id.clone()).destroy(Id::from(uid));
+        if let Some((event, state)) = read {
+            if let Some(left) = self.leave_other_calendars(uid, &event) {
+                return left;
+            }
+            set = set.if_in_state(state);
         }
-        match self
+        let outcome = self
             .client
-            .event_destroy_with_scheduling(&self.account_id, &Id::from(uid), schedule)
-        {
+            .event_set_with_scheduling(&set, schedule)
+            .and_then(|response| expect_destroyed(&response, &Id::from(uid)));
+        match outcome {
             Ok(()) => Ok(()),
+            // Another client changed an event after the read: it can be in a second calendar now.
+            Err(error) if retry && error.is_state_mismatch() => self.remove_read(uid, itip, false),
             // RFC 8620 5.3: the event is gone already, as the user wanted. A
             // local iCalendar UID of an event that the server holds stays an error.
             Err(jmap_client::Error::Set(refusal))
@@ -1224,11 +1256,14 @@ impl CalSync {
     }
 
     /// Takes the event `uid` out of this calendar only, when another calendar
-    /// also holds it. `None` when no other calendar holds it, or when the read
-    /// fails: then the caller destroys the event.
-    fn leave_other_calendars(&self, uid: &str) -> Option<Result<(), SyncError>> {
-        let event = self.fetch(uid).ok()?;
-        match self.leave_calendar_of(uid, &event)? {
+    /// also holds it. `None` when no other calendar holds it in `event`, the read
+    /// of the caller: then the caller destroys the event.
+    fn leave_other_calendars(
+        &self,
+        uid: &str,
+        event: &CalendarEvent,
+    ) -> Option<Result<(), SyncError>> {
+        match self.leave_calendar_of(uid, event)? {
             // Another client took the event out of the other calendar after
             // the read, so the patch left it in no calendar. Read again.
             Err(SyncError::Client(jmap_client::Error::Set(refusal)))
@@ -1273,16 +1308,6 @@ impl CalSync {
                     SyncError::from(error)
                 }),
         )
-    }
-
-    /// Whether this account organises the event `uid`. False when the server does not have it.
-    fn organises(&self, uid: &str) -> Result<bool, SyncError> {
-        let event = match self.fetch(uid) {
-            Ok(event) => event,
-            Err(SyncError::NotFound(_)) => return Ok(false),
-            Err(error) => return Err(error),
-        };
-        self.organises_event(&event)
     }
 
     /// Whether this account organises `event`.
