@@ -567,7 +567,13 @@ unsafe fn file_message(
             },
             false => {
                 send_held_first(folder, summary, uid)?;
-                match store.file_message(&Id::new(text), owner, filing) {
+                let sent = match waits_for_upload(summary, uid) {
+                    // The server does not have the message yet. The filing
+                    // waits on the row until the upload lands.
+                    true => Err(StoreError::Disconnected),
+                    false => store.file_message(&Id::new(text), owner, filing),
+                };
+                match sent {
                     Ok(()) => Filed::Landed,
                     Err(StoreError::Disconnected) => {
                         queue_filing(folder, summary, uid, filing, held_over)?
@@ -582,6 +588,19 @@ unsafe fn file_message(
             return Err(StoreError::Disconnected);
         }
         Ok(filed)
+    }
+}
+
+/// Whether the row waits for its own upload, so its uid is a local one.
+///
+/// # Safety
+///
+/// `summary` must point at a live `CamelFolderSummary`.
+unsafe fn waits_for_upload(summary: *mut CamelFolderSummary, uid: &CStr) -> bool {
+    // SAFETY: the contract above. `Owned` releases the reference of the row.
+    unsafe {
+        Owned::from_raw(camel_folder_summary_get(summary, uid.as_ptr()))
+            .is_some_and(|info| pending_append(info.as_ptr()).is_some())
     }
 }
 
@@ -1066,6 +1085,11 @@ pub(crate) unsafe fn replay_filing(
     let Some(filing) = (unsafe { pending_filing(info.as_ptr()) }) else {
         return Replay::nothing();
     };
+    // The upload did not land, so the server has no message to file.
+    // SAFETY: as above.
+    if unsafe { pending_append(info.as_ptr()) }.is_some() {
+        return Replay::nothing();
+    }
     let Ok(text) = uid.to_str() else {
         return Replay::nothing();
     };
