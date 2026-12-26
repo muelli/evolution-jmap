@@ -83,6 +83,8 @@ mod common;
 
 use std::collections::BTreeMap;
 use std::ffi::{CStr, CString};
+use std::path::PathBuf;
+use std::process::Command;
 use std::ptr;
 use std::sync::mpsc::channel;
 use std::thread;
@@ -2375,6 +2377,46 @@ fn a_notfound_copy_from_a_server_that_still_lists_the_message_comes_back_on_refr
         "a full listing, forced by the cleared state, must bring back a row \
          the server still lists"
     );
+}
+
+/// The same server, and a process that is killed after the refusal. A copy of
+/// the directory is what the disk holds at the kill. If it holds the old state
+/// and no row, no later delta names the message, and it stays away.
+#[test]
+fn a_row_that_a_notfound_answer_removed_comes_back_after_a_kill() {
+    let fixture = Fixture::seeded_with(1, MockServer::builder().email_update_always_not_found());
+    fixture.list_folders();
+    save_summary(fixture.inbox);
+
+    assert!(!fixture.transfer(&[fixture.uid()], true).ok);
+    assert!(listed(fixture.inbox).is_empty());
+    let mut killed = fixture.account.directory().into_os_string();
+    killed.push("-killed");
+    let killed = PathBuf::from(killed);
+    let _ = std::fs::remove_dir_all(&killed);
+    let copied = Command::new("cp")
+        .arg("-a")
+        .arg(fixture.account.directory())
+        .arg(&killed)
+        .status()
+        .expect("cp starts");
+    assert!(copied.success());
+
+    let restarted = Account::open_at(killed);
+    let client = Client::connect(fixture.server.origin(), Credentials::none()).expect("connected");
+    restarted.connect(MailSync::new(client, fixture.server.account_id()));
+    let inbox = open(&restarted, "Inbox");
+    let mut error: *mut GError = ptr::null_mut();
+    // SAFETY: a live folder of ours, an out-parameter that is writable and
+    // NULL, and the reference that `open` gave.
+    let uids = unsafe {
+        let refreshed = camel_folder_refresh_info_sync(inbox, ptr::null_mut(), &mut error);
+        assert_ne!(refreshed, GFALSE, "the inbox would not refresh");
+        let uids = listed(inbox);
+        g_object_unref(inbox.cast());
+        uids
+    };
+    assert_eq!(uids, vec![fixture.uid().to_string()]);
 }
 
 /// Taking the row away settles what the next listing of the folder would
