@@ -44,7 +44,8 @@
 //! refuses: the message cannot shrink between retries, so retrying it on
 //! every reconnect would fail this folder's whole synchronise forever, with
 //! no way for the user to give up on the draft. Any other refusal keeps the
-//! row queued, because it may be transient.
+//! row queued, because it may be transient. Bytes that do not read keep the
+//! row queued too. A row whose bytes are gone leaves at the next refresh.
 //!
 //! [`Error::TooLarge`]: jmap_client::Error::TooLarge
 //! [`Client::upload_blob`]: jmap_client::Client::upload_blob
@@ -80,6 +81,8 @@ use crate::message_info::{
     clear_pending_write, new_pending_append_row, pending_append, row_keywords, set_pending_append,
     set_server_keywords, synthetic_uid,
 };
+use crate::pending_append_cache::Unreadable;
+use crate::summary::clear_summary_state;
 use jmap_backend_core::mime::{Unwritable, write_message};
 
 /// Installs the folder's append vfunc on a class whose first member is a
@@ -333,17 +336,27 @@ pub(crate) unsafe fn replay_append(
         return Err(StoreError::Disconnected);
     };
     let owner = jmap_folder.and_then(JmapFolder::owner);
-    let Some(source) = cache.load(text) else {
-        // The bytes are gone, which only a damaged cache directory can cause:
-        // retrying forever cannot fix a missing file. Give up quietly, the
-        // same restraint `push_row` already applies to a message another
-        // client destroyed.
-        // SAFETY: `info` is still the live row.
-        unsafe {
-            set_pending_append(info.as_ptr(), None);
-            clear_pending_write(info.as_ptr());
+    let source = match cache.load(text) {
+        Ok(Some(source)) => source,
+        Ok(None) => {
+            // A crash after the upload, or a damaged cache directory. A retry
+            // cannot help. No delta names the local uid, so forget the state:
+            // the next refresh lists the mailbox in full and removes the row.
+            tracing::warn!(uid = text, "a queued append has no bytes, it gave up");
+            // SAFETY: `info` is still the live row, and `summary` is live.
+            unsafe {
+                set_pending_append(info.as_ptr(), None);
+                clear_pending_write(info.as_ptr());
+                clear_summary_state(summary);
+            }
+            return Ok(None);
         }
-        return Ok(None);
+        Err(Unreadable(reason)) => {
+            // These bytes are the only copy of the message. The row keeps its
+            // marks, so the next synchronise tries again.
+            tracing::warn!(uid = text, reason, "a queued append did not read, it waits");
+            return Ok(None);
+        }
     };
 
     // SAFETY: `info` is still the live row.

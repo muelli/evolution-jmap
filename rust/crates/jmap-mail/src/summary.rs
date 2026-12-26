@@ -408,6 +408,7 @@ pub unsafe fn set_summary_state(summary: *mut CamelFolderSummary, state: State) 
 /// since, so it lists the mailbox in full and reconciles the rows against
 /// what the server actually has.
 ///
+/// Also used for a queued append whose bytes are gone (`crate::append`).
 /// Used after a filing the server refused with `notFound`: the row left is
 /// removed on this folder's own say-so, not on a listing, so a hostile or
 /// buggy server that still lists the message would otherwise leave that row
