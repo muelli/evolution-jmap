@@ -419,11 +419,10 @@ unsafe extern "C" fn get_changes_sync(
     // EDS calls this with the cache write lock held, and holds it until the refresh ends.
     held_updates::start(meta_backend as usize);
     // SAFETY: as `connect_sync`.
-    let relist = unsafe { instance(meta_backend) }
-        .is_some_and(|backend| backend.relist.swap(false, Ordering::AcqRel));
-    let mut list_instead = relist;
-    // SAFETY: as `connect_sync`.
     unsafe {
+        let relist = instance(meta_backend)
+            .is_some_and(|backend| backend.relist.swap(false, Ordering::AcqRel));
+        let mut list_instead = relist;
         let reported = if relist {
             tracing::debug!("a reconcile failed; listing the address book instead of the changes");
             GTRUE
