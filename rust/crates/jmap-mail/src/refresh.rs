@@ -235,7 +235,17 @@ pub(crate) unsafe extern "C" fn refresh_info_sync(
             // claimed one it had not applied yet would, if the process died in
             // between, come back holding the older rows and asking for changes
             // since the newer state — and never hear about the ones in between.
-            set_summary_state(summary, state);
+            //
+            // A row whose delete failed on disk is still in the folder. With no
+            // state, the next refresh lists the mailbox in full and removes it.
+            if changes.kept().is_empty() {
+                set_summary_state(summary, state);
+            } else {
+                tracing::warn!(
+                    rows = changes.kept().len(),
+                    "could not remove rows from the cache, the next refresh lists the mailbox"
+                );
+            }
             if rewrites_rows {
                 // The disk has no state now. Without a save, a crash before
                 // Camel saves makes the next start list the mailbox in full.
