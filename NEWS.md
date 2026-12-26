@@ -18,6 +18,11 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   the access that you change is written.
 - A message that you undeleted while Evolution expunged the folder was
   deleted on the server all the same. Now it stays.
+- When you saved a contact during a refresh of the address book and the
+  server did not answer the read after the save, Evolution kept the copy
+  of your save. A change by another client to that contact did not show
+  until the contact changed again. Now the next refresh reads the whole
+  address book.
 - A very large `COUNT` or `BYDAY` number in the time zone rule of an
   invitation no longer overflows. Before, the time of the event could be
   wrong by the offset of that rule.
