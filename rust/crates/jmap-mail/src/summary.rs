@@ -109,12 +109,13 @@ use std::sync::Mutex;
 
 use eds_sys::compat::{CamelSummaryFolderRecord, summary_dup_uids, summary_free_uids};
 use eds_sys::{
-    CamelFolder, CamelFolderSummary, CamelFolderSummaryClass, CamelMessageInfo,
-    camel_folder_summary_add, camel_folder_summary_check_uid, camel_folder_summary_count,
-    camel_folder_summary_get, camel_folder_summary_get_type, camel_folder_summary_load,
-    camel_folder_summary_lock, camel_folder_summary_remove_uid, camel_folder_summary_touch,
-    camel_folder_summary_unlock, camel_folder_take_folder_summary, camel_message_info_clone,
-    camel_message_info_get_folder_flagged, camel_message_info_set_folder_flagged,
+    CAMEL_MESSAGE_DELETED, CamelFolder, CamelFolderSummary, CamelFolderSummaryClass,
+    CamelMessageInfo, camel_folder_summary_add, camel_folder_summary_check_uid,
+    camel_folder_summary_count, camel_folder_summary_get, camel_folder_summary_get_type,
+    camel_folder_summary_load, camel_folder_summary_lock, camel_folder_summary_remove_uid,
+    camel_folder_summary_touch, camel_folder_summary_unlock, camel_folder_take_folder_summary,
+    camel_message_info_clone, camel_message_info_get_folder_flagged, camel_message_info_set_dirty,
+    camel_message_info_set_flags, camel_message_info_set_folder_flagged,
     camel_util_bdata_get_number, camel_util_bdata_get_string, camel_util_bdata_put_number,
     camel_util_bdata_put_string,
 };
@@ -135,7 +136,7 @@ use crate::changes::Changes;
 use crate::folder_info::{c_string, sanitized};
 use crate::message_info::{
     clear_pending_write, message_info_type, new_message_info, pending_append, pending_filing,
-    update_listed_columns, update_message_info,
+    set_pending_filing, update_listed_columns, update_message_info,
 };
 
 /// The format number of the stored header. Increase it when the meaning of the
@@ -289,14 +290,32 @@ pub unsafe fn summary_origin(summary: *mut CamelFolderSummary) -> Option<String>
     recorded.origin.clone()
 }
 
+/// The result of [`adopt_origin`].
+pub enum Adopted {
+    /// The rows are from this origin.
+    Same,
+    /// The rows were from a different origin and are gone. The folder must
+    /// emit these removals.
+    Replaced(Changes),
+    /// Rows from a different origin are still there, because the cache refused
+    /// the removal or did not load. The caller must send nothing for a row.
+    Refused(Changes),
+}
+
 /// Makes `origin` the origin of the rows, and removes the rows of a different
-/// origin. Returns the removals for the folder to emit.
+/// origin.
 ///
-/// The origin names the server and the account (see [`crate::origin`]). An `Email` id is unique only in one account of one server. Two servers
-/// can give the same id to different messages. A row keeps its immutable
-/// columns at each refresh, so a row from the old server keeps its subject
-/// under the id of a different message. Thus a change of origin removes all
-/// rows and the state, and the next listing builds the rows again.
+/// The origin names the server and the account (see [`crate::origin`]). An
+/// `Email` id is unique only in one account of one server. Two servers can give
+/// the same id to different messages. A row keeps its immutable columns at each
+/// refresh, so a row from the old server keeps its subject under the id of a
+/// different message. A change that waits on such a row would go to that
+/// message. Thus a change of origin removes all rows and the state, and the
+/// next listing builds the rows again. Only a message that waits for its own
+/// upload stays, because no server has it.
+///
+/// If a row stays, the summary keeps the old origin, and the next call tries
+/// again.
 ///
 /// A summary with no origin adopts `origin` and keeps its rows. Such a summary
 /// was written before the header had an origin, and its rows are most likely
@@ -305,39 +324,78 @@ pub unsafe fn summary_origin(summary: *mut CamelFolderSummary) -> Option<String>
 /// # Safety
 ///
 /// `summary` must be NULL or point at a live `CamelFolderSummary`.
-pub unsafe fn adopt_origin(summary: *mut CamelFolderSummary, origin: &str) -> Changes {
-    let mut changes = Changes::new();
+pub unsafe fn adopt_origin(summary: *mut CamelFolderSummary, origin: &str) -> Adopted {
     // SAFETY: the contract above, and `borrow` checks the type.
     let Some(slot) = (unsafe { JmapSummary::borrow(summary) }).and_then(|s| s.state.get()) else {
-        return changes;
+        return Adopted::Same;
+    };
+    let recorded = || {
+        slot.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     };
     // SAFETY: the summary is live and of this type, by the borrow above. The
-    // summary lock is recursive, and the row removal takes it again.
+    // summary lock is recursive, and the row removal takes it again. No call
+    // into Camel runs while `recorded` is locked.
     unsafe {
         camel_folder_summary_lock(summary);
-        let replaced = {
-            let mut recorded = slot
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            match recorded.origin.as_deref() {
-                Some(known) if crate::origin::same(known, origin) => None,
-                known => {
-                    let replaced = known.is_some();
-                    if replaced {
-                        recorded.state = None;
-                    }
-                    recorded.origin = Some(origin.to_owned());
-                    Some(replaced)
+        let (known, not_loaded) = {
+            let recorded = recorded();
+            (recorded.origin.clone(), recorded.not_loaded)
+        };
+        let adopted = match known {
+            Some(known) if crate::origin::same(&known, origin) => Adopted::Same,
+            None => {
+                recorded().origin = Some(origin.to_owned());
+                camel_folder_summary_touch(summary);
+                Adopted::Same
+            }
+            Some(_) => {
+                recorded().state = None;
+                let changes = remove_foreign_rows(summary);
+                camel_folder_summary_touch(summary);
+                if not_loaded || !changes.kept().is_empty() {
+                    tracing::warn!("could not remove the rows of another server from the cache");
+                    Adopted::Refused(changes)
+                } else {
+                    recorded().origin = Some(origin.to_owned());
+                    Adopted::Replaced(changes)
                 }
             }
         };
-        if replaced == Some(true) {
-            remove_absent(summary, &BTreeSet::new(), &mut changes);
-        }
-        if replaced.is_some() {
-            camel_folder_summary_touch(summary);
-        }
         camel_folder_summary_unlock(summary);
+        adopted
+    }
+}
+
+/// Removes each row, except a message that waits for its own upload. Such a row
+/// loses its queued filing, because the filing names mailboxes of the old server.
+///
+/// # Safety
+///
+/// `summary` must be live and locked.
+unsafe fn remove_foreign_rows(summary: *mut CamelFolderSummary) -> Changes {
+    let mut changes = Changes::new();
+    // SAFETY: the contract above. `row_uids` copies the uids, and `Owned`
+    // releases the reference of each row.
+    unsafe {
+        for uid in row_uids(summary) {
+            let key = c_string(&uid);
+            if let Some(info) = Owned::from_raw(camel_folder_summary_get(summary, key.as_ptr()))
+                && pending_append(info.as_ptr()).is_some()
+            {
+                if pending_filing(info.as_ptr()).is_some() {
+                    set_pending_filing(info.as_ptr(), None);
+                    // A queued move hides the row.
+                    camel_message_info_set_flags(info.as_ptr(), CAMEL_MESSAGE_DELETED, 0);
+                    camel_message_info_set_dirty(info.as_ptr(), GTRUE);
+                    changes.change(&uid);
+                }
+            } else if remove_uid(summary, key.as_ptr()) {
+                changes.remove(&uid);
+            } else {
+                changes.keep(&uid);
+            }
+        }
     }
     changes
 }

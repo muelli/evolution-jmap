@@ -136,6 +136,7 @@ use crate::folder::{JmapFolder, parent_store};
 use crate::message_info::{
     pending_append, pending_filing, row_keywords, server_keywords, set_server_keywords,
 };
+use crate::refresh::{Origin, settle_origin};
 use crate::summary::remove_settled_row;
 use crate::transfer::replay_filing;
 
@@ -180,6 +181,10 @@ unsafe extern "C" fn synchronize_sync(
                     &StoreError::NoFolder(name_of(folder)),
                     StoreError::to_gerror,
                 );
+            }
+
+            if matches!(settle_origin(folder, summary), Origin::Unsettled) {
+                return GTRUE;
             }
 
             let mut failure = None;
