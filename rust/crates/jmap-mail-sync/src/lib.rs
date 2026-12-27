@@ -2078,18 +2078,15 @@ impl MailSync {
     /// `Email/get`, because one `Email/get` cannot take the ids of a large
     /// mailbox. The first query alone decides what the listing has.
     ///
-    /// A server that takes fewer calls in one request gives only the state here.
+    /// A server that takes fewer calls in one request, or that limits the rate of
+    /// these calls, gives only the state here.
     fn first_page(
         &self,
         account: &Id,
         filter: &Filter<EmailQueryFilter>,
     ) -> Result<FirstPage, SyncError> {
         if !self.client.takes_calls_in_one_request(4) {
-            return Ok(FirstPage {
-                state: self.client.email_state(account)?,
-                query: None,
-                emails: Vec::new(),
-            });
+            return self.state_alone(account);
         }
 
         let mut state = GetRequest::ids(account.clone(), std::iter::empty::<Id>());
@@ -2120,8 +2117,14 @@ impl MailSync {
             .map(|answer| (answer.call_id.clone(), answer))
             .collect();
 
-        let state: GetResponse<Email> = answer_to(&mut answers, &calls[0], "Email/get")?;
-        let query = answer_to(&mut answers, &calls[1], "Email/query")?;
+        let state = answer_to::<GetResponse<Email>>(&mut answers, &calls[0], "Email/get");
+        let query = answer_to(&mut answers, &calls[1], "Email/query");
+        let (state, query) = match (state, query) {
+            (Err(error), _) | (_, Err(error)) if is_rate_limit(&error) => {
+                return self.state_alone(account);
+            }
+            (state, query) => (state?, query?),
+        };
         let emails = answer_to(&mut answers, &calls[3], "Email/get")
             .map(|response: GetResponse<Email>| response.list)
             .unwrap_or_else(|error| {
@@ -2133,6 +2136,16 @@ impl MailSync {
             state: state.state,
             query: Some(query),
             emails,
+        })
+    }
+
+    /// A [`FirstPage`] with only the state. The client waits and tries a single
+    /// call again when the server limits the rate.
+    fn state_alone(&self, account: &Id) -> Result<FirstPage, SyncError> {
+        Ok(FirstPage {
+            state: self.client.email_state(account)?,
+            query: None,
+            emails: Vec::new(),
         })
     }
 
@@ -2176,10 +2189,15 @@ impl MailSync {
     }
 
     /// Gets all pages of `Email/query` for `filter` under `account`, oldest
-    /// first. It stops when the server does not report a limit, or returns
-    /// an empty page. It fails when the ids go past the id budget of the
-    /// client, or do not agree with the `total` of the server. EDS removes
-    /// each cached message that a partial list does not have.
+    /// first. It stops when the server does not report a limit, or has no
+    /// more ids. It fails when the ids go past the id budget of the client, or
+    /// do not agree with the `total` of the server. EDS removes each cached
+    /// message that a partial list does not have.
+    ///
+    /// Each page starts at the last id of the page before it. When another
+    /// client removes messages between two pages, the later messages move
+    /// forward. A page with no known id can thus come after a gap, and this
+    /// function goes back until a page has one.
     ///
     /// `first` is the answer for the first page, if the caller has it.
     fn paged_query(
@@ -2189,7 +2207,11 @@ impl MailSync {
         mut first: Option<QueryResponse>,
     ) -> Result<Vec<Id>, SyncError> {
         let mut ids: Vec<Id> = Vec::new();
+        let mut known: HashSet<Id> = HashSet::new();
         let mut budget = self.client.id_budget();
+        let mut position = 0;
+        let mut overlaps = false;
+        let mut step_back = 1;
 
         for _ in 0..MAX_QUERY_PAGES {
             let response = match first.take() {
@@ -2198,31 +2220,53 @@ impl MailSync {
                     let arguments = self.client.single_call(
                         &[CAPABILITY_CORE, CAPABILITY_MAIL],
                         "Email/query",
-                        &query_at(account, &filter, ids.len()),
+                        &query_at(account, &filter, position),
                     )?;
                     serde_json::from_value(arguments).map_err(jmap_client::Error::from)?
                 }
             };
-            let capped = response.limit.is_some();
-            let answered = !response.ids.is_empty();
-            // Each id costs memory, also when a page repeats it.
-            if !response.ids.iter().all(|id| budget.charge(id.as_str())) {
-                return Err(SyncError::protocol(
-                    "Email/query reports more ids than the budget for one sync",
-                ));
+            let count = response.ids.len();
+            if overlaps && !response.ids.iter().any(|id| known.contains(id)) {
+                step_back = (step_back * 2).max(count);
+                position = position.saturating_sub(step_back);
+                overlaps = position > 0;
+                continue;
             }
-            ids.extend(response.ids);
-            // No limit: all remaining ids are in this page. A limited empty
-            // page: no ids remain.
-            if !capped || !answered {
+            step_back = 1;
+            let end = position + count;
+
+            for id in response.ids {
+                if known.contains(&id) {
+                    continue;
+                }
+                if !budget.charge(id.as_str()) {
+                    return Err(SyncError::protocol(
+                        "Email/query reports more ids than the budget for one sync",
+                    ));
+                }
+                // Only a further page needs the known ids.
+                if response.limit.is_some() {
+                    known.insert(id.clone());
+                }
+                ids.push(id);
+            }
+            // No limit: all remaining ids are in this page. A limited page with
+            // no id after the last known one: no ids remain.
+            let complete = match response.limit {
+                None => true,
+                Some(limit) => count == 0 || (overlaps && count == 1 && limit > 1),
+            };
+            if complete {
                 return match response.total {
-                    Some(total) if total != ids.len() as u64 => Err(SyncError::protocol(format!(
-                        "Email/query gave {} ids, but reports a total of {total}",
-                        ids.len()
+                    Some(total) if total != end as u64 => Err(SyncError::protocol(format!(
+                        "Email/query gave {end} ids, but reports a total of {total}"
                     ))),
                     _ => Ok(ids),
                 };
             }
+            // A page of one id cannot have the last known id and a new one.
+            overlaps = count > 1;
+            position = if overlaps { end - 1 } else { end };
         }
         Err(SyncError::protocol(
             "Email/query never stopped reporting a limited answer",
@@ -2273,6 +2317,11 @@ fn query_at(
     request.position = position as i64;
     request.calculate_total = true;
     request
+}
+
+/// Whether the server refused a call because of too many calls (RFC 8620 §3.6.1).
+fn is_rate_limit(error: &jmap_client::Error) -> bool {
+    matches!(error, jmap_client::Error::Method(error) if error.error_type == "limit")
 }
 
 /// Takes the answer to `call_id` out of `answers` and parses it.
