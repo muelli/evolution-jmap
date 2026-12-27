@@ -8,6 +8,11 @@
 # throwaway repository, both clean and with an uncommitted change.
 set -euo pipefail
 
+# A git hook in a linked worktree exports GIT_DIR. Without this, the commands
+# below change the real repository.
+# shellcheck disable=SC2046 # One word for each variable name.
+unset $(git rev-parse --local-env-vars)
+
 here="$(cd "$(dirname "$0")" && pwd)"
 script="$here/../../ci/flatpak-commit.sh"
 
