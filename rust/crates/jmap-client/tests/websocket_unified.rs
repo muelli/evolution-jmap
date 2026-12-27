@@ -474,6 +474,58 @@ fn unified_push_drop_connection_and_cancel_flag_work_for_backend_supervisors() {
 }
 
 #[test]
+fn a_new_socket_for_a_new_token_is_reported_as_a_reconnect() {
+    let server = MockServer::builder()
+        .with_websocket()
+        .bearer_token("token-v1")
+        .start();
+    let client = Client::builder()
+        .websocket_config(fast_ws_config())
+        .connect(server.origin(), Credentials::bearer("token-v1"))
+        .expect("connect");
+    let sub = client.unified_push(&["Email"]).expect("start unified push");
+    let next = || sub.recv_item_timeout(Duration::from_secs(5));
+    let mode = |reconnects| UnifiedPushItem::ModeChanged {
+        mode: TransportMode::WebSocket,
+        push_state: None,
+        ws_reconnects: reconnects,
+    };
+    assert_eq!(next(), Some(mode(0)));
+
+    server.set_bearer_token("token-v2");
+    client.set_credentials(Credentials::bearer("token-v2"));
+    assert_eq!(next(), Some(mode(1)));
+}
+
+#[test]
+fn the_canceller_wakes_the_receiver() {
+    let server = MockServer::builder().with_websocket().start();
+    let client = Client::builder()
+        .websocket_config(fast_ws_config())
+        .connect(server.origin(), Credentials::none())
+        .expect("connect");
+    let mut sub = client.unified_push(&["Email"]).expect("start unified push");
+    server.wait_for_websocket_push_subscriber(Duration::from_secs(5));
+
+    let cancel = sub.canceller();
+    let start = Instant::now();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(Duration::from_millis(100));
+            cancel();
+        });
+        assert_eq!(sub.recv_timeout(Duration::from_secs(10)), None);
+    });
+    assert!(sub.cancel_flag().is_cancelled());
+    sub.stop();
+    assert!(
+        start.elapsed() < Duration::from_secs(5),
+        "a thread slept through the cancel: {:?}",
+        start.elapsed()
+    );
+}
+
+#[test]
 #[ignore = "needs a real JMAP server; see docs/manual-test-live-server.md"]
 fn live_websocket_vs_http_request_latency() {
     use jmap_proto::mail::Mailbox;

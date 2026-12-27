@@ -29,8 +29,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   object and read it back in the same request.
 - `Client::contact_list` and `Client::event_list` give a `Listing`: the state, all ids
   and all objects that match a filter. A short list needs one request.
+- `UnifiedPushSubscription::canceller` gives a closure that cancels the
+  subscription and wakes its receiver, which gets `UnifiedPushItem::Cancelled`.
 
 ### Changed
+- An idle WebSocket connection and its push subscription sleep until something
+  happens. Before, their threads woke 67 times each second.
+- `UnifiedPushItem::ModeChanged` also reports a new WebSocket that replaces an
+  open one, for example after a new token.
 - `Client::contact_get` and `Client::event_get` put an object that does not
   parse or has no `id` in `GetResponse::invalid`. Before, one such object made
   the call fail or was in `list`. `event_get` also puts an event there if the
