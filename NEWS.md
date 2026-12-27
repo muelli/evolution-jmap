@@ -28,6 +28,12 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   the old server could go to a different message on the new server. An
   expunge could delete that message. Now such a change is dropped. A message
   that waits for its upload stays, and goes to the new server.
+- When you added or changed a contact offline and the server refused it,
+  the upload stopped there each time, and your later changes did not go to
+  the server. When the picture was too large, your change was lost. Now
+  the change stays on your computer, a message gives the reason of the
+  server, and the other changes go on. You can correct the contact and
+  save it again.
 - When you deleted a contact or an event offline and the server refused
   the deletion, the upload stopped there each time. Your later changes did
   not go to the server, and changes from the server did not arrive. Now the

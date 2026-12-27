@@ -1,0 +1,234 @@
+// SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! Offline saves that the server refused, and that wait for the next upload.
+//!
+//! EDS stops the upload of the offline changes at an error that it does not
+//! know, and then asks for no changes. Thus a backend reports a refused save
+//! as done, and notes it here. At the end of the upload, EDS marks each row of
+//! the cache as synchronised. [`mark_pending_again`] corrects the noted rows,
+//! so that the next upload tries them again.
+//!
+//! The notes are in a key of the cache, so they survive a crash.
+
+use std::cell::Cell;
+use std::ptr;
+
+use eds_sys::{
+    E_CACHE_LOCK_WRITE, E_CACHE_UNLOCK_COMMIT, E_OFFLINE_STATE_LOCALLY_CREATED,
+    E_OFFLINE_STATE_LOCALLY_MODIFIED, E_OFFLINE_STATE_SYNCED, ECache, EOfflineState,
+    e_cache_dup_key, e_cache_get_offline_state, e_cache_lock, e_cache_set_key,
+    e_cache_set_offline_state, e_cache_unlock,
+};
+use glib_sys::GFALSE;
+use serde::{Deserialize, Serialize};
+
+use crate::error::cstring_lossy;
+use crate::marshal::take_string;
+
+const KEY: &std::ffi::CStr = c"jmap-refused-uploads";
+
+/// What a row of the cache waits for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Pending {
+    /// The server does not have the object.
+    Created,
+    /// The server has an earlier version of the object.
+    Modified,
+}
+
+impl Pending {
+    fn offline_state(self) -> EOfflineState {
+        match self {
+            Self::Created => E_OFFLINE_STATE_LOCALLY_CREATED,
+            Self::Modified => E_OFFLINE_STATE_LOCALLY_MODIFIED,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Refused {
+    uid: String,
+    pending: Pending,
+    reason: String,
+    /// Whether EDS can have marked the row as synchronised since the refusal.
+    parked: bool,
+}
+
+thread_local! {
+    static CLIENT_SAVES: Cell<u32> = const { Cell::new(0) };
+}
+
+/// Marks the saves of this thread as saves of a client until the drop.
+///
+/// A client gets the error of a refused save. An upload has no client.
+#[must_use]
+pub struct ClientSave(());
+
+impl ClientSave {
+    pub fn start() -> Self {
+        CLIENT_SAVES.set(CLIENT_SAVES.get() + 1);
+        Self(())
+    }
+
+    /// Whether this thread runs a save of a client.
+    pub fn runs() -> bool {
+        CLIENT_SAVES.get() > 0
+    }
+}
+
+impl Drop for ClientSave {
+    fn drop(&mut self) {
+        CLIENT_SAVES.set(CLIENT_SAVES.get() - 1);
+    }
+}
+
+/// What the row `uid` waits for, or `None` if it has no offline save.
+///
+/// # Safety
+///
+/// `cache` must be a live `ECache`.
+pub unsafe fn pending(cache: *mut ECache, uid: &str) -> Option<Pending> {
+    // SAFETY: the contract of this function.
+    let (state, notes) = unsafe { (offline_state(cache, uid), read(cache)) };
+    let parked = notes
+        .iter()
+        .find(|note| note.parked && note.uid == uid)
+        .map(|note| note.pending);
+    match state {
+        E_OFFLINE_STATE_LOCALLY_CREATED => Some(Pending::Created),
+        // An offline edit of a parked row makes the row "modified", also if the server never had it.
+        E_OFFLINE_STATE_LOCALLY_MODIFIED => parked.or(Some(Pending::Modified)),
+        E_OFFLINE_STATE_SYNCED => parked,
+        _ => None,
+    }
+}
+
+/// Notes that the server refused the offline save of `uid`.
+///
+/// Returns whether the user does not know `reason` yet, or `None` if the cache
+/// did not take the note. Then the caller must report the refused save as failed.
+///
+/// # Safety
+///
+/// As [`pending`].
+pub unsafe fn note(cache: *mut ECache, uid: &str, pending: Pending, reason: &str) -> Option<bool> {
+    let change = |notes: &mut Vec<Refused>| {
+        let earlier = notes.iter().position(|note| note.uid == uid);
+        let known = earlier.is_some_and(|index| notes.remove(index).reason == reason);
+        notes.push(Refused {
+            uid: uid.to_owned(),
+            pending,
+            reason: reason.to_owned(),
+            parked: true,
+        });
+        !known
+    };
+    // SAFETY: the contract of this function.
+    unsafe { update(cache, change) }
+}
+
+/// Removes the note of `uid`, because the server took the object or gave its own copy.
+///
+/// # Safety
+///
+/// As [`pending`].
+pub unsafe fn forget(cache: *mut ECache, uid: &str) {
+    // SAFETY: the contract of this function.
+    let stored = unsafe { update(cache, |notes| notes.retain(|note| note.uid != uid)) };
+    if stored.is_none() {
+        tracing::warn!(uid, "could not remove the note of a refused upload");
+    }
+}
+
+/// Gives each parked row its offline state back, and removes the notes of rows that wait no more.
+///
+/// Call this at the start of `get_changes_sync`, before EDS compares the cache
+/// with the server.
+///
+/// # Safety
+///
+/// As [`pending`].
+pub unsafe fn mark_pending_again(cache: *mut ECache) {
+    let mark = |note: &mut Refused| {
+        // SAFETY: the contract of this function.
+        let state = unsafe { offline_state(cache, &note.uid) };
+        let waits = matches!(
+            state,
+            E_OFFLINE_STATE_LOCALLY_CREATED | E_OFFLINE_STATE_LOCALLY_MODIFIED
+        );
+        if !note.parked {
+            return waits;
+        }
+        if !waits && state != E_OFFLINE_STATE_SYNCED {
+            return false;
+        }
+        let uid = cstring_lossy(&note.uid);
+        // SAFETY: a live cache and a NUL-terminated string.
+        let marked = unsafe {
+            e_cache_set_offline_state(
+                cache,
+                uid.as_ptr(),
+                note.pending.offline_state(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+            )
+        };
+        note.parked = marked == GFALSE;
+        true
+    };
+    // SAFETY: the contract of this function.
+    if unsafe { update(cache, |notes| notes.retain_mut(mark)) }.is_none() {
+        tracing::warn!("could not store the notes of the refused uploads");
+    }
+}
+
+/// Changes the notes under the write lock of the cache. `None` if the cache did not store them.
+///
+/// # Safety
+///
+/// As [`pending`].
+unsafe fn update<R>(cache: *mut ECache, change: impl FnOnce(&mut Vec<Refused>) -> R) -> Option<R> {
+    // SAFETY: a live cache. The lock is recursive, and this function always unlocks it.
+    unsafe {
+        e_cache_lock(cache, E_CACHE_LOCK_WRITE);
+        let earlier = read(cache);
+        let mut notes = earlier.clone();
+        let result = change(&mut notes);
+        let stored = notes == earlier || write(cache, &notes);
+        e_cache_unlock(cache, E_CACHE_UNLOCK_COMMIT);
+        stored.then_some(result)
+    }
+}
+
+/// # Safety
+///
+/// As [`pending`].
+unsafe fn read(cache: *mut ECache) -> Vec<Refused> {
+    // SAFETY: a live cache; the call gives an owned string or NULL.
+    let text = unsafe { take_string(e_cache_dup_key(cache, KEY.as_ptr(), ptr::null_mut())) };
+    text.and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+/// # Safety
+///
+/// As [`pending`].
+unsafe fn write(cache: *mut ECache, notes: &[Refused]) -> bool {
+    let Ok(text) = serde_json::to_string(notes) else {
+        return false;
+    };
+    let text = cstring_lossy(&text);
+    // SAFETY: a live cache and NUL-terminated strings.
+    unsafe { e_cache_set_key(cache, KEY.as_ptr(), text.as_ptr(), ptr::null_mut()) != GFALSE }
+}
+
+/// # Safety
+///
+/// As [`pending`].
+unsafe fn offline_state(cache: *mut ECache, uid: &str) -> EOfflineState {
+    let uid = cstring_lossy(uid);
+    // SAFETY: a live cache and a NUL-terminated string.
+    unsafe { e_cache_get_offline_state(cache, uid.as_ptr(), ptr::null_mut(), ptr::null_mut()) }
+}

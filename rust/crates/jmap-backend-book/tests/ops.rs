@@ -331,6 +331,7 @@ fn saving_a_new_contact_creates_it_under_the_identifier_the_server_assigns() {
             ptr::null(),
             &mut new_uid,
             ptr::null_mut(),
+            &mut None,
             &mut error,
         );
 
@@ -371,6 +372,7 @@ fn saving_an_existing_contact_patches_it_rather_than_adding_a_second() {
             ptr::null(),
             &mut new_uid,
             ptr::null_mut(),
+            &mut None,
             &mut error,
         );
 
@@ -409,6 +411,7 @@ fn an_edit_without_an_identifier_is_refused_rather_than_duplicating() {
             ptr::null(),
             &mut new_uid,
             ptr::null_mut(),
+            &mut None,
             &mut error,
         );
 
@@ -438,6 +441,7 @@ fn saving_no_contact_at_all_is_an_invalid_argument_not_a_panic() {
             ptr::null(),
             ptr::null_mut(),
             ptr::null_mut(),
+            &mut None,
             &mut error,
         );
 
@@ -747,6 +751,7 @@ fn save_edit(
             extra.as_ptr(),
             &mut new_uid,
             &mut new_extra,
+            &mut None,
             &mut error,
         );
         marshal::contact_unref(contact);
@@ -1167,6 +1172,7 @@ fn ops_report_errors_when_server_connection_fails() {
                 ptr::null(),
                 &mut new_uid,
                 &mut new_extra,
+                &mut None,
                 &mut error,
             ),
             GFALSE
@@ -1214,6 +1220,7 @@ fn saving_and_loading_a_contact_round_trips_x509_and_pgp_certificates() {
             ptr::null(),
             &mut new_uid,
             ptr::null_mut(),
+            &mut None,
             &mut error,
         );
         assert_eq!(ok, GTRUE);
@@ -1317,6 +1324,7 @@ fn saving_updating_and_loading_a_contact_preserves_specialized_phone_slots() {
             ptr::null(),
             &mut new_uid,
             &mut new_extra,
+            &mut None,
             &mut error,
         );
         assert_eq!(ok, GTRUE);
@@ -1400,6 +1408,7 @@ fn saving_updating_and_loading_a_contact_preserves_specialized_phone_slots() {
             base_c.as_ptr(),
             &mut new_uid,
             &mut new_extra,
+            &mut None,
             &mut error,
         );
         assert_eq!(update_ok, GTRUE);
@@ -1472,6 +1481,7 @@ fn partial_dates_and_deathdate_import_and_survive_unrelated_edits() {
             ptr::null(),
             &mut new_uid,
             &mut new_extra,
+            &mut None,
             &mut error,
         );
         assert_eq!(ok, GTRUE);
@@ -1552,6 +1562,7 @@ fn partial_dates_and_deathdate_import_and_survive_unrelated_edits() {
             base_c.as_ptr(),
             &mut new_uid,
             &mut new_extra,
+            &mut None,
             &mut error,
         );
         assert_eq!(update_ok, GTRUE);
@@ -1615,6 +1626,7 @@ fn vcard4_group_kind_and_members_import_and_reload_as_contact_list() {
             ptr::null(),
             &mut new_uid,
             &mut new_extra,
+            &mut None,
             &mut error,
         );
         assert_eq!(member_ok, GTRUE);
@@ -1646,6 +1658,7 @@ fn vcard4_group_kind_and_members_import_and_reload_as_contact_list() {
             ptr::null(),
             &mut new_uid,
             &mut new_extra,
+            &mut None,
             &mut error,
         );
         assert_eq!(ok, GTRUE);
@@ -1707,6 +1720,7 @@ fn vcard4_group_kind_and_members_import_and_reload_as_contact_list() {
             base_c.as_ptr(),
             &mut new_uid,
             &mut new_extra,
+            &mut None,
             &mut error,
         );
         assert_eq!(update_ok, GTRUE);
@@ -1762,6 +1776,7 @@ fn vcard4_impp_and_numeric_pref_import_and_survive_unrelated_edits() {
             ptr::null(),
             &mut new_uid,
             &mut new_extra,
+            &mut None,
             &mut error,
         );
         assert_eq!(ok, GTRUE);
@@ -1864,6 +1879,7 @@ fn vcard4_impp_and_numeric_pref_import_and_survive_unrelated_edits() {
             base_c.as_ptr(),
             &mut new_uid,
             &mut new_extra,
+            &mut None,
             &mut error,
         );
         assert_eq!(update_ok, GTRUE);
@@ -1915,6 +1931,7 @@ fn vcard4_adr_cc_geo_tz_import_and_survive_edits() {
             ptr::null(),
             &mut new_uid,
             &mut new_extra,
+            &mut None,
             &mut error,
         );
         assert_eq!(ok, GTRUE);
@@ -1976,6 +1993,7 @@ fn vcard4_adr_cc_geo_tz_import_and_survive_edits() {
             base_c.as_ptr(),
             &mut new_uid,
             &mut new_extra,
+            &mut None,
             &mut error,
         );
         assert_eq!(update_ok, GTRUE);
@@ -2037,6 +2055,7 @@ fn vcard4_related_uri_imports_and_survives_clearing_visible_relation() {
             ptr::null(),
             &mut new_uid,
             &mut new_extra,
+            &mut None,
             &mut error,
         );
         assert_eq!(ok, GTRUE);
@@ -2120,6 +2139,7 @@ fn vcard4_related_uri_imports_and_survives_clearing_visible_relation() {
             base_c.as_ptr(),
             &mut new_uid,
             &mut new_extra,
+            &mut None,
             &mut error,
         );
         assert_eq!(update_ok, GTRUE);
@@ -2238,6 +2258,7 @@ fn scheduling_addresses_order_by_pref_and_skip_unroundtrippable_uris() {
             base_c.as_ptr(),
             &mut new_uid,
             &mut new_extra,
+            &mut None,
             &mut error,
         );
         assert_eq!(update_ok, GTRUE);

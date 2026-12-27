@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: evolution-jmap\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-27 03:15+0000\n"
+"POT-Creation-Date: 2026-12-27 06:24+0000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -18,13 +18,21 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 
 #. TRANSLATORS: shown when a contact that the user deleted offline is back in the address book. %1$s is the name of the contact and %2$s is the reason from the server.
-#: rust/crates/jmap-backend-book/src/ops.rs:490
+#: rust/crates/jmap-backend-book/src/ops.rs:499
 #, c-format
 msgid "The server did not delete the contact “%1$s”: %2$s"
 msgstr ""
 
+#. TRANSLATORS: shown when the server refuses a contact that the user added or changed offline. %1$s is the name of the contact and %2$s is the reason.
+#: rust/crates/jmap-backend-book/src/ops.rs:508
+#, c-format
+msgid ""
+"The server did not accept the contact “%1$s”, so your change is only on this "
+"computer: %2$s"
+msgstr ""
+
 #. TRANSLATORS: shown when a contact could not be saved because of its picture. %1$s is the picture's size, such as "1.2 MB".
-#: rust/crates/jmap-backend-book/src/ops.rs:512
+#: rust/crates/jmap-backend-book/src/ops.rs:516
 #, c-format
 msgid ""
 "The server cannot store a contact with a picture this large (%1$s), so the "
@@ -406,7 +414,7 @@ msgid "Evolution"
 msgstr ""
 
 #. TRANSLATORS: shown for a message that the user saved into a folder while offline. %1$s is the subject of the message, %2$s is the name of the folder and %3$s is a size such as "50.0 MB".
-#: rust/crates/jmap-mail/src/append.rs:354
+#: rust/crates/jmap-mail/src/append.rs:374
 #, c-format
 msgid ""
 "The message “%1$s” in the folder “%2$s” is too large for the server, which "

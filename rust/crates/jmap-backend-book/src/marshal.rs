@@ -109,8 +109,9 @@ pub unsafe fn drop_cached(
             let info = (*link).data.cast::<EBookMetaBackendInfo>();
             if let Some(node) = info.as_ref()
                 && let Some(current) = read_string(node.extra)
+                && let Some(current) = edit_base::versions_of(&current).first()
                 && let Some(previous) = cached(node.uid)
-                && edit_base::versions_of(&previous).first() == Some(&current)
+                && edit_base::versions_of(&previous).first() == Some(current)
             {
                 head = g_slist_delete_link(head, link);
                 e_book_meta_backend_info_free(info.cast());

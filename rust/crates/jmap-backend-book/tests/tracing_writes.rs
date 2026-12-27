@@ -364,6 +364,7 @@ fn save_load_and_remove_contact_trace_structured_fields() {
                 ptr::null(),
                 &mut new_uid,
                 &mut extra,
+                &mut None,
                 &mut error,
             )
         };
@@ -585,6 +586,7 @@ fn save_contact_traces_entry_at_trace() {
                 ptr::null(),
                 &mut new_uid,
                 &mut extra,
+                &mut None,
                 &mut error,
             )
         };
