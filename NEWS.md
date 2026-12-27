@@ -41,6 +41,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - When you saved a message offline into a folder that another person shares
   with you, and then changed the server of the account, the message could be
   lost. Now it waits, and goes to the same shared folder on the new server.
+- When you changed the server of an account and then moved a message with no
+  connection, the message could go to a different folder, or a different
+  message could move. Now the move gives an error until you are online.
 - When you moved a message into another account while another program filed
   it into a second folder, the move deleted the message in the second folder
   too. Now the message stays in the second folder.

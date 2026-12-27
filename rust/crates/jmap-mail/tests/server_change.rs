@@ -1267,3 +1267,160 @@ fn an_upload_that_an_open_shared_folder_queues_after_the_change_survives_a_resta
     // SAFETY: the reference that `open_folder` took.
     unsafe { g_object_unref(folder.cast()) };
 }
+
+/// Moves the message `uid` and gives the answer of Camel.
+fn move_message(from: *mut CamelFolder, to: *mut CamelFolder, uid: &Id) -> bool {
+    let uids = StringArray::of(&[uid.as_str()]);
+    // SAFETY: two live folders, a uid array that outlives the call, and no
+    // out-parameters.
+    unsafe {
+        camel_folder_transfer_messages_to_sync(
+            from,
+            uids.as_ptr(),
+            to,
+            GTRUE,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+        ) != GFALSE
+    }
+}
+
+/// Lists the inbox of `first`, then takes the folder tree of `second`, and
+/// moves the message of the inbox into the archive with no connection. The row
+/// is from `first` and the ids of the folders are from `second`.
+fn a_move_with_the_folder_tree_of_another_server(
+    first: &MockServer,
+    second: &MockServer,
+    uid: &Id,
+    then: impl FnOnce(&Account, *mut CamelFolder, *mut CamelFolder, bool),
+) {
+    let context = Context::push();
+    let account = Account::open();
+    account.connect(sync_against(first));
+    let folder = open_inbox(&account);
+    refresh(folder);
+    close(&context, folder);
+
+    account.connect(sync_against(second));
+    let archive = open_folder(&account, c"Archive");
+    assert!(account.jmap().drop_connection());
+    let folder = open_inbox(&account);
+    let moved = move_message(folder, archive, uid);
+    then(&account, folder, archive, moved);
+
+    // SAFETY: the references that the two opens took.
+    unsafe {
+        g_object_unref(archive.cast());
+        g_object_unref(folder.cast());
+    }
+}
+
+#[test]
+fn an_offline_move_with_the_folder_ids_of_another_server_is_not_lost() {
+    let first = server_with_ids(true);
+    let second = server_with_ids(false);
+    let _no_push = (first.hold_event_source(), second.hold_event_source());
+    let uid = seed_into(&first, "Inbox");
+    a_move_with_the_folder_tree_of_another_server(
+        &first,
+        &second,
+        &uid,
+        |account, folder, archive, moved| {
+            account.connect(sync_against(&first));
+            assert!(synchronize(folder), "the synchronise failed");
+            assert!(synchronize(archive), "the synchronise failed");
+            let place = if moved { "Archive" } else { "Inbox" };
+            assert_eq!(filed_in(&first), [[place]], "moved: {moved}");
+            assert_eq!(row_subject(folder, &uid).is_some(), !moved);
+        },
+    );
+}
+
+#[test]
+fn an_offline_move_of_a_row_of_another_server_moves_no_message_there() {
+    let first = server_with_ids(true);
+    let second = server_with_ids(false);
+    let _no_push = (first.hold_event_source(), second.hold_event_source());
+    let uid = seed_into(&first, "Inbox");
+    assert_eq!(uid, seed_into(&second, "Inbox"), "the ids must be the same");
+    a_move_with_the_folder_tree_of_another_server(
+        &first,
+        &second,
+        &uid,
+        |account, folder, archive, _| {
+            account.connect(sync_against(&second));
+            assert!(synchronize(archive), "the synchronise failed");
+            assert!(synchronize(folder), "the synchronise failed");
+            assert_eq!(
+                filed_in(&second),
+                [["Inbox"]],
+                "the move of a message of the first server moved one of the second"
+            );
+        },
+    );
+}
+
+#[test]
+fn an_offline_move_out_of_an_open_folder_into_one_of_another_server_is_not_lost() {
+    let first = server_with_ids(true);
+    let second = server_with_ids(false);
+    let _no_push = (first.hold_event_source(), second.hold_event_source());
+    let uid = seed_into(&first, "Inbox");
+    let account = Account::open();
+    account.connect(sync_against(&first));
+    let folder = open_inbox(&account);
+    refresh(folder);
+
+    account.connect(sync_against(&second));
+    let archive = open_folder(&account, c"Archive");
+    assert!(account.jmap().drop_connection());
+    let moved = move_message(folder, archive, &uid);
+
+    account.connect(sync_against(&first));
+    assert!(synchronize(folder), "the synchronise failed");
+    let place = if moved { "Archive" } else { "Inbox" };
+    assert_eq!(filed_in(&first), [[place]], "moved: {moved}");
+
+    // SAFETY: the references that the two opens took.
+    unsafe {
+        g_object_unref(archive.cast());
+        g_object_unref(folder.cast());
+    }
+}
+
+#[test]
+fn an_offline_move_into_a_folder_with_rows_of_another_server_moves_no_message_there() {
+    let first = server_with_ids(true);
+    let second = server_with_ids(false);
+    let _no_push = (first.hold_event_source(), second.hold_event_source());
+    let uid = seed_into(&first, "Inbox");
+    let context = Context::push();
+    let account = Account::open();
+    account.connect(sync_against(&second));
+    close(&context, open_folder(&account, c"Archive"));
+    assert_eq!(
+        uid,
+        seed_into(&second, "Archive"),
+        "the ids must be the same"
+    );
+
+    // The rows of the archive are from the second server. All other ids are
+    // from the first one.
+    account.connect(sync_against(&first));
+    let folder = open_inbox(&account);
+    refresh(folder);
+    assert!(account.jmap().drop_connection());
+    let archive = open_folder(&account, c"Archive");
+    move_message(folder, archive, &uid);
+
+    account.connect(sync_against(&second));
+    assert!(synchronize(archive), "the synchronise failed");
+    assert_eq!(filed_in(&second), [["Archive"]]);
+
+    // SAFETY: the references that the two opens took.
+    unsafe {
+        g_object_unref(archive.cast());
+        g_object_unref(folder.cast());
+    }
+}
