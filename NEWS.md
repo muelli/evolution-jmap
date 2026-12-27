@@ -137,6 +137,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - When you removed a member from a contact list, and the connection failed for
   a moment during the save, the member could come back with no notice. Now the
   save fails with an error and changes nothing.
+- When you answered one date of a repeating meeting, and the answer of the
+  server was lost, the next try could send your reply to the organizer again.
+  Now it is sent one time.
 
 ## 0.8.2 (unreleased)
 
