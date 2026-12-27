@@ -265,3 +265,34 @@ fn a_directory_that_cannot_be_created_is_not_a_store() {
         "a store was opened over a plain file"
     );
 }
+
+/// The same folder can have another owner id after a change of server.
+#[test]
+fn a_draft_of_another_owner_directory_reads_and_goes() {
+    let scratch = Scratch::new();
+    let account = scratch.as_str();
+    let old = PendingAppendCache::open(&format!("{account}/shared-old")).expect("a store");
+    let new = PendingAppendCache::open(&format!("{account}/shared-new"))
+        .expect("a store")
+        .searching(account);
+    assert!(old.store("jmap-local-m1", SOURCE));
+
+    let read = new.load("jmap-local-m1").expect("the store reads");
+    assert_eq!(read.as_deref(), Some(SOURCE));
+
+    new.remove("jmap-local-m1");
+    let left = old.load("jmap-local-m1").expect("the store reads");
+    assert_eq!(left, None, "the uploaded draft stayed on disk");
+}
+
+/// The caller gives up on a miss, so a failed search must not look like one.
+#[test]
+fn a_search_that_fails_is_not_a_miss() {
+    let scratch = Scratch::new();
+    let account = scratch.as_str();
+    let store = PendingAppendCache::open(&format!("{account}/shared-new"))
+        .expect("a store")
+        .searching(&format!("{account}/gone"));
+
+    assert!(store.load("jmap-local-m1").is_err());
+}

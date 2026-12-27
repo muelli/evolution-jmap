@@ -38,6 +38,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   into it, or that waited for its upload, could go to that folder. Now the
   folder keeps its path, and such a message goes to the folder with the same
   path.
+- When you saved a message offline into a folder that another person shares
+  with you, and then changed the server of the account, the message could be
+  lost. Now it waits, and goes to the same shared folder on the new server.
 - When you moved a message into another account while another program filed
   it into a second folder, the move deleted the message in the second folder
   too. Now the message stays in the second folder.

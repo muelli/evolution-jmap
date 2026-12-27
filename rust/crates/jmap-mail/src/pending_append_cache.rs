@@ -28,6 +28,8 @@
 //! missing or survive a restart together.
 
 use std::ffi::{CStr, CString};
+use std::io;
+use std::path::Path;
 use std::ptr;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -50,6 +52,10 @@ use crate::cache::{describe, read_all, valid_key, write_entry};
 /// directory.
 const PENDING_APPEND: &CStr = c"pending-append";
 
+/// The start of the name of a directory for the mailboxes of another owner,
+/// below the cache directory of the account.
+pub(crate) const SHARED_PREFIX: &str = "shared-";
+
 /// The not-yet-uploaded bytes of a message [`crate::append`] appended while
 /// offline, kept until the upload succeeds or is given up on.
 pub struct PendingAppendCache {
@@ -58,6 +64,10 @@ pub struct PendingAppendCache {
     /// documents no thread-safety guarantee for `CamelDataCache`, and the
     /// lock is held for the IO of one entry, never across a network call.
     cache: Mutex<Owned<CamelDataCache>>,
+    directory: String,
+    /// The cache directory of the account, if this store also looks in the
+    /// directories of the other mailbox owners.
+    account: Option<String>,
 }
 
 // SAFETY: this reference is the only one to the `CamelDataCache` that this
@@ -116,7 +126,43 @@ impl PendingAppendCache {
 
         Some(Self {
             cache: Mutex::new(cache),
+            directory: directory.to_owned(),
+            account: None,
         })
+    }
+
+    /// Also finds an entry that is below another directory of the account.
+    ///
+    /// The owner id names the directory of a shared folder. After a change of
+    /// server, the same folder can have another owner id. `account` is the
+    /// cache directory of the account, which holds all of these directories.
+    pub fn searching(mut self, account: &str) -> Self {
+        self.account = Some(account.to_owned());
+        self
+    }
+
+    /// The stores of the other mailbox owners of the account.
+    fn others(&self) -> io::Result<Vec<Self>> {
+        let Some(account) = &self.account else {
+            return Ok(Vec::new());
+        };
+        let mut directories = vec![account.clone()];
+        for entry in std::fs::read_dir(account)? {
+            if let Ok(name) = entry?.file_name().into_string()
+                && name.starts_with(SHARED_PREFIX)
+            {
+                directories.push(format!("{account}/{name}"));
+            }
+        }
+        let mut others = Vec::new();
+        for directory in directories {
+            let entries = Path::new(&directory).join(PENDING_APPEND.to_string_lossy().as_ref());
+            if directory != self.directory && entries.try_exists()? {
+                let other = Self::open(&directory);
+                others.push(other.ok_or_else(|| io::Error::other("the store did not open"))?);
+            }
+        }
+        Ok(others)
     }
 
     /// Stores `source` under `uid`, and tells if the write succeeded.
@@ -137,6 +183,22 @@ impl PendingAppendCache {
     /// An empty entry counts as none, because `store` writes all or nothing.
     /// An entry that does not read is [`Unreadable`]: a later try can work.
     pub fn load(&self, uid: &str) -> Result<Option<Vec<u8>>, Unreadable> {
+        if let Some(source) = self.load_here(uid)? {
+            return Ok(Some(source));
+        }
+        // A failed search is not a miss: the caller gives up on a miss.
+        let others = self
+            .others()
+            .map_err(|error| Unreadable(error.to_string()))?;
+        for other in others {
+            if let Some(source) = other.load_here(uid)? {
+                return Ok(Some(source));
+            }
+        }
+        Ok(None)
+    }
+
+    fn load_here(&self, uid: &str) -> Result<Option<Vec<u8>>, Unreadable> {
         let Some(key) = self.key(uid) else {
             return Ok(None);
         };
@@ -192,6 +254,14 @@ impl PendingAppendCache {
     /// Removes the entry for `uid`, once the upload it held has either
     /// succeeded or been given up on.
     pub fn remove(&self, uid: &str) {
+        self.remove_here(uid);
+        match self.others() {
+            Ok(others) => others.iter().for_each(|other| other.remove_here(uid)),
+            Err(error) => tracing::warn!(uid, %error, "a queued append can stay on disk"),
+        }
+    }
+
+    fn remove_here(&self, uid: &str) {
         let Some(key) = self.key(uid) else {
             return;
         };
