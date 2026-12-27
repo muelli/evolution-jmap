@@ -119,6 +119,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - The save or the deletion of a contact could fail when another program wrote
   other contacts of the account at the same time, for example during an
   import. Now Evolution tries up to five times.
+- When you changed a contact list after another program had deleted the
+  contact of one of its members, that member lost its name and address, or
+  the save failed. Now the member keeps them.
 
 ## 0.8.2 (unreleased)
 

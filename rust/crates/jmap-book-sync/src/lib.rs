@@ -1040,6 +1040,8 @@ fn refuse_any_of(unknown: &BTreeSet<Id>, keys: &BTreeSet<String>) -> Result<(), 
 /// save is refused: nothing tells which entry of `members` to remove. The same
 /// applies to a `uid` that a kept member has too. An added card with that `uid`
 /// is the same contact in another address book, so the member stays.
+/// A removed member whose card is deleted stays if no single member of `current`
+/// has its name and address (see [`uids_of_deleted`]).
 ///
 /// An added member that names no card with a `uid` becomes a bare member with
 /// its name and address (see [`keep_as_bare_members`]).
@@ -1083,10 +1085,14 @@ fn merge_members(
     if !is_group {
         return Ok(());
     }
+    let shown_in_base = member_keys(base);
     // Nothing to merge. This saves a query for each hidden member.
     if before == after {
+        let shown = member_keys(card);
         base.members.clone_from(&current.members);
         card.members.clone_from(&current.members);
+        keep_unshown_details(current, base, &shown_in_base);
+        keep_unshown_details(current, card, &shown);
         return Ok(());
     }
     let removed = before.difference(&after).cloned().collect();
@@ -1094,7 +1100,6 @@ fn merge_members(
     refuse_any_of(&uids.unparsed, &removed)?;
     refuse_any_of(&uids.without_uid, &removed)?;
     refuse_any_of(&uids.unparsed, &added)?;
-    let shown_in_base = member_keys(base);
     let kept = keep_unshown_members(client, account_id, current, base, &uids)?;
     keep_unshown_details(current, base, &shown_in_base);
     let mut unresolved = uids.unresolved(&added);

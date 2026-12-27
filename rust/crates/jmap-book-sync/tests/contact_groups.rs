@@ -603,6 +603,53 @@ fn removing_a_member_whose_card_was_deleted_removes_it() {
     assert_eq!(keys, [&alex_uid].into());
 }
 
+/// Another client deletes the card of a member. The user then changes the
+/// address of a different member. The first member keeps its name and address,
+/// and the edit is no conflict.
+#[test]
+fn an_address_edit_keeps_the_details_of_a_member_whose_card_was_deleted() {
+    for on_conflict in [OnConflict::Fail, OnConflict::KeepLocal] {
+        let fixture =
+            Fixture::start_with(jmap_mock::MockServer::builder().contact_members_any_uid());
+        let sync = fixture.sync();
+        let vera = fixture.seed(&fixture.ours, "Vera Oldenburg", "vera@example.com");
+        let alex = fixture.seed(&fixture.ours, "Alex Bauer", "alex@example.com");
+        let vera_uid = fixture.card(&vera).uid.unwrap();
+        let alex_uid = fixture.card(&alex).uid.unwrap();
+        let vera_entry = (&vera, "Vera Oldenburg", "vera@example.com");
+        let alex_entry = (&alex, "Alex Bauer", "alex@example.com");
+        let created = sync
+            .save_contact(&list_with_details("Club", &[vera_entry, alex_entry]), None)
+            .unwrap();
+        let shown = sync.load_contact(&created.uid).unwrap().vcard;
+        fixture
+            .client()
+            .contact_destroy(&fixture.account_id, &vera)
+            .unwrap();
+
+        let base = Base {
+            vcard: &shown,
+            on_conflict,
+        };
+        let edited = list_with_details(
+            "Club",
+            &[vera_entry, (&alex, "Alex Bauer", "alex@example.org")],
+        );
+        let saved = sync.save_contact_since(Some(base), &edited, Some(&created.uid));
+        assert!(saved.is_ok(), "{on_conflict:?}: {saved:?}");
+
+        let stored = fixture.card(&Id::from(created.uid.as_str()));
+        assert_eq!(
+            stored.extra.get(VENDOR_MEMBER_DETAILS),
+            Some(&json!({
+                vera_uid: { "name": "Vera Oldenburg", "email": "vera@example.com" },
+                alex_uid: { "name": "Alex Bauer", "email": "alex@example.org" },
+            })),
+            "{on_conflict:?}"
+        );
+    }
+}
+
 /// Another client adds a member that names no card, with a name and an
 /// address. The vCard cannot show that member. A removal of an other member
 /// keeps its name and address, and is no conflict.
