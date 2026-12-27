@@ -73,6 +73,7 @@ pub mod owned;
 pub mod poison;
 pub mod push;
 pub mod rebase;
+pub mod refused_uploads;
 pub mod resolver;
 pub mod resolver_thread;
 pub mod retry;

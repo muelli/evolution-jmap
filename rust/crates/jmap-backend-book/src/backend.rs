@@ -53,17 +53,17 @@ use eds_sys::{
     E_CONTACT_PHONE_OTHER_FAX, E_CONTACT_PHONE_PAGER, E_CONTACT_PHONE_PRIMARY,
     E_CONTACT_PHONE_RADIO, E_CONTACT_PHONE_TELEX, E_CONTACT_PHONE_TTYTDD, E_CONTACT_PHOTO,
     E_CONTACT_ROLE, E_CONTACT_SPOUSE, E_CONTACT_TEL, E_CONTACT_TITLE, E_CONTACT_UID,
-    E_CONTACT_VIDEO_URL, E_OFFLINE_STATE_LOCALLY_DELETED, EBackend, EBookBackend, EBookBackendSync,
-    EBookMetaBackend, EBookMetaBackendClass, ECache, EConflictResolution, EContact, EContactField,
-    ENamedParameters, ESourceAuthenticationResult, GTlsCertificateFlags, e_backend_get_online,
-    e_backend_get_source, e_book_backend_get_registry, e_book_backend_notify_complete,
-    e_book_backend_notify_error, e_book_backend_notify_remove, e_book_backend_notify_update,
-    e_book_backend_schedule_custom_operation, e_book_backend_set_writable,
-    e_book_cache_get_contact, e_book_cache_get_contact_extra, e_book_cache_put_contact,
-    e_book_cache_remove_contact, e_book_meta_backend_get_type, e_book_meta_backend_ref_cache,
-    e_book_meta_backend_refresh_sync, e_book_meta_backend_set_sync_tag, e_cache_get_filename,
-    e_cache_get_offline_state, e_cache_lock, e_cache_unlock, e_client_error_create,
-    e_contact_field_name, e_contact_get_const,
+    E_CONTACT_VIDEO_URL, E_OFFLINE_STATE_LOCALLY_DELETED, E_OFFLINE_STATE_LOCALLY_MODIFIED,
+    EBackend, EBookBackend, EBookBackendSync, EBookMetaBackend, EBookMetaBackendClass, ECache,
+    EConflictResolution, EContact, EContactField, ENamedParameters, ESourceAuthenticationResult,
+    GTlsCertificateFlags, e_backend_get_online, e_backend_get_source, e_book_backend_get_registry,
+    e_book_backend_notify_complete, e_book_backend_notify_error, e_book_backend_notify_remove,
+    e_book_backend_notify_update, e_book_backend_schedule_custom_operation,
+    e_book_backend_set_writable, e_book_cache_get_contact, e_book_cache_get_contact_extra,
+    e_book_cache_put_contact, e_book_cache_remove_contact, e_book_meta_backend_get_type,
+    e_book_meta_backend_ref_cache, e_book_meta_backend_refresh_sync,
+    e_book_meta_backend_set_sync_tag, e_cache_get_filename, e_cache_get_offline_state,
+    e_cache_lock, e_cache_unlock, e_client_error_create, e_contact_field_name, e_contact_get_const,
 };
 use gio_sys::{GCancellable, g_cancellable_cancel, g_cancellable_is_cancelled, g_cancellable_new};
 use glib_sys::{
@@ -84,6 +84,7 @@ use jmap_backend_core::oauth2::{access_token, source_uses_oauth2};
 use jmap_backend_core::owned::Owned;
 use jmap_backend_core::poison::{lock, read};
 use jmap_backend_core::push::{self, PushRefresh};
+use jmap_backend_core::refused_uploads::{self, ClientSave, Pending};
 use jmap_backend_core::retry::retry_on_authentication_failure;
 use jmap_backend_core::session_news;
 use jmap_backend_core::source::{backend_source, destination_address};
@@ -417,6 +418,14 @@ unsafe extern "C" fn get_changes_sync(
 ) -> gboolean {
     // EDS calls this with the cache write lock held, and holds it until the refresh ends.
     held_updates::start(meta_backend as usize);
+    guard("mark_pending_again", (), || {
+        // SAFETY: a live backend; the call gives a new reference or NULL.
+        if let Some(cache) = unsafe { Owned::from_raw(e_book_meta_backend_ref_cache(meta_backend)) }
+        {
+            // SAFETY: a live cache.
+            unsafe { refused_uploads::mark_pending_again(cache.as_ptr().cast()) };
+        }
+    });
     let mut list_instead = false;
     // SAFETY: as `connect_sync`.
     unsafe {
@@ -466,21 +475,63 @@ unsafe extern "C" fn get_changes_sync(
         // The parent lists the address book when the changes cannot be calculated.
         // It takes the connect lock of EDS. A sign-in holds that lock and waits for
         // the session lock, so chain up only after `with_connection` released it.
-        match parent_class().and_then(|class| class.get_changes_sync) {
-            Some(chain_up) => chain_up(
-                meta_backend,
-                last_sync_tag,
-                is_repeat,
-                out_new_sync_tag,
-                out_repeat,
-                out_created_objects,
-                out_modified_objects,
-                out_removed_objects,
-                cancellable,
-                error,
-            ),
-            None => fail_offline(error),
+        let Some(chain_up) = parent_class().and_then(|class| class.get_changes_sync) else {
+            return fail_offline(error);
+        };
+        let listed = chain_up(
+            meta_backend,
+            last_sync_tag,
+            is_repeat,
+            out_new_sync_tag,
+            out_repeat,
+            out_created_objects,
+            out_modified_objects,
+            out_removed_objects,
+            cancellable,
+            error,
+        );
+        if listed != GFALSE && !out_created_objects.is_null() {
+            guard("keep_pending_edits", (), || {
+                *out_created_objects =
+                    keep_pending_edits(meta_backend, *out_created_objects, cancellable);
+            });
         }
+        listed
+    }
+}
+
+/// Removes the server copies from `created` that would replace a waiting offline edit.
+///
+/// The parent reports each row with an offline change as new on the server. A
+/// copy that the user edited offline stays, unless the server has a newer version.
+///
+/// # Safety
+///
+/// `created` must be NULL or a list of the parent `get_changes_sync`; the other
+/// pointers obey the contract of that vfunc.
+unsafe fn keep_pending_edits(
+    meta_backend: *mut EBookMetaBackend,
+    created: *mut GSList,
+    cancellable: *mut GCancellable,
+) -> *mut GSList {
+    // SAFETY: a live backend, a valid list, and the UID strings of that list.
+    unsafe {
+        let Some(cache) = Owned::from_raw(e_book_meta_backend_ref_cache(meta_backend)) else {
+            return created;
+        };
+        with_cached_extra(meta_backend, cancellable, created, |cached| {
+            marshal::drop_cached(created, |uid| {
+                let state = e_cache_get_offline_state(
+                    cache.as_ptr().cast(),
+                    uid,
+                    cancellable,
+                    ptr::null_mut(),
+                );
+                (state == E_OFFLINE_STATE_LOCALLY_MODIFIED)
+                    .then(|| cached(uid))
+                    .flatten()
+            })
+        })
     }
 }
 
@@ -518,9 +569,21 @@ unsafe extern "C" fn save_contact_sync(
     cancellable: *mut GCancellable,
     error: *mut *mut GError,
 ) -> gboolean {
-    // SAFETY: as `connect_sync`.
+    // SAFETY: as `connect_sync`. `cache` is a reference that this function owns.
     unsafe {
-        with_connection(
+        let row = guard("cached_row", None, || {
+            let cache = Owned::from_raw(e_book_meta_backend_ref_cache(meta_backend))?;
+            let uid = marshal::contact_uid(contact)?;
+            let pending = refused_uploads::pending(cache.as_ptr().cast(), &uid);
+            Some((cache, uid, pending))
+        });
+        // The server does not know a contact that no upload brought to it.
+        let overwrite_existing = match &row {
+            Some((_, _, Some(Pending::Created))) => GFALSE,
+            _ => overwrite_existing,
+        };
+        let mut refused = None;
+        let saved = with_connection(
             "save_contact_sync",
             meta_backend,
             cancellable,
@@ -534,11 +597,54 @@ unsafe extern "C" fn save_contact_sync(
                     extra,
                     out_new_uid,
                     out_new_extra,
+                    &mut refused,
                     error,
                 )
             },
-        )
+        );
+        // A save of a row with no offline change does not wait for the cache here.
+        let Some((cache, uid, Some(pending))) = row else {
+            return saved;
+        };
+        let cache = cache.as_ptr().cast();
+        if saved != GFALSE {
+            guard("forget_refused_save", (), || {
+                refused_uploads::forget(cache, &uid);
+            });
+            return saved;
+        }
+        // EDS stops the upload of the offline changes at a refusal, or drops the edit.
+        if let Some(reason) = refused
+            && !ClientSave::runs()
+            && guard("keep_refused_save", false, || {
+                let Some(is_new) = refused_uploads::note(cache, &uid, pending, &reason) else {
+                    return false;
+                };
+                if is_new {
+                    let message = ops::save_refused(&display_name(contact, uid), &reason);
+                    let message = message_cstring(&message);
+                    e_book_backend_notify_error(meta_backend.cast(), message.as_ptr());
+                }
+                true
+            })
+        {
+            // With no new uid, EDS leaves the row of the cache as it is.
+            g_clear_error(error);
+            return GTRUE;
+        }
+        saved
     }
+}
+
+/// The name of `contact` for a message, or `uid` if the user can see no name.
+///
+/// # Safety
+///
+/// `contact` must be a live contact.
+unsafe fn display_name(contact: *mut EContact, uid: String) -> String {
+    // SAFETY: a live contact, which owns the string.
+    let name = unsafe { read_string(e_contact_get_const(contact, E_CONTACT_FULL_NAME).cast()) };
+    name.and_then(|name| visible_text(&name)).unwrap_or(uid)
 }
 
 #[allow(clippy::too_many_arguments)] // Matches the EDS vfunc signature.
@@ -612,14 +718,14 @@ unsafe fn restore_refused_removal(
             ptr::null_mut(),
             cancellable,
         );
+        // The server copy replaces an earlier offline edit too.
+        refused_uploads::forget(cache.as_ptr().cast(), &uid_text);
         let contact = read_string(object)
             .and_then(|vcard| Owned::from_raw(marshal::contact_from_vcard(&vcard)));
-        let name = contact
-            .and_then(|contact| {
-                read_string(e_contact_get_const(contact.as_ptr(), E_CONTACT_FULL_NAME).cast())
-            })
-            .and_then(|name| visible_text(&name))
-            .unwrap_or(uid_text);
+        let name = match contact {
+            Some(contact) => display_name(contact.as_ptr(), uid_text),
+            None => uid_text,
+        };
         let message = message_cstring(&ops::removal_refused(&name, reason));
         e_book_backend_notify_error(meta_backend.cast(), message.as_ptr());
         true
@@ -743,7 +849,10 @@ unsafe fn run_write_with_reconcile(
             let vcards = readable
                 .as_ref()
                 .map_or(vcards, marshal::VcardArray::as_ptr);
-            let Some(ok) = chain_up(&parent.parent_class, vcards) else {
+            let client_save = ClientSave::start();
+            let ok = chain_up(&parent.parent_class, vcards);
+            drop(client_save);
+            let Some(ok) = ok else {
                 return fail_offline(error);
             };
             if ok == GFALSE {

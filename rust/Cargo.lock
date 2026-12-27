@@ -1001,6 +1001,7 @@ dependencies = [
  "libc",
  "rustls",
  "rustls-native-certs",
+ "serde",
  "serde_json",
  "tracing",
  "tracing-journald",

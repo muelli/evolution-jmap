@@ -291,6 +291,8 @@ pub unsafe fn load_contact(
 /// properties that the user changed since the version that the stamp of the edit
 /// names. It resolves a conflict as `conflict_resolution` asks.
 ///
+/// `refused` gets the reason if a later try of the same save cannot succeed.
+///
 /// # Safety
 ///
 /// As [`list_existing`], `contact` must be NULL or a valid `EContact`, and `extra`
@@ -304,6 +306,7 @@ pub unsafe fn save_contact(
     extra: *const gchar,
     out_new_uid: *mut *mut gchar,
     out_new_extra: *mut *mut gchar,
+    refused: &mut Option<String>,
     error: *mut *mut GError,
 ) -> gboolean {
     let account_id = sync.account_id().as_str();
@@ -391,6 +394,12 @@ pub unsafe fn save_contact(
                 ?failure,
                 "saving contact failed"
             );
+            *refused = match &failure {
+                SyncError::Client(failure) => refusal(failure).map(str::to_owned),
+                SyncError::VCard(_) => Some(failure.to_string()),
+                SyncError::PhotoTooLarge { photo_octets } => Some(photo_too_large(*photo_octets)),
+                SyncError::NotFound(_) | SyncError::OutOfSync(_) => None,
+            };
             // SAFETY: `error` is NULL or a valid `GError **`, by this function's contract.
             return unsafe { fail_bool(error, &failure, to_gerror) };
         }
@@ -492,6 +501,23 @@ pub(crate) fn removal_refused(name: &str, reason: &str) -> String {
     )
 }
 
+/// The message for a save made offline that the server refused with `reason`.
+pub(crate) fn save_refused(name: &str, reason: &str) -> String {
+    translate_with(
+        // TRANSLATORS: shown when the server refuses a contact that the user added or changed offline. %1$s is the name of the contact and %2$s is the reason.
+        c"The server did not accept the contact “%1$s”, so your change is only on this computer: %2$s",
+        &[name, reason],
+    )
+}
+
+fn photo_too_large(photo_octets: u64) -> String {
+    translate_with(
+        // TRANSLATORS: shown when a contact could not be saved because of its picture. %1$s is the picture's size, such as "1.2 MB".
+        c"The server cannot store a contact with a picture this large (%1$s), so the contact was not saved. Choose a smaller picture and save it again.",
+        &[format_size(photo_octets).as_str()],
+    )
+}
+
 /// Allocates a `GError` for `failure`, mapping `NotFound` to `E_BOOK_CLIENT_ERROR_CONTACT_NOT_FOUND`.
 pub fn to_gerror(failure: &SyncError) -> *mut GError {
     match failure {
@@ -507,11 +533,9 @@ pub fn to_gerror(failure: &SyncError) -> *mut GError {
         SyncError::OutOfSync(_) => out_of_sync_gerror(&failure.to_string()),
         // Unreadable vCard represents an invalid argument.
         SyncError::VCard(_) => invalid_arg_gerror(&failure.to_string()),
-        SyncError::PhotoTooLarge { photo_octets } => invalid_arg_gerror(&translate_with(
-            // TRANSLATORS: shown when a contact could not be saved because of its picture. %1$s is the picture's size, such as "1.2 MB".
-            c"The server cannot store a contact with a picture this large (%1$s), so the contact was not saved. Choose a smaller picture and save it again.",
-            &[format_size(*photo_octets).as_str()],
-        )),
+        SyncError::PhotoTooLarge { photo_octets } => {
+            invalid_arg_gerror(&photo_too_large(*photo_octets))
+        }
     }
 }
 
