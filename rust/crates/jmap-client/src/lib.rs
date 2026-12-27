@@ -176,10 +176,65 @@ pub(crate) fn next_backoff(
     current.saturating_mul(2).min(max)
 }
 
+/// Draw a uniform random ratio in `[0.0, 1.0)` from OS entropy, with an atomic
+/// splitmix64 fallback if the OS random source is unavailable.
+fn jitter_ratio() -> f64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static FALLBACK_COUNTER: AtomicU64 = AtomicU64::new(0x9e37_79b9_7f4a_7c15);
+
+    let mut bytes = [0u8; 8];
+    let bits = if getrandom::fill(&mut bytes).is_ok() {
+        u64::from_le_bytes(bytes)
+    } else {
+        let mut z = FALLBACK_COUNTER.fetch_add(0x9e37_79b9_7f4a_7c15, Ordering::Relaxed);
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    };
+    (bits >> 11) as f64 / ((1u64 << 53) as f64)
+}
+
+/// Apply equal jitter to a backoff delay, returning a value in `[base / 2, base]`.
+///
+/// The result never exceeds `base` (so configured maximum backoffs are strictly
+/// respected) and never drops below half of `base` (so exponential growth holds).
+pub(crate) fn apply_jitter(base: std::time::Duration) -> std::time::Duration {
+    if base.is_zero() {
+        return std::time::Duration::ZERO;
+    }
+    let half = base / 2;
+    let span = base.saturating_sub(half);
+    let extra = std::time::Duration::from_secs_f64(span.as_secs_f64() * jitter_ratio());
+    half.saturating_add(extra).min(base)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::next_backoff;
+    use super::{apply_jitter, next_backoff};
     use std::time::Duration;
+
+    #[test]
+    fn apply_jitter_stays_within_half_to_full_base_and_varies() {
+        let base = Duration::from_millis(500);
+        let mut samples = Vec::with_capacity(32);
+        for _ in 0..32 {
+            let jittered = apply_jitter(base);
+            assert!(
+                jittered >= base / 2 && jittered <= base,
+                "jittered {jittered:?} out of bounds for {base:?}"
+            );
+            samples.push(jittered);
+        }
+        let distinct: std::collections::BTreeSet<_> = samples.into_iter().collect();
+        assert!(
+            distinct.len() > 1,
+            "apply_jitter must produce varied values across calls"
+        );
+        assert_eq!(apply_jitter(Duration::ZERO), Duration::ZERO);
+        let max_j = apply_jitter(Duration::MAX);
+        assert!(max_j >= Duration::MAX / 2);
+    }
 
     #[test]
     fn next_backoff_doubles_and_caps_at_max() {

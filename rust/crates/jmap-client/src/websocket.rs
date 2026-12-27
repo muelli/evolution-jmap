@@ -61,7 +61,7 @@ use jmap_proto::push::StateChange;
 use jmap_proto::request::Invocation;
 use jmap_proto::websocket::{WebSocketRequest, WebSocketRequestError, WebSocketResponse};
 
-use crate::concurrency::{ConcurrencyLimiter, apply_jitter};
+use crate::concurrency::ConcurrencyLimiter;
 use crate::eventsource::SharedHeaders;
 use crate::host_lookup::{self, LookupError};
 use crate::tls::RootCertificates;
@@ -1616,8 +1616,6 @@ pub fn rebase_websocket_url(url: &str, origin: &str) -> String {
     }
 }
 
-const CANCEL_POLL_INTERVAL: Duration = Duration::from_millis(50);
-
 /// Timeouts and timing configuration for a [`WebSocketPushSubscription`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WebSocketPushTimeouts {
@@ -1909,13 +1907,7 @@ impl Drop for WebSocketPushSubscription {
 }
 
 fn sleep_cancellable(duration: Duration, cancel: &CancelFlag) {
-    let deadline = Instant::now() + duration;
-    while Instant::now() < deadline {
-        if cancel.is_cancelled() {
-            return;
-        }
-        thread::sleep(CANCEL_POLL_INTERVAL.min(duration));
-    }
+    let _ = cancel.wait_timeout(duration);
 }
 
 struct PushLoopConfig {
@@ -1974,7 +1966,7 @@ fn run_push_loop(cfg: PushLoopConfig) {
         if cfg.cancel.is_cancelled() {
             break;
         }
-        let jittered = apply_jitter(backoff);
+        let jittered = crate::apply_jitter(backoff);
         sleep_cancellable(jittered, &cfg.cancel);
         backoff = crate::next_backoff(backoff, cfg.timeouts.max_backoff);
     }

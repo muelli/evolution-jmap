@@ -75,6 +75,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A submission whose `onSuccessUpdateEmail` failed with a method-level error gave
   an error, although the server sent the message. Now it gives the submission.
   A refused update is no longer silent: it is a warning in the log.
+- Reconnect backoffs in `WsTransportManager`, `EventSourceSubscription`,
+  `WebSocketPushSubscription`, and headerless rate-limit retries in `Client`
+  now apply OS-entropy equal jitter (`[0.5, 1.0]`), avoiding lockstep
+  reconnect storms and removing the `SystemTime` PRNG seed.
+- `EventSourceSubscription` now shares one `connect` deadline across all
+  resolved addresses instead of granting a full `connect` timeout to each one.
+- `CancelFlag` now wakes waiting threads through a `Condvar` so backoff and
+  rate-limit sleeps no longer wake the CPU every 20 to 50 ms.
 - `Client::api_call` over WebSocket clears the thread-local HTTP `Retry-After`
   before each attempt, so a `Retry-After` from an earlier HTTP request no
   longer leaks into a WebSocket 429 or method `limit` error.

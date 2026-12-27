@@ -340,9 +340,10 @@ impl WsTransportInner {
             let already_scheduled = guard.next_retry_at.is_some_and(|t| t > now);
             let delay_ms = if !already_scheduled {
                 let delay = guard.backoff.max(Duration::from_millis(1));
-                guard.next_retry_at = Some(now + delay);
+                let jittered = crate::apply_jitter(delay).max(Duration::from_millis(1));
+                guard.next_retry_at = Some(now + jittered);
                 guard.backoff = crate::next_backoff(delay, max_backoff);
-                delay.as_millis() as u64
+                jittered.as_millis() as u64
             } else {
                 guard
                     .next_retry_at
@@ -404,7 +405,8 @@ impl WsTransportInner {
             let now = Instant::now();
             if guard.next_retry_at.is_none_or(|t| t <= now) {
                 let delay = guard.backoff.max(Duration::from_millis(1));
-                guard.next_retry_at = Some(now + delay);
+                let jittered = crate::apply_jitter(delay).max(Duration::from_millis(1));
+                guard.next_retry_at = Some(now + jittered);
                 guard.backoff =
                     crate::next_backoff(delay, config.max_backoff.max(config.initial_backoff));
             }
@@ -556,7 +558,8 @@ impl WsTransportInner {
                         let now = Instant::now();
                         if guard.next_retry_at.is_none_or(|t| t <= now) {
                             let delay = guard.backoff.max(Duration::from_millis(1));
-                            guard.next_retry_at = Some(now + delay);
+                            let jittered = crate::apply_jitter(delay).max(Duration::from_millis(1));
+                            guard.next_retry_at = Some(now + jittered);
                             guard.backoff = crate::next_backoff(delay, max_backoff);
                         }
                         guard.in_fallback = true;

@@ -673,10 +673,11 @@ mod ws_tests {
         ws_stop.store(true, Ordering::Relaxed);
 
         let gaps: Vec<Duration> = times.windows(2).map(|w| w[1] - w[0]).collect();
-        // Expected exponential growth: ~40ms, ~80ms, ~160ms, ~320ms.
-        // Without the fix, every gap stays near 40ms.
+        // Expected exponential growth with [0.5, 1.0] jitter:
+        // base 40ms, 80ms, 160ms, 320ms (fourth gap in [160ms, 320ms]).
+        // Without the fix, every gap stays near [20ms, 40ms].
         assert!(
-            gaps[3] >= Duration::from_millis(200),
+            gaps[3] >= Duration::from_millis(140),
             "flapping WebSocket did not back off; gaps were {gaps:?}"
         );
     }

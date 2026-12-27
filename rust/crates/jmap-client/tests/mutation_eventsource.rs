@@ -820,7 +820,7 @@ fn eventsource_exponential_backoff_doubles_delay() {
     let stop_srv = Arc::clone(&stop);
 
     let server_handle = common::BoundedThread::spawn("es-exp-backoff-server", move || {
-        for _ in 0..3 {
+        for _ in 0..4 {
             if let Some(mut stream) =
                 common::accept_bounded(&listener, &stop_srv, Duration::from_secs(10))
             {
@@ -838,23 +838,25 @@ fn eventsource_exponential_backoff_doubles_delay() {
     let subscription =
         EventSourceSubscription::start(url, SharedHeaders::new(Vec::new()), CancelFlag::new());
 
-    let deadline = std::time::Instant::now() + Duration::from_secs(6);
-    while attempt_times.lock().unwrap().len() < 3 {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while attempt_times.lock().unwrap().len() < 4 {
         assert!(
             std::time::Instant::now() < deadline,
-            "3 connection attempts"
+            "4 connection attempts"
         );
         thread::sleep(Duration::from_millis(20));
     }
 
     let times = attempt_times.lock().unwrap();
-    // Attempt 1 to 2: INITIAL_BACKOFF is 500ms
-    // Attempt 2 to 3: (backoff * 2) is 1000ms
-    // With `backoff / 2`, delay 2 to 3 would be only ~250ms
-    let delay_2_to_3 = times[2].duration_since(times[1]);
+    // With [0.5, 1.0] equal jitter:
+    // Attempt 1 to 2: base 500ms -> [250ms, 500ms]
+    // Attempt 2 to 3: base 1000ms -> [500ms, 1000ms]
+    // Attempt 3 to 4: base 2000ms -> [1000ms, 2000ms]
+    // With `backoff / 2`, delay 3 to 4 would be <= 125ms.
+    let delay_3_to_4 = times[3].duration_since(times[2]);
     assert!(
-        delay_2_to_3 >= Duration::from_millis(800),
-        "backoff must double (>= 800ms, got {delay_2_to_3:?})"
+        delay_3_to_4 >= Duration::from_millis(800),
+        "backoff must double (>= 800ms, got {delay_3_to_4:?})"
     );
 
     drop(subscription);

@@ -8,16 +8,50 @@
 
 use std::cell::RefCell;
 use std::marker::PhantomData;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, PoisonError, Weak};
 use std::time::Duration;
+
+#[derive(Debug, Default)]
+struct CancelState {
+    cancelled: bool,
+    children: Vec<Weak<CancelInner>>,
+}
+
+#[derive(Debug, Default)]
+struct CancelInner {
+    cancelled: AtomicBool,
+    explicit: AtomicBool,
+    state: Mutex<CancelState>,
+    wakeup: Condvar,
+}
+
+impl CancelInner {
+    fn mark_cancelled(&self, explicit: bool) {
+        if explicit {
+            self.explicit.store(true, Ordering::SeqCst);
+        }
+        self.cancelled.store(true, Ordering::SeqCst);
+        let children: Vec<Arc<CancelInner>> = {
+            let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            guard.cancelled = true;
+            self.wakeup.notify_all();
+            guard
+                .children
+                .drain(..)
+                .filter_map(|child| child.upgrade())
+                .collect()
+        };
+        for child in children {
+            child.mark_cancelled(false);
+        }
+    }
+}
 
 /// Cooperative cancellation flag shared between an operation and its caller.
 #[derive(Debug, Clone, Default)]
 pub struct CancelFlag {
-    own: Arc<AtomicBool>,
-    /// A child flag is also cancelled when its parent is cancelled.
-    parent: Option<Box<CancelFlag>>,
+    inner: Arc<CancelInner>,
 }
 
 impl CancelFlag {
@@ -29,26 +63,64 @@ impl CancelFlag {
     /// Return a flag that is cancelled by its own `cancel` or by a cancel of `parent`.
     #[cfg(feature = "websocket")]
     pub(crate) fn child_of(parent: Option<&CancelFlag>) -> Self {
-        Self {
-            own: Arc::default(),
-            parent: parent.cloned().map(Box::new),
+        let child = Arc::new(CancelInner::default());
+        if let Some(parent) = parent {
+            let mut guard = parent
+                .inner
+                .state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if guard.cancelled {
+                child.cancelled.store(true, Ordering::SeqCst);
+                child
+                    .state
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .cancelled = true;
+            } else {
+                guard.children.retain(|entry| entry.strong_count() > 0);
+                guard.children.push(Arc::downgrade(&child));
+            }
         }
+        Self { inner: child }
     }
 
     /// Cancels the operations that use this flag or a child of it.
     pub fn cancel(&self) {
-        self.own.store(true, Ordering::SeqCst);
+        self.inner.mark_cancelled(true);
     }
 
     /// Return `true` when this flag itself is cancelled, not only its parent.
     #[cfg(feature = "websocket")]
     pub(crate) fn is_cancelled_here(&self) -> bool {
-        self.own.load(Ordering::SeqCst)
+        self.inner.explicit.load(Ordering::SeqCst)
     }
 
     /// Whether this flag or one of its parents is cancelled.
     pub fn is_cancelled(&self) -> bool {
-        self.own.load(Ordering::SeqCst) || self.parent.as_ref().is_some_and(|p| p.is_cancelled())
+        self.inner.cancelled.load(Ordering::SeqCst)
+    }
+
+    /// Wait up to `duration`, returning `true` immediately if cancelled or
+    /// `false` when `duration` elapses without cancellation.
+    pub(crate) fn wait_timeout(&self, duration: Duration) -> bool {
+        if self.is_cancelled() {
+            return true;
+        }
+        if duration.is_zero() {
+            return self.is_cancelled();
+        }
+        let guard = self
+            .inner
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let (guard, _) = self
+            .inner
+            .wakeup
+            .wait_timeout_while(guard, duration, |state| !state.cancelled)
+            .unwrap_or_else(PoisonError::into_inner);
+        guard.cancelled || self.is_cancelled()
     }
 }
 

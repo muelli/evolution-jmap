@@ -64,6 +64,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - Free/busy lookups and calendar colour changes now refresh an expired
   OAuth 2.0 access token automatically instead of failing with an
   authentication error.
+- Reconnect and rate-limit backoffs now spread retries with jitter so clients
+  do not hammer a restarting server at the same instant, and sleep without
+  waking the processor every 20 to 50 ms while waiting.
 - Calendar colour changes and declined invitations now recover from brief
   network faults. A calendar colour change that fails to upload retries on
   the next refresh instead of staying unsent. A declined invitation whose

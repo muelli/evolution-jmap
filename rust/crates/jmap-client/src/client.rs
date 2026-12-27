@@ -707,16 +707,21 @@ impl Client {
     }
 
     /// Compute the backoff delay for an attempt, capped to `max_retry_after`.
+    ///
+    /// Explicit server `Retry-After` durations are honoured up to `max_retry_after`.
+    /// Computed exponential delays use equal jitter (`[0.5, 1.0]`) so rate-limited
+    /// callers do not retry in lockstep.
     pub(crate) fn compute_backoff(&self, retry_after: Option<Duration>, attempt: u32) -> Duration {
         if let Some(duration) = retry_after {
             return duration.min(self.max_retry_after);
         }
         let factor = 1u64.checked_shl(attempt.saturating_sub(1)).unwrap_or(8);
-        let millis = 500 * factor;
-        Duration::from_millis(millis).min(self.max_retry_after)
+        let millis = 500u64.saturating_mul(factor);
+        let capped = Duration::from_millis(millis).min(self.max_retry_after);
+        crate::apply_jitter(capped)
     }
 
-    /// Sleep for `duration` in small intervals while checking the cancellation flag.
+    /// Sleep for `duration`, waking immediately if the active cancellation flag fires.
     pub(crate) fn sleep_with_cancel(&self, duration: Duration) -> Result<(), Error> {
         let cancel = self.cancel_for_request();
         if cancel.as_ref().is_some_and(CancelFlag::is_cancelled) {
@@ -725,17 +730,12 @@ impl Client {
         if duration.is_zero() {
             return Ok(());
         }
-        let start = std::time::Instant::now();
-        while start.elapsed() < duration {
-            if cancel.as_ref().is_some_and(CancelFlag::is_cancelled) {
+        if let Some(cancel) = cancel {
+            if cancel.wait_timeout(duration) {
                 return Err(Error::Cancelled);
             }
-            let remaining = duration.saturating_sub(start.elapsed());
-            let chunk = remaining.min(Duration::from_millis(20));
-            std::thread::sleep(chunk);
-        }
-        if cancel.as_ref().is_some_and(CancelFlag::is_cancelled) {
-            return Err(Error::Cancelled);
+        } else {
+            std::thread::sleep(duration);
         }
         Ok(())
     }
@@ -2281,12 +2281,21 @@ mod tests {
             Duration::from_secs(10)
         );
 
-        assert_eq!(client.compute_backoff(None, 1), Duration::from_millis(500));
-        assert_eq!(client.compute_backoff(None, 2), Duration::from_millis(1000));
-        assert_eq!(client.compute_backoff(None, 3), Duration::from_millis(2000));
-        assert_eq!(client.compute_backoff(None, 4), Duration::from_millis(4000));
-        assert_eq!(client.compute_backoff(None, 5), Duration::from_millis(8000));
-        assert_eq!(client.compute_backoff(None, 6), Duration::from_secs(10));
+        for (attempt, max_expected) in [
+            (1, Duration::from_millis(500)),
+            (2, Duration::from_millis(1000)),
+            (3, Duration::from_millis(2000)),
+            (4, Duration::from_millis(4000)),
+            (5, Duration::from_millis(8000)),
+            (6, Duration::from_secs(10)),
+        ] {
+            let backoff = client.compute_backoff(None, attempt);
+            assert!(
+                backoff >= max_expected / 2 && backoff <= max_expected,
+                "attempt {attempt}: backoff {backoff:?} outside [{:?}, {max_expected:?}]",
+                max_expected / 2
+            );
+        }
     }
 
     #[test]

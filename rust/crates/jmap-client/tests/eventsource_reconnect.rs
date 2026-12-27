@@ -311,10 +311,10 @@ fn a_stream_that_ends_at_once_does_not_reset_the_backoff() {
         EventSourceSubscription::start(url, SharedHeaders::new(Vec::new()), cancel.clone());
 
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    while accepted.lock().unwrap().len() < 3 {
+    while accepted.lock().unwrap().len() < 4 {
         assert!(
             std::time::Instant::now() < deadline,
-            "three connections expected"
+            "four connections expected"
         );
         thread::sleep(Duration::from_millis(10));
     }
@@ -324,11 +324,11 @@ fn a_stream_that_ends_at_once_does_not_reset_the_backoff() {
     server_handle.finish_within(Duration::from_secs(5));
 
     let times = accepted.lock().unwrap().clone();
-    let first_gap = times[1] - times[0];
-    let second_gap = times[2] - times[1];
+    let third_gap = times[3] - times[2];
     assert!(
-        second_gap >= first_gap + Duration::from_millis(300),
-        "the backoff must grow: gaps {first_gap:?} then {second_gap:?}"
+        third_gap >= Duration::from_millis(800),
+        "the backoff must grow: gaps {:?}",
+        times.windows(2).map(|w| w[1] - w[0]).collect::<Vec<_>>()
     );
 }
 
