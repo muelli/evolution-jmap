@@ -40,6 +40,15 @@ pub enum Pending {
     Modified,
 }
 
+/// Why a later try of a save gets the same answer.
+#[derive(Debug, PartialEq, Eq)]
+pub enum RefusedSave {
+    /// The server does not have the object any more.
+    Deleted,
+    /// Any other cause, as text for the user.
+    Because(String),
+}
+
 impl Pending {
     fn offline_state(self) -> EOfflineState {
         match self {
@@ -184,13 +193,16 @@ pub unsafe fn forget(cache: *mut ECache, uid: &str) {
 
 /// Gives each parked row its offline state back, and removes the notes of rows that wait no more.
 ///
+/// `other_rows` gives the rows that EDS uploads together with a noted row, such as
+/// the changed occurrences of a series. They get the same state.
+///
 /// Call this at the start of `get_changes_sync`, before EDS compares the cache
 /// with the server.
 ///
 /// # Safety
 ///
 /// As [`pending`].
-pub unsafe fn mark_pending_again(cache: *mut ECache) {
+pub unsafe fn mark_pending_again(cache: *mut ECache, other_rows: impl Fn(&str) -> Vec<String>) {
     let mark = |note: &mut Refused| {
         // SAFETY: the contract of this function.
         let state = unsafe { offline_state(cache, &note.uid) };
@@ -204,18 +216,21 @@ pub unsafe fn mark_pending_again(cache: *mut ECache) {
         if !waits && state != E_OFFLINE_STATE_SYNCED {
             return false;
         }
-        let uid = cstring_lossy(&note.uid);
-        // SAFETY: a live cache and a NUL-terminated string.
-        let marked = unsafe {
-            e_cache_set_offline_state(
-                cache,
-                uid.as_ptr(),
-                note.pending.offline_state(),
-                ptr::null_mut(),
-                ptr::null_mut(),
-            )
-        };
-        note.parked = marked == GFALSE;
+        let mut marked = true;
+        for row in other_rows(&note.uid).iter().chain([&note.uid]) {
+            let row = cstring_lossy(row);
+            // SAFETY: a live cache and a NUL-terminated string.
+            marked &= unsafe {
+                e_cache_set_offline_state(
+                    cache,
+                    row.as_ptr(),
+                    note.pending.offline_state(),
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                )
+            } != GFALSE;
+        }
+        note.parked = !marked;
         true
     };
     // SAFETY: the contract of this function.

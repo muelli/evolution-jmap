@@ -13,9 +13,10 @@ use std::sync::{Mutex, RwLock};
 
 use eds_sys::{
     E_CACHE_ERROR_NOT_FOUND, E_CACHE_LOCK_WRITE, E_CACHE_UNLOCK_COMMIT,
-    E_CAL_CLIENT_ERROR_OBJECT_NOT_FOUND, E_CAL_OBJ_MOD_ALL, E_CAL_OBJ_MOD_THIS,
-    E_CAL_OPERATION_FLAG_DISABLE_ITIP_MESSAGE, E_CLIENT_ERROR_REPOSITORY_OFFLINE,
-    E_OFFLINE_STATE_LOCALLY_DELETED, E_SOURCE_EXTENSION_AUTHENTICATION, EBackend, ECalBackend,
+    E_CAL_CLIENT_ERROR_INVALID_OBJECT, E_CAL_CLIENT_ERROR_OBJECT_NOT_FOUND, E_CAL_OBJ_MOD_ALL,
+    E_CAL_OBJ_MOD_THIS, E_CAL_OPERATION_FLAG_DISABLE_ITIP_MESSAGE,
+    E_CLIENT_ERROR_REPOSITORY_OFFLINE, E_OFFLINE_STATE_LOCALLY_DELETED,
+    E_OFFLINE_STATE_LOCALLY_MODIFIED, E_SOURCE_EXTENSION_AUTHENTICATION, EBackend, ECalBackend,
     ECalBackendSync, ECalCache, ECalComponent, ECalMetaBackend, ECalMetaBackendClass,
     ECalObjModType, ECalOperationFlags, EConflictResolution, EDataCal, ENamedParameters,
     EOfflineState, ESourceAuthentication, ESourceAuthenticationResult, GTlsCertificateFlags,
@@ -26,10 +27,12 @@ use eds_sys::{
     e_cache_unlock, e_cal_backend_get_registry, e_cal_backend_notify_error,
     e_cal_backend_set_writable, e_cal_backend_sync_modify_objects, e_cal_backend_user_declined,
     e_cal_cache_get_component, e_cal_cache_get_component_as_string,
-    e_cal_cache_get_component_extra, e_cal_cache_get_components_by_uid_as_string,
-    e_cal_cache_get_offline_state, e_cal_cache_search_with_callback, e_cal_client_error_create,
-    e_cal_component_clone, e_cal_component_get_as_string, e_cal_component_get_icalcomponent,
-    e_cal_component_get_uid, e_cal_component_has_attachments,
+    e_cal_cache_get_component_extra, e_cal_cache_get_components_by_uid,
+    e_cal_cache_get_components_by_uid_as_string, e_cal_cache_get_offline_state,
+    e_cal_cache_search_with_callback, e_cal_client_error_create, e_cal_component_clone,
+    e_cal_component_get_as_string, e_cal_component_get_icalcomponent, e_cal_component_get_id,
+    e_cal_component_get_uid, e_cal_component_has_attachments, e_cal_component_id_free,
+    e_cal_component_id_get_rid, e_cal_component_id_get_uid, e_cal_component_is_instance,
     e_cal_meta_backend_ensure_connected_sync, e_cal_meta_backend_get_type,
     e_cal_meta_backend_info_free, e_cal_meta_backend_inline_local_attachments_sync,
     e_cal_meta_backend_process_changes_sync, e_cal_meta_backend_ref_cache,
@@ -67,6 +70,7 @@ use jmap_backend_core::oauth2::{access_token, source_uses_oauth2};
 use jmap_backend_core::owned::Owned;
 use jmap_backend_core::poison::{read, write};
 use jmap_backend_core::push::{self, PushRefresh};
+use jmap_backend_core::refused_uploads::{self, ClientSave, Pending, RefusedSave};
 use jmap_backend_core::retry::retry_on_authentication_failure;
 use jmap_backend_core::session_news;
 use jmap_backend_core::source::{backend_source, destination_address};
@@ -210,6 +214,8 @@ unsafe impl ObjectSubclass for JmapCalBackend {
         // overwritten by a save that loaded an older server version before locking.
         vfuncs.parent_class.create_objects_sync = Some(create_objects_sync);
         vfuncs.parent_class.modify_objects_sync = Some(modify_objects_sync);
+        // Marks the saves of a client, as the three other write vfuncs do.
+        vfuncs.parent_class.remove_objects_sync = Some(remove_objects_sync);
 
         // Installs host reachability callback on EBackendClass.
         vfuncs
@@ -449,6 +455,18 @@ unsafe extern "C" fn get_changes_sync(
     cancellable: *mut GCancellable,
     error: *mut *mut GError,
 ) -> gboolean {
+    guard("mark_pending_again", (), || {
+        // SAFETY: a live backend; the call gives a new reference or NULL.
+        if let Some(cache) = unsafe { Owned::from_raw(e_cal_meta_backend_ref_cache(meta_backend)) }
+        {
+            // SAFETY: a live cache, also for the lookup of the occurrences.
+            unsafe {
+                refused_uploads::mark_pending_again(cache.as_ptr().cast(), |uid| {
+                    occurrence_rows(cache.as_ptr(), uid)
+                });
+            }
+        }
+    });
     let mut list_instead = false;
     // SAFETY: Follows safety requirements of connect_sync.
     unsafe {
@@ -513,21 +531,115 @@ unsafe extern "C" fn get_changes_sync(
         // The parent lists the calendar when the changes cannot be calculated.
         // It takes the connect lock of EDS. A sign-in holds that lock and waits for
         // the session lock, so chain up only after `with_connection` released it.
-        match parent_class().and_then(|class| class.get_changes_sync) {
-            Some(chain_up) => chain_up(
-                meta_backend,
-                last_sync_tag,
-                is_repeat,
-                out_new_sync_tag,
-                out_repeat,
-                out_created_objects,
-                out_modified_objects,
-                out_removed_objects,
-                cancellable,
-                error,
-            ),
-            None => fail_offline(error),
+        let Some(chain_up) = parent_class().and_then(|class| class.get_changes_sync) else {
+            return fail_offline(error);
+        };
+        let listed = chain_up(
+            meta_backend,
+            last_sync_tag,
+            is_repeat,
+            out_new_sync_tag,
+            out_repeat,
+            out_created_objects,
+            out_modified_objects,
+            out_removed_objects,
+            cancellable,
+            error,
+        );
+        if listed != GFALSE && !out_created_objects.is_null() {
+            guard("keep_pending_edits", (), || {
+                *out_created_objects =
+                    keep_pending_edits(meta_backend, *out_created_objects, cancellable);
+            });
         }
+        listed
+    }
+}
+
+/// Removes the server copies from `created` that would replace a waiting offline edit.
+///
+/// The parent reports each row with an offline change as new on the server. A
+/// copy that the user edited offline stays, unless the server has a newer version.
+///
+/// # Safety
+///
+/// `created` must be NULL or a list of the parent `get_changes_sync`; the other
+/// pointers obey the contract of that vfunc.
+unsafe fn keep_pending_edits(
+    meta_backend: *mut ECalMetaBackend,
+    created: *mut GSList,
+    cancellable: *mut GCancellable,
+) -> *mut GSList {
+    // SAFETY: a live backend, a valid list, and the UID strings of that list.
+    unsafe {
+        let Some(cache) = Owned::from_raw(e_cal_meta_backend_ref_cache(meta_backend)) else {
+            return created;
+        };
+        with_cached_extra(meta_backend, cancellable, created, |cached| {
+            marshal::drop_cached(created, |uid| {
+                let state = e_cal_cache_get_offline_state(
+                    cache.as_ptr(),
+                    uid,
+                    ptr::null(),
+                    cancellable,
+                    ptr::null_mut(),
+                );
+                (state == E_OFFLINE_STATE_LOCALLY_MODIFIED)
+                    .then(|| cached(uid))
+                    .flatten()
+            })
+        })
+    }
+}
+
+/// The cache rows of the changed occurrences of the series `uid`.
+///
+/// # Safety
+///
+/// `cache` must be a live `ECalCache`.
+unsafe fn occurrence_rows(cache: *mut ECalCache, uid: &str) -> Vec<String> {
+    let c_uid = cstring_lossy(uid);
+    let mut components: *mut GSList = ptr::null_mut();
+    let mut rows = Vec::new();
+    // SAFETY: a live cache and a NUL-terminated string. The call gives a list of
+    // live components, which this function frees.
+    unsafe {
+        e_cal_cache_get_components_by_uid(
+            cache,
+            c_uid.as_ptr(),
+            &mut components,
+            ptr::null_mut(),
+            ptr::null_mut(),
+        );
+        let mut link = components;
+        while !link.is_null() {
+            rows.extend(cache_row((*link).data.cast()).filter(|row| row != uid));
+            link = (*link).next;
+        }
+        e_util_free_nullable_object_slist(components);
+    }
+    rows
+}
+
+/// The key of `component` in the cache: the uid, and the recurrence id of an occurrence.
+///
+/// # Safety
+///
+/// `component` must be a live component.
+unsafe fn cache_row(component: *mut ECalComponent) -> Option<String> {
+    // SAFETY: a live component. The id is freed here.
+    unsafe {
+        let id = e_cal_component_get_id(component);
+        if id.is_null() {
+            return None;
+        }
+        let uid = read_string(e_cal_component_id_get_uid(id));
+        let rid = read_string(e_cal_component_id_get_rid(id)).filter(|rid| !rid.is_empty());
+        e_cal_component_id_free(id.cast());
+        Some(match rid {
+            Some(rid) => format!("{}\n{rid}", uid?),
+            None => uid?,
+        })
     }
 }
 
@@ -623,8 +735,21 @@ unsafe extern "C" fn save_component_sync(
     error: *mut *mut GError,
 ) -> gboolean {
     // SAFETY: Follows safety requirements of connect_sync, with instances pointing to valid ECalComponent list.
+    // `cache` is a reference that this function owns.
     unsafe {
-        with_connection(
+        let row = guard("cached_row", None, || {
+            let cache = Owned::from_raw(e_cal_meta_backend_ref_cache(meta_backend))?;
+            let row = cache_row(master_of(instances)?)?;
+            let pending = refused_uploads::pending(cache.as_ptr().cast(), &row);
+            Some((cache, row, pending))
+        });
+        // The server does not know an event that no upload brought to it.
+        let overwrite_existing = match &row {
+            Some((_, _, Some(Pending::Created))) => GFALSE,
+            _ => overwrite_existing,
+        };
+        let mut refused = None;
+        let saved = with_connection(
             "save_component_sync",
             meta_backend,
             cancellable,
@@ -691,6 +816,7 @@ unsafe extern "C" fn save_component_sync(
                     scheduling::itip(opflags),
                     out_new_uid,
                     out_new_extra,
+                    &mut refused,
                     error,
                 );
                 if !cloned.is_null() {
@@ -698,8 +824,108 @@ unsafe extern "C" fn save_component_sync(
                 }
                 saved
             },
-        )
+        );
+        // A save of a row with no offline change does not wait for the cache here.
+        let Some((cache, row, Some(pending))) = row else {
+            return saved;
+        };
+        let cache = cache.as_ptr().cast();
+        if saved != GFALSE {
+            guard("forget_refused_save", (), || {
+                refused_uploads::forget(cache, &row);
+            });
+            return saved;
+        }
+        if ClientSave::runs() {
+            return saved;
+        }
+        let title = |row: String| {
+            let icalendar = master_of(instances).map_or(ptr::null_mut(), |master| {
+                e_cal_component_get_icalcomponent(master)
+            });
+            shown_title(icalendar, row)
+        };
+        // EDS stops the upload of the offline changes at a refusal, and then asks for no changes.
+        match refused {
+            Some(RefusedSave::Because(reason)) => {
+                let kept = guard("keep_refused_save", false, || {
+                    let Some(is_new) = refused_uploads::note(cache, &row, pending, &reason) else {
+                        return false;
+                    };
+                    if is_new {
+                        let message = message_cstring(&ops::save_refused(&title(row), &reason));
+                        e_cal_backend_notify_error(meta_backend.cast(), message.as_ptr());
+                    }
+                    true
+                });
+                if kept {
+                    // With no new uid, EDS leaves the rows of the cache as they are.
+                    g_clear_error(error);
+                    return GTRUE;
+                }
+            }
+            // The deletion of another client wins, as in a refresh.
+            Some(RefusedSave::Deleted) if pending == Pending::Modified => {
+                let message = guard("drop_deleted_event", None, || {
+                    let message = message_cstring(&ops::changed_after_deletion(&title(row)));
+                    e_cal_backend_notify_error(meta_backend.cast(), message.as_ptr());
+                    Some(message)
+                });
+                if let Some(message) = message {
+                    // At this error, EDS removes the rows and goes on with the upload.
+                    g_clear_error(error);
+                    set_raw_gerror(
+                        error,
+                        e_cal_client_error_create(
+                            E_CAL_CLIENT_ERROR_INVALID_OBJECT,
+                            message.as_ptr(),
+                        ),
+                    );
+                    return GFALSE;
+                }
+            }
+            _ => {}
+        }
+        saved
     }
+}
+
+/// The series in `instances`, or the first occurrence if the series is not there.
+///
+/// # Safety
+///
+/// `instances` must be NULL or a valid list of components.
+unsafe fn master_of(instances: *const GSList) -> Option<*mut ECalComponent> {
+    let mut first = None;
+    let mut link = instances;
+    // SAFETY: the contract of this function.
+    unsafe {
+        while !link.is_null() {
+            let component = (*link).data.cast::<ECalComponent>();
+            if !component.is_null() {
+                if e_cal_component_is_instance(component) == GFALSE {
+                    return Some(component);
+                }
+                first = first.or(Some(component));
+            }
+            link = (*link).next;
+        }
+    }
+    first
+}
+
+/// The title of `component` for a message, or `row` if the user can see no title.
+///
+/// # Safety
+///
+/// `component` must be NULL or a live component.
+unsafe fn shown_title(component: *mut ICalComponent, row: String) -> String {
+    if component.is_null() {
+        return row;
+    }
+    // SAFETY: a live component, which owns the string.
+    let title = unsafe { read_string(i_cal_component_get_summary(component)) };
+    title.and_then(|title| visible_text(&title)).unwrap_or(row)
 }
 
 #[allow(clippy::too_many_arguments)] // C vfunc signature requires all parameters.
@@ -780,6 +1006,8 @@ unsafe fn restore_refused_removal(
             ptr::null_mut(),
             cancellable,
         );
+        // The server copy replaces an earlier offline edit too.
+        refused_uploads::forget(cache.as_ptr().cast(), &uid_text);
         // `object` can be a changed occurrence, so take the title of the series from the cache.
         let mut cached: *mut gchar = ptr::null_mut();
         e_cal_cache_get_component_as_string(
@@ -792,10 +1020,11 @@ unsafe fn restore_refused_removal(
         );
         let title = take_string(cached)
             .or_else(|| read_string(object))
-            .and_then(|ical| Owned::from_raw(marshal::component_from_ical(&ical)))
-            .and_then(|component| read_string(i_cal_component_get_summary(component.as_ptr())))
-            .and_then(|title| visible_text(&title))
-            .unwrap_or(uid_text);
+            .and_then(|ical| Owned::from_raw(marshal::component_from_ical(&ical)));
+        let title = shown_title(
+            title.as_ref().map_or(ptr::null_mut(), Owned::as_ptr),
+            uid_text,
+        );
         let message = message_cstring(&ops::removal_refused(&title, reason));
         e_cal_backend_notify_error(meta_backend.cast(), message.as_ptr());
         true
@@ -992,6 +1221,7 @@ unsafe extern "C" fn receive_objects_sync(
             else {
                 return;
             };
+            let _client_save = ClientSave::start();
             let mut failure = ptr::null_mut();
             if e_cal_meta_backend_ensure_connected_sync(backend.cast(), cancellable, &mut failure)
                 == GFALSE
@@ -1688,6 +1918,7 @@ unsafe extern "C" fn create_objects_sync(
             let meta_backend = backend.cast::<ECalMetaBackend>();
             let gen_before =
                 instance(meta_backend).map(|this| this.refresh_generation.load(Ordering::Acquire));
+            let client_save = ClientSave::start();
             parent(
                 backend,
                 cal,
@@ -1698,6 +1929,7 @@ unsafe extern "C" fn create_objects_sync(
                 new_components,
                 error,
             );
+            drop(client_save);
             if !error.is_null() && !(*error).is_null() {
                 return;
             }
@@ -1746,6 +1978,7 @@ unsafe extern "C" fn modify_objects_sync(
             let meta_backend = backend.cast::<ECalMetaBackend>();
             let gen_before =
                 instance(meta_backend).map(|this| this.refresh_generation.load(Ordering::Acquire));
+            let client_save = ClientSave::start();
             parent(
                 backend,
                 cal,
@@ -1757,6 +1990,7 @@ unsafe extern "C" fn modify_objects_sync(
                 new_components,
                 error,
             );
+            drop(client_save);
             if !error.is_null() && !(*error).is_null() {
                 return;
             }
@@ -1771,6 +2005,44 @@ unsafe extern "C" fn modify_objects_sync(
                     cancellable,
                 );
             }
+        })
+    }
+}
+
+/// Wraps `ECalMetaBackend::remove_objects_sync`, which saves the series when the
+/// user deletes one occurrence, so that a refusal goes to the client.
+#[allow(clippy::too_many_arguments)] // Matches the EDS vfunc signature.
+unsafe extern "C" fn remove_objects_sync(
+    backend: *mut ECalBackendSync,
+    cal: *mut EDataCal,
+    cancellable: *mut GCancellable,
+    ids: *const GSList,
+    mod_type: ECalObjModType,
+    opflags: ECalOperationFlags,
+    old_components: *mut *mut GSList,
+    new_components: *mut *mut GSList,
+    error: *mut *mut GError,
+) {
+    // SAFETY: Valid `ECalBackendSync` instance and parameters per EDS vfunc contract.
+    unsafe {
+        guard_value("remove_objects_sync", error, (), || {
+            let Some(parent) =
+                parent_class().and_then(|class| class.parent_class.remove_objects_sync)
+            else {
+                return;
+            };
+            let _client_save = ClientSave::start();
+            parent(
+                backend,
+                cal,
+                cancellable,
+                ids,
+                mod_type,
+                opflags,
+                old_components,
+                new_components,
+                error,
+            );
         })
     }
 }

@@ -16,6 +16,7 @@ use jmap_backend_core::error::{
 use jmap_backend_core::i18n::translate_with;
 pub use jmap_backend_core::marshal::on_conflict;
 use jmap_backend_core::marshal::{dup_string, read_string, set_out_string};
+use jmap_backend_core::refused_uploads::RefusedSave;
 use jmap_book_sync::{Base, BookSync, CreateAttempt, SyncError, edit_base};
 use jmap_client::Error;
 use jmap_proto::State;
@@ -528,15 +529,6 @@ pub unsafe fn remove_contact(
             unsafe { fail_bool(error, &failure, to_gerror) }
         }
     }
-}
-
-/// Why a later try of a save gets the same answer.
-#[derive(Debug, PartialEq, Eq)]
-pub enum RefusedSave {
-    /// The server does not have the contact any more.
-    Deleted,
-    /// Any other cause, as text for the user.
-    Because(String),
 }
 
 fn refused_save(failure: &SyncError) -> Option<RefusedSave> {

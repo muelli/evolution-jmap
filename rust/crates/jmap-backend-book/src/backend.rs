@@ -86,7 +86,7 @@ use jmap_backend_core::oauth2::{access_token, source_uses_oauth2};
 use jmap_backend_core::owned::Owned;
 use jmap_backend_core::poison::{lock, read};
 use jmap_backend_core::push::{self, PushRefresh};
-use jmap_backend_core::refused_uploads::{self, ClientSave, Pending};
+use jmap_backend_core::refused_uploads::{self, ClientSave, Pending, RefusedSave};
 use jmap_backend_core::retry::retry_on_authentication_failure;
 use jmap_backend_core::session_news;
 use jmap_backend_core::source::{backend_source, destination_address};
@@ -100,7 +100,7 @@ use crate::connect::{self, ACCEPTED_AUTH_RESULT, write_auth_result};
 use crate::create_attempts;
 use crate::held_updates;
 use crate::marshal;
-use crate::ops::{self, Outcome, RefusedSave};
+use crate::ops::{self, Outcome};
 
 /// The JMAP address book backend type.
 #[repr(C)]
@@ -426,7 +426,7 @@ unsafe extern "C" fn get_changes_sync(
         if let Some(cache) = unsafe { Owned::from_raw(e_book_meta_backend_ref_cache(meta_backend)) }
         {
             // SAFETY: a live cache.
-            unsafe { refused_uploads::mark_pending_again(cache.as_ptr().cast()) };
+            unsafe { refused_uploads::mark_pending_again(cache.as_ptr().cast(), |_| Vec::new()) };
         }
     });
     let mut list_instead = false;
