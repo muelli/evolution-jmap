@@ -77,6 +77,7 @@ pub mod refused_uploads;
 pub mod resolver;
 pub mod resolver_thread;
 pub mod retry;
+pub mod saved_answer;
 pub mod secret_store;
 pub mod session_news;
 pub mod setting_extension;

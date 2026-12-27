@@ -88,6 +88,7 @@ use jmap_backend_core::poison::{lock, read};
 use jmap_backend_core::push::{self, PushRefresh};
 use jmap_backend_core::refused_uploads::{self, ClientSave, Pending, RefusedSave};
 use jmap_backend_core::retry::retry_on_authentication_failure;
+use jmap_backend_core::saved_answer::SavedAnswer;
 use jmap_backend_core::session_news;
 use jmap_backend_core::source::{backend_source, destination_address};
 use jmap_backend_core::subclass::{self, ObjectSubclass};
@@ -114,6 +115,8 @@ pub struct JmapBookBackend {
     refresh_generation: AtomicU64,
     /// The cancellable of the push refreshes in the queue and in work.
     refresh_cancel: Slot<Mutex<Option<RefreshCancel>>>,
+    /// The server copy of the last save, for the load that follows it.
+    saved_answer: Slot<SavedAnswer>,
 }
 
 /// A reference to the cancellable that stops the push refreshes.
@@ -146,6 +149,7 @@ impl JmapBookBackend {
         backend.state.session.init(RwLock::new(None));
         backend.state.push.init(Mutex::new(None));
         backend.refresh_cancel.init(Mutex::new(None));
+        backend.saved_answer.init(SavedAnswer::default());
         backend
     }
 
@@ -238,6 +242,8 @@ unsafe impl ObjectSubclass for JmapBookBackend {
         unsafe { (*instance).state.push.init(Mutex::new(None)) };
         // SAFETY: as above.
         unsafe { (*instance).refresh_cancel.init(Mutex::new(None)) };
+        // SAFETY: as above.
+        unsafe { (*instance).saved_answer.init(SavedAnswer::default()) };
         // SAFETY: a live instance and a handler with the signature of `notify`.
         // GObject removes the handler when it finalizes the instance.
         unsafe {
@@ -277,6 +283,8 @@ unsafe impl ObjectSubclass for JmapBookBackend {
         unsafe { (*instance).state.session.clear() };
         // SAFETY: as above. No operation of the instance is left to cancel.
         unsafe { (*instance).refresh_cancel.clear() };
+        // SAFETY: as above.
+        unsafe { (*instance).saved_answer.clear() };
     }
 }
 
@@ -553,7 +561,14 @@ unsafe extern "C" fn load_contact_sync(
             meta_backend,
             cancellable,
             error,
-            |sync, error| ops::load_contact(sync, uid, extra, out_contact, out_extra, error),
+            |sync, error| {
+                let load = if is_saved_answer(meta_backend, uid, extra) {
+                    ops::load_saved_contact
+                } else {
+                    ops::load_contact
+                };
+                load(sync, uid, extra, out_contact, out_extra, error)
+            },
         )
     }
 }
@@ -591,7 +606,8 @@ unsafe extern "C" fn save_contact_sync(
             cancellable,
             error,
             |sync, error| {
-                ops::save_contact(
+                let before = refresh_generation(meta_backend);
+                let saved = ops::save_contact(
                     sync,
                     overwrite_existing,
                     conflict_resolution,
@@ -601,7 +617,11 @@ unsafe extern "C" fn save_contact_sync(
                     out_new_extra,
                     &mut refused,
                     error,
-                )
+                );
+                if saved != GFALSE {
+                    note_saved_answer(meta_backend, out_new_uid, out_new_extra, before);
+                }
+                saved
             },
         );
         // A save of a row with no offline change does not wait for the cache here.
@@ -1451,6 +1471,71 @@ unsafe fn refresh_credentials(
             );
             false
         }
+    }
+}
+
+/// The number of refreshes of this backend up to now.
+///
+/// # Safety
+///
+/// As [`instance`].
+unsafe fn refresh_generation(meta_backend: *mut EBookMetaBackend) -> u64 {
+    // SAFETY: by this function's contract.
+    unsafe { instance(meta_backend) }
+        .map_or(0, |this| this.refresh_generation.load(Ordering::Acquire))
+}
+
+/// Keeps the answer of a save for the load that EDS does right after it.
+///
+/// # Safety
+///
+/// As [`instance`]. `uid` and `extra` must be NULL or point at NULL or a valid string.
+unsafe fn note_saved_answer(
+    meta_backend: *mut EBookMetaBackend,
+    uid: *const *mut gchar,
+    extra: *const *mut gchar,
+    generation: u64,
+) {
+    if uid.is_null() || extra.is_null() {
+        return;
+    }
+    // SAFETY: by this function's contract.
+    let (this, uid, extra) = unsafe {
+        (
+            instance(meta_backend),
+            read_string(*uid),
+            read_string(*extra),
+        )
+    };
+    if let (Some(answer), Some(uid), Some(extra)) =
+        (this.and_then(|this| this.saved_answer.get()), uid, extra)
+    {
+        answer.note(uid, extra, generation);
+    }
+}
+
+/// Whether `extra` is the answer of the last save, with no refresh since then.
+///
+/// # Safety
+///
+/// As [`instance`]. `uid` and `extra` must be NULL or valid strings.
+unsafe fn is_saved_answer(
+    meta_backend: *mut EBookMetaBackend,
+    uid: *const gchar,
+    extra: *const gchar,
+) -> bool {
+    // SAFETY: by this function's contract.
+    let (this, uid, extra, generation) = unsafe {
+        (
+            instance(meta_backend),
+            read_string(uid),
+            read_string(extra),
+            refresh_generation(meta_backend),
+        )
+    };
+    match (this.and_then(|this| this.saved_answer.get()), uid, extra) {
+        (Some(answer), Some(uid), Some(extra)) => answer.take(&uid, &extra, generation),
+        _ => false,
     }
 }
 

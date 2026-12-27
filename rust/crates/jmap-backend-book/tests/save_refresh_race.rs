@@ -97,14 +97,11 @@ fn run_save_refresh_interleaving(
     changes_hold.wait_until_held(WAIT);
 
     let get_after_set = server.hold_next_method_at("ContactCard/get", HoldPoint::BeforeResponse);
-    let get_in_load = server.hold_next_method_at("ContactCard/get", HoldPoint::BeforeResponse);
 
     set_hold.release();
 
     get_after_set.wait_until_held(WAIT);
     get_after_set.release();
-    get_in_load.wait_until_held(WAIT);
-    get_in_load.release();
 
     assert!(
         save_rx.recv_timeout(Duration::from_millis(100)).is_err(),
@@ -269,14 +266,11 @@ fn run_create_refresh_interleaving(
     changes_hold.wait_until_held(WAIT);
 
     let get_after_set = server.hold_next_method_at("ContactCard/get", HoldPoint::BeforeResponse);
-    let get_in_load = server.hold_next_method_at("ContactCard/get", HoldPoint::BeforeResponse);
 
     set_hold.release();
 
     get_after_set.wait_until_held(WAIT);
     get_after_set.release();
-    get_in_load.wait_until_held(WAIT);
-    get_in_load.release();
 
     assert!(
         create_rx.recv_timeout(Duration::from_millis(100)).is_err(),
@@ -882,13 +876,10 @@ fn batch_modify_racing_with_refresh_reconciles_both_contacts() {
     // contact A to finish so EDS is blocked on the cache write lock held by
     // refresh before processing contact B.
     let get_after_set = server.hold_next_method_at("ContactCard/get", HoldPoint::BeforeResponse);
-    let get_in_load = server.hold_next_method_at("ContactCard/get", HoldPoint::BeforeResponse);
     set_hold.release();
 
     get_after_set.wait_until_held(WAIT);
     get_after_set.release();
-    get_in_load.wait_until_held(WAIT);
-    get_in_load.release();
     assert!(
         save_rx.recv_timeout(Duration::from_millis(100)).is_err(),
         "batch modify should wait for the cache lock held by refresh"
@@ -993,13 +984,10 @@ fn modify_race_handles_disconnect_before_reconcile_without_crashing() {
     changes_hold.wait_until_held(WAIT);
 
     let get_after_set = server.hold_next_method_at("ContactCard/get", HoldPoint::BeforeResponse);
-    let get_in_load = server.hold_next_method_at("ContactCard/get", HoldPoint::BeforeResponse);
     set_hold.release();
 
     get_after_set.wait_until_held(WAIT);
     get_after_set.release();
-    get_in_load.wait_until_held(WAIT);
-    get_in_load.release();
 
     assert!(save_rx.recv_timeout(Duration::from_millis(100)).is_err());
 
@@ -1089,13 +1077,10 @@ fn modify_race_handles_reconcile_load_server_error_without_crashing() {
     changes_hold.wait_until_held(WAIT);
 
     let get_after_set = server.hold_next_method_at("ContactCard/get", HoldPoint::BeforeResponse);
-    let get_in_load = server.hold_next_method_at("ContactCard/get", HoldPoint::BeforeResponse);
     set_hold.release();
 
     get_after_set.wait_until_held(WAIT);
     get_after_set.release();
-    get_in_load.wait_until_held(WAIT);
-    get_in_load.release();
 
     assert!(save_rx.recv_timeout(Duration::from_millis(100)).is_err());
 
@@ -1189,13 +1174,10 @@ fn run_oauth2_reconcile_race(
     changes_hold.wait_until_held(WAIT);
 
     let get_after_set = server.hold_next_method_at("ContactCard/get", HoldPoint::BeforeResponse);
-    let get_in_load = server.hold_next_method_at("ContactCard/get", HoldPoint::BeforeResponse);
     set_hold.release();
 
     get_after_set.wait_until_held(WAIT);
     get_after_set.release();
-    get_in_load.wait_until_held(WAIT);
-    get_in_load.release();
 
     assert!(save_rx.recv_timeout(Duration::from_millis(100)).is_err());
 
@@ -1519,12 +1501,9 @@ fn a_failed_reconcile_load_still_lets_a_later_refresh_bring_the_remote_edit() {
     changes_hold.wait_until_held(WAIT);
 
     let get_after_set = server.hold_next_method_at("ContactCard/get", HoldPoint::BeforeResponse);
-    let get_in_load = server.hold_next_method_at("ContactCard/get", HoldPoint::BeforeResponse);
     set_hold.release();
     get_after_set.wait_until_held(WAIT);
     get_after_set.release();
-    get_in_load.wait_until_held(WAIT);
-    get_in_load.release();
     assert!(save_rx.recv_timeout(Duration::from_millis(100)).is_err());
 
     Client::connect(server.origin(), Credentials::none())
@@ -1610,12 +1589,9 @@ fn a_relist_that_fails_after_the_listing_is_tried_again() {
     changes_hold.wait_until_held(WAIT);
 
     let get_after_set = server.hold_next_method_at("ContactCard/get", HoldPoint::BeforeResponse);
-    let get_in_load = server.hold_next_method_at("ContactCard/get", HoldPoint::BeforeResponse);
     set_hold.release();
     get_after_set.wait_until_held(WAIT);
     get_after_set.release();
-    get_in_load.wait_until_held(WAIT);
-    get_in_load.release();
     assert!(save_rx.recv_timeout(Duration::from_millis(100)).is_err());
 
     Client::connect(server.origin(), Credentials::none())
