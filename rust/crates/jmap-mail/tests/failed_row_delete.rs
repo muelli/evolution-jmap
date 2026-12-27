@@ -14,12 +14,12 @@ mod common;
 
 use std::ffi::{CStr, CString};
 use std::path::Path;
-use std::process::Command;
 use std::ptr;
 
 use common::Account;
 use common::array::StringArray;
 use common::signals::uid_list;
+use common::summary_db::sql;
 use eds_sys::compat::{folder_dup_uids, folder_free_uids};
 use eds_sys::{
     CAMEL_MESSAGE_DELETED, CAMEL_STORE_FOLDER_INFO_REFRESH, CAMEL_STORE_FOLDER_NONE,
@@ -125,7 +125,7 @@ fn failed_delete(action: Action) {
     let db = Path::new(&account.cache_dir()).join("folders.db");
     sql(
         &db,
-        "CREATE TRIGGER refuse BEFORE DELETE ON Inbox \
+        "CREATE TRIGGER refuse BEFORE DELETE ON {inbox} \
          BEGIN SELECT RAISE(ABORT, 'the disk refuses'); END",
     );
     match action {
@@ -283,12 +283,12 @@ fn a_row_that_does_not_load_and_whose_delete_failed_leaves_at_the_next_refresh()
         assert!(account.destroy_email(&Id::new(gone.clone())));
     }
     let db = Path::new(&account.cache_dir()).join("folders.db");
-    sql(&db, "ALTER TABLE Inbox RENAME TO away");
+    sql(&db, "ALTER TABLE {inbox} RENAME TO away");
     let mut error: *mut GError = ptr::null_mut();
     // SAFETY: a live folder of ours, and a writable, NULL out-parameter. The
     // refresh can fail here: only the rows matter.
     unsafe { camel_folder_refresh_info_sync(folder, ptr::null_mut(), &mut error) };
-    sql(&db, "ALTER TABLE away RENAME TO Inbox");
+    sql(&db, "ALTER TABLE away RENAME TO {inbox}");
     let key = CString::new(gone.as_str()).expect("a uid with no NUL");
     // SAFETY: a live folder with a summary, and a uid alive across the call.
     let kept = unsafe {
@@ -362,22 +362,6 @@ A draft.\r\n";
         g_free(uid.cast());
         text
     }
-}
-
-/// Runs `statement` on `db` through a second connection, as another process would.
-fn sql(db: &Path, statement: &str) {
-    let status = Command::new("python3")
-        .args([
-            "-c",
-            "import sqlite3,sys\n\
-             c=sqlite3.connect(sys.argv[1],isolation_level=None)\n\
-             c.execute(sys.argv[2])",
-            db.to_str().expect("a UTF-8 path"),
-            statement,
-        ])
-        .status()
-        .expect("python3 starts");
-    assert!(status.success(), "{statement} failed");
 }
 
 fn seed(inbox: &Id, subject: &str) -> EmailSeed {
