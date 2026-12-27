@@ -11,7 +11,7 @@
 //!
 //! The notes are in a key of the cache, so they survive a crash.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::ptr;
 
 use eds_sys::{
@@ -67,6 +67,7 @@ struct Refused {
 
 thread_local! {
     static CLIENT_SAVES: Cell<u32> = const { Cell::new(0) };
+    static SAVED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Marks the saves of this thread as saves of a client until the drop.
@@ -81,6 +82,22 @@ impl ClientSave {
         Self(())
     }
 
+    /// Notes that the server has the save of `uid`. Does nothing outside of a client save.
+    pub fn saved(uid: String) {
+        if Self::runs() {
+            SAVED.with_borrow_mut(|saved| {
+                if !saved.contains(&uid) {
+                    saved.push(uid);
+                }
+            });
+        }
+    }
+
+    /// Ends the save, and returns the uid of each object that the server has.
+    pub fn finish(self) -> Vec<String> {
+        SAVED.take()
+    }
+
     /// Whether this thread runs a save of a client.
     pub fn runs() -> bool {
         CLIENT_SAVES.get() > 0
@@ -90,6 +107,7 @@ impl ClientSave {
 impl Drop for ClientSave {
     fn drop(&mut self) {
         CLIENT_SAVES.set(CLIENT_SAVES.get() - 1);
+        SAVED.take();
     }
 }
 
@@ -257,4 +275,24 @@ unsafe fn offline_state(cache: *mut ECache, uid: &str) -> EOfflineState {
     let uid = cstring_lossy(uid);
     // SAFETY: a live cache and a NUL-terminated string.
     unsafe { e_cache_get_offline_state(cache, uid.as_ptr(), ptr::null_mut(), ptr::null_mut()) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_client_save_lists_only_its_own_objects() {
+        ClientSave::saved("before".to_owned());
+        let save = ClientSave::start();
+        ClientSave::saved("C1".to_owned());
+        drop(save);
+
+        let save = ClientSave::start();
+        ClientSave::saved("C2".to_owned());
+        ClientSave::saved("C3".to_owned());
+        ClientSave::saved("C2".to_owned());
+        assert_eq!(save.finish(), ["C2", "C3"]);
+        assert!(!ClientSave::runs());
+    }
 }

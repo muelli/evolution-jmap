@@ -100,6 +100,11 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - To save a contact or an event is faster. Evolution read the saved contact
   or event from the server two times, and downloaded each new attachment of
   an event two times. Now it does this one time.
+- When you accepted an updated invitation or deleted one occurrence of a
+  series, and another program changed the same event at that moment, Evolution
+  could show the event without that change until the next change. The same
+  was possible when only a part of several changed contacts or events was
+  saved. Now Evolution shows the version of the server.
 
 ## 0.8.2 (unreleased)
 

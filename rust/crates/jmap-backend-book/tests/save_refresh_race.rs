@@ -810,6 +810,60 @@ fn create_and_modify_on_server_error_return_early_without_reconciling() {
     assert!(!modify_err.is_empty());
 }
 
+/// The first contact of the batch is on the server, although the batch fails.
+#[test]
+fn a_batch_that_fails_reconciles_its_saved_contact() {
+    let server = MockServer::builder().start();
+    let account_id = server.account_id();
+    let (book_id, id) = server.with_account_mut(account_id.clone(), |account| {
+        let book = account.seed_address_book("Personal", true);
+        let id = account.contact_cards.alloc_id();
+        let mut card = ContactCard::simple(book.clone(), "Alpha One", "a@example.com");
+        card.id = Some(id.clone());
+        account.contact_cards.seed_with_id(id.clone(), card);
+        (book, id)
+    });
+    let backend = LiveBookBackend::new(&server, &book_id);
+    backend.refresh();
+    let cached = backend.cached_contact_vcard(id.as_str());
+    let edited = with_field(&cached, E_CONTACT_EMAIL_1, "a@local.example");
+    let unknown = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:C99\r\nFN:Nobody\r\nEND:VCARD\r\n".to_owned();
+
+    let set_hold = server.hold_next_method("ContactCard/set");
+    thread::scope(|scope| {
+        let save = scope.spawn(|| modify_contacts_batch(&backend, &[edited, unknown]));
+        set_hold.wait_until_held(WAIT);
+        let changes_hold = server.hold_next_method("ContactCard/changes");
+        let refresh = scope.spawn(|| backend.refresh());
+        changes_hold.wait_until_held(WAIT);
+        let read_back = server.hold_next_method_at("ContactCard/get", HoldPoint::BeforeResponse);
+        set_hold.release();
+        read_back.wait_until_held(WAIT);
+        read_back.release();
+        // The save now waits for the cache lock of the refresh.
+        thread::sleep(Duration::from_millis(200));
+        assert!(!save.is_finished());
+        Client::connect(server.origin(), Credentials::none())
+            .expect("connected")
+            .contact_update(
+                &account_id,
+                &id,
+                json!({"notes": {"n1": {"note": "Remote note"}}}),
+            )
+            .expect("remote edit");
+        changes_hold.release();
+        refresh.join().expect("the refresh");
+        save.join()
+            .expect("the save")
+            .expect_err("the second contact is unknown");
+    });
+
+    backend.refresh();
+    let cached = backend.cached_contact_vcard(id.as_str());
+    assert!(cached.contains("a@local.example"), "{cached}");
+    assert!(cached.contains("Remote note"), "{cached}");
+}
+
 #[test]
 fn batch_modify_racing_with_refresh_reconciles_both_contacts() {
     let server = MockServer::builder().start();

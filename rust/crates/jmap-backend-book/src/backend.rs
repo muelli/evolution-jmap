@@ -620,6 +620,11 @@ unsafe extern "C" fn save_contact_sync(
                 );
                 if saved != GFALSE {
                     note_saved_answer(meta_backend, out_new_uid, out_new_extra, before);
+                    if !out_new_uid.is_null()
+                        && let Some(uid) = read_string(*out_new_uid)
+                    {
+                        ClientSave::saved(uid);
+                    }
                 }
                 saved
             },
@@ -873,8 +878,7 @@ unsafe fn run_write_with_reconcile(
         tracing::trace!(context, count = vcard_count(vcards), "vfunc entered");
         guard_bool(context, error, || {
             let meta_backend = backend.cast::<EBookMetaBackend>();
-            let gen_before =
-                instance(meta_backend).map(|this| this.refresh_generation.load(Ordering::Acquire));
+            let before = refresh_generation(meta_backend);
             let Some(parent) = parent_class() else {
                 return fail_offline(error);
             };
@@ -893,25 +897,20 @@ unsafe fn run_write_with_reconcile(
                 .map_or(vcards, marshal::VcardArray::as_ptr);
             let client_save = ClientSave::start();
             let ok = chain_up(&parent.parent_class, vcards);
-            drop(client_save);
+            let saved = client_save.finish();
             let Some(ok) = ok else {
                 return fail_offline(error);
             };
-            if ok == GFALSE {
-                return GFALSE;
+            // A batch that fails can hold saved contacts. Its `out_contacts` is empty.
+            if refresh_generation(meta_backend) != before {
+                reconcile_contacts(meta_backend, &saved, out_contacts, cancellable);
             }
-            let gen_after =
-                instance(meta_backend).map(|this| this.refresh_generation.load(Ordering::Acquire));
-            if gen_before != gen_after {
-                reconcile_saved_contacts(meta_backend, vcards, out_contacts, cancellable);
-            }
-            GTRUE
+            ok
         })
     }
 }
 
-/// Reloads each saved contact under the cache write lock after a concurrent
-/// refresh so the cache and `extra` keep the latest server state.
+/// Puts the server copy of each contact in `uids` into the cache, the views and `out_contacts`.
 ///
 /// Lock order is `e_cache_lock(WRITE)` then `session` read lock, matching
 /// `get_changes_sync` and `list_existing_sync`. View notifications run after
@@ -919,57 +918,8 @@ unsafe fn run_write_with_reconcile(
 ///
 /// # Safety
 ///
-/// `meta_backend` must be a live instance, and `vcards`, `out_contacts`, and
-/// `cancellable` must be valid or NULL.
-unsafe fn reconcile_saved_contacts(
-    meta_backend: *mut EBookMetaBackend,
-    vcards: *const *const gchar,
-    out_contacts: *mut *mut GSList,
-    cancellable: *mut GCancellable,
-) {
-    // SAFETY: All EDS/GLib calls operate on valid pointers checked non-NULL before use.
-    unsafe {
-        let mut uids = Vec::new();
-        if !out_contacts.is_null() {
-            let mut link = *out_contacts;
-            while !link.is_null() {
-                let contact = (*link).data.cast::<EContact>();
-                if !contact.is_null()
-                    && let Some(uid) =
-                        read_string(e_contact_get_const(contact, E_CONTACT_UID).cast::<gchar>())
-                    && !uids.contains(&uid)
-                {
-                    uids.push(uid);
-                }
-                link = (*link).next;
-            }
-        }
-        if uids.is_empty() && !vcards.is_null() {
-            let mut cursor = vcards;
-            while !(*cursor).is_null() {
-                if let Some(vcard) = read_string(*cursor) {
-                    let contact = marshal::contact_from_vcard(&vcard);
-                    if !contact.is_null() {
-                        if let Some(uid) = marshal::contact_uid(contact)
-                            && !uids.contains(&uid)
-                        {
-                            uids.push(uid);
-                        }
-                        marshal::contact_unref(contact);
-                    }
-                }
-                cursor = cursor.add(1);
-            }
-        }
-        reconcile_contacts(meta_backend, &uids, out_contacts, cancellable);
-    }
-}
-
-/// Puts the server copy of each contact in `uids` into the cache, the views and `out_contacts`.
-///
-/// # Safety
-///
-/// As [`reconcile_saved_contacts`].
+/// `meta_backend` must be a live instance. `out_contacts` and `cancellable` must be
+/// valid or NULL.
 unsafe fn reconcile_contacts(
     meta_backend: *mut EBookMetaBackend,
     uids: &[String],

@@ -836,6 +836,11 @@ unsafe extern "C" fn save_component_sync(
                 }
                 if saved != GFALSE {
                     note_saved_answer(meta_backend, out_new_uid, out_new_extra, before);
+                    if !out_new_uid.is_null()
+                        && let Some(uid) = read_string(*out_new_uid)
+                    {
+                        ClientSave::saved(uid);
+                    }
                 }
                 saved
             },
@@ -1236,71 +1241,76 @@ unsafe extern "C" fn receive_objects_sync(
             else {
                 return;
             };
-            let _client_save = ClientSave::start();
-            let mut failure = ptr::null_mut();
-            if e_cal_meta_backend_ensure_connected_sync(backend.cast(), cancellable, &mut failure)
-                == GFALSE
-            {
-                // EDS sets no error for a refused login, a server error or a TLS failure.
-                // It tells the reason to the user in the background.
-                if failure.is_null() {
-                    failure = e_client_error_create(
-                        E_CLIENT_ERROR_REPOSITORY_OFFLINE,
-                        c"the JMAP calendar cannot connect to the server".as_ptr(),
-                    );
-                }
-                g_propagate_error(error, failure);
-                return;
-            }
-            let Ok(kept) = without_moved_dates(backend.cast(), calobj, cancellable, error) else {
-                return;
-            };
-            let calobj = kept.as_ref().map_or(calobj, |text| text.as_ptr());
-            let Ok(Renamed { now, later }) =
-                with_own_uids(backend.cast(), calobj, cancellable, error)
-            else {
-                return;
-            };
-            let calobj = now.as_ref().map_or(calobj, |text| text.as_ptr());
-            let text = read_string(calobj).unwrap_or_default();
-            let mut opflags = scheduling::received(opflags, &text);
-            if scheduling::itip(opflags) == (Itip::Received { reply: true })
-                && let Some(uid) = declined_invitation(backend.cast(), calobj)
-            {
-                let Ok(found) = cached_texts(backend.cast(), &uid, cancellable, error) else {
-                    return;
-                };
-                let cached = !found.is_empty();
-                let answered = with_connection(
-                    "receive_objects_sync",
+            with_reconcile(backend.cast(), ptr::null_mut(), cancellable, || {
+                let mut failure = ptr::null_mut();
+                if e_cal_meta_backend_ensure_connected_sync(
                     backend.cast(),
                     cancellable,
-                    error,
-                    |sync, error| ops::answer(sync, &text, cached, error),
-                );
-                if answered == GFALSE {
+                    &mut failure,
+                ) == GFALSE
+                {
+                    // EDS sets no error for a refused login, a server error or a TLS failure.
+                    // It tells the reason to the user in the background.
+                    if failure.is_null() {
+                        failure = e_client_error_create(
+                            E_CLIENT_ERROR_REPOSITORY_OFFLINE,
+                            c"the JMAP calendar cannot connect to the server".as_ptr(),
+                        );
+                    }
+                    g_propagate_error(error, failure);
                     return;
                 }
-                opflags |= E_CAL_OPERATION_FLAG_DISABLE_ITIP_MESSAGE;
-            }
-            let Some(later) = later else {
-                parent(backend, cal, cancellable, calobj, opflags, error);
-                return;
-            };
-            let mut failure = ptr::null_mut();
-            parent(backend, cal, cancellable, calobj, opflags, &mut failure);
-            if !failure.is_null() {
-                g_propagate_error(error, failure);
-                return;
-            }
-            // Now the cache holds each new series under its JMAP id.
-            let Ok(Renamed { now, .. }) =
-                with_own_uids(backend.cast(), later.as_ptr(), cancellable, error)
-            else {
-                return;
-            };
-            let later = now.as_ref().map_or(later.as_ptr(), |text| text.as_ptr());
-            parent(backend, cal, cancellable, later, opflags, error);
+                let Ok(kept) = without_moved_dates(backend.cast(), calobj, cancellable, error)
+                else {
+                    return;
+                };
+                let calobj = kept.as_ref().map_or(calobj, |text| text.as_ptr());
+                let Ok(Renamed { now, later }) =
+                    with_own_uids(backend.cast(), calobj, cancellable, error)
+                else {
+                    return;
+                };
+                let calobj = now.as_ref().map_or(calobj, |text| text.as_ptr());
+                let text = read_string(calobj).unwrap_or_default();
+                let mut opflags = scheduling::received(opflags, &text);
+                if scheduling::itip(opflags) == (Itip::Received { reply: true })
+                    && let Some(uid) = declined_invitation(backend.cast(), calobj)
+                {
+                    let Ok(found) = cached_texts(backend.cast(), &uid, cancellable, error) else {
+                        return;
+                    };
+                    let cached = !found.is_empty();
+                    let answered = with_connection(
+                        "receive_objects_sync",
+                        backend.cast(),
+                        cancellable,
+                        error,
+                        |sync, error| ops::answer(sync, &text, cached, error),
+                    );
+                    if answered == GFALSE {
+                        return;
+                    }
+                    opflags |= E_CAL_OPERATION_FLAG_DISABLE_ITIP_MESSAGE;
+                }
+                let Some(later) = later else {
+                    parent(backend, cal, cancellable, calobj, opflags, error);
+                    return;
+                };
+                let mut failure = ptr::null_mut();
+                parent(backend, cal, cancellable, calobj, opflags, &mut failure);
+                if !failure.is_null() {
+                    g_propagate_error(error, failure);
+                    return;
+                }
+                // Now the cache holds each new series under its JMAP id.
+                let Ok(Renamed { now, .. }) =
+                    with_own_uids(backend.cast(), later.as_ptr(), cancellable, error)
+                else {
+                    return;
+                };
+                let later = now.as_ref().map_or(later.as_ptr(), |text| text.as_ptr());
+                parent(backend, cal, cancellable, later, opflags, error);
+            });
         })
     }
 }
@@ -1930,35 +1940,18 @@ unsafe extern "C" fn create_objects_sync(
             else {
                 return;
             };
-            let meta_backend = backend.cast::<ECalMetaBackend>();
-            let gen_before =
-                instance(meta_backend).map(|this| this.refresh_generation.load(Ordering::Acquire));
-            let client_save = ClientSave::start();
-            parent(
-                backend,
-                cal,
-                cancellable,
-                calobjs,
-                opflags,
-                uids,
-                new_components,
-                error,
-            );
-            drop(client_save);
-            if !error.is_null() && !(*error).is_null() {
-                return;
-            }
-            let gen_after =
-                instance(meta_backend).map(|this| this.refresh_generation.load(Ordering::Acquire));
-            if gen_before != gen_after {
-                reconcile_saved_components(
-                    meta_backend,
+            with_reconcile(backend.cast(), new_components, cancellable, || {
+                parent(
+                    backend,
+                    cal,
+                    cancellable,
                     calobjs,
+                    opflags,
                     uids,
                     new_components,
-                    cancellable,
+                    error,
                 );
-            }
+            });
         })
     }
 }
@@ -1990,42 +1983,26 @@ unsafe extern "C" fn modify_objects_sync(
             else {
                 return;
             };
-            let meta_backend = backend.cast::<ECalMetaBackend>();
-            let gen_before =
-                instance(meta_backend).map(|this| this.refresh_generation.load(Ordering::Acquire));
-            let client_save = ClientSave::start();
-            parent(
-                backend,
-                cal,
-                cancellable,
-                calobjs,
-                mod_type,
-                opflags,
-                old_components,
-                new_components,
-                error,
-            );
-            drop(client_save);
-            if !error.is_null() && !(*error).is_null() {
-                return;
-            }
-            let gen_after =
-                instance(meta_backend).map(|this| this.refresh_generation.load(Ordering::Acquire));
-            if gen_before != gen_after {
-                reconcile_saved_components(
-                    meta_backend,
-                    calobjs,
-                    ptr::null_mut(),
-                    new_components,
+            with_reconcile(backend.cast(), new_components, cancellable, || {
+                parent(
+                    backend,
+                    cal,
                     cancellable,
+                    calobjs,
+                    mod_type,
+                    opflags,
+                    old_components,
+                    new_components,
+                    error,
                 );
-            }
+            });
         })
     }
 }
 
 /// Wraps `ECalMetaBackend::remove_objects_sync`, which saves the series when the
-/// user deletes one occurrence, so that a refusal goes to the client.
+/// user deletes one occurrence. A refusal goes to the client, and a refresh that ran
+/// at the same time causes a reconcile.
 #[allow(clippy::too_many_arguments)] // Matches the EDS vfunc signature.
 unsafe extern "C" fn remove_objects_sync(
     backend: *mut ECalBackendSync,
@@ -2046,92 +2023,63 @@ unsafe extern "C" fn remove_objects_sync(
             else {
                 return;
             };
-            let _client_save = ClientSave::start();
-            parent(
-                backend,
-                cal,
-                cancellable,
-                ids,
-                mod_type,
-                opflags,
-                old_components,
-                new_components,
-                error,
-            );
+            with_reconcile(backend.cast(), new_components, cancellable, || {
+                parent(
+                    backend,
+                    cal,
+                    cancellable,
+                    ids,
+                    mod_type,
+                    opflags,
+                    old_components,
+                    new_components,
+                    error,
+                );
+            });
         })
     }
 }
 
-/// Reloads each saved event under the cache write lock after a concurrent
-/// refresh so the cache, timezones, and `extra` keep the latest server state.
+/// Runs `save`, a call of a client that saves events. Then loads each saved event
+/// again if a refresh ran at the same time.
+///
+/// A save reads the event back with no cache lock. A refresh can store a newer copy
+/// and its sync tag before EDS stores the copy of the save. No later refresh corrects
+/// that older copy.
+///
+/// This also applies when `save` gives an error, because the events before it are saved.
+///
+/// # Safety
+///
+/// `meta_backend` must be a live instance. `new_components` and `cancellable` must be
+/// valid or NULL.
+unsafe fn with_reconcile(
+    meta_backend: *mut ECalMetaBackend,
+    new_components: *mut *mut GSList,
+    cancellable: *mut GCancellable,
+    save: impl FnOnce(),
+) {
+    // SAFETY: by this function's contract.
+    unsafe {
+        let before = refresh_generation(meta_backend);
+        let client_save = ClientSave::start();
+        save();
+        let saved = client_save.finish();
+        if refresh_generation(meta_backend) != before {
+            reconcile_components(meta_backend, &saved, new_components, cancellable);
+        }
+    }
+}
+
+/// Puts the server copy of each event in `uids` into the cache, the views and `new_components`.
 ///
 /// Lock order is `e_cache_lock(WRITE)` then `session` read lock, matching
 /// `get_changes_sync` and `list_existing_sync`.
 ///
 /// # Safety
 ///
-/// `meta_backend` must be a live instance, and list and cancellable pointers
-/// must be valid or NULL.
-unsafe fn reconcile_saved_components(
-    meta_backend: *mut ECalMetaBackend,
-    calobjs: *const GSList,
-    out_uids: *mut *mut GSList,
-    new_components: *mut *mut GSList,
-    cancellable: *mut GCancellable,
-) {
-    // SAFETY: All EDS/GLib calls operate on valid pointers checked non-NULL before use.
-    unsafe {
-        let mut uids = Vec::new();
-        if !new_components.is_null() {
-            let mut link = *new_components;
-            while !link.is_null() {
-                let comp = (*link).data.cast::<ECalComponent>();
-                if !comp.is_null()
-                    && let Some(uid) = read_string(e_cal_component_get_uid(comp))
-                    && !uids.contains(&uid)
-                {
-                    uids.push(uid);
-                }
-                link = (*link).next;
-            }
-        }
-        if uids.is_empty() && !out_uids.is_null() {
-            let mut link = *out_uids;
-            while !link.is_null() {
-                if let Some(uid) = read_string((*link).data.cast::<gchar>())
-                    && !uids.contains(&uid)
-                {
-                    uids.push(uid);
-                }
-                link = (*link).next;
-            }
-        }
-        if uids.is_empty() {
-            let mut link = calobjs;
-            while !link.is_null() {
-                if let Some(ical) = read_string((*link).data.cast::<gchar>()) {
-                    let comp = marshal::component_from_ical(&ical);
-                    if !comp.is_null() {
-                        if let Some(uid) = read_string(i_cal_component_get_uid(comp))
-                            && !uids.contains(&uid)
-                        {
-                            uids.push(uid);
-                        }
-                        marshal::component_unref(comp);
-                    }
-                }
-                link = (*link).next;
-            }
-        }
-        reconcile_components(meta_backend, &uids, new_components, cancellable);
-    }
-}
-
-/// Puts the server copy of each event in `uids` into the cache, the views and `new_components`.
-///
-/// # Safety
-///
-/// As [`reconcile_saved_components`].
+/// `meta_backend` must be a live instance. `new_components` and `cancellable` must be
+/// valid or NULL.
 unsafe fn reconcile_components(
     meta_backend: *mut ECalMetaBackend,
     uids: &[String],
