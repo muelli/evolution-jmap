@@ -474,11 +474,13 @@ unsafe extern "C" fn transfer_messages_to_sync(
     }
 }
 
-/// Whether the ids and the rows of the two folders are all of one server and
-/// account. An unknown origin counts as the same.
+/// Whether the ids and the rows of the two folders and the folder tree of the
+/// store are all of one server and account. An unknown origin counts as the same.
 ///
 /// A queued filing has a message id of the rows and mailbox ids of the folders.
 /// With ids of two servers it moves a wrong message, or into a wrong mailbox.
+/// [`rechain`] finds a folder by its mailbox id in the tree. In a tree of
+/// another server that is a different folder, with a different message.
 /// No connection means that [`settle_place`] and `settle_origin` cannot help.
 ///
 /// # Safety
@@ -488,7 +490,9 @@ unsafe extern "C" fn transfer_messages_to_sync(
 unsafe fn of_one_origin(source: *mut CamelFolder, destination: *mut CamelFolder) -> bool {
     // SAFETY: the contract above. Each folder keeps its summary for the call.
     let known = unsafe {
+        let tree = parent_store(source).and_then(|store| store.folders(0).ok());
         [
+            tree.and_then(|tree| tree.origin().map(str::to_owned)),
             JmapFolder::borrow(source).and_then(JmapFolder::origin),
             summary_origin(camel_folder_get_folder_summary(source)),
             checked_borrow::<_, JmapFolder>(destination, folder_type())

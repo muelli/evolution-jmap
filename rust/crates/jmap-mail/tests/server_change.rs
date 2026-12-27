@@ -1409,3 +1409,62 @@ fn an_offline_move_into_a_folder_with_rows_of_another_server_moves_no_message_th
         g_object_unref(folder.cast());
     }
 }
+
+/// A server with the mailboxes `names`, whose ids follow that order.
+fn server_with_folders(names: [&str; 4]) -> MockServer {
+    let server = MockServer::builder().start();
+    let account_id = server.account_id();
+    let state = server.state();
+    let mut state = state.lock().unwrap();
+    let account = state.account_mut(&account_id).unwrap();
+    for name in names {
+        account.seed_mailbox(name, (name == "Inbox").then_some(role::INBOX));
+    }
+    drop(state);
+    server
+}
+
+#[test]
+fn a_second_offline_move_writes_no_filing_on_a_row_of_another_server() {
+    let first = server_with_folders(["Inbox", "Archive", "Work", "Other"]);
+    let second = server_with_folders(["Work", "Archive", "Inbox", "Other"]);
+    let _no_push = (first.hold_event_source(), second.hold_event_source());
+    let uid = seed_into(&first, "Inbox");
+    assert_eq!(uid, seed_into(&second, "Work"), "the ids must be the same");
+
+    let account = Account::open();
+    account.connect(sync_against(&first));
+    let inbox = open_inbox(&account);
+    let archive = open_folder(&account, c"Archive");
+    let other = open_folder(&account, c"Other");
+    refresh(inbox);
+    assert!(account.jmap().drop_connection());
+    assert!(move_message(inbox, archive, &uid));
+
+    account.connect(sync_against(&second));
+    let work = open_folder(&account, c"Work");
+    refresh(work);
+    assert!(account.jmap().drop_connection());
+    // The archive is still from the first server. The folder tree of the second
+    // one has the Work folder under the id of the inbox of the first one.
+    let moved = move_message(archive, other, &uid);
+
+    account.connect(sync_against(&second));
+    assert!(synchronize(work), "the synchronise failed");
+    assert_eq!(
+        filed_in(&second),
+        [["Work"]],
+        "the move of a message of the first server moved one of the second"
+    );
+    assert!(!moved, "the move was lost, but it reported success");
+    account.connect(sync_against(&first));
+    assert!(synchronize(inbox), "the synchronise failed");
+    assert_eq!(filed_in(&first), [["Archive"]], "the first move was lost");
+
+    // SAFETY: the references that the opens took.
+    unsafe {
+        for folder in [inbox, archive, other, work] {
+            g_object_unref(folder.cast());
+        }
+    }
+}
