@@ -1073,14 +1073,17 @@ impl CalSync {
             ) else {
                 continue;
             };
-            let mut entry = current
+            let stored = current
                 .recurrence_overrides
                 .as_ref()
                 .and_then(|overrides| overrides.get(key))
-                .and_then(Value::as_object)
-                .cloned()
-                .unwrap_or_default();
+                .and_then(Value::as_object);
+            let mut entry = stored.cloned().unwrap_or_default();
             pin_status(&mut entry, participant, status);
+            // The answer is on the server: a second write could send it a second time.
+            if stored == Some(&entry) {
+                continue;
+            }
             answers.insert(key.clone(), Value::Object(entry));
         }
         if answers.is_empty() {
