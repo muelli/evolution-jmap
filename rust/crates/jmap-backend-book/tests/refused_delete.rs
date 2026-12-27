@@ -22,9 +22,12 @@ use eds_sys::{
     e_book_cache_remove_contact, e_book_meta_backend_schedule_refresh, e_cache_get_offline_state,
 };
 use gio_sys::GCancellable;
-use glib_sys::{GError, GFALSE, GSList, GTRUE, g_error_free, g_free, g_slist_free_full, gchar};
-use glib_sys::{gboolean, gpointer};
+use glib_sys::{
+    GError, GFALSE, GSList, GTRUE, g_error_free, g_free, g_idle_add, g_slist_free_full, gboolean,
+    gchar, gpointer,
+};
 use jmap_backend_book::backend::JmapBookBackend;
+use jmap_backend_core::object_data::ObjectData;
 use jmap_book_sync::BookSync;
 use jmap_client::transport::{
     HttpMethod, HttpRequest, HttpResponse, Transport, TransportError, UreqTransport,
@@ -35,8 +38,9 @@ use jmap_proto::Id;
 use jmap_proto::contacts::ContactCard;
 use serde_json::{Value, json};
 
-/// The error notices of all backends in this process: the backend and the text.
-static NOTICES: Mutex<Vec<(usize, String)>> = Mutex::new(Vec::new());
+/// The error notices of one backend, stored on the backend GObject so a freed
+/// address reused by a later test never carries an older test's notices.
+static NOTICES: ObjectData<Arc<Mutex<Vec<String>>>> = ObjectData::new(c"test-error-notices");
 
 /// Takes the place of the EDS function, which needs a client on D-Bus.
 #[unsafe(no_mangle)]
@@ -48,7 +52,11 @@ unsafe extern "C" fn e_book_backend_notify_error(
     let message = unsafe { CStr::from_ptr(message) }
         .to_string_lossy()
         .into_owned();
-    NOTICES.lock().unwrap().push((backend as usize, message));
+    // SAFETY: `backend` is a live `EBookBackend` GObject; `NOTICES` is set once
+    // in `Fixture::start` and freed only when GObject finalizes `backend`.
+    if let Some(notices) = unsafe { NOTICES.get(backend.cast()) } {
+        notices.lock().unwrap().push(message);
+    }
 }
 
 /// The answer of the server to a destroy of one contact.
@@ -134,15 +142,24 @@ fn run_main_loop() {
     });
 }
 
+unsafe extern "C" fn send_done(user_data: gpointer) -> gboolean {
+    // SAFETY: `user_data` is the boxed sender that `upload_and_refresh` gave.
+    let done = unsafe { Box::from_raw(user_data.cast::<mpsc::Sender<()>>()) };
+    let _ = done.send(());
+    GFALSE
+}
+
 unsafe extern "C" fn tell_the_test(
     _backend: *mut EBookBackend,
     user_data: gpointer,
     _cancellable: *mut GCancellable,
     _error: *mut *mut GError,
 ) {
-    // SAFETY: `user_data` is the boxed sender that `upload_and_refresh` gave.
-    let done = unsafe { Box::from_raw(user_data.cast::<mpsc::Sender<()>>()) };
-    let _ = done.send(());
+    // Wait for one turn of the default main loop: EDS dispatches this next
+    // operation before its completion callback calls `notify_error` for the
+    // failed refresh that ran ahead of it.
+    // SAFETY: `user_data` moves to `send_done`, which frees it once.
+    unsafe { g_idle_add(Some(send_done), user_data) };
 }
 
 struct Fixture {
@@ -151,6 +168,7 @@ struct Fixture {
     book_id: Id,
     backend: LiveBookBackend,
     refusal: Refusal,
+    notices: Arc<Mutex<Vec<String>>>,
 }
 
 impl Fixture {
@@ -161,6 +179,10 @@ impl Fixture {
             account.seed_address_book("Personal", true)
         });
         let backend = LiveBookBackend::new(&server, &book_id);
+        let notices = Arc::new(Mutex::new(Vec::new()));
+        // SAFETY: `backend.raw` is a live GObject; `NOTICES` is set once before
+        // any refusal is configured and dropped when GObject finalizes `backend.raw`.
+        unsafe { NOTICES.set(backend.raw.cast(), Arc::clone(&notices)) };
         let refusal = Refusal::default();
         let client = Client::builder()
             .transport(RefusingTransport {
@@ -172,13 +194,18 @@ impl Fixture {
         let sync = BookSync::new(client, server.account_id(), book_id.clone());
         // SAFETY: a live instance of `JmapBookBackend`.
         unsafe { (*backend.raw.cast::<JmapBookBackend>()).store_connection(sync) };
-        Self {
+        let fixture = Self {
             client: Client::connect(server.origin(), Credentials::none()).expect("client connect"),
             server,
             book_id,
             backend,
             refusal,
-        }
+            notices,
+        };
+        // Drain the initial refresh started by `e_backend_set_online` in
+        // `LiveBookBackend::new` so it cannot coalesce with the test's first refresh.
+        fixture.upload_and_refresh();
+        fixture
     }
 
     fn add_contact(&self, name: &str) -> Id {
@@ -249,13 +276,7 @@ impl Fixture {
     }
 
     fn notices(&self) -> Vec<String> {
-        let backend = self.backend.raw as usize;
-        let notices = NOTICES.lock().unwrap();
-        notices
-            .iter()
-            .filter(|(of, _)| *of == backend)
-            .map(|(_, message)| message.clone())
-            .collect()
+        self.notices.lock().unwrap().clone()
     }
 }
 
