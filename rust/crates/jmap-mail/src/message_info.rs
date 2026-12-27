@@ -1524,6 +1524,34 @@ unsafe fn outstanding_change(info: *mut CamelMessageInfo) -> Option<(Keywords, K
     }
 }
 
+/// Takes `refused`, a change that the server does not accept, back from what the
+/// row shows.
+///
+/// A change that the user made after `refused` was read stays. The result tells
+/// if there is one. The caller sets or clears the mark of the row.
+///
+/// # Safety
+///
+/// `info` must be a live message info.
+pub(crate) unsafe fn undo_refused_change(
+    info: *mut CamelMessageInfo,
+    refused: &KeywordChange,
+) -> bool {
+    // SAFETY: the contract above. The mask and the ownership of the flag set are
+    // those of `update_listed_columns`.
+    unsafe {
+        let server = server_keywords(info).unwrap_or_default();
+        let newer = KeywordChange::between(&server.patched(refused), &row_keywords(info));
+        let (mut flags, tags) = server.patched(&newer).split();
+        flags.attachments = message_flags(camel_message_info_get_flags(info)).attachments;
+        without_queueing(info, || {
+            camel_message_info_set_flags(info, FLAGS_FROM_JMAP, flags_word(&flags));
+            set_user_flags(info, &tags);
+        });
+        !newer.is_empty()
+    }
+}
+
 /// Removes a row from the work list of the folder.
 ///
 /// Use it after an unwanted add to the work list. `camel_folder_summary_add`

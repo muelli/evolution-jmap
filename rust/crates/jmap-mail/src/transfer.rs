@@ -233,7 +233,7 @@ use crate::message_info::{
 };
 use crate::refresh::{Origin, forget_saved_state, settle_origin};
 use crate::summary::{remove_settled_row, summary_origin};
-use crate::synchronize::{one_change_can_cause, push_row, push_rows, unsent};
+use crate::synchronize::{Unwritten, one_change_can_cause, push_row, push_rows, unsent};
 
 /// Installs the filing vfunc of the folder on a class whose first member is a
 /// `CamelFolderClass`.
@@ -607,7 +607,7 @@ unsafe fn file_together(
     if moving {
         let rows: Vec<CString> = uids.iter().flatten().cloned().collect();
         // SAFETY: the contract above.
-        for problem in unsafe { push_rows(folder, summary, &rows) } {
+        for Unwritten { problem, .. } in unsafe { push_rows(folder, summary, &rows) } {
             tracing::debug!(%problem, "a move waits for the flags of its message");
         }
     }

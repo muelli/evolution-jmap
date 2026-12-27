@@ -178,6 +178,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - When you made a contact offline and put it into a contact list before the
   reconnect, the list kept only its name and address, or the save of the list
   failed. Now the contact is a member of the list.
+- When the server refused a new flag or label of a message for good, the
+  folder tried it again at each synchronisation, and each one failed. Now
+  the message goes back to the flags and labels that the server has, and an
+  error tells you the reason one time.
 
 ## 0.8.2 (unreleased)
 

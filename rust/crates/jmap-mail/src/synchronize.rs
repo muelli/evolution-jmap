@@ -61,6 +61,13 @@
 //!
 //! A message that another client destroyed is not a failure (see `settle`).
 //!
+//! ## A change that the server refuses for good
+//!
+//! No retry lands such a change ([`StoreError::refuses_retry`]). If it stays on
+//! the row, each later walk fails, and the row shows a state that the server
+//! does not have. Thus the walk undoes the change and reports the refusal. A
+//! refresh reports no refusal, so it leaves the change to the next walk.
+//!
 //! ## Many rows in one request
 //!
 //! `push_rows` puts the changes of up to 100 rows into one `Email/set`. With one
@@ -123,8 +130,9 @@ use eds_sys::{
     camel_folder_changed, camel_folder_get_folder_summary, camel_folder_get_full_name,
     camel_folder_get_parent_store, camel_folder_summary_get, camel_folder_summary_lock,
     camel_folder_summary_save, camel_folder_summary_unlock,
-    camel_message_info_get_folder_flagged_stamp, camel_message_info_property_lock,
-    camel_message_info_property_unlock, camel_message_info_set_folder_flagged,
+    camel_message_info_freeze_notifications, camel_message_info_get_folder_flagged_stamp,
+    camel_message_info_property_lock, camel_message_info_property_unlock,
+    camel_message_info_set_folder_flagged, camel_message_info_thaw_notifications,
     camel_offline_store_get_online,
 };
 use gio_sys::GCancellable;
@@ -144,7 +152,7 @@ use crate::expunge::Walk;
 use crate::folder::{JmapFolder, parent_store};
 use crate::message_info::{
     pending_append, pending_filing, removal_requested, row_keywords, server_keywords,
-    set_server_keywords,
+    set_server_keywords, undo_refused_change,
 };
 use crate::refresh::{Origin, settle_origin};
 use crate::summary::remove_settled_row;
@@ -203,9 +211,10 @@ unsafe extern "C" fn synchronize_sync(
             let mut kept = false;
             let mut unsent_keywords = false;
             let queued = queued_rows(summary);
-            for problem in push_rows(folder, summary, &not_removed(summary, &queued)) {
-                unsent_keywords |= !problem.refuses_retry();
-                match problem {
+            for unwritten in push_rows(folder, summary, &not_removed(summary, &queued)) {
+                unsent_keywords |= !unwritten.problem.refuses_retry();
+                unwritten.undo_if_final(summary);
+                match unwritten.problem {
                     // The row keeps its mark for the reconnect flush.
                     StoreError::Disconnected if offline => kept = true,
                     problem => {
@@ -230,9 +239,11 @@ unsafe extern "C" fn synchronize_sync(
                             changes.add(new_text);
                         }
                         // A keyword change that the upload did not carry.
-                        if let Err(problem) = push_row(folder, summary, &new_uid) {
-                            unsent_keywords |= !problem.refuses_retry();
-                            failure.get_or_insert(problem);
+                        for unwritten in push_rows(folder, summary, std::slice::from_ref(&new_uid))
+                        {
+                            unsent_keywords |= !unwritten.problem.refuses_retry();
+                            unwritten.undo_if_final(summary);
+                            failure.get_or_insert(unwritten.problem);
                         }
                         landed = Some(new_uid);
                     }
@@ -380,7 +391,7 @@ pub(crate) unsafe fn push_queued_keywords(
     // SAFETY: the contract above.
     let rows = unsafe { not_removed(summary, &queued_rows(summary)) };
     // SAFETY: the contract above.
-    for problem in unsafe { push_rows(folder, summary, &rows) } {
+    for Unwritten { problem, .. } in unsafe { push_rows(folder, summary, &rows) } {
         tracing::debug!(%problem, "a queued keyword change waits");
     }
 }
@@ -391,6 +402,44 @@ pub(crate) struct Unsent {
     stamp: u32,
     after: Keywords,
     change: (Id, KeywordChange),
+}
+
+/// A failure of [`push_rows`], with its row if the server answered for one row.
+pub(crate) struct Unwritten {
+    pub(crate) problem: StoreError,
+    row: Option<Unsent>,
+}
+
+impl Unwritten {
+    /// Undoes the change if no retry can land it. The caller must report
+    /// `problem` to the user.
+    ///
+    /// # Safety
+    ///
+    /// The row must be a row of the live `summary`.
+    unsafe fn undo_if_final(&self, summary: *mut CamelFolderSummary) {
+        let Some(row) = &self.row else { return };
+        if !self.problem.refuses_retry() {
+            return;
+        }
+        let info = row.info.as_ptr();
+        // SAFETY: the contract above. The two locks are recursive, and
+        // `settle_written` takes them in the same order. The thaw comes after
+        // the unlock, because it notifies the folder.
+        unsafe {
+            camel_message_info_freeze_notifications(info);
+            camel_folder_summary_lock(summary);
+            camel_message_info_property_lock(info);
+            let newer = undo_refused_change(info, &row.change.1);
+            // A newer click and a queued filing still wait for the server.
+            if !newer && pending_filing(info).is_none() {
+                camel_message_info_set_folder_flagged(info, GFALSE);
+            }
+            camel_message_info_property_unlock(info);
+            camel_folder_summary_unlock(summary);
+            camel_message_info_thaw_notifications(info);
+        }
+    }
 }
 
 /// Sends the keyword changes of the rows `uids`, many in one request, and
@@ -406,7 +455,7 @@ pub(crate) unsafe fn push_rows(
     folder: *mut CamelFolder,
     summary: *mut CamelFolderSummary,
     uids: &[CString],
-) -> Vec<StoreError> {
+) -> Vec<Unwritten> {
     // SAFETY: the contract above.
     let store = unsafe { parent_store(folder) };
     let limit = store.map_or(1, |store| store.changes_per_request());
@@ -425,7 +474,7 @@ pub(crate) unsafe fn push_rows(
             return failures;
         }
         // SAFETY: the contract above.
-        failures.extend(unsafe { push_batch(folder, summary, &batch) });
+        failures.extend(unsafe { push_batch(folder, summary, batch) });
     }
 }
 
@@ -438,12 +487,21 @@ pub(crate) unsafe fn push_rows(
 unsafe fn push_batch(
     folder: *mut CamelFolder,
     summary: *mut CamelFolderSummary,
-    batch: &[Unsent],
-) -> Vec<StoreError> {
-    // SAFETY: the contract above.
-    let send_alone = |row| unsafe { settle(summary, row, send(folder, row)) }.err();
-    if let [row] = batch {
-        return send_alone(row).into_iter().collect();
+    mut batch: Vec<Unsent>,
+) -> Vec<Unwritten> {
+    let unwritten = |row: Unsent, outcome| {
+        // SAFETY: the contract above.
+        let problem = unsafe { settle(summary, &row, outcome) }.err()?;
+        let row = Some(row);
+        Some(Unwritten { problem, row })
+    };
+    let send_alone = |row: Unsent| {
+        // SAFETY: the contract above.
+        let outcome = unsafe { send(folder, &row) };
+        unwritten(row, outcome)
+    };
+    if batch.len() == 1 {
+        return batch.pop().and_then(send_alone).into_iter().collect();
     }
     // SAFETY: the contract above.
     let (store, owner) = unsafe { (parent_store(folder), owner_of(folder)) };
@@ -453,15 +511,14 @@ unsafe fn push_batch(
         None => Err(StoreError::Disconnected),
     };
     match sent {
-        // SAFETY: the contract above.
         Ok(outcomes) => std::iter::zip(batch, outcomes)
-            .filter_map(|(row, outcome)| unsafe { settle(summary, row, outcome) }.err())
+            .filter_map(|(row, outcome)| unwritten(row, outcome))
             .collect(),
         Err(problem) if one_change_can_cause(&problem) => {
             tracing::debug!(%problem, "the server refused the request, sending each change alone");
-            batch.iter().filter_map(send_alone).collect()
+            batch.into_iter().filter_map(send_alone).collect()
         }
-        Err(problem) => vec![problem],
+        Err(problem) => vec![Unwritten { problem, row: None }],
     }
 }
 

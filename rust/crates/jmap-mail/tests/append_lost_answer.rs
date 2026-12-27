@@ -289,6 +289,25 @@ fn a_keyword_of_a_different_client_stays_when_the_earlier_import_is_found() {
     assert!(queued.shows(CAMEL_MESSAGE_FLAGGED) && queued.shows(CAMEL_MESSAGE_SEEN));
 }
 
+/// The refusal is final, so the star must not wait on the uploaded message.
+#[test]
+fn a_star_that_the_server_refuses_after_the_upload_is_undone() {
+    let queued = Queued::new();
+    queued.faults.on_next("Email/import", Fault::DropResponse);
+    assert!(!synchronize(queued.folder), "the answer is lost");
+    queued.star(&queued.local_uid, true);
+    let (uid, _) = queued.on_the_server();
+    queued
+        .server
+        .fail_next_email_set_update(Id::new(uid), "tooManyKeywords");
+
+    assert!(!synchronize(queued.folder), "the user must know");
+
+    assert!(!queued.shows(CAMEL_MESSAGE_FLAGGED));
+    assert!(synchronize(queued.folder), "nothing waits");
+    assert_eq!(queued.on_the_server().1, [""; 0]);
+}
+
 /// With no change of the user, the upload needs no `Email/set`.
 #[test]
 fn an_upload_with_no_later_change_writes_no_keywords() {

@@ -16,10 +16,12 @@ use std::thread;
 use eds_sys::{
     CAMEL_MESSAGE_FLAGGED, CAMEL_MESSAGE_SEEN, CAMEL_STORE_FOLDER_NONE, CamelFolder,
     CamelMessageInfo, camel_folder_get_folder_summary, camel_folder_refresh_info_sync,
-    camel_folder_summary_get, camel_folder_synchronize_sync, camel_message_info_get_folder_flagged,
-    camel_message_info_set_flags, camel_store_get_folder_sync,
+    camel_folder_summary_get, camel_folder_summary_get_unread_count, camel_folder_synchronize_sync,
+    camel_message_info_get_flags, camel_message_info_get_folder_flagged,
+    camel_message_info_get_user_flag, camel_message_info_set_flags,
+    camel_message_info_set_user_flag, camel_store_get_folder_sync,
 };
-use glib_sys::{GError, GFALSE, g_clear_error};
+use glib_sys::{GError, GFALSE, GTRUE, g_clear_error};
 use gobject_sys::g_object_unref;
 use jmap_client::{Client, Credentials};
 use jmap_mail_sync::MailSync;
@@ -136,6 +138,40 @@ impl Fixture {
         self.uids.iter().filter(waits).cloned().collect()
     }
 
+    /// The rows that Evolution shows with `flag`.
+    fn shown_with(&self, flag: u32) -> Vec<Id> {
+        let has = |uid: &&Id| {
+            // SAFETY: a live row that `with_row` holds a reference to.
+            self.with_row(uid, |info| unsafe {
+                camel_message_info_get_flags(info) & flag != 0
+            })
+        };
+        self.uids.iter().filter(has).cloned().collect()
+    }
+
+    /// The number of unread messages that Evolution shows for the folder.
+    fn unread(&self) -> u32 {
+        // SAFETY: a live folder that has a summary.
+        unsafe {
+            camel_folder_summary_get_unread_count(camel_folder_get_folder_summary(self.inbox))
+        }
+    }
+
+    fn refuse_next_change(&self, uid: &Id, error_type: &str) {
+        self.server
+            .fail_next_email_set_update(uid.clone(), error_type);
+    }
+
+    fn refresh(&self) {
+        let mut error: *mut GError = ptr::null_mut();
+        // SAFETY: a live folder of ours, and an out-parameter that is
+        // writable and currently NULL.
+        let ok = unsafe {
+            camel_folder_refresh_info_sync(self.inbox, ptr::null_mut(), &mut error) != GFALSE
+        };
+        assert!(ok, "the inbox would not refresh");
+    }
+
     /// The messages that the server holds as read.
     fn read_on_server(&self) -> Vec<Id> {
         let state = self.server.state();
@@ -212,15 +248,7 @@ fn a_refresh_sends_many_queued_changes_in_a_few_requests() {
     let fixture = Fixture::start(120);
     fixture.mark_all_read();
 
-    let writes = fixture.writes(|| {
-        let mut error: *mut GError = ptr::null_mut();
-        // SAFETY: a live folder of ours, and an out-parameter that is
-        // writable and currently NULL.
-        let ok = unsafe {
-            camel_folder_refresh_info_sync(fixture.inbox, ptr::null_mut(), &mut error) != GFALSE
-        };
-        assert!(ok, "the inbox would not refresh");
-    });
+    let writes = fixture.writes(|| fixture.refresh());
 
     assert_eq!(writes, 2);
     assert_eq!(fixture.read_on_server(), fixture.uids);
@@ -231,9 +259,7 @@ fn a_refresh_sends_many_queued_changes_in_a_few_requests() {
 fn a_refused_change_does_not_stop_the_others_in_its_request() {
     let fixture = Fixture::start(3);
     fixture.mark_all_read();
-    fixture
-        .server
-        .fail_next_email_set_update(fixture.uids[1].clone(), "tooManyKeywords");
+    fixture.refuse_next_change(&fixture.uids[1], "tooManyKeywords");
 
     let mut outcome = Ok(());
     let writes = fixture.writes(|| outcome = fixture.synchronize());
@@ -242,6 +268,63 @@ fn a_refused_change_does_not_stop_the_others_in_its_request() {
     let message = outcome.expect_err("the user must know about the refusal");
     assert!(message.contains("tooManyKeywords"), "{message}");
     assert_eq!(fixture.read_on_server(), fixture.all_but(1));
+}
+
+/// No retry changes such a refusal. The row shows what the server holds, and
+/// the folder synchronises again.
+#[test]
+fn a_change_that_the_server_refuses_for_good_is_undone() {
+    let fixture = Fixture::start(3);
+    fixture.mark_all_read();
+    // SAFETY: a live row that `with_row` holds a reference to, and a
+    // NUL-terminated name.
+    fixture.with_row(&fixture.uids[1], |info| unsafe {
+        camel_message_info_set_user_flag(info, c"holiday".as_ptr(), GTRUE);
+    });
+    fixture.refuse_next_change(&fixture.uids[1], "tooManyKeywords");
+
+    fixture
+        .synchronize()
+        .expect_err("the user must know about the refusal");
+
+    assert_eq!(fixture.shown_with(CAMEL_MESSAGE_SEEN), fixture.all_but(1));
+    assert_eq!(fixture.unread(), 1);
+    // SAFETY: the same as above.
+    let labelled = fixture.with_row(&fixture.uids[1], |info| unsafe {
+        camel_message_info_get_user_flag(info, c"holiday".as_ptr()) != GFALSE
+    });
+    assert!(!labelled, "the refused label stays on the message");
+    assert_eq!(fixture.waiting(), []);
+    let writes = fixture.writes(|| fixture.synchronize().expect("nothing waits"));
+    assert_eq!(writes, 0);
+}
+
+#[test]
+fn a_change_that_the_server_can_take_later_stays() {
+    let fixture = Fixture::start(3);
+    fixture.mark_all_read();
+    fixture.refuse_next_change(&fixture.uids[1], "rateLimit");
+
+    fixture
+        .synchronize()
+        .expect_err("the user must know about the refusal");
+
+    assert_eq!(fixture.shown_with(CAMEL_MESSAGE_SEEN), fixture.uids);
+    assert_eq!(fixture.waiting(), [fixture.uids[1].clone()]);
+    fixture.synchronize().expect("synchronised");
+    assert_eq!(fixture.read_on_server(), fixture.uids);
+}
+
+/// A refresh reports no refusal, so it must not undo the change silently.
+#[test]
+fn a_refresh_leaves_a_refused_change_to_the_synchronisation() {
+    let fixture = Fixture::start(3);
+    fixture.mark_all_read();
+    fixture.refuse_next_change(&fixture.uids[1], "forbidden");
+
+    fixture.refresh();
+
+    assert_eq!(fixture.shown_with(CAMEL_MESSAGE_SEEN), fixture.uids);
     assert_eq!(fixture.waiting(), [fixture.uids[1].clone()]);
 }
 
@@ -306,19 +389,22 @@ struct FolderPtr(*mut CamelFolder);
 // use goes through the thread-safe vfunc dispatch of Camel.
 unsafe impl Send for FolderPtr {}
 
-/// Only the row that the user changed during the request keeps its mark.
-#[test]
-fn a_click_during_the_request_keeps_only_its_own_row_waiting() {
+/// A fixture whose server answers the next `Email/set` only after the release
+/// of the gate.
+fn gated(messages: usize) -> (Fixture, Arc<Gate>) {
     let gate = Arc::new(Gate::default());
     let held = Arc::clone(&gate);
-    let fixture = Fixture::with_client(3, |origin| {
+    let fixture = Fixture::with_client(messages, |origin| {
         Client::builder()
             .transport(DelayedDeliveryTransport::new(held, "Email/set"))
             .connect(origin, Credentials::none())
             .expect("connected")
     });
-    fixture.mark_all_read();
+    (fixture, gate)
+}
 
+/// Synchronises the inbox, and calls `click` during the request.
+fn synchronize_with(fixture: &Fixture, gate: &Gate, click: impl FnOnce()) -> Result<(), String> {
     let walked = FolderPtr(fixture.inbox);
     let walk = thread::spawn(move || {
         // Named again so the closure captures the whole `Send` wrapper.
@@ -326,12 +412,44 @@ fn a_click_during_the_request_keeps_only_its_own_row_waiting() {
         synchronize(walked.0)
     });
     gate.wait_for_start();
-    fixture.set_flag(&fixture.uids[1], CAMEL_MESSAGE_FLAGGED);
+    click();
     gate.release();
-    walk.join()
-        .expect("the walking thread panicked")
-        .expect("synchronised");
+    walk.join().expect("the walking thread panicked")
+}
+
+/// Only the row that the user changed during the request keeps its mark.
+#[test]
+fn a_click_during_the_request_keeps_only_its_own_row_waiting() {
+    let (fixture, gate) = gated(3);
+    fixture.mark_all_read();
+
+    synchronize_with(&fixture, &gate, || {
+        fixture.set_flag(&fixture.uids[1], CAMEL_MESSAGE_FLAGGED);
+    })
+    .expect("synchronised");
 
     assert_eq!(fixture.read_on_server(), fixture.uids);
     assert_eq!(fixture.waiting(), [fixture.uids[1].clone()]);
+}
+
+/// Only the refused change goes. The next synchronisation sends the click.
+#[test]
+fn a_click_during_a_refused_request_stays() {
+    let (fixture, gate) = gated(3);
+    fixture.mark_all_read();
+    fixture.refuse_next_change(&fixture.uids[1], "tooManyKeywords");
+
+    synchronize_with(&fixture, &gate, || {
+        fixture.set_flag(&fixture.uids[1], CAMEL_MESSAGE_FLAGGED);
+    })
+    .expect_err("the user must know about the refusal");
+
+    let clicked = [fixture.uids[1].clone()];
+    assert_eq!(fixture.shown_with(CAMEL_MESSAGE_SEEN), fixture.all_but(1));
+    assert_eq!(fixture.shown_with(CAMEL_MESSAGE_FLAGGED), clicked);
+    assert_eq!(fixture.waiting(), clicked);
+
+    fixture.synchronize().expect("synchronised");
+    assert_eq!(fixture.read_on_server(), fixture.all_but(1));
+    assert_eq!(fixture.waiting(), []);
 }
