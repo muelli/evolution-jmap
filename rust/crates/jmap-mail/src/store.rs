@@ -1770,13 +1770,21 @@ impl JmapStore {
         let sync = connection.as_ref().ok_or(StoreError::Disconnected)?;
         let account = owner.cloned().unwrap_or_else(|| sync.account_id().clone());
         tracing::debug!(mailbox_id = mailbox.as_str(), "deleting mail folder");
-        if let Err(failure) = self.retried(sync, || sync.delete_folder_as(&account, mailbox)) {
-            tracing::debug!(
-                mailbox_id = mailbox.as_str(),
-                ?failure,
-                "deleting mail folder failed"
-            );
-            return Err(failure.into());
+        match self.retried(sync, || sync.delete_folder_as(&account, mailbox)) {
+            Ok(()) => {}
+            // An earlier delete whose answer was lost, or a different client,
+            // removed the folder. The user has the result that they asked for.
+            Err(SyncError::NoSuchFolder(_)) => {
+                tracing::debug!(mailbox_id = mailbox.as_str(), "mail folder was gone");
+            }
+            Err(failure) => {
+                tracing::debug!(
+                    mailbox_id = mailbox.as_str(),
+                    ?failure,
+                    "deleting mail folder failed"
+                );
+                return Err(failure.into());
+            }
         }
 
         // As above: edit only after the server accepted.

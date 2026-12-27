@@ -155,6 +155,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - When you copied or moved a message to an account that already had it, and
   the connection broke at that moment, the account could get a second copy.
   Now you get an error, and you can try again.
+- When you deleted a folder and the connection broke before the answer of
+  the server, the folder stayed in the list, and a second delete gave an
+  error. Now the second delete removes it from the list.
 
 ## 0.8.2 (unreleased)
 

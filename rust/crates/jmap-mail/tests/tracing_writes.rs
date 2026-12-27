@@ -377,7 +377,7 @@ fn store_operations_error_paths_trace_structured_fields() {
     let store = fixture.store();
 
     let (_, logs) = capture(|| {
-        let _ = store.delete_folder(&Id::from("nonexistent_mailbox"), None);
+        let _ = store.set_subscribed(&Id::from("nonexistent_mailbox"), None, true);
     });
 
     assert!(
