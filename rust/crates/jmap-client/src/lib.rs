@@ -100,6 +100,7 @@ pub mod oauth;
 mod principals;
 mod query;
 mod quota;
+mod read_back;
 pub mod resolver;
 pub(crate) mod set;
 pub mod sieve;

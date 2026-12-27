@@ -3,6 +3,8 @@
 
 //! Contact operations (RFC 9610).
 
+use std::collections::BTreeMap;
+
 use jmap_proto::Id;
 use jmap_proto::contacts::{
     AddressBook, AddressBookSetRequest, ContactCard, ContactCardParseRequest,
@@ -210,6 +212,34 @@ impl Client {
         request: &SetRequest<ContactCard>,
     ) -> Result<SetResponse<ContactCard>, Error> {
         self.set_chunked(&self.contacts_using(), "ContactCard/set", request)
+    }
+
+    /// Create or update one card, and read it back in the same request (RFC 8620 §3.7).
+    ///
+    /// The card is `None` when the request does not have exactly one create or update, when the
+    /// server does not take the calls in one request, or when the read gives no usable answer.
+    /// The write is then still done, and the caller reads the card with [`Self::contact_get`].
+    pub fn contact_set_and_get(
+        &self,
+        request: &SetRequest<ContactCard>,
+    ) -> Result<(SetResponse<ContactCard>, Option<ContactCard>), Error> {
+        let uid_of = |card: &ContactCard| card.uid.clone();
+        let read_back = self
+            .read_back("ContactCard", request, uid_of, &[None])
+            .unwrap_or_default();
+        let (arguments, answers) = self.call_with_reads(
+            &self.contacts_using(),
+            "ContactCard/set",
+            request,
+            &BTreeMap::new(),
+            &read_back.calls,
+            |_| false,
+        )?;
+        let response: SetResponse<ContactCard> = serde_json::from_value(arguments)?;
+        let card = read_back
+            .object_of(0, &answers, &response, |card| card.id.as_ref())
+            .and_then(|mut read| read.list.pop());
+        Ok((response, card))
     }
 
     /// Copy contact cards between accounts (`ContactCard/copy`, RFC 9610 Section 3.6).
