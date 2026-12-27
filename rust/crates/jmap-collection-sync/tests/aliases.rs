@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-use jmap_collection_sync::aliases::{Alias, Update, update};
+use jmap_collection_sync::aliases::{Alias, Update, update as update_as_read};
 use jmap_proto::mail::Identity;
 use serde_json::json;
 
@@ -22,8 +22,14 @@ fn aliases(list: &[(&str, &str)]) -> Vec<Alias> {
         .collect()
 }
 
-fn addresses(list: &[&str]) -> Vec<String> {
-    list.iter().map(|address| (*address).to_owned()).collect()
+/// [`update_as_read`] with a list that keeps each entry as it is.
+fn update(
+    own: &str,
+    aliases: &[Alias],
+    added: &[Alias],
+    identities: &[Identity],
+) -> Option<Update> {
+    update_as_read(own, aliases, added, identities, |alias| Some(alias.clone()))
 }
 
 #[test]
@@ -33,7 +39,7 @@ fn an_identity_with_another_address_becomes_an_alias() {
         update(OWN, &[], &[], &server),
         Some(Update {
             aliases: aliases(&[("Sales", "sales@example.com")]),
-            added: addresses(&["sales@example.com"]),
+            added: aliases(&[("Sales", "sales@example.com")]),
         })
     );
 }
@@ -64,7 +70,7 @@ fn an_added_alias_goes_when_the_server_drops_it() {
         update(
             OWN,
             &current,
-            &addresses(&["sales@example.com"]),
+            &aliases(&[("Sales", "sales@example.com")]),
             &identities(&[("Vera", OWN)])
         ),
         Some(Update {
@@ -77,7 +83,7 @@ fn an_added_alias_goes_when_the_server_drops_it() {
 #[test]
 fn an_added_alias_that_the_user_deleted_does_not_come_back() {
     let server = identities(&[("Vera", OWN), ("Sales", "sales@example.com")]);
-    let added = addresses(&["sales@example.com"]);
+    let added = aliases(&[("Sales", "sales@example.com")]);
     assert_eq!(update(OWN, &[], &added, &server), None);
 }
 
@@ -86,8 +92,45 @@ fn a_name_that_the_user_gave_an_added_alias_stays() {
     let server = identities(&[("Vera", OWN), ("Sales", "sales@example.com")]);
     let renamed = aliases(&[("Vera, Sales", "sales@example.com")]);
     assert_eq!(
-        update(OWN, &renamed, &addresses(&["sales@example.com"]), &server),
+        update(
+            OWN,
+            &renamed,
+            &aliases(&[("Sales", "sales@example.com")]),
+            &server
+        ),
         None
+    );
+}
+
+#[test]
+fn an_added_alias_that_the_user_changed_stays_when_the_server_drops_it() {
+    let own_name = aliases(&[("My sales", "sales@example.com")]);
+    let added = aliases(&[("Sales", "sales@example.com")]);
+    assert_eq!(
+        update(OWN, &own_name, &added, &identities(&[("Vera", OWN)])),
+        Some(Update {
+            aliases: own_name,
+            added: Vec::new(),
+        })
+    );
+}
+
+#[test]
+fn an_entry_goes_into_the_list_as_evolution_reads_it() {
+    let server = identities(&[("Sales", "sales@example.com"), ("Bad", "a@@example.com")]);
+    let as_read = |alias: &Alias| {
+        (alias.name == "Sales").then(|| Alias {
+            name: "sales".to_owned(),
+            address: alias.address.clone(),
+        })
+    };
+    let entry = aliases(&[("sales", "sales@example.com")]);
+    assert_eq!(
+        update_as_read(OWN, &[], &[], &server, as_read),
+        Some(Update {
+            aliases: entry.clone(),
+            added: entry,
+        })
     );
 }
 
@@ -95,7 +138,12 @@ fn a_name_that_the_user_gave_an_added_alias_stays() {
 fn an_empty_answer_removes_nothing() {
     let current = aliases(&[("Sales", "sales@example.com")]);
     assert_eq!(
-        update(OWN, &current, &addresses(&["sales@example.com"]), &[]),
+        update(
+            OWN,
+            &current,
+            &aliases(&[("Sales", "sales@example.com")]),
+            &[]
+        ),
         None
     );
 }

@@ -158,10 +158,9 @@ fn the_identities_of_the_server_become_aliases_with_their_names() {
     // SAFETY: a live source. The result is `(transfer full)`.
     let file = unsafe { take_string(e_source_to_string(mail.identity.as_ptr(), ptr::null_mut())) };
     let file = file.unwrap();
-    assert!(
-        file.contains("[JMAP Aliases]\nAdded=sales@example.com jw@example.com plain@example.com"),
-        "{file}"
-    );
+    let line = |key: &str| file.lines().find_map(|line| line.strip_prefix(key));
+    assert!(file.contains("[JMAP Aliases]\nAdded="), "{file}");
+    assert_eq!(line("Added="), line("Aliases="), "{file}");
     assert_eq!(mail.sync(&server), 0, "a second run wrote the source again");
 }
 
@@ -177,6 +176,66 @@ fn only_an_alias_that_the_server_gave_goes_away() {
         mail.parsed(),
         map(&[("mine@example.org", "Mine"), ("bare@example.org", "")])
     );
+}
+
+#[test]
+fn an_alias_that_the_user_adds_again_stays_when_the_server_drops_it() {
+    let mail = Mail::new(c"jmap");
+    let server = [("Vera", OWN), ("Sales", "sales@example.com")];
+    mail.sync(&server);
+    mail.set_aliases("");
+    mail.sync(&server);
+    mail.set_aliases("My sales <sales@example.com>");
+    mail.sync(&[("Vera", OWN)]);
+    assert_eq!(mail.parsed(), map(&[("sales@example.com", "My sales")]));
+}
+
+#[test]
+fn an_address_that_evolution_reads_differently_is_no_alias() {
+    for address in [
+        "a@x..com",
+        "a@x[.com",
+        "a@x\\.com",
+        "a..b@x.com",
+        ".a@x.com",
+        "a@@x.com",
+    ] {
+        let mail = Mail::new(c"jmap");
+        mail.sync(&[
+            ("Vera", OWN),
+            ("Bad", address),
+            ("Sales", "sales@example.com"),
+        ]);
+        assert_eq!(
+            mail.parsed(),
+            map(&[("sales@example.com", "Sales")]),
+            "{address}"
+        );
+    }
+}
+
+#[test]
+fn an_alias_with_an_unusual_name_goes_when_the_server_drops_it() {
+    let long = "Sales ".repeat(40);
+    for name in [
+        "\"Sales\"",
+        "Sales \\ North",
+        "sales@example.com",
+        "Sales <north>",
+        "Sales, North; South:",
+        "=?utf-8?q?Sales?=",
+        "Sales  (North)",
+        "Jürgen \u{1f600}",
+        long.as_str(),
+    ] {
+        let mail = Mail::new(c"jmap");
+        let server = [("Vera", OWN), (name, "sales@example.com")];
+        mail.sync(&server);
+        assert_eq!(mail.parsed().len(), 1, "{name}");
+        assert_eq!(mail.sync(&server), 0, "{name}");
+        mail.sync(&[("Vera", OWN)]);
+        assert!(mail.parsed().is_empty(), "{name}");
+    }
 }
 
 #[test]

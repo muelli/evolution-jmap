@@ -89,18 +89,36 @@ unsafe fn sync_one(
             .filter(|address| !address.trim().is_empty())?;
         let list = take_string(e_source_mail_identity_dup_aliases(identity)).unwrap_or_default();
         let aliases = decode(&list)?;
-        let added = added_aliases::read(source);
-        let Some(new) = update(own.trim(), &aliases, &added, identities) else {
+        let added = decode(&added_aliases::read(source))?;
+        let Some(new) = update(own.trim(), &aliases, &added, identities, as_read) else {
             return Some(false);
+        };
+        let added = match encode(&new.added)? {
+            Some(list) => list.into_string().ok()?,
+            None => String::new(),
         };
         if new.aliases != aliases {
             let list = encode(&new.aliases)?;
             let list = list.as_deref().map_or(ptr::null(), CStr::as_ptr);
             e_source_mail_identity_set_aliases(identity, list);
         }
-        added_aliases::write(source, &new.added);
+        added_aliases::write(source, added);
         Some(true)
     }
+}
+
+/// `alias` as Camel reads it back from the list. `None` if Camel reads another
+/// address: `a@@example.com` even makes the whole list unreadable.
+fn as_read(alias: &Alias) -> Option<Alias> {
+    let read = |alias: &Alias| {
+        let list = encode(std::slice::from_ref(alias))??.into_string().ok()?;
+        match decode(&list)?.as_slice() {
+            [read] if read.address == alias.address => Some(read.clone()),
+            _ => None,
+        }
+    };
+    let first = read(alias)?;
+    (read(&first)? == first).then_some(first)
 }
 
 /// The entries of an `Aliases` value. `None` for a value that Camel cannot

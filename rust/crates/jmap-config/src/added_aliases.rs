@@ -16,7 +16,8 @@ use jmap_backend_core::setting_extension::{self, Setting, SettingExtension};
 /// The keyfile group name, and the `extension_name` of `e_source_get_extension`.
 pub const EXTENSION_NAME: &CStr = c"JMAP Aliases";
 
-/// The added addresses as a [`Setting`]: one string property, `added`.
+/// The added entries as a [`Setting`]: one string property, `added`, in the
+/// format of `[Mail Identity] Aliases`.
 pub struct AddedAliases;
 
 impl Setting for AddedAliases {
@@ -34,28 +35,22 @@ pub fn ensure_registered() {
     setting_extension::ensure_registered::<AddedAliases>();
 }
 
-/// The addresses that `source` remembers. A read does not add the extension.
+/// The list that `source` remembers. A read does not add the extension.
 ///
 /// # Safety
 ///
 /// `source` must be a valid `ESource`.
-pub unsafe fn read(source: *mut ESource) -> Vec<String> {
+pub unsafe fn read(source: *mut ESource) -> String {
     // SAFETY: `source` is valid by the contract.
-    let stored = unsafe { setting_extension::read::<AddedAliases>(source) };
-    // An address in the list has no space: `aliases::update` refuses one.
-    stored
-        .unwrap_or_default()
-        .split_whitespace()
-        .map(str::to_owned)
-        .collect()
+    unsafe { setting_extension::read::<AddedAliases>(source) }.unwrap_or_default()
 }
 
-/// Stores `addresses` on `source`.
+/// Stores `list` on `source`.
 ///
 /// # Safety
 ///
 /// `source` must be a valid `ESource`.
-pub unsafe fn write(source: *mut ESource, addresses: &[String]) {
+pub unsafe fn write(source: *mut ESource, list: String) {
     // SAFETY: `source` is valid by the contract.
-    unsafe { setting_extension::write::<AddedAliases>(source, addresses.join(" ")) };
+    unsafe { setting_extension::write::<AddedAliases>(source, list) };
 }
