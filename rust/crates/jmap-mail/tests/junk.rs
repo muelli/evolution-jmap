@@ -187,16 +187,21 @@ impl Folder {
         self.try_drag(uid, to).expect("the drag");
     }
 
+    /// Drags a selection of messages into another folder.
+    fn drag_all(&self, uids: &[&Id], to: &Folder) {
+        self.transfer(uids, to, GTRUE).expect("the drag");
+    }
+
     fn try_drag(&self, uid: &Id, to: &Folder) -> Result<(), String> {
-        self.transfer(uid, to, GTRUE)
+        self.transfer(&[uid], to, GTRUE)
     }
 
     fn copy(&self, uid: &Id, to: &Folder) {
-        self.transfer(uid, to, GFALSE).expect("the copy");
+        self.transfer(&[uid], to, GFALSE).expect("the copy");
     }
 
-    fn transfer(&self, uid: &Id, to: &Folder, moves: gboolean) -> Result<(), String> {
-        let uids = StringArray::of(&[uid]);
+    fn transfer(&self, uids: &[&Id], to: &Folder, moves: gboolean) -> Result<(), String> {
+        let uids = StringArray::of(uids);
         let mut moved: *mut GPtrArray = ptr::null_mut();
         // SAFETY: two live folders of one store, an array that outlives the
         // call, and writable NULL out-parameters.
@@ -1313,6 +1318,77 @@ fn a_drag_out_of_junk_takes_the_junk_keyword_away() {
 
 /// The mark also set `$seen`, which waits too. The message goes back to the
 /// inbox, or on to another folder.
+#[test]
+fn a_drag_of_a_selection_out_of_junk_takes_each_junk_keyword_away() {
+    let fixture = Fixture::start();
+    let marked = |seed: EmailSeed| seed.keyword("$junk");
+    let first = fixture.deliver_with(&fixture.junk_id, marked);
+    let second = fixture.deliver_with(&fixture.junk_id, marked);
+    let plain = [(); 2].map(|()| fixture.deliver_with(&fixture.junk_id, |seed| seed));
+    let junk = fixture.open(JUNK);
+    junk.refresh();
+    let writes = fixture.writes();
+
+    junk.drag_all(&[&first, &plain[0], &second, &plain[1]], &fixture.inbox);
+    fixture.inbox.refresh();
+
+    for uid in [&first, &second, &plain[0], &plain[1]] {
+        fixture.assert_only_in(uid, &fixture.inbox_id);
+        fixture.assert_shows_as_good(&fixture.inbox, uid);
+        assert!(!fixture.has_keyword(uid, "$junk"));
+    }
+    // The two without the keyword share a request.
+    assert_eq!(fixture.writes(), writes + 3);
+}
+
+#[test]
+fn a_drag_of_a_selection_into_junk_records_each_origin_and_drops_a_not_junk_mark() {
+    let fixture = Fixture::start();
+    let uids = [(); 3].map(|()| fixture.message());
+    let junk = fixture.open(JUNK);
+    fixture.inbox.mark_not_junk(&uids[1]);
+
+    fixture
+        .inbox
+        .drag_all(&[&uids[0], &uids[1], &uids[2]], &junk);
+    junk.synchronize().unwrap();
+
+    for uid in &uids {
+        fixture.assert_only_in(uid, &fixture.junk_id);
+        assert_eq!(junk.origin(uid), Some(fixture.inbox_id.clone()));
+        assert!(!fixture.has_keyword(uid, "$notjunk"));
+    }
+}
+
+/// One walk has messages that the user read and messages that the user marked.
+/// The first share a request, and a mark goes only with its move.
+#[test]
+fn a_walk_with_other_changes_sends_each_junk_mark_only_with_its_move() {
+    let fixture = Fixture::start();
+    let uids = [(); 4].map(|()| fixture.message());
+    let writes = fixture.writes();
+    for uid in &uids[..2] {
+        fixture
+            .inbox
+            .set_flags(uid, CAMEL_MESSAGE_SEEN, CAMEL_MESSAGE_SEEN);
+    }
+    for uid in &uids[2..] {
+        fixture.inbox.mark_junk(uid);
+    }
+
+    fixture.inbox.synchronize().unwrap();
+
+    for uid in &uids[..2] {
+        fixture.assert_only_in(uid, &fixture.inbox_id);
+        assert!(fixture.has_keyword(uid, "$seen"));
+    }
+    for uid in &uids[2..] {
+        fixture.assert_only_in(uid, &fixture.junk_id);
+        assert!(fixture.has_keyword(uid, "$junk"));
+    }
+    assert_eq!(fixture.writes(), writes + 3);
+}
+
 #[test]
 fn a_drag_out_of_junk_offline_takes_an_unsent_mark_back() {
     for back in [true, false] {

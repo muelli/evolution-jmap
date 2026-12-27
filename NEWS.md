@@ -411,6 +411,16 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - When you changed the colour of a calendar while offline, your colour could
   in rare cases replace a newer one that another client had set. Now the
   newer colour stays.
+- "Mark as Junk" only set a keyword, and the message stayed in its folder.
+  Now the message moves to the Junk folder, also after a mark made offline.
+  "Mark as Not Junk" in the Junk folder moves it back to the folder it came
+  from, or to the Inbox. A drag out of the Junk folder also takes the junk
+  mark away. The Defaults page of the account settings has the
+  two folder choices, as for IMAP.
+- Offline, a second move of a message could hide it, or leave it in two
+  folders, if the first move had reached the server and only one of the two
+  folders was synchronized. Now the second move starts from the folder that
+  the message is in.
 
 ## 0.8.2 (2026-12-28)
 
@@ -712,16 +722,6 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   could reset the name of the script before Evolution stored it. Now the
   page stores the name after the save and checks that the stored copy has
   it.
-- "Mark as Junk" only set a keyword, and the message stayed in its folder.
-  Now the message moves to the Junk folder, also after a mark made offline.
-  "Mark as Not Junk" in the Junk folder moves it back to the folder it came
-  from, or to the Inbox. A drag out of the Junk folder also takes the junk
-  mark away. The Defaults page of the account settings has the
-  two folder choices, as for IMAP.
-- Offline, a second move of a message could hide it, or leave it in two
-  folders, if the first move had reached the server and only one of the two
-  folders was synchronized. Now the second move starts from the folder that
-  the message is in.
 - The hourly refresh of an account, or a push of a calendar or address book
   change, cancelled a login that ran. A password that the user just typed
   then went away, and the account logged in with the old one. Now the
