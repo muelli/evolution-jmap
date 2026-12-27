@@ -55,6 +55,7 @@ use jmap_backend_core::source::{self, SourceError};
 use jmap_client::{Credentials, Error};
 use jmap_mail_sync::{FolderRole, MailSync, SyncError};
 use jmap_proto::error::{method, set};
+use jmap_proto::mail::email_set_error;
 use jmap_proto::session::CAPABILITY_MAIL;
 
 use crate::server::ServerConfig;
@@ -343,6 +344,7 @@ impl StoreError {
                     | set::TOO_LARGE
                     | set::SINGLETON
                     | set::ALREADY_EXISTS
+                    | email_set_error::TOO_MANY_KEYWORDS
             ),
             // RFC 8620 §3.6.2, the same rule one level up. `serverFail`,
             // `serverUnavailable`, `serverPartialFail` and `stateMismatch`

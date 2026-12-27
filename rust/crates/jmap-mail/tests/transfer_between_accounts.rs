@@ -21,9 +21,10 @@ use common::Account;
 use common::array::StringArray;
 use eds_sys::compat::{folder_dup_uids, folder_free_uids};
 use eds_sys::{
-    CAMEL_STORE_FOLDER_NONE, CamelFolder, CamelFolderClass, camel_folder_refresh_info_sync,
+    CAMEL_MESSAGE_FLAGGED, CAMEL_STORE_FOLDER_NONE, CamelFolder, CamelFolderClass,
+    camel_folder_get_folder_summary, camel_folder_refresh_info_sync, camel_folder_summary_get,
     camel_folder_synchronize_sync, camel_folder_transfer_messages_to_sync,
-    camel_store_get_folder_sync,
+    camel_message_info_set_flags, camel_store_get_folder_sync,
 };
 #[cfg(camel_folder_get_uids)]
 use glib_sys::g_free;
@@ -796,4 +797,80 @@ fn an_offline_move_of_the_row_a_queued_move_placed_into_a_shared_mailbox_is_refu
             .is_empty(),
         "the refused move must not reach the mailbox of Bob"
     );
+}
+
+/// The copy in the other account takes the keywords that the server has. Thus
+/// the queued move waits when the keyword change of its row did not land.
+#[test]
+fn a_held_move_waits_for_the_keyword_change_of_its_row() {
+    let fixture = Fixture::start();
+    set_flagged(fixture.own_inbox, &fixture.own_uid);
+    assert!(fixture.account.jmap().drop_connection());
+    fixture
+        .transfer_straight(
+            fixture.own_inbox,
+            fixture.shared_archive,
+            &fixture.own_uid,
+            true,
+        )
+        .expect_ok();
+    fixture.reconnect();
+    fixture
+        .server
+        .fail_next_method_with_status("Email/set", 503);
+
+    assert!(!synchronize(fixture.own_inbox), "the server was busy");
+    synchronize(fixture.own_inbox);
+
+    assert_eq!(
+        fixture.in_mailbox(&fixture.shared_account, &fixture.shared_archive_id),
+        vec![(
+            print(&fixture.own_raw),
+            vec!["$flagged".to_owned(), "$seen".to_owned()]
+        )],
+        "the moved message must keep the flag of the user"
+    );
+    assert!(!fixture.has_message(&fixture.own_account, &fixture.own_uid));
+}
+
+/// Sets the flag of the user on the row of `uid`.
+fn set_flagged(folder: *mut CamelFolder, uid: &Id) {
+    let uid = CString::new(uid.as_str()).expect("a uid with no NUL");
+    // SAFETY: a live folder that has a summary, a NUL-terminated uid alive
+    // across the call, and a row reference that is released here.
+    unsafe {
+        let summary = camel_folder_get_folder_summary(folder);
+        let info = camel_folder_summary_get(summary, uid.as_ptr());
+        assert!(!info.is_null(), "the folder has no row for the message");
+        camel_message_info_set_flags(info, CAMEL_MESSAGE_FLAGGED, CAMEL_MESSAGE_FLAGGED);
+        g_object_unref(info.cast());
+    }
+}
+
+/// A keyword change that the server refuses for good must not hold the move.
+#[test]
+fn a_held_move_does_not_wait_for_a_refused_keyword_change() {
+    let fixture = Fixture::start();
+    set_flagged(fixture.own_inbox, &fixture.own_uid);
+    assert!(fixture.account.jmap().drop_connection());
+    fixture
+        .transfer_straight(
+            fixture.own_inbox,
+            fixture.shared_archive,
+            &fixture.own_uid,
+            true,
+        )
+        .expect_ok();
+    fixture.reconnect();
+    fixture
+        .server
+        .fail_next_email_set_update(fixture.own_uid.clone(), "tooManyKeywords");
+
+    assert!(!synchronize(fixture.own_inbox), "the user sees the refusal");
+
+    assert_eq!(
+        fixture.in_mailbox(&fixture.shared_account, &fixture.shared_archive_id),
+        vec![(print(&fixture.own_raw), vec!["$seen".to_owned()])],
+    );
+    assert!(!fixture.has_message(&fixture.own_account, &fixture.own_uid));
 }

@@ -82,6 +82,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   Evolution sent one request for each message, so 500 messages took about
   26 seconds on a connection with a delay of 50 ms. Now one request carries
   up to 100 messages.
+- A message that you marked and then moved to a shared mailbox while offline
+  could lose the mark when the server was busy at the reconnect. Now the move
+  waits until the server has the mark.
 
 ## 0.8.2 (unreleased)
 

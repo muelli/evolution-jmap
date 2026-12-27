@@ -200,8 +200,10 @@ unsafe extern "C" fn synchronize_sync(
             let mut changes = Changes::new();
             let offline = taken_offline(folder);
             let mut kept = false;
+            let mut unsent_keywords = false;
             let queued = queued_rows(summary);
             for problem in push_rows(folder, summary, &queued) {
+                unsent_keywords |= !problem.refuses_retry();
                 match problem {
                     // The row keeps its mark for the reconnect flush.
                     StoreError::Disconnected if offline => kept = true,
@@ -242,6 +244,10 @@ unsafe extern "C" fn synchronize_sync(
                     }
                 }
                 let uid = landed.unwrap_or(uid);
+                // The next walk sends the keywords, then the filing.
+                if unsent_keywords && filing_drops_keywords(summary, &uid) {
+                    continue;
+                }
                 // A pending filing (`crate::transfer`'s own offline queue)
                 // shares this walk and this work list: Camel marks a row
                 // `CAMEL_MESSAGE_FOLDER_FLAGGED` for either reason, and a row
@@ -501,6 +507,26 @@ pub(crate) unsafe fn push_row(
             Some(row) => settle(summary, &row, send(folder, &row)),
             None => Ok(()),
         }
+    }
+}
+
+/// Whether the queued filing of the row `uid` would lose a keyword change.
+///
+/// A copy in a different account gets the keywords that the server has, and no
+/// row there carries the change of the user.
+///
+/// # Safety
+///
+/// `summary` must point at a live `CamelFolderSummary`.
+unsafe fn filing_drops_keywords(summary: *mut CamelFolderSummary, uid: &CStr) -> bool {
+    // SAFETY: the contract above. `info` owns the reference to the row.
+    unsafe {
+        let Some(info) = Owned::from_raw(camel_folder_summary_get(summary, uid.as_ptr())) else {
+            return false;
+        };
+        let before = server_keywords(info.as_ptr()).unwrap_or_default();
+        pending_filing(info.as_ptr()).is_some_and(|filing| filing.other_account().is_some())
+            && !KeywordChange::between(&before, &row_keywords(info.as_ptr())).is_empty()
     }
 }
 
