@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 
 use common::Account;
 use common::array::StringArray;
+use common::summary_db::sql;
 use common::sync_against;
 use eds_sys::{
     CAMEL_FOLDER_ERROR_INVALID_UID, CAMEL_MESSAGE_DELETED, CAMEL_MESSAGE_SEEN,
@@ -609,7 +610,7 @@ fn a_row_of_another_server_that_the_cache_keeps_sends_nothing() {
     let db = std::path::Path::new(&account.cache_dir()).join("folders.db");
     sql(
         &db,
-        "CREATE TRIGGER refuse BEFORE DELETE ON Inbox \
+        "CREATE TRIGGER refuse BEFORE DELETE ON {inbox} \
          BEGIN SELECT RAISE(ABORT, 'the disk refuses'); END",
     );
     account.connect(sync_against(&new));
@@ -631,22 +632,6 @@ fn a_row_of_another_server_that_the_cache_keeps_sends_nothing() {
 
     // SAFETY: the reference that `open_inbox` took.
     unsafe { g_object_unref(folder.cast()) };
-}
-
-/// Runs `statement` on `db` through a second connection, as another process would.
-fn sql(db: &std::path::Path, statement: &str) {
-    let status = std::process::Command::new("python3")
-        .args([
-            "-c",
-            "import sqlite3,sys\n\
-             c=sqlite3.connect(sys.argv[1],isolation_level=None)\n\
-             c.execute(sys.argv[2])",
-        ])
-        .arg(db)
-        .arg(statement)
-        .status()
-        .expect("python3 starts");
-    assert!(status.success(), "{statement} failed");
 }
 
 /// No server has a message that waits for its upload, so a change of server

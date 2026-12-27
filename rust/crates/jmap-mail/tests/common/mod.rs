@@ -32,6 +32,7 @@
 pub mod array;
 pub mod race;
 pub mod signals;
+pub mod summary_db;
 
 use std::ffi::CString;
 use std::path::PathBuf;
