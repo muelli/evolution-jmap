@@ -113,6 +113,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - When a server gives a very large mail folder in parts, a message could stay
   hidden if another client deleted a message at the same moment. Now the list
   has each message.
+- To save a contact or an event is faster. Evolution read the saved contact
+  or event from the server two times, and downloaded each new attachment of
+  an event two times. Now it does this one time.
 
 ## 0.8.2 (unreleased)
 

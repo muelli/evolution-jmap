@@ -17,7 +17,7 @@ use jmap_backend_core::i18n::translate_with;
 pub use jmap_backend_core::marshal::on_conflict;
 use jmap_backend_core::marshal::{dup_string, read_string, set_out_string};
 use jmap_backend_core::refused_uploads::RefusedSave;
-use jmap_book_sync::{Base, BookSync, CreateAttempt, SyncError, edit_base};
+use jmap_book_sync::{Base, BookSync, ContactInfo, CreateAttempt, SyncError, edit_base};
 use jmap_client::Error;
 use jmap_proto::State;
 
@@ -245,7 +245,80 @@ pub unsafe fn load_contact(
         }
     };
 
-    let contact = marshal::contact_from_vcard(&marshal::stamped(&info));
+    // SAFETY: the caller guarantees a valid string or NULL.
+    let previous = unsafe { read_string(extra) };
+    // SAFETY: the out-parameters satisfy the contract by this function's own.
+    unsafe {
+        give_contact(
+            sync,
+            &info,
+            previous.as_deref(),
+            out_contact,
+            out_extra,
+            error,
+        )
+    }
+}
+
+/// Loads the contact that a save just read, for `load_contact_sync`.
+///
+/// `extra` is the one that the save returned. Its most recent version is the server copy.
+///
+/// # Safety
+///
+/// As [`load_contact`].
+pub unsafe fn load_saved_contact(
+    sync: &BookSync,
+    uid: *const gchar,
+    extra: *const gchar,
+    out_contact: *mut *mut EContact,
+    out_extra: *mut *mut gchar,
+    error: *mut *mut GError,
+) -> gboolean {
+    // SAFETY: the caller guarantees valid strings or NULL.
+    let (id, previous) = unsafe { (read_string(uid), read_string(extra)) };
+    let saved = previous
+        .as_deref()
+        .and_then(|previous| edit_base::versions_of(previous).into_iter().next());
+    let (Some(id), Some(vcard)) = (id, saved) else {
+        // SAFETY: as this function's own contract.
+        return unsafe { load_contact(sync, uid, extra, out_contact, out_extra, error) };
+    };
+    let info = ContactInfo {
+        uid: id,
+        revision: edit_base::revision_of(&vcard),
+        vcard,
+    };
+    // SAFETY: the out-parameters satisfy the contract by this function's own.
+    unsafe {
+        give_contact(
+            sync,
+            &info,
+            previous.as_deref(),
+            out_contact,
+            out_extra,
+            error,
+        )
+    }
+}
+
+/// Gives EDS the contact of `info` and its new extra.
+///
+/// # Safety
+///
+/// `out_contact`, `out_extra` and `error` must be NULL or valid for one write.
+unsafe fn give_contact(
+    sync: &BookSync,
+    info: &ContactInfo,
+    previous: Option<&str>,
+    out_contact: *mut *mut EContact,
+    out_extra: *mut *mut gchar,
+    error: *mut *mut GError,
+) -> gboolean {
+    let account_id = sync.account_id().as_str();
+    let address_book_id = sync.address_book_id().as_str();
+    let uid = &info.uid;
+    let contact = marshal::contact_from_vcard(&marshal::stamped(info));
     if contact.is_null() {
         tracing::debug!(
             account_id,
@@ -278,11 +351,7 @@ pub unsafe fn load_contact(
             *out_contact = contact;
         }
         // EDS stores the extra with the contact and gives it back as the base of an edit.
-        let previous = read_string(extra);
-        set_out_string(
-            out_extra,
-            &edit_base::extra(&info.vcard, previous.as_deref()),
-        );
+        set_out_string(out_extra, &edit_base::extra(&info.vcard, previous));
     }
     GTRUE
 }

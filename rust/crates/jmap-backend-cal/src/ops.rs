@@ -19,7 +19,9 @@ pub use jmap_backend_core::marshal::on_conflict;
 use jmap_backend_core::marshal::{dup_string, read_string, set_out_list, set_out_string};
 use jmap_backend_core::refused_uploads::RefusedSave;
 use jmap_cal_sync::color::hex_color;
-use jmap_cal_sync::{Base, CalSync, Itip, SyncError, Unscheduled, Unsendable, edit_base};
+use jmap_cal_sync::{
+    Base, CalSync, ComponentInfo, Itip, SyncError, Unscheduled, Unsendable, edit_base,
+};
 use jmap_client::Error;
 use jmap_proto::State;
 
@@ -254,7 +256,78 @@ pub unsafe fn load_component(
         }
     };
 
-    let component = marshal::component_from_ical(&marshal::stamped(&info));
+    // SAFETY: the out-parameters satisfy the contract by this function's own.
+    unsafe {
+        give_component(
+            sync,
+            &info,
+            previous.as_deref(),
+            out_component,
+            out_extra,
+            error,
+        )
+    }
+}
+
+/// Loads the component that a save just read, for `load_component_sync`.
+///
+/// `extra` is the one that the save returned. Its most recent version is the server copy.
+///
+/// # Safety
+///
+/// As [`load_component`].
+pub unsafe fn load_saved_component(
+    sync: &CalSync,
+    uid: *const gchar,
+    extra: *const gchar,
+    out_component: *mut *mut ICalComponent,
+    out_extra: *mut *mut gchar,
+    error: *mut *mut GError,
+) -> gboolean {
+    // SAFETY: the caller guarantees valid strings or NULL.
+    let (id, previous) = unsafe { (read_string(uid), read_string(extra)) };
+    let saved = previous
+        .as_deref()
+        .and_then(|previous| edit_base::versions_of(previous).into_iter().next());
+    let (Some(id), Some(icalendar)) = (id, saved) else {
+        // SAFETY: as this function's own contract.
+        return unsafe { load_component(sync, uid, extra, out_component, out_extra, error) };
+    };
+    let info = ComponentInfo {
+        uid: id,
+        revision: edit_base::revision_of(&icalendar),
+        icalendar,
+    };
+    // SAFETY: the out-parameters satisfy the contract by this function's own.
+    unsafe {
+        give_component(
+            sync,
+            &info,
+            previous.as_deref(),
+            out_component,
+            out_extra,
+            error,
+        )
+    }
+}
+
+/// Gives EDS the component of `info` and its new extra.
+///
+/// # Safety
+///
+/// `out_component`, `out_extra` and `error` must be NULL or valid for one write.
+unsafe fn give_component(
+    sync: &CalSync,
+    info: &ComponentInfo,
+    previous: Option<&str>,
+    out_component: *mut *mut ICalComponent,
+    out_extra: *mut *mut gchar,
+    error: *mut *mut GError,
+) -> gboolean {
+    let account_id = sync.account_id().as_str();
+    let calendar_id = sync.calendar_id().as_str();
+    let uid = &info.uid;
+    let component = marshal::component_from_ical(&marshal::stamped(info));
     if component.is_null() {
         tracing::debug!(
             account_id,
@@ -287,10 +360,7 @@ pub unsafe fn load_component(
             *out_component = component;
         }
         // EDS stores the extra with the component and gives it back as the base of an edit.
-        set_out_string(
-            out_extra,
-            &edit_base::extra(&info.icalendar, previous.as_deref()),
-        );
+        set_out_string(out_extra, &edit_base::extra(&info.icalendar, previous));
     }
     GTRUE
 }
