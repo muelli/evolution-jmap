@@ -110,6 +110,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   needs the second request once.
 - The first time that you open a mail folder, the message list appears sooner
   on a slow connection, because it needs one request and not three.
+- When a server gives a very large mail folder in parts, a message could stay
+  hidden if another client deleted a message at the same moment. Now the list
+  has each message.
 
 ## 0.8.2 (unreleased)
 

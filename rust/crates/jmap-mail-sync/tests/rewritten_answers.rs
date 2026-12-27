@@ -10,12 +10,13 @@
 //! method and does not change other calls.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use jmap_client::transport::{HttpRequest, HttpResponse, Transport, TransportError, UreqTransport};
 use jmap_client::{Client, Credentials};
 use jmap_mail_sync::{Filing, MailSync, MessageUpdate, OtherAccount, SyncError};
-use jmap_mock::EmailSeed;
+use jmap_mock::{EmailSeed, MockServer};
 use jmap_proto::Id;
 use jmap_proto::mail::role;
 use serde_json::{Value, json};
@@ -473,4 +474,76 @@ fn a_change_inside_the_first_request_is_not_lost() {
     let uids: Vec<Id> = messages.into_iter().map(|message| message.uid).collect();
     assert_eq!(uids, order);
     assert_ne!(state.as_str(), "a later state");
+}
+
+/// A server can limit the rate of the calls. The listing then waits and does not fail.
+#[test]
+fn a_rate_limit_in_the_first_request_does_not_fail_the_listing() {
+    for index in [0, 1] {
+        let fixture = Fixture::start();
+        let (inbox, order) = mailbox_with_three(&fixture);
+        let sync = fixture.sync_rewriting_bodies(in_first_request(index, method_error("limit")));
+
+        let (_, messages) = sync.messages(&inbox).unwrap();
+
+        let uids: Vec<Id> = messages.into_iter().map(|message| message.uid).collect();
+        assert_eq!(uids, order, "answer {index}");
+    }
+}
+
+/// List `count` messages in pages of `page` ids. A different client destroys the
+/// messages `gone` after the first page. Gives the listed and the expected ids.
+fn listing_with_a_removal(
+    count: usize,
+    page: u64,
+    gone: std::ops::Range<usize>,
+) -> (Vec<Id>, Vec<Id>) {
+    let fixture = Fixture::started_with(MockServer::builder().query_page_size(page));
+    let inbox = fixture.edit(|account| account.seed_mailbox("Inbox", Some(role::INBOX)));
+    for n in 0..count {
+        fixture.seed(&inbox, &format!("Message {n}"));
+    }
+    let (_, plain) = fixture.sync().messages(&inbox).unwrap();
+    let mut stay: Vec<Id> = plain.into_iter().map(|message| message.uid).collect();
+    assert_eq!(stay.len(), count);
+    let gone: Vec<Id> = stay.drain(gone).collect();
+
+    let other = Client::connect(fixture.server.origin(), Credentials::none()).unwrap();
+    let destroy = json!({ "accountId": fixture.account_id, "destroy": gone.clone() });
+    let done = AtomicBool::new(false);
+    let sync = fixture.sync_rewriting_bodies(move |body: &mut Value| {
+        let is_query = body.to_string().contains("\"Email/query\"");
+        if is_query && !done.swap(true, Ordering::SeqCst) {
+            let using = ["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail"];
+            other.single_call(&using, "Email/set", &destroy).unwrap();
+        }
+    });
+    let (_, messages) = sync.messages(&inbox).unwrap();
+    let listed = messages
+        .into_iter()
+        .map(|message| message.uid)
+        // The next refresh reports these, because the state is from before.
+        .filter(|uid| !gone.contains(uid))
+        .collect();
+    (listed, stay)
+}
+
+/// The later messages move forward when a message goes away. The next page must not
+/// skip one of them, because no later refresh reports it.
+#[test]
+fn a_removal_between_two_pages_hides_no_other_message() {
+    for (count, page, gone) in [
+        (5, 2, 0..1),
+        // The last id of the first page is gone.
+        (5, 2, 1..2),
+        (9, 3, 0..2),
+        // The full first page is gone.
+        (9, 3, 0..3),
+        // The next page starts after the end.
+        (6, 4, 0..4),
+        (20, 8, 1..8),
+    ] {
+        let (listed, stay) = listing_with_a_removal(count, page, gone.clone());
+        assert_eq!(listed, stay, "{count} messages, page {page}, gone {gone:?}");
+    }
 }
