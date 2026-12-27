@@ -12,9 +12,10 @@ mod common;
 use std::time::Duration;
 
 use common::Fixture;
-use jmap_book_sync::{BookSync, SyncError};
+use jmap_book_sync::{Base, BookSync, OnConflict, SyncError};
 use jmap_client::transport::{HttpRequest, HttpResponse, Transport, TransportError, UreqTransport};
 use jmap_client::{Client, Credentials};
+use jmap_proto::Id;
 use jmap_proto::contacts::ContactCard;
 use jmap_vcard::GROUP_KIND;
 use serde_json::{Value, json};
@@ -26,6 +27,8 @@ const MEMBER_UID: &str = "urn:test:member";
 enum Answer {
     /// The connection fails.
     Offline,
+    /// The user stops the operation.
+    Stopped,
     /// The server answers with this HTTP status.
     Status(u16),
     /// The server answers each call with a method error of this type.
@@ -51,6 +54,7 @@ impl Transport for FailMemberQuery {
             return self.inner.execute(request);
         }
         let (status, content_type, body) = match self.answer {
+            Answer::Stopped => return Err(TransportError::Cancelled),
             Answer::Offline => {
                 return Err(TransportError::Failed(
                     "connection refused (test fault)".into(),
@@ -87,7 +91,7 @@ impl Transport for FailMemberQuery {
 }
 
 /// A group with one member card that has [`MEMBER_UID`].
-fn group_with_a_member(fixture: &Fixture) {
+fn group_with_a_member(fixture: &Fixture) -> Id {
     let client = fixture.client();
     let group = ContactCard::simple(fixture.ours.clone(), "Team", "team@example.test")
         .with_kind(GROUP_KIND);
@@ -106,10 +110,11 @@ fn group_with_a_member(fixture: &Fixture) {
             json!({"members": {MEMBER_UID: true}}),
         )
         .unwrap();
+    group
 }
 
-/// Lists the book with a client whose member query gets `answer`.
-fn list_with(fixture: &Fixture, answer: Answer) -> Result<Vec<String>, SyncError> {
+/// The book, with a client whose member query gets `answer`.
+fn sync_with(fixture: &Fixture, answer: Answer) -> BookSync {
     let client = Client::builder()
         .transport(FailMemberQuery {
             inner: UreqTransport::new(Duration::from_secs(10)),
@@ -118,8 +123,12 @@ fn list_with(fixture: &Fixture, answer: Answer) -> Result<Vec<String>, SyncError
         .max_rate_limit_retries(1)
         .connect(fixture.server.origin(), Credentials::none())
         .expect("a client");
-    let sync = BookSync::new(client, fixture.account_id.clone(), fixture.ours.clone());
-    let (_state, contacts) = sync.list_existing()?;
+    BookSync::new(client, fixture.account_id.clone(), fixture.ours.clone())
+}
+
+/// Lists the book with a client whose member query gets `answer`.
+fn list_with(fixture: &Fixture, answer: Answer) -> Result<Vec<String>, SyncError> {
+    let (_state, contacts) = sync_with(fixture, answer).list_existing()?;
     Ok(contacts.into_iter().map(|info| info.vcard).collect())
 }
 
@@ -172,4 +181,56 @@ fn a_listing_whose_member_lookup_the_server_refuses_shows_the_group() {
         "the group names a member with no known id: {group}"
     );
     assert!(listed.iter().any(|vcard| vcard.contains("FN:Ada Adams")));
+}
+
+/// Adds the card `added` to the group. The vCard does not show the member with
+/// [`MEMBER_UID`], because the lookup of that member gave no card before.
+fn add_to_the_group(
+    fixture: &Fixture,
+    group: &Id,
+    added: &Id,
+    answer: Answer,
+) -> Result<(), SyncError> {
+    let refused = Answer::MethodError("unsupportedFilter");
+    let shown = sync_with(fixture, refused).load_contact(group.as_str())?;
+    let line = format!("EMAIL;X-EVOLUTION-DEST-CONTACT-UID={added}:Eva <eva@example.test>");
+    let edited = shown
+        .vcard
+        .replace("END:VCARD", &format!("{line}\r\nEND:VCARD"));
+    let base = Base {
+        vcard: &shown.vcard,
+        on_conflict: OnConflict::KeepLocal,
+    };
+    sync_with(fixture, answer)
+        .save_contact_since(Some(base), &edited, Some(group.as_str()))
+        .map(drop)
+}
+
+#[test]
+fn a_save_keeps_a_member_whose_lookup_the_server_refuses() {
+    let fixture = Fixture::start();
+    let group = group_with_a_member(&fixture);
+    let added = fixture.seed(&fixture.ours, "Eva Ernst", "eva@example.test");
+    let added_uid = fixture.card(&added).uid.unwrap();
+
+    let refused = Answer::MethodError("unsupportedFilter");
+    add_to_the_group(&fixture, &group, &added, refused).unwrap();
+
+    let members = fixture.card(&group).members.unwrap();
+    let expected = [(MEMBER_UID.to_owned(), true), (added_uid, true)];
+    assert_eq!(members, expected.into());
+}
+
+#[test]
+fn a_save_stopped_during_a_member_lookup_writes_nothing() {
+    let fixture = Fixture::start();
+    let group = group_with_a_member(&fixture);
+    let added = fixture.seed(&fixture.ours, "Eva Ernst", "eva@example.test");
+
+    let saved = add_to_the_group(&fixture, &group, &added, Answer::Stopped);
+
+    let stopped = matches!(saved, Err(SyncError::Client(jmap_client::Error::Cancelled)));
+    assert!(stopped, "{saved:?}");
+    let members = fixture.card(&group).members.unwrap();
+    assert_eq!(members, [(MEMBER_UID.to_owned(), true)].into());
 }
