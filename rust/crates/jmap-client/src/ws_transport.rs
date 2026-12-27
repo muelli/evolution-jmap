@@ -92,6 +92,8 @@ pub enum UnifiedPushItem {
     /// The fallback EventSource stream connected, for the first time or after
     /// a drop. The server sends no event for a change from before this item.
     FallbackConnected,
+    /// The closure of [`UnifiedPushSubscription::canceller`] cancelled the subscription.
+    Cancelled,
 }
 
 /// Outcome of attempting one JMAP API request over the managed WebSocket.
@@ -186,6 +188,8 @@ struct WsConnState {
     /// HTTP requests that a new connection cancels, so that they go again over it.
     reconnect_waiters: Vec<(u64, CancelFlag)>,
     next_waiter_id: u64,
+    /// The number of calls of [`WsTransportInner::wake`].
+    wakes: u64,
 }
 
 impl WsConnState {
@@ -276,6 +280,28 @@ impl WsTransportInner {
             .is_some()
     }
 
+    /// Make the push supervisor look again. Call this after each change that it must see.
+    fn wake(&self) {
+        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.wakes += 1;
+        self.wakeup.notify_all();
+    }
+
+    fn wakes(&self) -> u64 {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .wakes
+    }
+
+    /// Sleep until a [`wake`](Self::wake) after `seen`, a cancel, or the end of `limit`.
+    fn wait_for_wake(&self, cancel: &CancelFlag, seen: u64, limit: Duration) {
+        let guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let _ = self.wakeup.wait_timeout_while(guard, limit, |state| {
+            state.wakes == seen && !cancel.is_cancelled()
+        });
+    }
+
     fn ws_reconnect_count(&self) -> u64 {
         self.state
             .lock()
@@ -322,7 +348,7 @@ impl WsTransportInner {
         if let Some(conn) = stale_conn {
             let _ = conn.close();
         }
-        self.wakeup.notify_all();
+        self.wake();
     }
 
     fn drop_active_connection(&self) {
@@ -354,7 +380,7 @@ impl WsTransportInner {
         if let Some(conn) = stale_conn {
             let _ = conn.close();
         }
-        self.wakeup.notify_all();
+        self.wake();
     }
 
     /// A server that refuses or breaks the upgrade, even on the first try this
@@ -384,7 +410,7 @@ impl WsTransportInner {
         if let Some(conn) = stale_conn {
             let _ = conn.close();
         }
-        self.wakeup.notify_all();
+        self.wake();
     }
 
     /// Return a live `WebSocketConnection` matching the current `auth_version`,
@@ -523,7 +549,7 @@ impl WsTransportInner {
                     }
                 }
                 if transitioned {
-                    inner.wakeup.notify_all();
+                    inner.wake();
                 }
             });
 
@@ -597,7 +623,7 @@ impl WsTransportInner {
             // If push is already active on this transport, enable push immediately
             // on the newly connected socket so no events are missed.
             self.enable_push_if_needed(conn_id, &conn);
-            self.wakeup.notify_all();
+            self.wake();
             return Ok((conn_id, conn));
         }
 
@@ -735,6 +761,7 @@ impl WsTransportManager {
                     upgrade_fallback_logged: false,
                     reconnect_waiters: Vec::new(),
                     next_waiter_id: 0,
+                    wakes: 0,
                 }),
                 wakeup: Condvar::new(),
                 push_state: Mutex::new(None),
@@ -770,8 +797,8 @@ impl WsTransportManager {
             if let Some(conn) = stale {
                 let _ = conn.close();
             }
-            self.inner.wakeup.notify_all();
         }
+        self.inner.wake();
     }
 
     pub(crate) fn on_credentials_changed(&self, authorization: Option<String>) {
@@ -800,7 +827,7 @@ impl WsTransportManager {
         if let Some(conn) = stale {
             let _ = conn.close();
         }
-        self.inner.wakeup.notify_all();
+        self.inner.wake();
     }
 
     pub(crate) fn transport_mode(&self) -> TransportMode {
@@ -1028,6 +1055,7 @@ impl WsTransportManager {
         let cancel = CancelFlag::new();
         let inner = Arc::clone(&self.inner);
         let thread_cancel = cancel.clone();
+        let sender = tx.clone();
         let supervisor = thread::spawn(move || {
             run_push_supervisor(inner, data_types, tx, thread_cancel);
         });
@@ -1035,6 +1063,7 @@ impl WsTransportManager {
         Ok(UnifiedPushSubscription {
             inner: Arc::clone(&self.inner),
             receiver: rx,
+            sender,
             cancel,
             supervisor: Some(supervisor),
         })
@@ -1058,7 +1087,7 @@ impl WsTransportManager {
             .push_target
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = None;
-        self.inner.wakeup.notify_all();
+        self.inner.wake();
     }
 }
 
@@ -1067,6 +1096,7 @@ impl WsTransportManager {
 pub struct UnifiedPushSubscription {
     inner: Arc<WsTransportInner>,
     receiver: Receiver<UnifiedPushItem>,
+    sender: Sender<UnifiedPushItem>,
     cancel: CancelFlag,
     supervisor: Option<JoinHandle<()>>,
 }
@@ -1092,6 +1122,7 @@ impl UnifiedPushSubscription {
             }
             match self.receiver.recv_timeout(deadline - now).ok()? {
                 UnifiedPushItem::State(change) => return Some(change),
+                UnifiedPushItem::Cancelled => return None,
                 UnifiedPushItem::ModeChanged { .. } | UnifiedPushItem::FallbackConnected => {
                     continue;
                 }
@@ -1121,8 +1152,22 @@ impl UnifiedPushSubscription {
     }
 
     /// Return a clone of the subscription cancellation flag.
+    ///
+    /// A cancel of the flag wakes no thread. Use [`canceller`](Self::canceller) for that.
     pub fn cancel_flag(&self) -> CancelFlag {
         self.cancel.clone()
+    }
+
+    /// Return a closure that cancels the subscription and wakes its receiver,
+    /// which then gets [`UnifiedPushItem::Cancelled`].
+    /// [`stop`](Self::stop) or a drop ends the supervisor thread.
+    pub fn canceller(&self) -> impl Fn() + Send + Sync + 'static {
+        let cancel = self.cancel.clone();
+        let sender = self.sender.clone();
+        move || {
+            cancel.cancel();
+            let _ = sender.send(UnifiedPushItem::Cancelled);
+        }
     }
 
     /// Drop the active WebSocket connection without cancelling the subscription,
@@ -1146,7 +1191,7 @@ impl UnifiedPushSubscription {
             .push_target
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = None;
-        self.inner.wakeup.notify_all();
+        self.inner.wake();
         if let Some(handle) = self.supervisor.take() {
             let _ = handle.join();
         }
@@ -1178,6 +1223,12 @@ impl Drop for UnifiedPushSubscription {
     }
 }
 
+/// The longest sleep of the push supervisor. [`WsTransportInner::wake`] ends it before.
+const SUPERVISOR_MAX_WAIT: Duration = Duration::from_secs(60);
+
+/// How often the supervisor looks at the transport while it reads from the fallback stream.
+const FALLBACK_POLL: Duration = Duration::from_millis(50);
+
 fn run_push_supervisor(
     inner: Arc<WsTransportInner>,
     data_types: Option<Vec<String>>,
@@ -1186,23 +1237,26 @@ fn run_push_supervisor(
 ) {
     let mut fallback_es: Option<EventSourceSubscription> = None;
     let mut es_auth_version = inner.auth_version.load(Ordering::Acquire);
-    let mut last_reported_mode: Option<TransportMode> = None;
+    let mut last_reported_mode: Option<(TransportMode, u64)> = None;
 
     let report_mode = |mode: TransportMode,
-                       last: &mut Option<TransportMode>,
+                       last: &mut Option<(TransportMode, u64)>,
                        inner: &WsTransportInner,
                        sender: &Sender<UnifiedPushItem>| {
-        if *last != Some(mode) {
-            *last = Some(mode);
+        let ws_reconnects = inner.ws_reconnect_count();
+        if *last != Some((mode, ws_reconnects)) {
+            *last = Some((mode, ws_reconnects));
             let _ = sender.send(UnifiedPushItem::ModeChanged {
                 mode,
                 push_state: inner.current_push_state(),
-                ws_reconnects: inner.ws_reconnect_count(),
+                ws_reconnects,
             });
         }
     };
 
     while !cancel.is_cancelled() && !inner.shutdown.load(Ordering::Acquire) {
+        // Read this first: a change after it ends the next sleep at once.
+        let seen = inner.wakes();
         let info = inner
             .session
             .read()
@@ -1239,7 +1293,9 @@ fn run_push_supervisor(
                 &inner,
                 fallback_es.as_ref(),
                 &sender,
-                Duration::from_millis(50),
+                &cancel,
+                seen,
+                SUPERVISOR_MAX_WAIT,
             );
             continue;
         }
@@ -1267,17 +1323,7 @@ fn run_push_supervisor(
                 &sender,
             );
 
-            let guard = inner.state.lock().unwrap_or_else(PoisonError::into_inner);
-            if !cancel.is_cancelled()
-                && !inner.shutdown.load(Ordering::Acquire)
-                && inner.auth_version.load(Ordering::Acquire) == current_auth_ver
-                && guard
-                    .active
-                    .as_ref()
-                    .is_some_and(|a| a.id == conn_id && !a.conn.is_closed())
-            {
-                let _ = inner.wakeup.wait_timeout(guard, Duration::from_millis(50));
-            }
+            inner.wait_for_wake(&cancel, seen, SUPERVISOR_MAX_WAIT);
             continue;
         }
 
@@ -1300,8 +1346,14 @@ fn run_push_supervisor(
                 &inner,
                 &sender,
             );
-            let wait = remaining.min(Duration::from_millis(25));
-            poll_fallback_or_wait(&inner, fallback_es.as_ref(), &sender, wait);
+            poll_fallback_or_wait(
+                &inner,
+                fallback_es.as_ref(),
+                &sender,
+                &cancel,
+                seen,
+                remaining,
+            );
         } else {
             match inner.ensure_connected(Some(&cancel)) {
                 Ok((conn_id, conn)) => {
@@ -1381,10 +1433,12 @@ fn poll_fallback_or_wait(
     inner: &WsTransportInner,
     fallback_es: Option<&EventSourceSubscription>,
     sender: &Sender<UnifiedPushItem>,
+    cancel: &CancelFlag,
+    seen: u64,
     wait: Duration,
 ) {
     if let Some(es) = fallback_es {
-        match es.recv_item_timeout(wait) {
+        match es.recv_item_timeout(wait.min(FALLBACK_POLL)) {
             Some(EventSourceItem::State(change)) => {
                 let _ = sender.send(UnifiedPushItem::State(change));
             }
@@ -1394,8 +1448,7 @@ fn poll_fallback_or_wait(
             None => {}
         }
     } else {
-        let guard = inner.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let _ = inner.wakeup.wait_timeout(guard, wait);
+        inner.wait_for_wake(cancel, seen, wait);
     }
 }
 

@@ -70,11 +70,12 @@ use jmap_proto::session::{CAPABILITY_CYRUS_MAIL, CAPABILITY_WEBSOCKET, Session};
 
 use crate::weak::WeakBackend;
 
-/// How long the pump waits for a push before it examines the cancellation
-/// flag again. This only limits how long [`PushRefresh::stop`] waits,
-/// because a cancelled subscription also closes its socket. Thus this value
-/// can be generous; it is not a busy-wait.
+/// How often the pump of a subscription with its own socket examines the
+/// cancellation flag. A stop cannot wake this pump while the subscription connects.
 const POLL_INTERVAL: Duration = Duration::from_millis(200);
+
+/// The longest sleep of the pump on the shared WebSocket. A stop wakes this pump.
+const IDLE_WAIT: Duration = Duration::from_secs(60);
 
 /// How often to ask the server for a `ping` event (RFC 8620 §7.3).
 ///
@@ -105,8 +106,7 @@ enum PushEvent {
 
 /// Finds the gaps of a push on the shared WebSocket of a client.
 ///
-/// The subscription reports a change of transport mode, but a new socket in
-/// the same mode is only visible in the reconnect count of the client.
+/// The subscription reports each change of transport mode and each reconnect.
 struct UnifiedGaps {
     reconnects: u64,
     seen_mode: bool,
@@ -175,6 +175,16 @@ struct GapRefresh {
 impl GapRefresh {
     fn reconnected(&mut self) {
         self.waiting = true;
+    }
+
+    /// How long the pump can sleep before a refresh is due.
+    fn time_left(&self, now: Instant) -> Duration {
+        match self.last {
+            Some(last) if self.waiting => {
+                GAP_REFRESH_INTERVAL.saturating_sub(now.saturating_duration_since(last))
+            }
+            _ => IDLE_WAIT,
+        }
     }
 
     /// True one time for each interval in which a reconnect waits.
@@ -296,9 +306,9 @@ pub struct PushRefresh {
     pump: Option<(JoinHandle<()>, Receiver<()>)>,
     headers: SharedHeaders,
     drop_conn: Box<dyn Fn() + Send + Sync>,
-    /// False when the socket also carries the JMAP requests of the client.
-    /// Then [`PushRefresh::stop`] must not close it.
-    owns_socket: bool,
+    /// Ends the wait of the pump for the next event. This must not close a
+    /// socket that also carries the JMAP requests of the client.
+    wake_pump: Box<dyn Fn() + Send + Sync>,
     is_websocket: bool,
 }
 
@@ -360,15 +370,16 @@ impl PushRefresh {
             crate::tls::system_roots(),
         );
         let drop_conn = Box::new(subscription.connection_dropper());
+        let wake_pump = Box::new(subscription.connection_dropper());
         Self::spawn_pump(
             cancel,
             headers,
             drop_conn,
-            true,
+            wake_pump,
             false,
             accounts,
             types,
-            move || match subscription.recv_item_timeout(POLL_INTERVAL)? {
+            move |wait| match subscription.recv_item_timeout(wait.min(POLL_INTERVAL))? {
                 EventSourceItem::State(change) => Some(PushEvent::State(change)),
                 EventSourceItem::Reconnected { .. } => Some(PushEvent::Reconnected),
                 EventSourceItem::Connected => Some(PushEvent::Connected),
@@ -388,15 +399,16 @@ impl PushRefresh {
         let cancel = subscription.cancel_flag();
         let headers = subscription.shared_headers();
         let drop_conn = Box::new(subscription.connection_dropper());
+        let wake_pump = Box::new(subscription.connection_dropper());
         Self::spawn_pump(
             cancel,
             headers,
             drop_conn,
-            true,
+            wake_pump,
             true,
             accounts,
             types,
-            move || match subscription.recv_item_timeout(POLL_INTERVAL)? {
+            move |wait| match subscription.recv_item_timeout(wait.min(POLL_INTERVAL))? {
                 WebSocketPushItem::State { change, .. } => Some(PushEvent::State(change)),
                 WebSocketPushItem::Reconnected { .. } => Some(PushEvent::Reconnected),
                 WebSocketPushItem::Connected => Some(PushEvent::Connected),
@@ -418,20 +430,21 @@ impl PushRefresh {
     ) -> Self {
         let cancel = subscription.cancel_flag();
         let drop_conn = Box::new(subscription.connection_dropper());
+        let wake_pump = Box::new(subscription.canceller());
         let mut gaps = UnifiedGaps::new(subscription.ws_reconnect_count());
         Self::spawn_pump(
             cancel,
             SharedHeaders::new(Vec::new()),
             drop_conn,
-            false,
+            wake_pump,
             true,
             accounts,
             types,
-            move || {
+            move |wait| {
                 if let Some(event) = gaps.take() {
                     return Some(event);
                 }
-                let item = subscription.recv_item_timeout(POLL_INTERVAL);
+                let item = subscription.recv_item_timeout(wait);
                 gaps.observe(item.as_ref(), subscription.ws_reconnect_count());
                 match item {
                     Some(UnifiedPushItem::State(change)) => Some(PushEvent::State(change)),
@@ -447,11 +460,11 @@ impl PushRefresh {
         cancel: CancelFlag,
         headers: SharedHeaders,
         drop_conn: Box<dyn Fn() + Send + Sync>,
-        owns_socket: bool,
+        wake_pump: Box<dyn Fn() + Send + Sync>,
         is_websocket: bool,
         accounts: Vec<Id>,
         types: Vec<String>,
-        mut recv_next: impl FnMut() -> Option<PushEvent> + Send + 'static,
+        mut recv_next: impl FnMut(Duration) -> Option<PushEvent> + Send + 'static,
         refresh: impl Fn(&[String]) + Send + 'static,
     ) -> Self {
         let (phase, phases) = mpsc::channel();
@@ -463,7 +476,7 @@ impl PushRefresh {
                 let mut last_state = BTreeMap::new();
                 let mut gap = GapRefresh::default();
                 while !cancel.is_cancelled() {
-                    match recv_next() {
+                    match recv_next(gap.time_left(Instant::now())) {
                         Some(PushEvent::State(change)) => {
                             let matched = concerns_any(&change, &accounts, &types, &mut last_state);
                             if !matched.is_empty() {
@@ -503,7 +516,7 @@ impl PushRefresh {
             pump: Some((pump, phases)),
             headers,
             drop_conn,
-            owns_socket,
+            wake_pump,
             is_websocket,
         }
     }
@@ -681,9 +694,7 @@ impl PushRefresh {
     /// `Drop` calls it.
     pub fn stop(&mut self) {
         self.cancel.cancel();
-        if self.owns_socket {
-            (self.drop_conn)();
-        }
+        (self.wake_pump)();
         let Some((pump, phases)) = self.pump.take() else {
             return;
         };
@@ -1332,6 +1343,21 @@ mod tests {
     }
 
     #[test]
+    fn the_pump_sleeps_until_the_waiting_gap_refresh_is_due() {
+        let start = Instant::now();
+        let mut gap = GapRefresh::default();
+        assert_eq!(gap.time_left(start), IDLE_WAIT);
+        gap.reconnected();
+        assert!(gap.take_due(start));
+        assert_eq!(gap.time_left(start), IDLE_WAIT, "no reconnect waits");
+
+        gap.reconnected();
+        let half = GAP_REFRESH_INTERVAL / 2;
+        assert_eq!(gap.time_left(start + half), half);
+        assert_eq!(gap.time_left(start + 3 * half), Duration::ZERO);
+    }
+
+    #[test]
     fn a_flapping_stream_gets_one_gap_refresh_per_interval() {
         let start = Instant::now();
         let mut gap = GapRefresh::default();
@@ -1426,11 +1452,11 @@ mod tests {
             CancelFlag::new(),
             SharedHeaders::new(Vec::new()),
             Box::new(|| {}),
-            false,
+            Box::new(|| {}),
             false,
             vec![Id::new("a1")],
             Vec::new(),
-            move || {
+            move |_wait| {
                 let _owned = &subscription;
                 std::thread::sleep(Duration::from_millis(5));
                 None
@@ -1442,6 +1468,32 @@ mod tests {
             closed.load(Ordering::SeqCst),
             "stop returned before the subscription was closed"
         );
+    }
+
+    /// The second of two reconnects must not wait for the longest sleep of the pump.
+    #[test]
+    fn the_pump_does_not_sleep_past_a_waiting_gap_refresh() {
+        let (waits, waited) = mpsc::channel();
+        let mut calls = 0;
+        let _push = PushRefresh::spawn_pump(
+            CancelFlag::new(),
+            SharedHeaders::new(Vec::new()),
+            Box::new(|| {}),
+            Box::new(|| {}),
+            false,
+            vec![Id::new("a1")],
+            Vec::new(),
+            move |wait| {
+                calls += 1;
+                let _ = waits.send(wait);
+                std::thread::sleep(Duration::from_millis(5));
+                (calls <= 2).then_some(PushEvent::Reconnected)
+            },
+            |_types: &[String]| {},
+        );
+        let next = || waited.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!((next(), next()), (IDLE_WAIT, IDLE_WAIT));
+        assert!(next() <= GAP_REFRESH_INTERVAL);
     }
 
     #[test]

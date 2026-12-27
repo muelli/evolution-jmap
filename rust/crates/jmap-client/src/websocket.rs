@@ -392,8 +392,11 @@ pub(crate) struct CountingWsStream {
 /// How often a bounded read or write wakes to check its deadline and cancel flag.
 const BOUND_POLL: Duration = Duration::from_millis(50);
 
-/// The read timeout of the open socket, so the reader thread polls often.
+/// The read timeout of a push socket, so its thread polls often.
 const READER_POLL: Duration = Duration::from_millis(20);
+
+/// The longest sleep of the reader thread. A shutdown of the socket wakes it before.
+const READER_MAX_WAIT: Duration = Duration::from_secs(60);
 
 /// The most messages the reader takes for each hold of the socket lock.
 const MAX_DRAIN_MESSAGES: usize = 64;
@@ -779,9 +782,6 @@ impl WebSocketConnection {
             ));
         }
 
-        // Switch to a low read timeout so the reader thread can poll cancellation,
-        // keepalive timers, and closure.
-        let _ = ws.get_ref().set_read_timeout(Some(READER_POLL));
         let _ = raw_socket.set_write_timeout(Some(timeouts.request));
 
         let ws = Arc::new(Mutex::new(ws));
@@ -807,6 +807,8 @@ impl WebSocketConnection {
                 let peeked = if maybe_buffered {
                     Ok(0)
                 } else {
+                    let wait = reader_wait(keepalive, last_inbound, ping_sent_at);
+                    let _ = peek_socket.set_read_timeout(Some(wait));
                     peek_socket.peek(&mut peek_byte)
                 };
                 match peeked {
@@ -1096,13 +1098,14 @@ impl WebSocketConnection {
                 .send(tungstenite::Message::Text(json.into()))
                 .and_then(|()| guard.flush());
             guard.get_mut().bound = None;
-            let _ = guard.get_ref().set_read_timeout(Some(READER_POLL));
             let _ = guard
                 .get_ref()
                 .set_write_timeout(Some(self.timeouts.request));
             if let Err(e) = sent {
                 self.pending.lock().unwrap().remove(&id);
                 self.closed.store(true, Ordering::Release);
+                // Wake the reader thread: it ends the other requests of this connection.
+                let _ = self.raw_socket.shutdown(std::net::Shutdown::Both);
                 // A cancel can also stop the flush after the whole frame went out, so the server can run it.
                 if cancel.as_ref().is_some_and(CancelFlag::is_cancelled) {
                     return Err(SendRequestError::Other(Error::Cancelled));
@@ -1408,6 +1411,25 @@ where
     }
 }
 
+/// How long the reader can sleep before [`check_keepalive`] has work.
+fn reader_wait(
+    keepalive: WebSocketKeepalive,
+    last_inbound: Instant,
+    ping_sent_at: Option<Instant>,
+) -> Duration {
+    if keepalive.ping_interval.is_zero() {
+        return READER_MAX_WAIT;
+    }
+    let left = match ping_sent_at {
+        Some(sent) => keepalive.ping_timeout.saturating_sub(sent.elapsed()),
+        None => keepalive
+            .ping_interval
+            .saturating_sub(last_inbound.elapsed()),
+    };
+    // The lower limit is for a ping that waits for the socket lock of a writer.
+    left.clamp(READER_POLL, READER_MAX_WAIT)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn check_keepalive(
     r_ws: &Mutex<tungstenite::WebSocket<CountingWsStream>>,
@@ -1471,6 +1493,8 @@ fn check_keepalive(
 impl Drop for WebSocketConnection {
     fn drop(&mut self) {
         let _ = self.close();
+        // `close` does nothing on a closed connection, and the reader can still sleep.
+        let _ = self.raw_socket.shutdown(std::net::Shutdown::Both);
         if let Some(handle) = self.reader_handle.take()
             && handle.thread().id() != thread::current().id()
         {
@@ -2379,7 +2403,6 @@ mod tests {
             "a request with no answer must time out after the write"
         );
         assert!(!conn.is_closed(), "a timed out answer keeps the socket");
-        assert_eq!(conn.raw_socket.read_timeout().unwrap(), Some(READER_POLL));
         assert_eq!(
             conn.raw_socket.write_timeout().unwrap(),
             Some(request_timeout)
@@ -2755,6 +2778,31 @@ mod tests {
     }
 
     #[test]
+    fn the_reader_sleeps_until_the_keepalive_has_work() {
+        let keepalive = WebSocketKeepalive {
+            ping_interval: Duration::from_secs(30),
+            ping_timeout: Duration::from_secs(10),
+        };
+        let now = Instant::now();
+        let ago = |seconds| now - Duration::from_secs(seconds);
+        let near = |wait: Duration, seconds: u64| {
+            let expected = Duration::from_secs(seconds);
+            wait <= expected && wait + Duration::from_secs(1) > expected
+        };
+        assert!(near(reader_wait(keepalive, now, None), 30));
+        assert!(near(reader_wait(keepalive, ago(20), None), 10));
+        assert!(near(reader_wait(keepalive, ago(34), Some(ago(4))), 6));
+        // A ping that is late waits for the lock of a writer.
+        assert_eq!(reader_wait(keepalive, ago(31), None), READER_POLL);
+        assert_eq!(reader_wait(keepalive, ago(50), Some(ago(11))), READER_POLL);
+        let off = WebSocketKeepalive {
+            ping_interval: Duration::ZERO,
+            ..keepalive
+        };
+        assert_eq!(reader_wait(off, ago(90), None), READER_MAX_WAIT);
+    }
+
+    #[test]
     fn check_keepalive_handles_contended_lock_closed_after_lock_and_ping_write_failure() {
         // Build the socket pair without spawning a WebSocketConnection reader
         // thread so no background thread can contend on `ws` during `try_lock`.
@@ -2877,6 +2925,54 @@ mod tests {
         let _ = done_tx.send(());
         drop(conn1);
         drop(conn2);
+        server.join().unwrap();
+    }
+
+    /// The reader sleeps up to the next ping, so the end of a connection must wake it.
+    #[test]
+    fn a_broken_connection_wakes_its_sleeping_reader() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr = listener.local_addr().unwrap();
+        let (done_tx, done_rx) = mpsc::channel::<()>();
+        let server = thread::spawn(move || {
+            // Hold the connections open and never answer.
+            let _held = [(); 2].map(|()| accept_jmap_ws(listener.accept().expect("accept").0));
+            let _ = done_rx.recv_timeout(Duration::from_secs(60));
+        });
+        let timeouts = WebSocketTimeouts {
+            connect: Duration::from_secs(2),
+            request: Duration::from_secs(20),
+        };
+        let quick = Duration::from_secs(5);
+
+        // A failed write ends the other requests of the connection.
+        let conn = connect_plain_test_ws(addr, timeouts, WebSocketKeepalive::default());
+        let start = Instant::now();
+        thread::scope(|scope| {
+            let send = || {
+                let request = WebSocketRequest::new(["urn:ietf:params:jmap:core"]);
+                conn.send_request_detailed(request, None)
+            };
+            let waiting = scope.spawn(send);
+            thread::sleep(Duration::from_millis(200));
+            conn.raw_socket
+                .shutdown(std::net::Shutdown::Write)
+                .expect("shutdown write");
+            assert!(send().is_err());
+            let result = waiting.join().unwrap();
+            assert!(matches!(result, Err(SendRequestError::AfterSend(_))));
+        });
+        assert!(start.elapsed() < quick, "took {:?}", start.elapsed());
+
+        // The server does not answer the close frame; the drop joins the reader.
+        let conn = connect_plain_test_ws(addr, timeouts, WebSocketKeepalive::default());
+        thread::sleep(Duration::from_millis(200));
+        assert!(conn.close_with_outcome().is_err());
+        let start = Instant::now();
+        drop(conn);
+        assert!(start.elapsed() < quick, "took {:?}", start.elapsed());
+
+        let _ = done_tx.send(());
         server.join().unwrap();
     }
 

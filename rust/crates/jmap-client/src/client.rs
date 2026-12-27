@@ -1839,6 +1839,28 @@ mod tests {
         assert_eq!(builder.timeout, Duration::from_secs(5));
     }
 
+    /// The push supervisor sleeps, so a new session must wake it.
+    #[cfg(feature = "websocket")]
+    #[test]
+    fn push_leaves_the_websocket_when_a_new_session_has_no_websocket_push() {
+        let server = jmap_mock::MockServer::builder().with_websocket().start();
+        let client = Client::builder()
+            .connect(server.origin(), Credentials::none())
+            .expect("connect");
+        let _push = client.unified_push(&["Email"]).expect("push starts");
+        server.wait_for_websocket_push_subscriber(Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(100));
+
+        let mut session = Session::clone(&client.session());
+        session
+            .capabilities
+            .get_mut("urn:ietf:params:jmap:websocket")
+            .expect("the mock has a WebSocket")["supportsPush"] = false.into();
+        let transport = client.ws_transport.as_ref().expect("a WebSocket client");
+        transport.on_session_refreshed(&session);
+        server.wait_for_event_source_subscriber(Duration::from_secs(5));
+    }
+
     /// The session trace copy redacts only the four endpoint URLs.
     #[test]
     fn redact_session_for_trace_hides_only_the_urls() {

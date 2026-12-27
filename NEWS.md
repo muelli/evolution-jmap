@@ -142,6 +142,11 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - When you answered one date of a repeating meeting, and the answer of the
   server was lost, the next try could send your reply to the organizer again.
   Now it is sent one time.
+- With a server that has WebSocket, each mail account and each calendar woke
+  the processor about 70 times each second when nothing happened, which used
+  battery. Now they sleep until the server sends something.
+- Evolution waited up to 0.2 seconds for each mail account when you closed it.
+  Now it does not wait.
 
 ## 0.8.2 (unreleased)
 
