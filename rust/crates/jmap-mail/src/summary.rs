@@ -109,15 +109,14 @@ use std::sync::Mutex;
 
 use eds_sys::compat::{CamelSummaryFolderRecord, summary_dup_uids, summary_free_uids};
 use eds_sys::{
-    CAMEL_MESSAGE_DELETED, CamelFolder, CamelFolderSummary, CamelFolderSummaryClass,
-    CamelMessageInfo, camel_folder_summary_add, camel_folder_summary_check_uid,
-    camel_folder_summary_count, camel_folder_summary_get, camel_folder_summary_get_type,
-    camel_folder_summary_load, camel_folder_summary_lock, camel_folder_summary_remove_uid,
-    camel_folder_summary_touch, camel_folder_summary_unlock, camel_folder_take_folder_summary,
-    camel_message_info_clone, camel_message_info_get_folder_flagged, camel_message_info_set_dirty,
-    camel_message_info_set_flags, camel_message_info_set_folder_flagged,
-    camel_util_bdata_get_number, camel_util_bdata_get_string, camel_util_bdata_put_number,
-    camel_util_bdata_put_string,
+    CamelFolder, CamelFolderSummary, CamelFolderSummaryClass, CamelMessageInfo,
+    camel_folder_summary_add, camel_folder_summary_check_uid, camel_folder_summary_count,
+    camel_folder_summary_get, camel_folder_summary_get_type, camel_folder_summary_load,
+    camel_folder_summary_lock, camel_folder_summary_remove_uid, camel_folder_summary_touch,
+    camel_folder_summary_unlock, camel_folder_take_folder_summary, camel_message_info_clone,
+    camel_message_info_get_folder_flagged, camel_message_info_set_dirty,
+    camel_message_info_set_folder_flagged, camel_util_bdata_get_number,
+    camel_util_bdata_get_string, camel_util_bdata_put_number, camel_util_bdata_put_string,
 };
 use glib_sys::{
     GError, GFALSE, GTRUE, GType, g_clear_error, g_free, g_string_free, g_string_new, gboolean,
@@ -135,9 +134,8 @@ use jmap_proto::{Id, State};
 use crate::changes::Changes;
 use crate::folder_info::{c_string, sanitized};
 use crate::message_info::{
-    PendingAppend, clear_pending_write, message_info_type, new_message_info, pending_append,
-    pending_filing, set_pending_append, set_pending_filing, update_listed_columns,
-    update_message_info,
+    PendingAppend, clear_pending_write, drop_pending_filing, message_info_type, new_message_info,
+    pending_append, pending_filing, set_pending_append, update_listed_columns, update_message_info,
 };
 
 /// The format number of the stored header. Increase it when the meaning of the
@@ -396,10 +394,7 @@ unsafe fn remove_foreign_rows(summary: *mut CamelFolderSummary, mailbox: &Id) ->
                 let append = PendingAppend::into_mailbox(mailbox.clone());
                 set_pending_append(info.as_ptr(), Some(append));
                 camel_message_info_set_dirty(info.as_ptr(), GTRUE);
-                if pending_filing(info.as_ptr()).is_some() {
-                    set_pending_filing(info.as_ptr(), None);
-                    // A queued move hides the row.
-                    camel_message_info_set_flags(info.as_ptr(), CAMEL_MESSAGE_DELETED, 0);
+                if drop_pending_filing(info.as_ptr()) {
                     changes.change(&uid);
                 }
             } else if remove_uid(summary, key.as_ptr()) {

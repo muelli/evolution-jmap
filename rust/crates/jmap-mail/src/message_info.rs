@@ -122,23 +122,24 @@ use std::sync::Mutex;
 
 use eds_sys::compat::CamelSummaryMessageRecord;
 use eds_sys::{
-    CAMEL_MESSAGE_ANSWERED, CAMEL_MESSAGE_ATTACHMENTS, CAMEL_MESSAGE_DRAFT, CAMEL_MESSAGE_FLAGGED,
-    CAMEL_MESSAGE_FORWARDED, CAMEL_MESSAGE_JUNK, CAMEL_MESSAGE_NOTJUNK, CAMEL_MESSAGE_SEEN,
-    CamelAddress, CamelFolderSummary, CamelMessageFlags, CamelMessageInfo, CamelMessageInfoBase,
-    CamelMessageInfoBaseClass, CamelMessageInfoClass, CamelMimeMessage, camel_address_format,
-    camel_folder_summary_info_new_from_message, camel_internet_address_add,
+    CAMEL_MESSAGE_ANSWERED, CAMEL_MESSAGE_ATTACHMENTS, CAMEL_MESSAGE_DELETED, CAMEL_MESSAGE_DRAFT,
+    CAMEL_MESSAGE_FLAGGED, CAMEL_MESSAGE_FORWARDED, CAMEL_MESSAGE_JUNK, CAMEL_MESSAGE_NOTJUNK,
+    CAMEL_MESSAGE_SEEN, CamelAddress, CamelFolderSummary, CamelMessageFlags, CamelMessageInfo,
+    CamelMessageInfoBase, CamelMessageInfoBaseClass, CamelMessageInfoClass, CamelMimeMessage,
+    camel_address_format, camel_folder_summary_info_new_from_message, camel_internet_address_add,
     camel_internet_address_new, camel_message_info_base_get_type,
     camel_message_info_dup_user_flags, camel_message_info_freeze_notifications,
     camel_message_info_get_flags, camel_message_info_get_folder_flagged, camel_message_info_set_cc,
     camel_message_info_set_date_received, camel_message_info_set_date_sent,
-    camel_message_info_set_flags, camel_message_info_set_folder_flagged,
-    camel_message_info_set_from, camel_message_info_set_message_id, camel_message_info_set_preview,
-    camel_message_info_set_size, camel_message_info_set_subject, camel_message_info_set_to,
-    camel_message_info_set_uid, camel_message_info_take_references,
-    camel_message_info_take_user_flags, camel_message_info_thaw_notifications,
-    camel_named_flags_free, camel_named_flags_get, camel_named_flags_get_length,
-    camel_named_flags_insert, camel_named_flags_new, camel_util_bdata_get_number,
-    camel_util_bdata_get_string, camel_util_bdata_put_number, camel_util_bdata_put_string,
+    camel_message_info_set_dirty, camel_message_info_set_flags,
+    camel_message_info_set_folder_flagged, camel_message_info_set_from,
+    camel_message_info_set_message_id, camel_message_info_set_preview, camel_message_info_set_size,
+    camel_message_info_set_subject, camel_message_info_set_to, camel_message_info_set_uid,
+    camel_message_info_take_references, camel_message_info_take_user_flags,
+    camel_message_info_thaw_notifications, camel_named_flags_free, camel_named_flags_get,
+    camel_named_flags_get_length, camel_named_flags_insert, camel_named_flags_new,
+    camel_util_bdata_get_number, camel_util_bdata_get_string, camel_util_bdata_put_number,
+    camel_util_bdata_put_string,
 };
 use glib_sys::{
     G_CHECKSUM_MD5, GArray, GFALSE, GString, GTRUE, GType, g_array_append_vals, g_array_sized_new,
@@ -531,6 +532,27 @@ pub(crate) unsafe fn set_pending_filing(info: *mut CamelMessageInfo, filing: Opt
     };
     if let Some(mut data) = row.data() {
         data.filing = filing.map(Box::new);
+    }
+}
+
+/// Drops the queued filing of a row, if it has one, and shows the row again if
+/// the filing is a move. Returns whether there was a filing.
+///
+/// # Safety
+///
+/// `info` must point at a live `CamelMessageInfo`.
+pub(crate) unsafe fn drop_pending_filing(info: *mut CamelMessageInfo) -> bool {
+    // SAFETY: the contract above.
+    unsafe {
+        let Some(filing) = pending_filing(info) else {
+            return false;
+        };
+        set_pending_filing(info, None);
+        if filing.out_of_mailbox().is_some() {
+            camel_message_info_set_flags(info, CAMEL_MESSAGE_DELETED, 0);
+        }
+        camel_message_info_set_dirty(info, GTRUE);
+        true
     }
 }
 

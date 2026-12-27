@@ -25,6 +25,7 @@
 //! together with the connection. The docs of that module tell why there are
 //! two.
 
+use std::collections::HashMap;
 use std::ffi::CStr;
 use std::path::PathBuf;
 use std::ptr;
@@ -49,7 +50,7 @@ use jmap_backend_core::poison::{lock, read, write};
 use jmap_backend_core::push::{self, PushRefresh};
 use jmap_backend_core::retry::retry_once_after;
 use jmap_backend_core::subclass::{InterfaceDecl, ObjectSubclass, register_static};
-use jmap_client::Credentials;
+use jmap_client::{Credentials, Error};
 use jmap_mail_sync::{
     Filing, FolderInfo, FolderListChange, FolderTree, KeywordChange, Keywords, ListingUpdate,
     MailSync, MessageSummary, MessageUpdate, SharedStates, SyncError, folder_tree_from_json,
@@ -170,6 +171,9 @@ pub struct JmapStore {
     /// Each changes the connection, the listing, the refresher and the push in
     /// several steps, and the steps must not interleave.
     transition: Slot<Mutex<()>>,
+    /// The size of each queued append that was too large for the server, by its
+    /// local uid. The store keeps it, because Camel closes and opens folders.
+    oversized: Slot<Mutex<HashMap<String, u64>>>,
 }
 
 impl JmapStore {
@@ -1499,6 +1503,23 @@ impl JmapStore {
         self.import_message(mailbox, owner, source, keywords, received_at)
     }
 
+    /// The refusal of a queued append that is still too large for the server.
+    /// It costs no request. `None` means that an upload is worth a try.
+    pub(crate) fn still_too_large(&self, uid: &str) -> Option<StoreError> {
+        let size = *lock(self.oversized.get()?).get(uid)?;
+        let connection = read(self.connection()?);
+        let limit = connection.as_ref()?.client().session().max_size_upload()?;
+        (size > limit).then_some(StoreError::Client(Error::TooLarge { size, limit }))
+    }
+
+    /// Remembers the size of a queued append that the server refused. Returns
+    /// whether this is the first refusal since the start of the process.
+    pub(crate) fn note_too_large(&self, uid: &str, size: u64) -> bool {
+        self.oversized
+            .get()
+            .is_some_and(|sizes| lock(sizes).insert(uid.to_owned(), size).is_none())
+    }
+
     /// Sets if the user wants to see a folder. This is the write of
     /// `subscribe_folder_sync` and `unsubscribe_folder_sync` of
     /// `CamelSubscribable`.
@@ -1837,6 +1858,7 @@ impl JmapStore {
         store.refresher.init(Mutex::new(None));
         store.persisted.init(Mutex::new(0));
         store.transition.init(Mutex::new(()));
+        store.oversized.init(Mutex::new(HashMap::new()));
         store
     }
 
@@ -2019,6 +2041,7 @@ unsafe impl ObjectSubclass for JmapStore {
             (*instance).refresher.init(Mutex::new(None));
             (*instance).persisted.init(Mutex::new(0));
             (*instance).transition.init(Mutex::new(()));
+            (*instance).oversized.init(Mutex::new(HashMap::new()));
         };
 
         // On a JMAP account, trash and junk are mailboxes of the account, not
@@ -2072,6 +2095,7 @@ unsafe impl ObjectSubclass for JmapStore {
             (*instance).folders.clear();
             (*instance).persisted.clear();
             (*instance).transition.clear();
+            (*instance).oversized.clear();
         };
     }
 }

@@ -218,7 +218,7 @@ use jmap_backend_core::trampoline::guard_bool;
 use jmap_mail_sync::{Filing, KeywordChange, OtherAccount};
 use jmap_proto::Id;
 
-use crate::append::replay_append;
+use crate::append::{Replayed, replay_append};
 use crate::changes::Changes;
 use crate::connect::StoreError;
 use crate::folder::{JmapFolder, folder_type, parent_store, settle_place};
@@ -362,7 +362,7 @@ unsafe extern "C" fn transfer_messages_to_sync(
                 // A row that waits for its own upload names no message on the
                 // server yet. Send the upload first, and file the new message.
                 let uploaded = match replay_append(source, summary, uid) {
-                    Ok(Some(new_uid)) => {
+                    Ok(Replayed::Landed(new_uid)) => {
                         let removed = remove_settled_row(summary, uid);
                         if let Ok(old) = uid.to_str()
                             && removed
@@ -374,7 +374,15 @@ unsafe extern "C" fn transfer_messages_to_sync(
                         }
                         Some(new_uid)
                     }
-                    Ok(None) => None,
+                    Ok(Replayed::Nothing) => None,
+                    // Queued, the filing would hide the message for good.
+                    Ok(Replayed::TooLarge { refusal, news }) => {
+                        if news {
+                            changes.change(&uid.to_string_lossy());
+                        }
+                        failure.get_or_insert(refusal);
+                        continue;
+                    }
                     Err(problem) => {
                         failure.get_or_insert(problem);
                         continue;
@@ -619,7 +627,7 @@ unsafe fn file_message(
 /// # Safety
 ///
 /// `summary` must point at a live `CamelFolderSummary`.
-unsafe fn waits_for_upload(summary: *mut CamelFolderSummary, uid: &CStr) -> bool {
+pub(crate) unsafe fn waits_for_upload(summary: *mut CamelFolderSummary, uid: &CStr) -> bool {
     // SAFETY: the contract above. `Owned` releases the reference of the row.
     unsafe {
         Owned::from_raw(camel_folder_summary_get(summary, uid.as_ptr()))

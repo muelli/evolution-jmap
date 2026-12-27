@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: evolution-jmap\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-26 20:39+0000\n"
+"POT-Creation-Date: 2026-12-27 03:15+0000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -403,6 +403,14 @@ msgstr ""
 #. TRANSLATORS: this client's name, shown on the consent page a real identity provider renders.
 #: rust/crates/jmap-config/src/oauth2_setup.rs:199
 msgid "Evolution"
+msgstr ""
+
+#. TRANSLATORS: shown for a message that the user saved into a folder while offline. %1$s is the subject of the message, %2$s is the name of the folder and %3$s is a size such as "50.0 MB".
+#: rust/crates/jmap-mail/src/append.rs:354
+#, c-format
+msgid ""
+"The message “%1$s” in the folder “%2$s” is too large for the server, which "
+"accepts at most %3$s. The message is only on this computer."
 msgstr ""
 
 #. TRANSLATORS: shown when the server did not recognise this

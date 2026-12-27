@@ -289,6 +289,8 @@ For a final refusal, Evolution undoes the change in the message list and reports
 
 A refusal that is not final, such as a full quota or a server that is briefly unreachable, keeps the change queued. Evolution tries again at the next sync.
 
+A message that you saved while offline can be too large for the server. Evolution then shows a warning with the size limit, and the message stays in the folder on this computer only. Copy it to a folder under `On This Computer`, or delete it.
+
 ### What needs a connection right away
 
 A few actions need the server at once. Evolution shows an "offline" message or an error instead of queuing these:
