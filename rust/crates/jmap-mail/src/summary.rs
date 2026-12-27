@@ -135,8 +135,9 @@ use jmap_proto::{Id, State};
 use crate::changes::Changes;
 use crate::folder_info::{c_string, sanitized};
 use crate::message_info::{
-    clear_pending_write, message_info_type, new_message_info, pending_append, pending_filing,
-    set_pending_filing, update_listed_columns, update_message_info,
+    PendingAppend, clear_pending_write, message_info_type, new_message_info, pending_append,
+    pending_filing, set_pending_append, set_pending_filing, update_listed_columns,
+    update_message_info,
 };
 
 /// The format number of the stored header. Increase it when the meaning of the
@@ -312,7 +313,8 @@ pub enum Adopted {
 /// different message. A change that waits on such a row would go to that
 /// message. Thus a change of origin removes all rows and the state, and the
 /// next listing builds the rows again. Only a message that waits for its own
-/// upload stays, because no server has it.
+/// upload stays, because no server has it. It then waits for `mailbox`, which
+/// is the mailbox of the folder on the new server.
 ///
 /// If a row stays, the summary keeps the old origin, and the next call tries
 /// again.
@@ -324,7 +326,11 @@ pub enum Adopted {
 /// # Safety
 ///
 /// `summary` must be NULL or point at a live `CamelFolderSummary`.
-pub unsafe fn adopt_origin(summary: *mut CamelFolderSummary, origin: &str) -> Adopted {
+pub unsafe fn adopt_origin(
+    summary: *mut CamelFolderSummary,
+    origin: &str,
+    mailbox: &Id,
+) -> Adopted {
     // SAFETY: the contract above, and `borrow` checks the type.
     let Some(slot) = (unsafe { JmapSummary::borrow(summary) }).and_then(|s| s.state.get()) else {
         return Adopted::Same;
@@ -351,7 +357,7 @@ pub unsafe fn adopt_origin(summary: *mut CamelFolderSummary, origin: &str) -> Ad
             }
             Some(_) => {
                 recorded().state = None;
-                let changes = remove_foreign_rows(summary);
+                let changes = remove_foreign_rows(summary, mailbox);
                 camel_folder_summary_touch(summary);
                 if not_loaded || !changes.kept().is_empty() {
                     tracing::warn!("could not remove the rows of another server from the cache");
@@ -368,12 +374,13 @@ pub unsafe fn adopt_origin(summary: *mut CamelFolderSummary, origin: &str) -> Ad
 }
 
 /// Removes each row, except a message that waits for its own upload. Such a row
-/// loses its queued filing, because the filing names mailboxes of the old server.
+/// loses its queued filing, because the filing names mailboxes of the old server,
+/// and its upload goes to `mailbox`.
 ///
 /// # Safety
 ///
 /// `summary` must be live and locked.
-unsafe fn remove_foreign_rows(summary: *mut CamelFolderSummary) -> Changes {
+unsafe fn remove_foreign_rows(summary: *mut CamelFolderSummary, mailbox: &Id) -> Changes {
     let mut changes = Changes::new();
     // SAFETY: the contract above. `row_uids` copies the uids, and `Owned`
     // releases the reference of each row.
@@ -383,11 +390,13 @@ unsafe fn remove_foreign_rows(summary: *mut CamelFolderSummary) -> Changes {
             if let Some(info) = Owned::from_raw(camel_folder_summary_get(summary, key.as_ptr()))
                 && pending_append(info.as_ptr()).is_some()
             {
+                let append = PendingAppend::into_mailbox(mailbox.clone());
+                set_pending_append(info.as_ptr(), Some(append));
+                camel_message_info_set_dirty(info.as_ptr(), GTRUE);
                 if pending_filing(info.as_ptr()).is_some() {
                     set_pending_filing(info.as_ptr(), None);
                     // A queued move hides the row.
                     camel_message_info_set_flags(info.as_ptr(), CAMEL_MESSAGE_DELETED, 0);
-                    camel_message_info_set_dirty(info.as_ptr(), GTRUE);
                     changes.change(&uid);
                 }
             } else if remove_uid(summary, key.as_ptr()) {
