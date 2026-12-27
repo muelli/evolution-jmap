@@ -161,6 +161,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - When you deleted a folder and the connection broke before the answer of
   the server, the folder stayed in the list, and a second delete gave an
   error. Now the second delete removes it from the list.
+- When the connection failed while you sent a message, Evolution sent it at
+  the next try, but a copy of it stayed in Drafts. Now no copy stays there.
 
 ## 0.8.2 (unreleased)
 

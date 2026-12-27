@@ -72,9 +72,7 @@ use jmap_backend_core::poison::{read, write};
 use jmap_backend_core::retry::retry_once_after;
 use jmap_backend_core::subclass::{ObjectSubclass, register_static};
 use jmap_client::Credentials;
-use jmap_mail_sync::{MailSync, SyncError};
-
-use jmap_mail_sync::Outgoing;
+use jmap_mail_sync::{EarlierSend, MailSync, Outgoing, SyncError};
 use jmap_proto::Id;
 use jmap_proto::mail::Envelope;
 
@@ -237,12 +235,12 @@ impl JmapTransport {
 
         // A lost answer of an earlier submission makes Evolution send again.
         // Do not submit a message that the server already sent.
-        match retry_once_after(
+        let staged = match retry_once_after(
             || sync.find_earlier_send(&outgoing),
             SyncError::is_unauthorized,
             || self.refresh_credentials(sync),
         ) {
-            Ok(Some(uid)) => {
+            Ok(Some(EarlierSend::Submitted(uid))) => {
                 tracing::info!(
                     uid = uid.as_str(),
                     "message was sent before; not sending again"
@@ -252,12 +250,13 @@ impl JmapTransport {
                     saved: mailboxes.saves_sent_copy,
                 });
             }
-            Ok(None) => {}
+            Ok(Some(EarlierSend::Staged(uid))) => Some(uid),
+            Ok(None) => None,
             Err(failure) => {
                 tracing::debug!(?failure, "looking for an earlier send failed");
                 return Err(failure.into());
             }
-        }
+        };
 
         // Retry staging and submitting separately, not as one attempt.
         // `sync.stage_outgoing_message` commits a visible draft on success.
@@ -269,7 +268,11 @@ impl JmapTransport {
         // Both take `outgoing` by reference. Thus, when `retry_once_after` runs
         // an `attempt` twice, it stages or submits the same message again.
         let uid = match retry_once_after(
-            || sync.stage_outgoing_message(&outgoing),
+            || match &staged {
+                // An earlier send imported the message and then failed.
+                Some(uid) => Ok(uid.clone()),
+                None => sync.stage_outgoing_message(&outgoing),
+            },
             SyncError::is_unauthorized,
             || self.refresh_credentials(sync),
         ) {

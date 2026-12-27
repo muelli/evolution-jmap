@@ -13,7 +13,7 @@
 //!   always the header addresses.
 //! - A sent message is no longer a draft, and it goes to the expected mailbox.
 
-use jmap_mail_sync::{MessageSummary, Outgoing, SyncError};
+use jmap_mail_sync::{EarlierSend, MessageSummary, Outgoing, SyncError};
 use jmap_mock::MockServer;
 use jmap_proto::Id;
 use jmap_proto::mail::{Envelope, EnvelopeAddress};
@@ -311,7 +311,7 @@ fn find_earlier_send_finds_the_copy_a_previous_submission_sent() {
 
     assert_eq!(
         sync.find_earlier_send(&outgoing).unwrap(),
-        Some(uid),
+        Some(EarlierSend::Submitted(uid)),
         "the just-submitted copy is an earlier send of the same outgoing message"
     );
 }

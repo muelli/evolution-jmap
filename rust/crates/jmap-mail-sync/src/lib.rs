@@ -56,7 +56,7 @@ pub use message::{
     ListedBlob, MessageFlags, MessageSummary, SOURCE_PROPERTIES, SUMMARY_PROPERTIES,
     download_ceiling,
 };
-pub use send::{Outgoing, OutgoingMailboxes};
+pub use send::{EarlierSend, Outgoing, OutgoingMailboxes};
 pub use shared::{SharedMailAccount, shared_mail_accounts};
 pub use transport::{
     MAIL_PUSH_TYPES, TransportMode, UnifiedPushItem, UnifiedPushSubscription,
@@ -1639,17 +1639,15 @@ impl MailSync {
         Ok(found.into_iter().next())
     }
 
-    /// The id of the email that an earlier send of `outgoing` submitted, or
-    /// `None`.
+    /// What an earlier send of `outgoing` left in the account, or `None`.
     ///
-    /// The server can run a submission and lose the answer. Evolution then
-    /// keeps the message in the Outbox and sends it again. Call this before
-    /// the import of a send, so the message does not go out two times.
+    /// The connection can drop during a send. Evolution then keeps the message
+    /// in the Outbox and sends it again. Call this before the import of a send,
+    /// so the message does not go out two times and leaves no second draft.
     ///
-    /// A match is in the staging or destination mailbox, has the same size
-    /// and `Message-ID`, and has a submission that is not canceled (RFC 8621
-    /// Section 7.3). With no `Message-ID`, the answer is `None`.
-    pub fn find_earlier_send(&self, outgoing: &Outgoing) -> Result<Option<Id>, SyncError> {
+    /// A match is in the staging or destination mailbox and has the same size
+    /// and `Message-ID`. With no `Message-ID`, the answer is `None`.
+    pub fn find_earlier_send(&self, outgoing: &Outgoing) -> Result<Option<EarlierSend>, SyncError> {
         let source = &outgoing.source;
         if message_id_of(source).is_none() {
             return Ok(None);
@@ -1666,6 +1664,17 @@ impl MailSync {
         if copies.is_empty() {
             return Ok(None);
         }
+        if let Some(submitted) = self.submitted_copy(&copies)? {
+            return Ok(Some(EarlierSend::Submitted(submitted)));
+        }
+        Ok(self
+            .staged_copy(outgoing, &copies)?
+            .map(EarlierSend::Staged))
+    }
+
+    /// The first of `copies` with a submission that is not canceled (RFC 8621
+    /// Section 7.3).
+    fn submitted_copy(&self, copies: &[Id]) -> Result<Option<Id>, SyncError> {
         let submissions = self.client.email_submission_query(
             &self.account_id,
             EmailSubmissionQueryFilter::new().with_email_ids(copies.iter().cloned()),
@@ -1681,6 +1690,49 @@ impl MailSync {
             .filter(|submission| submission.undo_status.as_deref() != Some("canceled"))
             .map(|submission| submission.email_id)
             .find(|email| copies.contains(email)))
+    }
+
+    /// The first of `copies` that is a draft in the staging mailbox with the
+    /// exact bytes of `outgoing`.
+    ///
+    /// The size and the `Message-ID` are not sufficient here: a saved draft
+    /// with an older text can have both, and the old text would go out.
+    fn staged_copy(&self, outgoing: &Outgoing, copies: &[Id]) -> Result<Option<Id>, SyncError> {
+        let found = self.client.email_get(
+            &self.account_id,
+            copies,
+            Some(&["id", "blobId", "mailboxIds", "keywords"]),
+        )?;
+        for email in found {
+            let staged = email
+                .mailbox_ids
+                .as_ref()
+                .is_some_and(|ids| ids.get(&outgoing.staging) == Some(&true))
+                && email
+                    .keywords
+                    .as_ref()
+                    .is_some_and(|keywords| keywords.get("$draft") == Some(&true));
+            let (true, Some(id), Some(blob)) = (staged, email.id, email.blob_id) else {
+                continue;
+            };
+            let limit = outgoing.source.len() as u64;
+            match self
+                .client
+                .download_blob(&self.account_id, &blob, id.as_str(), limit)
+            {
+                Ok(bytes) if bytes == outgoing.source => return Ok(Some(id)),
+                Ok(_) => {}
+                // No answer about the bytes, but the send can still import them.
+                Err(
+                    error @ (jmap_client::Error::Http { .. }
+                    | jmap_client::Error::ResponseTooLarge { .. }),
+                ) if !error.is_unauthorized() => {
+                    tracing::debug!(uid = id.as_str(), %error, "an earlier draft did not read");
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(None)
     }
 
     /// A query condition for the emails in `mailbox` with the size of `source`.
