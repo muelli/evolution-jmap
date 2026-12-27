@@ -31,6 +31,7 @@ import time
 
 from scenario import (
     ARTIFACTS,
+    EVOLUTION_PROCESS,
     Jmap,
     ScenarioFailure,
     dismiss_first_run_dialogs,
@@ -38,6 +39,7 @@ from scenario import (
     expect_no_errors,
     main,
     menu_item,
+    message_table,
     say,
     select_folder,
     wait_for,
@@ -167,7 +169,7 @@ def evolution_pids():
     """Return the pids of the Evolution processes of this scenario's profile."""
     cache = os.environ["XDG_CACHE_HOME"]
     pids = []
-    found = subprocess.run(["pgrep", "-x", "evolution"], capture_output=True, text=True)
+    found = subprocess.run(["pgrep", "-x", EVOLUTION_PROCESS], capture_output=True, text=True)
     for pid in found.stdout.split():
         try:
             with open(f"/proc/{pid}/environ", "rb") as environ:
@@ -261,10 +263,10 @@ def cache_rows():
         saved, unread = database.execute(
             "SELECT saved_count, unread_count FROM folders WHERE folder_name = ?", (inbox,)
         ).fetchone()
-        quoted = inbox.replace('"', '""')
+        table = message_table(database, inbox)
         rows = {
             uid: (flags & CAMEL_MESSAGE_SEEN != 0, flags & CAMEL_MESSAGE_FLAGGED != 0)
-            for uid, flags in database.execute(f'SELECT uid, flags FROM "{quoted}"')
+            for uid, flags in database.execute(f"SELECT uid, flags FROM {table}")
         }
     finally:
         database.close()

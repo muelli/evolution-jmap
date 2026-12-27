@@ -99,6 +99,7 @@ from scenario import (
     main,
     menu_item,
     message_list,
+    message_table,
     say,
     screenshot,
     select_folder,
@@ -372,10 +373,10 @@ def cache_rows(database, folder):
     ).fetchone()
     if found is None:
         return None
-    quoted = folder.replace('"', '""')
+    table = message_table(database, folder)
     rows = {
         uid: (flags & CAMEL_MESSAGE_SEEN != 0, flags & CAMEL_MESSAGE_FLAGGED != 0)
-        for uid, flags in database.execute(f'SELECT uid, flags FROM "{quoted}"')
+        for uid, flags in database.execute(f"SELECT uid, flags FROM {table}")
     }
     return rows, found[0], found[1]
 

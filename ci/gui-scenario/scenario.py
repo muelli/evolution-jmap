@@ -22,6 +22,8 @@ import urllib.request
 
 import xtest
 
+# The process name of Evolution. The Flatpak has a different one.
+EVOLUTION_PROCESS = os.environ.get("GUI_SCENARIO_EVOLUTION_PROCESS") or "evolution"
 ARTIFACTS = os.environ.get("GUI_SCENARIO_ARTIFACTS", ".")
 JMAP_URL = os.environ.get("GUI_SCENARIO_JMAP_URL", "http://127.0.0.1:8090")
 MOCK_PORT = os.environ.get("GUI_SCENARIO_MOCK_PORT", "8090")
@@ -1360,7 +1362,7 @@ def evolution_pids():
     for entry in os.listdir("/proc"):
         try:
             with open(f"/proc/{entry}/comm", encoding="utf-8") as comm:
-                if comm.read().strip() != "evolution":
+                if comm.read().strip() != EVOLUTION_PROCESS:
                     continue
             if INSTANCES:
                 with open(f"/proc/{entry}/environ", "rb") as environ:
@@ -1754,6 +1756,21 @@ def info_bar(prefix):
 def info_bar_texts(bar):
     """Return the texts of the labels of an info bar, in tree order."""
     return [_name(label) for label in descendants(bar, "label") if _name(label)]
+
+
+def message_table(database, folder):
+    """Return the quoted name of the table that holds the messages of `folder`.
+
+    `database` is an open `folders.db` of Camel. Camel 3.57 and later name the
+    table after the number of the folder, older versions after the folder.
+    """
+    table = folder
+    if "folder_id" in {column[1] for column in database.execute("PRAGMA table_info(folders)")}:
+        (number,) = database.execute(
+            "SELECT folder_id FROM folders WHERE folder_name = ?", (folder,)
+        ).fetchone()
+        table = f"messages_{number}"
+    return '"' + table.replace('"', '""') + '"'
 
 
 def evolution_log(log="evolution.log"):

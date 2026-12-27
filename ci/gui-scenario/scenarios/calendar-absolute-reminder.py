@@ -175,7 +175,7 @@ def wait_for_server_alerts(server, eid):
         offset = [t for t in triggers if t.get("@type", "OffsetTrigger") == "OffsetTrigger"]
         if len(absolute) != 1 or len(offset) != 1:
             return None
-        if absolute[0].get("when") != WHEN or offset[0].get("offset") != "-PT30M":
+        if absolute[0].get("when") != WHEN or offset[0].get("offset") not in ("-PT30M", "-PT1800S"):
             return None
         return alerts
 

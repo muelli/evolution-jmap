@@ -93,6 +93,36 @@ Use `ci/gui-scenario-fedora.sh --host SCENARIO...` in a job that already runs
 in that image. The artifacts go to `build-gui-scenario-fedora/gui-scenario`,
 or to `GUI_SCENARIO_ARTIFACTS` if you set it.
 
+### On the Flatpak
+
+`run.sh --flatpak` uses the Evolution of a Flatpak installation. It tests the
+extension that is installed there, not your build tree. Use it only in a
+throwaway container. The container needs these items:
+
+- `flatpak`, `bubblewrap`, `gnome-keyring`, `Xvfb`, `openbox`, `ffmpeg`,
+  `xdotool`, ImageMagick and `python3-pyatspi`.
+- `org.gnome.Evolution` and the extension in a user installation.
+  `FLATPAK_USER_DIR` names it.
+- `jmap-mockd`. `JMAP_MOCKD` names it.
+- The permission to make namespaces and mounts. For rootless podman:
+  `--security-opt seccomp=unconfined --security-opt apparmor=unconfined
+  --security-opt unmask=ALL --cap-add SYS_ADMIN --cap-add NET_ADMIN
+  --device /dev/fuse`.
+
+The EDS services run in the sandbox of Evolution, so `dbus.log` is the same
+file as `evolution.log`. Evolution runs without gdb, and a crash writes no
+backtrace. The scenarios that install packages (`upgrade-downgrade`) do not
+work there.
+
+The text of a message and the preview of a contact are not in the AT-SPI tree
+there, because WebKit does not give them to AT-SPI in the sandbox. So the
+scenarios that read or click that content fail: `a11y-audit-load-image`,
+`contact-photo-fetch`, `contact-photo-fetch-switch`,
+`mail-forged-native-click-targets`, `mail-vcard-logo-fetch`,
+`mail-vcard-photo-fetch`, `mail-vcard-photo-fetch-remote-content`,
+`offline-sync-all-folders`, `offline-sync-folder-option` and `snooze-preview`.
+Look at their screenshots.
+
 ### Against a real server
 
 `--live` runs a scenario against a real JMAP server instead of `jmap-mockd`.
