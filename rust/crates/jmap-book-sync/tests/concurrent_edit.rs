@@ -7,13 +7,15 @@
 mod common;
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread;
 
 use common::Fixture;
-use common::race::{DelayedDeliveryTransport, Gate};
+use common::race::{AfterEachTransport, DelayedDeliveryTransport, Gate};
 use jmap_book_sync::{Base, OnConflict, SyncError};
 use jmap_client::{Client, Credentials};
 use jmap_proto::Id;
+use jmap_proto::contacts::ContactCard;
 use jmap_vcard::{card_to_vcard, vcard_to_card};
 use serde_json::json;
 
@@ -708,4 +710,43 @@ fn the_removal_of_each_email_is_no_conflict_with_the_removal_of_another_email() 
 
         assert_eq!(fixture.card(&id).emails, None, "{on_conflict:?}");
     }
+}
+
+/// The state covers all cards of the account (RFC 8620 section 5.3). So each
+/// card that another client adds, for example in an import, refuses a write once.
+#[test]
+fn a_save_and_a_removal_succeed_while_another_client_adds_other_contacts() {
+    let fixture = Fixture::start();
+    let (id, loaded) = loaded(&fixture);
+    let busy_sync = || {
+        let other = fixture.client();
+        let card = ContactCard::simple(fixture.ours.clone(), "Alex Bauer", "alex@example.com");
+        let account_id = fixture.account_id.clone();
+        let reads = AtomicU32::new(0);
+        let transport = AfterEachTransport::new("ContactCard/get", move || {
+            if reads.fetch_add(1, Ordering::SeqCst) < 4 {
+                other.contact_create(&account_id, &card).unwrap();
+            }
+        });
+        let client = Client::builder()
+            .transport(transport)
+            .connect(fixture.server.origin(), Credentials::none())
+            .unwrap();
+        fixture.sync_with(client)
+    };
+
+    let edited = loaded.replace("vera@example.com", "vera@example.org");
+    let saved =
+        busy_sync().save_contact_since(base(&loaded, OnConflict::Fail), &edited, Some(id.as_str()));
+    assert!(saved.is_ok(), "{saved:?}");
+    assert_eq!(email(&fixture, &id), "vera@example.org");
+
+    let removed = busy_sync().remove_contact(id.as_str());
+    assert!(removed.is_ok(), "{removed:?}");
+    let ids = std::slice::from_ref(&id);
+    let left = fixture.client().contact_get(&fixture.account_id, ids);
+    assert!(
+        left.unwrap().list.is_empty(),
+        "the card is still on the server"
+    );
 }

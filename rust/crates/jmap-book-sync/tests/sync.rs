@@ -408,8 +408,8 @@ fn removing_a_card_that_changes_after_each_read_fails_and_keeps_it() {
     );
     assert_eq!(
         reads.load(std::sync::atomic::Ordering::SeqCst),
-        2,
-        "the removal reads the card once and once again"
+        5,
+        "the removal reads the card before each try"
     );
     assert_eq!(
         fixture.card(&id).address_book_ids.expect("address books"),

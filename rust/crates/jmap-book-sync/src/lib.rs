@@ -232,7 +232,7 @@ impl BookSync {
         tracing::trace!(existing_uid, vcard, "vCard text from EDS");
         let card = vcard_to_card(vcard)?;
         tracing::trace!(card = ?card, "vCard text parsed as a ContactCard");
-        self.write_update(uid, base, &card, true)
+        self.write_update(uid, base, &card, WRITE_TRIES)
     }
 
     /// Creates a card from `vcard`, one time also when the answer of the server gets lost.
@@ -256,7 +256,7 @@ impl BookSync {
         {
             // An imported contact can have the `uid` of an older card. Do not change such a card.
             if uid == attempt.uid || self.patch_for(&id, None, &card)?.0.is_empty() {
-                return self.write_update(&id, None, &card, true);
+                return self.write_update(&id, None, &card, WRITE_TRIES);
             }
         }
         card.uid = Some(uid);
@@ -386,16 +386,15 @@ impl BookSync {
     /// conflict check it runs are only as fresh as that one read. `ifInState`
     /// turns a change that landed in that window into a `stateMismatch`
     /// instead of a silent overwrite. On a mismatch this refetches and
-    /// recomputes the patch once, the same shape as the Server Filters page's
-    /// `save` (`jmap-ui/src/filters/io.rs`): a conflict that was invisible at
-    /// the first read is real against the fresh copy, and `on_conflict`
-    /// decides it as it would have from the start.
+    /// recomputes the patch, up to `tries` times in all: a conflict that was
+    /// invisible at the first read is real against the fresh copy, and
+    /// `on_conflict` decides it as it would have from the start.
     fn write_update(
         &self,
         uid: &str,
         base: Option<Base<'_>>,
         card: &ContactCard,
-        retry: bool,
+        tries: u32,
     ) -> Result<ContactInfo, SyncError> {
         let (mut patch, state, current) = self.patch_for(uid, base, card)?;
         if patch.is_empty() {
@@ -431,8 +430,8 @@ impl BookSync {
         };
         match outcome {
             Ok(()) => self.load_contact(uid),
-            Err(error) if retry && error.is_state_mismatch() => {
-                self.write_update(uid, base, card, false)
+            Err(error) if tries > 1 && error.is_state_mismatch() => {
+                self.write_update(uid, base, card, tries - 1)
             }
             Err(error) => {
                 tracing::warn!(
@@ -510,7 +509,7 @@ impl BookSync {
                     );
                     return Ok(());
                 }
-                Err(error) if error.is_state_mismatch() && tries < REMOVE_TRIES => {
+                Err(error) if error.is_state_mismatch() && tries < WRITE_TRIES => {
                     tracing::debug!(
                         account_id,
                         address_book_id,
@@ -778,8 +777,9 @@ fn derive_file_as(name: &Name) -> Option<String> {
 /// round-trip as inline base64 in a card anyway.
 const MAX_INLINE_PHOTO_BYTES: u64 = 512 * 1024;
 
-/// The reads of [`BookSync::remove_contact`]: the first, and one more after a `stateMismatch`.
-const REMOVE_TRIES: u32 = 2;
+/// The tries of a save or a removal. The state covers all cards of the account, so
+/// each card that another client writes between the read and the write uses one try.
+const WRITE_TRIES: u32 = 5;
 
 /// Give EDS an inline photo for each `photo` media entry that names a `blob_id`
 /// (RFC 9610 section 2), downloading its bytes through `client`.
