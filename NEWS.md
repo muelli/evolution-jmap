@@ -145,6 +145,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - When you answered one date of a repeating meeting, and the answer of the
   server was lost, the next try could send your reply to the organizer again.
   Now it is sent one time.
+- A new address book or calendar appears sooner on a slow connection, because
+  its first list needs one request and not three.
 
 ## 0.8.2 (unreleased)
 

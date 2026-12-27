@@ -154,13 +154,9 @@ impl BookSync {
     /// Every card in this address book, with the state of that listing
     /// (`list_existing_sync`).
     ///
-    /// The state comes from a `ContactCard/get` with no ids, asked before the
-    /// query (the same shape `jmap-mail-sync`'s mailbox listing uses, and for
-    /// the same reason). The query and the id fetch below are two round
-    /// trips, and a card created between them would otherwise carry a state
-    /// from after itself and never be reported by a later `get_changes`.
-    /// Reading the state first costs one more round trip, but the only risk
-    /// of an earlier state is a repeated, harmless lookup on the next delta.
+    /// The state is from before the query. A later state could hide a card that is
+    /// created after the query, because no `get_changes` would report it. An
+    /// earlier state only repeats a harmless lookup on the next delta.
     pub fn list_existing(&self) -> Result<(State, Vec<ContactInfo>), SyncError> {
         self.list_existing_with_earlier(&|_| None)
     }
@@ -174,12 +170,11 @@ impl BookSync {
         &self,
         earlier: &dyn Fn(&str) -> Option<String>,
     ) -> Result<(State, Vec<ContactInfo>), SyncError> {
-        let state = self.client.contact_state(&self.account_id)?;
-        let ids = self.client.contact_query_every_id(
+        let listing = self.client.contact_list(
             &self.account_id,
             ContactCardQueryFilter::in_address_book(self.address_book_id.clone()),
         )?;
-        let response = self.client.contact_get(&self.account_id, &ids)?;
+        let (state, ids, response) = (listing.state, listing.ids, listing.objects);
         let mut contacts = response
             .list
             .iter()

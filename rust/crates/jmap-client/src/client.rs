@@ -1417,6 +1417,16 @@ impl Client {
                 Each::Invalid(bad) => bad.id.as_ref(),
             },
         )?;
+        Ok(Self::sort_out_invalid(method, response, id_of))
+    }
+
+    /// Moves each object of `response` that does not parse or has no id to
+    /// [`GetResponse::invalid`], with a warning.
+    pub(crate) fn sort_out_invalid<T>(
+        method: &str,
+        response: GetResponse<Each<T>>,
+        id_of: impl Fn(&T) -> Option<&Id>,
+    ) -> GetResponse<T> {
         let mut list = Vec::with_capacity(response.list.len());
         let mut invalid = Vec::new();
         for each in response.list {
@@ -1439,7 +1449,7 @@ impl Client {
         let mut parsed = GetResponse::new(response.account_id, response.state, list)
             .with_not_found(response.not_found);
         parsed.invalid = invalid;
-        Ok(parsed)
+        parsed
     }
 
     /// Build a standard `GetRequest` for `account_id`, `ids`, and optional `properties`.

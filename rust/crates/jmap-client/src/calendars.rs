@@ -27,6 +27,7 @@ use serde_json::{Map, Value};
 use crate::client::Client;
 use crate::contacts::demote_multi_element_parsed_blobs;
 use crate::error::Error;
+use crate::listing::Listing;
 use crate::set::{expect_created, expect_destroyed, expect_updated};
 
 const CAPABILITY_CALENDARS_PARSE: &str = "urn:ietf:params:jmap:calendars:parse";
@@ -224,6 +225,15 @@ impl Client {
             None,
             |event: &CalendarEvent| event.id.as_ref(),
         )?;
+        self.read_reminder_texts(account_id, response)
+    }
+
+    /// Adds the texts of reminders to `response` (see [`Self::event_get`]).
+    fn read_reminder_texts(
+        &self,
+        account_id: &Id,
+        response: GetResponse<CalendarEvent>,
+    ) -> Result<GetResponse<CalendarEvent>, Error> {
         let alerted = with_reminder_texts(&response);
         if alerted.is_empty() {
             return Ok(response);
@@ -377,6 +387,26 @@ impl Client {
         filter: CalendarEventQueryFilter,
     ) -> Result<Vec<Id>, Error> {
         self.query_every_id(USING, "CalendarEvent/query", account_id, filter, None)
+    }
+
+    /// Lists every event that matches `filter`, with the state from before the list.
+    ///
+    /// The objects are as from [`Self::event_get`]. A list of up to `maxObjectsInGet` events
+    /// needs one request, and one more when an event can have a reminder.
+    pub fn event_list(
+        &self,
+        account_id: &Id,
+        filter: CalendarEventQueryFilter,
+    ) -> Result<Listing<CalendarEvent>, Error> {
+        let mut listing = self.list_with_objects(
+            USING,
+            "CalendarEvent",
+            account_id,
+            filter,
+            |event: &CalendarEvent| event.id.as_ref(),
+        )?;
+        listing.objects = self.read_reminder_texts(account_id, listing.objects)?;
+        Ok(listing)
     }
 
     /// Copy calendar events across accounts (`CalendarEvent/copy`, draft-ietf-jmap-calendars-33 §5.7).

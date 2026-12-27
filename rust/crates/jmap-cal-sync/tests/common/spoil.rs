@@ -125,6 +125,23 @@ impl Spoil {
         }
     }
 
+    /// Records the ids of each `/get` that takes them from an earlier call of `request`.
+    fn record_chained(&self, request: &[u8], body: &[u8]) {
+        let parse = |body| serde_json::from_slice::<Value>(body).unwrap_or_default();
+        let (request, response) = (parse(request), parse(body));
+        let answers = response["methodResponses"].as_array();
+        for call in request["methodCalls"].as_array().into_iter().flatten() {
+            let answer = answers.and_then(|all| all.iter().find(|answer| answer[2] == call[2]));
+            if let (true, Some(answer)) = (call[1]["#ids"].is_object(), answer) {
+                let list = answer[1]["list"].as_array().into_iter().flatten();
+                let ids = list
+                    .filter_map(|object| object["id"].as_str().map(str::to_owned))
+                    .collect();
+                self.asked.lock().unwrap().push(ids);
+            }
+        }
+    }
+
     fn spoil(&self, request: &[u8], body: &[u8]) -> Option<Vec<u8>> {
         let request = serde_json::from_slice::<Value>(request).ok()?;
         let named: Vec<&Value> = request["methodCalls"]
@@ -192,6 +209,9 @@ impl Transport for SpoilTransport {
             self.spoil.record(asked);
         }
         let mut response = self.inner.execute(request)?;
+        if api_call {
+            self.spoil.record_chained(asked, &response.body);
+        }
         if api_call && let Some(body) = self.spoil.spoil(asked, &response.body) {
             response.body = body;
         }

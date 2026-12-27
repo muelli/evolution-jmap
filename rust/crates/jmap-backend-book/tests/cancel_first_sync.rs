@@ -155,22 +155,34 @@ impl Seeded {
     }
 }
 
-/// The method calls of one first sync with no stop, in order.
-fn calls_of_a_first_sync() -> Vec<String> {
+/// The method calls of each request of one first sync with no stop, in order.
+fn requests_of_a_first_sync() -> Vec<Vec<String>> {
     let seeded = Seeded::start();
     let before = seeded.server.method_calls().len();
+    let requests_before = seeded.server.api_requests();
     let backend = LiveBookBackend::new(&seeded.server, &seeded.book_id);
     backend.refresh();
-    seeded.server.method_calls().split_off(before)
+    let mut calls = seeded.server.method_calls().split_off(before);
+    // The first request has the state, all ids, the ids of the first page and its objects.
+    let first: Vec<String> = calls.drain(..4).collect();
+    let requests: Vec<Vec<String>> = std::iter::once(first)
+        .chain(calls.into_iter().map(|call| vec![call]))
+        .collect();
+    let sent = seeded.server.api_requests() - requests_before;
+    assert_eq!(requests.len(), sent, "{requests:?}");
+    requests
 }
 
-/// Stops the first sync while call `index` of `calls` is at `point`, then syncs two times.
-fn stop_at(calls: &[String], index: usize, point: HoldPoint) -> Result<(), String> {
-    let method = &calls[index];
-    let at = format!("call {index} ({method}, {point:?})");
+/// Stops the first sync while request `index` of `requests` is at `point`, then syncs two times.
+fn stop_at(requests: &[Vec<String>], index: usize, point: HoldPoint) -> Result<(), String> {
+    let method = &requests[index][0];
+    let at = format!("request {index} ({method}, {point:?})");
     let mut seeded = Seeded::start();
     let backend = Arc::new(LiveBookBackend::new(&seeded.server, &seeded.book_id));
-    let earlier = calls[..index].iter().filter(|name| *name == method).count();
+    let earlier = requests[..index]
+        .iter()
+        .filter(|calls| calls.contains(method))
+        .count();
     let passed: Vec<_> = (0..earlier)
         .map(|_| seeded.server.hold_next_method(method.clone()))
         .collect();
@@ -220,24 +232,24 @@ fn stop_at(calls: &[String], index: usize, point: HoldPoint) -> Result<(), Strin
 
 #[test]
 fn a_first_sync_stopped_at_each_request_leaves_a_cache_the_next_sync_repairs() {
-    let calls = calls_of_a_first_sync();
+    let requests = requests_of_a_first_sync();
     assert!(
-        calls.len() >= 6,
-        "the first sync has fewer calls than the test expects: {calls:?}"
+        requests.len() >= 6,
+        "the first sync has fewer requests than the test expects: {requests:?}"
     );
     let mut defects = Vec::new();
-    for index in 0..calls.len() {
+    for index in 0..requests.len() {
         for point in [HoldPoint::BeforeDispatch, HoldPoint::BeforeResponse] {
-            if let Err(defect) = stop_at(&calls, index, point) {
+            if let Err(defect) = stop_at(&requests, index, point) {
                 defects.push(defect);
             }
         }
     }
     assert!(
         defects.is_empty(),
-        "{} of {} stops left a defect (calls: {calls:?}):\n{}",
+        "{} of {} stops left a defect (requests: {requests:?}):\n{}",
         defects.len(),
-        calls.len() * 2,
+        requests.len() * 2,
         defects.join("\n")
     );
 }

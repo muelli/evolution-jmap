@@ -19,6 +19,7 @@ use serde_json::Value;
 
 use crate::client::Client;
 use crate::error::Error;
+use crate::listing::Listing;
 use crate::set::{expect_created, expect_destroyed, expect_updated};
 
 const CAPABILITY_CONTACTS_PARSE: &str = "urn:ietf:params:jmap:contacts:parse";
@@ -176,6 +177,24 @@ impl Client {
             account_id,
             filter,
             None,
+        )
+    }
+
+    /// Lists every card that matches `filter`, with the state from before the list.
+    ///
+    /// The objects are as from [`Self::contact_get`]. A list of up to `maxObjectsInGet` cards
+    /// needs one request.
+    pub fn contact_list(
+        &self,
+        account_id: &Id,
+        filter: ContactCardQueryFilter,
+    ) -> Result<Listing<ContactCard>, Error> {
+        self.list_with_objects(
+            &self.contacts_using(),
+            "ContactCard",
+            account_id,
+            filter,
+            |card: &ContactCard| card.id.as_ref(),
         )
     }
 
