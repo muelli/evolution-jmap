@@ -413,6 +413,100 @@ fn an_opened_uid_becomes_the_message_the_server_holds() {
     unsafe { g_object_unref(folder.cast()) };
 }
 
+/// The methods that one open sends to the API. A download is not a method.
+fn methods_of_an_open(server: &MockServer, folder: *mut CamelFolder, uid: &CStr) -> Vec<String> {
+    let before = server.method_calls().len();
+    let opened = Opened::of(folder, uid);
+    let body = body_of(opened.expect_message());
+    assert!(body.contains("And the second one."), "opened {body:?}");
+    server.method_calls().split_off(before)
+}
+
+/// Gives the message a new blob with the same bytes, as a server that moves
+/// its storage does. The old blob id then names nothing.
+fn rename_the_blob(server: &MockServer, uid: &CStr) {
+    let state = server.state();
+    let mut state = state.lock().unwrap();
+    let account = state.account_mut(&server.account_id()).unwrap();
+    let uid = Id::new(uid.to_str().unwrap());
+    let mut email = account.emails.get(&uid).unwrap().clone();
+    let old = email.blob_id.take().unwrap();
+    let blob = account.blobs.remove(&old).unwrap();
+    email.blob_id = Some(account.add_blob(blob.content_type, blob.data));
+    account
+        .emails
+        .transaction(|transaction| transaction.update(&uid, email));
+}
+
+/// The listing gave the blob id, so an open needs the download only.
+#[test]
+fn a_listed_message_opens_with_the_download_alone() {
+    let (server, _account, folder) = with_one_message();
+    let uid = the_one_uid(folder);
+
+    let methods = methods_of_an_open(&server, folder, &uid);
+
+    assert!(methods.is_empty(), "the open also asked for {methods:?}");
+    // SAFETY: the one reference this test took.
+    unsafe { g_object_unref(folder.cast()) };
+}
+
+/// RFC 8620 Section 6.2 answers 404 for a blob id that the server forgot. The
+/// open then asks for the present one.
+#[test]
+fn a_message_with_a_new_blob_id_still_opens() {
+    let (server, _account, folder) = with_one_message();
+    let uid = the_one_uid(folder);
+    rename_the_blob(&server, &uid);
+
+    let methods = methods_of_an_open(&server, folder, &uid);
+
+    assert_eq!(methods, ["Email/get"]);
+    // SAFETY: the one reference this test took.
+    unsafe { g_object_unref(folder.cast()) };
+}
+
+/// A delta that names the message renews the blob id of its row.
+#[test]
+fn a_refresh_renews_the_blob_id_of_a_row() {
+    let (server, _account, folder) = with_one_message();
+    let uid = the_one_uid(folder);
+    rename_the_blob(&server, &uid);
+    the_one_uid(folder);
+
+    let methods = methods_of_an_open(&server, folder, &uid);
+
+    assert!(methods.is_empty(), "the open also asked for {methods:?}");
+    // SAFETY: the one reference this test took.
+    unsafe { g_object_unref(folder.cast()) };
+}
+
+/// The row of a message that is gone on the server, together with its blob.
+#[test]
+fn a_listed_message_that_is_gone_is_an_invalid_uid() {
+    let (server, _account, folder) = with_one_message();
+    let uid = the_one_uid(folder);
+    {
+        let state = server.state();
+        let mut state = state.lock().unwrap();
+        let account = state.account_mut(&server.account_id()).unwrap();
+        account.destroy_email(&Id::new(uid.to_str().unwrap()));
+        account.blobs.clear();
+    }
+
+    let opened = Opened::of(folder, &uid);
+
+    assert!(opened.message.is_null() && !opened.error.is_null());
+    // SAFETY: a live GError, and the quark accessor takes no arguments.
+    unsafe {
+        assert_eq!((*opened.error).domain, camel_folder_error_quark());
+        assert_eq!((*opened.error).code, CAMEL_FOLDER_ERROR_INVALID_UID as i32);
+    }
+    drop(opened);
+    // SAFETY: the one reference this test took.
+    unsafe { g_object_unref(folder.cast()) };
+}
+
 /// A uid is a claim about the last listing. Another client deleting the
 /// message since then is ordinary. `CAMEL_FOLDER_ERROR_INVALID_UID` is how
 /// Evolution hears "that one is gone" instead of "this account is broken".

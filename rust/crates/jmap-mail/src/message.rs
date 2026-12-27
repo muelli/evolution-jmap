@@ -4,9 +4,10 @@
 //! `get_message_sync`: the vfunc that opens a message from a message list row.
 //!
 //! A row from [`crate::refresh`] holds only list data. This vfunc returns the
-//! full `CamelMimeMessage`. [`MailSync::message_source`] gets the RFC 5322 bytes
-//! (an `Email/get` for the blob id, then a blob download). The Camel parser
-//! makes the object, so all parts of Camel agree about the message.
+//! full `CamelMimeMessage`. [`MailSync::message_source_as`] downloads the
+//! RFC 5322 bytes with the blob id of the row, or asks for the blob id first.
+//! The Camel parser makes the object, so all parts of Camel agree about the
+//! message.
 //!
 //! `camel_data_wrapper_construct_from_data_sync` parses the downloaded buffer
 //! directly. A `CamelStreamMem` adds more FFI and no value. The message is in
@@ -15,12 +16,12 @@
 //! An `Email` is immutable (RFC 8621 §4.1), so [`crate::cache`] keeps the
 //! download, one file for each message. The vfunc reads the cache before it
 //! connects, so a cached message opens offline. The cache key is the uid,
-//! because a server can change the blob id (see [`MailSync::message_source`]).
+//! because a server can change the blob id (see [`MailSync::message_source_as`]).
 //!
 //! The `cancellable` is [`observe`]d for the full call. A cancelled open writes
 //! nothing to the cache, because the cache write occurs after the full download.
 //!
-//! [`MailSync::message_source`]: jmap_mail_sync::MailSync::message_source
+//! [`MailSync::message_source_as`]: jmap_mail_sync::MailSync::message_source_as
 
 use std::ptr;
 
@@ -43,12 +44,13 @@ use jmap_backend_core::error::{fail, set_raw_gerror};
 use jmap_backend_core::marshal::read_string;
 use jmap_backend_core::owned::Owned;
 use jmap_backend_core::trampoline::{guard, guard_ptr};
+use jmap_mail_sync::ListedBlob;
 use jmap_proto::Id;
 
 use crate::cache::MessageCache;
 use crate::connect::StoreError;
 use crate::folder::{JmapFolder, parent_store};
-use crate::message_info::is_synthetic_uid;
+use crate::message_info::{is_synthetic_uid, server_blob_id};
 use crate::summary::summary_origin;
 
 /// Installs the message vfuncs on a class whose first member is a
@@ -127,7 +129,8 @@ unsafe extern "C" fn get_message_sync(
             }
             let owner = JmapFolder::borrow(folder).and_then(JmapFolder::owner);
 
-            let source = match store.message_source(&uid, owner.as_ref()) {
+            let listed = listed_blob(folder, message_uid);
+            let source = match store.message_source(&uid, owner.as_ref(), listed.as_ref()) {
                 Ok(source) => source,
                 Err(failure) => return fail(error, &failure, StoreError::to_gerror),
             };
@@ -347,6 +350,30 @@ pub(crate) unsafe fn listed_size(
         }
         let info = Owned::from_raw(camel_folder_summary_get(summary, message_uid))?;
         Some(camel_message_info_get_size(info.as_ptr()))
+    }
+}
+
+/// The blob in the summary row for `message_uid`, or `None` if there is no row
+/// or the row has no blob id.
+///
+/// # Safety
+///
+/// As [`listed_size`].
+unsafe fn listed_blob(folder: *mut CamelFolder, message_uid: *const gchar) -> Option<ListedBlob> {
+    // SAFETY: the contract above. `info` releases its reference at the end of
+    // the scope.
+    unsafe {
+        let summary = camel_folder_get_folder_summary(folder);
+        if summary.is_null() {
+            return None;
+        }
+        let info = Owned::from_raw(camel_folder_summary_get(summary, message_uid))?;
+        // The row has 0 for a message with no `size`.
+        let size = camel_message_info_get_size(info.as_ptr());
+        Some(ListedBlob {
+            id: server_blob_id(info.as_ptr())?,
+            size: (size != 0).then_some(size.into()),
+        })
     }
 }
 

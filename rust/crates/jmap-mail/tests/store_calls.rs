@@ -65,7 +65,7 @@ fn calls(store: &JmapStore) -> Vec<Call<'_>> {
         }),
         call("quotas", move || store.quotas().err()),
         call("message_source", move || {
-            store.message_source(&uid(), None).err()
+            store.message_source(&uid(), None, None).err()
         }),
         call("set_keywords", move || {
             store.set_keywords(&uid(), &change(), None).err()

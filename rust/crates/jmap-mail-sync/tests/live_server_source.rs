@@ -24,7 +24,8 @@
 //! that variable is set but `JMAP_LIVE_SERVER_WRITE_PASSWORD` or
 //! `JMAP_LIVE_SERVER_URL` is unset.
 
-use jmap_mail_sync::{Keywords, MailSync};
+use jmap_mail_sync::{Keywords, ListedBlob, MailSync};
+use jmap_proto::Id;
 use jmap_proto::mail::role;
 use jmap_proto::session::CAPABILITY_MAIL;
 use jmap_test_support::{connect_for_write, unique_suffix};
@@ -54,7 +55,7 @@ fn message_source_returns_the_exact_bytes_imported_against_the_real_server() {
         .id
         .expect("the server named the Inbox");
 
-    let sync = MailSync::new(client, account_id);
+    let sync = MailSync::new(client, account_id.clone());
 
     let subject = format!("agent-mailsync-source-{}", unique_suffix());
     let message = format!(
@@ -95,6 +96,23 @@ fn message_source_returns_the_exact_bytes_imported_against_the_real_server() {
         body.contains("It arrived through MailSync::message_source."),
         "the body did not arrive whole: {body}"
     );
+
+    // The blob id of a listing gives the same bytes, and a blob id that the
+    // server does not know makes the client ask for the present one.
+    let (_, listing) = sync.messages(&inbox_id).expect("the Inbox lists");
+    let row = listing.iter().find(|row| row.uid == uid).expect("a row");
+    let listed = row.blob_id.clone().expect("a blob id");
+    let mut unknown = listed.as_str().to_owned();
+    let last = unknown.pop().expect("an id is not empty");
+    unknown.push(if last == 'a' { 'b' } else { 'a' });
+    for id in [listed, Id::new(unknown), Id::new("agent-no-such-blob")] {
+        let size = Some(row.size.into());
+        let blob = ListedBlob { id, size };
+        let again = sync
+            .message_source_as(&account_id, &uid, Some(&blob))
+            .unwrap_or_else(|error| panic!("{blob:?}: {error}"));
+        assert_eq!(String::from_utf8_lossy(&again), source, "{blob:?}");
+    }
 
     sync.expunge_message(&uid, &inbox_id)
         .expect("expunging the message failed against the real server");

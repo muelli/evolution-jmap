@@ -104,6 +104,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - A message that you marked and then moved to a shared mailbox while offline
   could lose the mark when the server was busy at the reconnect. Now the move
   waits until the server has the mark.
+- A message that you open for the first time opens faster on a slow network:
+  Evolution sends one request for it, not two. This also halves the requests
+  of "Download messages for offline use". A message from before the update
+  needs the second request once.
 
 ## 0.8.2 (unreleased)
 
