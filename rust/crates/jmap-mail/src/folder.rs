@@ -90,7 +90,8 @@ struct Place {
     /// later.
     owner: Option<Id>,
     /// The server and account that gave the ids (see [`crate::origin`]).
-    /// `None` until [`settle_place`] runs with a connection.
+    /// `None` if the folder tree does not tell it, until [`settle_place`] runs
+    /// with a connection.
     origin: Option<String>,
 }
 
@@ -139,6 +140,13 @@ impl JmapFolder {
     /// about this folder to the account this gives.
     pub fn owner(&self) -> Option<Id> {
         self.place()?.owner.clone()
+    }
+
+    /// Records the server and account that gave the ids of this folder.
+    pub(crate) fn record_origin(&self, origin: Option<&str>) {
+        if let Some(mut place) = self.place() {
+            place.origin = origin.map(str::to_owned);
+        }
     }
 
     fn place(&self) -> Option<MutexGuard<'_, Place>> {
@@ -233,8 +241,8 @@ pub(crate) unsafe fn settle_place(folder: *mut CamelFolder) -> Result<(), StoreE
         let Some(mut place) = instance.place() else {
             return Ok(());
         };
-        // The first open of a folder records the origin with its rows. An
-        // extra lookup of the path after a restart is harmless.
+        // A folder tree from an earlier version has no origin. Then use the
+        // origin of the rows.
         let known = place.origin.clone().or(listed_at);
         if known.is_none_or(|known| crate::origin::same(&known, &origin)) {
             place.origin = Some(origin);

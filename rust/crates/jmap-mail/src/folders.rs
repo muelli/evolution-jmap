@@ -110,7 +110,7 @@ use jmap_backend_core::trampoline::{guard, guard_bool, guard_ptr};
 use jmap_mail_sync::{FolderInfo, FolderRole, FolderTree};
 
 use crate::connect::StoreError;
-use crate::folder::new_folder;
+use crate::folder::{JmapFolder, new_folder};
 use crate::folder_info::{FolderInfoChain, c_string};
 use crate::refresh::refresh_info_sync;
 use crate::store::JmapStore;
@@ -491,6 +491,11 @@ unsafe extern "C" fn get_folder_sync(
             let Some(folder) = Owned::from_raw(new_folder(store, mailbox)) else {
                 return ptr::null_mut();
             };
+
+            // The tree on disk can be from a different server than the rows.
+            if let Some(opened) = JmapFolder::borrow(folder.as_ptr()) {
+                opened.record_origin(tree.origin());
+            }
 
             // A summary with no state is new, or its state was removed
             // (`forget_saved_state`). Refresh the folder at the open, so that
