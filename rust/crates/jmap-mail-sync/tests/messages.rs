@@ -7,7 +7,7 @@
 use jmap_client::limits::IdBudget;
 use jmap_client::{Client, Credentials};
 use jmap_mail_sync::MailSync;
-use jmap_mock::{EmailSeed, MockServer};
+use jmap_mock::{EmailSeed, MockServer, MockServerBuilder};
 use jmap_proto::Id;
 use jmap_proto::mail::{keyword, role};
 
@@ -341,4 +341,45 @@ fn a_server_that_never_stops_paging_is_given_up_on_rather_than_looped_forever() 
         }
         other => panic!("expected a protocol error, got {other:?}"),
     }
+}
+
+/// The number of requests that one listing of a mailbox with `count` messages needs.
+fn requests_of_a_listing(server: MockServerBuilder, count: u32) -> usize {
+    let fixture = Fixture::started_with(server);
+    let inbox = fixture.seed_mailbox_with("Inbox", Some(role::INBOX), count);
+    let sync = fixture.sync();
+    let before = fixture.server.api_requests();
+
+    let (state, messages) = sync.messages(&inbox).unwrap();
+
+    let expected: Vec<String> = (0..count).rev().map(|n| format!("Message {n}")).collect();
+    assert_eq!(Fixture::subjects(&messages), expected);
+    let requests = fixture.server.api_requests() - before;
+    assert_eq!(
+        state,
+        sync.client().email_state(&fixture.account_id).unwrap()
+    );
+    requests
+}
+
+#[test]
+fn a_mailbox_of_one_page_needs_one_request() {
+    for count in [0, 1, 5] {
+        let requests = requests_of_a_listing(MockServer::builder(), count);
+        assert_eq!(requests, 1, "for {count} messages");
+    }
+}
+
+#[test]
+fn a_longer_mailbox_needs_one_more_request_for_each_further_page() {
+    let server = || MockServer::builder().objects_in_get(2);
+    assert_eq!(requests_of_a_listing(server(), 2), 1);
+    assert_eq!(requests_of_a_listing(server(), 3), 2);
+    assert_eq!(requests_of_a_listing(server(), 5), 3);
+}
+
+#[test]
+fn a_server_that_takes_few_calls_in_a_request_gets_one_call_in_each() {
+    let requests = requests_of_a_listing(MockServer::builder().calls_in_request(3), 5);
+    assert_eq!(requests, 3);
 }

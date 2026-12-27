@@ -97,6 +97,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - A message that you marked and then moved to a shared mailbox while offline
   could lose the mark when the server was busy at the reconnect. Now the move
   waits until the server has the mark.
+- The first time that you open a mail folder, the message list appears sooner
+  on a slow connection, because it needs one request and not three.
 
 ## 0.8.2 (unreleased)
 
