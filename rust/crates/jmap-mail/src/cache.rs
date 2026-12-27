@@ -160,7 +160,7 @@ use jmap_backend_core::trampoline::{guard_ptr, log_critical, log_critical_for_me
 
 use crate::connect::StoreError;
 use crate::folder::JmapFolder;
-use crate::message::listed_size;
+use crate::message::{listed_size, rows_origin};
 
 /// The subdirectory of the entries, below the cache directory of the account.
 ///
@@ -311,6 +311,21 @@ impl MessageCache {
         {
             let _ = std::fs::remove_file(&written);
         }
+    }
+
+    /// Whether the entries belong to the rows of a folder with this `origin`.
+    ///
+    /// The folders of an account share the cache. After a change of server, the
+    /// first folder that refreshes changes the origin of the entries. The rows
+    /// of the other folders keep the old origin until their own refresh. A side
+    /// with no known origin matches, as in [`Self::adopt_origin`].
+    pub fn holds(&self, origin: Option<&str>) -> bool {
+        let Some(origin) = origin else {
+            return true;
+        };
+        let _entries = self.lock();
+        std::fs::read_to_string(&self.origin_file)
+            .map_or(true, |known| crate::origin::same(&known, origin))
     }
 
     /// The cached bytes for `uid`, if any, checked against the size that the
@@ -814,9 +829,9 @@ pub unsafe fn install_vfuncs(class: *mut CamelFolderClass) {
 /// from this path, and do not ask Camel to serialize the message again.
 ///
 /// On success, a path, also if no file is there yet. NULL with the error set
-/// when the folder has no cache, `uid` is not a valid key, or the entry on
-/// disk is damaged (shorter than the row's claimed size). See
-/// [`MessageCache::filename`] for why the usual, unfetched case needs no
+/// when the folder has no cache, the cache holds the messages of another
+/// server, `uid` is not a valid key, or the entry on disk is damaged (shorter
+/// than the row's claimed size). See [`MessageCache::filename`] for why the usual, unfetched case needs no
 /// check, and why a damaged one is refused.
 unsafe extern "C" fn get_filename(
     folder: *mut CamelFolder,
@@ -831,13 +846,14 @@ unsafe extern "C" fn get_filename(
             // SAFETY: `folder` and `uid` meet the vfunc contract above, read
             // before `uid` is consumed into an owned `String` below.
             let listed = listed_size(folder, uid);
+            let origin = rows_origin(folder);
             let Some(uid) = read_string(uid) else {
                 return fail(error, &StoreError::NoLocalFile, StoreError::to_gerror);
             };
             let Some(this) = JmapFolder::borrow(folder) else {
                 return fail(error, &StoreError::NoLocalFile, StoreError::to_gerror);
             };
-            let Some(cache) = this.cache() else {
+            let Some(cache) = this.cache().filter(|cache| cache.holds(origin.as_deref())) else {
                 return fail(error, &StoreError::NoLocalFile, StoreError::to_gerror);
             };
             match cache.filename(&uid, listed) {

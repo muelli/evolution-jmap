@@ -27,6 +27,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   the old server could go to a different message on the new server. An
   expunge could delete that message. Now such a change is dropped. A message
   that waits for its upload stays, and goes to the new server.
+- When you changed the server of an account and opened a message before the
+  folder refreshed, a different message could open. Now you get an error
+  until the refresh is done, or the old message if it is in the cache.
 - When you moved a message into another account while another program filed
   it into a second folder, the move deleted the message in the second folder
   too. Now the message stays in the second folder.
