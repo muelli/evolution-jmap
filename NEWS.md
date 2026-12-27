@@ -5,13 +5,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 # NEWS
 
-## 0.8.2 (unreleased)
-
-`0.8.2-rc1` (2026-12-13) is the first release candidate for 0.8.2.
-`0.8.2-rc2` (2026-12-16) is the second.
-`0.8.2-rc3` (2026-12-22) is the third.
-`0.8.2-rc4` (2026-12-24) is the fourth.
-`0.8.2-rc5` (2026-12-26) is the fifth.
+## 0.8.3 (unreleased)
 
 - When you saved a message into a folder while offline, and moved it to
   another folder before the reconnect, the message went into the Trash. Now
@@ -69,6 +63,15 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - After a crash during a refresh, or after you expunged or moved a message
   that was already gone on the server, a restart without a connection could
   not open the folder. Now the folder opens with the messages in the cache.
+
+## 0.8.2 (unreleased)
+
+`0.8.2-rc1` (2026-12-13) is the first release candidate for 0.8.2.
+`0.8.2-rc2` (2026-12-16) is the second.
+`0.8.2-rc3` (2026-12-22) is the third.
+`0.8.2-rc4` (2026-12-24) is the fourth.
+`0.8.2-rc5` (2026-12-26) is the fifth.
+
 - A contact or an event that has a NUL character in a text on the server
   could not be changed: each save failed with the message that it changed
   on the server. Now the save works.
