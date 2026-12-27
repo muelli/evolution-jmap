@@ -63,7 +63,7 @@ use crate::cache::MessageCache;
 use crate::connect::StoreError;
 use crate::folder_info::c_string;
 use crate::folders::tree_holding;
-use crate::pending_append_cache::PendingAppendCache;
+use crate::pending_append_cache::{PendingAppendCache, SHARED_PREFIX};
 #[cfg(camel_folder_search_object)]
 use crate::search_sexp;
 use crate::store::{JmapStore, store_type};
@@ -891,7 +891,13 @@ unsafe fn account_pending_append_cache(
     owner: Option<&Id>,
 ) -> Option<PendingAppendCache> {
     // SAFETY: the contract above.
-    PendingAppendCache::open(&unsafe { account_cache_dir(store, owner) }?)
+    let (directory, account) = unsafe {
+        (
+            account_cache_dir(store, owner)?,
+            account_cache_dir(store, None)?,
+        )
+    };
+    Some(PendingAppendCache::open(&directory)?.searching(&account))
 }
 
 /// The account cache directory Camel gives the *service*: the session cache
@@ -934,7 +940,7 @@ unsafe fn account_cache_dir(store: *mut CamelStore, owner: Option<&Id>) -> Optio
     match owner {
         None => Some(directory.to_owned()),
         Some(owner) if crate::cache::valid_key(owner.as_str()) => {
-            Some(format!("{directory}/shared-{owner}"))
+            Some(format!("{directory}/{SHARED_PREFIX}{owner}"))
         }
         Some(_) => None,
     }

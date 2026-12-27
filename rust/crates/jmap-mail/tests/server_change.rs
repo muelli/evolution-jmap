@@ -1193,3 +1193,77 @@ fn a_move_between_folders_whose_ids_change_places_does_not_report_success() {
         g_object_unref(folder.cast());
     }
 }
+
+/// A server where the account `owner` shares the mailbox "Projects".
+fn server_with_shared(owner: &Id) -> MockServer {
+    let server = server_with_ids(true);
+    let state = server.state();
+    let mut state = state.lock().unwrap();
+    let sharer = state.add_account(owner.clone(), "Bob");
+    sharer.is_personal = false;
+    sharer.seed_mailbox("Projects", None);
+    drop(state);
+    server
+}
+
+fn messages_of(server: &MockServer, owner: &Id) -> usize {
+    let state = server.state();
+    let state = state.lock().unwrap();
+    state.account(owner).unwrap().emails.iter().count()
+}
+
+/// The owner id names the cache directory of a shared folder. The message is
+/// in the directory of the old owner id.
+#[test]
+fn a_waiting_upload_of_a_shared_folder_survives_another_owner_id() {
+    const SHARED: &CStr = c"Shared/Bob/Projects";
+    let (old_owner, new_owner) = (Id::new("old-owner"), Id::new("new-owner"));
+    let old = server_with_shared(&old_owner);
+    let new = server_with_shared(&new_owner);
+    let _no_push = new.hold_event_source();
+    let context = Context::push();
+    let account = Account::open();
+    account.connect(sync_against(&old));
+    let folder = open_folder(&account, SHARED);
+    refresh(folder);
+    assert!(account.jmap().drop_connection());
+    append(folder);
+    close(&context, folder);
+
+    account.connect(sync_against(&new));
+    let folder = open_folder(&account, SHARED);
+    assert!(synchronize(folder), "the synchronise failed");
+    assert_eq!(messages_of(&new, &new_owner), 1, "the message is lost");
+
+    // SAFETY: the reference that `open_folder` took.
+    unsafe { g_object_unref(folder.cast()) };
+}
+
+/// An open folder keeps the directory of the old owner id, also for a message
+/// that the user saves after the change of server.
+#[test]
+fn an_upload_that_an_open_shared_folder_queues_after_the_change_survives_a_restart() {
+    const SHARED: &CStr = c"Shared/Bob/Projects";
+    let (old_owner, new_owner) = (Id::new("old-owner"), Id::new("new-owner"));
+    let old = server_with_shared(&old_owner);
+    let new = server_with_shared(&new_owner);
+    let _no_push = new.hold_event_source();
+    let context = Context::push();
+    let account = Account::open();
+    account.connect(sync_against(&old));
+    let folder = open_folder(&account, SHARED);
+    refresh(folder);
+    account.connect(sync_against(&new));
+    refresh(folder);
+    assert!(account.jmap().drop_connection());
+    append(folder);
+    close(&context, folder);
+
+    account.connect(sync_against(&new));
+    let folder = open_folder(&account, SHARED);
+    assert!(synchronize(folder), "the synchronise failed");
+    assert_eq!(messages_of(&new, &new_owner), 1, "the message is lost");
+
+    // SAFETY: the reference that `open_folder` took.
+    unsafe { g_object_unref(folder.cast()) };
+}
