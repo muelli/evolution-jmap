@@ -27,9 +27,7 @@ use eds_sys::{
     camel_folder_summary_get, camel_folder_synchronize_sync, camel_message_info_get_folder_flagged,
     camel_message_info_set_flags, camel_store_get_folder_sync,
 };
-use glib_sys::{
-    GError, GFALSE, GPtrArray, GTRUE, g_clear_error, g_free, g_ptr_array_free, gboolean,
-};
+use glib_sys::{GError, GFALSE, GPtrArray, GTRUE, g_clear_error, g_ptr_array_free, gboolean};
 use gobject_sys::{g_object_unref, g_type_class_ref, g_type_class_unref};
 use jmap_client::{Client, Credentials};
 use jmap_mail::folder::folder_type;
@@ -146,7 +144,7 @@ fn transfer_straight(
         if !transferred.is_null() {
             #[cfg(camel_folder_get_uids)]
             for index in 0..(*transferred).len {
-                g_free(*(*transferred).pdata.add(index as usize));
+                glib_sys::g_free(*(*transferred).pdata.add(index as usize));
             }
             g_ptr_array_free(transferred, GTRUE);
         }
