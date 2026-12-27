@@ -34,6 +34,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   the change stays on your computer, a message gives the reason of the
   server, and the other changes go on. You can correct the contact and
   save it again.
+- When you changed a contact offline and it was deleted on the server in the
+  meantime, the upload stopped there each time. Changes from the server could
+  also not arrive. Now the contact goes away, a message tells you, and the
+  other changes go on.
 - When you deleted a contact or an event offline and the server refused
   the deletion, the upload stopped there each time. Your later changes did
   not go to the server, and changes from the server did not arrive. Now the
