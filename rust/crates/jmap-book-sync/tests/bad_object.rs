@@ -697,3 +697,45 @@ fn adding_a_member_that_another_client_added_keeps_one_entry_when_its_card_has_n
     assert_eq!(stored_members(&fixture, &group), [good_uid, bad_uid].into());
     assert_eq!(stored.extra.get(jmap_vcard::VENDOR_BARE_MEMBERS), None);
 }
+
+/// A property that does not parse does not hide which books hold the card.
+#[test]
+fn a_bad_card_is_removed_from_this_book_only() {
+    for in_other_book in [true, false] {
+        let fixture = Fixture::start();
+        let (_, bad, sync, spoil) = two_cards(&fixture);
+        if in_other_book {
+            let other_book = format!("addressBookIds/{}", fixture.theirs);
+            fixture.patch(&bad, json!({ other_book: true }));
+        }
+        spoil.add(
+            bad.as_str(),
+            Flaw::set("emails", json!("none")).when_not_named(),
+        );
+        assert!(sync.load_contact(bad.as_str()).is_err());
+
+        sync.remove_contact(bad.as_str()).unwrap();
+
+        let ids = std::slice::from_ref(&bad);
+        let client = fixture.client();
+        let left = client.contact_get(&fixture.account_id, ids).unwrap().list;
+        let books: Vec<_> = left
+            .into_iter()
+            .map(|card| card.address_book_ids.unwrap())
+            .collect();
+        let expected = in_other_book.then(|| BTreeMap::from([(fixture.theirs.clone(), true)]));
+        assert_eq!(books, Vec::from_iter(expected));
+    }
+}
+
+/// With no usable answer about the books, a different book can hold the card.
+#[test]
+fn a_card_with_unreadable_books_is_not_removed() {
+    let fixture = Fixture::start();
+    let (_, bad, sync, spoil) = two_cards(&fixture);
+    spoil.set(bad.as_str(), "addressBookIds", json!("none"));
+
+    assert!(sync.remove_contact(bad.as_str()).is_err());
+
+    fixture.card(&bad);
+}

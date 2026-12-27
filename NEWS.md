@@ -130,6 +130,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - When a server gives a very large address book, calendar or folder list in
   parts, a contact, an event or a folder could stay hidden if another client
   deleted a different one at the same moment. Now the list has each of them.
+- When you deleted a contact or an event that is also in another address book
+  or calendar, and the connection failed for a moment, it could be deleted
+  there too. The guests of a meeting then got a cancellation. Now the delete
+  fails with an error and changes nothing, and you can try again.
 
 ## 0.8.2 (unreleased)
 

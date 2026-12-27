@@ -434,3 +434,45 @@ fn an_event_that_is_gone_at_the_reminder_get_is_removed() {
     assert_eq!(changes.removed, [bad.to_string()]);
     assert_eq!(changes.new_state, fixture_state(&fixture));
 }
+
+/// A property that does not parse does not hide which calendars hold the event.
+#[test]
+fn a_bad_event_is_removed_from_this_calendar_only() {
+    for in_other_calendar in [true, false] {
+        let fixture = Fixture::start();
+        let (_, bad, sync, spoil) = two_events(&fixture);
+        if in_other_calendar {
+            let other_calendar = format!("calendarIds/{}", fixture.theirs);
+            fixture.patch(&bad, json!({ other_calendar: true }));
+        }
+        spoil.add(
+            bad.as_str(),
+            Flaw::set("sequence", json!(-1)).when_not_named(),
+        );
+        assert!(sync.load_component(bad.as_str()).is_err());
+
+        sync.remove_component(bad.as_str()).unwrap();
+
+        let ids = std::slice::from_ref(&bad);
+        let client = fixture.client();
+        let left = client.event_get(&fixture.account_id, ids).unwrap().list;
+        let calendars: Vec<_> = left
+            .into_iter()
+            .map(|event| event.calendar_ids.unwrap())
+            .collect();
+        let expected = in_other_calendar.then(|| BTreeMap::from([(fixture.theirs.clone(), true)]));
+        assert_eq!(calendars, Vec::from_iter(expected));
+    }
+}
+
+/// With no usable answer about the calendars, a different calendar can hold the event.
+#[test]
+fn an_event_with_unreadable_calendars_is_not_removed() {
+    let fixture = Fixture::start();
+    let (_, bad, sync, spoil) = two_events(&fixture);
+    spoil.set(bad.as_str(), "calendarIds", json!("none"));
+
+    assert!(sync.remove_component(bad.as_str()).is_err());
+
+    fixture.event(&bad);
+}
