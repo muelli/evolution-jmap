@@ -39,6 +39,8 @@ rpm -e --nodeps evolution-data-server-devel
 export PKG_CONFIG_PATH="${prefix}/lib/pkgconfig:${prefix}/share/pkgconfig"
 export LD_LIBRARY_PATH="${prefix}/lib"
 export PATH="${prefix}/bin:${PATH}"
+# For the GSettings schemas of Evolution.
+export XDG_DATA_DIRS="${prefix}/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
 
 build evolution \
 	-DWITH_HELP=OFF -DENABLE_PST_IMPORT=OFF -DENABLE_YTNEF=OFF \

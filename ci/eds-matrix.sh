@@ -34,7 +34,9 @@ cargo clippy --locked "${CRATES[@]}" --all-targets -- -D warnings
 # objects straight from test functions, and the default test harness gives
 # every test its own thread. GTK is not thread-safe: two threads that build a
 # GTK object at the same time can corrupt process-wide GTK state and crash.
+status=0
 cargo test --locked --no-fail-fast -p eds-sys -p evo-sys -p jmap-backend-core \
     -p jmap-backend-book -p jmap-backend-cal -p jmap-mail \
-    -p jmap-backend-collection -p jmap-config
-cargo test --locked --no-fail-fast -p jmap-ui -- --test-threads=1
+    -p jmap-backend-collection -p jmap-config || status=$?
+cargo test --locked --no-fail-fast -p jmap-ui -- --test-threads=1 || status=$?
+exit "$status"
