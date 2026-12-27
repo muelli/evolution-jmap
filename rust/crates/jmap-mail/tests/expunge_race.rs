@@ -3,8 +3,8 @@
 
 //! An undelete that lands while an expunge walk is in flight.
 //!
-//! The walk reads the deleted rows once, then sends one request for each row.
-//! The user can undelete a row during an earlier request. That row must stay.
+//! One request destroys up to 100 messages. The user can undelete a row during
+//! an earlier request. That row must stay.
 
 use std::collections::BTreeSet;
 use std::ffi::CString;
@@ -55,8 +55,8 @@ fn set_deleted(folder: *mut CamelFolder, uid: &Id, deleted: bool) {
     }
 }
 
-/// The user undeletes two messages while the walk destroys the first of them.
-/// The message whose request did not start yet must stay on the server.
+/// The user undeletes all messages while the walk destroys the first of them.
+/// A message whose request did not start yet must stay on the server.
 ///
 /// The walk sent a destroy for each row it read as deleted at the start,
 /// whatever the row held by then. On an account with no trash, the undeleted
@@ -70,21 +70,18 @@ fn an_undelete_during_the_expunge_walk_keeps_the_message() {
         let mut state = state.lock().unwrap();
         let account = state.account_mut(&account_id).unwrap();
         let inbox = account.seed_mailbox("Inbox", Some(role::INBOX));
-        [
-            ("Lunch?", "2026-01-15T09:30:00Z"),
-            ("Dinner?", "2026-01-15T10:30:00Z"),
-        ]
-        .into_iter()
-        .map(|(subject, received_at)| {
-            account.seed_email(EmailSeed::new(
-                inbox.clone(),
-                ("Bob", "bob@example.com"),
-                subject,
-                "Soon.",
-                received_at,
-            ))
-        })
-        .collect()
+        // One message more than one request holds.
+        (0..101)
+            .map(|_| {
+                account.seed_email(EmailSeed::new(
+                    inbox.clone(),
+                    ("Bob", "bob@example.com"),
+                    "Lunch?",
+                    "Soon.",
+                    "2026-01-15T09:30:00Z",
+                ))
+            })
+            .collect()
     };
 
     let account = Account::open();
@@ -141,8 +138,8 @@ fn an_undelete_during_the_expunge_walk_keeps_the_message() {
         }
     });
 
-    // The first destroy is on the server, its answer is held. The user
-    // undeletes both messages now; only the second one can still stay.
+    // The first request is on the server, its answer is held. The user
+    // undeletes all messages now; only the last one can still stay.
     gate.wait_for_start();
     for uid in &uids {
         set_deleted(inbox, uid, false);

@@ -11,16 +11,18 @@
 //! the two mailboxes, the result for the rows of the source folder, and which of
 //! Camel's answers the caller gets.
 //!
-//! ## One request per message, not one per transfer
+//! ## Many messages in one request
 //!
-//! One `Email/set` can update all selected messages, but the server applies it
-//! as one state change. Thus a transfer that half succeeds would give one
-//! failure with no list of the moved messages. Camel asks about a list and needs
-//! one answer per message: a row that landed must leave the folder, and a row
-//! that did not land must stay. Thus the walk sends one request per uid, as
-//! [`crate::synchronize`] does. When it has tried every message, the vfunc
-//! reports the first failure. A stop at the first failure would leave the
-//! remaining selection unchanged, for a reason that possibly does not apply to it.
+//! One `Email/set` files up to 100 messages (`file_together`), and the server
+//! answers for each of them. Camel needs that: a row that landed must leave the
+//! folder, and a row that did not land must stay. A row that waits for an upload
+//! or for an earlier filing needs steps in order, so it goes alone
+//! (`file_message`). If the server refuses the full request, each message goes
+//! alone, because one bad object can cause that refusal.
+//!
+//! When the walk has tried every message, the vfunc reports the first failure.
+//! A stop at the first failure would leave the remaining selection unchanged,
+//! for a reason that possibly does not apply to it.
 //!
 //! ## The effect of a move on the source folder
 //!
@@ -165,8 +167,8 @@
 //! ## Stopping a transfer
 //!
 //! The vfunc [`observe`]s the `cancellable` for the full call. A stop between two
-//! messages keeps the messages already filed in their new mailbox: there is one
-//! `Email/set` per message and no transaction over the set. For a move, this
+//! requests keeps the messages already filed in their new mailbox: there is no
+//! transaction over the selection. For a move, this
 //! folder also removes the rows of those messages, so the display agrees with
 //! the server.
 //!
@@ -231,7 +233,7 @@ use crate::message_info::{
 };
 use crate::refresh::{Origin, forget_saved_state, settle_origin};
 use crate::summary::{remove_settled_row, summary_origin};
-use crate::synchronize::push_row;
+use crate::synchronize::{one_change_can_cause, push_row, push_rows, unsent};
 
 /// Installs the filing vfunc of the folder on a class whose first member is a
 /// `CamelFolderClass`.
@@ -360,7 +362,14 @@ unsafe extern "C" fn transfer_messages_to_sync(
             let mut changes = Changes::new();
             let mut arrivals = Changes::new();
             let mut failure = None;
+            let limit = parent_store(source).map_or(1, |store| store.changes_per_request());
+            let mut together = Vec::new().into_iter();
             for (index, uid) in uids.iter().enumerate() {
+                if index % limit == 0 {
+                    let batch = &uids[index..uids.len().min(index + limit)];
+                    together = file_together(source, summary, batch, &filing, moving).into_iter();
+                }
+                let filed_together = together.next().flatten();
                 // A NULL slot in Camel's own array never happens in practice
                 // (see `uid_list`'s doc). There is no uid to file, so this
                 // slot stays unreported, the same as a message this loop
@@ -398,7 +407,10 @@ unsafe extern "C" fn transfer_messages_to_sync(
                     }
                 };
                 let uid = uploaded.as_deref().unwrap_or(uid);
-                let filed = file_message(source, summary, uid, &filing, moving);
+                let filed = match filed_together {
+                    Some(filed) => filed,
+                    None => file_message(source, summary, uid, &filing, moving),
+                };
                 // A message that is not on the server is also not in this
                 // folder, for a copy and for a move. A queued filing stays in
                 // this folder until `synchronize_sync`'s walk confirms it:
@@ -558,9 +570,89 @@ enum Filed {
     /// account. Only this row carries the filing: the destination folder
     /// gets no row, because the message has no id in that account yet.
     Held,
-    /// The uid is not valid text, or the row is already gone (a concurrent
-    /// refresh removed it): neither landed nor failed.
+    /// The uid is not valid text, the row is already gone (a concurrent
+    /// refresh removed it), or a different message of the same request reports
+    /// the failure of that request: neither landed nor failed.
     NoOp,
+}
+
+/// Files the rows of `uids` that need no other step first, with one request.
+///
+/// The result has one entry for each of `uids`. `None` means that the message
+/// must go alone, through [`file_message`]:
+///
+/// - The row waits for its upload or for an earlier filing.
+/// - A move, and the server did not take the unsaved flags of the row.
+/// - There is no connection, so the filing must be queued.
+/// - The server refused the full request, and one message can be the reason.
+///
+/// # Safety
+///
+/// `folder` must point at a live `JmapFolder` and `summary` at its summary.
+unsafe fn file_together(
+    folder: *mut CamelFolder,
+    summary: *mut CamelFolderSummary,
+    uids: &[Option<CString>],
+    filing: &Filing,
+    moving: bool,
+) -> Vec<Option<Result<Filed, StoreError>>> {
+    let mut answers: Vec<_> = uids.iter().map(|_| None).collect();
+    // SAFETY: the contract above.
+    let Some(store) = (unsafe { parent_store(folder) }) else {
+        return answers;
+    };
+    if uids.len() < 2 || filing.other_account().is_some() {
+        return answers;
+    }
+    if moving {
+        let rows: Vec<CString> = uids.iter().flatten().cloned().collect();
+        // SAFETY: the contract above.
+        for problem in unsafe { push_rows(folder, summary, &rows) } {
+            tracing::debug!(%problem, "a move waits for the flags of its message");
+        }
+    }
+    let ready = |uid: &CStr| {
+        // SAFETY: the contract above. `Owned` releases the reference of the row.
+        let info = unsafe { Owned::from_raw(camel_folder_summary_get(summary, uid.as_ptr())) };
+        // SAFETY: `info` is a live row for as long as this closure holds it.
+        let waits = info.is_some_and(|info| unsafe {
+            pending_append(info.as_ptr()).is_some() || pending_filing(info.as_ptr()).is_some()
+        });
+        // SAFETY: the contract above.
+        !waits && (!moving || unsafe { unsent(folder, summary, uid) }.is_none())
+    };
+    let (slots, ids): (Vec<usize>, Vec<Id>) = uids
+        .iter()
+        .enumerate()
+        .filter_map(|(slot, uid)| {
+            let uid = uid.as_deref()?;
+            let text = uid.to_str().ok()?;
+            ready(uid).then(|| (slot, Id::new(text)))
+        })
+        .unzip();
+    if ids.len() < 2 {
+        return answers;
+    }
+    // SAFETY: the contract above.
+    let owner = unsafe { JmapFolder::borrow(folder) }.and_then(JmapFolder::owner);
+    match store.file_messages(&ids, owner.as_ref(), filing) {
+        Ok(outcomes) => {
+            for (slot, outcome) in std::iter::zip(slots, outcomes) {
+                answers[slot] = Some(outcome.map(|()| Filed::Landed));
+            }
+        }
+        Err(StoreError::Disconnected) => {}
+        Err(problem) if one_change_can_cause(&problem) => {
+            tracing::debug!(%problem, "the server refused the request, filing each message alone");
+        }
+        Err(problem) => {
+            for slot in &slots {
+                answers[*slot] = Some(Ok(Filed::NoOp));
+            }
+            answers[slots[0]] = Some(Err(problem));
+        }
+    }
+    answers
 }
 
 /// Files one message, and returns what happened.

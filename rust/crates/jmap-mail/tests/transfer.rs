@@ -61,10 +61,9 @@
 //! *list*: whatever the user had selected when dragging. Three claims in
 //! this file need more than one message:
 //!
-//! - **The walk sends one request per uid, and it finishes.** This is the
-//!   module's own design: one request per message, not one per transfer. A
-//!   message destroyed by another client must not block the rest of the
-//!   selection.
+//! - **The walk files each message that it can.** One request files many
+//!   messages, and the server answers for each. A message destroyed by
+//!   another client must not block the rest of the selection.
 //!   [`a_message_that_is_gone_does_not_hold_up_the_rest_of_the_selection`]
 //!   checks that the second message still moves after the first one fails.
 //! - **The out-parameter's slots match the input list by position.** Camel
@@ -163,7 +162,7 @@ impl Fixture {
     }
 
     /// Two messages, for the tests about a selection rather than a single
-    /// message: the walk sends one request per uid, the out-parameter's
+    /// message: one refusal does not stop the others, the out-parameter's
     /// slots match the input list by position, and the removed rows are
     /// announced together.
     fn selection() -> Self {
@@ -1856,6 +1855,43 @@ fn a_second_filing_after_the_upload_sends_the_waiting_copy_first() {
     }
 }
 
+/// One request files the plain messages of a selection. A message that waits
+/// for its upload, or for an earlier copy, needs that step first.
+#[test]
+fn a_selection_with_a_waiting_message_sends_what_waits_first() {
+    for uploaded in [false, true] {
+        let fixture = Fixture::start();
+        let projects = open(&fixture.account, "Projects");
+        let mut expected = BTreeMap::from([(fixture.projects_id.clone(), true)]);
+        let waiting = if uploaded {
+            expected.insert(fixture.archive_id.clone(), true);
+            upload_with_an_unsent_copy(&fixture)
+        } else {
+            assert!(fixture.account.jmap().drop_connection());
+            let appended = fixture.append_offline(fixture.inbox);
+            fixture.reconnect();
+            appended
+        };
+
+        fixture
+            .transfer_between(fixture.inbox, projects, &[fixture.uid(), &waiting], true)
+            .expect_ok();
+
+        assert_eq!(
+            fixture.mailboxes_on_server(fixture.uid()),
+            BTreeMap::from([(fixture.projects_id.clone(), true)])
+        );
+        assert_eq!(
+            fixture.mailboxes_of_the_upload(),
+            expected,
+            "the message waits for its copy: {uploaded}"
+        );
+        assert!(listed(fixture.inbox).is_empty());
+        // SAFETY: the reference that `open` gave this test.
+        unsafe { g_object_unref(projects.cast()) };
+    }
+}
+
 /// The same copy again asks for nothing new, so it is not refused.
 #[test]
 fn the_same_offline_copy_after_the_upload_is_not_refused() {
@@ -2834,13 +2870,9 @@ fn every_message_of_a_selection_is_filed() {
     );
 }
 
-/// The walk sends a request per uid, not one `Email/set` for the whole
-/// selection, because a message another client destroyed must not block the
-/// rest of the user's selection. One `Email/set` call carrying every update
-/// would apply as a single state change: a half-failed transfer would come
-/// back as one failure with no way to say which messages moved. A walk that
-/// stopped at the first error would also leave later messages unmoved for a
-/// reason unrelated to them.
+/// One `Email/set` files the whole selection, and the server answers for each
+/// message (RFC 8620 §5.3). A message another client destroyed must not block
+/// the rest of the user's selection.
 ///
 /// The transfer is still reported as failed, because one of the messages
 /// the user asked about did not move.
