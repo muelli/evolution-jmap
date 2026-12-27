@@ -7,6 +7,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 ## 0.8.3 (unreleased)
 
+- A draft or another message that you saved into a folder while offline did
+  not open before it was on the server. Now it opens, also offline.
 - When you saved a message into a folder while offline, and moved it to
   another folder before the reconnect, the message went into the Trash. Now
   it goes into the folder that you moved it to. A copy made while offline

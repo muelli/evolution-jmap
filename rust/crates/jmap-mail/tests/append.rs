@@ -373,6 +373,31 @@ impl Fixture {
         }
     }
 
+    /// The subject of the message that opens for `uid`, or the error text.
+    /// Through the pointer in the class, so that no reconnect comes first.
+    fn opened(&self, uid: &str) -> Result<String, String> {
+        let uid = CString::new(uid).expect("a uid with no NUL");
+        let mut error: *mut GError = ptr::null_mut();
+        // SAFETY: a live folder of the class, a NUL-terminated uid, and an error
+        // that is writable and currently NULL. This function owns the results.
+        unsafe {
+            let class = g_type_class_ref(folder_type()).cast::<CamelFolderClass>();
+            let vfunc = (*class)
+                .get_message_sync
+                .expect("the folder cannot open messages");
+            let message = vfunc(self.archive, uid.as_ptr(), ptr::null_mut(), &mut error);
+            g_type_class_unref(class.cast());
+            if message.is_null() {
+                return Err(Appended::new(GFALSE, ptr::null_mut(), error).message());
+            }
+            let subject = camel_mime_message_get_subject(message);
+            assert!(!subject.is_null(), "the message that opened has no subject");
+            let subject = CStr::from_ptr(subject).to_string_lossy().into_owned();
+            g_object_unref(message.cast());
+            Ok(subject)
+        }
+    }
+
     /// Through Camel's own wrapper, the way Evolution's generic reconnect
     /// flush calls it on every open folder.
     fn synchronize(&self) -> (bool, *mut GError) {
@@ -807,6 +832,21 @@ fn appending_to_a_folder_of_a_disconnected_account_is_queued_and_shown_locally()
         Some(fixture.archive_id.clone()),
         "the queued row must remember which mailbox the append is bound for"
     );
+}
+
+#[test]
+fn a_queued_append_opens_before_its_upload() {
+    let fixture = Fixture::start();
+    fixture.account.jmap().drop_connection();
+    let appended = fixture.append_straight(&Message::parsed(MESSAGE), ptr::null_mut());
+    appended.expect_ok();
+    let uid = appended.reported().expect("a queued append reports a uid");
+
+    assert_eq!(fixture.opened(&uid).as_deref(), Ok("Lunch?"), "offline");
+
+    // The row waits for the next synchronise, so the server has no such message.
+    fixture.reconnect();
+    assert_eq!(fixture.opened(&uid).as_deref(), Ok("Lunch?"), "online");
 }
 
 /// Going offline normally lets a queued append succeed locally
