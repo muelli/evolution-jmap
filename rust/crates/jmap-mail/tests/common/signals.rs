@@ -24,6 +24,7 @@
 use std::cell::RefCell;
 use std::ffi::CStr;
 use std::ptr;
+use std::time::{Duration, Instant};
 
 use eds_sys::{
     CamelFolder, CamelFolderChangeInfo, CamelFolderInfo, CamelFolderInfoFlags, CamelService,
@@ -36,7 +37,7 @@ use glib_sys::{
     g_main_context_pop_thread_default, g_main_context_push_thread_default, g_main_context_unref,
     gchar, gpointer,
 };
-use gobject_sys::{g_object_unref, g_signal_connect_data};
+use gobject_sys::{g_object_add_weak_pointer, g_object_unref, g_signal_connect_data};
 use jmap_backend_core::callback::{CHandler, gcallback};
 
 /// A main context owned by this test, pushed as the thread default for as long
@@ -148,6 +149,27 @@ unsafe extern "C" fn on_changed(
         }
     };
     EMISSIONS.with(|seen| seen.borrow_mut().push(emission));
+}
+
+/// Drops the last reference of `folder`, so that the next open makes a new
+/// folder from the disk. The idle calls of Camel hold references until the
+/// main loop of `context` runs. Push `context` before the account opens: on
+/// the global context, one test releases the folders of another test.
+pub fn close(context: &Context, folder: *mut CamelFolder) {
+    let mut alive: gpointer = folder.cast();
+    // SAFETY: a live folder whose reference this function takes. `alive` stays
+    // in place until the weak pointer is gone or removed.
+    unsafe {
+        g_object_add_weak_pointer(folder.cast(), &mut alive);
+        g_object_unref(folder.cast());
+        // A push thread can hold a reference for a short time.
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !ptr::addr_of!(alive).read_volatile().is_null() && Instant::now() < deadline {
+            context.pump();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+    assert!(alive.is_null(), "the folder is still open");
 }
 
 /// Everything the folder has announced since [`watch`], after giving the

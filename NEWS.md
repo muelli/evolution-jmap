@@ -169,6 +169,11 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   at the end of the undo time, for example offline, it came back with no
   message. Now it stays deleted, and Evolution deletes it on the server at the
   next login.
+- When you emptied the trash while offline, nothing was deleted, also not
+  after the reconnect, and no message told you. The same was true for an
+  expunge in an account with no trash folder. Now the messages go away in
+  the list at once, and on the server after the reconnect. A message that
+  you undelete or move out of the trash before that stays.
 
 ## 0.8.2 (unreleased)
 

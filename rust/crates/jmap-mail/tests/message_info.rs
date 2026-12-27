@@ -1698,7 +1698,7 @@ fn the_blob_id_survives_a_trip_through_the_summary_database() {
     let older = info_of(&row("Em0044"));
 
     // SAFETY: as in the thread id test. `older` reads the same record with the
-    // last column cut off, so the cut string must outlive its load.
+    // last two columns cut off, so the cut string must outlive its load.
     unsafe {
         let mut record: CamelSummaryMessageRecord = std::mem::zeroed();
         let bdata = g_string_new(ptr::null());
@@ -1716,8 +1716,8 @@ fn the_blob_id_survives_a_trip_through_the_summary_database() {
 
         let whole = std::ffi::CStr::from_ptr(record.bdata).to_str().unwrap();
         let cut = whole
-            .strip_suffix(" 1 5-G-1 2")
-            .expect("the column is last");
+            .strip_suffix(" 1 5-G-1 2 0")
+            .expect("only the removal column comes after the blob id");
         let cut = std::ffi::CString::new(cut).unwrap();
         record.bdata = cut.as_ptr().cast_mut();
         let mut cursor = record.bdata;

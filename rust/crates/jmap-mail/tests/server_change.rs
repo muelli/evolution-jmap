@@ -13,11 +13,10 @@ mod common;
 
 use std::ffi::{CStr, CString};
 use std::ptr;
-use std::time::{Duration, Instant};
 
 use common::Account;
 use common::array::StringArray;
-use common::signals::Context;
+use common::signals::{Context, close};
 use common::summary_db::sql;
 use common::sync_against;
 use eds_sys::{
@@ -32,11 +31,9 @@ use eds_sys::{
 };
 use glib_sys::{
     GError, GFALSE, GPtrArray, GTRUE, g_clear_error, g_error_free, g_free, g_ptr_array_unref,
-    gpointer, gssize,
+    gssize,
 };
-use gobject_sys::{
-    g_object_add_weak_pointer, g_object_unref, g_type_class_ref, g_type_class_unref,
-};
+use gobject_sys::{g_object_unref, g_type_class_ref, g_type_class_unref};
 use jmap_mail::folder::folder_type;
 use jmap_mail::search_body::search_body_sync;
 use jmap_mail::summary::clear_summary_state;
@@ -799,27 +796,6 @@ fn synchronize(folder: *mut CamelFolder) -> bool {
     unsafe {
         camel_folder_synchronize_sync(folder, GFALSE, ptr::null_mut(), ptr::null_mut()) != GFALSE
     }
-}
-
-/// Drops the last reference of `folder`, so that the next open makes a new
-/// folder from the disk. The idle calls of Camel hold references until the
-/// main loop of `context` runs. Push `context` before the account opens: on
-/// the global context, one test releases the folders of another test.
-fn close(context: &Context, folder: *mut CamelFolder) {
-    let mut alive: gpointer = folder.cast();
-    // SAFETY: a live folder whose reference this function takes. `alive` stays
-    // in place until the weak pointer is gone or removed.
-    unsafe {
-        g_object_add_weak_pointer(folder.cast(), &mut alive);
-        g_object_unref(folder.cast());
-        // A push thread can hold a reference for a short time.
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while !ptr::addr_of!(alive).read_volatile().is_null() && Instant::now() < deadline {
-            context.pump();
-            std::thread::sleep(Duration::from_millis(1));
-        }
-    }
-    assert!(alive.is_null(), "the folder is still open");
 }
 
 /// Saves a message in the inbox with no connection, connects a server that

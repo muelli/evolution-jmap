@@ -52,7 +52,7 @@ use std::ptr;
 
 use common::Account;
 use common::array::StringArray;
-use common::signals::{Context, emissions, watch};
+use common::signals::{Context, close, emissions, watch};
 use common::sync_against;
 use eds_sys::compat::{summary_dup_uids, summary_free_uids};
 use eds_sys::{
@@ -297,6 +297,19 @@ impl Fixture {
         let mut mailboxes = email.mailbox_ids.take().unwrap_or_default();
         mailboxes.insert(self.archive_id.clone(), true);
         email.mailbox_ids = Some(mailboxes);
+        account
+            .emails
+            .transaction(|transaction| transaction.update(uid, email));
+    }
+
+    /// Moves a message into the archive, as another client does.
+    fn file_only_into_archive(&self, uid: &Id) {
+        let account_id = self.server.account_id();
+        let state = self.server.state();
+        let mut state = state.lock().unwrap();
+        let account = state.account_mut(&account_id).unwrap();
+        let mut email = account.emails.get(uid).expect("the seeded message").clone();
+        email.mailbox_ids = Some(BTreeMap::from([(self.archive_id.clone(), true)]));
         account
             .emails
             .transaction(|transaction| transaction.update(uid, email));
@@ -871,6 +884,204 @@ fn expunging_a_folder_of_a_store_that_is_not_connected_succeeds_locally() {
     }
     // SAFETY: the reference `camel_store_get_folder_sync` handed over.
     unsafe { g_object_unref(inbox.cast()) };
+}
+
+/// Whether the row is marked deleted, so that the message list hides it.
+fn is_deleted_in(folder: *mut CamelFolder, uid: &Id) -> bool {
+    let uid = CString::new(uid.as_str()).unwrap();
+    // SAFETY: a live summary with a row for the uid, and a reference that this
+    // releases.
+    unsafe {
+        let info = camel_folder_summary_get(camel_folder_get_folder_summary(folder), uid.as_ptr());
+        assert!(!info.is_null(), "the summary has no row for {uid:?}");
+        let flags = camel_message_info_get_flags(info);
+        g_object_unref(info.cast());
+        flags & CAMEL_MESSAGE_DELETED != 0
+    }
+}
+
+fn undelete_in(folder: *mut CamelFolder, uid: &Id) {
+    let uid = CString::new(uid.as_str()).unwrap();
+    // SAFETY: as above.
+    unsafe {
+        let info = camel_folder_summary_get(camel_folder_get_folder_summary(folder), uid.as_ptr());
+        camel_message_info_set_flags(info, CAMEL_MESSAGE_DELETED, 0);
+        g_object_unref(info.cast());
+    }
+}
+
+#[test]
+fn a_trash_emptied_offline_is_emptied_on_the_server_later() {
+    let fixture = Fixture::with_trash();
+    let old = fixture.seed_into_trash("Old news");
+    let older = fixture.seed_into_trash("Older news");
+    let trash = fixture.open_trash();
+    assert!(fixture._account.jmap().drop_connection());
+
+    expunge_of(trash.0).expect_ok();
+
+    assert!(is_deleted_in(trash.0, &old), "the user sees an empty trash");
+    assert!(is_deleted_in(trash.0, &older));
+    assert!(fixture.holds(&old));
+    let later = fixture.seed_into_trash("Not seen by the user");
+
+    fixture.reconnect();
+    synchronize_of(trash.0, false).expect_ok();
+
+    assert!(!fixture.holds(&old), "Empty Trash was lost");
+    assert!(!fixture.holds(&older), "Empty Trash was lost");
+    assert!(
+        fixture.holds(&later),
+        "the user did not remove this message"
+    );
+}
+
+#[test]
+fn a_trash_emptied_offline_and_closed_is_emptied_at_its_next_refresh() {
+    // "Empty Trash" opens the trash only for the call. No synchronisation
+    // walks a closed folder after the reconnect.
+    let context = Context::push();
+    let fixture = Fixture::with_trash();
+    let old = fixture.seed_into_trash("Old news");
+    let trash = fixture.open_trash();
+    save_summary(trash.0);
+    assert!(fixture._account.jmap().drop_connection());
+    expunge_of(trash.0).expect_ok();
+    close(&context, trash.0);
+    std::mem::forget(trash);
+    fixture.reconnect();
+    assert!(fixture.holds(&old));
+
+    let trash = fixture.open_trash();
+
+    assert!(!fixture.holds(&old), "Empty Trash was lost");
+    assert_eq!(rows_of(trash.0), 0);
+}
+
+#[test]
+fn an_offline_expunge_with_no_trash_mailbox_goes_out_later() {
+    let fixture = Fixture::start();
+    fixture.mark_deleted(fixture.uid());
+    assert!(fixture._account.jmap().drop_connection());
+    fixture.expunge().expect_ok();
+    fixture.reconnect();
+    fixture.mark_deleted(fixture.second());
+
+    fixture.synchronize(false).expect_ok();
+
+    assert!(!fixture.holds(fixture.uid()), "the expunge was lost");
+    assert!(
+        fixture.holds(fixture.second()),
+        "a delete with no expunge destroys nothing"
+    );
+}
+
+#[test]
+fn an_offline_expunge_outside_the_trash_never_destroys() {
+    // The user expected to find the message in the trash. The mailbox loses
+    // its `trash` role before the reconnect.
+    let fixture = Fixture::with_trash();
+    fixture.mark_deleted(fixture.uid());
+    assert!(fixture._account.jmap().drop_connection());
+    fixture.expunge().expect_ok();
+    {
+        let account_id = fixture.server.account_id();
+        let state = fixture.server.state();
+        let mut state = state.lock().unwrap();
+        let account = state.account_mut(&account_id).unwrap();
+        account.mailboxes.transaction(|mailboxes| {
+            let mut trash = mailboxes.get(fixture.trash_id()).unwrap().clone();
+            trash.role = None;
+            assert!(mailboxes.update(fixture.trash_id(), trash));
+        });
+    }
+    fixture.reconnect();
+
+    fixture.synchronize(false).expect_ok();
+
+    assert!(fixture.holds(fixture.uid()));
+}
+
+#[test]
+fn an_undelete_takes_an_offline_empty_trash_back() {
+    let fixture = Fixture::with_trash();
+    let kept = fixture.seed_into_trash("Kept");
+    let deleted_again = fixture.seed_into_trash("Deleted again");
+    let trash = fixture.open_trash();
+    assert!(fixture._account.jmap().drop_connection());
+    expunge_of(trash.0).expect_ok();
+    undelete_in(trash.0, &kept);
+    undelete_in(trash.0, &deleted_again);
+    mark_deleted_in(trash.0, &deleted_again);
+    fixture.reconnect();
+
+    synchronize_of(trash.0, false).expect_ok();
+    refresh(trash.0);
+
+    assert!(fixture.holds(&kept));
+    assert!(
+        fixture.holds(&deleted_again),
+        "a delete after the undelete is no request to empty the trash"
+    );
+}
+
+#[test]
+fn a_move_out_of_a_trash_emptied_offline_wins() {
+    let fixture = Fixture::with_trash();
+    let rescued = fixture.seed_into_trash("Rescued");
+    let trash = fixture.open_trash();
+    assert!(fixture._account.jmap().drop_connection());
+    expunge_of(trash.0).expect_ok();
+    let uids = StringArray::of(&[rescued.as_str()]);
+    let mut error: *mut GError = ptr::null_mut();
+    // SAFETY: two live folders of ours, a uid array that outlives the call,
+    // no out-parameter for the new uids, and a writable error that is NULL.
+    let queued = unsafe {
+        camel_folder_transfer_messages_to_sync(
+            trash.0,
+            uids.as_ptr(),
+            fixture.inbox,
+            GTRUE,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            &mut error,
+        )
+    };
+    Expunged::new(queued, error).expect_ok();
+    fixture.reconnect();
+
+    synchronize_of(trash.0, false).expect_ok();
+    synchronize_of(fixture.inbox, false).expect_ok();
+    refresh(fixture.inbox);
+
+    assert_eq!(
+        fixture
+            .mailboxes_on_server(&rescued)
+            .keys()
+            .collect::<Vec<_>>(),
+        vec![fixture.inbox_id()],
+    );
+}
+
+#[test]
+fn an_offline_empty_trash_keeps_a_message_that_another_client_rescued() {
+    let fixture = Fixture::with_trash();
+    let rescued = fixture.seed_into_trash("Rescued");
+    let trash = fixture.open_trash();
+    assert!(fixture._account.jmap().drop_connection());
+    expunge_of(trash.0).expect_ok();
+    fixture.file_only_into_archive(&rescued);
+    fixture.reconnect();
+
+    synchronize_of(trash.0, false).expect_ok();
+
+    assert_eq!(
+        fixture
+            .mailboxes_on_server(&rescued)
+            .keys()
+            .collect::<Vec<_>>(),
+        vec![&fixture.archive_id],
+    );
 }
 
 #[test]

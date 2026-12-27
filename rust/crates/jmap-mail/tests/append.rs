@@ -1536,6 +1536,38 @@ fn a_deleted_append_known_as_too_large_leaves_with_no_request() {
     assert_eq!(requests(), before, "the server was asked about a local uid");
 }
 
+/// The expunge waits for the connection together with the upload.
+#[test]
+fn a_queued_append_that_was_expunged_offline_does_not_stay_on_the_server() {
+    let fixture = Fixture::start();
+    fixture.account.jmap().drop_connection();
+    let appended = fixture.append_straight(&Message::parsed(MESSAGE), ptr::null_mut());
+    appended.expect_ok();
+    let local_uid = appended.reported().expect("a queued append reports a uid");
+    fixture.mark_deleted(&local_uid);
+    let mut error: *mut GError = ptr::null_mut();
+    // SAFETY: a live folder of this class, whose `expunge_sync` is set, and a
+    // writable out-parameter that is NULL. A direct call, as in
+    // `append_straight`: `camel_folder_expunge_sync` connects first.
+    let expunged = unsafe {
+        let class = g_type_class_ref(folder_type()).cast::<CamelFolderClass>();
+        let expunge = (*class).expunge_sync.expect("expunge_sync is set");
+        let expunged = expunge(fixture.archive, ptr::null_mut(), &mut error);
+        g_type_class_unref(class.cast());
+        expunged
+    };
+    assert_ne!(expunged, GFALSE);
+    fixture.reconnect();
+
+    fixture.synchronize_ok();
+
+    assert!(listed(fixture.archive).is_empty(), "the row stays");
+    assert!(
+        fixture.listing().is_empty(),
+        "the message stays on the server"
+    );
+}
+
 /// A listing that runs before the reconnect flush has replayed a queued
 /// append must not remove the queued row: it never names the synthetic uid,
 /// since the server does not have the message yet. This can happen for

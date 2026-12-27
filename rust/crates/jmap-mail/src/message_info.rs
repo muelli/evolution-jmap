@@ -117,8 +117,15 @@
 //!
 //! ## The blob of the message
 //!
-//! The last column. With the `blobId` of the listing, [`crate::message`] opens
+//! The column after the account of a filing. With the `blobId` of the listing, [`crate::message`] opens
 //! a message with one request. Without it, it asks for the id first.
+//!
+//! ## A removal that the user asked for with no connection
+//!
+//! The last column. `CAMEL_MESSAGE_DELETED` alone does not destroy a message.
+//! An "Expunge" or "Empty Trash" does. With no connection, [`crate::expunge`]
+//! records the request here ([`removal_requested`]), and a later walk sends it.
+//! An undelete takes the request back (`set_flags`).
 
 use std::borrow::Cow;
 use std::ffi::CStr;
@@ -134,9 +141,10 @@ use eds_sys::{
     camel_address_format, camel_folder_summary_info_new_from_message, camel_internet_address_add,
     camel_internet_address_new, camel_message_info_base_get_type,
     camel_message_info_dup_user_flags, camel_message_info_freeze_notifications,
-    camel_message_info_get_flags, camel_message_info_get_folder_flagged, camel_message_info_set_cc,
-    camel_message_info_set_date_received, camel_message_info_set_date_sent,
-    camel_message_info_set_dirty, camel_message_info_set_flags,
+    camel_message_info_get_flags, camel_message_info_get_folder_flagged,
+    camel_message_info_property_lock, camel_message_info_property_unlock,
+    camel_message_info_set_cc, camel_message_info_set_date_received,
+    camel_message_info_set_date_sent, camel_message_info_set_dirty, camel_message_info_set_flags,
     camel_message_info_set_folder_flagged, camel_message_info_set_from,
     camel_message_info_set_message_id, camel_message_info_set_preview, camel_message_info_set_size,
     camel_message_info_set_subject, camel_message_info_set_to, camel_message_info_set_uid,
@@ -199,11 +207,14 @@ struct RowData {
     /// because almost no row has one.
     filing: Option<Box<Filing>>,
     /// An append that [`crate::append`] could not send to the server yet
-    /// (offline), or `None` if the row carries no such append.
-    append: Option<PendingAppend>,
+    /// (offline), or `None` if the row carries no such append. Boxed, as the
+    /// filing.
+    append: Option<Box<PendingAppend>>,
     /// The `blobId` that the last listing gave, or `None` for a row from
     /// before this column.
     blob: Option<Box<str>>,
+    /// Whether the user asked for the removal of the message with no connection.
+    removal: bool,
 }
 
 impl JmapMessageInfo {
@@ -323,6 +334,7 @@ unsafe impl ObjectSubclass for JmapMessageInfo {
         class.load = Some(load);
         class.save = Some(save);
         class.clone = Some(clone);
+        class.set_flags = Some(set_flags);
     }
 
     unsafe fn instance_init(instance: *mut Self::Instance) {
@@ -612,6 +624,52 @@ pub(crate) unsafe fn drop_pending_filing(info: *mut CamelMessageInfo) -> bool {
     }
 }
 
+/// Whether the row holds a removal that [`crate::expunge`] could not send.
+///
+/// # Safety
+///
+/// `info` must be NULL or point at a live `CamelMessageInfo`.
+pub unsafe fn removal_requested(info: *mut CamelMessageInfo) -> bool {
+    // SAFETY: the contract above, and `borrow` checks the type.
+    let row = unsafe { JmapMessageInfo::borrow(info) };
+    row.and_then(JmapMessageInfo::data)
+        .is_some_and(|data| data.removal)
+}
+
+/// Records that the user asked for the removal of a row that is marked
+/// deleted. Returns whether the row holds a new request.
+///
+/// # Safety
+///
+/// `info` must point at a live `CamelMessageInfo`.
+pub(crate) unsafe fn request_removal(info: *mut CamelMessageInfo) -> bool {
+    // SAFETY: the contract above. The lock is recursive. It stops an undelete
+    // between the read of the mark and the write of the request.
+    unsafe {
+        camel_message_info_property_lock(info);
+        let deleted = camel_message_info_get_flags(info) & CAMEL_MESSAGE_DELETED != 0;
+        let new = deleted && !removal_requested(info) && set_removal(info, true);
+        camel_message_info_property_unlock(info);
+        if new {
+            camel_message_info_set_dirty(info, GTRUE);
+        }
+        new
+    }
+}
+
+/// Writes the removal column. Returns `false` for a row of a different type.
+///
+/// # Safety
+///
+/// `info` must be NULL or point at a live `CamelMessageInfo`.
+unsafe fn set_removal(info: *mut CamelMessageInfo, removal: bool) -> bool {
+    // SAFETY: the contract above, and `borrow` checks the type.
+    let row = unsafe { JmapMessageInfo::borrow(info) };
+    row.and_then(JmapMessageInfo::data)
+        .map(|mut data| data.removal = removal)
+        .is_some()
+}
+
 /// The append that [`crate::append`] could not send while offline, if the
 /// row carries one, or `None` if this provider did not build the row or the
 /// row has no pending append.
@@ -622,7 +680,7 @@ pub(crate) unsafe fn drop_pending_filing(info: *mut CamelMessageInfo) -> bool {
 pub unsafe fn pending_append(info: *mut CamelMessageInfo) -> Option<PendingAppend> {
     // SAFETY: the contract above, and `borrow` checks the type.
     let row = unsafe { JmapMessageInfo::borrow(info) }?;
-    row.data()?.append.clone()
+    row.data()?.append.as_deref().cloned()
 }
 
 /// Records the append that a message could not send while offline, or clears
@@ -644,7 +702,7 @@ pub(crate) unsafe fn set_pending_append(
         return;
     };
     if let Some(mut data) = row.data() {
-        data.append = append;
+        data.append = append.map(Box::new);
     }
 }
 
@@ -861,6 +919,12 @@ unsafe extern "C" fn save(
                 None => camel_util_bdata_put_number(bdata, 0),
             }
         }
+
+        // SAFETY: as above. 1 for a removal that waits, 0 for none.
+        unsafe {
+            let removal = removal_requested(info.cast_mut());
+            camel_util_bdata_put_number(bdata, i64::from(removal));
+        }
         GTRUE
     })
 }
@@ -977,9 +1041,13 @@ unsafe extern "C" fn load(
         // SAFETY: `info` is a row of this type, because of the guard above.
         unsafe { set_pending_filing(info, filing) };
 
-        // SAFETY: the cursor is after all other columns, where `save` wrote the
-        // blob id. A row from before this column has no data there.
+        // SAFETY: the cursor is after the other-account column, where `save`
+        // wrote the blob id. A row from before this column has no data there.
         unsafe { set_server_blob_id(info, read_id_column(cursor).as_ref()) };
+
+        // SAFETY: the cursor is after all other columns. A row from before the
+        // removal column has no data there, and 0 is the default.
+        unsafe { set_removal(info, camel_util_bdata_get_number(cursor, 0) == 1) };
         GTRUE
     })
 }
@@ -1151,8 +1219,34 @@ unsafe extern "C" fn clone(
                 set_pending_append(copy, Some(append));
             }
             set_server_blob_id(copy, server_blob_id(info.cast_mut()).as_ref());
+            if removal_requested(info.cast_mut()) {
+                set_removal(copy, true);
+            }
         }
         copy
+    })
+}
+
+/// `CamelMessageInfoClass.set_flags`: an undelete takes a waiting removal back.
+///
+/// Without this, a message that the user undeletes and deletes again would be
+/// destroyed, although a delete alone destroys nothing.
+///
+/// # Safety
+///
+/// Camel calls this with a live row of this type, and holds its property lock.
+unsafe extern "C" fn set_flags(info: *mut CamelMessageInfo, mask: u32, set: u32) -> gboolean {
+    guard_row("set_flags", info, GFALSE, || {
+        // SAFETY: a chain-up to the `set_flags` of the parent with the
+        // arguments from Camel.
+        let changed = unsafe { parent_class() }
+            .and_then(|class| class.set_flags)
+            .map_or(GFALSE, |set_flags| unsafe { set_flags(info, mask, set) });
+        if mask & !set & CAMEL_MESSAGE_DELETED != 0 {
+            // SAFETY: a live row of this type.
+            unsafe { set_removal(info, false) };
+        }
+        changed
     })
 }
 
@@ -1969,6 +2063,51 @@ mod pending_filing_tests {
             );
 
             assert_eq!(pending_filing(restored), Some(filing));
+            free_saved_strings(&mut record);
+            g_string_free(bdata, GTRUE);
+            g_object_unref(restored.cast());
+            g_object_unref(info.cast());
+        }
+    }
+
+    /// A waiting removal survives the summary database, and only an undelete
+    /// takes it back.
+    #[test]
+    fn a_waiting_removal_is_stored_until_the_undelete() {
+        let set = |info, flags| {
+            // SAFETY: `info` is a live message info this test owns.
+            unsafe { camel_message_info_set_flags(info, CAMEL_MESSAGE_DELETED, flags) };
+        };
+        // SAFETY: as the move test above.
+        unsafe {
+            let info = new_message_info(ptr::null_mut(), &row("Em0110"));
+            let restored = new_message_info(ptr::null_mut(), &row("Em0110"));
+            assert!(!request_removal(info), "the user did not delete this row");
+            set(info, CAMEL_MESSAGE_DELETED);
+            assert!(request_removal(info));
+            assert!(!request_removal(info), "the row holds the request already");
+
+            let mut record: CamelSummaryMessageRecord = std::mem::zeroed();
+            let bdata = g_string_new(ptr::null());
+            assert_ne!(
+                camel_message_info_save(info, ptr::addr_of_mut!(record), bdata),
+                GFALSE
+            );
+            record.bdata = (*bdata).str;
+            let mut cursor = record.bdata;
+            assert_ne!(
+                camel_message_info_load(restored, ptr::addr_of!(record), ptr::addr_of_mut!(cursor)),
+                GFALSE
+            );
+            assert!(removal_requested(restored));
+
+            set(restored, CAMEL_MESSAGE_DELETED);
+            assert!(removal_requested(restored));
+            set(restored, 0);
+            assert!(!removal_requested(restored));
+            set(restored, CAMEL_MESSAGE_DELETED);
+            assert!(!removal_requested(restored), "a delete is not a removal");
+
             free_saved_strings(&mut record);
             g_string_free(bdata, GTRUE);
             g_object_unref(restored.cast());

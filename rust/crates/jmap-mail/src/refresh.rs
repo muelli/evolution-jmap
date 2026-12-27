@@ -180,6 +180,7 @@ pub(crate) unsafe extern "C" fn refresh_info_sync(
             // listing then already holds them.
             if !matches!(origin, Origin::Unsettled) {
                 crate::synchronize::push_queued_keywords(folder, summary);
+                crate::expunge::send_requested_removals(folder, summary);
             }
 
             // The question this folder is in a position to ask. A summary that

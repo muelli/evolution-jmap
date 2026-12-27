@@ -912,7 +912,14 @@ main (int argc,
 		GPtrArray *uids;
 		gchar *expunge_uid;
 		CamelMessageInfo *delete_info;
+		CamelFolder *trash;
 		GError *expunge_error = NULL;
+
+		trash = camel_store_get_trash_folder_sync (store, NULL, &error);
+		if (!trash)
+			return functional_fail ("offline-expunge-trash", error);
+		if (!camel_folder_refresh_info_sync (trash, NULL, &error))
+			return functional_fail ("offline-expunge-refresh-trash", error);
 
 		inbox = camel_store_get_inbox_folder_sync (store, NULL, &error);
 		if (!inbox)
@@ -935,6 +942,12 @@ main (int argc,
 			return functional_fail ("offline-expunge-go-offline", error);
 		}
 		g_print ("went-offline=1\n");
+
+		/* An expunge of the open trash folder empties it. The user
+		 * marked none of its messages. */
+		g_print ("offline-empty-trash-succeeded=%d\n",
+			 camel_folder_expunge_sync (trash, NULL, &expunge_error) ? 1 : 0);
+		g_clear_error (&expunge_error);
 
 		delete_info = camel_folder_get_message_info (inbox, expunge_uid);
 		if (!delete_info) {
@@ -973,6 +986,7 @@ main (int argc,
 		folder_free_uids (inbox, uids);
 
 		g_free (expunge_uid);
+		g_object_unref (trash);
 		g_object_unref (inbox);
 		return 0;
 	}

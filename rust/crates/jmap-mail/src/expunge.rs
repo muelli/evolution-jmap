@@ -69,6 +69,12 @@
 //! later walk, whether the user's own or the generic reconnect flush
 //! `CamelOfflineStore` runs, finds the row again and writes the removal then.
 //!
+//! The mark alone does not destroy a message. So a walk that would destroy it
+//! also records the request on the row ([`removal_requested`]), and "Empty
+//! Trash" marks each row of the trash. An undelete takes the request back.
+//! The reconnect flush reads only open folders, and "Empty Trash" closes the
+//! trash again. Thus a refresh of the folder also sends the requests.
+//!
 //! ## A row that is `CAMEL_MESSAGE_DELETED` for a different reason
 //!
 //! [`crate::transfer`] also sets this mark, to hide the source row of a
@@ -83,10 +89,11 @@ use eds_sys::compat::{summary_dup_uids, summary_free_uids};
 use eds_sys::{
     CAMEL_MESSAGE_DELETED, CamelFolder, CamelFolderClass, CamelFolderSummary, camel_folder_changed,
     camel_folder_get_folder_summary, camel_folder_get_full_name, camel_folder_summary_get,
-    camel_message_info_get_flags,
+    camel_folder_summary_get_deleted_count, camel_folder_summary_save,
+    camel_message_info_get_flags, camel_message_info_set_flags,
 };
 use gio_sys::GCancellable;
-use glib_sys::{GError, GFALSE, GTRUE, gboolean, gchar};
+use glib_sys::{GError, GFALSE, GTRUE, g_clear_error, gboolean, gchar};
 use jmap_backend_core::cancel::observe;
 use jmap_backend_core::error::set_raw_gerror;
 use jmap_backend_core::marshal::read_string;
@@ -98,7 +105,7 @@ use jmap_proto::Id;
 use crate::changes::Changes;
 use crate::connect::StoreError;
 use crate::folder::{JmapFolder, parent_store};
-use crate::message_info::pending_filing;
+use crate::message_info::{pending_filing, removal_requested, request_removal};
 use crate::refresh::{Origin, forget_saved_state, settle_origin};
 use crate::summary::remove_settled_row;
 use crate::synchronize::one_change_can_cause;
@@ -156,8 +163,33 @@ pub(crate) enum Walk {
     /// `synchronize_sync` with `expunge` set: only the marked rows go.
     Synchronize,
     /// `synchronize_sync` without `expunge`: marked rows outside the trash move
-    /// into it. Nothing is destroyed.
+    /// into it. Only a removal that an earlier walk could not send is destroyed.
     FileInTrash,
+    /// `refresh_info_sync`: only the removals that an earlier walk could not send.
+    Requested,
+}
+
+/// Sends the removals that wait on rows, before a refresh lists the folder.
+///
+/// A row that fails keeps its request, and the refresh continues.
+///
+/// # Safety
+///
+/// `folder` must point at a live `JmapFolder`, and `summary` at its summary.
+pub(crate) unsafe fn send_requested_removals(
+    folder: *mut CamelFolder,
+    summary: *mut CamelFolderSummary,
+) {
+    // The count makes the usual refresh cheap: the walk reads each row.
+    // SAFETY: the contract above.
+    unsafe {
+        if camel_folder_summary_get_deleted_count(summary) == 0 {
+            return;
+        }
+        if let Err(problem) = expunge_folder(folder, Walk::Requested) {
+            tracing::debug!(%problem, "a removal waits");
+        }
+    }
 }
 
 /// Walks the summary and removes the marked messages.
@@ -201,9 +233,14 @@ pub(crate) unsafe fn expunge_folder(
     };
     // SAFETY: as above. `rows` copies the uids out of the Camel array before
     // the walk uses them.
-    let (marked, unmarked): (Vec<_>, Vec<_>) = unsafe { rows(summary) }
+    let (mut marked, unmarked): (Vec<_>, Vec<_>) = unsafe { rows(summary) }
         .into_iter()
         .partition(|(_, expunge)| *expunge);
+    // SAFETY: a live summary and a NUL-terminated uid.
+    let requested = |uid: &CStr| unsafe { is_requested(summary, uid) };
+    if walk == Walk::Requested {
+        marked.retain(|(uid, _)| requested(uid));
+    }
     if marked.is_empty() && walk != Walk::Expunge {
         // Evolution synchronises each folder when it closes it. This case
         // must make no request.
@@ -229,9 +266,11 @@ pub(crate) unsafe fn expunge_folder(
     }
     .map(|trash| trash.id.clone());
     let in_trash = trash.as_ref() == Some(&mailbox);
+    let destroys = trash.is_none() || in_trash;
+    // A mark with no request does not destroy a message.
+    let only_requested = destroys && matches!(walk, Walk::FileInTrash | Walk::Requested);
     let work = match walk {
         Walk::Expunge if in_trash => marked.into_iter().chain(unmarked).collect(),
-        Walk::FileInTrash if trash.is_none() || in_trash => return Ok(()),
         _ => marked,
     };
     let move_into = trash.filter(|_| !in_trash);
@@ -241,7 +280,14 @@ pub(crate) unsafe fn expunge_folder(
     // The user can undelete or move a row during an earlier request.
     let wanted = |uid: &CStr, marked: bool| {
         // SAFETY: a live summary and a NUL-terminated uid.
-        !marked || unsafe { user_deletion(summary, uid.as_ptr()) } == Some(true)
+        !marked
+            || unsafe { user_deletion(summary, uid.as_ptr()) } == Some(true)
+                && (!only_requested || requested(uid))
+    };
+    let mut waiting = false;
+    let mut wait = |uid: &CStr, marked: bool| {
+        // SAFETY: a live summary and a NUL-terminated uid.
+        waiting |= destroys && unsafe { send_later(summary, uid, marked) };
     };
     let limit = store.changes_per_request();
     let mut work = work.into_iter();
@@ -262,9 +308,13 @@ pub(crate) unsafe fn expunge_folder(
                 batch.push((Id::new(text), marked));
                 continue;
             }
+            if !store.is_connected() {
+                wait(&uid, marked);
+                continue;
+            }
             // The server does not know a message that waits for its upload.
             // SAFETY: a live summary and a NUL-terminated uid.
-            if store.is_connected() && unsafe { remove_settled_row(summary, &uid) } {
+            if unsafe { remove_settled_row(summary, &uid) } {
                 changes.remove(text);
                 // SAFETY: `folder` is live by the contract above.
                 let queue = unsafe { JmapFolder::borrow(folder) }
@@ -277,6 +327,7 @@ pub(crate) unsafe fn expunge_folder(
         if batch.is_empty() {
             break;
         }
+        let is_marked = |uid: &Id| batch.iter().any(|(other, marked)| other == uid && *marked);
         let mut settle = |uid: &Id, gone: Result<(), StoreError>| match gone {
             // The message left this mailbox, or the account has no such message.
             // In both cases the folder does not contain it, so remove the row.
@@ -297,23 +348,20 @@ pub(crate) unsafe fn expunge_folder(
                     changes.remove(uid.as_str());
                 }
             }
-            // Offline: there is no connection to write the removal to. The row
-            // stays marked deleted, the same durable local record that made
-            // this walk read the full summary instead of a changed list (the
-            // module doc above). The next walk here, whether the user's own
-            // or `synchronize_sync`'s automatic reconnect flush, finds the row
-            // again and writes the removal then. This is not a failure: the
-            // user's Expunge or Empty Trash succeeds locally, the same as a
-            // keyword change left for later.
-            Err(StoreError::Disconnected) => {}
+            // Offline: the row keeps its removal for a later walk (the module
+            // doc). This is not a failure: the user's Expunge or Empty Trash
+            // succeeds locally, the same as a keyword change left for later.
+            Err(StoreError::Disconnected) => {
+                if let Ok(row) = CString::new(uid.as_str()) {
+                    wait(&row, is_marked(uid));
+                }
+            }
             Err(problem) => {
                 failure.get_or_insert(problem);
             }
         };
-        let still_wanted = |uid: &Id| {
-            let marked = batch.iter().any(|(other, marked)| other == uid && *marked);
-            CString::new(uid.as_str()).is_ok_and(|uid| wanted(&uid, marked))
-        };
+        let still_wanted =
+            |uid: &Id| CString::new(uid.as_str()).is_ok_and(|row| wanted(&row, is_marked(uid)));
         let uids: Vec<Id> = batch.iter().map(|(uid, _)| uid.clone()).collect();
         let (trash, owner) = (move_into.as_ref(), owner.as_ref());
         match store.remove_messages(&uids, &mailbox, trash, owner, still_wanted) {
@@ -334,8 +382,23 @@ pub(crate) unsafe fn expunge_folder(
                     settle(uid, gone);
                 }
             }
+            Err(StoreError::Disconnected) => {
+                for uid in &uids {
+                    settle(uid, Err(StoreError::Disconnected));
+                }
+            }
             // One error for the full request: each row stays.
             Err(problem) => settle(&uids[0], Err(problem)),
+        }
+    }
+
+    // A crash before the next save would lose a removal that the user sees.
+    if waiting {
+        let mut save_error: *mut GError = std::ptr::null_mut();
+        // SAFETY: a live summary, and an out-parameter that is NULL.
+        unsafe {
+            camel_folder_summary_save(summary, &mut save_error);
+            g_clear_error(&mut save_error);
         }
     }
 
@@ -409,6 +472,45 @@ unsafe fn user_deletion(summary: *mut CamelFolderSummary, uid: *const gchar) -> 
             return None;
         }
         Some(camel_message_info_get_flags(info.as_ptr()) & CAMEL_MESSAGE_DELETED != 0)
+    }
+}
+
+/// Whether the row for `uid` holds a removal that waits for a connection.
+///
+/// # Safety
+///
+/// `summary` must point at a live `CamelFolderSummary`.
+unsafe fn is_requested(summary: *mut CamelFolderSummary, uid: &CStr) -> bool {
+    // SAFETY: the contract above. `Owned` releases the reference of the row.
+    unsafe {
+        Owned::from_raw(camel_folder_summary_get(summary, uid.as_ptr()))
+            .is_some_and(|info| removal_requested(info.as_ptr()))
+    }
+}
+
+/// Keeps the removal of the row for a later walk. Returns whether the row
+/// holds a new request.
+///
+/// `marked` tells that the user marked the row. Such a row gets no new mark,
+/// because the user can undelete it at any time. "Empty Trash" marks the others.
+///
+/// # Safety
+///
+/// `summary` must point at a live `CamelFolderSummary`.
+unsafe fn send_later(summary: *mut CamelFolderSummary, uid: &CStr, marked: bool) -> bool {
+    // SAFETY: the contract above. `Owned` releases the reference of the row.
+    unsafe {
+        let Some(info) = Owned::from_raw(camel_folder_summary_get(summary, uid.as_ptr())) else {
+            return false;
+        };
+        if !marked {
+            camel_message_info_set_flags(
+                info.as_ptr(),
+                CAMEL_MESSAGE_DELETED,
+                CAMEL_MESSAGE_DELETED,
+            );
+        }
+        request_removal(info.as_ptr())
     }
 }
 
