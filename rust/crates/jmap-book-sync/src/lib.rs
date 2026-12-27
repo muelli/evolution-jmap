@@ -645,7 +645,7 @@ impl CreateAttempt {
 
 /// A `UID` that EDS gives a new contact: `e_util_generate_uid()` (40 hex digits)
 /// from `EBookMetaBackend`, or `pas-id-` and one from the file backend.
-fn is_eds_local_uid(uid: &str) -> bool {
+pub fn is_eds_local_uid(uid: &str) -> bool {
     uid.starts_with("pas-id-") || (uid.len() == 40 && uid.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 

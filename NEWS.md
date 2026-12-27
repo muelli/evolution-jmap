@@ -174,6 +174,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   expunge in an account with no trash folder. Now the messages go away in
   the list at once, and on the server after the reconnect. A message that
   you undelete or move out of the trash before that stays.
+- When you made a contact offline and put it into a contact list before the
+  reconnect, the list kept only its name and address, or the save of the list
+  failed. Now the contact is a member of the list.
 
 ## 0.8.2 (unreleased)
 

@@ -10,29 +10,29 @@ use std::ops::Deref;
 use std::path::Path;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock, RwLock};
+use std::sync::{Mutex, MutexGuard, OnceLock, RwLock};
 use std::time::Duration;
 
 use eds_sys::{
     E_CACHE_IS_ONLINE, E_CACHE_LOCK_WRITE, E_CACHE_UNLOCK_COMMIT,
-    E_CLIENT_ERROR_REPOSITORY_OFFLINE, E_CONTACT_ADDRESS, E_CONTACT_ADDRESS_HOME,
-    E_CONTACT_ADDRESS_LABEL_HOME, E_CONTACT_ADDRESS_LABEL_OTHER, E_CONTACT_ADDRESS_LABEL_WORK,
-    E_CONTACT_ADDRESS_OTHER, E_CONTACT_ADDRESS_WORK, E_CONTACT_ANNIVERSARY, E_CONTACT_ASSISTANT,
-    E_CONTACT_BIRTH_DATE, E_CONTACT_BLOG_URL, E_CONTACT_CALENDAR_URI, E_CONTACT_CATEGORIES,
-    E_CONTACT_CATEGORY_LIST, E_CONTACT_EMAIL, E_CONTACT_EMAIL_1, E_CONTACT_EMAIL_2,
-    E_CONTACT_EMAIL_3, E_CONTACT_EMAIL_4, E_CONTACT_FAMILY_NAME, E_CONTACT_FILE_AS,
-    E_CONTACT_FREEBUSY_URL, E_CONTACT_FULL_NAME, E_CONTACT_GIVEN_NAME, E_CONTACT_HOMEPAGE_URL,
-    E_CONTACT_IM_AIM, E_CONTACT_IM_AIM_HOME_1, E_CONTACT_IM_AIM_HOME_2, E_CONTACT_IM_AIM_HOME_3,
-    E_CONTACT_IM_AIM_WORK_1, E_CONTACT_IM_AIM_WORK_2, E_CONTACT_IM_AIM_WORK_3,
-    E_CONTACT_IM_GADUGADU, E_CONTACT_IM_GADUGADU_HOME_1, E_CONTACT_IM_GADUGADU_HOME_2,
-    E_CONTACT_IM_GADUGADU_HOME_3, E_CONTACT_IM_GADUGADU_WORK_1, E_CONTACT_IM_GADUGADU_WORK_2,
-    E_CONTACT_IM_GADUGADU_WORK_3, E_CONTACT_IM_GOOGLE_TALK, E_CONTACT_IM_GOOGLE_TALK_HOME_1,
-    E_CONTACT_IM_GOOGLE_TALK_HOME_2, E_CONTACT_IM_GOOGLE_TALK_HOME_3,
-    E_CONTACT_IM_GOOGLE_TALK_WORK_1, E_CONTACT_IM_GOOGLE_TALK_WORK_2,
-    E_CONTACT_IM_GOOGLE_TALK_WORK_3, E_CONTACT_IM_GROUPWISE, E_CONTACT_IM_GROUPWISE_HOME_1,
-    E_CONTACT_IM_GROUPWISE_HOME_2, E_CONTACT_IM_GROUPWISE_HOME_3, E_CONTACT_IM_GROUPWISE_WORK_1,
-    E_CONTACT_IM_GROUPWISE_WORK_2, E_CONTACT_IM_GROUPWISE_WORK_3, E_CONTACT_IM_ICQ,
-    E_CONTACT_IM_ICQ_HOME_1, E_CONTACT_IM_ICQ_HOME_2, E_CONTACT_IM_ICQ_HOME_3,
+    E_CLIENT_ERROR_REPOSITORY_OFFLINE, E_CONFLICT_RESOLUTION_FAIL, E_CONTACT_ADDRESS,
+    E_CONTACT_ADDRESS_HOME, E_CONTACT_ADDRESS_LABEL_HOME, E_CONTACT_ADDRESS_LABEL_OTHER,
+    E_CONTACT_ADDRESS_LABEL_WORK, E_CONTACT_ADDRESS_OTHER, E_CONTACT_ADDRESS_WORK,
+    E_CONTACT_ANNIVERSARY, E_CONTACT_ASSISTANT, E_CONTACT_BIRTH_DATE, E_CONTACT_BLOG_URL,
+    E_CONTACT_CALENDAR_URI, E_CONTACT_CATEGORIES, E_CONTACT_CATEGORY_LIST, E_CONTACT_EMAIL,
+    E_CONTACT_EMAIL_1, E_CONTACT_EMAIL_2, E_CONTACT_EMAIL_3, E_CONTACT_EMAIL_4,
+    E_CONTACT_FAMILY_NAME, E_CONTACT_FILE_AS, E_CONTACT_FREEBUSY_URL, E_CONTACT_FULL_NAME,
+    E_CONTACT_GIVEN_NAME, E_CONTACT_HOMEPAGE_URL, E_CONTACT_IM_AIM, E_CONTACT_IM_AIM_HOME_1,
+    E_CONTACT_IM_AIM_HOME_2, E_CONTACT_IM_AIM_HOME_3, E_CONTACT_IM_AIM_WORK_1,
+    E_CONTACT_IM_AIM_WORK_2, E_CONTACT_IM_AIM_WORK_3, E_CONTACT_IM_GADUGADU,
+    E_CONTACT_IM_GADUGADU_HOME_1, E_CONTACT_IM_GADUGADU_HOME_2, E_CONTACT_IM_GADUGADU_HOME_3,
+    E_CONTACT_IM_GADUGADU_WORK_1, E_CONTACT_IM_GADUGADU_WORK_2, E_CONTACT_IM_GADUGADU_WORK_3,
+    E_CONTACT_IM_GOOGLE_TALK, E_CONTACT_IM_GOOGLE_TALK_HOME_1, E_CONTACT_IM_GOOGLE_TALK_HOME_2,
+    E_CONTACT_IM_GOOGLE_TALK_HOME_3, E_CONTACT_IM_GOOGLE_TALK_WORK_1,
+    E_CONTACT_IM_GOOGLE_TALK_WORK_2, E_CONTACT_IM_GOOGLE_TALK_WORK_3, E_CONTACT_IM_GROUPWISE,
+    E_CONTACT_IM_GROUPWISE_HOME_1, E_CONTACT_IM_GROUPWISE_HOME_2, E_CONTACT_IM_GROUPWISE_HOME_3,
+    E_CONTACT_IM_GROUPWISE_WORK_1, E_CONTACT_IM_GROUPWISE_WORK_2, E_CONTACT_IM_GROUPWISE_WORK_3,
+    E_CONTACT_IM_ICQ, E_CONTACT_IM_ICQ_HOME_1, E_CONTACT_IM_ICQ_HOME_2, E_CONTACT_IM_ICQ_HOME_3,
     E_CONTACT_IM_ICQ_WORK_1, E_CONTACT_IM_ICQ_WORK_2, E_CONTACT_IM_ICQ_WORK_3, E_CONTACT_IM_JABBER,
     E_CONTACT_IM_JABBER_HOME_1, E_CONTACT_IM_JABBER_HOME_2, E_CONTACT_IM_JABBER_HOME_3,
     E_CONTACT_IM_JABBER_WORK_1, E_CONTACT_IM_JABBER_WORK_2, E_CONTACT_IM_JABBER_WORK_3,
@@ -54,16 +54,18 @@ use eds_sys::{
     E_CONTACT_PHONE_RADIO, E_CONTACT_PHONE_TELEX, E_CONTACT_PHONE_TTYTDD, E_CONTACT_PHOTO,
     E_CONTACT_ROLE, E_CONTACT_SPOUSE, E_CONTACT_TEL, E_CONTACT_TITLE, E_CONTACT_UID,
     E_CONTACT_VIDEO_URL, E_OFFLINE_STATE_LOCALLY_DELETED, E_OFFLINE_STATE_LOCALLY_MODIFIED,
-    EBackend, EBookBackend, EBookBackendSync, EBookMetaBackend, EBookMetaBackendClass, ECache,
-    EConflictResolution, EContact, EContactField, ENamedParameters, ESourceAuthenticationResult,
-    GTlsCertificateFlags, e_backend_get_online, e_backend_get_source, e_book_backend_get_registry,
-    e_book_backend_notify_complete, e_book_backend_notify_error, e_book_backend_notify_remove,
-    e_book_backend_notify_update, e_book_backend_schedule_custom_operation,
-    e_book_backend_set_writable, e_book_cache_get_contact, e_book_cache_get_contact_extra,
-    e_book_cache_put_contact, e_book_cache_remove_contact, e_book_meta_backend_get_type,
-    e_book_meta_backend_ref_cache, e_book_meta_backend_refresh_sync,
-    e_book_meta_backend_set_sync_tag, e_cache_get_filename, e_cache_get_offline_state,
-    e_cache_lock, e_cache_unlock, e_client_error_create, e_contact_field_name, e_contact_get_const,
+    EBackend, EBookBackend, EBookBackendSync, EBookCache, EBookMetaBackend, EBookMetaBackendClass,
+    ECache, EConflictResolution, EContact, EContactField, ENamedParameters,
+    ESourceAuthenticationResult, GTlsCertificateFlags, e_backend_get_online, e_backend_get_source,
+    e_book_backend_get_registry, e_book_backend_notify_complete, e_book_backend_notify_error,
+    e_book_backend_notify_remove, e_book_backend_notify_update,
+    e_book_backend_schedule_custom_operation, e_book_backend_set_writable,
+    e_book_cache_get_contact, e_book_cache_get_contact_extra, e_book_cache_put_contact,
+    e_book_cache_remove_contact, e_book_meta_backend_get_type,
+    e_book_meta_backend_inline_local_photos_sync, e_book_meta_backend_ref_cache,
+    e_book_meta_backend_refresh_sync, e_book_meta_backend_set_sync_tag, e_cache_get_filename,
+    e_cache_get_offline_state, e_cache_lock, e_cache_unlock, e_client_error_create,
+    e_contact_field_name, e_contact_get_const,
 };
 use gio_sys::{GCancellable, g_cancellable_cancel, g_cancellable_is_cancelled, g_cancellable_new};
 use glib_sys::{
@@ -80,7 +82,7 @@ use jmap_backend_core::instance::Slot;
 #[cfg(feature = "testing")]
 use jmap_backend_core::instance::zeroed_box;
 use jmap_backend_core::invoke::wait_for_queued;
-use jmap_backend_core::marshal::{dup_string, read_string};
+use jmap_backend_core::marshal::{dup_string, read_string, take_string};
 pub use jmap_backend_core::meta::MetaState;
 use jmap_backend_core::oauth2::{access_token, source_uses_oauth2};
 use jmap_backend_core::owned::Owned;
@@ -93,7 +95,9 @@ use jmap_backend_core::session_news;
 use jmap_backend_core::source::{backend_source, destination_address};
 use jmap_backend_core::subclass::{self, ObjectSubclass};
 use jmap_backend_core::trampoline::{guard, guard_bool};
-use jmap_book_sync::{BookSync, ContactInfo, CreateAttempt, SyncError, edit_base};
+use jmap_book_sync::{
+    BookSync, ContactInfo, CreateAttempt, SyncError, edit_base, is_eds_local_uid,
+};
 use jmap_client::Credentials;
 
 use crate::capabilities;
@@ -118,6 +122,8 @@ pub struct JmapBookBackend {
     refresh_cancel: Slot<Mutex<Option<RefreshCancel>>>,
     /// The server copy of the last save, for the load that follows it.
     saved_answer: Slot<SavedAnswer>,
+    /// Held during the create of an offline contact, so that two threads do not create it.
+    creates: Slot<Mutex<()>>,
 }
 
 /// A reference to the cancellable that stops the push refreshes.
@@ -151,6 +157,7 @@ impl JmapBookBackend {
         backend.state.push.init(Mutex::new(None));
         backend.refresh_cancel.init(Mutex::new(None));
         backend.saved_answer.init(SavedAnswer::default());
+        backend.creates.init(Mutex::new(()));
         backend
     }
 
@@ -245,6 +252,8 @@ unsafe impl ObjectSubclass for JmapBookBackend {
         unsafe { (*instance).refresh_cancel.init(Mutex::new(None)) };
         // SAFETY: as above.
         unsafe { (*instance).saved_answer.init(SavedAnswer::default()) };
+        // SAFETY: as above.
+        unsafe { (*instance).creates.init(Mutex::new(())) };
         // SAFETY: a live instance and a handler with the signature of `notify`.
         // GObject removes the handler when it finalizes the instance.
         unsafe {
@@ -286,6 +295,8 @@ unsafe impl ObjectSubclass for JmapBookBackend {
         unsafe { (*instance).refresh_cancel.clear() };
         // SAFETY: as above.
         unsafe { (*instance).saved_answer.clear() };
+        // SAFETY: as above.
+        unsafe { (*instance).creates.clear() };
     }
 }
 
@@ -625,6 +636,12 @@ unsafe extern "C" fn save_contact_sync(
 ) -> gboolean {
     // SAFETY: as `connect_sync`. `cache` is a reference that this function owns.
     unsafe {
+        let named = guard_bool("name_members_by_server_id", error, || {
+            name_members_by_server_id(meta_backend, contact, cancellable, error)
+        });
+        if named == GFALSE {
+            return GFALSE;
+        }
         let row = guard("cached_row", None, || {
             let cache = Owned::from_raw(e_book_meta_backend_ref_cache(meta_backend))?;
             let uid = marshal::contact_uid(contact)?;
@@ -635,6 +652,10 @@ unsafe extern "C" fn save_contact_sync(
         let overwrite_existing = match &row {
             Some((_, _, Some(Pending::Created))) => GFALSE,
             _ => overwrite_existing,
+        };
+        let _creates = match &row {
+            Some((_, _, Some(Pending::Created))) => lock_creates(meta_backend),
+            _ => None,
         };
         let mut attempt = match &row {
             Some((cache, uid, Some(Pending::Created))) => {
@@ -687,7 +708,8 @@ unsafe extern "C" fn save_contact_sync(
             guard("forget_refused_save", (), || {
                 refused_uploads::forget(cache, &uid);
                 if pending == Pending::Created {
-                    create_attempts::finish(cache, &uid);
+                    let id = out_new_uid.as_ref().and_then(|id| read_string(*id));
+                    create_attempts::finish(cache, &uid, id.as_deref());
                 }
             });
             return saved;
@@ -732,6 +754,141 @@ unsafe extern "C" fn save_contact_sync(
             _ => {}
         }
         saved
+    }
+}
+
+/// Waits until no other thread creates an offline contact of this address book.
+///
+/// # Safety
+///
+/// `meta_backend` must be NULL or an instance of this type that outlives the guard.
+unsafe fn lock_creates<'a>(meta_backend: *mut EBookMetaBackend) -> Option<MutexGuard<'a, ()>> {
+    // SAFETY: the contract of this function.
+    let backend = unsafe { instance(meta_backend) }?;
+    backend.creates.get().map(lock)
+}
+
+/// Gives each member of the list `contact` that names an offline uid the server id.
+///
+/// EDS uploads the offline changes in no useful order. Thus this creates a member
+/// that the server does not have yet. The upload of that member then finds the card.
+/// A member that the server refuses keeps its uid.
+///
+/// # Safety
+///
+/// As [`save_contact_sync`], and nothing else may use `contact`.
+unsafe fn name_members_by_server_id(
+    meta_backend: *mut EBookMetaBackend,
+    contact: *mut EContact,
+    cancellable: *mut GCancellable,
+    error: *mut *mut GError,
+) -> gboolean {
+    // SAFETY: the contract of this function. `cache` is a reference that this function owns.
+    unsafe {
+        let uids = marshal::member_uids(contact);
+        if uids.is_empty() {
+            return GTRUE;
+        }
+        let Some(cache) = Owned::from_raw(e_book_meta_backend_ref_cache(meta_backend)) else {
+            return GTRUE;
+        };
+        for uid in uids {
+            let mut id = create_attempts::server_id(cache.as_ptr().cast(), &uid);
+            if id.is_none() && is_eds_local_uid(&uid) {
+                let Ok(created) =
+                    create_member(meta_backend, cache.as_ptr(), &uid, cancellable, error)
+                else {
+                    return GFALSE;
+                };
+                id = created;
+            }
+            if let Some(id) = id {
+                marshal::replace_member_uid(contact, &uid, &id);
+            }
+        }
+        GTRUE
+    }
+}
+
+/// Creates the offline contact `uid` on the server, and gives its server id.
+///
+/// Gives `None` if no such contact waits, or if the server refuses it. The upload
+/// of the contact then tells the user. An `Err` has its reason in `error`.
+///
+/// # Safety
+///
+/// As [`save_contact_sync`], and `cache` must be the live cache of `meta_backend`.
+unsafe fn create_member(
+    meta_backend: *mut EBookMetaBackend,
+    cache: *mut EBookCache,
+    uid: &str,
+    cancellable: *mut GCancellable,
+    error: *mut *mut GError,
+) -> Result<Option<String>, ()> {
+    // SAFETY: the contract of this function. This function owns `contact` and `new_uid`.
+    unsafe {
+        let _creates = lock_creates(meta_backend);
+        if let Some(id) = create_attempts::server_id(cache.cast(), uid) {
+            return Ok(Some(id));
+        }
+        if refused_uploads::pending(cache.cast(), uid) != Some(Pending::Created) {
+            return Ok(None);
+        }
+        let mut contact = ptr::null_mut();
+        e_book_cache_get_contact(
+            cache,
+            cstring_lossy(uid).as_ptr(),
+            GFALSE,
+            &mut contact,
+            cancellable,
+            ptr::null_mut(),
+        );
+        let Some(contact) = Owned::from_raw(contact) else {
+            return Ok(None);
+        };
+        // EDS does the same before each save.
+        let inlined = e_book_meta_backend_inline_local_photos_sync(
+            meta_backend,
+            contact.as_ptr(),
+            cancellable,
+            ptr::null_mut(),
+        );
+        if inlined == GFALSE || !marshal::member_uids(contact.as_ptr()).is_empty() {
+            return Ok(None);
+        }
+        let mut attempt = create_attempts::start(cache.cast(), uid);
+        let mut refused = None;
+        let mut new_uid = ptr::null_mut();
+        let saved = with_connection(
+            "create_member",
+            meta_backend,
+            cancellable,
+            error,
+            |sync, error| {
+                let saved = ops::save_contact_as(
+                    sync,
+                    GFALSE,
+                    E_CONFLICT_RESOLUTION_FAIL,
+                    contact.as_ptr(),
+                    ptr::null(),
+                    &mut new_uid,
+                    ptr::null_mut(),
+                    &attempt,
+                    &mut refused,
+                    error,
+                );
+                attempt.again = true;
+                saved
+            },
+        );
+        if saved != GFALSE {
+            return Ok(take_string(new_uid));
+        }
+        if refused.is_none() {
+            return Err(());
+        }
+        g_clear_error(error);
+        Ok(None)
     }
 }
 

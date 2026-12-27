@@ -75,6 +75,8 @@ struct Refused {
     lose_create_answers: bool,
     /// Whether each `ContactCard/get` gets an answer about no contact.
     unusable_reads: bool,
+    /// How long each create takes to reach the server.
+    create_delay: Duration,
     /// How often the client looked for a contact with a given `uid`.
     uid_queries: usize,
 }
@@ -177,6 +179,10 @@ impl Transport for RefusingTransport {
             .body
             .and_then(|body| serde_json::from_slice::<Value>(body).ok())
             .is_some_and(|body| body["methodCalls"][0][1]["create"].is_object());
+        if creates {
+            let delay = self.refusal.0.lock().unwrap().create_delay;
+            thread::sleep(delay);
+        }
         let mut response = self.inner.execute(request)?;
         if self.refusal.0.lock().unwrap().unusable_reads {
             empty_the_reads(&mut response.body);
@@ -927,6 +933,184 @@ fn the_first_create_of_an_offline_contact_does_not_look_for_a_card() {
 
     fixture.only_dora();
     assert_eq!(fixture.refusal.0.lock().unwrap().uid_queries, 0);
+}
+
+/// A list with `members`: the uid of each contact in the cache, and its address.
+fn list_vcard(uid: &str, members: &[(&str, &str)]) -> String {
+    let members: String = members
+        .iter()
+        .map(|(uid, email)| {
+            format!(
+                "EMAIL;X-EVOLUTION-DEST-CONTACT-UID={uid};X-EVOLUTION-DEST-EMAIL={email}:{email}\r\n"
+            )
+        })
+        .collect();
+    format!(
+        "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:{uid}\r\nFN:Friends\r\nX-EVOLUTION-LIST:TRUE\r\n\
+         {members}END:VCARD\r\n"
+    )
+}
+
+/// EDS uploads the offline changes in the order of their uids, from the last to the first.
+const LIST_FIRST_OR_LAST: [&str; 2] = [
+    "ffffffffffffffffffffffffffffffffffffffff",
+    "0000000000000000000000000000000000000000",
+];
+
+impl Fixture {
+    /// The one card on the server with `text`.
+    fn card_with(&self, text: &str) -> Value {
+        let mut cards = self.cards_on_the_server();
+        cards.retain(|card| card.contains(text));
+        assert_eq!(cards.len(), 1, "{cards:#?}");
+        serde_json::from_str(&cards[0]).unwrap()
+    }
+
+    /// Checks that Dora is a member of the one list, on the server and in the cache.
+    fn assert_dora_is_in_the_list(&self, case: &str) {
+        let (dora, list) = (self.card_with("Dora Dean"), self.card_with("Friends"));
+        let dora_uid = dora["uid"].as_str().unwrap();
+        assert_eq!(list["members"][dora_uid], true, "{case}: {list:#}");
+        let shown = self.cached(list["id"].as_str().unwrap());
+        let shown = shown.replace("\r\n ", "");
+        let id = dora["id"].as_str().unwrap();
+        assert!(
+            shown.contains(&format!("X-EVOLUTION-DEST-CONTACT-UID={id}")),
+            "{case}: {shown}"
+        );
+    }
+}
+
+#[test]
+fn a_new_list_keeps_a_contact_of_the_same_offline_time() {
+    for list in LIST_FIRST_OR_LAST {
+        let fixture = Fixture::start();
+        let dora = fixture.create_offline_as(LOCAL_UIDS[0]);
+        fixture.save_offline(&list_vcard(list, &[(dora, "dora@example.com")]), None);
+
+        fixture.upload_and_refresh();
+
+        fixture.assert_dora_is_in_the_list(list);
+        for uid in [dora, list] {
+            assert_eq!(fixture.offline_state(uid), E_OFFLINE_STATE_UNKNOWN);
+        }
+        assert_eq!(fixture.backend.cached_contacts().len(), 2);
+    }
+}
+
+#[test]
+fn an_offline_edit_of_a_list_keeps_a_contact_of_the_same_offline_time() {
+    for dora in ["ffffffffffffffffffffffffffffffffffffffff", LOCAL_UIDS[0]] {
+        let fixture = Fixture::start();
+        let alice = fixture.add_contact("Alice Adams");
+        let member = (alice.as_str(), "a@example.com");
+        let (list, _) = fixture
+            .backend
+            .create_contact(&list_vcard("new", &[member]))
+            .expect("the server made the list");
+        fixture.create_offline_as(dora);
+        let edited = list_vcard(&list, &[member, (dora, "dora@example.com")]);
+        fixture.save_offline(&edited, fixture.backend.cached_extra(&list).as_deref());
+
+        fixture.upload_and_refresh();
+
+        fixture.assert_dora_is_in_the_list(dora);
+        let members = &fixture.card_with("Friends")["members"];
+        assert_eq!(members.as_object().unwrap().len(), 2, "{members}");
+    }
+}
+
+/// The editor of the list was open during the upload, so it names the contact as before.
+#[test]
+fn a_list_that_is_saved_after_the_upload_keeps_the_contact() {
+    for uid in LOCAL_UIDS {
+        let fixture = Fixture::start();
+        let dora = fixture.create_offline_as(uid);
+        fixture.upload_and_refresh();
+
+        fixture
+            .backend
+            .create_contact(&list_vcard("new", &[(dora, "dora@example.com")]))
+            .expect("the server made the list");
+
+        fixture.assert_dora_is_in_the_list(uid);
+    }
+}
+
+#[test]
+fn a_list_waits_when_the_create_of_its_contact_gets_no_answer() {
+    for fault in FAULTS_AFTER_A_CREATE {
+        let fixture = Fixture::start();
+        let dora = fixture.create_offline_as(LOCAL_UIDS[0]);
+        let list = LIST_FIRST_OR_LAST[0];
+        fixture.save_offline(&list_vcard(list, &[(dora, "dora@example.com")]), None);
+        *fault(&mut fixture.refusal.0.lock().unwrap()) = true;
+        for _ in 0..2 {
+            fixture.upload_and_refresh();
+            fixture.only_dora();
+        }
+        *fault(&mut fixture.refusal.0.lock().unwrap()) = false;
+
+        fixture.upload_and_refresh();
+
+        fixture.assert_dora_is_in_the_list("after a fault");
+        assert_eq!(fixture.backend.cached_contacts().len(), 2);
+    }
+}
+
+#[test]
+fn a_list_waits_until_the_server_can_take_its_contact() {
+    let fixture = Fixture::start();
+    let dora = fixture.create_offline_as(LOCAL_UIDS[0]);
+    let list = LIST_FIRST_OR_LAST[0];
+    fixture.save_offline(&list_vcard(list, &[(dora, "dora@example.com")]), None);
+    fixture.refusal.be_unavailable();
+
+    fixture.upload_and_refresh();
+
+    assert_eq!(fixture.cards_on_the_server(), [""; 0]);
+    assert_eq!(fixture.offline_state(list), E_OFFLINE_STATE_LOCALLY_CREATED);
+
+    fixture.refusal.0.lock().unwrap().error = None;
+    fixture.upload_and_refresh();
+
+    fixture.assert_dora_is_in_the_list("after the server was unavailable");
+}
+
+/// The user saves a list while the upload of its contact runs.
+#[test]
+fn a_list_that_is_saved_during_the_upload_makes_no_second_contact() {
+    let fixture = Fixture::start();
+    let dora = fixture.create_offline_as(LOCAL_UIDS[0]);
+    fixture.refusal.0.lock().unwrap().create_delay = Duration::from_millis(400);
+
+    thread::scope(|scope| {
+        scope.spawn(|| fixture.upload_and_refresh());
+        thread::sleep(Duration::from_millis(200));
+        fixture
+            .backend
+            .create_contact(&list_vcard("new", &[(dora, "dora@example.com")]))
+            .expect("the server made the list");
+    });
+
+    fixture.assert_dora_is_in_the_list("during the upload");
+}
+
+#[test]
+fn a_list_with_a_refused_contact_goes_to_the_server() {
+    let fixture = Fixture::start();
+    let dora = fixture.create_offline_as(LOCAL_UIDS[0]);
+    let list = LIST_FIRST_OR_LAST[0];
+    fixture.save_offline(&list_vcard(list, &[(dora, "dora@example.com")]), None);
+    fixture
+        .refusal
+        .refuse("forbidden", "the word is not permitted");
+
+    fixture.upload_and_refresh();
+
+    assert!(fixture.server_has(&["Friends", "dora@example.com"]));
+    assert_eq!(fixture.offline_state(dora), E_OFFLINE_STATE_LOCALLY_CREATED);
+    assert_eq!(fixture.notices().len(), 1, "{:?}", fixture.notices());
 }
 
 /// Another client changes `id` on the server.
