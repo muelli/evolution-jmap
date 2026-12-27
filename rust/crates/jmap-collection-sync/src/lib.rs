@@ -30,6 +30,8 @@
 //!   Evolution's "New Address Book" and "New Calendar".
 //! - [`delete`]: destroy an address book or a calendar on the server, for
 //!   Evolution's "Delete".
+//! - [`aliases`]: which identities of the server become aliases of the mail
+//!   account.
 //! - [`pending`]: the undo window before that destroy, and when it is due.
 //!
 //! Like `jmap-book-sync`, `jmap-cal-sync` and `jmap-mail-sync`, this crate does
@@ -46,6 +48,7 @@
 //! `prepare_mail` vfunc of `jmap-backend-collection` fills them in.
 //! [`CollectionLayout`] reports the mail service, but no child comes from it.
 
+pub mod aliases;
 pub mod child_source;
 pub mod children;
 pub mod create;

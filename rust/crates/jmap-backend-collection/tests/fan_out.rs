@@ -20,10 +20,15 @@ use std::ffi::CString;
 use std::ptr;
 
 use eds_sys::{
-    E_SOURCE_EXTENSION_AUTHENTICATION, E_SOURCE_EXTENSION_CALENDAR, ESource, ESourceAuthentication,
+    E_SOURCE_EXTENSION_AUTHENTICATION, E_SOURCE_EXTENSION_CALENDAR,
+    E_SOURCE_EXTENSION_MAIL_IDENTITY, E_SOURCE_EXTENSION_MAIL_SUBMISSION,
+    E_SOURCE_EXTENSION_MAIL_TRANSPORT, ESource, ESourceAuthentication,
     e_source_authentication_get_host, e_source_authentication_get_port,
-    e_source_authentication_get_type, e_source_get_display_name, e_source_get_extension,
-    e_source_has_extension, e_source_new_with_uid, e_source_selectable_dup_color,
+    e_source_authentication_get_type, e_source_backend_set_backend_name, e_source_get_display_name,
+    e_source_get_extension, e_source_has_extension, e_source_mail_identity_dup_aliases,
+    e_source_mail_identity_get_type, e_source_mail_identity_set_address,
+    e_source_mail_submission_get_type, e_source_mail_submission_set_transport_uid,
+    e_source_mail_transport_get_type, e_source_new_with_uid, e_source_selectable_dup_color,
     e_source_selectable_set_color, e_source_set_display_name,
 };
 use glib_sys::GFALSE;
@@ -33,6 +38,7 @@ use jmap_backend_collection::collection_source::Server;
 use jmap_backend_collection::fan_out::{Adopted, Populated, adopt, apply_fanout, fan_out};
 use jmap_backend_collection::follow_push::Watch;
 use jmap_backend_collection::resource_id::resource_id_of;
+use jmap_backend_core::marshal::take_string;
 use jmap_backend_core::source::ConnectTarget;
 use jmap_client::Credentials;
 use jmap_collection_sync::child_source::{Connection, EXTENSION_AUTHENTICATION};
@@ -114,6 +120,8 @@ struct Collection {
     followed: RefCell<Vec<Watch>>,
     /// The number of local creates and deletes of a collection so far.
     local_changes: Cell<u64>,
+    /// The mail sources of the account.
+    mail: Vec<Source>,
     /// When true, a local create starts while the fan-out lists the children.
     create_while_listing: bool,
 }
@@ -226,6 +234,10 @@ unsafe impl jmap_backend_collection::fan_out::Collection for Collection {
             self.local_changes.set(self.local_changes.get() + 1);
         }
         self.existing.iter().map(Source::dup).collect()
+    }
+
+    fn mail_sources(&self) -> Vec<*mut ESource> {
+        self.mail.iter().map(Source::dup).collect()
     }
 
     fn used_colors(&self) -> Vec<String> {
@@ -730,6 +742,83 @@ fn a_fan_out_gives_its_client_to_the_push_follower_after_the_children() {
         assert_eq!(followed[0].accounts, vec![Id::new(DEFAULT_ACCOUNT_ID)]);
         assert_eq!(followed[0].types, vec!["AddressBook", "Calendar"]);
         assert_eq!(collection.calls.borrow().last(), Some(&"follow"));
+    });
+}
+
+/// The identity and the transport of a mail account at vera@example.com.
+fn mail_account() -> Vec<Source> {
+    let (identity, transport) = (Source::new("mail-identity"), Source::new("mail-transport"));
+    // SAFETY: live sources, registered extension types, and setters that copy
+    // their NUL-terminated strings.
+    unsafe {
+        e_source_mail_identity_get_type();
+        e_source_mail_submission_get_type();
+        e_source_mail_transport_get_type();
+        e_source_backend_set_backend_name(
+            e_source_get_extension(transport.0, E_SOURCE_EXTENSION_MAIL_TRANSPORT.as_ptr()).cast(),
+            c"jmap".as_ptr(),
+        );
+        e_source_mail_submission_set_transport_uid(
+            e_source_get_extension(identity.0, E_SOURCE_EXTENSION_MAIL_SUBMISSION.as_ptr()).cast(),
+            c"mail-transport".as_ptr(),
+        );
+        e_source_mail_identity_set_address(
+            e_source_get_extension(identity.0, E_SOURCE_EXTENSION_MAIL_IDENTITY.as_ptr()).cast(),
+            c"vera@example.com".as_ptr(),
+        );
+    }
+    vec![identity, transport]
+}
+
+/// The alias list after a fan-out against a server with one more identity.
+fn aliases_after_a_fan_out(parts: Parts) -> Option<String> {
+    let server = MockServer::builder().start();
+    with_account(&server, |account| {
+        account.seed_identity("Sales", "sales@example.com");
+    });
+    let collection = Collection {
+        mail: mail_account(),
+        ..Collection::default()
+    };
+    // EDS holds a reference until it emits `changed`.
+    let references = collection.mail[0].ref_count();
+    // SAFETY: the collection satisfies the trait's contract.
+    unsafe { fan_out(&collection, &login(server.origin(), parts)) }.expect("the mock answers");
+    assert_eq!(
+        collection.mail[0].ref_count(),
+        references,
+        "the fan-out kept a source"
+    );
+    // SAFETY: a live source with the extension. The result is `(transfer full)`.
+    unsafe {
+        take_string(e_source_mail_identity_dup_aliases(
+            e_source_get_extension(
+                collection.mail[0].0,
+                E_SOURCE_EXTENSION_MAIL_IDENTITY.as_ptr(),
+            )
+            .cast(),
+        ))
+    }
+}
+
+#[test]
+fn a_fan_out_adds_the_identities_of_the_server_to_the_aliases() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    with_timeout(|| {
+        let aliases = aliases_after_a_fan_out(Parts::ALL).expect("no alias was added");
+        assert!(aliases.contains("Sales <sales@example.com>"), "{aliases}");
+    });
+}
+
+#[test]
+fn a_fan_out_with_mail_switched_off_leaves_the_aliases() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    with_timeout(|| {
+        let parts = Parts {
+            mail: false,
+            ..Parts::ALL
+        };
+        assert_eq!(aliases_after_a_fan_out(parts), None);
     });
 }
 

@@ -41,7 +41,7 @@
 //!
 //! ## The instance is a trait, for the same reason that it is a closure
 //!
-//! This module needs five calls on a live collection, and nothing else of a
+//! This module needs a few calls on a live collection, and nothing else of a
 //! GObject. Three are methods of `ECollectionBackend`, one is on the
 //! `ESourceRegistryServer` from `e_collection_backend_ref_server()`, and one
 //! is on an `EServerSideSource` child (`set_remote_deletable`). A real instance
@@ -49,7 +49,7 @@
 //! development machine and CI do not have one. [`Collection`] contains only
 //! those calls. Thus the tests can examine the decisions against real
 //! `ESource`s and a real `jmap-mockd`: which children, which order, write
-//! before export, and which removals. Only five one-line method bodies are not
+//! before export, and which removals. Only the one-line method bodies are not
 //! tested.
 //!
 //! ## The order, and why it is a decision
@@ -85,16 +85,19 @@
 use eds_sys::ESource;
 use jmap_backend_core::owned::Owned;
 use jmap_backend_core::source;
+use jmap_client::Client;
 use jmap_collection_sync::child_source::{Connection, EXTENSION_CALENDAR};
 use jmap_collection_sync::{Fanout, Setting};
+use jmap_proto::Id;
 
+use crate::aliases::sync_aliases;
 use crate::authenticate::Login;
 use crate::child_source::{UnwritableSetting, apply};
 use crate::follow_push::{Watch, watch_of};
 use crate::removal::{NotRemoved, remove_obsolete};
 use crate::resource_id::resource_id_of;
 
-/// The five calls on a live collection that a fan-out needs.
+/// The calls on a live collection that a fan-out needs.
 ///
 /// This is one trait and not five closures, because the calls operate on one
 /// object in a specified order. See the module documentation for why the
@@ -156,6 +159,13 @@ pub unsafe trait Collection {
     /// mail sources (see `jmap_collection_sync::children`), so it must not
     /// remove them.
     fn existing_children(&self) -> Vec<*mut ESource>;
+
+    /// `e_collection_backend_list_mail_sources ()`: the mail account, the
+    /// identity and the transport, with one reference for each source. The
+    /// caller releases them.
+    fn mail_sources(&self) -> Vec<*mut ESource> {
+        Vec::new()
+    }
 
     /// `e_server_side_source_set_remote_deletable (child, deletable)`: whether
     /// Evolution offers "Delete" on this child.
@@ -272,11 +282,44 @@ pub unsafe fn fan_out<C: Collection + ?Sized>(
             Some(mark),
         )
     };
+    let sender = fanout.layout.mail.as_ref().filter(|mail| mail.can_send);
+    if let Some(mail) = sender.filter(|_| login.parts.mail) {
+        // SAFETY: the contract of this function is the contract of the callee.
+        unsafe { update_aliases(collection, &client, &mail.account.id) };
+    }
     // After the children are written: a push can then only start a new fan-out.
     if let Some(watch) = watch_of(&fanout, &login.credentials) {
         collection.follow(client, watch);
     }
     Ok(report)
+}
+
+/// Reads the identities of `account`, and writes their addresses into the alias
+/// list of the mail account. A failure changes nothing: the login succeeded,
+/// and the next fan-out tries again.
+///
+/// # Safety
+///
+/// As [`fan_out`].
+unsafe fn update_aliases<C: Collection + ?Sized>(collection: &C, client: &Client, account: &Id) {
+    // SAFETY: one reference for each source, by the contract of `Collection`.
+    let sources: Vec<Owned<ESource>> = collection
+        .mail_sources()
+        .into_iter()
+        .filter_map(|source| unsafe { Owned::from_raw(source) })
+        .collect();
+    if sources.is_empty() {
+        return;
+    }
+    match client.identities(account) {
+        Ok(identities) => {
+            let sources: Vec<_> = sources.iter().map(Owned::as_ptr).collect();
+            // SAFETY: valid sources, referenced until the end of this function.
+            let changed = unsafe { sync_aliases(&sources, &identities) };
+            tracing::debug!(changed, "updated the aliases of the mail account");
+        }
+        Err(error) => tracing::debug!(%error, "the server did not give the identities"),
+    }
 }
 
 /// The fan-out without the network: all changes that a discovered [`Fanout`]

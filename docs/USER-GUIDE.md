@@ -147,6 +147,19 @@ Use `Edit in External Editor` to edit the script text in another program. Evolut
 
 `Activate`, `Deactivate`, `Rename`, `Add` and `Remove` take effect at once. You do not need to click `OK` in the account editor for these. `Activate` first checks the script and refuses a broken one. A script's text saves on its own soon after you stop typing, once it parses. `OK` still saves anything not yet sent; `Cancel` cannot undo a change already sent.
 
+### Aliases
+
+The addresses that your account can send from are its identities on the server. Evolution adds them to the aliases of the account, so that you can select them in the `From` line of a new message. An answer to an invitation also finds you when the invitation went to one of these addresses.
+
+This occurs when Evolution connects to the account, and then with each refresh of the account (every hour, if you did not change that). To see the list, open the account editor and go to the `Identity` page.
+
+- An alias that you add yourself always stays.
+- An alias that you remove does not come back.
+- When the server drops an address, only an alias that came from the server goes away.
+- A change in the alias list does not change the server.
+
+An identity for all addresses of a domain (`*@example.com`) does not become an alias. Add the addresses that you use yourself.
+
 ### Sending from an address without an identity
 
 A JMAP server has a list of identities: the addresses that your account can send from. If the From address of a message is not in that list, Evolution asks before it sends the message. This applies to `Send` and to `Send Later`.

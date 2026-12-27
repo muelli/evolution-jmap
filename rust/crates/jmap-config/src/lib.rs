@@ -64,6 +64,8 @@
 //!   writes it, and Evolution reads it to offer an undo.
 //! - [`pending_delete_server`] is the storage for the login that this delete is
 //!   for: the `[JMAP Pending Delete Server]` extension.
+//! - [`added_aliases`] is the storage for the aliases that the collection
+//!   backend added to a mail identity.
 //! - [`delete_refused`] is the storage for the reason why this delete failed: the
 //!   `[JMAP Delete Refused]` extension. Evolution shows it once.
 //! - [`server_name`] is the storage for the name that the server gave a child
@@ -149,6 +151,7 @@
 #![cfg_attr(not(test), deny(clippy::undocumented_unsafe_blocks))]
 
 pub mod account;
+pub mod added_aliases;
 pub mod backend;
 pub mod complete;
 pub mod config_lookup;
@@ -179,6 +182,7 @@ jmap_backend_core::initialise_parents_before_main!(
     oauth2_service::Service,
     pending_delete::Extension,
     pending_delete_server::Extension,
+    added_aliases::Extension,
     server_color::Extension,
     server_name::Extension,
 );

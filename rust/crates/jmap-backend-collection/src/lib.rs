@@ -103,6 +103,8 @@
 //!   `e_module_load` and `e_module_unload` are in the
 //!   `jmap-backend-collection-module` cdylib, which is that shared object.
 //!   The module tells why.
+//! - [`aliases`] writes the identities of the server into the alias list of the
+//!   mail account.
 //!
 //! [`populate`] needs `dup_resource_id`. EDS loads the cached children and
 //! asks for their resource ids *before* it calls `populate`. A populate on a
@@ -128,6 +130,7 @@
 
 #![cfg_attr(not(test), deny(clippy::undocumented_unsafe_blocks))]
 
+pub mod aliases;
 pub mod authenticate;
 pub mod backend;
 pub mod child_added;

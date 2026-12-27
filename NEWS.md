@@ -425,6 +425,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   refused by Evolution itself. Now Evolution asks which identity of the
   account to try, for Send and for Send Later. The From address stays as you
   wrote it. If the server refuses the message, Evolution shows its error.
+- The other addresses that your account can send from are now in the alias
+  list of the mail account, so you can select them in the From line. They
+  come from the server. Aliases that you added yourself stay, and an alias
+  that you remove does not come back.
 
 ## 0.8.2 (2026-12-28)
 

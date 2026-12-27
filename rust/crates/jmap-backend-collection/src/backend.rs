@@ -30,12 +30,12 @@ use eds_sys::{
     e_collection_backend_claim_all_resources, e_collection_backend_freeze_populate,
     e_collection_backend_get_cache_dir, e_collection_backend_get_type,
     e_collection_backend_is_new_source, e_collection_backend_list_calendar_sources,
-    e_collection_backend_list_contacts_sources, e_collection_backend_new_child,
-    e_collection_backend_ref_server, e_collection_backend_thaw_populate,
-    e_server_side_source_get_exported, e_server_side_source_set_remote_creatable,
-    e_server_side_source_set_remote_deletable, e_source_collection_set_allow_sources_rename,
-    e_source_get_enabled, e_source_get_extension, e_source_get_uid, e_source_registry_debug_print,
-    e_source_registry_server_add_source,
+    e_collection_backend_list_contacts_sources, e_collection_backend_list_mail_sources,
+    e_collection_backend_new_child, e_collection_backend_ref_server,
+    e_collection_backend_thaw_populate, e_server_side_source_get_exported,
+    e_server_side_source_set_remote_creatable, e_server_side_source_set_remote_deletable,
+    e_source_collection_set_allow_sources_rename, e_source_get_enabled, e_source_get_extension,
+    e_source_get_uid, e_source_registry_debug_print, e_source_registry_server_add_source,
 };
 use gio_sys::{GCancellable, GTlsCertificateFlags};
 use glib_sys::{
@@ -1384,6 +1384,12 @@ unsafe impl Collection for Live {
         // SAFETY: as above.
         children.extend(unsafe { drain(e_collection_backend_list_calendar_sources(self.0)) });
         children
+    }
+
+    fn mail_sources(&self) -> Vec<*mut ESource> {
+        // SAFETY: a valid backend. The list is `(transfer full)`, one reference
+        // for each source, and `drain` gives these to the caller.
+        unsafe { drain(e_collection_backend_list_mail_sources(self.0)) }
     }
 
     fn set_remote_deletable(&self, child: *mut ESource, deletable: bool) {

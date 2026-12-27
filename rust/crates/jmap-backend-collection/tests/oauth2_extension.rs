@@ -31,6 +31,7 @@ use gobject_sys::{GTypeModule, g_object_new, g_object_unref, g_type_module_use};
 use jmap_backend_collection::module::{load, unload};
 use jmap_backend_core::subclass::register_static;
 use jmap_backend_core::test_module;
+use jmap_config::added_aliases::EXTENSION_NAME as ADDED_ALIASES;
 use jmap_config::delete_refused::EXTENSION_NAME as DELETE_REFUSED;
 use jmap_config::oauth2::EXTENSION_NAME;
 use jmap_config::pending_delete::EXTENSION_NAME as PENDING_DELETE;
@@ -123,6 +124,12 @@ fn the_module_load_registers_the_oauth2_extension_type() {
         assert!(
             !server_name.is_null(),
             "e_module_load did not register the [JMAP Server Name] extension type"
+        );
+        // SAFETY: as above. The module load also registers the type of the added aliases.
+        let added = unsafe { e_source_get_extension(source, ADDED_ALIASES.as_ptr()) };
+        assert!(
+            !added.is_null(),
+            "e_module_load did not register the [JMAP Aliases] extension type"
         );
 
         // SAFETY: as above. The module load also registers the server-color type.
