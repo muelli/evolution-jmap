@@ -146,6 +146,9 @@ impl Fixture {
             account.seed_calendar("Personal", true)
         });
         let backend = LiveCalBackend::new(&server, &calendar_id);
+        // A backend of an earlier test can have had the same address.
+        let address = backend.raw as usize;
+        NOTICES.lock().unwrap().retain(|(of, _)| *of != address);
         let refusal = Refusal::default();
         let client = Client::builder()
             .transport(RefusingTransport {
