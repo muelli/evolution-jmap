@@ -1001,7 +1001,8 @@ unsafe fn rewrite_origin_row(folder: *mut CamelFolder, uid: &CStr, origin: &Id, 
 }
 
 /// Opens the folder that shows `mailbox` of the account `owner`, in the store
-/// of `folder`. `None` if the store does not list it or it does not open.
+/// of `folder`. `None` if the store does not list it, if it does not open, or if
+/// its rows are of a different server or account than the rows of `folder`.
 ///
 /// # Safety
 ///
@@ -1028,7 +1029,15 @@ unsafe fn open_folder_of(
             &mut error,
         );
         g_clear_error(&mut error);
-        Owned::from_raw(opened)
+        let opened = Owned::from_raw(opened)?;
+        // The rows of a folder that was closed can be from another server. The
+        // same uid is a different message there.
+        let [ours, theirs] = [folder, opened.as_ptr()]
+            .map(|folder| summary_origin(camel_folder_get_folder_summary(folder)));
+        match (ours, theirs) {
+            (Some(ours), Some(theirs)) if !crate::origin::same(&ours, &theirs) => None,
+            _ => Some(opened),
+        }
     }
 }
 
