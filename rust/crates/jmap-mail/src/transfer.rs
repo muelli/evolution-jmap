@@ -221,7 +221,7 @@ use jmap_proto::Id;
 use crate::append::replay_append;
 use crate::changes::Changes;
 use crate::connect::StoreError;
-use crate::folder::{JmapFolder, folder_type, parent_store};
+use crate::folder::{JmapFolder, folder_type, parent_store, settle_place};
 use crate::message_info::{
     pending_append, pending_filing, row_keywords, server_keywords, set_pending_filing,
     swap_pending_filing,
@@ -288,6 +288,11 @@ unsafe extern "C" fn transfer_messages_to_sync(
             // folder of the caller. Camel uses the class of the *destination*
             // when it is a vtrash folder, so the wrapper permits a destination
             // of a different provider here.
+            if checked_borrow::<_, JmapFolder>(destination, folder_type()).is_some()
+                && let Err(failure) = settle_place(destination)
+            {
+                return fail_bool(error, &failure, StoreError::to_gerror);
+            }
             let Some(into) = mailbox_of(destination) else {
                 return fail_bool(
                     error,
@@ -311,17 +316,14 @@ unsafe extern "C" fn transfer_messages_to_sync(
                 );
             }
 
-            let owner = JmapFolder::borrow(source)
-                .and_then(JmapFolder::owner)
-                .cloned();
+            let owner = JmapFolder::borrow(source).and_then(JmapFolder::owner);
             let into_owner = checked_borrow::<_, JmapFolder>(destination, folder_type())
-                .and_then(JmapFolder::owner)
-                .cloned();
+                .and_then(JmapFolder::owner);
             let crosses = owner != into_owner;
             let moving = delete_originals != GFALSE;
             let filing = match moving {
-                true => Filing::moved_from_account(out_of.clone(), owner, into.clone()),
-                false => Filing::copied_from_account(out_of.clone(), owner, into.clone()),
+                true => Filing::moved_from_account(out_of, owner, into),
+                false => Filing::copied_from_account(out_of, owner, into),
             };
             // The two folders are in one store, but can be in two accounts.
             let filing = match crosses {
@@ -578,7 +580,9 @@ unsafe fn file_message(
             true => {
                 let sent = match unsent {
                     true => Err(StoreError::Disconnected),
-                    false => store.transfer_between_accounts(&Id::new(text), owner, filing),
+                    false => {
+                        store.transfer_between_accounts(&Id::new(text), owner.as_ref(), filing)
+                    }
                 };
                 match sent {
                     Ok(arrived) => Filed::Transferred(arrived),
@@ -590,7 +594,7 @@ unsafe fn file_message(
                 send_waiting_first(folder, summary, uid, filing)?;
                 let sent = match unsent {
                     true => Err(StoreError::Disconnected),
-                    false => store.file_message(&Id::new(text), owner, filing),
+                    false => store.file_message(&Id::new(text), owner.as_ref(), filing),
                 };
                 match sent {
                     Ok(()) => Filed::Landed,
@@ -684,7 +688,7 @@ unsafe fn carried_only_here(folder: *mut CamelFolder, uid: &CStr, waiting: &Fili
             return false;
         }
         let owner = JmapFolder::borrow(folder).and_then(JmapFolder::owner);
-        let Some(opened) = open_folder_of(folder, waiting.into_mailbox(), owner) else {
+        let Some(opened) = open_folder_of(folder, waiting.into_mailbox(), owner.as_ref()) else {
             return true;
         };
         let target = camel_folder_get_folder_summary(opened.as_ptr());
@@ -1156,9 +1160,9 @@ pub(crate) unsafe fn replay_filing(
     // SAFETY: `folder` is live by the contract above.
     let store = unsafe { parent_store(folder) };
     let result = match (store, crosses) {
-        (Some(store), false) => store.file_message(&Id::new(text), owner, &filing),
+        (Some(store), false) => store.file_message(&Id::new(text), owner.as_ref(), &filing),
         (Some(store), true) => store
-            .transfer_between_accounts(&Id::new(text), owner, &filing)
+            .transfer_between_accounts(&Id::new(text), owner.as_ref(), &filing)
             .map(drop),
         (None, _) => Err(StoreError::Disconnected),
     };
@@ -1170,7 +1174,7 @@ pub(crate) unsafe fn replay_filing(
                 // SAFETY: `info` is still the live row.
                 true => unsafe { swap_pending_filing(info.as_ptr(), Some(&filing), None) }.is_ok(),
                 // SAFETY: as above.
-                false => unsafe { settle_sent_filing(info.as_ptr(), &filing, owner) },
+                false => unsafe { settle_sent_filing(info.as_ptr(), &filing, owner.as_ref()) },
             };
             if !settled {
                 // The row still has a filing to send. Keep it on the work
@@ -1383,7 +1387,7 @@ unsafe fn left_here(folder: *mut CamelFolder, filing: &Filing) -> bool {
         return false;
     };
     // SAFETY: the contract above.
-    (unsafe { mailbox_of(folder) }) == Some(out_of)
+    (unsafe { mailbox_of(folder) }).as_ref() == Some(out_of)
 }
 
 /// Whether this row is the arrival record that the folder keeps for itself:
@@ -1403,7 +1407,7 @@ unsafe fn arrived_here(folder: *mut CamelFolder, filing: &Filing) -> bool {
     // can have the id of this mailbox.
     // SAFETY: the contract above.
     filing.other_account().is_none()
-        && (unsafe { mailbox_of(folder) }) == Some(filing.into_mailbox())
+        && (unsafe { mailbox_of(folder) }).as_ref() == Some(filing.into_mailbox())
 }
 
 /// The mailbox that `folder` shows, if `folder` is a folder of this provider.
@@ -1411,7 +1415,7 @@ unsafe fn arrived_here(folder: *mut CamelFolder, filing: &Filing) -> bool {
 /// # Safety
 ///
 /// `folder` must be NULL or point at a live `CamelFolder`.
-unsafe fn mailbox_of<'a>(folder: *mut CamelFolder) -> Option<&'a Id> {
+unsafe fn mailbox_of(folder: *mut CamelFolder) -> Option<Id> {
     // SAFETY: the contract above. The type check makes the borrow below sound,
     // as it does for the store of a folder.
     unsafe { checked_borrow::<_, JmapFolder>(folder, folder_type())?.mailbox() }

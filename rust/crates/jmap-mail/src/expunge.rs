@@ -181,10 +181,8 @@ pub(crate) unsafe fn expunge_folder(
     // requests of the walk, and the store below is borrowed from the same
     // instance graph.
     // SAFETY: as above. Camel calls the vfunc on an instance of this class.
-    let found = unsafe { JmapFolder::borrow(folder) }.and_then(|info| {
-        info.mailbox()
-            .map(|mailbox| (mailbox.clone(), info.owner().cloned()))
-    });
+    let found = unsafe { JmapFolder::borrow(folder) }
+        .and_then(|info| info.mailbox().map(|mailbox| (mailbox, info.owner())));
     let (mailbox, owner) = match found {
         Some(found) => found,
         // SAFETY: as above.
