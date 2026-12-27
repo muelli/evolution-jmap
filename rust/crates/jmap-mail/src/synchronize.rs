@@ -57,9 +57,17 @@
 //! one. A keyword that the server refuses for one message says nothing about the
 //! next message. Also, every row after the refusal would wait for a write that
 //! can never succeed. The cost: the walk finds a lost connection once for each
-//! dirty row.
+//! request.
 //!
-//! A message that another client destroyed is not a failure (see `push_row`).
+//! A message that another client destroyed is not a failure (see `settle`).
+//!
+//! ## Many rows in one request
+//!
+//! `push_rows` puts the changes of up to 100 rows into one `Email/set`. With one
+//! request for each row, 500 messages marked as read take 500 round trips, one
+//! after the other. The server answers for each message in the request, so one
+//! refusal does not touch the other rows. If the server refuses the full request,
+//! each change goes alone, because one bad object can cause that refusal.
 //!
 //! ## Deleted rows
 //!
@@ -111,12 +119,13 @@ use std::ffi::{CStr, CString};
 
 use eds_sys::compat::{summary_dup_changed, summary_free_uids};
 use eds_sys::{
-    CamelFolder, CamelFolderClass, CamelFolderSummary, CamelOfflineStore, camel_folder_changed,
-    camel_folder_get_folder_summary, camel_folder_get_full_name, camel_folder_get_parent_store,
-    camel_folder_summary_get, camel_folder_summary_lock, camel_folder_summary_save,
-    camel_folder_summary_unlock, camel_message_info_get_folder_flagged_stamp,
-    camel_message_info_property_lock, camel_message_info_property_unlock,
-    camel_message_info_set_folder_flagged, camel_offline_store_get_online,
+    CamelFolder, CamelFolderClass, CamelFolderSummary, CamelMessageInfo, CamelOfflineStore,
+    camel_folder_changed, camel_folder_get_folder_summary, camel_folder_get_full_name,
+    camel_folder_get_parent_store, camel_folder_summary_get, camel_folder_summary_lock,
+    camel_folder_summary_save, camel_folder_summary_unlock,
+    camel_message_info_get_folder_flagged_stamp, camel_message_info_property_lock,
+    camel_message_info_property_unlock, camel_message_info_set_folder_flagged,
+    camel_offline_store_get_online,
 };
 use gio_sys::GCancellable;
 use glib_sys::{GError, GFALSE, GTRUE, g_clear_error, gboolean, gchar};
@@ -125,7 +134,7 @@ use jmap_backend_core::error::fail_bool;
 use jmap_backend_core::marshal::read_string;
 use jmap_backend_core::owned::Owned;
 use jmap_backend_core::trampoline::guard_bool;
-use jmap_mail_sync::KeywordChange;
+use jmap_mail_sync::{KeywordChange, Keywords};
 use jmap_proto::Id;
 
 use crate::append::{Replayed, announce_too_large, replay_append};
@@ -191,15 +200,17 @@ unsafe extern "C" fn synchronize_sync(
             let mut changes = Changes::new();
             let offline = taken_offline(folder);
             let mut kept = false;
-            for uid in queued_rows(summary) {
-                match push_row(folder, summary, &uid) {
+            let queued = queued_rows(summary);
+            for problem in push_rows(folder, summary, &queued) {
+                match problem {
                     // The row keeps its mark for the reconnect flush.
-                    Err(StoreError::Disconnected) if offline => kept = true,
-                    Err(problem) => {
+                    StoreError::Disconnected if offline => kept = true,
+                    problem => {
                         failure.get_or_insert(problem);
                     }
-                    Ok(()) => {}
                 }
+            }
+            for uid in queued {
                 // The upload goes first: until it lands, the uid of the row names
                 // no message, so nothing can file it. The new row takes the
                 // pending filing over.
@@ -293,9 +304,9 @@ unsafe extern "C" fn synchronize_sync(
 /// only for the summary database (see the module header). The diff separates them.
 ///
 /// This copies the uids and frees Camel's array before it sends a request. The
-/// walk makes one request per row, and the folder can add rows meanwhile.
+/// folder can add rows during the requests of the walk.
 /// A row that arrives during the walk cannot be an unsent change of the user, so
-/// the walk ignores it. `push_row` handles a row that disappears during the walk.
+/// the walk ignores it. `unsent` handles a row that disappears during the walk.
 ///
 /// # Safety
 ///
@@ -336,12 +347,106 @@ pub(crate) unsafe fn push_queued_keywords(
     summary: *mut CamelFolderSummary,
 ) {
     // SAFETY: the contract above.
-    for uid in unsafe { queued_rows(summary) } {
-        // SAFETY: the contract above.
-        if let Err(problem) = unsafe { push_row(folder, summary, &uid) } {
-            tracing::debug!(uid = ?uid, %problem, "a queued keyword change waits");
-        }
+    for problem in unsafe { push_rows(folder, summary, &queued_rows(summary)) } {
+        tracing::debug!(%problem, "a queued keyword change waits");
     }
+}
+
+/// A row with a keyword change for the server, as it was before the request.
+struct Unsent {
+    info: Owned<CamelMessageInfo>,
+    stamp: u32,
+    after: Keywords,
+    change: (Id, KeywordChange),
+}
+
+/// Sends the keyword changes of the rows `uids`, many in one request, and
+/// removes each settled row from the work list (see [`push_row`]).
+///
+/// Returns the failures: one for each refused row, or one for a request that
+/// failed as a whole. The rows of such a request keep their marks.
+///
+/// # Safety
+///
+/// `folder` must point at a live `CamelFolder`, and `summary` at its summary.
+unsafe fn push_rows(
+    folder: *mut CamelFolder,
+    summary: *mut CamelFolderSummary,
+    uids: &[CString],
+) -> Vec<StoreError> {
+    // SAFETY: the contract above.
+    let store = unsafe { parent_store(folder) };
+    let limit = store.map_or(1, |store| store.keyword_changes_in_set());
+    let mut failures = Vec::new();
+    let mut uids = uids.iter();
+    loop {
+        // Read the rows immediately before their request, not all at the
+        // start: a click during an earlier request then goes with this one.
+        // SAFETY: the contract above.
+        let batch: Vec<Unsent> = uids
+            .by_ref()
+            .filter_map(|uid| unsafe { unsent(folder, summary, uid) })
+            .take(limit)
+            .collect();
+        if batch.is_empty() {
+            return failures;
+        }
+        // SAFETY: the contract above.
+        failures.extend(unsafe { push_batch(folder, summary, &batch) });
+    }
+}
+
+/// Sends the changes of `batch` with one request and settles the rows.
+///
+/// # Safety
+///
+/// `folder` must point at a live `CamelFolder`, and `summary` at its summary.
+/// Each row of `batch` must be a row of `summary`.
+unsafe fn push_batch(
+    folder: *mut CamelFolder,
+    summary: *mut CamelFolderSummary,
+    batch: &[Unsent],
+) -> Vec<StoreError> {
+    // SAFETY: the contract above.
+    let send_alone = |row| unsafe { settle(summary, row, send(folder, row)) }.err();
+    if let [row] = batch {
+        return send_alone(row).into_iter().collect();
+    }
+    // SAFETY: the contract above.
+    let (store, owner) = unsafe { (parent_store(folder), owner_of(folder)) };
+    let changes: Vec<_> = batch.iter().map(|row| row.change.clone()).collect();
+    let sent = match store {
+        Some(store) => store.set_many_keywords(&changes, owner.as_ref()),
+        None => Err(StoreError::Disconnected),
+    };
+    match sent {
+        // SAFETY: the contract above.
+        Ok(outcomes) => std::iter::zip(batch, outcomes)
+            .filter_map(|(row, outcome)| unsafe { settle(summary, row, outcome) }.err())
+            .collect(),
+        Err(problem) if one_change_can_cause(&problem) => {
+            tracing::debug!(%problem, "the server refused the request, sending each change alone");
+            batch.iter().filter_map(send_alone).collect()
+        }
+        Err(problem) => vec![problem],
+    }
+}
+
+/// Whether one bad change, or the size of the request, can be the reason that
+/// the server refused the full request.
+fn one_change_can_cause(problem: &StoreError) -> bool {
+    use jmap_client::Error;
+    matches!(
+        problem,
+        StoreError::Client(
+            Error::Method(_)
+                | Error::RequestTooLarge { .. }
+                | Error::Http {
+                    status: 400 | 413 | 500,
+                    ..
+                }
+        )
+    )
 }
 
 /// Sends the change of one row, and removes the row from the work list if the
@@ -354,9 +459,8 @@ pub(crate) unsafe fn push_queued_keywords(
 /// - There was nothing to write. Most rows on the work list are this case: rows
 ///   that Camel has not saved to its database, or rows dirty for a change that is
 ///   not a keyword (JMAP has no keyword for the local mark `CAMEL_MESSAGE_DELETED`).
-///   Such a row sends no request and opens no connection: the function gets the
-///   store only when there is something to send. Thus closing a folder of
-///   unchanged mail is free.
+///   Such a row sends no request and opens no connection. Thus closing a folder
+///   of unchanged mail is free.
 /// - The message is gone. Another client that destroys a message is usual, not a
 ///   fault. A uid in a summary is a claim about the last listing, so the flag
 ///   change is moot, not failed. As a failure, it would show the user an alert
@@ -367,51 +471,63 @@ pub(crate) unsafe fn push_queued_keywords(
 /// A row with a queued filing is not settled by a write or by no write: it
 /// keeps its mark until [`replay_filing`] sends the filing.
 ///
-/// [`crate::transfer`] also calls this function before it removes a row. A move
+/// [`crate::transfer`] calls this function before it removes a row. A move
 /// removes the row, and the row is the only record of a change the user has not saved.
 ///
 /// A row with no remembered set (loaded from a summary older than that column)
 /// diffs against the empty set. `CamelJmapMessageInfo` documents this safe
 /// degradation: a diff from the empty set adds keywords and removes none.
 ///
-/// This function does not hold the lock of the summary during the request. A
-/// synchronisation is one round trip per changed row. A lock for that time
+/// No lock of the summary is held during the request. A lock for that time
 /// prevents the message list from drawing while the last click saves.
 /// `camel_folder_summary_get` takes the lock itself, only for as long as it needs
 /// it. A parallel refresh can renew the remembered set of the row from a new
-/// listing. This function then overwrites it with the result of the write, the
+/// listing. [`settle`] then overwrites it with the result of the write, the
 /// more recent of the two answers. The user can also change the row during the
 /// request. Camel then increments `folder_flagged_stamp`, and the row keeps its
 /// mark for the next synchronisation.
 ///
 /// # Safety
 ///
-/// `summary` must point at a live `CamelFolderSummary`.
+/// `folder` must point at a live `CamelFolder`, and `summary` at its summary.
 pub(crate) unsafe fn push_row(
     folder: *mut CamelFolder,
     summary: *mut CamelFolderSummary,
     uid: &CStr,
 ) -> Result<(), StoreError> {
-    // SAFETY: the contract above. `summary_get` returns a reference that this
-    // function owns and releases when `info` drops at the end of the scope.
-    let Some(info) = (unsafe { Owned::from_raw(camel_folder_summary_get(summary, uid.as_ptr())) })
-    else {
-        // A parallel refresh removed the row after the work list named it.
-        // There is nothing to send and nothing to clear.
-        return Ok(());
-    };
-
-    // SAFETY: `info` is still the live row.
-    if unsafe { pending_append(info.as_ptr()) }.is_some() {
-        // This uid is `crate::append`'s own synthetic one: it names nothing
-        // on the server, so there is no keyword state to diff it against.
-        // `crate::append::replay_append`, called later in the same walk, is
-        // the only thing allowed to touch this row until the append lands.
-        return Ok(());
+    // SAFETY: the contract above.
+    unsafe {
+        match unsent(folder, summary, uid) {
+            Some(row) => settle(summary, &row, send(folder, &row)),
+            None => Ok(()),
+        }
     }
+}
 
-    // SAFETY: `info` is a live row while this function holds its reference.
-    let result = unsafe {
+/// The change of the row `uid` for the server, or `None` if it has none. A row
+/// with no change to send is settled here.
+///
+/// # Safety
+///
+/// `folder` must point at a live `CamelFolder`, and `summary` at its summary.
+unsafe fn unsent(
+    folder: *mut CamelFolder,
+    summary: *mut CamelFolderSummary,
+    uid: &CStr,
+) -> Option<Unsent> {
+    // SAFETY: the contract above. `summary_get` returns a reference that `info`
+    // owns. `None` means that a parallel refresh removed the row after the work
+    // list named it: there is nothing to send and nothing to clear.
+    unsafe {
+        let info = Owned::from_raw(camel_folder_summary_get(summary, uid.as_ptr()))?;
+        if pending_append(info.as_ptr()).is_some() {
+            // This uid is `crate::append`'s own synthetic one: it names nothing
+            // on the server, so there is no keyword state to diff it against.
+            // `crate::append::replay_append`, called later in the same walk, is
+            // the only thing allowed to touch this row until the append lands.
+            return None;
+        }
+
         // The stamp and the keywords are read together. A change of the user
         // after this point increments the stamp.
         camel_message_info_property_lock(info.as_ptr());
@@ -421,68 +537,128 @@ pub(crate) unsafe fn push_row(
         camel_message_info_property_unlock(info.as_ptr());
         let change = KeywordChange::between(&before, &after);
 
-        let result = if change.is_empty() {
-            Ok(())
-        } else {
-            let Ok(text) = uid.to_str() else {
-                // A uid that is not valid text cannot go to the server. Keep
-                // the row on the work list: do not settle a row with no write.
-                return Ok(());
-            };
-            let jmap_folder = JmapFolder::borrow(folder);
-            let owner = jmap_folder.and_then(|f| f.owner());
-            let mailbox = jmap_folder.and_then(JmapFolder::mailbox);
-            let store = parent_store(folder);
-            let refused = match (store, mailbox) {
-                (Some(store), Some(mailbox)) => change.forbidden_by(
-                    store.may_set_seen(&mailbox, owner.as_ref()),
-                    store.may_set_keywords(&mailbox, owner.as_ref()),
-                ),
-                _ => false,
-            };
-            if refused {
-                // `Mailbox.myRights` (RFC 8621 §2) refuses this change, the
-                // way a read-only IMAP mailbox keeps a local mark unmailed.
-                // Keep the mark; settle the row below with no request and no
-                // error.
-                tracing::debug!(uid = text, "myRights refuses this keyword change");
-                Ok(())
-            } else {
-                match store {
-                    Some(store) => store.set_keywords(&Id::new(text), &change, owner.as_ref()),
-                    None => Err(StoreError::Disconnected),
-                }
-            }
-        };
-        match &result {
-            Ok(()) => {
-                // IMAPX takes the same two locks in the same order. A click
-                // during the request incremented the stamp: keep its mark.
-                // A queued filing keeps the mark too: `replay_filing` clears
-                // it when the filing lands. A refresh calls this function
-                // and never replays a filing.
-                camel_folder_summary_lock(summary);
-                camel_message_info_property_lock(info.as_ptr());
-                set_server_keywords(info.as_ptr(), after);
-                if camel_message_info_get_folder_flagged_stamp(info.as_ptr()) == stamp
-                    && pending_filing(info.as_ptr()).is_none()
-                {
-                    camel_message_info_set_folder_flagged(info.as_ptr(), GFALSE);
-                }
-                camel_message_info_property_unlock(info.as_ptr());
-                camel_folder_summary_unlock(summary);
-            }
-            Err(StoreError::NoMessage(_)) => {
-                camel_message_info_set_folder_flagged(info.as_ptr(), GFALSE);
-            }
-            Err(_) => {}
+        if change.is_empty() {
+            settle_written(summary, info.as_ptr(), stamp, after);
+            return None;
         }
-        result
-    };
+        // A uid that is not valid text cannot go to the server. Keep the row on
+        // the work list: do not settle a row with no write.
+        let text = uid.to_str().ok()?;
+        if refused_by_rights(folder, &change) {
+            // `Mailbox.myRights` (RFC 8621 §2) refuses this change, the way a
+            // read-only IMAP mailbox keeps a local mark unmailed. Settle the
+            // row with no request and no error.
+            tracing::debug!(uid = text, "myRights refuses this keyword change");
+            settle_written(summary, info.as_ptr(), stamp, after);
+            return None;
+        }
+        Some(Unsent {
+            info,
+            stamp,
+            after,
+            change: (Id::new(text), change),
+        })
+    }
+}
 
-    match result {
-        Err(StoreError::NoMessage(_)) => Ok(()),
+/// Whether the rights of the user in the mailbox of `folder` refuse `change`.
+///
+/// # Safety
+///
+/// `folder` must point at a live `CamelFolder`.
+unsafe fn refused_by_rights(folder: *mut CamelFolder, change: &KeywordChange) -> bool {
+    // SAFETY: the contract above.
+    let (store, mailbox, owner) = unsafe {
+        let mailbox = JmapFolder::borrow(folder).and_then(JmapFolder::mailbox);
+        (parent_store(folder), mailbox, owner_of(folder))
+    };
+    match (store, mailbox) {
+        (Some(store), Some(mailbox)) => change.forbidden_by(
+            store.may_set_seen(&mailbox, owner.as_ref()),
+            store.may_set_keywords(&mailbox, owner.as_ref()),
+        ),
+        _ => false,
+    }
+}
+
+/// The account that owns the mailbox of `folder`, if it is a shared one.
+///
+/// # Safety
+///
+/// `folder` must point at a live `CamelFolder`.
+unsafe fn owner_of(folder: *mut CamelFolder) -> Option<Id> {
+    // SAFETY: the contract above.
+    unsafe { JmapFolder::borrow(folder) }.and_then(JmapFolder::owner)
+}
+
+/// Sends the change of `row` with its own request.
+///
+/// # Safety
+///
+/// `folder` must point at a live `CamelFolder`.
+unsafe fn send(folder: *mut CamelFolder, row: &Unsent) -> Result<(), StoreError> {
+    // SAFETY: the contract above.
+    let (store, owner) = unsafe { (parent_store(folder), owner_of(folder)) };
+    let (uid, change) = &row.change;
+    store
+        .ok_or(StoreError::Disconnected)?
+        .set_keywords(uid, change, owner.as_ref())
+}
+
+/// Records the answer of the server for `row`. A message that is gone settles
+/// the row and is no failure (see [`push_row`]).
+///
+/// # Safety
+///
+/// `row` must be a row of the live `summary`.
+unsafe fn settle(
+    summary: *mut CamelFolderSummary,
+    row: &Unsent,
+    outcome: Result<(), StoreError>,
+) -> Result<(), StoreError> {
+    match outcome {
+        Ok(()) => {
+            // SAFETY: the contract above.
+            unsafe { settle_written(summary, row.info.as_ptr(), row.stamp, row.after.clone()) };
+            Ok(())
+        }
+        Err(StoreError::NoMessage(_)) => {
+            // SAFETY: the contract above.
+            unsafe { camel_message_info_set_folder_flagged(row.info.as_ptr(), GFALSE) };
+            Ok(())
+        }
         other => other,
+    }
+}
+
+/// Records that the server holds the keywords `after`, and clears the mark of
+/// the row if nothing else waits.
+///
+/// # Safety
+///
+/// `info` must point at a live row of the live `summary`.
+unsafe fn settle_written(
+    summary: *mut CamelFolderSummary,
+    info: *mut CamelMessageInfo,
+    stamp: u32,
+    after: Keywords,
+) {
+    // SAFETY: the contract above. IMAPX takes the same two locks in the same
+    // order.
+    unsafe {
+        camel_folder_summary_lock(summary);
+        camel_message_info_property_lock(info);
+        set_server_keywords(info, after);
+        // A click during the request incremented the stamp: keep its mark.
+        // A queued filing keeps the mark too: `replay_filing` clears it when
+        // the filing lands. A refresh sends keywords and never replays a filing.
+        if camel_message_info_get_folder_flagged_stamp(info) == stamp
+            && pending_filing(info).is_none()
+        {
+            camel_message_info_set_folder_flagged(info, GFALSE);
+        }
+        camel_message_info_property_unlock(info);
+        camel_folder_summary_unlock(summary);
     }
 }
 

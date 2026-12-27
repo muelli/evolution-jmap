@@ -1220,6 +1220,30 @@ impl JmapStore {
         }
     }
 
+    /// Writes the keyword changes of many messages with one request. See
+    /// [`MailSync::set_many_keywords_as`] for the result.
+    ///
+    /// The lock and `owner` are the same as for [`JmapStore::set_keywords`].
+    pub fn set_many_keywords(
+        &self,
+        changes: &[(Id, KeywordChange)],
+        owner: Option<&Id>,
+    ) -> Result<Vec<Result<(), StoreError>>, StoreError> {
+        let (sync, account) = self.connection_for(owner)?;
+        let outcomes = self.retried(&sync, || sync.set_many_keywords_as(&account, changes))?;
+        Ok(outcomes
+            .into_iter()
+            .map(|outcome| outcome.map_err(StoreError::from))
+            .collect())
+    }
+
+    /// The number of changes to give to one [`JmapStore::set_many_keywords`].
+    /// It is 1 with no connection.
+    pub fn keyword_changes_in_set(&self) -> usize {
+        self.connection_for(None)
+            .map_or(1, |(sync, _)| sync.keyword_changes_in_set())
+    }
+
     /// Files one message into a different mailbox. This is the write of
     /// `transfer_messages_to_sync`.
     ///
