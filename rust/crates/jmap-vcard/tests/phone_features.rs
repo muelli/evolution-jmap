@@ -38,13 +38,13 @@ fn maps_phone_feature_covers_rfc9553_standard_and_eds_vendor_features() {
         "pager",
         "fax",
         "textphone",
-        "evolution-jmap.org:car",
-        "evolution-jmap.org:isdn",
-        "evolution-jmap.org:callback",
-        "evolution-jmap.org:company",
-        "evolution-jmap.org:radio",
-        "evolution-jmap.org:telex",
-        "evolution-jmap.org:assistant",
+        "muelli.github.io:car",
+        "muelli.github.io:isdn",
+        "muelli.github.io:callback",
+        "muelli.github.io:company",
+        "muelli.github.io:radio",
+        "muelli.github.io:telex",
+        "muelli.github.io:assistant",
         "voice",
         "video",
         "text",
@@ -101,66 +101,66 @@ fn eds_specialized_phone_types_round_trip_in_both_quoted_and_short_forms() {
             "textphone",
             "X-EVOLUTION-TTYTDD",
         ),
-        ("p_car", "TYPE=CAR", "evolution-jmap.org:car", "CAR"),
-        ("p_isdn", "TYPE=ISDN", "evolution-jmap.org:isdn", "ISDN"),
+        ("p_car", "TYPE=CAR", "muelli.github.io:car", "CAR"),
+        ("p_isdn", "TYPE=ISDN", "muelli.github.io:isdn", "ISDN"),
         (
             "p_cb_eds",
             "TYPE=\"X-EVOLUTION-CALLBACK\"",
-            "evolution-jmap.org:callback",
+            "muelli.github.io:callback",
             "X-EVOLUTION-CALLBACK",
         ),
         (
             "p_cb_short",
             "TYPE=CALLBACK",
-            "evolution-jmap.org:callback",
+            "muelli.github.io:callback",
             "X-EVOLUTION-CALLBACK",
         ),
         (
             "p_co_eds",
             "TYPE=\"X-EVOLUTION-COMPANY\"",
-            "evolution-jmap.org:company",
+            "muelli.github.io:company",
             "X-EVOLUTION-COMPANY",
         ),
         (
             "p_co_short",
             "TYPE=COMPANY",
-            "evolution-jmap.org:company",
+            "muelli.github.io:company",
             "X-EVOLUTION-COMPANY",
         ),
         (
             "p_rad_eds",
             "TYPE=\"X-EVOLUTION-RADIO\"",
-            "evolution-jmap.org:radio",
+            "muelli.github.io:radio",
             "X-EVOLUTION-RADIO",
         ),
         (
             "p_rad_short",
             "TYPE=RADIO",
-            "evolution-jmap.org:radio",
+            "muelli.github.io:radio",
             "X-EVOLUTION-RADIO",
         ),
         (
             "p_tlx_eds",
             "TYPE=\"X-EVOLUTION-TELEX\"",
-            "evolution-jmap.org:telex",
+            "muelli.github.io:telex",
             "X-EVOLUTION-TELEX",
         ),
         (
             "p_tlx_short",
             "TYPE=TELEX",
-            "evolution-jmap.org:telex",
+            "muelli.github.io:telex",
             "X-EVOLUTION-TELEX",
         ),
         (
             "p_ast_eds",
             "TYPE=\"X-EVOLUTION-ASSISTANT\"",
-            "evolution-jmap.org:assistant",
+            "muelli.github.io:assistant",
             "X-EVOLUTION-ASSISTANT",
         ),
         (
             "p_ast_short",
             "TYPE=ASSISTANT",
-            "evolution-jmap.org:assistant",
+            "muelli.github.io:assistant",
             "X-EVOLUTION-ASSISTANT",
         ),
     ];
@@ -258,13 +258,13 @@ fn feature_slot_precedence_prefers_eds_slots_over_voice_and_voice_over_text_and_
     // Specialized EDS slots beat generic VOICE so Evolution shows them in their own slot.
     for (feature, expected_type) in [
         ("textphone", "X-EVOLUTION-TTYTDD"),
-        ("evolution-jmap.org:car", "CAR"),
-        ("evolution-jmap.org:isdn", "ISDN"),
-        ("evolution-jmap.org:callback", "X-EVOLUTION-CALLBACK"),
-        ("evolution-jmap.org:company", "X-EVOLUTION-COMPANY"),
-        ("evolution-jmap.org:radio", "X-EVOLUTION-RADIO"),
-        ("evolution-jmap.org:telex", "X-EVOLUTION-TELEX"),
-        ("evolution-jmap.org:assistant", "X-EVOLUTION-ASSISTANT"),
+        ("muelli.github.io:car", "CAR"),
+        ("muelli.github.io:isdn", "ISDN"),
+        ("muelli.github.io:callback", "X-EVOLUTION-CALLBACK"),
+        ("muelli.github.io:company", "X-EVOLUTION-COMPANY"),
+        ("muelli.github.io:radio", "X-EVOLUTION-RADIO"),
+        ("muelli.github.io:telex", "X-EVOLUTION-TELEX"),
+        ("muelli.github.io:assistant", "X-EVOLUTION-ASSISTANT"),
     ] {
         let features = json!({ feature: true, "voice": true });
         let vcard = card_to_vcard(&single_phone_card(None, features.clone()));
@@ -321,7 +321,7 @@ fn specialized_phone_types_preserve_context_and_pref_and_ignore_unknown_tokens()
     assert_eq!(phones["p1"].contexts, Some(json!({"work": true})));
     assert_eq!(
         phones["p1"].features,
-        Some(json!({"evolution-jmap.org:car": true}))
+        Some(json!({"muelli.github.io:car": true}))
     );
     assert_eq!(phones["p1"].pref, Some(1));
 

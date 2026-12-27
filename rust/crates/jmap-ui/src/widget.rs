@@ -114,6 +114,9 @@ pub const PANGO_WRAP_WORD_CHAR: c_int = 2;
 /// needs no new FFI type.
 pub const PANGO_ELLIPSIZE_END: c_int = 3;
 
+/// As [`PANGO_ELLIPSIZE_END`], for the middle of a line.
+pub const PANGO_ELLIPSIZE_MIDDLE: c_int = 2;
+
 /// Pango's `underline` value that draws a themed error underline (a wavy or
 /// dotted line, GTK's own spell-check style), read by `GtkTextTag`'s
 /// `underline` property (`pango-attributes.h`: NONE = 0, SINGLE = 1,

@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use jmap_proto::Id;
 use jmap_proto::error::{MethodError, RequestError, SetError};
-use jmap_proto::methods::{GetRequest, GetResponse, SetRequest, SetResponse};
+use jmap_proto::methods::{GetRequest, GetResponse, InvalidObject, SetRequest, SetResponse};
 use jmap_proto::request::{Invocation, Request};
 use jmap_proto::response::Response;
 use jmap_proto::session::{self, Session};
@@ -20,9 +20,11 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::concurrency::ConcurrencyLimiter;
+use crate::each::Each;
 use crate::error::Error;
 use crate::limits::{self, IdBudget};
 use crate::resolver::{NoSrvResolver, Resolver};
+use crate::tls::RootCertificates;
 use crate::transport::{
     CancelFlag, HttpMethod, HttpRequest, HttpResponse, Transport, TransportError,
 };
@@ -53,10 +55,19 @@ impl std::fmt::Display for MethodList<'_> {
 }
 
 /// How the client authenticates (RFC 8620 leaves the scheme to HTTP).
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Credentials {
+    /// No `Authorization` header.
     None,
-    Basic { user: String, password: String },
+    /// HTTP Basic authentication (RFC 7617).
+    Basic {
+        /// The user name.
+        user: String,
+        /// The password.
+        password: String,
+    },
+    /// A bearer token (RFC 6750), for example an OAuth 2.0 access token.
     Bearer(String),
 }
 
@@ -79,10 +90,12 @@ impl std::fmt::Debug for Credentials {
 }
 
 impl Credentials {
+    /// No credentials.
     pub fn none() -> Self {
         Credentials::None
     }
 
+    /// HTTP Basic credentials.
     pub fn basic(user: impl Into<String>, password: impl Into<String>) -> Self {
         Credentials::Basic {
             user: user.into(),
@@ -90,6 +103,7 @@ impl Credentials {
         }
     }
 
+    /// A bearer token.
     pub fn bearer(token: impl Into<String>) -> Self {
         Credentials::Bearer(token.into())
     }
@@ -108,40 +122,13 @@ impl Credentials {
     }
 }
 
-/// Read `JMAP_LIVE_SERVER_REBASE_URLS` to configure URL rebasing.
-///
-/// Returns true when the environment variable is set to `1` or `true`.
-pub fn rebase_urls_from_env() -> bool {
-    std::env::var("JMAP_LIVE_SERVER_REBASE_URLS")
-        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-        .unwrap_or(false)
-}
-
-/// Read `EVOLUTION_JMAP_WEBSOCKET` to decide whether RFC 8887 WebSocket
-/// transport is enabled by default.
-///
-/// Returns `false` when set to `0`, `false`, `no`, or `off`
-/// (trimmed, case-insensitive). Returns `true` when unset or any other value.
-pub fn websocket_enabled_from_env() -> bool {
-    parse_websocket_env(std::env::var("EVOLUTION_JMAP_WEBSOCKET").ok().as_deref())
-}
-
-fn parse_websocket_env(value: Option<&str>) -> bool {
-    !matches!(
-        value.map(str::trim),
-        Some(v)
-            if v == "0"
-                || v.eq_ignore_ascii_case("false")
-                || v.eq_ignore_ascii_case("no")
-                || v.eq_ignore_ascii_case("off")
-    )
-}
-
+/// Settings for a [`Client`]. Get one with [`Client::builder`].
 pub struct ClientBuilder {
     timeout: Duration,
     connect_timeout: Option<Duration>,
     read_timeout: Option<Duration>,
     transport: Option<Box<dyn Transport>>,
+    root_certificates: RootCertificates,
     cancel: Option<CancelFlag>,
     rebase_urls_to_origin: bool,
     resolver: Box<dyn Resolver>,
@@ -162,6 +149,7 @@ impl std::fmt::Debug for ClientBuilder {
             .field("timeout", &self.timeout)
             .field("connect_timeout", &self.connect_timeout)
             .field("read_timeout", &self.read_timeout)
+            .field("root_certificates", &self.root_certificates)
             .field("rebase_urls_to_origin", &self.rebase_urls_to_origin)
             .field("max_rate_limit_retries", &self.max_rate_limit_retries)
             .field("max_retry_after", &self.max_retry_after)
@@ -177,8 +165,9 @@ impl Default for ClientBuilder {
             connect_timeout: None,
             read_timeout: None,
             transport: None,
+            root_certificates: RootCertificates::default(),
             cancel: None,
-            rebase_urls_to_origin: rebase_urls_from_env(),
+            rebase_urls_to_origin: false,
             resolver: Box::new(NoSrvResolver),
             max_rate_limit_retries: 3,
             max_retry_after: Duration::from_secs(30),
@@ -214,8 +203,19 @@ impl ClientBuilder {
         self
     }
 
+    /// Send the requests through `transport` instead of the built-in `ureq`
+    /// transport.
     pub fn transport(mut self, transport: impl Transport) -> Self {
         self.transport = Some(Box::new(transport));
+        self
+    }
+
+    /// Trust the certificate authorities in `roots`, not the built-in list.
+    ///
+    /// This applies to the built-in HTTP transport, the EventSource, and the
+    /// WebSocket. A custom [`Transport`] does its own TLS.
+    pub fn root_certificates(mut self, roots: RootCertificates) -> Self {
+        self.root_certificates = roots;
         self
     }
 
@@ -316,10 +316,11 @@ impl ClientBuilder {
                 {
                     let connect = self.connect_timeout.unwrap_or(self.timeout);
                     let read = self.read_timeout.unwrap_or(self.timeout);
-                    Box::new(crate::transport::UreqTransport::with_timeouts(
+                    Box::new(crate::transport::UreqTransport::with_timeouts_and_roots(
                         connect,
                         read,
                         self.timeout,
+                        &self.root_certificates,
                     ))
                 }
                 #[cfg(not(feature = "transport-ureq"))]
@@ -338,19 +339,21 @@ impl ClientBuilder {
         let request_limiter = std::sync::Arc::new(ConcurrencyLimiter::new(None));
         let max_size_request = std::sync::Arc::new(AtomicU64::new(0));
         #[cfg(feature = "websocket")]
-        let websocket_disabled_by_config = matches!(self.use_websocket, Some(false))
-            || (self.use_websocket.is_none() && !websocket_enabled_from_env());
+        let websocket_disabled_by_config = matches!(self.use_websocket, Some(false));
         #[cfg(feature = "websocket")]
         let ws_transport = {
             let enable_ws =
                 !websocket_disabled_by_config && self.use_websocket.unwrap_or(!custom_transport);
             enable_ws.then(|| {
                 crate::ws_transport::WsTransportManager::new(
-                    session_url.clone(),
-                    rebase_origin.clone(),
+                    crate::ws_transport::WsSessionInfo::new(
+                        session_url.clone(),
+                        rebase_origin.clone(),
+                    ),
                     auth_header.clone(),
                     self.websocket_config,
                     self.websocket_keepalive,
+                    self.root_certificates.clone(),
                     std::sync::Arc::clone(&request_limiter),
                     std::sync::Arc::clone(&max_size_request),
                 )
@@ -361,6 +364,7 @@ impl ClientBuilder {
 
         let client = Client {
             transport,
+            root_certificates: self.root_certificates,
             authorization: RwLock::new(auth_header),
             cancel: self.cancel,
             session_url,
@@ -406,8 +410,12 @@ impl ClientBuilder {
     }
 }
 
+/// A connection to one JMAP server, made from its session document.
+///
+/// A `Client` is `Send` and `Sync`. Share it between threads with an `Arc`.
 pub struct Client {
     transport: Box<dyn Transport>,
+    root_certificates: RootCertificates,
     // Synchronizes credential updates across shared client instances.
     authorization: RwLock<Option<String>>,
     cancel: Option<CancelFlag>,
@@ -461,6 +469,7 @@ impl std::fmt::Debug for Client {
 }
 
 impl Client {
+    /// Starts a [`ClientBuilder`] with the default settings.
     pub fn builder() -> ClientBuilder {
         ClientBuilder::default()
     }
@@ -470,13 +479,9 @@ impl Client {
         self.id_budget
     }
 
-    /// Connect with default transport and timeout.
-    ///
-    /// Checks `JMAP_LIVE_SERVER_REBASE_URLS` to enable URL rebasing.
+    /// Connect with the default settings of [`ClientBuilder`].
     pub fn connect(origin: &str, credentials: Credentials) -> Result<Self, Error> {
-        Self::builder()
-            .rebase_urls_to_origin(rebase_urls_from_env())
-            .connect(origin, credentials)
+        Self::builder().connect(origin, credentials)
     }
 
     /// The session object, updated when refreshed (RFC 8620 §2).
@@ -529,11 +534,9 @@ impl Client {
             let note = if crate::url::same_origin(&advertised_download_origin, origin) {
                 None
             } else {
-                let note = format!(
-                    "note: JMAP_LIVE_SERVER_REBASE_URLS is active and rewrote \
-                     {advertised_download_origin} to {origin}"
-                );
-                eprintln!("{note}");
+                let note =
+                    format!("note: URL rebasing rewrote {advertised_download_origin} to {origin}");
+                tracing::info!("{note}");
                 Some(note)
             };
             let _ = self.rebase_note.set(note);
@@ -993,7 +996,7 @@ impl Client {
 
         let mut seen = std::collections::HashSet::new();
         for resp in resp_calls {
-            // Cyrus quirk (CYRUS-RFC-FINDINGS.md Finding 22): for EmailSubmission/set with
+            // Cyrus quirk: for EmailSubmission/set with
             // onSuccessUpdateEmail or onSuccessDestroyEmail, Cyrus emits an extraneous Email/set
             // response with the same call_id as EmailSubmission/set.
             let is_cyrus_submission_subreq = resp.name == "Email/set"
@@ -1093,7 +1096,8 @@ impl Client {
 
     /// Return `true` for a transport error while the WebSocket reconnects.
     ///
-    /// The WebSocket loss causes the error. After the reconnect, the push of the backends refreshes the gap.
+    /// The WebSocket loss causes the error. After the reconnect, the caller gets the missed changes
+    /// through push or `/changes`.
     fn failed_while_websocket_reconnects(&self, error: &Error) -> bool {
         #[cfg(feature = "websocket")]
         if matches!(error, Error::Transport(_) | Error::Unreachable(_)) {
@@ -1373,6 +1377,57 @@ impl Client {
         )
     }
 
+    /// [`Client::get_chunked`], with each object of `list` parsed on its own.
+    ///
+    /// An object that does not parse or has no id goes to [`GetResponse::invalid`],
+    /// and a warning names its id and the reason. The other objects stay in `list`.
+    pub fn get_chunked_each<T: DeserializeOwned>(
+        &self,
+        using: &[&str],
+        method: &str,
+        account_id: &Id,
+        ids: &[Id],
+        properties: Option<&[&str]>,
+        id_of: impl Fn(&T) -> Option<&Id>,
+    ) -> Result<GetResponse<T>, Error> {
+        let response = self.chunked_get_custom(
+            using,
+            method,
+            ids,
+            |chunk| Self::get_request(account_id, chunk, properties),
+            |resp: GetResponse<Each<T>>| {
+                (resp.list, resp.not_found, Some(resp.state), resp.account_id)
+            },
+            |each: &Each<T>| match each {
+                Each::Parsed(object) => id_of(object),
+                Each::Invalid(bad) => bad.id.as_ref(),
+            },
+        )?;
+        let mut list = Vec::with_capacity(response.list.len());
+        let mut invalid = Vec::new();
+        for each in response.list {
+            let bad = match each {
+                Each::Parsed(object) if id_of(&object).is_some() => {
+                    list.push(object);
+                    continue;
+                }
+                Each::Parsed(_) => InvalidObject::new(None, "the object came without an id"),
+                Each::Invalid(bad) => bad,
+            };
+            tracing::warn!(
+                method,
+                id = bad.id.as_ref().map_or("<no id>", Id::as_str),
+                reason = bad.reason.as_str(),
+                "an object of the answer is not usable and is left out"
+            );
+            invalid.push(bad);
+        }
+        let mut parsed = GetResponse::new(response.account_id, response.state, list)
+            .with_not_found(response.not_found);
+        parsed.invalid = invalid;
+        Ok(parsed)
+    }
+
     /// Build a standard `GetRequest` for `account_id`, `ids`, and optional `properties`.
     fn get_request(account_id: &Id, ids: &[Id], properties: Option<&[&str]>) -> GetRequest {
         let mut request = GetRequest::ids(account_id.clone(), ids.iter().cloned());
@@ -1554,17 +1609,24 @@ impl Client {
         let url = crate::eventsource::expand_url(template, types, false, 0);
         let headers = self
             .authorization_header()
+            .filter(|_| crate::url::may_carry_push_credentials(&self.session_url, &url))
             .map(|auth| vec![("Authorization".to_string(), auth)])
             .unwrap_or_default();
         let cancel = crate::transport::CancelFlag::default();
         Ok(
-            crate::eventsource::EventSourceSubscription::start_with_timeouts(
+            crate::eventsource::EventSourceSubscription::start_with_roots(
                 url,
                 crate::eventsource::SharedHeaders::new(headers),
                 cancel,
                 timeouts,
+                self.root_certificates.clone(),
             ),
         )
+    }
+
+    /// Return the certificate authorities that this client trusts.
+    pub fn root_certificates(&self) -> &RootCertificates {
+        &self.root_certificates
     }
 
     /// Return the session URL used to connect to the server.
@@ -2724,20 +2786,5 @@ mod tests {
             calls[0].1.is_some(),
             "Authorization header must be sent to the configured plain-http origin"
         );
-    }
-
-    #[test]
-    fn parse_websocket_env_handles_defaults_and_falsy_values() {
-        assert!(parse_websocket_env(None));
-        assert!(parse_websocket_env(Some("")));
-        assert!(parse_websocket_env(Some("1")));
-        assert!(parse_websocket_env(Some("true")));
-        assert!(parse_websocket_env(Some("yes")));
-        assert!(!parse_websocket_env(Some("0")));
-        assert!(!parse_websocket_env(Some(" 0 ")));
-        assert!(!parse_websocket_env(Some("false")));
-        assert!(!parse_websocket_env(Some("FALSE")));
-        assert!(!parse_websocket_env(Some("no")));
-        assert!(!parse_websocket_env(Some("OFF")));
     }
 }

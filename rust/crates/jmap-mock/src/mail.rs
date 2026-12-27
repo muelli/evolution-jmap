@@ -1110,7 +1110,7 @@ fn email_matches(email: &Email, filter: &EmailQueryFilter) -> bool {
         return false;
     }
     if let Some(max_size) = filter.max_size
-        && email.size.is_none_or(|size| size > max_size)
+        && email.size.is_none_or(|size| size >= max_size)
     {
         return false;
     }

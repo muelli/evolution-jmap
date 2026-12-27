@@ -10,7 +10,7 @@
 //! unbounded by anything this crate controls, so a calendar of real size hits
 //! the same `requestTooLarge` a 500-card address book did.
 
-use jmap_client::{Client, Credentials};
+use jmap_blocking::{Client, Credentials};
 use jmap_mock::MockServer;
 use jmap_proto::Id;
 use jmap_proto::calendars::CalendarEvent;

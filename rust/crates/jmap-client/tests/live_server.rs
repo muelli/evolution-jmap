@@ -22,7 +22,7 @@
 //! $ export JMAP_LIVE_SERVER_USER=me@example.com
 //! $ export JMAP_LIVE_SERVER_PASSWORD=...        # or JMAP_LIVE_SERVER_TOKEN for Bearer
 //! $ export JMAP_LIVE_SERVER_REBASE_URLS=1       # only if apiUrl names an unreachable origin
-//! $ cargo test -p evolution-jmap-client --features live-server -- --ignored
+//! $ cargo test -p jmap-blocking --features live-server -- --ignored
 //! ```
 //!
 //! `JMAP_LIVE_SERVER_REBASE_URLS` is [`Client::builder`]'s
@@ -64,8 +64,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use jmap_client::eventsource::{SharedHeaders, expand_url};
-use jmap_client::{
+use jmap_blocking::eventsource::{SharedHeaders, expand_url};
+use jmap_blocking::{
     CancelFlag, Client, Credentials, Error, EventSourceItem, EventSourceSubscription, limits,
 };
 use jmap_proto::Id;
@@ -394,7 +394,7 @@ fn websocket_close_handshake_and_request_error_through_the_real_api() {
         assert!(
             matches!(
                 outcome,
-                jmap_client::CloseHandshakeOutcome::EchoedClose {
+                jmap_blocking::CloseHandshakeOutcome::EchoedClose {
                     code: Some(1000),
                     ..
                 }
@@ -404,7 +404,7 @@ fn websocket_close_handshake_and_request_error_through_the_real_api() {
     } else {
         assert_eq!(
             outcome,
-            jmap_client::CloseHandshakeOutcome::EofWithoutCloseFrame,
+            jmap_blocking::CloseHandshakeOutcome::EofWithoutCloseFrame,
             "Stalwart 1.1.1 drops the client Close frame and closes TCP with clean EOF (Finding 28)"
         );
     }
@@ -825,7 +825,7 @@ fn contact_card_create_update_then_destroy_round_trips_through_the_real_api() {
                 "ContactCard/query for the address book does not list the new card"
             );
         }
-        Err(jmap_client::Error::Method(method_error))
+        Err(jmap_blocking::Error::Method(method_error))
             if method_error.error_type == "serverUnavailable" =>
         {
             eprintln!(
@@ -887,7 +887,7 @@ fn contact_card_create_update_then_destroy_round_trips_through_the_real_api() {
                 "ContactCard/query for the address book still lists the destroyed card"
             );
         }
-        Err(jmap_client::Error::Method(method_error))
+        Err(jmap_blocking::Error::Method(method_error))
             if method_error.error_type == "serverUnavailable" =>
         {
             eprintln!(
@@ -1129,7 +1129,7 @@ fn calendar_event_create_update_then_destroy_round_trips_through_the_real_api() 
                 "CalendarEvent/query for the calendar does not list the new event"
             );
         }
-        Err(jmap_client::Error::Method(method_error))
+        Err(jmap_blocking::Error::Method(method_error))
             if method_error.error_type == "serverUnavailable" =>
         {
             eprintln!(
@@ -1189,7 +1189,7 @@ fn calendar_event_create_update_then_destroy_round_trips_through_the_real_api() 
                 "CalendarEvent/query for the calendar still lists the destroyed event"
             );
         }
-        Err(jmap_client::Error::Method(method_error))
+        Err(jmap_blocking::Error::Method(method_error))
             if method_error.error_type == "serverUnavailable" =>
         {
             eprintln!(
@@ -1351,7 +1351,7 @@ fn email_import_update_then_destroy_round_trips_through_the_real_api() {
                 "Email/query on the Inbox does not list the newly imported message"
             );
         }
-        Err(jmap_client::Error::Method(method_error))
+        Err(jmap_blocking::Error::Method(method_error))
             if method_error.error_type == "serverUnavailable" =>
         {
             eprintln!(
@@ -1453,7 +1453,7 @@ fn email_import_update_then_destroy_round_trips_through_the_real_api() {
                 "Email/query on the Inbox still lists the destroyed message"
             );
         }
-        Err(jmap_client::Error::Method(method_error))
+        Err(jmap_blocking::Error::Method(method_error))
             if method_error.error_type == "serverUnavailable" =>
         {
             eprintln!(
@@ -1715,7 +1715,7 @@ fn sieve_script_create_activate_deactivate_then_destroy_round_trips_through_the_
 
     let name = format!("agent-livewrite-{}", unique_suffix());
     let upload = client
-        .upload_blob(&account_id, "application/sieve", b"keep;\r\n".to_vec())
+        .upload_blob(&account_id, "application/sieve", b"keep;\r\n")
         .expect("blob upload failed against the real server");
 
     let created = client
@@ -1753,7 +1753,7 @@ fn sieve_script_create_activate_deactivate_then_destroy_round_trips_through_the_
     // Both Stalwart (Finding 4b) and Cyrus (Cyrus Finding 2) refuse destroying the active
     // script with `scriptIsActive` instead of RFC 9661 section 2.4 `sieveIsActive`.
     match client.sieve_script_destroy(&account_id, &id) {
-        Err(jmap_client::Error::Set(set_error)) => {
+        Err(jmap_blocking::Error::Set(set_error)) => {
             assert_eq!(set_error.error_type, "scriptIsActive")
         }
         other => panic!("expected a scriptIsActive SetError, got {other:?}"),
@@ -1762,7 +1762,7 @@ fn sieve_script_create_activate_deactivate_then_destroy_round_trips_through_the_
     if is_cyrus_server(&client) {
         // Cyrus conformantly rejects a direct patch to server-set `isActive`.
         match client.sieve_script_update(&account_id, &id, json!({"isActive": false})) {
-            Err(jmap_client::Error::Set(set_error)) => {
+            Err(jmap_blocking::Error::Set(set_error)) => {
                 assert_eq!(set_error.error_type, "invalidProperties");
                 assert_eq!(set_error.properties, Some(vec!["isActive".to_owned()]));
             }
@@ -1775,7 +1775,7 @@ fn sieve_script_create_activate_deactivate_then_destroy_round_trips_through_the_
         // as `invalidArguments` because Cyrus spells the property `onSuccessDeactivatescript`
         // (lowercase `s`).
         match client.sieve_script_deactivate(&account_id) {
-            Err(jmap_client::Error::Method(method_error)) => {
+            Err(jmap_blocking::Error::Method(method_error)) => {
                 assert_eq!(method_error.error_type, method::INVALID_ARGUMENTS);
                 assert_eq!(
                     method_error.extra.get("arguments"),
@@ -1864,7 +1864,7 @@ fn sieve_script_query_filters_by_name_and_is_active_against_the_real_server() {
     let name_b = format!("agent-sievequery-{suffix}-b");
 
     let upload_a = client
-        .upload_blob(&account_id, "application/sieve", b"keep;\r\n".to_vec())
+        .upload_blob(&account_id, "application/sieve", b"keep;\r\n")
         .expect("blob upload failed against the real server");
     let id_a = client
         .sieve_script_create(
@@ -1876,7 +1876,7 @@ fn sieve_script_query_filters_by_name_and_is_active_against_the_real_server() {
         .expect("the server named the new script");
 
     let upload_b = client
-        .upload_blob(&account_id, "application/sieve", b"keep;\r\n".to_vec())
+        .upload_blob(&account_id, "application/sieve", b"keep;\r\n")
         .expect("blob upload failed against the real server");
     let id_b = client
         .sieve_script_create(
@@ -2235,7 +2235,7 @@ fn blob_copy_within_the_same_real_account_copies_the_content() {
             account_id.clone(),
             [source_id.clone()],
         )) {
-            Err(jmap_client::Error::Method(method_error)) => {
+            Err(jmap_blocking::Error::Method(method_error)) => {
                 assert_eq!(method_error.error_type, method::INVALID_ARGUMENTS);
                 assert_eq!(
                     method_error.extra.get("arguments"),
@@ -2342,7 +2342,7 @@ fn blob_copy_within_the_same_real_account_copies_the_content() {
 /// throwaway accounts so a real cross-account copy could succeed is out of
 /// scope for this increment; what is tractable and worth pinning down is
 /// that this client surfaces the real server's rejection as a clean
-/// [`jmap_client::Error::Method`] rather than a panic or a silently empty
+/// [`jmap_blocking::Error::Method`] rather than a panic or a silently empty
 /// `notCopied`.
 #[test]
 #[ignore = "needs a real JMAP server; see docs/manual-test-live-server.md"]
@@ -2382,7 +2382,7 @@ fn blob_copy_into_an_account_you_do_not_own_is_forbidden() {
         ))
         .expect_err("copying into an account this session does not own must be rejected");
     match error {
-        jmap_client::Error::Method(method_error) => {
+        jmap_blocking::Error::Method(method_error) => {
             assert_eq!(method_error.error_type, method::ACCOUNT_NOT_FOUND);
         }
         other => panic!("expected a Method error, got {other:?}"),
@@ -2784,7 +2784,7 @@ fn assert_recipient_cannot_see_address_book(
     when: &str,
 ) {
     match recipient.address_books(owner_account_id) {
-        Err(jmap_client::Error::Method(method_error)) => {
+        Err(jmap_blocking::Error::Method(method_error)) => {
             assert!(
                 method_error.error_type == "forbidden"
                     || method_error.error_type == "accountNotFound",
@@ -2810,7 +2810,7 @@ fn assert_recipient_cannot_see_mailbox(
     when: &str,
 ) {
     match recipient.mailbox_get(owner_account_id) {
-        Err(jmap_client::Error::Method(method_error)) => {
+        Err(jmap_blocking::Error::Method(method_error)) => {
             assert!(
                 method_error.error_type == "forbidden"
                     || method_error.error_type == "accountNotFound",
@@ -2839,7 +2839,7 @@ fn assert_recipient_cannot_see_calendar(
     when: &str,
 ) {
     match recipient.calendars(owner_account_id) {
-        Err(jmap_client::Error::Method(method_error)) => {
+        Err(jmap_blocking::Error::Method(method_error)) => {
             assert!(
                 method_error.error_type == "forbidden"
                     || method_error.error_type == "accountNotFound",
@@ -3993,7 +3993,7 @@ fn calendar_event_with_participant_reports_busy_period_in_free_busy_query() {
                     "recipient saw ungranted owner free/busy, expected empty list: {recipient_view:?}"
                 );
             }
-            Err(jmap_client::Error::Method(method_error)) => {
+            Err(jmap_blocking::Error::Method(method_error)) => {
                 assert_eq!(
                     method_error.error_type, "notFound",
                     "draft-ietf-jmap-calendars Section 1.5.2 permits notFound for ungranted availability"
@@ -4118,7 +4118,7 @@ fn contact_card_parse_parses_an_uploaded_vcard_blob_through_the_real_api() {
 
     // Verify unparsable content is placed in notParsable.
     let bad_upload = client
-        .upload_blob(&account_id, "text/vcard", b"not a valid vcard".to_vec())
+        .upload_blob(&account_id, "text/vcard", b"not a valid vcard")
         .expect("bad blob upload failed against the real server");
     let bad_response = client
         .contact_card_parse(&ContactCardParseRequest::new(
@@ -4235,7 +4235,7 @@ fn participant_identity_lifecycle_and_validation_through_the_real_api() {
     if is_cyrus_server(&client) {
         // Cyrus forbids destroying ParticipantIdentity objects per draft-ietf-jmap-calendars-33 Section 6.1:
         match client.participant_identity_destroy(&account_id, &Id::new("nonexistent-pi-destroy")) {
-            Err(jmap_client::Error::Set(err)) => {
+            Err(jmap_blocking::Error::Set(err)) => {
                 assert_eq!(err.error_type, "forbidden");
             }
             other => panic!("expected forbidden SetError on Cyrus, got {other:?}"),
@@ -4245,7 +4245,7 @@ fn participant_identity_lifecycle_and_validation_through_the_real_api() {
             &account_id,
             &ParticipantIdentity::new("Agent").with_id("client-supplied-pi-id"),
         ) {
-            Err(jmap_client::Error::Set(err)) => {
+            Err(jmap_blocking::Error::Set(err)) => {
                 assert_eq!(err.error_type, "invalidProperties");
             }
             other => panic!("expected invalidProperties SetError on Cyrus, got {other:?}"),
@@ -4254,7 +4254,7 @@ fn participant_identity_lifecycle_and_validation_through_the_real_api() {
     }
 
     match client.participant_identity_destroy(&account_id, &Id::new("nonexistent-pi-destroy")) {
-        Err(jmap_client::Error::Set(err)) => {
+        Err(jmap_blocking::Error::Set(err)) => {
             assert_eq!(err.error_type, "notFound");
         }
         other => panic!("expected notFound SetError for unknown identity destroy, got {other:?}"),
@@ -4266,7 +4266,7 @@ fn participant_identity_lifecycle_and_validation_through_the_real_api() {
         &account_id,
         &ParticipantIdentity::new("Agent").with_id("client-supplied-pi-id"),
     ) {
-        Err(jmap_client::Error::Set(err)) => {
+        Err(jmap_blocking::Error::Set(err)) => {
             assert_eq!(err.error_type, "invalidProperties");
             assert!(
                 err.properties
@@ -4286,7 +4286,7 @@ fn participant_identity_lifecycle_and_validation_through_the_real_api() {
         &account_id,
         &ParticipantIdentity::new("Agent").is_default(false),
     ) {
-        Err(jmap_client::Error::Set(err)) => {
+        Err(jmap_blocking::Error::Set(err)) => {
             assert_eq!(err.error_type, "invalidProperties");
             assert!(
                 err.properties
@@ -4305,7 +4305,7 @@ fn participant_identity_lifecycle_and_validation_through_the_real_api() {
 
     // c. Missing calendarAddress (mandatory per draft-ietf-jmap-calendars-28 §3) must be rejected.
     match client.participant_identity_create(&account_id, &ParticipantIdentity::new("Agent")) {
-        Err(jmap_client::Error::Set(err)) => {
+        Err(jmap_blocking::Error::Set(err)) => {
             assert_eq!(err.error_type, "invalidProperties");
             assert!(
                 err.properties
@@ -4326,7 +4326,7 @@ fn participant_identity_lifecycle_and_validation_through_the_real_api() {
         &ParticipantIdentity::new("Agent")
             .with_calendar_address("mailto:unconfigured-address@example.invalid"),
     ) {
-        Err(jmap_client::Error::Set(err)) => {
+        Err(jmap_blocking::Error::Set(err)) => {
             assert_eq!(err.error_type, "invalidProperties");
             assert!(
                 err.properties
@@ -4510,7 +4510,7 @@ fn calendar_event_notification_lifecycle_and_validation_through_the_real_api() {
 
     // 6. Destroying a nonexistent notification with a formatted id reports notFound.
     match client.calendar_event_notification_destroy(&account_id, &Id::new("n000000000000")) {
-        Err(jmap_client::Error::Set(err)) => {
+        Err(jmap_blocking::Error::Set(err)) => {
             assert_eq!(err.error_type, "notFound");
         }
         other => {
@@ -4661,7 +4661,7 @@ fn email_submission_lifecycle_and_validation_through_the_real_api() {
 
     // 4. Canceling a nonexistent submission via Client::cancel_email_submission returns notFound.
     match client.cancel_email_submission(&account_id, &Id::new("nonexistent-cancel-sub")) {
-        Err(jmap_client::Error::Set(err)) => {
+        Err(jmap_blocking::Error::Set(err)) => {
             assert_eq!(err.error_type, "notFound");
         }
         other => {
@@ -5364,7 +5364,7 @@ fn calendar_event_notification_destroy_tolerates_server_dropped_id_through_the_r
 
     // Formatted unknown ID returns notFound via notDestroyed:
     match client.calendar_event_notification_destroy(&account_id, &Id::new("n000000000000")) {
-        Err(jmap_client::Error::Set(err)) => {
+        Err(jmap_blocking::Error::Set(err)) => {
             assert_eq!(err.error_type, "notFound");
         }
         other => {
@@ -5376,7 +5376,7 @@ fn calendar_event_notification_destroy_tolerates_server_dropped_id_through_the_r
 
     // Unformatted ID dropped by Stalwart also returns notFound:
     match client.calendar_event_notification_destroy(&account_id, &Id::new("unformatted_id")) {
-        Err(jmap_client::Error::Set(err)) => {
+        Err(jmap_blocking::Error::Set(err)) => {
             assert_eq!(err.error_type, "notFound");
         }
         other => {
@@ -6030,7 +6030,7 @@ fn caldav_put_differential_oracle_fixtures_match_against_the_real_server() {
         .arg("--manifest-path")
         .arg(cargo_toml)
         .arg("-p")
-        .arg("evolution-jmap-client")
+        .arg("jmap-blocking")
         .arg("--example")
         .arg("caldav-put-probe")
         .arg("--")
@@ -6078,7 +6078,7 @@ fn carddav_put_differential_oracle_fixtures_match_against_the_real_server() {
         .arg("--manifest-path")
         .arg(cargo_toml)
         .arg("-p")
-        .arg("evolution-jmap-client")
+        .arg("jmap-blocking")
         .arg("--example")
         .arg("carddav-put-probe")
         .arg("--")
@@ -7144,7 +7144,7 @@ fn an_unknown_set_argument_is_ignored_rather_than_refused() {
     );
     if is_cyrus_server(&client) {
         match call_res {
-            Err(jmap_client::Error::Method(method_error)) => {
+            Err(jmap_blocking::Error::Method(method_error)) => {
                 assert_eq!(method_error.error_type, method::INVALID_ARGUMENTS);
                 assert_eq!(
                     method_error.extra.get("arguments"),
@@ -7445,13 +7445,14 @@ fn vacation_response_round_trips_through_the_real_api() {
 }
 
 /// Session proxy that lowers `maxObjectsInSet` to 1, so every `/set` with more objects splits.
-struct SetLimitOfOne(jmap_client::transport::UreqTransport);
+struct SetLimitOfOne(jmap_blocking::transport::UreqTransport);
 
-impl jmap_client::transport::Transport for SetLimitOfOne {
+impl jmap_blocking::transport::Transport for SetLimitOfOne {
     fn execute(
         &self,
-        request: jmap_client::transport::HttpRequest<'_>,
-    ) -> Result<jmap_client::transport::HttpResponse, jmap_client::transport::TransportError> {
+        request: jmap_blocking::transport::HttpRequest<'_>,
+    ) -> Result<jmap_blocking::transport::HttpResponse, jmap_blocking::transport::TransportError>
+    {
         let mut response = self.0.execute(request)?;
         if let Ok(mut doc) = serde_json::from_slice::<serde_json::Value>(&response.body)
             && let Some(core) = doc
@@ -7526,7 +7527,7 @@ mod live_ws_upgrade_refusal {
     use std::sync::{Arc, Mutex, OnceLock};
     use std::thread;
 
-    use jmap_client::{
+    use jmap_blocking::{
         TransportMode, UnifiedPushItem, WebSocketKeepalive, WebSocketLimits, WebSocketTimeouts,
         WebSocketTransportConfig,
     };
@@ -7698,7 +7699,7 @@ mod live_ws_upgrade_refusal {
     }
 
     fn wait_for_mailbox_state(
-        sub: &jmap_client::UnifiedPushSubscription,
+        sub: &jmap_blocking::UnifiedPushSubscription,
         account_id: &Id,
         expected_state: &jmap_proto::State,
         timeout: Duration,
@@ -7711,19 +7712,15 @@ mod live_ws_upgrade_refusal {
             let Some(item) = sub.recv_item_timeout(step) else {
                 continue;
             };
-            match item {
-                UnifiedPushItem::State(change) => {
-                    if change
-                        .changed
-                        .get(account_id)
-                        .and_then(|ts| ts.get("Mailbox"))
-                        == Some(expected_state)
-                    {
-                        saw_change = true;
-                        break;
-                    }
-                }
-                UnifiedPushItem::ModeChanged { .. } | UnifiedPushItem::FallbackConnected => {}
+            if let UnifiedPushItem::State(change) = item
+                && change
+                    .changed
+                    .get(account_id)
+                    .and_then(|ts| ts.get("Mailbox"))
+                    == Some(expected_state)
+            {
+                saw_change = true;
+                break;
             }
         }
         (saw_change, sub.mode(), sub.push_state())
@@ -7768,7 +7765,7 @@ mod live_ws_upgrade_refusal {
     }
 
     fn wait_for_fallback_connected(
-        sub: &jmap_client::UnifiedPushSubscription,
+        sub: &jmap_blocking::UnifiedPushSubscription,
         timeout: Duration,
     ) -> bool {
         let deadline = Instant::now() + timeout;

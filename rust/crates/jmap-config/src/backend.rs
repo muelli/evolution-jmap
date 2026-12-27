@@ -1170,8 +1170,8 @@ unsafe extern "C" fn check_complete(backend: *mut EMailConfigServiceBackend) -> 
     })
 }
 
-/// The deciding part of the `check_complete` vfunc above: the narrow and the
-/// completeness check, over plain pointers instead of a live backend
+/// The deciding part of the `check_complete` vfunc above: the narrow, the
+/// completeness check and the copy of the server to the mail source, over plain pointers instead of a live backend
 /// instance. `tests/backend.rs` cannot call the vfunc itself (this crate's
 /// test binary has no display, so it cannot construct a live
 /// `EMailConfigServiceBackend`); this function is what `tests/tracing_writes.rs`
@@ -1180,8 +1180,8 @@ unsafe extern "C" fn check_complete(backend: *mut EMailConfigServiceBackend) -> 
 /// # Safety
 ///
 /// `collection` and `source` must each be NULL or a valid `ESource`; `page`
-/// must be NULL or a valid `EMailConfigServicePage`. This function only reads
-/// them and keeps nothing after the call.
+/// must be NULL or a valid `EMailConfigServicePage`. This function writes the
+/// server of a complete account to `source` and keeps nothing after the call.
 pub unsafe fn check_complete_for(
     collection: *mut ESource,
     source: *mut ESource,
@@ -1231,9 +1231,23 @@ pub unsafe fn check_complete_for(
         }
     }
 
-    // SAFETY: NULL or a valid source by the contract of this function, which
-    // is exactly what `is_complete` documents.
-    unsafe { is_complete(collection) }
+    if collection.is_null() {
+        return false;
+    }
+    // SAFETY: non-NULL and a valid source by the contract of this function.
+    let account = unsafe { read(collection) };
+    if check(&account).is_err() {
+        return false;
+    }
+
+    // The Account Summary page reads the server from the mail source before
+    // `commit_changes` runs. The setters ignore an equal value, so a repeat
+    // check emits no change.
+    if !source.is_null() {
+        // SAFETY: non-NULL and a valid source by the contract of this function.
+        unsafe { apply_server(source, &account.connection) };
+    }
+    true
 }
 
 /// Tells if a commit can accept the account in `collection`. This is the
@@ -1289,8 +1303,9 @@ pub unsafe fn is_complete(collection: *mut ESource) -> bool {
 /// `[Security]` of the mail source, and changed it during typing. JMAP asks
 /// for a server only once, on the account, because one JMAP session carries
 /// the mail, the contacts and the calendars. Thus the mail source is a second
-/// file that has not received the server, and to write it is the only task of
-/// this vfunc.
+/// file that does not receive the server from a widget, and to write it is the
+/// only task of this vfunc. [`check_complete_for`] writes it too, for the
+/// Account Summary page; this vfunc writes the final value.
 ///
 /// These fields are *not* written here, because other code writes them before
 /// this runs:

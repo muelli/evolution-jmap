@@ -3,7 +3,7 @@
 
 //! Calendar CRUD against the mock server (draft-ietf-jmap-calendars).
 
-use jmap_client::{Client, Credentials, Error};
+use jmap_blocking::{Client, Credentials, Error};
 use jmap_mock::MockServer;
 use jmap_proto::Id;
 use jmap_proto::calendars::{Calendar, CalendarEvent, CalendarEventQueryFilter, RecurrenceRule};

@@ -32,7 +32,7 @@ cd "$(dirname "$0")/.."
 toolchain=${THREAD_TOOLCHAIN:-nightly-2026-10-18}
 
 DEFAULT_PACKAGES=(
-    evolution-jmap-client
+    jmap-blocking
     evolution-jmap-book-sync
     evolution-jmap-cal-sync
     evolution-jmap-mail-sync

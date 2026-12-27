@@ -3,7 +3,7 @@
 
 //! Protocol edge cases: optimistic locking and back-reference failures.
 
-use jmap_client::{Client, Credentials, Error};
+use jmap_blocking::{Client, Credentials, Error};
 use jmap_mock::MockServer;
 use jmap_proto::State;
 use jmap_proto::contacts::ContactCard;
@@ -200,7 +200,7 @@ fn contact_cards_fetches_all_with_ids_null() {
 
 #[test]
 fn principal_changes_dispatches_with_principals_capability() {
-    use jmap_client::Error;
+    use jmap_blocking::Error;
     use jmap_proto::State;
 
     let server = MockServer::builder().start();
@@ -218,7 +218,7 @@ fn principal_changes_dispatches_with_principals_capability() {
 
 #[test]
 fn share_notification_changes_dispatches_with_principals_capability() {
-    use jmap_client::Error;
+    use jmap_blocking::Error;
     use jmap_proto::State;
 
     let server = MockServer::builder().start();

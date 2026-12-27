@@ -35,8 +35,10 @@
 //! message's own headers, [`crate::pending_append_cache::PendingAppendCache`]
 //! keeps the bytes `Email/import` has not seen yet, and
 //! `message_info::set_pending_append` marks the row with the destination
-//! mailbox. `replay_append` is the reconnect walk that uploads a pending
-//! append, called from `synchronize.rs`'s own `synchronize_sync`.
+//! mailbox. [`crate::summary::adopt_origin`] replaces that mailbox when the
+//! account moves to a different server. `replay_append` is the reconnect walk
+//! that uploads a pending append, called from `synchronize.rs`'s own
+//! `synchronize_sync`.
 //! `queue_append` saves the summary at once. A `CamelOfflineStore` stops the
 //! automatic save of Camel while it is offline, so a crash would lose the draft.
 //!
@@ -44,7 +46,8 @@
 //! refuses: the message cannot shrink between retries, so retrying it on
 //! every reconnect would fail this folder's whole synchronise forever, with
 //! no way for the user to give up on the draft. Any other refusal keeps the
-//! row queued, because it may be transient.
+//! row queued, because it may be transient. Bytes that do not read keep the
+//! row queued too. A row whose bytes are gone leaves at the next refresh.
 //!
 //! [`Error::TooLarge`]: jmap_client::Error::TooLarge
 //! [`Client::upload_blob`]: jmap_client::Client::upload_blob
@@ -75,11 +78,13 @@ use jmap_proto::Id;
 
 use crate::changes::Changes;
 use crate::connect::StoreError;
-use crate::folder::{JmapFolder, parent_store};
+use crate::folder::{JmapFolder, parent_store, settle_place};
 use crate::message_info::{
     clear_pending_write, new_pending_append_row, pending_append, row_keywords, set_pending_append,
     set_server_keywords, synthetic_uid,
 };
+use crate::pending_append_cache::Unreadable;
+use crate::summary::clear_summary_state;
 use jmap_backend_core::mime::{Unwritable, write_message};
 
 /// Installs the folder's append vfunc on a class whose first member is a
@@ -117,16 +122,6 @@ unsafe extern "C" fn append_message_sync(
             // cancel the requests below.
             let _cancel = observe(cancellable);
 
-            let jmap_folder = JmapFolder::borrow(folder);
-            let Some(mailbox) = jmap_folder.and_then(JmapFolder::mailbox) else {
-                return fail_bool(
-                    error,
-                    &StoreError::NoFolder(name_of(folder)),
-                    StoreError::to_gerror,
-                );
-            };
-            let owner = jmap_folder.and_then(JmapFolder::owner);
-
             // Write the message before the store is found: this failure is not
             // the fault of the account.
             //
@@ -145,13 +140,41 @@ unsafe extern "C" fn append_message_sync(
             };
             let received_at = received_at(info);
 
+            let settled = settle_place(folder);
+            let jmap_folder = JmapFolder::borrow(folder);
+            let Some(mailbox) = jmap_folder.and_then(JmapFolder::mailbox) else {
+                return fail_bool(
+                    error,
+                    &StoreError::NoFolder(name_of(folder)),
+                    StoreError::to_gerror,
+                );
+            };
+            let owner = jmap_folder.and_then(JmapFolder::owner);
+            match settled {
+                Ok(()) => {}
+                // The id is not valid on this server. The queue gets the new
+                // id when the folder settles.
+                Err(StoreError::Disconnected) => {
+                    return queue_append(
+                        folder,
+                        message,
+                        &source,
+                        info,
+                        mailbox,
+                        appended_uid,
+                        error,
+                    );
+                }
+                Err(problem) => return fail_bool(error, &problem, StoreError::to_gerror),
+            }
+
             let Some(store) = parent_store(folder) else {
                 return fail_bool(error, &StoreError::Disconnected, StoreError::to_gerror);
             };
 
             // Refuse from the last listing. Otherwise a read-only shared mailbox
             // accepts the upload, and RFC 8621 §4.8 `Email/import` then rejects it.
-            if store.may_add_items(mailbox, owner) == Some(false) {
+            if store.may_add_items(&mailbox, owner.as_ref()) == Some(false) {
                 return fail_bool(
                     error,
                     &StoreError::NoPermission(name_of(folder)),
@@ -161,20 +184,20 @@ unsafe extern "C" fn append_message_sync(
 
             // The upload takes `source` by value, so a failed attempt gives it
             // back no other way than a clone kept for the offline path below.
-            match store.import_message(mailbox, owner, source.clone(), &keywords, received_at) {
+            match store.import_message(
+                &mailbox,
+                owner.as_ref(),
+                source.clone(),
+                &keywords,
+                received_at,
+            ) {
                 Ok(uid) => {
                     report(appended_uid, &uid);
                     GTRUE
                 }
-                Err(StoreError::Disconnected) => queue_append(
-                    folder,
-                    message,
-                    &source,
-                    info,
-                    mailbox.clone(),
-                    appended_uid,
-                    error,
-                ),
+                Err(StoreError::Disconnected) => {
+                    queue_append(folder, message, &source, info, mailbox, appended_uid, error)
+                }
                 Err(problem) => fail_bool(error, &problem, StoreError::to_gerror),
             }
         })
@@ -333,17 +356,27 @@ pub(crate) unsafe fn replay_append(
         return Err(StoreError::Disconnected);
     };
     let owner = jmap_folder.and_then(JmapFolder::owner);
-    let Some(source) = cache.load(text) else {
-        // The bytes are gone, which only a damaged cache directory can cause:
-        // retrying forever cannot fix a missing file. Give up quietly, the
-        // same restraint `push_row` already applies to a message another
-        // client destroyed.
-        // SAFETY: `info` is still the live row.
-        unsafe {
-            set_pending_append(info.as_ptr(), None);
-            clear_pending_write(info.as_ptr());
+    let source = match cache.load(text) {
+        Ok(Some(source)) => source,
+        Ok(None) => {
+            // A crash after the upload, or a damaged cache directory. A retry
+            // cannot help. No delta names the local uid, so forget the state:
+            // the next refresh lists the mailbox in full and removes the row.
+            tracing::warn!(uid = text, "a queued append has no bytes, it gave up");
+            // SAFETY: `info` is still the live row, and `summary` is live.
+            unsafe {
+                set_pending_append(info.as_ptr(), None);
+                clear_pending_write(info.as_ptr());
+                clear_summary_state(summary);
+            }
+            return Ok(None);
         }
-        return Ok(None);
+        Err(Unreadable(reason)) => {
+            // These bytes are the only copy of the message. The row keeps its
+            // marks, so the next synchronise tries again.
+            tracing::warn!(uid = text, reason, "a queued append did not read, it waits");
+            return Ok(None);
+        }
     };
 
     // SAFETY: `info` is still the live row.
@@ -355,7 +388,10 @@ pub(crate) unsafe fn replay_append(
     let store = unsafe { parent_store(folder) };
     let result = match store {
         Some(store) => {
-            store.import_queued_message(append.mailbox(), owner, source, &keywords, recv)
+            // The caller settled the folder, and the id in the row can be from another server.
+            let mailbox = jmap_folder.and_then(JmapFolder::mailbox);
+            let mailbox = mailbox.as_ref().unwrap_or(append.mailbox());
+            store.import_queued_message(mailbox, owner.as_ref(), source, &keywords, recv)
         }
         None => Err(StoreError::Disconnected),
     };
@@ -422,6 +458,9 @@ pub(crate) unsafe fn replay_append(
         set_server_keywords(copy.as_ptr(), keywords);
         clear_pending_write(copy.as_ptr());
         camel_folder_summary_add(summary, copy.as_ptr(), GTRUE);
+        // The caller removes the local row. If its delete on disk fails, the
+        // row stays, and a listing removes only a row with no pending append.
+        set_pending_append(info.as_ptr(), None);
     }
     cache.remove(text);
     Ok(Some(new_cstring))

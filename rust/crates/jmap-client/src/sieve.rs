@@ -27,6 +27,7 @@ const USING: &[&str] = &[CAPABILITY_CORE, CAPABILITY_SIEVE];
 
 /// How [`Client::sieve_script_put`] changes script activation once `/set` succeeds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Activation {
     /// Keep the account's current script activation state unchanged.
     Keep,
@@ -39,6 +40,7 @@ pub enum Activation {
 /// Known `SetError` kinds returned by `SieveScript/set` and `SieveScript/validate`
 /// (RFC 8620 Section 5.3 and RFC 9661 Sections 2.4 and 2.6).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SieveSetErrorKind {
     /// The script failed syntax or semantic validation (`invalidSieve` or `invalidScript`).
     InvalidSieve,
@@ -130,7 +132,7 @@ impl Client {
         text: &str,
         activate: Activation,
     ) -> Result<SieveScript, Error> {
-        let uploaded = self.upload_blob_slice(account, "application/sieve", text.as_bytes())?;
+        let uploaded = self.upload_blob(account, "application/sieve", text.as_bytes())?;
         let blob_id = uploaded.blob_id;
         let is_cyrus = self.is_cyrus_sieve(account);
 
@@ -319,11 +321,23 @@ impl Client {
     }
 
     /// Fetch a single Sieve script by ID (`SieveScript/get`, RFC 9661 §2.3).
+    ///
+    /// An answer that neither gives the script `id` nor names it as not found is a protocol error.
     pub fn sieve_script_get(&self, account_id: &Id, id: &Id) -> Result<Option<SieveScript>, Error> {
         let request = GetRequest::ids(account_id.clone(), [id.clone()]);
         let arguments = self.single_call(USING, "SieveScript/get", &request)?;
         let response: GetResponse<SieveScript> = serde_json::from_value(arguments)?;
-        Ok(response.list.into_iter().next())
+        let found = response
+            .list
+            .into_iter()
+            .find(|script| script.id.as_ref() == Some(id));
+        match found {
+            Some(script) => Ok(Some(script)),
+            None if response.not_found.contains(id) => Ok(None),
+            None => Err(Error::Protocol(format!(
+                "SieveScript/get did not answer for {id}"
+            ))),
+        }
     }
 
     /// Return the currently active Sieve script for an account, if any (RFC 9661 §2.1, §2.5).

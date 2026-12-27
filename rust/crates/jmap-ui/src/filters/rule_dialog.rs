@@ -42,6 +42,7 @@ use jmap_backend_core::trampoline::guard;
 
 use crate::filters::rule_form::RuleDraft;
 use crate::filters::rules::{Action, Combine, Condition, Field, Folder, Op, Rule};
+use crate::hold::Hold;
 use crate::widget::{self, flag, get_bool, get_text, set_bool, set_text};
 
 /// The error when an action that files a message has no folder chosen.
@@ -205,7 +206,7 @@ impl ActionChoice {
 
     /// The Sieve extensions this action needs the server to support.
     ///
-    /// The same set `crate::filters::script` puts in the `require` line.
+    /// The same set `sieve_rules::Format` puts in the `require` line.
     /// Redirect and Discard are in the base language and need none.
     pub fn required_extensions(self) -> &'static [&'static str] {
         match self {
@@ -579,11 +580,13 @@ pub unsafe fn edit_rule(
     extensions: &[String],
 ) -> Option<Rule> {
     // SAFETY: the page is live, per the contract. `build_rule_dialog` owns
-    // the dialog it returns, and this function destroys it.
+    // the dialog it returns. The hold keeps the dialog and its state across
+    // the nested loop, and destroys it at the end.
     unsafe {
         let dialog = build_rule_dialog(page, title, draft, folders, extensions);
+        let hold = Hold::new(dialog.cast());
         let built = run_until_valid(dialog);
-        gtk_widget_destroy(dialog);
+        hold.destroy();
         built
     }
 }
@@ -1298,6 +1301,44 @@ mod tests {
         names.iter().map(|name| (*name).to_owned()).collect()
     }
 
+    /// Something destroys the rule dialog while it runs. The code then makes
+    /// no call on the freed dialog, and gives no rule. Needs a display.
+    #[test]
+    fn a_rule_dialog_destroyed_while_it_runs_is_not_destroyed_again() {
+        crate::gtk_test_main::run(|| {
+            // SAFETY: no arguments. GTK stays on this thread for the whole test.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            // SAFETY: a plain toplevel window stands in for the live page.
+            // The idle runs in the nested loop of the dialog. The test
+            // destroys the window below.
+            unsafe {
+                let window = gtk_window_new(0);
+                // High priority: the nested loop runs only this source, and
+                // no stray source of an earlier test.
+                glib_sys::g_idle_add_full(
+                    glib_sys::G_PRIORITY_HIGH,
+                    Some(crate::gtk_test_main::destroy_dialogs),
+                    ptr::null_mut(),
+                    None,
+                );
+                let draft = RuleDraft::new();
+                let mut built = None;
+                let criticals = crate::gtk_test_main::criticals_from(|| {
+                    built = Some(edit_rule(window.cast(), c"Test", &draft, &[], &[]));
+                });
+                gtk_widget_destroy(window);
+                assert_eq!(criticals, 0, "a call on the destroyed rule dialog");
+                assert!(
+                    matches!(built, Some(None)),
+                    "a destroyed rule dialog gave a rule"
+                );
+            }
+        });
+    }
+
     /// GNOME HIG: every flow works with the keyboard only. Enter after
     /// typing the rule name should confirm, the same as clicking OK, the
     /// same gap the name dialog had (`filters::page`). Needs a display;
@@ -1815,7 +1856,7 @@ mod tests {
     #[test]
     fn every_action_round_trips_through_its_combo_item() {
         let folder = Folder {
-            id: "M1".to_owned(),
+            id: Some("M1".to_owned()),
             name: "Invoices".to_owned(),
         };
         let cases = [
@@ -1926,11 +1967,11 @@ mod tests {
     fn a_folder_the_account_still_has_finds_its_row() {
         let folders = vec![
             Folder {
-                id: "M1".to_owned(),
+                id: Some("M1".to_owned()),
                 name: "Archive".to_owned(),
             },
             Folder {
-                id: "M2".to_owned(),
+                id: Some("M2".to_owned()),
                 name: "Invoices".to_owned(),
             },
         ];
@@ -1940,11 +1981,11 @@ mod tests {
     #[test]
     fn a_folder_the_account_lost_finds_no_row() {
         let folders = vec![Folder {
-            id: "M1".to_owned(),
+            id: Some("M1".to_owned()),
             name: "Archive".to_owned(),
         }];
         let gone = Folder {
-            id: "M9".to_owned(),
+            id: Some("M9".to_owned()),
             name: "Gone".to_owned(),
         };
         assert_eq!(folder_row(&folders, &gone), None);
@@ -1982,11 +2023,11 @@ mod tests {
             }
             let folders = [
                 Folder {
-                    id: "m1".to_owned(),
+                    id: Some("m1".to_owned()),
                     name: "Inbox".to_owned(),
                 },
                 Folder {
-                    id: "m2".to_owned(),
+                    id: Some("m2".to_owned()),
                     name: "Lists".to_owned(),
                 },
             ];

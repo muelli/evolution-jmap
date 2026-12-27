@@ -864,11 +864,12 @@ unsafe fn activate_custom(composer: *mut GObject) {
     // its field, and this function destroys the dialog.
     let picked = unsafe {
         let (dialog, field) = build_custom_time_dialog(composer);
+        let hold = Hold::new(dialog.cast());
         gtk_widget_show_all(dialog);
 
         let response = gtk_dialog_run(dialog.cast());
         let chosen = (response == GTK_RESPONSE_OK).then(|| e_date_edit_get_time(field.cast()));
-        gtk_widget_destroy(dialog);
+        hold.destroy();
         chosen
     };
     let Some(chosen) = picked else {
@@ -1312,9 +1313,9 @@ unsafe fn refuse_send(composer: *mut GObject, text: String) {
         let dialog = build_refusal_dialog(composer, &text);
         // A destroy of the composer destroys the dialog, and the run then
         // drops the last reference.
-        let _dialog = Hold::new(dialog.cast());
+        let hold = Hold::new(dialog.cast());
         gtk_dialog_run(dialog.cast());
-        gtk_widget_destroy(dialog);
+        hold.destroy();
     }
 }
 
@@ -1747,6 +1748,35 @@ mod tests {
                         "action returned"
                     ]
                 );
+            });
+        }
+
+        /// Something destroys the Custom Time dialog while it runs. The
+        /// action then makes no call on the freed dialog. Needs a display;
+        /// skips without one.
+        #[test]
+        fn a_custom_time_dialog_destroyed_while_it_runs_is_not_destroyed_again() {
+            crate::gtk_test_main::run(|| {
+                if !display() {
+                    eprintln!("skipped: no display for GTK");
+                    return;
+                }
+                let server = jmap_mock::MockServer::builder()
+                    .max_delayed_send(86_400)
+                    .start();
+                let events = observe(|| {
+                    // SAFETY: GTK stays on this thread. The idle runs in the
+                    // nested loop of the dialog. The window is destroyed below.
+                    unsafe {
+                        let window: *mut GObject = gtk_window_new(0).cast();
+                        STATE.set(window, RefCell::new(linked_state(&server)));
+                        g_idle_add(Some(crate::gtk_test_main::destroy_dialogs), ptr::null_mut());
+                        activate_custom(window);
+                        gtk_widget_destroy(window.cast());
+                    }
+                    note("action returned");
+                });
+                assert_eq!(events, ["action returned"]);
             });
         }
 

@@ -5,11 +5,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use jmap_collection_sync::resources::{shown_plain_name, tell_names_apart};
 use jmap_mail_sync::folder::{FolderInfo, FolderTree};
 use jmap_proto::Id;
 use jmap_proto::calendars::{Calendar, CalendarRights};
 use jmap_proto::contacts::{AddressBook, AddressBookRights};
 use jmap_proto::mail::{Mailbox, MailboxRights};
+
+use crate::unicode::composed;
 
 use crate::delegation::{AddressBookDelegationLevel, CalendarDelegationLevel, MailDelegationLevel};
 
@@ -143,30 +146,22 @@ impl SharedCollection {
     }
 }
 
-/// Normalizes a collection display name, falling back to its ID when blank.
-fn collection_name(name: &str, id: &Id) -> String {
-    let trimmed = name.trim();
-    if trimmed.is_empty() {
-        id.as_str().to_owned()
-    } else {
-        trimmed.to_owned()
-    }
-}
-
 /// The folder paths of `mailboxes`, as `Parent/Child`; empty if the list does not form a tree.
+/// Each part of a path is the shown name of its own folder.
 fn mail_folder_paths(mailboxes: &[Mailbox]) -> BTreeMap<Id, String> {
     let mut paths = BTreeMap::new();
     let Ok(tree) = FolderTree::from_mailboxes(mailboxes) else {
         return paths;
     };
+    let shown = |folder: &FolderInfo| shown_plain_name(&folder.display_name, &folder.id);
     let mut pending: Vec<(&FolderInfo, String)> = tree
         .roots()
         .iter()
-        .map(|folder| (folder, folder.display_name.clone()))
+        .map(|folder| (folder, shown(folder)))
         .collect();
     while let Some((folder, path)) = pending.pop() {
         for child in &folder.children {
-            pending.push((child, format!("{path}/{}", child.display_name)));
+            pending.push((child, format!("{path}/{}", shown(child))));
         }
         paths.insert(folder.id.clone(), path);
     }
@@ -202,7 +197,7 @@ pub fn build_collections(
             .as_ref()
             .and_then(|rights| rights.may_share)
             .unwrap_or(true);
-        let name = collection_name(&book.name, &id);
+        let name = shown_plain_name(&book.name, &id);
         collections.push(SharedCollection {
             kind: CollectionKind::AddressBook,
             id,
@@ -231,7 +226,7 @@ pub fn build_collections(
             .as_ref()
             .and_then(|rights| rights.may_share)
             .unwrap_or(true);
-        let name = collection_name(&calendar.name, &id);
+        let name = shown_plain_name(&calendar.name, &id);
         collections.push(SharedCollection {
             kind: CollectionKind::Calendar,
             id,
@@ -262,8 +257,8 @@ pub fn build_collections(
             .and_then(|rights| rights.may_share)
             .unwrap_or(true);
         let name = match paths.get(&id) {
-            Some(path) => collection_name(path, &id),
-            None => collection_name(&mailbox.name, &id),
+            Some(path) => path.clone(),
+            None => shown_plain_name(&mailbox.name, &id),
         };
         collections.push(SharedCollection {
             kind: CollectionKind::MailFolder,
@@ -274,6 +269,7 @@ pub fn build_collections(
         });
     }
 
+    tell_names_apart(&mut collections, composed, |c| (c.kind, &c.id, &mut c.name));
     collections.sort_by(|a, b| {
         a.kind
             .cmp(&b.kind)
@@ -351,6 +347,204 @@ mod tests {
     use jmap_proto::mail::{Mailbox, MailboxRights, role};
 
     use super::*;
+
+    #[test]
+    fn a_name_with_nothing_visible_shows_the_id() {
+        for name in ["\u{200b}", "\u{202e}", "\u{2800}", "\u{e0061}"] {
+            let mut book = AddressBook::new(name);
+            book.id = Some(Id::new("AB1"));
+            let mut folder = Mailbox::new(name);
+            folder.id = Some(Id::new("M1"));
+            let collections = build_collections(&[book], &[], &[folder]);
+            assert_eq!(collections[0].name, "AB1", "{name:?}");
+            assert_eq!(collections[1].name, "M1", "{name:?}");
+        }
+    }
+
+    #[test]
+    fn a_child_folder_with_nothing_visible_in_its_name_shows_its_own_id() {
+        let parent = Mailbox::new("Work").with_id("P");
+        let first = Mailbox::new("\u{200b}").with_id("M1").with_parent_id("P");
+        let second = Mailbox::new("\u{202e}").with_id("M2").with_parent_id("P");
+        let blank_parent = Mailbox::new("\u{2800}").with_id("Q");
+        let child = Mailbox::new("Old").with_id("M3").with_parent_id("Q");
+        let collections =
+            build_collections(&[], &[], &[parent, first, second, blank_parent, child]);
+        let name = |id: &str| {
+            collections
+                .iter()
+                .find(|c| c.id.as_str() == id)
+                .map(|c| c.name.as_str())
+        };
+        assert_eq!(name("M1"), Some("Work/M1"));
+        assert_eq!(name("M2"), Some("Work/M2"));
+        assert_eq!(name("M3"), Some("Q/Old"));
+    }
+
+    #[test]
+    fn a_child_folder_with_a_leading_space_stays_distinct_from_its_sibling() {
+        let parent = Mailbox::new("Work").with_id("P");
+        let plain = Mailbox::new("Old").with_id("A").with_parent_id("P");
+        let spaced = Mailbox::new(" Old").with_id("B").with_parent_id("P");
+        let collections = build_collections(&[], &[], &[parent, plain, spaced]);
+        let name = |id: &str| {
+            collections
+                .iter()
+                .find(|c| c.id.as_str() == id)
+                .map(|c| c.name.as_str())
+        };
+        assert_ne!(name("A"), name("B"));
+        assert_eq!(name("A"), Some("Work/Old"));
+        assert_eq!(name("B"), Some("Work/ Old"));
+    }
+
+    #[test]
+    fn two_rows_of_one_kind_with_the_same_text_show_their_ids() {
+        let parent = Mailbox::new("Work").with_id("P");
+        let child = Mailbox::new("Old").with_id("M2").with_parent_id("P");
+        let slash_root = Mailbox::new("Work/Old").with_id("M1");
+        let pre_tagged = Mailbox::new("Work/Old (M1)").with_id("M3");
+        let blank_child = Mailbox::new("\u{200b}").with_id("M4").with_parent_id("P");
+        let id_named_child = Mailbox::new("M4").with_id("M5").with_parent_id("P");
+        let trailing_space = Mailbox::new("Old ").with_id("M6").with_parent_id("P");
+        let invisible_suffix = Mailbox::new("Old\u{200b}")
+            .with_id("M7")
+            .with_parent_id("P");
+
+        let mut book = AddressBook::new("Team");
+        book.id = Some(Id::new("AB1"));
+        let mut cal_one = Calendar::new("Team");
+        cal_one.id = Some(Id::new("C1"));
+        let mut cal_two = Calendar::new("Team");
+        cal_two.id = Some(Id::new("C2"));
+
+        let collections = build_collections(
+            &[book],
+            &[cal_one, cal_two],
+            &[
+                parent,
+                child,
+                slash_root,
+                pre_tagged,
+                blank_child,
+                id_named_child,
+                trailing_space,
+                invisible_suffix,
+            ],
+        );
+        let name = |id: &str| {
+            collections
+                .iter()
+                .find(|c| c.id.as_str() == id)
+                .map(|c| c.name.as_str())
+        };
+
+        assert_eq!(name("AB1"), Some("Team"));
+        assert_eq!(name("C1"), Some("Team (C1)"));
+        assert_eq!(name("C2"), Some("Team (C2)"));
+        assert_eq!(name("M1"), Some("Work/Old (M1)"));
+        assert_eq!(name("M2"), Some("Work/Old (M2)"));
+        assert_eq!(name("M3"), Some("Work/Old (M1) (M3)"));
+        assert_eq!(name("M4"), Some("Work/M4 (M4)"));
+        assert_eq!(name("M5"), Some("Work/M4 (M5)"));
+        assert_eq!(name("M6"), Some("Work/Old  (M6)"));
+        assert_eq!(name("M7"), Some("Work/Old\u{200b} (M7)"));
+
+        let unique_labels: BTreeSet<(CollectionKind, &str)> = collections
+            .iter()
+            .map(|c| (c.kind, c.name.as_str()))
+            .collect();
+        assert_eq!(unique_labels.len(), collections.len());
+    }
+
+    #[test]
+    fn folders_that_differ_only_by_an_invisible_character_show_their_ids() {
+        for invisible in [
+            "\u{200d}",
+            "\u{200c}",
+            "\u{34f}",
+            "\u{fe0f}",
+            "\u{180e}",
+            "\u{1d173}",
+            "\u{e0061}",
+        ] {
+            for name in [format!("Work{invisible}"), format!("Wo{invisible}rk")] {
+                let rows = build_collections(
+                    &[],
+                    &[],
+                    &[
+                        Mailbox::new("Work").with_id("A"),
+                        Mailbox::new(&name).with_id("B"),
+                    ],
+                );
+                let shown: Vec<&str> = rows.iter().map(|row| row.name.as_str()).collect();
+                assert_eq!(shown, ["Work (A)", &format!("{name} (B)")], "{name:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn folders_with_an_accent_in_one_or_two_characters_show_their_ids() {
+        for name in ["Cafe\u{301}", "Cafe\u{200d}\u{301}"] {
+            let rows = build_collections(
+                &[],
+                &[],
+                &[
+                    Mailbox::new("Caf\u{e9}").with_id("A"),
+                    Mailbox::new(name).with_id("B"),
+                    Mailbox::new("Cafe").with_id("C"),
+                ],
+            );
+            let mut shown: Vec<&str> = rows.iter().map(|row| row.name.as_str()).collect();
+            shown.sort_unstable();
+            let mut expected = ["Cafe", "Caf\u{e9} (A)", &format!("{name} (B)")];
+            expected.sort_unstable();
+            assert_eq!(shown, expected, "{name:?}");
+        }
+    }
+
+    #[test]
+    fn a_joiner_in_a_unique_name_stays_and_adds_no_id() {
+        for name in [
+            "\u{1f469}\u{200d}\u{1f4bb} team",
+            "\u{645}\u{6cc}\u{200c}\u{62e}\u{648}\u{627}\u{647}\u{645}",
+            "\u{2764}\u{fe0f}",
+        ] {
+            let rows = build_collections(
+                &[],
+                &[],
+                &[
+                    Mailbox::new(name).with_id("A"),
+                    Mailbox::new("Work").with_id("B"),
+                ],
+            );
+            let row = rows.iter().find(|row| row.id.as_str() == "A").unwrap();
+            assert_eq!(row.name, name);
+        }
+    }
+
+    #[test]
+    fn a_bidi_control_in_a_name_does_not_reach_the_shown_name() {
+        let mut book = AddressBook::new("Bo\u{202e}ok");
+        book.id = Some(Id::new("AB1"));
+        let mut calendar = Calendar::new("\u{2067}Team\u{2069}");
+        calendar.id = Some(Id::new("C1"));
+        let parent = Mailbox::new("Work\u{202e}").with_id("P");
+        let child = Mailbox::new("Old\u{200f}\nNew")
+            .with_id("M1")
+            .with_parent_id("P");
+        let collections = build_collections(&[book], &[calendar], &[parent, child]);
+        let name = |id: &str| {
+            collections
+                .iter()
+                .find(|c| c.id.as_str() == id)
+                .map(|c| c.name.as_str())
+        };
+        assert_eq!(name("AB1"), Some("Book"));
+        assert_eq!(name("C1"), Some("Team"));
+        assert_eq!(name("P"), Some("Work"));
+        assert_eq!(name("M1"), Some("Work/OldNew"));
+    }
 
     #[test]
     fn grant_access_maps_to_expected_rights_levels() {

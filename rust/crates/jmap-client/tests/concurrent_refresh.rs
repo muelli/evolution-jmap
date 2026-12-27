@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use jmap_client::{Client, Credentials};
+use jmap_blocking::{Client, Credentials};
 use jmap_proto::request::Request;
 use serde_json::json;
 

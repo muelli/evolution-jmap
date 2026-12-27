@@ -676,3 +676,57 @@ fn quoted_printable_soft_wrap_keeps_leading_space_and_ignores_embedded_property_
         .expect("note present");
     assert_eq!(note, "Hello world BDAY:not-a-date");
 }
+
+#[test]
+fn inline_photo_bytes_that_spell_a_data_uri_stay_the_same_bytes() {
+    // Minimized regression input from fuzz_vcard_roundtrip_fixed_point:
+    // the bytes of an `ENCODING=b` photo start with `data:`, and the parser replaced them
+    // with the payload of that text.
+    for (encoded, bytes) in [
+        (
+            "ZGF0YTppbWFnZS9wbmc7YmFzZTY0LFFVSkQ=",
+            &b"data:image/png;base64,QUJD"[..],
+        ),
+        (
+            "ZGF0YTppbQBFYWdlL2hlaWM7YmE1NS1wWlpaWmhvWlpadG8tdXJzNC4w",
+            &b"data:im\0Eage/heic;ba55-pZZZZhoZZZto-urs4.0"[..],
+        ),
+    ] {
+        let input =
+            format!("BEGIN:VCARD\r\nVERSION:3.0\r\nPHOTO;ENCODING=b:{encoded}\r\nEND:VCARD\r\n");
+        let first_card = vcard_to_card(&input).expect("first parse succeeds");
+        let expected = format!("data:;base64,{encoded}");
+        let uri = |card: &ContactCard| {
+            card.media
+                .as_ref()
+                .and_then(|media| media.values().next())
+                .and_then(|photo| photo.uri.clone())
+        };
+        assert_eq!(
+            uri(&first_card).as_deref(),
+            Some(expected.as_str()),
+            "{bytes:?}"
+        );
+        let second_card =
+            vcard_to_card(&card_to_vcard(&first_card)).expect("second parse succeeds");
+        assert_eq!(uri(&second_card), uri(&first_card), "{bytes:?}");
+    }
+}
+
+#[test]
+fn inline_key_bytes_that_spell_a_data_uri_stay_the_same_bytes() {
+    // Same fault as the photo: the bytes of an `ENCODING=b` key start with `data:`.
+    let encoded = "ZGF0YTppbWFnZS9wbmc7YmFzZTY0LFFVSkQ=";
+    let input = format!("BEGIN:VCARD\r\nVERSION:3.0\r\nKEY;ENCODING=b:{encoded}\r\nEND:VCARD\r\n");
+    let uri = |card: &ContactCard| {
+        card.crypto_keys
+            .as_ref()
+            .and_then(|keys| keys.values().next())
+            .map(|key| key.uri.clone())
+    };
+    let first_card = vcard_to_card(&input).expect("first parse succeeds");
+    let expected = format!("data:;base64,{encoded}");
+    assert_eq!(uri(&first_card).as_deref(), Some(expected.as_str()));
+    let second_card = vcard_to_card(&card_to_vcard(&first_card)).expect("second parse succeeds");
+    assert_eq!(uri(&second_card), uri(&first_card));
+}

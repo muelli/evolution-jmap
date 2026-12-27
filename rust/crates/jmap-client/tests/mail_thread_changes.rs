@@ -7,7 +7,7 @@
 
 use std::collections::BTreeSet;
 
-use jmap_client::{Client, Credentials};
+use jmap_blocking::{Client, Credentials};
 use jmap_mock::{EmailSeed, MockServer};
 use jmap_proto::mail::role;
 

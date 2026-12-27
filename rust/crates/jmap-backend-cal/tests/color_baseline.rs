@@ -183,8 +183,14 @@ fn server_colors(server: &MockServer) -> Vec<String> {
         .collect()
 }
 
+/// A server without push. A push starts an EDS refresh, which connects at the
+/// same time as the test but without the lock that EDS holds for `connect_sync`.
+fn start_server() -> MockServer {
+    MockServer::builder().without_event_source().start()
+}
+
 fn server_with_calendar() -> MockServer {
-    let server = MockServer::builder().start();
+    let server = start_server();
     server.with_account_mut(server.account_id(), |account| {
         account.seed_calendar("Personal", true);
     });
@@ -250,7 +256,7 @@ fn a_colour_change_by_the_user_is_sent_once() {
 
 #[test]
 fn a_colour_change_on_the_server_is_not_sent_back() {
-    let server = MockServer::builder().start();
+    let server = start_server();
     let id = server.with_account_mut(server.account_id(), |account| {
         let id = account.seed_calendar("Personal", true);
         account
@@ -346,7 +352,7 @@ fn a_rename_without_a_connection_sends_no_colour_at_the_next_connection() {
 
 #[test]
 fn a_server_colour_that_comes_to_the_source_without_a_connection_is_not_sent_back() {
-    let server = MockServer::builder().start();
+    let server = start_server();
     server.with_account_mut(server.account_id(), |account| {
         let id = account.seed_calendar("Personal", true);
         account

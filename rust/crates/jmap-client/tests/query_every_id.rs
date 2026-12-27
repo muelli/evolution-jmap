@@ -3,8 +3,8 @@
 
 //! Tests for `Client::query_every_id` and `Client::email_query_every_id` pagination and sorting.
 
-use jmap_client::limits::IdBudget;
-use jmap_client::{Client, Credentials, Error};
+use jmap_blocking::limits::IdBudget;
+use jmap_blocking::{Client, Credentials, Error};
 use jmap_mock::{EmailSeed, MockServer};
 use jmap_proto::Id;
 use jmap_proto::mail::{EmailQueryFilter, role};

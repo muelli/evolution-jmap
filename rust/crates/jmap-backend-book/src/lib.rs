@@ -10,6 +10,7 @@
 //! - [`backend`]: `EBookMetaBackend` GObject subclass and vfunc dispatch.
 //! - [`module`]: module loading routines for EDS.
 //! - [`factory`]: `EBookBackendFactory` subclass mapping `BackendName=jmap`.
+//! - `held_updates`: holds the view updates of a refresh until EDS releases the cache.
 //!
 //! [`BookSync`]: jmap_book_sync::BookSync
 
@@ -19,6 +20,7 @@ pub mod backend;
 pub mod capabilities;
 pub mod connect;
 pub mod factory;
+mod held_updates;
 pub mod marshal;
 pub mod module;
 pub mod ops;

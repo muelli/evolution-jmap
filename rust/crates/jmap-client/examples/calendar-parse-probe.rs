@@ -7,14 +7,14 @@
 // jmap-ical's own parse of the same bytes, field by field.
 //
 // Usage:
-//   cargo run -p evolution-jmap-client --example calendar-parse-probe -- \
+//   cargo run -p jmap-blocking --example calendar-parse-probe -- \
 //       <origin> <user> <password>
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use jmap_client::{Client, Credentials};
+use jmap_blocking::{Client, Credentials};
 use jmap_proto::Id;
 use jmap_proto::session::{CAPABILITY_CALENDARS, CAPABILITY_CORE};
 use serde_json::{Map, Value, json};

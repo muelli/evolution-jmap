@@ -14,8 +14,8 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use jmap_client::eventsource::{EventSourceItem, EventSourceSubscription, SharedHeaders};
-use jmap_client::transport::CancelFlag;
+use jmap_blocking::eventsource::{EventSourceItem, EventSourceSubscription, SharedHeaders};
+use jmap_blocking::transport::CancelFlag;
 use jmap_proto::push::StateChange;
 use jmap_proto::{Id, State};
 

@@ -18,8 +18,8 @@ impl Client {
     /// reports a `limit` and the page has ids.
     ///
     /// It fails when the ids go past the id budget, or do not agree with the `total` of the
-    /// server. A partial list must not reach the caller: EDS deletes each cached item that
-    /// the list does not have.
+    /// server. A partial list must not reach the caller: a cache that syncs from the list
+    /// would delete each item that the list does not have.
     pub fn query_every_id<F: Serialize + Clone>(
         &self,
         using: &[&str],

@@ -11,8 +11,10 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use jmap_client::transport::{HttpRequest, HttpResponse, Transport, TransportError, UreqTransport};
-use jmap_client::{Client, Credentials, Error, limits};
+use jmap_blocking::transport::{
+    HttpRequest, HttpResponse, Transport, TransportError, UreqTransport,
+};
+use jmap_blocking::{Client, Credentials, Error, limits};
 use jmap_mock::{HostileScenario, MockServer};
 use jmap_proto::Id;
 use jmap_proto::mail::EmailQueryFilter;
@@ -152,7 +154,7 @@ fn hostile_server_blob_size_mismatch_returns_bounded_result() {
 
     let account_id = server.account_id();
     let uploaded = client
-        .upload_blob(&account_id, "text/plain", b"upload-data".to_vec())
+        .upload_blob(&account_id, "text/plain", b"upload-data")
         .unwrap();
     assert_eq!(uploaded.size, 1_000_000, "declared size was 1000000");
 

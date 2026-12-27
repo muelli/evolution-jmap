@@ -6,7 +6,7 @@
 //!
 //! `ContactCard/set` keys `members` by a member's JSContact `uid`, but EDS
 //! names a member by the JMAP id its own vCard `UID` line carries (see
-//! `jmap_book_sync::resolve_member_uids` and `resolve_member_ids`). These
+//! `jmap_book_sync::MemberUids` and `resolve_member_ids`). These
 //! tests go through both: the vCard that `save_contact` takes names members by
 //! id, and the server state that `fixture.card` reads back names them by uid.
 
@@ -15,6 +15,7 @@ mod common;
 use std::collections::BTreeSet;
 
 use common::Fixture;
+use jmap_book_sync::{Base, OnConflict};
 use jmap_proto::Id;
 use jmap_proto::contacts::{ContactCard, Name};
 use jmap_vcard::{
@@ -433,4 +434,505 @@ fn a_member_whose_id_has_a_dash_is_sent_by_its_uid() {
         .unwrap();
     let stored = fixture.card(&Id::from(created.uid.as_str()));
     assert_eq!(member_keys(&stored), [uid].into());
+}
+
+/// A save with a base copy removes only the member that the user removed: not
+/// one that names no card, and not one that another client added.
+#[test]
+fn removing_a_member_keeps_the_members_that_the_user_did_not_see() {
+    let fixture = Fixture::start_with(jmap_mock::MockServer::builder().contact_members_any_uid());
+    let sync = fixture.sync();
+    let seed = |name: &str| {
+        let id = fixture.seed(&fixture.ours, name, "someone@example.com");
+        let uid = fixture.card(&id).uid.unwrap();
+        (id.to_string(), uid)
+    };
+    let (gone, _) = seed("Vera Oldenburg");
+    let (stays, stays_uid) = seed("Alex Bauer");
+    let (_, remote_uid) = seed("Ines Tollow");
+    let created = sync
+        .save_contact(&group_vcard("Book Club", &[&gone, &stays]), None)
+        .unwrap();
+    let id = Id::from(created.uid.as_str());
+    fixture.patch(&id, json!({"members/mailto:club@example.com": true}));
+    let shown = sync.load_contact(&created.uid).unwrap().vcard;
+    let base = |on_conflict| {
+        Some(Base {
+            vcard: &shown,
+            on_conflict,
+        })
+    };
+
+    // The member with no card is not a change of another client.
+    sync.save_contact_since(
+        base(OnConflict::Fail),
+        &group_vcard("Book Club", &[&stays]),
+        Some(&created.uid),
+    )
+    .unwrap();
+    let hidden = "mailto:club@example.com".to_owned();
+    assert_eq!(
+        member_keys(&fixture.card(&id)),
+        [stays_uid.clone(), hidden.clone()].into()
+    );
+
+    fixture.patch(&id, json!({format!("members/{remote_uid}"): true}));
+    sync.save_contact_since(
+        base(OnConflict::KeepLocal),
+        &group_vcard("Book Club", &[&gone]),
+        Some(&created.uid),
+    )
+    .unwrap();
+    assert_eq!(
+        member_keys(&fixture.card(&id)),
+        [remote_uid, hidden].into(),
+        "the user removed only {stays_uid}"
+    );
+}
+
+/// A change of the members on both sides follows the conflict choice.
+#[test]
+fn a_member_that_another_client_added_makes_a_conflict() {
+    let fixture = Fixture::start();
+    let sync = fixture.sync();
+    let one = fixture.seed(&fixture.ours, "Vera Oldenburg", "vera@example.com");
+    let two = fixture.seed(&fixture.ours, "Alex Bauer", "alex@example.com");
+    let two_uid = fixture.card(&two).uid.unwrap();
+    let created = sync
+        .save_contact(&group_vcard("Book Club", &[one.as_str()]), None)
+        .unwrap();
+    let id = Id::from(created.uid.as_str());
+    fixture.patch(&id, json!({format!("members/{two_uid}"): true}));
+    let before = member_keys(&fixture.card(&id));
+
+    let edited = group_vcard("Book Club", &[]);
+    let save = |on_conflict| {
+        let base = Base {
+            vcard: &created.vcard,
+            on_conflict,
+        };
+        sync.save_contact_since(Some(base), &edited, Some(&created.uid))
+    };
+
+    let refused = save(OnConflict::Fail);
+    assert!(
+        matches!(refused, Err(jmap_book_sync::SyncError::OutOfSync(_))),
+        "{refused:?}"
+    );
+    save(OnConflict::KeepServer).unwrap();
+    assert_eq!(member_keys(&fixture.card(&id)), before);
+}
+
+/// A new name is no change of the members, so a member of another client is no conflict.
+#[test]
+fn a_new_name_keeps_a_member_that_another_client_added() {
+    let fixture = Fixture::start();
+    let sync = fixture.sync();
+    let one = fixture.seed(&fixture.ours, "Vera Oldenburg", "vera@example.com");
+    let two = fixture.seed(&fixture.ours, "Alex Bauer", "alex@example.com");
+    let two_uid = fixture.card(&two).uid.unwrap();
+    let created = sync
+        .save_contact(&group_vcard("Book Club", &[one.as_str()]), None)
+        .unwrap();
+    let id = Id::from(created.uid.as_str());
+    fixture.patch(&id, json!({format!("members/{two_uid}"): true}));
+    let before = member_keys(&fixture.card(&id));
+
+    let base = Base {
+        vcard: &created.vcard,
+        on_conflict: OnConflict::Fail,
+    };
+    let edited = created.vcard.replace("Book Club", "Reading Circle");
+    sync.save_contact_since(Some(base), &edited, Some(&created.uid))
+        .unwrap();
+
+    let stored = fixture.card(&id);
+    assert_eq!(member_keys(&stored), before);
+    assert_eq!(stored.name.unwrap().full.as_deref(), Some("Reading Circle"));
+}
+
+/// The vCard of a contact list whose members have a name and an address.
+fn list_with_details(name: &str, members: &[(&Id, &str, &str)]) -> String {
+    let mut text = format!("BEGIN:VCARD\r\nVERSION:3.0\r\nFN:{name}\r\nX-EVOLUTION-LIST:TRUE\r\n");
+    for (id, member, address) in members {
+        text.push_str(&format!(
+            "EMAIL;X-EVOLUTION-DEST-CONTACT-UID={id};X-EVOLUTION-DEST-NAME=\"{member}\":\
+             {member} <{address}>\r\n"
+        ));
+    }
+    text.push_str("END:VCARD\r\n");
+    text
+}
+
+/// A member that the user removed after another client deleted its card
+/// goes away on the server too, with its name and address.
+#[test]
+fn removing_a_member_whose_card_was_deleted_removes_it() {
+    let fixture = Fixture::start_with(jmap_mock::MockServer::builder().contact_members_any_uid());
+    let sync = fixture.sync();
+    let vera = fixture.seed(&fixture.ours, "Vera Oldenburg", "vera@example.com");
+    let alex = fixture.seed(&fixture.ours, "Alex Bauer", "alex@example.com");
+    let alex_uid = fixture.card(&alex).uid.unwrap();
+    let vera_entry = (&vera, "Vera Oldenburg", "vera@example.com");
+    let alex_entry = (&alex, "Alex Bauer", "alex@example.com");
+    let created = sync
+        .save_contact(&list_with_details("Club", &[vera_entry, alex_entry]), None)
+        .unwrap();
+    let id = Id::from(created.uid.as_str());
+    let shown = sync.load_contact(&created.uid).unwrap().vcard;
+    fixture
+        .client()
+        .contact_destroy(&fixture.account_id, &vera)
+        .unwrap();
+
+    let base = Base {
+        vcard: &shown,
+        on_conflict: OnConflict::Fail,
+    };
+    let edited = list_with_details("Club", &[alex_entry]);
+    sync.save_contact_since(Some(base), &edited, Some(&created.uid))
+        .unwrap();
+
+    let stored = fixture.card(&id);
+    assert_eq!(member_keys(&stored), [alex_uid.clone()].into());
+    let details = stored
+        .extra
+        .get(VENDOR_MEMBER_DETAILS)
+        .and_then(|d| d.as_object());
+    let keys: BTreeSet<&String> = details.into_iter().flat_map(|d| d.keys()).collect();
+    assert_eq!(keys, [&alex_uid].into());
+}
+
+/// Another client adds a member that names no card, with a name and an
+/// address. The vCard cannot show that member. A removal of an other member
+/// keeps its name and address, and is no conflict.
+#[test]
+fn removing_a_member_keeps_the_details_of_a_member_that_the_vcard_cannot_show() {
+    for on_conflict in [OnConflict::Fail, OnConflict::KeepLocal] {
+        let fixture =
+            Fixture::start_with(jmap_mock::MockServer::builder().contact_members_any_uid());
+        let sync = fixture.sync();
+        let vera = fixture.seed(&fixture.ours, "Vera Oldenburg", "vera@example.com");
+        let vera_entry = (&vera, "Vera Oldenburg", "vera@example.com");
+        let created = sync
+            .save_contact(&list_with_details("Club", &[vera_entry]), None)
+            .unwrap();
+        let id = Id::from(created.uid.as_str());
+        let hidden = "urn:uuid:9d3c1f52-7a40-4b0e-9a8e-2f6b1c0d4e09";
+        let detail = json!({ "name": "Ines Tollow", "email": "ines@example.com" });
+        fixture.patch(
+            &id,
+            json!({
+                format!("members/{hidden}"): true,
+                format!("{VENDOR_MEMBER_DETAILS}/{hidden}"): detail,
+            }),
+        );
+        let shown = sync.load_contact(&created.uid).unwrap().vcard;
+
+        let base = Base {
+            vcard: &shown,
+            on_conflict,
+        };
+        let edited = list_with_details("Club", &[]);
+        sync.save_contact_since(Some(base), &edited, Some(&created.uid))
+            .unwrap();
+
+        let stored = fixture.card(&id);
+        let case = format!("{on_conflict:?}");
+        assert_eq!(member_keys(&stored), [hidden.to_owned()].into(), "{case}");
+        assert_eq!(
+            stored.extra.get(VENDOR_MEMBER_DETAILS),
+            Some(&json!({ hidden: detail })),
+            "{case}"
+        );
+    }
+}
+
+/// The removal of a member whose card was deleted keeps each other member that
+/// names no card. If two such members have the same name and address, both stay.
+#[test]
+fn removing_a_member_whose_card_was_deleted_keeps_the_other_members_without_a_card() {
+    for twin in [false, true] {
+        let fixture =
+            Fixture::start_with(jmap_mock::MockServer::builder().contact_members_any_uid());
+        let sync = fixture.sync();
+        let vera = fixture.seed(&fixture.ours, "Vera Oldenburg", "vera@example.com");
+        let vera_uid = fixture.card(&vera).uid.unwrap();
+        let vera_entry = (&vera, "Vera Oldenburg", "vera@example.com");
+        let created = sync
+            .save_contact(&list_with_details("Club", &[vera_entry]), None)
+            .unwrap();
+        let id = Id::from(created.uid.as_str());
+        let detail = |name: &str, email: &str| json!({ "name": name, "email": email });
+        let other = if twin {
+            detail("Vera Oldenburg", "vera@example.com")
+        } else {
+            detail("Ines Tollow", "ines@example.com")
+        };
+        let hidden = "urn:uuid:9d3c1f52-7a40-4b0e-9a8e-2f6b1c0d4e09";
+        let path = format!("{VENDOR_MEMBER_DETAILS}/{hidden}");
+        fixture.patch(
+            &id,
+            json!({ format!("members/{hidden}"): true, path: other }),
+        );
+        let shown = sync.load_contact(&created.uid).unwrap().vcard;
+        fixture
+            .client()
+            .contact_destroy(&fixture.account_id, &vera)
+            .unwrap();
+
+        let base = Base {
+            vcard: &shown,
+            on_conflict: OnConflict::Fail,
+        };
+        sync.save_contact_since(
+            Some(base),
+            &list_with_details("Club", &[]),
+            Some(&created.uid),
+        )
+        .unwrap();
+
+        let stored = fixture.card(&id);
+        let expected: BTreeSet<String> = if twin {
+            [vera_uid, hidden.to_owned()].into()
+        } else {
+            [hidden.to_owned()].into()
+        };
+        assert_eq!(member_keys(&stored), expected, "twin {twin}");
+        let details = stored.extra.get(VENDOR_MEMBER_DETAILS);
+        assert_eq!(
+            details.and_then(|d| d.get(hidden)),
+            Some(&other),
+            "twin {twin}"
+        );
+    }
+}
+
+/// The id of a contact in a local address book. The server has no card with it.
+const LOCAL_ID: &str = "pas-id-5F3A9C2E00000001";
+
+/// Saves `edited`, an edit of the list `created` whose vCard is `shown`, the
+/// way `case` names: as a new list, or as an edit with or without a base.
+fn save_as(
+    sync: &jmap_book_sync::BookSync,
+    case: &str,
+    created: &str,
+    shown: &str,
+    edited: &str,
+) -> Result<jmap_book_sync::ContactInfo, jmap_book_sync::SyncError> {
+    match case {
+        "create" => sync.save_contact(edited, None),
+        "no base" => sync.save_contact(edited, Some(created)),
+        _ => {
+            let base = Base {
+                vcard: shown,
+                on_conflict: OnConflict::Fail,
+            };
+            sync.save_contact_since(Some(base), edited, Some(created))
+        }
+    }
+}
+
+/// An added member whose card the server does not know (a contact of a
+/// local address book) stays in the list with its name and address only.
+#[test]
+fn an_added_member_that_names_no_card_stays_with_its_name_and_address() {
+    for case in ["create", "no base", "base"] {
+        let fixture = Fixture::start();
+        let sync = fixture.sync();
+        let vera = fixture.seed(&fixture.ours, "Vera Oldenburg", "vera@example.com");
+        let vera_uid = fixture.card(&vera).uid.unwrap();
+        let vera_entry = (&vera, "Vera Oldenburg", "vera@example.com");
+        let created = sync
+            .save_contact(&list_with_details("Club", &[vera_entry]), None)
+            .unwrap();
+        let shown = sync.load_contact(&created.uid).unwrap().vcard;
+        let local = Id::from(LOCAL_ID);
+        let local_entry = (&local, "Ines Tollow", "ines@example.com");
+        let edited = list_with_details("Club", &[vera_entry, local_entry]);
+
+        let saved = save_as(&sync, case, &created.uid, &shown, &edited).unwrap();
+
+        let stored = fixture.card(&Id::from(saved.uid.as_str()));
+        assert_eq!(member_keys(&stored), [vera_uid].into(), "{case}");
+        assert_eq!(
+            stored.extra.get(VENDOR_BARE_MEMBERS),
+            Some(&json!([{ "name": "Ines Tollow", "email": "ines@example.com" }])),
+            "{case}"
+        );
+    }
+}
+
+/// An added member that names no card and has no address cannot stay in the
+/// list in any form. The save fails and the list on the server stays the same.
+/// With no base, such a line can be an old member: see
+/// `a_rename_with_no_base_keeps_a_member_with_no_address_whose_card_was_deleted`.
+#[test]
+fn an_added_member_with_no_card_and_no_address_refuses_the_save() {
+    for case in ["create", "base"] {
+        let fixture = Fixture::start();
+        let sync = fixture.sync();
+        let vera = fixture.seed(&fixture.ours, "Vera Oldenburg", "vera@example.com");
+        let vera_entry = (&vera, "Vera Oldenburg", "vera@example.com");
+        let created = sync
+            .save_contact(&list_with_details("Club", &[vera_entry]), None)
+            .unwrap();
+        let id = Id::from(created.uid.as_str());
+        let before = fixture.card(&id);
+        let shown = sync.load_contact(&created.uid).unwrap().vcard;
+        let line = format!("EMAIL;X-EVOLUTION-DEST-CONTACT-UID={LOCAL_ID}:{LOCAL_ID}\r\nEND:VCARD");
+        let edited = list_with_details("Club", &[vera_entry]).replace("END:VCARD", &line);
+
+        let error = save_as(&sync, case, &created.uid, &shown, &edited).unwrap_err();
+
+        assert!(error.to_string().contains(LOCAL_ID), "{case}: {error}");
+        assert_eq!(fixture.card(&id), before, "{case}");
+    }
+}
+
+/// A rename with no base, after another client deleted the card of a member,
+/// keeps that member once. The vCard still names the old id, so the member is
+/// also an unknown card, but its name and address are already stored.
+#[test]
+fn a_rename_with_no_base_keeps_a_member_whose_card_was_deleted_once() {
+    let fixture = Fixture::start_with(jmap_mock::MockServer::builder().contact_members_any_uid());
+    let sync = fixture.sync();
+    let vera = fixture.seed(&fixture.ours, "Vera Oldenburg", "vera@example.com");
+    let vera_uid = fixture.card(&vera).uid.unwrap();
+    let vera_entry = (&vera, "Vera Oldenburg", "vera@example.com");
+    let created = sync
+        .save_contact(&list_with_details("Club", &[vera_entry]), None)
+        .unwrap();
+    fixture
+        .client()
+        .contact_destroy(&fixture.account_id, &vera)
+        .unwrap();
+
+    sync.save_contact(
+        &list_with_details("Team", &[vera_entry]),
+        Some(&created.uid),
+    )
+    .unwrap();
+
+    let stored = fixture.card(&Id::from(created.uid.as_str()));
+    assert_eq!(member_keys(&stored), [vera_uid].into());
+    assert_eq!(stored.extra.get(VENDOR_BARE_MEMBERS), None);
+}
+
+/// An added member that names no card, with the address of a bare member of
+/// the list, does not add that address a second time.
+#[test]
+fn an_added_member_with_the_address_of_a_bare_member_adds_no_second_entry() {
+    for case in ["create", "no base", "base"] {
+        let fixture = Fixture::start();
+        let sync = fixture.sync();
+        let bare = "EMAIL;X-EVOLUTION-DEST-EMAIL=ines@example.com:ines@example.com\r\nEND:VCARD";
+        let list = list_with_details("Club", &[]).replace("END:VCARD", bare);
+        let created = sync.save_contact(&list, None).unwrap();
+        let shown = sync.load_contact(&created.uid).unwrap().vcard;
+        let local = Id::from(LOCAL_ID);
+        let local_entry = (&local, "Ines Tollow", "ines@example.com");
+        let edited = list_with_details("Club", &[local_entry]).replace("END:VCARD", bare);
+
+        let saved = save_as(&sync, case, &created.uid, &shown, &edited).unwrap();
+
+        let stored = fixture.card(&Id::from(saved.uid.as_str()));
+        assert_eq!(
+            stored.extra.get(VENDOR_BARE_MEMBERS),
+            Some(&json!([{ "email": "ines@example.com" }])),
+            "{case}"
+        );
+    }
+}
+
+/// With no base, a vCard line can be an old member whose card another client
+/// deleted after the last load. A rename keeps that member, also when it has
+/// no address, and does not fail.
+#[test]
+fn a_rename_with_no_base_keeps_a_member_with_no_address_whose_card_was_deleted() {
+    let fixture = Fixture::start_with(jmap_mock::MockServer::builder().contact_members_any_uid());
+    let sync = fixture.sync();
+    let vera = fixture.seed(&fixture.ours, "Vera Oldenburg", "vera@example.com");
+    let vera_uid = fixture.card(&vera).uid.unwrap();
+    let created = sync
+        .save_contact(&group_vcard("Club", &[vera.as_str()]), None)
+        .unwrap();
+    let shown = sync.load_contact(&created.uid).unwrap().vcard;
+    fixture
+        .client()
+        .contact_destroy(&fixture.account_id, &vera)
+        .unwrap();
+
+    sync.save_contact(&shown.replace("Club", "Team"), Some(&created.uid))
+        .unwrap();
+
+    let stored = fixture.card(&Id::from(created.uid.as_str()));
+    assert_eq!(member_keys(&stored), [vera_uid].into());
+    assert_eq!(stored.name.unwrap().full.as_deref(), Some("Team"));
+}
+
+/// A save with a base changes only the bare members that the user changed.
+/// A bare member that another client added after the base stays, and one that
+/// another client removed does not come back, and a new name from another
+/// client stays. The server has no key for a bare
+/// member, so the save writes the whole list.
+#[test]
+fn a_save_with_a_base_keeps_the_bare_members_that_another_client_changed() {
+    let added_lines = [
+        // A contact of a local address book.
+        format!(
+            "EMAIL;X-EVOLUTION-DEST-CONTACT-UID={LOCAL_ID};X-EVOLUTION-DEST-NAME=\"Ines Tollow\":\
+             Ines Tollow <ines@example.com>\r\n"
+        ),
+        // An address that the user typed.
+        "EMAIL;X-EVOLUTION-DEST-NAME=\"Ines Tollow\";X-EVOLUTION-DEST-EMAIL=ines@example.com:\
+         Ines Tollow <ines@example.com>\r\n"
+            .to_owned(),
+    ];
+    for on_conflict in [
+        OnConflict::KeepLocal,
+        OnConflict::KeepServer,
+        OnConflict::Fail,
+    ] {
+        for added in &added_lines {
+            let fixture = Fixture::start();
+            let sync = fixture.sync();
+            let vera = fixture.seed(&fixture.ours, "Vera Oldenburg", "vera@example.com");
+            let vera_uid = fixture.card(&vera).uid.unwrap();
+            let zeno = "EMAIL;X-EVOLUTION-DEST-EMAIL=zeno@example.com:zeno@example.com\r\n";
+            let olaf = "EMAIL;X-EVOLUTION-DEST-EMAIL=olaf@example.com:olaf@example.com\r\n";
+            let vera_entry = (&vera, "Vera Oldenburg", "vera@example.com");
+            let list = list_with_details("Club", &[vera_entry])
+                .replace("END:VCARD", &format!("{zeno}{olaf}END:VCARD"));
+            let created = sync.save_contact(&list, None).unwrap();
+            let id = Id::from(created.uid.as_str());
+            let shown = sync.load_contact(&created.uid).unwrap().vcard;
+            assert!(shown.contains("zeno@example.com"), "{shown}");
+            let theirs = json!([
+                { "name": "Olaf Tern", "email": "olaf@example.com" },
+                { "name": "Yara Brook", "email": "yara@example.com" },
+            ]);
+            fixture.patch(&id, json!({ VENDOR_BARE_MEMBERS: theirs }));
+            let edited = shown.replace("END:VCARD", &format!("{added}END:VCARD"));
+
+            let base = Base {
+                vcard: &shown,
+                on_conflict,
+            };
+            sync.save_contact_since(Some(base), &edited, Some(&created.uid))
+                .unwrap_or_else(|error| panic!("{on_conflict:?}: {error}"));
+
+            let stored = fixture.card(&id);
+            assert_eq!(member_keys(&stored), [vera_uid].into(), "{on_conflict:?}");
+            assert_eq!(
+                stored.extra.get(VENDOR_BARE_MEMBERS),
+                Some(&json!([
+                    { "name": "Olaf Tern", "email": "olaf@example.com" },
+                    { "name": "Yara Brook", "email": "yara@example.com" },
+                    { "name": "Ines Tollow", "email": "ines@example.com" },
+                ])),
+                "{on_conflict:?}, {added}"
+            );
+        }
+    }
 }

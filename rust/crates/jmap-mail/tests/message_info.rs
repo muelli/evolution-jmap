@@ -36,7 +36,8 @@ use eds_sys::{
     camel_message_info_get_references, camel_message_info_get_size, camel_message_info_get_subject,
     camel_message_info_get_to, camel_message_info_get_uid, camel_message_info_get_user_flag,
     camel_message_info_load, camel_message_info_new_from_headers, camel_message_info_save,
-    camel_message_info_set_flags, camel_name_value_array_append, camel_name_value_array_free,
+    camel_message_info_set_flags, camel_message_info_set_folder_flagged,
+    camel_message_info_set_user_flag, camel_name_value_array_append, camel_name_value_array_free,
     camel_name_value_array_new, camel_named_flags_free, camel_named_flags_get,
     camel_named_flags_get_length,
 };
@@ -46,7 +47,7 @@ use jmap_mail::message_info::{
     message_info_type, new_message_info, row_keywords, server_keywords, server_thread_id,
     update_message_info,
 };
-use jmap_mail_sync::{Keywords, MessageFlags, MessageSummary};
+use jmap_mail_sync::{KeywordChange, Keywords, MessageFlags, MessageSummary};
 use jmap_proto::Id;
 use jmap_proto::mail::EmailAddress;
 
@@ -310,7 +311,8 @@ fn a_message_with_no_keywords_carries_no_bits() {
 /// Keywords Camel has no bit for are Evolution's labels. They go in verbatim,
 /// including a leading `$`. A flag change sends the keyword back to the
 /// server. Renaming a label on the way in would therefore send the wrong
-/// keyword back on the way out.
+/// keyword back on the way out. Only the five built-in labels have another
+/// name in Evolution, and the row maps them both ways.
 #[test]
 fn the_keywords_camel_has_no_bit_for_become_user_flags() {
     let mut message = row("Em0005");
@@ -318,14 +320,14 @@ fn the_keywords_camel_has_no_bit_for_become_user_flags() {
         seen: true,
         ..MessageFlags::default()
     };
-    message.tags = vec!["$label1".to_owned(), "todo".to_owned()];
+    message.tags = vec!["$mailflagbit0".to_owned(), "todo".to_owned()];
     let info = info_of(&message);
 
     // SAFETY: `info` is a live message info this test owns, and each name is a
     // NUL-terminated literal.
     unsafe {
         assert_ne!(
-            camel_message_info_get_user_flag(info, c"$label1".as_ptr()),
+            camel_message_info_get_user_flag(info, c"$mailflagbit0".as_ptr()),
             GFALSE
         );
         assert_ne!(
@@ -541,9 +543,8 @@ fn a_value_with_a_nul_in_it_does_not_truncate_the_row() {
 /// matching close, such as RLO (U+202E) with no later PDF. Evolution's
 /// message list shows the subject and the sender name next to other columns
 /// in the same row; an unpaired override can otherwise change the reading
-/// direction of the text beside it. This code wraps the value in a
-/// directional isolate (FSI U+2068 ... PDI U+2069) so the override cannot
-/// reach past its own column.
+/// direction of the text beside it. This code closes the override at the end
+/// of the value, so it cannot reach past its own column.
 #[test]
 fn a_bidi_override_does_not_escape_its_own_column() {
     let mut message = row("Em0012");
@@ -558,11 +559,11 @@ fn a_bidi_override_does_not_escape_its_own_column() {
     unsafe {
         assert_eq!(
             column(camel_message_info_get_subject(info)).as_deref(),
-            Some("\u{2068}Invoice \u{202e}desolc\u{202c} attached\u{2069}")
+            Some("Invoice \u{202e}desolc\u{202c} attached")
         );
         assert_eq!(
             column(camel_message_info_get_from(info)).as_deref(),
-            Some("\u{2068}Eve \u{202e}evil\u{2069} <eve@example.com>")
+            Some("Eve \u{202e}evil\u{202c} <eve@example.com>")
         );
         g_object_unref(info.cast());
     }
@@ -571,26 +572,123 @@ fn a_bidi_override_does_not_escape_its_own_column() {
 /// The server's preview snippet shows next to the subject and sender in the
 /// same message list row, the same as the two columns above. An unpaired
 /// directional override in the preview can otherwise change the reading
-/// direction of the columns beside it, so this needs the same isolate.
+/// direction of the columns beside it, so this needs the same closing mark.
 #[test]
 fn a_bidi_override_in_the_preview_does_not_escape_its_own_column() {
     let mut message = row("Em0014");
-    message.preview = Some("Click \u{202e}desolc\u{202c} here".to_owned());
+    message.preview = Some("Click \u{202e}desolc here".to_owned());
     let info = info_of(&message);
 
     // SAFETY: `info` is a live message info this test owns.
     unsafe {
         assert_eq!(
             column(camel_message_info_get_preview(info)).as_deref(),
-            Some("\u{2068}Click \u{202e}desolc\u{202c} here\u{2069}")
+            Some("Click \u{202e}desolc here\u{202c}")
         );
         g_object_unref(info.cast());
     }
 }
 
+/// The direction controls that are still open after `text` (UAX 9, X2 to X7).
+fn open_after(text: &str) -> Vec<char> {
+    let is_isolate = |c: &char| matches!(c, '\u{2066}'..='\u{2068}');
+    let mut open = Vec::new();
+    for c in text.chars() {
+        match c {
+            '\u{202a}' | '\u{202b}' | '\u{202d}' | '\u{202e}' | '\u{2066}'..='\u{2068}' => {
+                open.push(c);
+            }
+            '\u{202c}' if open.last().is_some_and(|c| !is_isolate(c)) => {
+                open.pop();
+            }
+            '\u{2069}' => {
+                if let Some(at) = open.iter().rposition(is_isolate) {
+                    open.truncate(at);
+                }
+            }
+            _ => {}
+        }
+    }
+    open
+}
+
+/// The sender chooses the display name, and the address stands after it in
+/// the same column. No control in the name may act on the address.
+#[test]
+fn a_display_name_leaves_no_direction_control_open_at_the_address() {
+    for name in [
+        "Eve\u{202e}",
+        "Eve\u{2069}\u{202e}",
+        "Eve\u{202c}\u{2069}\u{2069}\u{202e}",
+        "Eve\u{2068}",
+        "Eve\u{2067}\u{202e}\u{202c}\u{202c}",
+        "Eve\u{202b}\u{2066}\u{202e}\u{2069}",
+        "\u{202e}Eve\u{2029}\u{202e}",
+    ] {
+        let mut message = row("Em0015");
+        message.from = vec![EmailAddress::new(Some(name), "eve@example.com")];
+        let info = info_of(&message);
+        // SAFETY: `info` is a live message info this test owns.
+        let from = unsafe {
+            let from = column(camel_message_info_get_from(info)).expect("a From column");
+            g_object_unref(info.cast());
+            from
+        };
+        let (name, address) = from.split_at(from.find("eve@").expect("the address"));
+        assert!(open_after(name).is_empty(), "{from:?}");
+        assert_eq!(address, "eve@example.com>");
+    }
+}
+
+/// An address has no direction control. One in it would show the address in
+/// another order.
+#[test]
+fn a_direction_control_in_an_address_is_replaced() {
+    let mut message = row("Em0016");
+    message.from = vec![EmailAddress::new(
+        Some("Eve"),
+        "\u{202e}moc.elpmaxe@bob\u{200f}",
+    )];
+    let info = info_of(&message);
+    // SAFETY: `info` is a live message info this test owns.
+    unsafe {
+        assert_eq!(
+            column(camel_message_info_get_from(info)).as_deref(),
+            Some("Eve <\u{fffd}moc.elpmaxe@bob\u{fffd}>")
+        );
+        g_object_unref(info.cast());
+    }
+}
+
+/// Direction marks and closed isolates are normal in Hebrew and Arabic mail.
+/// Camel threads by the start of the subject, so nothing may stand before "Re:".
+#[test]
+fn right_to_left_text_with_its_marks_is_unchanged() {
+    for text in [
+        "Re: Order \u{200e}2",
+        "\u{5e9}\u{5dc}\u{5d5}\u{5dd} (C++)\u{200f}",
+        "\u{645}\u{631}\u{62d}\u{628}\u{627}\u{61c} 123",
+        "\u{5e9}\u{5dc}\u{5d5}\u{5dd} \u{2066}Evolution 3.56\u{2069}!",
+        "\u{645}\u{6cc}\u{200c}\u{62e}\u{648}\u{627}\u{647}\u{645}",
+        "\u{1f469}\u{200d}\u{1f4bb}",
+    ] {
+        let mut message = row("Em0017");
+        message.subject = Some(text.to_owned());
+        message.preview = Some(text.to_owned());
+        let info = info_of(&message);
+        // SAFETY: `info` is a live message info this test owns.
+        unsafe {
+            let subject = column(camel_message_info_get_subject(info));
+            let preview = column(camel_message_info_get_preview(info));
+            g_object_unref(info.cast());
+            assert_eq!(subject.as_deref(), Some(text));
+            assert_eq!(preview.as_deref(), Some(text));
+        }
+    }
+}
+
 /// Ordinary text has no directional control to contain, so this code leaves
-/// it untouched rather than wrapping every message in isolate marks it does
-/// not need.
+/// it untouched.
 #[test]
 fn ordinary_text_is_not_wrapped_in_an_isolate() {
     let mut message = row("Em0013");
@@ -1189,6 +1287,116 @@ fn a_bidi_override_in_a_keyword_does_not_escape_its_own_label() {
     }
 }
 
+/// The server spells a built-in label in lowercase, or as Thunderbird and
+/// Camel's IMAP provider write it. Evolution finds it by its exact tag only.
+/// A removal must name each keyword that the server has.
+#[test]
+fn a_built_in_label_has_the_tag_of_evolution_and_can_be_removed() {
+    for (listed, tag) in [
+        (&["$labelimportant"][..], c"$Labelimportant"),
+        (&["$label1"], c"$Labelimportant"),
+        (&["$label1", "$labelimportant"], c"$Labelimportant"),
+        (&["$Label2"], c"$Labelwork"),
+        (&["$labelpersonal"], c"$Labelpersonal"),
+        (&["$label4"], c"$Labeltodo"),
+        (&["$labellater"], c"$Labellater"),
+    ] {
+        let mut message = row("Em0031");
+        message.tags = listed.iter().map(|name| (*name).to_owned()).collect();
+        let info = info_of(&message);
+
+        // SAFETY: `info` is a live message info this test owns.
+        unsafe {
+            assert_ne!(
+                camel_message_info_get_user_flag(info, tag.as_ptr()),
+                GFALSE,
+                "{listed:?}"
+            );
+            let before = server_keywords(info).expect("a row of this provider");
+            assert!(
+                KeywordChange::between(&before, &row_keywords(info)).is_empty(),
+                "{listed:?}: a listing alone must not cause a write"
+            );
+
+            camel_message_info_set_user_flag(info, tag.as_ptr(), GFALSE);
+            let patch: serde_json::Map<_, _> = listed
+                .iter()
+                .map(|name| (format!("keywords/{name}"), serde_json::Value::Null))
+                .collect();
+            assert_eq!(
+                KeywordChange::between(&before, &row_keywords(info)).patch(),
+                serde_json::Value::Object(patch)
+            );
+            g_object_unref(info.cast());
+        }
+    }
+}
+
+/// A new built-in label goes to the server under the name that Camel's IMAP
+/// provider writes, and the lowercase answer does not take the label away.
+#[test]
+fn a_new_built_in_label_is_sent_as_its_imap_keyword_and_stays() {
+    let mut message = row("Em0032");
+    let info = info_of(&message);
+
+    // SAFETY: `info` is a live message info this test owns.
+    unsafe {
+        camel_message_info_set_user_flag(info, c"$Labelwork".as_ptr(), GTRUE);
+        let before = server_keywords(info).expect("a row of this provider");
+        assert_eq!(
+            KeywordChange::between(&before, &row_keywords(info)).patch(),
+            serde_json::json!({"keywords/$label2": true})
+        );
+
+        message.tags = vec!["$label2".to_owned()];
+        for pending in [GTRUE, GFALSE] {
+            camel_message_info_set_folder_flagged(info, pending);
+            update_message_info(info, &message);
+            assert_ne!(
+                camel_message_info_get_user_flag(info, c"$Labelwork".as_ptr()),
+                GFALSE
+            );
+        }
+        g_object_unref(info.cast());
+    }
+}
+
+/// An older version stored the label as the server spells it. No listing
+/// repeats an unchanged message, so the load must give it its tag.
+#[test]
+fn a_stored_label_in_lowercase_loads_under_its_tag() {
+    let info = info_of(&row("Em0033"));
+
+    // SAFETY: `info` is a live message info this test owns. The record holds
+    // strings that this test owns and frees after the load.
+    unsafe {
+        let labels = glib_sys::g_strdup(c"$labelimportant holiday".as_ptr());
+        let bdata = g_string_new(c"".as_ptr());
+        let mut record: CamelSummaryMessageRecord = std::mem::zeroed();
+        record.uid = camel_message_info_get_uid(info);
+        record.labels = labels;
+        record.bdata = (*bdata).str;
+        let mut cursor = record.bdata;
+        assert_ne!(
+            camel_message_info_load(info, ptr::addr_of!(record), ptr::addr_of_mut!(cursor)),
+            GFALSE,
+            "the row would not load"
+        );
+
+        for tag in [c"$Labelimportant", c"holiday"] {
+            assert_ne!(
+                camel_message_info_get_user_flag(info, tag.as_ptr()),
+                GFALSE,
+                "{tag:?}"
+            );
+        }
+        assert_eq!(camel_message_info_get_folder_flagged(info), GFALSE);
+        g_free(labels.cast());
+        g_string_free(bdata, GTRUE);
+        g_object_unref(info.cast());
+    }
+}
+
 /// A row whose stored data says nothing about keywords is a row written by a
 /// summary from before this column existed. Such a row remembers nothing; it
 /// does not fail to load. The empty set is also the safe answer. A difference
@@ -1498,5 +1706,30 @@ unsafe fn free_saved_strings(record: &mut CamelSummaryMessageRecord) {
         // SAFETY: `save` allocates each field with GLib, or leaves it NULL.
         unsafe { g_free((*field).cast()) };
         *field = ptr::null_mut();
+    }
+}
+
+/// The user clears Work, then a listing spells Work as `$label2`, not as the
+/// `$labelwork` of the row. The removal must still reach the server.
+#[test]
+fn a_pending_removal_of_work_survives_a_listing_with_another_keyword_for_work() {
+    let mut message = row("Em0034");
+    message.tags = vec!["$labelwork".into()];
+    let info = info_of(&message);
+    // SAFETY: the row stays live until the unref. The tag is NUL-terminated.
+    unsafe {
+        let work = c"$Labelwork".as_ptr();
+        assert_ne!(camel_message_info_set_user_flag(info, work, GFALSE), GFALSE);
+        assert_ne!(camel_message_info_get_folder_flagged(info), GFALSE);
+        message.tags = vec!["$label2".into()];
+        update_message_info(info, &message);
+        let shows_work = camel_message_info_get_user_flag(info, work);
+        let before = server_keywords(info).unwrap();
+        let pending = KeywordChange::between(&before, &row_keywords(info)).patch();
+        let waits = camel_message_info_get_folder_flagged(info);
+        g_object_unref(info.cast());
+        assert_eq!(shows_work, GFALSE, "the row shows Work again");
+        assert_eq!(pending, serde_json::json!({"keywords/$label2": null}));
+        assert_ne!(waits, GFALSE, "the row no longer waits for the server");
     }
 }

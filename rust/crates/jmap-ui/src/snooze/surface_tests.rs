@@ -704,6 +704,34 @@ fn an_unreachable_server_gives_the_reason() {
     });
 }
 
+/// The reader shows a folder of another account before the failed fetch of
+/// the first account ends. The failure must not turn off the submenu of the
+/// account that the reader shows now.
+#[test]
+fn a_failed_fetch_of_the_last_account_leaves_the_shown_account_alone() {
+    on_gtk(|| {
+        let server = MockServer::builder().snooze_extension().start();
+        let selected = seed(&server, 1);
+        // SAFETY: on the GTK test thread, after `gtk_init_check`.
+        let reachable =
+            unsafe { Window::open("snooze-surface-shown", mock_port(&server), &selected, true) };
+        // SAFETY: as above.
+        let window = unsafe { Window::open("snooze-surface-left", closed_port(), &selected, true) };
+        window.update();
+        // The answer of the fetch waits for the main loop. The reader shows
+        // the folder of the other account first. The fixture of that account
+        // keeps the folder.
+        // SAFETY: the live test reader of `window`, on its own thread.
+        unsafe { (*window.reader.cast::<TestReader>()).folder = reachable.folder };
+        assert!(
+            pump_until(|| window.sensitive()),
+            "the failure of the account left turned off the shown account; tooltip: {:?}",
+            window.tooltip()
+        );
+        assert_eq!(window.tooltip(), text(OFFERED));
+    });
+}
+
 /// Write: a preset moves every selected message to the snoozed mailbox.
 #[test]
 fn a_preset_snoozes_every_selected_message() {

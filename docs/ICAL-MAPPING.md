@@ -42,7 +42,9 @@ bis or JMAP section.
    the event of the server. That baseline is exactly what Evolution showed to
    the user. The normalisation that the mapping does therefore never shows up
    as an edit. Examples of normalisation: `UTC` is read back as `Etc/UTC`,
-   `INTERVAL=1` is dropped, and an unknown `status` is dropped.
+   `INTERVAL=1` is dropped, and an unknown `status` is dropped. libical also
+   trims text, removes CR, BS and FF from it, and splits a category at a
+   comma. A text that comes back in that form is no edit (`through_libical`).
 3. **Predicates guard properties that the mapping shows only in part.** If the
    mapping can show a property only in part, a predicate says so. The save
    then leaves that property alone. These are the predicates:
@@ -340,6 +342,11 @@ RFC 8984 §4.2.7 keeps one `links` map. iCalendar splits it in three:
   `SIZE`, and `X-JMAP-KEY`. On read, `jmap-backend-cal` and `ECalMetaBackend` store inline binary
   attachments to local cache files with `e_cal_meta_backend_store_inline_attachments_sync` so
   Evolution displays them.
+- EDS makes the path of the cache file from the event id and `FILENAME`, with `_` for each
+  unsafe or unprintable byte. If two files of an event would get one path, `FILENAME` of
+  each gets the end of its link key (`scan (a1).pdf`). A `FILENAME` that makes the path
+  component longer than 255 bytes is cut before its extension. In both cases `X-JMAP-TITLE`
+  holds the sanitized `title`. The edit base keeps `X-JMAP-TITLE`, so a save does not rename the link.
 - The mapping writes `FMTTYPE` only for a bare `type/subtype` that consists of
   RFC 6838 §4.2 restricted-name characters. It omits a type with parameters
   (`text/plain; charset=utf-8`).
@@ -376,10 +383,12 @@ RFC 8984 §4.2.7 keeps one `links` map. iCalendar splits it in three:
     A changed address writes `links/<key>/href`. A removed line removes that entry,
     or `links` with its last entry. A new line adds a `describedby` link.
   - For `blobId` file attachments (`attachments::patch_attachments`): matches unchanged
-    attachments by `(X-JMAP-KEY, bytes, filename)` first and then by `(bytes, filename)`
-    (because EDS strips `X-JMAP-KEY`, `FMTTYPE`, and `SIZE` when caching and re-inlining
-    local files), uploads only new files, and patches `links/<key>: null` when the user
-    removes an attachment that was present in the edit base. Each file in the edit base
+    attachments by `(X-JMAP-KEY, bytes, title)` first and then by `(bytes, title)`. EDS
+    strips all parameters except `FILENAME` when caching and re-inlining local files, so
+    the key and the title come from the file of the edit base with the same bytes and
+    `FILENAME`. A file that the user changed in the cache is a new file with the title of
+    the old one. The save uploads only new files, and patches `links/<key>: null` when the
+    user removes an attachment that was present in the edit base. Each file in the edit base
     removes at most one server file, so a second copy that another client added stays.
     An edit with no base removes no server file, because a failed download can leave a
     file out of the copy in Evolution. A received change with no base removes the
@@ -427,7 +436,7 @@ parameter (RFC 8607 §4.2). For `blobId` file attachments, `title` round-trips t
 | `kind`: `individual`, `group`, `resource`, `location` | `CUTYPE`: `INDIVIDUAL`, `GROUP`, `RESOURCE`, `ROOM` |
 | `participationStatus`: `needs-action`, `accepted`, `declined`, `tentative`, `delegated` | `PARTSTAT`: same words, upper case |
 | `expectReply: true` | `RSVP=TRUE` |
-| `name` (not empty) | `CN` |
+| `name` (not empty) | `CN` (trailing backslashes trimmed so libical keeps the closing quote and delimiter; an unedited guest stays unchanged on save) |
 | `sentBy`: one email address | `SENT-BY="mailto:<address>"`, percent-encoded (RFC 6068 §2) |
 | `delegatedFrom`, `delegatedTo`, `memberOf`: URI sets (or RFC 8984 1.0 participant ids resolved via `participants`) | `DELEGATED-FROM`, `DELEGATED-TO`, `MEMBER`: quoted comma-separated URI lists on `ATTENDEE` in sorted order (RFC 5545 §3.2.4, §3.2.5, §3.2.11) |
 
@@ -472,7 +481,8 @@ with a "mailto" URI value". Stalwart 1.2.3 copies a stored `sentBy` into the
   stable.
 - The mapping drops a `SENT-BY` that is not a `mailto` URI with one address
   and no headers, and a `sentBy` that is not one email address.
-- The mapping drops a line whose value is not a URI and not one email address.
+- The mapping removes Unicode spaces around the address. It then drops a line whose
+  value is not a URI and not one email address.
   An `ATTENDEE` whose value is a bare email address (no `mailto:`) reads as
   that address with `mailto:` added; `ORGANIZER` still needs a URI. The keys
   are `p1, p2, ...` in document order, organizer first. No `X-JMAP-KEY` is on
@@ -839,6 +849,10 @@ time) uses the offset before the change (RFC 5545 §3.3.5).
   value with the IANA zone data for the zone name.
 - If the zone is UTC or the event floats, the mapping uses the digits as they
   are.
+- When `DTSTART` is a `DATE` (all-day) and `UNTIL` carries a time of day (UTC
+  or local, against RFC 5545 §3.3.10, as Evolution's iTIP writer can emit), the
+  mapping keeps the date of `UNTIL` at midnight (`T00:00:00`). This matches how
+  libical expands the series and keeps `showWithoutTime` on re-export.
 - A local value (no `Z`) on a zoned rule stays as it is. Versions before 0.8.2
   wrote this form.
 - If the zone has a `VTIMEZONE` that `zone.rs` cannot evaluate, or has no
@@ -1278,6 +1292,7 @@ The mapping drops this iCalendar data on read:
 | Evolution | Writes `CLASS` on every save | The mapping always writes `CLASS:PUBLIC` (section 3.3) |
 | Evolution | Can drop `X-JMAP-KEY` when it rewrites `LOCATION` | The mapping takes the location key from the event of the server (section 3.4) |
 | Evolution | Stores attachments as `file:` URIs and strips `X-JMAP-KEY` and `FMTTYPE` on cache round-trip | Inlined via `e_cal_meta_backend_inline_local_attachments_sync` on save, uploaded as JMAP blobs, stored back with `e_cal_meta_backend_store_inline_attachments_sync` on read, and matched by bytes and filename on subsequent saves (section 3.6) |
+| Evolution | iTIP writer emits a UTC `DATE-TIME` `UNTIL` next to `DTSTART;VALUE=DATE` | `ical_to_event` keeps the date of `UNTIL` at midnight so the series stays all-day and matches libical's expansion (section 5) |
 | Outlook / Exchange | Windows zone names in `TZID` | The mapping translates them through the `VTIMEZONE` of the document (section 4.1) |
 
 ---

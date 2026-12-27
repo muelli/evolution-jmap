@@ -13,8 +13,8 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use jmap_client::websocket::{WebSocketPushItem, WebSocketPushTimeouts};
-use jmap_client::{Client, Credentials};
+use jmap_blocking::websocket::{WebSocketPushItem, WebSocketPushTimeouts};
+use jmap_blocking::{Client, Credentials};
 use jmap_proto::State;
 use serde_json::json;
 use tungstenite::Message;

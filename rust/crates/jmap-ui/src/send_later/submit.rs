@@ -72,7 +72,7 @@ pub fn schedule_send(
         .ok_or_else(|| translate_with(c"this account cannot send mail as %1$s", &[sender]))?;
 
     let upload = link
-        .call(|client| client.upload_blob(account_id, "message/rfc822", message.clone()))
+        .call(|client| client.upload_blob(account_id, "message/rfc822", &message))
         .map_err(|error| crate::link::describe(&error))?;
     let import = EmailImport::new(upload.blob_id, drafts.clone())
         .keyword(keyword::DRAFT)

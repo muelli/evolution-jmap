@@ -162,6 +162,7 @@ pub mod expunge;
 pub mod folder;
 pub mod folder_info;
 pub mod folders;
+mod labels;
 pub mod manage;
 pub mod message;
 pub mod message_info;
@@ -181,12 +182,16 @@ pub mod send;
 pub mod server;
 pub mod service;
 pub mod settings;
+pub mod shareable;
 pub mod store;
 pub mod subscribe;
 pub mod summary;
 pub mod synchronize;
 pub mod transfer;
 pub mod transport;
+
+#[cfg(feature = "testing")]
+pub use labels::settings_made as label_settings_made;
 
 // Test binaries initialise the parent classes before their tests start threads.
 #[cfg(feature = "testing")]

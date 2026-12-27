@@ -378,6 +378,10 @@ const ALLOWED_FUNCTIONS: &[&str] = &[
     // reason above.
     "e_cal_util_set_alarm_acknowledged",
     "e_util_free_nullable_object_slist",
+    // Read and set the `X-JMAP-UID` of an event in a received message, and give it a new `UID`.
+    "e_cal_util_component_(dup|set)_x_property",
+    "e_util_generate_uid",
+    "e_cache_error_quark",
     // Not an EDS symbol, but each loadable EDS module must export it. The
     // signature in scope lets the compiler check the module trampoline.
     "e_module_.*",
@@ -476,7 +480,7 @@ const ALLOWED_FUNCTIONS: &[&str] = &[
     "camel_folder_append_message_sync",
     "camel_folder_get_message_count",
     // Both names of the folder uid list: `compat::folder_dup_uids` resolves
-    // which one exists. Up to 3.52, `get_uids` with `free_uids`; from 3.58,
+    // which one exists. Up to 3.56, `get_uids` with `free_uids`; from 3.58,
     // only `dup_uids`. A name that this EDS does not declare costs nothing
     // (bindgen emits only what the headers have), so one allowlist serves both.
     "camel_folder_(get|free|dup)_uids",
@@ -553,6 +557,7 @@ const ALLOWED_FUNCTIONS: &[&str] = &[
     "camel_network_settings_.*",
     "camel_offline_settings_.*",
     "camel_url_.*",
+    "camel_host_idna_to_ascii",
     "camel_content_type_.*",
     "camel_content_disposition_.*",
     "camel_header_address_.*",

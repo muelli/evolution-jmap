@@ -4,7 +4,7 @@
 //! Client ↔ mock-server plumbing: session discovery, authentication,
 //! Core/echo.
 
-use jmap_client::{Client, Credentials, Error};
+use jmap_blocking::{Client, Credentials, Error};
 use jmap_mock::MockServer;
 use jmap_proto::session;
 use serde_json::json;

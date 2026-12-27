@@ -13,7 +13,8 @@ use eds_sys::{
     E_CONFLICT_RESOLUTION_USE_NEWER, E_CONFLICT_RESOLUTION_WRITE_COPY, ECalComponent,
     ECalMetaBackendInfo, EConflictResolution, ICalComponent, e_cal_client_error_quark,
     e_cal_component_get_icalcomponent, e_cal_component_new_from_string,
-    e_cal_meta_backend_info_free, e_client_error_quark, i_cal_component_set_uid,
+    e_cal_meta_backend_info_free, e_client_error_quark, i_cal_component_as_ical_string,
+    i_cal_component_set_uid,
 };
 use glib_sys::{
     GError, GFALSE, GSList, GTRUE, g_error_free, g_free, g_slist_free, g_slist_free_full,
@@ -641,7 +642,13 @@ fn removing_a_component_destroys_it_on_the_server() {
     let mut error: *mut GError = ptr::null_mut();
     unsafe {
         assert_eq!(
-            ops::remove_component(&fixture.sync(), uid.as_ptr(), Itip::Send, &mut error),
+            ops::remove_component(
+                &fixture.sync(),
+                uid.as_ptr(),
+                Itip::Send,
+                &mut None,
+                &mut error
+            ),
             GTRUE
         );
         assert!(error.is_null());
@@ -655,7 +662,13 @@ fn removing_nothing_is_an_invalid_argument_not_a_null_dereference() {
     let mut error: *mut GError = ptr::null_mut();
 
     unsafe {
-        let ok = ops::remove_component(&fixture.sync(), ptr::null(), Itip::Send, &mut error);
+        let ok = ops::remove_component(
+            &fixture.sync(),
+            ptr::null(),
+            Itip::Send,
+            &mut None,
+            &mut error,
+        );
         assert_eq!(ok, GFALSE);
         assert_error(
             &mut error,
@@ -1060,6 +1073,66 @@ fn an_edit_with_its_extra_keeps_a_remote_edit_of_another_property() {
         edit_base::versions_of(&new_extra),
         [stored, extra],
         "the new extra is not the stored iCalendar, then the base"
+    );
+}
+
+/// A NUL in a server event must not put each later edit of the event out of sync.
+#[test]
+fn an_edit_of_an_event_with_a_nul_from_the_server_is_not_out_of_sync() {
+    let fixture = Fixture::start();
+    let id = fixture.seed(&fixture.ours, "Stand\u{0}up", "2026-01-15T09:00:00");
+    let sync = fixture.sync();
+    let uid = CString::new(id.as_str()).unwrap();
+    let mut component: *mut ICalComponent = ptr::null_mut();
+    let mut extra: *mut gchar = ptr::null_mut();
+    let mut error: *mut GError = ptr::null_mut();
+    let (copy, extra) = unsafe {
+        let ok = ops::load_component(
+            &sync,
+            uid.as_ptr(),
+            ptr::null(),
+            &mut component,
+            &mut extra,
+            &mut error,
+        );
+        assert_eq!(ok, GTRUE);
+        let text = i_cal_component_as_ical_string(component);
+        let copy = CStr::from_ptr(text).to_string_lossy().into_owned();
+        g_free(text.cast());
+        g_object_unref(component.cast());
+        (copy, take_string(&mut extra))
+    };
+
+    let edited = master(&copy).replace("END:VEVENT", "LOCATION:Room 2\r\nEND:VEVENT");
+    let (ok, error, _) = save_edit(
+        &sync,
+        &edited,
+        &extra,
+        E_CONFLICT_RESOLUTION_FAIL,
+        Itip::Send,
+    );
+
+    assert!(error.is_null(), "the edit failed: {}", unsafe {
+        CStr::from_ptr((*error).message).to_string_lossy()
+    });
+    assert_eq!(ok, GTRUE);
+    let event = fixture
+        .client()
+        .event_get(&fixture.account_id, std::slice::from_ref(&id))
+        .unwrap()
+        .list
+        .remove(0);
+    assert_eq!(
+        event.title.as_deref(),
+        Some("Stand\u{0}up"),
+        "the edit changed the title that the user did not edit"
+    );
+    assert!(
+        sync.load_component(id.as_str())
+            .unwrap()
+            .icalendar
+            .contains("Room 2"),
+        "the edit did not reach the server"
     );
 }
 
@@ -1699,6 +1772,81 @@ fn clearing_the_colour_is_pushed_as_none() {
     assert_eq!(ours.color, None);
 }
 
+/// Evolution 3.57.1 and later store the text of `gdk_rgba_to_string`. The
+/// server gets the `#rrggbb` form, and the new baseline has the same form.
+#[test]
+fn an_rgb_colour_of_evolution_is_pushed_as_hexadecimal() {
+    let fixture = Fixture::start();
+    let sync = fixture.sync();
+
+    let outcome = ops::on_source_changed(&sync, Some("rgb(145,65,172)"), Some("#2e8b57"));
+    assert!(
+        matches!(outcome, ops::ColorOutcome::Pushed(Some(ref c)) if c == "#9141ac"),
+        "{outcome:?}"
+    );
+
+    let calendars = fixture.client().calendars(&fixture.account_id).unwrap();
+    let ours = calendars
+        .into_iter()
+        .find(|c| c.id.as_ref() == Some(&fixture.ours))
+        .unwrap();
+    assert_eq!(ours.color.as_deref(), Some("#9141ac"));
+}
+
+/// The alpha of an `rgba()` colour has no place in `#rrggbb`, so it goes.
+#[test]
+fn an_rgba_colour_of_evolution_is_pushed_without_its_alpha() {
+    let fixture = Fixture::start();
+    let sync = fixture.sync();
+
+    let outcome = ops::on_source_changed(&sync, Some("rgba(145,65,172,0.5)"), Some("#2e8b57"));
+    assert!(
+        matches!(outcome, ops::ColorOutcome::Pushed(Some(ref c)) if c == "#9141ac"),
+        "{outcome:?}"
+    );
+}
+
+/// An `rgb()` colour and the same colour as `#rrggbb` are no change, in
+/// either the source or the baseline.
+#[test]
+fn an_rgb_colour_equal_to_the_baseline_is_a_no_op() {
+    let fixture = Fixture::start();
+    let sync = fixture.sync();
+
+    let outcome = ops::on_source_changed(&sync, Some("rgb(145,65,172)"), Some("#9141AC"));
+    assert!(
+        matches!(outcome, ops::ColorOutcome::Unchanged),
+        "{outcome:?}"
+    );
+    let outcome = ops::on_source_changed(&sync, Some("#9141ac"), Some("rgb(145, 65, 172)"));
+    assert!(
+        matches!(outcome, ops::ColorOutcome::Unchanged),
+        "{outcome:?}"
+    );
+
+    let calendars = fixture.client().calendars(&fixture.account_id).unwrap();
+    let ours = calendars
+        .into_iter()
+        .find(|c| c.id.as_ref() == Some(&fixture.ours))
+        .unwrap();
+    assert_eq!(ours.color, None, "nothing was ever sent");
+}
+
+/// The server has the colour in `#rrggbb` form: the `rgb()` text of the
+/// source is the same colour, so nothing is sent.
+#[test]
+fn an_rgb_colour_the_server_has_as_hexadecimal_is_adopted() {
+    let fixture = Fixture::start();
+    let sync = fixture.sync();
+    sync.set_color(Some("#9141ac")).unwrap();
+
+    let outcome = ops::on_source_changed(&sync, Some("rgb(145,65,172)"), Some("#2e8b57"));
+    assert!(
+        matches!(outcome, ops::ColorOutcome::Adopted(Some(ref c)) if c == "#9141ac"),
+        "{outcome:?}"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // who tells the guests
 
@@ -1803,7 +1951,7 @@ fn an_organisers_removal_cancels_with_or_without_the_flag() {
     // SAFETY: a NUL-terminated uid and a valid error out-parameter.
     unsafe {
         assert_eq!(
-            ops::remove_component(&sync, quiet.as_ptr(), Itip::Suppress, &mut error),
+            ops::remove_component(&sync, quiet.as_ptr(), Itip::Suppress, &mut None, &mut error),
             GTRUE
         );
     }
@@ -1813,7 +1961,7 @@ fn an_organisers_removal_cancels_with_or_without_the_flag() {
     // SAFETY: as above.
     unsafe {
         assert_eq!(
-            ops::remove_component(&sync, loud.as_ptr(), Itip::Send, &mut error),
+            ops::remove_component(&sync, loud.as_ptr(), Itip::Send, &mut None, &mut error),
             GTRUE
         );
     }
@@ -1882,7 +2030,7 @@ fn a_guests_removal_with_the_flag_sends_no_answer() {
     // SAFETY: a NUL-terminated uid and a valid error out-parameter.
     unsafe {
         assert_eq!(
-            ops::remove_component(&sync, uid.as_ptr(), Itip::Suppress, &mut error),
+            ops::remove_component(&sync, uid.as_ptr(), Itip::Suppress, &mut None, &mut error),
             GTRUE
         );
     }
@@ -2113,7 +2261,13 @@ fn removing_nothing_is_an_invalid_argument_not_a_panic() {
     let mut error: *mut GError = ptr::null_mut();
 
     unsafe {
-        let ok = ops::remove_component(&fixture.sync(), ptr::null(), Itip::Suppress, &mut error);
+        let ok = ops::remove_component(
+            &fixture.sync(),
+            ptr::null(),
+            Itip::Suppress,
+            &mut None,
+            &mut error,
+        );
         assert_eq!(ok, GFALSE);
         assert_error(
             &mut error,
@@ -2311,7 +2465,7 @@ fn ops_report_errors_when_server_connection_fails() {
 
         // 5. remove_component fails
         assert_eq!(
-            ops::remove_component(&sync, uid.as_ptr(), Itip::Suppress, &mut error),
+            ops::remove_component(&sync, uid.as_ptr(), Itip::Suppress, &mut None, &mut error),
             GFALSE
         );
         assert!(!error.is_null());

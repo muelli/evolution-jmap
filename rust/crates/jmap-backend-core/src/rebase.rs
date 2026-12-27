@@ -7,10 +7,10 @@
 //! `ESourceExtension`, `[JMAP Rebase]` in the keyfile of the account, with
 //! one boolean property, `rebase-urls`.
 //!
-//! `JMAP_LIVE_SERVER_REBASE_URLS` does the same rewrite (see
-//! `jmap_client::ClientBuilder::rebase_urls_to_origin`). But the code reads
-//! it one time from the environment, so it is one bit for the full
-//! `evolution-source-registry`/factory process: all accounts together. In
+//! `JMAP_LIVE_SERVER_REBASE_URLS` turns on the same rewrite (see
+//! [`rebase_urls_from_env`]). But it comes from the environment, so it is one
+//! bit for the full `evolution-source-registry`/factory process: all accounts
+//! together. In
 //! practice, both directions are necessary. A self-hosted server that a
 //! tunnel connects to needs the rebase. A provider that intentionally serves
 //! blobs from a different host (Fastmail) must never have them rewritten
@@ -124,6 +124,13 @@ pub unsafe fn write(source: *mut ESource, rebase_urls: bool) {
     }
     // SAFETY: the contract above.
     unsafe { setting_extension::write::<RebaseUrls>(source, rebase_urls) };
+}
+
+/// Whether `JMAP_LIVE_SERVER_REBASE_URLS` is `1` or `true`, which turns the
+/// rebase on for every account of the process.
+pub fn rebase_urls_from_env() -> bool {
+    std::env::var("JMAP_LIVE_SERVER_REBASE_URLS")
+        .is_ok_and(|value| value == "1" || value.eq_ignore_ascii_case("true"))
 }
 
 #[cfg(test)]

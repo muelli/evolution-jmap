@@ -102,8 +102,11 @@ the commit time in UTC. The version sorts above the last release and below
 the next one. A release candidate must use the version `0.8.0~rc1` in
 `CMakeLists.txt`. `cmake/tests/check-nightly-version.sh` checks the order.
 
-The repository keeps the last 30 nightly packages. Each one has a Sigstore
-attestation, like a release.
+The `nightly` release keeps the last 30 files: the package and the debug
+package of the last 15 builds. The repository has all 15 packages, but the
+debug packages of the last 5 builds only. GitHub Pages allows 1 GB for the
+site, and a debug package is 3 times as large as the package. Each package
+has a Sigstore attestation, like a release.
 
 ## Debug symbols
 
@@ -131,7 +134,11 @@ tools need a dearmored keyring.
 The release workflow runs after each release. The nightly workflow
 (`.github/workflows/nightly-deb.yml`) runs after each push to `master`. It
 builds a package and uploads it to one rolling pre-release, tagged
-`nightly`. Both workflows then call `apt-repo.yml`. This workflow downloads
+`nightly`. The nightly workflow then calls `apt-repo.yml`. The release
+workflow starts `apt-repo.yml` on `master`, because a GitHub Pages deploy
+from a tag does not go live. Then it waits until the `Packages` file of the
+suite lists the new version, and fails if that does not happen in 40
+minutes. `apt-repo.yml` downloads
 the `.deb` and, where a release has one, the `.ddeb` file of every GitHub
 release. `ci/apt-repo.sh` puts a `.ddeb` in the pool under a `.deb` name,
 since `apt` does not look for `.ddeb`; its `Package:` field still says

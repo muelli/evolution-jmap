@@ -12,8 +12,8 @@
 # needs the Evolution/EDS headers the modules link against and dpkg-shlibdeps
 # to read the result. cmake/tests/check-release-workflow.cmake checks the
 # properties of this file that only a pushed tag would otherwise exercise.
-# A third job, apt-repo, republishes the signed APT repository
-# (docs/apt-repository.md).
+# A third job, apt-repo, starts the workflow that republishes the signed APT
+# repository on master, and waits for the result (docs/apt-repository.md).
 
 name: Release
 
@@ -42,7 +42,7 @@ jobs:
   package:
     runs-on: ubuntu-26.04
     container:
-      image: ghcr.io/muelli/evolution-jmap/ci-image@sha256:d08ea96b730fa49f419a453470ff40903a5d61e651a694a4228e00c10d7c2c52
+      image: ghcr.io/muelli/evolution-jmap/ci-image@sha256:3eae2633cc0501e88d2f9d9296c64d6efb7326e69e11d438c1f7dad86003ccff
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
@@ -99,7 +99,8 @@ jobs:
           export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
           cd rust
           export RUSTFLAGS="--remap-path-prefix=$PWD=/build --remap-path-prefix=$HOME/.cargo=/cargo"
-          cargo build --release --locked -p jmap-mock
+          # The dist profile strips the debug info (rust/Cargo.toml).
+          cargo build --profile dist --locked -p jmap-mock
 
       - name: Create dist tarball
         run: |
@@ -122,7 +123,7 @@ jobs:
       - name: Collect artifacts and checksums
         run: |
           mkdir -p dist
-          cp rust/target/release/jmap-mockd dist/
+          cp rust/target/dist/jmap-mockd dist/
           cp "evolution-jmap-${GITHUB_REF_NAME}.tar.xz" dist/
           cp deb/*.deb dist/
           # The dbgsym package: a user's crash backtrace needs it, but only
@@ -135,7 +136,9 @@ jobs:
           # unchanged — attested set stays == published set.
           export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
           ci/sbom.sh deb/*.deb deb/deb-dependencies.json "dist/evolution-jmap-${GITHUB_REF_NAME}.cdx.json"
-          (cd dist && sha256sum * > SHA256SUMS)
+          # GitHub changes "~" to "." in asset names. This gives each file
+          # its asset name first, so `sha256sum --check` finds the download.
+          ci/release-checksums.sh dist
           cat dist/SHA256SUMS
 
       # dist/* on both this step and `gh release create` below, so the set that
@@ -170,13 +173,23 @@ jobs:
             --generate-notes "${flags[@]}"
 
   # After the release exists: the repository is rebuilt from all releases.
+  # A Pages deploy from a tag run logs success, but the site keeps the old
+  # index. The same deploy from master goes live. Thus this job starts
+  # apt-repo.yml on master. workflow_dispatch is the one event that the job
+  # token can start. Then it waits until the suite lists the new version.
   apt-repo:
     needs: [release]
+    runs-on: ubuntu-26.04
     permissions:
+      actions: write
       contents: read
-      pages: write
-      id-token: write
-      attestations: write
-    uses: ./.github/workflows/apt-repo.yml
-    secrets:
-      APT_SIGNING_KEY: ${{ secrets.APT_SIGNING_KEY }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Start the APT repository workflow on master
+        run: gh workflow run apt-repo.yml --repo "${GITHUB_REPOSITORY}" --ref master
+
+      - name: Wait until the APT repository has the release
+        run: ci/apt-wait-version.sh "${GITHUB_REF_NAME}"

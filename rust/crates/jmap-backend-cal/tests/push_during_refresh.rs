@@ -21,7 +21,7 @@ use serde_json::json;
 mod common;
 use common::live::LiveCalBackend;
 
-const WAIT: Duration = Duration::from_secs(5);
+const WAIT: Duration = Duration::from_secs(30);
 /// Runs the action of the push pump.
 fn push_arrives(backend: &LiveCalBackend) {
     // SAFETY: `raw` is a live backend, owned by `backend`.

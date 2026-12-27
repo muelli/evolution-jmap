@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-use jmap_client::{
+use jmap_blocking::{
     Client, Credentials, TransportMode, UnifiedPushItem, WebSocketLimits, WebSocketTimeouts,
     WebSocketTransportConfig,
 };
@@ -142,6 +142,7 @@ fn the_fallback_eventsource_reports_its_connect_before_its_first_change() {
                 assert_eq!(mode, TransportMode::HttpFallback);
                 items.push("mode");
             }
+            Some(other) => panic!("unexpected push item {other:?}"),
             None => {}
         }
     }
@@ -490,7 +491,7 @@ fn live_websocket_vs_http_request_latency() {
         return;
     };
 
-    let rebase = jmap_client::rebase_urls_from_env();
+    let rebase = std::env::var("JMAP_LIVE_SERVER_REBASE_URLS").is_ok_and(|value| value != "0");
     let ws_client = Client::builder()
         .rebase_urls_to_origin(rebase)
         .use_websocket(true)

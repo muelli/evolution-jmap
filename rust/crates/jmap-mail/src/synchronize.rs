@@ -113,11 +113,10 @@ use eds_sys::compat::{summary_dup_changed, summary_free_uids};
 use eds_sys::{
     CamelFolder, CamelFolderClass, CamelFolderSummary, CamelOfflineStore, camel_folder_changed,
     camel_folder_get_folder_summary, camel_folder_get_full_name, camel_folder_get_parent_store,
-    camel_folder_summary_get, camel_folder_summary_lock, camel_folder_summary_remove_uid,
-    camel_folder_summary_save, camel_folder_summary_unlock,
-    camel_message_info_get_folder_flagged_stamp, camel_message_info_property_lock,
-    camel_message_info_property_unlock, camel_message_info_set_folder_flagged,
-    camel_offline_store_get_online,
+    camel_folder_summary_get, camel_folder_summary_lock, camel_folder_summary_save,
+    camel_folder_summary_unlock, camel_message_info_get_folder_flagged_stamp,
+    camel_message_info_property_lock, camel_message_info_property_unlock,
+    camel_message_info_set_folder_flagged, camel_offline_store_get_online,
 };
 use gio_sys::GCancellable;
 use glib_sys::{GError, GFALSE, GTRUE, g_clear_error, gboolean, gchar};
@@ -137,6 +136,8 @@ use crate::folder::{JmapFolder, parent_store};
 use crate::message_info::{
     pending_append, pending_filing, row_keywords, server_keywords, set_server_keywords,
 };
+use crate::refresh::{Origin, settle_origin};
+use crate::summary::remove_settled_row;
 use crate::transfer::replay_filing;
 
 /// Installs the write vfunc of the folder on a class whose first member is a
@@ -182,6 +183,10 @@ unsafe extern "C" fn synchronize_sync(
                 );
             }
 
+            if matches!(settle_origin(folder, summary), Origin::Unsettled) {
+                return GTRUE;
+            }
+
             let mut failure = None;
             let mut changes = Changes::new();
             let offline = taken_offline(folder);
@@ -195,6 +200,29 @@ unsafe extern "C" fn synchronize_sync(
                     }
                     Ok(()) => {}
                 }
+                // The upload goes first: until it lands, the uid of the row names
+                // no message, so nothing can file it. The new row takes the
+                // pending filing over.
+                let mut landed = None;
+                match replay_append(folder, summary, &uid) {
+                    Ok(Some(new_uid)) => {
+                        // SAFETY: a live summary and a NUL-terminated uid.
+                        if remove_settled_row(summary, &uid)
+                            && let Ok(old_text) = uid.to_str()
+                        {
+                            changes.remove(old_text);
+                        }
+                        if let Ok(new_text) = new_uid.to_str() {
+                            changes.add(new_text);
+                        }
+                        landed = Some(new_uid);
+                    }
+                    Ok(None) => {}
+                    Err(problem) => {
+                        failure.get_or_insert(problem);
+                    }
+                }
+                let uid = landed.unwrap_or(uid);
                 // A pending filing (`crate::transfer`'s own offline queue)
                 // shares this walk and this work list: Camel marks a row
                 // `CAMEL_MESSAGE_FOLDER_FLAGGED` for either reason, and a row
@@ -204,35 +232,15 @@ unsafe extern "C" fn synchronize_sync(
                 // server refuses for good takes its own destination row away
                 // and still reports the reason.
                 let replay = replay_filing(folder, summary, &uid);
-                if replay.remove {
-                    // SAFETY: a live summary and a uid it holds a row for.
-                    camel_folder_summary_remove_uid(summary, uid.as_ptr());
-                    if let Ok(text) = uid.to_str() {
-                        changes.remove(text);
-                    }
+                // SAFETY: a live summary and a NUL-terminated uid.
+                if replay.remove
+                    && remove_settled_row(summary, &uid)
+                    && let Ok(text) = uid.to_str()
+                {
+                    changes.remove(text);
                 }
                 if let Some(problem) = replay.failure {
                     failure.get_or_insert(problem);
-                }
-                // A pending append (`crate::append`'s own offline queue)
-                // shares this same walk and work list: the uid this row
-                // carries while the append is unsent is `push_row`'s one
-                // outright skip above.
-                match replay_append(folder, summary, &uid) {
-                    Ok(Some(new_uid)) => {
-                        // SAFETY: a live summary and a uid it holds a row for.
-                        camel_folder_summary_remove_uid(summary, uid.as_ptr());
-                        if let Ok(old_text) = uid.to_str() {
-                            changes.remove(old_text);
-                        }
-                        if let Ok(new_text) = new_uid.to_str() {
-                            changes.add(new_text);
-                        }
-                    }
-                    Ok(None) => {}
-                    Err(problem) => {
-                        failure.get_or_insert(problem);
-                    }
                 }
             }
 
@@ -414,13 +422,13 @@ pub(crate) unsafe fn push_row(
                 return Ok(());
             };
             let jmap_folder = JmapFolder::borrow(folder);
-            let owner = jmap_folder.and_then(|f| f.owner().cloned());
+            let owner = jmap_folder.and_then(|f| f.owner());
             let mailbox = jmap_folder.and_then(JmapFolder::mailbox);
             let store = parent_store(folder);
             let refused = match (store, mailbox) {
                 (Some(store), Some(mailbox)) => change.forbidden_by(
-                    store.may_set_seen(mailbox, owner.as_ref()),
-                    store.may_set_keywords(mailbox, owner.as_ref()),
+                    store.may_set_seen(&mailbox, owner.as_ref()),
+                    store.may_set_keywords(&mailbox, owner.as_ref()),
                 ),
                 _ => false,
             };

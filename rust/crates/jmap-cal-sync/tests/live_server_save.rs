@@ -1022,6 +1022,129 @@ fn an_unrelated_edit_leaves_a_deleted_occurrences_exdate_in_place() {
         .expect("CalendarEvent/set destroy failed against the real server");
 }
 
+/// Deletes two occurrences of a series one after the other, then restores them.
+/// The first deletion writes the whole `recurrenceOverrides` map, the second one
+/// writes the entry of its occurrence. The first restore removes one entry, and
+/// the last restore removes the map.
+#[test]
+#[ignore = "needs a real JMAP server; see docs/manual-test-live-server.md"]
+fn occurrences_are_deleted_and_restored_one_at_a_time_on_the_real_server() {
+    let Some(client) = connect_for_write() else {
+        eprintln!("JMAP_LIVE_SERVER_WRITE_USER/_PASSWORD not set; skipping the write-path test");
+        return;
+    };
+    let account_id = client
+        .primary_account(CAPABILITY_CALENDARS)
+        .expect("the write-test account needs the calendars capability");
+    let calendar_id = client
+        .calendars(&account_id)
+        .unwrap()
+        .into_iter()
+        .next()
+        .expect("the write-test account needs a default calendar")
+        .id
+        .expect("the server named the calendar");
+    let sync = CalSync::new(client, account_id, calendar_id);
+
+    let local_uid = format!("agent-calsync-two-exdates-{}@localhost", unique_suffix());
+    let icalendar = format!(
+        "BEGIN:VCALENDAR\r\n\
+         VERSION:2.0\r\n\
+         BEGIN:VEVENT\r\n\
+         UID:{local_uid}\r\n\
+         SUMMARY:agent-calsync-two-exdates\r\n\
+         DTSTART;TZID=Europe/Berlin:20260922T130000\r\n\
+         DURATION:PT1H\r\n\
+         RRULE:FREQ=DAILY\r\n\
+         END:VEVENT\r\n\
+         END:VCALENDAR\r\n"
+    );
+    let saved = sync
+        .save_component(&icalendar, None)
+        .expect("CalendarEvent/set create failed against the real server");
+    let exdates = |icalendar: &str| -> Vec<String> {
+        let mut dates: Vec<String> = icalendar
+            .replace("\r\n ", "")
+            .split("\r\n")
+            .filter(|line| line.starts_with("EXDATE"))
+            .flat_map(|line| line.rsplit(':').next().unwrap_or("").split(','))
+            .map(str::to_owned)
+            .collect();
+        dates.sort();
+        dates
+    };
+    let with_exdate = |icalendar: &str, date: &str| {
+        icalendar.replacen(
+            "END:VEVENT\r\n",
+            &format!("EXDATE;TZID=Europe/Berlin:{date}\r\nEND:VEVENT\r\n"),
+            1,
+        )
+    };
+    // A line can name more than one date: keep the others.
+    let without_exdate = |icalendar: &str, date: &str| {
+        icalendar
+            .replace("\r\n ", "")
+            .split("\r\n")
+            .filter_map(|line| {
+                if !line.starts_with("EXDATE") {
+                    return Some(line.to_owned());
+                }
+                let (head, dates) = line.rsplit_once(':')?;
+                let kept: Vec<&str> = dates.split(',').filter(|d| *d != date).collect();
+                (!kept.is_empty()).then(|| format!("{head}:{}", kept.join(",")))
+            })
+            .collect::<Vec<_>>()
+            .join("\r\n")
+    };
+
+    let first = sync
+        .save_component(
+            &with_exdate(&saved.icalendar, "20260923T130000"),
+            Some(&saved.uid),
+        )
+        .expect("the first deletion failed against the real server");
+    assert_eq!(
+        exdates(&first.icalendar),
+        ["20260923T130000"],
+        "{}",
+        first.icalendar
+    );
+    let second = sync
+        .save_component(
+            &with_exdate(&first.icalendar, "20260925T130000"),
+            Some(&saved.uid),
+        )
+        .expect("the second deletion failed against the real server");
+    assert_eq!(
+        exdates(&second.icalendar),
+        ["20260923T130000", "20260925T130000"],
+        "{}",
+        second.icalendar
+    );
+    let restored = sync
+        .save_component(
+            &without_exdate(&second.icalendar, "20260923T130000"),
+            Some(&saved.uid),
+        )
+        .expect("the first restore failed against the real server");
+    assert_eq!(
+        exdates(&restored.icalendar),
+        ["20260925T130000"],
+        "{}",
+        restored.icalendar
+    );
+    let none = sync
+        .save_component(
+            &without_exdate(&restored.icalendar, "20260925T130000"),
+            Some(&saved.uid),
+        )
+        .expect("the last restore failed against the real server");
+    assert!(exdates(&none.icalendar).is_empty(), "{}", none.icalendar);
+
+    sync.remove_component(&saved.uid)
+        .expect("CalendarEvent/set destroy failed against the real server");
+}
+
 /// Returns the `UID` and `TRIGGER` lines of the one `VALARM` block in an
 /// iCalendar document, or `None`.
 fn valarm_uid_and_trigger(icalendar: &str) -> Option<(&str, &str)> {

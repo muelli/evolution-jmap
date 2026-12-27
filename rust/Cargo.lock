@@ -314,6 +314,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "be95d4a884358a21a199689323c29e9256b4a1b315e22f183d155422041d3a9a"
 
 [[package]]
+name = "core-foundation"
+version = "0.10.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b2a6cd9ae233e7f62ba4e9353e81a88df7fc8a5987b8d445b4d90c879bd156f6"
+dependencies = [
+ "core-foundation-sys",
+ "libc",
+]
+
+[[package]]
 name = "core-foundation-sys"
 version = "0.8.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -400,7 +410,7 @@ dependencies = [
 
 [[package]]
 name = "eds-sys"
-version = "0.8.2-rc.3"
+version = "0.8.2-rc.5"
 dependencies = [
  "bindgen",
  "gio-sys",
@@ -447,7 +457,7 @@ dependencies = [
 
 [[package]]
 name = "evo-sys"
-version = "0.8.2-rc.3"
+version = "0.8.2-rc.5"
 dependencies = [
  "bindgen",
  "eds-sys",
@@ -458,17 +468,17 @@ dependencies = [
 
 [[package]]
 name = "evolution-jmap-book-sync"
-version = "0.8.2-rc.3"
+version = "0.8.2-rc.5"
 dependencies = [
  "base64 0.22.1",
- "evolution-jmap-client",
  "evolution-jmap-object-sync",
  "evolution-jmap-test-support",
  "evolution-jmap-tracing-capture",
- "evolution-jmap-vcard",
  "getrandom 0.3.4",
+ "jmap-blocking",
  "jmap-mock",
  "jmap-proto",
+ "jmap-vcard",
  "proptest",
  "serde",
  "serde_json",
@@ -477,52 +487,27 @@ dependencies = [
 
 [[package]]
 name = "evolution-jmap-cal-sync"
-version = "0.8.2-rc.3"
+version = "0.8.2-rc.5"
 dependencies = [
- "evolution-jmap-client",
- "evolution-jmap-ical",
  "evolution-jmap-object-sync",
  "evolution-jmap-test-support",
  "evolution-jmap-tracing-capture",
+ "jmap-blocking",
+ "jmap-ical",
  "jmap-mock",
  "jmap-proto",
  "proptest",
  "serde_json",
  "tracing",
-]
-
-[[package]]
-name = "evolution-jmap-client"
-version = "0.8.2-rc.3"
-dependencies = [
- "base64 0.22.1",
- "evolution-jmap-ical",
- "evolution-jmap-tracing-capture",
- "evolution-jmap-vcard",
- "flate2",
- "getrandom 0.3.4",
- "jmap-mock",
- "jmap-proto",
- "percent-encoding",
- "proptest",
- "rustls",
- "serde",
- "serde_json",
- "sha2",
- "tiny_http",
- "tracing",
- "tungstenite",
- "ureq",
- "webpki-roots 1.0.10",
 ]
 
 [[package]]
 name = "evolution-jmap-collection-sync"
-version = "0.8.2-rc.3"
+version = "0.8.2-rc.5"
 dependencies = [
- "evolution-jmap-client",
  "evolution-jmap-test-support",
  "evolution-jmap-tracing-capture",
+ "jmap-blocking",
  "jmap-mock",
  "jmap-proto",
  "serde_json",
@@ -531,37 +516,25 @@ dependencies = [
 
 [[package]]
 name = "evolution-jmap-crosscheck"
-version = "0.8.2-rc.3"
+version = "0.8.2-rc.5"
 dependencies = [
- "evolution-jmap-ical",
- "evolution-jmap-vcard",
  "ical-rs",
+ "jmap-ical",
  "jmap-mock",
  "jmap-proto",
+ "jmap-vcard",
  "proptest",
  "serde_json",
  "vcard-rs",
 ]
 
 [[package]]
-name = "evolution-jmap-ical"
-version = "0.8.2-rc.3"
-dependencies = [
- "calcard",
- "jiff",
- "jmap-proto",
- "percent-encoding",
- "proptest",
- "serde_json",
-]
-
-[[package]]
 name = "evolution-jmap-mail-sync"
-version = "0.8.2-rc.3"
+version = "0.8.2-rc.5"
 dependencies = [
- "evolution-jmap-client",
  "evolution-jmap-test-support",
  "evolution-jmap-tracing-capture",
+ "jmap-blocking",
  "jmap-mock",
  "jmap-proto",
  "serde",
@@ -571,9 +544,9 @@ dependencies = [
 
 [[package]]
 name = "evolution-jmap-object-sync"
-version = "0.8.2-rc.3"
+version = "0.8.2-rc.5"
 dependencies = [
- "evolution-jmap-client",
+ "jmap-blocking",
  "jmap-proto",
  "serde_json",
  "tracing",
@@ -581,34 +554,21 @@ dependencies = [
 
 [[package]]
 name = "evolution-jmap-po-compile"
-version = "0.8.2-rc.3"
+version = "0.8.2-rc.5"
 
 [[package]]
 name = "evolution-jmap-test-support"
-version = "0.8.2-rc.3"
+version = "0.8.2-rc.5"
 dependencies = [
- "evolution-jmap-client",
+ "jmap-blocking",
  "jmap-mock",
 ]
 
 [[package]]
 name = "evolution-jmap-tracing-capture"
-version = "0.8.2-rc.3"
+version = "0.8.2-rc.5"
 dependencies = [
  "tracing",
-]
-
-[[package]]
-name = "evolution-jmap-vcard"
-version = "0.8.2-rc.3"
-dependencies = [
- "base64 0.22.1",
- "calcard",
- "evolution-jmap-client",
- "jmap-mock",
- "jmap-proto",
- "proptest",
- "serde_json",
 ]
 
 [[package]]
@@ -932,28 +892,28 @@ checksum = "12e71a1b68a875a44a33bb7a1dd84392cb77145a3367a552a3cfe6a4f5cf3afc"
 
 [[package]]
 name = "jmap-backend-book"
-version = "0.8.2-rc.3"
+version = "0.8.2-rc.5"
 dependencies = [
  "eds-sys",
  "evolution-jmap-book-sync",
- "evolution-jmap-client",
  "evolution-jmap-tracing-capture",
- "evolution-jmap-vcard",
  "gio-sys",
  "glib-sys",
  "gobject-sys",
  "jmap-backend-book",
  "jmap-backend-core",
+ "jmap-blocking",
  "jmap-config",
  "jmap-mock",
  "jmap-proto",
+ "jmap-vcard",
  "serde_json",
  "tracing",
 ]
 
 [[package]]
 name = "jmap-backend-book-module"
-version = "0.8.2-rc.3"
+version = "0.8.2-rc.5"
 dependencies = [
  "evo-sys",
  "gobject-sys",
@@ -962,19 +922,19 @@ dependencies = [
 
 [[package]]
 name = "jmap-backend-cal"
-version = "0.8.2-rc.3"
+version = "0.8.2-rc.5"
 dependencies = [
  "eds-sys",
  "evolution-jmap-cal-sync",
- "evolution-jmap-client",
- "evolution-jmap-ical",
  "evolution-jmap-tracing-capture",
  "gio-sys",
  "glib-sys",
  "gobject-sys",
  "jmap-backend-cal",
  "jmap-backend-core",
+ "jmap-blocking",
  "jmap-config",
+ "jmap-ical",
  "jmap-mock",
  "jmap-proto",
  "libc",
@@ -984,7 +944,7 @@ dependencies = [
 
 [[package]]
 name = "jmap-backend-cal-module"
-version = "0.8.2-rc.3"
+version = "0.8.2-rc.5"
 dependencies = [
  "evo-sys",
  "gobject-sys",
@@ -993,10 +953,9 @@ dependencies = [
 
 [[package]]
 name = "jmap-backend-collection"
-version = "0.8.2-rc.3"
+version = "0.8.2-rc.5"
 dependencies = [
  "eds-sys",
- "evolution-jmap-client",
  "evolution-jmap-collection-sync",
  "evolution-jmap-test-support",
  "evolution-jmap-tracing-capture",
@@ -1005,6 +964,7 @@ dependencies = [
  "gobject-sys",
  "jmap-backend-collection",
  "jmap-backend-core",
+ "jmap-blocking",
  "jmap-config",
  "jmap-mail",
  "jmap-mock",
@@ -1015,7 +975,7 @@ dependencies = [
 
 [[package]]
 name = "jmap-backend-collection-module"
-version = "0.8.2-rc.3"
+version = "0.8.2-rc.5"
 dependencies = [
  "evo-sys",
  "gobject-sys",
@@ -1024,20 +984,23 @@ dependencies = [
 
 [[package]]
 name = "jmap-backend-core"
-version = "0.8.2-rc.3"
+version = "0.8.2-rc.5"
 dependencies = [
  "base64 0.22.1",
  "eds-sys",
- "evolution-jmap-client",
+ "evolution-jmap-collection-sync",
  "evolution-jmap-object-sync",
  "evolution-jmap-tracing-capture",
  "gio-sys",
  "glib-sys",
  "gobject-sys",
  "jmap-backend-core",
+ "jmap-blocking",
  "jmap-mock",
  "jmap-proto",
  "libc",
+ "rustls",
+ "rustls-native-certs",
  "serde_json",
  "tracing",
  "tracing-journald",
@@ -1046,13 +1009,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "jmap-blocking"
+version = "0.9.0"
+dependencies = [
+ "base64 0.22.1",
+ "evolution-jmap-tracing-capture",
+ "flate2",
+ "getrandom 0.3.4",
+ "jmap-ical",
+ "jmap-mock",
+ "jmap-proto",
+ "jmap-vcard",
+ "percent-encoding",
+ "proptest",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tiny_http",
+ "tracing",
+ "tungstenite",
+ "ureq",
+ "webpki-roots 1.0.10",
+]
+
+[[package]]
 name = "jmap-config"
-version = "0.8.2-rc.3"
+version = "0.8.2-rc.5"
 dependencies = [
  "base64 0.22.1",
  "eds-sys",
  "evo-sys",
- "evolution-jmap-client",
  "evolution-jmap-collection-sync",
  "evolution-jmap-tracing-capture",
  "getrandom 0.3.4",
@@ -1061,6 +1048,7 @@ dependencies = [
  "gobject-sys",
  "jmap-backend-collection",
  "jmap-backend-core",
+ "jmap-blocking",
  "jmap-config",
  "jmap-mail",
  "jmap-mock",
@@ -1072,7 +1060,7 @@ dependencies = [
 
 [[package]]
 name = "jmap-config-module"
-version = "0.8.2-rc.3"
+version = "0.8.2-rc.5"
 dependencies = [
  "evo-sys",
  "gobject-sys",
@@ -1082,12 +1070,12 @@ dependencies = [
 
 [[package]]
 name = "jmap-functional"
-version = "0.8.2-rc.3"
+version = "0.8.2-rc.5"
 dependencies = [
  "base64 0.22.1",
- "evolution-jmap-client",
- "evolution-jmap-ical",
  "evolution-jmap-test-support",
+ "jmap-blocking",
+ "jmap-ical",
  "jmap-mock",
  "jmap-proto",
  "libc",
@@ -1095,11 +1083,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "jmap-ical"
+version = "0.9.1"
+dependencies = [
+ "calcard",
+ "jiff",
+ "jmap-proto",
+ "percent-encoding",
+ "proptest",
+ "serde_json",
+]
+
+[[package]]
 name = "jmap-mail"
-version = "0.8.2-rc.3"
+version = "0.8.2-rc.5"
 dependencies = [
  "eds-sys",
- "evolution-jmap-client",
  "evolution-jmap-mail-sync",
  "evolution-jmap-test-support",
  "evolution-jmap-tracing-capture",
@@ -1108,6 +1107,7 @@ dependencies = [
  "glib-sys",
  "gobject-sys",
  "jmap-backend-core",
+ "jmap-blocking",
  "jmap-mail",
  "jmap-mock",
  "jmap-proto",
@@ -1122,7 +1122,7 @@ dependencies = [
  "base64 0.22.1",
  "clap",
  "clap_complete",
- "evolution-jmap-client",
+ "jmap-blocking",
  "jmap-proto",
  "libc",
  "percent-encoding",
@@ -1146,12 +1146,11 @@ dependencies = [
 
 [[package]]
 name = "jmap-ui"
-version = "0.8.2-rc.3"
+version = "0.8.2-rc.5"
 dependencies = [
  "base64 0.22.1",
  "eds-sys",
  "evo-sys",
- "evolution-jmap-client",
  "evolution-jmap-collection-sync",
  "evolution-jmap-mail-sync",
  "evolution-jmap-tracing-capture",
@@ -1160,6 +1159,7 @@ dependencies = [
  "glib-sys",
  "gobject-sys",
  "jmap-backend-core",
+ "jmap-blocking",
  "jmap-config",
  "jmap-mail",
  "jmap-mock",
@@ -1168,7 +1168,21 @@ dependencies = [
  "serde_json",
  "shlex 1.3.0",
  "sieve-rs",
+ "sieve-rules",
  "tracing",
+]
+
+[[package]]
+name = "jmap-vcard"
+version = "0.9.1"
+dependencies = [
+ "base64 0.22.1",
+ "calcard",
+ "jmap-blocking",
+ "jmap-mock",
+ "jmap-proto",
+ "proptest",
+ "serde_json",
 ]
 
 [[package]]
@@ -1311,6 +1325,12 @@ name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
+
+[[package]]
+name = "openssl-probe"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 
 [[package]]
 name = "percent-encoding"
@@ -1579,6 +1599,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustls-native-certs"
+version = "0.8.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4a073f5dc7469f984c52ad2752b63b0807745133b6de880b7b64c1ac4c48aec4"
+dependencies = [
+ "openssl-probe",
+ "rustls-pki-types",
+ "schannel",
+ "security-framework",
+]
+
+[[package]]
 name = "rustls-pki-types"
 version = "1.15.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1617,10 +1649,39 @@ dependencies = [
 ]
 
 [[package]]
+name = "schannel"
+version = "0.1.31"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9d6a5ee0111f29595ffb95fc780133e0761a4482075b081b45b35a75aa526078"
+
+[[package]]
 name = "scopeguard"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
+
+[[package]]
+name = "security-framework"
+version = "3.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b7f4bc775c73d9a02cde8bf7b2ec4c9d12743edf609006c7facc23998404cd1d"
+dependencies = [
+ "bitflags",
+ "core-foundation",
+ "core-foundation-sys",
+ "libc",
+ "security-framework-sys",
+]
+
+[[package]]
+name = "security-framework-sys"
+version = "2.17.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6ce2691df843ecc5d231c0b14ece2acc3efb62c0a398c7e1d875f3983ce020e3"
+dependencies = [
+ "core-foundation-sys",
+ "libc",
+]
 
 [[package]]
 name = "serde"
@@ -1729,6 +1790,16 @@ dependencies = [
  "hashify",
  "mail-builder 0.5.0",
  "mail-parser",
+]
+
+[[package]]
+name = "sieve-rules"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "serde",
+ "serde_json",
+ "sieve-rs",
 ]
 
 [[package]]

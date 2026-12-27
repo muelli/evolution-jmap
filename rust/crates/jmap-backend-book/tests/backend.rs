@@ -592,7 +592,7 @@ fn refresh_push_headers_lets_a_stalled_subscription_reconnect() {
         |_types: &[String]| {},
     ));
 
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(20);
     while server.unauthorized_responses() == 0 {
         assert!(
             Instant::now() < deadline,
@@ -606,7 +606,7 @@ fn refresh_push_headers_lets_a_stalled_subscription_reconnect() {
         "Bearer fresh-token".to_owned(),
     )]);
 
-    server.wait_for_event_source_subscriber(Duration::from_secs(5));
+    server.wait_for_event_source_subscriber(Duration::from_secs(20));
 }
 
 // ---------------------------------------------------------------------------

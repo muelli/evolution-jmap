@@ -906,12 +906,13 @@ impl Client {
     /// Upload a blob via the session's `uploadUrl` template (RFC 8620 §6.1).
     ///
     /// Refused client-side when data exceeds `maxSizeUpload`.
-    pub fn upload_blob_slice(
+    pub fn upload_blob(
         &self,
         account_id: &Id,
         content_type: &str,
-        data: &[u8],
+        data: impl AsRef<[u8]>,
     ) -> Result<UploadResponse, Error> {
+        let data = data.as_ref();
         let size = data.len() as u64;
         if let Some(limit) = self.session().max_size_upload()
             && size > limit
@@ -964,17 +965,6 @@ impl Client {
             "blob upload completed"
         );
         Ok(uploaded)
-    }
-
-    /// Upload a binary blob via the session's `uploadUrl` template (RFC 8620
-    /// §6.1).
-    pub fn upload_blob(
-        &self,
-        account_id: &Id,
-        content_type: &str,
-        data: Vec<u8>,
-    ) -> Result<UploadResponse, Error> {
-        self.upload_blob_slice(account_id, content_type, &data)
     }
 
     /// Download raw blob bytes using the session's `downloadUrl` template (RFC 8620 Section 6.2).

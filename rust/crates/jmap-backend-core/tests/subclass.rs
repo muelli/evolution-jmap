@@ -7,19 +7,19 @@
 // that registration returned a non-zero GType.
 
 use jmap_backend_core::subclass::{
-    InterfaceDecl, InterfaceImpl, ObjectSubclass, register_dynamic, register_static,
+    InterfaceDecl, InterfaceImpl, ObjectSubclass, parent_class, register_dynamic, register_static,
 };
 use jmap_backend_core::test_module;
 use std::ffi::CStr;
 use std::ptr;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
 use glib_sys::GFALSE;
 use gobject_sys::{
     GObject, GObjectClass, GTypeInstance, GTypeModule, GTypeModuleClass, GTypePlugin,
     GTypePluginClass, g_object_new, g_object_unref, g_type_class_ref, g_type_class_unref,
-    g_type_interface_peek, g_type_module_unuse, g_type_module_use, g_type_plugin_get_type,
-    g_type_plugin_use,
+    g_type_from_name, g_type_get_plugin, g_type_interface_get_plugin, g_type_interface_peek,
+    g_type_module_unuse, g_type_module_use, g_type_plugin_get_type, g_type_plugin_use,
 };
 
 /// Counts the runs of each trampoline. Thus the test can see the difference
@@ -127,14 +127,64 @@ unsafe impl ObjectSubclass for Dynamic {
     }
 }
 
-/// Registers [`Dynamic`] on `module`, as an EDS backend module's entry point does.
+/// A type on the module that also claims an interface.
+struct DynamicImplementor;
+
+// SAFETY: as `Test`; the structs are shared with it.
+unsafe impl ObjectSubclass for DynamicImplementor {
+    const NAME: &'static CStr = c"JmapBackendCoreTestDynamicImplementor";
+    type Instance = TestInstance;
+    type Class = TestClass;
+
+    fn parent_type() -> glib_sys::GType {
+        gobject_sys::G_TYPE_OBJECT
+    }
+
+    fn interfaces() -> Vec<InterfaceDecl> {
+        // SAFETY: no arguments, and the type initialises itself.
+        vec![InterfaceDecl::defaults(unsafe { g_type_plugin_get_type() })]
+    }
+}
+
+/// Registers [`Dynamic`] and [`DynamicImplementor`] on `module`, as an EDS
+/// backend module's entry point does.
 ///
 /// # Safety
 ///
 /// `module` must be a valid `GTypeModule`.
 unsafe fn load_dynamic(module: *mut GTypeModule) {
     // SAFETY: the caller gives a valid module.
-    unsafe { register_dynamic::<Dynamic>(module) };
+    unsafe {
+        register_dynamic::<Dynamic>(module);
+        register_dynamic::<DynamicImplementor>(module);
+    }
+}
+
+/// Checks that `module` owns both types of [`load_dynamic`] and the interface
+/// of [`DynamicImplementor`]. GLib unloads only what a module owns.
+///
+/// # Safety
+///
+/// `module` must be a valid `GTypeModule` that is in use.
+unsafe fn assert_owned_by(module: *mut GTypeModule) {
+    let plugin = module.cast::<GTypePlugin>();
+    // SAFETY: NAME is a 'static NUL-terminated string, and the types come
+    // from the type system.
+    unsafe {
+        let dynamic = g_type_from_name(Dynamic::NAME.as_ptr());
+        let implementor = g_type_from_name(DynamicImplementor::NAME.as_ptr());
+        assert_eq!(g_type_get_plugin(dynamic), plugin, "the type is static");
+        assert_eq!(
+            g_type_get_plugin(implementor),
+            plugin,
+            "the implementor is static"
+        );
+        assert_eq!(
+            g_type_interface_get_plugin(implementor, g_type_plugin_get_type()),
+            plugin,
+            "the interface was added statically"
+        );
+    }
 }
 
 fn unload_nothing(_module: *mut GTypeModule) {}
@@ -229,12 +279,17 @@ fn a_dynamic_type_is_registered_again_every_time_its_module_is_loaded() {
             GFALSE,
             "the module would not load"
         );
+        assert_owned_by(module);
         g_type_module_unuse(module);
         assert_ne!(
             g_type_module_use(module),
             GFALSE,
             "the second load did not re-register the module's types"
         );
+        assert_owned_by(module);
+        let class = g_type_class_ref(g_type_from_name(DynamicImplementor::NAME.as_ptr()));
+        assert!(!class.is_null(), "the reloaded type has no class");
+        g_type_class_unref(class);
         g_type_module_unuse(module);
     }
     // SAFETY: `module` holds the one reference `g_object_new` returned.
@@ -468,4 +523,239 @@ fn a_type_that_declares_no_interfaces_implements_none() {
         glib_sys::g_free(interfaces.cast());
     }
     assert_eq!(n, 0);
+}
+
+/// `parent_class` gives the class that a vfunc chains up to.
+#[test]
+fn parent_class_gives_the_initialised_class_of_the_parent() {
+    // Not `Test`: a different test counts the instances of `Test`.
+    let gtype = register_static::<Implementor>();
+    // SAFETY: the type is registered. The object keeps the parent class alive,
+    // and the code below drops its one reference.
+    unsafe {
+        let obj = g_object_new(gtype, ptr::null());
+        let parent = parent_class::<GObjectClass>(Implementor::parent_type())
+            .expect("the parent class of a live instance is missing");
+        assert_eq!(
+            ptr::from_ref(parent).cast_mut().cast(),
+            gobject_sys::g_type_class_peek(Implementor::parent_type())
+        );
+        assert!(parent.finalize.is_some(), "GObject's class has no finalize");
+        g_object_unref(obj);
+    }
+}
+
+/// Declares one empty type for each name, for the parallel registration test.
+macro_rules! racing_types {
+    ($($ty:ident = $name:literal),+ $(,)?) => {
+        $(
+            struct $ty;
+
+            // SAFETY: GObject's own structs, not extended.
+            unsafe impl ObjectSubclass for $ty {
+                const NAME: &'static CStr = $name;
+                type Instance = GObject;
+                type Class = GObjectClass;
+
+                fn parent_type() -> glib_sys::GType {
+                    gobject_sys::G_TYPE_OBJECT
+                }
+            }
+        )+
+
+        /// Each type registered from `THREADS` threads at once. One entry for each type.
+        fn register_racing_types() -> Vec<Vec<glib_sys::GType>> {
+            vec![$(race_to_register::<$ty>()),+]
+        }
+    };
+}
+
+racing_types!(
+    Racing0 = c"JmapBackendCoreRacing0",
+    Racing1 = c"JmapBackendCoreRacing1",
+    Racing2 = c"JmapBackendCoreRacing2",
+    Racing3 = c"JmapBackendCoreRacing3",
+    Racing4 = c"JmapBackendCoreRacing4",
+    Racing5 = c"JmapBackendCoreRacing5",
+    Racing6 = c"JmapBackendCoreRacing6",
+    Racing7 = c"JmapBackendCoreRacing7",
+    Racing8 = c"JmapBackendCoreRacing8",
+    Racing9 = c"JmapBackendCoreRacing9",
+    Racing10 = c"JmapBackendCoreRacing10",
+    Racing11 = c"JmapBackendCoreRacing11",
+    Racing12 = c"JmapBackendCoreRacing12",
+    Racing13 = c"JmapBackendCoreRacing13",
+    Racing14 = c"JmapBackendCoreRacing14",
+    Racing15 = c"JmapBackendCoreRacing15",
+);
+
+const THREADS: usize = 8;
+
+/// Starts `THREADS` threads that register `T` at the same time.
+fn race_to_register<T: ObjectSubclass>() -> Vec<glib_sys::GType> {
+    let start = std::sync::Barrier::new(THREADS);
+    std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..THREADS)
+            .map(|_| {
+                scope.spawn(|| {
+                    start.wait();
+                    register_static::<T>()
+                })
+            })
+            .collect();
+        threads.into_iter().map(|t| t.join().unwrap()).collect()
+    })
+}
+
+/// A camel provider and a test suite can register one type from two threads.
+/// Each thread gets the same type. Without the lock, a thread can register
+/// the name a second time, and GLib refuses it with a `GType` of 0.
+#[test]
+fn threads_that_register_one_type_at_the_same_time_get_the_same_type() {
+    for gtypes in register_racing_types() {
+        assert_ne!(gtypes[0], 0);
+        assert!(
+            gtypes.iter().all(|gtype| *gtype == gtypes[0]),
+            "a thread got a different type: {gtypes:?}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// registration from an interface initialiser, and a lost interface
+
+static UNDECLARED_FROM_INTERFACE_INIT: AtomicUsize = AtomicUsize::new(1);
+
+struct UndeclaredForInterfaceInit;
+
+// SAFETY: GObject's own structs, not extended.
+unsafe impl ObjectSubclass for UndeclaredForInterfaceInit {
+    const NAME: &'static CStr = c"JmapBackendCoreUndeclaredForInterfaceInit";
+    type Instance = GObject;
+    type Class = GObjectClass;
+
+    fn parent_type() -> glib_sys::GType {
+        gobject_sys::G_TYPE_OBJECT
+    }
+}
+
+/// An `interface_init` that asks for a type that its implementer did not declare.
+struct AsksInInterfaceInit;
+
+// SAFETY: as `FilledPlugin`.
+unsafe impl InterfaceImpl for AsksInInterfaceInit {
+    type Vtable = GTypePluginClass;
+
+    fn gtype() -> glib_sys::GType {
+        // SAFETY: no arguments, and the type initialises itself.
+        unsafe { g_type_plugin_get_type() }
+    }
+
+    unsafe fn interface_init(_vtable: *mut Self::Vtable) {
+        UNDECLARED_FROM_INTERFACE_INIT.store(
+            register_static::<UndeclaredForInterfaceInit>(),
+            Ordering::SeqCst,
+        );
+    }
+}
+
+struct InterfaceAsker;
+
+// SAFETY: as `Test`; the structs are shared with it.
+unsafe impl ObjectSubclass for InterfaceAsker {
+    const NAME: &'static CStr = c"JmapBackendCoreInterfaceAsker";
+    type Instance = TestInstance;
+    type Class = TestClass;
+
+    fn parent_type() -> glib_sys::GType {
+        gobject_sys::G_TYPE_OBJECT
+    }
+
+    fn interfaces() -> Vec<InterfaceDecl> {
+        vec![InterfaceDecl::filled_by::<AsksInInterfaceInit>()]
+    }
+}
+
+/// GLib holds its class-init lock across an `interface_init` too. Thus a
+/// registration from there gets the same refusal as one from a `class_init`.
+#[test]
+fn an_undeclared_type_is_refused_rather_than_registered_from_an_interface_init() {
+    let asker = register_static::<InterfaceAsker>();
+
+    // SAFETY: `asker` is the newly registered GType.
+    let class = unsafe { g_type_class_ref(asker) };
+    unsafe { g_type_class_unref(class) };
+
+    assert_eq!(
+        UNDECLARED_FROM_INTERFACE_INIT.load(Ordering::SeqCst),
+        0,
+        "interface_init was given a GType for a type that nothing registered"
+    );
+    // SAFETY: NAME is a 'static NUL-terminated string.
+    assert_eq!(
+        unsafe { g_type_from_name(UndeclaredForInterfaceInit::NAME.as_ptr()) },
+        0,
+        "the type was registered from under GLib's lock"
+    );
+}
+
+/// An interface that requires `GTypePlugin`. GObject refuses it on a type
+/// that does not implement `GTypePlugin`.
+fn interface_that_needs_a_plugin() -> glib_sys::GType {
+    static INTERFACE: std::sync::OnceLock<glib_sys::GType> = std::sync::OnceLock::new();
+    // SAFETY: a GTypeInterface-sized vtable with no initialiser. The
+    // prerequisite is added before any code initialises the vtable.
+    *INTERFACE.get_or_init(|| unsafe {
+        let interface = gobject_sys::g_type_register_static_simple(
+            gobject_sys::G_TYPE_INTERFACE,
+            c"JmapBackendCoreNeedsPluginInterface".as_ptr(),
+            size_of::<gobject_sys::GTypeInterface>() as u32,
+            None,
+            0,
+            None,
+            0,
+        );
+        gobject_sys::g_type_interface_add_prerequisite(interface, g_type_plugin_get_type());
+        interface
+    })
+}
+
+struct LosesInterface;
+
+// SAFETY: GObject's own structs, not extended.
+unsafe impl ObjectSubclass for LosesInterface {
+    const NAME: &'static CStr = c"JmapBackendCoreLosesInterface";
+    type Instance = GObject;
+    type Class = GObjectClass;
+
+    fn parent_type() -> glib_sys::GType {
+        gobject_sys::G_TYPE_OBJECT
+    }
+
+    fn interfaces() -> Vec<InterfaceDecl> {
+        vec![InterfaceDecl::defaults(interface_that_needs_a_plugin())]
+    }
+}
+
+/// A registration that GObject refuses an interface reports the loss. The
+/// type keeps its name, so a log line is the only sign of the cause.
+#[test]
+fn a_registration_that_loses_an_interface_reports_it() {
+    let (gtype, captured) = jmap_tracing_capture::capture(register_static::<LosesInterface>);
+
+    assert_ne!(gtype, 0);
+    // SAFETY: both GTypes come from the type system.
+    assert_eq!(
+        unsafe { gobject_sys::g_type_is_a(gtype, interface_that_needs_a_plugin()) },
+        GFALSE,
+        "GObject added an interface whose prerequisite the type lacks"
+    );
+    assert!(
+        captured
+            .iter()
+            .any(|(level, _, value)| *level == tracing::Level::ERROR
+                && value.contains("JmapBackendCoreLosesInterface")
+                && value.contains("JmapBackendCoreNeedsPluginInterface")),
+        "expected an ERROR event naming the type and the interface, got {captured:?}"
+    );
 }

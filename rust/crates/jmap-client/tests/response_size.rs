@@ -10,8 +10,10 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use jmap_client::transport::{HttpRequest, HttpResponse, Transport, TransportError, UreqTransport};
-use jmap_client::{Client, Credentials, Error, limits};
+use jmap_blocking::transport::{
+    HttpRequest, HttpResponse, Transport, TransportError, UreqTransport,
+};
+use jmap_blocking::{Client, Credentials, Error, limits};
 use jmap_mock::MockServer;
 
 /// Test blob size exceeding 10 MiB to verify large download handling.

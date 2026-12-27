@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use jmap_client::{Client, Credentials, Error, limits};
+use jmap_blocking::{Client, Credentials, Error, limits};
 use jmap_mock::{Blob, MockServer};
 use jmap_proto::Id;
 use jmap_proto::session::CAPABILITY_MAIL;
@@ -137,10 +137,10 @@ fn a_cross_host_redirect_on_download_is_not_trusted_as_the_blob() {
     }
 }
 
-/// Verifies that refusing a cross-origin redirect mentions `JMAP_LIVE_SERVER_REBASE_URLS`.
+/// Verifies that refusing a cross-origin redirect says that URL rebasing is on.
 /// This diagnostic guides users when advertised origins conflict with connection URLs.
 #[test]
-fn a_rebased_then_refused_download_names_the_rebase_env_var() {
+fn a_rebased_then_refused_download_names_the_rebase() {
     let foreign = ForeignHost::start();
     let server = MockServer::builder()
         .basic_auth("agent", "sekret")
@@ -173,9 +173,9 @@ fn a_rebased_then_refused_download_names_the_rebase_env_var() {
         Err(err @ Error::CrossOriginRedirect { .. }) => {
             let message = err.to_string();
             assert!(
-                message.contains("JMAP_LIVE_SERVER_REBASE_URLS"),
-                "a rebased-then-refused download's error should name the env \
-                 var responsible, not look like an ordinary cross-origin- \
+                message.contains("URL rebasing rewrote"),
+                "a rebased-then-refused download's error should name the \
+                 rebase, not look like an ordinary cross-origin- \
                  redirect bug: {message}"
             );
         }

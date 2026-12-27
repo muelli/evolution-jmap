@@ -36,7 +36,7 @@ use jmap_proto::Id;
 
 use crate::api_token::source_uses_api_token;
 use crate::cancel::observe;
-use crate::error::{cstring_lossy, invalid_arg_gerror, set_raw_gerror};
+use crate::error::{invalid_arg_gerror, message_cstring, set_raw_gerror};
 use crate::i18n::{translate, translate_with};
 use crate::marshal::password as stored_password;
 use crate::oauth2::{access_token, source_uses_oauth2};
@@ -231,7 +231,7 @@ impl ConnectError {
         if let Self::Client(error) = self {
             return crate::error::to_gerror(error);
         }
-        let message = cstring_lossy(&self.to_string());
+        let message = message_cstring(&self.to_string());
         // SAFETY: the code is one of the values of the enum, and the call
         // copies the message.
         unsafe { e_client_error_create(self.client_error_code(), message.as_ptr()) }

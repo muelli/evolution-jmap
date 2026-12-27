@@ -41,6 +41,8 @@ use jmap_backend_core::oauth2::TOKEN_FETCH_TOTAL;
 use jmap_backend_core::{connect, oauth2, retry, source};
 use jmap_client::{Client, Credentials};
 
+use jmap_collection_sync::resources::visible_text;
+
 use crate::session_cache::AccountFeatures;
 
 /// A [`jmap_client::Error`] as a text for a user.
@@ -69,8 +71,10 @@ pub fn describe(error: &jmap_client::Error) -> String {
         jmap_client::Error::Set(set_error) => {
             let detail = set_error
                 .description
-                .clone()
-                .unwrap_or_else(|| set_error.error_type.clone());
+                .as_deref()
+                .and_then(visible_text)
+                .or_else(|| visible_text(&set_error.error_type))
+                .unwrap_or_else(no_reason);
             // TRANSLATORS: %1$s is the reason the mail server gave.
             translate_with(c"the server rejected the change: %1$s", &[&detail])
         }
@@ -83,8 +87,14 @@ pub fn describe(error: &jmap_client::Error) -> String {
             c"the server at %1$s redirected to %2$s, a different host, so its credentials were not sent there: check the account's host setting",
             &[requested, followed],
         ),
-        other => other.to_string(),
+        other => visible_text(&other.to_string()).unwrap_or_else(no_reason),
     }
+}
+
+/// The reason to show when the server sent no visible text.
+fn no_reason() -> String {
+    // TRANSLATORS: the reason of a refused request when the server sent no readable reason.
+    translate(c"the server gave no reason.")
 }
 
 /// The sentence for a rate-limited request: the wait time first, as a
@@ -93,7 +103,7 @@ pub fn describe(error: &jmap_client::Error) -> String {
 /// keeps the whole text rather than trying to strip that out, so no detail
 /// of a server's reason is ever cut.
 fn describe_rate_limit(error: &jmap_client::Error) -> String {
-    let detail = error.to_string();
+    let detail = visible_text(&error.to_string()).unwrap_or_else(no_reason);
     match error.rate_limit_retry_after() {
         Some(wait) => translate_with(
             // TRANSLATORS: %1$s is the number of seconds to wait; %2$s is what the mail server said.
@@ -640,6 +650,26 @@ mod describe_tests {
     fn an_error_with_no_dedicated_sentence_falls_back_to_its_display_text() {
         let text = describe(&Error::Cancelled);
         assert_eq!(text, "operation cancelled");
+    }
+
+    /// A reason from the server must not turn the order of the sentence
+    /// around it, for example with U+202E.
+    #[test]
+    fn a_reason_from_the_server_cannot_turn_the_text_around() {
+        use jmap_proto::error::{MethodError, SetError};
+
+        let turned = "\u{202e}txt.exe\u{2066} done";
+        for error in [
+            Error::Set(SetError::new("forbidden").with_description(turned)),
+            Error::Method(MethodError::new("serverFail").with_description(turned)),
+        ] {
+            let text = describe(&error);
+            assert!(
+                !text.contains(['\u{202e}', '\u{2066}']),
+                "a control of the text direction reached the user: {text:?}"
+            );
+            assert!(text.contains("txt.exe"), "the reason is gone: {text:?}");
+        }
     }
 
     #[test]

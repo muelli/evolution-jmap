@@ -35,6 +35,7 @@ const DEFAULT_GRANT_TYPES: [&str; 2] = ["authorization_code", "implicit"];
 ///
 /// Parsed instances have validated issuer URIs and absolute endpoint URLs.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct AuthorizationServer {
     /// The issuer identifier, equal to the (normalised) one discovery asked
     /// for: see this module's note on RFC 8414 §3.3.
@@ -104,17 +105,19 @@ impl AuthorizationServer {
         }
 
         Ok(Self {
-            issuer,
             authorization_endpoint: endpoint(
+                &issuer,
                 "authorization_endpoint",
                 document.authorization_endpoint,
             )?,
-            token_endpoint: endpoint("token_endpoint", document.token_endpoint)?,
+            token_endpoint: endpoint(&issuer, "token_endpoint", document.token_endpoint)?,
             registration_endpoint: endpoint(
+                &issuer,
                 "registration_endpoint",
                 document.registration_endpoint,
             )?,
             device_authorization_endpoint: endpoint(
+                &issuer,
                 "device_authorization_endpoint",
                 document.device_authorization_endpoint,
             )?,
@@ -124,11 +127,12 @@ impl AuthorizationServer {
                 .grant_types_supported
                 .unwrap_or_else(|| DEFAULT_GRANT_TYPES.map(str::to_owned).to_vec()),
             code_challenge_methods_supported: document.code_challenge_methods_supported,
+            issuer,
         })
     }
 
-    /// Whether this server does the authorization-code flow: the one an
-    /// `EOAuth2Service` drives.
+    /// Whether this server does the authorization-code flow, the flow of a
+    /// desktop or mobile app that opens a browser for the sign-in.
     pub fn supports_authorization_code(&self) -> bool {
         self.authorization_endpoint.is_some()
             && self.token_endpoint.is_some()
@@ -212,6 +216,7 @@ pub struct ClientRegistrationRequest<'a> {
 
 /// A client registered with a deployment, as RFC 7591 §3.2.1 hands one back.
 #[derive(Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ClientRegistration {
     /// RFC 7591 §3.2.1's one required response field.
     pub client_id: String,
@@ -384,10 +389,10 @@ impl PkceVerifier {
     }
 }
 
-/// A successful token response (RFC 6749 §5.1): the fields an
-/// `EOAuth2Service` needs to hand back to EDS's credential store, and no
-/// others.
+/// A successful token response (RFC 6749 §5.1): the fields that a client
+/// keeps to use and renew the access, and no others.
 #[derive(Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct TokenResponse {
     /// RFC 6749 §5.1's one required field.
     pub access_token: String,
@@ -630,13 +635,21 @@ fn well_known_for(issuer: &str) -> Result<(String, String), Error> {
 }
 
 /// Validate that an endpoint URL is absolute and uses `http://` or `https://`.
-fn endpoint(name: &str, value: Option<String>) -> Result<Option<String>, Error> {
+///
+/// The endpoint must use TLS or a loopback host, or be on the plain-http origin of `issuer`.
+fn endpoint(issuer: &str, name: &str, value: Option<String>) -> Result<Option<String>, Error> {
     let Some(value) = value else {
         return Ok(None);
     };
     if crate::url::split_http_scheme(&value).is_none() {
         return Err(Error::Protocol(format!(
             "{name} is {value}, which is not an absolute http(s) URL"
+        )));
+    }
+    if !crate::url::may_carry_credentials(issuer, &value) {
+        return Err(Error::Protocol(format!(
+            "{name} of {issuer} is {}, which is not on TLS",
+            crate::url::redact_url(&value)
         )));
     }
     Ok(Some(value))
@@ -745,6 +758,32 @@ mod tests {
             matches!(&error, Error::Protocol(message) if message.contains("token_endpoint")),
             "got {error:?}"
         );
+    }
+
+    #[test]
+    fn a_plain_http_endpoint_of_a_tls_issuer_is_refused() {
+        for name in [
+            "token_endpoint",
+            "registration_endpoint",
+            "device_authorization_endpoint",
+        ] {
+            let body = format!(
+                r#"{{"issuer": "https://jmap.example.com", "{name}": "http://jmap.example.com/x"}}"#
+            );
+            let error = document(&body).expect_err("a plain-http endpoint");
+            assert!(
+                matches!(&error, Error::Protocol(message) if message.contains(name)),
+                "got {error:?}"
+            );
+        }
+        let loopback = r#"{"issuer": "https://jmap.example.com",
+            "token_endpoint": "http://127.0.0.1:8080/token"}"#;
+        assert!(document(loopback).is_ok());
+        let plain = AuthorizationServer::parse(
+            "http://jmap.example.com",
+            br#"{"issuer": "http://jmap.example.com", "token_endpoint": "http://jmap.example.com/t"}"#,
+        );
+        assert!(plain.is_ok(), "the plain origin the user named: {plain:?}");
     }
 
     #[test]
@@ -980,5 +1019,37 @@ mod tests {
             ),
             "got {error:?}"
         );
+    }
+
+    #[test]
+    fn token_response_debug_shows_no_token() {
+        let response = super::TokenResponse {
+            access_token: "at-0b3d22f1-secret".to_owned(),
+            token_type: "Bearer".to_owned(),
+            expires_in: Some(3600),
+            refresh_token: Some("rt-5e88a0c6-secret".to_owned()),
+            scope: Some("urn:ietf:params:jmap:core".to_owned()),
+        };
+        for shown in [format!("{response:?}"), format!("{response:#?}")] {
+            assert!(!shown.contains("at-0b3d22f1-secret"), "{shown}");
+            assert!(!shown.contains("rt-5e88a0c6-secret"), "{shown}");
+            assert!(shown.contains("3600"), "{shown}");
+            assert!(shown.contains("urn:ietf:params:jmap:core"), "{shown}");
+        }
+    }
+
+    #[test]
+    fn token_response_debug_tells_whether_a_refresh_token_is_present() {
+        let mut response = super::TokenResponse {
+            access_token: "at-0b3d22f1-secret".to_owned(),
+            token_type: "Bearer".to_owned(),
+            expires_in: None,
+            refresh_token: Some("rt-5e88a0c6-secret".to_owned()),
+            scope: None,
+        };
+        let with = format!("{response:?}");
+        response.refresh_token = None;
+        let without = format!("{response:?}");
+        assert_ne!(with, without);
     }
 }

@@ -197,9 +197,12 @@ SOAK_LOAD_PY=/path/to/soak-load.py \
 
 At each interval, the scenario records the RSS and the open descriptors of
 each Evolution process, and the stalls from the log. At the end, it stops the
-load, quits Evolution and compares the cached folders of the special roles
-with the server. It fails when Evolution ends early, when a stall in jmap
-code is longer than 1 second, or when the cache does not match. The results
+load and opens three folders without a role, the address book and the
+calendars. It compares the ids of the contacts and events in the caches with
+the server. Then it quits Evolution and compares the cached folders of the
+special roles and the three other folders with the server. It fails when
+Evolution ends early, when a stall in jmap code is longer than 1 second, or
+when a cache does not match. The results
 are `soak-samples.csv` and `soak-summary.json` in the `soak` output
 directory. The header of `ci/soak.sh` lists all settings.
 
@@ -611,9 +614,28 @@ calendar "Team" with a colour. The scenario does these steps and checks:
    server must still have the new colour: Evolution must not send its old
    colour back.
 
-The registry reads the calendars of an account only when it starts, when it
-goes online, after an edit of the account, and on this refresh. Thus step 3
-needs the refresh, as for a CalDAV account.
+The refresh reads the list of calendars at once. Push also brings the new
+colour after a few seconds: `collection-list-push` checks that path.
+
+The log must show no error of evolution-jmap.
+
+### `collection-list-push`
+
+One collection account with contacts and calendars. The server has the
+calendar "Team" with a colour. Nobody clicks a refresh. The scenario does
+these steps and checks:
+
+1. The source of "Team" has the colour of the server.
+2. Another client renames "Team" to "Team Berlin" and then sets a new
+   colour, in two calls. Within 10 seconds, the source of "Team Berlin"
+   must have the new colour, and the source selector must show "Team
+   Berlin" and not "Team".
+3. Another client creates the address book "Suppliers". Within 10 seconds,
+   it must have a source.
+
+The collection backend follows the `Calendar` and `AddressBook` changes of
+the account. A burst of pushes gives one new listing after 2 seconds of
+quiet, at most 8 seconds after the first push.
 
 The log must show no error of evolution-jmap.
 
@@ -770,8 +792,8 @@ meetings of `answers`.
 
 The scenario also runs with Cyrus as bob's server
 (`ci/two-server-lab-cyrus.sh`, JMAP at `http://127.0.0.1:18580/jmap/`).
-Push is off for a Cyrus account, so bob refreshes the Inbox while he waits
-for a mail.
+Push is off for a Cyrus account before 3.14, so bob refreshes the Inbox
+while he waits for a mail.
 
 ### `two-server-sharing`
 

@@ -17,8 +17,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use jmap_client::oauth::{self, PkceVerifier};
-use jmap_client::transport::UreqTransport;
+use jmap_blocking::oauth::{self, PkceVerifier};
+use jmap_blocking::transport::UreqTransport;
 
 /// Answers `127.0.0.1` with a redirect to `localhost` (another origin, the
 /// same port), and records whether a request ever arrived for `localhost`.

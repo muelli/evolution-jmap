@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 
 use glib_sys::{
     GFALSE, GMainContext, g_main_context_acquire, g_main_context_iteration, g_main_context_new,
-    g_main_context_pop_thread_default, g_main_context_push_thread_default, g_main_context_release,
-    g_main_context_unref,
+    g_main_context_pending, g_main_context_pop_thread_default, g_main_context_push_thread_default,
+    g_main_context_release, g_main_context_unref,
 };
 use jmap_backend_core::invoke::{invoke_in, queue_in, wait_for_queued};
 
@@ -160,6 +160,62 @@ fn the_wait_ends_after_the_sources_that_were_queued_before_it() {
     context.iterate_until(|| waiter.is_finished());
     assert_eq!(waiter.join().unwrap(), (true, true));
     context.destroy();
+}
+
+/// One iteration dispatches only the ready sources of the highest priority.
+/// Thus the wait source is still there after the iteration that runs the closure.
+#[test]
+fn the_wait_lets_a_closure_go_first_that_came_later() {
+    type Sender = unsafe fn(*mut GMainContext, Arc<AtomicBool>);
+    let senders: [Sender; 2] = [
+        // SAFETY: the test keeps the context alive.
+        |context, ran| unsafe {
+            invoke_in(context, "invoke test", move || {
+                ran.store(true, Ordering::SeqCst)
+            })
+        },
+        // SAFETY: as above.
+        |context, ran| unsafe {
+            queue_in(context, "queue test", move || {
+                ran.store(true, Ordering::SeqCst)
+            })
+        },
+    ];
+    for send_to in senders {
+        let context = Context::owned();
+        let waiter = {
+            let context = Context(context.0);
+            thread::spawn(move || {
+                let context = context;
+                // SAFETY: the test keeps the context alive until it joins this thread.
+                unsafe { wait_for_queued(context.0, Duration::from_secs(5)) }
+            })
+        };
+        // SAFETY: this thread owns the context.
+        let pending = || unsafe { g_main_context_pending(context.0) } != GFALSE;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !pending() {
+            assert!(Instant::now() < deadline, "the wait source never came");
+        }
+
+        let ran = Arc::new(AtomicBool::new(false));
+        let (other, flag) = (Context(context.0), ran.clone());
+        thread::spawn(move || {
+            let other = other;
+            // SAFETY: the test keeps the context alive until it joins this thread.
+            unsafe { send_to(other.0, flag) };
+        })
+        .join()
+        .unwrap();
+        // SAFETY: this thread owns the context.
+        unsafe { g_main_context_iteration(context.0, GFALSE) };
+
+        assert!(ran.load(Ordering::SeqCst), "the closure did not go first");
+        assert!(pending(), "the wait ended together with the closure");
+        context.iterate_until(|| waiter.is_finished());
+        assert!(waiter.join().unwrap());
+        context.destroy();
+    }
 }
 
 #[test]

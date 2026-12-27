@@ -82,6 +82,8 @@ pub fn calendar_event_get(
     let calendar_event_link_uses_file_uri = state.calendar_event_link_uses_file_uri;
     let hide_alert_ical = state.alert_ical_only_when_named && request.properties.is_none();
     let hide_event_ical = state.event_ical_only_when_named && request.properties.is_none();
+    let omits_foreign_ids = state.event_get_omits_foreign_ids;
+    let finds_uids = state.event_get_finds_uids;
     let account = account_mut(state, &request.account_id)?;
     let is_owner =
         caller.is_none_or(|caller| account.current_user_principal_id.as_ref() == Some(caller));
@@ -110,7 +112,11 @@ pub fn calendar_event_get(
         }
         Some(ids) => {
             for id in ids {
-                match account.calendar_events.get(id) {
+                let found = account.calendar_events.get(id).or_else(|| {
+                    let mut events = account.calendar_events.iter().map(|(_, event)| event);
+                    events.find(|event| finds_uids && event.uid.as_deref() == Some(id.as_str()))
+                });
+                match found {
                     Some(event) => {
                         if !is_owner {
                             let caller_id = caller.expect("caller is Some for non-owner");
@@ -128,6 +134,7 @@ pub fn calendar_event_get(
                         }
                         list.push(event);
                     }
+                    None if omits_foreign_ids && !is_event_id(id) => {}
                     None => not_found.push(id.clone()),
                 }
             }
@@ -171,6 +178,13 @@ pub fn calendar_event_get(
     )
 }
 
+/// Whether `id` has the form of the event ids that this server gives.
+fn is_event_id(id: &Id) -> bool {
+    id.as_str()
+        .strip_prefix("CE")
+        .is_some_and(|number| number.parse::<u64>().is_ok())
+}
+
 fn readable_calendar_event(account: &AccountState, event: &CalendarEvent, caller: &Id) -> bool {
     let Some(calendar_ids) = &event.calendar_ids else {
         return false;
@@ -201,6 +215,29 @@ fn rewrite_event_link_href_to_file_scheme(event: &mut CalendarEvent) {
             );
         }
     }
+}
+
+/// Refuses an event with no calendar or with a calendar that does not exist.
+fn in_known_calendars(
+    event: &CalendarEvent,
+    calendars: &crate::state::Store<jmap_proto::calendars::Calendar>,
+) -> Result<(), SetError> {
+    let Some(calendar_ids) = event
+        .calendar_ids
+        .as_ref()
+        .filter(|calendar_ids| !calendar_ids.is_empty())
+    else {
+        return Err(SetError::new(error::set::INVALID_PROPERTIES)
+            .with_description("calendarIds must name at least one calendar"));
+    };
+    if let Some(unknown) = calendar_ids
+        .keys()
+        .find(|calendar_id| !calendars.contains(calendar_id))
+    {
+        return Err(SetError::new(error::set::INVALID_PROPERTIES)
+            .with_description(format!("calendar {unknown} does not exist")));
+    }
+    Ok(())
 }
 
 /// JSCalendarbis and draft-ietf-jmap-calendars-28 require `version == "2.0"`.
@@ -563,21 +600,7 @@ pub fn calendar_event_set(
         calendar_events,
         request,
         |id, event| {
-            let Some(calendar_ids) = event
-                .calendar_ids
-                .as_ref()
-                .filter(|calendar_ids| !calendar_ids.is_empty())
-            else {
-                return Err(SetError::new(error::set::INVALID_PROPERTIES)
-                    .with_description("calendarIds must name at least one calendar"));
-            };
-            if let Some(unknown) = calendar_ids
-                .keys()
-                .find(|calendar_id| !calendars.contains(calendar_id))
-            {
-                return Err(SetError::new(error::set::INVALID_PROPERTIES)
-                    .with_description(format!("calendar {unknown} does not exist")));
-            }
+            in_known_calendars(event, calendars)?;
             if event.start.is_none() {
                 return Err(SetError::new(error::set::INVALID_PROPERTIES)
                     .with_description("start is required"));
@@ -601,6 +624,8 @@ pub fn calendar_event_set(
             Ok(())
         },
         |_id, _before, patched| {
+            // RFC 8984 has an event in at least one calendar at all times.
+            in_known_calendars(patched, calendars)?;
             version_is_2_0(patched)?;
             validate_participant_limit(patched, max_participants)?;
             schedulable(patched, &own_addresses, send_scheduling_messages)

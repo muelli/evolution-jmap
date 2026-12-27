@@ -133,11 +133,11 @@ impl Keywords {
     pub fn patched(&self, change: &KeywordChange) -> Self {
         let mut keywords = self.clone();
         for name in &change.cleared {
-            keywords.0.remove(&name.to_lowercase());
+            keywords.0.remove(&name.to_ascii_lowercase());
         }
         for name in &change.set {
             keywords.insert(name);
-            let folded = name.to_lowercase();
+            let folded = name.to_ascii_lowercase();
             for (a, b) in EXCLUSIVE_PAIRS {
                 if folded == a {
                     keywords.0.remove(b);
@@ -166,7 +166,7 @@ impl Keywords {
 
     fn insert(&mut self, name: &str) {
         self.0
-            .entry(name.to_lowercase())
+            .entry(name.to_ascii_lowercase())
             .or_insert_with(|| name.to_owned());
     }
 }
@@ -300,6 +300,21 @@ mod tests {
     #[test]
     fn maysetkeywords_false_does_not_refuse_a_seen_only_change() {
         assert!(!seen_change().forbidden_by(None, Some(false)));
+    }
+
+    #[test]
+    fn a_kelvin_sign_is_not_the_k_of_the_junk_keyword() {
+        let name = "$jun\u{212a}".to_owned();
+        let (flags, tags) = Keywords::from_iter([name.clone()]).split();
+        assert!(!flags.junk);
+        assert_eq!(tags, std::slice::from_ref(&name));
+
+        let change = KeywordChange {
+            set: Vec::new(),
+            cleared: vec![name],
+        };
+        let junk = Keywords::from_iter([keyword::JUNK.to_owned()]);
+        assert_eq!(junk.patched(&change), junk);
     }
 
     /// `maySetKeywords: false` refuses a change to any other keyword.

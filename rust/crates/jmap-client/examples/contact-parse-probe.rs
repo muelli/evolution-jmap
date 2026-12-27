@@ -8,14 +8,14 @@
 // calendar-parse-probe.rs's shape for contacts.
 //
 // Usage:
-//   cargo run -p evolution-jmap-client --example contact-parse-probe -- \
+//   cargo run -p jmap-blocking --example contact-parse-probe -- \
 //       <origin> <user> <password>
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use jmap_client::{Client, Credentials};
+use jmap_blocking::{Client, Credentials};
 use jmap_proto::Id;
 use jmap_proto::contacts::ContactCardParseRequest;
 use jmap_proto::session::CAPABILITY_CONTACTS;

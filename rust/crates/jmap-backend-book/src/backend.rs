@@ -53,14 +53,16 @@ use eds_sys::{
     E_CONTACT_PHONE_OTHER_FAX, E_CONTACT_PHONE_PAGER, E_CONTACT_PHONE_PRIMARY,
     E_CONTACT_PHONE_RADIO, E_CONTACT_PHONE_TELEX, E_CONTACT_PHONE_TTYTDD, E_CONTACT_PHOTO,
     E_CONTACT_ROLE, E_CONTACT_SPOUSE, E_CONTACT_TEL, E_CONTACT_TITLE, E_CONTACT_UID,
-    E_CONTACT_VIDEO_URL, EBackend, EBookBackend, EBookBackendSync, EBookMetaBackend,
-    EBookMetaBackendClass, ECache, EConflictResolution, EContact, EContactField, ENamedParameters,
-    ESourceAuthenticationResult, GTlsCertificateFlags, e_backend_get_online, e_backend_get_source,
-    e_book_backend_get_registry, e_book_backend_notify_remove, e_book_backend_notify_update,
+    E_CONTACT_VIDEO_URL, E_OFFLINE_STATE_LOCALLY_DELETED, EBackend, EBookBackend, EBookBackendSync,
+    EBookMetaBackend, EBookMetaBackendClass, ECache, EConflictResolution, EContact, EContactField,
+    ENamedParameters, ESourceAuthenticationResult, GTlsCertificateFlags, e_backend_get_online,
+    e_backend_get_source, e_book_backend_get_registry, e_book_backend_notify_complete,
+    e_book_backend_notify_error, e_book_backend_notify_remove, e_book_backend_notify_update,
     e_book_backend_schedule_custom_operation, e_book_backend_set_writable,
-    e_book_cache_get_contact_extra, e_book_cache_put_contact, e_book_cache_remove_contact,
-    e_book_meta_backend_get_type, e_book_meta_backend_ref_cache, e_book_meta_backend_refresh_sync,
-    e_cache_get_filename, e_cache_lock, e_cache_unlock, e_client_error_create,
+    e_book_cache_get_contact, e_book_cache_get_contact_extra, e_book_cache_put_contact,
+    e_book_cache_remove_contact, e_book_meta_backend_get_type, e_book_meta_backend_ref_cache,
+    e_book_meta_backend_refresh_sync, e_book_meta_backend_set_sync_tag, e_cache_get_filename,
+    e_cache_get_offline_state, e_cache_lock, e_cache_unlock, e_client_error_create,
     e_contact_field_name, e_contact_get_const,
 };
 use gio_sys::{GCancellable, g_cancellable_cancel, g_cancellable_is_cancelled, g_cancellable_new};
@@ -71,7 +73,7 @@ use glib_sys::{
 use gobject_sys::{GParamSpec, g_object_ref, g_object_unref, g_signal_connect_data};
 use jmap_backend_core::callback::gcallback;
 use jmap_backend_core::cancel::observe;
-use jmap_backend_core::error::{cstring_lossy, set_raw_gerror};
+use jmap_backend_core::error::{cstring_lossy, message_cstring, set_raw_gerror, visible_text};
 use jmap_backend_core::instance::Slot;
 #[cfg(feature = "testing")]
 use jmap_backend_core::instance::zeroed_box;
@@ -92,6 +94,7 @@ use jmap_client::Credentials;
 
 use crate::capabilities;
 use crate::connect::{self, ACCEPTED_AUTH_RESULT, write_auth_result};
+use crate::held_updates;
 use crate::marshal;
 use crate::ops::{self, Outcome};
 
@@ -215,6 +218,8 @@ unsafe impl ObjectSubclass for JmapBookBackend {
         vfuncs.parent_class.modify_contacts_sync = Some(modify_contacts_sync);
         // Override EBookBackendClass::impl_get_backend_property for supported-fields and required-fields.
         vfuncs.parent_class.parent_class.impl_get_backend_property = Some(get_backend_property);
+        // Hold the view updates of a refresh until EDS releases the cache.
+        vfuncs.parent_class.parent_class.impl_notify_update = Some(notify_update);
         // Override EBackendClass::get_destination_address using account authentication host.
         vfuncs
             .parent_class
@@ -239,6 +244,20 @@ unsafe impl ObjectSubclass for JmapBookBackend {
                 gcallback(
                     online_changed
                         as unsafe extern "C" fn(*mut EBackend, *mut GParamSpec, gpointer),
+                ),
+                ptr::null_mut(),
+                None,
+                0,
+            );
+        }
+        // SAFETY: a live instance and a handler with the signature of `refresh-completed`.
+        // GObject removes the handler when it finalizes the instance.
+        unsafe {
+            g_signal_connect_data(
+                instance.cast(),
+                c"refresh-completed".as_ptr(),
+                gcallback(
+                    refresh_completed as unsafe extern "C" fn(*mut EBookMetaBackend, gpointer),
                 ),
                 ptr::null_mut(),
                 None,
@@ -362,8 +381,13 @@ unsafe extern "C" fn list_existing_sync(
             cancellable,
             error,
             |sync, error| {
-                let listed =
-                    ops::list_existing(sync, out_new_sync_tag, out_existing_objects, error);
+                let list = |earlier: &dyn Fn(&str) -> Option<String>| {
+                    ops::list_existing(sync, earlier, out_new_sync_tag, out_existing_objects, error)
+                };
+                let listed = with_cached_extra(meta_backend, cancellable, None, |cached| {
+                    Some(list(&|uid| latest_version(cached, uid)))
+                })
+                .unwrap_or_else(|| list(&|_| None));
                 if listed != GFALSE {
                     if let Some(backend) = instance(meta_backend) {
                         backend.refresh_generation.fetch_add(1, Ordering::AcqRel);
@@ -391,6 +415,8 @@ unsafe extern "C" fn get_changes_sync(
     cancellable: *mut GCancellable,
     error: *mut *mut GError,
 ) -> gboolean {
+    // EDS calls this with the cache write lock held, and holds it until the refresh ends.
+    held_updates::start(meta_backend as usize);
     let mut list_instead = false;
     // SAFETY: as `connect_sync`.
     unsafe {
@@ -521,20 +547,82 @@ unsafe extern "C" fn remove_contact_sync(
     _conflict_resolution: EConflictResolution,
     uid: *const gchar,
     _extra: *const gchar,
-    _object: *const gchar,
+    object: *const gchar,
     _opflags: guint32,
     cancellable: *mut GCancellable,
     error: *mut *mut GError,
 ) -> gboolean {
     // SAFETY: as `connect_sync`.
     unsafe {
-        with_connection(
+        let mut refused = None;
+        let removed = with_connection(
             "remove_contact_sync",
             meta_backend,
             cancellable,
             error,
-            |sync, error| ops::remove_contact(sync, uid, error),
-        )
+            |sync, error| ops::remove_contact(sync, uid, &mut refused, error),
+        );
+        // EDS stops the upload of the offline changes at a refusal, and then asks for no changes.
+        if let Some(reason) = refused
+            && removed == GFALSE
+            && guard("restore_refused_removal", false, || {
+                restore_refused_removal(meta_backend, uid, object, &reason, cancellable)
+            })
+        {
+            g_clear_error(error);
+            return GTRUE;
+        }
+        removed
+    }
+}
+
+/// Puts the server copy of a contact back into the cache after the server
+/// refused to delete it, and tells the user.
+///
+/// Does nothing and returns false unless the deletion waited in the cache for
+/// this upload. Then `object` is the deleted contact.
+///
+/// # Safety
+///
+/// All pointers must satisfy the contract of `remove_contact_sync`.
+unsafe fn restore_refused_removal(
+    meta_backend: *mut EBookMetaBackend,
+    uid: *const gchar,
+    object: *const gchar,
+    reason: &str,
+    cancellable: *mut GCancellable,
+) -> bool {
+    // SAFETY: a live backend and valid or NULL strings, by the contract of this
+    // function. `cache` and `contact` are references that this function owns.
+    unsafe {
+        let Some(uid_text) = read_string(uid) else {
+            return false;
+        };
+        let Some(cache) = Owned::from_raw(e_book_meta_backend_ref_cache(meta_backend)) else {
+            return false;
+        };
+        let state =
+            e_cache_get_offline_state(cache.as_ptr().cast(), uid, cancellable, ptr::null_mut());
+        if state != E_OFFLINE_STATE_LOCALLY_DELETED {
+            return false;
+        }
+        reconcile_contacts(
+            meta_backend,
+            std::slice::from_ref(&uid_text),
+            ptr::null_mut(),
+            cancellable,
+        );
+        let contact = read_string(object)
+            .and_then(|vcard| Owned::from_raw(marshal::contact_from_vcard(&vcard)));
+        let name = contact
+            .and_then(|contact| {
+                read_string(e_contact_get_const(contact.as_ptr(), E_CONTACT_FULL_NAME).cast())
+            })
+            .and_then(|name| visible_text(&name))
+            .unwrap_or(uid_text);
+        let message = message_cstring(&ops::removal_refused(&name, reason));
+        e_book_backend_notify_error(meta_backend.cast(), message.as_ptr());
+        true
     }
 }
 
@@ -722,10 +810,26 @@ unsafe fn reconcile_saved_contacts(
                 cursor = cursor.add(1);
             }
         }
-        if uids.is_empty() {
-            return;
-        }
+        reconcile_contacts(meta_backend, &uids, out_contacts, cancellable);
+    }
+}
 
+/// Puts the server copy of each contact in `uids` into the cache, the views and `out_contacts`.
+///
+/// # Safety
+///
+/// As [`reconcile_saved_contacts`].
+unsafe fn reconcile_contacts(
+    meta_backend: *mut EBookMetaBackend,
+    uids: &[String],
+    out_contacts: *mut *mut GSList,
+    cancellable: *mut GCancellable,
+) {
+    if uids.is_empty() {
+        return;
+    }
+    // SAFETY: All EDS/GLib calls operate on valid pointers checked non-NULL before use.
+    unsafe {
         let cache = e_book_meta_backend_ref_cache(meta_backend);
         if cache.is_null() {
             return;
@@ -733,9 +837,11 @@ unsafe fn reconcile_saved_contacts(
 
         let mut updated: Vec<(String, *mut EContact)> = Vec::new();
         let mut removed: Vec<String> = Vec::new();
+        // The refresh already stored a newer sync tag, so its changes do not name a failed contact again.
+        let mut failed = false;
 
         e_cache_lock(cache.cast(), E_CACHE_LOCK_WRITE);
-        for uid in &uids {
+        for uid in uids {
             match load_contact_for_reconcile(meta_backend, uid, cancellable) {
                 Ok(Some(info)) => {
                     let Ok(c_uid) = CString::new(uid.as_str()) else {
@@ -760,6 +866,7 @@ unsafe fn reconcile_saved_contacts(
                     let merged_extra = edit_base::extra(&info.vcard, current_extra.as_deref());
                     let contact = marshal::contact_from_vcard(&marshal::stamped(&info));
                     if contact.is_null() {
+                        failed = true;
                         continue;
                     }
                     let c_extra = cstring_lossy(&merged_extra);
@@ -775,6 +882,11 @@ unsafe fn reconcile_saved_contacts(
                     {
                         updated.push((uid.clone(), contact));
                     } else {
+                        tracing::warn!(
+                            uid = uid.as_str(),
+                            "could not write the reconciled contact"
+                        );
+                        failed = true;
                         marshal::contact_unref(contact);
                     }
                 }
@@ -792,6 +904,12 @@ unsafe fn reconcile_saved_contacts(
                     ) != GFALSE
                     {
                         removed.push(uid.clone());
+                    } else {
+                        tracing::warn!(
+                            uid = uid.as_str(),
+                            "could not remove the reconciled contact"
+                        );
+                        failed = true;
                     }
                 }
                 Err(message) => {
@@ -800,8 +918,14 @@ unsafe fn reconcile_saved_contacts(
                         error = message.as_str(),
                         "could not reconcile contact after concurrent refresh"
                     );
+                    failed = true;
                 }
             }
+        }
+        if failed {
+            // No sync tag makes the next refresh list the whole address book.
+            // Clear it under the lock, so that a refresh in work cannot store a tag after it.
+            e_book_meta_backend_set_sync_tag(meta_backend, ptr::null());
         }
         e_cache_unlock(cache.cast(), E_CACHE_UNLOCK_COMMIT);
 
@@ -1065,6 +1189,85 @@ unsafe extern "C" fn refresh_after_main_loop(
     });
 }
 
+/// Holds a view update of a refresh, or sends it to the views now.
+///
+/// # Safety
+///
+/// `backend` must be a live instance of this type, and `contact` a live contact.
+unsafe extern "C" fn notify_update(backend: *mut EBookBackend, contact: *const EContact) {
+    guard("notify_update", (), || {
+        // SAFETY: a live contact, by the contract of this function.
+        let uid =
+            unsafe { read_string(e_contact_get_const(contact.cast_mut(), E_CONTACT_UID).cast()) };
+        if uid.is_some_and(|uid| held_updates::hold(backend as usize, &uid)) {
+            return;
+        }
+        // SAFETY: the contract of this function.
+        unsafe { send_update(backend, contact) };
+    });
+}
+
+/// Sends `contact` to the views of `backend` with the update of the parent class.
+///
+/// # Safety
+///
+/// `backend` must be a live instance of this type, and `contact` a live contact.
+unsafe fn send_update(backend: *mut EBookBackend, contact: *const EContact) {
+    if let Some(parent) =
+        parent_class().and_then(|class| class.parent_class.parent_class.impl_notify_update)
+    {
+        // SAFETY: the contract of this function.
+        unsafe { parent(backend, contact) };
+    }
+}
+
+/// Sends the view updates that the refresh held, now that EDS released the cache.
+///
+/// Each update sends the contact that the cache has now. A contact that the
+/// refresh removed after its update has no update.
+///
+/// # Safety
+///
+/// `meta_backend` must be a live instance of this type.
+unsafe extern "C" fn refresh_completed(meta_backend: *mut EBookMetaBackend, _user_data: gpointer) {
+    guard("refresh_completed", (), || {
+        let uids = held_updates::take(meta_backend as usize);
+        if uids.is_empty() {
+            return;
+        }
+        let backend = meta_backend.cast::<EBookBackend>();
+        // SAFETY: a live backend; the call gives a new reference or NULL.
+        let Some(cache) = (unsafe { Owned::from_raw(e_book_meta_backend_ref_cache(meta_backend)) })
+        else {
+            return;
+        };
+        for uid in uids {
+            let uid = cstring_lossy(&uid);
+            let mut contact: *mut EContact = ptr::null_mut();
+            let mut error: *mut GError = ptr::null_mut();
+            // SAFETY: a live cache and out-parameters; a found contact is a new reference.
+            unsafe {
+                e_book_cache_get_contact(
+                    cache.as_ptr(),
+                    uid.as_ptr(),
+                    GFALSE,
+                    &mut contact,
+                    ptr::null_mut(),
+                    &mut error,
+                );
+                g_clear_error(&mut error);
+                if !contact.is_null() {
+                    send_update(backend, contact);
+                    g_object_unref(contact.cast());
+                }
+            }
+        }
+        // Send the queued changes now, so that the main loop does not send them in the next refresh.
+        // SAFETY: a live backend.
+        unsafe { e_book_backend_notify_complete(backend) };
+    });
+}
+
 /// Runs the action of a push on `meta_backend`.
 ///
 /// # Safety
@@ -1152,6 +1355,13 @@ unsafe fn keep_cached_versions(
             marshal::keep_versions(list, cached);
         });
     }
+}
+
+/// The newest server version that the cached extra of `uid` keeps.
+fn latest_version(cached: &dyn Fn(*const gchar) -> Option<String>, uid: &str) -> Option<String> {
+    let uid = CString::new(uid).ok()?;
+    let extra = cached(uid.as_ptr())?;
+    edit_base::versions_of(&extra).into_iter().next()
 }
 
 /// Calls `f` with a lookup of the cached extra by UID, or returns `fallback`

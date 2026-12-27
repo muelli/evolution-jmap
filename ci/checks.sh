@@ -8,7 +8,8 @@
 #
 # It needs only a Rust toolchain. Two checks also need Python's pipx (or
 # uvx) and cargo. Each of those installs its missing tool automatically,
-# so `ci/checks.sh` still runs on a bare machine.
+# so `ci/checks.sh` still runs on a bare machine. The suppression step
+# needs python3.
 #
 # No Evolution headers are required: it operates on the workspace's default
 # members.
@@ -29,6 +30,12 @@ else
     echo "!! neither reuse, pipx, nor uvx found — install one to run the licence check" >&2
     exit 1
 fi
+
+echo "== sanitizer suppression lines =="
+# Each entry of the suppression files names the library and the version of
+# its fix. The leak and thread checks compare these with the installed
+# libraries. This step only checks that each entry has the line.
+python3 ci/suppression_check.py format ci/lsan.supp ci/tsan.supp
 
 cd rust
 

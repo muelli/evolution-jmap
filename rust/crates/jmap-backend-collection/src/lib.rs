@@ -138,6 +138,7 @@ pub mod deferred_delete;
 pub mod delete_resource;
 pub mod factory;
 pub mod fan_out;
+pub mod follow_push;
 pub mod mail_child;
 pub mod module;
 pub mod populate;

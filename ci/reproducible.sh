@@ -30,12 +30,13 @@ for d in a b; do
         # This remap stops the differing paths from appearing in the
         # output binary.
         export RUSTFLAGS="--remap-path-prefix=$PWD=/build --remap-path-prefix=$CARGO_HOME=/cargo"
-        cargo build --release --locked -p jmap-mock
+        # The dist profile is the form that a release ships.
+        cargo build --profile dist --locked -p jmap-mock
     )
 done
 
-a=$(sha256sum "$work/a/target/release/jmap-mockd" | cut -d' ' -f1)
-b=$(sha256sum "$work/b/target/release/jmap-mockd" | cut -d' ' -f1)
+a=$(sha256sum "$work/a/target/dist/jmap-mockd" | cut -d' ' -f1)
+b=$(sha256sum "$work/b/target/dist/jmap-mockd" | cut -d' ' -f1)
 echo "build A: $a"
 echo "build B: $b"
 if [ "$a" != "$b" ]; then

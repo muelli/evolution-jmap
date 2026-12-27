@@ -115,7 +115,7 @@ impl Seeded {
         for name in ["Cy Photo", "Di Photo"] {
             let blob = seeded
                 .client()
-                .upload_blob(&seeded.account_id, "image/png", name.as_bytes().to_vec())
+                .upload_blob(&seeded.account_id, "image/png", name.as_bytes())
                 .expect("the upload");
             let mut card = ContactCard::simple(seeded.book_id.clone(), name, "p@example.test");
             card.media = Some(BTreeMap::from([(

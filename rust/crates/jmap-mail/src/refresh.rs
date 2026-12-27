@@ -95,10 +95,10 @@ use jmap_proto::Id;
 
 use crate::changes::Changes;
 use crate::connect::StoreError;
-use crate::folder::{JmapFolder, parent_store};
+use crate::folder::{JmapFolder, parent_store, settle_place};
 use crate::summary::{
-    adopt_origin, apply_delta, apply_listed_rows, clear_summary_state, listed_row,
-    set_summary_state, summary_rows, summary_state,
+    Adopted, Loaded, adopt_origin, apply_delta, apply_listed_rows, clear_summary_state, listed_row,
+    load_missed_rows, set_summary_state, summary_rows, summary_state,
 };
 
 /// Installs the folder's own vfuncs on a class whose first member is a
@@ -136,6 +136,9 @@ pub(crate) unsafe extern "C" fn refresh_info_sync(
             // every request below here stop when the user presses Stop.
             let _cancel = observe(cancellable);
 
+            if let Err(failure) = settle_place(folder) {
+                return fail_bool(error, &failure, StoreError::to_gerror);
+            }
             let Some((mailbox, owner, summary)) = target(folder) else {
                 return fail_bool(
                     error,
@@ -149,7 +152,7 @@ pub(crate) unsafe extern "C" fn refresh_info_sync(
             // never has messages and never changes, so the right refresh is
             // to do nothing: asking the server would send it a mailbox id it
             // cannot resolve.
-            if jmap_mail_sync::is_synthetic_folder_id(mailbox) {
+            if jmap_mail_sync::is_synthetic_folder_id(&mailbox) {
                 return GTRUE;
             }
 
@@ -157,22 +160,27 @@ pub(crate) unsafe extern "C" fn refresh_info_sync(
                 return fail_bool(error, &StoreError::Disconnected, StoreError::to_gerror);
             };
 
-            // Rows and cached bodies from a different server or account have
-            // ids that can name different messages here. Drop them first, so
-            // that the summary has no state and the folder lists in full.
-            if let Some(origin) = store.origin() {
-                if let Some(cache) = JmapFolder::borrow(folder).and_then(JmapFolder::cache) {
-                    cache.adopt_origin(&origin);
-                }
-                let dropped = adopt_origin(summary, &origin);
-                if !dropped.is_empty() {
-                    camel_folder_changed(folder, dropped.as_ptr());
-                }
+            // The stored state can be older than rows that a refresh added
+            // while the load failed, so the folder lists in full.
+            let loaded = load_missed_rows(summary);
+            if !matches!(loaded, Loaded::Before) {
+                forget_saved_state(summary);
             }
+            if let Loaded::Now(rows) = &loaded
+                && !rows.is_empty()
+            {
+                camel_folder_changed(folder, rows.as_ptr());
+            }
+
+            // With rows from another server gone, the summary has no state and
+            // the folder lists in full.
+            let origin = settle_origin(folder, summary);
 
             // Send the changes that wait on rows first, as IMAPX does. The
             // listing then already holds them.
-            crate::synchronize::push_queued_keywords(folder, summary);
+            if !matches!(origin, Origin::Unsettled) {
+                crate::synchronize::push_queued_keywords(folder, summary);
+            }
 
             // The question this folder is in a position to ask. A summary that
             // remembers a state can ask what changed since it; one that does
@@ -190,11 +198,15 @@ pub(crate) unsafe extern "C" fn refresh_info_sync(
             // `ListedRow`), and adds the rows under one lock at the end.
             let row_of = |message: MessageSummary| listed_row(summary, &message);
             let update = match summary_state(summary) {
-                Some(since) => {
-                    store.messages_since_into(mailbox, owner, &since, summary_rows(summary), row_of)
-                }
+                Some(since) => store.messages_since_into(
+                    &mailbox,
+                    owner.as_ref(),
+                    &since,
+                    summary_rows(summary),
+                    row_of,
+                ),
                 None => store
-                    .messages_into(mailbox, owner, row_of)
+                    .messages_into(&mailbox, owner.as_ref(), row_of)
                     .map(|(state, messages)| MessageUpdate::Relisted { state, messages }),
             };
             let update = match update {
@@ -235,7 +247,20 @@ pub(crate) unsafe extern "C" fn refresh_info_sync(
             // claimed one it had not applied yet would, if the process died in
             // between, come back holding the older rows and asking for changes
             // since the newer state — and never hear about the ones in between.
-            set_summary_state(summary, state);
+            //
+            // A row whose delete failed on disk is still in the folder. With no
+            // state, the next refresh lists the mailbox in full and removes it.
+            // The same is true for rows that did not load.
+            if matches!(loaded, Loaded::No) {
+                tracing::warn!("the next refresh loads the rows again and lists the mailbox");
+            } else if changes.kept().is_empty() {
+                set_summary_state(summary, state);
+            } else {
+                tracing::warn!(
+                    rows = changes.kept().len(),
+                    "could not remove rows from the cache, the next refresh lists the mailbox"
+                );
+            }
             if rewrites_rows {
                 // The disk has no state now. Without a save, a crash before
                 // Camel saves makes the next start list the mailbox in full.
@@ -264,7 +289,59 @@ pub(crate) unsafe extern "C" fn refresh_info_sync(
     }
 }
 
-/// Removes the state from the summary on disk before a refresh writes rows.
+/// Whether the rows of a folder belong to the connected account.
+pub(crate) enum Origin {
+    /// They did before the call, or the store has no connection.
+    Same,
+    /// They did not. The old rows are gone, and a uid from before the call
+    /// names nothing.
+    Changed,
+    /// They do not, and some rows are still there, or the folder has no
+    /// mailbox on this server.
+    Unsettled,
+}
+
+/// Drops the rows and the cached bodies from a different server or account.
+///
+/// Their ids can name different messages on this server. So call this before
+/// any request that takes an id from a row, not only before a listing.
+///
+/// # Safety
+///
+/// `folder` must point at a live `CamelFolder`, and `summary` at its summary.
+pub(crate) unsafe fn settle_origin(
+    folder: *mut CamelFolder,
+    summary: *mut CamelFolderSummary,
+) -> Origin {
+    // SAFETY: the contract above. The folder keeps its store alive.
+    unsafe {
+        let Some(origin) = parent_store(folder).and_then(|store| store.origin()) else {
+            return Origin::Same;
+        };
+        if let Err(failure) = settle_place(folder) {
+            tracing::debug!(?failure, "the folder has no mailbox on this server yet");
+            return Origin::Unsettled;
+        }
+        let Some(mailbox) = JmapFolder::borrow(folder).and_then(JmapFolder::mailbox) else {
+            return Origin::Unsettled;
+        };
+        if let Some(cache) = JmapFolder::borrow(folder).and_then(JmapFolder::cache) {
+            cache.adopt_origin(&origin);
+        }
+        let (dropped, settled) = match adopt_origin(summary, &origin, &mailbox) {
+            Adopted::Same => return Origin::Same,
+            Adopted::Replaced(dropped) => (dropped, Origin::Changed),
+            Adopted::Refused(dropped) => (dropped, Origin::Unsettled),
+        };
+        if !dropped.is_empty() {
+            camel_folder_changed(folder, dropped.as_ptr());
+        }
+        settled
+    }
+}
+
+/// Removes the state from the summary on disk before a refresh writes rows,
+/// or before a transfer or an expunge removes a row that the server can still list.
 ///
 /// Camel can save the summary while a refresh applies rows, and it writes the
 /// rows before the state. A crash can thus leave new rows with an old state.
@@ -275,7 +352,7 @@ pub(crate) unsafe extern "C" fn refresh_info_sync(
 /// # Safety
 ///
 /// `summary` must point at a live `CamelFolderSummary`.
-unsafe fn forget_saved_state(summary: *mut CamelFolderSummary) {
+pub(crate) unsafe fn forget_saved_state(summary: *mut CamelFolderSummary) {
     // SAFETY: the contract above. The save takes the summary lock itself.
     unsafe {
         if summary_state(summary).is_none() {
@@ -310,9 +387,7 @@ unsafe fn forget_saved_state(summary: *mut CamelFolderSummary) {
 /// # Safety
 ///
 /// `folder` must be NULL or point at a live `JmapFolder`.
-unsafe fn target<'a>(
-    folder: *mut CamelFolder,
-) -> Option<(&'a Id, Option<&'a Id>, *mut CamelFolderSummary)> {
+unsafe fn target(folder: *mut CamelFolder) -> Option<(Id, Option<Id>, *mut CamelFolderSummary)> {
     // SAFETY: the contract above, and the summary accessor borrows what the
     // folder owns for as long as the folder lives.
     unsafe {

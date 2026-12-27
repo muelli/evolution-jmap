@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use jmap_client::transport::{HttpRequest, HttpResponse, Transport, TransportError, UreqTransport};
 use jmap_client::{Client, Credentials};
-use jmap_mail_sync::{MailSync, MessageUpdate, SyncError};
+use jmap_mail_sync::{Filing, MailSync, MessageUpdate, OtherAccount, SyncError};
 use jmap_mock::EmailSeed;
 use jmap_proto::Id;
 use jmap_proto::mail::role;
@@ -320,4 +320,57 @@ fn a_message_that_the_query_lists_twice_keeps_its_first_position() {
 
     let uids: Vec<Id> = messages.into_iter().map(|message| message.uid).collect();
     assert_eq!(uids, vec![order[1].clone(), order[0].clone()]);
+}
+
+#[test]
+fn a_move_into_another_account_without_the_mailboxes_of_the_original_destroys_nothing() {
+    // The original is also in Work. An answer without `mailboxIds` must not
+    // read as "only in the Inbox", or the move destroys the message in Work.
+    let fixture = Fixture::start();
+    let inbox = fixture.seed_mailbox("Inbox", Some(role::INBOX));
+    let work = fixture.seed_mailbox("Work", None);
+    let uid = fixture.edit(|account| {
+        let uid = account.seed_email(EmailSeed::new(
+            inbox.clone(),
+            ("Alice", "alice@example.com"),
+            "Filed twice",
+            "text",
+            "2026-01-15T09:00:00Z",
+        ));
+        let mut email = account.emails.get(&uid).unwrap().clone();
+        email
+            .mailbox_ids
+            .get_or_insert_default()
+            .insert(work.clone(), true);
+        account
+            .emails
+            .transaction(|transaction| transaction.update(&uid, email));
+        uid
+    });
+    let shared = Id::new("shared-account");
+    let shared_archive = {
+        let state = fixture.server.state();
+        let mut state = state.lock().unwrap();
+        let sharer = state.add_account(shared.clone(), "Bob");
+        sharer.is_personal = false;
+        sharer.seed_mailbox("Archive", None)
+    };
+    let sync = fixture.sync_rewriting("Email/get", |invocation| {
+        for email in invocation[1]["list"].as_array_mut().into_iter().flatten() {
+            if let Some(email) = email.as_object_mut() {
+                email.remove("mailboxIds");
+            }
+        }
+    });
+    let filing = Filing::moved(inbox.clone(), shared_archive)
+        .into_other_account(OtherAccount::Shared(shared));
+
+    let moved = sync.transfer_as(&fixture.account_id, &uid, &filing);
+
+    let left = fixture.edit(|account| account.emails.get(&uid).cloned());
+    let mailboxes = left.and_then(|email| email.mailbox_ids).unwrap_or_default();
+    assert!(
+        mailboxes.contains_key(&work),
+        "the move destroyed the message in Work ({moved:?})"
+    );
 }

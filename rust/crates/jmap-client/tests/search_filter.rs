@@ -5,7 +5,7 @@
 //! `Filter<F>`/`FilterOperator` jmap-proto models but Email/query itself did
 //! not yet accept.
 
-use jmap_client::{Client, Credentials};
+use jmap_blocking::{Client, Credentials};
 use jmap_mock::{EmailSeed, MockServer};
 use jmap_proto::mail::{EmailQueryFilter, role};
 use jmap_proto::methods::Filter;

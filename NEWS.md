@@ -5,12 +5,375 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 # NEWS
 
+## 0.8.3 (unreleased)
+
+- When you saved a message into a folder while offline, and moved it to
+  another folder before the reconnect, the message went into the Trash. Now
+  it goes into the folder that you moved it to. A copy made while offline
+  was missing in the second folder; now it is there. While you are offline,
+  a second move or copy of that message gives an error until the first one
+  is on the server. Before, the second one replaced the first.
+- A message that you put into a folder while offline was lost when its
+  local copy could not be read at the reconnect, for example because
+  Evolution had too many files open. Now it waits for the next try. After
+  a crash during the upload, the local entry could stay in the folder next
+  to the uploaded message for good. Now the next refresh removes it.
+- When you changed the server of an account, a change that still waited for
+  the old server could go to a different message on the new server. An
+  expunge could delete that message. Now such a change is dropped. A message
+  that waits for its upload stays, and goes to the new server.
+- When you deleted a contact or an event offline and the server refused
+  the deletion, the upload stopped there each time. Your later changes did
+  not go to the server, and changes from the server did not arrive. Now the
+  contact or event comes back, a message gives the reason of the server,
+  and the other changes go on.
+- When you changed the server of an account and opened a message before the
+  folder refreshed, a different message could open. Now you get an error
+  until the refresh is done, or the old message if it is in the cache.
+- The text of an error could contain invisible characters from the server or
+  from an invitation, and these could show the text in a wrong order. Now
+  such characters are removed.
+- When you changed the server of an account, an open mail folder could show
+  a different folder of the new server. A message that you saved or moved
+  into it, or that waited for its upload, could go to that folder. Now the
+  folder keeps its path, and such a message goes to the folder with the same
+  path.
+- When you moved a message into another account while another program filed
+  it into a second folder, the move deleted the message in the second folder
+  too. Now the message stays in the second folder.
+- When you moved a message that was in two folders into another account
+  while another program took it out of the second folder, the move failed
+  and the message was in the two accounts. Now the move removes the original.
+- When you deleted an event while another program added it to a second
+  calendar, the event was deleted from both calendars. Now it stays in the
+  second calendar.
+- When you deleted a contact while another program put it into a second
+  address book, the contact was deleted from both address books. Now it
+  stays in the second address book.
+- When you expunged a message from a folder while another program put it
+  into a second folder, the message was deleted from both folders. Now it
+  stays in the second folder.
+- When the local mail cache could not be read as a folder opened, the
+  folder stayed empty, and a message that was deleted on the server in
+  that time came back later and stayed. Now the next refresh reads the
+  cache again.
+- When the server said that a message you expunged does not exist, but
+  still listed it, the message stayed away from the folder for good. Now
+  the next refresh shows it again.
+- After a crash during a refresh, or after you expunged or moved a message
+  that was already gone on the server, a restart without a connection could
+  not open the folder. Now the folder opens with the messages in the cache.
+
 ## 0.8.2 (unreleased)
 
 `0.8.2-rc1` (2026-12-13) is the first release candidate for 0.8.2.
 `0.8.2-rc2` (2026-12-16) is the second.
 `0.8.2-rc3` (2026-12-22) is the third.
+`0.8.2-rc4` (2026-12-24) is the fourth.
+`0.8.2-rc5` (2026-12-26) is the fifth.
 
+- A contact or an event that has a NUL character in a text on the server
+  could not be changed: each save failed with the message that it changed
+  on the server. Now the save works.
+- A message that was removed on the server, or that you deleted or moved,
+  came back after a restart when the local mail cache could not delete
+  it, for example while another program held the cache open. A message
+  that you put into a folder while offline showed twice after the upload
+  in the same case. Now the next refresh removes the extra copy.
+- A change of the access of a delegate on the Delegates page also wrote
+  the two other kinds of access, as they were when the page opened. A
+  share that you made on the Sharing page after that was lost. Now only
+  the access that you change is written.
+- A message that you undeleted while Evolution expunged the folder was
+  deleted on the server all the same. Now it stays.
+- When you saved a contact or an event during a refresh and the server
+  did not answer the read after the save, Evolution kept the copy of your
+  save. A change by another client to that contact or event did not show
+  until it changed again. Now the next refresh reads the whole address
+  book or calendar.
+- A very large `COUNT` or `BYDAY` number in the time zone rule of an
+  invitation no longer overflows. Before, the time of the event could be
+  wrong by the offset of that rule.
+- An appointment that was in two calendars, or that another client had
+  moved to a different calendar, was deleted from every calendar when
+  you deleted it in one. Now it stays in the other calendar.
+- When you deleted an appointment that another client had deleted
+  already, Evolution showed an error and kept the appointment. Offline,
+  such a deletion stopped the upload of all later changes of the
+  calendar. Now the deletion succeeds.
+- When you removed an email address or a phone number of a contact
+  offline, and another device had changed the addresses or numbers of that
+  contact, the save could remove the address that the other device added,
+  or give the removed line the address that the other device removed. Now
+  the save removes only the line that you removed.
+- When you removed all email addresses or all phone numbers of a contact
+  offline, the save also removed an address or number that another device
+  had added. When you added the first number and another device had also
+  added one, your number could replace the other number. Now the save keeps
+  the entries of the other device.
+- When you pressed OK in the Change dialog of the Sharing page with no
+  change, a share for free/busy only became full read access, and a share
+  for your own events only became access to all events. Now an unchanged
+  choice keeps the share as it is.
+- When you added a delegate who had access already, for example to one
+  address book from the Sharing page, each kind that you left at "No
+  access" lost that access. Now Add changes only the kinds that you give
+  access.
+- When the Subscriptions page changed a calendar or address book but
+  could not read the list again, it said that the change failed and showed
+  the old value. Now it shows the new value and says that only the read
+  failed.
+- A contact photo or key in a vCard 3.0 file whose bytes start with
+  "data:" lost its bytes. Only the text after the first comma was kept.
+  Now the bytes stay as they are.
+- A settings page showed the reason of a server error as the server sent
+  it. A character in it that changes the text direction could reorder the
+  message. Now each page removes such characters, as the Sharing page did.
+- A contact that was in two address books, or that another client had
+  moved to a different address book, was deleted from every address book
+  when you deleted it in one. Now it stays in the other address book.
+- When you deleted a contact that another client had deleted already,
+  Evolution showed an error and kept the contact. Offline, such a
+  deletion stopped the upload of all later changes of the address book.
+  Now the deletion succeeds.
+- A contact list member whose name had a comma, for example "Doe, Jane",
+  got mail at a wrong address, because Evolution read the name as a
+  second address. Now the name is put in quotation marks.
+- When you saved a contact in the contact editor, each email address and
+  phone number was deleted on the server and added again. Its label and
+  the details that only other clients show were lost, and a label could
+  move to a different address. Now the save keeps each entry.
+- The OAuth sign-in accepted a provider that named a plain-http address
+  for its tokens, so a token could go over the network unencrypted. Now
+  the sign-in refuses such a provider with an error message.
+- A live update that the server sent over more than one line was lost,
+  so a change showed only after the next refresh. Now the client joins
+  the lines.
+- The connection for live updates sent your password or token to the
+  address that the server named for it, also when that address was on
+  another server. Now it sends them only to the address of your account,
+  as the other requests do.
+- When you deleted one occurrence of a repeating event, a change that
+  another client had made to a different occurrence was undone, or your
+  deletion was dropped. Now each occurrence is saved on its own.
+- When you changed one reminder of an event, a reminder that another
+  client had added could be deleted. Now each reminder is saved on its own.
+- When you changed only the title or another detail of an event across
+  a change to or from summer time, the save also changed the length of
+  the event by one hour. For a repeating event, this changed each
+  occurrence. Now the length stays the same.
+- On the Server Filters page, a change to a rule could delete the rules
+  that another device had added. This happened after the page went from
+  offline to online, or after it loaded the rules again after a save.
+  Now the page starts from the rules on the server.
+- The deletion of an occurrence was not saved, with no error, when you
+  had answered a different occurrence of the same meeting. Now it is saved.
+- A new name that you gave a calendar or an address book of a JMAP account
+  went back to the server name at the next refresh or push. Now your name
+  stays. The new name stays on your computer; other clients still show
+  the server name.
+- A message that you saved offline, for example a draft, was lost when
+  you moved it after the reconnect but before it was sent to the server.
+  Now the move sends the message first.
+- Empty Trash could delete a message for good that you had moved out of
+  the Trash while offline, when the move was not yet on the server. Now
+  the message stays and the move reaches the server.
+- A contact list could lose a member from its view after a network or
+  server failure during a refresh, until the list changed on the server.
+  Now such a refresh fails and the next refresh shows the member.
+- A contact added to a contact list was lost with no message when the
+  server had no card for it, for example a contact of a local address
+  book. Now it stays in the list with its name and address. A contact
+  with no address gives an error message.
+- An edit of a contact list could remove an address that another
+  program had added to the list, or bring back an address that another
+  program had removed. Now the edit changes only the addresses that you
+  changed.
+- A guest name in an invitation that ended in two or more backslashes
+  lost half of them. Now each backslash stays.
+- A change to one reminder could change the recipient name of a mail
+  reminder that ended in a backslash, or other details of the other
+  reminders of the event. Now the server keeps them as they were.
+- An all-day repeating invitation whose `UNTIL` carried a UTC time (as
+  Evolution's invitation writer can send) came back from the server as a
+  timed event at midnight instead of all-day. It now stays all-day and
+  keeps the same end date.
+- `sha256sum --check SHA256SUMS` did not find the package and the debug
+  package of a release candidate, because GitHub changes `~` to `.` in the
+  name of a release asset. Now `SHA256SUMS` uses the asset names.
+- After a release, the APT repository could keep the old package, because
+  the GitHub Pages deploy of a tag did not go live. Now the release starts
+  the deploy from `master` and fails if the new version does not appear.
+- The packages are compressed with xz now, not gzip: the package has
+  9.3 MB, not 17.5 MB, and the debug package 30 MB, not 49 MB.
+- The `nightly` APT suite has the debug packages of the last 5 builds
+  only, so the site stays below the 1 GB limit of GitHub Pages. The
+  `nightly` release still has those of the last 15 builds.
+- The `jmap-mockd` release asset has no debug info now: 11 MB, not 50 MB.
+  To rebuild it, use `cargo build --profile dist`.
+- Find in Sharing and Delegates did not show a person whom only the
+  description matched, or whose address used the other spelling of an
+  international domain (such as `xn--bcher-kva` for `bücher`), when you
+  typed a part of an address. It also gave no notice that people were
+  missing. Now Find shows these people.
+- Find showed a blank row for a person with no readable name and
+  address. Now the row shows the id of the person.
+- In the Sharing list, two folders whose names differed only by a
+  leading space (such as `Work/Old` and `Work/ Old`) or that shared the
+  same displayed path looked the same. Now segment spaces stay intact,
+  and collections of the same kind whose names look the same also show
+  their id. This includes names that differ only by a character that does
+  not show, such as a zero-width joiner, or by an accent that is a
+  character of its own. The Subscriptions page does the same.
+- When you removed one of two equal files from an event, and another
+  client had replaced the other file, the save could delete the new file.
+  Now the save removes only the file that you removed.
+- When you removed one file of an event and wrote its content into
+  another file of the event in the Evolution cache, and another client
+  had deleted the removed file, the save could delete both files. Now
+  the changed file replaces the file that you changed.
+- When you removed a file that another client had copied and renamed, the
+  save did not see the conflict and removed the copy. Now it follows the
+  conflict setting of the calendar.
+- A save of a contact could overwrite the address that another client had
+  changed, because the contact editor removes spaces at the start and the
+  end of the address text. Now this is not an edit. The same applies to
+  line ends in names and addresses.
+- A guest whose name ended in a backslash could lose its address or
+  disappear when an event was opened or saved. Now the address and the
+  rest of the line stay intact, and an unedited guest stays unchanged on
+  the server.
+- A received message could change or delete the wrong meeting. This
+  happened when the uid in the message was the same as the short id that
+  the server gives to another event of yours. An import of several events
+  could also write one event over another. Now each event stays separate.
+- A received cancellation or a changed time for one meeting date failed
+  with "Object not found" or "no master instance". This happened for
+  each meeting that the calendar already had. A new meeting series with
+  one moved date also lost that date. Now the calendar finds the meeting
+  by its uid, also a uid with a backslash, a comma or a line break. A
+  cancelled or declined series with a moved date no longer gives an error.
+- A received change or cancellation of one meeting date could put back an
+  older title or time on the server, when another client had changed the
+  meeting after the last refresh. Now only the received change goes to
+  the server.
+- A received cancellation of one date of a meeting that you organize
+  removed that date for each guest, and nobody told them. Now Evolution
+  refuses it, as it does for the whole meeting.
+- When the calendar could not connect to the server, a received
+  invitation showed as accepted, but the calendar did not get it. Now
+  Evolution shows an error.
+- When the server sent one event or contact with a value of the wrong
+  type, such as a negative sequence number, the whole calendar or
+  address book stopped to sync, and each later refresh failed the same
+  way. Now the other events and contacts sync. Evolution keeps the copy
+  that it already has of the bad one, and each refresh asks for it
+  again until it reads correctly. An edit of it fails and does not
+  change it on the server. The log names the property that is wrong,
+  and the id if the server sent one. This also applies to an event or
+  contact that the server sends without its id, and to an event whose
+  reminder texts the server does not send correctly. Evolution also
+  keeps its copy of an event or contact that the server sends without
+  its calendar or address book.
+- When the server sent a member of a contact list with a wrong value, a
+  save of the list could remove that member. Now, when Evolution still
+  has the version of the list that you edited, the save removes only
+  the members that you removed. If the server does not tell which entry
+  to remove, this save fails and changes nothing.
+- When the server sent a member card of a contact list with a wrong
+  value, a save of the list without its old version kept the member but
+  lost the name and address that the list stored for it. Now the save
+  keeps them too.
+- When you removed a member from a contact list after another client
+  deleted the card of that member, the save reported success, but the
+  member stayed on the server. Now the save removes it, if exactly one
+  member without a card has the same name and address.
+- When another client added a member without a card to a contact list,
+  with a name and an address, a removal of an other member in Evolution
+  lost that name and address, or failed as a conflict. Now the save
+  keeps them.
+- When you added a delegate by address, the address had to be the same
+  as on the server, except for the case of ASCII letters. Now a
+  non-ASCII letter in another case, such as `JÜRGEN` for `jürgen`, and a
+  domain in its ASCII form, such as `xn--bcher-kva.example` for
+  `bücher.example`, also find the delegate, and so does an accent that is
+  a character of its own. If the server finds people by a part of an
+  address, the page compares the address with those of all of them. Then
+  nobody gets access when two people have the address in different
+  spellings, or when that list of people is too long to check (more than
+  10,000) or not complete. A message says to pick the person with Find.
+  If the server finds only whole addresses and compares their exact case,
+  the page cannot see another spelling. The Sharing page does the same.
+- When you looked for an address with Find on the Delegates or Sharing
+  page, a server that compares the exact case showed only one of two
+  people whose addresses differ in case. Now Find also compares the
+  address with those of all people that the server finds by a part of an
+  address. A message says when the list is not complete. Two people with
+  the same name and address also show their ids, and a character that you
+  cannot see in an address shows as its code.
+- When you picked a person with Find whose id looks like an address, the
+  Delegates and Sharing pages looked up the id as an address. Then
+  nobody could get access, or another person with that address got it.
+  Now the picked person gets access. The dialog shows the name and
+  address of the picked person until you change the text.
+- The Sharing and Subscriptions pages showed a folder, address book or
+  calendar name from the server with its text direction characters, so a
+  name could show part of a path in the wrong order. Now these pages remove
+  them, as the folder list in the sidebar does.
+- A folder with many messages that carry a label with a non-ASCII name
+  opened slowly: each message made a new settings object to find the
+  tag of the label. Now the provider makes that object once.
+- When the server refused a share and gave a blank reason, the message
+  showed the raw error type of the server, which could reverse the text
+  after it. Now the message shows that type only as plain text, or says
+  that the server gave no reason.
+- The Delegates and Sharing lists showed two addresses that differ only
+  in the spaces of a quoted part, such as `"a  b"@example.org` and
+  `"a b"@example.org`, as the same address. Now an address keeps each
+  space, and a character that you cannot see shows as its code, for
+  example `[U+200B]`.
+- In the Sharing list, a subfolder whose name has nothing visible showed
+  only the name of its parent and a slash. Two such subfolders looked the
+  same. Now each part of the path shows the folder id when its name has
+  nothing visible.
+- When the user removed the Work label and a refresh came before the
+  change reached the server, the label could come back. This happened when
+  the server named the label `$label2` and the message had `$labelwork`.
+  Now the removal reaches the server.
+- In the first session of a new account, drafts and sent mail stayed in
+  the folders On This Computer. The account set up its Sent and Drafts
+  folders only after the next start. Now the setup waits for the first
+  connection and uses the folders of the server.
+- A save of a contact did not send a correction to an address when the
+  correction only removed a space at the start or end of a part, for
+  example `Berlin ` to `Berlin`. Now the save sends the correction.
+- When another client added a second copy of a file to an event, and the
+  user then removed the file in Evolution, the save could remove the copy
+  of the other client and keep the old file. Now the save removes the file
+  that the user saw.
+- A save of an event could undo a change to a file attachment. This
+  happened when two files had names with different symbols that are not
+  ASCII, for example `★.txt` and `☀.txt`, and the user put the content of
+  one file into the other. Now the save keeps the new content.
+- The Account Summary page of the account assistant showed no receiving
+  server, user name or security for a JMAP account. Now it shows the values
+  of the account.
+- A calendar colour from Evolution 3.57.1 or later went to the server as
+  `rgb(...)`. The server and other clients can refuse or not read that
+  text. Now the calendar sends the colour as `#rrggbb`.
+- After the autoresponder was turned off, the filter script of the user could
+  stay inactive. With EDS 3.61.2 and later, a late reload of the account
+  could reset the name of the script before Evolution stored it. Now the
+  page stores the name after the save and checks that the stored copy has
+  it.
+- The hourly refresh of an account, or a push of a calendar or address book
+  change, cancelled a login that ran. A password that the user just typed
+  then went away, and the account logged in with the old one. Now the
+  refresh and the push wait until the login ends.
+- A new, renamed, recoloured or deleted calendar or address book from
+  another client showed in Evolution only after a manual refresh or the
+  refresh interval of the account. Now the account follows push: the change
+  shows a few seconds after the server reports it.
 - An own address book or calendar that has "subscribed" off on the server
   did not show in Evolution, and Evolution had no way to show it. The new
   `Subscriptions` page in the account settings lists each address book and
@@ -433,6 +796,86 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   info. With it installed, gdb in the sandbox shows source files and lines.
 - The user guide has a new section, "Report a crash". It tells how to
   install the debug package of each channel and how to get a backtrace.
+- The log filter name of the JMAP client code is now `jmap_blocking`. It was
+  `jmap_client`. Change a filter such as
+  `EVOLUTION_JMAP_LOG=warn,jmap_client=trace` to
+  `EVOLUTION_JMAP_LOG=warn,jmap_blocking=trace`.
+- A JMAP server with a certificate from a private certificate authority (CA)
+  did not work, also when that CA was installed on the computer. Now the
+  plugin trusts the CAs that are installed on the computer, as the IMAP and
+  CalDAV accounts of Evolution do.
+- An event with two different attachments of the same name, or of names such
+  as "a b.pdf" and "a_b.pdf", showed the second file for both. The next save
+  of the event deleted the first file on the server. Now Evolution shows such
+  files with a short key in the name, for example "scan (a1).pdf", and a save
+  keeps both. The names on the server stay as they are.
+- One event with an attachment whose name has more than about 240 bytes (80
+  Chinese characters) stopped the sync of its calendar. Now Evolution shows
+  such a file with a shorter name. The name on the server stays as it is.
+- A guest whose pasted address had a no-break space or another Unicode space
+  at the start or the end went away on save, without a message. Now the
+  plugin removes the space, and the server gets the guest.
+- Each save of an event also wrote a title, a description, a location or a
+  category that has a space at an edge or a Windows line break, although the
+  user did not change it. This replaced a change of that text by another
+  client. Now a save sends only the text that the user changed.
+- Each save in the contact editor also wrote a name, a note or another text
+  that has a space at an edge or a Windows line break, although the user did
+  not change it. This replaced a change of that text by another client. Now a
+  save sends only the text that the user changed.
+- The calendar of an account did not connect when the login name has letters
+  that are not ASCII, for example "андрей", and the server names no mail
+  address for the account. Now it connects.
+- An answer to an invitation was stored as "sent by" another person when the
+  server writes the user's own address with percent-encoding in one place and
+  without it in another. Now both spellings are the same address.
+- The account setup, the address books and the calendars refused a server or
+  a mail domain with letters that are not ASCII, for example
+  `münchen.example`. Only the `xn--` spelling worked. Now both work, as they
+  do for mail.
+- A search for the start or the end of a subject, and threading by subject,
+  did not work for a subject with a direction mark, which is common in Hebrew
+  and Arabic mail. Now they do. A sender name with direction controls can no
+  longer show the sender's address in reverse order. A message that is
+  already in the local cache keeps its old subject until the cache is made
+  again.
+- A built-in label (Important, Work, Personal, To Do, Later) and a label with
+  a non-ASCII name lost their name and colour after the next refresh, and
+  could not be removed. Now they stay. The plugin writes the built-in labels
+  as `$label1` to `$label5`, as Thunderbird and the IMAP accounts of Evolution
+  do, and shows a label that these set. Labels under the earlier names still
+  work.
+- A calendar or address book whose name, or the name of its owner, has only
+  invisible characters showed as a row with no name or no owner. Now the row
+  shows the id in that place.
+- In the `Sharing` and `Delegates` lists, a person could hide or reverse their
+  address with special characters in their own name, or push it out of the
+  column with a name that looks like an address. Now the list removes such
+  characters, and shows the real address first when the name looks like one.
+- The `Sharing` and `Subscriptions` pages now also show the id of an address
+  book, a calendar or a mail folder whose name has only invisible characters.
+- A save on the Vacation Responder page removed white space at the start
+  and end of the subject and the message, for example the indent of a
+  Japanese paragraph. This occurred also when only the check box changed.
+  Now the text stays as it is.
+- A new name for a filter script could contain a tab, a line separator or a
+  control character, which a server must refuse. Now the Server Filters
+  page refuses it at once and tells why.
+- The "Redirect to" address of a filter rule could contain an invisible
+  character, for example from a paste. The rule then used that wrong
+  address, so the mail could be lost if the rule kept no copy. Now the rule
+  dialog refuses such an address.
+- A save on the Vacation Responder page sent all fields again. This cut a
+  message that contains a NUL character, and it moved a start or end time to
+  midnight. Now a save sends only the fields that you changed.
+- With Evolution 3.57 and later, a change to a contact with a photo, for
+  example a new name, sent the photo to the server again with no image type.
+  Now an unchanged photo is not sent. A new PNG, JPEG, GIF or WebP photo
+  gets its image type.
+- When the Contacts view was open, an address book could stop all its
+  updates from the server, with no error. This occurred when a change from
+  the server arrived while the view showed an earlier change. Now the
+  address book refresh and the view do not wait for each other.
 
 ## 0.8.1 (2026-12-05)
 

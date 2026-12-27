@@ -6,7 +6,7 @@
 //!
 //! The same rules as item 148 (c)'s `blobId` photo download: no cookies, no
 //! credentials, a size cap, and a check that the server calls the body an
-//! image before this project believes it. [`UreqTransport`] already gives
+//! image before this project believes it. [`UreqTransport`](jmap_client::transport::UreqTransport) already gives
 //! the first two for free (it carries no cookie jar, and this module never
 //! sets an `Authorization` header), and already streams the response under
 //! a byte limit instead of trusting `Content-Length`. The free function
@@ -16,7 +16,7 @@
 
 use std::time::Duration;
 
-use jmap_client::transport::{HttpMethod, HttpRequest, Transport, UreqTransport};
+use jmap_client::transport::{HttpMethod, HttpRequest, Transport};
 
 /// Same cap as item 148 (c)'s inline photo download
 /// (`jmap-book-sync::MAX_INLINE_PHOTO_BYTES`): large enough for an ordinary
@@ -46,7 +46,7 @@ pub struct Photo {
 /// Returns a description of the failure: a non-2xx status, no declared
 /// content type, or a declared content type that is not `image/...`.
 pub fn fetch_external_photo(url: &str) -> Result<Photo, String> {
-    let response = UreqTransport::new(TIMEOUT)
+    let response = jmap_backend_core::tls::transport(TIMEOUT)
         .execute(HttpRequest {
             method: HttpMethod::Get,
             url,

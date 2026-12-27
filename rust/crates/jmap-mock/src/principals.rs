@@ -261,28 +261,26 @@ pub fn principal_query(
         return Err(MethodError::new("unknownMethod"));
     }
     let request: QueryRequest<PrincipalQueryFilter> = parse_arguments(arguments)?;
+    let paging = state.query_paging();
     let account = account_mut(state, &request.account_id)?;
 
     let filter = request.filter.unwrap_or_default();
-    let ids: Vec<Id> = account
+    let matching: Vec<Id> = account
         .principals
         .iter()
         .filter(|(_, principal)| principal_matches(principal, &filter))
         .map(|(id, _)| id.clone())
-        .skip(request.position.max(0) as usize)
-        .take(request.limit.unwrap_or(u64::MAX) as usize)
         .collect();
-
-    let total = account
-        .principals
-        .iter()
-        .filter(|(_, principal)| principal_matches(principal, &filter))
-        .count() as u64;
+    let total = matching.len() as u64;
+    let (ids, limit) = paging.page(matching.into_iter(), request.position, request.limit);
 
     let mut response = QueryResponse::new(request.account_id, account.principals.state(), ids)
         .with_position(request.position.max(0) as u64);
     if request.calculate_total {
         response = response.with_total(total);
+    }
+    if let Some(limit) = limit {
+        response = response.with_limit(limit);
     }
     to_result(&response)
 }

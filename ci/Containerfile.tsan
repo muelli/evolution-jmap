@@ -6,8 +6,10 @@
 # locks and atomics of these libraries, and the FFI crates can run their tests
 # under it.
 #
-# The versions are the ones that Ubuntu 26.04 ships. The build installs them
-# over the Ubuntu files, so every library that links GLib or EDS uses them.
+# libical and EDS are the versions that Ubuntu 26.04 ships. GLib is newer,
+# because GLib 2.91 fixes races that the suppressions otherwise hide. The build
+# installs them over the Ubuntu files, so every library that links GLib or EDS
+# uses them.
 # clang compiles them, because rustc links the ThreadSanitizer runtime of
 # LLVM. A shared library that clang instruments contains no runtime. The test
 # executable gives the runtime. gcc would load a second runtime.
@@ -69,8 +71,8 @@ RUN apt-get update -q && apt-get install -y --no-install-recommends \
 
 # The source tarballs, pinned by their SHA-256. GNOME publishes the sums of
 # GLib and EDS. The libical sum is the one of the Debian orig tarball.
-ARG GLIB_VERSION=2.88.0
-ARG GLIB_SHA256=3546251ccbb3744d4bc4eb48354540e1f6200846572bab68e3a2b7b2b64dfd07
+ARG GLIB_VERSION=2.91.1
+ARG GLIB_SHA256=11f83dbfc3cad8844e0c00dff2fb011b98209a1289df337eae1b5e0afd68d145
 ARG LIBICAL_VERSION=3.0.20
 ARG LIBICAL_SHA256=e73de92f5a6ce84c1b00306446b290a2b08cdf0a80988eca0a2c9d5c3510b4c2
 ARG EDS_VERSION=3.56.2
@@ -91,13 +93,18 @@ RUN curl -sSfLO "https://download.gnome.org/sources/glib/${GLIB_VERSION%.*}/glib
     && rm ./*.tar.xz ./*.tar.gz
 
 # b_lundef=false: an instrumented shared library leaves the runtime symbols
-# undefined.
+# undefined. __SANITIZE_THREAD__: with clang, GLib 2.89.4 and later lock bits
+# with inline assembly, and tell ThreadSanitizer about it only if this macro is
+# set. gcc sets it, clang 21 does not. The second install puts GLib over the
+# Ubuntu GLib of this stage. Then libical-glib and EDS compile with the
+# G_DEFINE_QUARK of GLib 2.91, which reads the quark atomically.
 RUN meson setup glib-build "glib-${GLIB_VERSION}" \
         --prefix=/usr \
         --libdir=lib/x86_64-linux-gnu \
         --buildtype=debugoptimized \
         -Db_sanitize=thread \
         -Db_lundef=false \
+        -Dc_args=-D__SANITIZE_THREAD__ \
         -Dmultiarch=true \
         -Dtests=false \
         -Dintrospection=disabled \
@@ -108,6 +115,7 @@ RUN meson setup glib-build "glib-${GLIB_VERSION}" \
         -Dsysprof=disabled \
     && meson compile -C glib-build \
     && DESTDIR=/stage meson install -C glib-build --no-rebuild \
+    && meson install -C glib-build --no-rebuild \
     && rm -rf glib-build "glib-${GLIB_VERSION}"
 
 # libical-glib publishes its GTypes with g_once_init_leave. Without
@@ -140,7 +148,6 @@ RUN cmake -G Ninja -S "libical-${LIBICAL_VERSION}" -B libical-build \
         /stage/usr/lib/x86_64-linux-gnu/ \
     && rm -rf /libical-stage libical-build "libical-${LIBICAL_VERSION}"
 
-# EDS compiles against the Ubuntu GLib headers. They are the same version.
 # EDS adds -Wl,--no-undefined, and -z undefs after it cancels it for the
 # same reason as b_lundef above. The options turn off the parts that need
 # GTK, WebKit, GNOME Online Accounts, LDAP or Kerberos. The crates use none

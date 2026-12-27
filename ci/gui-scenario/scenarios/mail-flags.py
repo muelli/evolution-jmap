@@ -11,16 +11,11 @@ starts unstarred and unread.
 Message/Mark As/Label/<name> toggles a label on; Message/Mark As/Label/
 None clears every label. A built-in label is not a plain keyword of its
 display name: Evolution's `EMailLabelListStore` hard-codes each one as a
-Camel user flag of the literal form `$Label` + the lowercased name with
-no space (`e-mail-label-list-store.c`: Important -> `$Labelimportant`,
-Work -> `$Labelwork`, Personal -> `$Labelpersonal`, To Do -> `$Labeltodo`,
-Later -> `$Labellater`), the same flag Camel's IMAP provider has always
-put on the wire for a label, unchanged since long before JMAP support
-existed. `jmap-mail::message_info` reads Camel's named user flags
-verbatim and `jmap-mail-sync::keywords` treats any non-flag tag as a
-label name, so this client writes that same `$Label*` string as the
-server's keyword: not cosmetic, but exactly what interop with an IMAP
-Evolution on the same account already expects.
+Camel user flag (`e-mail-label-list-store.c`: Important ->
+`$Labelimportant`, Work -> `$Labelwork`, Personal -> `$Labelpersonal`,
+To Do -> `$Labeltodo`, Later -> `$Labellater`). `jmap-mail::labels` writes
+these as `$label1` to `$label5`, the same names that Camel's IMAP provider
+and Thunderbird use, and reads both names back as the user flag.
 
 Message/Mark As/Junk sets `$junk` (and, same as stock IMAP, `$seen`: Camel's
 own handler marks a message read when it calls it junk) after a confirmation
@@ -91,12 +86,12 @@ ACCOUNT = "JMAP scenario mail"
 SUBJECT = "Welcome to jmap-mockd"
 SECOND_SUBJECT = "Second message"
 KEYWORDS_LOG = 'jmap_mail_sync: setting message keywords .*uid="{}"'
-BUILTIN_LABEL_TAGS = {
-    "Important": "$Labelimportant",
-    "Work": "$Labelwork",
-    "Personal": "$Labelpersonal",
-    "To Do": "$Labeltodo",
-    "Later": "$Labellater",
+BUILTIN_LABEL_KEYWORDS = {
+    "Important": "$label1",
+    "Work": "$label2",
+    "Personal": "$label3",
+    "To Do": "$label4",
+    "Later": "$label5",
 }
 # "Käse Co": a space, two capitals and one non-ASCII character (U+00E4,
 # "ä"). Lowercased and space-replaced: "käse_co"; "ä" alone between ASCII
@@ -158,14 +153,14 @@ def run():
     wait_for(lambda: message_status_name(SUBJECT) == "Seen", f"{SUBJECT!r} shows Seen")
     say("row: status shows Seen")
 
-    for label, tag in BUILTIN_LABEL_TAGS.items():
+    for label, tag in BUILTIN_LABEL_KEYWORDS.items():
         menu_item(f"Message/Mark As/Label/{label}")
         wait_for(lambda tag=tag: tag in server.keywords_of(SUBJECT), f"{SUBJECT!r} has {tag!r}")
         say(f"server: {tag!r} set")
 
     menu_item("Message/Mark As/Label/None")
     wait_for(
-        lambda: not server.keywords_of(SUBJECT) & set(BUILTIN_LABEL_TAGS.values()),
+        lambda: not server.keywords_of(SUBJECT) & set(BUILTIN_LABEL_KEYWORDS.values()),
         f"{SUBJECT!r} has no label",
     )
     say("server: all labels cleared")
@@ -231,17 +226,17 @@ def run():
     say("row: star icon cleared on both selected messages")
 
     menu_item("Message/Mark As/Label/Work")
-    wait_for(lambda: "$Labelwork" in server.keywords_of(SUBJECT), f"{SUBJECT!r} has $Labelwork")
+    wait_for(lambda: "$label2" in server.keywords_of(SUBJECT), f"{SUBJECT!r} has $label2")
     wait_for(
-        lambda: "$Labelwork" in server.keywords_of(SECOND_SUBJECT),
-        f"{SECOND_SUBJECT!r} has $Labelwork",
+        lambda: "$label2" in server.keywords_of(SECOND_SUBJECT),
+        f"{SECOND_SUBJECT!r} has $label2",
     )
-    say("server: $Labelwork set on both selected messages")
+    say("server: $label2 set on both selected messages")
 
     menu_item("Message/Mark As/Label/None")
-    wait_for(lambda: "$Labelwork" not in server.keywords_of(SUBJECT), f"{SUBJECT!r} label cleared")
+    wait_for(lambda: "$label2" not in server.keywords_of(SUBJECT), f"{SUBJECT!r} label cleared")
     wait_for(
-        lambda: "$Labelwork" not in server.keywords_of(SECOND_SUBJECT),
+        lambda: "$label2" not in server.keywords_of(SECOND_SUBJECT),
         f"{SECOND_SUBJECT!r} label cleared",
     )
     say("server: label cleared on both selected messages")

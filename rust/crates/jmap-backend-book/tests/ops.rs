@@ -127,7 +127,13 @@ fn list_existing_hands_back_one_node_per_card_in_this_book() {
     let mut error: *mut GError = ptr::null_mut();
 
     unsafe {
-        let ok = ops::list_existing(&fixture.sync(), &mut tag, &mut objects, &mut error);
+        let ok = ops::list_existing(
+            &fixture.sync(),
+            &|_| None,
+            &mut tag,
+            &mut objects,
+            &mut error,
+        );
 
         assert_eq!(ok, GTRUE);
         assert!(error.is_null(), "a successful call must not set an error");
@@ -156,7 +162,13 @@ fn an_empty_book_lists_as_a_null_list_with_a_sync_tag() {
 
     unsafe {
         assert_eq!(
-            ops::list_existing(&fixture.sync(), &mut tag, &mut objects, &mut error),
+            ops::list_existing(
+                &fixture.sync(),
+                &|_| None,
+                &mut tag,
+                &mut objects,
+                &mut error
+            ),
             GTRUE
         );
         assert!(objects.is_null());
@@ -174,6 +186,7 @@ fn out_parameters_the_caller_did_not_ask_for_are_skipped() {
     unsafe {
         let ok = ops::list_existing(
             &fixture.sync(),
+            &|_| None,
             ptr::null_mut(),
             ptr::null_mut(),
             &mut error,
@@ -192,7 +205,13 @@ fn list_existing_populates_requested_out_parameters_when_others_are_null() {
     let mut tag: *mut gchar = ptr::null_mut();
 
     unsafe {
-        let ok = ops::list_existing(&fixture.sync(), &mut tag, ptr::null_mut(), &mut error);
+        let ok = ops::list_existing(
+            &fixture.sync(),
+            &|_| None,
+            &mut tag,
+            ptr::null_mut(),
+            &mut error,
+        );
         assert_eq!(ok, GTRUE);
         assert!(error.is_null());
         assert!(!take_string(&mut tag).is_empty());
@@ -200,7 +219,13 @@ fn list_existing_populates_requested_out_parameters_when_others_are_null() {
 
     let mut objects: *mut GSList = ptr::null_mut();
     unsafe {
-        let ok = ops::list_existing(&fixture.sync(), ptr::null_mut(), &mut objects, &mut error);
+        let ok = ops::list_existing(
+            &fixture.sync(),
+            &|_| None,
+            ptr::null_mut(),
+            &mut objects,
+            &mut error,
+        );
         assert_eq!(ok, GTRUE);
         assert!(error.is_null());
         assert_eq!(g_slist_length(objects), 1);
@@ -438,7 +463,7 @@ fn removing_a_contact_destroys_it_on_the_server() {
     let mut error: *mut GError = ptr::null_mut();
     unsafe {
         assert_eq!(
-            ops::remove_contact(&fixture.sync(), uid.as_ptr(), &mut error),
+            ops::remove_contact(&fixture.sync(), uid.as_ptr(), &mut None, &mut error),
             GTRUE
         );
         assert!(error.is_null());
@@ -452,7 +477,7 @@ fn removing_nothing_is_an_invalid_argument_not_a_null_dereference() {
     let mut error: *mut GError = ptr::null_mut();
 
     unsafe {
-        let ok = ops::remove_contact(&fixture.sync(), ptr::null(), &mut error);
+        let ok = ops::remove_contact(&fixture.sync(), ptr::null(), &mut None, &mut error);
         assert_eq!(ok, GFALSE);
         assert_error(
             &mut error,
@@ -744,7 +769,13 @@ fn every_listed_node_carries_its_vcard_as_the_extra() {
     let mut existing: *mut GSList = ptr::null_mut();
     let mut error: *mut GError = ptr::null_mut();
     unsafe {
-        let ok = ops::list_existing(&fixture.sync(), &mut sync_tag, &mut existing, &mut error);
+        let ok = ops::list_existing(
+            &fixture.sync(),
+            &|_| None,
+            &mut sync_tag,
+            &mut existing,
+            &mut error,
+        );
         assert_eq!(ok, GTRUE);
         let (_, revision, object) = nth_info(existing, 0);
         assert!(object.contains("FN:Vera Oldenburg"), "{object}");
@@ -872,6 +903,54 @@ fn a_stamp_that_the_extra_no_longer_keeps_is_out_of_sync() {
     let stored = sync.load_contact(id.as_str()).unwrap().vcard;
     assert!(stored.contains("FN:Vera Oldenburg"), "{stored}");
     assert!(stored.contains("vera@remote.example"), "{stored}");
+}
+
+/// A NUL in a server card must not put each later edit of the contact out of sync.
+#[test]
+fn an_edit_of_a_contact_with_a_nul_from_the_server_is_not_out_of_sync() {
+    let fixture = Fixture::start();
+    let id = fixture.seed(&fixture.ours, "Vera\u{0}Oldenburg", "vera@example.com");
+    let sync = fixture.sync();
+    let uid = CString::new(id.as_str()).unwrap();
+    let mut contact: *mut EContact = ptr::null_mut();
+    let mut extra: *mut gchar = ptr::null_mut();
+    let mut error: *mut GError = ptr::null_mut();
+    let (copy, extra) = unsafe {
+        let ok = ops::load_contact(
+            &sync,
+            uid.as_ptr(),
+            ptr::null(),
+            &mut contact,
+            &mut extra,
+            &mut error,
+        );
+        assert_eq!(ok, GTRUE);
+        let copy = marshal::vcard_from_contact(contact).unwrap();
+        marshal::contact_unref(contact);
+        (copy, take_string(&mut extra))
+    };
+
+    let edited = copy.replace("vera@example.com", "vera@local.example");
+    assert_ne!(edited, copy);
+    let (ok, error, _) = save_edit(&sync, &edited, &extra, E_CONFLICT_RESOLUTION_FAIL);
+
+    assert!(error.is_null(), "the edit failed: {}", unsafe {
+        CStr::from_ptr((*error).message).to_string_lossy()
+    });
+    assert_eq!(ok, GTRUE);
+    let stored = sync.load_contact(id.as_str()).unwrap().vcard;
+    assert!(stored.contains("vera@local.example"), "{stored}");
+    let card = fixture
+        .client()
+        .contact_get(&fixture.account_id, std::slice::from_ref(&id))
+        .unwrap()
+        .list
+        .remove(0);
+    assert_eq!(
+        card.name.and_then(|name| name.full).as_deref(),
+        Some("Vera\u{0}Oldenburg"),
+        "the edit changed the name that the user did not edit"
+    );
 }
 
 #[test]
@@ -1037,7 +1116,7 @@ fn ops_report_errors_when_server_connection_fails() {
         let mut objects: *mut GSList = ptr::null_mut();
         let mut tag: *mut gchar = ptr::null_mut();
         assert_eq!(
-            ops::list_existing(&sync, &mut tag, &mut objects, &mut error),
+            ops::list_existing(&sync, &|_| None, &mut tag, &mut objects, &mut error),
             GFALSE
         );
         assert!(!error.is_null());
@@ -1096,7 +1175,10 @@ fn ops_report_errors_when_server_connection_fails() {
         glib_sys::g_clear_error(&mut error);
 
         // 5. remove_contact fails
-        assert_eq!(ops::remove_contact(&sync, uid.as_ptr(), &mut error), GFALSE);
+        assert_eq!(
+            ops::remove_contact(&sync, uid.as_ptr(), &mut None, &mut error),
+            GFALSE
+        );
         assert!(!error.is_null());
         glib_sys::g_clear_error(&mut error);
 
@@ -1188,36 +1270,32 @@ fn saving_updating_and_loading_a_contact_preserves_specialized_phone_slots() {
 
     let eds_slots: &[(u32, &str, &str)] = &[
         (E_CONTACT_PHONE_TTYTDD, "+49 30 2001", "textphone"),
-        (E_CONTACT_PHONE_CAR, "+49 30 2002", "evolution-jmap.org:car"),
-        (
-            E_CONTACT_PHONE_ISDN,
-            "+49 30 2003",
-            "evolution-jmap.org:isdn",
-        ),
+        (E_CONTACT_PHONE_CAR, "+49 30 2002", "muelli.github.io:car"),
+        (E_CONTACT_PHONE_ISDN, "+49 30 2003", "muelli.github.io:isdn"),
         (
             E_CONTACT_PHONE_CALLBACK,
             "+49 30 2004",
-            "evolution-jmap.org:callback",
+            "muelli.github.io:callback",
         ),
         (
             E_CONTACT_PHONE_COMPANY,
             "+49 30 2005",
-            "evolution-jmap.org:company",
+            "muelli.github.io:company",
         ),
         (
             E_CONTACT_PHONE_RADIO,
             "+49 30 2006",
-            "evolution-jmap.org:radio",
+            "muelli.github.io:radio",
         ),
         (
             E_CONTACT_PHONE_TELEX,
             "+49 30 2007",
-            "evolution-jmap.org:telex",
+            "muelli.github.io:telex",
         ),
         (
             E_CONTACT_PHONE_ASSISTANT,
             "+49 30 2008",
-            "evolution-jmap.org:assistant",
+            "muelli.github.io:assistant",
         ),
     ];
 
@@ -1345,7 +1423,7 @@ fn saving_updating_and_loading_a_contact_preserves_specialized_phone_slots() {
             .expect("updated car phone");
         assert_eq!(
             updated_car.features,
-            Some(json!({"evolution-jmap.org:car": true}))
+            Some(json!({"muelli.github.io:car": true}))
         );
         let kept_voice_text = updated_phones
             .values()
@@ -1511,7 +1589,7 @@ fn vcard4_group_kind_and_members_import_and_reload_as_contact_list() {
     let fixture = Fixture::start();
     let sync = fixture.sync();
 
-    // Seed a member contact on the mock so BookSync::resolve_member_uids can
+    // Seed a member contact on the mock so the member lookup of BookSync can
     // map the member reference onto its server JSContact uid.
     let member_vcard = concat!(
         "BEGIN:VCARD\r\n",

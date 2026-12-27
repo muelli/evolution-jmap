@@ -35,14 +35,14 @@ testing = ["jmap-backend-core/testing"]
 [dependencies]
 eds-sys = { workspace = true }
 jmap-backend-core = { workspace = true }
-evolution-jmap-client = { workspace = true }
+jmap-client = { workspace = true }
 evolution-jmap-collection-sync = { workspace = true }
 gio-sys = { workspace = true }
 glib-sys = { workspace = true }
 gobject-sys = { workspace = true }
 # Facade only, with no `tracing-subscriber` or `tracing-journald`. A crate
 # that does not set up logging needs only the facade, as in
-# `evolution-jmap-client`.
+# `jmap-blocking`.
 tracing = { workspace = true }
 # Gives the `EOAuth2Service` implementation that the module load registers
 # with the backend and its factory (see module.rs). `jmap-config`

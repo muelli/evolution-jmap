@@ -188,17 +188,16 @@ fn load_component_reports_a_matched_event_without_an_id_as_a_protocol_violation(
 }
 
 #[test]
-fn list_existing_reports_a_matched_event_without_an_id_as_a_protocol_violation() {
+fn list_existing_leaves_out_a_matched_event_without_an_id_and_asks_for_it_again() {
     let fixture = Fixture::start();
     let id = fixture.seed(&fixture.ours, "Standup", "2026-01-15T09:00:00");
     fixture.strip_id(&id);
 
-    let error = fixture.sync().list_existing().unwrap_err();
+    let (tag, events) = fixture.sync().list_existing().unwrap();
 
-    assert!(
-        matches!(&error, jmap_cal_sync::SyncError::Client(jmap_client::Error::Protocol(message)) if message.contains("without an id")),
-        "{error:?}"
-    );
+    assert!(events.is_empty(), "{events:?}");
+    let retry = jmap_object_sync::SyncTag::parse(&tag).retry;
+    assert_eq!(retry, [id].into());
 }
 
 #[test]
@@ -310,5 +309,263 @@ fn remove_component_destroys_the_event() {
     sync.remove_component(id.as_str()).unwrap();
 
     assert!(sync.list_existing().unwrap().1.is_empty());
-    assert!(sync.remove_component(id.as_str()).is_err(), "already gone");
+    assert!(
+        fixture
+            .client()
+            .event_get(&fixture.account_id, std::slice::from_ref(&id))
+            .unwrap()
+            .list
+            .is_empty(),
+        "the event is still on the server"
+    );
+}
+
+/// RFC 8620 5.3: a destroy of an event that another client deleted gets
+/// `notFound`. The event is gone, as the user wanted. An error here stops
+/// the offline upload of EDS, which skips only OBJECT_NOT_FOUND.
+#[test]
+fn removing_an_event_that_is_already_gone_succeeds() {
+    let fixture = Fixture::start();
+    let id = fixture.seed(&fixture.ours, "Standup", "2026-01-15T09:00:00");
+    let sync = fixture.sync();
+    fixture
+        .client()
+        .event_destroy(&fixture.account_id, &id)
+        .unwrap();
+
+    sync.remove_component(id.as_str()).unwrap();
+    sync.remove_component_with(id.as_str(), jmap_cal_sync::Itip::Suppress)
+        .unwrap();
+    sync.with_server_scheduling(true)
+        .remove_component_with(id.as_str(), jmap_cal_sync::Itip::Suppress)
+        .unwrap();
+}
+
+/// A delete in one calendar takes the event out of that calendar only. The
+/// other calendar keeps it.
+#[test]
+fn removing_an_event_that_is_also_in_another_calendar_keeps_it_there() {
+    let fixture = Fixture::start();
+    let id = fixture.seed(&fixture.ours, "Standup", "2026-01-15T09:00:00");
+    fixture.patch(
+        &id,
+        json!({"calendarIds": {fixture.ours.to_string(): true, fixture.theirs.to_string(): true}}),
+    );
+    let sync = fixture.sync();
+
+    sync.remove_component(id.as_str()).unwrap();
+
+    assert_eq!(
+        fixture.event(&id).calendar_ids,
+        Some(BTreeMap::from([(fixture.theirs.clone(), true)])),
+        "the delete in one calendar destroyed the event in the other"
+    );
+    assert!(sync.list_existing().unwrap().1.is_empty());
+}
+
+/// Another client moved the event to a different calendar before the delete
+/// arrived. The delete must not destroy it there.
+#[test]
+fn removing_an_event_that_another_client_moved_keeps_it() {
+    let fixture = Fixture::start();
+    let id = fixture.seed(&fixture.ours, "Standup", "2026-01-15T09:00:00");
+    let sync = fixture.sync();
+    fixture.patch(
+        &id,
+        json!({"calendarIds": {fixture.theirs.to_string(): true}}),
+    );
+
+    let asked = fixture.server.method_calls().len();
+    sync.remove_component(id.as_str()).unwrap();
+    let calls = fixture.server.method_calls().split_off(asked);
+
+    assert_eq!(
+        fixture.event(&id).calendar_ids,
+        Some(BTreeMap::from([(fixture.theirs.clone(), true)])),
+        "the delete destroyed an event of another calendar"
+    );
+    assert!(
+        !calls.iter().any(|call| call == "CalendarEvent/set"),
+        "the event is not in this calendar, so nothing is written: {calls:?}"
+    );
+}
+
+/// Another client takes the event out of the other calendar after the read
+/// and before the patch. The server refuses an event with no calendar, so the
+/// delete reads again and destroys the event.
+#[test]
+fn removing_an_event_that_another_client_takes_out_of_the_other_calendar_destroys_it() {
+    let fixture = Fixture::start();
+    let id = fixture.seed(&fixture.ours, "Standup", "2026-01-15T09:00:00");
+    fixture.patch(
+        &id,
+        json!({"calendarIds": {fixture.ours.to_string(): true, fixture.theirs.to_string(): true}}),
+    );
+    let sync = fixture.sync();
+
+    let hold = fixture.server.hold_next_method("CalendarEvent/set");
+    let removed = std::thread::scope(|scope| {
+        let remove = scope.spawn(|| sync.remove_component(id.as_str()));
+        hold.wait_until_held(std::time::Duration::from_secs(10));
+        fixture.patch(
+            &id,
+            json!({ format!("calendarIds/{}", fixture.theirs): null }),
+        );
+        hold.release();
+        remove.join().unwrap()
+    });
+
+    removed.expect("the delete must succeed");
+    assert!(
+        fixture
+            .client()
+            .event_get(&fixture.account_id, std::slice::from_ref(&id))
+            .unwrap()
+            .list
+            .is_empty(),
+        "the event is still on the server"
+    );
+}
+
+/// The server refuses the patch for another reason, and the
+/// second read fails. The event stays in the other calendar.
+#[test]
+fn a_failed_read_after_another_refusal_keeps_the_event_in_the_other_calendar() {
+    let fixture = Fixture::start();
+    let id = fixture.seed(&fixture.ours, "Standup", "2026-01-15T09:00:00");
+    fixture.patch(
+        &id,
+        json!({
+            "calendarIds": {fixture.ours.to_string(): true, fixture.theirs.to_string(): true},
+            "participants": {"p0": {
+                "@type": "Participant",
+                "name": "Guest",
+                "calendarAddress": "mailto:guest@example.com",
+                "roles": {"attendee": true},
+            }},
+        }),
+    );
+    fixture
+        .server
+        .state()
+        .lock()
+        .unwrap()
+        .calendar_max_participants_per_event = Some(0);
+    let sync = fixture.sync();
+
+    let hold = fixture.server.hold_next_method("CalendarEvent/set");
+    let removed = std::thread::scope(|scope| {
+        let remove = scope.spawn(|| sync.remove_component(id.as_str()));
+        hold.wait_until_held(std::time::Duration::from_secs(10));
+        fixture
+            .server
+            .fail_next_method_with_status("CalendarEvent/get", 500);
+        hold.release();
+        remove.join().unwrap()
+    });
+
+    assert!(removed.is_err(), "the delete must report the refusal");
+    // The old code leaves the simulated failure unused: read twice.
+    let get = || {
+        fixture
+            .client()
+            .event_get(&fixture.account_id, std::slice::from_ref(&id))
+    };
+    let left = get().or_else(|_| get()).unwrap().list;
+    assert!(
+        !left.is_empty(),
+        "the event was destroyed, but the other calendar still held it"
+    );
+}
+
+/// A `false` entry names no calendar that holds the event (RFC 8620 1.5 has
+/// only `true` values). The delete destroys the event.
+#[test]
+fn removing_an_event_whose_other_calendar_entry_is_false_destroys_it() {
+    let fixture = Fixture::start();
+    let id = fixture.seed(&fixture.ours, "Standup", "2026-01-15T09:00:00");
+    fixture.set_calendar_ids(
+        &id,
+        BTreeMap::from([
+            (fixture.ours.clone(), true),
+            (fixture.theirs.clone(), false),
+        ]),
+    );
+    let sync = fixture.sync();
+
+    sync.remove_component(id.as_str()).unwrap();
+
+    assert!(
+        fixture
+            .client()
+            .event_get(&fixture.account_id, std::slice::from_ref(&id))
+            .unwrap()
+            .list
+            .is_empty(),
+        "the event is still on the server"
+    );
+}
+
+/// Another client adds the event to a second calendar after the delete read
+/// it. The delete must not destroy it there.
+#[test]
+fn removing_an_event_that_another_client_adds_to_a_calendar_during_the_delete_keeps_it() {
+    let fixture = Fixture::start();
+    let id = fixture.seed(&fixture.ours, "Standup", "2026-01-15T09:00:00");
+    let sync = fixture.sync();
+    let hold = fixture
+        .server
+        .hold_next_method_at("CalendarEvent/get", jmap_mock::HoldPoint::BeforeResponse);
+
+    std::thread::scope(|scope| {
+        let removed = scope.spawn(|| sync.remove_component(id.as_str()));
+        hold.wait_until_held(std::time::Duration::from_secs(10));
+        fixture.patch(
+            &id,
+            json!({ format!("calendarIds/{}", fixture.theirs): true }),
+        );
+        hold.release();
+        removed.join().unwrap().expect("the delete must succeed");
+    });
+
+    assert_eq!(
+        fixture.event(&id).calendar_ids,
+        Some(BTreeMap::from([(fixture.theirs.clone(), true)])),
+        "the delete in one calendar destroyed the event in the other"
+    );
+}
+
+/// Each read of the delete sees a state that another client then changes.
+/// After the second read the delete gives an error and destroys nothing.
+#[test]
+fn removing_an_event_that_changes_after_each_read_gives_an_error_and_keeps_it() {
+    let fixture = Fixture::start();
+    let id = fixture.seed(&fixture.ours, "Standup", "2026-01-15T09:00:00");
+    let sync = fixture.sync();
+    let holds = [1, 2].map(|_| {
+        fixture
+            .server
+            .hold_next_method_at("CalendarEvent/get", jmap_mock::HoldPoint::BeforeResponse)
+    });
+
+    let removed = std::thread::scope(|scope| {
+        let removed = scope.spawn(|| sync.remove_component(id.as_str()));
+        for (count, hold) in holds.into_iter().enumerate() {
+            hold.wait_until_held(std::time::Duration::from_secs(10));
+            fixture.patch(&id, json!({ "title": format!("Standup {count}") }));
+            hold.release();
+        }
+        removed.join().unwrap()
+    });
+
+    let error = removed.expect_err("a delete that sees a change after each read must fail");
+    assert!(
+        matches!(&error, SyncError::Client(client) if client.is_state_mismatch()),
+        "{error:?}"
+    );
+    assert_eq!(
+        fixture.event(&id).calendar_ids,
+        Some(BTreeMap::from([(fixture.ours.clone(), true)])),
+        "a delete that failed destroyed the event"
+    );
 }

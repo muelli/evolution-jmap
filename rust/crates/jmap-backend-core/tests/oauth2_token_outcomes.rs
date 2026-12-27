@@ -6,13 +6,15 @@
 // the answer. A bare `ESource` gives only "not supported".
 
 use std::ffi::{CStr, CString, c_char, c_int};
+use std::path::Path;
+use std::process::Command;
 use std::ptr;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use eds_sys::{
     E_SOURCE_AUTHENTICATION_ERROR, E_SOURCE_AUTHENTICATION_REQUIRED, ESource, ESourceClass,
-    e_source_get_type, e_source_get_uid,
+    e_source_get_type, e_source_get_uid, e_source_set_parent,
 };
 use gio_sys::{
     G_DBUS_ERROR_SERVICE_UNKNOWN, G_DBUS_ERROR_TIMEOUT, G_IO_ERROR_CONNECTION_REFUSED,
@@ -301,4 +303,96 @@ fn a_cancel_of_the_caller_ends_the_fetch_and_is_not_a_time_out() {
         !matches!(&error, ConnectError::SecretStore(message) if message.contains("in time")),
         "{error:?}"
     );
+}
+
+/// The parent uid for [`token_of_a_child`]. Only a child process has it.
+const PARENT: &str = "JMAP_TEST_PARENT_UID";
+
+/// The line that [`token_of_a_child`] prints.
+const CHILD_TOKEN: &str = "child-token=";
+
+/// The child part of the tests below: the fetch for a source with a parent.
+/// The source has a token of its own, so its token shows that EDS got the child.
+#[test]
+#[ignore = "the tests below run it in a process with its own session bus"]
+fn token_of_a_child() {
+    let Ok(parent) = std::env::var(PARENT) else {
+        return;
+    };
+    let parent = CString::new(parent).expect("no NUL in a test uid");
+    let source = ScriptedSource::new("token:child");
+    // SAFETY: a live source, and a string that EDS copies.
+    unsafe { e_source_set_parent(source.0, parent.as_ptr()) };
+    println!("{CHILD_TOKEN}{:?}", source.token());
+}
+
+/// Runs [`token_of_a_child`] with `command` and gives the line that it prints.
+fn child_token(command: &mut Command, parent: &str) -> String {
+    let output = command
+        .args(["--exact", "token_of_a_child", "--ignored", "--nocapture"])
+        .env(PARENT, parent)
+        // A NULL that goes to EDS gives only a CRITICAL. This stops the process.
+        .env("G_DEBUG", "fatal-criticals")
+        .output()
+        .expect("run the child process");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    stdout
+        .lines()
+        .find_map(|line| line.split_once(CHILD_TOKEN))
+        .unwrap_or_else(|| {
+            panic!(
+                "no answer: {}\n{stdout}\n{}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr)
+            )
+        })
+        .1
+        .to_owned()
+}
+
+const OWN_TOKEN: &str = r#"Ok("token-from-eds")"#;
+
+/// With no source registry, the fetch goes to the child.
+#[test]
+fn a_child_with_no_registry_to_ask_uses_its_own_token() {
+    let mut command = Command::new(std::env::current_exe().expect("this test binary"));
+    command.env("DBUS_SESSION_BUS_ADDRESS", "disabled:");
+    assert_eq!(child_token(&mut command, "collection"), OWN_TOKEN);
+}
+
+/// The children of a collection must not refresh the token each on their own:
+/// a server that rotates refresh tokens then revokes the grant.
+#[test]
+#[ignore = "needs dbus-run-session and evolution-source-registry"]
+fn a_child_of_a_collection_uses_the_token_of_the_collection() {
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("credentials-source");
+    let sources = root.join("config/evolution/sources");
+    std::fs::create_dir_all(&sources).expect("create the sources directory");
+    for (uid, group) in [
+        ("collection", "[Collection]\nBackendName=none\n"),
+        ("plain", ""),
+    ] {
+        std::fs::write(
+            sources.join(format!("{uid}.source")),
+            format!("[Data Source]\nDisplayName={uid}\nEnabled=true\nParent=\n\n{group}"),
+        )
+        .expect("write a source");
+    }
+    let run = |parent| {
+        let mut command = Command::new("dbus-run-session");
+        command
+            .arg("--")
+            .arg(std::env::current_exe().expect("this test binary"))
+            .env("HOME", &root)
+            .env("XDG_CONFIG_HOME", root.join("config"))
+            .env("XDG_DATA_HOME", root.join("data"))
+            .env("XDG_CACHE_HOME", root.join("cache"));
+        child_token(&mut command, parent)
+    };
+
+    // The collection in this test has no OAuth 2.0 service, so its fetch fails.
+    let shared = run("collection");
+    assert!(shared.starts_with("Err(OAuth2("), "{shared}");
+    // A parent that is not a collection holds no credentials.
+    assert_eq!(run("plain"), OWN_TOKEN);
 }

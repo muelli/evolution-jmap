@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Cross-protocol audit (ROADMAP 169), area "JMAP strings into iCal text".
+//! Cross-protocol audit, area "JMAP strings into iCal text".
 //!
 //! Every string a JMAP server sends in a `CalendarEvent` goes into one
 //! iCalendar content line. A server string must not add a content line, and

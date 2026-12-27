@@ -7,7 +7,7 @@
 //! change. The object is entirely server-created: only destroy is a valid
 //! `/set` mutation, create and update are always rejected.
 
-use jmap_client::{Client, Credentials};
+use jmap_blocking::{Client, Credentials};
 use jmap_mock::MockServer;
 use jmap_proto::Id;
 use jmap_proto::calendars::{CalendarEvent, CalendarEventNotificationQueryFilter};

@@ -6,7 +6,7 @@
 //! `AddressBook/set` or `Mailbox/set` produces a notification the recipient
 //! (never the owner) can read back.
 
-use jmap_client::{Client, Credentials};
+use jmap_blocking::{Client, Credentials};
 use jmap_mock::MockServer;
 use jmap_proto::Id;
 use serde_json::json;

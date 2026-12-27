@@ -68,7 +68,7 @@ use crate::deferred_delete::{PendingChild, delete_later, watch};
 use crate::delete_resource::{DeleteError, delete_on_server, doomed_of, offer_deletion};
 use crate::fan_out::{Collection, Populated, fan_out};
 use crate::populate::Populating;
-use crate::refresh::{authenticate_again, forget_login, remember_login, watch_refresh};
+use crate::refresh::{authenticate_again, forget_login, login_runs, remember_login, watch_refresh};
 use crate::removal::remove_source;
 use crate::resource_id::resource_id_of;
 use crate::source_changed::{AccountWatch, login_fingerprint};
@@ -289,6 +289,7 @@ unsafe extern "C" fn populate(backend: *mut ECollectionBackend) {
                 unsafe {
                     connect_account_changed(source, backend);
                     watch_refresh(source, backend.cast());
+                    crate::follow_push::install(backend.cast());
                 }
             }
         }
@@ -522,6 +523,10 @@ unsafe extern "C" fn authenticate_sync(
     error: *mut *mut GError,
 ) -> ESourceAuthenticationResult {
     let _ = (out_certificate_pem, out_certificate_errors);
+    // The refresh tick and the push timer do not cancel this login.
+    // SAFETY: EDS gives one of its own backends and the cancellable of the
+    // login, both alive for the call.
+    let _running = unsafe { login_runs(backend, cancellable) };
 
     let authenticate = || {
         // Before `authenticate_with` reads the account: a populate after this
@@ -672,6 +677,9 @@ unsafe extern "C" fn create_resource_sync(
     cancellable: *mut GCancellable,
     error: *mut *mut GError,
 ) -> gboolean {
+    // A push during this call must not start a fan-out before the call ends.
+    // SAFETY: EDS gives one of its own backends, alive for the call.
+    let _local_change = unsafe { crate::follow_push::local_change(backend.cast()) };
     let create = || {
         // Read the kind and the name from the scratch source that EDS built
         // from the keyfile that Evolution sent. For a source with no kind, the
@@ -824,6 +832,9 @@ unsafe extern "C" fn delete_resource_sync(
 ) -> gboolean {
     // Nothing here waits, so there is nothing to cancel.
     let _ = cancellable;
+    // A push during this call must not start a fan-out before the call ends.
+    // SAFETY: EDS gives one of its own backends, alive for the call.
+    let _local_change = unsafe { crate::follow_push::local_change(backend.cast()) };
     let delete = || {
         // The collection of this source, read as `dup_resource_id` reads it.
         // A source with no answer does not belong to this backend, so this
@@ -1086,6 +1097,12 @@ fn report_fan_out(report: &Populated, account_id: Option<&str>) {
 struct Live(*mut ECollectionBackend);
 
 impl Live {
+    /// The push follower of the backend of the running fan-out.
+    fn push_follow(&self) -> Option<&crate::follow_push::Follow> {
+        // SAFETY: the backend of the running fan-out, alive while `self` is.
+        unsafe { crate::follow_push::follow_of(self.0.cast()) }
+    }
+
     /// `e_source_registry_server_add_source (server, child)`. Both traits call
     /// it `publish`. It is a call on the server, not on the backend.
     ///
@@ -1349,6 +1366,22 @@ unsafe impl Collection for Live {
                 if deletable { GTRUE } else { GFALSE },
             )
         };
+    }
+
+    fn local_change_mark(&self) -> u64 {
+        self.push_follow()
+            .map_or(0, crate::follow_push::Follow::local_change_mark)
+    }
+
+    fn local_change_since(&self, mark: u64) -> bool {
+        self.push_follow()
+            .is_some_and(|follow| follow.local_change_since(mark))
+    }
+
+    fn follow(&self, client: jmap_client::Client, watch: crate::follow_push::Watch) {
+        // SAFETY: the backend of the running fan-out, alive for the call. A
+        // fan-out runs in `authenticate_sync`, never on the thread of a push.
+        unsafe { crate::follow_push::follow(self.0.cast(), client, watch) };
     }
 }
 

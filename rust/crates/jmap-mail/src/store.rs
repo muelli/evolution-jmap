@@ -39,7 +39,7 @@ use eds_sys::{
     camel_service_ref_settings, camel_store_get_flags, camel_store_set_flags,
 };
 use glib_sys::GType;
-use gobject_sys::GObject;
+use gobject_sys::{GObject, GObjectClass, g_type_from_name};
 use jmap_backend_core::instance::Slot;
 #[cfg(feature = "testing")]
 use jmap_backend_core::instance::zeroed_box;
@@ -65,6 +65,11 @@ use crate::push::FolderRefresh;
 use crate::service::Connected;
 use crate::settings::settings_type;
 use crate::subscribe::Subscribable;
+
+/// The origin of the account of `sync` (see [`crate::origin`]).
+fn origin_of(sync: &MailSync) -> String {
+    crate::origin::of(&sync.client().session().api_url, sync.account_id().as_str())
+}
 
 /// A folder listing and the state that it is current for.
 ///
@@ -550,9 +555,7 @@ impl JmapStore {
     pub fn origin(&self) -> Option<String> {
         let connection = self.connection()?;
         let guard = read(connection);
-        guard.as_ref().map(|sync| {
-            crate::origin::of(&sync.client().session().api_url, sync.account_id().as_str())
-        })
+        guard.as_ref().map(|sync| origin_of(sync))
     }
 
     /// True when the connected account's session is stale (RFC 8620 §2.0): a
@@ -666,7 +669,7 @@ impl JmapStore {
                     },
                     Ok(ListingUpdate::Rebuilt(listed)) => Listing {
                         state: listed.state,
-                        tree: Arc::new(listed.tree),
+                        tree: Arc::new(listed.tree.with_origin(origin_of(&sync))),
                         shared: listed.shared,
                         generation,
                         refresh_id: my_refresh_id,
@@ -682,7 +685,7 @@ impl JmapStore {
                 match self.retried(&sync, || sync.list_folders()) {
                     Ok(listed) => Listing {
                         state: listed.state,
-                        tree: Arc::new(listed.tree),
+                        tree: Arc::new(listed.tree.with_origin(origin_of(&sync))),
                         shared: listed.shared,
                         generation: 0,
                         refresh_id: my_refresh_id,
@@ -1998,6 +2001,12 @@ unsafe impl ObjectSubclass for JmapStore {
         // SAFETY: the class starts with CamelOfflineStoreClass. This is the
         // contract above.
         unsafe { crate::offline_sync::install_vfuncs(class.cast::<CamelOfflineStoreClass>()) };
+
+        // The shareable folders, for the share menu of the configuration
+        // module. That module reads the property, not the Rust fields.
+        //
+        // SAFETY: the class derives from GObjectClass. This is the contract above.
+        unsafe { crate::shareable::install_property(class.cast::<GObjectClass>()) };
     }
 
     unsafe fn instance_init(instance: *mut Self::Instance) {
@@ -2076,6 +2085,18 @@ unsafe impl ObjectSubclass for JmapStore {
 /// *can* unload here is one that Camel can still try to instantiate.
 pub fn store_type() -> GType {
     register_static::<JmapStore>()
+}
+
+/// The store type if this process registered it, or `None`. This does not
+/// register the type.
+///
+/// Another module of the same build can use this to recognise a JMAP store.
+/// A registration there would give the type the class functions of that
+/// module, and the provider would then use them.
+pub fn registered_store_type() -> Option<GType> {
+    // SAFETY: the name is a NUL-terminated string.
+    let gtype = unsafe { g_type_from_name(<JmapStore as ObjectSubclass>::NAME.as_ptr()) };
+    (gtype != 0).then_some(gtype)
 }
 
 #[cfg(test)]

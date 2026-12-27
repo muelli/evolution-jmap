@@ -7,7 +7,7 @@
 //! number does not exceed `maxObjectsInGet`. Stalwart refuses the call with
 //! `requestTooLarge` over 500 mailboxes.
 
-use jmap_client::{Client, Credentials};
+use jmap_blocking::{Client, Credentials};
 use jmap_mock::{MockServer, MockServerBuilder};
 use jmap_proto::session::CAPABILITY_PRINCIPALS;
 

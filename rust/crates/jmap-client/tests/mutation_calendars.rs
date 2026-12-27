@@ -12,8 +12,8 @@
 use std::sync::Arc;
 use std::sync::Mutex;
 
-use jmap_client::transport::{HttpMethod, HttpRequest, HttpResponse, Transport, TransportError};
-use jmap_client::{Client, Credentials, Error};
+use jmap_blocking::transport::{HttpMethod, HttpRequest, HttpResponse, Transport, TransportError};
+use jmap_blocking::{Client, Credentials, Error};
 use jmap_proto::Id;
 use jmap_proto::calendars::{
     Calendar, CalendarEvent, CalendarEventNotificationQueryFilter, CalendarEventParseRequest,

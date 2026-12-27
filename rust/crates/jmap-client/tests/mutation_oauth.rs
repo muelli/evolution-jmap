@@ -12,12 +12,12 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use base64::Engine as _;
-use jmap_client::Error;
-use jmap_client::oauth::{
+use jmap_blocking::Error;
+use jmap_blocking::oauth::{
     AuthorizationServer, ClientRegistrationRequest, PkceVerifier, discover, exchange_code,
     metadata_url, refresh_access_token, register_client,
 };
-use jmap_client::transport::{
+use jmap_blocking::transport::{
     CancelFlag, HttpMethod, HttpRequest, HttpResponse, Transport, TransportError,
 };
 use serde_json::json;

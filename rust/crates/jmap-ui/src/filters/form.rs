@@ -19,8 +19,7 @@ use jmap_proto::{Id, State};
 use crate::filters::io::{
     ActivationChange, ActivationTarget, Baseline, Loaded, SavePlan, ScriptWrite,
 };
-use crate::filters::rules::{Folder, MANAGED_SCRIPT_NAME};
-use crate::filters::script;
+use crate::filters::rules::{self, Folder, MANAGED_SCRIPT_NAME};
 
 /// The names under which a server keeps the script of its own vacation
 /// responder: `vacation` on Stalwart up to 1.1.1, `managed` on Stalwart
@@ -40,7 +39,8 @@ pub fn is_vacation_script(name: &str) -> bool {
 
 pub const NAME_EMPTY: &CStr = N_(c"Give the script a name.");
 pub const NO_SCRIPT_SELECTED: &CStr = N_(c"Select a script first.");
-pub const NAME_BAD_CHARS: &CStr = N_(c"A script name cannot contain a newline or NUL character.");
+pub const NAME_BAD_CHARS: &CStr =
+    N_(c"A script name cannot contain a line break, a tab or another control character.");
 pub const NAME_RESERVED: &CStr = N_(c"This name belongs to the vacation responder.");
 pub const NAME_TAKEN: &CStr = N_(c"Another script already has this name.");
 pub const NAME_TOO_LONG: &CStr = N_(c"This name is too long for this server.");
@@ -117,7 +117,7 @@ pub struct FiltersForm {
     /// Every mailbox of the account, for the folder combo of the rule
     /// dialog.
     folders: Vec<Folder>,
-    /// The server's `sieveExtensions`, for `script::generate_script`/`load`
+    /// The server's `sieveExtensions`, for [`rules::format`]
     /// and the rule dialog's action gating.
     extensions: Vec<String>,
     /// The script state of the load, for the `ifInState` of the save.
@@ -278,7 +278,9 @@ impl FiltersForm {
         // (D5's header, no rules) instead of the plain starter, so it opens
         // straight into rules mode rather than as flat text with no header.
         let text = if name == MANAGED_SCRIPT_NAME {
-            script::generate_script(&[], self.has_mailboxid())
+            rules::format(self.has_mailboxid())
+                .write(&[])
+                .map_err(rules::describe)?
         } else {
             NEW_SCRIPT_TEXT.to_owned()
         };
@@ -503,7 +505,7 @@ impl FiltersForm {
         if name.trim().is_empty() {
             return Err(NAME_EMPTY);
         }
-        if name.contains('\n') || name.contains('\0') {
+        if name.contains(|c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')) {
             return Err(NAME_BAD_CHARS);
         }
         if is_vacation_script(name) {
@@ -609,7 +611,7 @@ mod tests {
     #[test]
     fn a_load_keeps_its_folders_and_the_mailboxid_extension() {
         let folders = vec![Folder {
-            id: "m1".to_owned(),
+            id: Some("m1".to_owned()),
             name: "Inbox/Invoices".to_owned(),
         }];
         let form = FiltersForm::from_loaded(Loaded {
@@ -739,6 +741,18 @@ mod tests {
         assert_eq!(form.entries().len(), 1);
     }
 
+    /// RFC 9661 Section 2 lists these characters.
+    #[test]
+    fn a_name_with_a_character_that_servers_must_reject_is_refused() {
+        for bad in "\0\t\r\u{1b}\u{1f}\u{7f}\u{80}\u{85}\u{9f}\u{2028}\u{2029}".chars() {
+            let mut form = form(vec![script("a", "work", false)]);
+            let name = format!("a{bad}b");
+            assert_eq!(form.add(&name), Err(NAME_BAD_CHARS), "{name:?}");
+            assert_eq!(form.rename(0, &name), Err(NAME_BAD_CHARS), "{name:?}");
+        }
+        assert!(form(Vec::new()).add("Büro \u{200b}仕事").is_ok());
+    }
+
     #[test]
     fn add_stops_at_the_servers_script_count() {
         let mut form = form(vec![script("a", "one", false), script("b", "two", false)]);
@@ -772,12 +786,10 @@ mod tests {
             .add(crate::filters::rules::MANAGED_SCRIPT_NAME)
             .unwrap();
 
-        let expected = script::generate_script(&[], false);
+        let format = crate::filters::rules::format(false);
+        let expected = format.write(&[]).unwrap();
         assert_eq!(form.entries()[row].text, expected);
-        assert_eq!(
-            crate::filters::script::load(&expected, false),
-            Some(Vec::new())
-        );
+        assert_eq!(format.read(&expected), Ok(Vec::new()));
     }
 
     #[test]

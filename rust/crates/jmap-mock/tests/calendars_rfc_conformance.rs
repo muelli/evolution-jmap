@@ -274,3 +274,43 @@ fn calendar_event_notification_query_after_matches_exact_created_timestamp() {
         "Notification created at exact `after` timestamp MUST match filter per draft-ietf-jmap-calendars-33 §7.4.1"
     );
 }
+
+/// RFC 8984 has an event in at least one calendar at all times, so an update
+/// that leaves no calendar or names an unknown calendar fails.
+#[test]
+fn calendar_event_update_refuses_no_calendar_or_an_unknown_calendar() {
+    let server = MockServer::builder().start();
+    let client = Client::connect(server.origin(), Credentials::none()).unwrap();
+    let account_id = server.account_id();
+    let cal_id = client
+        .calendar_create(&account_id, &Calendar::new("Only"))
+        .unwrap()
+        .id
+        .unwrap();
+    let mut event = CalendarEvent::new();
+    event.version = Some("2.0".to_owned());
+    event.start = Some("2026-11-01T10:00:00".to_owned());
+    event.calendar_ids = Some([(cal_id.clone(), true)].into_iter().collect());
+    let id = client
+        .event_create(&account_id, &event)
+        .unwrap()
+        .id
+        .unwrap();
+
+    for patch in [
+        json!({ format!("calendarIds/{cal_id}"): null }),
+        json!({ "calendarIds": { "no-such-calendar": true } }),
+    ] {
+        match client.event_update(&account_id, &id, patch.clone()) {
+            Err(Error::Set(refusal)) => {
+                assert_eq!(refusal.error_type, "invalidProperties", "{patch}");
+            }
+            other => panic!("expected invalidProperties for {patch}, got {other:?}"),
+        }
+    }
+    let kept = client.event_get(&account_id, &[id]).unwrap().list;
+    assert_eq!(
+        kept[0].calendar_ids,
+        Some([(cal_id, true)].into_iter().collect())
+    );
+}

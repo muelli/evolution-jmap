@@ -23,17 +23,18 @@
 pub mod attachments;
 pub mod color;
 pub mod error;
+mod file_merge;
 pub mod freebusy;
 pub mod patch;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use jmap_client::{ChangeSet, Client, expect_updated};
+use jmap_client::{ChangeSet, Client, expect_destroyed, expect_updated};
 use jmap_ical::{
     creation_metadata, event_to_ical_with_attachments, ical_to_event, maps_recurrence_rule,
     maps_time_zone, prune_time_zones, read_occurrences, unstateable_until,
 };
-use jmap_object_sync::{ObjectKind, revision_of};
+use jmap_object_sync::{ObjectKind, SyncTag, revision_of};
 use jmap_proto::calendars::{
     CalendarEvent, CalendarEventQueryFilter, CalendarEventSetRequest, ParticipantIdentity,
     RecurrenceRule, calendar_event_set_error,
@@ -101,7 +102,7 @@ impl ObjectKind for Events {
     }
 
     fn complete(patch: &mut Map<String, Value>, current: &CalendarEvent, edited: &CalendarEvent) {
-        patch::diff_time_zones(patch, current, edited);
+        patch::complete(patch, current, edited);
     }
 
     /// A guest is a unit of its own, named by address, because the server sets
@@ -161,6 +162,58 @@ pub fn is_import(icalendar: &str) -> bool {
         Some(entry) => jmap_ical::event::entry_text(entry).eq_ignore_ascii_case("PUBLISH"),
         None => true,
     }
+}
+
+/// The values that the `X-JMAP-UID` lines of `icalendar` can have, for a fast first search.
+///
+/// Gives each value as written and without the TEXT escapes of RFC 5545 3.3.11, each also
+/// without white space at its ends. The caller confirms a match with a real parser.
+pub fn x_jmap_uid_values(icalendar: &str) -> Vec<String> {
+    let unfolded = icalendar
+        .replace("\r\n ", "")
+        .replace("\r\n\t", "")
+        .replace("\n ", "")
+        .replace("\n\t", "");
+    let mut values = Vec::new();
+    for line in unfolded.lines() {
+        let Some((name, rest)) = line.split_at_checked("X-JMAP-UID".len()) else {
+            continue;
+        };
+        if !name.eq_ignore_ascii_case("X-JMAP-UID") || !rest.starts_with([':', ';']) {
+            continue;
+        }
+        let Some((_, value)) = rest.split_once(':') else {
+            continue;
+        };
+        let value = value.trim_end_matches('\r');
+        let plain = unescaped_text(value);
+        for found in [value, &plain, value.trim(), plain.trim()] {
+            if !values.iter().any(|known| known == found) {
+                values.push(found.to_owned());
+            }
+        }
+    }
+    values
+}
+
+/// `value` without the TEXT escapes of RFC 5545 3.3.11.
+pub fn unescaped_text(value: &str) -> String {
+    let mut plain = String::with_capacity(value.len());
+    let mut chars = value.chars();
+    while let Some(c) = chars.next() {
+        match (c, chars.clone().next()) {
+            ('\\', Some('n' | 'N')) => {
+                plain.push('\n');
+                chars.next();
+            }
+            ('\\', Some(next @ ('\\' | ';' | ','))) => {
+                plain.push(next);
+                chars.next();
+            }
+            _ => plain.push(c),
+        }
+    }
+    plain
 }
 
 /// Returns `error` from a create, edit or delete as an [`Unscheduled`] refusal
@@ -283,18 +336,44 @@ fn organised_here(event: &CalendarEvent, own: &[String]) -> bool {
         event
             .organizer_calendar_address
             .as_deref()
-            .is_none_or(|organizer| own.contains(&organizer.to_ascii_lowercase()))
+            .is_none_or(|organizer| own.contains(&address_key(organizer)))
     })
 }
 
 /// Strips a leading `mailto:` scheme (case-insensitive), for a value that a
 /// JSCalendar member such as `sentBy` holds as a bare address (RFC 8984 §4.4.5).
-fn without_mailto(address: &str) -> &str {
-    if address.len() >= 7 && address[..7].eq_ignore_ascii_case("mailto:") {
-        &address[7..]
-    } else {
-        address
+pub fn without_mailto(address: &str) -> &str {
+    address
+        .split_at_checked("mailto:".len())
+        .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("mailto:"))
+        .map_or(address, |(_, rest)| rest)
+}
+
+/// The form of a calendar address to compare: lower case, with one spelling of
+/// the percent-encoding (RFC 3986 section 6.2.2). Never store it.
+///
+/// A reserved character such as `%40` stays encoded, so it cannot become a separator.
+fn address_key(address: &str) -> String {
+    let mut key = String::with_capacity(address.len());
+    let mut rest = address.as_bytes();
+    while let Some((&byte, tail)) = rest.split_first() {
+        rest = tail;
+        let octet = (byte == b'%')
+            .then(|| tail.get(..2))
+            .flatten()
+            .and_then(|digits| std::str::from_utf8(digits).ok())
+            .and_then(|digits| u8::from_str_radix(digits, 16).ok())
+            .filter(|octet| octet.is_ascii_alphanumeric() || b"-._~".contains(octet));
+        if let Some(octet) = octet {
+            key.push(octet.to_ascii_lowercase().into());
+            rest = &tail[2..];
+        } else if byte.is_ascii() {
+            key.push(byte.to_ascii_lowercase().into());
+        } else {
+            key.push_str(&format!("%{byte:02x}"));
+        }
     }
+    key
 }
 
 /// Whether a received `event` is an answer to an organizer that is not this account.
@@ -304,7 +383,7 @@ fn answers(event: &CalendarEvent, own: &[String]) -> bool {
     event
         .organizer_calendar_address
         .as_deref()
-        .is_some_and(|organizer| !own.is_empty() && !own.contains(&organizer.to_ascii_lowercase()))
+        .is_some_and(|organizer| !own.is_empty() && !own.contains(&address_key(organizer)))
 }
 
 /// The participant of `event` whose `calendarAddress` is one of `own`, with its id.
@@ -317,7 +396,7 @@ fn own_participant<'a>(event: &'a CalendarEvent, own: &[String]) -> Option<(&'a 
             participant
                 .get("calendarAddress")
                 .and_then(Value::as_str)
-                .filter(|address| own.contains(&address.to_ascii_lowercase()))
+                .filter(|address| own.contains(&address_key(address)))
                 .map(|_| (id.as_str(), participant))
         })
 }
@@ -442,6 +521,10 @@ impl CalSync {
     }
 
     /// [`CalSync::list_existing`], with `earlier`, the component that EDS shows now for an id.
+    ///
+    /// An event that does not parse is not in the list, unless `earlier` has a
+    /// component for it: then the list has that component, so EDS keeps it.
+    /// The returned tag names the event, so that the next delta asks for it again.
     pub fn list_existing_with_earlier(
         &self,
         earlier: &dyn Fn(&str) -> Option<String>,
@@ -452,12 +535,14 @@ impl CalSync {
             CalendarEventQueryFilter::in_calendar(self.calendar_id.clone()),
         )?;
         let response = self.client.event_get(&self.account_id, &ids)?;
-        let events = response
+        let mut events = response
             .list
             .iter()
             .map(|event| self.render_since(event, earlier))
             .collect::<Result<Vec<_>, _>>()?;
-        Ok((state, events))
+        let retry = jmap_object_sync::unparsed::<Events>(&ids, &response);
+        events.extend(kept_copies(&retry, earlier));
+        Ok((SyncTag { state, retry }.to_state(), events))
     }
 
     /// Returns one event by identifier (`load_component_sync`).
@@ -466,7 +551,7 @@ impl CalSync {
     /// identifier that it has. [`CalSync::get_changes`] reports an event that
     /// moved out as removed, so loads do not fail for it.
     ///
-    /// When no event has `uid` as its id, this loads the event of this calendar
+    /// When the server gives no event with `uid` as its id, this loads the event of this calendar
     /// with `uid` as its JSCalendar `uid`. Evolution looks up the event of an
     /// invitation mail by the iCalendar `UID` of the mail. The answer names the
     /// event by its id, and EDS keeps it under that id.
@@ -482,10 +567,12 @@ impl CalSync {
     ) -> Result<ComponentInfo, SyncError> {
         tracing::trace!(uid, "load_component_sync");
         let event = match self.fetch(uid) {
-            Err(SyncError::NotFound(_)) => {
-                let id = self
-                    .holding(uid)?
-                    .ok_or_else(|| SyncError::NotFound(uid.to_owned()))?;
+            // Stalwart and Cyrus do not name an iCalendar `UID` in `notFound`.
+            Err(
+                missing @ (SyncError::NotFound(_)
+                | SyncError::Client(jmap_client::Error::Protocol(_))),
+            ) => {
+                let id = self.holding(uid)?.ok_or(missing)?;
                 self.fetch(&id)?
             }
             fetched => fetched?,
@@ -554,8 +641,8 @@ impl CalSync {
     /// [`Itip::Received`] applies stricter rules, because the data comes from
     /// another person. The server schedules only the user's answer to an
     /// organizer that is known not to be this account. The change never sets the
-    /// organizer. A change to the guests or the organizer of a meeting that this
-    /// account organises fails with [`SyncError::OwnMeeting`].
+    /// organizer. A change to the guests or the organizer, or a removed date, of a
+    /// meeting that this account organises fails with [`SyncError::OwnMeeting`].
     pub fn save_component_with(
         &self,
         icalendar: &str,
@@ -755,6 +842,9 @@ impl CalSync {
         let (current, state) = self.fetch_with_state(uid)?;
         // With no base, the lines on the server are unknown.
         let kept_from = base.and_then(|base| ical_to_event(base.icalendar).ok());
+        let restated =
+            patch::with_restated_length(event, icalendar, [kept_from.as_ref(), Some(&current)]);
+        let event = restated.as_ref().unwrap_or(event);
         let lines_now = self.lines_after_save(uid, base, kept_from.as_ref(), event)?;
         let kept = match (&lines_now, &kept_from) {
             (Some((lines, _)), _) => Kept::Held(lines),
@@ -795,7 +885,10 @@ impl CalSync {
             Itip::Received { reply } => {
                 let own = self.own_addresses()?;
                 if organised_here(&current, &own) {
-                    if patch.iter().any(|(key, value)| names_guests(key, value)) {
+                    // A removed date is also a change for each guest.
+                    if excludes_occurrences(&current, event)
+                        || patch.iter().any(|(key, value)| names_guests(key, value))
+                    {
                         return Err(SyncError::OwnMeeting);
                     }
                     false
@@ -1004,12 +1097,12 @@ impl CalSync {
         }
     }
 
-    /// The calendar addresses of this account's participant identities, in lower case.
+    /// The calendar addresses of this account's participant identities, as [`address_key`]s.
     fn own_addresses(&self) -> Result<Vec<String>, SyncError> {
         Ok(self.own_identities()?.0)
     }
 
-    /// This account's own calendar addresses, and the address of the identity
+    /// The [`address_key`]s of this account's own addresses, and the address of the identity
     /// to state as `sentBy` when a save on this account answers for a guest
     /// whose address is not among them: the default identity's, or the first
     /// identity's if none is default.
@@ -1021,7 +1114,7 @@ impl CalSync {
                 let send_to = identity.send_to.iter().flat_map(|map| map.values());
                 identity.calendar_address.iter().chain(send_to)
             })
-            .map(|address| address.to_ascii_lowercase())
+            .map(|address| address_key(address))
             .collect();
         let address_of = |identity: &ParticipantIdentity| {
             identity
@@ -1050,10 +1143,14 @@ impl CalSync {
     ///
     /// Only this calendar: this calendar does not edit an event in a different
     /// calendar. Thus the create continues, and the server decides.
+    /// A `uid` that two events have names neither of them, so the create also continues.
     fn holding(&self, uid: &str) -> Result<Option<String>, SyncError> {
         let filter = CalendarEventQueryFilter::in_calendar(self.calendar_id.clone()).uid(uid);
         let ids = self.client.event_query(&self.account_id, filter)?.ids;
-        Ok(ids.into_iter().next().map(|id| id.to_string()))
+        Ok(match ids.as_slice() {
+            [id] => Some(id.to_string()),
+            _ => None,
+        })
     }
 
     /// Destroys an event (`remove_component_sync`).
@@ -1069,13 +1166,37 @@ impl CalSync {
     /// sends no CANCEL itself. RFC 5546 3.2.5 requires the CANCEL, and the EDS
     /// CalDAV backend also sends it (`Schedule-Reply`, RFC 6638 8.1, is for guests).
     pub fn remove_component_with(&self, uid: &str, itip: Itip) -> Result<(), SyncError> {
+        self.remove_read(uid, itip, true)
+    }
+
+    /// One try of [`CalSync::remove_component_with`]: read the event, then destroy it
+    /// with `ifInState` of the read (RFC 8620 5.3). On `stateMismatch` with `retry`, read again.
+    ///
+    /// The condition keeps an event that another client adds to a second calendar after the read.
+    fn remove_read(&self, uid: &str, itip: Itip, retry: bool) -> Result<(), SyncError> {
+        let received = matches!(itip, Itip::Received { .. });
+        let read = match self.fetch_with_state(uid) {
+            Ok(read) => Some(read),
+            Err(SyncError::NotFound(_)) if !received => None,
+            Err(error) if received || (itip == Itip::Suppress && self.server_schedules) => {
+                return Err(error);
+            }
+            // As before the condition: an event that does not read is destroyed with no condition.
+            Err(_) => None,
+        };
         let schedule = match itip {
-            Itip::Suppress if self.server_schedules => self.organises(uid)?,
+            Itip::Suppress if self.server_schedules => match &read {
+                Some((event, _)) => self.organises_event(event)?,
+                None => false,
+            },
             // A received CANCEL (RFC 5546 has no answer to it) or a declined
             // invitation, whose answer the calendar backend sent before.
             Itip::Received { .. } => {
                 let own = self.own_addresses()?;
-                if organised_here(&self.fetch(uid)?, &own) {
+                if read
+                    .as_ref()
+                    .is_some_and(|(event, _)| organised_here(event, &own))
+                {
                     return Err(SyncError::OwnMeeting);
                 }
                 false
@@ -1091,30 +1212,102 @@ impl CalSync {
             schedule,
             "removing calendar event"
         );
-        if let Err(error) =
-            self.client
-                .event_destroy_with_scheduling(&self.account_id, &Id::from(uid), schedule)
-        {
-            tracing::warn!(
-                account_id,
-                calendar_id,
-                uid,
-                %error,
-                "calendar event destroy failed"
-            );
-            return Err(refused(error, schedule, None, None));
+        let mut set =
+            SetRequest::<CalendarEvent>::new(self.account_id.clone()).destroy(Id::from(uid));
+        if let Some((event, state)) = read {
+            if let Some(left) = self.leave_other_calendars(uid, &event) {
+                return left;
+            }
+            set = set.if_in_state(state);
         }
-        Ok(())
+        let outcome = self
+            .client
+            .event_set_with_scheduling(&set, schedule)
+            .and_then(|response| expect_destroyed(&response, &Id::from(uid)));
+        match outcome {
+            Ok(()) => Ok(()),
+            // Another client changed an event after the read: it can be in a second calendar now.
+            Err(error) if retry && error.is_state_mismatch() => self.remove_read(uid, itip, false),
+            // RFC 8620 5.3: the event is gone already, as the user wanted. A
+            // local iCalendar UID of an event that the server holds stays an error.
+            Err(jmap_client::Error::Set(refusal))
+                if refusal.error_type == jmap_proto::error::set::NOT_FOUND
+                    && matches!(self.holding(uid), Ok(None)) =>
+            {
+                tracing::debug!(
+                    account_id,
+                    calendar_id,
+                    uid,
+                    "calendar event was gone already"
+                );
+                Ok(())
+            }
+            Err(error) => {
+                tracing::warn!(
+                    account_id,
+                    calendar_id,
+                    uid,
+                    %error,
+                    "calendar event destroy failed"
+                );
+                Err(refused(error, schedule, None, None))
+            }
+        }
     }
 
-    /// Whether this account organises the event `uid`. False when the server does not have it.
-    fn organises(&self, uid: &str) -> Result<bool, SyncError> {
-        let event = match self.fetch(uid) {
-            Ok(event) => event,
-            Err(SyncError::NotFound(_)) => return Ok(false),
-            Err(error) => return Err(error),
-        };
-        self.organises_event(&event)
+    /// Takes the event `uid` out of this calendar only, when another calendar
+    /// also holds it. `None` when no other calendar holds it in `event`, the read
+    /// of the caller: then the caller destroys the event.
+    fn leave_other_calendars(
+        &self,
+        uid: &str,
+        event: &CalendarEvent,
+    ) -> Option<Result<(), SyncError>> {
+        match self.leave_calendar_of(uid, event)? {
+            // Another client took the event out of the other calendar after
+            // the read, so the patch left it in no calendar. Read again.
+            Err(SyncError::Client(jmap_client::Error::Set(refusal)))
+                if refusal.error_type == jmap_proto::error::set::INVALID_PROPERTIES =>
+            {
+                match self.fetch(uid) {
+                    Ok(event) => self.leave_calendar_of(uid, &event),
+                    Err(SyncError::NotFound(_)) => None,
+                    // The other calendar can still hold the event: keep the refusal.
+                    Err(_) => Some(Err(SyncError::Client(jmap_client::Error::Set(refusal)))),
+                }
+            }
+            result => Some(result),
+        }
+    }
+
+    /// One patch of [`CalSync::leave_other_calendars`], from the read `event`.
+    fn leave_calendar_of(&self, uid: &str, event: &CalendarEvent) -> Option<Result<(), SyncError>> {
+        let calendar_ids = event.calendar_ids.as_ref()?;
+        if !calendar_ids
+            .iter()
+            .any(|(id, &held)| held && *id != self.calendar_id)
+        {
+            return None;
+        }
+        // Another client moved the event: it is not in this calendar now.
+        if calendar_ids.get(&self.calendar_id) != Some(&true) {
+            return Some(Ok(()));
+        }
+        let patch = serde_json::json!({ format!("calendarIds/{}", self.calendar_id): null });
+        Some(
+            self.client
+                .event_update(&self.account_id, &Id::from(uid), patch)
+                .map_err(|error| {
+                    tracing::warn!(
+                        account_id = self.account_id.as_str(),
+                        calendar_id = self.calendar_id.as_str(),
+                        uid,
+                        %error,
+                        "taking the event out of this calendar failed"
+                    );
+                    SyncError::from(error)
+                }),
+        )
     }
 
     /// Whether this account organises `event`.
@@ -1146,9 +1339,11 @@ impl CalSync {
         if self.client.is_session_stale() {
             self.client.refresh_session()?;
         }
+        let tag = SyncTag::parse(since);
         self.classify(
             self.client
-                .all_changes(&self.account_id, "CalendarEvent", since)?,
+                .all_changes(&self.account_id, "CalendarEvent", &tag.state)?,
+            &tag,
             earlier,
         )
     }
@@ -1158,10 +1353,12 @@ impl CalSync {
     fn classify(
         &self,
         delta: ChangeSet,
+        tag: &SyncTag,
         earlier: &dyn Fn(&str) -> Option<String>,
     ) -> Result<Changes, SyncError> {
         jmap_object_sync::classify::<Events, _, _>(
             delta,
+            &tag.retry,
             &self.calendar_id,
             |ids| self.client.event_get(&self.account_id, ids),
             |event| self.render_since(event, earlier),
@@ -1179,13 +1376,28 @@ impl CalSync {
             .client
             .event_get(&self.account_id, std::slice::from_ref(&id))?;
         let state = response.state.clone();
-        let event = response
-            .list
-            .into_iter()
-            .next()
+        let event = jmap_object_sync::only_object::<Events>(&id, response)?
             .ok_or_else(|| SyncError::NotFound(uid.to_owned()))?;
         Ok((event, state))
     }
+}
+
+/// The components that `earlier` has for the events in `unparsed`, as EDS shows them now.
+fn kept_copies(
+    unparsed: &BTreeSet<Id>,
+    earlier: &dyn Fn(&str) -> Option<String>,
+) -> Vec<ComponentInfo> {
+    unparsed
+        .iter()
+        .filter_map(|id| {
+            let icalendar = earlier(id.as_str())?;
+            Some(ComponentInfo {
+                uid: id.to_string(),
+                revision: revision_of(&icalendar),
+                icalendar,
+            })
+        })
+        .collect()
 }
 
 /// Why a create was refused because of its recurrence.
@@ -1251,7 +1463,9 @@ impl ComponentInfo {
         let uid = jmap_object_sync::id_of::<Events>(event)?.to_string();
         let resolved = attachments::download_attachments(client, account_id, event)?;
         let render = |event: &CalendarEvent| {
-            let icalendar = event_to_ical_with_attachments(event, &resolved);
+            // EDS keeps C strings, so a NUL becomes U+FFFD there. The revision must hash that same text.
+            let icalendar =
+                event_to_ical_with_attachments(event, &resolved).replace('\0', "\u{fffd}");
             tracing::trace!(uid = uid.as_str(), icalendar = %icalendar, "iCalendar text for EDS");
             Self {
                 revision: revision_of(&icalendar),
@@ -1339,6 +1553,16 @@ mod tests {
             &own
         ));
         assert!(!answers(&organised_by(None), &own));
+    }
+
+    #[test]
+    fn x_jmap_uid_values_reads_folded_and_escaped_lines() {
+        let text = "BEGIN:VEVENT\r\nUID:CE1\r\nx-jmap-uid:a\\;b\r\n \\,c\r\nX-JMAP-UIDS:no\r\n\
+                    X-JMAP-UID;X-A=1:d\r\nSUMMARY:X-JMAP-UID:no\r\nX-JMAP-UID: e\\n\r\nEND:VEVENT\r\n";
+        assert_eq!(
+            x_jmap_uid_values(text),
+            [r"a\;b\,c", "a;b,c", "d", r" e\n", " e\n", r"e\n", "e"].map(str::to_owned)
+        );
     }
 
     #[test]

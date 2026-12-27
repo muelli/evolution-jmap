@@ -45,27 +45,31 @@
 mod common;
 
 use std::collections::BTreeMap;
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
+use std::path::PathBuf;
+use std::process::Command;
 use std::ptr;
 
 use common::Account;
+use common::array::StringArray;
 use common::signals::{Context, emissions, watch};
 use common::sync_against;
 use eds_sys::compat::{summary_dup_uids, summary_free_uids};
 use eds_sys::{
     CAMEL_MESSAGE_DELETED, CamelFolder, CamelFolderClass, camel_folder_expunge_sync,
     camel_folder_get_folder_summary, camel_folder_get_message_count,
-    camel_folder_refresh_info_sync, camel_folder_summary_get, camel_folder_synchronize_sync,
+    camel_folder_refresh_info_sync, camel_folder_summary_get, camel_folder_summary_save,
+    camel_folder_synchronize_sync, camel_folder_transfer_messages_to_sync,
     camel_message_info_get_flags, camel_message_info_set_flags,
 };
 use gio_sys::{G_IO_ERROR_CANCELLED, g_cancellable_cancel, g_cancellable_new, g_io_error_quark};
-use glib_sys::{GError, GFALSE};
+use glib_sys::{GError, GFALSE, GTRUE};
 use gobject_sys::{g_object_unref, g_type_class_ref, g_type_class_unref};
 use jmap_client::{Client, Credentials};
 use jmap_mail::folder::folder_type;
 use jmap_mail::store::JmapStore;
 use jmap_mail_sync::{KeywordChange, Keywords, MailSync};
-use jmap_mock::{EmailSeed, MockServer};
+use jmap_mock::{EmailSeed, MockServer, MockServerBuilder};
 use jmap_proto::Id;
 use jmap_proto::mail::role;
 
@@ -95,6 +99,7 @@ struct Fixture {
     /// account. A dropped account leaves the folder pointing at nothing.
     _account: Account,
     inbox: *mut CamelFolder,
+    inbox_id: Id,
     archive_id: Id,
     /// The mailbox with the `trash` role, if the account has one.
     trash_id: Option<Id>,
@@ -104,18 +109,18 @@ struct Fixture {
 impl Fixture {
     /// An account with no trash mailbox: an expunge destroys.
     fn start() -> Self {
-        Self::seeded(false)
+        Self::seeded(false, MockServer::builder())
     }
 
     /// An account with a `trash` role mailbox: a delete moves into it.
     fn with_trash() -> Self {
-        Self::seeded(true)
+        Self::seeded(true, MockServer::builder())
     }
 
-    fn seeded(with_trash: bool) -> Self {
-        let server = MockServer::builder().start();
+    fn seeded(with_trash: bool, server: MockServerBuilder) -> Self {
+        let server = server.start();
         let account_id = server.account_id();
-        let (archive_id, trash_id, uids) = {
+        let (inbox_id, archive_id, trash_id, uids) = {
             let state = server.state();
             let mut state = state.lock().unwrap();
             let account = state.account_mut(&account_id).unwrap();
@@ -134,7 +139,7 @@ impl Fixture {
                     ))
                 })
                 .collect();
-            (archive_id, trash_id, uids)
+            (inbox_id, archive_id, trash_id, uids)
         };
 
         let account = Account::open();
@@ -157,10 +162,15 @@ impl Fixture {
             server,
             _account: account,
             inbox,
+            inbox_id,
             archive_id,
             trash_id,
             uids,
         }
+    }
+
+    fn inbox_id(&self) -> &Id {
+        &self.inbox_id
     }
 
     fn trash_id(&self) -> &Id {
@@ -203,6 +213,17 @@ impl Fixture {
     /// Marks a row the way Evolution's Delete key does.
     fn mark_deleted(&self, uid: &Id) {
         mark_deleted_in(self.inbox, uid);
+    }
+
+    /// Destroys a message on the server, as another client does.
+    fn destroy_elsewhere(&self, uid: &Id) {
+        let account_id = self.server.account_id();
+        let state = self.server.state();
+        let mut state = state.lock().unwrap();
+        let account = state.account_mut(&account_id).unwrap();
+        account
+            .emails
+            .transaction(|transaction| assert!(transaction.destroy(uid)));
     }
 
     /// Calls the vfunc through Camel's own wrapper. Evolution's "Expunge"
@@ -370,6 +391,40 @@ fn synchronize_of(folder: *mut CamelFolder, expunge: bool) -> Expunged {
         )
     };
     Expunged::new(ok, error)
+}
+
+fn refresh(folder: *mut CamelFolder) {
+    let mut error: *mut GError = ptr::null_mut();
+    // SAFETY: a live folder of ours, and an out-parameter that is writable
+    // and currently NULL.
+    let refreshed = unsafe { camel_folder_refresh_info_sync(folder, ptr::null_mut(), &mut error) };
+    assert_ne!(refreshed, GFALSE, "the folder would not refresh");
+}
+
+/// Writes the summary to disk.
+fn save_summary(folder: *mut CamelFolder) {
+    let mut error: *mut GError = ptr::null_mut();
+    // SAFETY: as above. The folder has a summary for all of its life.
+    let saved =
+        unsafe { camel_folder_summary_save(camel_folder_get_folder_summary(folder), &mut error) };
+    assert_ne!(saved, GFALSE, "the summary would not save");
+}
+
+/// The uids of the rows in the folder.
+fn listed(folder: *mut CamelFolder) -> Vec<String> {
+    // SAFETY: a live folder of ours. The caller of `summary_dup_uids` owns the
+    // array, and each slot is a NUL-terminated string.
+    unsafe {
+        let rows = summary_dup_uids(camel_folder_get_folder_summary(folder));
+        let uids = (0..(*rows).len)
+            .map(|index| {
+                let uid = (*rows).pdata.add(index as usize).read();
+                CStr::from_ptr(uid.cast()).to_string_lossy().into_owned()
+            })
+            .collect();
+        summary_free_uids(rows);
+        uids
+    }
 }
 
 fn rows_of(folder: *mut CamelFolder) -> u32 {
@@ -544,15 +599,7 @@ fn a_message_another_client_destroyed_takes_its_row_with_it() {
     // error here would alert the user about a message that does not exist.
     let fixture = Fixture::start();
     fixture.mark_deleted(fixture.uid());
-    {
-        let account_id = fixture.server.account_id();
-        let state = fixture.server.state();
-        let mut state = state.lock().unwrap();
-        let account = state.account_mut(&account_id).unwrap();
-        account
-            .emails
-            .transaction(|transaction| assert!(transaction.destroy(fixture.uid())));
-    }
+    fixture.destroy_elsewhere(fixture.uid());
 
     fixture.expunge().expect_ok();
 
@@ -561,6 +608,99 @@ fn a_message_another_client_destroyed_takes_its_row_with_it() {
         1,
         "the row of a message that is already gone should go too"
     );
+}
+
+/// A server can answer `notFound` for a message that it still lists. The next
+/// refresh then brings the row back.
+#[test]
+fn a_row_that_a_notfound_answer_expunged_comes_back_at_the_next_refresh() {
+    let server = MockServer::builder().email_update_always_not_found();
+    let fixture = Fixture::seeded(true, server);
+    fixture.mark_deleted(fixture.uid());
+
+    fixture.expunge().expect_ok();
+    assert_eq!(fixture.rows(), 1);
+
+    refresh(fixture.inbox);
+    assert!(
+        listed(fixture.inbox).contains(&fixture.uid().to_string()),
+        "the server still lists the message, but its row stayed away"
+    );
+}
+
+/// The same, with a kill after the expunge. A copy of the directory is what
+/// the disk holds at the kill.
+#[test]
+fn a_row_that_a_notfound_answer_expunged_comes_back_after_a_kill() {
+    let server = MockServer::builder().email_update_always_not_found();
+    let fixture = Fixture::seeded(true, server);
+    save_summary(fixture.inbox);
+    fixture.mark_deleted(fixture.uid());
+
+    fixture.expunge().expect_ok();
+    let mut killed = fixture._account.directory().into_os_string();
+    killed.push("-killed");
+    let killed = PathBuf::from(killed);
+    let _ = std::fs::remove_dir_all(&killed);
+    let copied = Command::new("cp")
+        .arg("-a")
+        .arg(fixture._account.directory())
+        .arg(&killed)
+        .status()
+        .expect("cp starts");
+    assert!(copied.success());
+
+    let restarted = Account::open_at(killed);
+    let client = Client::connect(fixture.server.origin(), Credentials::none()).expect("connected");
+    restarted.connect(MailSync::new(client, fixture.server.account_id()));
+    let inbox = Opened(open(&restarted, "Inbox"));
+    refresh(inbox.0);
+    assert!(
+        listed(inbox.0).contains(&fixture.uid().to_string()),
+        "the server still lists the message, but its row stayed away"
+    );
+}
+
+/// The expunge took the state of the folder. A start with no connection must
+/// still show the rows that are on disk.
+#[test]
+fn a_folder_opens_offline_after_a_notfound_answer_to_an_expunge() {
+    let fixture = Fixture::start();
+    save_summary(fixture.inbox);
+    fixture.destroy_elsewhere(fixture.uid());
+    fixture.mark_deleted(fixture.uid());
+    fixture.expunge().expect_ok();
+    save_summary(fixture.inbox);
+
+    let restarted = Account::open_at(fixture._account.directory());
+    restarted.set_online(false);
+    let inbox = Opened(open(&restarted, "Inbox"));
+    assert_eq!(listed(inbox.0), [fixture.second().to_string()]);
+}
+
+/// The same with a connection, and a server that refuses the listing. The
+/// folder still has no state, so the next refresh lists it in full.
+#[test]
+fn a_folder_opens_after_a_notfound_answer_when_the_server_refuses_the_listing() {
+    let fixture = Fixture::start();
+    save_summary(fixture.inbox);
+    fixture.destroy_elsewhere(fixture.uid());
+    fixture.mark_deleted(fixture.uid());
+    fixture.expunge().expect_ok();
+    save_summary(fixture.inbox);
+
+    let restarted = Account::open_at(fixture._account.directory());
+    restarted.connect(common::sync_against(&fixture.server));
+    fixture
+        .server
+        .fail_next_method_with_status("Email/query", 400);
+    let inbox = Opened(open(&restarted, "Inbox"));
+    assert_eq!(listed(inbox.0), [fixture.second().to_string()]);
+
+    let listings = common::calls_of(&fixture.server, "Email/query");
+    refresh(inbox.0);
+    assert_eq!(listed(inbox.0), [fixture.second().to_string()]);
+    assert!(common::calls_of(&fixture.server, "Email/query") > listings);
 }
 
 #[test]
@@ -811,6 +951,49 @@ fn expunging_the_trash_removes_every_message_in_it() {
     assert!(
         fixture.holds(fixture.uid()),
         "mail outside the trash is not touched"
+    );
+}
+
+#[test]
+fn an_emptied_trash_keeps_a_message_whose_move_out_of_it_waits() {
+    // The user moves a message out of the trash while offline, and empties
+    // the trash after the reconnect but before the queued move is sent.
+    let fixture = Fixture::with_trash();
+    let rescued = fixture.seed_into_trash("Rescued");
+    let trash = fixture.open_trash();
+    assert!(fixture._account.jmap().drop_connection());
+    let uids = StringArray::of(&[rescued.as_str()]);
+    let mut error: *mut GError = ptr::null_mut();
+    // SAFETY: two live folders of ours, a uid array that outlives the call,
+    // no out-parameter for the new uids, and a writable error that is NULL.
+    let queued = unsafe {
+        camel_folder_transfer_messages_to_sync(
+            trash.0,
+            uids.as_ptr(),
+            fixture.inbox,
+            GTRUE,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            &mut error,
+        )
+    };
+    Expunged::new(queued, error).expect_ok();
+    fixture.reconnect();
+
+    expunge_of(trash.0).expect_ok();
+
+    assert!(
+        fixture.holds(&rescued),
+        "Empty Trash destroyed a message whose move out of the trash still waits"
+    );
+    synchronize_of(trash.0, false).expect_ok();
+    assert_eq!(
+        fixture
+            .mailboxes_on_server(&rescued)
+            .keys()
+            .collect::<Vec<_>>(),
+        vec![fixture.inbox_id()],
+        "the queued move did not land after the emptied trash"
     );
 }
 

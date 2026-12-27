@@ -56,6 +56,7 @@ pub(crate) mod status_bar;
 pub mod subscriptions;
 pub(crate) mod tree_list;
 pub mod undo_delete;
+pub(crate) mod unicode;
 pub mod vacation;
 pub mod version_mix;
 pub mod widget;

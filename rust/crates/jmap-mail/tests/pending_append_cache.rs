@@ -66,7 +66,10 @@ fn a_stored_draft_reads_back_byte_for_byte() {
         "the draft was not stored"
     );
     assert_eq!(
-        store.load("jmap-local-m1").as_deref(),
+        store
+            .load("jmap-local-m1")
+            .expect("the store reads")
+            .as_deref(),
         Some(SOURCE),
         "the stored draft did not read back as it was written"
     );
@@ -78,7 +81,10 @@ fn a_uid_that_was_never_stored_is_a_miss() {
     let store = PendingAppendCache::open(scratch.as_str()).expect("a store in a fresh directory");
 
     assert!(
-        store.load("jmap-local-m1").is_none(),
+        store
+            .load("jmap-local-m1")
+            .expect("the store reads")
+            .is_none(),
         "an empty store answered with a draft"
     );
 }
@@ -92,9 +98,38 @@ fn removing_a_draft_makes_it_a_miss_again() {
     store.remove("jmap-local-m1");
 
     assert!(
-        store.load("jmap-local-m1").is_none(),
+        store
+            .load("jmap-local-m1")
+            .expect("the store reads")
+            .is_none(),
         "a removed draft was still served"
     );
+}
+
+/// The caller gives up on a miss, so a failed read must not look like one.
+#[test]
+fn an_entry_that_does_not_read_is_not_a_miss() {
+    let scratch = Scratch::new();
+    let store = PendingAppendCache::open(scratch.as_str()).expect("a store in a fresh directory");
+    assert!(store.store("jmap-local-m1", SOURCE));
+    let entry = fs::read_dir(scratch.path.join("pending-append"))
+        .expect("the entries")
+        .map(|bucket| bucket.expect("a bucket").path().join("jmap-local-m1"))
+        .find(|path| path.exists())
+        .expect("the stored entry");
+
+    fs::remove_file(&entry).expect("the entry goes");
+    // A link to itself fails to open with ELOOP, also for root.
+    std::os::unix::fs::symlink(&entry, &entry).expect("a link to itself");
+    assert!(
+        store.load("jmap-local-m1").is_err(),
+        "a failed read counted as a miss"
+    );
+
+    fs::remove_file(&entry).expect("the link goes");
+    fs::write(&entry, b"").expect("an empty entry");
+    let empty = store.load("jmap-local-m1").expect("an empty entry reads");
+    assert!(empty.is_none(), "an empty entry counted as a message");
 }
 
 /// Removing a key that was never stored is a defined no-op, the same
@@ -119,7 +154,10 @@ fn storing_a_uid_twice_replaces_the_entry() {
     assert!(store.store("jmap-local-m1", b"the first, shorter draft"));
     assert!(store.store("jmap-local-m1", SOURCE));
     assert_eq!(
-        store.load("jmap-local-m1").as_deref(),
+        store
+            .load("jmap-local-m1")
+            .expect("the store reads")
+            .as_deref(),
         Some(SOURCE),
         "the second store did not replace the first"
     );
@@ -140,7 +178,7 @@ fn a_uid_that_is_a_path_is_not_a_key() {
             "{hostile:?} was accepted as a store key"
         );
         assert!(
-            store.load(hostile).is_none(),
+            store.load(hostile).expect("the store reads").is_none(),
             "{hostile:?} was looked up as a store key"
         );
     }
@@ -168,7 +206,10 @@ fn two_stores_over_one_directory_share_their_entries() {
 
     assert!(first.store("jmap-local-m1", SOURCE));
     assert_eq!(
-        second.load("jmap-local-m1").as_deref(),
+        second
+            .load("jmap-local-m1")
+            .expect("the store reads")
+            .as_deref(),
         Some(SOURCE),
         "the second store did not see the first one's entry"
     );
@@ -192,12 +233,18 @@ fn an_entry_is_never_swept_even_after_a_wait() {
 
     let reader = PendingAppendCache::open(scratch.as_str()).expect("a store over the same one");
     assert_eq!(
-        reader.load("jmap-local-m2").as_deref(),
+        reader
+            .load("jmap-local-m2")
+            .expect("the store reads")
+            .as_deref(),
         Some(SOURCE),
         "the entry being opened was swept"
     );
     assert_eq!(
-        reader.load("jmap-local-m1").as_deref(),
+        reader
+            .load("jmap-local-m1")
+            .expect("the store reads")
+            .as_deref(),
         Some(SOURCE),
         "an entry past a `MessageCache`-style bound was swept, but this store disables expiry"
     );

@@ -17,6 +17,8 @@ use std::fmt::Display;
 
 use jmap_client::ChangeSet;
 use jmap_proto::methods::GetResponse;
+#[cfg(test)]
+use jmap_proto::methods::InvalidObject;
 use jmap_proto::{Id, State};
 use serde_json::{Map, Value};
 
@@ -98,7 +100,7 @@ fn units<K: ObjectKind + ?Sized>(patch: &Map<String, Value>, object: &K::Object)
 }
 
 /// Whether one unit holds the other: they are equal, or one is a pointer prefix of the other.
-fn overlaps(a: &str, b: &str) -> bool {
+pub fn overlaps(a: &str, b: &str) -> bool {
     let (short, long) = if a.len() <= b.len() { (a, b) } else { (b, a) };
     long.strip_prefix(short)
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
@@ -107,6 +109,24 @@ fn overlaps(a: &str, b: &str) -> bool {
 /// The top-level property that a patch path names.
 fn property(path: &str) -> &str {
     path.split('/').next().unwrap_or(path)
+}
+
+/// Removes from `patch` the text that only EDS changed.
+///
+/// `patch` compares the edit with the text of the server, and `from_shown` with
+/// that text as EDS gives it back. For a property where `patch` holds each entry
+/// of `from_shown`, the other entries are no edit. A different property stays whole.
+pub fn without_unedited_text(
+    mut patch: Map<String, Value>,
+    from_shown: &Map<String, Value>,
+) -> Map<String, Value> {
+    let differs: BTreeSet<&str> = from_shown
+        .iter()
+        .filter(|(path, value)| patch.get(*path) != Some(value))
+        .map(|(path, _)| property(path))
+        .collect();
+    patch.retain(|path, _| from_shown.contains_key(path) || differs.contains(property(path)));
+    patch
 }
 
 /// What a save does with a property that the user and a different client both
@@ -150,14 +170,73 @@ pub fn id_of<K: ObjectKind>(object: &K::Object) -> Result<&Id, jmap_client::Erro
     })
 }
 
-/// Whether `object` is filed in the collection `own`.
+/// The object of a `/get` for only `id`, or `None` when the server does not have it.
+///
+/// An answer that neither gives the object `id` nor names it as not found is a
+/// protocol error, not a missing object. Thus a save never overwrites the
+/// object on the server and never creates a copy.
+pub fn only_object<K: ObjectKind>(
+    id: &Id,
+    response: GetResponse<K::Object>,
+) -> Result<Option<K::Object>, jmap_client::Error> {
+    let found = response
+        .list
+        .into_iter()
+        .find(|object| K::id(object) == Some(id));
+    if found.is_some() {
+        return Ok(found);
+    }
+    match response.invalid.first() {
+        Some(bad) => Err(jmap_client::Error::Protocol(format!(
+            "{}/get for {id} returned {} that is not usable: {}",
+            K::TYPE,
+            K::A_NOUN,
+            bad.reason
+        ))),
+        None if response.not_found.contains(id) => Ok(None),
+        None => Err(jmap_client::Error::Protocol(format!(
+            "{}/get did not answer for {id}",
+            K::TYPE
+        ))),
+    }
+}
+
+/// The ids of `requested` that `response` neither gives as a usable object nor names as not found.
+///
+/// Each object that does not parse is one of them, also one without a usable
+/// `id`: its id is the one that the answer does not account for.
+pub fn unparsed<K: ObjectKind>(
+    requested: &[Id],
+    response: &GetResponse<K::Object>,
+) -> BTreeSet<Id> {
+    let answered: BTreeSet<&Id> = response
+        .list
+        .iter()
+        .filter_map(K::id)
+        .chain(&response.not_found)
+        .collect();
+    requested
+        .iter()
+        .filter(|id| !answered.contains(id))
+        .cloned()
+        .collect()
+}
+
+/// Whether `object` is filed in the collection `own`, or `None` when `object` does not tell.
 ///
 /// The membership property is a set (RFC 8620 §1.5), so a present member is
 /// always `true`. A `false` entry violates this. This refuses that entry, as
 /// `jmap-mail-sync`'s `messages_since` refuses the same `mailboxIds` violation.
 /// No reading of it is safe.
-pub fn holds<K: ObjectKind>(object: &K::Object, own: &Id) -> Result<bool, jmap_client::Error> {
-    match K::membership(object).and_then(|members| members.get(own).copied()) {
+///
+/// An object is always in at least one collection (RFC 9610 §3). Thus an
+/// object with no membership at all is a bad answer, not a move out of `own`.
+pub fn holds<K: ObjectKind>(
+    object: &K::Object,
+    own: &Id,
+) -> Result<Option<bool>, jmap_client::Error> {
+    let members = K::membership(object);
+    match members.and_then(|members| members.get(own).copied()) {
         Some(false) => Err(jmap_client::Error::Protocol(format!(
             "{}/get returned {} with a false-valued {} entry for {}",
             K::TYPE,
@@ -167,9 +246,96 @@ pub fn holds<K: ObjectKind>(object: &K::Object, own: &Id) -> Result<bool, jmap_c
             K::MEMBERSHIP,
             own
         ))),
-        Some(true) => Ok(true),
-        None => Ok(false),
+        Some(true) => Ok(Some(true)),
+        None => {
+            let elsewhere = members.is_some_and(|members| members.values().any(|&member| member));
+            Ok(elsewhere.then_some(false))
+        }
     }
+}
+
+/// The sync tag that EDS stores: the JMAP state, and the objects to ask for again.
+///
+/// An object that does not parse is left out of a refresh, but the state moves
+/// on. Thus no later delta names it while it stays unchanged on the server. The
+/// tag keeps its id, so that each refresh asks for it again until it parses or
+/// is gone. The tag holds the ids, so that EDS stores them with the state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyncTag {
+    /// The JMAP state of the collection.
+    pub state: State,
+    /// The objects that did not parse, to ask for at the next refresh.
+    pub retry: BTreeSet<Id>,
+}
+
+/// The start of a tag with ids to ask for again.
+///
+/// A server state that starts like this gets the mark and an empty id list, so it reads back unchanged.
+const RETRY_MARK: &str = "jmap-retry=";
+
+impl SyncTag {
+    /// A tag with no objects to ask for again.
+    pub fn new(state: State) -> Self {
+        Self {
+            state,
+            retry: BTreeSet::new(),
+        }
+    }
+
+    /// Reads a tag that [`SyncTag::to_state`] wrote. Other text is a plain state.
+    pub fn parse(tag: &State) -> Self {
+        let retry = tag
+            .as_str()
+            .strip_prefix(RETRY_MARK)
+            .and_then(|rest| rest.split_once(';'))
+            .and_then(|(ids, state)| {
+                if ids.is_empty() {
+                    return Some((BTreeSet::new(), state));
+                }
+                let ids: Option<BTreeSet<Id>> = ids
+                    .split(',')
+                    .map(|id| is_id(id).then(|| Id::from(id)))
+                    .collect();
+                Some((ids?, state))
+            });
+        match retry {
+            Some((retry, state)) => Self {
+                state: State::from(state),
+                retry,
+            },
+            None => Self::new(tag.clone()),
+        }
+    }
+
+    /// The text for EDS. With no object to ask for again, this is the plain state,
+    /// unless the state starts with the mark of a tag.
+    ///
+    /// An id that does not have the form of a JMAP id is left out, because the
+    /// tag cannot hold it. A server that sends such an id violates RFC 8620.
+    pub fn to_state(&self) -> State {
+        let ids: Vec<&str> = self
+            .retry
+            .iter()
+            .map(Id::as_str)
+            .filter(|id| is_id(id))
+            .collect();
+        if ids.is_empty() && !self.state.as_str().starts_with(RETRY_MARK) {
+            return self.state.clone();
+        }
+        State::from(format!(
+            "{RETRY_MARK}{};{}",
+            ids.join(","),
+            self.state.as_str()
+        ))
+    }
+}
+
+/// Whether `text` has the form of an id (RFC 8620 section 1.2).
+fn is_id(text: &str) -> bool {
+    (1..=255).contains(&text.len())
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 /// Turn a raw `/changes` delta into the two lists that the meta backend uses.
@@ -180,10 +346,17 @@ pub fn holds<K: ObjectKind>(object: &K::Object, own: &Id) -> Result<bool, jmap_c
 /// reported as removed. Otherwise, Evolution continues to show it.
 /// A **created** object that is not in `own` was never in it, so it is ignored.
 ///
+/// `retry` names the objects that were bad at an earlier refresh. They are
+/// loaded again, as updated objects. An object that does not parse, or that
+/// does not tell its collections, is in neither list, so that Evolution keeps
+/// its cached copy. Its id goes to the `retry` of the returned tag,
+/// [`Changes::new_state`] (see [`SyncTag`]).
+///
 /// [`jmap_client::Client::all_changes`] normalises the delta across pages,
 /// so no object is both a candidate and a removal. `get` loads the candidates.
 pub fn classify<K, I, E>(
     delta: ChangeSet,
+    retry: &BTreeSet<Id>,
     own: &Id,
     get: impl FnOnce(&[Id]) -> Result<GetResponse<K::Object>, jmap_client::Error>,
     render: impl Fn(&K::Object) -> Result<I, E>,
@@ -193,17 +366,34 @@ where
     E: From<jmap_client::Error>,
 {
     let mut removed: Vec<String> = delta.destroyed.iter().map(Id::to_string).collect();
-    let candidates: Vec<Id> = delta.created.union(&delta.updated).cloned().collect();
+    let retry: BTreeSet<&Id> = retry
+        .iter()
+        .filter(|id| !delta.destroyed.contains(*id))
+        .collect();
+    let candidates: Vec<Id> = delta
+        .created
+        .union(&delta.updated)
+        .chain(retry.iter().copied())
+        .collect::<BTreeSet<&Id>>()
+        .into_iter()
+        .cloned()
+        .collect();
+    let cached_maybe = |id: &Id| delta.updated.contains(id) || retry.contains(id);
     let mut changed = Vec::new();
+    let mut next_retry = BTreeSet::new();
 
     if !candidates.is_empty() {
         let response = get(&candidates)?;
         for object in &response.list {
             let id = id_of::<K>(object)?;
-            if holds::<K>(object, own)? {
-                changed.push(render(object)?);
-            } else if delta.updated.contains(id) {
-                removed.push(id.to_string());
+            match holds::<K>(object, own)? {
+                Some(true) => changed.push(render(object)?),
+                Some(false) if cached_maybe(id) => removed.push(id.to_string()),
+                Some(false) => {}
+                None => {
+                    tracing::warn!(id = id.as_str(), "a {} has no {}", K::NOUN, K::MEMBERSHIP);
+                    next_retry.insert(id.clone());
+                }
             }
         }
         // Destroyed between /changes and /get: report only an object that existed before.
@@ -211,13 +401,18 @@ where
             response
                 .not_found
                 .iter()
-                .filter(|id| delta.updated.contains(*id))
+                .filter(|id| cached_maybe(id))
                 .map(Id::to_string),
         );
+        next_retry.extend(unparsed::<K>(&candidates, &response));
     }
 
     Ok(Changes {
-        new_state: delta.new_state,
+        new_state: SyncTag {
+            state: delta.new_state,
+            retry: next_retry,
+        }
+        .to_state(),
         changed,
         removed,
     })
@@ -358,6 +553,24 @@ mod tests {
     }
 
     #[test]
+    fn text_that_only_eds_changed_leaves_the_patch() {
+        let patch = |value: Value| value.as_object().cloned().unwrap();
+        assert_eq!(
+            without_unedited_text(
+                patch(json!({"title": "a", "notes/n1/note": "b", "notes/n2/note": "c"})),
+                &patch(json!({"notes/n2/note": "c"})),
+            ),
+            patch(json!({"notes/n2/note": "c"}))
+        );
+        // The two patches describe the edit of `emails` in different ways.
+        let emails = patch(json!({"emails/e1/address": "a", "emails/e2": null}));
+        assert_eq!(
+            without_unedited_text(emails.clone(), &patch(json!({"emails/e1": null}))),
+            emails
+        );
+    }
+
+    #[test]
     fn the_default_unit_is_the_top_level_property() {
         let object = TestObject::default();
         assert_eq!(
@@ -393,8 +606,8 @@ mod tests {
             membership: Some(BTreeMap::from([(Id::new("other"), true)])),
             ..Default::default()
         };
-        assert!(holds::<TestKind>(&in_own, &own).unwrap());
-        assert!(!holds::<TestKind>(&elsewhere, &own).unwrap());
+        assert_eq!(holds::<TestKind>(&in_own, &own).unwrap(), Some(true));
+        assert_eq!(holds::<TestKind>(&elsewhere, &own).unwrap(), Some(false));
     }
 
     #[test]
@@ -411,12 +624,8 @@ mod tests {
     fn classify_loads_and_renders_a_created_candidate() {
         let own = Id::new("own");
         let created = Id::new("created");
-        let delta = ChangeSet {
-            new_state: State::new("2"),
-            created: BTreeSet::from([created.clone()]),
-            updated: BTreeSet::new(),
-            destroyed: BTreeSet::new(),
-        };
+        let mut delta = ChangeSet::new(State::new("2"));
+        delta.created.insert(created.clone());
         let object = TestObject {
             id: Some(created),
             membership: Some(BTreeMap::from([(own.clone(), true)])),
@@ -425,6 +634,7 @@ mod tests {
         let response = GetResponse::new(own.clone(), "2", [object]);
         let changes = classify::<TestKind, _, jmap_client::Error>(
             delta,
+            &BTreeSet::new(),
             &own,
             move |_ids| Ok(response),
             |_object| Ok("rendered".to_owned()),
@@ -437,16 +647,14 @@ mod tests {
     /// A delta with one created and one updated id, and a `/get` that finds neither.
     fn classify_with_nothing_found() -> Changes<String> {
         let own = Id::new("own");
-        let delta = ChangeSet {
-            new_state: State::new("2"),
-            created: BTreeSet::from([Id::new("created")]),
-            updated: BTreeSet::from([Id::new("updated")]),
-            destroyed: BTreeSet::new(),
-        };
+        let mut delta = ChangeSet::new(State::new("2"));
+        delta.created.insert(Id::new("created"));
+        delta.updated.insert(Id::new("updated"));
         let mut response = GetResponse::<TestObject>::new(own.clone(), "2", []);
         response.not_found = vec![Id::new("created"), Id::new("updated")];
         classify::<TestKind, _, jmap_client::Error>(
             delta,
+            &BTreeSet::new(),
             &own,
             move |_ids| Ok(response),
             |_object| Ok("rendered".to_owned()),
@@ -472,6 +680,232 @@ mod tests {
     fn classify_does_not_remove_a_created_object_that_get_does_not_find() {
         let changes = classify_with_nothing_found();
         assert_eq!(changes.removed, ["updated"]);
+    }
+
+    #[test]
+    fn a_tag_without_ids_is_the_plain_state() {
+        let tag = SyncTag::new(State::new("s1"));
+        assert_eq!(tag.to_state(), State::new("s1"));
+        assert_eq!(SyncTag::parse(&State::new("s1")), tag);
+    }
+
+    #[test]
+    fn a_tag_with_ids_reads_back() {
+        let tag = SyncTag {
+            state: State::new("s;1,x"),
+            retry: BTreeSet::from([Id::new("b"), Id::new("a-1_")]),
+        };
+        assert_eq!(tag.to_state(), State::new("jmap-retry=a-1_,b;s;1,x"));
+        assert_eq!(SyncTag::parse(&tag.to_state()), tag);
+    }
+
+    #[test]
+    fn a_tag_leaves_out_an_id_that_it_cannot_hold() {
+        let tag = SyncTag {
+            state: State::new("s"),
+            retry: BTreeSet::from([Id::new("a;b"), Id::new("c,d"), Id::new("ok")]),
+        };
+        assert_eq!(tag.to_state(), State::new("jmap-retry=ok;s"));
+        let only_bad = SyncTag {
+            state: State::new("s"),
+            retry: BTreeSet::from([Id::new("a b")]),
+        };
+        assert_eq!(only_bad.to_state(), State::new("s"));
+    }
+
+    /// A server state that starts like a tag reads back as that state (RFC 8620 section 5.1).
+    #[test]
+    fn a_server_state_that_looks_like_a_tag_reads_back() {
+        for text in [
+            "jmap-retry=C1;42",
+            "jmap-retry=;s",
+            "jmap-retry=",
+            "jmap-retry=a b;s",
+        ] {
+            let tag = SyncTag::new(State::new(text));
+            assert_eq!(SyncTag::parse(&tag.to_state()), tag, "{text}");
+            let with_ids = SyncTag {
+                state: State::new(text),
+                retry: BTreeSet::from([Id::new("a"), Id::new("a b")]),
+            };
+            let back = SyncTag::parse(&with_ids.to_state());
+            assert_eq!(back.state, with_ids.state, "{text}");
+            assert_eq!(back.retry, BTreeSet::from([Id::new("a")]), "{text}");
+            let only_bad = SyncTag {
+                state: State::new(text),
+                retry: BTreeSet::from([Id::new("a b")]),
+            };
+            assert_eq!(SyncTag::parse(&only_bad.to_state()), tag, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_tag_with_a_wrong_id_list_is_a_plain_state() {
+        for text in ["jmap-retry=a b;s", "jmap-retry=a", "jmap-retry=a,,b;s"] {
+            assert_eq!(SyncTag::parse(&State::new(text)).state, State::new(text));
+        }
+    }
+
+    /// An object that does not parse is in neither list, and the tag keeps it.
+    #[test]
+    fn classify_keeps_a_bad_object_for_the_next_refresh() {
+        let own = Id::new("own");
+        let mut delta = ChangeSet::new(State::new("2"));
+        delta.updated.insert(Id::new("bad"));
+        let mut response = GetResponse::<TestObject>::new(own.clone(), "2", []);
+        response.invalid = vec![InvalidObject::new(Some(Id::new("bad")), "property")];
+        let changes = classify::<TestKind, _, jmap_client::Error>(
+            delta,
+            &BTreeSet::new(),
+            &own,
+            move |_ids| Ok(response),
+            |_object| Ok("rendered".to_owned()),
+        )
+        .unwrap();
+        assert!(changes.changed.is_empty() && changes.removed.is_empty());
+        let tag = SyncTag::parse(&changes.new_state);
+        assert_eq!(tag.state, State::new("2"));
+        assert_eq!(tag.retry, BTreeSet::from([Id::new("bad")]));
+    }
+
+    /// A bad object without a usable id still goes to the tag, by the id that it was asked by.
+    #[test]
+    fn classify_keeps_a_bad_object_without_an_id_by_the_asked_id() {
+        let own = Id::new("own");
+        let mut delta = ChangeSet::new(State::new("2"));
+        delta.updated.insert(Id::new("bad"));
+        let mut response = GetResponse::<TestObject>::new(own.clone(), "2", []);
+        response.invalid = vec![InvalidObject::new(None, "property")];
+        let changes = classify::<TestKind, _, jmap_client::Error>(
+            delta,
+            &BTreeSet::new(),
+            &own,
+            move |_ids| Ok(response),
+            |_object| Ok("rendered".to_owned()),
+        )
+        .unwrap();
+        assert!(changes.changed.is_empty() && changes.removed.is_empty());
+        let tag = SyncTag::parse(&changes.new_state);
+        assert_eq!(tag.retry, BTreeSet::from([Id::new("bad")]));
+    }
+
+    /// An empty delta still loads the objects to ask for again, and only them.
+    #[test]
+    fn classify_asks_again_for_each_retry_id() {
+        let own = Id::new("own");
+        let delta = ChangeSet::new(State::new("3"));
+        let object = TestObject {
+            id: Some(Id::new("bad")),
+            membership: Some(BTreeMap::from([(own.clone(), true)])),
+            ..Default::default()
+        };
+        let response = GetResponse::new(own.clone(), "3", [object]);
+        let changes = classify::<TestKind, _, jmap_client::Error>(
+            delta,
+            &BTreeSet::from([Id::new("bad")]),
+            &own,
+            move |ids| {
+                assert_eq!(ids, [Id::new("bad")]);
+                Ok(response)
+            },
+            |_object| Ok("rendered".to_owned()),
+        )
+        .unwrap();
+        assert_eq!(changes.changed, ["rendered"]);
+        assert_eq!(changes.new_state, State::new("3"));
+    }
+
+    /// A retry id that the server no longer has, or that is in another collection, can be cached.
+    #[test]
+    fn classify_removes_a_retry_id_that_is_gone() {
+        let own = Id::new("own");
+        let mut response = GetResponse::<TestObject>::new(own.clone(), "3", []);
+        response.not_found = vec![Id::new("gone")];
+        let changes = classify::<TestKind, _, jmap_client::Error>(
+            ChangeSet::new(State::new("3")),
+            &BTreeSet::from([Id::new("gone")]),
+            &own,
+            move |_ids| Ok(response),
+            |_object| Ok("rendered".to_owned()),
+        )
+        .unwrap();
+        assert_eq!(changes.removed, ["gone"]);
+        assert_eq!(changes.new_state, State::new("3"));
+    }
+
+    #[test]
+    fn only_object_accepts_no_answer_about_another_id() {
+        let asked = Id::new("asked");
+        let answer = |id: &str| {
+            let object = TestObject {
+                id: Some(Id::new(id)),
+                ..Default::default()
+            };
+            GetResponse::new(Id::new("account"), "1", [object])
+        };
+        assert!(only_object::<TestKind>(&asked, answer("other")).is_err());
+        let gone = answer("other").with_not_found([asked.clone()]);
+        assert!(only_object::<TestKind>(&asked, gone).unwrap().is_none());
+        assert!(
+            only_object::<TestKind>(&asked, answer("asked"))
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    /// An object with no usable membership tells nothing about its collection.
+    #[test]
+    fn classify_keeps_an_object_with_unknown_membership_for_the_next_refresh() {
+        let own = Id::new("own");
+        for membership in [None, Some(BTreeMap::new())] {
+            let mut delta = ChangeSet::new(State::new("2"));
+            delta.created.insert(Id::new("created"));
+            delta.updated.insert(Id::new("updated"));
+            let objects = ["created", "retried", "updated"].map(|id| TestObject {
+                id: Some(Id::new(id)),
+                membership: membership.clone(),
+                ..Default::default()
+            });
+            let response = GetResponse::new(own.clone(), "2", objects);
+            let changes = classify::<TestKind, _, jmap_client::Error>(
+                delta,
+                &BTreeSet::from([Id::new("retried")]),
+                &own,
+                move |_ids| Ok(response),
+                |_object| Ok("rendered".to_owned()),
+            )
+            .unwrap();
+            assert!(changes.changed.is_empty(), "{:?}", changes.changed);
+            assert!(changes.removed.is_empty(), "{:?}", changes.removed);
+            assert_eq!(
+                SyncTag::parse(&changes.new_state).retry,
+                BTreeSet::from(["created", "retried", "updated"].map(Id::new))
+            );
+        }
+    }
+
+    #[test]
+    fn classify_removes_an_object_that_is_in_another_collection() {
+        let own = Id::new("own");
+        let mut delta = ChangeSet::new(State::new("2"));
+        delta.created.insert(Id::new("created"));
+        delta.updated.insert(Id::new("updated"));
+        let objects = ["created", "retried", "updated"].map(|id| TestObject {
+            id: Some(Id::new(id)),
+            membership: Some(BTreeMap::from([(Id::new("other"), true)])),
+            ..Default::default()
+        });
+        let response = GetResponse::new(own.clone(), "2", objects);
+        let changes = classify::<TestKind, _, jmap_client::Error>(
+            delta,
+            &BTreeSet::from([Id::new("retried")]),
+            &own,
+            move |_ids| Ok(response),
+            |_object| Ok("rendered".to_owned()),
+        )
+        .unwrap();
+        assert_eq!(changes.removed, ["retried", "updated"]);
+        assert_eq!(changes.new_state, State::new("2"));
     }
 
     #[test]

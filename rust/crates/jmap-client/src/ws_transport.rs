@@ -21,7 +21,10 @@ use jmap_proto::websocket::WebSocketRequest;
 
 use crate::concurrency::ConcurrencyLimiter;
 use crate::error::Error;
-use crate::eventsource::{EventSourceItem, EventSourceSubscription, SharedHeaders, expand_url};
+use crate::eventsource::{
+    EventSourceItem, EventSourceSubscription, EventSourceTimeouts, SharedHeaders, expand_url,
+};
+use crate::tls::RootCertificates;
 use crate::transport::CancelFlag;
 use crate::websocket::{
     SendRequestError, WebSocketConnectParams, WebSocketConnection, WebSocketKeepalive,
@@ -31,6 +34,7 @@ use crate::websocket::{
 
 /// Active transport mode for a JMAP client session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum TransportMode {
     /// Requests and push use the active RFC 8887 WebSocket connection.
     WebSocket,
@@ -71,6 +75,7 @@ impl Default for WebSocketTransportConfig {
 
 /// An event produced by [`UnifiedPushSubscription`].
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum UnifiedPushItem {
     /// A `StateChange` delivered over either the shared WebSocket or the
     /// fallback EventSource stream.
@@ -97,13 +102,14 @@ pub(crate) enum ApiCallAttempt {
 }
 
 #[derive(Clone, Default)]
-struct WsSessionInfo {
+pub(crate) struct WsSessionInfo {
     session_url: String,
     rebase_origin: Option<String>,
     ws_url: Option<String>,
     supports_push: bool,
     event_source_url: String,
     is_cyrus: bool,
+    cyrus_push_blocked: bool,
     max_concurrent_requests: Option<u64>,
     session_state: State,
 }
@@ -118,6 +124,7 @@ impl WsSessionInfo {
                 .accounts
                 .values()
                 .any(|acc| acc.account_capabilities.contains_key(CAPABILITY_CYRUS_MAIL));
+        self.cyrus_push_blocked = self.is_cyrus && !cyrus_push_is_safe(session);
 
         let cap = session.capabilities.get(CAPABILITY_WEBSOCKET);
         let raw_url = cap
@@ -134,6 +141,28 @@ impl WsSessionInfo {
             .and_then(|v| v.get("supportsPush"))
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
+    }
+}
+
+/// The non-standard capability where Cyrus names its product and version.
+const CAPABILITY_BACKEND_INFO: &str = "urn:ietf:params:jmap:core:backendInfo";
+
+/// Whether the Cyrus server of `session` releases the lock of the user while
+/// a push connection is open. Cyrus before 3.14 holds it, and every other call
+/// of that user waits (cyrus-imapd `fc9e1b2e9`).
+pub fn cyrus_push_is_safe(session: &Session) -> bool {
+    let Some(version) = session
+        .capabilities
+        .get(CAPABILITY_BACKEND_INFO)
+        .and_then(|info| info.pointer("/product/version"))
+        .and_then(|version| version.as_str())
+    else {
+        return false;
+    };
+    let mut numbers = version.split(['.', '-']).map(str::parse::<u32>);
+    match (numbers.next(), numbers.next()) {
+        (Some(Ok(major)), Some(Ok(minor))) => (major, minor) >= (3, 14),
+        _ => false,
     }
 }
 
@@ -180,6 +209,7 @@ struct WsTransportInner {
     authorization: RwLock<Option<String>>,
     config: RwLock<WebSocketTransportConfig>,
     keepalive: WebSocketKeepalive,
+    roots: RootCertificates,
     request_limiter: Arc<ConcurrencyLimiter>,
     max_size_request: Arc<AtomicU64>,
     connect_lock: Mutex<()>,
@@ -199,7 +229,7 @@ impl WsTransportInner {
             .unwrap_or_else(PoisonError::into_inner)
             .session_url
             .clone();
-        if crate::url::may_carry_credentials(&session_url, target_http_url) {
+        if crate::url::may_carry_push_credentials(&session_url, target_http_url) {
             self.authorization
                 .read()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -509,6 +539,7 @@ impl WsTransportInner {
                 on_state_change: Some(on_state_change),
                 on_close: Some(on_close),
                 cancel: cancel.cloned(),
+                roots: self.roots.clone(),
             }) {
                 Ok(conn) => Arc::new(conn),
                 Err(WsConnectFailure::Permanent { reason, error }) => {
@@ -581,7 +612,7 @@ impl WsTransportInner {
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        if !info.supports_push || info.is_cyrus {
+        if !info.supports_push || info.cyrus_push_blocked {
             return false;
         }
         let types = {
@@ -662,27 +693,34 @@ pub(crate) struct WsTransportManager {
     inner: Arc<WsTransportInner>,
 }
 
+impl WsSessionInfo {
+    /// The state before the first session document.
+    pub(crate) fn new(session_url: String, rebase_origin: Option<String>) -> Self {
+        Self {
+            session_url,
+            rebase_origin,
+            ..Self::default()
+        }
+    }
+}
+
 impl WsTransportManager {
     pub(crate) fn new(
-        session_url: String,
-        rebase_origin: Option<String>,
+        info: WsSessionInfo,
         authorization: Option<String>,
         config: WebSocketTransportConfig,
         keepalive: WebSocketKeepalive,
+        roots: RootCertificates,
         request_limiter: Arc<ConcurrencyLimiter>,
         max_size_request: Arc<AtomicU64>,
     ) -> Self {
-        let info = WsSessionInfo {
-            session_url,
-            rebase_origin,
-            ..WsSessionInfo::default()
-        };
         Self {
             inner: Arc::new(WsTransportInner {
                 session: RwLock::new(info),
                 authorization: RwLock::new(authorization),
                 config: RwLock::new(config),
                 keepalive,
+                roots,
                 request_limiter,
                 max_size_request,
                 connect_lock: Mutex::new(()),
@@ -1180,7 +1218,7 @@ fn run_push_supervisor(
             es_auth_version = current_auth_ver;
         }
 
-        if info.ws_url.is_none() || !info.supports_push || info.is_cyrus {
+        if info.ws_url.is_none() || !info.supports_push || info.cyrus_push_blocked {
             if !info.is_cyrus && fallback_es.is_none() {
                 fallback_es = start_fallback_eventsource(&inner, &info, data_types.as_deref());
                 es_auth_version = current_auth_ver;
@@ -1317,7 +1355,7 @@ fn start_fallback_eventsource(
     data_types: Option<&[String]>,
 ) -> Option<EventSourceSubscription> {
     let template = info.event_source_url.trim();
-    if template.is_empty() {
+    if template.is_empty() || info.is_cyrus {
         return None;
     }
     let ping_seconds = inner
@@ -1330,10 +1368,12 @@ fn start_fallback_eventsource(
         .unwrap_or_default();
     let url = expand_url(template, &type_refs, false, ping_seconds);
     let headers = SharedHeaders::new(auth_headers_for(inner, &url));
-    Some(EventSourceSubscription::start(
+    Some(EventSourceSubscription::start_with_roots(
         url,
         headers,
         CancelFlag::new(),
+        EventSourceTimeouts::default(),
+        inner.roots.clone(),
     ))
 }
 
@@ -1356,5 +1396,63 @@ fn poll_fallback_or_wait(
     } else {
         let guard = inner.state.lock().unwrap_or_else(PoisonError::into_inner);
         let _ = inner.wakeup.wait_timeout(guard, wait);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jmap_proto::session::Account;
+    use serde_json::json;
+
+    fn cyrus_session(version: Option<&str>) -> Session {
+        let mut session = Session::new("u", "https://x/api", "https://x/dl", "https://x/up", "s1")
+            .with_capability(CAPABILITY_CYRUS_MAIL, json!({}))
+            .with_account(
+                "u",
+                Account::new("u").with_capability(CAPABILITY_CYRUS_MAIL, json!({})),
+            );
+        if let Some(version) = version {
+            session = session.with_capability(
+                CAPABILITY_BACKEND_INFO,
+                json!({"product": {"name": "Cyrus JMAP", "version": version}}),
+            );
+        }
+        session
+    }
+
+    #[test]
+    fn cyrus_push_is_safe_from_3_14_on() {
+        for (version, safe) in [
+            ("3.14.0", true),
+            ("3.14.0-beta1", true),
+            ("3.15.0-alpha0-124-gf6f8c910d", true),
+            ("4.0", true),
+            ("3.13.8-650-g373ea661b", false),
+            ("3.12.5", false),
+            ("3", false),
+            ("unknown", false),
+        ] {
+            assert_eq!(
+                cyrus_push_is_safe(&cyrus_session(Some(version))),
+                safe,
+                "{version}"
+            );
+        }
+        assert!(!cyrus_push_is_safe(&cyrus_session(None)));
+    }
+
+    #[test]
+    fn push_is_blocked_only_on_a_cyrus_that_holds_its_lock() {
+        let mut info = WsSessionInfo::default();
+        info.update_from_session(&cyrus_session(Some("3.12.5")));
+        assert!(info.is_cyrus && info.cyrus_push_blocked);
+
+        info.update_from_session(&cyrus_session(Some("3.14.0")));
+        assert!(info.is_cyrus && !info.cyrus_push_blocked);
+
+        let plain = Session::new("u", "https://x/api", "https://x/dl", "https://x/up", "s1");
+        info.update_from_session(&plain);
+        assert!(!info.is_cyrus && !info.cyrus_push_blocked);
     }
 }

@@ -10,7 +10,7 @@
 
 use std::time::Duration;
 
-use jmap_client::{ClientBuilder, Credentials};
+use jmap_blocking::{ClientBuilder, Credentials};
 use jmap_mock::MockServer;
 use jmap_tracing_capture::capture;
 use tracing::Level;
@@ -26,9 +26,9 @@ fn field<'a>(captured: &'a Captured, name: &str) -> Vec<&'a str> {
 }
 
 struct FoundResolver;
-impl jmap_client::resolver::Resolver for FoundResolver {
-    fn lookup_srv(&self, _domain: &str) -> Option<jmap_client::resolver::SrvTarget> {
-        Some(jmap_client::resolver::SrvTarget {
+impl jmap_blocking::resolver::Resolver for FoundResolver {
+    fn lookup_srv(&self, _domain: &str) -> Option<jmap_blocking::resolver::SrvTarget> {
+        Some(jmap_blocking::resolver::SrvTarget {
             host: "srv-trace-check.invalid".to_owned(),
             port: 9999,
         })
@@ -36,8 +36,8 @@ impl jmap_client::resolver::Resolver for FoundResolver {
 }
 
 struct NoneResolver;
-impl jmap_client::resolver::Resolver for NoneResolver {
-    fn lookup_srv(&self, _domain: &str) -> Option<jmap_client::resolver::SrvTarget> {
+impl jmap_blocking::resolver::Resolver for NoneResolver {
+    fn lookup_srv(&self, _domain: &str) -> Option<jmap_blocking::resolver::SrvTarget> {
         None
     }
 }
@@ -100,7 +100,7 @@ fn connect_domain_traces_no_srv_target_and_the_fallback_to_the_bare_domain() {
 fn a_websocket_connect_traces_the_dial_target_and_its_resolved_address() {
     let server = MockServer::builder().with_websocket().start();
     let client =
-        jmap_client::Client::connect(server.origin(), Credentials::none()).expect("connect");
+        jmap_blocking::Client::connect(server.origin(), Credentials::none()).expect("connect");
 
     // The first call upgrades to a WebSocket connection on this thread, which
     // resolves the dial target before it opens the TCP socket.

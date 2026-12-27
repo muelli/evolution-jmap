@@ -59,11 +59,12 @@ use eds_sys::{
     e_source_authentication_get_type, e_source_authentication_set_host,
     e_source_authentication_set_method, e_source_authentication_set_port,
     e_source_authentication_set_user, e_source_backend_set_backend_name,
-    e_source_calendar_get_type, e_source_get_extension, e_source_resource_get_type,
-    e_source_resource_set_identity, e_source_security_get_type, e_source_security_set_method,
-    e_source_selectable_set_color, e_source_set_display_name,
+    e_source_calendar_get_type, e_source_dup_display_name, e_source_get_extension,
+    e_source_resource_get_type, e_source_resource_set_identity, e_source_security_get_type,
+    e_source_security_set_method, e_source_selectable_set_color, e_source_set_display_name,
 };
 use jmap_backend_core::error::cstring_lossy;
+use jmap_backend_core::marshal::take_string;
 use jmap_collection_sync::Setting;
 use jmap_collection_sync::child_source::{
     EXTENSION_AUTHENTICATION, EXTENSION_CALENDAR, EXTENSION_DATA_SOURCE, EXTENSION_RESOURCE,
@@ -147,9 +148,20 @@ unsafe fn write(source: *mut ESource, setting: &Setting) -> Result<(), Unwritabl
     match (setting.group, setting.key) {
         (EXTENSION_DATA_SOURCE, "DisplayName") => {
             // A property of the source, not of an extension: the name that
-            // Evolution shows in the sidebar.
-            // SAFETY: a live source, and the setter copies the string.
-            unsafe { e_source_set_display_name(source, value.as_ptr()) };
+            // Evolution shows in the sidebar. A display name that differs from
+            // the stored server name is the name of the user, so it stays.
+            let server_name = value.to_string_lossy();
+            // SAFETY: a live source. The getter returns a copy that `take_string`
+            // frees, and the setter copies the string.
+            unsafe {
+                let renamed_by_user = jmap_config::server_name::read(source).is_some_and(|known| {
+                    take_string(e_source_dup_display_name(source)).unwrap_or_default() != known
+                });
+                if !renamed_by_user {
+                    e_source_set_display_name(source, value.as_ptr());
+                }
+                jmap_config::server_name::write(source, &server_name);
+            }
         }
         // The one setting with a variable group, because the group *is* the
         // kind. An address book child has its backend name under

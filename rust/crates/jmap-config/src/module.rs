@@ -147,6 +147,7 @@ pub unsafe extern "C" fn load(type_module: *mut GTypeModule) {
         crate::oauth2::ensure_registered();
         crate::pending_delete::ensure_registered();
         crate::registry_version::ensure_registered();
+        crate::server_name::ensure_registered();
         crate::share_rights::ensure_registered();
     });
 }

@@ -15,7 +15,7 @@
 //
 // Only the part that needs a session bus is a test double.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ffi::CString;
 use std::ptr;
 
@@ -24,13 +24,14 @@ use eds_sys::{
     e_source_authentication_get_host, e_source_authentication_get_port,
     e_source_authentication_get_type, e_source_get_display_name, e_source_get_extension,
     e_source_has_extension, e_source_new_with_uid, e_source_selectable_dup_color,
-    e_source_selectable_set_color,
+    e_source_selectable_set_color, e_source_set_display_name,
 };
 use glib_sys::GFALSE;
 use gobject_sys::{GObject, g_object_ref, g_object_unref};
 use jmap_backend_collection::authenticate::Login;
 use jmap_backend_collection::collection_source::Server;
 use jmap_backend_collection::fan_out::{Adopted, Populated, adopt, apply_fanout, fan_out};
+use jmap_backend_collection::follow_push::Watch;
 use jmap_backend_collection::resource_id::resource_id_of;
 use jmap_backend_core::source::ConnectTarget;
 use jmap_client::Credentials;
@@ -109,6 +110,12 @@ struct Collection {
     /// The colours of the calendars, task lists and memo lists of other
     /// accounts, as the registry has them.
     other_colors: Vec<String>,
+    /// The watch of each `follow` call, and the order of that call.
+    followed: RefCell<Vec<Watch>>,
+    /// The number of local creates and deletes of a collection so far.
+    local_changes: Cell<u64>,
+    /// When true, a local create starts while the fan-out lists the children.
+    create_while_listing: bool,
 }
 
 impl Collection {
@@ -215,6 +222,9 @@ unsafe impl jmap_backend_collection::fan_out::Collection for Collection {
 
     fn existing_children(&self) -> Vec<*mut ESource> {
         self.calls.borrow_mut().push("existing_children");
+        if self.create_while_listing {
+            self.local_changes.set(self.local_changes.get() + 1);
+        }
         self.existing.iter().map(Source::dup).collect()
     }
 
@@ -241,6 +251,20 @@ unsafe impl jmap_backend_collection::fan_out::Collection for Collection {
         self.remote_deletable
             .borrow_mut()
             .push((resource_id, deletable));
+    }
+
+    fn local_change_mark(&self) -> u64 {
+        self.local_changes.get()
+    }
+
+    fn local_change_since(&self, mark: u64) -> bool {
+        self.local_changes.get() != mark
+    }
+
+    fn follow(&self, client: jmap_client::Client, watch: Watch) {
+        self.calls.borrow_mut().push("follow");
+        drop(client);
+        self.followed.borrow_mut().push(watch);
     }
 }
 
@@ -539,6 +563,138 @@ fn an_address_book_gets_no_colour() {
 fn display_name(source: *mut ESource) -> Option<String> {
     // SAFETY: a live source. The source owns the name that it returns.
     unsafe { jmap_backend_core::marshal::read_string(e_source_get_display_name(source)) }
+}
+
+/// Sets the display name of `source`, as the calendar properties dialog of
+/// Evolution does.
+fn rename(source: *mut ESource, name: &str) {
+    let name = CString::new(name).expect("no NUL in a test name");
+    // SAFETY: a live source, and the setter copies the string.
+    unsafe { e_source_set_display_name(source, name.as_ptr()) };
+}
+
+fn named(id: &str, name: &str) -> Resource {
+    Resource {
+        name: name.to_owned(),
+        ..resource(id)
+    }
+}
+
+#[test]
+fn a_name_that_the_user_gave_a_calendar_stays_after_the_next_fan_out() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let collection = Collection::default();
+    // SAFETY: the collection satisfies the trait's contract.
+    let first = unsafe {
+        apply_fanout(
+            &collection,
+            &calendar_fanout(vec![named("c1", "Personal")]),
+            &connection(),
+            false,
+        )
+    };
+    let child = collection.child(&first.children[0]);
+    assert_eq!(display_name(child).as_deref(), Some("Personal"));
+
+    // The account lets the user rename a child. No server call sends the name.
+    rename(child, "Family");
+    // SAFETY: as above.
+    unsafe {
+        apply_fanout(
+            &collection,
+            &calendar_fanout(vec![named("c1", "Personal")]),
+            &connection(),
+            false,
+        )
+    };
+    assert_eq!(
+        display_name(child).as_deref(),
+        Some("Family"),
+        "a fan-out wrote the server name over the name of the user"
+    );
+
+    // A rename by another client also does not replace the name of the user.
+    // SAFETY: as above.
+    unsafe {
+        apply_fanout(
+            &collection,
+            &calendar_fanout(vec![named("c1", "Home")]),
+            &connection(),
+            false,
+        )
+    };
+    assert_eq!(display_name(child).as_deref(), Some("Family"));
+}
+
+#[test]
+fn a_calendar_that_the_user_did_not_rename_takes_the_new_server_name() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let collection = Collection::default();
+    // SAFETY: the collection satisfies the trait's contract.
+    let first = unsafe {
+        apply_fanout(
+            &collection,
+            &calendar_fanout(vec![named("c1", "Personal")]),
+            &connection(),
+            false,
+        )
+    };
+    let child = collection.child(&first.children[0]);
+    // SAFETY: as above.
+    unsafe {
+        apply_fanout(
+            &collection,
+            &calendar_fanout(vec![named("c1", "Home")]),
+            &connection(),
+            false,
+        )
+    };
+    assert_eq!(display_name(child).as_deref(), Some("Home"));
+}
+
+#[test]
+fn a_name_that_the_user_gave_an_address_book_from_the_cache_stays() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let resource_id = ChildKind::AddressBook.resource_id(&Id::new("b1"));
+    let collection = Collection {
+        cached: vec![(resource_id, written_child(ChildKind::AddressBook, "b1"))],
+        ..Collection::default()
+    };
+    let fanout = fanout_of(vec![named("b1", "Friends")]);
+    // SAFETY: the collection satisfies the trait's contract.
+    unsafe { apply_fanout(&collection, &fanout, &connection(), false) };
+    let child = collection.cached[0].1.0;
+    assert_eq!(display_name(child).as_deref(), Some("Friends"));
+
+    rename(child, "Old friends");
+    // SAFETY: as above.
+    unsafe { apply_fanout(&collection, &fanout, &connection(), false) };
+    assert_eq!(display_name(child).as_deref(), Some("Old friends"));
+}
+
+#[test]
+fn a_fan_out_gives_its_client_to_the_push_follower_after_the_children() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    with_timeout(|| {
+        // The list of collections follows push only when each successful
+        // fan-out hands over its client. It does so last: a push can then only
+        // start a new fan-out, never interrupt this one.
+        let server = MockServer::builder().start();
+        with_account(&server, |account| {
+            account.seed_calendar("Work", true);
+        });
+
+        let collection = Collection::default();
+        // SAFETY: the collection satisfies the trait's contract.
+        unsafe { fan_out(&collection, &login(server.origin(), Parts::ALL)) }
+            .expect("the mock answers every listing the fan-out sends");
+
+        let followed = collection.followed.borrow();
+        assert_eq!(followed.len(), 1, "one fan-out, one hand-over");
+        assert_eq!(followed[0].accounts, vec![Id::new(DEFAULT_ACCOUNT_ID)]);
+        assert_eq!(followed[0].types, vec!["AddressBook", "Calendar"]);
+        assert_eq!(collection.calls.borrow().last(), Some(&"follow"));
+    });
 }
 
 #[test]
@@ -970,6 +1126,47 @@ fn the_children_the_login_no_longer_warrants_are_removed() {
             attempted,
             [ChildKind::AddressBook.resource_id(&Id::new("AB2"))],
             "the child whose collection the server still lists must stay"
+        );
+    });
+}
+
+#[test]
+fn a_fan_out_removes_no_child_when_a_local_create_started_after_its_discovery() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    with_timeout(|| {
+        // The server listing of this fan-out is older than a collection that a
+        // local create made. The child of that create is not in the listing,
+        // but the fan-out must not remove it. The next fan-out removes what is
+        // really obsolete.
+        let server = MockServer::builder().start();
+        with_account(&server, |account| {
+            account.seed_address_book("Personal", true);
+        });
+        let attempted = |create_while_listing: bool| {
+            let collection = Collection {
+                existing: vec![written_child(ChildKind::AddressBook, "NEW")],
+                create_while_listing,
+                ..Collection::default()
+            };
+            // SAFETY: the collection satisfies the trait's contract.
+            let report = unsafe { fan_out(&collection, &login(server.origin(), Parts::ALL)) }
+                .expect("the mock answers every listing the fan-out sends");
+            report
+                .not_removed
+                .iter()
+                .map(|failure| failure.resource_id.clone())
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(
+            attempted(false),
+            [ChildKind::AddressBook.resource_id(&Id::new("NEW"))],
+            "with no local change, a child that the server does not list goes"
+        );
+        assert_eq!(
+            attempted(true),
+            Vec::<String>::new(),
+            "a child of a local create that the listing cannot know stays"
         );
     });
 }

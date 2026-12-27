@@ -33,6 +33,7 @@ use jmap_backend_core::subclass::register_static;
 use jmap_backend_core::test_module;
 use jmap_config::oauth2::EXTENSION_NAME;
 use jmap_config::pending_delete::EXTENSION_NAME as PENDING_DELETE;
+use jmap_config::server_name::EXTENSION_NAME as SERVER_NAME;
 use jmap_config::share_rights::EXTENSION_NAME as SHARE_RIGHTS;
 
 mod common;
@@ -108,6 +109,12 @@ fn the_module_load_registers_the_oauth2_extension_type() {
         assert!(
             !share.is_null(),
             "e_module_load did not register the [JMAP Share Rights] extension type"
+        );
+        // SAFETY: as above. The module load also registers the server-name type.
+        let server_name = unsafe { e_source_get_extension(source, SERVER_NAME.as_ptr()) };
+        assert!(
+            !server_name.is_null(),
+            "e_module_load did not register the [JMAP Server Name] extension type"
         );
 
         // SAFETY: a live source that this test created.

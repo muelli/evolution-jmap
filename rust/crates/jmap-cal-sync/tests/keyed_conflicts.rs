@@ -3,7 +3,7 @@
 
 //! A save with a base copy compares the entries of a keyed map one at a time.
 //!
-//! A guest, a conference or a link that only a different client changed after
+//! A guest, a conference, a link or an occurrence that only a different client changed after
 //! the base copy keeps the server's value. An edit of one entry does not
 //! revert, delete or block the other entries.
 
@@ -292,4 +292,158 @@ fn a_conference_that_a_different_client_moved_stays_when_the_user_moves_a_differ
     let stored = fixture.event(&id).virtual_locations.unwrap_or_default();
     assert_eq!(stored["v1"]["uri"], "https://meet.example.com/new");
     assert_eq!(stored["v2"]["uri"], "https://meet.example.com/moved");
+}
+
+/// Seeds a daily "Standup" whose occurrence on 2026-01-20 has its own title,
+/// and returns its id and the iCalendar that a load gives.
+fn series_with_one_override(fixture: &Fixture) -> (Id, String) {
+    let id = fixture.seed(&fixture.ours, "Standup", "2026-01-15T09:00:00");
+    fixture.patch(
+        &id,
+        json!({
+            "recurrenceRule": {"@type": "RecurrenceRule", "frequency": "daily"},
+            "recurrenceOverrides": {"2026-01-20T09:00:00": {"title": "Review"}},
+        }),
+    );
+    let icalendar = fixture
+        .sync()
+        .load_component(id.as_str())
+        .unwrap()
+        .icalendar;
+    assert!(icalendar.contains("SUMMARY:Review"), "{icalendar}");
+    (id, icalendar)
+}
+
+#[test]
+fn an_occurrence_that_a_different_client_renamed_stays_when_the_user_deletes_a_different_one() {
+    for on_conflict in [OnConflict::KeepLocal, OnConflict::Fail] {
+        let fixture = Fixture::start();
+        let (id, loaded) = series_with_one_override(&fixture);
+        fixture.patch(
+            &id,
+            json!({"recurrenceOverrides/2026-01-20T09:00:00/title": "Retro"}),
+        );
+
+        // The series comes first; the EXDATE goes on it alone.
+        let edited = loaded.replacen(
+            "END:VEVENT\r\n",
+            "EXDATE:20260116T090000Z\r\nEND:VEVENT\r\n",
+            1,
+        );
+        save(&fixture, &id, &edited, &loaded, on_conflict).unwrap();
+
+        let overrides = fixture.event(&id).recurrence_overrides.unwrap_or_default();
+        assert_eq!(
+            overrides.get("2026-01-16T09:00:00"),
+            Some(&json!({"excluded": true})),
+            "{on_conflict:?}: {overrides:?}"
+        );
+        assert_eq!(
+            overrides["2026-01-20T09:00:00"]["title"], "Retro",
+            "{on_conflict:?}: the title of a different client is lost"
+        );
+    }
+}
+
+#[test]
+fn an_occurrence_that_a_different_client_deleted_stays_deleted_when_the_user_deletes_a_different_one()
+ {
+    for on_conflict in [OnConflict::KeepLocal, OnConflict::Fail] {
+        let fixture = Fixture::start();
+        let id = fixture.seed(&fixture.ours, "Standup", "2026-01-15T09:00:00");
+        fixture.patch(
+            &id,
+            json!({"recurrenceRule": {"@type": "RecurrenceRule", "frequency": "daily"}}),
+        );
+        let loaded = fixture
+            .sync()
+            .load_component(id.as_str())
+            .unwrap()
+            .icalendar;
+        fixture.patch(
+            &id,
+            json!({"recurrenceOverrides": {"2026-01-20T09:00:00": {"excluded": true}}}),
+        );
+
+        let edited = loaded.replacen(
+            "END:VEVENT\r\n",
+            "EXDATE:20260116T090000Z\r\nEND:VEVENT\r\n",
+            1,
+        );
+        save(&fixture, &id, &edited, &loaded, on_conflict).unwrap();
+
+        let overrides = fixture.event(&id).recurrence_overrides.unwrap_or_default();
+        for date in ["2026-01-16T09:00:00", "2026-01-20T09:00:00"] {
+            assert_eq!(
+                overrides.get(date),
+                Some(&json!({"excluded": true})),
+                "{on_conflict:?} {date}: {overrides:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn keep_server_keeps_the_occurrence_of_a_different_client_and_still_deletes_the_users_one() {
+    let fixture = Fixture::start();
+    let (id, loaded) = series_with_one_override(&fixture);
+    fixture.patch(
+        &id,
+        json!({"recurrenceOverrides/2026-01-20T09:00:00/title": "Retro"}),
+    );
+
+    let edited = loaded
+        .replace("SUMMARY:Review", "SUMMARY:Planning")
+        .replacen(
+            "END:VEVENT\r\n",
+            "EXDATE:20260116T090000Z\r\nEND:VEVENT\r\n",
+            1,
+        );
+    save(&fixture, &id, &edited, &loaded, OnConflict::KeepServer).unwrap();
+
+    let overrides = fixture.event(&id).recurrence_overrides.unwrap_or_default();
+    assert_eq!(overrides["2026-01-20T09:00:00"]["title"], "Retro");
+    assert_eq!(
+        overrides.get("2026-01-16T09:00:00"),
+        Some(&json!({"excluded": true})),
+        "{overrides:?}"
+    );
+}
+
+fn reminder(offset: &str) -> Value {
+    json!({
+        "@type": "Alert",
+        "trigger": {"@type": "OffsetTrigger", "offset": offset},
+        "action": "display",
+    })
+}
+
+#[test]
+fn a_reminder_that_a_different_client_added_stays_when_the_user_changes_a_different_one() {
+    for on_conflict in [OnConflict::KeepLocal, OnConflict::Fail] {
+        let fixture = Fixture::start();
+        let id = fixture.seed(&fixture.ours, "Standup", "2026-01-15T09:00:00");
+        fixture.patch(&id, json!({"alerts": {"k1": reminder("-PT15M")}}));
+        let loaded = fixture
+            .sync()
+            .load_component(id.as_str())
+            .unwrap()
+            .icalendar;
+        fixture.patch(&id, json!({"alerts/k2": reminder("-PT2H")}));
+
+        let edited = loaded.replace("TRIGGER:-PT15M", "TRIGGER:-PT1H");
+        assert_ne!(edited, loaded);
+        save(&fixture, &id, &edited, &loaded, on_conflict).unwrap();
+
+        let alerts = fixture.event(&id).alerts.unwrap_or_default();
+        assert_eq!(
+            alerts["k1"]["trigger"]["offset"], "-PT1H",
+            "{on_conflict:?}"
+        );
+        assert_eq!(
+            alerts.get("k2"),
+            Some(&reminder("-PT2H")),
+            "{on_conflict:?}: the reminder of a different client is lost: {alerts:?}"
+        );
+    }
 }

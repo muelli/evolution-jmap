@@ -36,6 +36,9 @@
 //! failure for one message tells nothing about the next message.
 //!
 //! A message that another client destroyed is not a failure. Its row is removed.
+//! A server can also answer `notFound` for a message that it still lists. Thus
+//! the walk first forgets the state of the folder (`forget_saved_state`). The
+//! next refresh lists the mailbox in full and brings such a row back.
 //!
 //! ## Row removal
 //!
@@ -62,8 +65,8 @@
 //! [`crate::transfer`] also sets this mark, to hide the source row of a
 //! queued move while it waits for its own walk. Such a row still has a
 //! [`crate::message_info::pending_filing`]; this walk's work list skips it,
-//! so "Expunge" or "Empty Trash" never destroys a message that is only
-//! mid-move.
+//! also in the trash, so "Expunge" or "Empty Trash" never destroys a message
+//! that is only mid-move.
 
 use std::ffi::{CStr, CString};
 
@@ -71,7 +74,7 @@ use eds_sys::compat::{summary_dup_uids, summary_free_uids};
 use eds_sys::{
     CAMEL_MESSAGE_DELETED, CamelFolder, CamelFolderClass, CamelFolderSummary, camel_folder_changed,
     camel_folder_get_folder_summary, camel_folder_get_full_name, camel_folder_summary_get,
-    camel_folder_summary_remove_uid, camel_message_info_get_flags,
+    camel_message_info_get_flags,
 };
 use gio_sys::GCancellable;
 use glib_sys::{GError, GFALSE, GTRUE, gboolean, gchar};
@@ -87,6 +90,8 @@ use crate::changes::Changes;
 use crate::connect::StoreError;
 use crate::folder::{JmapFolder, parent_store};
 use crate::message_info::pending_filing;
+use crate::refresh::{Origin, forget_saved_state, settle_origin};
+use crate::summary::remove_settled_row;
 
 /// Installs the folder's expunge vfunc on a class whose first member is a
 /// `CamelFolderClass`.
@@ -168,14 +173,16 @@ pub(crate) unsafe fn expunge_folder(
         // SAFETY: as above.
         return Err(StoreError::NoFolder(unsafe { name_of(folder) }));
     }
+    // SAFETY: as above, and the live summary of the folder.
+    if matches!(unsafe { settle_origin(folder, summary) }, Origin::Unsettled) {
+        return Ok(());
+    }
     // Clone the mailbox and its owner. A borrow would stay alive across all
     // requests of the walk, and the store below is borrowed from the same
     // instance graph.
     // SAFETY: as above. Camel calls the vfunc on an instance of this class.
-    let found = unsafe { JmapFolder::borrow(folder) }.and_then(|info| {
-        info.mailbox()
-            .map(|mailbox| (mailbox.clone(), info.owner().cloned()))
-    });
+    let found = unsafe { JmapFolder::borrow(folder) }
+        .and_then(|info| info.mailbox().map(|mailbox| (mailbox, info.owner())));
     let (mailbox, owner) = match found {
         Some(found) => found,
         // SAFETY: as above.
@@ -220,11 +227,16 @@ pub(crate) unsafe fn expunge_folder(
 
     let mut changes = Changes::new();
     let mut failure = None;
-    for (uid, _) in work {
+    for (uid, expunge) in work {
         // A uid that is not valid UTF-8 cannot go to the server. Its row stays
         // marked deleted, because this function removes a row only after the
         // server write.
         let Ok(text) = uid.to_str() else { continue };
+        // The user can undelete or move a row during an earlier request.
+        // SAFETY: a live summary and a NUL-terminated uid.
+        if expunge && unsafe { user_deletion(summary, uid.as_ptr()) } != Some(true) {
+            continue;
+        }
         let gone = match &move_into {
             Some(trash) => store.trash_message(&Id::new(text), &mailbox, trash, owner.as_ref()),
             None => store.expunge_message(&Id::new(text), &mailbox, owner.as_ref()),
@@ -233,9 +245,18 @@ pub(crate) unsafe fn expunge_folder(
             // The message left this mailbox, or the account has no such message.
             // In both cases the folder does not contain it, so remove the row.
             Ok(()) | Err(StoreError::NoMessage(_)) => {
-                // SAFETY: a live summary and a uid it holds a row for.
-                unsafe { camel_folder_summary_remove_uid(summary, uid.as_ptr()) };
-                changes.remove(text);
+                // SAFETY: a live summary and a NUL-terminated uid.
+                let removed = unsafe {
+                    // The state leaves the disk before the row, for a crash
+                    // between the two.
+                    if gone.is_err() {
+                        forget_saved_state(summary);
+                    }
+                    remove_settled_row(summary, &uid)
+                };
+                if removed {
+                    changes.remove(text);
+                }
             }
             // Offline: there is no connection to write the removal to. The row
             // stays marked deleted, the same durable local record that made
@@ -265,7 +286,8 @@ pub(crate) unsafe fn expunge_folder(
     }
 }
 
-/// Returns the uid of each row, and if this walk must expunge the row.
+/// Returns the uid of each row that this walk can touch, and if the user
+/// marked the row deleted.
 ///
 /// This walks the full summary, not the changed list (the module docs tell
 /// why). It copies the uids before the walk, because the walk removes rows from
@@ -289,7 +311,8 @@ unsafe fn rows(summary: *mut CamelFolderSummary) -> Vec<(CString, bool)> {
                 if uid.is_null() {
                     return None;
                 }
-                Some((CStr::from_ptr(uid).to_owned(), should_expunge(summary, uid)))
+                let deleted = user_deletion(summary, uid)?;
+                Some((CStr::from_ptr(uid).to_owned(), deleted))
             })
             .collect();
         summary_free_uids(rows);
@@ -297,31 +320,29 @@ unsafe fn rows(summary: *mut CamelFolderSummary) -> Vec<(CString, bool)> {
     }
 }
 
-/// Tells if the row for `uid` is a user deletion this walk must write.
+/// Tells if the row for `uid` is a user deletion, or `None` if this walk must
+/// not touch the row.
 ///
-/// A row with a pending filing is `CAMEL_MESSAGE_DELETED` for a different
-/// reason (the module doc's "A row that is `CAMEL_MESSAGE_DELETED` for a
-/// different reason"): it is only hidden while it waits for its own move or
-/// copy to land, and this walk must leave it alone.
+/// A row with a pending filing waits for its own move or copy to land. Its
+/// `CAMEL_MESSAGE_DELETED` only hides it (the module doc tells why). "Empty
+/// Trash" must not destroy it either, so the walk leaves it alone.
 ///
-/// A concurrent refresh can remove a row after the uid array is copied. Such a
-/// row is not deleted, so the walk does not touch it.
+/// A concurrent refresh can remove a row after the uid array is copied. The
+/// walk does not touch such a row.
 ///
 /// # Safety
 ///
 /// `summary` must point at a live `CamelFolderSummary` and `uid` be
 /// NUL-terminated.
-unsafe fn should_expunge(summary: *mut CamelFolderSummary, uid: *const gchar) -> bool {
+unsafe fn user_deletion(summary: *mut CamelFolderSummary, uid: *const gchar) -> Option<bool> {
     // SAFETY: the contract above. `summary_get` returns a reference that this
     // function owns. The drop of `info` at the end of the scope releases it.
     unsafe {
-        let Some(info) = Owned::from_raw(camel_folder_summary_get(summary, uid)) else {
-            return false;
-        };
+        let info = Owned::from_raw(camel_folder_summary_get(summary, uid))?;
         if pending_filing(info.as_ptr()).is_some() {
-            return false;
+            return None;
         }
-        camel_message_info_get_flags(info.as_ptr()) & CAMEL_MESSAGE_DELETED != 0
+        Some(camel_message_info_get_flags(info.as_ptr()) & CAMEL_MESSAGE_DELETED != 0)
     }
 }
 

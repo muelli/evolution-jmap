@@ -101,3 +101,35 @@ impl Transport for DelayedDeliveryTransport {
         Ok(response)
     }
 }
+
+/// Forwards every request to a real transport. After the server answers each
+/// request whose body names `method`, it calls `after`, before the caller sees the answer.
+pub struct AfterEachTransport {
+    inner: UreqTransport,
+    method: &'static str,
+    after: Box<dyn Fn() + Send + Sync>,
+}
+
+impl AfterEachTransport {
+    pub fn new(method: &'static str, after: impl Fn() + Send + Sync + 'static) -> Self {
+        Self {
+            inner: UreqTransport::default(),
+            method,
+            after: Box::new(after),
+        }
+    }
+}
+
+impl Transport for AfterEachTransport {
+    fn execute(&self, request: HttpRequest<'_>) -> Result<HttpResponse, TransportError> {
+        let is_hooked_call = request
+            .body
+            .map(|body| String::from_utf8_lossy(body).contains(self.method))
+            .unwrap_or(false);
+        let response = self.inner.execute(request)?;
+        if is_hooked_call {
+            (self.after)();
+        }
+        Ok(response)
+    }
+}

@@ -1741,15 +1741,16 @@ proptest! {
     }
 
     #[test]
-    fn recurrence_overrides_left_alone_when_id_unspellable(
+    fn recurrence_override_left_alone_when_id_unspellable(
         mut overrides in arb_exclusions(),
         new in arb_exclusions(),
     ) {
-        overrides.insert(unspellable_override_id(), json!({"excluded": true}));
+        let unspellable = unspellable_override_id();
+        overrides.insert(unspellable.clone(), json!({"excluded": true}));
         let mut current = base();
         current.recurrence_overrides = Some(overrides);
         let mut new_event = base();
-        new_event.recurrence_overrides = (!new.is_empty()).then_some(new);
+        new_event.recurrence_overrides = (!new.is_empty()).then_some(new.clone());
         let edited = stable(new_event);
 
         let patch = diff(&current, &edited);
@@ -1759,7 +1760,11 @@ proptest! {
         apply_patch(&mut value, &patch);
         let applied: CalendarEvent =
             serde_json::from_value(value).expect("a patched CalendarEvent always parses");
-        prop_assert_eq!(applied.recurrence_overrides, current.recurrence_overrides);
+        // The instance that no `RECURRENCE-ID` can spell stays; each other
+        // instance is the one of the save.
+        let mut expected = new;
+        expected.insert(unspellable, json!({"excluded": true}));
+        prop_assert_eq!(applied.recurrence_overrides, Some(expected));
     }
 
     #[test]

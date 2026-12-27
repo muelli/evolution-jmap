@@ -83,6 +83,8 @@ mod common;
 
 use std::collections::BTreeMap;
 use std::ffi::{CStr, CString};
+use std::path::PathBuf;
+use std::process::Command;
 use std::ptr;
 use std::sync::mpsc::channel;
 use std::thread;
@@ -389,6 +391,21 @@ impl Fixture {
         Transferred::new(ok, transferred, error)
     }
 
+    /// The mailboxes of the one message that the fixture did not seed.
+    fn mailboxes_of_the_upload(&self) -> BTreeMap<Id, bool> {
+        let state = self.server.state();
+        let state = state.lock().unwrap();
+        let account = state.account(&self.server.account_id()).unwrap();
+        let uploads: Vec<_> = account
+            .emails
+            .iter()
+            .filter(|(id, _)| !self.uids.contains(id))
+            .map(|(_, email)| email.mailbox_ids.clone().unwrap_or_default())
+            .collect();
+        assert_eq!(uploads.len(), 1, "one uploaded message");
+        uploads.into_iter().next().unwrap()
+    }
+
     /// The mailboxes the server has the message in now.
     fn mailboxes_on_server(&self, uid: &Id) -> BTreeMap<Id, bool> {
         let account_id = self.server.account_id();
@@ -523,6 +540,15 @@ impl Fixture {
         let client = Client::connect(self.server.origin(), Credentials::none()).expect("connected");
         self.account
             .connect(MailSync::new(client, self.server.account_id()));
+    }
+
+    /// Stops the server while the store stays connected to it, so each
+    /// request fails in the transport.
+    fn stop_server(&mut self) {
+        drop(std::mem::replace(
+            &mut self.server,
+            MockServer::builder().start(),
+        ));
     }
 
     /// Through Camel's own wrapper, the way the refresh timer and a push
@@ -1016,6 +1042,37 @@ fn a_move_into_the_folder_the_message_is_already_in_is_not_a_request() {
         vec![fixture.uid().to_string()],
         "a message that went nowhere was taken out of its folder"
     );
+    assert_eq!(
+        fixture.flags_of(fixture.inbox, fixture.uid()) & CAMEL_MESSAGE_DELETED,
+        0,
+        "a message that went nowhere was hidden"
+    );
+    assert!(
+        filing_of(fixture.inbox, fixture.uid()).is_none(),
+        "a message that went nowhere waits for a filing"
+    );
+}
+
+/// The same move with a connection: no request, and the row stays.
+#[test]
+fn a_move_into_the_folder_the_message_is_already_in_online_is_not_a_request() {
+    let fixture = Fixture::start();
+    let sets = common::calls_of(&fixture.server, "Email/set");
+
+    fixture
+        .transfer_straight(fixture.inbox, fixture.inbox, &[fixture.uid()], true)
+        .expect_ok();
+
+    assert_eq!(
+        listed(fixture.inbox),
+        vec![fixture.uid().to_string()],
+        "a message that went nowhere was taken out of its folder"
+    );
+    assert_eq!(
+        common::calls_of(&fixture.server, "Email/set"),
+        sets,
+        "a move that goes nowhere sent a request"
+    );
 }
 
 /// A transfer of an empty selection asks the server nothing, the same way a
@@ -1330,24 +1387,19 @@ fn is_marked(folder: *mut CamelFolder, uid: &Id) -> bool {
 /// needed a restart to lose that transient bit; this test does not restart,
 /// so it reads the one mark `replay_filing` actually owns instead.
 ///
-/// `doomed` stands in for the real server's address while it cannot be
-/// reached: `account` connects to it successfully (so this looks like an
-/// ordinary reconnect, not `Disconnected`), and then `doomed` stops
-/// listening, so the next request against it fails at the transport level.
+/// The account reconnects to the server first, so this is not
+/// `Disconnected`. Then the server stops, so the next request fails at the
+/// transport level.
 #[test]
 fn a_transport_failure_restores_the_filing_mark() {
-    let fixture = Fixture::start();
+    let mut fixture = Fixture::start();
     assert!(fixture.account.jmap().drop_connection());
     fixture
         .transfer_straight(fixture.inbox, fixture.archive, &[fixture.uid()], true)
         .expect_ok();
 
-    let doomed = MockServer::builder().start();
-    let client = Client::connect(doomed.origin(), Credentials::none()).expect("connected");
-    fixture
-        .account
-        .connect(MailSync::new(client, fixture.server.account_id()));
-    drop(doomed);
+    fixture.reconnect();
+    fixture.stop_server();
 
     let synced = fixture.synchronize(fixture.inbox);
     assert!(
@@ -1379,18 +1431,14 @@ fn a_transport_failure_restores_the_filing_mark() {
 /// cannot otherwise observe a queued filing through JMAP at that point).
 #[test]
 fn a_transport_failure_traces_the_kept_filing() {
-    let fixture = Fixture::start();
+    let mut fixture = Fixture::start();
     assert!(fixture.account.jmap().drop_connection());
     fixture
         .transfer_straight(fixture.inbox, fixture.archive, &[fixture.uid()], true)
         .expect_ok();
 
-    let doomed = MockServer::builder().start();
-    let client = Client::connect(doomed.origin(), Credentials::none()).expect("connected");
-    fixture
-        .account
-        .connect(MailSync::new(client, fixture.server.account_id()));
-    drop(doomed);
+    fixture.reconnect();
+    fixture.stop_server();
 
     let (synced, logs) = capture(|| fixture.synchronize(fixture.inbox));
     assert!(
@@ -1596,6 +1644,258 @@ fn an_offline_move_of_an_unsent_append_into_a_shared_mailbox_is_refused() {
     );
     // SAFETY: the reference that `open` gave this test.
     unsafe { g_object_unref(shared.cast()) };
+}
+
+/// The user saves a message while offline and moves it before the reconnect.
+/// The uid of its row is a local one, so the upload must land first. A filing
+/// with the local uid is lost, and the hidden row then goes into the trash.
+#[test]
+fn a_message_saved_and_moved_offline_lands_in_the_destination() {
+    let fixture = Fixture::start();
+    {
+        let state = fixture.server.state();
+        let mut state = state.lock().unwrap();
+        let account = state.account_mut(&fixture.server.account_id()).unwrap();
+        account.seed_mailbox("Trash", Some(role::TRASH));
+    }
+    assert!(fixture.account.jmap().drop_connection());
+    let appended = fixture.append_offline(fixture.inbox);
+    fixture
+        .transfer_straight(fixture.inbox, fixture.archive, &[&appended], true)
+        .expect_ok();
+
+    fixture.reconnect();
+    fixture.synchronize(fixture.inbox).expect_ok();
+
+    assert_eq!(
+        fixture.mailboxes_of_the_upload(),
+        BTreeMap::from([(fixture.archive_id.clone(), true)]),
+        "the moved message is not in the destination"
+    );
+    assert_eq!(
+        listed(fixture.inbox),
+        vec![fixture.uid().to_string()],
+        "the moved message still has a row in the source folder"
+    );
+}
+
+/// As above, for a copy: the message is in the two folders.
+#[test]
+fn a_message_saved_and_copied_offline_lands_in_both_folders() {
+    let fixture = Fixture::start();
+    assert!(fixture.account.jmap().drop_connection());
+    let appended = fixture.append_offline(fixture.inbox);
+    fixture
+        .transfer_straight(fixture.inbox, fixture.archive, &[&appended], false)
+        .expect_ok();
+
+    fixture.reconnect();
+    fixture.synchronize(fixture.inbox).expect_ok();
+
+    assert_eq!(
+        fixture.mailboxes_of_the_upload(),
+        BTreeMap::from([
+            (fixture.inbox_id.clone(), true),
+            (fixture.archive_id.clone(), true)
+        ]),
+        "the copied message is not in the two folders"
+    );
+}
+
+/// A queued message has a filing of its own, and the user files it again
+/// before a reconnect. The row holds one filing and the first destination has
+/// no row, so the second filing is refused and the first one still lands.
+#[test]
+fn a_second_offline_filing_of_an_unsent_append_keeps_the_first() {
+    for moves in [true, false] {
+        let fixture = Fixture::start();
+        let projects = open(&fixture.account, "Projects");
+        assert!(fixture.account.jmap().drop_connection());
+        let appended = fixture.append_offline(fixture.inbox);
+        fixture
+            .transfer_straight(fixture.inbox, fixture.archive, &[&appended], false)
+            .expect_ok();
+
+        let second = fixture.transfer_straight(fixture.inbox, projects, &[&appended], moves);
+
+        assert!(!second.ok, "the second filing replaced the first one");
+        drop(second);
+        fixture.reconnect();
+        fixture.synchronize(fixture.inbox).expect_ok();
+        assert_eq!(
+            fixture.mailboxes_of_the_upload(),
+            BTreeMap::from([
+                (fixture.inbox_id.clone(), true),
+                (fixture.archive_id.clone(), true)
+            ]),
+            "the first copy is missing (second filing moves: {moves})"
+        );
+        // SAFETY: the reference that `open` gave this test.
+        unsafe { g_object_unref(projects.cast()) };
+    }
+}
+
+/// As above, but the second filing has a connection, so it uploads the
+/// message itself. The first filing must go out before the row can leave.
+#[test]
+fn a_filing_after_the_reconnect_sends_the_queued_copy_of_an_append_first() {
+    for moves in [true, false] {
+        let fixture = Fixture::start();
+        let projects = open(&fixture.account, "Projects");
+        assert!(fixture.account.jmap().drop_connection());
+        let appended = fixture.append_offline(fixture.inbox);
+        fixture
+            .transfer_straight(fixture.inbox, fixture.archive, &[&appended], false)
+            .expect_ok();
+        fixture.reconnect();
+
+        fixture
+            .transfer_straight(fixture.inbox, projects, &[&appended], moves)
+            .expect_ok();
+        fixture.synchronize(fixture.inbox).expect_ok();
+
+        let mut expected = BTreeMap::from([
+            (fixture.archive_id.clone(), true),
+            (fixture.projects_id.clone(), true),
+        ]);
+        if !moves {
+            expected.insert(fixture.inbox_id.clone(), true);
+        }
+        assert_eq!(
+            fixture.mailboxes_of_the_upload(),
+            expected,
+            "the first copy is missing (second filing moves: {moves})"
+        );
+        // SAFETY: the reference that `open` gave this test.
+        unsafe { g_object_unref(projects.cast()) };
+    }
+}
+
+/// Saves a message while offline and copies it into the archive. At the
+/// reconnect the upload lands, but the server fails at the copy. Gives back
+/// the uid of the uploaded message.
+fn upload_with_an_unsent_copy(fixture: &Fixture) -> Id {
+    assert!(fixture.account.jmap().drop_connection());
+    let appended = fixture.append_offline(fixture.inbox);
+    fixture
+        .transfer_straight(fixture.inbox, fixture.archive, &[&appended], false)
+        .expect_ok();
+    fixture.reconnect();
+    fixture
+        .server
+        .fail_next_method_with_status("Email/set", 500);
+    assert!(
+        !fixture.synchronize(fixture.inbox).ok,
+        "the copy must fail after the upload"
+    );
+    let landed = listed(fixture.inbox)
+        .into_iter()
+        .find(|uid| uid != fixture.uid().as_str())
+        .expect("the uploaded message has no row");
+    assert_ne!(landed, appended.to_string(), "the upload did not land");
+    Id::new(&landed)
+}
+
+/// The upload landed and its queued copy did not. Only the row in the first
+/// folder carries that copy, so a second offline filing must not replace it.
+#[test]
+fn a_second_offline_filing_after_the_upload_keeps_the_first() {
+    for moves in [true, false] {
+        let fixture = Fixture::start();
+        let projects = open(&fixture.account, "Projects");
+        let landed = upload_with_an_unsent_copy(&fixture);
+        assert!(fixture.account.jmap().drop_connection());
+
+        let second = fixture.transfer_straight(fixture.inbox, projects, &[&landed], moves);
+
+        assert!(!second.ok, "the second filing replaced the first one");
+        drop(second);
+        fixture.reconnect();
+        fixture.synchronize(fixture.inbox).expect_ok();
+        assert_eq!(
+            fixture.mailboxes_of_the_upload(),
+            BTreeMap::from([
+                (fixture.inbox_id.clone(), true),
+                (fixture.archive_id.clone(), true)
+            ]),
+            "the first copy is missing (second filing moves: {moves})"
+        );
+        // SAFETY: the reference that `open` gave this test.
+        unsafe { g_object_unref(projects.cast()) };
+    }
+}
+
+/// As above, but the second filing has a connection: the first copy goes out
+/// before the second filing.
+#[test]
+fn a_second_filing_after_the_upload_sends_the_waiting_copy_first() {
+    for moves in [true, false] {
+        let fixture = Fixture::start();
+        let projects = open(&fixture.account, "Projects");
+        let landed = upload_with_an_unsent_copy(&fixture);
+
+        fixture
+            .transfer_straight(fixture.inbox, projects, &[&landed], moves)
+            .expect_ok();
+        fixture.synchronize(fixture.inbox).expect_ok();
+
+        let mut expected = BTreeMap::from([
+            (fixture.archive_id.clone(), true),
+            (fixture.projects_id.clone(), true),
+        ]);
+        if !moves {
+            expected.insert(fixture.inbox_id.clone(), true);
+        }
+        assert_eq!(
+            fixture.mailboxes_of_the_upload(),
+            expected,
+            "the first copy is missing (second filing moves: {moves})"
+        );
+        // SAFETY: the reference that `open` gave this test.
+        unsafe { g_object_unref(projects.cast()) };
+    }
+}
+
+/// The same copy again asks for nothing new, so it is not refused.
+#[test]
+fn the_same_offline_copy_after_the_upload_is_not_refused() {
+    let fixture = Fixture::start();
+    let landed = upload_with_an_unsent_copy(&fixture);
+    assert!(fixture.account.jmap().drop_connection());
+
+    fixture
+        .transfer_straight(fixture.inbox, fixture.archive, &[&landed], false)
+        .expect_ok();
+    assert_eq!(listed(fixture.archive), vec![landed.to_string()]);
+}
+
+/// A message that is on the server has a row in the first destination, and
+/// that row carries the first copy. A second offline copy is thus queued.
+#[test]
+fn two_offline_copies_of_a_message_on_the_server_both_land() {
+    let fixture = Fixture::start();
+    let projects = open(&fixture.account, "Projects");
+    assert!(fixture.account.jmap().drop_connection());
+    for destination in [fixture.archive, projects] {
+        fixture
+            .transfer_straight(fixture.inbox, destination, &[fixture.uid()], false)
+            .expect_ok();
+    }
+    fixture.reconnect();
+    for folder in [fixture.inbox, fixture.archive, projects] {
+        fixture.synchronize(folder).expect_ok();
+    }
+
+    assert_eq!(
+        fixture.mailboxes_on_server(fixture.uid()),
+        BTreeMap::from([
+            (fixture.inbox_id.clone(), true),
+            (fixture.archive_id.clone(), true),
+            (fixture.projects_id.clone(), true)
+        ])
+    );
+    // SAFETY: the reference that `open` gave this test.
+    unsafe { g_object_unref(projects.cast()) };
 }
 
 /// ROADMAP item 181(a): a refusal that no retry can fix must roll the
@@ -2344,6 +2644,46 @@ fn a_notfound_copy_from_a_server_that_still_lists_the_message_comes_back_on_refr
         "a full listing, forced by the cleared state, must bring back a row \
          the server still lists"
     );
+}
+
+/// The same server, and a process that is killed after the refusal. A copy of
+/// the directory is what the disk holds at the kill. If it holds the old state
+/// and no row, no later delta names the message, and it stays away.
+#[test]
+fn a_row_that_a_notfound_answer_removed_comes_back_after_a_kill() {
+    let fixture = Fixture::seeded_with(1, MockServer::builder().email_update_always_not_found());
+    fixture.list_folders();
+    save_summary(fixture.inbox);
+
+    assert!(!fixture.transfer(&[fixture.uid()], true).ok);
+    assert!(listed(fixture.inbox).is_empty());
+    let mut killed = fixture.account.directory().into_os_string();
+    killed.push("-killed");
+    let killed = PathBuf::from(killed);
+    let _ = std::fs::remove_dir_all(&killed);
+    let copied = Command::new("cp")
+        .arg("-a")
+        .arg(fixture.account.directory())
+        .arg(&killed)
+        .status()
+        .expect("cp starts");
+    assert!(copied.success());
+
+    let restarted = Account::open_at(killed);
+    let client = Client::connect(fixture.server.origin(), Credentials::none()).expect("connected");
+    restarted.connect(MailSync::new(client, fixture.server.account_id()));
+    let inbox = open(&restarted, "Inbox");
+    let mut error: *mut GError = ptr::null_mut();
+    // SAFETY: a live folder of ours, an out-parameter that is writable and
+    // NULL, and the reference that `open` gave.
+    let uids = unsafe {
+        let refreshed = camel_folder_refresh_info_sync(inbox, ptr::null_mut(), &mut error);
+        assert_ne!(refreshed, GFALSE, "the inbox would not refresh");
+        let uids = listed(inbox);
+        g_object_unref(inbox.cast());
+        uids
+    };
+    assert_eq!(uids, vec![fixture.uid().to_string()]);
 }
 
 /// Taking the row away settles what the next listing of the folder would

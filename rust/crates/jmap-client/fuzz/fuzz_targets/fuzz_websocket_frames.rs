@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use libfuzzer_sys::fuzz_target;
 
-use jmap_client::websocket::{
+use jmap_blocking::websocket::{
     CloseHandshakeOutcome, DEFAULT_MAX_FRAME_SIZE, DEFAULT_MAX_MESSAGE_SIZE, InboundFrameAction,
     WebSocketLimits, WebSocketPushItem, WebSocketPushTimeouts, WebSocketTimeouts,
     parse_inbound_message, parse_inbound_text, parse_websocket_url, rebase_websocket_url,

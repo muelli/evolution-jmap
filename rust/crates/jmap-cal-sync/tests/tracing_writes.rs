@@ -155,12 +155,16 @@ fn removing_an_event_traces_the_account_calendar_and_uid_on_success() {
 }
 
 #[test]
-fn removing_a_nonexistent_event_traces_the_failure() {
+fn a_failed_remove_traces_the_failure() {
     let fixture = Fixture::start();
+    let id = fixture.seed(&fixture.ours, "Standup", "2026-01-15T09:00:00");
     let sync = fixture.sync();
+    fixture
+        .server
+        .fail_next_method_with_status("CalendarEvent/set", 500);
 
     let (_, captured) = capture(|| {
-        let _ = sync.remove_component("nonexistent");
+        let _ = sync.remove_component(id.as_str());
     });
 
     assert!(
