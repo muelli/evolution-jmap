@@ -9,6 +9,7 @@
 
 use std::process::Command;
 use std::ptr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use glib_sys::{
@@ -27,6 +28,8 @@ const CHILD_ENV: &str = "JMAP_CAL_STALL_WATCHDOG_CHILD";
 const LIMIT_MS: u64 = 100;
 const BLOCK: Duration = Duration::from_millis(450);
 
+static BLOCKED: AtomicBool = AtomicBool::new(false);
+
 test_module!(
     TestModule,
     c"JmapCalStallWatchdogTestModule",
@@ -36,17 +39,22 @@ test_module!(
 
 unsafe extern "C" fn block_once(_data: gpointer) -> gboolean {
     std::thread::sleep(BLOCK);
+    BLOCKED.store(true, Ordering::Release);
     GFALSE
 }
 
+/// Iterates the default context for `time`, and at least once.
 fn iterate_default_for(time: Duration) {
     // SAFETY: `g_main_context_default` returns the process's global default context.
     let context = unsafe { g_main_context_default() };
     let end = Instant::now() + time;
-    while Instant::now() < end {
+    loop {
         // SAFETY: only this test thread iterates the default context in this child process.
         if unsafe { g_main_context_iteration(context, GFALSE) } == GFALSE {
             std::thread::sleep(Duration::from_millis(2));
+        }
+        if Instant::now() >= end {
+            break;
         }
     }
 }
@@ -79,7 +87,11 @@ fn run_child() {
             g_source_unref(source);
         }
 
-        iterate_default_for(BLOCK + Duration::from_millis(250));
+        // The next beat reports the stall. Count its time from the end of the block, which can be late.
+        while !BLOCKED.load(Ordering::Acquire) {
+            iterate_default_for(Duration::ZERO);
+        }
+        iterate_default_for(Duration::from_millis(250));
     });
 
     let armed = events.iter().any(|(level, name, value)| {
