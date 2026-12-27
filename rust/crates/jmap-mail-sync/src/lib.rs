@@ -35,7 +35,7 @@ pub mod transport;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Mutex, PoisonError};
 
-use jmap_client::{Client, expect_destroyed};
+use jmap_client::{Client, expect_destroyed, expect_updated};
 use jmap_proto::mail::{Email, EmailImport, EmailQueryFilter, EmailSubmissionQueryFilter, Mailbox};
 use jmap_proto::methods::{Comparator, Filter, QueryRequest, QueryResponse, SetRequest};
 use jmap_proto::session::{CAPABILITY_CORE, CAPABILITY_MAIL};
@@ -743,6 +743,50 @@ impl MailSync {
             tracing::warn!(account_id, uid = message_uid, %error, "message keyword change failed");
             error
         })
+    }
+
+    /// Writes the keyword changes of many messages with one `Email/set`.
+    ///
+    /// The result has one entry for each change, in the same order, with the
+    /// meaning of [`MailSync::set_keywords`]. An error of the function is about
+    /// the full request: assume that no change landed. To send a change again
+    /// is safe, because a patch only sets or removes the named keywords.
+    ///
+    /// Give at most [`MailSync::keyword_changes_in_set`] changes.
+    pub fn set_many_keywords_as(
+        &self,
+        account: &Id,
+        changes: &[(Id, KeywordChange)],
+    ) -> Result<Vec<Result<(), SyncError>>, SyncError> {
+        let mut request = SetRequest::<Email>::new(account.clone());
+        for (uid, change) in changes.iter().filter(|(_, change)| !change.is_empty()) {
+            request = request.update(uid.clone(), change.patch());
+        }
+        if request.update.is_none() {
+            return Ok(changes.iter().map(|_| Ok(())).collect());
+        }
+        let account_id = account.to_string();
+        let count = changes.len();
+        tracing::debug!(account_id, count, "setting the keywords of messages");
+        let response = self.client.email_set(&request).inspect_err(|error| {
+            tracing::warn!(account_id, count, %error, "message keyword changes failed");
+        })?;
+        let outcome = |(uid, change): &(Id, KeywordChange)| {
+            if change.is_empty() {
+                return Ok(());
+            }
+            expect_updated(&response, uid).map_err(|error| {
+                let uid_text = uid.as_str();
+                tracing::warn!(account_id, uid = uid_text, %error, "message keyword change failed");
+                missing_message(uid, error)
+            })
+        };
+        Ok(changes.iter().map(outcome).collect())
+    }
+
+    /// The number of changes to give to one [`MailSync::set_many_keywords_as`].
+    pub fn keyword_changes_in_set(&self) -> usize {
+        changes_in_set(self.client.session().max_objects_in_set())
     }
 
     /// Files one message into a different mailbox
@@ -2007,14 +2051,7 @@ impl MailSync {
     ) -> Result<(), SyncError> {
         self.client
             .email_update(account, uid, patch)
-            .map_err(|error| match &error {
-                jmap_client::Error::Set(set_error)
-                    if set_error.error_type == jmap_proto::error::set::NOT_FOUND =>
-                {
-                    SyncError::NoSuchMessage(uid.clone())
-                }
-                _ => SyncError::Client(error),
-            })
+            .map_err(|error| missing_message(uid, error))
     }
 
     /// The message ids of a mailbox under `account`, oldest first, from all
@@ -2246,6 +2283,36 @@ fn message_id_of(source: &[u8]) -> Option<String> {
     (!id.is_empty()).then(|| id.to_owned())
 }
 
+/// `error` about the message `uid`: a `notFound` is [`SyncError::NoSuchMessage`].
+fn missing_message(uid: &Id, error: jmap_client::Error) -> SyncError {
+    match &error {
+        jmap_client::Error::Set(refusal)
+            if refusal.error_type == jmap_proto::error::set::NOT_FOUND =>
+        {
+            SyncError::NoSuchMessage(uid.clone())
+        }
+        _ => SyncError::Client(error),
+    }
+}
+
+/// The number of changes for one `Email/set` when the server publishes
+/// `advertised` as its `maxObjectsInSet`.
+fn changes_in_set(advertised: Option<u64>) -> usize {
+    advertised
+        .and_then(|limit| usize::try_from(limit).ok())
+        .filter(|limit| *limit > 0)
+        .map_or(FALLBACK_OBJECTS_IN_SET, |limit| {
+            limit.min(MAX_CHANGES_PER_SET)
+        })
+}
+
+/// The value to use when the server does not publish `maxObjectsInSet`.
+const FALLBACK_OBJECTS_IN_SET: usize = 50;
+
+/// The maximum number of changes in one `Email/set` from this client. A stop
+/// by the user takes effect between two requests, so a request stays short.
+const MAX_CHANGES_PER_SET: usize = 100;
+
 /// The maximum number of ids in one `Email/get` from this client, for all
 /// server limits.
 const MAX_OBJECTS_PER_GET: usize = 500;
@@ -2278,12 +2345,22 @@ fn filed_mailboxes(uid: &Id, email: &Email) -> Result<BTreeSet<Id>, SyncError> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Keywords, ListingUpdate, MailSync, SharedStates, created_folder_name, message_id_of,
+        Keywords, ListingUpdate, MailSync, SharedStates, changes_in_set, created_folder_name,
+        message_id_of,
     };
     use jmap_client::{Client, Credentials};
     use jmap_mock::MockServer;
     use jmap_proto::{Id, State};
     use std::collections::BTreeMap;
+
+    #[test]
+    fn one_request_holds_no_more_changes_than_the_server_allows() {
+        assert_eq!(changes_in_set(Some(7)), 7);
+        assert_eq!(changes_in_set(Some(100)), 100);
+        assert_eq!(changes_in_set(Some(5000)), 100);
+        assert_eq!(changes_in_set(Some(0)), 50);
+        assert_eq!(changes_in_set(None), 50);
+    }
 
     /// `SharedStates` has no public constructor: a caller only ever gets one
     /// back from a listing. These tests build one directly, the only way to
