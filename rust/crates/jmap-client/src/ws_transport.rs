@@ -177,6 +177,7 @@ struct ActiveConn {
     conn: Arc<WebSocketConnection>,
     auth_version: u64,
     push_enabled: bool,
+    connected_at: Instant,
 }
 
 struct WsConnState {
@@ -319,23 +320,28 @@ impl WsTransportInner {
         let config = *self.config.read().unwrap_or_else(PoisonError::into_inner);
         let (stale_conn, backoff_ms) = {
             let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            let max_backoff = config.max_backoff.max(config.initial_backoff);
             let removed = match failed_conn_id {
                 Some(id) => {
                     if guard.active.as_ref().is_some_and(|a| a.id == id) {
-                        guard.active.take().map(|a| a.conn)
+                        guard.active.take()
                     } else {
                         None
                     }
                 }
                 None => None,
             };
+            if removed.as_ref().is_some_and(|a| {
+                a.connected_at.elapsed() >= max_backoff || a.conn.has_served_response()
+            }) {
+                guard.backoff = config.initial_backoff;
+            }
             let now = Instant::now();
             let already_scheduled = guard.next_retry_at.is_some_and(|t| t > now);
             let delay_ms = if !already_scheduled {
                 let delay = guard.backoff.max(Duration::from_millis(1));
                 guard.next_retry_at = Some(now + delay);
-                guard.backoff =
-                    crate::next_backoff(delay, config.max_backoff.max(config.initial_backoff));
+                guard.backoff = crate::next_backoff(delay, max_backoff);
                 delay.as_millis() as u64
             } else {
                 guard
@@ -344,7 +350,7 @@ impl WsTransportInner {
                     .unwrap_or(0)
             };
             guard.in_fallback = true;
-            (removed, delay_ms)
+            (removed.map(|a| a.conn), delay_ms)
         };
         tracing::debug!(
             conn_id = failed_conn_id,
@@ -540,15 +546,18 @@ impl WsTransportInner {
                     // rotation, session refresh, or shutdown were already removed from
                     // `guard.active` before `close()` ran.
                     if guard.active.as_ref().is_some_and(|a| a.id == conn_id) {
-                        guard.active = None;
+                        let max_backoff = config.max_backoff.max(config.initial_backoff);
+                        if let Some(active) = guard.active.take()
+                            && (active.connected_at.elapsed() >= max_backoff
+                                || active.conn.has_served_response())
+                        {
+                            guard.backoff = config.initial_backoff;
+                        }
                         let now = Instant::now();
                         if guard.next_retry_at.is_none_or(|t| t <= now) {
                             let delay = guard.backoff.max(Duration::from_millis(1));
                             guard.next_retry_at = Some(now + delay);
-                            guard.backoff = crate::next_backoff(
-                                delay,
-                                config.max_backoff.max(config.initial_backoff),
-                            );
+                            guard.backoff = crate::next_backoff(delay, max_backoff);
                         }
                         guard.in_fallback = true;
                         transitioned = true;
@@ -610,7 +619,6 @@ impl WsTransportInner {
                         "WebSocket works again; requests leave HTTP"
                     );
                 }
-                guard.backoff = config.initial_backoff;
                 guard.next_retry_at = None;
                 guard.in_fallback = false;
                 guard.active = Some(ActiveConn {
@@ -618,6 +626,7 @@ impl WsTransportInner {
                     conn: Arc::clone(&conn),
                     auth_version: connect_ver,
                     push_enabled: false,
+                    connected_at: Instant::now(),
                 });
                 for (_, flag) in guard.reconnect_waiters.drain(..) {
                     flag.cancel();

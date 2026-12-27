@@ -75,6 +75,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A submission whose `onSuccessUpdateEmail` failed with a method-level error gave
   an error, although the server sent the message. Now it gives the submission.
   A refused update is no longer silent: it is a warning in the log.
+- `Client::api_call` over WebSocket clears the thread-local HTTP `Retry-After`
+  before each attempt, so a `Retry-After` from an earlier HTTP request no
+  longer leaks into a WebSocket 429 or method `limit` error.
+- `Client::api_call` no longer consumes one of its `max_rate_limit_retries`
+  attempts when an idempotent HTTP request moves to a reconnected WebSocket.
+- Managed WebSocket reconnect backoff resets to `initial_backoff` only after a
+  connection served an API response or stayed open for at least `max_backoff`,
+  so a server or proxy that accepts and closes the socket immediately backs off
+  instead of reconnecting at `initial_backoff` without end.
 - `Client::query_every_id`, and the calls for contacts, events, mailboxes and
   emails that use it, no longer miss an object when another client removes a
   different one between two pages.

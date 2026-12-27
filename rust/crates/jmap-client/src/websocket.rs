@@ -544,6 +544,7 @@ pub struct WebSocketConnection {
     limiter: Arc<ConcurrencyLimiter>,
     max_size_request: Arc<AtomicU64>,
     next_request_id: AtomicU64,
+    served_response: AtomicBool,
     reader_handle: Option<JoinHandle<()>>,
 }
 
@@ -986,6 +987,7 @@ impl WebSocketConnection {
             limiter,
             max_size_request,
             next_request_id: AtomicU64::new(1),
+            served_response: AtomicBool::new(false),
             reader_handle: Some(reader_handle),
         })
     }
@@ -1003,6 +1005,11 @@ impl WebSocketConnection {
     /// Whether the WebSocket connection has been closed.
     pub fn is_closed(&self) -> bool {
         self.closed.load(Ordering::Acquire)
+    }
+
+    /// Whether at least one JMAP API response completed on this socket.
+    pub(crate) fn has_served_response(&self) -> bool {
+        self.served_response.load(Ordering::Acquire)
     }
 
     /// Send a [`WebSocketRequest`] frame and await the matching [`WebSocketResponse`].
@@ -1141,6 +1148,7 @@ impl WebSocketConnection {
                     }
                     match outcome {
                         PendingResponse::Success(resp, raw) => {
+                            self.served_response.store(true, Ordering::Release);
                             tracing::trace!(frame = %raw, "JMAP WebSocket response frame");
                             return Ok(resp);
                         }

@@ -820,6 +820,7 @@ impl Client {
         let mut moved_to_websocket = false;
         loop {
             attempt += 1;
+            crate::transport::set_observed_retry_after(None);
             let known_state = self.last_session_state();
             let methods = MethodList(&request.method_calls);
             let result: Result<Response, Error> = {
@@ -893,6 +894,7 @@ impl Client {
                                     "WebSocket works again; the request goes over it"
                                 );
                                 moved_to_websocket = true;
+                                attempt -= 1;
                                 continue;
                             }
                         }
