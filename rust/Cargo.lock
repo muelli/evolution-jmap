@@ -562,6 +562,7 @@ version = "0.8.2-rc.5"
 dependencies = [
  "jmap-blocking",
  "jmap-mock",
+ "serde_json",
 ]
 
 [[package]]

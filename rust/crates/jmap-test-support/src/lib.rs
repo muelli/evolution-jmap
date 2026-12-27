@@ -10,6 +10,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use jmap_client::{Client, ClientBuilder, Credentials, Error as ClientError};
 
+pub mod fault;
+
+pub use fault::{
+    AnswerSwap, DelayedDeliveryTransport, Fault, FaultHandle, FaultTransport, GATE_TIMEOUT, Gate,
+    LateOutcome,
+};
+
 /// Returns a value unique to this run, so that an object from a different run
 /// cannot match.
 pub fn unique_suffix() -> u128 {
