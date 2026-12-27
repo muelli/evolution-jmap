@@ -10,7 +10,7 @@ use eds_sys::{
 };
 use glib_sys::{GError, GFALSE, GSList, GTRUE, gboolean, gchar};
 use jmap_backend_core::error::{
-    cstring_lossy, fail_bool, fail_invalid, invalid_arg_gerror, out_of_sync_gerror, refusal,
+    fail_bool, fail_invalid, invalid_arg_gerror, message_cstring, out_of_sync_gerror, refusal,
     set_raw_gerror,
 };
 use jmap_backend_core::i18n::translate_with;
@@ -497,7 +497,7 @@ pub fn to_gerror(failure: &SyncError) -> *mut GError {
     match failure {
         SyncError::Client(error) => jmap_backend_core::error::to_gerror(error),
         SyncError::NotFound(_) => {
-            let message = cstring_lossy(&failure.to_string());
+            let message = message_cstring(&failure.to_string());
             // SAFETY: the code is one of the enum's own values and the message
             // is copied by the call.
             unsafe {

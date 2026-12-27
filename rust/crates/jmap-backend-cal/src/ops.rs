@@ -11,7 +11,7 @@ use eds_sys::{
 };
 use glib_sys::{GError, GFALSE, GSList, GTRUE, gboolean, gchar};
 use jmap_backend_core::error::{
-    cstring_lossy, fail_bool, fail_invalid, invalid_arg_gerror, out_of_sync_gerror,
+    fail_bool, fail_invalid, invalid_arg_gerror, message_cstring, out_of_sync_gerror,
     refusal as refused_by_server, set_raw_gerror,
 };
 use jmap_backend_core::i18n::{translate, translate_with};
@@ -558,7 +558,7 @@ pub fn to_gerror(failure: &SyncError) -> *mut GError {
     match failure {
         SyncError::Client(error) => jmap_backend_core::error::to_gerror(error),
         SyncError::NotFound(_) => {
-            let message = cstring_lossy(&failure.to_string());
+            let message = message_cstring(&failure.to_string());
             // SAFETY: code is valid enum value and message is copied.
             unsafe {
                 e_cal_client_error_create(E_CAL_CLIENT_ERROR_OBJECT_NOT_FOUND, message.as_ptr())
@@ -571,12 +571,12 @@ pub fn to_gerror(failure: &SyncError) -> *mut GError {
             invalid_arg_gerror(&unscheduled(reason))
         }
         SyncError::Unscheduled(reason @ Unscheduled::NotImplemented) => {
-            let message = cstring_lossy(&unscheduled(reason));
+            let message = message_cstring(&unscheduled(reason));
             // SAFETY: code is valid enum value and message is copied.
             unsafe { e_client_error_create(E_CLIENT_ERROR_NOT_SUPPORTED, message.as_ptr()) }
         }
         SyncError::OwnMeeting => {
-            let message = cstring_lossy(&translate(
+            let message = message_cstring(&translate(
                 // TRANSLATORS: shown when an invitation or import tries to change a meeting that the user organizes.
                 c"You organize this meeting. A received invitation or an import cannot change its guests or its organizer, or delete it.",
             ));

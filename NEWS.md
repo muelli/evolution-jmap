@@ -28,6 +28,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   not go to the server, and changes from the server did not arrive. Now the
   contact or event comes back, a message gives the reason of the server,
   and the other changes go on.
+- The text of an error could contain invisible characters from the server or
+  from an invitation, and these could show the text in a wrong order. Now
+  such characters are removed.
 - When you moved a message into another account while another program filed
   it into a second folder, the move deleted the message in the second folder
   too. Now the message stays in the second folder.

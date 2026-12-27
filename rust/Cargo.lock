@@ -988,6 +988,7 @@ version = "0.8.2-rc.5"
 dependencies = [
  "base64 0.22.1",
  "eds-sys",
+ "evolution-jmap-collection-sync",
  "evolution-jmap-object-sync",
  "evolution-jmap-tracing-capture",
  "gio-sys",

@@ -86,7 +86,7 @@ impl Refusal {
             return None;
         }
         refused.reads_fail = refused.then_fail_reads;
-        let error = json!({ "type": error_type, "description": "the event is locked" });
+        let error = json!({ "type": error_type, "description": "the event is \u{202e}locked" });
         let answer = json!({
             "methodResponses": [["CalendarEvent/set", {
                 "accountId": call[1]["accountId"],
@@ -425,5 +425,36 @@ fn a_refused_offline_delete_of_a_series_brings_its_changed_occurrence_back() {
     assert_eq!(
         fixture.notices(),
         ["The server did not delete the event “Standup”: the event is locked"]
+    );
+}
+
+/// The notice after the server refused the offline deletion of an event with this title.
+fn notice_for_the_title(title: &str) -> (Id, Vec<String>) {
+    let fixture = Fixture::start();
+    let event = fixture.add_event(title);
+    fixture.upload_and_refresh();
+    fixture.delete_offline(&event);
+    fixture.refusal.refuse(&event, "forbidden");
+    fixture.upload_and_refresh();
+    (event, fixture.notices())
+}
+
+#[test]
+fn an_event_title_cannot_turn_the_text_of_the_notice_around() {
+    let (_, notices) = notice_for_the_title("Stand\u{202e}up");
+    assert_eq!(
+        notices,
+        ["The server did not delete the event “Standup”: the event is locked"]
+    );
+}
+
+#[test]
+fn the_notice_names_an_event_with_an_invisible_title_by_its_id() {
+    let (id, notices) = notice_for_the_title("\u{200b}");
+    assert_eq!(
+        notices,
+        [format!(
+            "The server did not delete the event “{id}”: the event is locked"
+        )]
     );
 }
