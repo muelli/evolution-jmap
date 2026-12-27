@@ -3,7 +3,13 @@
 
 //! Tests for `Client::query_every_id` and `Client::email_query_every_id` pagination and sorting.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
 use jmap_blocking::limits::IdBudget;
+use jmap_blocking::transport::{
+    HttpRequest, HttpResponse, Transport, TransportError, UreqTransport,
+};
 use jmap_blocking::{Client, Credentials, Error};
 use jmap_mock::{EmailSeed, MockServer};
 use jmap_proto::Id;
@@ -14,31 +20,27 @@ const CAPABILITY_CORE: &str = "urn:ietf:params:jmap:core";
 const CAPABILITY_MAIL: &str = "urn:ietf:params:jmap:mail";
 
 fn seed_five_emails(server: &MockServer) -> (Id, Vec<Id>) {
+    seed_emails(server, 5)
+}
+
+fn seed_emails(server: &MockServer, count: usize) -> (Id, Vec<Id>) {
     let account_id = server.account_id();
     let state = server.state();
     let mut state = state.lock().unwrap();
     let account = state.account_mut(&account_id).unwrap();
     let inbox = account.seed_mailbox("Inbox", Some(role::INBOX));
 
-    let dates = [
-        "2026-08-01T10:00:00Z",
-        "2026-08-02T10:00:00Z",
-        "2026-08-03T10:00:00Z",
-        "2026-08-04T10:00:00Z",
-        "2026-08-05T10:00:00Z",
-    ];
-    let mut ids = Vec::new();
-    for (index, date) in dates.iter().enumerate() {
-        let subject = format!("Message {index}");
-        let id = account.seed_email(EmailSeed::new(
-            inbox.clone(),
-            ("Alice", "alice@example.com"),
-            &subject,
-            "body",
-            date,
-        ));
-        ids.push(id);
-    }
+    let ids = (0..count)
+        .map(|index| {
+            account.seed_email(EmailSeed::new(
+                inbox.clone(),
+                ("Alice", "alice@example.com"),
+                &format!("Message {index}"),
+                "body",
+                &format!("2026-08-{:02}T10:00:00Z", index + 1),
+            ))
+        })
+        .collect();
     (account_id, ids)
 }
 
@@ -165,4 +167,118 @@ fn query_every_id_past_id_budget_is_refused() {
         }
         other => panic!("expected Error::Protocol for id budget exceeded, got {other:?}"),
     }
+}
+
+/// Passes each request on, and calls `after_first_page` one time after the first query page.
+struct ChangeAfterFirstPage {
+    inner: UreqTransport,
+    after_first_page: Box<dyn Fn() + Send + Sync>,
+    done: AtomicBool,
+}
+
+impl Transport for ChangeAfterFirstPage {
+    fn execute(&self, request: HttpRequest<'_>) -> Result<HttpResponse, TransportError> {
+        let response = self.inner.execute(request)?;
+        let is_query = String::from_utf8_lossy(&response.body).contains("\"Email/query\"");
+        if is_query && !self.done.swap(true, Ordering::SeqCst) {
+            (self.after_first_page)();
+        }
+        Ok(response)
+    }
+}
+
+/// Lists all emails, oldest first, with `change` between the first page and the second.
+fn listed_with_a_change(
+    server: &MockServer,
+    account_id: &Id,
+    change: impl Fn() + Send + Sync + 'static,
+) -> Vec<Id> {
+    Client::builder()
+        .transport(ChangeAfterFirstPage {
+            inner: UreqTransport::new(Duration::from_secs(10)),
+            after_first_page: Box::new(change),
+            done: AtomicBool::new(false),
+        })
+        .connect(server.origin(), Credentials::none())
+        .unwrap()
+        .email_query_every_id(
+            account_id,
+            EmailQueryFilter::default(),
+            Some(vec![Comparator::ascending("receivedAt")]),
+        )
+        .unwrap()
+}
+
+/// The later objects move forward when an object goes away. The next page must not skip one.
+#[test]
+fn a_removal_between_two_pages_hides_no_other_object() {
+    for (count, page, gone) in [
+        (5, 2, 0..1),
+        // The last id of the first page is gone.
+        (5, 2, 1..2),
+        // The full first page is gone.
+        (9, 3, 0..3),
+        // The next page starts after the end.
+        (6, 4, 0..4),
+        (20, 8, 1..8),
+    ] {
+        let server = MockServer::builder().query_page_size(page).start();
+        let (account_id, seeded) = seed_emails(&server, count);
+        let other = Client::connect(server.origin(), Credentials::none()).unwrap();
+        let destroy =
+            serde_json::json!({ "accountId": account_id, "destroy": seeded[gone.clone()] });
+
+        let ids = listed_with_a_change(&server, &account_id, move || {
+            other
+                .single_call(&[CAPABILITY_CORE, CAPABILITY_MAIL], "Email/set", &destroy)
+                .unwrap();
+        });
+
+        let still_there = |id: &&Id| !seeded[gone.clone()].contains(id);
+        let listed: Vec<&Id> = ids.iter().filter(still_there).collect();
+        let expected: Vec<&Id> = seeded.iter().filter(still_there).collect();
+        assert_eq!(
+            listed, expected,
+            "{count} objects, page {page}, gone {gone:?}"
+        );
+    }
+}
+
+/// A page of one id cannot start at the last known id and have a new one.
+#[test]
+fn pages_of_one_id_give_every_id() {
+    let server = MockServer::builder().query_page_size(1).start();
+    let (account_id, seeded) = seed_five_emails(&server);
+
+    let ids = listed_with_a_change(&server, &account_id, || {});
+
+    assert_eq!(ids, seeded);
+}
+
+/// Then the second page has only the last known id, but it is not the end of the list.
+#[test]
+fn a_server_that_lowers_its_limit_to_one_gives_every_id() {
+    let server = MockServer::builder().query_page_size(3).start();
+    let (account_id, seeded) = seed_five_emails(&server);
+    let state = server.state();
+
+    let ids = listed_with_a_change(&server, &account_id, move || {
+        state.lock().unwrap().query_page_size = Some(1);
+    });
+
+    assert_eq!(ids, seeded);
+}
+
+/// Each page after the first has one known id, and no page is asked for two times.
+#[test]
+fn an_unchanged_list_needs_no_extra_page() {
+    let server = MockServer::builder().query_page_size(3).start();
+    let (account_id, seeded) = seed_five_emails(&server);
+    let before = server.api_requests();
+
+    let ids = listed_with_a_change(&server, &account_id, || {});
+
+    assert_eq!(ids, seeded);
+    // The pages start at 0, 2 and 4. The last one has only the last known id.
+    assert_eq!(server.api_requests() - before, 3);
 }

@@ -127,6 +127,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   could show the event without that change until the next change. The same
   was possible when only a part of several changed contacts or events was
   saved. Now Evolution shows the version of the server.
+- When a server gives a very large address book, calendar or folder list in
+  parts, a contact, an event or a folder could stay hidden if another client
+  deleted a different one at the same moment. Now the list has each of them.
 
 ## 0.8.2 (unreleased)
 

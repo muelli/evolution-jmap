@@ -22,6 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   default is still the built-in list of Mozilla.
   `UreqTransport::with_timeouts_and_roots` and
   `EventSourceSubscription::start_with_roots` do the same without a client.
+- `Client::query_every_id_after` is a `query_every_id` for a caller that has
+  the answer for the first page.
 - `Client::get_chunked_each` is a `get_chunked` that parses each object on its own.
 
 ### Changed
@@ -37,6 +39,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   EventSource push on Cyrus.
 
 ### Fixed
+- `Client::query_every_id`, and the calls for contacts, events, mailboxes and
+  emails that use it, no longer miss an object when another client removes a
+  different one between two pages.
 - `Client::transfer_email_between_accounts` with `delete_original` and a
   `from_mailbox_id` returns an error and changes nothing if the server gives
   the source without `mailboxIds`. Before, it destroyed the source, also when
