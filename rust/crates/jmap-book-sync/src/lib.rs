@@ -1355,8 +1355,9 @@ fn uids_of_deleted(
 /// or only a card that is not usable. `uids` is the lookup for `card`.
 ///
 /// [`resolve_member_ids`] drops such a member, so the vCard that EDS saves
-/// cannot hold it. A failed lookup also keeps the member. A cancelled lookup
-/// is an error.
+/// cannot hold it. A lookup with a lasting refusal (see [`is_lasting_refusal`])
+/// also keeps the member. Each other failed lookup is an error, because the
+/// vCard could show the member and the user can have removed it.
 ///
 /// Returns the ids without a known `uid` in `uids` that belong to a kept member.
 fn keep_unshown_members(
@@ -1375,8 +1376,8 @@ fn keep_unshown_members(
         let filter = jmap_proto::contacts::ContactCardQueryFilter::default().uid(uid.clone());
         let ids = match client.contact_query_every_id(account_id, filter) {
             Ok(ids) => ids,
-            Err(jmap_client::Error::Cancelled) => return Err(jmap_client::Error::Cancelled.into()),
-            Err(_) => Vec::new(),
+            Err(error) if is_lasting_refusal(&error) => Vec::new(),
+            Err(error) => return Err(error.into()),
         };
         // The next answer can be good, but the first one decided what `card` holds.
         let known_bad = ids
@@ -1390,10 +1391,8 @@ fn keep_unshown_members(
                     .list
                     .iter()
                     .any(|card| card.uid.as_deref().is_some_and(|uid| !uid.is_empty())),
-                Err(jmap_client::Error::Cancelled) => {
-                    return Err(jmap_client::Error::Cancelled.into());
-                }
-                Err(_) => false,
+                Err(error) if is_lasting_refusal(&error) => false,
+                Err(error) => return Err(error.into()),
             };
         if !shown {
             unknown.extend(known_bad);

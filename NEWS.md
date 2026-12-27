@@ -136,6 +136,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   or calendar, and the connection failed for a moment, it could be deleted
   there too. The guests of a meeting then got a cancellation. Now the delete
   fails with an error and changes nothing, and you can try again.
+- When you removed a member from a contact list, and the connection failed for
+  a moment during the save, the member could come back with no notice. Now the
+  save fails with an error and changes nothing.
 
 ## 0.8.2 (unreleased)
 
