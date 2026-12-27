@@ -12,19 +12,21 @@
 //! The notes are in a key of the cache, so they survive a crash.
 
 use std::cell::Cell;
-use std::ptr;
+use std::collections::HashSet;
+use std::{iter, ptr};
 
 use eds_sys::{
     E_CACHE_LOCK_WRITE, E_CACHE_UNLOCK_COMMIT, E_OFFLINE_STATE_LOCALLY_CREATED,
-    E_OFFLINE_STATE_LOCALLY_MODIFIED, E_OFFLINE_STATE_SYNCED, ECache, EOfflineState,
-    e_cache_dup_key, e_cache_get_offline_state, e_cache_lock, e_cache_set_key,
-    e_cache_set_offline_state, e_cache_unlock,
+    E_OFFLINE_STATE_LOCALLY_MODIFIED, E_OFFLINE_STATE_SYNCED, ECache, ECacheOfflineChange,
+    EOfflineState, e_cache_dup_key, e_cache_get_offline_changes, e_cache_get_offline_state,
+    e_cache_lock, e_cache_offline_change_free, e_cache_set_key, e_cache_set_offline_state,
+    e_cache_unlock,
 };
-use glib_sys::GFALSE;
+use glib_sys::{GFALSE, g_slist_free_full};
 use serde::{Deserialize, Serialize};
 
 use crate::error::cstring_lossy;
-use crate::marshal::take_string;
+use crate::marshal::{read_string, take_string};
 
 const KEY: &std::ffi::CStr = c"jmap-refused-uploads";
 
@@ -103,6 +105,33 @@ pub unsafe fn pending(cache: *mut ECache, uid: &str) -> Option<Pending> {
         E_OFFLINE_STATE_SYNCED => parked,
         _ => None,
     }
+}
+
+/// The rows with an offline change that no upload sent to the server yet.
+///
+/// A refresh must not replace them with the server copy. The upload brings both
+/// versions together. A refused row is not one of them.
+///
+/// # Safety
+///
+/// As [`pending`].
+pub unsafe fn not_sent(cache: *mut ECache) -> HashSet<String> {
+    // SAFETY: a live cache. The call gives an owned list of valid changes with valid strings.
+    let mut uids: HashSet<String> = unsafe {
+        let changes = e_cache_get_offline_changes(cache, ptr::null_mut(), ptr::null_mut());
+        let uids = iter::successors(changes.as_ref(), |link| link.next.as_ref())
+            .filter_map(|link| read_string((*link.data.cast::<ECacheOfflineChange>()).uid))
+            .collect();
+        g_slist_free_full(changes, Some(e_cache_offline_change_free));
+        uids
+    };
+    if !uids.is_empty() {
+        // SAFETY: the contract of this function.
+        for note in unsafe { read(cache) } {
+            uids.remove(&note.uid);
+        }
+    }
+    uids
 }
 
 /// Notes that the server refused the offline save of `uid`.

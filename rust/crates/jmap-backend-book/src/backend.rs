@@ -472,7 +472,13 @@ unsafe extern "C" fn get_changes_sync(
                 }
             },
         );
+        let lists = [
+            out_created_objects,
+            out_modified_objects,
+            out_removed_objects,
+        ];
         if !list_instead {
+            keep_rows_not_sent(meta_backend, lists);
             return reported;
         }
         // The parent lists the address book when the changes cannot be calculated.
@@ -499,8 +505,38 @@ unsafe extern "C" fn get_changes_sync(
                     keep_pending_edits(meta_backend, *out_created_objects, cancellable);
             });
         }
+        keep_rows_not_sent(meta_backend, lists);
         listed
     }
+}
+
+/// Removes the rows with an offline change that no upload sent yet from `lists`.
+///
+/// A push refresh uploads nothing. Without this, the server copy replaces the
+/// change of the user, and the user gets no message.
+///
+/// # Safety
+///
+/// `meta_backend` must be a live backend. Each of `lists` must be NULL or point
+/// to an out-parameter of `get_changes_sync`: NULL or a valid list of infos.
+unsafe fn keep_rows_not_sent(meta_backend: *mut EBookMetaBackend, lists: [*mut *mut GSList; 3]) {
+    guard("keep_rows_not_sent", (), || {
+        // SAFETY: the contract of this function.
+        unsafe {
+            let Some(cache) = Owned::from_raw(e_book_meta_backend_ref_cache(meta_backend)) else {
+                return;
+            };
+            let not_sent = refused_uploads::not_sent(cache.as_ptr().cast());
+            if not_sent.is_empty() {
+                return;
+            }
+            for list in lists {
+                if let Some(list) = list.as_mut() {
+                    *list = marshal::drop_uids(*list, &not_sent);
+                }
+            }
+        }
+    });
 }
 
 /// Removes the server copies from `created` that would replace a waiting offline edit.

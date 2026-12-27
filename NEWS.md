@@ -37,6 +37,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - When you added a contact offline and the connection broke before the answer
   of the server arrived, the next upload added the contact one more time. Now
   the upload finds the contact that the server already has.
+- When you changed or deleted a contact offline, and another client changed
+  it too, a notice from the server could replace your change before its
+  upload. Your change was lost with no message. Now it stays, and the upload
+  brings both changes together.
 - When you changed a contact offline and it was deleted on the server in the
   meantime, the upload stopped there each time. Changes from the server could
   also not arrive. Now the contact goes away, a message tells you, and the

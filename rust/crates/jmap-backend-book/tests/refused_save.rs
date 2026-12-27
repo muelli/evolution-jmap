@@ -17,11 +17,12 @@ use std::time::Duration;
 
 use common::live::LiveBookBackend;
 use eds_sys::{
-    E_CACHE_IS_OFFLINE, E_OFFLINE_STATE_LOCALLY_CREATED, E_OFFLINE_STATE_LOCALLY_MODIFIED,
-    E_OFFLINE_STATE_SYNCED, E_OFFLINE_STATE_UNKNOWN, EBookBackend, EOfflineState,
-    e_book_backend_schedule_custom_operation, e_book_cache_put_contact,
-    e_book_meta_backend_schedule_refresh, e_book_meta_backend_set_sync_tag,
-    e_cache_clear_offline_changes, e_cache_dup_key, e_cache_get_offline_state,
+    E_CACHE_IS_OFFLINE, E_OFFLINE_STATE_LOCALLY_CREATED, E_OFFLINE_STATE_LOCALLY_DELETED,
+    E_OFFLINE_STATE_LOCALLY_MODIFIED, E_OFFLINE_STATE_SYNCED, E_OFFLINE_STATE_UNKNOWN,
+    EBookBackend, EOfflineState, e_book_backend_schedule_custom_operation,
+    e_book_cache_put_contact, e_book_cache_remove_contact, e_book_meta_backend_schedule_refresh,
+    e_book_meta_backend_set_sync_tag, e_cache_clear_offline_changes, e_cache_dup_key,
+    e_cache_get_offline_state,
 };
 use gio_sys::GCancellable;
 use glib_sys::{GError, GTRUE, gchar, gpointer};
@@ -290,6 +291,26 @@ impl Fixture {
         assert_eq!(
             self.offline_state(id.as_str()),
             E_OFFLINE_STATE_LOCALLY_MODIFIED
+        );
+    }
+
+    fn delete_offline(&self, id: &Id) {
+        let uid = CString::new(id.as_str()).unwrap();
+        // SAFETY: a live cache and a NUL-terminated string.
+        let ok = unsafe {
+            e_book_cache_remove_contact(
+                self.backend.cache,
+                uid.as_ptr(),
+                0,
+                E_CACHE_IS_OFFLINE,
+                ptr::null_mut(),
+                ptr::null_mut(),
+            )
+        };
+        assert_eq!(ok, GTRUE);
+        assert_eq!(
+            self.offline_state(id.as_str()),
+            E_OFFLINE_STATE_LOCALLY_DELETED
         );
     }
 
@@ -886,4 +907,117 @@ fn the_first_create_of_an_offline_contact_does_not_look_for_a_card() {
 
     fixture.only_dora();
     assert_eq!(fixture.refusal.0.lock().unwrap().uid_queries, 0);
+}
+
+/// Another client changes `id` on the server.
+fn change_on_the_server(fixture: &Fixture, id: &Id) {
+    let patch = json!({ "emails/e9": { "address": "new@example.com" } });
+    fixture
+        .client
+        .contact_update(&fixture.server.account_id(), id, patch)
+        .expect("the server took the change");
+}
+
+/// A push refresh uploads nothing, so it can run before the upload.
+#[test]
+fn a_push_refresh_keeps_an_offline_edit_that_waits_for_its_upload() {
+    for full_listing in [false, true] {
+        let fixture = Fixture::start();
+        let alice = fixture.add_contact("Alice Adams");
+        fixture.upload_and_refresh();
+        fixture.edit_offline(&alice, "NOTE:goodword");
+        change_on_the_server(&fixture, &alice);
+        if full_listing {
+            fixture.forget_the_sync_tag();
+        }
+
+        fixture.backend.refresh();
+
+        assert!(fixture.cached(alice.as_str()).contains("goodword"));
+        assert_eq!(
+            fixture.offline_state(alice.as_str()),
+            E_OFFLINE_STATE_LOCALLY_MODIFIED
+        );
+
+        fixture.upload_and_refresh();
+
+        assert!(fixture.server_has(&["goodword", "new@example.com"]));
+        let cached = fixture.cached(alice.as_str());
+        assert!(cached.contains("goodword"), "{cached}");
+        assert!(cached.contains("new@example.com"), "{cached}");
+        assert_eq!(
+            fixture.offline_state(alice.as_str()),
+            E_OFFLINE_STATE_SYNCED
+        );
+    }
+}
+
+#[test]
+fn a_push_refresh_keeps_an_offline_deletion_that_waits_for_its_upload() {
+    for full_listing in [false, true] {
+        let fixture = Fixture::start();
+        let alice = fixture.add_contact("Alice Adams");
+        fixture.upload_and_refresh();
+        fixture.delete_offline(&alice);
+        change_on_the_server(&fixture, &alice);
+        if full_listing {
+            fixture.forget_the_sync_tag();
+        }
+
+        fixture.backend.refresh();
+
+        assert_eq!(
+            fixture.offline_state(alice.as_str()),
+            E_OFFLINE_STATE_LOCALLY_DELETED
+        );
+
+        fixture.upload_and_refresh();
+
+        assert!(!fixture.server_has(&["Alice Adams"]));
+        assert_eq!(fixture.cached(alice.as_str()), "");
+    }
+}
+
+#[test]
+fn a_push_refresh_leaves_the_message_about_a_deleted_contact_to_the_upload() {
+    for full_listing in [false, true] {
+        let fixture = Fixture::start();
+        let alice = fixture.add_contact("Alice Adams");
+        fixture.upload_and_refresh();
+        fixture.edit_offline(&alice, "NOTE:goodword");
+        fixture
+            .client
+            .contact_destroy(&fixture.server.account_id(), &alice)
+            .expect("the server deleted the card");
+        if full_listing {
+            fixture.forget_the_sync_tag();
+        }
+
+        fixture.backend.refresh();
+        assert!(fixture.cached(alice.as_str()).contains("goodword"));
+        fixture.upload_and_refresh();
+
+        assert_eq!(fixture.cached(alice.as_str()), "");
+        let notices = fixture.notices();
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        assert!(notices[0].contains("was deleted on the server"));
+    }
+}
+
+/// The server copy wins over an edit that the server refused.
+#[test]
+fn a_push_refresh_replaces_a_refused_edit_when_the_server_copy_changed() {
+    let (fixture, [alice, ..]) = refused_with_other_changes();
+    fixture.upload_and_refresh();
+    change_on_the_server(&fixture, &alice);
+
+    fixture.backend.refresh();
+
+    let cached = fixture.cached(alice.as_str());
+    assert!(cached.contains("new@example.com"), "{cached}");
+    assert!(!cached.contains(BAD), "{cached}");
+    assert_eq!(
+        fixture.offline_state(alice.as_str()),
+        E_OFFLINE_STATE_SYNCED
+    );
 }

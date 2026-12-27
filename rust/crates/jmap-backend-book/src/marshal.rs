@@ -4,6 +4,7 @@
 //! Marshaling between Rust types and `EBookMetaBackend` C representations.
 //! Allocates with GLib and transfers ownership to callers per EDS contracts.
 
+use std::collections::HashSet;
 use std::ffi::{CStr, CString, OsStr};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
@@ -100,6 +101,41 @@ pub unsafe fn drop_cached(
     list: *mut GSList,
     cached: impl Fn(*const gchar) -> Option<String>,
 ) -> *mut GSList {
+    // SAFETY: the contract of this function. `drop_infos` gives live infos with valid strings.
+    unsafe {
+        drop_infos(list, |info| {
+            read_string(info.extra).is_some_and(|current| {
+                let current = edit_base::versions_of(&current).first().cloned();
+                current.is_some()
+                    && cached(info.uid).is_some_and(|previous| {
+                        edit_base::versions_of(&previous).first().cloned() == current
+                    })
+            })
+        })
+    }
+}
+
+/// Removes the nodes of `list` with a UID in `uids`. Returns the new head of the list.
+///
+/// # Safety
+///
+/// As [`drop_cached`].
+pub unsafe fn drop_uids(list: *mut GSList, uids: &HashSet<String>) -> *mut GSList {
+    // SAFETY: as in `drop_cached`.
+    unsafe {
+        drop_infos(list, |info| {
+            read_string(info.uid).is_some_and(|uid| uids.contains(&uid))
+        })
+    }
+}
+
+/// # Safety
+///
+/// As [`drop_cached`].
+unsafe fn drop_infos(
+    list: *mut GSList,
+    drops: impl Fn(&EBookMetaBackendInfo) -> bool,
+) -> *mut GSList {
     let mut head = list;
     let mut link = list;
     while !link.is_null() {
@@ -107,12 +143,7 @@ pub unsafe fn drop_cached(
         unsafe {
             let next = (*link).next;
             let info = (*link).data.cast::<EBookMetaBackendInfo>();
-            if let Some(node) = info.as_ref()
-                && let Some(current) = read_string(node.extra)
-                && let Some(current) = edit_base::versions_of(&current).first()
-                && let Some(previous) = cached(node.uid)
-                && edit_base::versions_of(&previous).first() == Some(current)
-            {
+            if info.as_ref().is_some_and(&drops) {
                 head = g_slist_delete_link(head, link);
                 e_book_meta_backend_info_free(info.cast());
             }
