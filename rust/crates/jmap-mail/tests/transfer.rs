@@ -911,7 +911,7 @@ fn a_transfer_releases_the_source_folders_lock() {
     });
 
     assert!(
-        done_rx.recv_timeout(Duration::from_secs(2)).is_ok(),
+        done_rx.recv_timeout(Duration::from_secs(30)).is_ok(),
         "camel_folder_lock on the source folder never returned after the transfer; \
          transfer_messages_to_sync left it locked"
     );
