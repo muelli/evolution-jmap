@@ -53,6 +53,9 @@
 //! reconnect walk writes the keyword before it sends the filing. See
 //! `file_message` for the limit of this.
 //!
+//! After a change of server, the rows and the folder tree on disk can be from
+//! two servers. A transfer with no connection is then refused (`of_one_origin`).
+//!
 //! ## Hiding the source row of a queued move
 //!
 //! A queued move stays in the source folder's summary (the section above),
@@ -227,7 +230,7 @@ use crate::message_info::{
     swap_pending_filing,
 };
 use crate::refresh::{Origin, forget_saved_state, settle_origin};
-use crate::summary::remove_settled_row;
+use crate::summary::{remove_settled_row, summary_origin};
 use crate::synchronize::push_row;
 
 /// Installs the filing vfunc of the folder on a class whose first member is a
@@ -314,6 +317,12 @@ unsafe extern "C" fn transfer_messages_to_sync(
                     &StoreError::NoFolder(name_of(source)),
                     StoreError::to_gerror,
                 );
+            }
+
+            if parent_store(source).is_none_or(|store| store.origin().is_none())
+                && !of_one_origin(source, destination)
+            {
+                return fail_bool(error, &StoreError::Disconnected, StoreError::to_gerror);
             }
 
             let owner = JmapFolder::borrow(source).and_then(JmapFolder::owner);
@@ -462,6 +471,35 @@ unsafe extern "C" fn transfer_messages_to_sync(
                 None => GTRUE,
             }
         })
+    }
+}
+
+/// Whether the ids and the rows of the two folders are all of one server and
+/// account. An unknown origin counts as the same.
+///
+/// A queued filing has a message id of the rows and mailbox ids of the folders.
+/// With ids of two servers it moves a wrong message, or into a wrong mailbox.
+/// No connection means that [`settle_place`] and `settle_origin` cannot help.
+///
+/// # Safety
+///
+/// `source` must point at a live `JmapFolder` and `destination` at a live
+/// `CamelFolder`.
+unsafe fn of_one_origin(source: *mut CamelFolder, destination: *mut CamelFolder) -> bool {
+    // SAFETY: the contract above. Each folder keeps its summary for the call.
+    let known = unsafe {
+        [
+            JmapFolder::borrow(source).and_then(JmapFolder::origin),
+            summary_origin(camel_folder_get_folder_summary(source)),
+            checked_borrow::<_, JmapFolder>(destination, folder_type())
+                .and_then(JmapFolder::origin),
+            summary_origin(camel_folder_get_folder_summary(destination)),
+        ]
+    };
+    let mut known = known.iter().flatten();
+    match known.next() {
+        Some(first) => known.all(|other| crate::origin::same(first, other)),
+        None => true,
     }
 }
 
