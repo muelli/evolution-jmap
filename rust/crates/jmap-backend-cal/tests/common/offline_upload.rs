@@ -53,6 +53,11 @@ unsafe extern "C" fn e_cal_backend_notify_error(backend: *mut ECalBackend, messa
 pub trait Refuse: Clone + Default + Send + Sync + 'static {
     /// The HTTP status and the body, or `None` to let the mock server answer.
     fn answer(&self, body: &[u8]) -> Option<(u16, Vec<u8>)>;
+
+    /// Whether the connection breaks after the server got `body`.
+    fn loses_the_answer(&self, _body: &[u8]) -> bool {
+        false
+    }
 }
 
 struct RefusingTransport<R> {
@@ -72,7 +77,14 @@ impl<R: Refuse> Transport for RefusingTransport<R> {
                 final_url: request.url.to_owned(),
             });
         }
-        self.inner.execute(request)
+        let lost = request
+            .body
+            .is_some_and(|body| self.refusal.loses_the_answer(body));
+        let response = self.inner.execute(request)?;
+        if lost {
+            return Err(TransportError::Failed("connection reset".to_owned()));
+        }
+        Ok(response)
     }
 }
 
