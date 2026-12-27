@@ -87,7 +87,7 @@ impl SetErrorSwitch {
     }
 }
 
-/// Forwards every request to the mock server except `ContactCard/set` while a
+/// Forwards every request to the mock server except one with a `ContactCard/set` while a
 /// rejection is armed, which answers with a JMAP `SetError` without touching
 /// the mock server.
 struct SetErrorTransport {
@@ -129,7 +129,9 @@ fn reject_contact_card_set(
         let args = tuple.get(1)?;
         let call_id = tuple.get(2)?.as_str()?;
         if method != "ContactCard/set" {
-            return None;
+            let error = json!({ "type": "serverFail" });
+            responses.push(json!(["error", error, call_id]));
+            continue;
         }
         matched = true;
         let account_id = args.get("accountId")?.as_str()?;

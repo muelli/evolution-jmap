@@ -40,10 +40,11 @@ impl Fixture {
         Self { server, backend }
     }
 
-    fn requests_of<T>(&self, action: impl FnOnce() -> T) -> (T, Vec<String>) {
-        let before = self.server.method_calls().len();
+    /// The result of `action`, and the number of requests that it sends.
+    fn requests_of<T>(&self, action: impl FnOnce() -> T) -> (T, usize) {
+        let before = self.server.api_requests();
         let result = action();
-        (result, self.server.method_calls().split_off(before))
+        (result, self.server.api_requests() - before)
     }
 
     /// Changes the note as a different client does it.
@@ -92,7 +93,8 @@ fn a_new_contact_is_read_back_one_time() {
     let ((uid, note), requests) =
         fixture.requests_of(|| fixture.backend.create_contact(DORA).expect("the save"));
 
-    assert_eq!(requests, ["ContactCard/set", "ContactCard/get"]);
+    // The write with its read.
+    assert_eq!(requests, 1);
     assert_eq!(note.as_deref(), Some("Lunch"));
     let cached = fixture.backend.cached_contact_vcard(&uid);
     assert!(cached.contains("X-JMAP-BASE:"), "{cached}");
@@ -110,10 +112,8 @@ fn a_changed_contact_is_read_back_one_time() {
     let (note, requests) =
         fixture.requests_of(|| fixture.backend.modify_contact(&edited).expect("the save"));
 
-    assert_eq!(
-        requests,
-        ["ContactCard/get", "ContactCard/set", "ContactCard/get"]
-    );
+    // The read for the patch, and the write with its read.
+    assert_eq!(requests, 2);
     assert_eq!(note.as_deref(), Some("Dinner"));
     let cached = fixture.backend.cached_contact_vcard(&uid);
     assert!(cached.contains("FN:Dora D. Dean"), "{cached}");
@@ -135,7 +135,7 @@ fn a_later_load_asks_the_server() {
 
     let (vcard, requests) = fixture.requests_of(|| fixture.load(&uid, &extra));
 
-    assert_eq!(requests, ["ContactCard/get"]);
+    assert_eq!(requests, 1);
     assert!(vcard.contains(":Dinner"), "{vcard}");
 }
 
@@ -146,26 +146,23 @@ fn a_refresh_before_the_load_makes_the_answer_old() {
     let (uid, _) = fixture.backend.create_contact(DORA).expect("the save");
     let vcard = fixture.backend.cached_contact_vcard(&uid);
     let edited = vcard.replace("FN:Dora Dean", "FN:Dora D. Dean");
-    let set = fixture.server.hold_next_method("ContactCard/set");
+    let set = fixture
+        .server
+        .hold_next_method_at("ContactCard/set", HoldPoint::BeforeResponse);
 
     let ((), requests) = thread::scope(|scope| {
         let save = scope.spawn(|| fixture.backend.modify_contact(&edited).expect("the save"));
         set.wait_until_held(WAIT);
-        let after_the_save = fixture
-            .server
-            .hold_next_method_at("ContactCard/get", HoldPoint::BeforeResponse);
-        set.release();
-        after_the_save.wait_until_held(WAIT);
         fixture.change_the_note(&uid, "Dinner");
         fixture.backend.refresh();
         fixture.requests_of(|| {
-            after_the_save.release();
+            set.release();
             save.join().expect("the save");
         })
     });
 
     // The load of the save, and the load of the reconcile.
-    assert_eq!(requests, ["ContactCard/get", "ContactCard/get"]);
+    assert_eq!(requests, 2);
     let cached = fixture.backend.cached_contact_vcard(&uid);
     assert!(cached.contains(":Dinner"), "{cached}");
 }

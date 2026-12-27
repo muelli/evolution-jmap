@@ -100,10 +100,11 @@ impl Fixture {
         }
     }
 
-    fn requests_of<T>(&self, action: impl FnOnce() -> T) -> (T, Vec<String>) {
-        let before = self.server.method_calls().len();
+    /// The result of `action`, and the number of requests that it sends.
+    fn requests_of<T>(&self, action: impl FnOnce() -> T) -> (T, usize) {
+        let before = self.server.api_requests();
         let result = action();
-        (result, self.server.method_calls().split_off(before))
+        (result, self.server.api_requests() - before)
     }
 
     /// Saves `ical` as a client does it: a new event, or a change of a cached one.
@@ -209,14 +210,8 @@ fn a_new_event_is_read_back_one_time() {
 
     let ((), requests) = fixture.requests_of(|| fixture.save(&lunch(""), true));
 
-    assert_eq!(
-        requests,
-        [
-            "CalendarEvent/query",
-            "CalendarEvent/set",
-            "CalendarEvent/get"
-        ]
-    );
+    // The look for the `UID`, and the write with its read.
+    assert_eq!(requests, 2);
     let (_, ical) = fixture.cached();
     assert!(ical.contains("SUMMARY:Lunch"), "{ical}");
     assert!(ical.contains("X-JMAP-BASE:"), "{ical}");
@@ -233,14 +228,8 @@ fn a_changed_event_is_read_back_one_time() {
     let edited = ical.replace("SUMMARY:Lunch", "SUMMARY:Dinner");
     let ((), requests) = fixture.requests_of(|| fixture.save(&edited, false));
 
-    assert_eq!(
-        requests,
-        [
-            "CalendarEvent/get",
-            "CalendarEvent/set",
-            "CalendarEvent/get"
-        ]
-    );
+    // The read for the patch, and the write with its read.
+    assert_eq!(requests, 2);
     let (_, ical) = fixture.cached();
     assert!(ical.contains("SUMMARY:Dinner"), "{ical}");
     assert!(ical.contains("DESCRIPTION:At noon"), "{ical}");
@@ -277,7 +266,7 @@ fn a_later_load_asks_the_server() {
 
     let (ical, requests) = fixture.requests_of(|| fixture.load(&uid));
 
-    assert_eq!(requests, ["CalendarEvent/get"]);
+    assert_eq!(requests, 1);
     assert!(ical.contains("SUMMARY:Dinner"), "{ical}");
 }
 
@@ -288,26 +277,23 @@ fn a_refresh_before_the_load_makes_the_answer_old() {
     fixture.save(&lunch(""), true);
     let (uid, ical) = fixture.cached();
     let edited = ical.replace("SUMMARY:Lunch", "SUMMARY:Dinner");
-    let set = fixture.server.hold_next_method("CalendarEvent/set");
+    let set = fixture
+        .server
+        .hold_next_method_at("CalendarEvent/set", HoldPoint::BeforeResponse);
 
     let ((), requests) = thread::scope(|scope| {
         let save = scope.spawn(|| fixture.save(&edited, false));
         set.wait_until_held(WAIT);
-        let after_the_save = fixture
-            .server
-            .hold_next_method_at("CalendarEvent/get", HoldPoint::BeforeResponse);
-        set.release();
-        after_the_save.wait_until_held(WAIT);
         fixture.change(&uid, json!({ "description": "At noon" }));
         fixture.backend.refresh();
         fixture.requests_of(|| {
-            after_the_save.release();
+            set.release();
             save.join().expect("the save");
         })
     });
 
     // The load of the save, and the load of the reconcile.
-    assert_eq!(requests, ["CalendarEvent/get", "CalendarEvent/get"]);
+    assert_eq!(requests, 2);
     let (_, cached) = fixture.cached();
     assert!(cached.contains("DESCRIPTION:At noon"), "{cached}");
 }

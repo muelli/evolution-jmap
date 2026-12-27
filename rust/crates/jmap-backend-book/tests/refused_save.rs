@@ -139,6 +139,23 @@ impl Refusal {
     }
 }
 
+/// Takes the objects out of each `/get` that is in the request of a write.
+fn empty_the_reads(body: &mut Vec<u8>) {
+    let Ok(mut answer) = serde_json::from_slice::<Value>(body) else {
+        return;
+    };
+    for call in answer["methodResponses"]
+        .as_array_mut()
+        .into_iter()
+        .flatten()
+    {
+        if call[0] == "ContactCard/get" {
+            call[1]["list"] = json!([]);
+        }
+    }
+    *body = serde_json::to_vec(&answer).unwrap();
+}
+
 struct RefusingTransport {
     inner: UreqTransport,
     refusal: Refusal,
@@ -160,7 +177,10 @@ impl Transport for RefusingTransport {
             .body
             .and_then(|body| serde_json::from_slice::<Value>(body).ok())
             .is_some_and(|body| body["methodCalls"][0][1]["create"].is_object());
-        let response = self.inner.execute(request)?;
+        let mut response = self.inner.execute(request)?;
+        if self.refusal.0.lock().unwrap().unusable_reads {
+            empty_the_reads(&mut response.body);
+        }
         if creates && self.refusal.0.lock().unwrap().lose_create_answers {
             return Err(TransportError::Failed("connection reset".to_owned()));
         }

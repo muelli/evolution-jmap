@@ -70,7 +70,7 @@ fn run_save_refresh_interleaving(
     v2_vcard: String,
     third_party_mutation: impl FnOnce(),
 ) -> Result<Option<String>, String> {
-    let set_hold = server.hold_next_method("ContactCard/set");
+    let set_hold = server.hold_next_method_at("ContactCard/set", HoldPoint::BeforeResponse);
 
     let save_backend = Arc::clone(backend);
     let (save_tx, save_rx) = mpsc::channel();
@@ -96,12 +96,7 @@ fn run_save_refresh_interleaving(
 
     changes_hold.wait_until_held(WAIT);
 
-    let get_after_set = server.hold_next_method_at("ContactCard/get", HoldPoint::BeforeResponse);
-
     set_hold.release();
-
-    get_after_set.wait_until_held(WAIT);
-    get_after_set.release();
 
     assert!(
         save_rx.recv_timeout(Duration::from_millis(100)).is_err(),
@@ -235,7 +230,7 @@ fn run_create_refresh_interleaving(
     new_vcard: String,
     third_party_mutation: impl FnOnce(&jmap_proto::Id),
 ) -> Result<(String, Option<String>), String> {
-    let set_hold = server.hold_next_method("ContactCard/set");
+    let set_hold = server.hold_next_method_at("ContactCard/set", HoldPoint::BeforeResponse);
 
     let create_backend = Arc::clone(backend);
     let (create_tx, create_rx) = mpsc::channel();
@@ -265,12 +260,7 @@ fn run_create_refresh_interleaving(
 
     changes_hold.wait_until_held(WAIT);
 
-    let get_after_set = server.hold_next_method_at("ContactCard/get", HoldPoint::BeforeResponse);
-
     set_hold.release();
-
-    get_after_set.wait_until_held(WAIT);
-    get_after_set.release();
 
     assert!(
         create_rx.recv_timeout(Duration::from_millis(100)).is_err(),
@@ -829,17 +819,14 @@ fn a_batch_that_fails_reconciles_its_saved_contact() {
     let edited = with_field(&cached, E_CONTACT_EMAIL_1, "a@local.example");
     let unknown = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:C99\r\nFN:Nobody\r\nEND:VCARD\r\n".to_owned();
 
-    let set_hold = server.hold_next_method("ContactCard/set");
+    let set_hold = server.hold_next_method_at("ContactCard/set", HoldPoint::BeforeResponse);
     thread::scope(|scope| {
         let save = scope.spawn(|| modify_contacts_batch(&backend, &[edited, unknown]));
         set_hold.wait_until_held(WAIT);
         let changes_hold = server.hold_next_method("ContactCard/changes");
         let refresh = scope.spawn(|| backend.refresh());
         changes_hold.wait_until_held(WAIT);
-        let read_back = server.hold_next_method_at("ContactCard/get", HoldPoint::BeforeResponse);
         set_hold.release();
-        read_back.wait_until_held(WAIT);
-        read_back.release();
         // The save now waits for the cache lock of the refresh.
         thread::sleep(Duration::from_millis(200));
         assert!(!save.is_finished());
@@ -898,7 +885,7 @@ fn batch_modify_racing_with_refresh_reconciles_both_contacts() {
         "b@local.example",
     );
 
-    let set_hold = server.hold_next_method("ContactCard/set");
+    let set_hold = server.hold_next_method_at("ContactCard/set", HoldPoint::BeforeResponse);
     let save_backend = Arc::clone(&backend);
     let (save_tx, save_rx) = mpsc::channel();
     let save_thread = thread::spawn(move || {
@@ -929,11 +916,7 @@ fn batch_modify_racing_with_refresh_reconciles_both_contacts() {
     // Release the first ContactCard/set and wait for both post-set loads of
     // contact A to finish so EDS is blocked on the cache write lock held by
     // refresh before processing contact B.
-    let get_after_set = server.hold_next_method_at("ContactCard/get", HoldPoint::BeforeResponse);
     set_hold.release();
-
-    get_after_set.wait_until_held(WAIT);
-    get_after_set.release();
     assert!(
         save_rx.recv_timeout(Duration::from_millis(100)).is_err(),
         "batch modify should wait for the cache lock held by refresh"
@@ -1009,7 +992,7 @@ fn modify_race_handles_disconnect_before_reconcile_without_crashing() {
         "d@local.example",
     );
 
-    let set_hold = server.hold_next_method("ContactCard/set");
+    let set_hold = server.hold_next_method_at("ContactCard/set", HoldPoint::BeforeResponse);
     let save_backend = Arc::clone(&backend);
     let (save_tx, save_rx) = mpsc::channel();
     let save_thread = thread::spawn(move || {
@@ -1037,11 +1020,7 @@ fn modify_race_handles_disconnect_before_reconcile_without_crashing() {
 
     changes_hold.wait_until_held(WAIT);
 
-    let get_after_set = server.hold_next_method_at("ContactCard/get", HoldPoint::BeforeResponse);
     set_hold.release();
-
-    get_after_set.wait_until_held(WAIT);
-    get_after_set.release();
 
     assert!(save_rx.recv_timeout(Duration::from_millis(100)).is_err());
 
@@ -1102,7 +1081,7 @@ fn modify_race_handles_reconcile_load_server_error_without_crashing() {
         "e@local.example",
     );
 
-    let set_hold = server.hold_next_method("ContactCard/set");
+    let set_hold = server.hold_next_method_at("ContactCard/set", HoldPoint::BeforeResponse);
     let save_backend = Arc::clone(&backend);
     let (save_tx, save_rx) = mpsc::channel();
     let save_thread = thread::spawn(move || {
@@ -1130,11 +1109,7 @@ fn modify_race_handles_reconcile_load_server_error_without_crashing() {
 
     changes_hold.wait_until_held(WAIT);
 
-    let get_after_set = server.hold_next_method_at("ContactCard/get", HoldPoint::BeforeResponse);
     set_hold.release();
-
-    get_after_set.wait_until_held(WAIT);
-    get_after_set.release();
 
     assert!(save_rx.recv_timeout(Duration::from_millis(100)).is_err());
 
@@ -1199,7 +1174,7 @@ fn run_oauth2_reconcile_race(
         .expect("initial contact cached");
     let v2_vcard = with_field(&v1_vcard, E_CONTACT_EMAIL_1, "o@local.example");
 
-    let set_hold = server.hold_next_method("ContactCard/set");
+    let set_hold = server.hold_next_method_at("ContactCard/set", HoldPoint::BeforeResponse);
     let save_backend = Arc::clone(&backend);
     let (save_tx, save_rx) = mpsc::channel();
     let save_thread = thread::spawn(move || {
@@ -1227,11 +1202,7 @@ fn run_oauth2_reconcile_race(
 
     changes_hold.wait_until_held(WAIT);
 
-    let get_after_set = server.hold_next_method_at("ContactCard/get", HoldPoint::BeforeResponse);
     set_hold.release();
-
-    get_after_set.wait_until_held(WAIT);
-    get_after_set.release();
 
     assert!(save_rx.recv_timeout(Duration::from_millis(100)).is_err());
 
@@ -1528,7 +1499,7 @@ fn a_failed_reconcile_load_still_lets_a_later_refresh_bring_the_remote_edit() {
         "f@local.example",
     );
 
-    let set_hold = server.hold_next_method("ContactCard/set");
+    let set_hold = server.hold_next_method_at("ContactCard/set", HoldPoint::BeforeResponse);
     let save_backend = Arc::clone(&backend);
     let (save_tx, save_rx) = mpsc::channel();
     let save_thread = thread::spawn(move || {
@@ -1554,10 +1525,7 @@ fn a_failed_reconcile_load_still_lets_a_later_refresh_bring_the_remote_edit() {
     });
     changes_hold.wait_until_held(WAIT);
 
-    let get_after_set = server.hold_next_method_at("ContactCard/get", HoldPoint::BeforeResponse);
     set_hold.release();
-    get_after_set.wait_until_held(WAIT);
-    get_after_set.release();
     assert!(save_rx.recv_timeout(Duration::from_millis(100)).is_err());
 
     Client::connect(server.origin(), Credentials::none())
@@ -1616,7 +1584,7 @@ fn a_relist_that_fails_after_the_listing_is_tried_again() {
         "f@local.example",
     );
 
-    let set_hold = server.hold_next_method("ContactCard/set");
+    let set_hold = server.hold_next_method_at("ContactCard/set", HoldPoint::BeforeResponse);
     let save_backend = Arc::clone(&backend);
     let (save_tx, save_rx) = mpsc::channel();
     let save_thread = thread::spawn(move || {
@@ -1642,10 +1610,7 @@ fn a_relist_that_fails_after_the_listing_is_tried_again() {
     });
     changes_hold.wait_until_held(WAIT);
 
-    let get_after_set = server.hold_next_method_at("ContactCard/get", HoldPoint::BeforeResponse);
     set_hold.release();
-    get_after_set.wait_until_held(WAIT);
-    get_after_set.release();
     assert!(save_rx.recv_timeout(Duration::from_millis(100)).is_err());
 
     Client::connect(server.origin(), Credentials::none())

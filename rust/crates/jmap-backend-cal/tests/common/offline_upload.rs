@@ -54,6 +54,9 @@ pub trait Refuse: Clone + Default + Send + Sync + 'static {
     /// The HTTP status and the body, or `None` to let the mock server answer.
     fn answer(&self, body: &[u8]) -> Option<(u16, Vec<u8>)>;
 
+    /// Changes the body of an answer of the mock server.
+    fn spoil(&self, _body: &mut Vec<u8>) {}
+
     /// Whether the connection breaks after the server got `body`.
     fn loses_the_answer(&self, _body: &[u8]) -> bool {
         false
@@ -80,7 +83,8 @@ impl<R: Refuse> Transport for RefusingTransport<R> {
         let lost = request
             .body
             .is_some_and(|body| self.refusal.loses_the_answer(body));
-        let response = self.inner.execute(request)?;
+        let mut response = self.inner.execute(request)?;
+        self.refusal.spoil(&mut response.body);
         if lost {
             return Err(TransportError::Failed("connection reset".to_owned()));
         }

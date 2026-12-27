@@ -129,6 +129,26 @@ impl Refuse for Refusal {
         Some((200, serde_json::to_vec(&answer).ok()?))
     }
 
+    /// Takes the events out of each `/get` that is in the request of a write.
+    fn spoil(&self, body: &mut Vec<u8>) {
+        if !self.0.lock().unwrap().unusable_reads {
+            return;
+        }
+        let Ok(mut answer) = serde_json::from_slice::<Value>(body) else {
+            return;
+        };
+        for call in answer["methodResponses"]
+            .as_array_mut()
+            .into_iter()
+            .flatten()
+        {
+            if call[0] == "CalendarEvent/get" {
+                call[1]["list"] = json!([]);
+            }
+        }
+        *body = serde_json::to_vec(&answer).unwrap();
+    }
+
     fn loses_the_answer(&self, body: &[u8]) -> bool {
         self.0.lock().unwrap().lose_create_answers
             && serde_json::from_slice::<Value>(body)
