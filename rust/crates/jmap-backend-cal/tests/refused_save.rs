@@ -52,6 +52,10 @@ struct Refused {
     unavailable: bool,
     /// Whether the server refuses each deletion.
     deletes: bool,
+    /// Whether the server makes a new event, but its answer does not arrive.
+    lose_create_answers: bool,
+    /// Whether each `CalendarEvent/get` gets an answer about no event.
+    unusable_reads: bool,
 }
 
 impl Refusal {
@@ -81,6 +85,18 @@ impl Refuse for Refusal {
         let request: Value = serde_json::from_slice(body).ok()?;
         let call = &request["methodCalls"][0];
         let mut refused = self.0.lock().unwrap();
+        if call[0] == "CalendarEvent/get" && refused.unusable_reads {
+            let answer = json!({
+                "methodResponses": [["CalendarEvent/get", {
+                    "accountId": call[1]["accountId"],
+                    "state": "1",
+                    "list": [],
+                    "notFound": [],
+                }, call[2]]],
+                "sessionState": "1",
+            });
+            return Some((200, serde_json::to_vec(&answer).ok()?));
+        }
         let (error_type, description) = refused.error?;
         if call[0] != "CalendarEvent/set" {
             return None;
@@ -111,6 +127,12 @@ impl Refuse for Refusal {
             "sessionState": "1",
         });
         Some((200, serde_json::to_vec(&answer).ok()?))
+    }
+
+    fn loses_the_answer(&self, body: &[u8]) -> bool {
+        self.0.lock().unwrap().lose_create_answers
+            && serde_json::from_slice::<Value>(body)
+                .is_ok_and(|body| body["methodCalls"][0][1]["create"].is_object())
     }
 }
 
@@ -843,5 +865,44 @@ fn an_offline_edit_of_a_version_that_the_cache_does_not_keep_waits() {
         let notices = fixture.notices();
         assert_eq!(notices.len(), 1, "{notices:?}");
         assert!(notices[0].contains("only on this computer"), "{notices:?}");
+    }
+}
+
+/// The server makes the event, but the backend does not learn its id.
+#[test]
+fn an_offline_event_whose_create_got_no_usable_answer_is_made_only_once() {
+    // With a lost answer, the second upload finds the event. With no reads, no upload can end.
+    for (lost, uploads) in [(true, 1), (false, 3)] {
+        let fixture = Fixture::start();
+        let dinner = fixture.create_offline();
+        {
+            let mut refused = fixture.refusal.0.lock().unwrap();
+            refused.lose_create_answers = lost;
+            refused.unusable_reads = !lost;
+        }
+
+        for _ in 0..uploads {
+            fixture.upload_and_refresh();
+            assert_eq!(fixture.events_on_the_server().len(), 1, "lost: {lost}");
+            assert_eq!(
+                fixture.offline_state(&dinner),
+                E_OFFLINE_STATE_LOCALLY_CREATED
+            );
+        }
+
+        // The user goes on with the event before the answer arrives.
+        fixture.save_offline(
+            &with_line(&fixture.cached("local-1"), "LOCATION:Roma"),
+            fixture.extra("local-1").as_deref(),
+        );
+        *fixture.refusal.0.lock().unwrap() = Refused::default();
+        fixture.upload_and_refresh();
+
+        assert_eq!(fixture.events_on_the_server().len(), 1, "lost: {lost}");
+        assert!(fixture.server_has(&["Dinner", "Roma"]));
+        assert_eq!(fixture.offline_state(&dinner), E_OFFLINE_STATE_UNKNOWN);
+        let cached = fixture.backend.cached_components();
+        assert_eq!(cached.len(), 1, "{cached:?}");
+        assert!(cached.values().all(|ical| ical.contains("Roma")));
     }
 }
