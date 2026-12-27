@@ -1083,7 +1083,7 @@ impl MailSync {
                 let refusal = response
                     .not_created
                     .and_then(|mut refusals| refusals.remove(COPY));
-                match self.file_existing_copy(into_account, filing, refusal.as_ref()) {
+                match self.file_existing_copy(into_account, filing, refusal.as_ref())? {
                     Some(existing) => existing,
                     None => {
                         tracing::debug!(
@@ -1185,27 +1185,30 @@ impl MailSync {
     /// has the message already (RFC 8621 §4.7), so this files that message
     /// into the destination mailbox and gives its id.
     ///
-    /// `None` for each other refusal, and when the server does not have the
+    /// `None` for each other refusal, and when the server refuses to file the
     /// message that it names. Stalwart 1.2 names a message that it has
-    /// destroyed.
+    /// destroyed. A failure that is no refusal of the message is an error: the
+    /// next path would make a second copy.
     fn file_existing_copy(
         &self,
         into_account: &Id,
         filing: &Filing,
         refusal: Option<&jmap_proto::error::SetError>,
-    ) -> Option<Id> {
-        let refusal = refusal?;
-        if refusal.error_type != jmap_proto::error::set::ALREADY_EXISTS {
-            return None;
-        }
-        let existing = Id::new(refusal.extra.get("existingId")?.as_str()?);
+    ) -> Result<Option<Id>, SyncError> {
+        let existing = refusal
+            .filter(|refusal| refusal.error_type == jmap_proto::error::set::ALREADY_EXISTS)
+            .and_then(|refusal| refusal.extra.get("existingId")?.as_str());
+        let Some(existing) = existing.map(Id::new) else {
+            return Ok(None);
+        };
         let patch = Filing::copied_into(filing.into_mailbox().clone()).patch();
         match self.client.email_update(into_account, &existing, patch) {
-            Ok(()) => Some(existing),
-            Err(error) => {
-                tracing::debug!(existing = existing.as_str(), %error, "the message that Email/copy names is not there");
-                None
+            Ok(()) => Ok(Some(existing)),
+            Err(error @ jmap_client::Error::Set(_)) => {
+                tracing::debug!(existing = existing.as_str(), %error, "the server does not file the message that Email/copy names");
+                Ok(None)
             }
+            Err(error) => Err(error.into()),
         }
     }
 

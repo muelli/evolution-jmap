@@ -152,6 +152,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   battery. Now they sleep until the server sends something.
 - Evolution waited up to 0.2 seconds for each mail account when you closed it.
   Now it does not wait.
+- When you copied or moved a message to an account that already had it, and
+  the connection broke at that moment, the account could get a second copy.
+  Now you get an error, and you can try again.
 
 ## 0.8.2 (unreleased)
 
