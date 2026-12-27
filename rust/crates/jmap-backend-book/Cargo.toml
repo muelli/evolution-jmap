@@ -37,6 +37,7 @@ tracing = { workspace = true }
 [dev-dependencies]
 # Self dev-dependency to enable `testing` for crate test targets.
 jmap-backend-book = { path = ".", features = ["testing"] }
+evolution-jmap-test-support = { workspace = true }
 jmap-mock = { workspace = true }
 evolution-jmap-tracing-capture = { workspace = true }
 # Names the VCardError variant for error mapping tests.
