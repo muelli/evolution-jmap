@@ -797,8 +797,15 @@ unsafe fn send_waiting_first(
     if !holds() {
         return Ok(());
     }
-    // SAFETY: the contract above.
-    let replay = unsafe { replay_filing(folder, summary, uid) };
+    // The waiting filing can go to a different account, which gets only the
+    // keywords that the server has. A refused change does not hold it.
+    // SAFETY: the contract above, which is also that of `push_row`.
+    let replay = unsafe {
+        match push_row(folder, summary, uid) {
+            Err(problem) if !problem.refuses_retry() => return Err(problem),
+            _ => replay_filing(folder, summary, uid),
+        }
+    };
     if let Some(failure) = replay.failure {
         return Err(failure);
     }

@@ -163,6 +163,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   error. Now the second delete removes it from the list.
 - When the connection failed while you sent a message, Evolution sent it at
   the next try, but a copy of it stayed in Drafts. Now no copy stays there.
+- A flag that you set offline could get lost when you moved the message to a
+  shared mailbox offline, and then moved it again. Now the message keeps it.
 
 ## 0.8.2 (unreleased)
 

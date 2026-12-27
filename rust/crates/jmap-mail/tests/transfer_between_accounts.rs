@@ -847,6 +847,142 @@ fn set_flagged(folder: *mut CamelFolder, uid: &Id) {
     }
 }
 
+/// A second filing of the row sends the held move first. The move must still
+/// take the flag that the user set.
+#[test]
+fn a_held_move_that_a_second_filing_sends_keeps_the_flag() {
+    let fixture = Fixture::start();
+    set_flagged(fixture.own_inbox, &fixture.own_uid);
+    assert!(fixture.account.jmap().drop_connection());
+    fixture
+        .transfer_straight(
+            fixture.own_inbox,
+            fixture.shared_archive,
+            &fixture.own_uid,
+            true,
+        )
+        .expect_ok();
+    fixture.reconnect();
+
+    fixture.transfer(
+        fixture.own_inbox,
+        fixture.shared_inbox,
+        &fixture.own_uid,
+        true,
+    );
+
+    assert_eq!(
+        fixture.in_mailbox(&fixture.shared_account, &fixture.shared_archive_id),
+        vec![(
+            print(&fixture.own_raw),
+            vec!["$flagged".to_owned(), "$seen".to_owned()]
+        )],
+    );
+}
+
+/// The same for a copy in the account of the message, which needs no write of
+/// the flag for itself.
+#[test]
+fn a_held_move_that_a_copy_in_the_same_account_sends_keeps_the_flag() {
+    let fixture = Fixture::start();
+    set_flagged(fixture.own_inbox, &fixture.own_uid);
+    assert!(fixture.account.jmap().drop_connection());
+    fixture
+        .transfer_straight(
+            fixture.own_inbox,
+            fixture.shared_archive,
+            &fixture.own_uid,
+            true,
+        )
+        .expect_ok();
+    fixture.reconnect();
+
+    fixture.transfer(
+        fixture.own_inbox,
+        fixture.own_archive,
+        &fixture.own_uid,
+        false,
+    );
+
+    assert_eq!(
+        fixture.in_mailbox(&fixture.shared_account, &fixture.shared_archive_id),
+        vec![(
+            print(&fixture.own_raw),
+            vec!["$flagged".to_owned(), "$seen".to_owned()]
+        )],
+    );
+}
+
+/// When the flag does not land, the held move must not go out without it.
+#[test]
+fn a_held_move_stays_when_the_flag_before_it_fails() {
+    let fixture = Fixture::start();
+    set_flagged(fixture.own_inbox, &fixture.own_uid);
+    assert!(fixture.account.jmap().drop_connection());
+    fixture
+        .transfer_straight(
+            fixture.own_inbox,
+            fixture.shared_archive,
+            &fixture.own_uid,
+            true,
+        )
+        .expect_ok();
+    fixture.reconnect();
+    fixture
+        .server
+        .fail_next_method_with_status("Email/set", 503);
+
+    let second = fixture.transfer(
+        fixture.own_inbox,
+        fixture.shared_inbox,
+        &fixture.own_uid,
+        true,
+    );
+
+    assert!(!second.message().is_empty(), "the user sees the failure");
+    assert!(fixture.has_message(&fixture.own_account, &fixture.own_uid));
+    assert!(synchronize(fixture.own_inbox));
+    assert_eq!(
+        fixture.in_mailbox(&fixture.shared_account, &fixture.shared_archive_id),
+        vec![(
+            print(&fixture.own_raw),
+            vec!["$flagged".to_owned(), "$seen".to_owned()]
+        )],
+    );
+}
+
+/// The same when a second filing of the row sends the held move.
+#[test]
+fn a_second_filing_sends_the_held_move_after_a_refused_keyword_change() {
+    let fixture = Fixture::start();
+    set_flagged(fixture.own_inbox, &fixture.own_uid);
+    assert!(fixture.account.jmap().drop_connection());
+    fixture
+        .transfer_straight(
+            fixture.own_inbox,
+            fixture.shared_archive,
+            &fixture.own_uid,
+            true,
+        )
+        .expect_ok();
+    fixture.reconnect();
+    fixture
+        .server
+        .fail_next_email_set_update(fixture.own_uid.clone(), "tooManyKeywords");
+
+    fixture.transfer(
+        fixture.own_inbox,
+        fixture.own_archive,
+        &fixture.own_uid,
+        false,
+    );
+
+    assert_eq!(
+        fixture.in_mailbox(&fixture.shared_account, &fixture.shared_archive_id),
+        vec![(print(&fixture.own_raw), vec!["$seen".to_owned()])],
+    );
+}
+
 /// A keyword change that the server refuses for good must not hold the move.
 #[test]
 fn a_held_move_does_not_wait_for_a_refused_keyword_change() {
