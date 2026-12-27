@@ -61,6 +61,11 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - With Evolution 3.62, the delete of a calendar or an address book could be
   dropped with no message. The calendar stayed in the list and on the
   server. Now the delete takes place.
+- Calendar colour changes and declined invitations now recover from brief
+  network faults. A calendar colour change that fails to upload retries on
+  the next refresh instead of staying unsent. A declined invitation whose
+  server cleanup fails is removed on the next refresh so it does not appear
+  in the calendar.
 - A draft or another message that you saved into a folder while offline did
   not open before it was on the server. Now it opens, also offline.
 - A message that you saved into a folder while offline was lost, with no

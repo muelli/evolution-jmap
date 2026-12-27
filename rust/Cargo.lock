@@ -928,6 +928,7 @@ version = "0.8.2"
 dependencies = [
  "eds-sys",
  "evolution-jmap-cal-sync",
+ "evolution-jmap-test-support",
  "evolution-jmap-tracing-capture",
  "gio-sys",
  "glib-sys",

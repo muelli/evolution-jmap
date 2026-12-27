@@ -61,7 +61,9 @@ use glib_sys::{
 use gobject_sys::{GObject, g_object_ref, g_object_unref, g_signal_connect_data};
 use jmap_backend_core::callback::gcallback;
 use jmap_backend_core::cancel::observe;
-use jmap_backend_core::error::{cstring_lossy, message_cstring, set_raw_gerror, visible_text};
+use jmap_backend_core::error::{
+    cstring_lossy, fail_bool, message_cstring, refusal, set_raw_gerror, visible_text,
+};
 use jmap_backend_core::instance::Slot;
 #[cfg(feature = "testing")]
 use jmap_backend_core::instance::zeroed_box;
@@ -70,7 +72,7 @@ pub use jmap_backend_core::meta::MetaState;
 use jmap_backend_core::oauth2::{access_token, source_uses_oauth2};
 use jmap_backend_core::origin;
 use jmap_backend_core::owned::Owned;
-use jmap_backend_core::poison::{read, write};
+use jmap_backend_core::poison::{lock, read, write};
 use jmap_backend_core::push::{self, PushRefresh};
 use jmap_backend_core::refused_uploads::{self, ClientSave, Pending, RefusedSave};
 use jmap_backend_core::retry::retry_on_authentication_failure;
@@ -107,6 +109,10 @@ pub struct JmapCalBackend {
     push_pending: AtomicBool,
     /// The server copy of the last save, for the load that follows it.
     saved_answer: Slot<SavedAnswer>,
+    /// Whether a calendar colour push failed transiently and should retry on the next refresh.
+    color_retry_pending: AtomicBool,
+    /// Server ids of temporary declined events whose cleanup destroy failed transiently.
+    pending_decline_removals: Slot<Mutex<BTreeSet<String>>>,
 }
 
 /// Class struct holding vfunc pointers.
@@ -134,6 +140,9 @@ impl JmapCalBackend {
         backend.cal_email_address.init(RwLock::new(None));
         backend.state.push.init(Mutex::new(None));
         backend.saved_answer.init(SavedAnswer::default());
+        backend
+            .pending_decline_removals
+            .init(Mutex::new(BTreeSet::new()));
         backend
     }
 
@@ -170,6 +179,75 @@ impl JmapCalBackend {
     /// Accesses the resolved calendar email address slot if initialized.
     pub fn cal_email_address(&self) -> Option<&RwLock<Option<String>>> {
         self.cal_email_address.get()
+    }
+
+    /// Records the server id of a temporary declined event whose cleanup destroy
+    /// failed transiently, so the next refresh removes it before fetching changes.
+    fn note_pending_decline_removal(&self, uid: String) {
+        if let Some(slot) = self.pending_decline_removals.get() {
+            lock(slot).insert(uid);
+        }
+    }
+
+    /// Destroys any temporary declined events whose earlier cleanup failed.
+    ///
+    /// Runs before fetching changes or listing so a declined meeting does not
+    /// appear in the user's calendar.
+    fn flush_pending_decline_removals(&self, sync: &CalSync) -> Result<(), SyncError> {
+        let Some(slot) = self.pending_decline_removals.get() else {
+            return Ok(());
+        };
+        let pending: Vec<String> = {
+            let mut guard = lock(slot);
+            if guard.is_empty() {
+                return Ok(());
+            }
+            std::mem::take(&mut *guard).into_iter().collect()
+        };
+        let mut first_failure = None;
+        let mut retry = Vec::new();
+        for uid in pending {
+            match sync.remove_component_with(&uid, Itip::Received { reply: false }) {
+                Ok(()) | Err(SyncError::NotFound(_)) => {}
+                Err(SyncError::Client(ref err)) if refusal(err).is_some() => {}
+                Err(failure) => {
+                    retry.push(uid);
+                    if first_failure.is_none() {
+                        first_failure = Some(failure);
+                    }
+                }
+            }
+        }
+        if !retry.is_empty() {
+            lock(slot).extend(retry);
+        }
+        match first_failure {
+            Some(failure) => Err(failure),
+            None => Ok(()),
+        }
+    }
+
+    /// Sends a declined invitation answer through the live connection and records
+    /// any failed cleanup destroy on this backend (testing only).
+    #[cfg(feature = "testing")]
+    pub fn answer_declined(&self, icalendar: &str, cached: bool) -> Result<(), SyncError> {
+        let Some(session) = self.session() else {
+            return Err(SyncError::Client(jmap_client::Error::Transport(
+                "not connected".to_owned(),
+            )));
+        };
+        let guard = read(session);
+        let Some(sync) = guard.as_ref() else {
+            return Err(SyncError::Client(jmap_client::Error::Transport(
+                "not connected".to_owned(),
+            )));
+        };
+        let mut pending = None;
+        let result = ops::answer_outcome(sync, icalendar, cached, &mut pending);
+        if let Some(uid) = pending {
+            self.note_pending_decline_removal(uid);
+        }
+        result
     }
 }
 
@@ -239,6 +317,9 @@ unsafe impl ObjectSubclass for JmapCalBackend {
             (*instance).cal_email_address.init(RwLock::new(None));
             (*instance).state.push.init(Mutex::new(None));
             (*instance).saved_answer.init(SavedAnswer::default());
+            (*instance)
+                .pending_decline_removals
+                .init(Mutex::new(BTreeSet::new()));
             // GObject removes the handler when it finalizes the instance.
             g_signal_connect_data(
                 instance.cast(),
@@ -264,6 +345,7 @@ unsafe impl ObjectSubclass for JmapCalBackend {
             (*instance).last_known_color.clear();
             (*instance).cal_email_address.clear();
             (*instance).saved_answer.clear();
+            (*instance).pending_decline_removals.clear();
         }
     }
 }
@@ -429,12 +511,17 @@ unsafe extern "C" fn list_existing_sync(
 ) -> gboolean {
     // SAFETY: Follows safety requirements of connect_sync.
     unsafe {
-        with_connection(
+        let listed = with_connection(
             "list_existing_sync",
             meta_backend,
             cancellable,
             error,
             |sync, error| {
+                if let Some(backend) = instance(meta_backend)
+                    && let Err(failure) = backend.flush_pending_decline_removals(sync)
+                {
+                    return fail_bool(error, &failure, ops::to_gerror);
+                }
                 let list = |earlier: &dyn Fn(&str) -> Option<String>| {
                     ops::list_existing(sync, earlier, out_new_sync_tag, out_existing_objects, error)
                 };
@@ -452,7 +539,15 @@ unsafe extern "C" fn list_existing_sync(
                 }
                 listed
             },
-        )
+        );
+        if listed != GFALSE
+            && let Some(backend) = instance(meta_backend)
+            && backend.color_retry_pending.load(Ordering::Acquire)
+        {
+            let source = e_backend_get_source(meta_backend.cast());
+            reconcile_color(backend, marshal::selectable_color(source));
+        }
+        listed
     }
 }
 
@@ -564,6 +659,9 @@ unsafe extern "C" fn get_changes_sync(
                 // lost before this point must leave a pending push pending.
                 if let Some(backend) = instance(meta_backend) {
                     backend.push_pending.store(false, Ordering::Release);
+                    if let Err(failure) = backend.flush_pending_decline_removals(sync) {
+                        return fail_bool(error, &failure, ops::to_gerror);
+                    }
                 }
                 match settle_origin(meta_backend, sync) {
                     Rows::OfThisServer => {}
@@ -616,6 +714,13 @@ unsafe extern "C" fn get_changes_sync(
             },
         );
         if !list_instead {
+            if reported != GFALSE
+                && let Some(backend) = instance(meta_backend)
+                && backend.color_retry_pending.load(Ordering::Acquire)
+            {
+                let source = e_backend_get_source(meta_backend.cast());
+                reconcile_color(backend, marshal::selectable_color(source));
+            }
             return reported;
         }
         // The parent lists the calendar when the changes cannot be calculated.
@@ -1334,12 +1439,19 @@ fn reconcile_color(backend: &JmapCalBackend, current: Option<String>) {
     // Without a baseline, the current colour is not a change by the user.
     let Some(known) = baseline.as_ref() else {
         *baseline = Some(current);
+        backend.color_retry_pending.store(false, Ordering::Release);
         return;
     };
     match ops::on_source_changed(sync, current.as_deref(), known.as_deref()) {
-        ops::ColorOutcome::Unchanged | ops::ColorOutcome::Failed => {}
+        ops::ColorOutcome::Unchanged | ops::ColorOutcome::Refused => {
+            backend.color_retry_pending.store(false, Ordering::Release);
+        }
         ops::ColorOutcome::Pushed(color) | ops::ColorOutcome::Adopted(color) => {
             *baseline = Some(color);
+            backend.color_retry_pending.store(false, Ordering::Release);
+        }
+        ops::ColorOutcome::Failed => {
+            backend.color_retry_pending.store(true, Ordering::Release);
         }
     }
 }
@@ -1515,13 +1627,25 @@ unsafe extern "C" fn receive_objects_sync(
                         return;
                     };
                     let cached = !found.is_empty();
+                    let mut pending_removal = None;
                     let answered = with_connection(
                         "receive_objects_sync",
                         backend.cast(),
                         cancellable,
                         error,
-                        |sync, error| ops::answer(sync, &text, cached, error),
+                        |sync, error| {
+                            pending_removal = None;
+                            match ops::answer_outcome(sync, &text, cached, &mut pending_removal) {
+                                Ok(()) => GTRUE,
+                                Err(failure) => fail_bool(error, &failure, ops::to_gerror),
+                            }
+                        },
                     );
+                    if let Some(uid) = pending_removal
+                        && let Some(this) = instance(backend.cast())
+                    {
+                        this.note_pending_decline_removal(uid);
+                    }
                     if answered == GFALSE {
                         return;
                     }

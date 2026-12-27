@@ -733,6 +733,49 @@ pub unsafe fn remove_component(
     }
 }
 
+/// Sends the user's answer in `icalendar` to its organizer.
+///
+/// The server keeps the event only if `cached`. Else EDS stores nothing, so
+/// the server must not. When `!cached`, if the cleanup removal fails
+/// transiently after the answer succeeded, `pending_removal` receives the server
+/// id so a later refresh can remove it before fetching changes.
+pub fn answer_outcome(
+    sync: &CalSync,
+    icalendar: &str,
+    cached: bool,
+    pending_removal: &mut Option<String>,
+) -> Result<(), SyncError> {
+    let outcome = match sync.answer_occurrences(icalendar) {
+        Ok(Some(_)) => Ok(()),
+        Err(failure) => Err(failure),
+        Ok(None) => sync
+            .save_component_with(icalendar, None, Itip::Received { reply: true })
+            .and_then(|info| {
+                if cached {
+                    Ok(())
+                } else {
+                    sync.remove_component_with(&info.uid, Itip::Received { reply: false })
+                        .inspect_err(|failure| {
+                            let permanent = matches!(
+                                failure,
+                                SyncError::Client(err) if refused_by_server(err).is_some()
+                            );
+                            if !permanent {
+                                *pending_removal = Some(info.uid.clone());
+                            }
+                        })
+                }
+            }),
+    };
+    tracing::debug!(
+        cached,
+        ok = outcome.is_ok(),
+        pending_removal = pending_removal.as_deref(),
+        "sent the answer to an invitation"
+    );
+    outcome
+}
+
 /// Sends the user's answer in `icalendar` to its organizer, for `receive_objects_sync`.
 ///
 /// The server keeps the event only if `cached`. Else EDS stores nothing, so the server must not.
@@ -747,25 +790,8 @@ pub unsafe fn answer(
     cached: bool,
     error: *mut *mut GError,
 ) -> gboolean {
-    let outcome = match sync.answer_occurrences(icalendar) {
-        Ok(Some(_)) => Ok(()),
-        Err(failure) => Err(failure),
-        Ok(None) => sync
-            .save_component_with(icalendar, None, Itip::Received { reply: true })
-            .and_then(|info| {
-                if cached {
-                    Ok(())
-                } else {
-                    sync.remove_component_with(&info.uid, Itip::Received { reply: false })
-                }
-            }),
-    };
-    tracing::debug!(
-        cached,
-        ok = outcome.is_ok(),
-        "sent the answer to an invitation"
-    );
-    match outcome {
+    let mut pending_removal = None;
+    match answer_outcome(sync, icalendar, cached, &mut pending_removal) {
         Ok(()) => GTRUE,
         // SAFETY: `error` is NULL or a valid `GError **`, by this function's contract.
         Err(failure) => unsafe { fail_bool(error, &failure, to_gerror) },
@@ -1046,7 +1072,11 @@ pub enum ColorOutcome {
     /// The server already has the colour, for example after a change by
     /// another client. Nothing is sent; contains the updated baseline.
     Adopted(Option<String>),
-    /// Push failed; baseline remains unchanged.
+    /// The server permanently refused the colour change (for example on a
+    /// read-only calendar). Do not retry until the user changes it again.
+    Refused,
+    /// Push failed transiently; baseline remains unchanged and a later
+    /// refresh can retry.
     Failed,
 }
 
@@ -1146,7 +1176,12 @@ pub fn on_source_changed(
                 ?failure,
                 "pushing calendar color change failed"
             );
-            ColorOutcome::Failed
+            match &failure {
+                SyncError::Client(error) if refused_by_server(error).is_some() => {
+                    ColorOutcome::Refused
+                }
+                _ => ColorOutcome::Failed,
+            }
         }
     }
 }
