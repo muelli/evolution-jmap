@@ -32,14 +32,16 @@ pub mod send;
 pub mod shared;
 pub mod transport;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Mutex, PoisonError};
 
 use jmap_client::{Client, expect_destroyed, expect_updated};
 use jmap_proto::mail::{Email, EmailImport, EmailQueryFilter, EmailSubmissionQueryFilter, Mailbox};
 use jmap_proto::methods::{
-    Comparator, Filter, QueryRequest, QueryResponse, SetRequest, SetResponse,
+    Comparator, Filter, GetRequest, GetResponse, QueryRequest, QueryResponse, SetRequest,
+    SetResponse,
 };
+use jmap_proto::request::{Invocation, Request, ResultReference};
 use jmap_proto::session::{CAPABILITY_CORE, CAPABILITY_MAIL};
 use jmap_proto::{Id, State, UtcDate};
 
@@ -374,8 +376,8 @@ impl MailSync {
     ///
     /// ## Why the state is read first
     ///
-    /// This costs one more round trip: an `Email/get` with no ids. The `/get`
-    /// calls below also return a state, but that state is from after the
+    /// This costs one more method call: an `Email/get` with no ids. The other
+    /// `/get` calls also return a state, but that state is from after the
     /// query. A message that arrives between the query and the fetch is then
     /// not in the listing. No later delta reports it, because it changed before
     /// that state. The folder does not show it until the next full listing.
@@ -417,8 +419,13 @@ impl MailSync {
         mailbox: &Id,
         mut convert: impl FnMut(MessageSummary) -> T,
     ) -> Result<(State, Vec<T>), SyncError> {
-        let state = self.client.email_state(account)?;
-        let ids = self.message_ids(account, mailbox)?;
+        let filter = Filter::condition(EmailQueryFilter::in_mailbox(mailbox.clone()));
+        let FirstPage {
+            state,
+            query,
+            emails,
+        } = self.first_page(account, &filter)?;
+        let ids = self.paged_query(account, filter, query)?;
 
         // `/get` can answer in any order (RFC 8620 §5.1). Each row goes into
         // the slot of the first position of its id in the query. A message that
@@ -431,15 +438,25 @@ impl MailSync {
         }
         let mut slots: Vec<Option<T>> = Vec::new();
         slots.resize_with(ids.len(), || None);
-        // Each chunk becomes summaries before the next chunk arrives. Thus
-        // only one chunk of `Email` objects is in memory at a time.
-        self.fetch_each(account, &ids, SUMMARY_PROPERTIES, |email| {
+        let mut fill = |email| {
             let summary = MessageSummary::from_email(email)?;
             if let Some(&index) = position.get(&summary.uid) {
                 slots[index] = Some(convert(summary));
             }
             Ok(())
-        })?;
+        };
+        // Each chunk becomes summaries before the next chunk arrives. Thus
+        // only one chunk of `Email` objects is in memory at a time.
+        let arrived: HashSet<Id> = emails.iter().filter_map(|email| email.id.clone()).collect();
+        emails.into_iter().try_for_each(&mut fill)?;
+        for chunk in ids.chunks(self.objects_in_get()) {
+            let missing: Vec<Id> = chunk
+                .iter()
+                .filter(|id| !arrived.contains(id))
+                .cloned()
+                .collect();
+            self.fetch_each(account, &missing, SUMMARY_PROPERTIES, &mut fill)?;
+        }
         Ok((state, slots.into_iter().flatten().collect()))
     }
 
@@ -2158,13 +2175,68 @@ impl MailSync {
             .map_err(|error| missing_message(uid, error))
     }
 
-    /// The message ids of a mailbox under `account`, oldest first, from all
-    /// pages of the server answer.
-    fn message_ids(&self, account: &Id, mailbox: &Id) -> Result<Vec<Id>, SyncError> {
-        self.paged_query(
-            account,
-            Filter::condition(EmailQueryFilter::in_mailbox(mailbox.clone())),
-        )
+    /// The start of the listing for `filter`: the state, the ids and the first messages.
+    ///
+    /// This is one request. A second query with a limit gives the ids for its
+    /// `Email/get`, because one `Email/get` cannot take the ids of a large
+    /// mailbox. The first query alone decides what the listing has.
+    ///
+    /// A server that takes fewer calls in one request gives only the state here.
+    fn first_page(
+        &self,
+        account: &Id,
+        filter: &Filter<EmailQueryFilter>,
+    ) -> Result<FirstPage, SyncError> {
+        if !self.client.takes_calls_in_one_request(4) {
+            return Ok(FirstPage {
+                state: self.client.email_state(account)?,
+                query: None,
+                emails: Vec::new(),
+            });
+        }
+
+        let mut state = GetRequest::ids(account.clone(), std::iter::empty::<Id>());
+        state.properties = Some(vec!["id".to_owned()]);
+        let every_id = query_at(account, filter, 0);
+        let mut first_ids = query_at(account, filter, 0);
+        first_ids.limit = Some(self.objects_in_get() as u64);
+        first_ids.calculate_total = false;
+        let calls: [String; 4] = std::array::from_fn(|_| self.client.next_call_id());
+        let mut emails = GetRequest::all(account.clone()).ids_ref(ResultReference::new(
+            calls[2].clone(),
+            "Email/query",
+            "/ids",
+        ));
+        emails.properties = Some(SUMMARY_PROPERTIES.iter().map(|&p| p.to_owned()).collect());
+
+        let request = Request::new([CAPABILITY_CORE, CAPABILITY_MAIL])
+            .call("Email/get", &state, &calls[0])
+            .and_then(|request| request.call("Email/query", &every_id, &calls[1]))
+            .and_then(|request| request.call("Email/query", &first_ids, &calls[2]))
+            .and_then(|request| request.call("Email/get", &emails, &calls[3]))
+            .map_err(jmap_client::Error::from)?;
+        let mut answers = self
+            .client
+            .api_call(&request)?
+            .method_responses
+            .into_iter()
+            .map(|answer| (answer.call_id.clone(), answer))
+            .collect();
+
+        let state: GetResponse<Email> = answer_to(&mut answers, &calls[0], "Email/get")?;
+        let query = answer_to(&mut answers, &calls[1], "Email/query")?;
+        let emails = answer_to(&mut answers, &calls[3], "Email/get")
+            .map(|response: GetResponse<Email>| response.list)
+            .unwrap_or_else(|error| {
+                // The caller gets each message that is not here with its own request.
+                tracing::debug!(%error, "no first page together with the query");
+                Vec::new()
+            });
+        Ok(FirstPage {
+            state: state.state,
+            query: Some(query),
+            emails,
+        })
     }
 
     /// The message ids of a mailbox that agree with `filter`, for a search on
@@ -2202,6 +2274,7 @@ impl MailSync {
                 Filter::condition(EmailQueryFilter::in_mailbox(mailbox.clone())),
                 filter,
             ]),
+            None,
         )
     }
 
@@ -2210,26 +2283,29 @@ impl MailSync {
     /// an empty page. It fails when the ids go past the id budget of the
     /// client, or do not agree with the `total` of the server. EDS removes
     /// each cached message that a partial list does not have.
+    ///
+    /// `first` is the answer for the first page, if the caller has it.
     fn paged_query(
         &self,
         account: &Id,
         filter: Filter<EmailQueryFilter>,
+        mut first: Option<QueryResponse>,
     ) -> Result<Vec<Id>, SyncError> {
         let mut ids: Vec<Id> = Vec::new();
         let mut budget = self.client.id_budget();
 
         for _ in 0..MAX_QUERY_PAGES {
-            let mut request = QueryRequest::new(account.clone()).filter(filter.clone());
-            request.sort = Some(vec![Comparator::ascending("receivedAt")]);
-            request.position = ids.len() as i64;
-            request.calculate_total = true;
-            let arguments = self.client.single_call(
-                &[CAPABILITY_CORE, CAPABILITY_MAIL],
-                "Email/query",
-                &request,
-            )?;
-            let response: QueryResponse =
-                serde_json::from_value(arguments).map_err(jmap_client::Error::from)?;
+            let response = match first.take() {
+                Some(response) => response,
+                None => {
+                    let arguments = self.client.single_call(
+                        &[CAPABILITY_CORE, CAPABILITY_MAIL],
+                        "Email/query",
+                        &query_at(account, &filter, ids.len()),
+                    )?;
+                    serde_json::from_value(arguments).map_err(jmap_client::Error::from)?
+                }
+            };
             let capped = response.limit.is_some();
             let answered = !response.ids.is_empty();
             // Each id costs memory, also when a page repeats it.
@@ -2277,6 +2353,42 @@ impl MailSync {
             .unwrap_or(FALLBACK_OBJECTS_IN_GET);
         advertised.min(MAX_OBJECTS_PER_GET)
     }
+}
+
+/// What [`MailSync::first_page`] gives.
+struct FirstPage {
+    /// The state from before the query.
+    state: State,
+    /// The first page of all ids, if the server was asked for it.
+    query: Option<QueryResponse>,
+    /// The first messages. Some or all can be missing.
+    emails: Vec<Email>,
+}
+
+/// The query for the messages of `filter` from `position` on, oldest first.
+fn query_at(
+    account: &Id,
+    filter: &Filter<EmailQueryFilter>,
+    position: usize,
+) -> QueryRequest<Filter<EmailQueryFilter>> {
+    let mut request = QueryRequest::new(account.clone()).filter(filter.clone());
+    request.sort = Some(vec![Comparator::ascending("receivedAt")]);
+    request.position = position as i64;
+    request.calculate_total = true;
+    request
+}
+
+/// Takes the answer to `call_id` out of `answers` and parses it.
+fn answer_to<T: serde::de::DeserializeOwned>(
+    answers: &mut HashMap<String, Invocation>,
+    call_id: &str,
+    method: &str,
+) -> Result<T, jmap_client::Error> {
+    let answer = answers
+        .remove(call_id)
+        .ok_or_else(|| jmap_client::Error::Protocol(format!("no answer to {method}")))?;
+    let arguments = Client::unwrap_invocation(answer, method)?;
+    Ok(serde_json::from_value(arguments)?)
 }
 
 /// The properties that a delta requests: the summary row properties, plus

@@ -108,6 +108,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   Evolution sends one request for it, not two. This also halves the requests
   of "Download messages for offline use". A message from before the update
   needs the second request once.
+- The first time that you open a mail folder, the message list appears sooner
+  on a slow connection, because it needs one request and not three.
 
 ## 0.8.2 (unreleased)
 

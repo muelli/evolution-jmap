@@ -374,3 +374,103 @@ fn a_move_into_another_account_without_the_mailboxes_of_the_original_destroys_no
         "the move destroyed the message in Work ({moved:?})"
     );
 }
+
+/// A rewrite of the answer number `index` of the request that starts a listing.
+fn in_first_request(
+    index: usize,
+    rewrite: impl Fn(&mut Value) + Send + Sync,
+) -> impl Fn(&mut Value) + Send + Sync {
+    move |body: &mut Value| {
+        let answers = body
+            .get_mut("methodResponses")
+            .and_then(Value::as_array_mut)
+            .filter(|answers| answers.len() == 4);
+        if let Some(answers) = answers {
+            rewrite(&mut answers[index]);
+        }
+    }
+}
+
+fn mailbox_with_three(fixture: &Fixture) -> (Id, Vec<Id>) {
+    let inbox = fixture.edit(|account| account.seed_mailbox("Inbox", Some(role::INBOX)));
+    let ids = ["First", "Second", "Third"].map(|subject| fixture.seed(&inbox, subject));
+    let (_, plain) = fixture.sync().messages(&inbox).unwrap();
+    let order: Vec<Id> = plain.into_iter().map(|message| message.uid).collect();
+    assert_eq!(order.len(), ids.len());
+    (inbox, order)
+}
+
+/// A server that cannot use the result of an earlier call still gives a full listing.
+#[test]
+fn a_refused_first_page_is_fetched_again() {
+    for index in [2, 3] {
+        let fixture = Fixture::start();
+        let (inbox, order) = mailbox_with_three(&fixture);
+        let sync = fixture.sync_rewriting_bodies(in_first_request(
+            index,
+            method_error("invalidResultReference"),
+        ));
+        let before = fixture.server.api_requests();
+
+        let (_, messages) = sync.messages(&inbox).unwrap();
+
+        let uids: Vec<Id> = messages.into_iter().map(|message| message.uid).collect();
+        assert_eq!(uids, order, "answer {index}");
+        assert!(fixture.server.api_requests() - before <= 2);
+    }
+}
+
+/// Without the state or the ids there is no listing, and an empty one would clear the folder.
+#[test]
+fn a_refused_state_or_query_fails_the_listing() {
+    for index in [0, 1] {
+        let fixture = Fixture::start();
+        let (inbox, _) = mailbox_with_three(&fixture);
+
+        let result = fixture
+            .sync_rewriting_bodies(in_first_request(index, method_error("serverFail")))
+            .messages(&inbox);
+
+        assert!(
+            matches!(
+                result,
+                Err(SyncError::Client(jmap_client::Error::Method(_)))
+            ),
+            "answer {index}: {result:?}"
+        );
+    }
+}
+
+/// The mailbox can change between the calls of one request. The full query decides
+/// which messages are listed, and the state is from before it.
+#[test]
+fn a_change_inside_the_first_request_is_not_lost() {
+    let fixture = Fixture::start();
+    let (inbox, order) = mailbox_with_three(&fixture);
+    let (kept, gone) = (order[1..].to_vec(), order[0].clone());
+
+    // The first message left before the full query, but the first page still has it.
+    let listed = kept.clone();
+    let (_, messages) = fixture
+        .sync_rewriting_bodies(in_first_request(1, move |answer| {
+            answer[1]["ids"] = json!(listed);
+            answer[1]["total"] = json!(2);
+        }))
+        .messages(&inbox)
+        .unwrap();
+    let uids: Vec<Id> = messages.into_iter().map(|message| message.uid).collect();
+    assert_eq!(uids, kept);
+
+    // The first page does not have a message that the full query has.
+    let (state, messages) = fixture
+        .sync_rewriting_bodies(in_first_request(3, move |answer| {
+            answer[1]["state"] = json!("a later state");
+            let list = answer[1]["list"].as_array_mut().expect("a list");
+            list.retain(|email| email["id"] != gone.as_str());
+        }))
+        .messages(&inbox)
+        .unwrap();
+    let uids: Vec<Id> = messages.into_iter().map(|message| message.uid).collect();
+    assert_eq!(uids, order);
+    assert_ne!(state.as_str(), "a later state");
+}
