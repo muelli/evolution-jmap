@@ -23,7 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use jmap_client::{ChangeSet, Client, expect_destroyed, expect_updated};
+use jmap_client::{ChangeSet, Client, expect_created, expect_destroyed, expect_updated};
 use jmap_object_sync::{ObjectKind, SyncTag, overlaps, revision_of};
 use jmap_proto::contacts::{ContactCard, ContactCardQueryFilter, Name, name_component_kind};
 use jmap_proto::methods::SetRequest;
@@ -272,9 +272,14 @@ impl BookSync {
         let account_id = self.account_id().to_string();
         let address_book_id = self.address_book_id().to_string();
         tracing::debug!(account_id, address_book_id, "creating contact card");
-        let stored = loop {
-            match self.client.contact_create(&self.account_id, &card) {
-                Ok(stored) => break stored,
+        let (stored, read) = loop {
+            let request = SetRequest::new(self.account_id.clone()).create("new", card.clone());
+            let outcome = self
+                .client
+                .contact_set_and_get(&request)
+                .and_then(|(response, read)| Ok((expect_created(&response, "new")?, read)));
+            match outcome {
+                Ok(done) => break done,
                 Err(error) if drop_refused_vendor_extras(&mut card, &error) => {
                     tracing::info!(
                         account_id,
@@ -296,13 +301,21 @@ impl BookSync {
         };
         // RFC 8620 §5.3 requires only the properties the server set, so
         // `stored` can hold only `id` (see `tests/terse_create.rs`).
-        // A fresh load gives EDS the card as the server stored it.
+        // The read gives EDS the card as the server stored it.
         let id = stored
             .id
             .as_ref()
             .ok_or_else(|| SyncError::protocol("ContactCard/set created a card without an id"))?
             .to_string();
-        self.load_contact(&id)
+        self.rendered(&id, read)
+    }
+
+    /// Renders `read`, the card that the request of a save read. Without one, loads the card.
+    fn rendered(&self, uid: &str, read: Option<ContactCard>) -> Result<ContactInfo, SyncError> {
+        match read {
+            Some(card) => ContactInfo::render(&self.client, &self.account_id, &card),
+            None => self.load_contact(uid),
+        }
     }
 
     /// The id of the card in this address book with the JSContact `uid`.
@@ -410,8 +423,10 @@ impl BookSync {
                 .if_in_state(state.clone());
             let outcome = self
                 .client
-                .contact_set(&request)
-                .and_then(|response| expect_updated(&response, &Id::from(uid)));
+                .contact_set_and_get(&request)
+                .and_then(|(response, read)| {
+                    expect_updated(&response, &Id::from(uid)).map(|()| read)
+                });
             match outcome {
                 Err(error) if drop_refused_vendor_properties(&mut patch, &error) => {
                     tracing::info!(
@@ -422,14 +437,14 @@ impl BookSync {
                         "updating contact card again without the refused vendor property"
                     );
                     if patch.is_empty() {
-                        break Ok(());
+                        break Ok(None);
                     }
                 }
                 outcome => break outcome,
             }
         };
         match outcome {
-            Ok(()) => self.load_contact(uid),
+            Ok(read) => self.rendered(uid, read),
             Err(error) if tries > 1 && error.is_state_mismatch() => {
                 self.write_update(uid, base, card, tries - 1)
             }

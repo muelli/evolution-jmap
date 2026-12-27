@@ -67,10 +67,12 @@ impl Fixture {
         }
     }
 
-    /// Runs `save`. A refresh gets a change of another client after the save read the
-    /// event, and before the save stores it.
+    /// Runs `save`. A refresh gets a change of another client after the server wrote and read
+    /// the event for the save, and before the save stores it.
     fn race(&self, save: impl FnOnce(&LiveCalBackend) + Send) {
-        let set = self.server.hold_next_method("CalendarEvent/set");
+        let set = self
+            .server
+            .hold_next_method_at("CalendarEvent/set", HoldPoint::BeforeResponse);
         let (done, saved) = mpsc::channel();
         thread::scope(|scope| {
             scope.spawn(move || {
@@ -81,12 +83,7 @@ impl Fixture {
             let changes = self.server.hold_next_method("CalendarEvent/changes");
             let refresh = scope.spawn(|| self.backend.refresh());
             changes.wait_until_held(WAIT);
-            let read_back = self
-                .server
-                .hold_next_method_at("CalendarEvent/get", HoldPoint::BeforeResponse);
             set.release();
-            read_back.wait_until_held(WAIT);
-            read_back.release();
             assert!(
                 saved.recv_timeout(Duration::from_millis(200)).is_err(),
                 "the refresh holds the cache lock, so the save waits"

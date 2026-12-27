@@ -29,7 +29,7 @@ pub mod patch;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use jmap_client::{ChangeSet, Client, expect_destroyed, expect_updated};
+use jmap_client::{ChangeSet, Client, expect_created, expect_destroyed, expect_updated};
 use jmap_ical::{
     creation_metadata, event_to_ical_with_attachments, ical_to_event, maps_recurrence_rule,
     maps_time_zone, prune_time_zones, read_occurrences, unstateable_until,
@@ -589,9 +589,19 @@ impl CalSync {
         )
     }
 
-    /// Loads the event that a save just wrote, with the `iCalendar` member from `kept`.
-    fn load_saved(&self, uid: &str, kept: Kept<'_>) -> Result<ComponentInfo, SyncError> {
-        let event = self.fetch(uid)?;
+    /// Renders the event that a save just wrote, with the `iCalendar` member from `kept`.
+    ///
+    /// `read` is the event that the request of the save read. Without one, this loads the event.
+    fn load_saved(
+        &self,
+        uid: &str,
+        read: Option<CalendarEvent>,
+        kept: Kept<'_>,
+    ) -> Result<ComponentInfo, SyncError> {
+        let event = match read {
+            Some(event) => event,
+            None => self.fetch(uid)?,
+        };
         ComponentInfo::render_keeping(&self.client, &self.account_id, &event, kept)
     }
 
@@ -780,31 +790,33 @@ impl CalSync {
             let account_id = self.account_id().to_string();
             let calendar_id = self.calendar_id().to_string();
             tracing::debug!(account_id, calendar_id, schedule, "creating calendar event");
-            let stored =
-                match self
-                    .client
-                    .event_create_with_scheduling(&self.account_id, &event, schedule)
-                {
-                    Ok(stored) => stored,
-                    Err(error) => {
-                        tracing::warn!(
-                            account_id,
-                            calendar_id,
-                            %error,
-                            "calendar event create failed"
-                        );
-                        return Err(refused(
-                            error,
-                            schedule,
-                            Some(&event),
-                            self.max_participants_per_event(),
-                        ));
-                    }
-                };
+            let set = SetRequest::new(self.account_id.clone()).create("new", event.clone());
+            let request = CalendarEventSetRequest::new(set).send_scheduling_messages(schedule);
+            let outcome = self
+                .client
+                .event_set_and_get(&request)
+                .and_then(|(response, read)| Ok((expect_created(&response, "new")?, read)));
+            let (stored, read) = match outcome {
+                Ok(done) => done,
+                Err(error) => {
+                    tracing::warn!(
+                        account_id,
+                        calendar_id,
+                        %error,
+                        "calendar event create failed"
+                    );
+                    return Err(refused(
+                        error,
+                        schedule,
+                        Some(&event),
+                        self.max_participants_per_event(),
+                    ));
+                }
+            };
             // RFC 8620 §5.3 requires the server to report only the properties
             // that it set itself, so `stored` can contain only `id` (a real
             // deployment does this, see `tests/terse_create.rs`). Thus render
-            // from a new load, not from `stored`, so that EDS gets what the
+            // from a read, not from `stored`, so that EDS gets what the
             // server filed, not only what the server echoed.
             let id = stored
                 .id
@@ -813,7 +825,7 @@ impl CalSync {
                     SyncError::protocol("CalendarEvent/set created an event without an id")
                 })?
                 .to_string();
-            return self.load_saved(&id, Kept::Held(&event));
+            return self.load_saved(&id, read, Kept::Held(&event));
         };
 
         self.write_update(uid, base, &event, icalendar, itip, schedule, WRITE_TRIES)
@@ -929,10 +941,10 @@ impl CalSync {
         }
         let outcome = self
             .client
-            .event_set(&request)
-            .and_then(|response| expect_updated(&response, &Id::from(uid)));
+            .event_set_and_get(&request)
+            .and_then(|(response, read)| expect_updated(&response, &Id::from(uid)).map(|()| read));
         match outcome {
-            Ok(()) => self.load_saved(uid, kept),
+            Ok(read) => self.load_saved(uid, read, kept),
             Err(error) if tries > 1 && error.is_state_mismatch() => self.write_update(
                 uid,
                 base,
@@ -1096,10 +1108,10 @@ impl CalSync {
         }
         let outcome = self
             .client
-            .event_set(&request)
-            .and_then(|response| expect_updated(&response, &Id::from(id)));
+            .event_set_and_get(&request)
+            .and_then(|(response, read)| expect_updated(&response, &Id::from(id)).map(|()| read));
         match outcome {
-            Ok(()) => self.load_component(id),
+            Ok(read) => self.load_saved(id, read, Kept::Earlier(None)),
             Err(error) if tries > 1 && error.is_state_mismatch() => {
                 self.write_answers(id, occurrences, reply, tries - 1)
             }

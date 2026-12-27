@@ -113,9 +113,11 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - When a server gives a very large mail folder in parts, a message could stay
   hidden if another client deleted a message at the same moment. Now the list
   has each message.
-- To save a contact or an event is faster. Evolution read the saved contact
-  or event from the server two times, and downloaded each new attachment of
-  an event two times. Now it does this one time.
+- To save a contact or an event is faster. Evolution asked the server two
+  more times for the saved contact or event, and downloaded each new
+  attachment of an event two times. Now the answer to the save has the
+  contact or event, and there is one download. On a connection with a delay
+  of 50 ms, an import of 500 contacts waits about 50 seconds less.
 - The save or the deletion of a contact or an event could fail when another
   program wrote other contacts or events of the account at the same time, for
   example during an import. Now Evolution tries up to five times.

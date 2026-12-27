@@ -599,7 +599,7 @@ fn run_save_refresh_interleaving(
     v2_ical: String,
     third_party_mutation: impl FnOnce(),
 ) -> Result<Option<String>, String> {
-    let set_hold = server.hold_next_method("CalendarEvent/set");
+    let set_hold = server.hold_next_method_at("CalendarEvent/set", HoldPoint::BeforeResponse);
 
     let save_backend = Arc::clone(backend);
     let (save_tx, save_rx) = mpsc::channel();
@@ -625,12 +625,7 @@ fn run_save_refresh_interleaving(
 
     changes_hold.wait_until_held(WAIT);
 
-    let get_after_set = server.hold_next_method_at("CalendarEvent/get", HoldPoint::BeforeResponse);
-
     set_hold.release();
-
-    get_after_set.wait_until_held(WAIT);
-    get_after_set.release();
 
     assert!(
         save_rx.recv_timeout(Duration::from_millis(100)).is_err(),
@@ -779,7 +774,7 @@ fn run_create_refresh_interleaving(
     new_ical: String,
     third_party_mutation: impl FnOnce(&jmap_proto::Id),
 ) -> Result<(String, Option<String>), String> {
-    let set_hold = server.hold_next_method("CalendarEvent/set");
+    let set_hold = server.hold_next_method_at("CalendarEvent/set", HoldPoint::BeforeResponse);
 
     let create_backend = Arc::clone(backend);
     let (create_tx, create_rx) = mpsc::channel();
@@ -809,12 +804,7 @@ fn run_create_refresh_interleaving(
 
     changes_hold.wait_until_held(WAIT);
 
-    let get_after_set = server.hold_next_method_at("CalendarEvent/get", HoldPoint::BeforeResponse);
-
     set_hold.release();
-
-    get_after_set.wait_until_held(WAIT);
-    get_after_set.release();
 
     assert!(
         create_rx.recv_timeout(Duration::from_millis(100)).is_err(),
@@ -1021,7 +1011,7 @@ fn modify_race_handles_disconnect_before_reconcile_without_crashing() {
         "SUMMARY:Disconnect Reconcile (v2)",
     );
 
-    let set_hold = server.hold_next_method("CalendarEvent/set");
+    let set_hold = server.hold_next_method_at("CalendarEvent/set", HoldPoint::BeforeResponse);
     let save_backend = Arc::clone(&backend);
     let (save_tx, save_rx) = mpsc::channel();
     let save_thread = thread::spawn(move || {
@@ -1049,11 +1039,7 @@ fn modify_race_handles_disconnect_before_reconcile_without_crashing() {
 
     changes_hold.wait_until_held(WAIT);
 
-    let get_after_set = server.hold_next_method_at("CalendarEvent/get", HoldPoint::BeforeResponse);
     set_hold.release();
-
-    get_after_set.wait_until_held(WAIT);
-    get_after_set.release();
 
     assert!(save_rx.recv_timeout(Duration::from_millis(100)).is_err());
 
@@ -1120,7 +1106,7 @@ fn modify_race_handles_reconcile_load_server_error_without_crashing() {
     let v1_ical = backend.cached_component_ical(event_id.as_str());
     let v2_ical = v1_ical.replace("SUMMARY:Error Reconcile", "SUMMARY:Error Reconcile (v2)");
 
-    let set_hold = server.hold_next_method("CalendarEvent/set");
+    let set_hold = server.hold_next_method_at("CalendarEvent/set", HoldPoint::BeforeResponse);
     let save_backend = Arc::clone(&backend);
     let (save_tx, save_rx) = mpsc::channel();
     let save_thread = thread::spawn(move || {
@@ -1148,11 +1134,7 @@ fn modify_race_handles_reconcile_load_server_error_without_crashing() {
 
     changes_hold.wait_until_held(WAIT);
 
-    let get_after_set = server.hold_next_method_at("CalendarEvent/get", HoldPoint::BeforeResponse);
     set_hold.release();
-
-    get_after_set.wait_until_held(WAIT);
-    get_after_set.release();
 
     assert!(save_rx.recv_timeout(Duration::from_millis(100)).is_err());
 
@@ -1214,7 +1196,7 @@ fn modify_race_refreshes_oauth2_token_when_reconcile_load_hits_401() {
     let v1_ical = backend.cached_component_ical(event_id.as_str());
     let v2_ical = v1_ical.replace("SUMMARY:OAuth2 Reconcile", "SUMMARY:OAuth2 Reconcile (v2)");
 
-    let set_hold = server.hold_next_method("CalendarEvent/set");
+    let set_hold = server.hold_next_method_at("CalendarEvent/set", HoldPoint::BeforeResponse);
     let save_backend = Arc::clone(&backend);
     let (save_tx, save_rx) = mpsc::channel();
     let save_thread = thread::spawn(move || {
@@ -1242,11 +1224,7 @@ fn modify_race_refreshes_oauth2_token_when_reconcile_load_hits_401() {
 
     changes_hold.wait_until_held(WAIT);
 
-    let get_after_set = server.hold_next_method_at("CalendarEvent/get", HoldPoint::BeforeResponse);
     set_hold.release();
-
-    get_after_set.wait_until_held(WAIT);
-    get_after_set.release();
 
     assert!(save_rx.recv_timeout(Duration::from_millis(100)).is_err());
 
@@ -1321,7 +1299,7 @@ fn modify_race_survives_rejected_oauth2_refresh_on_reconcile_401() {
         "SUMMARY:Rejected OAuth2 Reconcile (v2)",
     );
 
-    let set_hold = server.hold_next_method("CalendarEvent/set");
+    let set_hold = server.hold_next_method_at("CalendarEvent/set", HoldPoint::BeforeResponse);
     let save_backend = Arc::clone(&backend);
     let (save_tx, save_rx) = mpsc::channel();
     let save_thread = thread::spawn(move || {
@@ -1349,11 +1327,7 @@ fn modify_race_survives_rejected_oauth2_refresh_on_reconcile_401() {
 
     changes_hold.wait_until_held(WAIT);
 
-    let get_after_set = server.hold_next_method_at("CalendarEvent/get", HoldPoint::BeforeResponse);
     set_hold.release();
-
-    get_after_set.wait_until_held(WAIT);
-    get_after_set.release();
 
     assert!(save_rx.recv_timeout(Duration::from_millis(100)).is_err());
 
@@ -1471,7 +1445,7 @@ fn a_failed_reconcile_load_still_lets_a_later_refresh_bring_the_remote_edit() {
     let v1_ical = backend.cached_component_ical(event_id.as_str());
     let v2_ical = v1_ical.replace("SUMMARY:Failed Reconcile", "SUMMARY:Failed Reconcile (v2)");
 
-    let set_hold = server.hold_next_method("CalendarEvent/set");
+    let set_hold = server.hold_next_method_at("CalendarEvent/set", HoldPoint::BeforeResponse);
     let save_backend = Arc::clone(&backend);
     let (save_tx, save_rx) = mpsc::channel();
     let save_thread = thread::spawn(move || {
@@ -1499,11 +1473,7 @@ fn a_failed_reconcile_load_still_lets_a_later_refresh_bring_the_remote_edit() {
 
     changes_hold.wait_until_held(WAIT);
 
-    let get_after_set = server.hold_next_method_at("CalendarEvent/get", HoldPoint::BeforeResponse);
     set_hold.release();
-
-    get_after_set.wait_until_held(WAIT);
-    get_after_set.release();
 
     assert!(save_rx.recv_timeout(Duration::from_millis(100)).is_err());
 
@@ -1567,7 +1537,7 @@ fn a_relist_that_fails_after_the_listing_is_tried_again() {
     let v1_ical = backend.cached_component_ical(event_id.as_str());
     let v2_ical = v1_ical.replace("SUMMARY:Failed Reconcile", "SUMMARY:Failed Reconcile (v2)");
 
-    let set_hold = server.hold_next_method("CalendarEvent/set");
+    let set_hold = server.hold_next_method_at("CalendarEvent/set", HoldPoint::BeforeResponse);
     let save_backend = Arc::clone(&backend);
     let (save_tx, save_rx) = mpsc::channel();
     let save_thread = thread::spawn(move || {
@@ -1595,11 +1565,7 @@ fn a_relist_that_fails_after_the_listing_is_tried_again() {
 
     changes_hold.wait_until_held(WAIT);
 
-    let get_after_set = server.hold_next_method_at("CalendarEvent/get", HoldPoint::BeforeResponse);
     set_hold.release();
-
-    get_after_set.wait_until_held(WAIT);
-    get_after_set.release();
 
     assert!(save_rx.recv_timeout(Duration::from_millis(100)).is_err());
 
