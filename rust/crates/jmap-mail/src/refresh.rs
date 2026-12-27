@@ -95,7 +95,7 @@ use jmap_proto::Id;
 
 use crate::changes::Changes;
 use crate::connect::StoreError;
-use crate::folder::{JmapFolder, parent_store};
+use crate::folder::{JmapFolder, parent_store, settle_place};
 use crate::summary::{
     Adopted, Loaded, adopt_origin, apply_delta, apply_listed_rows, clear_summary_state, listed_row,
     load_missed_rows, set_summary_state, summary_rows, summary_state,
@@ -136,6 +136,9 @@ pub(crate) unsafe extern "C" fn refresh_info_sync(
             // every request below here stop when the user presses Stop.
             let _cancel = observe(cancellable);
 
+            if let Err(failure) = settle_place(folder) {
+                return fail_bool(error, &failure, StoreError::to_gerror);
+            }
             let Some((mailbox, owner, summary)) = target(folder) else {
                 return fail_bool(
                     error,
@@ -149,7 +152,7 @@ pub(crate) unsafe extern "C" fn refresh_info_sync(
             // never has messages and never changes, so the right refresh is
             // to do nothing: asking the server would send it a mailbox id it
             // cannot resolve.
-            if jmap_mail_sync::is_synthetic_folder_id(mailbox) {
+            if jmap_mail_sync::is_synthetic_folder_id(&mailbox) {
                 return GTRUE;
             }
 
@@ -195,11 +198,15 @@ pub(crate) unsafe extern "C" fn refresh_info_sync(
             // `ListedRow`), and adds the rows under one lock at the end.
             let row_of = |message: MessageSummary| listed_row(summary, &message);
             let update = match summary_state(summary) {
-                Some(since) => {
-                    store.messages_since_into(mailbox, owner, &since, summary_rows(summary), row_of)
-                }
+                Some(since) => store.messages_since_into(
+                    &mailbox,
+                    owner.as_ref(),
+                    &since,
+                    summary_rows(summary),
+                    row_of,
+                ),
                 None => store
-                    .messages_into(mailbox, owner, row_of)
+                    .messages_into(&mailbox, owner.as_ref(), row_of)
                     .map(|(state, messages)| MessageUpdate::Relisted { state, messages }),
             };
             let update = match update {
@@ -289,7 +296,8 @@ pub(crate) enum Origin {
     /// They did not. The old rows are gone, and a uid from before the call
     /// names nothing.
     Changed,
-    /// They do not, and some rows are still there.
+    /// They do not, and some rows are still there, or the folder has no
+    /// mailbox on this server.
     Unsettled,
 }
 
@@ -310,10 +318,17 @@ pub(crate) unsafe fn settle_origin(
         let Some(origin) = parent_store(folder).and_then(|store| store.origin()) else {
             return Origin::Same;
         };
+        if let Err(failure) = settle_place(folder) {
+            tracing::debug!(?failure, "the folder has no mailbox on this server yet");
+            return Origin::Unsettled;
+        }
+        let Some(mailbox) = JmapFolder::borrow(folder).and_then(JmapFolder::mailbox) else {
+            return Origin::Unsettled;
+        };
         if let Some(cache) = JmapFolder::borrow(folder).and_then(JmapFolder::cache) {
             cache.adopt_origin(&origin);
         }
-        let (dropped, settled) = match adopt_origin(summary, &origin) {
+        let (dropped, settled) = match adopt_origin(summary, &origin, &mailbox) {
             Adopted::Same => return Origin::Same,
             Adopted::Replaced(dropped) => (dropped, Origin::Changed),
             Adopted::Refused(dropped) => (dropped, Origin::Unsettled),
@@ -372,9 +387,7 @@ pub(crate) unsafe fn forget_saved_state(summary: *mut CamelFolderSummary) {
 /// # Safety
 ///
 /// `folder` must be NULL or point at a live `JmapFolder`.
-unsafe fn target<'a>(
-    folder: *mut CamelFolder,
-) -> Option<(&'a Id, Option<&'a Id>, *mut CamelFolderSummary)> {
+unsafe fn target(folder: *mut CamelFolder) -> Option<(Id, Option<Id>, *mut CamelFolderSummary)> {
     // SAFETY: the contract above, and the summary accessor borrows what the
     // folder owns for as long as the folder lives.
     unsafe {
