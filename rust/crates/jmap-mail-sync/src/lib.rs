@@ -2194,8 +2194,8 @@ impl MailSync {
 
         let mut state = GetRequest::ids(account.clone(), std::iter::empty::<Id>());
         state.properties = Some(vec!["id".to_owned()]);
-        let every_id = query_at(account, filter, 0);
-        let mut first_ids = query_at(account, filter, 0);
+        let every_id = first_query(account, filter);
+        let mut first_ids = first_query(account, filter);
         first_ids.limit = Some(self.objects_in_get() as u64);
         first_ids.calculate_total = false;
         let calls: [String; 4] = std::array::from_fn(|_| self.client.next_call_id());
@@ -2291,89 +2291,25 @@ impl MailSync {
         )
     }
 
-    /// Gets all pages of `Email/query` for `filter` under `account`, oldest
-    /// first. It stops when the server does not report a limit, or has no
-    /// more ids. It fails when the ids go past the id budget of the client, or
-    /// do not agree with the `total` of the server. EDS removes each cached
-    /// message that a partial list does not have.
-    ///
-    /// Each page starts at the last id of the page before it. When another
-    /// client removes messages between two pages, the later messages move
-    /// forward. A page with no known id can thus come after a gap, and this
-    /// function goes back until a page has one.
+    /// Gets the ids of all pages of `Email/query` for `filter` under `account`,
+    /// oldest first. EDS removes each cached message that a partial list does
+    /// not have, so a partial list is an error.
     ///
     /// `first` is the answer for the first page, if the caller has it.
     fn paged_query(
         &self,
         account: &Id,
         filter: Filter<EmailQueryFilter>,
-        mut first: Option<QueryResponse>,
+        first: Option<QueryResponse>,
     ) -> Result<Vec<Id>, SyncError> {
-        let mut ids: Vec<Id> = Vec::new();
-        let mut known: HashSet<Id> = HashSet::new();
-        let mut budget = self.client.id_budget();
-        let mut position = 0;
-        let mut overlaps = false;
-        let mut step_back = 1;
-
-        for _ in 0..MAX_QUERY_PAGES {
-            let response = match first.take() {
-                Some(response) => response,
-                None => {
-                    let arguments = self.client.single_call(
-                        &[CAPABILITY_CORE, CAPABILITY_MAIL],
-                        "Email/query",
-                        &query_at(account, &filter, position),
-                    )?;
-                    serde_json::from_value(arguments).map_err(jmap_client::Error::from)?
-                }
-            };
-            let count = response.ids.len();
-            if overlaps && !response.ids.iter().any(|id| known.contains(id)) {
-                step_back = (step_back * 2).max(count);
-                position = position.saturating_sub(step_back);
-                overlaps = position > 0;
-                continue;
-            }
-            step_back = 1;
-            let end = position + count;
-
-            for id in response.ids {
-                if known.contains(&id) {
-                    continue;
-                }
-                if !budget.charge(id.as_str()) {
-                    return Err(SyncError::protocol(
-                        "Email/query reports more ids than the budget for one sync",
-                    ));
-                }
-                // Only a further page needs the known ids.
-                if response.limit.is_some() {
-                    known.insert(id.clone());
-                }
-                ids.push(id);
-            }
-            // No limit: all remaining ids are in this page. A limited page with
-            // no id after the last known one: no ids remain.
-            let complete = match response.limit {
-                None => true,
-                Some(limit) => count == 0 || (overlaps && count == 1 && limit > 1),
-            };
-            if complete {
-                return match response.total {
-                    Some(total) if total != end as u64 => Err(SyncError::protocol(format!(
-                        "Email/query gave {end} ids, but reports a total of {total}"
-                    ))),
-                    _ => Ok(ids),
-                };
-            }
-            // A page of one id cannot have the last known id and a new one.
-            overlaps = count > 1;
-            position = if overlaps { end - 1 } else { end };
-        }
-        Err(SyncError::protocol(
-            "Email/query never stopped reporting a limited answer",
-        ))
+        Ok(self.client.query_every_id_after(
+            &[CAPABILITY_CORE, CAPABILITY_MAIL],
+            "Email/query",
+            account,
+            filter,
+            Some(oldest_first()),
+            first,
+        )?)
     }
 
     /// The maximum number of ids in one `Email/get` for this account.
@@ -2409,17 +2345,20 @@ struct FirstPage {
     emails: Vec<Email>,
 }
 
-/// The query for the messages of `filter` from `position` on, oldest first.
-fn query_at(
+/// The query for the messages of `filter` from the start, oldest first.
+fn first_query(
     account: &Id,
     filter: &Filter<EmailQueryFilter>,
-    position: usize,
 ) -> QueryRequest<Filter<EmailQueryFilter>> {
     let mut request = QueryRequest::new(account.clone()).filter(filter.clone());
-    request.sort = Some(vec![Comparator::ascending("receivedAt")]);
-    request.position = position as i64;
+    request.sort = Some(oldest_first());
     request.calculate_total = true;
     request
+}
+
+/// The order of the messages in a listing.
+fn oldest_first() -> Vec<Comparator> {
+    vec![Comparator::ascending("receivedAt")]
 }
 
 /// Whether the server refused a call because of too many calls (RFC 8620 §3.6.1).
@@ -2504,11 +2443,6 @@ fn catch_up_limit(held: usize, objects_in_get: usize) -> usize {
 /// The media type of an uploaded message. RFC 2046 §5.2.1 defines it for an
 /// encapsulated RFC 5322 message.
 const MESSAGE_MEDIA_TYPE: &str = "message/rfc822";
-
-/// The maximum number of `Email/query` pages. Without it, a server that always
-/// returns a limited page would block the thread. No real mailbox gets near
-/// this number, so a server that reaches it is broken.
-const MAX_QUERY_PAGES: usize = 1024;
 
 /// The value to use when the server does not publish `maxObjectsInGet`. It is
 /// small, so all servers accept it. The cost is more round trips for a server
