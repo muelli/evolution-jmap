@@ -53,6 +53,8 @@ const STOP_IN_APPLY: &str = "JMAP_SIGKILL_REPLAY_STOP_IN_APPLY";
 
 /// The number of kills. The upgrade and integrity plan asks for 50.
 const ROUNDS: usize = 50;
+/// The kills of a very fast refresh still come from this range.
+const SHORTEST_RANGE: Duration = Duration::from_millis(50);
 
 /// Messages in the inbox at the start.
 const MESSAGES: usize = 300;
@@ -189,9 +191,10 @@ fn a_sync_killed_at_random_points_agrees_with_the_server_after_one_refresh() {
     std::fs::create_dir_all(&scratch).expect("a scratch directory");
 
     // An uncut run after every fourth kill moves the saved state forward, so
-    // later kills hit a delta, not only the first listing. It also gives the
-    // time range for the kills.
-    let mut longest = Duration::from_millis(50);
+    // later kills hit a delta, not only the first listing. The last
+    // one gives the time range for the kills: with the longest one, a single
+    // slow run on a busy machine makes most later kills miss the refresh.
+    let mut uncut = SHORTEST_RANGE;
     let mut kills = 0;
     let mut round = 0;
     while kills < ROUNDS {
@@ -202,12 +205,12 @@ fn a_sync_killed_at_random_points_agrees_with_the_server_after_one_refresh() {
         if round % 5 == 0 {
             let (finished, took) = run_child(&scratch, &server, Duration::MAX);
             assert!(finished, "seed {seed}: an uncut child did not finish");
-            longest = longest.max(took);
+            uncut = took.max(SHORTEST_RANGE);
             continue;
         }
         // Half of the kills come early, because a delta is much shorter than
         // the first listing.
-        let mut range = longest.as_micros() as u64 + 1;
+        let mut range = uncut.as_micros() as u64 + 1;
         if random.below(2) == 0 {
             range = range / 20 + 1;
         }
@@ -221,7 +224,7 @@ fn a_sync_killed_at_random_points_agrees_with_the_server_after_one_refresh() {
             "seed {seed}: too few kills hit a refresh"
         );
     }
-    eprintln!("{kills} kills in {round} rounds; the longest uncut refresh took {longest:?}");
+    eprintln!("{kills} kills in {round} rounds; the last uncut refresh took {uncut:?}");
 
     let account = Account::open_at(scratch.clone()).keep_directory();
     let client = Client::connect(server.origin(), Credentials::none()).expect("connected");
