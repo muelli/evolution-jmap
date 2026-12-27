@@ -122,6 +122,11 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - When you changed a contact list after another program had deleted the
   contact of one of its members, that member lost its name and address, or
   the save failed. Now the member keeps them.
+- When you accepted an updated invitation or deleted one occurrence of a
+  series, and another program changed the same event at that moment, Evolution
+  could show the event without that change until the next change. The same
+  was possible when only a part of several changed contacts or events was
+  saved. Now Evolution shows the version of the server.
 
 ## 0.8.2 (unreleased)
 
