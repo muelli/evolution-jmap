@@ -118,6 +118,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   attachment of an event two times. Now the answer to the save has the
   contact or event, and there is one download. On a connection with a delay
   of 50 ms, an import of 500 contacts waits about 50 seconds less.
+- An import of a file with many events is faster. Evolution asked the server
+  for your addresses again for each event. On a connection with a delay of
+  50 ms, an import of 500 events waits about 25 seconds less.
 - The save or the deletion of a contact or an event could fail when another
   program wrote other contacts or events of the account at the same time, for
   example during an import. Now Evolution tries up to five times.

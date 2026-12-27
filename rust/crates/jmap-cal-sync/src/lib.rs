@@ -27,6 +27,7 @@ mod file_merge;
 pub mod freebusy;
 pub mod patch;
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use jmap_client::{ChangeSet, Client, expect_created, expect_destroyed, expect_updated};
@@ -442,6 +443,29 @@ fn names_guests(key: &str, value: &Value) -> bool {
 /// so each event that another client writes between the read and the write uses one try.
 const WRITE_TRIES: u32 = 5;
 
+/// The result of [`CalSync::own_identities`], read from the server at the first use only.
+struct OwnIdentities<'a> {
+    sync: &'a CalSync,
+    read: OnceCell<(Vec<String>, Option<String>)>,
+}
+
+impl<'a> OwnIdentities<'a> {
+    fn of(sync: &'a CalSync) -> Self {
+        Self {
+            sync,
+            read: OnceCell::new(),
+        }
+    }
+
+    fn get(&self) -> Result<&(Vec<String>, Option<String>), SyncError> {
+        if let Some(read) = self.read.get() {
+            return Ok(read);
+        }
+        let read = self.sync.own_identities()?;
+        Ok(self.read.get_or_init(|| read))
+    }
+}
+
 /// Synchronises one JMAP calendar.
 pub struct CalSync {
     client: Client,
@@ -715,8 +739,7 @@ impl CalSync {
             let schedule = match itip {
                 // Schedule only an answer to an organizer that is not this account.
                 Itip::Received { reply } => {
-                    let own = self.own_addresses()?;
-                    reply && self.server_schedules && answers(&event, &own)
+                    reply && self.server_schedules && answers(&event, &self.own_addresses()?)
                 }
                 Itip::Send | Itip::Suppress => schedule,
             };
@@ -891,16 +914,20 @@ impl CalSync {
             matches!(itip, Itip::Received { .. }),
             &mut patch,
         )?;
+        let identities = OwnIdentities::of(self);
         if patch::changes_a_participation_status(&patch) {
-            let (own, acting) = self.own_identities()?;
+            let (own, acting) = identities.get()?;
             if let Some(acting) = acting {
-                patch::mark_delegated_answers(&mut patch, &current, &own, &acting);
+                patch::mark_delegated_answers(&mut patch, &current, own, acting);
             }
         }
         let schedule = match itip {
             Itip::Received { reply } => {
-                let own = self.own_addresses()?;
-                if organised_here(&current, &own) {
+                let organised = match current.is_origin {
+                    Some(origin) => origin,
+                    None => organised_here(&current, &identities.get()?.0),
+                };
+                if organised {
                     // A removed date is also a change for each guest.
                     if excludes_occurrences(&current, event)
                         || patch.iter().any(|(key, value)| names_guests(key, value))
@@ -911,7 +938,7 @@ impl CalSync {
                 } else {
                     // Received data never changes the organizer.
                     patch.remove("organizerCalendarAddress");
-                    reply && self.server_schedules && !own.is_empty()
+                    reply && self.server_schedules && !identities.get()?.0.is_empty()
                 }
             }
             // Evolution deletes one occurrence as an edit with the flag, also

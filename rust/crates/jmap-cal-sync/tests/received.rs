@@ -7,11 +7,15 @@
 //! except the user's own answer to the organizer. The data must also not change
 //! a meeting that this account organises.
 
+mod common;
+
+use common::spoil::{Flaw, Spoil, spoiled_client};
 use jmap_cal_sync::{CalSync, Itip, SyncError};
 use jmap_client::{Client, Credentials};
 use jmap_mock::MockServer;
 use jmap_proto::Id;
 use jmap_proto::calendars::CalendarEvent;
+use serde_json::Value;
 
 const OLGA: &str = "mailto:olga@example.com";
 const VERA: &str = "mailto:vera@example.com";
@@ -320,4 +324,89 @@ fn a_received_cancellation_never_tells_the_organizer_even_with_an_answer() {
         .expect("the cancellation is applied");
     assert_eq!(fixture.count(), 0);
     assert_eq!(fixture.sent(), Vec::<(String, String)>::new());
+}
+
+impl Fixture {
+    /// The JMAP methods that `action` calls.
+    fn methods(&self, action: impl FnOnce(&CalSync)) -> Vec<String> {
+        let sync = self.sync();
+        let before = self.server.method_calls().len();
+        action(&sync);
+        self.server.method_calls().split_off(before)
+    }
+}
+
+fn identity_reads(methods: &[String]) -> usize {
+    methods
+        .iter()
+        .filter(|method| *method == "ParticipantIdentity/get")
+        .count()
+}
+
+/// An import saves each event of a file on its own, so a read of the identities repeats for each.
+#[test]
+fn an_import_does_not_read_the_identities_of_the_user() {
+    let fixture = Fixture::start();
+    let import = Itip::Received { reply: false };
+    let event = meeting(Some(VERA), &[(OLGA, "ACCEPTED"), (VERA, "ACCEPTED")]);
+
+    let requests = fixture.server.api_requests();
+    let created = fixture.methods(|sync| {
+        sync.save_component_with(&event, None, import).unwrap();
+    });
+    assert_eq!(fixture.server.api_requests() - requests, 2, "{created:?}");
+    assert_eq!(identity_reads(&created), 0, "{created:?}");
+
+    let renamed = event.replace("SUMMARY:Planning", "SUMMARY:Review");
+    let changed = fixture.methods(|sync| {
+        sync.save_component_with(&renamed, None, import).unwrap();
+    });
+    assert_eq!(identity_reads(&changed), 0, "{changed:?}");
+    assert_eq!(fixture.stored().title.as_deref(), Some("Review"));
+    assert_eq!(fixture.sent(), Vec::<(String, String)>::new());
+}
+
+/// Without `isOrigin`, only the identities tell that the user organises the meeting.
+#[test]
+fn an_import_cannot_add_guests_to_the_users_own_meeting_when_the_server_tells_no_origin() {
+    let fixture = Fixture::start();
+    let own = meeting(Some(OLGA), &[(OLGA, "ACCEPTED"), (VERA, "NEEDS-ACTION")]);
+    let saved = fixture.sync().save_component(&own, None).unwrap();
+    let spoil = Spoil::default();
+    spoil.add(&saved.uid, Flaw::set("isOrigin", Value::Null));
+    let sync = CalSync::new(
+        spoiled_client(fixture.server.origin(), &spoil),
+        fixture.account_id.clone(),
+        fixture.calendar_id.clone(),
+    )
+    .with_server_scheduling(true);
+
+    let more = own.replace(
+        "END:VEVENT",
+        &format!("ATTENDEE;PARTSTAT=NEEDS-ACTION:{IDA}\r\nEND:VEVENT"),
+    );
+    let failure = sync
+        .save_component_with(&more, None, Itip::Received { reply: false })
+        .expect_err("the import is refused");
+
+    assert!(matches!(failure, SyncError::OwnMeeting), "{failure:?}");
+    assert_eq!(addresses(&fixture.stored()), vec![OLGA, VERA]);
+}
+
+#[test]
+fn an_answer_to_a_held_invitation_reads_the_identities_one_time() {
+    let fixture = Fixture::start();
+    let invitation = meeting(Some(VERA), &[(OLGA, "NEEDS-ACTION"), (VERA, "ACCEPTED")]);
+    fixture
+        .sync()
+        .save_component_with(&invitation, None, Itip::Suppress)
+        .expect("the delivered invitation");
+
+    let accepted = meeting(Some(VERA), &[(OLGA, "ACCEPTED"), (VERA, "ACCEPTED")]);
+    let methods = fixture.methods(|sync| {
+        sync.save_component_with(&accepted, None, ANSWER).unwrap();
+    });
+
+    assert_eq!(identity_reads(&methods), 1, "{methods:?}");
+    assert_eq!(fixture.sent(), vec![("REPLY".to_owned(), VERA.to_owned())]);
 }
