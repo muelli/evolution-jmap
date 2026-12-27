@@ -40,7 +40,7 @@ use jmap_proto::mail::EmailQueryFilter;
 use jmap_proto::methods::Filter;
 
 use crate::connect::StoreError;
-use crate::folder::{JmapFolder, parent_store, string_array};
+use crate::folder::{JmapFolder, parent_store, settle_place, string_array};
 use crate::folder_info::c_string;
 
 /// Installs the vfunc on a class whose first member is a `CamelFolderClass`.
@@ -121,8 +121,10 @@ pub unsafe extern "C" fn search_body_sync(
                 return fail_invalid(error, "a body search of no words is not supported");
             };
 
-            let Some(mailbox) = JmapFolder::borrow(folder).and_then(|f| f.mailbox().cloned())
-            else {
+            if let Err(failure) = settle_place(folder) {
+                return fail_bool(error, &failure, StoreError::to_gerror);
+            }
+            let Some(mailbox) = JmapFolder::borrow(folder).and_then(JmapFolder::mailbox) else {
                 return fail_bool(error, &StoreError::Disconnected, StoreError::to_gerror);
             };
             let owner = JmapFolder::borrow(folder).and_then(JmapFolder::owner);
@@ -130,7 +132,7 @@ pub unsafe extern "C" fn search_body_sync(
                 return fail_bool(error, &StoreError::Disconnected, StoreError::to_gerror);
             };
 
-            match store.search(&mailbox, owner, filter) {
+            match store.search(&mailbox, owner.as_ref(), filter) {
                 Ok(ids) => {
                     let uids: Vec<&str> = ids.iter().map(jmap_proto::Id::as_str).collect();
                     *out_uids = pooled_uid_array(&uids);

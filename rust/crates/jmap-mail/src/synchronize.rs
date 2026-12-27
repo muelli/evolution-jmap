@@ -422,13 +422,13 @@ pub(crate) unsafe fn push_row(
                 return Ok(());
             };
             let jmap_folder = JmapFolder::borrow(folder);
-            let owner = jmap_folder.and_then(|f| f.owner().cloned());
+            let owner = jmap_folder.and_then(|f| f.owner());
             let mailbox = jmap_folder.and_then(JmapFolder::mailbox);
             let store = parent_store(folder);
             let refused = match (store, mailbox) {
                 (Some(store), Some(mailbox)) => change.forbidden_by(
-                    store.may_set_seen(mailbox, owner.as_ref()),
-                    store.may_set_keywords(mailbox, owner.as_ref()),
+                    store.may_set_seen(&mailbox, owner.as_ref()),
+                    store.may_set_keywords(&mailbox, owner.as_ref()),
                 ),
                 _ => false,
             };

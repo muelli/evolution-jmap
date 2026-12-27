@@ -1059,7 +1059,11 @@ fn the_origin_outlives_the_folder_that_listed_it() {
     // out-parameter is only read while it is in scope.
     unsafe {
         let folder = open_folder(&account);
-        adopt_origin(summary_of(folder), "https://old.example/jmap A1");
+        adopt_origin(
+            summary_of(folder),
+            "https://old.example/jmap A1",
+            &Id::new("Mbx0001"),
+        );
         set_summary_state(summary_of(folder), State::new("EmailState11"));
         let mut error: *mut GError = ptr::null_mut();
         assert_ne!(
@@ -1134,18 +1138,19 @@ fn a_different_origin_removes_the_rows_and_the_state() {
         apply_listing(summary, &[message("M1001"), message("M1002")]);
         set_summary_state(summary, State::new("EmailState3"));
 
-        let adopted = adopt_origin(summary, "https://old.example/jmap A1");
+        let adopted = adopt_origin(summary, "https://old.example/jmap A1", &Id::new("Mbx0001"));
         assert!(
             matches!(adopted, Adopted::Same),
             "the first origin removed rows"
         );
         assert_eq!(uids(summary).len(), 2);
         assert!(matches!(
-            adopt_origin(summary, "https://old.example/jmap A1"),
+            adopt_origin(summary, "https://old.example/jmap A1", &Id::new("Mbx0001")),
             Adopted::Same
         ));
 
-        let Adopted::Replaced(replaced) = adopt_origin(summary, "https://new.example/jmap A1")
+        let Adopted::Replaced(replaced) =
+            adopt_origin(summary, "https://new.example/jmap A1", &Id::new("Mbx0001"))
         else {
             panic!("the new origin replaced no rows");
         };
@@ -1221,13 +1226,13 @@ fn a_first_origin_marks_the_summary_for_a_save() {
         mark_saved(summary);
 
         assert!(matches!(
-            adopt_origin(summary, "https://old.example/jmap A1"),
+            adopt_origin(summary, "https://old.example/jmap A1", &Id::new("Mbx0001")),
             Adopted::Same
         ));
         assert!(is_dirty(summary), "the first origin is not saved");
 
         mark_saved(summary);
-        adopt_origin(summary, "https://new.example/jmap A1");
+        adopt_origin(summary, "https://new.example/jmap A1", &Id::new("Mbx0001"));
         assert!(is_dirty(summary), "the new origin is not saved");
         g_object_unref(folder.cast());
     }
@@ -1243,11 +1248,11 @@ fn the_known_origin_does_not_mark_the_summary_for_a_save() {
     // SAFETY: `folder` is live.
     unsafe {
         let summary = summary_of(folder);
-        adopt_origin(summary, "https://old.example/jmap A1");
+        adopt_origin(summary, "https://old.example/jmap A1", &Id::new("Mbx0001"));
         mark_saved(summary);
 
         assert!(matches!(
-            adopt_origin(summary, "https://old.example/jmap A1"),
+            adopt_origin(summary, "https://old.example/jmap A1", &Id::new("Mbx0001")),
             Adopted::Same
         ));
         assert!(!is_dirty(summary), "the known origin marked a change");

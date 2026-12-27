@@ -150,7 +150,7 @@ fn a_folder_knows_the_mailbox_its_requests_filter_on() {
     // before the unref.
     unsafe {
         let jmap = JmapFolder::borrow(folder).expect("a folder of ours");
-        assert_eq!(jmap.mailbox(), Some(&Id::new("Mbx0001")));
+        assert_eq!(jmap.mailbox(), Some(Id::new("Mbx0001")));
         g_object_unref(folder.cast());
     }
 }
@@ -259,7 +259,7 @@ fn folder_properties_and_custom_subfolder_nesting() {
             account.store
         );
         let jmap = JmapFolder::borrow(folder).expect("a folder of ours");
-        assert_eq!(jmap.mailbox(), Some(&Id::new("MbxSub99")));
+        assert_eq!(jmap.mailbox(), Some(Id::new("MbxSub99")));
         g_object_unref(folder.cast());
     }
 }
