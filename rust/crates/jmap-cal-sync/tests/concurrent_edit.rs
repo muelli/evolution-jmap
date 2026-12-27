@@ -7,10 +7,11 @@
 mod common;
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread;
 
 use common::Fixture;
-use common::race::{DelayedDeliveryTransport, Gate};
+use common::race::{AfterEachTransport, DelayedDeliveryTransport, Gate};
 use jmap_cal_sync::{Base, Itip, OnConflict, SyncError};
 use jmap_client::{Client, Credentials};
 use jmap_proto::Id;
@@ -189,4 +190,51 @@ fn a_title_that_libical_trimmed_does_not_replace_the_title_of_a_different_client
     let stored = fixture.event(&id);
     assert_eq!(stored.title.as_deref(), Some("Standup (moved)"));
     assert_eq!(stored.description.as_deref(), Some("new"));
+}
+
+/// The state covers all events of the account (RFC 8620 section 5.3). So each
+/// event that another client changes, for example in an import, refuses a write once.
+#[test]
+fn a_save_and_a_removal_succeed_while_another_client_changes_a_different_event() {
+    let fixture = Fixture::start();
+    let (id, loaded) = loaded(&fixture);
+    let other = fixture.seed(&fixture.ours, "Review", "2026-01-16T10:00:00");
+    let busy_sync = || {
+        let client = fixture.client();
+        let (account_id, other) = (fixture.account_id.clone(), other.clone());
+        let reads = AtomicU32::new(0);
+        let transport = AfterEachTransport::new("CalendarEvent/get", move || {
+            let count = reads.fetch_add(1, Ordering::SeqCst);
+            if count < 4 {
+                let patch = json!({ "description": format!("change {count}") });
+                client.event_update(&account_id, &other, patch).unwrap();
+            }
+        });
+        let client = Client::builder()
+            .transport(transport)
+            .connect(fixture.server.origin(), Credentials::none())
+            .unwrap();
+        fixture.sync_with(client)
+    };
+
+    let saved = busy_sync().save_component_since(
+        Some(Base {
+            icalendar: &loaded,
+            on_conflict: OnConflict::Fail,
+        }),
+        &described(&loaded),
+        Some(id.as_str()),
+        Itip::Send,
+    );
+    assert!(saved.is_ok(), "{saved:?}");
+    assert_eq!(fixture.event(&id).description.as_deref(), Some("new"));
+
+    let removed = busy_sync().remove_component(id.as_str());
+    assert!(removed.is_ok(), "{removed:?}");
+    let ids = std::slice::from_ref(&id);
+    let left = fixture.client().event_get(&fixture.account_id, ids);
+    assert!(
+        left.unwrap().list.is_empty(),
+        "the event is still on the server"
+    );
 }

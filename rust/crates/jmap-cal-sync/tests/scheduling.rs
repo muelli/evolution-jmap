@@ -12,6 +12,7 @@
 mod race;
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread;
 
 use jmap_cal_sync::{CalSync, Itip, SyncError, Unscheduled};
@@ -376,6 +377,40 @@ fn an_answer_to_one_occurrence_goes_again_after_a_change_of_another_client() {
     assert!(holds_the_answer(&sync, &id));
     let stored = sync.load_component(&id).unwrap().icalendar;
     assert!(stored.contains("SUMMARY:Planning (moved)"), "{stored}");
+}
+
+/// Each change of another client refuses the answer once. The organizer gets one reply.
+#[test]
+fn an_answer_to_one_occurrence_goes_again_after_each_change_of_another_client() {
+    let fixture = Fixture::start();
+    let sync = fixture.sync(true);
+    let (id, occurrence) = received_series(&sync);
+    let (other, other_id) = (fixture.sync(true), id.clone());
+    let reads = AtomicU32::new(0);
+    let transport = race::AfterEachTransport::new("CalendarEvent/get", move || {
+        if reads.fetch_add(1, Ordering::SeqCst) < 4 {
+            let loaded = other.load_component(&other_id).unwrap().icalendar;
+            let edited = loaded.replace("SUMMARY:Planning", "SUMMARY:Planning+");
+            other
+                .save_component_with(&edited, Some(&other_id), Itip::Received { reply: false })
+                .expect("the other change is saved");
+        }
+    });
+    let busy = Client::builder()
+        .transport(transport)
+        .connect(fixture.server.origin(), Credentials::none())
+        .unwrap();
+
+    fixture
+        .sync_with(busy, true)
+        .answer_occurrences(&occurrence)
+        .expect("the answer is saved")
+        .expect("the document holds only an occurrence");
+
+    assert!(holds_the_answer(&sync, &id));
+    let stored = sync.load_component(&id).unwrap().icalendar;
+    assert!(stored.contains("SUMMARY:Planning++++"), "{stored}");
+    assert_eq!(fixture.sent(), vec![("REPLY".to_owned(), VERA.to_owned())]);
 }
 
 /// With the switch off, a delete by the organizer with the flag asks the

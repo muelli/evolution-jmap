@@ -437,6 +437,10 @@ fn names_guests(key: &str, value: &Value) -> bool {
     }
 }
 
+/// The tries of a save, an answer or a removal. The state covers all events of the account,
+/// so each event that another client writes between the read and the write uses one try.
+const WRITE_TRIES: u32 = 5;
+
 /// Synchronises one JMAP calendar.
 pub struct CalSync {
     client: Client,
@@ -812,7 +816,7 @@ impl CalSync {
             return self.load_saved(&id, Kept::Held(&event));
         };
 
-        self.write_update(uid, base, &event, icalendar, itip, schedule, true)
+        self.write_update(uid, base, &event, icalendar, itip, schedule, WRITE_TRIES)
     }
 
     /// Computes and sends the update for `uid`, guarded by `ifInState`.
@@ -823,11 +827,10 @@ impl CalSync {
     /// `Itip::Received` organizer check and the conflict check it runs are
     /// only as fresh as that one read. `ifInState` turns a change that landed
     /// in that window into a `stateMismatch` instead of a silent overwrite.
-    /// On a mismatch this refetches and recomputes the patch once, the same
-    /// shape as the Server Filters page's `save`
-    /// (`jmap-ui/src/filters/io.rs`): a conflict that was invisible at the
-    /// first read is real against the fresh copy, and `on_conflict` decides
-    /// it as it would have from the start.
+    /// On a mismatch this refetches and recomputes the patch, up to `tries`
+    /// times in all: a conflict that was invisible at the first read is real
+    /// against the fresh copy, and `on_conflict` decides it as it would have
+    /// from the start.
     #[allow(clippy::too_many_arguments)]
     fn write_update(
         &self,
@@ -837,7 +840,7 @@ impl CalSync {
         icalendar: &str,
         itip: Itip,
         default_schedule: bool,
-        retry: bool,
+        tries: u32,
     ) -> Result<ComponentInfo, SyncError> {
         let (current, state) = self.fetch_with_state(uid)?;
         // With no base, the lines on the server are unknown.
@@ -930,9 +933,15 @@ impl CalSync {
             .and_then(|response| expect_updated(&response, &Id::from(uid)));
         match outcome {
             Ok(()) => self.load_saved(uid, kept),
-            Err(error) if retry && error.is_state_mismatch() => {
-                self.write_update(uid, base, event, icalendar, itip, default_schedule, false)
-            }
+            Err(error) if tries > 1 && error.is_state_mismatch() => self.write_update(
+                uid,
+                base,
+                event,
+                icalendar,
+                itip,
+                default_schedule,
+                tries - 1,
+            ),
             Err(error) => {
                 tracing::warn!(
                     account_id,
@@ -1025,7 +1034,8 @@ impl CalSync {
         let id = self
             .holding(&named)?
             .ok_or_else(|| SyncError::NotFound(named.clone()))?;
-        self.write_answers(&id, &occurrences, reply, true).map(Some)
+        self.write_answers(&id, &occurrences, reply, WRITE_TRIES)
+            .map(Some)
     }
 
     /// Pins the user's status from each of `occurrences` in the overrides of event `id`.
@@ -1034,7 +1044,7 @@ impl CalSync {
         id: &str,
         occurrences: &[(String, CalendarEvent)],
         reply: bool,
-        retry: bool,
+        tries: u32,
     ) -> Result<ComponentInfo, SyncError> {
         let (current, state) = self.fetch_with_state(id)?;
         let own = self.own_addresses()?;
@@ -1090,8 +1100,8 @@ impl CalSync {
             .and_then(|response| expect_updated(&response, &Id::from(id)));
         match outcome {
             Ok(()) => self.load_component(id),
-            Err(error) if retry && error.is_state_mismatch() => {
-                self.write_answers(id, occurrences, reply, false)
+            Err(error) if tries > 1 && error.is_state_mismatch() => {
+                self.write_answers(id, occurrences, reply, tries - 1)
             }
             Err(error) => Err(refused(error, schedule, None, None)),
         }
@@ -1166,14 +1176,14 @@ impl CalSync {
     /// sends no CANCEL itself. RFC 5546 3.2.5 requires the CANCEL, and the EDS
     /// CalDAV backend also sends it (`Schedule-Reply`, RFC 6638 8.1, is for guests).
     pub fn remove_component_with(&self, uid: &str, itip: Itip) -> Result<(), SyncError> {
-        self.remove_read(uid, itip, true)
+        self.remove_read(uid, itip, WRITE_TRIES)
     }
 
     /// One try of [`CalSync::remove_component_with`]: read the event, then destroy it
-    /// with `ifInState` of the read (RFC 8620 5.3). On `stateMismatch` with `retry`, read again.
+    /// with `ifInState` of the read (RFC 8620 5.3). On `stateMismatch` with `tries` left, read again.
     ///
     /// The condition keeps an event that another client adds to a second calendar after the read.
-    fn remove_read(&self, uid: &str, itip: Itip, retry: bool) -> Result<(), SyncError> {
+    fn remove_read(&self, uid: &str, itip: Itip, tries: u32) -> Result<(), SyncError> {
         let received = matches!(itip, Itip::Received { .. });
         let read = match self.fetch_with_state(uid) {
             Ok(read) => Some(read),
@@ -1227,7 +1237,9 @@ impl CalSync {
         match outcome {
             Ok(()) => Ok(()),
             // Another client changed an event after the read: it can be in a second calendar now.
-            Err(error) if retry && error.is_state_mismatch() => self.remove_read(uid, itip, false),
+            Err(error) if tries > 1 && error.is_state_mismatch() => {
+                self.remove_read(uid, itip, tries - 1)
+            }
             // RFC 8620 5.3: the event is gone already, as the user wanted. A
             // local iCalendar UID of an event that the server holds stays an error.
             Err(jmap_client::Error::Set(refusal))

@@ -116,9 +116,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - To save a contact or an event is faster. Evolution read the saved contact
   or event from the server two times, and downloaded each new attachment of
   an event two times. Now it does this one time.
-- The save or the deletion of a contact could fail when another program wrote
-  other contacts of the account at the same time, for example during an
-  import. Now Evolution tries up to five times.
+- The save or the deletion of a contact or an event could fail when another
+  program wrote other contacts or events of the account at the same time, for
+  example during an import. Now Evolution tries up to five times.
 - When you changed a contact list after another program had deleted the
   contact of one of its members, that member lost its name and address, or
   the save failed. Now the member keeps them.
