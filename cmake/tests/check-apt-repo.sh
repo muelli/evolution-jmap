@@ -25,6 +25,8 @@ trap 'gpgconf --kill gpg-agent 2>/dev/null || true; rm -rf "$work"' EXIT
 gpg --batch --quiet --passphrase '' --quick-gen-key 'apt-repo test <test@example.org>' ed25519 sign never
 APT_SIGNING_KEY="$(gpg --batch --armor --export-secret-keys)"
 export APT_SIGNING_KEY
+# The same package in two suites must have the same bytes, so fix its time.
+export SOURCE_DATE_EPOCH=1764547200
 
 # Builds a package NAME at VERSION into FILE.
 deb() {
