@@ -252,12 +252,21 @@ fn client_error_code(err: &Error) -> EClientError {
     }
 }
 
+/// The longest text that [`message_cstring`] keeps whole.
+const MAX_MESSAGE_CHARS: usize = 1000;
+
 /// `message` as the text of an error that the user sees.
 ///
 /// A server, or the sender of an invitation, can choose parts of the text. The
-/// result has no character that hides text or changes its order.
+/// result has no character that hides text or changes its order. A text with more
+/// than [`MAX_MESSAGE_CHARS`] characters ends there with an ellipsis.
 pub fn message_cstring(message: &str) -> CString {
-    cstring_lossy(&visible_text(message).unwrap_or_default())
+    let mut text = visible_text(message).unwrap_or_default();
+    if let Some((end, _)) = text.char_indices().nth(MAX_MESSAGE_CHARS) {
+        text.truncate(end);
+        text.push('\u{2026}');
+    }
+    cstring_lossy(&text)
 }
 
 /// `CString::new` refuses interior NULs, and a hostile or broken server can
@@ -279,6 +288,18 @@ pub fn cstring_lossy(s: &str) -> CString {
 mod tests {
     use super::*;
     use eds_sys::e_client_error_quark;
+
+    /// The server chooses the text. A window as wide as a megabyte of text is of no use.
+    #[test]
+    fn a_very_long_message_is_cut_at_a_character() {
+        let text = message_cstring(&"\u{e9}".repeat(500_000));
+        let text = text.to_str().unwrap();
+        assert_eq!(text.chars().count(), MAX_MESSAGE_CHARS + 1);
+        assert!(text.ends_with("\u{e9}\u{2026}"), "{text}");
+
+        let longest = "a".repeat(MAX_MESSAGE_CHARS);
+        assert_eq!(message_cstring(&longest).to_str(), Ok(longest.as_str()));
+    }
 
     #[test]
     fn a_message_with_an_interior_nul_is_truncated_not_panicked_on() {
