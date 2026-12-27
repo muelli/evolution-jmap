@@ -203,7 +203,7 @@ unsafe extern "C" fn synchronize_sync(
             let mut kept = false;
             let mut unsent_keywords = false;
             let queued = queued_rows(summary);
-            for problem in push_rows(folder, summary, &queued) {
+            for problem in push_rows(folder, summary, &not_removed(summary, &queued)) {
                 unsent_keywords |= !problem.refuses_retry();
                 match problem {
                     // The row keeps its mark for the reconnect flush.
@@ -343,6 +343,25 @@ unsafe fn queued_rows(summary: *mut CamelFolderSummary) -> Vec<CString> {
     }
 }
 
+/// The rows of `uids` that do not wait for their removal.
+///
+/// The removal goes out instead of the keywords. A keyword write would also
+/// make the message look changed by another client (`crate::expunge`). A move
+/// takes the removal back, so [`crate::transfer`] still sends the keywords.
+///
+/// # Safety
+///
+/// `summary` must point at a live `CamelFolderSummary`.
+unsafe fn not_removed(summary: *mut CamelFolderSummary, uids: &[CString]) -> Vec<CString> {
+    // SAFETY: the contract above. `Owned` releases the reference of the row.
+    let removed = |uid: &CStr| unsafe {
+        Owned::from_raw(camel_folder_summary_get(summary, uid.as_ptr())).is_some_and(|info| {
+            removal_requested(info.as_ptr()) && pending_filing(info.as_ptr()).is_none()
+        })
+    };
+    uids.iter().filter(|uid| !removed(uid)).cloned().collect()
+}
+
 /// Sends the keyword change of each queued row, before a refresh lists the
 /// folder.
 ///
@@ -359,7 +378,9 @@ pub(crate) unsafe fn push_queued_keywords(
     summary: *mut CamelFolderSummary,
 ) {
     // SAFETY: the contract above.
-    for problem in unsafe { push_rows(folder, summary, &queued_rows(summary)) } {
+    let rows = unsafe { not_removed(summary, &queued_rows(summary)) };
+    // SAFETY: the contract above.
+    for problem in unsafe { push_rows(folder, summary, &rows) } {
         tracing::debug!(%problem, "a queued keyword change waits");
     }
 }
@@ -557,12 +578,6 @@ pub(crate) unsafe fn unsent(
             // on the server, so there is no keyword state to diff it against.
             // `crate::append::replay_append`, called later in the same walk, is
             // the only thing allowed to touch this row until the append lands.
-            return None;
-        }
-
-        // The removal goes out instead. A keyword write would also make the
-        // message look changed by another client (`crate::expunge`).
-        if removal_requested(info.as_ptr()) && pending_filing(info.as_ptr()).is_none() {
             return None;
         }
 

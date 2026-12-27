@@ -1754,3 +1754,54 @@ fn an_expunge_the_user_stopped_destroys_nothing() {
     );
     assert_eq!(fixture.rows(), 2);
 }
+
+/// The move can come before the first refresh after the reconnect. It takes
+/// the removal back, so the flag set offline must go with the message.
+#[test]
+fn a_move_after_the_reconnect_keeps_the_flag_of_a_removed_message() {
+    let fixture = Fixture::with_trash();
+    let rescued = fixture.seed_into_trash("Rescued");
+    let trash = fixture.open_trash();
+    assert!(fixture._account.jmap().drop_connection());
+    set_flags_in(
+        trash.0,
+        &rescued,
+        CAMEL_MESSAGE_FLAGGED,
+        CAMEL_MESSAGE_FLAGGED,
+    );
+    expunge_of(trash.0).expect_ok();
+    // A refresh of the new push stream would remove the message first.
+    let hold = fixture.server.hold_event_source();
+    let client = Client::connect(fixture.server.origin(), Credentials::none()).expect("connected");
+    fixture
+        ._account
+        .connect(MailSync::new(client, fixture.server.account_id()));
+    let uids = StringArray::of(&[rescued.as_str()]);
+    let mut error: *mut GError = ptr::null_mut();
+    // SAFETY: two live folders of ours, a uid array that outlives the call,
+    // no out-parameter for the new uids, and a writable error that is NULL.
+    let moved = unsafe {
+        camel_folder_transfer_messages_to_sync(
+            trash.0,
+            uids.as_ptr(),
+            fixture.inbox,
+            GTRUE,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            &mut error,
+        )
+    };
+    Expunged::new(moved, error).expect_ok();
+
+    let state = fixture.server.state();
+    let state = state.lock().unwrap();
+    let account = state.account(&fixture.server.account_id()).unwrap();
+    let email = account.emails.get(&rescued).expect("the moved message");
+    let keywords = email.keywords.as_ref();
+    assert!(
+        keywords.is_some_and(|keywords| keywords.contains_key("$flagged")),
+        "the flag was lost"
+    );
+    drop(state);
+    hold.release();
+}
