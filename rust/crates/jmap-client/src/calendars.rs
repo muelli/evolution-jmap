@@ -501,6 +501,9 @@ impl Client {
     /// server does not take the calls in one request, or when the read gives no usable answer.
     /// The write is then still done, and the caller reads the event with [`Self::event_get`].
     ///
+    /// Unlike [`Self::event_set`], it does not split a request with more objects than the
+    /// `maxObjectsInSet` of the server.
+    ///
     /// With `sendSchedulingMessages: false` this follows [`Self::event_set_with_scheduling`].
     pub fn event_set_and_get(
         &self,

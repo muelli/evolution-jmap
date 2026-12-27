@@ -219,6 +219,9 @@ impl Client {
     /// The card is `None` when the request does not have exactly one create or update, when the
     /// server does not take the calls in one request, or when the read gives no usable answer.
     /// The write is then still done, and the caller reads the card with [`Self::contact_get`].
+    ///
+    /// Unlike [`Self::contact_set`], it does not split a request with more objects than the
+    /// `maxObjectsInSet` of the server.
     pub fn contact_set_and_get(
         &self,
         request: &SetRequest<ContactCard>,
