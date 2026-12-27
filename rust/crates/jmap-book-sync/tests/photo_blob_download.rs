@@ -256,3 +256,33 @@ fn a_replaced_jpeg_photo_with_unknown_type_uploads_a_new_blob() {
     assert_ne!(new_blob_id, original_blob_id);
     assert_eq!(updated["m"].media_type.as_deref(), Some("image/jpeg"));
 }
+
+/// RFC 8620 section 6.1: the upload answer states the size of the blob. With a
+/// different size the server does not have the whole picture, so it goes inline.
+#[test]
+fn a_replaced_photo_goes_inline_when_the_server_states_a_different_size() {
+    let f = Fixture::start_with(
+        jmap_mock::MockServer::builder().hostile(jmap_mock::HostileScenario::BlobSizeMismatch),
+    );
+    let old_bytes = b"\xff\xd8\xff\xe0\0\x10JFIF\0old";
+    let new_bytes = b"\xff\xd8\xff\xe0\0\x10JFIF\0new";
+    let encode = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
+    let mut card = ContactCard::simple(f.ours.clone(), "Vera Oldenburg", "vera@example.test");
+    let mut photo = Media::default()
+        .with_kind("photo")
+        .with_media_type("image/jpeg");
+    photo.uri = Some(format!("data:image/jpeg;base64,{}", encode(old_bytes)));
+    card.media = Some(BTreeMap::from([("m".to_owned(), photo)]));
+    let id = f.client().contact_create(&f.account_id, &card).unwrap().id;
+    let id = id.expect("server assigned id");
+    let shown = f.sync().load_contact(id.as_str()).unwrap().vcard;
+    let edited = shown.replace(&encode(old_bytes), &encode(new_bytes));
+    assert_ne!(edited, shown);
+
+    f.sync().save_contact(&edited, Some(id.as_str())).unwrap();
+
+    let stored = f.card(&id).media.unwrap();
+    assert_eq!(stored["m"].blob_id, None);
+    let uri = stored["m"].uri.as_deref().expect("the inline picture");
+    assert!(uri.ends_with(&encode(new_bytes)), "{uri}");
+}

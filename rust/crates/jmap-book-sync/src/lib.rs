@@ -1523,10 +1523,10 @@ fn decode_data_uri(uri: &str) -> Option<(String, Vec<u8>)> {
 
 /// Upload a photo the diff stated inline (`media/<key>/uri` as a `data:`
 /// URI) and send it to the server as `blobId` instead (RFC 9610 section 2: a
-/// client MAY send `blobId` instead of `uri`). A genuinely edited photo then
-/// travels through `Blob/upload`, not as base64 inside the `ContactCard/set`
-/// request body. A failed upload leaves the `uri` entry untouched: the save
-/// still reaches the server, just without the `blobId` indirection this time.
+/// client MAY send `blobId` instead of `uri`). A changed photo then goes
+/// through `Blob/upload`. A new photo entry stays inline in the request body.
+/// A failed upload, or an answer with a different size, leaves the `uri` entry
+/// as it is: the save still reaches the server, but without the `blobId`.
 fn upload_inline_photos(client: &Client, account_id: &Id, patch: &mut Map<String, Value>) {
     let keys: Vec<String> = patch
         .keys()
@@ -1543,9 +1543,14 @@ fn upload_inline_photos(client: &Client, account_id: &Id, patch: &mut Map<String
         let Some((media_type, bytes)) = decode_data_uri(uri) else {
             continue;
         };
+        let size = bytes.len() as u64;
         let Ok(uploaded) = client.upload_blob(account_id, &media_type, bytes) else {
             continue;
         };
+        // RFC 8620 section 6.1: another size means that the server has other bytes.
+        if uploaded.size != size {
+            continue;
+        }
         let blob_id_key = format!("{}blobId", &key[..key.len() - "uri".len()]);
         patch.insert(key, Value::Null);
         patch.insert(blob_id_key, Value::String(uploaded.blob_id.to_string()));
