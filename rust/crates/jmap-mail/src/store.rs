@@ -1237,11 +1237,12 @@ impl JmapStore {
             .collect())
     }
 
-    /// The number of changes to give to one [`JmapStore::set_many_keywords`].
-    /// It is 1 with no connection.
-    pub fn keyword_changes_in_set(&self) -> usize {
+    /// The number of messages to give to one [`JmapStore::set_many_keywords`],
+    /// [`JmapStore::file_messages`] or [`JmapStore::remove_messages`]. It is 1
+    /// with no connection.
+    pub fn changes_per_request(&self) -> usize {
         self.connection_for(None)
-            .map_or(1, |(sync, _)| sync.keyword_changes_in_set())
+            .map_or(1, |(sync, _)| sync.changes_per_request())
     }
 
     /// Files one message into a different mailbox. This is the write of
@@ -1284,6 +1285,24 @@ impl JmapStore {
                 Err(failure.into())
             }
         }
+    }
+
+    /// Files many messages with one request. See [`MailSync::file_messages_as`]
+    /// for the result.
+    ///
+    /// The lock and `owner` are the same as for [`JmapStore::file_message`].
+    pub fn file_messages(
+        &self,
+        uids: &[Id],
+        owner: Option<&Id>,
+        filing: &Filing,
+    ) -> Result<Vec<Result<(), StoreError>>, StoreError> {
+        let (sync, account) = self.connection_for(owner)?;
+        let outcomes = self.retried(&sync, || sync.file_messages_as(&account, uids, filing))?;
+        Ok(outcomes
+            .into_iter()
+            .map(|outcome| outcome.map_err(StoreError::from))
+            .collect())
     }
 
     /// Files the message `uid` of the account `owner` into a mailbox of a
@@ -1431,6 +1450,28 @@ impl JmapStore {
                 Err(failure.into())
             }
         }
+    }
+
+    /// Removes many messages from `mailbox` with one read and one write. See
+    /// [`MailSync::remove_messages_as`] for `trash`, `wanted` and the result.
+    ///
+    /// The lock and `owner` are the same as for [`JmapStore::expunge_message`].
+    pub fn remove_messages(
+        &self,
+        uids: &[Id],
+        mailbox: &Id,
+        trash: Option<&Id>,
+        owner: Option<&Id>,
+        wanted: impl Fn(&Id) -> bool,
+    ) -> Result<Vec<Option<Result<(), StoreError>>>, StoreError> {
+        let (sync, account) = self.connection_for(owner)?;
+        let outcomes = self.retried(&sync, || {
+            sync.remove_messages_as(&account, uids, mailbox, trash, &wanted)
+        })?;
+        Ok(outcomes
+            .into_iter()
+            .map(|outcome| outcome.map(|written| written.map_err(StoreError::from)))
+            .collect())
     }
 
     /// Puts a new message into one mailbox of the account. This is the write

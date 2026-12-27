@@ -30,6 +30,16 @@
 //! rows not yet written to the Camel database. A row marked before the last
 //! synchronization is not on it.
 //!
+//! ## Many messages in one request
+//!
+//! `remove_messages` in `jmap-mail-sync` reads the mailboxes of up to 100
+//! messages with one request, and writes the removals with a second one. The
+//! server answers for each message. If the server refuses the full request,
+//! each message goes alone, because one bad object can cause that refusal.
+//!
+//! The user can undelete a row while the walk runs. The walk reads the mark
+//! again before each read and before each write.
+//!
 //! ## Failures
 //!
 //! The walk tries every marked row and reports the first failure at the end. A
@@ -53,12 +63,11 @@
 //!
 //! ## Offline
 //!
-//! `JmapStore::trash_message`/`expunge_message` fail with `StoreError::
-//! Disconnected` with no connection. This walk treats that failure as "write
-//! it later", not as a failure of the walk: it leaves the row marked and moves
-//! to the next one. A later walk, whether the user's own or the generic
-//! reconnect flush `CamelOfflineStore` runs, finds the row again and writes
-//! the removal then.
+//! The removals of `JmapStore` fail with `StoreError::Disconnected` with no
+//! connection. This walk treats that failure as "write it later", not as a
+//! failure of the walk: it leaves the row marked and moves to the next one. A
+//! later walk, whether the user's own or the generic reconnect flush
+//! `CamelOfflineStore` runs, finds the row again and writes the removal then.
 //!
 //! ## A row that is `CAMEL_MESSAGE_DELETED` for a different reason
 //!
@@ -92,6 +101,7 @@ use crate::folder::{JmapFolder, parent_store};
 use crate::message_info::pending_filing;
 use crate::refresh::{Origin, forget_saved_state, settle_origin};
 use crate::summary::remove_settled_row;
+use crate::synchronize::one_change_can_cause;
 use crate::transfer::waits_for_upload;
 
 /// Installs the folder's expunge vfunc on a class whose first member is a
@@ -228,45 +238,63 @@ pub(crate) unsafe fn expunge_folder(
 
     let mut changes = Changes::new();
     let mut failure = None;
-    for (uid, expunge) in work {
-        // A uid that is not valid UTF-8 cannot go to the server. Its row stays
-        // marked deleted, because this function removes a row only after the
-        // server write.
-        let Ok(text) = uid.to_str() else { continue };
-        // The user can undelete or move a row during an earlier request.
+    // The user can undelete or move a row during an earlier request.
+    let wanted = |uid: &CStr, marked: bool| {
         // SAFETY: a live summary and a NUL-terminated uid.
-        if expunge && unsafe { user_deletion(summary, uid.as_ptr()) } != Some(true) {
-            continue;
+        !marked || unsafe { user_deletion(summary, uid.as_ptr()) } == Some(true)
+    };
+    let limit = store.changes_per_request();
+    let mut work = work.into_iter();
+    loop {
+        let mut batch: Vec<(Id, bool)> = Vec::new();
+        while batch.len() < limit
+            && let Some((uid, marked)) = work.next()
+        {
+            // A uid that is not valid UTF-8 cannot go to the server. Its row
+            // stays marked deleted, because this function removes a row only
+            // after the server write.
+            let Ok(text) = uid.to_str() else { continue };
+            if !wanted(&uid, marked) {
+                continue;
+            }
+            // SAFETY: a live summary and a NUL-terminated uid.
+            if !unsafe { waits_for_upload(summary, &uid) } {
+                batch.push((Id::new(text), marked));
+                continue;
+            }
+            // The server does not know a message that waits for its upload.
+            // SAFETY: a live summary and a NUL-terminated uid.
+            if store.is_connected() && unsafe { remove_settled_row(summary, &uid) } {
+                changes.remove(text);
+                // SAFETY: `folder` is live by the contract above.
+                let queue = unsafe { JmapFolder::borrow(folder) }
+                    .and_then(JmapFolder::pending_append_cache);
+                if let Some(queue) = queue {
+                    queue.remove(text);
+                }
+            }
         }
-        // The server does not know a message that waits for its upload.
-        // SAFETY: a live summary and a NUL-terminated uid.
-        let queued = unsafe { waits_for_upload(summary, &uid) };
-        let gone = match &move_into {
-            _ if queued && store.is_connected() => Err(StoreError::NoMessage(text.to_owned())),
-            Some(trash) => store.trash_message(&Id::new(text), &mailbox, trash, owner.as_ref()),
-            None => store.expunge_message(&Id::new(text), &mailbox, owner.as_ref()),
-        };
-        match gone {
+        if batch.is_empty() {
+            break;
+        }
+        let mut settle = |uid: &Id, gone: Result<(), StoreError>| match gone {
             // The message left this mailbox, or the account has no such message.
             // In both cases the folder does not contain it, so remove the row.
             Ok(()) | Err(StoreError::NoMessage(_)) => {
+                let Ok(row) = CString::new(uid.as_str()) else {
+                    return;
+                };
                 // SAFETY: a live summary and a NUL-terminated uid.
                 let removed = unsafe {
                     // The state leaves the disk before the row, for a crash
                     // between the two.
-                    if gone.is_err() && !queued {
+                    if gone.is_err() {
                         forget_saved_state(summary);
                     }
-                    remove_settled_row(summary, &uid)
+                    remove_settled_row(summary, &row)
                 };
                 if removed {
-                    changes.remove(text);
-                    // SAFETY: `folder` is live by the contract above.
-                    let queue = unsafe { JmapFolder::borrow(folder) }
-                        .and_then(JmapFolder::pending_append_cache);
-                    if let Some(queue) = queue.filter(|_| queued) {
-                        queue.remove(text);
-                    }
+                    changes.remove(uid.as_str());
                 }
             }
             // Offline: there is no connection to write the removal to. The row
@@ -281,6 +309,33 @@ pub(crate) unsafe fn expunge_folder(
             Err(problem) => {
                 failure.get_or_insert(problem);
             }
+        };
+        let still_wanted = |uid: &Id| {
+            let marked = batch.iter().any(|(other, marked)| other == uid && *marked);
+            CString::new(uid.as_str()).is_ok_and(|uid| wanted(&uid, marked))
+        };
+        let uids: Vec<Id> = batch.iter().map(|(uid, _)| uid.clone()).collect();
+        let (trash, owner) = (move_into.as_ref(), owner.as_ref());
+        match store.remove_messages(&uids, &mailbox, trash, owner, still_wanted) {
+            Ok(outcomes) => {
+                for (uid, gone) in std::iter::zip(&uids, outcomes) {
+                    if let Some(gone) = gone {
+                        settle(uid, gone);
+                    }
+                }
+            }
+            Err(problem) if uids.len() > 1 && one_change_can_cause(&problem) => {
+                tracing::debug!(%problem, "the server refused the request, removing each message alone");
+                for uid in uids.iter().filter(|uid| still_wanted(uid)) {
+                    let gone = match trash {
+                        Some(trash) => store.trash_message(uid, &mailbox, trash, owner),
+                        None => store.expunge_message(uid, &mailbox, owner),
+                    };
+                    settle(uid, gone);
+                }
+            }
+            // One error for the full request: each row stays.
+            Err(problem) => settle(&uids[0], Err(problem)),
         }
     }
 

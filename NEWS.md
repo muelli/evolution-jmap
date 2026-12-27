@@ -72,10 +72,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - After a crash during a refresh, or after you expunged or moved a message
   that was already gone on the server, a restart without a connection could
   not open the folder. Now the folder opens with the messages in the cache.
-- To mark many messages as read, important or with a label is much faster.
-  Evolution sent one request for each message, so 500 messages took about
-  26 seconds on a connection with a delay of 50 ms. Now one request carries
-  up to 100 messages.
+- To mark, move, copy or delete many messages, or to empty the Trash, is
+  much faster. Evolution sent one or two requests for each message, so to
+  delete 500 messages took about 52 seconds on a connection with a delay
+  of 50 ms. Now one or two requests are enough for up to 100 messages.
 
 ## 0.8.2 (unreleased)
 

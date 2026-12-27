@@ -353,7 +353,7 @@ pub(crate) unsafe fn push_queued_keywords(
 }
 
 /// A row with a keyword change for the server, as it was before the request.
-struct Unsent {
+pub(crate) struct Unsent {
     info: Owned<CamelMessageInfo>,
     stamp: u32,
     after: Keywords,
@@ -369,14 +369,14 @@ struct Unsent {
 /// # Safety
 ///
 /// `folder` must point at a live `CamelFolder`, and `summary` at its summary.
-unsafe fn push_rows(
+pub(crate) unsafe fn push_rows(
     folder: *mut CamelFolder,
     summary: *mut CamelFolderSummary,
     uids: &[CString],
 ) -> Vec<StoreError> {
     // SAFETY: the contract above.
     let store = unsafe { parent_store(folder) };
-    let limit = store.map_or(1, |store| store.keyword_changes_in_set());
+    let limit = store.map_or(1, |store| store.changes_per_request());
     let mut failures = Vec::new();
     let mut uids = uids.iter();
     loop {
@@ -434,7 +434,7 @@ unsafe fn push_batch(
 
 /// Whether one bad change, or the size of the request, can be the reason that
 /// the server refused the full request.
-fn one_change_can_cause(problem: &StoreError) -> bool {
+pub(crate) fn one_change_can_cause(problem: &StoreError) -> bool {
     use jmap_client::Error;
     matches!(
         problem,
@@ -510,7 +510,7 @@ pub(crate) unsafe fn push_row(
 /// # Safety
 ///
 /// `folder` must point at a live `CamelFolder`, and `summary` at its summary.
-unsafe fn unsent(
+pub(crate) unsafe fn unsent(
     folder: *mut CamelFolder,
     summary: *mut CamelFolderSummary,
     uid: &CStr,

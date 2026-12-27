@@ -37,7 +37,9 @@ use std::sync::{Mutex, PoisonError};
 
 use jmap_client::{Client, expect_destroyed, expect_updated};
 use jmap_proto::mail::{Email, EmailImport, EmailQueryFilter, EmailSubmissionQueryFilter, Mailbox};
-use jmap_proto::methods::{Comparator, Filter, QueryRequest, QueryResponse, SetRequest};
+use jmap_proto::methods::{
+    Comparator, Filter, QueryRequest, QueryResponse, SetRequest, SetResponse,
+};
 use jmap_proto::session::{CAPABILITY_CORE, CAPABILITY_MAIL};
 use jmap_proto::{Id, State, UtcDate};
 
@@ -752,7 +754,7 @@ impl MailSync {
     /// the full request: assume that no change landed. To send a change again
     /// is safe, because a patch only sets or removes the named keywords.
     ///
-    /// Give at most [`MailSync::keyword_changes_in_set`] changes.
+    /// Give at most [`MailSync::changes_per_request`] changes.
     pub fn set_many_keywords_as(
         &self,
         account: &Id,
@@ -784,9 +786,10 @@ impl MailSync {
         Ok(changes.iter().map(outcome).collect())
     }
 
-    /// The number of changes to give to one [`MailSync::set_many_keywords_as`].
-    pub fn keyword_changes_in_set(&self) -> usize {
-        changes_in_set(self.client.session().max_objects_in_set())
+    /// The number of messages to give to one [`MailSync::set_many_keywords_as`],
+    /// [`MailSync::file_messages_as`] or [`MailSync::remove_messages_as`].
+    pub fn changes_per_request(&self) -> usize {
+        changes_in_set(self.client.session().max_objects_in_set()).min(self.objects_in_get())
     }
 
     /// Files one message into a different mailbox
@@ -796,11 +799,8 @@ impl MailSync {
     /// the reasons that [`crate::mailboxes`] gives. A [`Filing`] that does not
     /// move the message sends no request.
     ///
-    /// This function files one message for each call, as
-    /// [`MailSync::set_keywords`] does. Camel gives the vfunc a list of uids.
-    /// One `Email/set` can contain many updates, but a partial failure then
-    /// does not tell which messages moved. One request per message gives one
-    /// answer per message, and the caller must report each result.
+    /// This function files one message. [`MailSync::file_messages_as`] files
+    /// many with one request.
     ///
     /// A uid that the account does not hold gives [`SyncError::NoSuchMessage`],
     /// as in all other writes here. A missing destination mailbox is different:
@@ -846,6 +846,42 @@ impl MailSync {
                 tracing::warn!(account_id, uid = message_uid, %error, "message filing failed");
                 error
             })
+    }
+
+    /// Files many messages of `account` with one `Email/set`.
+    ///
+    /// The result has one entry for each of `uids`, in the same order, with
+    /// the meaning of [`MailSync::file_message`]. An error of the function is
+    /// about the full request: assume that no message moved. To send a filing
+    /// again is safe, because its patch gives the same mailboxes.
+    ///
+    /// Give at most [`MailSync::changes_per_request`] messages, and a filing
+    /// that is not empty and stays in `account`.
+    pub fn file_messages_as(
+        &self,
+        account: &Id,
+        uids: &[Id],
+        filing: &Filing,
+    ) -> Result<Vec<Result<(), SyncError>>, SyncError> {
+        let patch = filing.patch();
+        let updates = uids.iter().map(|uid| (uid.clone(), patch.clone()));
+        let request = SetRequest::<Email>::new(account.clone()).with_update(updates.collect());
+        let account_id = account.to_string();
+        let count = uids.len();
+        for uid in uids {
+            tracing::debug!(account_id, uid = uid.as_str(), "filing message");
+        }
+        let response = self.client.email_set(&request).inspect_err(|error| {
+            tracing::warn!(account_id, count, %error, "filing of messages failed");
+        })?;
+        let outcome = |uid: &Id| {
+            expect_updated(&response, uid).map_err(|error| {
+                let uid_text = uid.as_str();
+                tracing::warn!(account_id, uid = uid_text, %error, "message filing failed");
+                missing_message(uid, error)
+            })
+        };
+        Ok(uids.iter().map(outcome).collect())
     }
 
     /// Files a message of `account` into a mailbox of a different account,
@@ -1199,66 +1235,7 @@ impl MailSync {
         uid: &Id,
         mailbox: &Id,
     ) -> Result<(), SyncError> {
-        let account_id = account.to_string();
-        let message_uid = uid.to_string();
-        let mailbox_id = mailbox.to_string();
-        let mut tries = 0;
-        loop {
-            tries += 1;
-            let (filed_in, state) = self
-                .message_mailboxes_with_state_as(account, uid)
-                .map_err(|error| {
-                    tracing::warn!(account_id, uid = message_uid, mailbox_id, %error, "message expunge failed");
-                    error
-                })?;
-            if !filed_in.contains(mailbox) {
-                return Ok(());
-            }
-            tracing::debug!(
-                account_id,
-                uid = message_uid,
-                mailbox_id,
-                "expunging message"
-            );
-            if filed_in.len() > 1 {
-                return self
-                    .update_email_as(account, uid, mailboxes::out_of(mailbox))
-                    .map_err(|error| {
-                        tracing::warn!(account_id, uid = message_uid, mailbox_id, %error, "message expunge failed");
-                        error
-                    });
-            }
-            let request = SetRequest::<Email>::new(account.clone())
-                .destroy(uid.clone())
-                .if_in_state(state);
-            let outcome = self
-                .client
-                .email_set(&request)
-                .and_then(|response| expect_destroyed(&response, uid));
-            match outcome {
-                Ok(()) => return Ok(()),
-                Err(error) if error.is_state_mismatch() && tries < DESTROY_TRIES => {
-                    tracing::debug!(
-                        account_id,
-                        uid = message_uid,
-                        mailbox_id,
-                        "an email changed after the read, reading the message again"
-                    );
-                }
-                Err(error) => {
-                    let error = match error {
-                        jmap_client::Error::Set(set_error)
-                            if set_error.error_type == jmap_proto::error::set::NOT_FOUND =>
-                        {
-                            SyncError::NoSuchMessage(uid.clone())
-                        }
-                        error => SyncError::Client(error),
-                    };
-                    tracing::warn!(account_id, uid = message_uid, mailbox_id, %error, "message expunge failed");
-                    return Err(error);
-                }
-            }
-        }
+        self.remove_message_as(account, uid, mailbox, None)
     }
 
     /// Removes one message from a mailbox and keeps it in `trash` if no other
@@ -1290,34 +1267,151 @@ impl MailSync {
         mailbox: &Id,
         trash: &Id,
     ) -> Result<(), SyncError> {
-        let account_id = account.to_string();
-        let message_uid = uid.to_string();
-        let mailbox_id = mailbox.to_string();
-        let result = self
-            .message_mailboxes_as(account, uid)
-            .and_then(|filed_in| {
-                if !filed_in.contains(mailbox) {
-                    return Ok(());
-                }
-                tracing::debug!(
-                    account_id,
-                    uid = message_uid,
-                    mailbox_id,
-                    "trashing message"
-                );
-                let patch = if filed_in.len() > 1 {
-                    mailboxes::out_of(mailbox)
-                } else {
-                    Filing::moved(mailbox.clone(), trash.clone()).patch()
-                };
-                self.update_email_as(account, uid, patch)
-            });
-        result.inspect_err(|error| {
-            tracing::warn!(account_id, uid = message_uid, mailbox_id, %error, "message trash failed");
-        })
+        self.remove_message_as(account, uid, mailbox, Some(trash))
     }
 
-    /// The mailboxes that hold one message, under `account`.
+    /// [`MailSync::remove_messages_as`] for one message.
+    fn remove_message_as(
+        &self,
+        account: &Id,
+        uid: &Id,
+        mailbox: &Id,
+        trash: Option<&Id>,
+    ) -> Result<(), SyncError> {
+        self.remove_messages_as(account, std::slice::from_ref(uid), mailbox, trash, |_| true)?
+            .pop()
+            .flatten()
+            .unwrap_or(Ok(()))
+    }
+
+    /// Removes many messages from `mailbox` with one `Email/get` and one
+    /// `Email/set`.
+    ///
+    /// Each message gets the write of [`MailSync::trash_message`], or with no
+    /// `trash` that of [`MailSync::expunge_message`]. A request with a destroy
+    /// carries `ifInState`. After a mismatch, this function reads all messages
+    /// again, at most three times in total.
+    ///
+    /// `wanted` is called for each message between the read and the write. A
+    /// `false` leaves the message as it is.
+    ///
+    /// The result has one entry for each of `uids`, in the same order: `None`
+    /// for a message that is not wanted any more. An error of the function is
+    /// about the full request. To send the removal again is safe, because it
+    /// starts with a new read.
+    ///
+    /// Give at most [`MailSync::changes_per_request`] messages. More need a
+    /// second read, and the state of that read does not protect the first one.
+    pub fn remove_messages_as(
+        &self,
+        account: &Id,
+        uids: &[Id],
+        mailbox: &Id,
+        trash: Option<&Id>,
+        wanted: impl Fn(&Id) -> bool,
+    ) -> Result<Vec<Option<Result<(), SyncError>>>, SyncError> {
+        let account_id = account.to_string();
+        let mailbox_id = mailbox.to_string();
+        let count = uids.len();
+        let failed = |error: SyncError| {
+            tracing::warn!(account_id, mailbox_id, count, %error, "removal of messages failed");
+            error
+        };
+        let mut tries = 0;
+        loop {
+            tries += 1;
+            let read = self
+                .client
+                .get_chunked(
+                    &[CAPABILITY_CORE, CAPABILITY_MAIL],
+                    "Email/get",
+                    account,
+                    uids,
+                    Some(&[mailboxes::MAILBOX_IDS]),
+                    |email: &Email| email.id.as_ref(),
+                )
+                .map_err(|error| failed(error.into()))?;
+            let emails: HashMap<_, _> = read
+                .list
+                .iter()
+                .filter_map(|email| Some((email.id.as_ref()?, email)))
+                .collect();
+
+            let mut request = SetRequest::<Email>::new(account.clone());
+            let mut plan = Vec::with_capacity(count);
+            for uid in uids {
+                if !wanted(uid) {
+                    plan.push(Removal::Unwanted);
+                    continue;
+                }
+                let filed_in = match emails.get(uid) {
+                    Some(email) => filed_mailboxes(uid, email),
+                    None => Err(SyncError::NoSuchMessage(uid.clone())),
+                };
+                plan.push(match filed_in {
+                    Err(error) => Removal::Known(Err(error)),
+                    Ok(filed_in) if !filed_in.contains(mailbox) => Removal::Known(Ok(())),
+                    Ok(filed_in) => {
+                        let uid_text = uid.as_str();
+                        tracing::debug!(account_id, uid = uid_text, mailbox_id, "removing message");
+                        match trash {
+                            None if filed_in.len() == 1 => {
+                                request = request.destroy(uid.clone());
+                                Removal::Destroy
+                            }
+                            Some(trash) if filed_in.len() == 1 => {
+                                let patch = Filing::moved(mailbox.clone(), trash.clone()).patch();
+                                request = request.update(uid.clone(), patch);
+                                Removal::Update
+                            }
+                            _ => {
+                                request = request.update(uid.clone(), mailboxes::out_of(mailbox));
+                                Removal::Update
+                            }
+                        }
+                    }
+                });
+            }
+            if request.destroy.is_some() {
+                request = request.if_in_state(read.state.clone());
+            }
+            let written = request.destroy.is_some() || request.update.is_some();
+            let response = match written {
+                true => self.client.email_set(&request),
+                false => Ok(SetResponse::new(account.clone(), read.state)),
+            };
+            let response = match response {
+                Err(error) if error.is_state_mismatch() && tries < DESTROY_TRIES => {
+                    tracing::debug!(
+                        account_id,
+                        mailbox_id,
+                        "an email changed after the read, reading the messages again"
+                    );
+                    continue;
+                }
+                response => response.map_err(|error| failed(error.into()))?,
+            };
+            let outcome = |(uid, removal): (&Id, Removal)| {
+                let written = match removal {
+                    Removal::Unwanted => return None,
+                    Removal::Known(outcome) => outcome,
+                    Removal::Update => {
+                        expect_updated(&response, uid).map_err(|error| missing_message(uid, error))
+                    }
+                    Removal::Destroy => expect_destroyed(&response, uid)
+                        .map_err(|error| missing_message(uid, error)),
+                };
+                Some(written.inspect_err(|error| {
+                    let uid_text = uid.as_str();
+                    tracing::warn!(account_id, uid = uid_text, mailbox_id, %error, "message removal failed");
+                }))
+            };
+            return Ok(std::iter::zip(uids, plan).map(outcome).collect());
+        }
+    }
+
+    /// The mailboxes that hold one message, under `account`, and the `Email`
+    /// state of the read.
     ///
     /// The request names one property. The default property set of `Email/get`
     /// is large and includes body parts (RFC 8621 §4.2).
@@ -1329,12 +1423,6 @@ impl MailSync {
     /// is a protocol violation, and no write is safe to select from it. Thus
     /// this function refuses it, as `identity_for` refuses an identity without
     /// an id. It does not count the value as membership or as absence.
-    fn message_mailboxes_as(&self, account: &Id, uid: &Id) -> Result<BTreeSet<Id>, SyncError> {
-        self.message_mailboxes_with_state_as(account, uid)
-            .map(|(filed, _)| filed)
-    }
-
-    /// [`MailSync::message_mailboxes_as`] with the `Email` state of the read.
     fn message_mailboxes_with_state_as(
         &self,
         account: &Id,
@@ -2293,6 +2381,18 @@ fn missing_message(uid: &Id, error: jmap_client::Error) -> SyncError {
         }
         _ => SyncError::Client(error),
     }
+}
+
+/// What [`MailSync::remove_messages_as`] does with one message.
+enum Removal {
+    /// The caller does not want the removal any more.
+    Unwanted,
+    /// The read gave the result, and there is nothing to write.
+    Known(Result<(), SyncError>),
+    /// The request has a patch for the message.
+    Update,
+    /// The request destroys the message.
+    Destroy,
 }
 
 /// The number of changes for one `Email/set` when the server publishes

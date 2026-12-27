@@ -29,7 +29,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use jmap_client::transport::{HttpRequest, HttpResponse, Transport, TransportError, UreqTransport};
 use jmap_client::{Client, Credentials};
 use jmap_mail_sync::{Filing, MailSync, SyncError};
-use jmap_mock::EmailSeed;
+use jmap_mock::{EmailSeed, MockServer};
 use jmap_proto::Id;
 use serde_json::json;
 
@@ -535,4 +535,15 @@ fn a_message_whose_account_changes_after_each_read_is_kept_with_an_error() {
         3,
         "the expunge reads three times"
     );
+}
+
+/// The state of one read protects the destroys of one request. Thus a request
+/// has no more messages than one `Email/get` can read.
+#[test]
+fn a_request_has_no_more_messages_than_one_read_allows() {
+    let server = MockServer::builder().objects_in_get(2).start();
+    let client = Client::connect(server.origin(), Credentials::none()).unwrap();
+    let sync = MailSync::new(client, server.account_id());
+
+    assert_eq!(sync.changes_per_request(), 2);
 }
