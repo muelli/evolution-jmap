@@ -12,6 +12,9 @@
 //! A destroy that the server refuses restores the child. A hidden collection
 //! that stays on the server is the worst result, because the user cannot see
 //! or delete it again.
+//!
+//! A destroy that gets no answer, for example offline, keeps the delete pending.
+//! The backend calls [`retry`] after each login that succeeds.
 
 use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard};
@@ -26,18 +29,21 @@ use jmap_collection_sync::pending::{Due, Pending, decide};
 use crate::delete_resource::DeleteError;
 
 /// Disables `child` and stores the due time of a delete that starts at `now`.
+/// `login` is the [`login_name`](crate::collection_source::Server::login_name) of
+/// the account, or empty if the account names no server.
 ///
-/// The due time is written first. A stop between the two writes then leaves an
+/// The due time is written before the disable. A stop between the two writes then leaves an
 /// enabled child with a due time, which the next check undoes. The opposite
 /// order can leave a disabled child with no due time, and nothing shows it again.
 ///
 /// # Safety
 ///
 /// `child` must be a valid `ESource`.
-pub unsafe fn defer(child: *mut ESource, now: SystemTime) -> Due {
+pub unsafe fn defer(child: *mut ESource, login: &str, now: SystemTime) -> Due {
     let due = Due::after_window(now);
     // SAFETY: a valid source by the contract of this function.
     unsafe {
+        jmap_config::pending_delete_server::write(child, login);
         jmap_config::pending_delete::write(child, Some(due));
         e_source_set_enabled(child, GFALSE);
     }
@@ -77,8 +83,10 @@ pub enum Settled {
     Wait(Duration),
     /// The collection is destroyed and the source is removed.
     Destroyed,
-    /// The server refused the destroy. The source is enabled again.
+    /// The collection cannot be deleted. The source is enabled again.
     Restored,
+    /// The destroy got no answer. The delete stays pending until a [`retry`].
+    Kept,
     /// The collection is destroyed, but EDS did not remove the source. The source
     /// stays disabled with no due time. The next populate removes it.
     Stale,
@@ -115,10 +123,17 @@ fn check(child: &impl PendingChild, now: SystemTime) -> Checked {
 
 fn destroy(child: &impl PendingChild) -> Settled {
     if let Err(failure) = child.destroy_on_server() {
+        if failure.permits_retry() {
+            tracing::warn!(
+                resource_id = child.uid(),
+                "pending delete: the destroy waits for the next login: {failure}"
+            );
+            return Settled::Kept;
+        }
         log_critical_for_resource(
             &child.uid(),
             &format!(
-                "pending delete: the server refused the destroy, so the source is shown again: {failure}"
+                "pending delete: the collection cannot be deleted, so the source is shown again: {failure}"
             ),
         );
         // Enable first, for the reason in `defer`.
@@ -140,7 +155,7 @@ fn destroy(child: &impl PendingChild) -> Settled {
 }
 
 /// The uids that a [`watch`] thread watches now, each with a count of the
-/// deletes that a [`delete_later`] started again while that thread ran.
+/// [`delete_later`] and [`retry`] calls while that thread ran.
 ///
 /// The lock also covers each check of a thread and each [`delete_later`].
 /// Without it, a check can clear the due time of a delete that starts after the
@@ -175,19 +190,35 @@ impl Drop for Unwatch {
 /// `source` must be a valid `ESource`, and `child` must stand for it.
 pub unsafe fn delete_later<C: PendingChild + Send + 'static>(
     source: *mut ESource,
+    login: &str,
     child: C,
     now: SystemTime,
 ) -> Due {
     let mut watched = watched();
     // SAFETY: the contract of this function.
-    let due = unsafe { defer(source, now) };
-    match watched.get_mut(&child.uid()) {
+    let due = unsafe { defer(source, login, now) };
+    start_again(&mut watched, child);
+    due
+}
+
+/// Tries the delete of `child` again if its due time is past.
+///
+/// If a thread sends the destroy of `child` now, that thread tries one more time
+/// when its destroy gets no answer. So a login during a slow destroy is not lost.
+pub fn retry<C: PendingChild + Send + 'static>(child: C) {
+    let mut watched = watched();
+    if decide(child.enabled(), child.due(), SystemTime::now()) == Pending::Destroy {
+        start_again(&mut watched, child);
+    }
+}
+
+fn start_again<C: PendingChild + Send + 'static>(uids: &mut BTreeMap<String, u64>, child: C) {
+    match uids.get_mut(&child.uid()) {
         Some(restarts) => *restarts = restarts.wrapping_add(1),
         None => {
-            let _ = start(&mut watched, child);
+            let _ = start(uids, child);
         }
     }
-    due
 }
 
 /// Starts a thread that runs [`settle`] on `child` until the result is not a
@@ -239,16 +270,24 @@ fn start<C: PendingChild + Send + 'static>(
                     }
                     checked = Checked::Due;
                 }
-                // The thread ends here, so remove the uid in the same lock
-                // as the check.
+                let settled = match checked {
+                    Checked::Done(settled) => settled,
+                    Checked::Due => {
+                        drop(watched);
+                        let settled = destroy(&child);
+                        watched = self::watched();
+                        if watched.get(&uid_of_thread) != Some(&restarts) {
+                            continue;
+                        }
+                        settled
+                    }
+                };
+                // The thread ends here, so remove the uid in the same lock as
+                // the last check.
                 if let Some(uid) = unwatch.0.take() {
                     watched.remove(&uid);
                 }
-                drop(watched);
-                return match checked {
-                    Checked::Due => destroy(&child),
-                    Checked::Done(settled) => settled,
-                };
+                return settled;
             }
         });
     match spawned {

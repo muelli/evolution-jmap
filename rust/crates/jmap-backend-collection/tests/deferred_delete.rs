@@ -7,14 +7,14 @@
 use std::ffi::CString;
 use std::ptr;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant, SystemTime};
 
 use eds_sys::{ESource, e_source_get_enabled, e_source_new_with_uid};
 use glib_sys::GFALSE;
 use gobject_sys::g_object_unref;
 use jmap_backend_collection::deferred_delete::{
-    PendingChild, Settled, defer, delete_later, settle, watch,
+    PendingChild, Settled, defer, delete_later, retry, settle, watch,
 };
 use jmap_backend_collection::delete_resource::DeleteError;
 use jmap_collection_sync::DeleteFailure;
@@ -73,11 +73,14 @@ fn defer_disables_the_child_and_stores_the_due_time() {
         assert!(source.enabled());
 
         // SAFETY: a live source.
-        let due = unsafe { defer(source.0, now) };
+        let due = unsafe { defer(source.0, "bob@jmap.example.com:0", now) };
 
         assert_eq!(due, Due::after_window(now));
         assert_eq!(source.due(), Some(due));
         assert!(!source.enabled());
+        // SAFETY: a live source.
+        let login = unsafe { jmap_config::pending_delete_server::read(source.0) };
+        assert_eq!(login.as_deref(), Some("bob@jmap.example.com:0"));
     });
 }
 
@@ -86,6 +89,8 @@ fn defer_disables_the_child_and_stores_the_due_time() {
 enum Outcome {
     Ok,
     Fail,
+    /// The server gives no answer.
+    Offline,
 }
 
 /// A child with its state in memory. It records each call that changes it.
@@ -163,6 +168,9 @@ impl PendingChild for Fake {
             Outcome::Fail => Err(DeleteError::Server(DeleteFailure::Client(
                 jmap_client::Error::Protocol("refused".to_owned()),
             ))),
+            Outcome::Offline => Err(DeleteError::Server(DeleteFailure::Client(
+                jmap_client::Error::Unreachable("no route to host".to_owned()),
+            ))),
         }
     }
 
@@ -170,7 +178,7 @@ impl PendingChild for Fake {
         self.calls.lock().unwrap().push("remove");
         match self.remove {
             Outcome::Ok => Ok(()),
-            Outcome::Fail => Err("busy".to_owned()),
+            Outcome::Fail | Outcome::Offline => Err("busy".to_owned()),
         }
     }
 }
@@ -240,6 +248,21 @@ fn a_refused_destroy_restores_the_child_and_removes_nothing() {
     assert_eq!(child.calls(), ["destroy_on_server", "enable", "clear_due"]);
     assert!(child.is_enabled());
     assert_eq!(child.due_now(), None);
+}
+
+/// The user deleted the collection, so it stays hidden until the server can
+/// be reached.
+#[test]
+fn a_destroy_without_a_connection_keeps_the_delete_pending() {
+    let child = Fake {
+        destroy: Outcome::Offline,
+        ..Fake::pending(past())
+    };
+
+    assert_eq!(settle(&child, SystemTime::now()), Settled::Kept);
+    assert_eq!(child.calls(), ["destroy_on_server"]);
+    assert!(!child.is_enabled());
+    assert_eq!(child.due_now(), Some(past()));
 }
 
 /// The collection is gone from the server, so the child must not come back.
@@ -359,7 +382,7 @@ fn delete_later_defers_the_source_and_watches_the_child() {
         let uid = child.uid.clone();
 
         // SAFETY: a live source, and the fake stands for it.
-        let due = unsafe { delete_later(source.0, child, now) };
+        let due = unsafe { delete_later(source.0, "", child, now) };
 
         assert_eq!(source.due(), Some(due));
         assert!(!source.enabled());
@@ -499,7 +522,7 @@ fn delete_undo_delete() -> Option<Duration> {
     let fake = Arc::new(Fake::pending(first_due));
 
     // SAFETY: a live source, and the fake stands for it.
-    unsafe { delete_later(source.0, Shared(Arc::clone(&fake)), first) };
+    unsafe { delete_later(source.0, "", Shared(Arc::clone(&fake)), first) };
     // The thread checks once, then sleeps until the first due time.
     while fake.due_reads.load(Ordering::SeqCst) == 0 {
         std::thread::sleep(Duration::from_millis(10));
@@ -518,7 +541,7 @@ fn delete_undo_delete() -> Option<Duration> {
     *fake.due.lock().unwrap() = Some(Due::after_window(again));
     *fake.enabled.lock().unwrap() = false;
     // SAFETY: as above.
-    unsafe { delete_later(source.0, Shared(Arc::clone(&fake)), again) };
+    unsafe { delete_later(source.0, "", Shared(Arc::clone(&fake)), again) };
 
     while !fake.calls().contains(&"destroy_on_server") {
         std::thread::sleep(Duration::from_millis(20));
@@ -526,4 +549,93 @@ fn delete_undo_delete() -> Option<Duration> {
     let waited = start.elapsed();
     assert_eq!(fake.calls(), ["destroy_on_server", "remove"]);
     Some(waited)
+}
+
+/// A child whose first destroy gets no answer. That destroy waits for `answer`.
+struct SlowThenOnline {
+    child: Arc<Fake>,
+    tries: AtomicU32,
+    answer: Mutex<mpsc::Receiver<()>>,
+}
+
+impl PendingChild for SlowThenOnline {
+    fn uid(&self) -> String {
+        self.child.uid()
+    }
+
+    fn present(&self) -> bool {
+        self.child.present()
+    }
+
+    fn enabled(&self) -> bool {
+        self.child.enabled()
+    }
+
+    fn due(&self) -> Option<Due> {
+        self.child.due()
+    }
+
+    fn clear_due(&self) {
+        self.child.clear_due();
+    }
+
+    fn enable(&self) {
+        self.child.enable();
+    }
+
+    fn destroy_on_server(&self) -> Result<(), DeleteError> {
+        self.child.destroy_on_server()?;
+        if self.tries.fetch_add(1, Ordering::SeqCst) > 0 {
+            return Ok(());
+        }
+        self.answer.lock().unwrap().recv().expect("the answer");
+        Err(DeleteError::from(jmap_client::Error::Transport(
+            "connection reset".to_owned(),
+        )))
+    }
+
+    fn remove(&self) -> Result<(), String> {
+        self.child.remove()
+    }
+}
+
+/// The login comes back while the first destroy still waits for its answer.
+/// Nothing else tries again before the next login.
+#[test]
+fn a_retry_during_a_destroy_with_no_answer_sends_it_again() {
+    with_timeout(|| {
+        let fake = Arc::new(Fake::pending(past()));
+        let (answer, receiver) = mpsc::channel();
+        let handle = watch(SlowThenOnline {
+            child: Arc::clone(&fake),
+            tries: AtomicU32::new(0),
+            answer: Mutex::new(receiver),
+        })
+        .expect("a first watch of this child");
+        while fake.calls().is_empty() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        retry(Shared(Arc::clone(&fake)));
+        assert_eq!(fake.calls(), ["destroy_on_server"], "one destroy at a time");
+        answer.send(()).expect("the destroy waits");
+
+        assert_eq!(handle.join().expect("no panic"), Settled::Destroyed);
+        assert_eq!(
+            fake.calls(),
+            ["destroy_on_server", "destroy_on_server", "remove"]
+        );
+    });
+}
+
+/// A login in the undo window must not end the window.
+#[test]
+fn a_retry_before_the_due_time_does_nothing() {
+    let fake = Arc::new(Fake::pending(Due::after_window(SystemTime::now())));
+
+    retry(Shared(Arc::clone(&fake)));
+
+    let handle = watch(PanicsOnCheck(fake.uid())).expect("the retry started no watch");
+    assert!(handle.join().is_err());
+    assert!(fake.calls().is_empty());
 }

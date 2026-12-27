@@ -354,7 +354,7 @@ fn a_shared_calendar_is_destroyed_for_the_owner_only_after_the_undo_window() {
     let removed = Arc::new(AtomicBool::new(false));
 
     // SAFETY: a live source.
-    let due = unsafe { defer(shared.side.source, SystemTime::now()) };
+    let due = unsafe { defer(shared.side.source, "", SystemTime::now()) };
     let handle = watch(shared.child(&removed)).expect("no other thread watches this child");
 
     let mut seen_before_due = 0;
@@ -400,7 +400,7 @@ fn an_undo_keeps_a_shared_calendar_for_the_owner_and_the_recipient() {
     let removed = Arc::new(AtomicBool::new(false));
 
     // SAFETY: a live source.
-    unsafe { defer(shared.side.source, due_in(Duration::from_secs(5))) };
+    unsafe { defer(shared.side.source, "", due_in(Duration::from_secs(5))) };
     let handle = watch(shared.child(&removed)).expect("no other thread watches this child");
     let hidden = !shared.side.enabled();
     std::thread::sleep(Duration::from_secs(2));
@@ -432,7 +432,7 @@ fn a_refused_destroy_shows_the_shared_calendar_again() {
     let removed = Arc::new(AtomicBool::new(false));
 
     // SAFETY: a live source.
-    unsafe { defer(shared.side.source, due_in(Duration::from_secs(3))) };
+    unsafe { defer(shared.side.source, "", due_in(Duration::from_secs(3))) };
     let settled = watch(shared.child(&removed))
         .expect("no other thread watches this child")
         .join()

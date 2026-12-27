@@ -165,6 +165,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   the next try, but a copy of it stayed in Drafts. Now no copy stays there.
 - A flag that you set offline could get lost when you moved the message to a
   shared mailbox offline, and then moved it again. Now the message keeps it.
+- When you deleted an address book or a calendar and the server gave no answer
+  at the end of the undo time, for example offline, it came back with no
+  message. Now it stays deleted, and Evolution deletes it on the server at the
+  next login.
 
 ## 0.8.2 (unreleased)
 

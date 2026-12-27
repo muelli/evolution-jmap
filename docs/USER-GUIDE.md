@@ -278,6 +278,7 @@ These actions work offline. Evolution queues each one and sends it to the server
 - Delete a message, or empty the trash.
 - Save a draft.
 - Create, edit or delete a contact or a calendar event.
+- Delete an address book or a calendar. If you then change the server or the user name of the account, Evolution shows it again and deletes nothing.
 
 A move, a copy and a delete show in the message list right away. You do not need to wait for the next sync to see them.
 

@@ -60,11 +60,11 @@ use jmap_collection_sync::Parts;
 
 use crate::authenticate::{Login, authenticate_with, login_of};
 use crate::child_added::follow_collection;
-use crate::collection_source::{parts_of, user_of};
+use crate::collection_source::{parts_of, server_of, user_of};
 use crate::create_resource::{
     CreateError, adopt_created, create_on_server, kind_noun, requested_of, stored_password_of,
 };
-use crate::deferred_delete::{PendingChild, delete_later, watch};
+use crate::deferred_delete::{PendingChild, delete_later, retry, watch};
 use crate::delete_resource::{DeleteError, delete_on_server, doomed_of, offer_deletion};
 use crate::fan_out::{Collection, Populated, fan_out};
 use crate::populate::Populating;
@@ -563,6 +563,8 @@ unsafe extern "C" fn authenticate_sync(
                     // `(transfer none)`. (Inside the outer `unsafe` block.)
                     let account_id = read_string(e_source_get_uid(source));
                     report_fan_out(&report, account_id.as_deref());
+                    // The server answers, so send each delete that waits for it.
+                    retry_pending_deletes(&collection, source);
                     Ok(())
                 },
                 |credentials| {
@@ -866,8 +868,9 @@ unsafe extern "C" fn delete_resource_sync(
         // SAFETY: the backend, its account source and a child of this
         // collection, all alive for the call.
         let due = unsafe {
+            let login = server_of(account).map_or_else(|_| String::new(), |at| at.login_name());
             let live = LiveChild::new(backend, account, child_source);
-            delete_later(child_source, live, SystemTime::now())
+            delete_later(child_source, &login, live, SystemTime::now())
         };
 
         debug_print_for_resource(
@@ -982,6 +985,11 @@ impl PendingChild for LiveChild {
                 "pending delete",
             )
         }?;
+        // SAFETY: a live source.
+        let deleted_on = unsafe { jmap_config::pending_delete_server::read(self.child) };
+        if deleted_on.is_some_and(|at| !at.is_empty() && at != login.server.login_name()) {
+            return Err(DeleteError::OtherLogin);
+        }
         delete_on_server(
             &login.server.target,
             login.server.rebase_urls,
@@ -993,6 +1001,22 @@ impl PendingChild for LiveChild {
     fn remove(&self) -> Result<(), String> {
         // SAFETY: a child source of this collection. No cancellable.
         unsafe { remove_source(self.child, ptr::null_mut()) }
+    }
+}
+
+/// Calls [`retry`] for each address book and calendar of `collection`.
+///
+/// # Safety
+///
+/// `account` must be the account source of the backend of `collection`.
+unsafe fn retry_pending_deletes(collection: &Live, account: *mut ESource) {
+    for child in collection.existing_children() {
+        // SAFETY: `existing_children` gives one reference for each source.
+        let Some(child) = (unsafe { Owned::<ESource>::from_raw(child) }) else {
+            continue;
+        };
+        // SAFETY: the live backend of a login, its account source and a child of it.
+        retry(unsafe { LiveChild::new(collection.0, account, child.as_ptr()) });
     }
 }
 

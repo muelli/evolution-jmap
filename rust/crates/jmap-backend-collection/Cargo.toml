@@ -36,6 +36,7 @@ testing = ["jmap-backend-core/testing"]
 eds-sys = { workspace = true }
 jmap-backend-core = { workspace = true }
 jmap-client = { workspace = true }
+jmap-proto = { workspace = true }
 evolution-jmap-collection-sync = { workspace = true }
 gio-sys = { workspace = true }
 glib-sys = { workspace = true }
@@ -55,7 +56,6 @@ jmap-config = { workspace = true }
 # tests of this crate only. Refer to the `[features]` comment above.
 jmap-backend-collection = { path = ".", features = ["testing"] }
 jmap-mock = { workspace = true }
-jmap-proto = { workspace = true }
 serde_json = { workspace = true }
 evolution-jmap-tracing-capture = { workspace = true }
 evolution-jmap-test-support = { workspace = true }
