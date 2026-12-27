@@ -289,7 +289,7 @@ unsafe extern "C" fn transfer_messages_to_sync(
             // when it is a vtrash folder, so the wrapper permits a destination
             // of a different provider here.
             if checked_borrow::<_, JmapFolder>(destination, folder_type()).is_some()
-                && let Err(failure) = settle_place(destination)
+                && let Err(failure) = settle_place(source).and_then(|()| settle_place(destination))
             {
                 return fail_bool(error, &failure, StoreError::to_gerror);
             }

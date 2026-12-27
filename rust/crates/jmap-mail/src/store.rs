@@ -66,6 +66,11 @@ use crate::service::Connected;
 use crate::settings::settings_type;
 use crate::subscribe::Subscribable;
 
+/// The origin of the account of `sync` (see [`crate::origin`]).
+fn origin_of(sync: &MailSync) -> String {
+    crate::origin::of(&sync.client().session().api_url, sync.account_id().as_str())
+}
+
 /// A folder listing and the state that it is current for.
 ///
 /// The tree is in an [`Arc`] because it must live longer than the lock. A
@@ -550,9 +555,7 @@ impl JmapStore {
     pub fn origin(&self) -> Option<String> {
         let connection = self.connection()?;
         let guard = read(connection);
-        guard.as_ref().map(|sync| {
-            crate::origin::of(&sync.client().session().api_url, sync.account_id().as_str())
-        })
+        guard.as_ref().map(|sync| origin_of(sync))
     }
 
     /// True when the connected account's session is stale (RFC 8620 §2.0): a
@@ -666,7 +669,7 @@ impl JmapStore {
                     },
                     Ok(ListingUpdate::Rebuilt(listed)) => Listing {
                         state: listed.state,
-                        tree: Arc::new(listed.tree),
+                        tree: Arc::new(listed.tree.with_origin(origin_of(&sync))),
                         shared: listed.shared,
                         generation,
                         refresh_id: my_refresh_id,
@@ -682,7 +685,7 @@ impl JmapStore {
                 match self.retried(&sync, || sync.list_folders()) {
                     Ok(listed) => Listing {
                         state: listed.state,
-                        tree: Arc::new(listed.tree),
+                        tree: Arc::new(listed.tree.with_origin(origin_of(&sync))),
                         shared: listed.shared,
                         generation: 0,
                         refresh_id: my_refresh_id,

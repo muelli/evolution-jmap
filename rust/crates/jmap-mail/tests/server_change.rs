@@ -1118,3 +1118,72 @@ fn a_waiting_upload_saved_with_no_state_goes_to_the_same_path_on_the_new_server(
     // SAFETY: the reference that `open_inbox` took.
     unsafe { g_object_unref(folder.cast()) };
 }
+
+#[test]
+fn a_waiting_upload_after_a_change_of_server_there_and_back_goes_to_the_same_path() {
+    let first = server_with_ids(true);
+    let second = server_with_ids(false);
+    let _no_push = first.hold_event_source();
+    let account = Account::open();
+    account.connect(sync_against(&first));
+    let folder = open_inbox(&account);
+    refresh(folder);
+    close(folder);
+
+    // The folder tree on disk is now the tree of the second server.
+    account.connect(sync_against(&second));
+    let archive = open_folder(&account, c"Archive");
+    assert!(account.jmap().drop_connection());
+    let folder = open_inbox(&account);
+    append(folder);
+
+    account.connect(sync_against(&first));
+    assert!(synchronize(folder), "the synchronise failed");
+    assert_eq!(
+        filed_in(&first),
+        [["Inbox"]],
+        "the upload went to another folder"
+    );
+
+    // SAFETY: the references that the two opens took.
+    unsafe {
+        g_object_unref(archive.cast());
+        g_object_unref(folder.cast());
+    }
+}
+
+#[test]
+fn a_move_between_folders_whose_ids_change_places_does_not_report_success() {
+    let old = server_with_ids(true);
+    let new = server_with_ids(false);
+    let _no_push = new.hold_event_source();
+    let uid = seed_into(&old, "Inbox");
+    let account = Account::open();
+    account.connect(sync_against(&old));
+    let folder = open_inbox(&account);
+    let archive = open_folder(&account, c"Archive");
+    refresh(folder);
+
+    account.connect(sync_against(&new));
+    let uids = StringArray::of(&[uid.as_str()]);
+    // SAFETY: two live folders, a uid array that outlives the call, and no
+    // out-parameters.
+    let ok = unsafe {
+        camel_folder_transfer_messages_to_sync(
+            folder,
+            uids.as_ptr(),
+            archive,
+            GTRUE,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+        )
+    };
+    assert_eq!(ok, GFALSE, "the move did nothing and reported success");
+
+    // SAFETY: the references that the two opens took.
+    unsafe {
+        g_object_unref(archive.cast());
+        g_object_unref(folder.cast());
+    }
+}

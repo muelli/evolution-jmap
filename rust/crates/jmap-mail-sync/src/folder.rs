@@ -228,6 +228,10 @@ impl FolderInfo {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct FolderTree {
     roots: Vec<FolderInfo>,
+    /// The server and account whose ids the tree holds, as the caller names
+    /// them. `None` in a file from a version that did not store it.
+    #[serde(default)]
+    origin: Option<String>,
 }
 
 /// A validated mailbox and its id.
@@ -237,6 +241,19 @@ struct Node<'a> {
 }
 
 impl FolderTree {
+    /// Records the server and account that gave the tree.
+    pub fn with_origin(self, origin: String) -> Self {
+        Self {
+            origin: Some(origin),
+            ..self
+        }
+    }
+
+    /// The server and account that gave the tree, if [`Self::with_origin`] recorded them.
+    pub fn origin(&self) -> Option<&str> {
+        self.origin.as_deref()
+    }
+
     /// Build the tree from a `Mailbox/get` list.
     ///
     /// The list comes from the server without changes. Thus most of this
@@ -305,6 +322,7 @@ impl FolderTree {
         let order = Self::walk(&mut parent, &mut children, &roots);
         let paths = Self::paths(&nodes, &parent, &order);
         Ok(Self {
+            origin: None,
             roots: Self::assemble(&nodes, &parent, &roles, &paths, &order),
         })
     }

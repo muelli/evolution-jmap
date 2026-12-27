@@ -388,7 +388,10 @@ pub(crate) unsafe fn replay_append(
     let store = unsafe { parent_store(folder) };
     let result = match store {
         Some(store) => {
-            store.import_queued_message(append.mailbox(), owner.as_ref(), source, &keywords, recv)
+            // The caller settled the folder, and the id in the row can be from another server.
+            let mailbox = jmap_folder.and_then(JmapFolder::mailbox);
+            let mailbox = mailbox.as_ref().unwrap_or(append.mailbox());
+            store.import_queued_message(mailbox, owner.as_ref(), source, &keywords, recv)
         }
         None => Err(StoreError::Disconnected),
     };
