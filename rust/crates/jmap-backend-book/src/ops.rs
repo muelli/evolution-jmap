@@ -17,6 +17,7 @@ use jmap_backend_core::i18n::translate_with;
 pub use jmap_backend_core::marshal::on_conflict;
 use jmap_backend_core::marshal::{dup_string, read_string, set_out_string};
 use jmap_book_sync::{Base, BookSync, SyncError, edit_base};
+use jmap_client::Error;
 use jmap_proto::State;
 
 use crate::marshal;
@@ -291,7 +292,7 @@ pub unsafe fn load_contact(
 /// properties that the user changed since the version that the stamp of the edit
 /// names. It resolves a conflict as `conflict_resolution` asks.
 ///
-/// `refused` gets the reason if a later try of the same save cannot succeed.
+/// `refused` gets the reason if a later try of the same save gets the same answer.
 ///
 /// # Safety
 ///
@@ -306,7 +307,7 @@ pub unsafe fn save_contact(
     extra: *const gchar,
     out_new_uid: *mut *mut gchar,
     out_new_extra: *mut *mut gchar,
-    refused: &mut Option<String>,
+    refused: &mut Option<RefusedSave>,
     error: *mut *mut GError,
 ) -> gboolean {
     let account_id = sync.account_id().as_str();
@@ -363,8 +364,10 @@ pub unsafe fn save_contact(
                     stamp = stamp.as_deref(),
                     "the edited copy names a version that the cache no longer keeps"
                 );
+                let failure = SyncError::OutOfSync(uid.clone());
+                *refused = refused_save(&failure);
                 // SAFETY: `error` satisfies the contract by this function's own.
-                return unsafe { fail_bool(error, &SyncError::OutOfSync(uid.clone()), to_gerror) };
+                return unsafe { fail_bool(error, &failure, to_gerror) };
             }
         },
         None => None,
@@ -394,12 +397,7 @@ pub unsafe fn save_contact(
                 ?failure,
                 "saving contact failed"
             );
-            *refused = match &failure {
-                SyncError::Client(failure) => refusal(failure).map(str::to_owned),
-                SyncError::VCard(_) => Some(failure.to_string()),
-                SyncError::PhotoTooLarge { photo_octets } => Some(photo_too_large(*photo_octets)),
-                SyncError::NotFound(_) | SyncError::OutOfSync(_) => None,
-            };
+            *refused = refused_save(&failure);
             // SAFETY: `error` is NULL or a valid `GError **`, by this function's contract.
             return unsafe { fail_bool(error, &failure, to_gerror) };
         }
@@ -492,6 +490,38 @@ pub unsafe fn remove_contact(
     }
 }
 
+/// Why a later try of a save gets the same answer.
+#[derive(Debug, PartialEq, Eq)]
+pub enum RefusedSave {
+    /// The server does not have the contact any more.
+    Deleted,
+    /// Any other cause, as text for the user.
+    Because(String),
+}
+
+fn refused_save(failure: &SyncError) -> Option<RefusedSave> {
+    let reason = match failure {
+        SyncError::NotFound(_) => return Some(RefusedSave::Deleted),
+        SyncError::Client(
+            Error::Protocol(_) | Error::TooLarge { .. } | Error::RequestTooLarge { .. },
+        )
+        | SyncError::VCard(_)
+        | SyncError::OutOfSync(_) => failure.to_string(),
+        SyncError::Client(error) => refusal(error)?.to_owned(),
+        SyncError::PhotoTooLarge { photo_octets } => photo_too_large(*photo_octets),
+    };
+    Some(RefusedSave::Because(reason))
+}
+
+/// The message for an offline change of a contact that another client deleted.
+pub(crate) fn changed_after_deletion(name: &str) -> String {
+    translate_with(
+        // TRANSLATORS: shown when the user changed a contact offline, and the contact is no longer on the server. %1$s is the name of the contact.
+        c"The contact “%1$s” was deleted on the server, so your change to it was not saved",
+        &[name],
+    )
+}
+
 /// The message for a deletion made offline that the server refused with `reason`.
 pub(crate) fn removal_refused(name: &str, reason: &str) -> String {
     translate_with(
@@ -550,5 +580,42 @@ fn format_size(octets: u64) -> String {
             .into_owned();
         glib_sys::g_free(text.cast());
         size
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_an_error_that_stays_is_a_refused_save() {
+        let because = |failure: SyncError| {
+            let text = failure.to_string();
+            (failure, Some(RefusedSave::Because(text)))
+        };
+        let uid = || "C1".to_owned();
+        let cases = [
+            (SyncError::NotFound(uid()), Some(RefusedSave::Deleted)),
+            because(SyncError::OutOfSync(uid())),
+            because(SyncError::Client(Error::Protocol("no usable card".into()))),
+            because(SyncError::Client(Error::RequestTooLarge {
+                size: 2,
+                limit: 1,
+            })),
+            because(SyncError::Client(Error::TooLarge { size: 2, limit: 1 })),
+            (SyncError::Client(Error::Transport("reset".into())), None),
+            (SyncError::Client(Error::Unreachable("dns".into())), None),
+            (SyncError::Client(Error::Cancelled), None),
+            (
+                SyncError::Client(Error::Http {
+                    status: 503,
+                    problem: None,
+                }),
+                None,
+            ),
+        ];
+        for (failure, expected) in cases {
+            assert_eq!(refused_save(&failure), expected, "{failure:?}");
+        }
     }
 }
