@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: evolution-jmap\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-27 06:24+0000\n"
+"POT-Creation-Date: 2026-12-27 08:49+0000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -17,14 +17,22 @@ msgstr ""
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 
+#. TRANSLATORS: shown when the user changed a contact offline, and the contact is no longer on the server. %1$s is the name of the contact.
+#: rust/crates/jmap-backend-book/src/ops.rs:520
+#, c-format
+msgid ""
+"The contact “%1$s” was deleted on the server, so your change to it was not "
+"saved"
+msgstr ""
+
 #. TRANSLATORS: shown when a contact that the user deleted offline is back in the address book. %1$s is the name of the contact and %2$s is the reason from the server.
-#: rust/crates/jmap-backend-book/src/ops.rs:499
+#: rust/crates/jmap-backend-book/src/ops.rs:529
 #, c-format
 msgid "The server did not delete the contact “%1$s”: %2$s"
 msgstr ""
 
 #. TRANSLATORS: shown when the server refuses a contact that the user added or changed offline. %1$s is the name of the contact and %2$s is the reason.
-#: rust/crates/jmap-backend-book/src/ops.rs:508
+#: rust/crates/jmap-backend-book/src/ops.rs:538
 #, c-format
 msgid ""
 "The server did not accept the contact “%1$s”, so your change is only on this "
@@ -32,7 +40,7 @@ msgid ""
 msgstr ""
 
 #. TRANSLATORS: shown when a contact could not be saved because of its picture. %1$s is the picture's size, such as "1.2 MB".
-#: rust/crates/jmap-backend-book/src/ops.rs:516
+#: rust/crates/jmap-backend-book/src/ops.rs:546
 #, c-format
 msgid ""
 "The server cannot store a contact with a picture this large (%1$s), so the "

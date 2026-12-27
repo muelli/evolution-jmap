@@ -107,8 +107,10 @@ pub unsafe fn pending(cache: *mut ECache, uid: &str) -> Option<Pending> {
 
 /// Notes that the server refused the offline save of `uid`.
 ///
-/// Returns whether the user does not know `reason` yet, or `None` if the cache
-/// did not take the note. Then the caller must report the refused save as failed.
+/// Returns whether to tell the user `reason`: not if the user knows it, and not
+/// if the row no longer waits, because another save or a refresh was faster.
+/// Returns `None` if the cache did not take the note. Then the caller must
+/// report the refused save as failed.
 ///
 /// # Safety
 ///
@@ -116,6 +118,15 @@ pub unsafe fn pending(cache: *mut ECache, uid: &str) -> Option<Pending> {
 pub unsafe fn note(cache: *mut ECache, uid: &str, pending: Pending, reason: &str) -> Option<bool> {
     let change = |notes: &mut Vec<Refused>| {
         let earlier = notes.iter().position(|note| note.uid == uid);
+        // SAFETY: the contract of this function.
+        let waits = match unsafe { offline_state(cache, uid) } {
+            E_OFFLINE_STATE_LOCALLY_CREATED | E_OFFLINE_STATE_LOCALLY_MODIFIED => true,
+            E_OFFLINE_STATE_SYNCED => earlier.is_some_and(|index| notes[index].parked),
+            _ => false,
+        };
+        if !waits {
+            return false;
+        }
         let known = earlier.is_some_and(|index| notes.remove(index).reason == reason);
         notes.push(Refused {
             uid: uid.to_owned(),

@@ -73,7 +73,9 @@ use glib_sys::{
 use gobject_sys::{GParamSpec, g_object_ref, g_object_unref, g_signal_connect_data};
 use jmap_backend_core::callback::gcallback;
 use jmap_backend_core::cancel::observe;
-use jmap_backend_core::error::{cstring_lossy, message_cstring, set_raw_gerror, visible_text};
+use jmap_backend_core::error::{
+    cstring_lossy, fail_invalid, message_cstring, set_raw_gerror, visible_text,
+};
 use jmap_backend_core::instance::Slot;
 #[cfg(feature = "testing")]
 use jmap_backend_core::instance::zeroed_box;
@@ -97,7 +99,7 @@ use crate::capabilities;
 use crate::connect::{self, ACCEPTED_AUTH_RESULT, write_auth_result};
 use crate::held_updates;
 use crate::marshal;
-use crate::ops::{self, Outcome};
+use crate::ops::{self, Outcome, RefusedSave};
 
 /// The JMAP address book backend type.
 #[repr(C)]
@@ -613,24 +615,44 @@ unsafe extern "C" fn save_contact_sync(
             });
             return saved;
         }
+        if ClientSave::runs() {
+            return saved;
+        }
         // EDS stops the upload of the offline changes at a refusal, or drops the edit.
-        if let Some(reason) = refused
-            && !ClientSave::runs()
-            && guard("keep_refused_save", false, || {
-                let Some(is_new) = refused_uploads::note(cache, &uid, pending, &reason) else {
-                    return false;
-                };
-                if is_new {
-                    let message = ops::save_refused(&display_name(contact, uid), &reason);
-                    let message = message_cstring(&message);
-                    e_book_backend_notify_error(meta_backend.cast(), message.as_ptr());
+        match refused {
+            Some(RefusedSave::Because(reason)) => {
+                let kept = guard("keep_refused_save", false, || {
+                    let Some(is_new) = refused_uploads::note(cache, &uid, pending, &reason) else {
+                        return false;
+                    };
+                    if is_new {
+                        let message = ops::save_refused(&display_name(contact, uid), &reason);
+                        let message = message_cstring(&message);
+                        e_book_backend_notify_error(meta_backend.cast(), message.as_ptr());
+                    }
+                    true
+                });
+                if kept {
+                    // With no new uid, EDS leaves the row of the cache as it is.
+                    g_clear_error(error);
+                    return GTRUE;
                 }
-                true
-            })
-        {
-            // With no new uid, EDS leaves the row of the cache as it is.
-            g_clear_error(error);
-            return GTRUE;
+            }
+            // The deletion of another client wins, as in a refresh.
+            Some(RefusedSave::Deleted) if pending == Pending::Modified => {
+                let message = guard("drop_deleted_contact", None, || {
+                    let message = ops::changed_after_deletion(&display_name(contact, uid));
+                    let cstring = message_cstring(&message);
+                    e_book_backend_notify_error(meta_backend.cast(), cstring.as_ptr());
+                    Some(message)
+                });
+                if let Some(message) = message {
+                    // At this error, EDS removes the row and goes on with the upload.
+                    g_clear_error(error);
+                    return fail_invalid(error, &message);
+                }
+            }
+            _ => {}
         }
         saved
     }

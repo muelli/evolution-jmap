@@ -647,3 +647,86 @@ fn a_save_after_an_upload_that_stopped_ends_the_wait() {
         E_OFFLINE_STATE_SYNCED
     );
 }
+
+#[test]
+fn an_offline_edit_of_a_contact_that_another_client_deleted_does_not_stop_the_upload() {
+    for full_listing in [false, true] {
+        let (fixture, [alice, bob, carol]) = refused_with_other_changes();
+        fixture
+            .client
+            .contact_destroy(&fixture.server.account_id(), &alice)
+            .expect("the server deleted the card");
+        if full_listing {
+            fixture.forget_the_sync_tag();
+        }
+
+        // A client gets the error, and its earlier edit stays.
+        let vcard = fixture.with_line(alice.as_str(), "NICKNAME:Al");
+        let error = fixture.backend.modify_contact(&vcard).unwrap_err();
+        assert!(error.contains("no contact"), "{error}");
+        assert_the_edit_of_alice_waits(&fixture, &alice);
+        assert!(fixture.notices().is_empty());
+
+        fixture.upload_and_refresh();
+
+        assert_eq!(
+            fixture.offline_state(alice.as_str()),
+            E_OFFLINE_STATE_UNKNOWN
+        );
+        assert_eq!(fixture.offline_state(bob.as_str()), E_OFFLINE_STATE_SYNCED);
+        assert!(fixture.server_has(&["Bob Brown", "goodword"]));
+        assert!(fixture.cached(carol.as_str()).contains("Carol Clark"));
+        assert_eq!(
+            fixture.notices(),
+            [
+                "The contact “Alice Adams” was deleted on the server, so your change to it was not saved"
+            ]
+        );
+    }
+}
+
+/// The editor was open while the server got more versions than the cache keeps.
+#[test]
+fn an_offline_edit_of_a_version_that_the_cache_does_not_keep_waits() {
+    let (fixture, [alice, bob, carol]) = refused_with_other_changes();
+    let vcard: String = fixture
+        .cached(alice.as_str())
+        .split_inclusive('\n')
+        .filter(|line| !line.starts_with("X-JMAP-BASE"))
+        .collect();
+    let vcard = vcard.replace("END:VCARD", "X-JMAP-BASE:0123\r\nEND:VCARD");
+    let extra = fixture.backend.cached_extra(alice.as_str());
+    fixture.save_offline(&vcard, extra.as_deref());
+
+    for _ in 0..2 {
+        fixture.upload_and_refresh();
+
+        assert_the_edit_of_alice_waits(&fixture, &alice);
+        assert_eq!(fixture.offline_state(bob.as_str()), E_OFFLINE_STATE_SYNCED);
+        assert!(fixture.cached(carol.as_str()).contains("Carol Clark"));
+        let notices = fixture.notices();
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        assert!(notices[0].contains("only on this computer"), "{notices:?}");
+    }
+}
+
+/// A client saved the contact while an upload sent the earlier edit.
+#[test]
+fn a_refusal_after_a_successful_save_does_not_mark_the_server_copy_as_an_edit() {
+    let (fixture, [alice, ..]) = refused_with_other_changes();
+    let vcard = fixture.cached(alice.as_str()).replace(BAD, "corrected");
+    fixture.backend.modify_contact(&vcard).expect("the save");
+
+    // SAFETY: a live cache.
+    let tell = unsafe {
+        let cache = fixture.backend.cache.cast();
+        refused_uploads::note(cache, alice.as_str(), Pending::Modified, "late")
+    };
+    fixture.backend.refresh();
+
+    assert_eq!(tell, Some(false));
+    assert_eq!(
+        fixture.offline_state(alice.as_str()),
+        E_OFFLINE_STATE_SYNCED
+    );
+}
