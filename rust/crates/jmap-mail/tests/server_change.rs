@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 
 use common::Account;
 use common::array::StringArray;
+use common::signals::Context;
 use common::sync_against;
 use eds_sys::{
     CAMEL_FOLDER_ERROR_INVALID_UID, CAMEL_MESSAGE_DELETED, CAMEL_MESSAGE_SEEN,
@@ -29,8 +30,8 @@ use eds_sys::{
     camel_store_get_folder_sync,
 };
 use glib_sys::{
-    GError, GFALSE, GPtrArray, GTRUE, g_clear_error, g_error_free, g_free,
-    g_main_context_iteration, g_ptr_array_unref, gpointer, gssize,
+    GError, GFALSE, GPtrArray, GTRUE, g_clear_error, g_error_free, g_free, g_ptr_array_unref,
+    gpointer, gssize,
 };
 use gobject_sys::{
     g_object_add_weak_pointer, g_object_unref, g_type_class_ref, g_type_class_unref,
@@ -817,20 +818,20 @@ fn synchronize(folder: *mut CamelFolder) -> bool {
 
 /// Drops the last reference of `folder`, so that the next open makes a new
 /// folder from the disk. The idle calls of Camel hold references until the
-/// main loop runs.
-fn close(folder: *mut CamelFolder) {
+/// main loop of `context` runs. Push `context` before the account opens: on
+/// the global context, one test releases the folders of another test.
+fn close(context: &Context, folder: *mut CamelFolder) {
     let mut alive: gpointer = folder.cast();
     // SAFETY: a live folder whose reference this function takes. `alive` stays
     // in place until the weak pointer is gone or removed.
     unsafe {
         g_object_add_weak_pointer(folder.cast(), &mut alive);
         g_object_unref(folder.cast());
-        // Another test can run the main loop at the same time.
+        // A push thread can hold a reference for a short time.
         let deadline = Instant::now() + Duration::from_secs(20);
         while !ptr::addr_of!(alive).read_volatile().is_null() && Instant::now() < deadline {
-            if g_main_context_iteration(ptr::null_mut(), GFALSE) == GFALSE {
-                std::thread::sleep(Duration::from_millis(1));
-            }
+            context.pump();
+            std::thread::sleep(Duration::from_millis(1));
         }
     }
     assert!(alive.is_null(), "the folder is still open");
@@ -839,11 +840,12 @@ fn close(folder: *mut CamelFolder) {
 /// Saves a message in the inbox with no connection, connects a server that
 /// has other mailbox ids, and synchronises.
 fn an_upload_waits_for_other_ids(
-    between: impl FnOnce(&Account, *mut CamelFolder) -> *mut CamelFolder,
+    between: impl FnOnce(&Context, &Account, *mut CamelFolder) -> *mut CamelFolder,
 ) {
     let old = server_with_ids(true);
     let new = server_with_ids(false);
     let _no_push = new.hold_event_source();
+    let context = Context::push();
     let account = Account::open();
     account.connect(sync_against(&old));
     let folder = open_inbox(&account);
@@ -851,7 +853,7 @@ fn an_upload_waits_for_other_ids(
     assert!(account.jmap().drop_connection());
     append(folder);
 
-    let folder = between(&account, folder);
+    let folder = between(&context, &account, folder);
     account.connect(sync_against(&new));
     assert!(synchronize(folder), "the synchronise failed");
     assert_eq!(
@@ -866,13 +868,13 @@ fn an_upload_waits_for_other_ids(
 
 #[test]
 fn a_waiting_upload_of_an_open_folder_goes_to_the_same_path_on_the_new_server() {
-    an_upload_waits_for_other_ids(|_, folder| folder);
+    an_upload_waits_for_other_ids(|_, _, folder| folder);
 }
 
 #[test]
 fn a_waiting_upload_of_a_folder_opened_offline_goes_to_the_same_path_on_the_new_server() {
-    an_upload_waits_for_other_ids(|account, folder| {
-        close(folder);
+    an_upload_waits_for_other_ids(|context, account, folder| {
+        close(context, folder);
         open_inbox(account)
     });
 }
@@ -882,13 +884,14 @@ fn a_waiting_upload_of_a_folder_opened_on_the_new_server_goes_to_the_same_path()
     let old = server_with_ids(true);
     let new = server_with_ids(false);
     let _no_push = new.hold_event_source();
+    let context = Context::push();
     let account = Account::open();
     account.connect(sync_against(&old));
     let folder = open_inbox(&account);
     refresh(folder);
     assert!(account.jmap().drop_connection());
     append(folder);
-    close(folder);
+    close(&context, folder);
 
     account.connect(sync_against(&new));
     let folder = open_inbox(&account);
@@ -1075,6 +1078,7 @@ fn rows_saved_with_no_state_do_not_become_rows_of_another_server() {
     let (old, uid) = server_with("Old", "old");
     let (new, _) = server_with("New", "new");
     let _no_push = new.hold_event_source();
+    let context = Context::push();
     let account = Account::open();
     account.connect(sync_against(&old));
     let folder = open_inbox(&account);
@@ -1082,7 +1086,7 @@ fn rows_saved_with_no_state_do_not_become_rows_of_another_server() {
     mark_seen(folder, &uid);
     save_without_state(folder);
     assert!(account.jmap().drop_connection());
-    close(folder);
+    close(&context, folder);
 
     account.connect(sync_against(&new));
     let folder = open_inbox(&account);
@@ -1101,6 +1105,7 @@ fn a_waiting_upload_saved_with_no_state_goes_to_the_same_path_on_the_new_server(
     let old = server_with_ids(true);
     let new = server_with_ids(false);
     let _no_push = new.hold_event_source();
+    let context = Context::push();
     let account = Account::open();
     account.connect(sync_against(&old));
     let folder = open_inbox(&account);
@@ -1108,7 +1113,7 @@ fn a_waiting_upload_saved_with_no_state_goes_to_the_same_path_on_the_new_server(
     assert!(account.jmap().drop_connection());
     append(folder);
     save_without_state(folder);
-    close(folder);
+    close(&context, folder);
 
     account.connect(sync_against(&new));
     let folder = open_inbox(&account);
@@ -1124,11 +1129,12 @@ fn a_waiting_upload_after_a_change_of_server_there_and_back_goes_to_the_same_pat
     let first = server_with_ids(true);
     let second = server_with_ids(false);
     let _no_push = first.hold_event_source();
+    let context = Context::push();
     let account = Account::open();
     account.connect(sync_against(&first));
     let folder = open_inbox(&account);
     refresh(folder);
-    close(folder);
+    close(&context, folder);
 
     // The folder tree on disk is now the tree of the second server.
     account.connect(sync_against(&second));
