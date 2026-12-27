@@ -45,8 +45,10 @@ use jmap_backend_core::owned::Owned;
 use jmap_backend_core::trampoline::{guard, guard_ptr};
 use jmap_proto::Id;
 
+use crate::cache::MessageCache;
 use crate::connect::StoreError;
 use crate::folder::{JmapFolder, parent_store};
+use crate::summary::summary_origin;
 
 /// Installs the message vfuncs on a class whose first member is a
 /// `CamelFolderClass`.
@@ -115,6 +117,13 @@ unsafe extern "C" fn get_message_sync(
             let Some(store) = parent_store(folder) else {
                 return fail(error, &StoreError::Disconnected, StoreError::to_gerror);
             };
+            // On another server, the id of an old row can name a different message.
+            if let (Some(rows), Some(server)) = (rows_origin(folder), store.origin())
+                && !crate::origin::same(&rows, &server)
+            {
+                let gone = StoreError::NoMessage(uid.as_str().to_owned());
+                return fail(error, &gone, StoreError::to_gerror);
+            }
             let owner = JmapFolder::borrow(folder).and_then(JmapFolder::owner);
 
             let source = match store.message_source(&uid, owner) {
@@ -124,7 +133,7 @@ unsafe extern "C" fn get_message_sync(
             // Cache the bytes before the parse. A later Camel release can parse
             // a message that this release rejects, and no second download is
             // necessary.
-            if let Some(cache) = JmapFolder::borrow(folder).and_then(JmapFolder::cache) {
+            if let Some(cache) = cache_of_rows(folder) {
                 cache.store(uid.as_str(), &source, listed_size(folder, message_uid));
             }
             parse(&source, error)
@@ -174,7 +183,7 @@ unsafe extern "C" fn get_uncached_uids(
     // writable and currently NULL.
     unsafe {
         guard_ptr("get_uncached_uids", error, || {
-            let cache = JmapFolder::borrow(folder).and_then(JmapFolder::cache);
+            let cache = cache_of_rows(folder);
             let result = new_uncached_uids_array();
             for index in 0..(*uids).len {
                 // SAFETY: `uids` holds `len` live, NUL-terminated strings.
@@ -233,8 +242,8 @@ unsafe extern "C" fn free_pstring(ptr: gpointer) {
 
 /// The cached copy of `message_uid` in `folder`, or NULL for a miss.
 ///
-/// A folder with no cache and an entry that fails the checks of
-/// [`MessageCache::load`] are also misses. [`get_message_cached`] and
+/// A folder with no cache, a cache of another server and an entry that fails
+/// the checks of [`MessageCache::load`] are also misses. [`get_message_cached`] and
 /// [`get_message_sync`] both use this function.
 ///
 /// [`MessageCache::load`]: crate::cache::MessageCache::load
@@ -252,7 +261,7 @@ unsafe fn cached_message(
         let Some(uid) = read_string(message_uid) else {
             return ptr::null_mut();
         };
-        let cache = JmapFolder::borrow(folder).and_then(JmapFolder::cache);
+        let cache = cache_of_rows(folder);
         // The size in the row identifies a truncated entry (see [`crate::cache`]).
         let listed = listed_size(folder, message_uid);
         let Some(source) = cache.and_then(|cache| cache.load(uid.as_str(), listed)) else {
@@ -262,6 +271,30 @@ unsafe fn cached_message(
         // `get_message_sync` then replaces the entry.
         parse(&source, ptr::null_mut())
     }
+}
+
+/// The origin of the rows of `folder` (see [`crate::origin`]), if it is known.
+///
+/// # Safety
+///
+/// `folder` must point at a live `CamelFolder`.
+pub(crate) unsafe fn rows_origin(folder: *mut CamelFolder) -> Option<String> {
+    // SAFETY: the contract above. The summary is borrowed from the folder.
+    unsafe { summary_origin(camel_folder_get_folder_summary(folder)) }
+}
+
+/// The message cache of `folder`, if its entries and the rows of the folder are
+/// from the same server.
+///
+/// # Safety
+///
+/// `folder` must point at a live `CamelFolder` that stays alive for `'a`.
+unsafe fn cache_of_rows<'a>(folder: *mut CamelFolder) -> Option<&'a MessageCache> {
+    // SAFETY: the contract above.
+    let (folder, origin) = unsafe { (JmapFolder::borrow(folder), rows_origin(folder)) };
+    folder?
+        .cache()
+        .filter(|cache| cache.holds(origin.as_deref()))
 }
 
 /// The size in octets in the summary row for `message_uid`, or `None` if there

@@ -32,6 +32,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   not go to the server, and changes from the server did not arrive. Now the
   contact or event comes back, a message gives the reason of the server,
   and the other changes go on.
+- When you changed the server of an account and opened a message before the
+  folder refreshed, a different message could open. Now you get an error
+  until the refresh is done, or the old message if it is in the cache.
 - When you moved a message into another account while another program filed
   it into a second folder, the move deleted the message in the second folder
   too. Now the message stays in the second folder.

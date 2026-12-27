@@ -18,8 +18,9 @@ use common::Account;
 use common::array::StringArray;
 use common::sync_against;
 use eds_sys::{
-    CAMEL_MESSAGE_DELETED, CAMEL_MESSAGE_SEEN, CAMEL_STORE_FOLDER_NONE, CamelFolder,
-    CamelFolderClass, camel_data_wrapper_construct_from_data_sync, camel_folder_expunge_sync,
+    CAMEL_FOLDER_ERROR_INVALID_UID, CAMEL_MESSAGE_DELETED, CAMEL_MESSAGE_SEEN,
+    CAMEL_STORE_FOLDER_NONE, CamelFolder, CamelFolderClass,
+    camel_data_wrapper_construct_from_data_sync, camel_folder_expunge_sync,
     camel_folder_get_folder_summary, camel_folder_get_message_sync, camel_folder_refresh_info_sync,
     camel_folder_summary_get, camel_folder_synchronize_sync,
     camel_folder_transfer_messages_to_sync, camel_message_info_get_subject,
@@ -181,6 +182,135 @@ fn a_body_cached_from_another_server_is_not_served_for_a_new_message() {
         "New",
         "the cached body of the old server opened under the id of the new message"
     );
+
+    // SAFETY: the reference that `open_inbox` took.
+    unsafe { g_object_unref(folder.cast()) };
+}
+
+/// Puts the message `uid` into the Archive too.
+fn file_into_the_archive(server: &MockServer, uid: &Id) {
+    let state = server.state();
+    let mut state = state.lock().unwrap();
+    let account = state.account_mut(&server.account_id()).unwrap();
+    let archive = account
+        .mailboxes
+        .iter()
+        .find(|(_, mailbox)| mailbox.name == "Archive")
+        .map(|(id, _)| id.clone())
+        .expect("the server has an archive");
+    let mut email = account.emails.get(uid).cloned().expect("the message");
+    email
+        .mailbox_ids
+        .get_or_insert_default()
+        .insert(archive, true);
+    account.emails.seed_with_id(uid.clone(), email);
+}
+
+/// Checks that the row of `uid` gives no message.
+fn assert_does_not_open(folder: *mut CamelFolder, uid: &Id) {
+    let key = CString::new(uid.as_str()).unwrap();
+    // SAFETY: a live folder, a NUL-terminated uid, and an out-parameter that is
+    // writable and NULL. This function owns the error.
+    unsafe {
+        let mut error: *mut GError = ptr::null_mut();
+        let message =
+            camel_folder_get_message_sync(folder, key.as_ptr(), ptr::null_mut(), &mut error);
+        assert!(
+            message.is_null(),
+            "a row of the old server opened a message of the new one"
+        );
+        assert!(!error.is_null(), "the refusal has no error");
+        assert_eq!((*error).code, CAMEL_FOLDER_ERROR_INVALID_UID as i32);
+        g_clear_error(&mut error);
+    }
+}
+
+/// Checks that the row of `uid` gives no path to a cached file.
+fn assert_has_no_file(folder: *mut CamelFolder, uid: &Id) {
+    let key = CString::new(uid.as_str()).unwrap();
+    let mut error: *mut GError = ptr::null_mut();
+    // SAFETY: as in `assert_does_not_open`.
+    unsafe {
+        let class = g_type_class_ref(folder_type()).cast::<CamelFolderClass>();
+        let get_filename = (*class).get_filename.expect("the vfunc is installed");
+        let path = get_filename(folder, key.as_ptr(), &mut error);
+        g_type_class_unref(class.cast());
+        assert!(path.is_null(), "a row of the old server gave a cached file");
+        assert!(!error.is_null(), "the refusal has no error");
+        g_clear_error(&mut error);
+    }
+}
+
+#[test]
+fn an_old_row_does_not_open_the_message_of_another_server() {
+    let (old, uid) = server_with("Old", "old");
+    let (new, _) = server_with("New", "new");
+    // A push connect refreshes the folder.
+    let _no_push = new.hold_event_source();
+
+    let account = Account::open();
+    account.connect(sync_against(&old));
+    let folder = open_inbox(&account);
+    refresh(folder);
+
+    account.connect(sync_against(&new));
+    assert_eq!(row_subject(folder, &uid).as_deref(), Some("Old"));
+    let asked = new.method_calls().len();
+    assert_does_not_open(folder, &uid);
+    assert_eq!(
+        new.method_calls().split_off(asked),
+        Vec::<String>::new(),
+        "an id of the old server went to the new one"
+    );
+
+    refresh(folder);
+    assert_eq!(opened_subject(folder, &uid), "New");
+    // SAFETY: the reference that `open_inbox` took.
+    unsafe { g_object_unref(folder.cast()) };
+}
+
+#[test]
+fn an_old_row_does_not_open_a_message_that_another_folder_cached() {
+    let (old, uid) = server_with("Old", "old");
+    let (new, _) = server_with("New", "new, and longer than the old one");
+    file_into_the_archive(&new, &uid);
+    let _no_push = new.hold_event_source();
+
+    let account = Account::open();
+    account.connect(sync_against(&old));
+    let folder = open_inbox(&account);
+    refresh(folder);
+
+    // The folders of an account share one cache. The Archive fills it.
+    account.connect(sync_against(&new));
+    let archive = open_folder(&account, c"Archive");
+    refresh(archive);
+    assert_eq!(opened_subject(archive, &uid), "New");
+    assert_eq!(row_subject(folder, &uid).as_deref(), Some("Old"));
+    assert_does_not_open(folder, &uid);
+    assert_has_no_file(folder, &uid);
+
+    // SAFETY: the references that the opens took.
+    unsafe {
+        g_object_unref(archive.cast());
+        g_object_unref(folder.cast());
+    }
+}
+
+#[test]
+fn a_cached_message_of_an_old_row_opens_before_the_refresh() {
+    let (old, uid) = server_with("Old", "old");
+    let (new, _) = server_with("New", "new");
+    let _no_push = new.hold_event_source();
+
+    let account = Account::open();
+    account.connect(sync_against(&old));
+    let folder = open_inbox(&account);
+    refresh(folder);
+    assert_eq!(opened_subject(folder, &uid), "Old");
+
+    account.connect(sync_against(&new));
+    assert_eq!(opened_subject(folder, &uid), "Old");
 
     // SAFETY: the reference that `open_inbox` took.
     unsafe { g_object_unref(folder.cast()) };
