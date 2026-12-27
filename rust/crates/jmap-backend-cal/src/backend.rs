@@ -471,7 +471,7 @@ unsafe extern "C" fn connect_sync(
             let shown = jmap_config::server_color::read(source);
             let color = marshal::selectable_color(source);
             drop_replaced_color(backend, color.as_deref(), shown.as_deref());
-            reconcile_color(backend, color);
+            reconcile_color(meta_backend, backend, color, cancellable);
             // Sets writable on the backend; EDS overwrites connected-writable from this value.
             e_cal_backend_set_writable(
                 meta_backend.cast(),
@@ -545,7 +545,12 @@ unsafe extern "C" fn list_existing_sync(
             && backend.color_retry_pending.load(Ordering::Acquire)
         {
             let source = e_backend_get_source(meta_backend.cast());
-            reconcile_color(backend, marshal::selectable_color(source));
+            reconcile_color(
+                meta_backend,
+                backend,
+                marshal::selectable_color(source),
+                cancellable,
+            );
         }
         listed
     }
@@ -719,7 +724,12 @@ unsafe extern "C" fn get_changes_sync(
                 && backend.color_retry_pending.load(Ordering::Acquire)
             {
                 let source = e_backend_get_source(meta_backend.cast());
-                reconcile_color(backend, marshal::selectable_color(source));
+                reconcile_color(
+                    meta_backend,
+                    backend,
+                    marshal::selectable_color(source),
+                    cancellable,
+                );
             }
             return reported;
         }
@@ -1386,7 +1396,7 @@ unsafe extern "C" fn source_changed(meta_backend: *mut ECalMetaBackend) {
             // EDS drops a `source_changed` call while this one runs, so read the colour again.
             let mut current = marshal::selectable_color(source);
             for _ in 0..COLOR_ROUNDS {
-                reconcile_color(backend, current.clone());
+                reconcile_color(meta_backend, backend, current.clone(), ptr::null_mut());
                 let after = marshal::selectable_color(source);
                 if after == current {
                     break;
@@ -1424,7 +1434,17 @@ fn drop_replaced_color(backend: &JmapCalBackend, current: Option<&str>, shown: O
 /// Sends `current`, the colour of the source, to the server if it differs from the baseline.
 ///
 /// Without a connection, the baseline stays, and the next connection sends the colour.
-fn reconcile_color(backend: &JmapCalBackend, current: Option<String>) {
+/// On HTTP 401, refreshes OAuth 2.0 credentials once and retries immediately.
+///
+/// # Safety
+///
+/// `meta_backend` must be a live `JmapCalBackend`; `cancellable` must be NULL or valid.
+unsafe fn reconcile_color(
+    meta_backend: *mut ECalMetaBackend,
+    backend: &JmapCalBackend,
+    current: Option<String>,
+    cancellable: *mut GCancellable,
+) {
     let Some(session) = backend.session() else {
         return;
     };
@@ -1435,24 +1455,45 @@ fn reconcile_color(backend: &JmapCalBackend, current: Option<String>) {
     let Some(sync) = guard.as_ref() else {
         return;
     };
-    let mut baseline = write(baseline_slot);
-    // Without a baseline, the current colour is not a change by the user.
-    let Some(known) = baseline.as_ref() else {
-        *baseline = Some(current);
-        backend.color_retry_pending.store(false, Ordering::Release);
+    let mut refreshed = false;
+    loop {
+        let outcome = {
+            let mut baseline = write(baseline_slot);
+            // Without a baseline, the current colour is not a change by the user.
+            let Some(known) = baseline.as_ref() else {
+                *baseline = Some(current);
+                backend.color_retry_pending.store(false, Ordering::Release);
+                return;
+            };
+            let outcome = ops::on_source_changed(sync, current.as_deref(), known.as_deref());
+            match outcome {
+                ops::ColorOutcome::Unchanged | ops::ColorOutcome::Refused => {
+                    backend.color_retry_pending.store(false, Ordering::Release);
+                    return;
+                }
+                ops::ColorOutcome::Pushed(color) | ops::ColorOutcome::Adopted(color) => {
+                    *baseline = Some(color);
+                    backend.color_retry_pending.store(false, Ordering::Release);
+                    return;
+                }
+                ops::ColorOutcome::Failed => {
+                    backend.color_retry_pending.store(true, Ordering::Release);
+                    return;
+                }
+                ops::ColorOutcome::Unauthorized => outcome,
+            }
+        };
+        if matches!(outcome, ops::ColorOutcome::Unauthorized)
+            && !refreshed
+            // SAFETY: `meta_backend` and `cancellable` satisfy this function's contract;
+            // the baseline write lock was dropped above before calling into EDS.
+            && unsafe { refresh_credentials(meta_backend, sync, cancellable) }
+        {
+            refreshed = true;
+            continue;
+        }
+        backend.color_retry_pending.store(true, Ordering::Release);
         return;
-    };
-    match ops::on_source_changed(sync, current.as_deref(), known.as_deref()) {
-        ops::ColorOutcome::Unchanged | ops::ColorOutcome::Refused => {
-            backend.color_retry_pending.store(false, Ordering::Release);
-        }
-        ops::ColorOutcome::Pushed(color) | ops::ColorOutcome::Adopted(color) => {
-            *baseline = Some(color);
-            backend.color_retry_pending.store(false, Ordering::Release);
-        }
-        ops::ColorOutcome::Failed => {
-            backend.color_retry_pending.store(true, Ordering::Release);
-        }
     }
 }
 
@@ -1477,7 +1518,23 @@ unsafe extern "C" fn get_free_busy_sync(
                 let session = instance(backend.cast()).and_then(JmapCalBackend::session);
                 let guard = session.map(read);
                 match guard.as_deref().and_then(Option::as_ref) {
-                    Some(sync) => ops::get_free_busy(sync, users, start, end, out_freebusy, error),
+                    Some(sync) => {
+                        let mut last = ops::FreeBusyOutcome::NothingKnown;
+                        retry_on_authentication_failure(
+                            error,
+                            |slot| {
+                                last =
+                                    ops::get_free_busy(sync, users, start, end, out_freebusy, slot);
+                                if matches!(last, ops::FreeBusyOutcome::Failed) {
+                                    GFALSE
+                                } else {
+                                    GTRUE
+                                }
+                            },
+                            || refresh_credentials(backend.cast(), sync, cancellable),
+                        );
+                        last
+                    }
                     None => ops::FreeBusyOutcome::NothingKnown,
                 }
             };

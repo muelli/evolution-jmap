@@ -1078,6 +1078,9 @@ pub enum ColorOutcome {
     /// Push failed transiently; baseline remains unchanged and a later
     /// refresh can retry.
     Failed,
+    /// Server rejected the request with HTTP 401; caller can refresh OAuth 2.0
+    /// credentials and retry once.
+    Unauthorized,
 }
 
 /// Whether the server has a colour that is not `current`, `baseline` or `shown`,
@@ -1138,18 +1141,30 @@ pub fn on_source_changed(
         return ColorOutcome::Unchanged;
     }
     // The collection writes a server colour change to the source too.
-    // If the read fails, the push below decides.
-    if let Ok(server) = sync.server_color()
-        && server.as_deref().map(hex_color).as_deref() == current
-    {
-        tracing::debug!(
-            account_id,
-            calendar_id,
-            current,
-            baseline,
-            "calendar color already on the server"
-        );
-        return ColorOutcome::Adopted(server);
+    // If the read fails with 401, let the caller refresh credentials before writing.
+    // For other read failures, the push below decides.
+    match sync.server_color() {
+        Ok(server) if server.as_deref().map(hex_color).as_deref() == current => {
+            tracing::debug!(
+                account_id,
+                calendar_id,
+                current,
+                baseline,
+                "calendar color already on the server"
+            );
+            return ColorOutcome::Adopted(server);
+        }
+        Err(ref failure) if failure.is_unauthorized() => {
+            tracing::debug!(
+                account_id,
+                calendar_id,
+                current,
+                ?failure,
+                "reading server calendar color got 401"
+            );
+            return ColorOutcome::Unauthorized;
+        }
+        Ok(_) | Err(_) => {}
     }
     tracing::debug!(
         account_id,
@@ -1177,6 +1192,7 @@ pub fn on_source_changed(
                 "pushing calendar color change failed"
             );
             match &failure {
+                failure if failure.is_unauthorized() => ColorOutcome::Unauthorized,
                 SyncError::Client(error) if refused_by_server(error).is_some() => {
                     ColorOutcome::Refused
                 }

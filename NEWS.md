@@ -61,6 +61,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - With Evolution 3.62, the delete of a calendar or an address book could be
   dropped with no message. The calendar stayed in the list and on the
   server. Now the delete takes place.
+- Free/busy lookups and calendar colour changes now refresh an expired
+  OAuth 2.0 access token automatically instead of failing with an
+  authentication error.
 - Calendar colour changes and declined invitations now recover from brief
   network faults. A calendar colour change that fails to upload retries on
   the next refresh instead of staying unsent. A declined invitation whose
